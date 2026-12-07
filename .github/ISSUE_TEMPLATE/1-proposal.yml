@@ -1,0 +1,42 @@
+name: Feature request or language proposal
+description: Suggest an improvement. Changes to the language start here, as a proposal.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Language changes (new forms, new semantics) are discussed as proposals before any pull request.
+        See "Proposing a language change" in CONTRIBUTING.md.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Language proposal (syntax or semantics)
+        - Checker
+        - Tooling
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: The requirement or problem
+      description: What you need to express or do, and why it cannot be done today.
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: Example
+      description: A service and a component that show the need.
+      render: text
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: The syntax, its meaning, and its effect on existing services and verdicts.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered

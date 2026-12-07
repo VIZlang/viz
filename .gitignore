@@ -1,0 +1,13 @@
+# dependencies (no trailing slash: it may be a symbolic link)
+node_modules
+# build output
+dist/
+*.tsbuildinfo
+*.tgz
+*.vsix
+# local files
+.DS_Store
+*.log
+.env
+.env.*
+coverage/

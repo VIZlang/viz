@@ -1,0 +1,3 @@
+* text=auto eol=lf
+# VIZ sources. (A linguist-language mapping waits until GitHub Linguist knows VIZ.)
+*.viz text eol=lf
