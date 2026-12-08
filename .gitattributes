@@ -1,3 +1,6 @@
 * text=auto eol=lf
 # VIZ sources. (A linguist-language mapping waits until GitHub Linguist knows VIZ.)
 *.viz text eol=lf
+# The benchmark task tree, when it is published, is frozen byte for byte (some files have CRLF endings): never
+# convert line endings there, on any operating system.
+benchmark/** -text

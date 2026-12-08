@@ -1,0 +1,31 @@
+{
+  "name": "viz-monorepo",
+  "private": true,
+  "description": "VIZ: a contract and verification language for agent-written components (monorepo)",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/VIZlang/viz.git"
+  },
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspace vizlang",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run test --workspace vizlang",
+    "test:examples": "tsx test/examples/check-examples.ts",
+    "test:replay": "tsx test/replay/replay.ts",
+    "test:conformance": "tsx test/conformance/conformance.ts --http && tsx test/conformance/adapter.ts && tsx test/conformance/examples.ts",
+    "check": "npm run build && npm run typecheck && npm test && npm run test:examples && npm run test:replay && npm run test:conformance"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.43",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3"
+  }
+}

@@ -1,0 +1,623 @@
+import { Dir, EventRef, EventSet } from "../lang/ast.js";
+import { RPort, RService, RType, Value, newForms } from "../lang/typecheck.js";
+import { exploreKeyed } from "./keyed.js";
+import { Domains, Fresh, TraceFresh, searchFresh } from "./domains.js";
+import { ComponentImpl, NeedChoice, RuntimeErr, Send, Vars } from "./impl.js";
+import { Codec, GState, MonitorLayout, Msg, cloneState } from "./state.js";
+import { StateStore, Writer } from "./store.js";
+import type { Action } from "../run/step.js";
+
+const used = (ch: Msg[]) => {
+  let n = 0;
+  for (const m of ch) if (!m.d) n++;
+  return n;
+};
+
+export interface Step {
+  step: number;
+  action: string;
+  /** the action as data (src/run/step.ts): `viz run --trace` replays it */
+  act?: Action;
+  /** with time (F5): the step's instant, and the deadline of each armed timer */
+  now?: string;
+  timers?: Record<string, string>;
+  events?: string[];
+  externals?: { call: string; result: boolean }[];
+  variables: Vars;
+  protocol: Record<string, string>;
+  in_flight?: Record<string, string[]>;
+}
+
+/** A fault budget a proof holds under (docs/spec.md "Faults"): `budget` faults of that kind at most in a run, or
+ *  "any", on `ports`; `text` says it in words. */
+export interface FaultBudget { fault: "loss" | "dup" | "reorder"; budget: number | "any"; ports: string[]; text: string }
+
+/** The budgets of `service` that allow at least one fault, as a proof states them. */
+export function faultBudgets(service: RService): FaultBudget[] {
+  const noun = { loss: ["loss", "losses"], dup: ["copy", "copies"], reorder: ["reordering", "reorderings"] } as const;
+  return service.faults.list.filter((f) => f.n !== 0 && f.ports.length).map((f) => {
+    const what = f.n === "any" ? `any number of ${noun[f.kind][1]}` : `at most ${f.n} ${noun[f.kind][f.n === 1 ? 0 : 1]}`;
+    const where = f.ports.length === service.ports.length && f.ports.length > 1 ? "on every port" : `on ${f.ports.join(", ")}`;
+    return { fault: f.kind, budget: f.n, ports: [...f.ports], text: `${what} ${where}` };
+  });
+}
+
+/** `ms` (the time the check took) is only present when the `timing` option is set: without it, the result is the
+ *  same, byte for byte, on every run and every machine. */
+export type CheckResult =
+  | { result: "proved"; states: number; transitions: number; ms?: number; properties: string[]; goals: string[]; faults?: FaultBudget[] }
+  | {
+      result: "violation";
+      kind: "property" | "send_outside_protocol" | "queue_full" | "missing_handler" | "runtime_error" | "deadlock" | "obligation" | "unreachable_goal" | "too_many_conversations";
+      detail: string;
+      property?: string;
+      steps: Step[];
+      states: number;
+      ms?: number;
+    }
+  | { result: "inconclusive"; reason: string; states: number; max_states: number; ms?: number };
+
+/** The state budget used when `maxStates` is not given. Chosen from measurement: the store takes about 55 to 105 bytes
+ *  per state on the measured cases, so a full budget needs 0.55 to 1.05 GB, within a laptop's or a CI runner's
+ *  memory (more when the states hold millions of distinct integers, each kept once in the table of values: 1.2 GB
+ *  for one field with a range of 10^8). On a component whose state grows without bound, the command reaches it in
+ *  about 40 seconds. Time per state depends on the service, so the budget bounds memory, not time. */
+export const DEFAULT_MAX_STATES = 10_000_000;
+
+export interface CheckOptions {
+  /** state budget: the search stops with `inconclusive` once it has found more than this many states */
+  maxStates?: number;
+  /** add `ms`, the time the check took, to the result */
+  timing?: boolean;
+  /** filled with internal statistics of the search (for measurements; not part of the result) */
+  stats?: { states?: number; storeBytes?: number; payloadBytes?: number };
+  /** for tests of time (D2): filled with the discrete part of each state the search stores (keyed search only) */
+  discrete?: Set<string>;
+  /** for tests of time (D2): do not split zones on comparisons of two instants, as classical extrapolation does
+   *  (unsound with diagonal constraints, Bouyer 2004); never set outside the tests */
+  noSplit?: boolean;
+}
+
+type Kind = Extract<CheckResult, { result: "violation" }>["kind"];
+/** how a state was reached from its parent, as shown in a counterexample */
+interface Info { action: string; act?: Action; events?: string[]; externals?: { call: string; result: boolean }[] }
+/** a violation found while computing the successors of a state; `last` is the state it leads to, if any */
+interface Failure { kind: Kind; detail: string; property?: string; last: { state: GState; info: Info } | null }
+/** receives the successors of a state, in order; `info` is only built when the caller asks for it */
+type Sink = (state: GState, fault: boolean, client: boolean, info: Info | undefined) => void;
+
+// ------------------------------------------------------------------ helpers
+
+
+export function explore(service: RService, impl: ComponentImpl, opts: CheckOptions = {}): CheckResult {
+  const r = search(service, impl, opts);
+  // a proof holds for the fault budgets declared: the result says which (an additive key)
+  const budgets = faultBudgets(service);
+  return r.result === "proved" && budgets.length ? { ...r, faults: budgets } : r;
+}
+
+function search(service: RService, impl: ComponentImpl, opts: CheckOptions): CheckResult {
+  // a program with keys, `per`, `max`, `dedup`, `new`, `for each` or `first` is checked by search over the step
+  // function; every other program by this checker, unchanged
+  if (newForms(service, impl.declaration())) return exploreKeyed(service, impl, opts);
+  const maxStates = opts.maxStates ?? DEFAULT_MAX_STATES;
+  const t0 = Date.now();
+  /** the elapsed time, only when asked for: it is the one part of a result that depends on the machine */
+  const ms = (): { ms?: number } => (opts.timing ? { ms: Date.now() - t0 } : {});
+  const ports = service.ports;
+
+  const showMsg = (port: RPort, m: Msg) => {
+    const f = port.contract.messages.get(m.m)!.fields;
+    return f.length ? `${m.m}(${f.map((x, i) => `${x.name}=${JSON.stringify(m.a[i])}`).join(", ")})` : m.m;
+  };
+  // env-send direction (contract view): client of a provided port sends "?", server of a required port sends "!"
+  const envSendDir = (p: RPort): Dir => (p.provided ? "?" : "!");
+  const envRecvDir = (p: RPort): Dir => (p.provided ? "!" : "?");
+  const compRecvDir = envSendDir;
+  const compSendDir = envRecvDir;
+  const envName = (p: RPort) => (p.provided ? `client of '${p.name}'` : `provider of '${p.name}'`);
+
+  // ---- properties & goals
+  const matches = (e: EventRef, port: string, dir: Dir, msg: string) => e.port === port && e.dir === dir && e.msg === msg;
+  const hit = (set: EventSet, port: string, dir: Dir, msg: string) => set.find((e) => matches(e, port, dir, msg));
+  /** the scoped, per-occurrence ('each') and obligation forms keep an array monitor; the other forms keep a number,
+   *  so a service that only uses those forms has no extra monitor state */
+  const hasArrayMonitor = (pr: RService["properties"][number]) => {
+    const p = pr.p;
+    return p.k === "respond" || (p.k === "precedes" && !!p.each) || ((p.k === "never" || p.k === "at_most") && !!p.scope);
+  };
+  /** names bound by the trigger set, in a fixed order */
+  const bindNames = service.properties.map((pr) => {
+    const p = pr.p;
+    if (p.k !== "respond" && !(p.k === "precedes" && p.each)) return [] as string[];
+    return (p.a[0].binds ?? []).filter((b): b is string => b !== null);
+  });
+  /** the type of the field that a name binds in an event */
+  const bindType = (e: EventRef, name: string): RType =>
+    service.portByName.get(e.port)!.contract.messages.get(e.msg)!.fields[e.binds!.indexOf(name)].type;
+  const monitorLayout: MonitorLayout[] = service.properties.map((pr, i) => {
+    const p = pr.p;
+    if (!hasArrayMonitor(pr)) return { kind: "number" };
+    if (p.k === "never" || p.k === "at_most") return { kind: "array", types: [null, null] };
+    const a0 = (p as { a: EventSet }).a[0];
+    return { kind: "array", types: [null, ...bindNames[i].map((n) => bindType(a0, n))] };
+  });
+  /** the value classes, and the codec that writes states with their values in canonical form */
+  const variables = impl.variables();
+  const domains = new Domains(service, impl.declaration(), monitorLayout.map((l) => (l.kind === "array" ? l.types : [])));
+  const codec = new Codec(service, variables, monitorLayout, service.goals.length, domains);
+  const valuesOf = (e: EventRef, args: Value[]) => {
+    const m = new Map<string, Value>();
+    (e.binds ?? []).forEach((b, i) => { if (b !== null) m.set(b, args[i]); });
+    return m;
+  };
+  /** Applies one component event; returns [property violated, detail] if any. */
+  const observe = (s: GState, port: string, dir: Dir, msg: string, args: Value[]): [string, string] | null => {
+    let violated: [string, string] | null = null;
+    const viol = (name: string, why = "") => { violated ??= [name, why]; };
+    service.properties.forEach((pr, i) => {
+      const p = pr.p;
+      if (!hasArrayMonitor(pr)) {
+        if (p.k === "never") { if (hit(p.e, port, dir, msg)) viol(pr.name); }
+        else if (p.k === "at_most") {
+          if (hit(p.e, port, dir, msg)) { (s.mon[i] as number)++; if ((s.mon[i] as number) > p.n) viol(pr.name); }
+        } else if (p.k === "precedes") {
+          if (hit(p.b, port, dir, msg) && s.mon[i] === 0) viol(pr.name);
+          if (hit(p.a, port, dir, msg)) s.mon[i] = 1;
+        } else if (p.k === "after_never") {
+          if (hit(p.b, port, dir, msg) && s.mon[i] === 1) viol(pr.name);
+          if (hit(p.a, port, dir, msg)) s.mon[i] = 1;
+        }
+        return;
+      }
+      const m = s.mon[i] as Value[];
+      if (p.k === "never" || p.k === "at_most") {
+        // m = [open, count]; the scope moves first, then the body is judged
+        const sc = p.scope!;
+        if (sc.k === "per") { if (hit(sc.s, port, dir, msg)) m[1] = 0; }
+        else if (sc.k === "after_until") {
+          if (hit(sc.s, port, dir, msg)) { m[0] = 1; m[1] = 0; }
+          if (hit(sc.t, port, dir, msg)) m[0] = 0;
+        }
+        if (m[0] === 1 && hit(p.e, port, dir, msg)) {
+          if (p.k === "never") viol(pr.name);
+          else { m[1] = (m[1] as number) + 1; if ((m[1] as number) > p.n) viol(pr.name); }
+        }
+        return;
+      }
+      if (p.k === "precedes" || p.k === "respond") {
+        // m = [open, values bound by the last trigger…]
+        const names = bindNames[i];
+        const b = hit(p.b, port, dir, msg);
+        if (b) {
+          if (m[0] === 1) {
+            const got = valuesOf(b, args);
+            for (const [n, v] of got) {
+              const want = m[1 + names.indexOf(n)];
+              if (v !== want) viol(pr.name, `the field bound to '${n}' was ${JSON.stringify(v)}, and the event that bound it carried ${JSON.stringify(want)}`);
+            }
+            m[0] = 0;
+          } else if (p.k === "precedes") viol(pr.name, `there was no ${p.a.map(evName).join(" nor ")} since the previous ${msg}`);
+        }
+        const a = hit(p.a, port, dir, msg);
+        if (a) {
+          const got = valuesOf(a, args);
+          m[0] = 1;
+          names.forEach((n, j) => { m[1 + j] = got.get(n) ?? null; });
+        }
+      }
+    });
+    service.goals.forEach((g, i) => {
+      if (s.goal[i] < g.seq.length && matches(g.seq[s.goal[i]], port, dir, msg)) s.goal[i]++;
+    });
+    return violated;
+  };
+  const evName = (e: EventRef) => `${e.port}${e.dir}${e.msg}${e.binds ? `(${e.binds.map((b) => b ?? "_").join(", ")})` : ""}`;
+  const setName = (set: EventSet) => set.map(evName).join(" or ");
+  const describeProp = (name: string) => {
+    const p = service.properties.find((x) => x.name === name)!.p;
+    const scope = (p.k === "never" || p.k === "at_most") && p.scope
+      ? (p.scope.k === "per" ? `per ${setName(p.scope.s)}: ` : p.scope.k === "after_until" ? `after ${setName(p.scope.s)} until ${setName(p.scope.t)}: ` : `after ${setName(p.scope.s)} for ${p.scope.d}ms: `)
+      : "";
+    switch (p.k) {
+      case "never": return `${scope}never ${setName(p.e)}`;
+      case "at_most": return `${scope}at_most ${p.n} ${setName(p.e)}`;
+      case "precedes": return `${setName(p.a)} precedes ${p.each ? "each " : ""}${setName(p.b)}`;
+      case "after_never": return `after ${setName(p.a)} never ${setName(p.b)}`;
+      case "respond": return `after ${setName(p.a)} respond ${setName(p.b)}`;
+    }
+  };
+  const propMsg = (v: [string, string]) => `property '${v[0]}' (${describeProp(v[0])}) was violated${v[1] ? `: ${v[1]}` : ""}`;
+
+  // ---- the successors of a state, in a fixed order; or the violation found while computing them
+  /** `enough` (the search past its budget) cuts each message of the environment to its first argument list: the
+   *  successors are no longer kept, and one per message is enough to tell an obligation or a deadlock */
+  const expand = (s: GState, wantInfo: boolean, sink: Sink, fresh: Fresh, enough: () => boolean = () => false): Failure | null => {
+    /** successors that are not faults; of those, the ones that are not a new message from a client */
+    let free = 0, quiet = 0;
+    /** the values present in the state, per renamed class: the environment may send these or fresh ones */
+    let present: Value[][] | null = null;
+    const emit: Sink = (state, fault, client, info) => {
+      if (!fault) { free++; if (!client) quiet++; }
+      sink(state, fault, client, info);
+    };
+    for (let i = 0; i < ports.length; i++) {
+      const p = ports[i];
+      const tmap = p.contract.trans.get(s.ev[i])!;
+      // A. environment sends
+      if (used(s.ci[i]) < p.contract.queue) {
+        for (const [dm, to] of tmap) {
+          if (dm[0] !== envSendDir(p)) continue;
+          const mname = dm.slice(1);
+          present ??= codec.present(s);
+          domains.forEachChoice(domains.fieldSlots[i].get(mname)!, present, fresh, (args) => {
+            const n = cloneState(s);
+            const m: Msg = { m: mname, a: args };
+            n.ci[i].push(m);
+            n.ev[i] = to;
+            if (p.provided) n.last[i] = m;
+            emit(n, false, p.provided, wantInfo ? { action: `${envName(p)} sends ${showMsg(p, m)}`, act: { type: "env_send", port: p.name, msg: mname, values: [...args] } } : undefined);
+            return !enough();
+          });
+        }
+      }
+      // B. environment receives
+      if (s.co[i].length) {
+        const n = cloneState(s);
+        const m = n.co[i].shift()!;
+        if (m.d && !p.provided && p.contract.idempotent.has(m.m)) {
+          // the provider promised to process each message once: the network copy is discarded, no transition
+          emit(n, false, false, wantInfo ? { action: `${envName(p)} discards the copy of ${showMsg(p, m)} (${m.m} is idempotent)`, act: { type: "env_receive", port: p.name } } : undefined);
+        } else {
+          const to = p.contract.trans.get(n.ev[i])!.get(envRecvDir(p) + m.m);
+          if (to) n.ev[i] = to;
+          emit(n, false, false, wantInfo ? { action: `${envName(p)} receives ${showMsg(p, m)}${to ? "" : " (outside its protocol; ignored)"}`, act: { type: "env_receive", port: p.name } } : undefined);
+        }
+      }
+      // C. delivery to the component
+      if (s.ci[i].length && s.ci[i][0].d && !p.provided) {
+        // the component's runtime discards the network copy of a provider message (a 'requires' port);
+        // on 'provides' ports a copy and a client resend are the same message and still arrive
+        const n = cloneState(s);
+        const m = n.ci[i].shift()!;
+        emit(n, false, false, wantInfo ? { action: `runtime discards the copy of ${p.name}?${showMsg(p, m)}`, act: { type: "deliver", port: p.name } } : undefined);
+      } else if (s.ci[i].length) {
+        const base = cloneState(s);
+        const m = base.ci[i].shift()!;
+        const to = p.contract.trans.get(base.mv[i])!.get(compRecvDir(p) + m.m);
+        if (!to) {
+          emit(base, false, false, wantInfo ? { action: `runtime rejects ${p.name}?${showMsg(p, m)}: outside the protocol in state '${base.mv[i]}' (explicit error to the sender)`, act: { type: "deliver", port: p.name } } : undefined);
+        } else {
+          base.mv[i] = to;
+          const action = wantInfo ? `delivers ${p.name}?${showMsg(p, m)} to the component` : "";
+          const act: Action = { type: "deliver", port: p.name };
+          const ev0 = `${p.name}?${m.m}`;
+          const vprop = observe(base, p.name, "?", m.m, m.a);
+          if (vprop) return { kind: "property", detail: propMsg(vprop), property: vprop[0], last: { state: base, info: { action, act, events: [ev0] } } };
+          if (!impl.hasHandler(p.name, m.m)) {
+            return {
+              kind: "missing_handler",
+              detail: `the component received ${p.name}?${m.m}, which the protocol allows in state '${s.mv[i]}', and has no handler for it`,
+              last: { state: base, info: { action, act, events: [ev0] } },
+            };
+          }
+          // fork over external predicate results
+          const stack: boolean[][] = [[]];
+          while (stack.length) {
+            const choices = stack.pop()!;
+            let idx = 0;
+            const rec: { call: string; result: boolean }[] = [];
+            let out: { vars: Vars; sends: Send[] } | null = null;
+            let rerr: Error | null = null;
+            try {
+              out = impl.run(base.v, p.name, m.m, m.a, (name, args) => {
+                if (idx < choices.length) {
+                  const r = choices[idx++];
+                  if (wantInfo) rec.push({ call: `${name}(${args.map((a) => JSON.stringify(a)).join(", ")})`, result: r });
+                  return r;
+                }
+                throw new NeedChoice();
+              });
+            } catch (e) {
+              if (e instanceof NeedChoice) {
+                if (choices.length >= 12) rerr = new RuntimeErr("more than 12 external calls in a single handler");
+                else { stack.push([...choices, true], [...choices, false]); continue; }
+              } else rerr = e as Error;
+            }
+            const n = cloneState(base);
+            const info: Info = { action, act, events: [ev0], externals: rec };
+            if (rerr || !out) {
+              const where = rerr instanceof RuntimeErr && rerr.where ? ` (${rerr.where})` : "";
+              return { kind: "runtime_error", detail: `runtime error in handler ${p.name}?${m.m}${where}: ${rerr?.message}`, last: { state: n, info } };
+            }
+            n.v = out.vars;
+            for (const snd of out.sends) {
+              const j = ports.findIndex((x) => x.name === snd.port);
+              const pj = ports[j];
+              const sm: Msg = { m: snd.msg, a: snd.args };
+              info.events!.push(`${snd.port}!${snd.msg}`);
+              const tj = pj.contract.trans.get(n.mv[j])!.get(compSendDir(pj) + snd.msg);
+              if (!tj) {
+                const allowed = [...pj.contract.trans.get(n.mv[j])!.keys()].filter((k) => k[0] === compSendDir(pj)).map((k) => k.slice(1));
+                return {
+                  kind: "send_outside_protocol",
+                  detail: `the component sent ${snd.port}!${showMsg(pj, sm)} with the protocol of '${snd.port}' in state '${n.mv[j]}', where ${allowed.length ? `it can only send ${allowed.join(", ")}` : "it cannot send anything"}`,
+                  last: { state: n, info },
+                };
+              }
+              n.mv[j] = tj;
+              if (used(n.co[j]) >= pj.contract.queue) {
+                return { kind: "queue_full", detail: `the component sent ${snd.port}!${snd.msg} with the outgoing queue of '${snd.port}' full (queue ${pj.contract.queue})`, last: { state: n, info } };
+              }
+              n.co[j].push(sm);
+              const vp = observe(n, snd.port, "!", snd.msg, snd.args);
+              if (vp) return { kind: "property", detail: propMsg(vp), property: vp[0], last: { state: n, info } };
+            }
+            emit(n, false, false, wantInfo ? info : undefined);
+          }
+        }
+      }
+      // D. faults
+      if (s.loss > 0 && p.provided) {
+        for (const [chan, label] of [["ci", "to the component"], ["co", "from the component"]] as const) {
+          s[chan][i].forEach((m, k) => {
+            const n = cloneState(s);
+            n[chan][i].splice(k, 1);
+            n.loss--;
+            emit(n, true, false, wantInfo ? { action: `FAULT: the network loses ${showMsg(p, m)} (${label} on '${p.name}')`, act: { type: "lose", port: p.name, queue: chan === "ci" ? "to_component" : "from_component", index: k } } : undefined);
+          });
+        }
+      }
+      if (s.dup > 0) {
+        for (const [chan, label] of [["ci", "to the component"], ["co", "from the component"]] as const) {
+          s[chan][i].forEach((m, k) => {
+            if (m.d) return;
+            const n = cloneState(s);
+            n[chan][i].push({ m: m.m, a: [...m.a], d: 1 });
+            n.dup--;
+            emit(n, true, false, wantInfo ? { action: `FAULT: the network duplicates ${showMsg(p, m)} (${label} on '${p.name}')`, act: { type: "dup", port: p.name, queue: chan === "ci" ? "to_component" : "from_component", index: k } } : undefined);
+          });
+        }
+        const lm = s.last[i];
+        if (p.provided && lm) {
+          const n = cloneState(s);
+          n.ci[i].push({ m: lm.m, a: [...lm.a], d: 1 });
+          n.dup--;
+          emit(n, true, false, wantInfo ? { action: `FAULT: the client of '${p.name}' resends ${showMsg(p, lm)}`, act: { type: "resend", port: p.name } } : undefined);
+        }
+      }
+    }
+
+    // obligation: with every client quiet (no new message on a provided port), nothing else can happen
+    // and an 'after A respond B' is still open
+    if (quiet === 0) {
+      const open = service.properties.findIndex((pr, i) => pr.p.k === "respond" && (s.mon[i] as Value[])[0] === 1);
+      if (open >= 0) {
+        const pr = service.properties[open];
+        const pb = pr.p as Extract<typeof pr.p, { k: "respond" }>;
+        return {
+          kind: "obligation",
+          detail: `property '${pr.name}' (${describeProp(pr.name)}) is still owed: with all clients quiet, nothing else can happen and the component has not done ${setName(pb.b)}`,
+          property: pr.name,
+          last: null,
+        };
+      }
+    }
+
+    // deadlock: nothing (other than faults) can happen and the component owes a message on a provided port
+    if (free === 0) {
+      for (let i = 0; i < ports.length; i++) {
+        const p = ports[i];
+        if (!p.provided) continue;
+        const outs = [...p.contract.trans.get(s.mv[i])!.keys()];
+        if (outs.length && outs.every((k) => k[0] === "!")) {
+          return {
+            kind: "deadlock",
+            detail: `nothing else can happen and the component still owes a response on '${p.name}' (state '${s.mv[i]}' only allows sending ${outs.map((k) => k.slice(1)).join(" or ")})`,
+            last: null,
+          };
+        }
+      }
+    }
+    return null;
+  };
+
+  // ---- initial state
+  let initVars: Vars;
+  try { initVars = impl.init(); } catch (e) {
+    return { result: "violation", kind: "runtime_error", detail: `error creating the initial state: ${(e as Error).message}`, steps: [], states: 0, ...ms() };
+  }
+  const init: GState = {
+    v: initVars,
+    mv: ports.map((p) => p.contract.initial),
+    ev: ports.map((p) => p.contract.initial),
+    ci: ports.map(() => []),
+    co: ports.map(() => []),
+    last: ports.map(() => null),
+    loss: service.faults.loss,
+    dup: service.faults.dup,
+    mon: service.properties.map((pr, i) => {
+      if (!hasArrayMonitor(pr)) return 0;
+      const p = pr.p;
+      if (p.k === "never" || p.k === "at_most") return [p.scope!.k === "per" ? 1 : 0, 0];
+      return [0, ...bindNames[i].map(() => null)];
+    }),
+    goal: service.goals.map(() => 0),
+  };
+
+  // ---- the search: breadth-first; states are numbered in the order they are found
+  const store = new StateStore();
+  const scratch = new Writer();
+  codec.encode(init, scratch);
+  store.add(scratch.buf, 0, scratch.pos, -1, 0);
+  const decode = (id: number) => { const [buf, from] = store.view(id); return codec.decode(buf, from); };
+  let transitions = 0;
+  const goalReached = service.goals.map(() => false);
+
+  /** every step lists the variables in declaration order */
+  const inDeclarationOrder = (v: Vars): Vars => {
+    const o: Vars = {};
+    for (const x of variables) if (x.name in v) o[x.name] = v[x.name];
+    for (const k of Object.keys(v)) if (!(k in o)) o[k] = v[k];
+    return o;
+  };
+  const render = (s: GState, n: number, info: Info): Step => {
+    const step: Step = {
+      step: n,
+      action: info.action,
+      ...(info.act ? { act: info.act } : {}),
+      variables: inDeclarationOrder(s.v),
+      protocol: Object.fromEntries(ports.map((p, i) => [p.name, s.mv[i]])),
+    };
+    if (info.events?.length) step.events = info.events;
+    if (info.externals?.length) step.externals = info.externals;
+    const tr: Record<string, string[]> = {};
+    ports.forEach((p, i) => {
+      if (s.ci[i].length) tr[`to the component on '${p.name}'`] = s.ci[i].map((m) => showMsg(p, m));
+      if (s.co[i].length) tr[`from the component on '${p.name}'`] = s.co[i].map((m) => showMsg(p, m));
+    });
+    if (Object.keys(tr).length) step.in_flight = tr;
+    return step;
+  };
+  /** The trace to state `id`: from the initial state, replay the successor that led to each state of the chain.
+   *  The search keeps states with their values renamed; the replay keeps the values the trace really carries, and
+   *  gives each new opaque value a name not used before in the trace. Every replayed state must encode to the
+   *  stored one. */
+  const replay = (id: number): { state: GState; steps: Step[]; fresh: TraceFresh } => {
+    const chain: number[] = [];
+    for (let k = id; k >= 0; k = store.parent[k]) chain.push(k);
+    chain.reverse();
+    let cur = cloneState(init);
+    const fresh = new TraceFresh();
+    fresh.saw(codec.present(cur));
+    const steps: Step[] = [render(cur, 0, { action: "initial state" })];
+    const w = new Writer();
+    for (let j = 1; j < chain.length; j++) {
+      const want = store.how[chain[j]];
+      const pick: { state?: GState; info?: Info } = {};
+      let k = 0;
+      const f = expand(cur, true, (state, _fault, _client, info) => { if (k++ === want) { pick.state = state; pick.info = info; } }, fresh);
+      if (f || !pick.state) throw new Error(`internal error: the counterexample cannot be replayed at step ${j}`);
+      w.pos = 0;
+      codec.encode(pick.state, w);
+      const [buf, from, to] = store.view(chain[j]);
+      if (to - from !== w.pos || buf.subarray(from, to).some((b, x) => b !== w.buf[x])) {
+        throw new Error(`internal error: the replayed state at step ${j} differs from the state found by the search`);
+      }
+      cur = pick.state;
+      fresh.saw(codec.present(cur));
+      steps.push(render(cur, j, pick.info!));
+    }
+    return { state: cur, steps, fresh };
+  };
+  /** A violation found while expanding state `id`: replay the trace to it, then expand it again to rebuild the
+   *  violating step with its text. The environment's sends never show a violation, so that expansion lists one
+   *  argument list per message. */
+  const violation = (id: number, f: Failure, states: number): CheckResult => {
+    const { state, steps, fresh } = replay(id);
+    const g = expand(state, true, () => {}, fresh, () => true);
+    if (!g || g.kind !== f.kind || g.property !== f.property) throw new Error("internal error: the replay does not reproduce the violation");
+    if (g.last) steps.push(render(g.last.state, steps.length, g.last.info));
+    return { result: "violation", kind: g.kind, detail: g.detail, property: g.property, steps, states, ...ms() };
+  };
+
+  /** When the budget is exhausted, say which variables keep growing. The search is breadth-first, so a value that grows
+   *  with depth has a larger maximum among the last states found than among the first ones. */
+  const growth = () => {
+    const total = store.count;
+    const k = Math.min(5_000, Math.floor(total / 2));
+    if (k < 10) return "";
+    const names = variables.map((x) => x.name).sort();
+    const stats = (from: number, to: number) => {
+      const m = new Map<string, { d: Set<string>; max: number }>();
+      for (let id = from; id < to; id++) {
+        const v = decode(id).v;
+        for (const name of names) {
+          const val = v[name];
+          if (!m.has(name)) m.set(name, { d: new Set(), max: -Infinity });
+          const e = m.get(name)!;
+          e.d.add(JSON.stringify(val ?? null));
+          if (typeof val === "number") e.max = Math.max(e.max, val);
+        }
+      }
+      return m;
+    };
+    const early = stats(0, k), late = stats(total - k, total);
+    const top = [...late].map(([name, e]) => [name, e.d.size] as const).sort((a, b) => b[1] - a[1]).slice(0, 3);
+    if (!top.length) return "";
+    const grows = [...late]
+      .filter(([name, e]) => Number.isFinite(e.max) && e.max > (early.get(name)?.max ?? Infinity))
+      .map(([n, e]) => `${n} (from at most ${early.get(n)!.max} in the first states to at most ${e.max} in the last ones)`);
+    return `; among the last ${k} states found, the variables with the most distinct values are ${top.map(([x, c]) => `${x} (${c})`).join(", ")}` +
+      (grows.length ? `. Grows at every level of the search: ${grows.join(", ")}; a value without a bound makes the state space infinite` : "");
+  };
+  /** The int fields whose every value the environment sends, because the component orders them or computes with them. */
+  const listed = () => (domains.listedInFull.length
+    ? `. The environment sends every value of these int fields, because the component compares them with < <= > >= or computes with + and -: ${domains.listedInFull.join(", ")}`
+    : "");
+  const report = () => {
+    if (!opts.stats) return;
+    opts.stats.states = store.count;
+    opts.stats.storeBytes = store.bytes();
+    opts.stats.payloadBytes = store.payload;
+  };
+
+  /** Each successor goes into the store as soon as it is found. Once the store holds more states than the budget,
+   *  even in the middle of the successors of one state (a message with wide int fields can have millions), the
+   *  search keeps no more states: it finishes that state, to report a violation it shows, without listing the rest
+   *  of each environment message's arguments, and ends. A violation reports the states found before the state
+   *  that shows it, so the result does not depend on where in that state the budget ran out. */
+  let id = -1, k = 0, over = false;
+  const add: Sink = (state) => {
+    if (over) return;
+    scratch.pos = 0;
+    codec.encode(state, scratch);
+    transitions++;
+    store.add(scratch.buf, 0, scratch.pos, id, k++);
+    if (store.count > maxStates) over = true;
+  };
+  const enough = () => over;
+  let qi = 0;
+  while (qi < store.count) {
+    id = qi++;
+    k = 0;
+    const s = decode(id);
+    service.goals.forEach((g, i) => { if (s.goal[i] >= g.seq.length) goalReached[i] = true; });
+    const before = store.count;
+    const f = expand(s, false, add, searchFresh, enough);
+    if (f) { report(); return violation(id, f, before); }
+    if (over) {
+      report();
+      return {
+        result: "inconclusive",
+        reason: `state budget of ${maxStates} states exhausted before the search ended; this is a resource limit, not a verdict: ` +
+          `raise it with --max-states <N> (command line) or the maxStates option (API)${growth()}${listed()}`,
+        states: store.count,
+        max_states: maxStates,
+        ...ms(),
+      };
+    }
+  }
+  report();
+
+  const missing = service.goals.filter((_, i) => !goalReached[i]);
+  if (missing.length) {
+    const g = missing[0];
+    return {
+      result: "violation",
+      kind: "unreachable_goal",
+      detail: `no trace reaches the goal '${g.name}' (reach ${g.seq.map((e) => `${e.port}${e.dir}${e.msg}`).join(", ")})`,
+      steps: [],
+      states: store.count,
+      ...ms(),
+    };
+  }
+  return {
+    result: "proved",
+    states: store.count,
+    transitions: transitions,
+    ...ms(),
+    properties: service.properties.map((p) => `${p.name}: ${describeProp(p.name)}`),
+    goals: service.goals.map((g) => g.name),
+  };
+}

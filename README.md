@@ -40,7 +40,7 @@
 | What is it for? | Components that talk to each other through messages, where the bugs hide in order, loss and retries |
 | Who writes it? | AI agents first: a small syntax, one way to write each thing, and output agents read as JSON |
 | What does it check? | Every state the component can reach. No value is sampled |
-| Can I use it today? | Not yet. VIZ is in early design, and there is nothing to install |
+| Can I use it today? | From source: the checker, `viz run`, the generator and the runtime work. Nothing is published on npm yet |
 | License | Apache-2.0 |
 
 ## The problem
@@ -166,12 +166,13 @@ VIZ 0.1 is being designed to cover:
 VIZ 0.1 is designed and under review. It lands in this order. Each step ships in the checker, `viz run`, the
 generator and the runtime together, and only if every existing verdict stays the same.
 
-1. **Foundations:** one step function shared by the checker and the interpreter, `viz run`, and a single trace format.
-2. **Running code:** the TypeScript generator, the thin runtime, an HTTP adapter and a conformance suite, for the
-   current language.
-3. **Entities and keys:** one instance per key, keyed conversations and per-key properties.
-4. **Faults:** loss on any port, reordering and deduplication, with fault budgets in the verdict.
-5. **Time:** timers, deadlines and comparisons between two instants.
+1. **Foundations** (done): one step function shared by the checker and the interpreter, `viz run`, and a single trace
+   format.
+2. **Running code** (done): the TypeScript generator, the thin runtime, an HTTP adapter and a conformance suite, for
+   the current language.
+3. **Entities and keys** (done): one instance per key, keyed conversations and per-key properties.
+4. **Faults** (done): loss on any port, reordering and deduplication, with fault budgets in the verdict.
+5. **Time** (done): timers, deadlines and comparisons between two instants.
 6. **Data:** collections and aggregates, arithmetic, calendar dates and ordered data.
 7. **Timelines:** integer offsets on an external counter, released only if their proof closes.
 8. **External checks and brokers:** pure predicates, outcome events, redelivery and dead letters.
@@ -179,8 +180,29 @@ generator and the runtime together, and only if every existing verdict stays the
 
 ## Status
 
-VIZ is in early design, and there is nothing to install yet. This repository holds only consolidated material: the
-language reference, the checker and the examples land here as each one is settled.
+**Preview, 0.x.** The language and the JSON output may still change between 0.x releases. Steps 1 to 5 of the
+roadmap are built; nothing is published on npm yet. Known limits are in [docs/limitations.md](docs/limitations.md).
+
+## Build from source
+
+It needs Node.js 20 or later; the checker has no runtime dependencies.
+
+```
+npm install                 # at the repository root (npm workspaces)
+npm run build               # compiles packages/vizlang/src to packages/vizlang/dist
+node packages/vizlang/dist/cli.js check examples/payment/service.viz examples/payment/component.viz
+npm run check               # every test: unit, differential, examples, replay, conformance
+```
+
+## Documentation
+
+- [Getting started](docs/guide/getting-started.md)
+- [Language reference](docs/spec.md)
+- [Known limitations](docs/limitations.md)
+- [Design of 0.1](docs/design/0.1-language.md), with the exactness argument for comparing instants
+  ([docs/design/at14-proof.md](docs/design/at14-proof.md))
+- [VS Code extension](editors/vscode/README.md) (highlighting and checking of `.viz` files)
+- [Guide for coding agents](AGENTS.md)
 
 ## Contributing and security
 

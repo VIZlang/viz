@@ -1,0 +1,56 @@
+name: Release
+
+# Manual only: a maintainer starts it from the Actions tab. It never runs on push.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to publish (must equal packages/vizlang/package.json)"
+        required: true
+        type: string
+      dry-run:
+        description: "Build and pack, but do not publish"
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  id-token: write # npm provenance
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: npm
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - name: Check the version
+        env:
+          WANTED: ${{ inputs.version }}
+        run: |
+          actual=$(node -p "require('./packages/vizlang/package.json').version")
+          if [ "$actual" != "$WANTED" ]; then
+            echo "packages/vizlang/package.json has version $actual, not $WANTED"
+            exit 1
+          fi
+      - name: Install
+        run: npm install --no-audit --no-fund
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Build
+        run: npm run build
+      - name: Unit tests
+        run: npm test
+      - name: Examples
+        run: npm run test:examples
+      - name: Pack (dry run)
+        run: npm pack --dry-run --workspace vizlang
+      - name: Publish
+        if: ${{ !inputs.dry-run }}
+        run: npm publish --workspace vizlang --provenance --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
