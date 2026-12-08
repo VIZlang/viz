@@ -1,41 +1,79 @@
-<h1 align="center">VIZ</h1>
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="visual-identity/lockups/svg/viz-lockup-horizontal-transparent-paper.svg">
+    <img src="visual-identity/lockups/svg/viz-lockup-horizontal-transparent-ink.svg" alt="VIZ" width="300">
+  </picture>
+</h1>
 
-VIZ is a low-code language for AI agents, built on finite-state systems. Agents write components in
-VIZ, and `viz check` proves them correct or returns the exact steps that break them.
+<p align="center">
+  <img src="https://img.shields.io/badge/status-in%20design-0B1426?style=flat-square" alt="Status: in design">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-0B1426?style=flat-square" alt="License: Apache-2.0"></a>
+</p>
+
+**VIZ is a low-code language for AI agents, built on finite-state systems. Agents write components in VIZ, and
+`viz check` proves them correct or returns the exact steps that break them.**
+
+## Three answers
+
+<table>
+  <tr>
+    <td width="72"><picture><source media="(prefers-color-scheme: dark)" srcset="visual-identity/icon/svg/viz-icon-proved-transparent-paper.svg"><img src="visual-identity/icon/svg/viz-icon-proved-transparent-ink.svg" alt="The owl Viz with both eyes open" width="64"></picture></td>
+    <td><b>proved.</b> Every reachable state was checked, against any environment that follows the contracts and
+    sends any value. A proof is never false.</td>
+  </tr>
+  <tr>
+    <td width="72"><picture><source media="(prefers-color-scheme: dark)" srcset="visual-identity/icon/svg/viz-icon-violation-transparent-paper.svg"><img src="visual-identity/icon/svg/viz-icon-violation-transparent-ink.svg" alt="The owl Viz with one eye closed" width="64"></picture></td>
+    <td><b>violation.</b> A counterexample: the exact steps that lead to the broken rule. A counterexample is never
+    spurious, and the agent reads it, fixes the component and checks again.</td>
+  </tr>
+  <tr>
+    <td width="72"></td>
+    <td><b>inconclusive.</b> The check ran out of resources before it finished. It is not a verdict on the
+    component.</td>
+  </tr>
+</table>
+
+## What is VIZ?
+
+| Question | Answer |
+|---|---|
+| What is it for? | Components that talk to each other through messages, where the bugs hide in order, loss and retries |
+| Who writes it? | AI agents first: a small syntax, one way to write each thing, and output agents read as JSON |
+| What does it check? | Every state the component can reach. No value is sampled |
+| Can I use it today? | Not yet. VIZ is in early design, and there is nothing to install |
+| License | Apache-2.0 |
 
 ## The problem
 
-Agents write code faster than anyone can review it. Tests only sample a few runs, and the bugs that
-matter in components that talk to each other (a message in the wrong order, a lost reply, a retry
-that charges twice) hide in the runs nobody sampled. Code that passes its tests can still be wrong,
-and nothing tells the agent where.
+Agents write code faster than anyone can review it. Tests only sample a few runs, and the bugs that matter in
+components that talk to each other (a message in the wrong order, a lost reply, a retry that charges twice) hide in
+the runs nobody sampled. Code that passes its tests can still be wrong, and nothing tells the agent where.
 
 ## How VIZ solves it
 
 VIZ makes correctness something a machine decides, not something a reviewer hopes for.
 
-1. **Declare the service.** A service file states the contracts a component talks through (messages,
-   queues and the protocol of each port), the properties it must keep, the goals it must be able to
-   reach and the network faults it must survive.
-2. **Write the component.** A component file fills the service: state variables and one handler per
-   incoming message.
-3. **Check it.** `viz check` explores every state the component can reach, against any environment
-   that follows the contracts and sends any value. No value is sampled.
-4. **Fix it.** The answer is a proof, a counterexample with the exact steps that lead to the
-   violation, or `inconclusive` when the check runs out of resources. A proof is never false and a
-   counterexample is never spurious. The agent reads the answer, fixes the component and checks again.
+1. **Declare the service.** A service file states the contracts a component talks through (messages, queues and the
+   protocol of each port), the properties it must keep, the goals it must be able to reach and the network faults it
+   must survive.
+2. **Write the component.** A component file fills the service: state variables and one handler per incoming message.
+3. **Check it.** `viz check` explores every state the component can reach, against any environment that follows the
+   contracts and sends any value.
+4. **Fix it.** The answer is one of the three above. The agent reads it, fixes the component and checks again.
 
 ## Why VIZ?
 
 - **Made for agents:** a small syntax, one way to write each thing, and output agents read as JSON.
-- **Finite by design:** every state space is finite or reduces exactly to a finite one. Ranges and
-  capacities are declared, keys are covered by a cutoff theorem, and time by clock zones.
-- **Proofs, not tests:** `viz check` covers every reachable state. When a rule breaks, it returns a
-  counterexample: the steps that lead there, ready for the agent to fix.
-- **Contracts first:** messages, protocols, properties, goals and network faults are declared up front,
-  and every component is checked against them.
+- **Finite by design:** every state space is finite or reduces exactly to a finite one. Ranges and capacities are
+  declared, keys are covered by a cutoff theorem, and time by clock zones.
+- **Proofs, not tests:** `viz check` covers every reachable state. When a rule breaks, it returns a counterexample:
+  the steps that lead there, ready for the agent to fix.
+- **Contracts first:** messages, protocols, properties, goals and network faults are declared up front, and every
+  component is checked against them.
 
 ## A first look
+
+A payment service: the component answers a client's `Authorize` after asking an acquirer.
 
 ```viz
 type Amount = int[1..500]
@@ -51,6 +89,65 @@ contract Payment {
     Pending ! Declined   -> Idle
   }
 }
+
+contract Acquirer {
+  message Request(amount: Amount)
+  message Approved
+  message Rejected
+  protocol {
+    initial Ready
+    Ready ? Request  -> Busy
+    Busy  ! Approved -> Ready
+    Busy  ! Rejected -> Ready
+  }
+}
+
+service Payments {
+  provides cli: Payment
+  requires acq: Acquirer
+  property approved_first: acq?Approved precedes each cli!Authorized
+  property same_amount:    cli?Authorize(a) precedes each acq!Request(a)
+  goal authorize: reach cli!Authorized
+  goal decline:   reach cli!Declined
+  faults { loss 1, dup 1 }
+}
+
+component PaymentImpl for Payments {
+  on cli?Authorize(amount) { send acq!Request(amount) }
+  on acq?Approved          { send cli!Authorized }
+  on acq?Rejected          { send cli!Declined }
+}
+```
+
+Proved in 537 states:
+
+```jsonc
+{
+  "result": "proved",
+  "states": 537,
+  "transitions": 1276,
+  "properties": [
+    "approved_first: acq?Approved precedes each cli!Authorized",
+    "same_amount: cli?Authorize(a) precedes each acq!Request(a)"
+  ],
+  "goals": ["authorize", "decline"],
+  "faults": [ /* abridged: the loss and duplication budgets the proof covers */ ]
+}
+```
+
+Let small amounts skip the acquirer, `if amount <= 2 { send cli!Authorized }`, and the answer is a counterexample
+in three steps: the initial state, the client sends `Authorize(amount=1)`, and the component answers `Authorized`
+without asking the acquirer.
+
+```jsonc
+{
+  "result": "violation",
+  "kind": "property",
+  "property": "approved_first",
+  "detail": "property 'approved_first' (acq?Approved precedes each cli!Authorized) was violated: there was no acq?Approved since the previous Authorized",
+  "steps": [ /* abridged: 3 steps */ ],
+  "states": 501
+}
 ```
 
 ## What VIZ will describe
@@ -62,18 +159,16 @@ VIZ 0.1 is being designed to cover:
 - **Time:** timers, deadlines and calendar dates.
 - **External checks:** parsing, cryptography and permissions, as pure predicates.
 - **Faults and brokers:** loss, reordering, duplication and redelivery.
-- **Running code:** `viz run`, a TypeScript generator and a thin runtime that enforces every declared
-  bound.
+- **Running code:** `viz run`, a TypeScript generator and a thin runtime that enforces every declared bound.
 
 ## Roadmap
 
-VIZ 0.1 is designed and under review. It lands in this order. Each step ships in the checker, `viz run`,
-the generator and the runtime together, and only if every existing verdict stays the same.
+VIZ 0.1 is designed and under review. It lands in this order. Each step ships in the checker, `viz run`, the
+generator and the runtime together, and only if every existing verdict stays the same.
 
-1. **Foundations:** one step function shared by the checker and the interpreter, `viz run`, and a
-   single trace format.
-2. **Running code:** the TypeScript generator, the thin runtime, an HTTP adapter and a conformance
-   suite, for the current language.
+1. **Foundations:** one step function shared by the checker and the interpreter, `viz run`, and a single trace format.
+2. **Running code:** the TypeScript generator, the thin runtime, an HTTP adapter and a conformance suite, for the
+   current language.
 3. **Entities and keys:** one instance per key, keyed conversations and per-key properties.
 4. **Faults:** loss on any port, reordering and deduplication, with fault budgets in the verdict.
 5. **Time:** timers, deadlines and comparisons between two instants.
@@ -84,14 +179,18 @@ the generator and the runtime together, and only if every existing verdict stays
 
 ## Status
 
-VIZ is in early design, and there is nothing to install yet. This repository holds only consolidated
-material: the language reference, the checker and the examples land here as each one is settled.
+VIZ is in early design, and there is nothing to install yet. This repository holds only consolidated material: the
+language reference, the checker and the examples land here as each one is settled.
 
-## Contributing
+## Contributing and security
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Report security issues privately, as described in
-[SECURITY.md](SECURITY.md).
+- [Contributing](CONTRIBUTING.md): how to propose a change.
+- [Security](SECURITY.md): report vulnerabilities privately, never in a public issue.
+- [Code of conduct](CODE_OF_CONDUCT.md).
+- [Brand](visual-identity/README.md): the owl Viz, its colors and the rules for the logo.
 
 ## License
 
 VIZ is licensed under the [Apache License 2.0](LICENSE).
+
+<p align="center"><sub><b>the check that sees</b></sub></p>
