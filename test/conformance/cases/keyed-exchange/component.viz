@@ -1,0 +1,6 @@
+component PayImpl for Payments per a: Acct {
+  var amount: int[1..2]
+  on cli?Charge(x) { amount = x  send risk!Ask(x) }
+  on risk?Yes { send cli!Ok }
+  on risk?No { send cli!Fail }
+}

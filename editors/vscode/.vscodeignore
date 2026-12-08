@@ -1,0 +1,7 @@
+*.vsix
+.DS_Store
+.gitignore
+test/**
+scripts/**
+tsconfig.checker.json
+node_modules/**

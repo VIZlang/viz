@@ -1,0 +1,76 @@
+// Region-graph differential for time (F5): on random timed programs with constants up to 3 ms (generate-timed.ts),
+// the checker (zones, src/check/keyed.ts and timed.ts) and the region-graph reference (regions.ts) must give the
+// same verdict: the result, and for a violation its kind and property. The reference finds every violation of its
+// first failing level, and the checker's must be among them; the two searches meet violations in different orders
+// (the reference passes time one region at a time), so when it is not, the reference runs again looking for the
+// checker's violation alone (any other is a dead end), and must find it. The checker's counterexamples are replayed by `viz run` inside the
+// checker itself, and a counterexample it cannot replay is an internal error, so every violation here was replayed.
+//
+//   tsx packages/vizlang/test/differential/run-timed.ts [--count N] [--from SEED] [--verbose]
+import { check } from "../../src/check/oracle.js";
+import { generateTimed } from "./generate-timed.js";
+import { referenceTimed } from "./regions.js";
+import { canon } from "./reference.js";
+
+const args = process.argv.slice(2);
+const opt = (name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
+const count = Number(opt("--count") ?? 200);
+const from = Number(opt("--from") ?? 1);
+const verbose = args.includes("--verbose");
+const BUDGET = 100_000;
+
+const tally = new Map<string, number>();
+const bump = (k: string) => tally.set(k, (tally.get(k) ?? 0) + 1);
+let disagreements = 0;
+const t0 = Date.now();
+for (let seed = from; seed < from + count; seed++) {
+  const g = generateTimed(seed);
+  const fail = (why: string) => {
+    disagreements++;
+    console.log(`DISAGREE seed ${seed}: ${why}`);
+    if (verbose) console.log(`--- service\n${g.service}--- component\n${g.component}`);
+  };
+  let main: ReturnType<typeof check>;
+  const mine = new Set<string>();
+  try { main = check(g.service, g.component, { maxStates: BUDGET, discrete: mine }); } catch (e) { fail(`the checker fails: ${(e as Error).message}`); continue; }
+  if (main.result === "error") { fail(`does not typecheck: ${JSON.stringify(main.errors)}`); continue; }
+  if (main.result === "inconclusive") { bump("skipped: checker budget exhausted"); continue; }
+  const theirs = new Set<string>();
+  const ref = referenceTimed(g.service, g.component, { maxStates: BUDGET, discrete: theirs });
+  if (ref.result === "inconclusive") { bump("skipped: reference budget exhausted"); continue; }
+  if (ref.result === "error") { fail(`the reference fails: ${ref.message}`); continue; }
+  let ok: boolean;
+  if (main.result === "proved") {
+    ok = ref.result === "proved";
+    // the reachable discrete states must be the same (AT14): the checker's, in the reference's form
+    const a = new Set([...mine].map((k) => canon(JSON.parse(k)))), b = theirs;
+    const only = [...a].filter((x) => !b.has(x)), missing = [...b].filter((x) => !a.has(x));
+    if (ok && (only.length || missing.length)) { fail(`the discrete states differ: ${only.length} only in the checker, ${missing.length} only in the reference${verbose ? `
+  checker: ${only[0] ?? ""}
+  reference: ${missing[0] ?? ""}` : ""}`); continue; }
+    if (ok) bump("same reachable discrete states");
+  }
+  else if (main.kind === "unreachable_goal") ok = ref.result === "unreachable_goal";
+  else {
+    ok = ref.result === "violation" && ref.failures.some((f) => f.kind === main.kind && (f.property ?? undefined) === (main.property ?? undefined));
+    if (!ok && ref.result === "violation") {
+      // the two searches meet violations in a different order (the reference passes time one region at a time): the
+      // reference looking for the checker's violation alone must find it
+      const r2 = referenceTimed(g.service, g.component, { maxStates: BUDGET, target: { kind: main.kind, ...(main.property !== undefined ? { property: main.property } : {}) } });
+      ok = r2.result === "violation";
+      if (ok) bump("agree: the checker's violation, looked for alone");
+    }
+  }
+  const verdict = main.result === "proved" ? "proved" : `${main.kind}${main.property ? "/" + main.property : ""}`;
+  if (!ok) { fail(`checker ${verdict}; reference ${JSON.stringify(ref)}`); continue; }
+  bump(`agree: ${main.result === "proved" ? "proved" : `violation/${main.kind}`}`);
+}
+console.log(`timed differential test: ${count} random programs (seeds ${from}..${from + count - 1}) in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+for (const [k, v] of [...tally].sort()) console.log(`  ${k}: ${v}`);
+const skipped = [...tally].filter(([k]) => k.startsWith("skipped")).reduce((a, [, v]) => a + v, 0);
+const proved = tally.get("agree: proved") ?? 0;
+const violated = [...tally].filter(([k]) => k.startsWith("agree: violation")).reduce((a, [, v]) => a + v, 0);
+if (disagreements) { console.log(`timed differential test FAILED: ${disagreements} disagreement(s)`); process.exit(1); }
+if (skipped > count / 5) { console.log(`timed differential test FAILED: too many skipped (${skipped})`); process.exit(1); }
+if (proved < count / 10 || violated < count / 10) { console.log(`timed differential test FAILED: too few proofs (${proved}) or violations (${violated})`); process.exit(1); }
+console.log("timed differential test PASSED: the zone checker and the region-graph reference agree on every program");

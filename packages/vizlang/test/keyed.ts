@@ -1,0 +1,254 @@
+// Self-test of the 0.1 forms of F1 and F2 (docs/design/0.1-language.md): keys, `per`, `new`, `max`, `key exchange`,
+// `dedup`, `~Refused`, `for each` and `first`. The acceptance tests of step 4 (AT1 parts 1 and 2, AT6; AT4 is the
+// differential test, differential/run-keyed.ts), the runtime outcomes the step function adds (refused, replayed, a
+// stale copy discarded), and what the typechecker rejects.
+import { check, runComponent as runAny } from "../src/check/oracle.js";
+import type { Step } from "../src/check/explore.js";
+
+/** `viz run` on a trace: the steps it printed, and the result (an error has a message) */
+type Run = { result: string; message?: string; steps: Step[] };
+const runComponent = (service: string, component: string, opts: { trace: unknown }) => {
+  const r = runAny(service, component, opts as never) as { result: string; message?: string; errors?: { message: string }[]; steps?: Step[] };
+  return { result: r.result, message: r.message ?? r.errors?.map((e) => e.message).join("; "), steps: r.steps ?? [] } as Run;
+};
+
+type R = ReturnType<typeof check>;
+let failures = 0, passes = 0;
+const line = (ok: boolean, msg: string) => {
+  if (ok) passes++; else failures++;
+  console.log(`${ok ? "  ok  " : "  FAIL"} ${msg}`);
+};
+const show = (r: R) =>
+  `${r.result}${"kind" in r && r.kind ? "/" + r.kind : ""}${"property" in r && r.property ? "/" + r.property : ""}${"states" in r ? ", " + r.states + " states" : ""}`;
+const actions = (r: R) => (r.result === "violation" ? r.steps.map((s) => s.action) : []);
+
+// ---- a `per` component: one instance per order; each order takes a lease from a lender under a fresh key
+const orders = (props: string, cycle = true) => `
+type Order = opaque
+type V = opaque
+contract Shop {
+  key order: Order
+  message Open(v: V)
+  message Done
+  message Err
+  protocol { initial Idle  Idle ? Open -> Busy  Busy ! Done -> ${cycle ? "Idle" : "End"}  Busy ! Err -> End }
+}
+contract Lend {
+  key lease: Order
+  message Ask(w: V)
+  message Ans
+  protocol { initial Idle  Idle ? Ask -> Wait  Wait ! Ans -> Fin }
+}
+service Orders {
+  provides cli: Shop
+  requires up: Lend max 1
+${props}
+}
+`;
+const orderImpl = (onOpen: string, vars = "") => `
+component OrderImpl for Orders per order: Order {
+  var lease: Order
+  var first: V
+  var n: int[0..2]
+${vars}
+  on cli?Open(v) {
+${onOpen}
+  }
+  on up[x]?Ans { if x == lease { send cli!Done } else { send cli!Err } }
+}
+`;
+const fresh = "    lease = new\n    send up[lease]!Ask(v)";
+
+console.log("[AT1, part 1: fresh keys forever]");
+{
+  // every order opens a lease with a key never seen before, again and again: the values are renamed, so the
+  // checker's states stay few, and the verdict does not depend on a bound on keys
+  const r = check(orders("  property answered: after cli?Open respond cli!Done or cli!Err\n  property ok: never cli!Err"), orderImpl(fresh));
+  line(r.result === "proved" && r.states < 200, `a component that takes a fresh lease for every order, forever, proves (${show(r)})`);
+  const r2 = check(orders("  property ok: never cli!Err", false), orderImpl(fresh));
+  line(r2.result === "proved" && r.result === "proved" && r2.states <= r.states, `the one-order variant proves too, with no more states (${show(r2)})`);
+}
+
+console.log("[AT1, part 2: a per-instance bug, found with one key]");
+{
+  // the bug shows only in an instance's second order: the checker finds it in one instance, whose key is #1
+  const buggy = orderImpl("    if n == 1 { send cli!Err } else {\n      lease = new\n      send up[lease]!Ask(v)\n    }\n    if n < 2 { n = n + 1 }");
+  const r = check(orders("  property ok: never cli!Err"), buggy);
+  line(r.result === "violation" && r.property === "ok", `the bug of the second order in an instance is found (${show(r)})`);
+  const keys = new Set(actions(r).join(" ").match(/#\d+/g) ?? []);
+  line(r.result === "violation" && r.steps.every((s) => !/cli\[/.test(JSON.stringify(s))), "the counterexample runs in one instance: the instance's port shows as 'cli', never 'cli[key]'");
+  line(r.result === "violation" && JSON.stringify(runComponent(orders("  property ok: never cli!Err"), buggy, { trace: r.steps }).steps) === JSON.stringify(r.steps),
+    `viz run replays it step for step (values seen: ${[...keys].join(", ")})`);
+}
+
+console.log("[AT6: first]");
+{
+  const prop = "  property same: first cli?Open(v) precedes each up!Ask(v)";
+  const keepFirst = "    if n == 0 { first = v }\n    if n < 2 { n = n + 1 }\n    lease = new\n    send up[lease]!Ask(first)";
+  const r = check(orders(prop), orderImpl(keepFirst));
+  line(r.result === "proved", `a component that asks with the first order's value, kept, proves 'first … precedes each' (${show(r)})`);
+  const r2 = check(orders(prop), orderImpl(fresh));
+  line(r2.result === "violation" && r2.property === "same", `one that asks with a later order's different value is caught (${show(r2)})`);
+  const opens = actions(r2).filter((a) => /sends Open/.test(a));
+  line(opens.length >= 2 && new Set(opens).size >= 2, `the counterexample has two orders with different values (${opens.join(" / ")})`);
+  const r3 = check(orders("  property same: cli?Open(v) precedes each up!Ask(v)"), orderImpl(keepFirst));
+  line(r3.result === "violation" && r3.property === "same", `without 'first', each Open re-arms the monitor, and the kept first value is caught (${show(r3)})`);
+}
+
+// ---- a component without `per`: clients choose the keys, at most `max` conversations at once
+const gateway = (props: string, beMax = 2, cliMax = 2) => `
+type K = opaque
+contract Req {
+  key id: K
+  message Open(n: int[0..1])
+  message Done
+  protocol { initial Idle  Idle ? Open -> Busy  Busy ! Done -> End }
+}
+contract Back {
+  key r: K
+  message Ask(n: int[0..1])
+  message Ans
+  protocol { initial Idle  Idle ? Ask -> Wait  Wait ! Ans -> Fin }
+}
+service Gateway {
+  provides cli: Req max ${cliMax}
+  requires be: Back max ${beMax}
+${props}
+}
+`;
+const gatewayImpl = (ask = "send be[c]!Ask(n)") => `
+component GatewayImpl for Gateway {
+  on cli[c]?Open(n) { ${ask} }
+  on be[x]?Ans { send cli[x]!Done }
+}
+`;
+
+console.log("[for each]");
+{
+  const r = check(gateway("  property answered: for each k: after cli[k]?Open respond cli[k]!Done"), gatewayImpl());
+  line(r.result === "proved", `'for each k: after cli[k]?Open respond cli[k]!Done': every conversation is answered, over keys chosen forever (${show(r)})`);
+  const r2 = check(gateway("  property same: for each k: cli[k]?Open(n) precedes each be[k]!Ask(n)"), gatewayImpl());
+  line(r2.result === "proved", `'for each' with a bound value: each conversation's value goes to its own backend conversation (${show(r2)})`);
+  const r3 = check(gateway("  property same: for each k: cli[k]?Open(n) precedes each be[k]!Ask(n)"), gatewayImpl("send be[c]!Ask(1)"));
+  line(r3.result === "violation" && r3.property === "same", `a backend Ask with another value is caught in its conversation (${show(r3)})`);
+  const r4 = check(gateway("  property one: for each k: at_most 1 cli[k]!Done"), gatewayImpl());
+  const reopen = actions(r4);
+  line(r4.result === "violation" && reopen.filter((a) => /sends Open/.test(a)).length >= 2 && new Set(reopen.filter((a) => /sends Open/.test(a)).map((a) => a.match(/cli\[#\d+\]/)![0])).size === 1,
+    `a key may open a new conversation once its last one closed: 'for each k: at_most 1' counts both (${show(r4)})`);
+  const r5 = check(gateway("  property same: for each k: first cli[k]?Open(n) precedes each be[k]!Ask(n)"), gatewayImpl());
+  line(r5.result === "violation" && r5.property === "same", `and 'first' keeps the first conversation's value of that key (${show(r5)})`);
+}
+
+console.log("[max: refusal and too many conversations]");
+{
+  const r = check(gateway("  property calm: never cli~Refused"), gatewayImpl());
+  line(r.result === "violation" && r.property === "calm" && actions(r).some((a) => /^runtime refuses cli\[#\d+\]\?Open/.test(a)),
+    `an opening beyond the client port's max is refused by the runtime, and 'cli~Refused' sees it (${show(r)})`);
+  const r2 = check(gateway("", 1), gatewayImpl());
+  line(r2.result === "violation" && r2.kind === "too_many_conversations", `a component that opens more backend conversations than their max is caught (${show(r2)})`);
+  const r3 = check(gateway("", 2), gatewayImpl());
+  line(r3.result === "proved", `with the backend's max equal to the client's, it proves (${show(r3)})`);
+}
+
+console.log("[dedup and stale copies]");
+{
+  const svc = (dedup: string, prop = "property once: at_most 1 risk!Ask") => `
+type A = opaque
+contract Pay {
+  key a: A
+  message Charge
+  message Ok
+  protocol { initial Idle  Idle ? Charge -> Busy  Busy ! Ok -> End }
+}
+contract Check {
+  key exchange
+  message Ask
+  message Yes
+  protocol { initial Idle  Idle ? Ask -> Wait  Wait ! Yes -> Done }
+}
+service Payments {
+  provides cli: Pay ${dedup}
+  requires risk: Check
+  ${prop}
+  faults { loss 0, dup 1 }
+}
+`;
+  const comp = `
+component PayImpl for Payments per a: A {
+  on cli?Charge { send risk!Ask }
+  on risk?Yes { send cli!Ok }
+}
+`;
+  // one Charge per order (its protocol ends), and a copy of it on the network
+  const r = check(svc(""), comp);
+  const faulty = (x: R) => actions(x).some((a) => /^FAULT/.test(a));
+  line(r.result === "violation" && r.property === "once" && faulty(r),
+    `without 'dedup', a copy of Charge reaches the component and it asks again (${show(r)}: ${actions(r).filter((a) => /^FAULT/.test(a)).join("")})`);
+  const r2 = check(svc("dedup"), comp);
+  line(r2.result === "violation" && r2.property === "once" && !faulty(r2) && actions(r2).filter((a) => /sends Charge/.test(a)).length === 2,
+    `with 'dedup', no copy does: the shortest way to ask twice is a second Charge, once the first order ended (${show(r2)})`);
+  const steps = [
+    { type: "env_send", port: "cli", msg: "Charge", values: [] },
+    { type: "dup", port: "cli", queue: "to_component", index: 0 },
+    { type: "deliver", port: "cli" },
+    { type: "env_receive", port: "risk" },
+    { type: "env_send", port: "risk", msg: "Yes", values: [] },
+    { type: "dup", port: "risk", queue: "to_component", index: 0 },
+    { type: "deliver", port: "risk" },
+    { type: "deliver", port: "risk" },
+    { type: "deliver", port: "cli" },
+  ].map((act) => ({ act }));
+  const run = runComponent(svc("dedup").replace("dup 1", "dup 2"), comp, { trace: steps as never });
+  const said = run.result === "error" ? [run.message] : run.steps.map((st) => st.action);
+  line(said[8] === "runtime discards the copy of risk?Yes", `a copy of the exchange's reply is discarded, not taken as an answer (${said[8]})`);
+  // the record holds the replies of the copy's own handler: here none (Ok came from the handler of risk?Yes)
+  line(/^runtime answers the copy of cli\?Charge with the replies it recorded/.test(said[9] ?? "") && run.result !== "error" && JSON.stringify(run.steps[9].in_flight) === JSON.stringify({ "from the component on 'cli'": ["Ok"] }),
+    `the copy of Charge runs no handler, and its handler sent no reply on 'cli': nothing more is sent (${said[9]})`);
+  const direct = comp.replace("on cli?Charge { send risk!Ask }", "on cli?Charge { send cli!Ok }").replace("on risk?Yes { send cli!Ok }", "on risk?Yes { }");
+  const run2 = runComponent(svc("dedup"), direct, { trace: steps.slice(0, 3).concat([{ act: { type: "deliver", port: "cli" } }]) as never });
+  line(run2.result !== "error" && /^runtime answers the copy/.test(run2.steps[4]?.action ?? "") && JSON.stringify(run2.steps[4].in_flight) === JSON.stringify({ "from the component on 'cli'": ["Ok", "Ok"] }),
+    `a handler that replies at once: the copy is answered with a copy of that reply (${run2.result === "error" ? run2.message : JSON.stringify(run2.steps[4]?.in_flight)})`);
+}
+
+console.log("[what the typechecker rejects]");
+{
+  const base = (contractKey: string, port: string, extra = "") => `
+type K = opaque
+contract C {
+${contractKey}
+  message M
+  message R
+  protocol { initial S  S ? M -> T  T ! R -> S }
+}
+service Svc {
+${port}
+${extra}
+}
+`;
+  const comp = (head: string, body: string) => `
+component Impl for Svc${head} {
+${body}
+}
+`;
+  const cases: [string, string, string, string][] = [
+    ["a key of a non-opaque type", base("  key id: int[0..2]", "  provides p: C max 1"), comp("", ""), "must be an opaque type"],
+    ["a keyed port without max", base("  key id: K", "  provides p: C"), comp("", "  on p[k]?M { send p[k]!R }"), "write after the contract 'max N'"],
+    ["max on an unkeyed port", base("", "  provides p: C max 1"), comp("", ""), "max"],
+    ["dedup on a requires port", base("  key id: K", "  requires p: C max 1 dedup"), comp("", ""), "'dedup' applies to a 'provides' port"],
+    ["an event '~' other than Refused", base("  key id: K", "  provides p: C max 1", "  property x: never p~Gone"), comp("", ""), "the one '~' event"],
+    ["'~Refused' on a port without max", base("  key exchange", "  provides p: C", "  property x: never p~Refused"), comp("", ""), "needs 'max'"],
+    ["a key in a property without 'for each'", base("  key id: K", "  provides p: C max 1", "  property x: at_most 1 p[k]!R"), comp("", ""), "needs 'for each k:'"],
+    ["a keyed send without its key", base("  key id: K", "  provides p: C max 1"), comp("", "  on p[k]?M { send p!R }"), "write 'send p[key]!R'"],
+    ["a key on an exchange port", base("  key exchange", "  provides p: C"), comp("", "  on p[k]?M { send p!R }"), "is hidden ('key exchange')"],
+    ["comparing with new", base("  key id: K", "  provides p: C max 1"), comp("", "  var v: K\n  on p[k]?M { if v == new { } send p[k]!R }"), "assign it to a variable first"],
+    ["a per type that is not opaque", base("  key id: K", "  provides p: C"), comp(" per id: int[0..1]", ""), "must be an opaque type"],
+  ];
+  for (const [what, s, c, frag] of cases) {
+    const r = check(s, c);
+    const msg = r.result === "error" ? r.errors.map((e) => e.message).join(" | ") : r.result;
+    line(r.result === "error" && msg.includes(frag), `rejected: ${what} (${msg.slice(0, 110)})`);
+  }
+}
+
+console.log(failures ? `\n${failures} FAILED, ${passes} passed` : `\nall ${passes} checks passed`);
+process.exit(failures ? 1 : 0);

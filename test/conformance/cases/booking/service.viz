@@ -1,0 +1,14 @@
+// Two stored instants compared (D2): a slot must start at least the lead after now and must not overlap the slot
+// already booked.
+contract Desk {
+  message Book(start: time[0ms..8ms])
+  message Ok
+  message No
+  queue 1
+  protocol { initial I  I ? Book -> W  W ! Ok -> I  W ! No -> I }
+}
+service Booking {
+  provides cli: Desk
+  time { timer lag 0ms }
+  property answered: after cli?Book respond cli!Ok or cli!No within 0ms
+}

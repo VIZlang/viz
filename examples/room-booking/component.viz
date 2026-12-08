@@ -1,0 +1,18 @@
+// Deliberately wrong: answers Full without asking the calendar, which violates no_room_first.
+// The checker returns the counterexample; component-fixed.viz is the correction.
+component RoomImpl for Rooms {
+  var key: Key
+  var pending: bool = false
+  on cli?Request(p) {
+    if large_room(p) or p <= 4 {
+      pending = true
+      send cal!Hold(p)
+    } else {
+      send cli!Full              // violates no_room_first: Full without a NoRoom before it
+    }
+  }
+  on cal?Held(k)  { key = k  pending = false  send cli!Confirmed(k) }
+  on cal?NoRoom   { pending = false  send cli!Full }
+  on cli?Withdraw { send cal!Drop(key) }
+  on cal?Dropped  { key = none  send cli!Released }
+}

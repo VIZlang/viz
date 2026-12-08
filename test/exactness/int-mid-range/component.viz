@@ -1,0 +1,5 @@
+component Impl for S {
+  on cli?Req(v) {
+    if v == 250 { send cli!Error } else { send cli!Ok }
+  }
+}
