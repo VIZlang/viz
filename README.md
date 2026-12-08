@@ -27,7 +27,7 @@
     spurious, and the agent reads it, fixes the component and checks again.</td>
   </tr>
   <tr>
-    <td width="72"></td>
+    <td width="72"><picture><source media="(prefers-color-scheme: dark)" srcset="visual-identity/icon/svg/viz-icon-inconclusive-transparent-paper.svg"><img src="visual-identity/icon/svg/viz-icon-inconclusive-transparent-ink.svg" alt="The owl Viz with one eye half closed" width="64"></picture></td>
     <td><b>inconclusive.</b> The check ran out of resources before it finished. It is not a verdict on the
     component.</td>
   </tr>
