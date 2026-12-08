@@ -12,7 +12,8 @@ down and up, like a transition in a state machine.
 sees in the dark, a metaphor for exploring every state, including the ones nobody tested.
 
 **Mascot states.** Eyes open for `proved`; one eye closed, pointing at the step of the counterexample, for
-`violation`. The mascot becomes part of the checker's output.
+`violation`; one eye half closed, with no color, for `inconclusive`, when the check runs out of budget without a
+verdict. The mascot becomes part of the checker's output.
 
 ## Palette and type
 
