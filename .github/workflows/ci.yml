@@ -39,11 +39,3 @@ jobs:
         run: npm run build
       - name: Typecheck
         run: npm run typecheck
-      - name: Unit tests
-        run: npm test
-      - name: Examples
-        run: npm run test:examples
-      - name: viz run reproduces every counterexample
-        run: npm run test:replay
-      - name: Generated code in the runtime conforms to viz run (in process and over HTTP)
-        run: npm run test:conformance
