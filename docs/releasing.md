@@ -63,14 +63,15 @@ before it publishes anything.
    `npm stage approve <stage-id>`). Now it is public, under the dist-tag `latest`, or `next` for a pre-release.
 5. Run the workflow again with only **Push the image to Docker Hub** ticked, and approve the `dockerhub`
    deployment. The job looks up the commit npm recorded for `vizlang@X.Y.Z` (`gitHead`), builds the image from that
-   commit for `linux/amd64` and `linux/arm64`, pushes the tags `X.Y.Z`, `X.Y` and, unless the version has a
-   pre-release part, `latest`, then smoke-tests the pushed image on both platforms. If the push or the test fails,
+   commit for `linux/amd64` and `linux/arm64`, pushes the tag `X.Y.Z` and, unless the version has a pre-release
+   part, `X.Y` and `latest`, then smoke-tests the pushed image on both platforms. If the push or the test fails,
    fix the cause and run this step again: it always builds from the npm release's commit.
-6. Check what was published:
+6. Check what was published, with the full version (`latest` stays on the last stable version during a
+   pre-release):
 
    ```sh
-   npm view vizlang version
-   docker run --rm vizlang/viz --version
+   npm view vizlang@X.Y.Z version
+   docker run --rm vizlang/viz:X.Y.Z --version
    ```
 
 7. Tag the commit `vX.Y.Z` and publish a GitHub release with the changelog entry.
