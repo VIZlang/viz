@@ -94,9 +94,15 @@ jobs:
         run: npm ci --no-audit --no-fund
       - name: Build
         run: npm run build
+      # A pre-release (a version with "-", such as 0.2.0-rc.1) goes to the `next` dist-tag; npm refuses to give it
+      # `latest` by default, and `latest` stays on the last stable version.
       - name: Stage
         working-directory: packages/vizlang
-        run: npm stage publish
+        run: |
+          case "$VERSION" in
+            *-*) npm stage publish --tag next ;;
+            *) npm stage publish ;;
+          esac
       - name: Next step
         run: echo "Approve vizlang@$VERSION on npmjs.com (Staged Packages) with two-factor authentication, then run this workflow again with only Docker ticked."
 
@@ -141,6 +147,8 @@ jobs:
       - id: meta
         uses: docker/metadata-action@v6
         with:
+          # Labels (org.opencontainers.image.revision) from the checked-out commit, the npm release's, not the run's.
+          context: git
           images: ${{ env.IMAGE }}
           tags: |
             type=semver,pattern={{version}},value=${{ inputs.version }}

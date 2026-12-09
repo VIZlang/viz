@@ -60,7 +60,7 @@ before it publishes anything.
    `scripts/smoke-image.sh` on it: the image must answer the version and prove the README's payment service.
 3. Run it again with **Stage the package on npm** ticked, and approve the `npm` deployment.
 4. On npmjs.com, Staged Packages, review `vizlang@X.Y.Z` and approve it with two-factor authentication (or
-   `npm stage approve <stage-id>`). Now it is public.
+   `npm stage approve <stage-id>`). Now it is public, under the dist-tag `latest`, or `next` for a pre-release.
 5. Run the workflow again with only **Push the image to Docker Hub** ticked, and approve the `dockerhub`
    deployment. The job looks up the commit npm recorded for `vizlang@X.Y.Z` (`gitHead`), builds the image from that
    commit for `linux/amd64` and `linux/arm64`, pushes the tags `X.Y.Z`, `X.Y` and, unless the version has a
