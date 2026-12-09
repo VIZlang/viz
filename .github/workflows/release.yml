@@ -1,6 +1,9 @@
 name: Release
 
 # Manual only: a maintainer starts it from the Actions tab. It never runs on push.
+# With both boxes unticked it is a dry run: it checks, packs and builds the image, and publishes nothing.
+# npm uses trusted publishing (OIDC): no npm token is stored anywhere. Docker Hub uses the `dockerhub`
+# environment's DOCKERHUB_TOKEN secret. One-time setup: docs/releasing.md.
 on:
   workflow_dispatch:
     inputs:
@@ -8,26 +11,33 @@ on:
         description: "Version to publish (must equal packages/vizlang/package.json)"
         required: true
         type: string
-      dry-run:
-        description: "Build and pack, but do not publish"
+      npm:
+        description: "Publish the package to npm"
         required: true
         type: boolean
-        default: true
+        default: false
+      docker:
+        description: "Push the image to Docker Hub"
+        required: true
+        type: boolean
+        default: false
 
 permissions:
   contents: read
-  id-token: write # npm provenance
+
+env:
+  # Docker Hub repository; set the DOCKERHUB_IMAGE variable to use another namespace.
+  IMAGE: ${{ vars.DOCKERHUB_IMAGE || 'vizlang/viz' }}
 
 jobs:
-  publish:
+  verify:
+    name: Check, pack and build the image
     runs-on: ubuntu-latest
-    environment: npm
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-          registry-url: https://registry.npmjs.org
       - name: Check the version
         env:
           WANTED: ${{ inputs.version }}
@@ -38,19 +48,131 @@ jobs:
             exit 1
           fi
       - name: Install
-        run: npm install --no-audit --no-fund
-      - name: Typecheck
-        run: npm run typecheck
+        run: npm ci --no-audit --no-fund
       - name: Build
         run: npm run build
+      - name: Typecheck
+        run: npm run typecheck
       - name: Unit tests
         run: npm test
       - name: Examples
         run: npm run test:examples
       - name: Pack (dry run)
         run: npm pack --dry-run --workspace vizlang
-      - name: Publish
-        if: ${{ !inputs.dry-run }}
-        run: npm publish --workspace vizlang --provenance --access public
+      # The image must answer the version being released and prove the README's payment service.
+      - name: Build the image
+        run: docker build -t viz:release .
+      - name: Smoke-test the image
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          WANTED: ${{ inputs.version }}
+        run: |
+          got=$(docker run --rm viz:release --version)
+          if [ "$got" != "$WANTED" ]; then
+            echo "the image says $got, not $WANTED"
+            exit 1
+          fi
+          mkdir -p smoke
+          cat > smoke/service.viz <<'VIZ'
+          type Amount = int[1..500]
+          contract Payment {
+            message Authorize(amount: Amount)
+            message Authorized
+            message Declined
+            protocol {
+              initial Idle
+              Idle    ? Authorize  -> Pending
+              Pending ! Authorized -> Idle
+              Pending ! Declined   -> Idle
+            }
+          }
+          contract Acquirer {
+            message Request(amount: Amount)
+            message Approved
+            message Rejected
+            protocol {
+              initial Ready
+              Ready ? Request  -> Busy
+              Busy  ! Approved -> Ready
+              Busy  ! Rejected -> Ready
+            }
+          }
+          service Payments {
+            provides cli: Payment
+            requires acq: Acquirer
+            property approved_first: acq?Approved precedes each cli!Authorized
+            property same_amount:    cli?Authorize(a) precedes each acq!Request(a)
+            goal authorize: reach cli!Authorized
+            goal decline:   reach cli!Declined
+            faults { loss 1, dup 1 }
+          }
+          VIZ
+          cat > smoke/component.viz <<'VIZ'
+          component PaymentImpl for Payments {
+            on cli?Authorize(amount) { send acq!Request(amount) }
+            on acq?Approved          { send cli!Authorized }
+            on acq?Rejected          { send cli!Declined }
+          }
+          VIZ
+          docker run --rm -v "$PWD/smoke:/work" viz:release check service.viz component.viz > smoke/out.json
+          node -e '
+            const r = require("./smoke/out.json");
+            if (r.result !== "proved") { console.log(r); process.exit(1); }
+            console.log("proved,", r.states, "states");
+          '
+
+  npm:
+    name: Publish to npm
+    needs: verify
+    if: ${{ inputs.npm }}
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write # trusted publishing; npm adds provenance on its own
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      # Trusted publishing needs npm 11.5.1 or later; Node 22 ships npm 10.
+      - name: Update npm
+        run: |
+          npm install -g npm@11
+          npm --version
+      - name: Install
+        run: npm ci --no-audit --no-fund
+      - name: Build
+        run: npm run build
+      - name: Publish
+        run: npm publish --workspace vizlang --access public
+
+  docker:
+    name: Push to Docker Hub
+    needs: verify
+    if: ${{ inputs.docker }}
+    runs-on: ubuntu-latest
+    environment: dockerhub
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=semver,pattern={{version}},value=${{ inputs.version }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ inputs.version }}
+            type=raw,value=latest,enable=${{ !contains(inputs.version, '-') }}
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
