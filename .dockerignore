@@ -1,0 +1,7 @@
+# Only package.json files, the lockfile, the tsconfig files and packages/vizlang reach the image (see Dockerfile).
+.git
+**/node_modules
+**/dist
+*.tgz
+visual-identity
+test
