@@ -43,8 +43,11 @@ before it publishes anything.
    plan or the Docker-Sponsored Open Source program.
 2. A public repository `vizlang/viz`.
 3. A personal access token of that account with Read & Write access.
-4. In the `dockerhub` environment: the variable `DOCKERHUB_USERNAME` (`vizlang`) and the secret `DOCKERHUB_TOKEN`
-   (the token). The secret can be set without it ever appearing in a terminal's history:
+4. In the `dockerhub` environment: the variable `DOCKERHUB_USERNAME` and the secret `DOCKERHUB_TOKEN` (the
+   token). `DOCKERHUB_USERNAME` is the Docker ID of the account that owns the token: `vizlang` while `vizlang` is
+   a personal account. If the namespace becomes an organization, use a member's Docker ID with that member's
+   token, or the organization's name with an organization access token. The secret can be set without it ever
+   appearing in a terminal's history:
 
    ```sh
    gh secret set DOCKERHUB_TOKEN --env dockerhub -R VIZlang/viz
