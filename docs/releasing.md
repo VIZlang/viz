@@ -2,7 +2,8 @@
 
 VIZ ships as the npm package [`vizlang`](https://www.npmjs.com/package/vizlang) (the `viz` command) and as the
 Docker Hub image `vizlang/viz`. Both come from one manual workflow, [`release.yml`](../.github/workflows/release.yml),
-run from the same commit. Nothing is published on push.
+and from the same commit: the image is built from the commit npm recorded for the version. Nothing is published on
+push.
 
 ## One-time setup
 
@@ -23,13 +24,17 @@ before it publishes anything.
    | Repository | `viz` |
    | Workflow filename | `release.yml` |
    | Environment name | `npm` |
+   | Allowed actions | leave direct `npm publish` off; `npm stage publish` is always allowed |
 
    npm stores no token for this: the workflow proves who it is with GitHub's OIDC token, and npm adds provenance on
-   its own. npm does not check these fields when you save them, so a typo shows up only when a publish fails. A new
-   entry must be used by a successful publish within two days, so add it right before a release.
+   its own. The workflow only stages the package (`npm stage publish`, npm 11.15.0 or later). A staged version is
+   not public until a maintainer approves it on npmjs.com with two-factor authentication, so a compromised workflow
+   cannot release on its own. npm does not check these fields when you save them, so a typo shows up only when a
+   run fails. A new entry must be used within two days, so add it right before a release.
 3. If npmjs.com has no settings page for a name that was never published, publish the first version from a
    maintainer's machine (`npm ci`, `npm run build`, `npm login`, `npm publish --workspace vizlang --access public`
-   from a clean checkout of the release commit), then add the trusted publisher for the versions after it.
+   from a clean checkout of the release commit, so that npm records its `gitHead`), then add the trusted publisher
+   for the versions after it.
 4. Then, in the package's settings, require two-factor authentication and disallow tokens for publishing.
 
 ### Docker Hub
@@ -51,22 +56,27 @@ before it publishes anything.
 
 1. Set the version in `packages/vizlang/package.json` and add it to `CHANGELOG.md`, in a reviewed pull request.
 2. Actions > Release > Run workflow, on the release branch, with the version and both boxes unticked. This dry run
-   installs from the lockfile, builds, runs the tests and examples, packs, builds the image and checks that it
-   answers the version and proves the README's payment service.
-3. Run it again with **Publish the package to npm** and **Push the image to Docker Hub** ticked, and approve the two
-   deployments. The image gets the tags `X.Y.Z`, `X.Y` and, unless the version has a pre-release part, `latest`,
-   for `linux/amd64` and `linux/arm64`.
-4. Check what was published:
+   installs from the lockfile, builds, runs the tests and examples, packs, builds the image and runs
+   `scripts/smoke-image.sh` on it: the image must answer the version and prove the README's payment service.
+3. Run it again with **Stage the package on npm** ticked, and approve the `npm` deployment.
+4. On npmjs.com, Staged Packages, review `vizlang@X.Y.Z` and approve it with two-factor authentication (or
+   `npm stage approve <stage-id>`). Now it is public.
+5. Run the workflow again with only **Push the image to Docker Hub** ticked, and approve the `dockerhub`
+   deployment. The job looks up the commit npm recorded for `vizlang@X.Y.Z` (`gitHead`), builds the image from that
+   commit for `linux/amd64` and `linux/arm64`, pushes the tags `X.Y.Z`, `X.Y` and, unless the version has a
+   pre-release part, `latest`, then smoke-tests the pushed image on both platforms. If the push or the test fails,
+   fix the cause and run this step again: it always builds from the npm release's commit.
+6. Check what was published:
 
    ```sh
    npm view vizlang version
    docker run --rm vizlang/viz --version
    ```
 
-5. Tag the commit `vX.Y.Z` and publish a GitHub release with the changelog entry.
+7. Tag the commit `vX.Y.Z` and publish a GitHub release with the changelog entry.
 
-An npm version can never be published twice. If the npm job succeeds and the Docker job fails, fix the cause and
-run the workflow again with only the Docker box ticked.
+An npm version can never be published twice. If it was staged from the wrong commit, reject it on npmjs.com before
+approving, and stage again.
 
 ## Using the image
 

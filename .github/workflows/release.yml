@@ -2,22 +2,25 @@ name: Release
 
 # Manual only: a maintainer starts it from the Actions tab. It never runs on push.
 # With both boxes unticked it is a dry run: it checks, packs and builds the image, and publishes nothing.
-# npm uses trusted publishing (OIDC): no npm token is stored anywhere. Docker Hub uses the `dockerhub`
-# environment's DOCKERHUB_TOKEN secret. One-time setup: docs/releasing.md.
+# A release takes two runs (docs/releasing.md):
+#   1. npm: stages the package with trusted publishing (OIDC, no stored token); a maintainer approves it on
+#      npmjs.com with two-factor authentication, and only then is it public.
+#   2. Docker: builds the image from the exact commit the approved npm version came from, pushes it, and
+#      smoke-tests the pushed image on each platform. It uses the `dockerhub` environment's DOCKERHUB_TOKEN.
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version to publish (must equal packages/vizlang/package.json)"
+        description: "Version to release (must equal packages/vizlang/package.json)"
         required: true
         type: string
       npm:
-        description: "Publish the package to npm"
+        description: "Stage the package on npm (approve it on npmjs.com afterwards)"
         required: true
         type: boolean
         default: false
       docker:
-        description: "Push the image to Docker Hub"
+        description: "Push the image to Docker Hub (the npm version must be approved)"
         required: true
         type: boolean
         default: false
@@ -28,6 +31,7 @@ permissions:
 env:
   # Docker Hub repository; set the DOCKERHUB_IMAGE variable to use another namespace.
   IMAGE: ${{ vars.DOCKERHUB_IMAGE || 'vizlang/viz' }}
+  VERSION: ${{ inputs.version }}
 
 jobs:
   verify:
@@ -39,12 +43,10 @@ jobs:
         with:
           node-version: 22
       - name: Check the version
-        env:
-          WANTED: ${{ inputs.version }}
         run: |
           actual=$(node -p "require('./packages/vizlang/package.json').version")
-          if [ "$actual" != "$WANTED" ]; then
-            echo "packages/vizlang/package.json has version $actual, not $WANTED"
+          if [ "$actual" != "$VERSION" ]; then
+            echo "packages/vizlang/package.json has version $actual, not $VERSION"
             exit 1
           fi
       - name: Install
@@ -59,69 +61,13 @@ jobs:
         run: npm run test:examples
       - name: Pack (dry run)
         run: npm pack --dry-run --workspace vizlang
-      # The image must answer the version being released and prove the README's payment service.
       - name: Build the image
         run: docker build -t viz:release .
       - name: Smoke-test the image
-        env:
-          WANTED: ${{ inputs.version }}
-        run: |
-          got=$(docker run --rm viz:release --version)
-          if [ "$got" != "$WANTED" ]; then
-            echo "the image says $got, not $WANTED"
-            exit 1
-          fi
-          mkdir -p smoke
-          cat > smoke/service.viz <<'VIZ'
-          type Amount = int[1..500]
-          contract Payment {
-            message Authorize(amount: Amount)
-            message Authorized
-            message Declined
-            protocol {
-              initial Idle
-              Idle    ? Authorize  -> Pending
-              Pending ! Authorized -> Idle
-              Pending ! Declined   -> Idle
-            }
-          }
-          contract Acquirer {
-            message Request(amount: Amount)
-            message Approved
-            message Rejected
-            protocol {
-              initial Ready
-              Ready ? Request  -> Busy
-              Busy  ! Approved -> Ready
-              Busy  ! Rejected -> Ready
-            }
-          }
-          service Payments {
-            provides cli: Payment
-            requires acq: Acquirer
-            property approved_first: acq?Approved precedes each cli!Authorized
-            property same_amount:    cli?Authorize(a) precedes each acq!Request(a)
-            goal authorize: reach cli!Authorized
-            goal decline:   reach cli!Declined
-            faults { loss 1, dup 1 }
-          }
-          VIZ
-          cat > smoke/component.viz <<'VIZ'
-          component PaymentImpl for Payments {
-            on cli?Authorize(amount) { send acq!Request(amount) }
-            on acq?Approved          { send cli!Authorized }
-            on acq?Rejected          { send cli!Declined }
-          }
-          VIZ
-          docker run --rm -v "$PWD/smoke:/work" viz:release check service.viz component.viz > smoke/out.json
-          node -e '
-            const r = require("./smoke/out.json");
-            if (r.result !== "proved") { console.log(r); process.exit(1); }
-            console.log("proved,", r.states, "states");
-          '
+        run: scripts/smoke-image.sh viz:release "$VERSION"
 
   npm:
-    name: Publish to npm
+    name: Stage on npm
     needs: verify
     if: ${{ inputs.npm }}
     runs-on: ubuntu-latest
@@ -135,17 +81,24 @@ jobs:
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
-      # Trusted publishing needs npm 11.5.1 or later; Node 22 ships npm 10.
+      # Staged publishing over trusted publishing needs npm 11.15.0 or later; Node 22 ships npm 10.
       - name: Update npm
         run: |
           npm install -g npm@11
+          node -e '
+            const [a, b] = process.argv[1].split(".").map(Number);
+            if (a < 11 || (a === 11 && b < 15)) { console.log("npm " + process.argv[1] + " is older than 11.15.0"); process.exit(1); }
+          ' "$(npm --version)"
           npm --version
       - name: Install
         run: npm ci --no-audit --no-fund
       - name: Build
         run: npm run build
-      - name: Publish
-        run: npm publish --workspace vizlang --access public
+      - name: Stage
+        working-directory: packages/vizlang
+        run: npm stage publish
+      - name: Next step
+        run: echo "Approve vizlang@$VERSION on npmjs.com (Staged Packages) with two-factor authentication, then run this workflow again with only Docker ticked."
 
   docker:
     name: Push to Docker Hub
@@ -154,7 +107,31 @@ jobs:
     runs-on: ubuntu-latest
     environment: dockerhub
     steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      # The image is built from the commit npm recorded for this version (gitHead), not from the branch the run
+      # started on, so npm and Docker Hub serve the same code under the same version.
+      - name: Find the commit of the npm release
+        id: npm
+        run: |
+          sha=$(npm view "vizlang@$VERSION" gitHead 2>/dev/null || true)
+          if [ -z "$sha" ]; then
+            echo "vizlang@$VERSION is not public on npm, or has no gitHead: stage it, approve it, then run this again"
+            exit 1
+          fi
+          echo "vizlang@$VERSION was published from $sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.npm.outputs.sha }}
+      - name: Check the version at that commit
+        run: |
+          actual=$(node -p "require('./packages/vizlang/package.json').version")
+          if [ "$actual" != "$VERSION" ]; then
+            echo "the npm release commit has version $actual, not $VERSION"
+            exit 1
+          fi
       - uses: docker/setup-qemu-action@v4
       - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@v4
@@ -169,10 +146,18 @@ jobs:
             type=semver,pattern={{version}},value=${{ inputs.version }}
             type=semver,pattern={{major}}.{{minor}},value=${{ inputs.version }}
             type=raw,value=latest,enable=${{ !contains(inputs.version, '-') }}
-      - uses: docker/build-push-action@v7
+      - id: push
+        uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+      # Test what was pushed, on each platform, not only the image the verify job built.
+      - name: Smoke-test the pushed image
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          scripts/smoke-image.sh "$IMAGE@$DIGEST" "$VERSION" linux/amd64
+          scripts/smoke-image.sh "$IMAGE@$DIGEST" "$VERSION" linux/arm64
