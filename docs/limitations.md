@@ -80,8 +80,9 @@ suggests. The language reference is [spec.md](spec.md).
   - `reorder` and `order none` change no verdict today: the protocol gate rejects what arrives out of turn, and
     what it accepts the peer could have sent in order (see "Faults" in the spec). They will matter with time.
   - There is no `dup any`.
-  - A lost message on a `requires` port without a timeout leaves the component waiting; a contract timeout
-    (`S after D ! M -> F`, see "Time" in the spec) is the way out.
+  - A lost message on a `requires` port without a timeout leaves the component waiting. A contract timeout
+    (`S after D ! M -> F`, see "Time" in the spec) is the way out; it needs a keyed contract (`key k: K` or
+    `key exchange`).
 - **Keys (0.1).**
   - The runtime does not monitor `for each` properties; `viz check` checks them.
   - A `dedup` record holds the replies of the copy's own handler only. A reply sent later, by another
@@ -110,7 +111,7 @@ suggests. The language reference is [spec.md](spec.md).
   - It keeps its instances, their state and their `dedup` records in memory: a restart loses them. A durable runtime
     is planned for 0.2.
   - More than 12 calls to external predicates in one handler run is a `runtime_error`, in the checker and the
-    runtime alike; for programs that use the 0.1 forms it is planned to become an `inconclusive` result.
+    runtime alike (calls that a `pure` external answers from its memo do not count); for programs that use the 0.1 forms it is planned to become an `inconclusive` result.
 - **Engine E4 (0.1).** `--engine bdd` takes the forms of 0.x without opaque values and properties that bind no
   integer field; a state has at most 64 integer places, and the search stops as `inconclusive` beyond 4,000,000
   BDD nodes.
