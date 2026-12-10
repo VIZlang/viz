@@ -63,11 +63,13 @@ before it publishes anything.
    `scripts/smoke-image.sh` on it: the image must answer the version and prove the README's payment service.
 3. Run it again with **Stage the package on npm** ticked, and approve the `npm` deployment.
 4. On npmjs.com, Staged Packages, review `vizlang@X.Y.Z` and approve it with two-factor authentication (or
-   `npm stage approve <stage-id>`). Now it is public, under the dist-tag `latest`, or `next` for a pre-release.
+   `npm stage approve <stage-id>`). Now it is public under its dist-tag: `latest` for the newest stable version,
+   `next` for a pre-release (a `-` before any `+` build metadata), and `release-X.Y` for a maintenance release (a
+   stable version below the current `latest`, such as `0.1.3` after `0.2.0`), so that `latest` never moves back.
 5. Run the workflow again with only **Push the image to Docker Hub** ticked, and approve the `dockerhub`
    deployment. The job looks up the commit npm recorded for `vizlang@X.Y.Z` (`gitHead`), builds the image from that
-   commit for `linux/amd64` and `linux/arm64`, pushes the tag `X.Y.Z` and, unless the version has a pre-release
-   part, `X.Y` and `latest`, then smoke-tests the pushed image on both platforms. If the push or the test fails,
+   commit for `linux/amd64` and `linux/arm64`, pushes the tag `X.Y.Z`, `X.Y` unless the version is a pre-release, and
+   `latest` only when npm's `latest` is this version, then smoke-tests the pushed image on both platforms. If the push or the test fails,
    fix the cause and run this step again: it always builds from the npm release's commit.
 6. Check what was published, with the full version (`latest` stays on the last stable version during a
    pre-release):
