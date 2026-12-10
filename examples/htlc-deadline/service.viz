@@ -1,0 +1,24 @@
+// A deadline on a block height (0.1: timelines). An offer carries an expiry height; the component must close the
+// channel once the height reaches the expiry less a safety delta, and only once. A reorganization may lower the
+// height: `back 6 max 1` says the counter may move back once, by at most 6 blocks.
+type Height = timeline back 6 max 1
+type Delta = int[10..14]
+
+contract Chan {
+  message Offer(expiry: Height[40..2016], delta: Delta)
+  message Beat
+  message Close
+  queue 1
+  protocol {
+    initial Open
+    Open   ? Offer -> Open
+    Open   ? Beat  -> Open
+    Open   ! Close -> Closed
+    Closed ? Offer -> Closed
+    Closed ? Beat  -> Closed
+  }
+}
+
+service Htlcs {
+  provides cli: Chan
+}

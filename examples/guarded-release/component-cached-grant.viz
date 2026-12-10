@@ -1,0 +1,11 @@
+// Remembers the last resource it was allowed to release and skips the check for it. The permission may have been
+// revoked since: `guarded` fails.
+component Grant for Grants {
+  var granted: Res
+  on cli?Req(u, r) {
+    if granted != none and granted == r { send store!Release(r) }
+    else if allowed(u, r) { granted = r  send store!Release(r) }
+    else { send cli!Denied }
+  }
+  on store?Released { send cli!Done }
+}

@@ -1,0 +1,29 @@
+// A queue worker (0.1: brokers). The broker delivers each job in a conversation of its own and redelivers it until
+// the worker acknowledges it; at the third refusal (Nack) of a job, it gives up and moves it to its dead-letter queue.
+// The property states that no job ever ends there. The contracts are those of std/broker.viz.
+type MsgKey = opaque
+type Body = opaque
+
+// The consumer's side (`provides jobs: Deliver`): each message is a conversation of its own, keyed by the message's
+// key. The component acknowledges it (Ack, the conversation ends) or refuses it (Nack, the broker may deliver it
+// again).
+contract Deliver {
+  key m: MsgKey
+  message Job(b: Body)
+  message Ack
+  message Nack
+  queue 1
+  protocol {
+    initial Ready
+    Ready   ? Job  -> Working
+    Working ! Ack  -> Done
+    Working ! Nack -> Ready
+  }
+}
+
+service Worker {
+  provides jobs: Deliver max 1
+  external run(b: Body): bool
+  faults { redeliver on jobs, dead_letter 3 on jobs }
+  property handled: never jobs~DeadLetter
+}

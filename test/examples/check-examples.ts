@@ -13,6 +13,12 @@ const EXPECTED: Expect[] = [
   { service: "payment/service.viz", component: "payment/component-small-amounts.viz", result: "violation", kind: "property", property: "approved_first", states: 501 },
   { service: "room-booking/service.viz", component: "room-booking/component.viz", result: "violation", kind: "property", property: "no_room_first", states: 21 },
   { service: "room-booking/service.viz", component: "room-booking/component-fixed.viz", result: "proved", states: 289 },
+  { service: "guarded-release/service.viz", component: "guarded-release/component.viz", result: "proved", states: 15 },
+  { service: "guarded-release/service.viz", component: "guarded-release/component-cached-grant.viz", result: "violation", kind: "property", property: "guarded", states: 22 },
+  { service: "queue-worker/service.viz", component: "queue-worker/component.viz", result: "proved", states: 1206 },
+  { service: "queue-worker/service.viz", component: "queue-worker/component-always-nack.viz", result: "violation", kind: "property", property: "handled", states: 468 },
+  { service: "htlc-deadline/service.viz", component: "htlc-deadline/component.viz", result: "proved", states: 976 },
+  { service: "htlc-deadline/service.viz", component: "htlc-deadline/component-assumes-growth.viz", result: "violation", kind: "send_outside_protocol", states: 816 },
 ];
 
 const args = process.argv.slice(2);
