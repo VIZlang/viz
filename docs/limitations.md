@@ -86,7 +86,10 @@ suggests. The language reference is [spec.md](spec.md).
 - **Keys (0.1).**
   - The runtime does not monitor `for each` properties; `viz check` checks them.
   - A `dedup` record holds the replies of the copy's own handler only. A reply sent later, by another
-    handler, is not sent again for a copy. The runtime keeps the last 64 records per port.
+    handler, is not sent again for a copy. The runtime keeps the last 64 records per port, while the checker
+  keeps a record as long as a copy can arrive: a copy delayed past 64 newer messages on its port is not
+  recognized by the runtime, and runs the handler again if its protocol state allows it. A proof that relies
+  on `dedup` holds in the runtime only for copies that arrive within that window.
   - A client cannot resend its last message once its conversation has closed and nothing of it is in
     flight; a copy already on the network may still arrive and opens a new conversation (or is answered
     from a `dedup` record).
