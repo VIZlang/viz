@@ -3,10 +3,13 @@
 // AT10: `dead_letter 3` makes `never jobs~DeadLetter` fail only when the handler can Nack three times.
 //   tsx test/brokers.ts
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { check, runComponent } from "../src/check/oracle.js";
 import { referenceKeyed } from "./differential/reference.js";
+import { Runtime } from "../src/runtime/index.js";
+import { load, loadGenerated } from "../../../test/conformance/harness.js";
 
 let failures = 0, passes = 0;
 const line = (ok: boolean, what: string) => {
@@ -218,6 +221,50 @@ component W for Worker per m: MsgKey {
     { act: { type: "redeliver", port: "jobs" } },
   ] }) as unknown as Run;
   line(ack.result !== "ok" && /not enabled/.test(JSON.stringify(ack)), `a per component: after Ack there is no redelivery (${ack.result}: ${(ack.message ?? ack.reason ?? "").slice(0, 120)})`);
+}
+
+console.log("[dedup with redeliver]");
+{
+  // a record stays while the broker may still redeliver its message, even once the client's last message is another
+  const loop = `${STD}
+contract Loop {
+  key m: MsgKey
+  message Job(b: Body)
+  message Ack
+  queue 2
+  protocol { initial R  R ? Job -> W  W ? Job -> W  W ! Ack -> R }
+}
+service S {
+  provides jobs: Loop max 1 dedup
+  faults { redeliver on jobs }
+}
+`;
+  const handler = `component C for S { on jobs[m]?Job(b) { } }`;
+  const run = runComponent(loop, handler, { trace: [
+    { act: { type: "env_send", port: "jobs", key: "#1", msg: "Job", values: ["#2"] } },
+    { act: { type: "deliver", port: "jobs", key: "#1" } },
+    { act: { type: "env_send", port: "jobs", key: "#1", msg: "Job", values: ["#3"] } },
+    { act: { type: "redeliver", port: "jobs", key: "#1" } },
+    { act: { type: "deliver", port: "jobs", key: "#1" } },
+    { act: { type: "deliver", port: "jobs", key: "#1" } },
+  ] }) as unknown as { result: string; message?: string; steps: { action: string }[] };
+  const last = run.steps[run.steps.length - 1]?.action ?? run.message ?? run.result;
+  line(/replies it recorded for that message \(dedup\)/.test(last), `the redelivered copy of the first Job, after a second one: ${last}`);
+}
+
+console.log("[the runtime's outgoing ids after a restart]");
+{
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "viz-ids-"));
+  const s = svc("redeliver on jobs", ""), c = comp("send jobs[m]!Ack");
+  const g = await loadGenerated(load(s, c), dir, "ids");
+  const firstId = () => {
+    const out: string[] = [];
+    const rt = new Runtime(g, { output: (o) => { out.push(o.id); } });
+    rt.receive("e", "jobs", "Job", ["#b"], { key: "#k" });
+    return out[0];
+  };
+  const before = firstId(), after = firstId();
+  line(!!before && !!after && before !== after, `the first outgoing id of a runtime and of the same runtime restarted differ: ${before}, ${after}`);
 }
 
 console.log("[durable (F10): the profile, as warnings]");

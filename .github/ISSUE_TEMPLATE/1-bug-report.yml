@@ -1,0 +1,45 @@
+name: Bug report
+description: The viz command or the package misbehaves (a crash, a wrong message, a broken install).
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For a verdict you think is wrong, use the **Wrong verdict** form instead.
+        To report a vulnerability or a wrong `proved` that could be exploited, do not open an issue:
+        use a private security advisory (see SECURITY.md).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you ran, what you expected, and what you got instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce
+      description: The command and the smallest files that show the problem.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: The full output, including any error message.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: viz version
+      description: Output of `viz --version`.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Operating system and Node.js version (`node --version`).
+    validations:
+      required: true

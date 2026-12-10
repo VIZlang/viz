@@ -1,0 +1,15 @@
+component SessionImpl for Sessions per s: Code {
+  var until: time
+  var busy: bool = false
+  var calling: bool = false
+  timer expiry
+  on cli?Open(expires) { until = expires  start expiry at expires }
+  on cli?Use {
+    if now >= until { cancel expiry  send cli!Expired }
+    else if calling { send cli!Failed }
+    else { busy = true  calling = true  send be!Call }
+  }
+  on be?Ok      { calling = false  if busy { busy = false  send cli!Done } }
+  on be?Unknown { calling = false  if busy { busy = false  send cli!Failed } }
+  on expiry     { busy = false  send cli!Expired }
+}

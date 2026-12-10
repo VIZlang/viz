@@ -1,0 +1,12 @@
+component Watch for Htlcs {
+  var expiry: Height
+  var delta: Delta
+  var seen: Height
+  var closed: bool
+  on cli?Offer(e, d) { expiry = e  delta = d }
+  on cli?Beat {
+    if closed { }
+    else if expiry != none and now(Height) >= expiry - delta { closed = true  send cli!Close }
+    else { seen = now(Height) + 1  send cli!Open }
+  }
+}

@@ -1356,7 +1356,8 @@ export class Semantics {
       s.dd = s.dd.filter((r) => {
         if (this.kind[r.p] === "plain") return s.ci[r.p].some((m) => m.id === r.id) || s.last[r.p]?.id === r.id;
         const c = s.cv![r.p][this.convIndex(s, r.p, r.k)];
-        return !!c && (c.ci.some((m) => m.id === r.id) || c.last?.id === r.id);
+        // F9: also while a broker may still redeliver the message (`rd`, until the component's Ack)
+        return !!c && (c.ci.some((m) => m.id === r.id) || c.last?.id === r.id || c.rd?.id === r.id);
       });
     }
   }
@@ -1368,7 +1369,7 @@ export class Semantics {
     s.ci.forEach((q) => q.forEach(add));
     s.co.forEach((q) => q.forEach(add));
     s.last.forEach(add);
-    s.cv?.forEach((cs) => cs.forEach((c) => { c.ci.forEach(add); c.co.forEach(add); add(c.last); }));
+    s.cv?.forEach((cs) => cs.forEach((c) => { c.ci.forEach(add); c.co.forEach(add); add(c.last); add(c.rd ?? null); }));
     s.dd?.forEach((r) => ids.add(r.id));
     let k = 1;
     while (ids.has(k)) k++;
