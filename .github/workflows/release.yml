@@ -1,0 +1,198 @@
+name: Release
+
+# Manual only: a maintainer starts it from the Actions tab. It never runs on push.
+# With both boxes unticked it is a dry run: it checks, packs and builds the image, and publishes nothing.
+# A release takes two runs (docs/releasing.md):
+#   1. npm: stages the package with trusted publishing (OIDC, no stored token); a maintainer approves it on
+#      npmjs.com with two-factor authentication, and only then is it public.
+#   2. Docker: builds the image from the exact commit the approved npm version came from, pushes it, and
+#      smoke-tests the pushed image on each platform. It uses the `dockerhub` environment's DOCKERHUB_TOKEN.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release (must equal packages/vizlang/package.json)"
+        required: true
+        type: string
+      npm:
+        description: "Stage the package on npm (approve it on npmjs.com afterwards)"
+        required: true
+        type: boolean
+        default: false
+      docker:
+        description: "Push the image to Docker Hub (the npm version must be approved)"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  # Docker Hub repository; set the DOCKERHUB_IMAGE variable to use another namespace.
+  IMAGE: ${{ vars.DOCKERHUB_IMAGE || 'vizlang/viz' }}
+  VERSION: ${{ inputs.version }}
+
+jobs:
+  verify:
+    name: Check, pack and build the image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Check the version
+        run: |
+          actual=$(node -p "require('./packages/vizlang/package.json').version")
+          if [ "$actual" != "$VERSION" ]; then
+            echo "packages/vizlang/package.json has version $actual, not $VERSION"
+            exit 1
+          fi
+      - name: Install
+        run: npm ci --no-audit --no-fund
+      - name: Build
+        run: npm run build
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Unit tests
+        run: npm test
+      - name: Examples
+        run: npm run test:examples
+      - name: Pack (dry run)
+        run: npm pack --dry-run --workspace vizlang
+      - name: Build the image
+        run: docker build -t viz:release .
+      - name: Smoke-test the image
+        run: scripts/smoke-image.sh viz:release "$VERSION"
+
+  npm:
+    name: Stage on npm
+    needs: verify
+    if: ${{ inputs.npm }}
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write # trusted publishing; npm adds provenance on its own
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      # Staged publishing over trusted publishing needs npm 11.15.0 or later; Node 22 ships npm 10.
+      - name: Update npm
+        run: |
+          npm install -g npm@11
+          node -e '
+            const [a, b] = process.argv[1].split(".").map(Number);
+            if (a < 11 || (a === 11 && b < 15)) { console.log("npm " + process.argv[1] + " is older than 11.15.0"); process.exit(1); }
+          ' "$(npm --version)"
+          npm --version
+      - name: Install
+        run: npm ci --no-audit --no-fund
+      - name: Build
+        run: npm run build
+      # The dist-tag: `latest` only for the newest stable version, so that it never moves back.
+      # - A pre-release (a "-" before any "+" build metadata, such as 0.2.0-rc.1) goes to `next`.
+      # - A maintenance release (a stable version below the registry's `latest`, such as 0.1.3 after 0.2.0) goes to
+      #   `release-X.Y`, its own line. (npm refuses `latest` for it only when the tag is implicit; given explicitly,
+      #   `--tag latest` would move `latest` back, so the tag is always chosen here.)
+      # - Any other version goes to `latest`.
+      - name: Stage
+        working-directory: packages/vizlang
+        run: |
+          # fail closed: only "the package does not exist" (E404, before the first release) means there is no latest
+          if current=$(npm view vizlang dist-tags.latest 2>npm-view.err); then :
+          elif grep -q "E404" npm-view.err; then current=""
+          else cat npm-view.err; echo "cannot read the registry's latest version; stopping before anything is staged"; exit 1
+          fi
+          tag=$(node -e '
+            const [v, cur] = process.argv.slice(1);
+            const core = v.split("+")[0];
+            if (core.includes("-")) { console.log("next"); process.exit(0); }
+            const n = (x) => x.split("+")[0].split("-")[0].split(".").map(Number);
+            const [a, b] = [n(core), cur ? n(cur) : null];
+            const lower = b && (a[0] - b[0] || a[1] - b[1] || a[2] - b[2]) < 0;
+            console.log(lower ? "release-" + a[0] + "." + a[1] : "latest");
+          ' "$VERSION" "$current")
+          echo "vizlang@$VERSION goes to the dist-tag $tag (the registry's latest is ${current:-none})"
+          npm stage publish --tag "$tag"
+      - name: Next step
+        run: echo "Approve vizlang@$VERSION on npmjs.com (Staged Packages) with two-factor authentication, then run this workflow again with only Docker ticked."
+
+  docker:
+    name: Push to Docker Hub
+    needs: verify
+    if: ${{ inputs.docker }}
+    runs-on: ubuntu-latest
+    environment: dockerhub
+    # One push at a time, never cancelled: the run that reads npm's latest is the run that tags the image, so two
+    # releases cannot leave Docker's `latest` on the older one. (A third run queued meanwhile replaces a waiting one;
+    # run it again after.)
+    concurrency:
+      group: release-docker
+      cancel-in-progress: false
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      # The image is built from the commit npm recorded for this version (gitHead), not from the branch the run
+      # started on, so npm and Docker Hub serve the same code under the same version.
+      - name: Find the commit of the npm release
+        id: npm
+        run: |
+          sha=$(npm view "vizlang@$VERSION" gitHead 2>/dev/null || true)
+          if [ -z "$sha" ]; then
+            echo "vizlang@$VERSION is not public on npm, or has no gitHead: stage it, approve it, then run this again"
+            exit 1
+          fi
+          echo "vizlang@$VERSION was published from $sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          # the image's `latest` follows npm's: only when npm's latest is this version (not a pre-release, not a
+          # maintenance release)
+          if [ "$(npm view vizlang dist-tags.latest 2>/dev/null)" = "$VERSION" ]; then echo "latest=true" >> "$GITHUB_OUTPUT"; else echo "latest=false" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.npm.outputs.sha }}
+      - name: Check the version at that commit
+        run: |
+          actual=$(node -p "require('./packages/vizlang/package.json').version")
+          if [ "$actual" != "$VERSION" ]; then
+            echo "the npm release commit has version $actual, not $VERSION"
+            exit 1
+          fi
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          # Labels (org.opencontainers.image.revision) from the checked-out commit, the npm release's, not the run's.
+          context: git
+          # `latest` only from the raw entry below, which follows npm's dist-tag (auto would add it to any stable version)
+          flavor: latest=false
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=semver,pattern={{version}},value=${{ inputs.version }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ inputs.version }}
+            type=raw,value=latest,enable=${{ steps.npm.outputs.latest == 'true' }}
+      - id: push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+      # Test what was pushed, on each platform, not only the image the verify job built.
+      - name: Smoke-test the pushed image
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          scripts/smoke-image.sh "$IMAGE@$DIGEST" "$VERSION" linux/amd64
+          scripts/smoke-image.sh "$IMAGE@$DIGEST" "$VERSION" linux/arm64
