@@ -1,0 +1,9 @@
+// Gives up on its own timer instead of the contract's timeout. When the bank still answers after the timer, the
+// component answers the client a second time (Done or Failed after its Failed), which the protocol does not allow.
+component Charger for Payments {
+  timer giveup
+  on cli?Charge  { start giveup after 5s  send bank!Debit }
+  on bank?Ok      { cancel giveup  send cli!Done }
+  on bank?Unknown { send cli!Failed }
+  on giveup       { send cli!Failed }
+}
