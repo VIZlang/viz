@@ -138,9 +138,12 @@ gives. A timeline is an integer counter outside the component, which may move ba
 type Height = timeline back 6 max 1
 ```
 
-Here a reorganization may lower the height once, by at most 6 blocks. `component.viz` closes once the height reaches
-the expiry less a delta, and proves. `component-assumes-growth.viz` treats a height below the deadline after a
-close as if the close had not happened, and after a reorganization it sends `Close` twice.
+Here a reorganization may lower the height once, by at most 6 blocks. `component.viz` checks the height on each
+`Beat` and closes on the first one at or above the expiry less a delta. The protocol allows one `Close` and no second,
+and the checker proves that the watcher never closes twice, reorganizations included. (The protocol does not require
+the first `Close`: a property about the deadline itself needs time, as in the section above.)
+`component-assumes-growth.viz` treats a height below the deadline after a close as if the close had not happened, and
+after a reorganization it sends `Close` twice.
 
 ## Ordered values
 
