@@ -335,8 +335,9 @@ service Orders {
   - **The runtime's records.** One per message the handler handled (replayed, rejected and discarded messages add
     none), at most 64 per port, kept in memory. A copy that arrives after 64 or more newer records on its port, a copy in another
     conversation than its original, and a copy that arrives after the runtime restarted find no record.
-    A copy is first checked like any message: one whose instants or timeline values are outside their windows on
-    arrival is rejected (outcome `rejected`, reason `late` or `window`), not replayed.
+    A copy whose instants arrive late is still replayed from its record. A timeline value, though, is checked
+    against its window before the record is looked up: a copy with one outside its window is rejected (outcome
+    `rejected`, reason `window`), not replayed.
   - **The sender's part.** The original and every copy carry the same id and the same conversation key, and each
     distinct message an id of its own (the runtime's own outgoing ids carry a random prefix per start, so they do
     not repeat after a restart): a new message whose id and conversation match a record is answered with the
