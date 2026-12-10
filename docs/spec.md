@@ -327,9 +327,12 @@ service Orders {
   handler sent on that port and conversation. A copy of the message (by message id) does not run the
   handler; the recorded replies are sent again (outcome `replayed`). In the checker and `viz run`, a record
   lasts while a copy of its message can still arrive, also after its conversation closed. The runtime keeps
-  only the last 64 records per port: a copy delayed past 64 newer messages on the port finds no record, and
-  if its protocol state allows it, it runs the handler again, like a new message (see
-  [limitations](limitations.md)).
+  only the last 64 records per port, one for each message its handler handled (replayed, rejected and
+  discarded copies add none): a copy delayed past 64 newer records on the port finds no record, and if its
+  protocol state allows it, it runs the handler again, like a new message. The runtime recognizes a copy by
+  its message id (the `id` option of `receive`; the `Message-Id` header in the HTTP adapter): the sender
+  gives the original and each copy the same id, and a message without one is neither recorded nor
+  recognized (see [limitations](limitations.md)).
 - **`for each k:`** before a property makes one copy of it per key value: `port[k]` events count only for
   that key, events written without a key count for every key. The key's type is that of the ports written
   `port[k]`. In a `per` component, `for each` over the instance key is not allowed (properties are already
