@@ -137,7 +137,8 @@ Proved in 537 states:
 ```
 
 These files are in [examples/payment](examples/payment), with a wrong component that the checker rejects, and
-[docs/guide/getting-started.md](docs/guide/getting-started.md) walks through both.
+[docs/guide/getting-started.md](docs/guide/getting-started.md) walks through both. [examples/](examples) has one
+example per feature of 0.1, each with a correct component and a broken one.
 
 Let small amounts skip the acquirer, `if amount <= 2 { send cli!Authorized }`, and the answer is a counterexample
 in three steps: the initial state, the client sends `Authorize(amount=1)`, and the component answers `Authorized`
@@ -190,7 +191,7 @@ TypeScript for the runtime.
 
 ## Documentation
 
-- [Getting started](docs/guide/getting-started.md)
+- [Getting started](docs/guide/getting-started.md), then [a tour of 0.1](docs/guide/tour-0.1.md)
 - [Language reference](docs/spec.md)
 - [Known limitations](docs/limitations.md)
 - [The 0.1 design](docs/design/0.1-language.md), with its proofs ([zones](docs/design/at14-proof.md),

@@ -1,6 +1,6 @@
-# Known limitations (0.x preview)
+# Known limitations (0.1)
 
-VIZ 0.x is a preview. This page lists the limits of the language and of the checker that are known today.
+VIZ 0.1 is a preview. This page lists the limits of the language and of the checker that are known today.
 Some are requirements that cannot be written yet; others are checks that are narrower than their name
 suggests. The language reference is [spec.md](spec.md).
 
@@ -8,8 +8,6 @@ suggests. The language reference is [spec.md](spec.md).
 
 - **No "at least N".** There is no minimum count of events: no "at least N A before B", no "from the N-th
   time on", and no way to tell the first occurrence of an event from the second.
-- **No time or expiry.** There are no clocks, timeouts or deadlines. A timeout has to be modeled as a
-  message that arrives on a port.
 - **Amounts in properties are linear and bounded.** `always` compares sums, counts and first or last values
   (0.1), but a term cannot multiply two amounts, and every `count` and `sum` declares a bound: a total that can
   grow without limit (over conversations that close and open again) cannot be checked as such.
@@ -82,7 +80,8 @@ suggests. The language reference is [spec.md](spec.md).
   - `reorder` and `order none` change no verdict today: the protocol gate rejects what arrives out of turn, and
     what it accepts the peer could have sent in order (see "Faults" in the spec). They will matter with time.
   - There is no `dup any`.
-  - A lost message on a `requires` port without a timeout leaves the component waiting; time comes in F5.
+  - A lost message on a `requires` port without a timeout leaves the component waiting; a contract timeout
+    (`S after D ! M -> F`, see "Time" in the spec) is the way out.
 - **Keys (0.1).**
   - The runtime does not monitor `for each` properties; `viz check` checks them.
   - A `dedup` record holds the replies of the copy's own handler only. A reply sent later, by another
@@ -102,6 +101,19 @@ suggests. The language reference is [spec.md](spec.md).
     from a `dedup` record).
   - The checker of keyed programs keeps whole states in memory (no compact store yet), so it reaches its
     budget sooner than the 0.x checker on large programs.
+- **Brokers (0.1).**
+  - `redeliver` and `dead_letter` apply to a keyed `provides` port. The contracts of `std/broker.viz` are copied
+    into a service file: VIZ 0.1 has no imports.
+  - That a real broker behaves like its declared variant is an assumption, which no proof covers; the runtime has
+    no adapter to a real broker in 0.1.
+- **The runtime (0.1).**
+  - It keeps its instances, their state and their `dedup` records in memory: a restart loses them. A durable runtime
+    is planned for 0.2.
+  - More than 12 calls to external predicates in one handler run is a `runtime_error`, in the checker and the
+    runtime alike; for programs that use the 0.1 forms it is planned to become an `inconclusive` result.
+- **Engine E4 (0.1).** `--engine bdd` takes the forms of 0.x without opaque values and properties that bind no
+  integer field; a state has at most 64 integer places, and the search stops as `inconclusive` beyond 4,000,000
+  BDD nodes.
 - **Maps and sets (0.1).**
   - An entry's instant is stored as a time variable's is: `t + D` is not, and a timer starts at `now ± D` or at a
     stored instant without an offset.
