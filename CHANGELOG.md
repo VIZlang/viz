@@ -213,7 +213,7 @@ First public preview.
 - `dedup` with `redeliver`: the checker kept a message's record only while a copy was in the queue or was the
   client's last message, not while the broker could still redeliver it; a redelivered copy could then run the
   handler again. The record now also stays while the broker may redeliver its message, which is the last one
-  delivered in the conversation until the component's Ack.
+  delivered in the conversation until the component's Ack or the message's dead letter.
 - The runtime's outgoing message ids and exchange keys carry a random prefix per start, so a restarted runtime does
   not repeat an id that a running peer has recorded (and would answer from its `dedup` record).
 - The spec states the runtime's `dedup` rules: a copy is replayed from a record for the same port, conversation
