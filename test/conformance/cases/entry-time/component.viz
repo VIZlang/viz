@@ -1,0 +1,15 @@
+component HotelImpl for Hotel {
+  var holds: map K -> { since: time, ttl: timer } max 1
+  on cli[id]?Hold {
+    if size(holds) == 1 { send cli[id]!Refused }
+    else { holds[id] = { since: now + 1ms }  start holds[id].ttl at holds[id].since  send cli[id]!Held }
+  }
+  on cli[id]?Release {
+    if id in holds {
+      if now < holds[id].since { cancel holds[id].ttl }
+      else { holds[id].since = now  start holds[id].ttl after 2ms }
+    }
+    send cli[id]!Released
+  }
+  on holds[h].ttl { remove holds[h]  send log!Expired }
+}

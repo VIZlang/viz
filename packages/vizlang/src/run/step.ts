@@ -1,0 +1,1723 @@
+// The step function: the executable semantics of docs/spec.md "Semantics". One case per rule there: an action applied
+// to a state gives the next state and the events it produced, or a violation. Every nondeterministic choice is part
+// of the action (the message and its values, the queue index of a fault, the conversation's key, the `for each`
+// monitors' choices) or of the external results passed with it, so a run is fully determined by its list of actions.
+//
+// The reference explorer of the differential test (test/differential/reference.ts) is breadth-first search over this
+// function, `viz run` drives it from a trace, and the runtime runs each delivery through it. The checker
+// (src/check/explore.ts) stays separate and optimized for the 0.x language; the differential test keeps the two in
+// agreement. Programs that use the 0.1 forms (keys, `per`, `max`, `dedup`, `new`, `for each`, `first`) are checked by
+// search over this function, with values renamed (src/check/keyed.ts).
+//
+// States are plain JSON data, so a caller can clone, compare and print them.
+import { Dir, EvDir, EventRef, EventSet, Property, Term, amountsOf, eventText } from "../lang/ast.js";
+import { MapValue, RFault, RPort, RService, RType, Value, isFinal, isTimed, typeName } from "../lang/typecheck.js";
+import { ComponentImpl, HandlerClock, Int, NeedChoice, RuntimeErr, Send, TimeRef, TimerOp, Vars, iadd, imul, isub } from "../check/impl.js";
+import { Clocks, absStart, format } from "../lang/dates.js";
+
+/** A message in flight. `d` marks a copy made by a fault (rules 7 and 8). `id` identifies a message from the client
+ *  of a `dedup` port: a copy keeps it. */
+export interface Msg { m: string; a: Value[]; d?: 1; id?: number }
+
+/** A conversation of a keyed port (docs/design/0.1-language.md, F1): the protocol run of one key. `k` is the key
+ *  (null for `key exchange`, whose key is hidden). `o` is 1 while the component takes part in it (from the first
+ *  message it receives or sends there until its side reaches a final state): those are the conversations that `max`
+ *  counts. Each side forgets the conversation when its own protocol state is final, and starts again from the
+ *  initial state; the entry goes once the component is out of it and nothing is in flight. */
+export interface Conv {
+  k: Value; o: 0 | 1; mv: string; ev: string; ci: Msg[]; co: Msg[]; last: Msg | null;
+  /** the instant the component's side entered `mv`, while `mv` has a timeout toward the component (F5) */
+  te?: number | null;
+  /** F9, on a port with a broker's freedom: the last message delivered to the component, until it sends Ack */
+  rd?: Msg;
+  /** F9, with `dead_letter`: the Nacks the component sent for the message */
+  nk?: number;
+}
+
+/** A record of a `dedup` port: the replies (`r`) the handler sent for the message `id` of conversation `k` of port
+ *  `p`. It is kept while a copy of that message can still arrive. */
+export interface Ded { p: number; k: Value; id: number; r: Msg[] }
+
+/** The state of docs/spec.md "The state". Arrays indexed by port follow the service's port order. */
+export interface State {
+  /** the component's variables */
+  v: Vars;
+  /** the component's protocol state of each port */
+  mv: string[];
+  /** the peer's protocol state of each port */
+  ev: string[];
+  /** each port's queue to the component */
+  ci: Msg[][];
+  /** each port's queue from the component */
+  co: Msg[][];
+  /** each provides port's last message from its client */
+  last: (Msg | null)[];
+  /** what is left of each fault budget of `service.faults.list`, in order (-1: `any`) */
+  fb: number[];
+  /** one monitor per property */
+  mon: (number | Value[])[];
+  /** one position per goal */
+  goal: number[];
+  /** the open conversations of each keyed port, in the order they opened (present only when a port is keyed); the
+   *  arrays above keep their initial entries for those ports */
+  cv?: Conv[][];
+  /** the instance key of a `per` component */
+  ik?: Value;
+  /** the records of the `dedup` ports (present only when a port has `dedup`) */
+  dd?: Ded[];
+  /** the results of the pure externals (F7) seen so far (present only when an external is pure); an entry leaves when
+   *  an opaque or ordered argument of it is nowhere else in the state */
+  px?: Memo[];
+  /** with time (F5): the step's instant, in ticks of the clock (see `SemanticsOptions.scale`); a checker's symbolic
+   *  clock keeps it 0 */
+  now?: number;
+  /** with time: the deadline of each timer of the component, in declaration order, or null when it is not armed */
+  tm?: (number | null)[];
+  /** with time: the instants each timed property keeps, by property (empty for the others) */
+  tc?: (number | null)[][];
+  /** the date clocks (F5b), when the component reads one, in the order of `Semantics.dclocks`: `t`, the unit of
+   *  each now(D) (-1 before the run starts, in the checker); `h`, the instant each unit ends (a handle; the end of the
+   *  range in the last unit); `ta`, for each timer, the clock and the date it waits for, or null */
+  dk?: { t: number[]; h: (number | null)[]; ta: ({ c: number; d: number } | null)[] };
+  /** the timelines (F6b), in the order of `Semantics.lines`: `h`, each counter; `r`, the moves back left; in the
+   *  checker, `z`, the integer zone of each (its counter stays 0, and values are handles of its clocks) */
+  tl?: { h: number[]; r: number[]; z?: { m: (number | null)[]; ids: number[] }[] };
+}
+
+export type Queue = "to_component" | "from_component";
+
+/** The actions of docs/spec.md "Actions", by rule number. On a keyed port, `key` names the conversation (a port with
+ *  `key exchange` has one conversation at a time, and no key). `watch` holds the choices of the `for each` monitors
+ *  in the step, in the order they are made (see `introduce`); a choice not listed is false. `order` holds the choices
+ *  of the `for` loops whose body does not commute (F3): each the index, among the entries not visited yet in the
+ *  collection's order, of the next one; a choice not listed is 0 (the collection's order). */
+export type Action = (
+  /** rule 1: the peer of `port` sends `msg` with `values` */
+  | { type: "env_send"; port: string; msg: string; values: Value[] }
+  /** rule 2: the peer of `port` takes the first message of the queue from the component (message `index`, out of
+   *  order: under `order none`, or with a `reorder` budget) */
+  | { type: "env_receive"; port: string; index?: number }
+  /** rules 3, 4 and 5: the first message of the queue to the component (or message `index`, as for env_receive) is
+   *  discarded, rejected or received */
+  | { type: "deliver"; port: string; index?: number }
+  /** rule 6: the network loses message `index` of a queue of `port` */
+  | { type: "lose"; port: string; queue: Queue; index: number }
+  /** rule 7: the network duplicates message `index` of a queue of `port` */
+  | { type: "dup"; port: string; queue: Queue; index: number }
+  /** rule 8: the client of `port` resends its last message */
+  | { type: "resend"; port: string }
+  /** F9, `redeliver on p`: the broker delivers again the message the component has not acknowledged */
+  | { type: "redeliver"; port: string; key?: Value }
+) & {
+  key?: Value; watch?: boolean[]; order?: number[];
+  /** with time, on a deliver of a message with instants: the offset of each after arrival, in ms (default: the
+   *  start of its window); `late`: an instant is outside its window, and the runtime rejects the message */
+  times?: number[]; late?: true;
+  /** F6b, on a deliver of a message with timeline values: the offset of each from now(H), in its window (default: the
+   *  start of the window) */
+  lines?: number[];
+}
+  /** the counter of timeline `line` moves by `delta` (F6b): forward by any whole amount, or back within its budget */
+  | { type: "move"; line: string; delta: number; port?: undefined; key?: undefined; watch?: boolean[]; order?: number[]; times?: undefined; late?: undefined; index?: undefined; lines?: undefined }
+  /** time passes (F5) */
+  | { type: "advance"; ms: number; port?: undefined; key?: undefined; watch?: boolean[]; order?: number[]; times?: undefined; late?: undefined; index?: undefined }
+  /** the checker's start of a run with a date clock (F5b): now(D) is `unit`, the unit ends within its length */
+  | { type: "begin"; unit: number; port?: undefined; key?: undefined; watch?: boolean[]; order?: number[]; times?: undefined; late?: undefined; index?: undefined }
+  /** a unit of the clock of date type `date` ends (F5b): now(date) is the next one; urgent, before any other step at
+   *  that instant, and after the units of the clocks before it that end at the same instant */
+  | { type: "tick"; date: string; port?: undefined; key?: undefined; watch?: boolean[]; order?: number[]; times?: undefined; late?: undefined; index?: undefined }
+  /** a timer fires; the timer of a map entry (F3) is named `m.t`, with the entry's `key` */
+  | { type: "timer"; timer: string; port?: undefined; key?: Value; watch?: boolean[]; order?: number[]; times?: undefined; late?: undefined; index?: undefined }
+  /** a contract timeout fires on `port`: the runtime delivers `msg` and closes the conversation */
+  | { type: "timeout"; port: string; msg: string; key?: Value; watch?: boolean[]; order?: number[]; times?: undefined; late?: undefined; index?: undefined };
+
+/** An event. `key`: the conversation's key, on a keyed port. `dir` "~": the runtime refused an opening (`Refused`). */
+export interface Event { port: string; dir: EvDir; msg: string; values: Value[]; key?: Value }
+
+/** What happened to a message, for the actions where that is not obvious from the events. refused: an opening beyond
+ *  the port's `max`; replayed: a copy on a `dedup` port, answered with the recorded replies. */
+export type Outcome = "received" | "discarded" | "rejected" | "ignored" | "refused" | "replayed";
+
+/** An external call the handler made, with the result it got. */
+/** A call of a handler to an external predicate. `memo`: a pure external (F7) answered from the state's memo, so the
+ *  call takes no result from the trace and no choice. */
+export interface Call { name: string; args: Value[]; result: boolean; memo?: true }
+/** An entry of the memo of the pure externals (F7): the external, its arguments, its result */
+export interface Memo { n: string; a: Value[]; r: boolean }
+
+export type StepResult =
+  | { k: "ok"; state: State; events: Event[]; outcome?: Outcome; calls?: Call[] }
+  /** The step stopped at a violation. `state` is the state where it stopped (the handler's sends before the
+   *  violating one applied), `events` ends with the event that broke a property, if any, and `attempted` is the
+   *  send that was refused (send_outside_protocol, queue_full, too_many_conversations). */
+  | {
+      k: "violation";
+      kind: "property" | "missing_handler" | "runtime_error" | "send_outside_protocol" | "queue_full" | "too_many_conversations";
+      property?: string;
+      state: State;
+      events: Event[];
+      calls?: Call[];
+      attempted?: Event;
+      /** for a runtime_error: the error's message, and where it happened ("line N"), if known */
+      message?: string;
+      where?: string;
+    }
+  /** the handler called an external predicate beyond the results given: call again with one more result */
+  | { k: "need_external"; name: string; args: Value[] }
+  /** a guard on time does not hold: the action is not enabled at this instant (F5) */
+  | { k: "disabled"; why: string }
+  /** a symbolic clock needs one more choice: call again with one more (see `StepClock`) */
+  | { k: "need_test" }
+  /** with `fork`: a `for each` monitor may start watching `value`, and `watch` has no choice left for it: call again
+   *  with one more choice */
+  | { k: "need_watch"; property: string; value: Value }
+  /** with `fork`: a `for` whose body does not commute (F3) chooses the next of `n` entries, and `order` has no choice
+   *  left: call again with one more choice, from 0 to n - 1 */
+  | { k: "need_order"; n: number };
+
+/** The most external calls one handler run may make; one more is a runtime_error (spec rule 5.3). */
+export const MAX_EXTERNAL_CALLS = 12;
+
+export interface SemanticsOptions {
+  /** the instance key's type, for a `per` component */
+  per?: RType;
+  /** F7: keep every memo entry of the pure externals: `viz run`, whose traces and seeded runs may send a value again
+   *  after it left the state, and the reference explorer */
+  keepMemo?: boolean;
+  /** where `new` takes its values (the runtime: values that never repeat). Default: the smallest `#n` not present in
+   *  the state, nor made before in the same step. `n` counts the `new`s of the step, from 0. */
+  fresh?: (type: string, n: number) => Value;
+  /** keep the records of `dedup` ports (the runtime prunes them itself) */
+  keepRecords?: boolean;
+  /** the component's timers, in declaration order (F5) */
+  timers?: string[];
+  /** the timers of map entries (F3): for each, the map and the timer field. An entry holds the deadline of each of
+   *  its timers in the field of that name (a handle, or null when it is not armed) */
+  entryTimers?: { map: string; field: string }[];
+  /** ticks of the concrete clock per ms (default 1): instants are whole ticks */
+  scale?: number;
+  /** the date types with a clock (F5b); by default the component's declaration's */
+  clocks?: Extract<RType, { k: "date" }>[];
+  /** with date clocks, on the runtime's clock (F5b): the state's `now` is ms since 1970-01-01 UTC, now(D) follows it
+   *  (`syncDates` before each step), and a timer at a date is armed at the first instant of its unit */
+  epoch?: boolean;
+  /** with date clocks, on the concrete clock: the run's first instant, in ms after the first instant where the
+   *  clocks' ranges overlap (`Clocks.from`). Without it the run starts with the checker's `begin` */
+  dateStart?: number;
+  /** F6b: the moves of a timeline that `enabled` lists: forward by each of `forward` (default 1), and back by each of
+   *  `back` (default 1 and R) while the budget lasts */
+  moves?: { forward?: number[]; back?: number[] };
+  /** F6b: the timelines the component reads, for a component without a declaration (the generated code) */
+  lines?: { name: string; R: number; N: number }[];
+}
+
+/** What the step function asks of the clock (F5). A handle is a stored instant: on the concrete clock, the instant in
+ *  ticks; in the checker, a clock of the zone. */
+export interface StepClock extends HandlerClock {
+  /** a handle for an instant chosen at arrival in [now + lo, now + hi] ms; `given`: the offset a trace chose */
+  window(lo: number, hi: number, given: number | undefined): number;
+  /** a guard the action needs: false, the action is not enabled */
+  require(a: TimeRef, op: string, b: TimeRef): boolean;
+}
+/** A timeline's symbolic counter in the checker (F6b): comparisons, a field's window, and the moves of the zone. */
+export interface LineSym extends HandlerClock {
+  window(lo: number, hi: number): number;
+  forward(): void;
+  back(R: number): void;
+}
+/** Thrown by a symbolic clock that needs one more choice. */
+export class NeedTest extends Error { constructor() { super("need-test"); } }
+/** Thrown by a clock when the action is not enabled at this instant. */
+export class Disabled extends Error {}
+
+/** The concrete clock: instants are whole ticks (`scale` per ms), `now` is the state's. */
+export class ConcreteClock implements StepClock {
+  constructor(private s: State, private scale: number) {}
+  private at(r: TimeRef) { return (r.base === "now" ? this.s.now! : r.base) + r.off * this.scale; }
+  // the language's offsets are whole ms, so this is whole ticks; rounded all the same, as `window` does
+  make(off: number) { return exact(this.s.now! + Math.round(off * this.scale)); }
+  test(a: TimeRef, op: string, b: TimeRef) { return cmp(this.at(a), op, this.at(b)); }
+  require(a: TimeRef, op: string, b: TimeRef) { return this.test(a, op, b); }
+  window(lo: number, hi: number, given: number | undefined) {
+    const o = given ?? lo;
+    // a decimal of ms is whole ticks up to the error of binary floating point (0.07 * 100 = 7.000000000000001)
+    const ticks = Math.round(o * this.scale);
+    if (!(o >= lo && o <= hi) || Math.abs(o * this.scale - ticks) > 1e-6) throw new Disabled(`the offset ${o} ms is outside the window ${lo}..${hi} ms, or between ticks`);
+    return exact(this.s.now! + ticks);
+  }
+}
+
+/** An instant in ticks, which must stay an exact integer (below 2^53): beyond, a small step would be lost. */
+function exact(t: number): number {
+  if (!Number.isSafeInteger(t)) throw new Disabled(`the instant ${t} ticks is beyond the exact range of the clock (2^53 ticks); use fewer decimals of ms or a shorter run`);
+  return t;
+}
+export function cmp(x: number, op: string, y: number): boolean {
+  switch (op) {
+    case "<": return x < y;
+    case "<=": return x <= y;
+    case ">": return x > y;
+    case ">=": return x >= y;
+    case "==": return x === y;
+    case "!=": return x !== y;
+  }
+  throw new Error(`operator ${op}`);
+}
+const NOW: TimeRef = { base: "now", off: 0 };
+
+/** How a port carries conversations: one for the whole run (a contract without key), one per key, one per instance
+ *  key (a provides port of a `per` component), or one at a time with a hidden key (`key exchange`). */
+export type PortKind = "plain" | "keyed" | "inst" | "exchange";
+
+const clone = (s: State): State => JSON.parse(JSON.stringify(s));
+const used = (q: Msg[]) => q.filter((m) => !m.d).length;
+const matches = (e: EventRef, port: string, dir: EvDir, msg: string) => e.port === port && e.dir === dir && e.msg === msg;
+const hit = (set: EventSet, port: string, dir: EvDir, msg: string) => set.find((e) => matches(e, port, dir, msg));
+const final = isFinal;
+
+/** The timers of map entries (F3) of a component's variables. */
+export function entryTimersOf(vars: { name: string; type: RType }[]): { map: string; field: string }[] {
+  return vars.flatMap((v) => (v.type.k === "map" ? (v.type.timers ?? []).map((field) => ({ map: v.name, field })) : []));
+}
+
+/** Every opaque value (`#n`) in a JSON value, in the order met. */
+export function opaqueIn(x: unknown, out: Set<string> = new Set()): Set<string> {
+  if (typeof x === "string") { if (x.startsWith("#")) out.add(x); }
+  else if (Array.isArray(x)) for (const y of x) opaqueIn(y, out);
+  else if (x && typeof x === "object") for (const y of Object.values(x)) opaqueIn(y, out);
+  return out;
+}
+
+class NeedWatch extends Error { constructor(public property: string, public value: Value) { super("need-watch"); } }
+class NeedOrder extends Error { constructor(public n: number) { super("need-order"); } }
+
+export class Semantics {
+  readonly ports: RPort[];
+  /** for each property, the names its first event binds (respond and precedes each), else [] */
+  readonly bindNames: string[][];
+  /** F7: whether a property is `B only if C`; per such property, the values bound by each C of the current step */
+  private readonly onlyIf: boolean;
+  private seenC: Map<string, Value>[][] = [];
+  /** F7: the pure externals; per pure external, the argument positions whose values leave the state (opaque, ordered) */
+  readonly pure: Map<string, number[]>;
+  /** how each port carries conversations */
+  readonly kind: PortKind[];
+  /** whether some port is keyed: the state then has `cv` */
+  readonly keyed: boolean;
+  /** whether some port has `dedup`: the state then has `dd` */
+  readonly dedup: boolean;
+  /** the fault budgets, with the ports they cover as indices */
+  readonly faults: { kind: RFault["kind"]; n: number | "any"; ports: number[] }[];
+  /** whether the program uses time (F5): the state then has `now`, `tm` and `tc` */
+  readonly timed: boolean;
+  /** the date types with a clock (F5b), and the segments of their ranges where a run starts */
+  readonly dclocks: Extract<RType, { k: "date" }>[];
+  /** the timelines the component reads (F6b): of its variables and of the messages it receives, by name */
+  readonly lines: { name: string; R: number; N: number }[];
+  readonly clocks: Clocks | null;
+  /** the lag of timers and timeouts, in ms */
+  readonly lag: number;
+  readonly timers: string[];
+  /** the timers of map entries (F3) */
+  readonly entryTimers: { map: string; field: string }[];
+  /** each port's timeouts toward the component (it receives their message), by state */
+  readonly cto: Map<string, { d: number; msg: string; to: string }[]>[];
+  /** the clock of the current step */
+  private ck: StepClock | null = null;
+  /** F6b: the checker's symbolic counters of the step, by timeline, or null on the concrete counters */
+  private lsym: Record<string, LineSym> | null = null;
+  /** the `for` order choices of the current step (F3) */
+  private ord: Order | null = null;
+
+  constructor(readonly service: RService, readonly impl: Pick<ComponentImpl, "init" | "hasHandler" | "run">, readonly opts: SemanticsOptions = {}) {
+    this.ports = service.ports;
+    this.bindNames = service.properties.map((pr) => {
+      const p = pr.p;
+      if (p.k !== "respond" && !(p.k === "precedes" && p.each)) return [] as string[];
+      return (p.a[0].binds ?? []).filter((b): b is string => b !== null);
+    });
+    this.onlyIf = service.properties.some((pr) => pr.p.k === "only_if");
+    this.pure = new Map((service.pure ?? []).map((nm) => [nm, service.externals.get(nm)!.flatMap((t, k) => (t.k === "opaque" || t.k === "ordered" ? [k] : []))]));
+    this.kind = this.ports.map((p) => p.contract.exchange ? "exchange" : !p.contract.key ? "plain" : opts.per && p.provided ? "inst" : "keyed");
+    this.keyed = this.kind.some((k) => k !== "plain");
+    this.dedup = this.ports.some((p) => p.dedup);
+    // a service written as data by an older `viz gen` has no list: its 0.x budgets
+    const list: RFault[] = service.faults.list ?? [
+      ...(service.faults.loss > 0 ? [{ kind: "loss" as const, n: service.faults.loss, ports: this.ports.filter((p) => p.provided).map((p) => p.name) }] : []),
+      ...(service.faults.dup > 0 ? [{ kind: "dup" as const, n: service.faults.dup, ports: this.ports.map((p) => p.name) }] : []),
+    ];
+    this.faults = list.map((f) => ({ kind: f.kind, n: f.n, ports: f.ports.map((n) => this.ports.findIndex((p) => p.name === n)) }));
+    const decl = (impl as Partial<Pick<ComponentImpl, "declaration">>).declaration?.();
+    this.dclocks = opts.clocks ?? decl?.clocks ?? [];
+    {
+      const seen = new Map<string, { name: string; R: number; N: number }>();
+      const note = (t: RType) => { if (t.k === "timeline" && !seen.has(t.name)) seen.set(t.name, { name: t.name, R: t.R, N: t.N }); };
+      for (const l of opts.lines ?? decl?.lines ?? []) if (!seen.has(l.name)) seen.set(l.name, l);
+      for (const v of decl?.vars ?? []) note(v.type);
+      for (const p of service.ports) for (const m of p.contract.messages.values()) for (const f of m.fields) note(f.type);
+      this.lines = [...seen.values()];
+    }
+    this.clocks = this.dclocks.length ? new Clocks(this.dclocks) : null;
+    // a date clock is a clock: the program is timed, with the lag 0 unless the service declares one
+    this.timed = !!service.time || !!this.clocks;
+    this.lag = service.time?.lag ?? 0;
+    this.timers = opts.timers ?? [];
+    this.entryTimers = opts.entryTimers ?? [];
+    this.cto = this.ports.map((p) => {
+      const m = new Map<string, { d: number; msg: string; to: string }[]>();
+      for (const [st, list] of p.contract.timeouts ?? []) {
+        const mine = list.filter((x) => x.dm[0] === Semantics.peerSendDir(p)).map((x) => ({ d: x.d, msg: x.dm.slice(1), to: x.to }));
+        if (mine.length) m.set(st, mine);
+      }
+      return m;
+    });
+  }
+
+  /** The clock of a step on `n`: the caller's (a checker's symbolic clock) or the concrete one. */
+  private clockFor(n: State, make?: (n: State) => StepClock): StepClock {
+    return make ? make(n) : new ConcreteClock(n, this.opts.scale ?? 1);
+  }
+  private get clock(): StepClock {
+    if (!this.ck) throw new Error("internal error: time outside a step");
+    return this.ck;
+  }
+
+  /** Bounds that time cannot pass (F5): an armed timer fires within the lag of its deadline, a timeout within the
+   *  lag of its earliest one. Each says now - h <= b ms, with `h` a handle. */
+  invariants(s: State): { h: number; b: number; what: string; tick?: true }[] {
+    if (!this.timed) return [];
+    const out: { h: number; b: number; what: string; tick?: true }[] = [];
+    s.tm!.forEach((h, k) => { if (h !== null) out.push({ h, b: this.lag, what: `timer '${this.timers[k]}'` }); });
+    // F5b: the end of the unit (in the last one, of the range): time does not pass it
+    s.dk?.h.forEach((h, i) => { if (h !== null) out.push({ h, b: 0, what: `the unit of ${this.dclocks[i].name}`, tick: true }); });
+    for (const x of this.armedEntries(s)) out.push({ h: x.h, b: this.lag, what: `timer '${x.map}[${JSON.stringify(x.key)}].${x.field}'` });
+    s.cv?.forEach((cs, i) => cs.forEach((c) => {
+      if (c.te === undefined || c.te === null) return;
+      const list = this.cto[i].get(c.mv)!;
+      out.push({ h: c.te, b: Math.min(...list.map((x) => x.d)) + this.lag, what: `the timeout of '${this.ports[i].name}' in state '${c.mv}'` });
+    }));
+    return out;
+  }
+  /** The deadlines of the timed properties `after A respond B within D` that are owed: time passing beyond one,
+   *  now - h > b ms, is a violation of `property`. */
+  alarms(s: State): { h: number; b: number; property: string }[] {
+    if (!this.timed) return [];
+    const out: { h: number; b: number; property: string }[] = [];
+    this.service.properties.forEach((pr, j) => {
+      if (pr.p.k !== "respond" || pr.p.within === undefined) return;
+      const h = s.tc![j][0];
+      if (h !== null && h !== undefined) out.push({ h, b: pr.p.within, property: pr.name });
+    });
+    return out;
+  }
+  /** The armed timers of map entries (F3), map by map, entries in their order, timers in declaration order. */
+  armedEntries(s: State): { map: string; field: string; key: Value; h: number }[] {
+    const out: { map: string; field: string; key: Value; h: number }[] = [];
+    for (const t of this.entryTimers) {
+      for (const [key, rec] of (s.v[t.map] as MapValue)) {
+        const h = rec[t.field];
+        if (h !== null && h !== undefined) out.push({ map: t.map, field: t.field, key, h: h as number });
+      }
+    }
+    return out;
+  }
+  /** Whether a timer or a timeout is armed: something will happen without the environment. */
+  armed(s: State): boolean {
+    // the units of a date clock end by themselves, but alone they change nothing; a timer waiting for a date fires
+    // (or the run stops at the end of the range, which is not a deadlock)
+    return this.invariants(s).some((x) => !x.tick) || !!s.dk?.ta.some((x) => x !== null);
+  }
+
+  /** The budget of `kind` that covers port `i` and is not spent, or -1. */
+  budget(s: State, kind: RFault["kind"], i: number): number {
+    return this.faults.findIndex((f, x) => f.kind === kind && f.ports.includes(i) && s.fb[x] !== 0);
+  }
+  /** Spends one fault of budget `x` (an `any` budget is never spent). */
+  private spend(n: State, x: number) { if (n.fb[x] > 0) n.fb[x]--; }
+  /** Whether a message of a queue of port `i` may be taken before older ones: always under `order none`; else
+   *  with a `reorder` budget. */
+  private outOfOrder(s: State, i: number): boolean {
+    return !!this.ports[i].contract.orderNone || this.budget(s, "reorder", i) >= 0;
+  }
+  /** Takes message `index` (default the first) of `qu`, a queue of port `i` in `n`: out of order, it spends a
+   *  `reorder` fault unless the contract has `order none`. Throws if that is not enabled. */
+  private take(n: State, i: number, qu: Msg[], index: number | undefined, what: string): Msg {
+    const k = index ?? 0;
+    if (!Number.isInteger(k) || k < 0 || k >= qu.length) throw new Error(`${what} ${this.ports[i].name}: no message ${k} in the queue`);
+    if (k > 0) {
+      if (!this.outOfOrder(n, i)) throw new Error(`${what} ${this.ports[i].name}: message ${k} is not first, and the port has no 'reorder' budget left`);
+      if (!this.ports[i].contract.orderNone) this.spend(n, this.budget(n, "reorder", i));
+    }
+    const m = qu.splice(k, 1)[0];
+    // a copy that overtook its original is the first of the two to arrive: it is the one taken as the message, and
+    // the original, still in flight, is the copy now
+    if (m.d) {
+      const o = original(qu, m);
+      if (o >= 0) { qu[o] = { ...qu[o], d: 1 }; const t = { ...m }; delete t.d; return t; }
+    }
+    return m;
+  }
+
+  /** The direction in which the peer of `p` sends, which is the direction the component receives. */
+  static peerSendDir(p: RPort): Dir { return p.provided ? "?" : "!"; }
+  /** The direction in which the peer of `p` receives, which is the direction the component sends. */
+  static peerRecvDir(p: RPort): Dir { return p.provided ? "!" : "?"; }
+
+  /** The most conversations of port `i` the component may take part in at once. */
+  max(i: number): number { return this.kind[i] === "keyed" ? this.ports[i].max! : 1; }
+  /** The most conversations of port `i` at once, counting those the peer opened and the component has not seen yet:
+   *  one beyond `max`, so that an opening the runtime refuses can be in flight. */
+  cap(i: number): number { return this.kind[i] === "keyed" ? this.ports[i].max! + 1 : 1; }
+
+  /** Whether property `p` (without its `for each`) keeps a monitor array (bound values or a scope) rather than one
+   *  number. */
+  private static arrayMonitor(p: Property): boolean {
+    return p.k === "respond" || p.k === "always" || (p.k === "precedes" && !!p.each) || ((p.k === "never" || p.k === "at_most") && !!p.scope);
+  }
+  /** Whether property `i` keeps a monitor array rather than one number. A `for each` property keeps
+   *  [watching, the watched key, …the monitor of its body]. */
+  hasArrayMonitor(i: number): boolean {
+    return !!this.service.properties[i].forEach || Semantics.arrayMonitor(this.service.properties[i].p);
+  }
+
+  /** The types of the values the monitors hold (the watched key of a `for each`, then the values bound by respond
+   *  and precedes each), in monitor order. */
+  bindTypes(): RType[] {
+    return this.service.properties.flatMap((pr, i) => {
+      const p = pr.p;
+      const own = pr.forEach ? [pr.forEach.type] : [];
+      if (p.k !== "respond" && !(p.k === "precedes" && p.each)) return own;
+      const e = p.a[0];
+      // F7: the binds of an outcome event are the external's arguments
+      const ts = e.dir === "is" ? this.service.externals.get(e.port)! : this.service.portByName.get(e.port)!.contract.messages.get(e.msg)!.fields.map((f) => f.type);
+      return [...own, ...this.bindNames[i].map((n) => ts[e.binds!.indexOf(n)])];
+    });
+  }
+
+  /** Why property `name` fails in state `s` (the state of the failing step), when an amount of an `always` left its
+   *  bound (F4): "bound_exceeded: …"; else undefined. */
+  violationNote(s: State, name: string): string | undefined {
+    const i = this.service.properties.findIndex((x) => x.name === name);
+    const pr = this.service.properties[i];
+    if (!pr || pr.p.k !== "always") return undefined;
+    const m = s.mon[i] as Value[];
+    const slots = pr.forEach ? m.slice(2) : m;
+    const as = [...amountsOf(pr.p.l), ...amountsOf(pr.p.r)];
+    for (let j = 0; j < as.length; j++) {
+      const a = as[j], v = slots[j] as number | null;
+      if (a.bound === undefined || v === null || (v <= a.bound && v >= -a.bound)) continue;
+      return `bound_exceeded: ${amountText(a)} is ${v}, outside -${a.bound}..${a.bound}`;
+    }
+    return undefined;
+  }
+
+  /** The initial monitor of a property without its `for each`. */
+  private monitor0(i: number): number | Value[] {
+    const p = this.service.properties[i].p;
+    if (!Semantics.arrayMonitor(p)) return 0;
+    if (p.k === "never" || p.k === "at_most") return [p.scope!.k === "per" ? 1 : 0, 0];
+    // `always` (F4): one slot per amount, 0 for count and sum, none for first and last
+    if (p.k === "always") return [...amountsOf(p.l), ...amountsOf(p.r)].map((a) => (a.op === "count" || a.op === "sum" ? 0 : null));
+    return [0, ...this.bindNames[i].map(() => null)];
+  }
+
+  /** The initial state, or a runtime_error while computing the initial values. `key`: the instance key of a `per`
+   *  component (default "#1"). */
+  initial(opts: { key?: Value } = {}): { k: "ok"; state: State } | { k: "runtime_error" } {
+    let v: Vars;
+    try { v = this.impl.init(); } catch { return { k: "runtime_error" }; }
+    const { service, ports } = this;
+    const state: State = {
+      v,
+      mv: ports.map((p) => p.contract.initial),
+      ev: ports.map((p) => p.contract.initial),
+      ci: ports.map(() => []),
+      co: ports.map(() => []),
+      last: ports.map(() => null),
+      fb: this.faults.map((f) => (f.n === "any" ? -1 : f.n)),
+      mon: service.properties.map((pr, i) => {
+        const m = this.monitor0(i);
+        return pr.forEach ? [0, null, ...(typeof m === "number" ? [m] : m)] : m;
+      }),
+      goal: service.goals.map(() => 0),
+    };
+    if (this.keyed) state.cv = ports.map(() => []);
+    if (this.opts.per) state.ik = opts.key ?? "#1";
+    if (this.dedup) state.dd = [];
+    if (this.pure.size) state.px = [];
+    if (this.lines.length) state.tl = { h: this.lines.map(() => 0), r: this.lines.map((l) => l.N) };
+    if (this.timed) {
+      state.now = 0;
+      state.tm = this.timers.map(() => null);
+      state.tc = service.properties.map((pr) => {
+        const p = pr.p;
+        if (!isTimed(p)) return [];
+        return p.k === "at_most" && p.within !== undefined ? Array.from({ length: p.n }, () => null) : [null];
+      });
+    }
+    const cl = this.clocks;
+    if (cl) {
+      state.dk = { t: this.dclocks.map(() => -1), h: this.dclocks.map(() => null), ta: this.timers.map(() => null) };
+      if (this.opts.dateStart !== undefined) {
+        const scale = this.opts.scale ?? 1, at = this.opts.dateStart;
+        if (!(at >= 0 && at < cl.span)) throw new Error(`the run's first instant is outside ${cl.text().replace(/^runs inside /, "")}`);
+        const { t, end } = cl.at(at);
+        state.dk.t = t;
+        state.dk.h = end.map((e) => Math.round((e - at) * scale));
+      }
+    }
+    return { k: "ok", state };
+  }
+
+  /** The key of a conversation of port `i` as actions and events show it: only on a keyed port, since a port with
+   *  `key exchange` or keyed by the instance key has one conversation at a time. */
+  private keyProp(i: number, k: Value): { key?: Value } {
+    return this.kind[i] === "keyed" ? { key: k } : {};
+  }
+  /** The conversation of port `i` with key `key`, or -1. */
+  convIndex(s: State, i: number, key: Value | undefined): number {
+    const cs = s.cv![i];
+    if (this.kind[i] === "exchange") return cs.length ? 0 : -1;
+    return cs.findIndex((c) => c.k === key);
+  }
+
+  /** Every action enabled in `s`, in the fixed order of docs/spec.md "Search": ports in declaration order, rules in
+   *  rule order, queue indexes in order. `values` gives the values a peer may send for a field of each type, and, on
+   *  a keyed port, the keys it may open a conversation with. */
+  enabled(s: State, values: (t: RType) => Value[]): Action[] {
+    const out: Action[] = [];
+    // F5b: a run with a date clock starts in any unit of the range, and nothing happens before
+    if (s.dk && s.dk.t[0] < 0) return Array.from({ length: this.clocks!.segments }, (_x, unit) => ({ type: "begin", unit }));
+    // F6b: each timeline's counter moves forward, or back while its budget lasts
+    if (s.tl) {
+      this.lines.forEach((l, i) => {
+        for (const d of this.opts.moves?.forward ?? [1]) out.push({ type: "move", line: l.name, delta: d });
+        if (s.tl!.r[i] > 0) for (const d of [...new Set(this.opts.moves?.back ?? [1, l.R])]) if (d >= 1 && d <= l.R) out.push({ type: "move", line: l.name, delta: -d });
+      });
+    }
+    this.ports.forEach((p, i) => {
+      const port = p.name;
+      if (this.kind[i] !== "plain") { this.enabledConv(s, i, values, out); return; }
+      if (used(s.ci[i]) < p.contract.queue) {
+        for (const [dm] of p.contract.trans.get(s.ev[i])!) {
+          if (dm[0] !== Semantics.peerSendDir(p)) continue;
+          const msg = dm.slice(1);
+          const fields = p.contract.messages.get(msg)!.fields;
+          for (const vs of product(fields.map((f) => values(f.type)))) out.push({ type: "env_send", port, msg, values: vs });
+        }
+      }
+      if (s.co[i].length) out.push({ type: "env_receive", port });
+      if (s.ci[i].length) this.delivers(i, s.ci[i][0], { type: "deliver", port }, out);
+      this.unordered(s, i, s.ci[i], s.co[i], {}, out);
+      if (this.budget(s, "loss", i) >= 0) {
+        s.ci[i].forEach((_m, index) => out.push({ type: "lose", port, queue: "to_component", index }));
+        s.co[i].forEach((_m, index) => out.push({ type: "lose", port, queue: "from_component", index }));
+      }
+      if (this.budget(s, "dup", i) >= 0) {
+        s.ci[i].forEach((m, index) => { if (!m.d) out.push({ type: "dup", port, queue: "to_component", index }); });
+        s.co[i].forEach((m, index) => { if (!m.d) out.push({ type: "dup", port, queue: "from_component", index }); });
+        if (p.provided && s.last[i]) out.push({ type: "resend", port });
+      }
+    });
+    if (this.timed) {
+      this.dclocks.forEach((c, i) => { if (s.dk!.t[i] < c.n - 1) out.push({ type: "tick", date: c.name }); });
+      this.timers.forEach((timer, k) => { if (s.tm![k] !== null) out.push({ type: "timer", timer }); });
+      for (const x of this.armedEntries(s)) out.push({ type: "timer", timer: `${x.map}.${x.field}`, key: x.key });
+      s.cv?.forEach((cs, i) => cs.forEach((c) => {
+        if (c.te === undefined || c.te === null) return;
+        for (const x of this.cto[i].get(c.mv)!) out.push({ type: "timeout", port: this.ports[i].name, ...this.keyProp(i, c.k), msg: x.msg });
+      }));
+    }
+    return out;
+  }
+
+  /** A delivery of `m` (the action `a`), and with time, when `m` carries instants, the same message arriving with an
+   *  instant outside its window (`late`). */
+  private delivers(i: number, m: Msg, a: Action, out: Action[]) {
+    out.push(a);
+    if (this.timed && !(m.d && !this.ports[i].provided) && this.ports[i].contract.messages.get(m.m)!.fields.some((f) => f.type.k === "time")) out.push({ ...a, late: true } as Action);
+  }
+
+  /** The out-of-order takes of a queue pair: each message but the first, to the peer and to the component. A message
+   *  equal to an earlier one in its queue gives the same state, and is skipped. */
+  private unordered(s: State, i: number, toComp: Msg[], fromComp: Msg[], key: { key?: Value }, out: Action[]) {
+    if (!this.outOfOrder(s, i)) return;
+    const port = this.ports[i].name;
+    const each = (qu: Msg[], f: (index: number) => void) => {
+      const seen = new Set([JSON.stringify(qu[0])]);
+      for (let index = 1; index < qu.length; index++) {
+        const t = JSON.stringify(qu[index]);
+        if (!seen.has(t)) { seen.add(t); f(index); }
+      }
+    };
+    each(fromComp, (index) => out.push({ type: "env_receive", port, ...key, index }));
+    each(toComp, (index) => this.delivers(i, toComp[index], { type: "deliver", port, ...key, index }, out));
+  }
+
+  /** The actions of a keyed port: the peer's sends in each open conversation, then its openings (on a keyed port,
+   *  with each key that `values` offers and no open conversation has), then per conversation the peer's receive,
+   *  the delivery and the faults. */
+  private enabledConv(s: State, i: number, values: (t: RType) => Value[], out: Action[]) {
+    const p = this.ports[i], port = p.name, kind = this.kind[i];
+    const cs = s.cv![i];
+    const sends = (st: string, key: { key?: Value }) => {
+      for (const [dm] of p.contract.trans.get(st)!) {
+        if (dm[0] !== Semantics.peerSendDir(p)) continue;
+        const msg = dm.slice(1);
+        const fields = p.contract.messages.get(msg)!.fields;
+        for (const vs of product(fields.map((f) => values(f.type)))) out.push({ type: "env_send", port, ...key, msg, values: vs });
+      }
+    };
+    for (const c of cs) if (used(c.ci) < p.contract.queue) sends(c.ev, this.keyProp(i, c.k));
+    if (cs.length < this.cap(i)) {
+      const keys = kind === "exchange" ? [null] : kind === "inst" ? [s.ik!] : values(p.contract.key!.type).filter((v) => v !== null && !cs.some((c) => c.k === v));
+      for (const k of keys) sends(p.contract.initial, this.keyProp(i, k));
+    }
+    for (const c of cs) if (c.co.length) out.push({ type: "env_receive", port, ...this.keyProp(i, c.k) });
+    for (const c of cs) if (c.ci.length) this.delivers(i, c.ci[0], { type: "deliver", port, ...this.keyProp(i, c.k) }, out);
+    for (const c of cs) this.unordered(s, i, c.ci, c.co, this.keyProp(i, c.k), out);
+    if (this.budget(s, "loss", i) >= 0) {
+      for (const c of cs) {
+        c.ci.forEach((_m, index) => out.push({ type: "lose", port, ...this.keyProp(i, c.k), queue: "to_component", index }));
+        c.co.forEach((_m, index) => out.push({ type: "lose", port, ...this.keyProp(i, c.k), queue: "from_component", index }));
+      }
+    }
+    if (this.budget(s, "dup", i) >= 0) {
+      for (const c of cs) {
+        c.ci.forEach((m, index) => { if (!m.d) out.push({ type: "dup", port, ...this.keyProp(i, c.k), queue: "to_component", index }); });
+        c.co.forEach((m, index) => { if (!m.d) out.push({ type: "dup", port, ...this.keyProp(i, c.k), queue: "from_component", index }); });
+        if (p.provided && c.last) out.push({ type: "resend", port, ...this.keyProp(i, c.k) });
+      }
+    }
+    // F9: a redelivery of the unacknowledged message, while no copy waits in the queue (so the search stays finite)
+    if (this.brokerOf(port)?.redeliver) {
+      for (const c of cs) if (c.rd && !c.ci.some((m) => m.d)) out.push({ type: "redeliver", port, ...this.keyProp(i, c.k) });
+    }
+  }
+
+  /** Applies `a` to `s`, which is not changed. `externals` are the results of the handler's external calls, in call
+   *  order (only a `deliver` that runs a handler reads them). With `fork`, a `for each` choice beyond `a.watch` gives
+   *  need_watch (a search tries both); without, it is false. Throws if `a` is not enabled in `s`. */
+  step(s: State, a: Action, externals: readonly boolean[] = [], opts: { fork?: boolean; clock?: (n: State) => StepClock; everyOrder?: boolean; lines?: (n: State) => Record<string, LineSym> } = {}): StepResult {
+    const watch = new Watch(a.watch ?? [], !!opts.fork);
+    this.ord = new Order(a.order ?? [], !!opts.fork, !!opts.everyOrder);
+    // F7: `only if` looks back within the step only
+    if (this.onlyIf) this.seenC = this.service.properties.map(() => []);
+    const n = clone(s);
+    this.ck = this.timed ? this.clockFor(n, opts.clock) : null;
+    this.lsym = n.tl && opts.lines ? opts.lines(n) : null;
+    try {
+      let r: StepResult;
+      // F5b: the end of a unit comes first: any other step happens before it (u < G); in the last unit, before the end
+      // of the range
+      const dk = n.dk;
+      if (dk && a.type !== "advance" && a.type !== "begin" && a.type !== "tick" && a.type !== "move") {
+        if (dk.t[0] < 0) throw new Error(`${a.type}: the run with a date clock has not started`);
+        for (let i = 0; i < dk.h.length; i++) {
+          if (!this.clock.require(NOW, "<", { base: dk.h[i]!, off: 0 })) {
+            const c = this.dclocks[i];
+            return { k: "disabled", why: dk.t[i] >= c.n - 1 ? `outside_date_range: the range of ${c.name} has ended` : `the unit of ${c.name} ends first` };
+          }
+        }
+      }
+      if (a.type === "begin") r = this.begin(n, a.unit);
+      else if (a.type === "tick") r = this.tick(n, a.date);
+      else if (a.type === "advance") r = this.advance(n, a.ms);
+      else if (a.type === "move") r = this.move(n, a.line, a.delta);
+      else if (a.type === "timer") r = a.timer.includes(".") ? this.fireEntry(n, a.timer, a.key ?? null, externals, watch) : this.fire(n, a.timer, externals, watch);
+      else {
+        const i = this.ports.findIndex((p) => p.name === a.port);
+        if (i < 0) throw new Error(`no port ${a.port}`);
+        if (a.type === "timeout") r = this.timeout(n, i, a, externals, watch);
+        else r = this.kind[i] === "plain" ? this.stepPlain(n, s, i, a, externals, watch) : this.stepConv(n, s, i, a, externals, watch);
+      }
+      if (r.k === "ok") this.tidy(r.state);
+      // an amount of an `always` beyond its bound (F4): the message says which
+      if (r.k === "violation" && r.kind === "property" && r.message === undefined) {
+        const note = this.violationNote(r.state, r.property!);
+        if (note) r.message = note;
+      }
+      return r;
+    } catch (e) {
+      if (e instanceof NeedWatch) return { k: "need_watch", property: e.property, value: e.value };
+      if (e instanceof NeedOrder) return { k: "need_order", n: e.n };
+      if (e instanceof NeedTest) return { k: "need_test" };
+      if (e instanceof Disabled) return { k: "disabled", why: e.message };
+      throw e;
+    } finally {
+      this.ck = null;
+      this.lsym = null;
+      this.ord = null;
+    }
+  }
+
+  /** Time passes by `ms` (concrete clock only). It cannot pass a deadline that must fire first; passing the bound of
+   *  an owed `respond … within` is a violation. */
+  /** F6b: the counter of a timeline moves forward by any whole amount, or back by at most R, at most N times */
+  private move(n: State, line: string, delta: number): StepResult {
+    const i = this.lines.findIndex((l) => l.name === line);
+    if (i < 0 || !n.tl) throw new Error(`move: the component reads no timeline ${line}`);
+    if (!Number.isSafeInteger(delta)) throw new Error(`move ${line}: ${delta} is not a whole amount`);
+    if (delta < 0) {
+      const l = this.lines[i];
+      if (n.tl.r[i] <= 0) return { k: "disabled", why: `${line} has no move back left (back ${l.R} max ${l.N})` };
+      if (-delta > l.R) return { k: "disabled", why: `${line} moves back by at most ${l.R}` };
+      n.tl.r[i]--;
+    }
+    // the checker: a move forward by any whole amount, or back by 1 to R, on the zone (its counter stays 0)
+    if (this.lsym) {
+      if (delta < 0) this.lsym[line].back(this.lines[i].R); else this.lsym[line].forward();
+      return { k: "ok", state: n, events: [] };
+    }
+    const h = n.tl.h[i] + delta;
+    if (!Number.isSafeInteger(h)) return { k: "disabled", why: `the counter of ${line} is beyond the exact integers` };
+    n.tl.h[i] = h;
+    return { k: "ok", state: n, events: [] };
+  }
+  /** F6b: the counter of each timeline as a handler sees it: a value is an integer, and offsets are integers */
+  private lineClocks(n: State): Record<string, HandlerClock> | undefined {
+    if (!n.tl) return undefined;
+    if (this.lsym) return this.lsym;
+    return Object.fromEntries(this.lines.map((l, i) => {
+      // exact: a value plus its offset may pass 2^53, so the comparison is on big integers
+      const at = (r: TimeRef) => BigInt(r.base === "now" ? n.tl!.h[i] : r.base) + BigInt(r.off);
+      const c: HandlerClock = {
+        make: (off) => { const v = n.tl!.h[i] + off; if (!Number.isSafeInteger(v) || BigInt(n.tl!.h[i]) + BigInt(off) !== BigInt(v)) throw new Disabled(`now(${l.name}) + ${off} is beyond the exact integers`); return v; },
+        test: (a, op, b) => {
+          const x = at(a), y = at(b);
+          return op === "<" ? x < y : op === "<=" ? x <= y : op === ">" ? x > y : op === ">=" ? x >= y : op === "==" ? x === y : x !== y;
+        },
+      };
+      return [l.name, c];
+    }));
+  }
+
+  private advance(n: State, ms: number): StepResult {
+    const scale = this.opts.scale ?? 1;
+    if (!this.timed) throw new Error("advance: the program does not use time");
+    // whole ticks up to the error of binary floating point, as for an offset in a window
+    const ticks = Math.round(ms * scale);
+    if (!(ms >= 0) || Math.abs(ms * scale - ticks) > 1e-6) throw new Error(`advance: ${ms} ms is not a whole number of ticks (${scale} per ms)`);
+    const target = n.now! + ticks;
+    // F5b: the units that end on the way, each at its instant (at one instant, in the clocks' order); time stops at
+    // the end of the first range that ends. A boundary that starts no timer and ends no range only moves its clock
+    // on, so those are passed at once: each clock stops short of the boundary that starts a timer or reaches its
+    // last unit, which the loop below takes at its instant
+    if (n.dk && n.dk.t[0] >= 0) {
+      const dk = n.dk;
+      this.dclocks.forEach((c, i) => {
+        const G = c.g * scale, h = dk.h[i]!;
+        if (h > target) return;
+        let m = Math.min(Math.floor((target - h) / G) + 1, c.n - 1 - dk.t[i]);
+        for (const x of dk.ta) if (x !== null && x.c === i) m = Math.min(m, x.d - dk.t[i] - 1);
+        if (m > 0) { dk.t[i] += m; dk.h[i] = h + m * G; }
+      });
+    }
+    while (n.dk && n.dk.t[0] >= 0) {
+      const dk = n.dk;
+      const at = Math.min(...(dk.h as number[]));
+      if (at > target) break;
+      const due = this.dclocks.map((_c, i) => i).filter((i) => dk.h[i] === at);
+      const last = due.find((i) => dk.t[i] >= this.dclocks[i].n - 1);
+      if (last !== undefined) {
+        const c = this.dclocks[last];
+        if (at < target) throw new Error(`advance ${ms} ms: time cannot pass beyond the end of the range of ${c.name}, @${format(c.n - 1, c)} (outside_date_range)`);
+        break;
+      }
+      n.now = at;
+      this.boundary(n, due[0], at + this.dclocks[due[0]].g * scale, at);
+    }
+    n.now = target;
+    if (!Number.isSafeInteger(n.now!)) throw new Error(`advance ${ms} ms: the clock would pass 2^53 ticks, beyond which a small step is lost; use fewer decimals of ms or a shorter run`);
+    for (const x of this.invariants(n)) {
+      if (n.now! - x.h > x.b * scale) throw new Error(`advance ${ms} ms: time cannot pass beyond the deadline of ${x.what} plus the lag; it must fire first`);
+    }
+    for (const x of this.alarms(n)) {
+      if (n.now! - x.h > x.b * scale) return { k: "violation", kind: "property", property: x.property, state: n, events: [] };
+    }
+    return { k: "ok", state: n, events: [] };
+  }
+
+  /** F5b: the first date field of message `m` of port `i` outside its window (`D[lo..hi]`, units after now(D) in
+   *  `s`), as "field = @date, outside @from .. @to"; null when every date is inside its window, or none */
+  outOfWindow(s: State, i: number, m: Msg): string | null {
+    const fields = this.ports[i].contract.messages.get(m.m)!.fields;
+    for (let k = 0; k < fields.length; k++) {
+      const t = fields[k].type;
+      if (t.k !== "date" || !t.win || m.a[k] === null) continue;
+      const c = this.dclocks.findIndex((x) => x.name === t.name);
+      const today = s.dk!.t[c];
+      const d = m.a[k] as number;
+      if (d < today + t.win.lo || d > today + t.win.hi) {
+        const at = (u: number) => (u >= 0 && u < t.n ? `@${format(u, t)}` : `${u - today} units from now(${t.name})`);
+        return `${fields[k].name} = @${format(d, t)}, outside ${t.name}[${t.win.lo}..${t.win.hi}] (${at(today + t.win.lo)} .. ${at(today + t.win.hi)})`;
+      }
+    }
+    return null;
+  }
+
+  /** On the runtime's clock (F5b): now(D) of every clock, and the end of its unit, from the state's instant. False
+   *  when the instant is outside the clocks' ranges (outside_date_range): the step is refused. */
+  syncDates(s: State): boolean {
+    const cl = this.clocks;
+    if (!cl || !s.dk) return true;
+    const rel = s.now! - cl.from;
+    if (!(rel >= 0 && rel < cl.span)) return false;
+    const { t, end } = cl.at(rel);
+    s.dk.t = t;
+    s.dk.h = end.map((e) => e + cl.from);
+    return true;
+  }
+
+  /** The checker's start (F5b): the run's first instant is in segment `seg` of the clocks' ranges, which fixes every
+   *  now(D); x, the time left in the segment, is any of [0, its length], and each unit ends a constant after it. */
+  private begin(n: State, seg: number): StepResult {
+    const cl = this.clocks!;
+    if (!n.dk || n.dk.t[0] >= 0) throw new Error(`begin: the run has started`);
+    if (!(seg >= 0 && seg < cl.segments)) throw new Error(`begin: no segment ${seg}`);
+    const { lo, hi, t, end } = cl.segment(seg);
+    const x = this.clock.window(0, hi - lo, undefined);
+    n.dk.t = t;
+    n.dk.h = end.map((e) => {
+      const h = this.clock.window(e - hi, e - lo, undefined);
+      if (!this.clock.require({ base: h, off: 0 }, "==", { base: x, off: e - hi })) throw new Error(`internal error: begin: the end of a unit is not fixed by the start`);
+      return h;
+    });
+    return { k: "ok", state: n, events: [] };
+  }
+  /** A unit of clock `date` ends (F5b): urgent, it is due at its instant, after the units of the clocks before it that
+   *  end at the same instant; at the end of a range, nothing more happens. */
+  private tick(n: State, date: string): StepResult {
+    const i = this.dclocks.findIndex((c) => c.name === date);
+    const c = this.dclocks[i];
+    if (!c || !n.dk || n.dk.t[0] < 0 || n.dk.t[i] >= c.n - 1) throw new Error(`tick: no unit of ${date} ends`);
+    if (!this.clock.require(NOW, ">=", { base: n.dk.h[i]!, off: 0 })) return { k: "disabled", why: `the unit of ${c.name} has not ended` };
+    for (let k = 0; k < this.dclocks.length; k++) {
+      if (k === i || (k > i && n.dk.t[k] < this.dclocks[k].n - 1)) continue;
+      if (!this.clock.require(NOW, "<", { base: n.dk.h[k]!, off: 0 })) return { k: "disabled", why: k < i ? `the unit of ${this.dclocks[k].name} ends first` : `outside_date_range: the range of ${this.dclocks[k].name} has ended` };
+    }
+    this.boundary(n, i, this.clock.make(c.g), this.clock.make(0));
+    return { k: "ok", state: n, events: [] };
+  }
+  /** The next unit of clock `i` begins at instant `now` (a handle) and ends at `end`: the timers waiting for it start,
+   *  due now. */
+  private boundary(n: State, i: number, end: number, now: number) {
+    const dk = n.dk!;
+    dk.t[i]++;
+    dk.h[i] = end;
+    dk.ta.forEach((x, k) => { if (x !== null && x.c === i && x.d <= dk.t[i]) { n.tm![k] = now; dk.ta[k] = null; } });
+  }
+
+  /** The timer `m.t` of the entry of `key` fires (F3): it is disarmed and `on m[k].t` runs with `k` = key. */
+  private fireEntry(n: State, timer: string, key: Value, externals: readonly boolean[], watch: Watch): StepResult {
+    const [map, field] = timer.split(".");
+    if (!this.entryTimers.some((t) => t.map === map && t.field === field)) throw new Error(`no timer ${timer}`);
+    const e = (n.v[map] as MapValue).find((x) => x[0] === key);
+    const h = e ? e[1][field] : null;
+    if (h === null || h === undefined) throw new Error(`timer ${map}[${JSON.stringify(key)}].${field} is not armed`);
+    if (!this.clock.require(NOW, ">=", { base: h as number, off: 0 })) return { k: "disabled", why: `timer ${map}[${JSON.stringify(key)}].${field} is not due` };
+    e![1][field] = null;
+    return this.handle(n, [], { timer, key }, null, externals, watch);
+  }
+
+  /** Timer `timer` fires: its handler runs (F5). */
+  private fire(n: State, timer: string, externals: readonly boolean[], watch: Watch): StepResult {
+    const k = this.timers.indexOf(timer);
+    if (k < 0 || n.tm![k] === null) throw new Error(`timer ${timer} is not armed`);
+    if (!this.clock.require(NOW, ">=", { base: n.tm![k]!, off: 0 })) return { k: "disabled", why: `timer ${timer} is not due` };
+    n.tm![k] = null;
+    return this.handle(n, [], { timer }, null, externals, watch);
+  }
+
+  /** A contract timeout of port `i` fires (F5): the conversation closes on the component's side, and what is still in
+   *  flight on it is discarded; the runtime delivers the timeout's message to the handler. */
+  private timeout(n: State, i: number, a: Extract<Action, { type: "timeout" }>, externals: readonly boolean[], watch: Watch): StepResult {
+    const p = this.ports[i];
+    const key = this.kind[i] === "exchange" ? null : this.kind[i] === "inst" ? n.ik! : a.key;
+    const ci = n.cv![i].findIndex((c) => c.te !== undefined && c.te !== null && (this.kind[i] === "exchange" || c.k === key));
+    if (ci < 0) throw new Error(`timeout ${a.port}: no conversation waits for a timeout`);
+    const c = n.cv![i][ci];
+    const x = this.cto[i].get(c.mv)?.find((t) => t.msg === a.msg);
+    if (!x) throw new Error(`timeout ${a.port} ${a.msg}: state '${c.mv}' has no such timeout`);
+    if (!this.clock.require(NOW, ">=", { base: c.te!, off: x.d })) return { k: "disabled", why: `the timeout is not due` };
+    n.cv![i].splice(ci, 1);
+    const recv: Event = { port: p.name, dir: "?", msg: a.msg, values: [], ...this.keyProp(i, c.k) };
+    const vprop = this.observe(n, recv);
+    if (vprop) return { k: "violation", kind: "property", property: vprop, state: n, events: [recv] };
+    if (!this.impl.hasHandler(p.name, a.msg)) return { k: "violation", kind: "missing_handler", state: n, events: [recv] };
+    return this.handle(n, [recv], { port: p.name, msg: a.msg, args: [], i, key: this.kind[i] !== "exchange" ? c.k : undefined }, null, externals, watch);
+  }
+
+  private stepPlain(n: State, s: State, i: number, a: Exclude<Action, { type: "advance" | "timer" | "timeout" | "begin" | "tick" | "move" }>, externals: readonly boolean[], watch: Watch): StepResult {
+    const p = this.ports[i];
+    const q = (queue: Queue) => (queue === "to_component" ? n.ci[i] : n.co[i]);
+    switch (a.type) {
+      case "env_send": { // rule 1
+        const to = p.contract.trans.get(n.ev[i])!.get(Semantics.peerSendDir(p) + a.msg);
+        if (!to || used(n.ci[i]) >= p.contract.queue) throw new Error(`env_send ${a.port} ${a.msg} is not enabled`);
+        const m: Msg = { m: a.msg, a: [...a.values] };
+        if (p.dedup) m.id = this.freshId(n);
+        n.ci[i].push(m);
+        n.ev[i] = to;
+        if (p.provided) n.last[i] = { ...m, a: [...a.values] };
+        this.introduce(s, n, i, a, watch);
+        return { k: "ok", state: n, events: [] };
+      }
+      case "env_receive": { // rule 2
+        if (!n.co[i].length) throw new Error(`env_receive ${a.port}: the queue from the component is empty`);
+        const m = this.take(n, i, n.co[i], a.index, "env_receive");
+        if (m.d && !p.provided && p.contract.idempotent.has(m.m)) return { k: "ok", state: n, events: [], outcome: "discarded" };
+        const to = p.contract.trans.get(n.ev[i])!.get(Semantics.peerRecvDir(p) + m.m);
+        if (!to) return { k: "ok", state: n, events: [], outcome: "ignored" };
+        n.ev[i] = to;
+        return { k: "ok", state: n, events: [], outcome: "received" };
+      }
+      case "deliver": return this.deliver(n, i, null, a, externals, watch);
+      case "lose": { // rule 6
+        const qu = q(a.queue);
+        const b = this.budget(n, "loss", i);
+        if (b < 0 || a.index < 0 || a.index >= qu.length) throw new Error(`lose ${a.port} is not enabled`);
+        orphan(qu, qu.splice(a.index, 1)[0], p.provided);
+        this.spend(n, b);
+        return { k: "ok", state: n, events: [] };
+      }
+      case "dup": { // rule 7
+        const qu = q(a.queue);
+        const m = qu[a.index];
+        const b = this.budget(n, "dup", i);
+        if (b < 0 || !m || m.d) throw new Error(`dup ${a.port} is not enabled`);
+        // on a requires port a copy is told apart from its original by id: the first copy gives the message one
+        if (!p.provided && m.id === undefined) qu[a.index] = { ...m, id: this.freshId(n) };
+        qu.push(copyOf(qu[a.index]));
+        this.spend(n, b);
+        return { k: "ok", state: n, events: [] };
+      }
+      case "resend": { // rule 8
+        const lm = n.last[i];
+        const b = this.budget(n, "dup", i);
+        if (b < 0 || !p.provided || !lm) throw new Error(`resend ${a.port} is not enabled`);
+        n.ci[i].push(copyOf(lm));
+        this.spend(n, b);
+        return { k: "ok", state: n, events: [] };
+      }
+      case "redeliver": throw new Error(`redeliver ${a.port}: the broker's freedoms are on keyed ports only`);
+    }
+  }
+
+  /** The rules on a keyed port: the same as on a plain one, within the conversation the action names. A peer's
+   *  message with a key no conversation has opens one. */
+  private stepConv(n: State, s: State, i: number, a: Exclude<Action, { type: "advance" | "timer" | "timeout" | "begin" | "tick" | "move" }>, externals: readonly boolean[], watch: Watch): StepResult {
+    const p = this.ports[i], kind = this.kind[i];
+    const key = kind === "exchange" ? null : kind === "inst" ? n.ik! : a.key;
+    if (kind === "keyed" && (key === undefined || key === null)) throw new Error(`${a.type} ${a.port}: a keyed port needs 'key'`);
+    if (kind === "inst" && a.key !== undefined && a.key !== n.ik) throw new Error(`${a.type} ${a.port}: the key of this instance is ${JSON.stringify(n.ik)}`);
+    const cs = n.cv![i];
+    let ci = this.convIndex(n, i, key);
+    if (a.type === "env_send" && ci < 0) { // a new conversation
+      if (cs.length >= this.cap(i)) throw new Error(`env_send ${a.port}: no room for another conversation`);
+      cs.push({ k: key!, o: 0, mv: p.contract.initial, ev: p.contract.initial, ci: [], co: [], last: null });
+      ci = cs.length - 1;
+    }
+    if (ci < 0) throw new Error(`${a.type} ${a.port}: no conversation ${JSON.stringify(key)}`);
+    const c = cs[ci];
+    const q = (queue: Queue) => (queue === "to_component" ? c.ci : c.co);
+    switch (a.type) {
+      case "env_send": { // rule 1
+        const to = p.contract.trans.get(c.ev)!.get(Semantics.peerSendDir(p) + a.msg);
+        if (!to || used(c.ci) >= p.contract.queue) throw new Error(`env_send ${a.port} ${a.msg} is not enabled`);
+        const m: Msg = { m: a.msg, a: [...a.values] };
+        if (p.dedup) m.id = this.freshId(n);
+        c.ci.push(m);
+        c.ev = to;
+        if (p.provided) c.last = { ...m, a: [...a.values] };
+        this.introduce(s, n, i, a, watch);
+        return { k: "ok", state: n, events: [] };
+      }
+      case "env_receive": { // rule 2
+        if (!c.co.length) throw new Error(`env_receive ${a.port}: the queue from the component is empty`);
+        const m = this.take(n, i, c.co, a.index, "env_receive");
+        if (m.d && !p.provided && p.contract.idempotent.has(m.m)) return { k: "ok", state: n, events: [], outcome: "discarded" };
+        const to = p.contract.trans.get(c.ev)!.get(Semantics.peerRecvDir(p) + m.m);
+        if (!to) return { k: "ok", state: n, events: [], outcome: "ignored" };
+        c.ev = to;
+        return { k: "ok", state: n, events: [], outcome: "received" };
+      }
+      case "deliver": return this.deliver(n, i, ci, a, externals, watch);
+      case "lose": { // rule 6
+        const qu = q(a.queue);
+        const b = this.budget(n, "loss", i);
+        if (b < 0 || a.index < 0 || a.index >= qu.length) throw new Error(`lose ${a.port} is not enabled`);
+        orphan(qu, qu.splice(a.index, 1)[0], p.provided);
+        this.spend(n, b);
+        return { k: "ok", state: n, events: [] };
+      }
+      case "dup": { // rule 7
+        const qu = q(a.queue);
+        const m = qu[a.index];
+        const b = this.budget(n, "dup", i);
+        if (b < 0 || !m || m.d) throw new Error(`dup ${a.port} is not enabled`);
+        // on a requires port a copy is told apart from its original by id: the first copy gives the message one
+        if (!p.provided && m.id === undefined) qu[a.index] = { ...m, id: this.freshId(n) };
+        qu.push(copyOf(qu[a.index]));
+        this.spend(n, b);
+        return { k: "ok", state: n, events: [] };
+      }
+      case "resend": { // rule 8
+        const b = this.budget(n, "dup", i);
+        if (b < 0 || !p.provided || !c.last) throw new Error(`resend ${a.port} is not enabled`);
+        c.ci.push(copyOf(c.last));
+        this.spend(n, b);
+        return { k: "ok", state: n, events: [] };
+      }
+      case "redeliver": { // F9: a copy of the unacknowledged message; outside the protocol, it is rejected (rule 4)
+        if (!this.brokerOf(p.name)?.redeliver || !c.rd || c.ci.some((m) => m.d)) throw new Error(`redeliver ${a.port} is not enabled`);
+        c.ci.push(copyOf(c.rd));
+        return { k: "ok", state: n, events: [] };
+      }
+    }
+  }
+
+  /** Rules 3, 4 and 5 on port `i` of `n`, a copy of the state that this changes; `ci` is the conversation, on a keyed
+   *  port. On a keyed port, a conversation the component has not taken part in yet opens here, unless the port has
+   *  `max` conversations open: the message is then refused, and the event is `port~Refused`. On a `dedup` port, a
+   *  copy of a message already handled is answered with the replies recorded for it. */
+  private deliver(n: State, i: number, ci: number | null, a: Extract<Action, { type: "deliver" }>, externals: readonly boolean[], watch: Watch): StepResult {
+    const p = this.ports[i];
+    const conv = ci === null ? null : n.cv![i][ci];
+    const queue = conv ? conv.ci : n.ci[i];
+    const key = conv ? this.keyProp(i, conv.k) : {};
+    if (!queue.length) throw new Error(`deliver ${p.name}: the queue to the component is empty`);
+    const m = this.take(n, i, queue, a.index, "deliver");
+    const head = m;
+    if (head.d && !p.provided) { // rule 3
+      return { k: "ok", state: n, events: [], outcome: "discarded" };
+    }
+    if (p.dedup && head.id !== undefined) {
+      const rec = n.dd!.find((r) => r.p === i && r.k === (conv ? conv.k : null) && r.id === head.id);
+      if (rec) {
+        (conv ? conv.co : n.co[i]).push(...rec.r.map(copyOf));
+        return { k: "ok", state: n, events: [], outcome: "replayed" };
+      }
+    }
+    // with time: the runtime checks each instant against its window after arrival, and rejects the message otherwise
+    const fields = p.contract.messages.get(m.m)!.fields;
+    const timeFields = this.timed && fields.some((f) => f.type.k === "time");
+    if (a.late) {
+      if (!timeFields) throw new Error(`deliver ${p.name} late: ${m.m} has no instant`);
+      return { k: "ok", state: n, events: [], outcome: "rejected" };
+    }
+    // F5b: the runtime checks each date against its window when the message arrives, and rejects the message otherwise
+    if (this.outOfWindow(n, i, m)) return { k: "ok", state: n, events: [], outcome: "rejected" };
+    const to = p.contract.trans.get(conv ? conv.mv : n.mv[i])!.get(Semantics.peerSendDir(p) + m.m);
+    if (!to) return { k: "ok", state: n, events: [], outcome: "rejected" }; // rule 4
+    let args = m.a;
+    if (timeFields) {
+      let t = 0;
+      args = fields.map((f, k) => f.type.k === "time" ? this.clock.window(f.type.lo!, f.type.hi!, a.times?.[t++]) : m.a[k]);
+    }
+    if (n.tl && fields.some((f) => f.type.k === "timeline")) {
+      // F6b: a timeline value takes its value in its window from now(H) when the message arrives
+      let t = 0;
+      args = fields.map((f, k) => {
+        if (f.type.k !== "timeline") return args[k];
+        const w = f.type.win!;
+        if (this.lsym) return this.lsym[(f.type as { name: string }).name].window(w.lo, w.hi);
+        const o = a.lines?.[t++] ?? w.lo;
+        if (!Number.isSafeInteger(o) || o < w.lo || o > w.hi) throw new Disabled(`the offset ${o} of field '${f.name}' is outside its window ${f.type.name}[${w.lo}..${w.hi}]`);
+        const h = n.tl!.h[this.lines.findIndex((l) => l.name === (f.type as { name: string }).name)];
+        if (BigInt(h) + BigInt(o) > BigInt(Number.MAX_SAFE_INTEGER) || BigInt(h) + BigInt(o) < BigInt(Number.MIN_SAFE_INTEGER)) throw new Disabled(`field '${f.name}' would be now(${(f.type as { name: string }).name}) + ${o}, beyond the exact integers`);
+        return h + o;
+      });
+    }
+    const events: Event[] = [];
+    if (conv && conv.o === 0 && n.cv![i].filter((c) => c.o === 1).length >= this.max(i)) {
+      const ev: Event = { port: p.name, dir: "~", msg: "Refused", values: [], ...key };
+      events.push(ev);
+      const vprop = this.observe(n, ev);
+      if (vprop) return { k: "violation", kind: "property", property: vprop, state: n, events };
+      return { k: "ok", state: n, events, outcome: "refused" };
+    }
+    // rule 5
+    if (conv) { conv.o = 1; this.enter(conv, i, to); } else n.mv[i] = to;
+    // F9: the broker keeps the message until the component acknowledges it
+    if (conv && this.brokerOf(p.name)) conv.rd = m.id === undefined ? { m: m.m, a: [...m.a] } : { m: m.m, a: [...m.a], id: m.id };
+    const recv: Event = { port: p.name, dir: "?", msg: m.m, values: args, ...key };
+    events.push(recv);
+    const vprop = this.observe(n, recv);
+    if (vprop) return { k: "violation", kind: "property", property: vprop, state: n, events };
+    if (!this.impl.hasHandler(p.name, m.m)) return { k: "violation", kind: "missing_handler", state: n, events };
+    return this.handle(n, events, { port: p.name, msg: m.m, args, i, key: conv && this.kind[i] !== "exchange" ? conv.k : undefined }, p.dedup && m.id !== undefined ? { id: m.id, k: conv ? conv.k : null, conv } : null, externals, watch);
+  }
+
+  /** The component's side of conversation `c` of port `i` enters state `to`: with time, a timeout toward the
+   *  component from `to` is armed from now (F5). */
+  private enter(c: Conv, i: number, to: string) {
+    c.mv = to;
+    if (!this.timed) return;
+    if (this.cto[i].has(to)) c.te = this.clock.make(0);
+    else delete c.te;
+  }
+
+  /** Runs a handler (rule 5.3 to 5.5) on `n`, after its receive event (in `events`): a message's, with its port,
+   *  arguments and conversation key, or a timer's. `rec`: the record to keep on a `dedup` port. */
+  private handle(n: State, events: Event[], what: { port: string; msg: string; args: Value[]; i: number; key?: Value } | { timer: string; key?: Value },
+    rec: { id: number; k: Value; conv: Conv | null } | null, externals: readonly boolean[], watch: Watch): StepResult {
+    const timer = "timer" in what;
+    const i = timer ? -1 : what.i;
+    let idx = 0;
+    const calls: Call[] = [];
+    // F7: where each call falls among the sends (the number of sends before it)
+    const callAt: number[] = [];
+    // F7: the memo of the pure externals, with the results this handler adds
+    const memo: Memo[] = n.px ? [...n.px] : [];
+    let need = null as { name: string; args: Value[] } | null;
+    let out: { vars: Vars; sends: Send[]; timers?: TimerOp[] };
+    // the values `new` made, and the `for each` monitors that start watching one of them
+    const made = new Set<string>();
+    const watched: { i: number; v: Value }[] = [];
+    const fresh = (type: string): Value => {
+      const v = this.opts.fresh ? this.opts.fresh(type, made.size) : this.freshValue(n, made);
+      made.add(String(v));
+      this.service.properties.forEach((pr, j) => {
+        if (!pr.forEach || pr.forEach.type.k !== "opaque" || pr.forEach.type.name !== type) return;
+        if ((n.mon[j] as Value[])[0] === 1 || watched.some((w) => w.i === j)) return;
+        if (watch.next(pr.name, v)) watched.push({ i: j, v });
+      });
+      return v;
+    };
+    try {
+      const ord = this.ord;
+      const ctx = { ...(what.key !== undefined ? { key: what.key } : {}), ...(n.ik !== undefined ? { inst: n.ik } : {}), fresh, ...(this.ck ? { clock: this.ck } : {}), ...(ord ? { pick: (k: number) => ord.next(k), everyOrder: ord.every } : {}), ...(n.dk ? { today: Object.fromEntries(this.dclocks.map((c, i) => [c.name, n.dk!.t[i]])) } : {}), ...(n.tl ? { lines: this.lineClocks(n) } : {}) };
+      out = this.impl.run(n.v, timer ? what.timer : what.port, timer ? "" : what.msg, timer ? [] : what.args, (name, args, at) => {
+        const pure = this.pure.has(name);
+        const key = pure ? JSON.stringify(args) : "";
+        const hit = pure ? memo.find((m) => m.n === name && JSON.stringify(m.a) === key) : undefined;
+        if (hit) { calls.push({ name, args: [...args], result: hit.r, memo: true }); callAt.push(at ?? 0); return hit.r; }
+        if (idx < externals.length) {
+          calls.push({ name, args: [...args], result: externals[idx] });
+          callAt.push(at ?? 0);
+          if (pure) memo.push({ n: name, a: [...args], r: externals[idx] });
+          return externals[idx++];
+        }
+        if (externals.length >= MAX_EXTERNAL_CALLS) throw new RuntimeErr(`more than ${MAX_EXTERNAL_CALLS} external calls`);
+        need = { name, args };
+        throw new NeedChoice();
+      }, ctx);
+    } catch (e) {
+      if (e instanceof NeedWatch || e instanceof NeedOrder || e instanceof NeedTest || e instanceof Disabled) throw e;
+      if (e instanceof NeedChoice && need) return { k: "need_external", name: need.name, args: need.args };
+      return { k: "violation", kind: "runtime_error", state: n, events, calls, message: (e as Error).message, ...(e instanceof RuntimeErr && e.where ? { where: e.where } : {}) };
+    }
+    const done = clone(n);
+    done.v = out.vars;
+    if (done.px) done.px = memo;
+    for (const w of watched) { const mon = done.mon[w.i] as Value[]; mon[0] = 1; mon[1] = w.v; }
+    // the timer statements, in order: a deadline already past fires at once, within the lag
+    for (const op of out.timers ?? []) {
+      const k = this.timers.indexOf(op.timer);
+      if (done.dk) done.dk.ta[k] = null;
+      if ("cancel" in op) { done.tm![k] = null; continue; }
+      if ("date" in op) {
+        // F5b: a date not after now(D) is due now; a later one waits for its unit
+        const c = this.dclocks.findIndex((x) => x.name === op.clock);
+        if (op.date <= done.dk!.t[c]) done.tm![k] = this.clock.make(0);
+        else if (this.opts.epoch) done.tm![k] = this.clock.make(absStart(this.dclocks[c]) + op.date * this.dclocks[c].g - done.now!);
+        else { done.tm![k] = null; done.dk!.ta[k] = { c, d: op.date }; }
+        continue;
+      }
+      const at = op.at;
+      if (at.base === "now") done.tm![k] = this.clock.make(Math.max(at.off, 0));
+      else {
+        // `start T at t` takes a stored instant without a duration (the typechecker refuses `t + D` there)
+        if (at.off !== 0) throw new Error(`internal error: 'start ${op.timer} at' a stored instant plus ${at.off} ms`);
+        done.tm![k] = this.clock.test(at, "<=", NOW) ? this.clock.make(0) : at.base;
+      }
+    }
+    const replies: Msg[] = [];
+    // F7: the outcome events of the calls, in order with the sends: a call before send k is observed before it
+    let nextCall = 0;
+    const outcomes = (upTo: number): string | null => {
+      for (; nextCall < calls.length && callAt[nextCall] <= upTo; nextCall++) {
+        const c = calls[nextCall];
+        const vp = this.observe(done, { port: c.name, dir: "is", msg: String(c.result), values: c.args });
+        if (vp) { nextCall++; return vp; }
+      }
+      return null;
+    };
+    for (const [k, snd] of out.sends.entries()) {
+      const vo = outcomes(k);
+      if (vo) return { k: "violation", kind: "property", property: vo, state: done, events, calls };
+      const j = this.ports.findIndex((x) => x.name === snd.port);
+      const r = this.kind[j] === "plain" ? this.sendPlain(done, j, snd) : this.sendConv(done, j, snd);
+      if (r.k !== "ok") return { k: "violation", kind: r.k, state: done, events, calls, attempted: r.ev };
+      events.push(r.ev);
+      if (rec && j === i && (this.kind[i] !== "keyed" || r.ev.key === rec.conv!.k)) replies.push({ m: snd.msg, a: snd.args });
+      const vp = this.observe(done, r.ev);
+      if (vp) return { k: "violation", kind: "property", property: vp, state: done, events, calls };
+      const dead = this.brokerReply(done, j, r.ev);
+      if (dead) {
+        events.push(dead);
+        const vd = this.observe(done, dead);
+        if (vd) return { k: "violation", kind: "property", property: vd, state: done, events, calls };
+      }
+    }
+    const vo = outcomes(Infinity);
+    if (vo) return { k: "violation", kind: "property", property: vo, state: done, events, calls };
+    if (rec) done.dd!.push({ p: i, k: rec.k, id: rec.id, r: replies });
+    return { k: "ok", state: done, events, outcome: "received", calls };
+  }
+
+  /** F9: the component's Ack or Nack on a port with a broker's freedom. Ack acknowledges the message; with
+   *  `dead_letter N`, the N-th Nack of a message makes the broker give up on it: the event `p~DeadLetter(fields)`
+   *  happens (returned), and the conversation ends on the component's side, its redeliveries with it. The broker's
+   *  side moves when it takes the Nack, as for any message. */
+  private brokerReply(done: State, j: number, ev: Event): Event | null {
+    const bk = this.brokerOf(ev.port);
+    if (!bk || (ev.msg !== "Ack" && ev.msg !== "Nack")) return null;
+    // the event of an instance-keyed port carries no key: its conversation is the instance's
+    const c = done.cv![j][this.convIndex(done, j, this.kind[j] === "inst" ? done.ik! : ev.key!)];
+    if (!c) return null;
+    if (ev.msg === "Ack") { delete c.rd; delete c.nk; return null; }
+    if (bk.deadLetter === undefined) return null;
+    c.nk = (c.nk ?? 0) + 1;
+    if (c.nk < bk.deadLetter) return null;
+    const dead: Event = { port: ev.port, dir: "~", msg: "DeadLetter", values: c.rd ? [...c.rd.a] : [], ...(ev.key !== undefined ? { key: ev.key } : {}) };
+    const ct = this.ports[j].contract;
+    c.o = 0; c.mv = ct.initial;
+    delete c.rd; delete c.nk; delete c.te;
+    c.ci = c.ci.filter((m) => !m.d);
+    return dead;
+  }
+
+  /** F9: the broker's freedoms on a port, by its own name only (never an inherited property) */
+  private brokerOf(port: string): { redeliver?: true; deadLetter?: number } | undefined {
+    const b = this.service.broker;
+    return b && Object.hasOwn(b, port) ? b[port] : undefined;
+  }
+
+  /** A send of the handler on plain port `j` (rule 5.4). */
+  private sendPlain(done: State, j: number, snd: Send): { k: "ok" | "send_outside_protocol" | "queue_full"; ev: Event } {
+    const pj = this.ports[j];
+    const ev: Event = { port: snd.port, dir: "!", msg: snd.msg, values: snd.args };
+    const tj = pj.contract.trans.get(done.mv[j])!.get(Semantics.peerRecvDir(pj) + snd.msg);
+    if (!tj) return { k: "send_outside_protocol", ev };
+    done.mv[j] = tj;
+    if (used(done.co[j]) >= pj.contract.queue) return { k: "queue_full", ev };
+    done.co[j].push({ m: snd.msg, a: snd.args });
+    return { k: "ok", ev };
+  }
+
+  /** A send of the handler on keyed port `j`: in the conversation of its key, which it opens if there is none. The
+   *  component opening a conversation beyond the port's `max` is a violation. */
+  private sendConv(done: State, j: number, snd: Send): { k: "ok" | "send_outside_protocol" | "queue_full" | "too_many_conversations"; ev: Event } {
+    const pj = this.ports[j], kind = this.kind[j];
+    const key = kind === "exchange" ? null : kind === "inst" ? done.ik! : snd.key!;
+    const ev: Event = { port: snd.port, dir: "!", msg: snd.msg, values: snd.args, ...this.keyProp(j, key) };
+    const cs = done.cv![j];
+    let c: Conv | undefined = cs[this.convIndex(done, j, key)];
+    const tj = pj.contract.trans.get(c ? c.mv : pj.contract.initial)!.get(Semantics.peerRecvDir(pj) + snd.msg);
+    if (!tj) return { k: "send_outside_protocol", ev };
+    if (!c || c.o === 0) {
+      if (cs.filter((x) => x.o === 1).length >= this.max(j)) return { k: "too_many_conversations", ev };
+      if (!c) { c = { k: key, o: 1, mv: pj.contract.initial, ev: pj.contract.initial, ci: [], co: [], last: null }; cs.push(c); }
+      c.o = 1;
+    }
+    this.enter(c, j, tj);
+    if (used(c.co) >= pj.contract.queue) return { k: "queue_full", ev };
+    c.co.push({ m: snd.msg, a: snd.args });
+    return { k: "ok", ev };
+  }
+
+  /** After a step: a conversation closes when it reaches a final state, and is forgotten. Each side forgets it when
+   *  its own protocol state is final: the component's side then takes part in no conversation of that key, the
+   *  peer's starts again from the initial state. What is still in flight stays, and belongs to the next
+   *  conversation of that key: a late copy of an opening opens a new one, unless a `dedup` record answers it. The
+   *  entry goes once the component is out of it and nothing is in flight (an opening that was lost or refused
+   *  leaves nothing either). A record of a `dedup` port goes once no copy of its message can arrive, even after its
+   *  conversation closed. */
+  tidy(s: State): void {
+    if (s.px?.length && !this.opts.keepMemo) this.forget(s);
+    if (s.cv) {
+      s.cv.forEach((cs, i) => {
+        if (this.kind[i] === "plain") return;
+        const c = this.ports[i].contract;
+        for (const x of cs) {
+          if (x.o === 1 && final(c, x.mv)) {
+            x.o = 0;
+            x.mv = c.initial;
+            delete x.te;
+          }
+          if (x.ev !== c.initial && final(c, x.ev)) x.ev = c.initial;
+        }
+        s.cv![i] = cs.filter((x) => x.o === 1 || x.ci.length || x.co.length);
+      });
+    }
+    if (s.dd && !this.opts.keepRecords) {
+      s.dd = s.dd.filter((r) => {
+        if (this.kind[r.p] === "plain") return s.ci[r.p].some((m) => m.id === r.id) || s.last[r.p]?.id === r.id;
+        const c = s.cv![r.p][this.convIndex(s, r.p, r.k)];
+        // F9: also while a broker may still redeliver the message (`rd`, until the component's Ack)
+        return !!c && (c.ci.some((m) => m.id === r.id) || c.last?.id === r.id || c.rd?.id === r.id);
+      });
+    }
+  }
+
+  /** The smallest message id not used in `s`. */
+  private freshId(s: State): number {
+    const ids = new Set<number>();
+    const add = (m: Msg | null) => { if (m?.id !== undefined) ids.add(m.id); };
+    s.ci.forEach((q) => q.forEach(add));
+    s.co.forEach((q) => q.forEach(add));
+    s.last.forEach(add);
+    s.cv?.forEach((cs) => cs.forEach((c) => { c.ci.forEach(add); c.co.forEach(add); add(c.last); add(c.rd ?? null); }));
+    s.dd?.forEach((r) => ids.add(r.id));
+    let k = 1;
+    while (ids.has(k)) k++;
+    return k;
+  }
+
+  /** The smallest `#n` that is not in `s` and not in `made`. */
+  freshValue(s: State, made: Set<string> = new Set()): Value {
+    const taken = opaqueIn(s);
+    for (let k = 1; ; k++) if (!taken.has(`#${k}`) && !made.has(`#${k}`)) return `#${k}`;
+  }
+
+  /** The `for each` choices of a peer's message: each value of a watched key's type that the message brings into the
+   *  state (its key, then its fields in order; a value not present in `before`) is a point where a monitor that is
+   *  not watching yet may start watching it. */
+  private introduce(before: State, n: State, i: number, a: Action, watch: Watch) {
+    if (a.type !== "env_send" || !this.service.properties.some((pr) => pr.forEach)) return;
+    const p = this.ports[i];
+    const items: { v: Value; t: RType }[] = [];
+    if (this.kind[i] === "keyed") items.push({ v: a.key!, t: p.contract.key!.type });
+    p.contract.messages.get(a.msg)!.fields.forEach((f, k) => items.push({ v: a.values[k], t: f.type }));
+    const present = opaqueIn(before);
+    const seen = new Set<Value>();
+    for (const { v, t } of items) {
+      if (t.k !== "opaque" || v === null || present.has(String(v)) || seen.has(v)) continue;
+      seen.add(v);
+      this.service.properties.forEach((pr, j) => {
+        const fe = pr.forEach;
+        if (!fe || fe.type.k !== "opaque" || fe.type.name !== t.name) return;
+        const mon = n.mon[j] as Value[];
+        if (mon[0] === 1) return;
+        if (watch.next(pr.name, v)) { mon[0] = 1; mon[1] = v; }
+      });
+    }
+  }
+
+  /** docs/spec.md "Checks on a state", obligation then deadlock (goals are checked over the whole graph). */
+  checkState(s: State): { kind: "obligation"; property: string } | { kind: "deadlock" } | null {
+    // an action that is not a fault, and of those one that is not a client's new message (rule 1 on a provides port)
+    let free = false, quiet = false;
+    const peerSends = (p: RPort, st: string) => [...p.contract.trans.get(st)!.keys()].some((dm) => dm[0] === Semantics.peerSendDir(p));
+    this.ports.forEach((p, i) => {
+      if (this.kind[i] !== "plain") {
+        const cs = s.cv![i];
+        const can = (cs.length < this.cap(i) && peerSends(p, p.contract.initial)) || cs.some((c) => used(c.ci) < p.contract.queue && peerSends(p, c.ev));
+        if (can) { free = true; if (!p.provided) quiet = true; }
+        if (cs.some((c) => c.ci.length || c.co.length)) free = quiet = true;
+        return;
+      }
+      if (used(s.ci[i]) < p.contract.queue && peerSends(p, s.ev[i])) { free = true; if (!p.provided) quiet = true; }
+      if (s.co[i].length || s.ci[i].length) free = quiet = true;
+    });
+    if (this.timed && this.armed(s)) free = quiet = true;
+    if (!quiet) {
+      const open = this.service.properties.findIndex((pr, i) => pr.p.k === "respond" && pr.p.within === undefined && (s.mon[i] as Value[])[pr.forEach ? 2 : 0] === 1);
+      if (open >= 0) return { kind: "obligation", property: this.service.properties[open].name };
+    }
+    if (!free) {
+      const owes = (p: RPort, st: string) => {
+        const outs = [...p.contract.trans.get(st)!.keys()];
+        return outs.length > 0 && outs.every((k) => k[0] === "!");
+      };
+      if (this.ports.some((p, i) => p.provided && (this.kind[i] === "plain" ? owes(p, s.mv[i]) : s.cv![i].some((c) => c.o === 1 && owes(p, c.mv))))) {
+        return { kind: "deadlock" };
+      }
+    }
+    return null;
+  }
+
+  /** docs/spec.md "Events": every property monitor and every goal moves, in declaration order. Changes `s`; returns
+   *  the name of the first property that fails, or null. A `for each` property's events written port[k] match only
+   *  in the conversation of the key it watches. */
+  private observe(s: State, e: Event): string | null {
+    const { port, dir, msg } = e;
+    let violated: string | null = null;
+    this.service.properties.forEach((pr, i) => {
+      if (pr.p.k === "only_if") {
+        const m = s.mon[i];
+        const hitAll = (set: EventSet) => set.filter((r) => matches(r, port, dir, msg) && (r.key === undefined || (!!pr.forEach && (m as Value[])[0] === 1 && e.key === (m as Value[])[1])));
+        if (this.judgeOnlyIf(i, pr.p, hitAll, e.values)) violated ??= pr.name;
+        return;
+      }
+      if (!pr.forEach) {
+        const hitF = (set: EventSet) => hit(set, port, dir, msg);
+        const r = this.timed && isTimed(pr.p) ? this.judgeTimed(s, i, s.mon[i], hitF, e.values) : judge(pr.p, s.mon[i], hitF, this.bindNames[i], e.values);
+        s.mon[i] = r.mon;
+        if (r.bad) violated ??= pr.name;
+        return;
+      }
+      const m = s.mon[i] as Value[];
+      const watching = m[0] === 1, key = m[1];
+      const hitK = (set: EventSet) => set.find((r) => matches(r, port, dir, msg) && (r.key === undefined || (watching && e.key === key)));
+      const inner = Semantics.arrayMonitor(pr.p) ? m.slice(2) : (m[2] as number);
+      const r = this.timed && isTimed(pr.p) ? this.judgeTimed(s, i, inner, hitK, e.values) : judge(pr.p, inner, hitK, this.bindNames[i], e.values);
+      if (typeof r.mon === "number") m[2] = r.mon; else m.splice(2, r.mon.length, ...r.mon);
+      if (r.bad) violated ??= pr.name;
+    });
+    this.service.goals.forEach((g, i) => {
+      if (s.goal[i] < g.seq.length && matches(g.seq[s.goal[i]], port, dir, msg)) s.goal[i]++;
+    });
+    return violated;
+  }
+
+  /** F7: drops each memo entry with an opaque or ordered argument that is nowhere else in the state. Such a value
+   *  never comes back (the environment sends values of the state or new ones), so the entry would never be read. An
+   *  entry with only enum, bool and int arguments stays. */
+  private forget(s: State): void {
+    const px = s.px!;
+    delete s.px;
+    const present = new Set<string>();
+    const walk = (x: unknown): void => {
+      if (typeof x === "string") present.add(x);
+      else if (Array.isArray(x)) x.forEach(walk);
+      else if (x && typeof x === "object") Object.values(x).forEach(walk);
+    };
+    walk(s);
+    s.px = px.filter((m) => this.pure.get(m.n)!.every((k) => present.has(m.a[k] as string)));
+  }
+
+  /** `B only if C` (F7) on one event: a B fails unless a C of the same step came before it with the same values for
+   *  the names both bind; a C is remembered until the step ends. With alternatives, (B1 or B2) implies C for every
+   *  value of the names: each alternative of B that the event matches must find a C, and a C is remembered with the
+   *  values of each alternative it matches. */
+  private judgeOnlyIf(i: number, p: Extract<Property, { k: "only_if" }>, hitAll: (set: EventSet) => EventRef[], args: Value[]): boolean {
+    const valuesOf = (ref: EventRef) => {
+      const out = new Map<string, Value>();
+      (ref.binds ?? []).forEach((b, k) => { if (b !== null) out.set(b, args[k]); });
+      return out;
+    };
+    const bad = hitAll(p.b).some((b) => {
+      const want = valuesOf(b);
+      return !this.seenC[i].some((got) => [...want].every(([nm, v]) => !got.has(nm) || got.get(nm) === v));
+    });
+    for (const c of hitAll(p.c)) this.seenC[i].push(valuesOf(c));
+    return bad;
+  }
+
+  /** A timed property's monitor on one event (F5). Its instants are in `s.tc[j]`:
+   *  - `after A respond B within D`: the oldest A without a B; time passing beyond it is checked by `alarms`.
+   *  - `A precedes each B within D`: the latest A; a B more than D after it fails.
+   *  - `after S for D: never E` (or at_most): the latest S; an E counts while at most D has passed.
+   *  - `at_most N E within D`: the last N E; an E at most D after the oldest of them fails. */
+  private judgeTimed(s: State, j: number, mon: number | Value[], hitF: (set: EventSet) => EventRef | undefined, args: Value[]): TimedJudge {
+    const p = this.service.properties[j].p;
+    const tc = s.tc![j];
+    const NOWR = NOW;
+    if (p.k === "respond") {
+      const m = mon as Value[];
+      const was = m[0] === 1;
+      const b = !!hitF(p.b);
+      const r = judge(p, mon, hitF, this.bindNames[j], args);
+      const open = (r.mon as Value[])[0] === 1;
+      if (open && (!was || b)) tc[0] = this.clock.make(0);
+      else if (!open) tc[0] = null;
+      return r;
+    }
+    if (p.k === "precedes") {
+      const m = mon as Value[];
+      let late = false;
+      if (hitF(p.b) && m[0] === 1 && !this.clock.test(NOWR, "<=", { base: tc[0]!, off: p.within! })) late = true;
+      const r = judge(p, mon, hitF, this.bindNames[j], args);
+      if (hitF(p.a)) tc[0] = this.clock.make(0);
+      else if ((r.mon as Value[])[0] === 0) tc[0] = null;
+      return { mon: r.mon, bad: r.bad || late };
+    }
+    if (p.k === "at_most" && p.within !== undefined) {
+      if (!hitF(p.e)) return { mon, bad: false };
+      const full = tc.every((x) => x !== null);
+      if (full && this.clock.test(NOWR, "<=", { base: tc[0]!, off: p.within })) return { mon, bad: true };
+      if (full) tc.shift(); else tc.splice(tc.indexOf(null), 1);
+      tc.push(this.clock.make(0));
+      // the empty slots first, so that the oldest instant comes before the newer ones
+      tc.sort((x, y) => (x === null ? -1 : y === null ? 1 : 0));
+      return { mon, bad: false };
+    }
+    // `after S for D:` never / at_most
+    const sc = (p as { scope: { k: "for"; s: EventSet; d: number } }).scope;
+    const m = mon as Value[];
+    if (hitF(sc.s)) { m[0] = 1; m[1] = 0; tc[0] = this.clock.make(0); }
+    if (m[0] === 1 && hitF((p as { e: EventSet }).e)) {
+      if (!this.clock.test(NOWR, "<=", { base: tc[0]!, off: sc.d })) { m[0] = 0; tc[0] = null; return { mon: m, bad: false }; }
+      if (p.k === "never") return { mon: m, bad: true };
+      m[1] = (m[1] as number) + 1;
+      if ((m[1] as number) > (p as { n: number }).n) return { mon: m, bad: true };
+    }
+    return { mon: m, bad: false };
+  }
+}
+
+export interface TimedJudge { mon: number | Value[]; bad: boolean }
+
+/** An amount of `always` as written (F4) */
+export function amountText(a: import("../lang/ast.js").Amount): string {
+  return `${a.op}(${a.e.map(eventText).join(" or ")}${a.x !== undefined ? `: ${a.x}` : ""})${a.bound !== undefined ? ` bound ${a.bound}` : ""}`;
+}
+/** A term of `always` as written (F4) */
+export function termText(t: Term): string {
+  switch (t.k) {
+    case "int": return String(t.v);
+    case "add": return `${termText(t.l)} ${t.op} ${termText(t.r)}`;
+    case "mul": return `${t.c} * ${termText(t.t)}`;
+    case "amount": return amountText(t);
+  }
+}
+
+/** One property monitor on one event: the new monitor (an array monitor is changed in place) and whether the event
+ *  breaks the property. `hitF` finds the event among the property's events. */
+function judge(p: Property, mon: number | Value[], hitF: (set: EventSet) => EventRef | undefined, names: string[], args: Value[]): { mon: number | Value[]; bad: boolean } {
+  let bad = false;
+  if (typeof mon === "number") {
+    let n = mon;
+    if (p.k === "never") { if (hitF(p.e)) bad = true; }
+    else if (p.k === "at_most") { if (hitF(p.e)) { n++; if (n > p.n) bad = true; } }
+    else if (p.k === "precedes") {
+      if (hitF(p.b) && n === 0) bad = true;
+      if (hitF(p.a)) n = 1;
+    } else if (p.k === "after_never") {
+      if (hitF(p.b) && n === 1) bad = true;
+      if (hitF(p.a)) n = 1;
+    }
+    return { mon: n, bad };
+  }
+  const m = mon;
+  const valuesOf = (ref: EventRef) => {
+    const out = new Map<string, Value>();
+    (ref.binds ?? []).forEach((b, k) => { if (b !== null) out.set(b, args[k]); });
+    return out;
+  };
+  if (p.k === "always") {
+    // F4: every amount takes the event; one that leaves its bound breaks the property; then the comparison, unless
+    // it reads a first or last that is still none
+    const as = [...amountsOf(p.l), ...amountsOf(p.r)];
+    let over = false;
+    as.forEach((a, j) => {
+      const ref = hitF(a.e);
+      if (!ref) return;
+      const v = a.x === undefined ? null : valuesOf(ref).get(a.x) as number;
+      let x: Int | null;
+      if (a.op === "count") x = iadd(m[j] as number, 1);
+      else if (a.op === "sum") x = iadd(m[j] as number, v!);
+      else if (a.op === "first") x = m[j] === null ? v : m[j] as number;
+      else x = v;
+      // a bound is at most 2^53 - 1, so a value beyond it fails here; kept as a number for the state
+      m[j] = x === null ? null : Number(x);
+      if (a.bound !== undefined && x !== null && (x > a.bound || x < -a.bound)) over = true;
+    });
+    if (over) return { mon: m, bad: true };
+    let j = 0;
+    const val = (t: Term): Int | null => {
+      switch (t.k) {
+        case "int": return t.v;
+        case "amount": return m[j++] as number | null;
+        case "mul": { const x = val(t.t); return x === null ? null : imul(t.c, x); }
+        case "add": { const a = val(t.l), b = val(t.r); return a === null || b === null ? null : t.op === "+" ? iadd(a, b) : isub(a, b); }
+      }
+    };
+    const l = val(p.l), r = val(p.r);
+    if (l === null || r === null) return { mon: m, bad: false };
+    const holds = p.cmp === "==" ? l == r : p.cmp === "!=" ? l != r : p.cmp === "<" ? l < r : p.cmp === "<=" ? l <= r : p.cmp === ">" ? l > r : l >= r;
+    return { mon: m, bad: !holds };
+  }
+  if (p.k === "never" || p.k === "at_most") {
+    const sc = p.scope!;
+    if (sc.k === "per") { if (hitF(sc.s)) m[1] = 0; }
+    else if (sc.k === "after_until") {
+      if (hitF(sc.s)) { m[0] = 1; m[1] = 0; }
+      if (hitF(sc.t)) m[0] = 0;
+    }
+    if (m[0] === 1 && hitF(p.e)) {
+      if (p.k === "never") bad = true;
+      else { m[1] = (m[1] as number) + 1; if ((m[1] as number) > p.n) bad = true; }
+    }
+    return { mon: m, bad };
+  }
+  if (p.k === "precedes" || p.k === "respond") {
+    // `first … precedes each`: the first A's values stay, and every B is judged against them
+    const first = p.k === "precedes" && !!p.first;
+    const b = hitF(p.b);
+    if (b) {
+      if (m[0] === 1) {
+        for (const [nm, v] of valuesOf(b)) if (v !== m[1 + names.indexOf(nm)]) bad = true;
+        if (!first) m[0] = 0;
+      } else if (p.k === "precedes") bad = true;
+    }
+    const a = hitF(p.a);
+    if (a && !(first && m[0] === 1)) {
+      const got = valuesOf(a);
+      m[0] = 1;
+      names.forEach((nm, j) => { m[1 + j] = got.get(nm) ?? null; });
+    }
+  }
+  return { mon: m, bad };
+}
+
+/** The `for each` choices of one step: read in order from the action's list; past its end, false, or with `fork`
+ *  a NeedWatch for the caller to try both. */
+class Watch {
+  private k = 0;
+  constructor(private list: readonly boolean[], private fork: boolean) {}
+  next(property: string, value: Value): boolean {
+    if (this.k < this.list.length) return this.list[this.k++];
+    if (this.fork) throw new NeedWatch(property, value);
+    this.k++;
+    return false;
+  }
+}
+
+/** The `for` order choices of one step (F3): read in order from the action's list; past its end, 0 (the collection's
+ *  order), or with `fork` a NeedOrder for the caller to try each. */
+class Order {
+  private k = 0;
+  /** `every`: every order, also of a body that commutes (the reference explorer) */
+  constructor(private list: readonly number[], private fork: boolean, readonly every = false) {}
+  next(n: number): number {
+    if (this.k < this.list.length) {
+      const i = this.list[this.k++];
+      // an action of the input (viz run): it is not enabled, as any other action that cannot happen
+      if (!Number.isInteger(i) || i < 0 || i >= n) throw new Disabled(`order: choice ${JSON.stringify(i)} is not an index among the ${n} entries left`);
+      return i;
+    }
+    if (this.fork) throw new NeedOrder(n);
+    this.k++;
+    return 0;
+  }
+}
+
+/** The position in `qu` of the original of copy `m` (the message with its id that is not a copy), or -1. A message
+ *  without an id has no copy that is told apart from it. */
+function original(qu: Msg[], m: Msg): number {
+  return m.id === undefined ? -1 : qu.findIndex((x) => !x.d && x.id === m.id);
+}
+
+/** After the network lost `m` from `qu`: on a requires port, where a copy is discarded at delivery, a copy of a lost
+ *  original is the first to arrive, so it is the message now. (On a provides port nothing tells a copy apart.) */
+function orphan(qu: Msg[], m: Msg, provided: boolean) {
+  if (provided || m.d) return;
+  if (m.id === undefined) return;
+  const c = qu.findIndex((x) => x.d && x.id === m.id);
+  if (c >= 0) { const t = { ...qu[c] }; delete t.d; qu[c] = t; }
+}
+
+/** A copy of message `m` made by the network: it keeps the message's identity. */
+const copyOf = (m: Msg): Msg => (m.id === undefined ? { m: m.m, a: [...m.a], d: 1 } : { m: m.m, a: [...m.a], d: 1, id: m.id });
+
+/** Every combination of one value from each list, in order. */
+export function product(lists: Value[][]): Value[][] {
+  return lists.reduce<Value[][]>((acc, l) => acc.flatMap((a) => l.map((v) => [...a, v])), [[]]);
+}
+
+/** Whether an action is a fault (rules 6 to 8). */
+export const isFault = (a: Action) => a.type === "lose" || a.type === "dup" || a.type === "resend" || a.type === "redeliver";

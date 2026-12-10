@@ -1,0 +1,517 @@
+// Engine E4 (docs/design/0.1-language.md, "Engines"; step 15): integers as sets, in BDDs, for wide ranges. Opt-in
+// (`viz check --engine bdd`), with the semantics of the default engines: it changes no verdict.
+//
+// A state of the search is a skeleton and a set. The skeleton is a state of the step function (src/run/step.ts) in
+// which every integer is a placeholder "$j", one per place (variable, message field), numbered in the order a
+// traversal of the state meets them; the set holds the values the places may take together, as a BDD over the bits
+// of each place (variable order: bit by bit from the most significant, the places interleaved, each place's bit next
+// to its bit in the next state). The step function moves the placeholders like any value; the handlers run in
+// `SymComponent`, a twin of the interpreter (impl.ts, DslComponent) whose integers are bit-vectors over those bits:
+// + and - are circuits, and every comparison and range check is a choice, which the search tries both ways (through
+// the step function's channel for symbolic tests, NeedTest), each under its condition. A step from a skeleton and a
+// set gives, per path through the handler, the next skeleton and the image of the set.
+//
+// The search is breadth-first over the sets: a level holds, per skeleton, the values reached there for the first
+// time. A failure is found at the first level where it is possible, as in the default engines. Its witness is
+// concrete: values picked in the failing set, and a predecessor at each level before (a pre-image), down to the
+// initial state; `viz run` replays those actions, so the counterexample is the ordinary trace format.
+//
+// The subset of 0.1 (E4 refuses the rest): the forms of 0.x without opaque values (integers, enums and bools; + and
+// -; plain ports; faults; externals that are not pure), and properties that bind no integer field.
+import { EventSet, Expr, LangError, Stmt, propEvents, eventText } from "../lang/ast.js";
+import { RComponent, RService, RType, Value, newForms, typeName } from "../lang/typecheck.js";
+import { Bdd, BddLimit, Node, Vec } from "./bdd.js";
+import { ComponentImpl, DslComponent, NeedChoice, RuntimeErr, Send, Vars, Chooser, checkValue } from "./impl.js";
+import { Action, NeedTest, Semantics, State, StepResult, entryTimersOf } from "../run/step.js";
+import { Renderer } from "../run/render.js";
+import { run as runTrace } from "../run/run.js";
+import { CheckOptions, CheckResult, DEFAULT_MAX_STATES } from "./explore.js";
+import { describeProperty } from "./keyed.js";
+
+/** the most integer places of one state: the recursion of the BDD operations goes as deep as their bits (64 places of
+ *  32 bits, in this state and the next, are 4,096 variables) */
+const MAX_SLOTS = 64;
+/** the most BDD nodes before the search stops as inconclusive */
+const MAX_NODES = 4_000_000;
+
+/** Why a program is outside E4, or null. */
+export function e4Refusal(service: RService, comp: RComponent): string | null {
+  if (newForms(service, comp)) return "it uses forms of 0.1 (keys, time, maps and sets, * / %, dates, ordered values, timelines, brokers, pure externals, outcome events or only if)";
+  const types: RType[] = [
+    ...comp.vars.map((v) => v.type),
+    ...service.ports.flatMap((p) => [...p.contract.messages.values()].flatMap((m) => m.fields.map((f) => f.type))),
+    ...[...service.externals.values()].flat(),
+  ];
+  if (types.some((t) => t.k === "opaque")) return "it has opaque values";
+  for (const pr of service.properties) {
+    for (const e of propEvents(pr.p)) {
+      if (!e.binds || e.dir === "~" || e.dir === "is") continue;
+      const fs = service.portByName.get(e.port)!.contract.messages.get(e.msg)!.fields;
+      if (e.binds.some((b, i) => b !== null && fs[i]?.type.k === "int")) return `property '${pr.name}' binds an integer field (${eventText(e)})`;
+    }
+  }
+  const okExpr = (e: Expr): boolean => {
+    switch (e.k) {
+      case "int": case "bool": case "none": case "id": return true;
+      case "call": return e.args.every(okExpr);
+      case "un": return okExpr(e.e);
+      case "bin": return ["+", "-", "==", "!=", "<", "<=", ">", ">=", "and", "or"].includes(e.op) && okExpr(e.l) && okExpr(e.r);
+      default: return false;
+    }
+  };
+  const okStmt = (s: Stmt): boolean => s.k === "assign" ? okExpr(s.e)
+    : s.k === "send" ? !s.key && s.args.every(okExpr)
+    : s.k === "if" ? okExpr(s.cond) && s.then.every(okStmt) && s.else.every(okStmt)
+    : false;
+  for (const h of comp.handlers.values()) if (!h.body.every(okStmt)) return `a handler uses a statement or expression outside E4 (${h.port}?${h.msg})`;
+  return null;
+}
+
+/** an integer of a handler: a bit-vector and the interval its values lie in */
+interface SymInt { v: Vec; lo: bigint; hi: bigint }
+const isSym = (x: unknown): x is SymInt => typeof x === "object" && x !== null && "v" in x && "lo" in x;
+/** the bits of two's complement that hold every value of [lo, hi] */
+function widthOf(lo: bigint, hi: bigint): number {
+  let w = 1;
+  while (lo < -(1n << BigInt(w - 1)) || hi > (1n << BigInt(w - 1)) - 1n) w++;
+  return w;
+}
+
+/** The interpreter of the handlers over symbolic integers (the subset of e4Refusal), the twin of DslComponent. */
+class SymComponent implements ComponentImpl {
+  private varType: Map<string, RType>;
+  /** the values of the current path: the set the step starts from, and each choice taken */
+  path: Node = 1;
+  /** the choices to take, in order; one more is asked with NeedTest */
+  private dec: boolean[] = [];
+  private di = 0;
+  /** the integers the handler made, by placeholder */
+  made = new Map<string, SymInt>();
+  /** an error of E4 itself during the handler (a limit, or a bug): the step function would report any error of a
+   *  handler as a runtime_error, so the search rethrows this one instead */
+  internal: unknown = null;
+  constructor(private c: RComponent, private s: RService, private bdd: Bdd, private slotSym: (j: number) => SymInt) {
+    this.varType = new Map(c.vars.map((v) => [v.name, v.type]));
+  }
+  variables() { return this.c.vars.map((v) => ({ name: v.name, type: v.type })); }
+  declaration() { return this.c; }
+  init(): Vars {
+    const o: Vars = {};
+    for (const v of this.c.vars) o[v.name] = v.type.k === "int" ? `$c${v.init}` : v.init;
+    return o;
+  }
+  hasHandler(port: string, msg: string) { return this.c.handlers.has(`${port}?${msg}`); }
+  begin(set: Node, dec: boolean[]) { this.path = set; this.dec = dec; this.di = 0; this.made = new Map(); this.internal = null; }
+
+  // ---- integers
+  private cst(c: bigint): SymInt { const w = widthOf(c, c); return { v: this.bdd.constVec(c, w), lo: c, hi: c }; }
+  private int(x: Value | SymInt): SymInt {
+    if (isSym(x)) return x;
+    if (typeof x === "string" && x.startsWith("$")) {
+      const m = this.made.get(x);
+      if (m) return m;
+      if (x.startsWith("$c")) return this.cst(BigInt(x.slice(2)));
+      return this.slotSym(Number(x.slice(1)));
+    }
+    if (typeof x === "number") return this.cst(BigInt(x));
+    throw new Error(`internal error: E4: ${JSON.stringify(x)} is not an integer`);
+  }
+  private add(a: SymInt, b: SymInt, sub: boolean): SymInt {
+    const w = Math.max(a.v.length, b.v.length) + 1;
+    const x = this.bdd.sext(a.v, w), y = this.bdd.sext(b.v, w);
+    return sub ? { v: this.bdd.add(x, this.bdd.neg(y)), lo: a.lo - b.hi, hi: a.hi - b.lo }
+      : { v: this.bdd.add(x, y), lo: a.lo + b.lo, hi: a.hi + b.hi };
+  }
+  private cmp(a: SymInt, op: string, b: SymInt): Node {
+    const w = Math.max(a.v.length, b.v.length) + 1;
+    const x = this.bdd.sext(a.v, w), y = this.bdd.sext(b.v, w);
+    switch (op) {
+      case "==": return this.bdd.eq(x, y);
+      case "!=": return this.bdd.not(this.bdd.eq(x, y));
+      case "<": return this.bdd.lt(x, y);
+      case ">": return this.bdd.lt(y, x);
+      case "<=": return this.bdd.not(this.bdd.lt(y, x));
+      default: return this.bdd.not(this.bdd.lt(x, y));
+    }
+  }
+  /** a choice on `cond` within the current path: no choice when one side is empty */
+  private branch(cond: Node): boolean {
+    const t = this.bdd.and(this.path, cond);
+    if (t === 0) { this.path = this.bdd.and(this.path, this.bdd.not(cond)); return false; }
+    const f = this.bdd.and(this.path, this.bdd.not(cond));
+    if (f === 0) { this.path = t; return true; }
+    if (this.di >= this.dec.length) throw new NeedTest();
+    const d = this.dec[this.di++];
+    this.path = d ? t : f;
+    return d;
+  }
+  /** a placeholder for an integer the handler made */
+  private place(x: SymInt): string {
+    const p = `$n${this.made.size}`;
+    this.made.set(p, x);
+    return p;
+  }
+  /** the value of type t, checked as DslComponent checks it; an integer within its range on this path */
+  private checked(t: RType, v: Value | SymInt, what: string, where: string): Value {
+    if (t.k === "int") {
+      const x = this.int(v);
+      const ok = this.bdd.and(this.cmp(x, ">=", this.cst(BigInt(t.lo))), this.cmp(x, "<=", this.cst(BigInt(t.hi))));
+      if (!this.branch(ok)) throw new RuntimeErr(`${what} is outside ${typeName(t)}`, where);
+      // a place copied as it is keeps its placeholder: the next state takes it by the cheap relation of a copy
+      return typeof v === "string" ? v : this.place(x);
+    }
+    try { return checkValue(t, v, what); } catch (e) { if (e instanceof RuntimeErr) e.where = where; throw e; }
+  }
+
+  run(vars: Vars, port: string, msg: string, args: Value[], choose: Chooser) {
+    const h = this.c.handlers.get(`${port}?${msg}`)!;
+    const env = new Map<string, Value | SymInt>();
+    h.params.forEach((p, i) => env.set(p, args[i]));
+    const st: Record<string, Value | SymInt> = { ...(vars as Record<string, Value>) };
+    const sends: Send[] = [];
+    try {
+      this.exec(h.body, st, env, sends, choose);
+    } catch (e) {
+      if (e instanceof RuntimeErr || e instanceof NeedTest || e instanceof NeedChoice) throw e;
+      this.internal = e;
+      throw new RuntimeErr("internal error of engine E4");
+    }
+    return { vars: st as Vars, sends };
+  }
+
+  private exec(stmts: Stmt[], st: Record<string, Value | SymInt>, env: Map<string, Value | SymInt>, sends: Send[], choose: Chooser) {
+    for (const s of stmts) {
+      const where = `line ${s.loc.line}`;
+      if (s.k === "assign") {
+        const v = this.eval(s.e, st, env, sends, choose);
+        st[s.name] = this.checked(this.varType.get(s.name)!, v, `'${s.name}'`, where);
+      } else if (s.k === "send") {
+        const msg = this.s.portByName.get(s.port)!.contract.messages.get(s.msg)!;
+        const args = s.args.map((a, i) => this.checked(msg.fields[i].type, this.eval(a, st, env, sends, choose), `field '${msg.fields[i].name}' of ${s.port}!${s.msg}`, where));
+        sends.push({ port: s.port, msg: s.msg, args });
+      } else if (s.k === "if") {
+        const c = this.eval(s.cond, st, env, sends, choose);
+        this.exec(c ? s.then : s.else, st, env, sends, choose);
+      } else throw new Error(`internal error: E4: statement ${s.k}`);
+    }
+  }
+
+  private eval(e: Expr, st: Record<string, Value | SymInt>, env: Map<string, Value | SymInt>, sends: Send[], choose: Chooser): Value | SymInt {
+    switch (e.k) {
+      case "int": return this.cst(BigInt(e.v));
+      case "bool": return e.v;
+      case "none": return null;
+      case "id":
+        if (env.has(e.name)) return env.get(e.name)!;
+        if (e.name in st) return st[e.name];
+        return e.name; // enum literal
+      case "call": {
+        const args = e.args.map((a) => {
+          const v = this.eval(a, st, env, sends, choose);
+          return isSym(v) ? this.place(v) : v;
+        });
+        return choose(e.name, args as Value[], sends.length);
+      }
+      case "un": {
+        const v = this.eval(e.e, st, env, sends, choose);
+        if (e.op === "not") return !v;
+        return this.add(this.cst(0n), this.int(v), true);
+      }
+      case "bin": {
+        if (e.op === "and") return (this.eval(e.l, st, env, sends, choose) as boolean) && (this.eval(e.r, st, env, sends, choose) as boolean);
+        if (e.op === "or") return (this.eval(e.l, st, env, sends, choose) as boolean) || (this.eval(e.r, st, env, sends, choose) as boolean);
+        const l = this.eval(e.l, st, env, sends, choose), r = this.eval(e.r, st, env, sends, choose);
+        const num = (x: unknown) => isSym(x) || typeof x === "number" || (typeof x === "string" && x.startsWith("$"));
+        if (e.op === "+" || e.op === "-") return this.add(this.int(l), this.int(r), e.op === "-");
+        if ((e.op === "==" || e.op === "!=") && !(num(l) && num(r))) return e.op === "==" ? l === r : l !== r;
+        return this.branch(this.cmp(this.int(l), e.op, this.int(r)));
+      }
+      default: throw new Error(`internal error: E4: expression ${e.k}`);
+    }
+  }
+}
+
+/** a skeleton: the state with its integers numbered "$0", "$1", …, and where each of them came from */
+interface Canon { key: string; state: State; src: string[] }
+function canon(s: State): Canon {
+  const src: string[] = [];
+  const walk = (x: unknown): unknown => {
+    if (typeof x === "string" && x.startsWith("$")) { src.push(x); return `$${src.length - 1}`; }
+    if (Array.isArray(x)) return x.map(walk);
+    if (x && typeof x === "object") return Object.fromEntries(Object.entries(x).map(([k, y]) => [k, walk(y)]));
+    return x;
+  };
+  const state = walk(s) as State;
+  return { key: JSON.stringify(state), state, src };
+}
+
+interface Failure { level: number; kind: string; property?: string; key: string; set: Node; step?: { a: Action; ext: boolean[]; dec: boolean[] } }
+
+/** A resource limit of E4 (BDD nodes, integer places): the search ends `inconclusive`, never with a verdict. */
+class E4Limit extends Error {}
+
+/** The search of E4. Throws a LangError for a program outside it; every result has `"engine": "bdd"`. */
+export function exploreBdd(service: RService, impl: ComponentImpl, opts: CheckOptions = {}): CheckResult & { engine: "bdd" } {
+  const t0 = Date.now();
+  const maxStates = opts.maxStates ?? DEFAULT_MAX_STATES;
+  const progress = { states: 0 };
+  try {
+    return { ...searchBdd(service, impl, opts, t0, maxStates, progress), engine: "bdd" };
+  } catch (e) {
+    if (e instanceof RangeError && /call stack/.test(e.message)) e = new E4Limit(`the integer sets are too deep for engine E4 (${e.message})`);
+    if (!(e instanceof BddLimit) && !(e instanceof E4Limit)) throw e;
+    const why = e instanceof BddLimit ? `the integer sets grew beyond ${e.limit} BDD nodes` : e.message;
+    return {
+      result: "inconclusive", reason: `${why}; this is a resource limit of engine E4, not a verdict: check without --engine`,
+      states: progress.states, max_states: maxStates, ...(opts.timing ? { ms: Date.now() - t0 } : {}), engine: "bdd",
+    };
+  }
+}
+
+function searchBdd(service: RService, impl: ComponentImpl, opts: CheckOptions, t0: number, maxStates: number, progress: { states: number }): CheckResult {
+  const comp = impl.declaration();
+  const why = e4Refusal(service, comp);
+  if (why) throw new LangError("type", `viz check --engine bdd: the program is outside engine E4 in 0.1: ${why}; check it without --engine`, { line: 1, col: 1 }, "component");
+  const ms = (): { ms?: number } => (opts.timing ? { ms: Date.now() - t0 } : {});
+
+  // ---- the encoding: every integer place as an offset from the smallest bound of the program, on W bits
+  const ints = [
+    ...comp.vars.map((v) => v.type),
+    ...service.ports.flatMap((p) => [...p.contract.messages.values()].flatMap((m) => m.fields.map((f) => f.type))),
+  ].filter((t): t is Extract<RType, { k: "int" }> => t.k === "int");
+  const L = ints.length ? ints.reduce((a, t) => (BigInt(t.lo) < a ? BigInt(t.lo) : a), BigInt(ints[0].lo)) : 0n;
+  const H = ints.length ? ints.reduce((a, t) => (BigInt(t.hi) > a ? BigInt(t.hi) : a), BigInt(ints[0].hi)) : 0n;
+  let W = 1;
+  while ((1n << BigInt(W)) <= H - L) W++;
+  const bdd = new Bdd(opts.e4MaxNodes ?? MAX_NODES);
+  /** the variable of bit b (0: least significant) of place j, in this state or the next */
+  const vi = (j: number, b: number, next: boolean) => (W - 1 - b) * (2 * MAX_SLOTS) + 2 * j + (next ? 1 : 0);
+  const isCur = (v: number) => v % 2 === 0;
+  const bitsOf = (j: number, next: boolean): Vec => Array.from({ length: W }, (_, b) => bdd.v(vi(j, b, next)));
+  /** place j as an integer: its offset plus L */
+  const placeSym = (j: number, next = false): SymInt => {
+    const w = Math.max(W + 1, widthOf(L, H)) + 1;
+    const u = bdd.sext([...bitsOf(j, next), 0], w);
+    return { v: bdd.add(u, bdd.constVec(L, w)), lo: L, hi: H };
+  };
+  const sym = new SymComponent(comp, service, bdd, (j) => placeSym(j));
+  const sem = new Semantics(service, sym, { timers: comp.timers ?? [], entryTimers: entryTimersOf(sym.variables()) });
+  let fresh = 0;
+  const domain = (t: RType): Value[] => {
+    switch (t.k) {
+      case "bool": return [false, true];
+      case "enum": return t.values;
+      case "int": return [`$f${t.lo}:${t.hi}:${fresh++}`];
+      default: throw new Error(`internal error: E4: a field of type ${typeName(t)}`);
+    }
+  };
+  const cstVec = (c: bigint, w: number) => bdd.constVec(c, w);
+  /** x == the next value of place j (x within [L, H] on the path that made it) */
+  const setTo = (j: number, x: SymInt): Node => {
+    // wide enough for x - L and for every bit of the place: a bit the value does not name would be left free
+    const w = Math.max(x.v.length, widthOf(L, L), W) + 1;
+    const d = bdd.add(bdd.sext(x.v, w), bdd.neg(cstVec(L, w)));
+    const out: Node[] = [];
+    for (let b = 0; b < w; b++) out.push(b < W ? bdd.iff(bdd.v(vi(j, b, true)), d[b]) : bdd.not(d[b]));
+    return bdd.andAll(out);
+  };
+  /** the relation of a step: each place of the next skeleton from where it came */
+  const relation = (c: Canon, made: Map<string, SymInt>): Node => bdd.andAll(c.src.map((p, j) => {
+    // a value of the environment in two places (the message in the queue and the client's last message) is one value
+    const first = c.src.indexOf(p);
+    if (p.startsWith("$f") && first < j) {
+      return bdd.andAll(Array.from({ length: W }, (_, b) => bdd.iff(bdd.v(vi(j, b, true)), bdd.v(vi(first, b, true)))));
+    }
+    if (/^\$\d+$/.test(p)) {
+      const k = Number(p.slice(1));
+      return bdd.andAll(Array.from({ length: W }, (_, b) => bdd.iff(bdd.v(vi(j, b, true)), bdd.v(vi(k, b, false)))));
+    }
+    if (p.startsWith("$n")) return setTo(j, made.get(p)!);
+    if (p.startsWith("$c")) { const c = BigInt(p.slice(2)); return setTo(j, { v: cstVec(c, widthOf(c, c)), lo: c, hi: c }); }
+    // "$f<lo>:<hi>:<n>": a value of the environment, any in its range
+    const [lo, hi] = p.slice(2).split(":").map((x) => BigInt(x));
+    const x = placeSym(j, true);
+    const w = Math.max(x.v.length, widthOf(lo, hi)) + 1;
+    const xv = bdd.sext(x.v, w);
+    return bdd.and(bdd.not(bdd.lt(xv, cstVec(lo, w))), bdd.not(bdd.lt(cstVec(hi, w), xv)));
+  }));
+  const image = (set: Node, rel: Node): Node => bdd.rename(bdd.relprod(set, rel, isCur, "c"), (v) => v - 1, "n");
+
+  /** the successors of a skeleton and its set, per action and per path through the handler */
+  function* successors(state: State, set: Node): Generator<{ a: Action; ext: boolean[]; dec: boolean[]; G: Node; r: StepResult; made: Map<string, SymInt> }> {
+    for (const a of sem.enabled(state, domain)) {
+      const stack: { ext: boolean[]; dec: boolean[] }[] = [{ ext: [], dec: [] }];
+      while (stack.length) {
+        const { ext, dec } = stack.pop()!;
+        sym.begin(set, dec);
+        const r = sem.step(state, a, ext);
+        if (sym.internal) throw sym.internal instanceof RangeError ? new E4Limit(`the integer sets are too deep for engine E4 (${sym.internal.message})`) : sym.internal;
+        if (r.k === "need_external") { stack.push({ ext: [...ext, false], dec }, { ext: [...ext, true], dec }); continue; }
+        if (r.k === "need_test") { stack.push({ ext, dec: [...dec, false] }, { ext, dec: [...dec, true] }); continue; }
+        if (r.k === "disabled") continue;
+        if (r.k !== "ok" && r.k !== "violation") throw new Error(`internal error: E4: a step gave ${r.k}`);
+        if (sym.path === 0) continue;
+        yield { a, ext, dec, G: sym.path, r, made: sym.made };
+      }
+    }
+  }
+
+  // ---- the initial state
+  sym.begin(1, []);
+  const init = sem.initial();
+  if (init.k !== "ok") return { result: "violation", kind: "runtime_error", detail: "error creating the initial state", steps: [], states: 0, ...ms() };
+  const c0 = canon(init.state);
+  if (c0.src.length > MAX_SLOTS) throw new E4Limit(`a state has more than ${MAX_SLOTS} integer places`);
+  const skeletons = new Map<string, State>([[c0.key, c0.state]]);
+  const reached = new Map<string, Node>([[c0.key, image(1, relation(c0, new Map()))]]);
+  const levels: Map<string, Node>[] = [new Map(reached)];
+  const goalReached = service.goals.map(() => false);
+  let transitions = 0;
+
+  const inconclusive = (reason: string) => ({ result: "inconclusive" as const, reason, states: skeletons.size, max_states: maxStates, ...ms() });
+  for (let level = 0; levels[level].size; level++) {
+    const frontier = levels[level];
+    const next = new Map<string, Node>();
+    const failures: Failure[] = [];
+    for (const [key, set] of frontier) {
+      const state = skeletons.get(key)!;
+      service.goals.forEach((g, i) => { if (state.goal[i] >= g.seq.length) goalReached[i] = true; });
+      const c = sem.checkState(state);
+      if (c) failures.push({ level, kind: c.kind, ...(c.kind === "obligation" ? { property: c.property } : {}), key, set });
+      for (const t of successors(state, set)) {
+        if (t.r.k === "violation") {
+          failures.push({ level, kind: t.r.kind, ...(t.r.property !== undefined ? { property: t.r.property } : {}), key, set: t.G, step: { a: t.a, ext: t.ext, dec: t.dec } });
+          continue;
+        }
+        if (t.r.k !== "ok") continue;
+        transitions++;
+        const cn = canon(t.r.state);
+        if (cn.src.length > MAX_SLOTS) throw new E4Limit(`a state has more than ${MAX_SLOTS} integer places`);
+        if (!skeletons.has(cn.key)) { skeletons.set(cn.key, cn.state); progress.states = skeletons.size; }
+        const img = image(t.G, relation(cn, t.made));
+        const had = reached.get(cn.key) ?? 0;
+        const fresh2 = bdd.and(img, bdd.not(had));
+        if (fresh2 === 0) continue;
+        reached.set(cn.key, bdd.or(had, fresh2));
+        next.set(cn.key, bdd.or(next.get(cn.key) ?? 0, fresh2));
+        if (skeletons.size > maxStates) return inconclusive(`the search found more than ${maxStates} skeletons (states without their integers); this is a resource limit, not a verdict: raise it with --max-states <N>`);
+      }
+    }
+    opts.e4Failures?.push(...failures.map((f) => ({ level: f.level, kind: f.kind, ...(f.property !== undefined ? { property: f.property } : {}) })));
+    // at one level, a check on a state has the shorter counterexample (no step after the state): it comes first
+    if (failures.length) return violation(failures.find((f) => !f.step) ?? failures[0]);
+    levels.push(next);
+    bdd.clearMemo();
+  }
+
+  const missing = service.goals.filter((_, i) => !goalReached[i]);
+  if (missing.length) {
+    const g = missing[0];
+    return {
+      result: "violation", kind: "unreachable_goal",
+      detail: `no trace reaches the goal '${g.name}' (reach ${g.seq.map((e) => `${e.port}${e.dir}${e.msg}`).join(", ")})`,
+      steps: [], states: skeletons.size, ...ms(),
+    };
+  }
+  return {
+    result: "proved", states: skeletons.size, transitions, ...ms(),
+    properties: service.properties.map((p) => `${p.name}: ${describeProperty(p)}`),
+    goals: service.goals.map((g) => g.name),
+  };
+
+  // ---- the witness: values in the failing set, then a predecessor at each level, then viz run
+  function valuesOf(set: Node, slots: number): bigint[] {
+    const asg = bdd.pick(set)!;
+    return Array.from({ length: slots }, (_, j) => {
+      let u = 0n;
+      for (let b = 0; b < W; b++) if (asg.get(vi(j, b, false))) u |= 1n << BigInt(b);
+      return u + L;
+    });
+  }
+  /** the action with the environment's values of the next state (`src` and `vals`: its places and their values) */
+  function concrete(a: Action, src: string[], vals: bigint[]): Action {
+    const fix = (x: unknown): unknown => {
+      if (typeof x === "string" && x.startsWith("$f")) {
+        const j = src.indexOf(x);
+        return j >= 0 ? Number(vals[j]) : Number(x.slice(2).split(":")[0]);
+      }
+      if (Array.isArray(x)) return x.map(fix);
+      if (x && typeof x === "object") return Object.fromEntries(Object.entries(x).map(([k, y]) => [k, fix(y)]));
+      return x;
+    };
+    return fix(a) as Action;
+  }
+  function violation(f: Failure): CheckResult {
+    const steps: { act: Action; externals: { result: boolean }[] }[] = [];
+    let key = f.key;
+    let vals = valuesOf(f.set, canonSlots(key));
+    if (f.step) steps.push({ act: concrete(f.step.a, [], []), externals: f.step.ext.map((x) => ({ result: x })) });
+    for (let lv = f.level; lv > 0; lv--) {
+      let found = false;
+      const fixNext = new Map<number, boolean>();
+      vals.forEach((x, j) => { const u = x - L; for (let b = 0; b < W; b++) fixNext.set(vi(j, b, true), ((u >> BigInt(b)) & 1n) === 1n); });
+      for (const [pk, pset] of levels[lv - 1]) {
+        for (const t of successors(skeletons.get(pk)!, pset)) {
+          if (t.r.k !== "ok") continue;
+          const cn = canon(t.r.state);
+          if (cn.key !== key) continue;
+          const pre = bdd.and(t.G, bdd.restrict(relation(cn, t.made), fixNext, `w${lv}:${steps.length}`));
+          if (pre === 0) continue;
+          steps.unshift({ act: concrete(t.a, cn.src, vals), externals: t.ext.map((x) => ({ result: x })) });
+          vals = valuesOf(pre, canonSlots(pk));
+          key = pk;
+          found = true;
+          break;
+        }
+        if (found) break;
+      }
+      if (!found) throw new Error(`internal error: E4: no predecessor at level ${lv - 1}`);
+    }
+    // the concrete run: viz run's trace format, and the detail from the concrete step function
+    const dsl = new DslComponent(comp, service);
+    const r = runTrace(service, dsl, { trace: steps });
+    const kindOk = f.kind === "deadlock" || f.kind === "obligation"
+      ? r.result !== "error"
+      : r.result === "violation" && r.kind === f.kind && (f.property === undefined || r.property === f.property);
+    if (!kindOk) throw new Error(`internal error: E4: the witness of ${f.kind} does not replay (${JSON.stringify(r).slice(0, 400)})`);
+    return { result: "violation", kind: f.kind as never, detail: detailOf(dsl, steps, f), ...(f.property !== undefined ? { property: f.property } : {}), steps: (r as unknown as { steps: never[] }).steps, states: skeletons.size, ...ms() };
+  }
+  function canonSlots(key: string): number { return (key.match(/"\$\d+"/g) ?? []).length; }
+
+  /** the detail of the failure, as the 0.1 search writes it, from the concrete steps */
+  function detailOf(dsl: DslComponent, steps: { act: Action; externals: { result: boolean }[] }[], f: Failure): string {
+    const cs = new Semantics(service, dsl, { timers: comp.timers ?? [], entryTimers: entryTimersOf(dsl.variables()) });
+    const view = new Renderer(cs, dsl.variables());
+    const describe = (name: string) => describeProperty(service.properties.find((x) => x.name === name)!);
+    let s = (cs.initial() as { state: State }).state;
+    let last: StepResult | null = null;
+    for (const st of steps) {
+      last = cs.step(s, st.act, st.externals.map((x) => x.result));
+      if (last.k === "ok") s = last.state;
+    }
+    if (f.kind === "obligation") {
+      const pr = service.properties.find((x) => x.name === f.property)!;
+      return `property '${f.property}' (${describe(f.property!)}) is still owed: with all clients quiet, nothing else can happen and the component has not done ${(pr.p as { b: EventSet }).b.map(eventText).join(" or ")}`;
+    }
+    if (f.kind === "deadlock") {
+      const owed = service.ports.flatMap((p, i) => {
+        if (!p.provided) return [];
+        const st = s.mv[i];
+        const outs = [...p.contract.trans.get(st)!.keys()];
+        return outs.length && outs.every((k) => k[0] === "!") ? [`'${p.name}' (state '${st}')`] : [];
+      });
+      return `nothing else can happen and the component still owes a response on ${owed.join(", ")}`;
+    }
+    const r = last as Extract<StepResult, { k: "violation" }>;
+    const a = steps[steps.length - 1].act;
+    const recv = r.events.find((e) => e.dir === "?");
+    switch (r.kind) {
+      case "property": return `property '${r.property}' (${describe(r.property!)}) was violated${r.message ? `: ${r.message}` : ""}`;
+      case "missing_handler": return recv ? `the component received ${view.eventName(recv)}, which the protocol allows, and has no handler for it` : `the component has no handler for ${a.type}`;
+      case "runtime_error": return `runtime error in handler ${recv ? `${recv.port}?${recv.msg}` : a.type}${r.where ? ` (${r.where})` : ""}: ${r.message}`;
+      case "send_outside_protocol": return `the component sent ${view.eventName(r.attempted!)}, which the protocol of '${r.attempted!.port}' does not allow in its state`;
+      case "queue_full": return `the component sent ${view.eventName(r.attempted!)} with the outgoing queue of '${r.attempted!.port}' full (queue ${service.portByName.get(r.attempted!.port)!.contract.queue})`;
+    }
+    return r.kind;
+  }
+}

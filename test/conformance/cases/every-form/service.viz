@@ -1,0 +1,51 @@
+// A conformance case written to use every form of the 0.x language at least once: the conformance suite runs it
+// through viz run and through the generated code in the runtime. It is not meant to be a sensible service.
+type Qty   = int[0..4]
+type Phase = enum { Idle, Open, Shut }
+type Token = opaque
+
+contract Desk {
+  message Open(who: Token, n: Qty, rush: bool)
+  message Pick(a: Qty, b: Qty)
+  message Close
+  message Opened(who: Token, left: Qty)
+  message Picked(hi: Qty, lo: Qty, same: bool)
+  message Refused(why: Phase)
+  message Closed
+  queue 3
+  protocol {
+    initial Idle
+    Idle  ? Open   -> Busy
+    Busy  ! Opened -> Ready
+    Busy  ! Refused -> Idle
+    Ready ? Pick   -> Picking
+    Picking ! Picked -> Ready
+    Picking ! Refused -> Ready
+    Ready ? Close  -> Closing
+    Closing ! Closed -> Idle
+  }
+}
+
+contract Ledger {
+  message Note(who: Token, n: Qty)
+  message Noted
+  idempotent Note
+  protocol {
+    initial Free
+    Free ? Note  -> Taken
+    Taken ! Noted -> Free
+  }
+}
+
+service Shop {
+  provides cli: Desk
+  requires led: Ledger
+  external allowed(who: Token, n: Qty): bool
+  external lucky(): bool
+  property opened_once: per cli?Open: at_most 1 cli!Opened
+  property no_pick_when_shut: after cli!Closed until cli?Open: never cli!Picked
+  property same_token: cli?Open(w, _, _) precedes each led!Note(w, _)
+  property answers: after cli?Close respond cli!Closed
+  goal flow: reach cli!Opened, cli!Picked, cli!Closed
+  faults { loss 1, dup 1 }
+}

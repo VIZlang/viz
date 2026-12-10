@@ -1,5 +1,8 @@
-blank_issues_enabled: true
+blank_issues_enabled: false
 contact_links:
-  - name: Report a vulnerability privately
+  - name: Report a vulnerability or a soundness bug privately
     url: https://github.com/VIZlang/viz/security/advisories/new
-    about: Security issues go here, not in public issues.
+    about: Wrong proofs that could be exploited and other security issues go here, not in public issues.
+  - name: Language reference
+    url: https://github.com/VIZlang/viz/blob/main/docs/spec.md
+    about: Read the reference and the known limitations before reporting a verdict.

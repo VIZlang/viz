@@ -1,0 +1,8 @@
+// Deliberately wrong: authorizes small amounts without asking the acquirer, which violates approved_first.
+component PaymentImpl for Payments {
+  on cli?Authorize(amount) {
+    if amount <= 2 { send cli!Authorized } else { send acq!Request(amount) }
+  }
+  on acq?Approved          { send cli!Authorized }
+  on acq?Rejected          { send cli!Declined }
+}

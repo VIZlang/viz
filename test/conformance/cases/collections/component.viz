@@ -1,0 +1,27 @@
+component HotelImpl for Hotel {
+  var holds: map K -> { amount: Amount, open: bool, tag: Tag } max 2
+  var tags: set Tag max 2
+  var seen: set K max 3
+  var last: K
+  var total: int[0..4] = 0
+  on cli[id]?Hold(a, t) {
+    add id to seen
+    if id in holds or size(holds) == 2 { send cli[id]!Refused }
+    else if (sum h in holds: holds[h].amount where holds[h].open) + a <= 3 {
+      holds[id] = { amount: a, open: true, tag: t }
+      add t to tags
+      send cli[id]!Held
+    } else { send cli[id]!Refused }
+  }
+  on cli[id]?Release {
+    holds[id].open = false
+    for h in holds { holds[h].open = false }
+    total = 0
+    for h in holds { total = total + holds[h].amount  last = h }
+    if all h in holds: not holds[h].open {
+      remove holds[id]
+      if not (exists h in holds: holds[h].tag == red) { remove red from tags }
+    }
+    send cli[id]!Released(count h in holds: holds[h].amount == 2)
+  }
+}

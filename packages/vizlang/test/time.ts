@@ -1,0 +1,480 @@
+// Self-test of time (F5, docs/design/0.1-language.md): the acceptance tests AT2 (5 s against 24 h, uniform scaling),
+// AT3 (a loss on a requires port, answered by a timeout) and AT5 (a stale reply after a timeout is discarded); the
+// design's Sessions example; the cost of a periodic timer; what the typechecker rejects; and `viz run` with time.
+// The random programs are in differential/run-timed.ts (the region-graph differential).
+import { check, runComponent as runAny } from "../src/check/oracle.js";
+import type { Step } from "../src/check/explore.js";
+
+type R = ReturnType<typeof check>;
+let failures = 0, passes = 0;
+const line = (ok: boolean, msg: string) => {
+  if (ok) passes++; else failures++;
+  console.log(`${ok ? "  ok  " : "  FAIL"} ${msg}`);
+};
+const show = (r: R) =>
+  `${r.result}${"kind" in r && r.kind ? "/" + r.kind : ""}${"property" in r && r.property ? "/" + r.property : ""}${"states" in r ? ", " + r.states + " states" : ""}${"transitions" in r ? ", " + r.transitions + " transitions" : ""}`;
+const last = (r: R) => (r.result === "violation" ? r.steps[r.steps.length - 1] : undefined);
+type Run = { result: string; message?: string; kind?: string; property?: string; steps: Step[] };
+const run = (service: string, component: string, trace: unknown[]): Run => {
+  const r = runAny(service, component, { trace: trace.map((act) => ({ act })) as never }) as { result: string; message?: string; kind?: string; property?: string; errors?: { message: string }[]; steps?: Step[] };
+  return { result: r.result, message: r.message ?? r.errors?.map((e) => e.message).join("; "), kind: r.kind, property: r.property, steps: r.steps ?? [] };
+};
+
+// ---- AT2: a retry after 5 s and an expiry after 24 h
+const at2 = (k: number, retry: number, exp: number, lag: number, within: number) => [`
+type Code = opaque
+contract C {
+  key s: Code
+  message Open
+  message Expired
+  protocol { initial Idle  Idle ? Open -> Live  Live ! Expired -> Done }
+}
+contract U {
+  message Ping
+  protocol { initial R  R ? Ping -> R }
+}
+service S {
+  provides cli: C
+  requires up: U
+  time { timer lag ${lag * k}ms }
+  property first: up!Ping precedes cli!Expired
+  property expires: after cli?Open respond cli!Expired within ${within * k}ms
+}
+`, `
+component W for S per s: Code {
+  var pinged: bool
+  timer retry
+  timer expiry
+  on cli?Open { start retry after ${retry * k}ms  start expiry after ${exp * k}ms }
+  on retry { if not pinged { pinged = true  send up!Ping } }
+  on expiry { send cli!Expired }
+}
+`] as const;
+
+console.log("[AT2: 5 s against 24 h]");
+{
+  const base = check(...at2(1, 5000, 86_400_000, 50, 86_400_050));
+  line(base.result === "proved", `the retry comes first and the expiry within 24 h + lag (${show(base)})`);
+  for (const k of [1000, 86_400]) {
+    const r = check(...at2(k, 5000, 86_400_000, 50, 86_400_050));
+    const same = r.result === "proved" && base.result === "proved" && r.states === base.states && r.transitions === base.transitions;
+    line(same, `every constant times ${k}: the same verdict and counts (${show(r)})`);
+  }
+  const year = check(...at2(1, 5000, 31_536_000_000, 50, 31_536_000_050));
+  line(year.result === "proved", `5 s against 365 d: the same verdict (${show(year)})`);
+  const swap = check(...at2(1, 86_400_000, 5000, 50, 86_400_050));
+  line(swap.result === "violation" && swap.property === "first" && last(swap)?.now === "@5000ms" && last(swap)?.action === "timer 'expiry' fires",
+    `24 h against 5 s: the expiry comes first, at its exact instant (${show(swap)}, ${last(swap)?.now} ${last(swap)?.action})`);
+  const lag0 = check(...at2(1, 1000, 5000, 0, 5000));
+  line(lag0.result === "proved", `a timer at 5 s with lag 0 against 'within 5s' (${show(lag0)})`);
+  const lag1 = check(...at2(1, 1000, 5000, 1, 5000));
+  line(lag1.result === "violation" && lag1.property === "expires" && last(lag1)?.now === "@5001ms", `with lag 1 ms: a violation at 5.001 s (${show(lag1)}, ${last(lag1)?.now})`);
+}
+
+// ---- AT3 and AT5: a payment that asks a bank
+const pay = (timeout: boolean, extra = "") => `
+contract Pay {
+  message Charge
+  message Done
+  message Failed
+  protocol { initial Idle  Idle ? Charge -> Busy  Busy ! Done -> Idle  Busy ! Failed -> Idle }
+}
+contract Bank {
+  key exchange
+  message Debit
+  message Ok
+${timeout ? "  message Unknown\n" : ""}  protocol { initial Idle  Idle ? Debit -> Wait  Wait ! Ok -> End${timeout ? "  Wait after 5s ! Unknown -> End" : ""} }
+}
+service Payments {
+  provides cli: Pay
+  requires bank: Bank
+  time { timer lag 50ms }
+  property answered: after cli?Charge respond cli!Done or cli!Failed
+  ${extra}
+}
+`;
+const payImpl = (unknown: boolean) => `
+component P for Payments {
+  on cli?Charge { send bank!Debit }
+  on bank?Ok { send cli!Done }
+  ${unknown ? "on bank?Unknown { send cli!Failed }" : ""}
+}
+`;
+
+console.log("[AT3: a loss on a requires port, answered by a timeout]");
+{
+  const r0 = check(pay(false, "faults { loss 1 on bank }"), payImpl(false));
+  line(r0.result === "violation" && r0.kind === "obligation", `'loss 1 on bank' without a timeout: the client waits forever (${show(r0)})`);
+  const r1 = check(pay(true, "faults { loss 1 on bank }"), payImpl(true));
+  line(r1.result === "proved", `with 'Wait after 5s ! Unknown' and a handler: proved (${show(r1)})`);
+  const r2 = check(pay(true, "faults { loss 1 on bank }"), payImpl(false));
+  line(r2.result === "violation" && r2.kind === "missing_handler" && /timeout of 5000 ms in state 'Wait'/.test(last(r2)?.action ?? ""),
+    `a timeout without its handler is a missing handler, at 5 s (${show(r2)}: ${last(r2)?.now} ${last(r2)?.action})`);
+}
+
+console.log("[AT5: a stale reply after a timeout]");
+{
+  const once = "property once: after cli!Failed until cli?Charge: never cli!Done";
+  const r = check(pay(true, once), payImpl(true));
+  line(r.result === "proved", `the late Ok of a timed-out exchange is discarded: never Done after Failed (${show(r)})`);
+  // the buggy model: the component times out by itself, on a contract without the timeout; the late Ok is delivered
+  const own = `
+component P for Payments {
+  timer t
+  on cli?Charge { start t after 5s  send bank!Debit }
+  on bank?Ok { send cli!Done }
+  on t { send cli!Failed }
+}
+`;
+  const b = check(pay(false, once), own);
+  line(b.result === "violation" && (b.result === "violation" && b.steps.some((s) => /delivers bank\?Ok/.test(s.action))),
+    `a model that times out by itself takes the stale Ok, and is caught (${show(b)})`);
+}
+
+console.log("[the Sessions example of the design]");
+{
+  // the design's window, 1 min to 30 d: one zone per timed-out call (30 d / 5 s of them) without inclusion
+  const sessions = (lag: string, window: string) => [`
+type Code = opaque
+contract Session {
+  key s: Code
+  message Open(expires: time[${window}])
+  message Use
+  message Done
+  message Failed
+  message Expired
+  protocol {
+    initial Idle
+    Idle ? Open    -> Live
+    Live ? Use     -> Busy
+    Busy ! Done    -> Live
+    Busy ! Failed  -> Live
+    Busy ! Expired -> Closed
+    Live ! Expired -> Closed
+  }
+}
+contract Backend {
+  key exchange
+  message Call
+  message Ok
+  message Unknown
+  protocol {
+    initial Idle
+    Idle ? Call -> Waiting
+    Waiting ! Ok -> Closed
+    Waiting after 5s ! Unknown -> Closed
+  }
+}
+service Sessions {
+  provides cli: Session
+  requires be: Backend
+  time { timer lag ${lag} }
+  property answered: after cli?Use respond cli!Done or cli!Failed or cli!Expired within 6s
+  property final:    after cli!Expired until cli?Open: never cli!Done
+}
+`, `
+component SessionImpl for Sessions per s: Code {
+  var until: time
+  var busy: bool = false
+  var calling: bool = false
+  timer expiry
+  on cli?Open(expires) { until = expires  start expiry at expires }
+  on cli?Use {
+    if now >= until { cancel expiry  send cli!Expired }
+    else if calling { send cli!Failed }
+    else { busy = true  calling = true  send be!Call }
+  }
+  on be?Ok      { calling = false  if busy { busy = false  send cli!Done } }
+  on be?Unknown { calling = false  if busy { busy = false  send cli!Failed } }
+  on expiry     { busy = false  send cli!Expired }
+}
+`] as const;
+  const ok = check(...sessions("50ms", "1min..30d"));
+  line(ok.result === "proved", `both properties hold (${show(ok)})`);
+  const slow = check(...sessions("2s", "1min..30d"));
+  line(slow.result === "violation" && slow.property === "answered" && /^time passes/.test(last(slow)?.action ?? ""),
+    `with 'timer lag 2s', 'answered' fails: 6 s pass before the timeout fires (${show(slow)}, ${last(slow)?.now})`);
+}
+
+console.log("[the cost of a periodic timer]");
+{
+  // a poll every P inside a deadline D: the counts grow linearly with D / P
+  const poll = (n: number) => [`
+type Code = opaque
+contract C {
+  key s: Code
+  message Open
+  message Expired
+  protocol { initial Idle  Idle ? Open -> Live  Live ! Expired -> Done }
+}
+service S {
+  provides cli: C
+  time { timer lag 0ms }
+  property expires: after cli?Open respond cli!Expired within ${n * 5}s
+}
+`, `
+component W for S per s: Code {
+  timer poll
+  timer deadline
+  on cli?Open { start poll after 5s  start deadline after ${n * 5}s }
+  on poll { start poll after 5s }
+  on deadline { cancel poll  send cli!Expired }
+}
+`] as const;
+  const counts = [10, 20, 40].map((n) => check(...poll(n)));
+  const st = counts.map((r) => (r.result === "proved" ? r.states : -1));
+  // states = a * (D / P) + b
+  const a = (st[1] - st[0]) / 10, b = st[0] - 10 * a;
+  line(counts.every((r) => r.result === "proved") && a > 0 && st[2] === 40 * a + b, `states = ${a} * (D / P) + ${b}: ${st.join(", ")} for D / P = 10, 20, 40`);
+}
+
+console.log("[what the typechecker rejects]");
+{
+  const svc = (body: string, contract = "") => `
+type Code = opaque
+type Grace = duration { 3d, 7d }
+contract C {
+  key s: Code
+  message Open(at: time[0ms..1h])
+  message Ok
+${contract}  protocol { initial I  I ? Open -> W  W ! Ok -> I }
+}
+service S {
+  provides cli: C
+  time { timer lag 10ms }
+}
+`.replace("time { timer lag 10ms }", body);
+  const comp = (body: string) => `
+component W for S per s: Code {
+  var t: time
+  var u: time
+  var g: Grace
+  timer tm
+  on cli?Open(at) { ${body} }
+  on tm { }
+}
+`;
+  const cases: [string, string, string, string][] = [
+    ["time without the lag", svc(""), comp("t = now"), "declare the lag"],
+    ["an instant built from another plus a duration", svc("time { timer lag 10ms }"), comp("t = u + 5s"), "is not allowed"],
+    ["two instants subtracted", svc("time { timer lag 10ms }"), comp("if now - t < now { }"), "two instants cannot be subtracted"],
+    ["a duration outside its set", svc("time { timer lag 10ms }"), comp("g = 5d"), "cannot assign"],
+    ["an unknown timer", svc("time { timer lag 10ms }"), comp("start nope after 1s"), "unknown timer 'nope'"],
+    ["a timeout to a state that is not final", svc("time { timer lag 10ms }", "  message Late\n").replace("W ! Ok -> I }", "W ! Ok -> I  W after 1s ! Late -> I }"), comp(""), "must end in a final state"],
+    ["a timeout on a contract without key", svc("time { timer lag 10ms }", "  message Late\n").replace("  key s: Code\n", "").replace("W ! Ok -> I }", "W ! Ok -> F  W after 1s ! Late -> F }"), comp("").replace(" per s: Code", ""), "needs a keyed contract"],
+    ["a time field without its window", svc("time { timer lag 10ms }").replace("time[0ms..1h]", "time"), comp(""), "give its window"],
+    ["'within' on precedes without each", svc("time { timer lag 10ms }\n  property p: cli?Open precedes cli!Ok within 1s"), comp(""), "'within' applies to 'precedes each'"],
+    ["a duration with a space", svc("time { timer lag 10 ms }"), comp(""), "expected the lag"],
+  ];
+  for (const [what, s, c, frag] of cases) {
+    const r = check(s, c);
+    const msg = r.result === "error" ? r.errors.map((e) => e.message).join(" | ") : r.result;
+    line(r.result === "error" && msg.includes(frag), `rejected: ${what} (${msg.slice(0, 120)})`);
+  }
+  const ok = check(svc("time { timer lag 10ms }"), comp("t = now + 5s  u = at  g = 7d  if now < t + g and now >= u - 1min { start tm at u } else { start tm after g }  if t == none { cancel tm }"));
+  line(ok.result !== "error", `accepted: instants from now and from a field, durations of a set, start at and after, cancel (${show(ok)})`);
+}
+
+console.log("[viz run with time]");
+{
+  const svc = `
+type Code = opaque
+contract C {
+  key s: Code
+  message Open(at: time[1s..10s])
+  message Ok
+  protocol { initial I  I ? Open -> W  W ! Ok -> I }
+}
+service S {
+  provides cli: C
+  time { timer lag 100ms }
+}
+`;
+  const comp = `
+component W for S per s: Code {
+  timer tm
+  on cli?Open(at) { start tm at at }
+  on tm { send cli!Ok }
+}
+`;
+  const open = { type: "env_send", port: "cli", msg: "Open", values: [null] };
+  const a = run(svc, comp, [open, { type: "deliver", port: "cli", times: [2500] }, { type: "advance", ms: 2500 }, { type: "timer", timer: "tm" }]);
+  line(a.result === "stopped" && a.steps[2]?.timers?.tm === "@2500ms" && a.steps[4]?.events?.[0] === "cli!Ok",
+    `the field's instant is 2.5 s after arrival, the timer fires at it (${a.steps.map((s) => `${s.now} ${s.action}`).slice(1).join(" | ") || a.message})`);
+  const early = run(svc, comp, [open, { type: "deliver", port: "cli", times: [2500] }, { type: "advance", ms: 2000 }, { type: "timer", timer: "tm" }]);
+  line(early.result === "error" && /not enabled/.test(early.message ?? ""), `a timer does not fire before its deadline (${early.message})`);
+  const past = run(svc, comp, [open, { type: "deliver", port: "cli", times: [2500] }, { type: "advance", ms: 2601 }]);
+  line(past.result === "error" && /cannot pass beyond the deadline of timer 'tm'/.test(past.message ?? ""), `time cannot pass beyond a deadline plus the lag (${past.message})`);
+  const out = run(svc, comp, [open, { type: "deliver", port: "cli", times: [11000] }]);
+  line(out.result === "error" && /outside the window/.test(out.message ?? ""), `an offset outside the window is not a delivery (${out.message})`);
+  const late = run(svc, comp, [open, { type: "deliver", port: "cli", late: true }]);
+  line(late.result === "stopped" && /an instant is outside its window after arrival/.test(late.steps[2]?.action ?? ""), `'late': the runtime rejects the message (${late.steps[2]?.action})`);
+  const fine = run(svc, comp, [open, { type: "deliver", port: "cli", times: [1250] }, { type: "advance", ms: 1250.05 }]);
+  const seven = run(svc, comp, [open, { type: "deliver", port: "cli", times: [1024.09] }]);
+  line(seven.result === "stopped" && /at=@1024\.09ms/.test(seven.steps[2]?.action ?? ""), `an offset of 1024.09 ms (102408.99999999999 in floating point) is whole ticks (${seven.steps[2]?.action ?? seven.message})`);
+  line(fine.result === "stopped" && fine.steps[3]?.now === "@1250.05ms", `instants in exact decimals of ms (${fine.steps[3]?.now ?? fine.message})`);
+}
+
+console.log("[found in review]");
+{
+  // a value replaced by another leaves only the second one (#2) in the state: a third, new value must still be
+  // offered
+  const svc = `
+type T = opaque
+contract C {
+  message Put(v: T)
+  message Diff
+  queue 1
+  protocol { initial S  S ? Put -> S  S ! Diff -> S }
+}
+service S {
+  provides cli: C
+  time { timer lag 0ms }
+  property same: never cli!Diff
+}
+`;
+  const comp = `
+component W for S {
+  var a: T
+  var b: T
+  var n: int[0..2]
+  on cli?Put(v) {
+    if n == 0 { a = v  n = 1 }
+    else if n == 1 { if v != a { b = v  a = none  n = 2 } }
+    else if v != b { send cli!Diff }
+  }
+}
+`;
+  const r = check(svc, comp);
+  line(r.result === "violation" && r.property === "same", `a third Put with a value never seen is explored (${show(r)})`);
+  const keyed = svc.replace("contract C {", "type K = opaque\ncontract C {\n  key k: K\n  message Late(x: int[0..1])")
+    .replace("S ! Diff -> S }", "S ! Diff -> S  S after 1s ! Late -> F }").replace("provides cli: C", "provides cli: C max 1");
+  const withFields = check(keyed, comp);
+  const msg = withFields.result === "error" ? withFields.errors.map((e) => e.message).join(" | ") : withFields.result;
+  line(withFields.result === "error" && /cannot have fields/.test(msg), `a timeout's message has no fields (${msg.slice(0, 110)})`);
+  const bad = run(...at2(1, 1000, 5000, 0, 5000), [{ type: "advance", ms: 0, watch: "yes" }]);
+  line(bad.result === "error" && /'watch' must be a list/.test(bad.message ?? ""), `'watch' of an advance is checked (${bad.message})`);
+  const tiny = run(...at2(1, 1000, 5000, 0, 5000), [{ type: "advance", ms: 1e-7 }]);
+  line(tiny.result === "stopped" && tiny.steps[1]?.now !== "@0ms", `an advance written 1e-7 ms is not rounded away (${tiny.steps[1]?.now ?? tiny.message})`);
+  const tooFine = run(...at2(1, 1000, 5000, 0, 5000), [{ type: "advance", ms: 1e-16 }]);
+  line(tooFine.result === "error" && /at most 9 are exact/.test(tooFine.message ?? ""), `an instant finer than 9 decimals is refused, not rounded (${tooFine.message})`);
+  const tooFar = run(...at2(1, 1000, 5000, 0, 5000), [{ type: "advance", ms: 31_536_000_000 }, { type: "advance", ms: 1e-7 }]);
+  line(tooFar.result === "error" && /2\^53 ticks/.test(tooFar.message ?? ""), `an instant beyond the exact range of the clock is refused (${tooFar.message})`);
+}
+
+console.log("[D2: comparing two stored instants (AT14)]");
+{
+  // Bengtsson and Yi's counterexample ("Timed Automata: Semantics, Algorithms and Tools", 2004, Fig. 6), of the same
+  // kind as Bouyer's (whose own automaton, with four clocks and a loop, is not tested: her paper could not be read):
+  // clocks x, y, z from 0; S0 -(z := 0)-> S1 -(y > 2, y := 0)-> S2 -(x < z + 1, z < y + 1)-> S3.
+  // S3 is unreachable (the zone at S2 has x - y > 2, the guard needs x - y < 2), but the classical normalization by
+  // the ceilings of the clocks (2 for y, 1 for z) enables the guard. Here each clock is a stored instant
+  // (x = now - tx), so the guard x - z < 1 is tz < tx + 1ms and z - y < 1 is ty < tz + 1ms.
+  const bouyer = [`
+contract C {
+  message Start
+  message A
+  message B
+  message Go
+  message Bad
+  protocol { initial S0  S0 ? Start -> S1  S1 ? A -> S2  S2 ? B -> S3  S3 ? Go -> F  F ! Bad -> F  F ? Go -> F }
+}
+service S {
+  provides cli: C
+  time { timer lag 0ms }
+  property unreachable: never cli!Bad
+}
+`, `
+component W for S {
+  var x: time
+  var y: time
+  var z: time
+  var passed: bool
+  on cli?Start { x = now  y = now  z = now }
+  on cli?A { z = now }
+  on cli?B { if now > y + 2ms { y = now  passed = true } }
+  on cli?Go { if passed and z < x + 1ms and y < z + 1ms { send cli!Bad } }
+}
+`] as const;
+  const b = check(...bouyer);
+  line(b.result === "proved", `Bengtsson and Yi's counterexample: the last location is unreachable (${show(b)})`);
+  // a booking: a slot of length LEN must start at least LEAD after now and must not overlap the stored one
+  const booking = (k: number, lead: number, len: number) => [`
+contract C {
+  message Book(start: time[0ms..${(lead + len) * 2 * k}ms])
+  message Ok
+  message No
+  queue 1
+  protocol { initial I  I ? Book -> W  W ! Ok -> I  W ! No -> I }
+}
+service S {
+  provides cli: C
+  time { timer lag 0ms }
+  property answered: after cli?Book respond cli!Ok or cli!No within 0ms
+  property spaced: at_most 1 cli!Ok within ${len * k}ms
+}
+`, `
+component B for S {
+  var ps: time
+  on cli?Book(start) {
+    if start < now + ${lead * k}ms { send cli!No }
+    else if ps != none and start < ps + ${len * k}ms and ps < start + ${len * k}ms { send cli!No }
+    else { ps = start  send cli!Ok }
+  }
+}
+`] as const;
+  for (const [lead, len, what] of [[5000, 86_400_000, "5 s lead, 24 h slots"], [86_400_000, 5000, "24 h lead, 5 s slots"]] as const) {
+    // at x1 the durations are the labelled ones; x86,400 keeps the largest instant (about 1.5e13 ms) below 2^47 ms
+    const rs = [1, 1000, 86_400].map((k) => check(...booking(k, lead, len)));
+    const sig = (r: R) => `${r.result}${"property" in r && r.property ? "/" + r.property : ""} ${"states" in r ? r.states : ""} ${"transitions" in r ? r.transitions : ""}`;
+    line(rs.every((r) => sig(r) === sig(rs[0])) && rs[0].result !== "error", `${what}, scaled by 1, 1,000 and 86,400: the same verdict and counts (${sig(rs[0])})`);
+  }
+
+  // the pieces of one successor are made one at a time: with eight instants in variables and the constant 0, one
+  // step has 8! orders, and a small budget ends the search without making them all
+  const names = ["a", "b", "c", "d", "e", "f", "g", "h"];
+  const many = [`
+contract C {
+  message Put(${names.map((n) => `${n}: time[0ms..100ms]`).join(", ")})
+  message Cmp
+  message Hit
+  protocol { initial S  S ? Put -> S  S ? Cmp -> T  T ! Hit -> S }
+}
+service S {
+  provides cli: C
+  time { timer lag 0ms }
+}
+`, `
+component W for S {
+${names.map((n) => `  var ${n}${n}: time`).join("\n")}
+  on cli?Put(${names.join(", ")}) { ${names.map((n) => `${n}${n} = ${n}`).join("  ")} }
+  on cli?Cmp { if aa != none and bb != none and aa < bb { send cli!Hit } else { send cli!Hit } }
+}
+`] as const;
+  const t0 = Date.now();
+  const budget = check(...many, { maxStates: 2000 });
+  line(budget.result === "inconclusive" && Date.now() - t0 < 60_000, `a split of 8! pieces stops at the state budget (${show(budget)}, ${Date.now() - t0} ms)`);
+
+  const accepted = check(`
+type Code = opaque
+contract C {
+  key k: Code
+  message Open(at: time[0ms..1h])
+  message Ok
+  protocol { initial I  I ? Open -> W  W ! Ok -> I }
+}
+service S {
+  provides cli: C
+  time { timer lag 10ms }
+}
+`, `
+component W for S per s: Code {
+  var t: time
+  on cli?Open(at) { if t == none or at > t + 1min { t = at  send cli!Ok } else { t = now  send cli!Ok } }
+}
+`);
+  line(accepted.result !== "error", `two stored instants compared, one from a message field (${show(accepted)})`);
+}
+
+console.log(failures ? `\n${failures} FAILED, ${passes} passed` : `\nall ${passes} checks passed`);
+process.exit(failures ? 1 : 0);

@@ -1,0 +1,139 @@
+// CLI test: usage, --help, --version, exit codes, unreadable files, and the same output from the TypeScript
+// sources (through tsx) and from the build (dist/cli.js, when it exists).
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const pkgDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const pkg = JSON.parse(fs.readFileSync(path.join(pkgDir, "package.json"), "utf8")) as { version: string };
+// tsx through node, not node_modules/.bin/tsx: on Windows that is a .cmd shim, which spawnSync cannot run.
+const tsx = path.resolve(pkgDir, "..", "..", "node_modules", "tsx", "dist", "cli.mjs");
+const dist = path.join(pkgDir, "dist", "cli.js");
+
+let failures = 0, passes = 0;
+const line = (ok: boolean, msg: string) => {
+  if (ok) passes++; else failures++;
+  console.log(`${ok ? "  ok  " : "  FAIL"} ${msg}`);
+};
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-cli-test-"));
+const file = (name: string, text: string) => { const p = path.join(tmp, name); fs.writeFileSync(p, text); return p; };
+const service = file("service.viz", `
+contract Echo {
+  message Ping
+  message Pong
+  protocol {
+    initial Idle
+    Idle    ? Ping -> Waiting
+    Waiting ! Pong -> Idle
+  }
+}
+service EchoService {
+  provides cli: Echo
+  goal answers: reach cli!Pong
+}
+`);
+const good = file("good.viz", "component E for EchoService {\n  on cli?Ping { send cli!Pong }\n}\n");
+const silent = file("silent.viz", "component E for EchoService {\n  on cli?Ping { }\n}\n");
+const broken = file("broken.txt", "component E for EchoService {\n  on cli?Ping { send cli!Pong && }\n}\n");
+// Any input that crashes the checker would do: this one is a known limit, an expression nested so deep that the
+// recursive parser runs out of stack.
+const nested = file("nested.viz", `component E for EchoService {\n  var x: int[0..1] = 0\n  on cli?Ping { if ${"(".repeat(100_000)}x == 1${")".repeat(100_000)} { } send cli!Pong }\n}\n`);
+
+type Run = { status: number | null; stdout: string; stderr: string };
+const runners: [string, (args: string[]) => Run][] = [
+  ["src", (args) => spawnSync(process.execPath, [tsx, path.join(pkgDir, "src", "cli.ts"), ...args], { encoding: "utf8" })],
+];
+if (fs.existsSync(dist)) runners.push(["dist", (args) => spawnSync(process.execPath, [dist, ...args], { encoding: "utf8" })]);
+else console.log("  note: dist/cli.js not built, only the sources are tested (run `npm run build` first to test the build)");
+
+const outputs: Record<string, string[]> = {};
+for (const [name, run] of runners) {
+  console.log(`[${name}]`);
+  const help = run(["--help"]);
+  line(help.status === 0 && help.stdout.startsWith("Usage: viz check [--max-states N] [--timing] [--engine bdd] <service.viz> <component.viz>"), "--help prints the usage on stdout and exits 0");
+  const ver = run(["--version"]);
+  line(ver.status === 0 && ver.stdout.trim() === pkg.version, `--version prints ${pkg.version}`);
+  const none = run([]);
+  line(none.status === 2 && none.stderr.includes("Usage: viz check"), "no arguments: usage on stderr, exit 2");
+  const one = run(["check", service]);
+  line(one.status === 2, "'check' with one file: exit 2");
+  const unknown = run(["verify", service, good]);
+  line(unknown.status === 2, "unknown command: exit 2");
+  const ok = run(["check", service, good]);
+  const okJson = JSON.parse(ok.stdout);
+  line(ok.status === 0 && okJson.result === "proved" && okJson.states > 0, `proved: exit 0 (${okJson.result}, ${okJson.states} states)`);
+  const bad = run(["check", service, silent]);
+  const badJson = JSON.parse(bad.stdout);
+  line(bad.status === 1 && badJson.result === "violation" && badJson.kind === "deadlock", `violation: exit 1 (${badJson.result}/${badJson.kind})`);
+  const err = run(["check", service, broken]);
+  const errJson = JSON.parse(err.stdout);
+  line(err.status === 2 && errJson.result === "error" && errJson.errors[0].phase === "syntax" && errJson.errors[0].line === 2,
+    `syntax error, any file extension: exit 2 (${errJson.errors[0].message})`);
+  const again = run(["check", service, good]);
+  line(again.stdout === ok.stdout && !/"ms"/.test(ok.stdout), "the default output has no ms and is the same, byte for byte, on a second run");
+  const timed = run(["check", "--timing", service, good]);
+  line(timed.status === 0 && typeof JSON.parse(timed.stdout).ms === "number", "--timing adds ms");
+  const small = run(["check", service, good, "--max-states", "2"]);
+  const smallJson = JSON.parse(small.stdout);
+  line(small.status === 3 && smallJson.result === "inconclusive" && smallJson.max_states === 2 && /--max-states/.test(smallJson.reason),
+    `--max-states 2: inconclusive with exit 3, the budget is named (${smallJson.result}, max_states ${smallJson.max_states})`);
+  const big = run(["check", "--max-states=1000", service, good]);
+  line(big.status === 0 && JSON.parse(big.stdout).result === "proved", "--max-states=1000 is accepted");
+  for (const bad of [["--max-states"], ["--max-states", "0"], ["--max-states", "-5"], ["--max-states", "1e6"], ["--max-states", "abc"], ["--frobnicate"]]) {
+    const r = run(["check", service, good, ...bad]);
+    line(r.status === 2 && r.stdout === "" && r.stderr.includes("Usage: viz check"), `'${bad.join(" ")}': usage error, exit 2`);
+  }
+  const missing = run(["check", service, path.join(tmp, "nope.viz")]);
+  line(missing.status === 2 && missing.stderr.startsWith("viz: cannot read") && missing.stdout === "", `unreadable file: one-line message, exit 2 (${missing.stderr.trim()})`);
+  const crash = run(["check", service, nested]);
+  let crashJson: { result?: string; message?: string } = {};
+  try { crashJson = JSON.parse(crash.stdout); } catch { /* checked below */ }
+  line(crash.status === 4 && crashJson.result === "internal_error" && typeof crashJson.message === "string" && crash.stderr.startsWith("viz: internal error"),
+    `a crash of the checker is not a verdict: exit 4, "result": "internal_error" (${crashJson.message ?? crash.stdout.slice(0, 80)})`);
+  // viz run
+  const trace = file(`trace-${name}.json`, bad.stdout);
+  const replayed = run(["run", "--trace", trace, service, silent]);
+  const replayedJson = JSON.parse(replayed.stdout);
+  line(replayed.status === 1 && replayedJson.result === "violation" && replayedJson.kind === "deadlock" &&
+    JSON.stringify(replayedJson.steps) === JSON.stringify(badJson.steps), "run --trace replays a counterexample: same steps, exit 1");
+  const fresh = run(["run", service, good]);
+  const freshJson = JSON.parse(fresh.stdout);
+  line(fresh.status === 0 && freshJson.result === "stopped" && freshJson.enabled[0]?.type === "env_send",
+    `run without a trace stops at the initial state and lists the enabled actions, exit 0 (${freshJson.reason})`);
+  const seeded = run(["run", "--seed", "3", "--steps", "10", service, good]);
+  const seededJson = JSON.parse(seeded.stdout);
+  line(seeded.status === 0 && seededJson.reason === "step limit" && seededJson.steps.length === 11 && run(["run", "--seed=3", "--steps=10", service, good]).stdout === seeded.stdout,
+    "run --seed 3 --steps 10: 10 steps, the same on a second run");
+  const notJson = run(["run", "--trace", broken, service, good]);
+  line(notJson.status === 2 && notJson.stderr.startsWith("viz: ") && notJson.stdout === "", `run with a trace that is not JSON: exit 2 (${notJson.stderr.trim().slice(0, 60)})`);
+  const wrong = run(["run", "--trace", file(`wrong-${name}.json`, JSON.stringify([{ step: 1, act: { type: "deliver", port: "cli" } }])), service, good]);
+  line(wrong.status === 2 && JSON.parse(wrong.stdout).result === "error", `run with an action that is not enabled: "result": "error", exit 2`);
+  for (const bad of [["--seed"], ["--seed", "-1"], ["--steps", "5"], ["--trace"]]) {
+    const r = run(["run", service, good, ...bad]);
+    line(r.status === 2 && r.stdout === "" && r.stderr.includes("Usage: viz check"), `run '${bad.join(" ")}': usage error, exit 2`);
+  }
+  // viz gen
+  const gen = run(["gen", service, good]);
+  line(gen.status === 0 && gen.stdout.startsWith("// Generated by viz gen") && gen.stdout.includes('from "vizlang/runtime"') && gen.stdout.includes('"cli?Ping": (v, a, x) => {'),
+    "gen prints a TypeScript module that imports vizlang/runtime, one function per handler, exit 0");
+  const genOut = path.join(tmp, `gen-${name}.ts`);
+  const genFile = run(["gen", "--out", genOut, "--runtime", "./rt.js", service, good]);
+  line(genFile.status === 0 && genFile.stdout === "" && fs.readFileSync(genOut, "utf8").includes('from "./rt.js"'), "gen --out FILE --runtime MODULE writes the file and imports the runtime from MODULE");
+  const genErr = run(["gen", service, broken]);
+  line(genErr.status === 2 && JSON.parse(genErr.stdout).result === "error", "gen with a syntax error: the error result, exit 2");
+  const genAgain = run(["gen", service, good]);
+  line(genAgain.stdout === gen.stdout, "gen prints the same module, byte for byte, on a second run");
+  for (const bad of [["--out"], ["--runtime"], ["--frob"]]) {
+    const r = run(["gen", service, good, ...bad]);
+    line(r.status === 2 && r.stderr.includes("Usage: viz check"), `gen '${bad.join(" ")}': usage error, exit 2`);
+  }
+  outputs[name] = [ok.stdout, bad.stdout, err.stdout, small.stdout, replayed.stdout, fresh.stdout, seeded.stdout, gen.stdout];
+}
+if (outputs.dist) line(JSON.stringify(outputs.src) === JSON.stringify(outputs.dist), "the build and the sources print the same results, byte for byte");
+fs.rmSync(tmp, { recursive: true, force: true });
+
+console.log(failures ? `\n${failures} FAILED, ${passes} passed` : `\nall ${passes} checks passed`);
+process.exit(failures ? 1 : 0);

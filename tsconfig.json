@@ -1,0 +1,7 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true
+  },
+  "include": ["packages/vizlang/src/**/*.ts", "packages/vizlang/test/**/*.ts", "test/**/*.ts", "scripts/**/*.ts"]
+}

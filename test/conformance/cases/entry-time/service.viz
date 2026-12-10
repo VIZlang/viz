@@ -1,0 +1,30 @@
+// Instants and timers in map entries (F3 with F5): a hold keeps when it starts and a timer that ends it; the timer
+// of an entry is cancelled, re-armed and removed with its entry.
+type K = opaque
+contract Holds {
+  key id: K
+  message Hold
+  message Held
+  message Refused
+  message Release
+  message Released
+  queue 1
+  protocol {
+    initial Idle
+    Idle     ? Hold     -> Deciding
+    Deciding ! Held     -> Holding
+    Deciding ! Refused  -> Idle
+    Holding  ? Release  -> Leaving
+    Leaving  ! Released -> Idle
+  }
+}
+contract Log {
+  message Expired
+  queue 2
+  protocol { initial L  L ? Expired -> L }
+}
+service Hotel {
+  provides cli: Holds max 2
+  requires log: Log
+  time { timer lag 1ms }
+}

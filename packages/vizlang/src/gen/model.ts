@@ -1,0 +1,42 @@
+// The resolved service as plain JSON data, so that generated code can carry it and the runtime can rebuild it
+// without parsing the .viz files again. Maps and sets are written as tagged lists; nothing else changes.
+import { RService } from "../lang/typecheck.js";
+
+type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
+
+/** Writes `x` as JSON data: a Map becomes {"$map": [[key, value]…]}, a Set {"$set": […]}. */
+export function toData(x: unknown): Json {
+  if (x instanceof Map) return { $map: [...x].map(([k, v]) => [toData(k), toData(v)]) };
+  if (x instanceof Set) return { $set: [...x].map(toData) };
+  if (Array.isArray(x)) return x.map(toData);
+  if (x && typeof x === "object") {
+    const o: { [k: string]: Json } = {};
+    for (const [k, v] of Object.entries(x)) if (v !== undefined && k !== "loc") o[k] = toData(v);
+    return o;
+  }
+  return x as Json;
+}
+
+/** The inverse of toData. */
+export function fromData(x: unknown): unknown {
+  if (Array.isArray(x)) return x.map(fromData);
+  if (x && typeof x === "object") {
+    const o = x as Record<string, unknown>;
+    if (Array.isArray(o.$map)) return new Map((o.$map as unknown[][]).map(([k, v]) => [fromData(k), fromData(v)]));
+    if (Array.isArray(o.$set)) return new Set((o.$set as unknown[]).map(fromData));
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(o)) out[k] = fromData(v);
+    return out;
+  }
+  return x;
+}
+
+/** The service as data. Source positions are dropped: the runtime needs the meaning, not the text. */
+export const serviceToData = (s: RService): Json => toData(s);
+
+/** Rebuilds a service from serviceToData. `portByName` shares the port objects of `ports`, as buildModel's does. */
+export function serviceFromData(d: unknown): RService {
+  const s = fromData(d) as RService;
+  s.portByName = new Map(s.ports.map((p) => [p.name, p]));
+  return s;
+}

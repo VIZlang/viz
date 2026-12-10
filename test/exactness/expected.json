@@ -1,0 +1,15 @@
+{
+  "about": "Cases that only an exact checker gets right: each needs a value that sampling never tries (a value in the middle of an int range, a third opaque value). Each must give the verdict below; packages/vizlang/test/differential/run.ts checks it.",
+  "cases": [
+    {
+      "dir": "int-mid-range",
+      "result": "violation",
+      "property": "no_error"
+    },
+    {
+      "dir": "opaque-third-value",
+      "result": "violation",
+      "property": "no_error"
+    }
+  ]
+}
