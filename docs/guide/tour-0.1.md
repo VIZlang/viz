@@ -8,8 +8,8 @@ components: one that the checker proves, and one with a realistic bug that it ca
 viz check examples/<name>/service.viz examples/<name>/<component>.viz
 ```
 
-and replay a counterexample, step by step, with `viz run --trace <file>` (see "Running a component" in the
-[reference](../spec.md)). The reference defines every form used here.
+and replay a counterexample, step by step, with `viz run --trace <file> <service> <component>` (see "Running a
+component" in the [reference](../spec.md)). The reference defines every form used here.
 
 ## Keys and one instance per entity
 
@@ -157,14 +157,15 @@ infinite order. See "Ordered values" in the reference.
 The default engine lists every value of an integer that the component compares by order or computes with, so a range
 such as `int[0..1000000000]` is out of its reach. `viz check --engine bdd` keeps those integers as sets instead, in
 binary decision diagrams, and finds the same verdicts with concrete counterexamples. It takes the forms of 0.x
-without opaque values; see "Engine E4" in the reference.
+without opaque values, and properties that bind no integer field; see "Engine E4" in the reference.
 
 ## Running the code
 
 The same component runs outside the checker. `viz gen` writes it as a TypeScript module, and the runtime in
 `vizlang/runtime` runs it: one instance per entity, every declared bound enforced, and the properties monitored at each
 step (all but `for each` ones, which `viz check` covers). The conformance suite of this repository checks that the generated code in the runtime and `viz run`
-agree on every trace. See "Generating code and running it" in the reference.
+agree on traces generated from each model's states to reach every protocol transition and handler branch (a
+shortest trace per target, within a state budget). See "Generating code and running it" in the reference.
 
 ## Next
 
