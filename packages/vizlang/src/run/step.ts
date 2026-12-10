@@ -689,9 +689,11 @@ export class Semantics {
         if (p.provided && c.last) out.push({ type: "resend", port, ...this.keyProp(i, c.k) });
       }
     }
-    // F9: a redelivery of the unacknowledged message, while no copy waits in the queue (so the search stays finite)
+    // F9: a redelivery of the unacknowledged message, when nothing waits in the queue to the component (a broker sends
+    // a message again once, as a redelivery or as a new send, not both) and once it has taken the component's
+    // replies (it redelivers what it has not seen acknowledged); so the search stays finite
     if (this.brokerOf(port)?.redeliver) {
-      for (const c of cs) if (c.rd && !c.ci.some((m) => m.d)) out.push({ type: "redeliver", port, ...this.keyProp(i, c.k) });
+      for (const c of cs) if (c.rd && !c.ci.length && !c.co.length) out.push({ type: "redeliver", port, ...this.keyProp(i, c.k) });
     }
   }
 
@@ -1070,8 +1072,12 @@ export class Semantics {
         return { k: "ok", state: n, events: [] };
       }
       case "redeliver": { // F9: a copy of the unacknowledged message; outside the protocol, it is rejected (rule 4)
-        if (!this.brokerOf(p.name)?.redeliver || !c.rd || c.ci.some((m) => m.d)) throw new Error(`redeliver ${a.port} is not enabled`);
+        if (!this.brokerOf(p.name)?.redeliver || !c.rd || c.ci.length || c.co.length) throw new Error(`redeliver ${a.port} is not enabled`);
         c.ci.push(copyOf(c.rd));
+        // the broker sent it again: its side of the protocol moves as for a send, if it can (after a Nack it is back
+        // where the message may be sent), so that it does not also send the message anew
+        const to = p.contract.trans.get(c.ev)!.get(Semantics.peerSendDir(p) + c.rd.m);
+        if (to) c.ev = to;
         return { k: "ok", state: n, events: [] };
       }
     }

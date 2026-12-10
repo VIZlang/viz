@@ -148,8 +148,12 @@ service Worker {
 ```
 
 - **`redeliver on p`**: while the component has not sent `Ack` for the last message delivered in a conversation, the
-  broker may put a copy of it in the queue to the component (the action `redeliver`), with no budget. It does so
-  while no copy waits in that queue, so the search stays finite.
+  broker may put a copy of it in the queue to the component (the action `redeliver`), with no budget.
+  - It does so when nothing waits in that queue and it has taken the component's replies in that conversation: a
+    broker redelivers what it has not seen acknowledged, and sends a message again once, as a redelivery or as a new
+    send. So the search stays finite.
+  - A redelivery is a send of the broker: its side of the protocol moves as for one (after a `Nack`, the message may
+    be sent again, and the redelivery is that send).
   - A copy delivered while the component's protocol state does not take it is rejected (rule 4).
   - A copy still on its way when the component sends `Ack` reaches a closed conversation, opens it again, and is
     processed a second time. That is at-least-once delivery; `dedup` on the port answers such a copy from its record.

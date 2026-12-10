@@ -9,6 +9,10 @@ import { fileURLToPath } from "node:url";
 import { check, runComponent } from "../src/check/oracle.js";
 import { referenceKeyed } from "./differential/reference.js";
 import { Runtime } from "../src/runtime/index.js";
+import { parse } from "../src/lang/parser.js";
+import { buildModel } from "../src/lang/typecheck.js";
+import { DslComponent } from "../src/check/impl.js";
+import { Semantics, State } from "../src/run/step.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
 
 let failures = 0, passes = 0;
@@ -240,16 +244,46 @@ service S {
 }
 `;
   const handler = `component C for S { on jobs[m]?Job(b) { } }`;
+  // the step function itself: the first Job handled (its record, and `rd`), then a second one sent before any Ack
+  const model = buildModel(parse(loop, "service"), parse(handler, "component"));
+  const sem = new Semantics(model.service, new DslComponent(model.component!, model.service), {});
+  const go = (st: State, a: object) => { const r = sem.step(st, a as never); if (r.k !== "ok") throw new Error(`${JSON.stringify(a)}: ${r.k}`); return r.state; };
+  let st = (sem.initial() as { state: State }).state;
+  st = go(st, { type: "env_send", port: "jobs", key: "#1", msg: "Job", values: ["#2"] });
+  st = go(st, { type: "deliver", port: "jobs", key: "#1" });
+  const firstId = st.dd![0]?.id;
+  st = go(st, { type: "env_send", port: "jobs", key: "#1", msg: "Job", values: ["#3"] });
+  line(firstId !== undefined && st.dd!.some((r) => r.id === firstId), `the first Job's record stays while the broker may redeliver it, though the client's last message is the second (${JSON.stringify(st.dd)})`);
+  // a redelivery needs an empty queue and the replies taken: not while the second Job waits
+  const values = (t: { k: string; values?: string[] }) => (t.k === "opaque" ? ["#2", "#3", "#4"] : t.k === "bool" ? [false, true] : []) as never[];
+  line(!sem.enabled(st, values as never).some((a) => a.type === "redeliver"), "no redelivery while the second Job waits in the queue");
+  // after it, the redelivered copy of the message the component has not acknowledged is answered from its record
   const run = runComponent(loop, handler, { trace: [
     { act: { type: "env_send", port: "jobs", key: "#1", msg: "Job", values: ["#2"] } },
     { act: { type: "deliver", port: "jobs", key: "#1" } },
-    { act: { type: "env_send", port: "jobs", key: "#1", msg: "Job", values: ["#3"] } },
     { act: { type: "redeliver", port: "jobs", key: "#1" } },
-    { act: { type: "deliver", port: "jobs", key: "#1" } },
     { act: { type: "deliver", port: "jobs", key: "#1" } },
   ] }) as unknown as { result: string; message?: string; steps: { action: string }[] };
   const last = run.steps[run.steps.length - 1]?.action ?? run.message ?? run.result;
-  line(/replies it recorded for that message \(dedup\)/.test(last), `the redelivered copy of the first Job, after a second one: ${last}`);
+  line(/replies it recorded for that message \(dedup\)/.test(last), `a redelivered copy during processing is replayed: ${last}`);
+}
+
+console.log("[redeliver: once the broker took the replies, and once]");
+{
+  const model = buildModel(parse(svc("redeliver on jobs", ""), "service"), parse(comp("send jobs[m]!Nack"), "component"));
+  const sem = new Semantics(model.service, new DslComponent(model.component!, model.service), {});
+  const go = (st: State, a: object) => { const r = sem.step(st, a as never); if (r.k !== "ok") throw new Error(`${JSON.stringify(a)}: ${r.k}`); return r.state; };
+  const values = (t: { k: string }) => (t.k === "opaque" ? ["#2"] : []) as never[];
+  const can = (st: State, type: string) => sem.enabled(st, values as never).some((a) => a.type === type && (a as { port: string }).port === "jobs");
+  let st = (sem.initial() as { state: State }).state;
+  st = go(st, { type: "env_send", port: "jobs", key: "#1", msg: "Job", values: ["#2"] });
+  st = go(st, { type: "deliver", port: "jobs", key: "#1" });
+  const whileNack = can(st, "redeliver");
+  st = go(st, { type: "env_receive", port: "jobs", key: "#1" });
+  const afterNack = can(st, "redeliver");
+  st = go(st, { type: "redeliver", port: "jobs", key: "#1" });
+  const sendAlso = sem.enabled(st, values as never).some((a) => a.type === "env_send" && (a as { msg: string; key?: string }).msg === "Job" && (a as { key?: string }).key === "#1");
+  line(!whileNack && afterNack && !sendAlso, `no redelivery while the Nack is in flight (${whileNack}); one once the broker took it (${afterNack}); and then no new send of the same job besides (${sendAlso})`);
 }
 
 console.log("[the runtime's outgoing ids after a restart]");
