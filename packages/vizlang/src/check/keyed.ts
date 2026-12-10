@@ -1,0 +1,669 @@
+// The checker for programs that use the 0.1 forms of F1 and F2 (docs/design/0.1-language.md): keys and
+// conversations, `per`, `max`, `key exchange`, `dedup`, `new`, `~Refused` events, `for each` and `first`.
+//
+// It is breadth-first search over the step function (src/run/step.ts), the semantics that `viz run` and the runtime
+// run, with two reductions, both exact:
+//   - renaming. A program can only move, store and compare opaque values (keys among them) with == and !=, so two
+//     states that differ by a one-to-one renaming of their opaque values have the same futures, up to that renaming.
+//     Each state is stored in canonical form: its opaque values renamed #1, #2, … in the order a fixed traversal meets
+//     them, and the same for the ids of the messages of `dedup` ports. The environment chooses among the values
+//     present in the state and one value that is not ("fresh"). Conversations are not sorted: the canonical form is
+//     partial, two symmetric states may differ in the order of their conversations, which costs states and never
+//     exactness.
+//   - one instance. A `per` component is checked as one instance, with key #1: by the per-instance cutoff theorem of
+//     the design, it has a violation if and only if the system with any number of instances has one. The
+//     differential test compares this with the reference explorer running 1, 2 and 3 concrete instances.
+// A `for each k:` property is decided by a monitor that guesses its key: when a value of the key's type enters the
+// state for the first time, the search tries both watching it from then on and not; one watched key at a time is
+// enough, since a violation of "for every k" is a violation for one k.
+//
+// Integers are not renamed here: the environment chooses every value of an int field. The result has the shape of
+// the 0.x checker's, and its counterexamples are `viz run` traces with `act`.
+import { EventSet, eventText } from "../lang/ast.js";
+import { RService, RType, Value, typeName } from "../lang/typecheck.js";
+import { datesOf, format } from "../lang/dates.js";
+import { gaps, ordOut, orderedIn } from "../lang/ordered.js";
+import { Renderer } from "../run/render.js";
+import { Action, Conv, Ded, Msg, Semantics, State, StepResult, entryTimersOf, termText } from "../run/step.js";
+import { run as runTrace } from "../run/run.js";
+import { Zone } from "./dbm.js";
+import { Atom, ClockOp, TraceStep, ZoneClock, alarmAllowed, elapse, normalize, solveTrace, splitDiagonal, storedInstants, timeConstants, timeSlots } from "./timed.js";
+import { CheckOptions, CheckResult, DEFAULT_MAX_STATES, Step } from "./explore.js";
+import { ComponentImpl } from "./impl.js";
+import { Choices, LineOp, LineZoneClock, PathStep, canonical as lineCanonical, emptyZones, lineConstants, solveLines, storeZone, zoneOf } from "./lines.js";
+
+type Kind = Extract<CheckResult, { result: "violation" }>["kind"];
+
+/** A state in canonical form: opaque values and message ids renamed by first occurrence. `values` lists the
+ *  original values in that order. The entries of a map or a set (F3, `colls`: the names of those variables) are
+ *  sorted first, by their content with each opaque value replaced by its canonical name if it has one already, else
+ *  by "unnamed"; ties keep their place. The order of a collection changes nothing that can happen next (a `for`
+ *  whose body does not commute is explored in every order, an aggregate reads every entry), so a sorted state is
+ *  equivalent; ties make the form partial, which costs states and never exactness. */
+function canonical(s: State, colls: ReadonlySet<string> = new Set(), ow = 0): { key: string; values: string[] } {
+  const vmap = new Map<string, string>();
+  const imap = new Map<number, number>();
+  // F6: ordered values renamed by their rank in the state, equal values sharing one, ow + 1 apart so that the
+  // environment's new values fit in each gap as integers
+  const omap = new Map(orderedIn(s).map((v, r) => [v, `~${r * (ow + 1)}`]));
+  const rv = (x: unknown): unknown => {
+    if (typeof x === "string" && x.startsWith("~")) return omap.get(x) ?? x;
+    if (typeof x !== "string" || !x.startsWith("#")) return x;
+    let y = vmap.get(x);
+    if (!y) { y = `#${vmap.size + 1}`; vmap.set(x, y); }
+    return y;
+  };
+  const rid = (id: number) => {
+    let y = imap.get(id);
+    if (y === undefined) { y = imap.size + 1; imap.set(id, y); }
+    return y;
+  };
+  const rm = (m: Msg | null): Msg | null => {
+    if (!m) return null;
+    const o: Msg = { m: m.m, a: m.a.map(rv) as Value[] };
+    if (m.d) o.d = 1;
+    if (m.id !== undefined) o.id = rid(m.id);
+    return o;
+  };
+  const v: Record<string, unknown> = {};
+  for (const [k, x] of Object.entries(s.v)) {
+    if (!colls.has(k)) { v[k] = rv(x); continue; }
+    const sortKey = (e: unknown) => JSON.stringify(e, (_k, y) => (typeof y === "string" && y.startsWith("#") ? vmap.get(y) ?? "#?" : typeof y === "string" && y.startsWith("~") ? omap.get(y) : y));
+    const items = (x as unknown[]).map((e, i) => ({ e, i, key: sortKey(e) }));
+    items.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.i - b.i));
+    v[k] = items.map((it) => JSON.parse(JSON.stringify(it.e), (_k, y) => rv(y)));
+  }
+  const out: State = {
+    v,
+    mv: s.mv,
+    ev: s.ev,
+    ci: s.ci.map((q) => q.map((m) => rm(m)!)),
+    co: s.co.map((q) => q.map((m) => rm(m)!)),
+    last: s.last.map(rm),
+    fb: s.fb,
+    mon: s.mon.map((m) => (typeof m === "number" ? m : m.map(rv) as Value[])),
+    goal: s.goal,
+  };
+  if (s.cv) {
+    out.cv = s.cv.map((cs) => cs.map((c): Conv => ({
+      k: rv(c.k) as Value, o: c.o, mv: c.mv, ev: c.ev, ci: c.ci.map((m) => rm(m)!), co: c.co.map((m) => rm(m)!), last: rm(c.last),
+      ...(c.te !== undefined ? { te: c.te } : {}),
+      ...(c.rd ? { rd: rm(c.rd)! } : {}),
+      ...(c.nk !== undefined ? { nk: c.nk } : {}),
+    })));
+  }
+  if (s.ik !== undefined) out.ik = rv(s.ik) as Value;
+  if (s.now !== undefined) { out.now = s.now; out.tm = s.tm; out.tc = s.tc; }
+  if (s.dk) out.dk = s.dk;
+  // F6b: the timelines; with the checker, their zones
+  if (s.tl) out.tl = s.tl;
+  if (s.dd) out.dd = s.dd.map((r): Ded => ({ p: r.p, k: rv(r.k) as Value, id: rid(r.id), r: r.r.map((m) => rm(m)!) }));
+  // F7: the memo of the pure externals, renamed with the rest of the state (each opaque or ordered argument is
+  // elsewhere in it, so it has its name already) and sorted: the order of its entries changes nothing
+  if (s.px) out.px = s.px.map((m) => ({ n: m.n, a: m.a.map(rv) as Value[], r: m.r })).sort((a, b) => { const x = JSON.stringify(a), y = JSON.stringify(b); return x < y ? -1 : x > y ? 1 : 0; });
+  return { key: JSON.stringify(out), values: [...vmap.keys()] };
+}
+
+/** The values the environment may choose for a field of each type: every value of a bool, an enum or an int range;
+ *  for an opaque type, the values present in the state (in canonical order) and `fresh`, the values absent from it:
+ *  as many as one action can bring in, so that a message may carry two new values at once. */
+function choices(present: string[], fresh: string[], ordered: string[] = [], ow = 0): (t: RType) => Value[] {
+  const opaque = [...present, ...fresh];
+  // F6: a value equal to a present one, or `ow` values in each gap between them
+  const ord = [...ordered, ...gaps(ordered, ow).flat()];
+  return (t) => {
+    switch (t.k) {
+      case "bool": return [false, true];
+      case "enum": return t.values;
+      case "int": return Array.from({ length: t.hi - t.lo + 1 }, (_, i) => t.lo + i);
+      case "opaque": return opaque;
+      case "ordered": return ord;
+      case "duration": return t.values;
+      // a date (F5b): every unit of the range
+      case "date": return Array.from({ length: t.n }, (_, i) => i);
+      // an instant in a message is chosen at its arrival (F5): in flight it has no value yet
+      case "time": return [null];
+      // F6b: a timeline field takes its value in its window when the message arrives
+      case "timeline": return [null];
+      case "map": case "set": return []; // a variable only: no message carries one
+    }
+  };
+}
+
+/** A duration in its largest whole unit: 86400000 is "1d", 1500 is "1500ms". */
+export function dur(ms: number): string {
+  for (const [u, k] of [["d", 86_400_000], ["h", 3_600_000], ["min", 60_000], ["s", 1000]] as const) if (ms !== 0 && ms % k === 0) return `${ms / k}${u}`;
+  return `${ms}ms`;
+}
+
+const setName = (set: EventSet) => set.map(eventText).join(" or ");
+
+/** The text of a property, as the checker shows it. */
+export function describeProperty(pr: RService["properties"][number]): string {
+  const p = pr.p;
+  const scope = (p.k === "never" || p.k === "at_most") && p.scope
+    ? (p.scope.k === "per" ? `per ${setName(p.scope.s)}: ` : p.scope.k === "after_until" ? `after ${setName(p.scope.s)} until ${setName(p.scope.t)}: ` : `after ${setName(p.scope.s)} for ${dur(p.scope.d)}: `)
+    : "";
+  const within = (p.k === "respond" || p.k === "precedes" || p.k === "at_most") && p.within !== undefined ? ` within ${dur(p.within)}` : "";
+  const fe = pr.forEach ? `for each ${pr.forEach.name}: ` : "";
+  switch (p.k) {
+    case "never": return `${fe}${scope}never ${setName(p.e)}`;
+    case "at_most": return `${fe}${scope}at_most ${p.n} ${setName(p.e)}${within}`;
+    case "precedes": return `${fe}${p.first ? "first " : ""}${setName(p.a)} precedes ${p.each ? "each " : ""}${setName(p.b)}${within}`;
+    case "after_never": return `${fe}after ${setName(p.a)} never ${setName(p.b)}`;
+    case "respond": return `${fe}after ${setName(p.a)} respond ${setName(p.b)}${within}`;
+    case "always": return `${fe}always ${termText(p.l)} ${p.cmp} ${termText(p.r)}`;
+    case "only_if": return `${fe}${setName(p.b)} only if ${setName(p.c)}`;
+  }
+}
+
+/** A violation met while expanding a state: the step that shows it (none for a check on the state), or, with time,
+ *  the bound of a timed property that time passes (`alarm`). */
+interface Failure {
+  kind: Kind; property?: string; detail: string;
+  step: { a: Action; full: Action; ext: boolean[]; tests: boolean[]; r: StepResult; lineOps?: LineOp[][] } | null;
+  alarm?: { h: number; b: number };
+}
+
+/** A successor: the state, the action and choices that make it, and with time its zone and clock operations. */
+interface Succ { n: State; a: Action; ext: boolean[]; r: Extract<StepResult, { k: "ok" }>; zone?: Zone; ops?: ClockOp[]; atoms?: Atom[]; lp?: PathStep }
+
+export function exploreKeyed(service: RService, impl: ComponentImpl, opts: CheckOptions = {}): CheckResult {
+  const maxStates = opts.maxStates ?? DEFAULT_MAX_STATES;
+  const t0 = Date.now();
+  const ms = (): { ms?: number } => (opts.timing ? { ms: Date.now() - t0 } : {});
+  const decl = impl.declaration();
+  const per = decl.per;
+  // F6b: in the checker a move is symbolic: forward by any whole amount, or back by 1 to R, on the timeline's zone
+  const lined = !!decl.lines?.length;
+  const sem = new Semantics(service, impl, { ...(per ? { per: per.type } : {}), timers: decl.timers ?? [], entryTimers: entryTimersOf(impl.variables()), ...(lined ? { moves: { forward: [1], back: [1] } } : {}) });
+  const lineC = lineConstants(service, decl);
+  const lineK = lineC.K;
+  const view = new Renderer(sem, impl.variables());
+  const ports = service.ports;
+  const describe = (name: string) => describeProperty(service.properties.find((x) => x.name === name)!);
+  const timed = sem.timed;
+  /** where the variables hold instants (time variables, and the instants and timers of map entries) */
+  const slots = timeSlots(impl.variables());
+  /** the maps and sets (F3), whose entries the canonical form sorts */
+  const colls = new Set(impl.variables().filter((v) => v.type.k === "map" || v.type.k === "set").map((v) => v.name));
+  const K = timed ? timeConstants(service, decl) : { shift: 0, M: 0, K: [] as number[] };
+  // a run with date clocks starts in any stretch between their boundaries (F5b): more than the budget cannot be listed
+  if (sem.clocks && sem.clocks.maxSegments() > maxStates) {
+    return {
+      result: "inconclusive",
+      reason: `a run starts in any of up to ${sem.clocks.maxSegments()} stretches of ${sem.dclocks.map((c) => typeName(c)).join(" and ")}, more than the state budget of ${maxStates} states; ` +
+        `this is a resource limit, not a verdict: narrow the range or coarsen the unit, or raise it with --max-states <N> (command line) or the maxStates option (API)`,
+      states: 0,
+      max_states: maxStates,
+      ...ms(),
+    };
+  }
+  // a date field of a message the peer sends takes every unit of its range (F5b), in every combination with the
+  // message's other date fields: more combinations than the state budget cannot be searched
+  for (const p of ports) {
+    const sent = new Set<string>();
+    for (const tr of p.contract.trans.values()) for (const dm of tr.keys()) if (dm[0] === Semantics.peerSendDir(p)) sent.add(dm.slice(1));
+    for (const m of sent) {
+      const ds = p.contract.messages.get(m)!.fields.filter((f) => f.type.k === "date");
+      const units = ds.reduce((n, f) => n * (f.type as Extract<RType, { k: "date" }>).n, 1);
+      if (units > maxStates) {
+        return {
+          result: "inconclusive",
+          reason: `${p.name}.${m} takes every unit of its date field${ds.length > 1 ? "s" : ""} ${ds.map((f) => `'${f.name}' (${typeName(f.type)})`).join(", ")}, ` +
+            `${units} ${ds.length > 1 ? "combinations" : "units"}, more than the state budget of ${maxStates} states; ` +
+            `this is a resource limit, not a verdict: narrow the range or coarsen the unit, or raise it with --max-states <N> (command line) or the maxStates option (API)`,
+          states: 0,
+          max_states: maxStates,
+          ...ms(),
+        };
+      }
+    }
+  }
+
+  /** The text of a violation of a step. */
+  const detailOf = (a: Action, r: Extract<StepResult, { k: "violation" }>): string => {
+    const recv = r.events.find((e) => e.dir === "?");
+    switch (r.kind) {
+      case "property": return `property '${r.property}' (${describe(r.property!)}) was violated${r.message ? `: ${r.message}` : ""}`;
+      case "missing_handler": return recv ? `the component received ${view.eventName(recv)}, which the protocol allows, and has no handler for it` : `the component has no handler for ${a.type}`;
+      case "runtime_error": return `runtime error in handler ${recv ? `${recv.port}?${recv.msg}` : a.type === "timer" ? a.timer : a.port}${r.where ? ` (${r.where})` : ""}: ${r.message}`;
+      case "send_outside_protocol": {
+        const at = r.attempted!;
+        return `the component sent ${view.eventName(at)}, which the protocol of '${at.port}' does not allow in its state`;
+      }
+      case "queue_full": {
+        const at = r.attempted!;
+        return `the component sent ${view.eventName(at)} with the outgoing queue of '${at.port}' full (queue ${service.portByName.get(at.port)!.contract.queue})`;
+      }
+      case "too_many_conversations": {
+        const at = r.attempted!;
+        const j = ports.findIndex((p) => p.name === at.port);
+        return `the component opened a conversation on '${at.port}'${at.key !== undefined ? ` with key ${JSON.stringify(at.key)}` : ""} while ${sem.max(j)} were open, the port's max`;
+      }
+    }
+    return r.kind;
+  };
+
+  /** The most opaque values one peer's action brings in: the opaque fields of a message, and its key. */
+  const width = Math.max(1, ...service.ports.flatMap((p, i) => [...p.contract.messages.values()]
+    .filter((m) => p.contract.msgDir.get(m.name) === Semantics.peerSendDir(p))
+    .map((m) => m.fields.filter((f) => f.type.k === "opaque").length + (sem.kind[i] === "keyed" ? 1 : 0))));
+  /** F6: the most ordered values one peer's action brings in */
+  const owidth = Math.max(0, ...service.ports.flatMap((p) => [...p.contract.messages.values()]
+    .filter((m) => p.contract.msgDir.get(m.name) === Semantics.peerSendDir(p))
+    .map((m) => m.fields.filter((f) => f.type.k === "ordered").length)));
+  /** the peer messages with ordered fields: port, message, how many */
+  const ordMsgs: [string, string, number][] = service.ports.flatMap((p) => [...p.contract.messages.values()]
+    .filter((m) => p.contract.msgDir.get(m.name) === Semantics.peerSendDir(p))
+    .map((m): [string, string, number] => [p.name, m.name, m.fields.filter((f) => f.type.k === "ordered").length])
+    .filter((x) => x[2] > 0));
+  /** the values the environment may choose in `s` (`fr`: the fresh opaque ones) */
+  const valuesOf = (s: State, fr: string[]) => choices(canonical(s, colls, owidth).values, fr, orderedIn(s), owidth);
+  /** `width` values absent from a state whose values are #1 … #top */
+  const fresh = (top: number) => Array.from({ length: width }, (_x, k) => `#${top + 1 + k}`);
+
+  /** The successors of `s` (with zone `z`, with time) in a fixed order, through `sink`; or the first violation. Every
+   *  combination of external results, of `for each` choices and of the sides of a guard on time is a separate
+   *  successor. `ids` gives the handles of new clocks. */
+  /** The successors of `s`, to `sink`, or the first failure. `want`: only a failing step it accepts ends the expansion
+   *  (others are skipped), for the replay of a counterexample (see `violation`). */
+  const expand = (s: State, z: Zone | null, values: (t: RType) => Value[], sink: (x: Succ) => void, ids?: () => number, stop?: () => boolean, want?: (f: Failure) => boolean): Failure | null => {
+    let ze: Zone | null = null;
+    if (timed) {
+      // with time, a state is checked on arrival, before time passes (as `viz run` does)
+      const sc = stateFailure(s);
+      if (sc) return sc;
+      ze = elapse(sem, s, z!);
+      for (const x of sem.alarms(s)) {
+        if (alarmAllowed(ze, x.h, x.b)) {
+          return { kind: "property", property: x.property, step: null, alarm: { h: x.h, b: x.b }, detail: `property '${x.property}' (${describe(x.property)}) was violated: the time passed without the response` };
+        }
+      }
+    }
+    for (const a of sem.enabled(s, values)) {
+      const stack: { ext: boolean[]; watch: boolean[]; tests: boolean[]; order: number[] }[] = [{ ext: [], watch: [], tests: [], order: [] }];
+      while (stack.length) {
+        const { ext, watch, tests, order } = stack.pop()!;
+        // the choices, without the trailing false ones (a choice not listed is false) and the trailing 0 orders (a
+        // choice not listed is 0)
+        let w = watch.length;
+        while (w > 0 && !watch[w - 1]) w--;
+        let o = order.length;
+        while (o > 0 && order[o - 1] === 0) o--;
+        const act: Action = { ...a, ...(w ? { watch: watch.slice(0, w) } : {}), ...(o ? { order: order.slice(0, o) } : {}) };
+        let clk: ZoneClock | null = null;
+        const clock = timed ? (_n: State) => (clk = new ZoneClock(ze!.copy(), tests, ids ?? (() => clk!.zone.freshId()))) : undefined;
+        // F6b: the symbolic counter of each timeline, on the zones of the state
+        const lc: { clocks: LineZoneClock[] } = { clocks: [] };
+        const lines = lined ? (n: State) => {
+          const ch = new Choices(tests);
+          lc.clocks = sem.lines.map((_l, i) => new LineZoneClock(zoneOf(n, i), ch));
+          return Object.fromEntries(sem.lines.map((l, i) => [l.name, lc.clocks[i]]));
+        } : undefined;
+        const r = sem.step(s, { ...a, watch, order }, ext, { fork: true, ...(opts.everyOrder ? { everyOrder: true } : {}), ...(clock ? { clock } : {}), ...(lines ? { lines } : {}) });
+        if (r.k === "need_external") { stack.push({ ext: [...ext, true], watch, tests, order }, { ext: [...ext, false], watch, tests, order }); continue; }
+        if (r.k === "need_watch") { stack.push({ ext, watch: [...watch, true], tests, order }, { ext, watch: [...watch, false], tests, order }); continue; }
+        if (r.k === "need_test") { stack.push({ ext, watch, tests: [...tests, true], order }, { ext, watch, tests: [...tests, false], order }); continue; }
+        // every order of a `for` whose body does not commute; the collection's order first
+        if (r.k === "need_order") { for (let i = r.n - 1; i >= 0; i--) stack.push({ ext, watch, tests, order: [...order, i] }); continue; }
+        if (r.k === "disabled") continue;
+        // `a`: the action for the trace (a choice not listed is false); `full`: with every choice, for a forked rerun
+        if (r.k === "violation") {
+          const g: Failure = { kind: r.kind, property: r.property, detail: detailOf(act, r), step: { a: act, full: { ...a, watch, order }, ext, tests, r, ...(lined ? { lineOps: lc.clocks.map((x) => x.log) } : {}) } };
+          if (want && !want(g)) continue;
+          return g;
+        }
+        const c = clk as ZoneClock | null;
+        if (lined) {
+          // F6b: the zones after the step, then one successor per canonical piece (split on G*, extrapolated)
+          r.state.tl!.z = lc.clocks.map((x) => storeZone(x.zone));
+          const ops = lc.clocks.map((x) => x.log);
+          for (const piece of lineCanonical(r.state, decl, sem.lines, lineK, !opts.noSplit)) {
+            sink({ n: piece.state, a: act, ext, r: { ...r, state: piece.state }, lp: { ops, ren: piece.ren, atoms: piece.atoms } });
+            if (stop?.()) break;
+          }
+          continue;
+        }
+        if (!c) { sink({ n: r.state, a: act, ext, r }); continue; }
+        // with comparisons of two stored instants (D2): one successor per piece of the zone, in a fixed order
+        const hs = storedInstants(r.state, slots);
+        for (const p of splitDiagonal(c.zone, hs, opts.noSplit ? [] : K.K)) {
+          sink({ n: r.state, a: act, ext, r, zone: p.zone, ops: c.log, atoms: p.atoms });
+          if (stop?.()) break; // the state budget is spent: the result is inconclusive, the other pieces are not made
+        }
+      }
+    }
+    return timed ? null : stateFailure(s);
+  };
+
+  /** The checks on a state (obligation, deadlock). */
+  const stateFailure = (s: State): Failure | null => {
+    const c = sem.checkState(s);
+    if (!c) return null;
+    if (c.kind === "obligation") {
+      const pr = service.properties.find((x) => x.name === c.property)!;
+      const b = (pr.p as { b: EventSet }).b;
+      return {
+        kind: "obligation", property: c.property, step: null,
+        detail: `property '${c.property}' (${describe(c.property)}) is still owed: with all clients quiet, nothing else can happen and the component has not done ${setName(b)}`,
+      };
+    }
+    const owed = ports.flatMap((p, i) => {
+      if (!p.provided) return [];
+      const sts = sem.kind[i] === "plain" ? [s.mv[i]] : s.cv![i].filter((x) => x.o === 1).map((x) => x.mv);
+      return sts.filter((st) => { const outs = [...p.contract.trans.get(st)!.keys()]; return outs.length && outs.every((k) => k[0] === "!"); })
+        .map((st) => `'${p.name}' (state '${st}')`);
+    });
+    return { kind: "deadlock", step: null, detail: `nothing else can happen and the component still owes a response on ${owed.join(", ")}` };
+  };
+
+  /** The stored form of a successor: its key, and with time its canonical state and zone. */
+  const keyOf = (n: State, zone?: Zone, atoms: Atom[] = []): { key: string; state: State; zone: Zone | null; discrete?: string } => {
+    if (!timed) return { key: canonical(n, colls, owidth).key, state: n, zone: null };
+    const c = normalize(n, zone!, slots, K, true, atoms);
+    const discrete = canonical(c.state, colls, owidth).key;
+    return { key: `${discrete}|${c.zone.encode()}`, state: c.state, zone: c.zone, discrete };
+  };
+
+  // ---- the search: breadth-first; states are numbered in the order they are found
+  const start = sem.initial();
+  if (start.k !== "ok") return { result: "violation", kind: "runtime_error", detail: "error creating the initial state", steps: [], states: 0, ...ms() };
+  const init = start.state;
+  if (lined) init.tl!.z = emptyZones(sem.lines.length);
+  // F6b: more diagonal constants than G* can split on, or constants beyond the zones' exact range
+  if (lineC.tooMany) {
+    return {
+      result: "inconclusive",
+      reason: `${lineC.tooMany}; this is a limit of the timeline zones in 0.1, not a verdict: narrow the int ranges or windows of the comparisons`,
+      states: 0,
+      max_states: maxStates,
+      ...ms(),
+    };
+  }
+  const index = new Map<string, number>();
+  const states: string[] = [];
+  const bodies: State[] = [];
+  const zones: (Zone | null)[] = [];
+  const parent: number[] = [];
+  const how: number[] = [];
+  /** with time: the stored states of each discrete part, for inclusion (D3, decided for 0.1 on 2026-12-08): a zone
+   *  inside a stored zone of the same discrete state adds nothing, since every successor of it is inside a
+   *  successor of the stored one */
+  const byDiscrete = new Map<string, number[]>();
+  const add = (k: { key: string; state: State; zone: Zone | null; discrete?: string }, from: number, h: number) => {
+    if (index.has(k.key)) return;
+    if (k.discrete !== undefined) {
+      opts.discrete?.add(k.discrete);
+      const same = byDiscrete.get(k.discrete) ?? [];
+      if (same.some((id) => k.zone!.within(zones[id]!))) return;
+      same.push(states.length);
+      byDiscrete.set(k.discrete, same);
+    }
+    index.set(k.key, states.length);
+    states.push(k.key);
+    // with time the search reads the stored body (in canonical form: opaque values renamed too, so that the
+    // values present are #1 … #n and the fresh ones absent); without, it decodes the key
+    bodies.push(timed ? (JSON.parse(k.discrete!) as State) : (null as unknown as State));
+    zones.push(k.zone);
+    parent.push(from);
+    how.push(h);
+  };
+  add(keyOf(init, timed ? new Zone() : undefined), -1, 0);
+  let transitions = 0;
+  const goalReached = service.goals.map(() => false);
+
+  /** The chain of states from the initial one to `id`. */
+  const chainTo = (id: number) => {
+    const chain: number[] = [];
+    for (let k = id; k >= 0; k = parent[k]) chain.push(k);
+    return chain.reverse();
+  };
+
+  /** The trace to state `id`, with real values: from the initial state, the successor that led to each state of the
+   *  chain. A value the environment brings in is one the trace never used before. */
+  const replay = (id: number): { state: State; steps: Step[]; top: number } => {
+    const chain = chainTo(id);
+    let cur = init;
+    let top = 0;
+    const saw = (s: State) => { for (const v of canonical(s, colls, owidth).values) { const n = Number(v.slice(1)); if (Number.isInteger(n)) top = Math.max(top, n); } };
+    saw(cur);
+    const steps: Step[] = [view.step(cur, 0, "initial state")];
+    for (let j = 1; j < chain.length; j++) {
+      const want = how[chain[j]];
+      let k = 0;
+      let pick: Succ | null = null;
+      // the successor of the same number, or with collections (whose entries the stored state has sorted, so that
+      // the successors may come in another order) the first one with the same stored form
+      const f = expand(cur, null, valuesOf(cur, fresh(top)), (x) => {
+        const mine = k++ === want;
+        if (pick) return;
+        if (mine && canonical(x.n, colls, owidth).key === states[chain[j]]) pick = x;
+        else if (colls.size && canonical(x.n, colls, owidth).key === states[chain[j]]) pick = x;
+      });
+      if (!pick && f) throw new Error(`internal error: the counterexample cannot be replayed at step ${j}`);
+      const got = pick as Succ | null;
+      if (!got || canonical(got.n, colls, owidth).key !== states[chain[j]]) throw new Error(`internal error: the replayed state at step ${j} differs from the state found by the search`);
+      steps.push(view.step(got.n, j, view.actionText(cur, got.a, got.r), got.a, view.eventNames(got.r), got.r.calls));
+      cur = got.n;
+      saw(cur);
+    }
+    return { state: cur, steps, top };
+  };
+  /** The replayed state has the stored form of the search's, but its collections may keep their entries in another
+   *  order (the search sorts them), so that its steps, and their `for` orders, come in another sequence: the first
+   *  failing step may then be another. The replay looks for one of the search's kind and property, which the
+   *  equivalence of the two states guarantees. */
+  const same = (f: Failure) => (g: Failure) => g.kind === f.kind && g.property === f.property;
+  const violation = (id: number, f: Failure, count: number): CheckResult => {
+    if (timed) return violationTimed(id, f, count);
+    if (lined) return violationLines(id, f, count);
+    const { state, steps, top } = replay(id);
+    const g = expand(state, null, valuesOf(state, fresh(top)), () => {}, undefined, undefined, colls.size ? same(f) : undefined);
+    if (!g || g.kind !== f.kind || g.property !== f.property) throw new Error("internal error: the replay does not reproduce the violation");
+    if (g.step) {
+      const { a, r } = g.step;
+      if (r.k === "violation") steps.push(view.step(r.state, steps.length, view.actionText(state, a, r), a, view.eventNames(r), r.calls));
+    }
+    return { result: "violation", kind: g.kind, detail: g.detail, ...(g.property !== undefined ? { property: g.property } : {}), steps, states: count, ...ms() };
+  };
+
+  /** F6b: the symbolic trace to state `id` and its violation, made concrete by `solveLines`: the amount of each move
+   *  and the offset of each window field. Then `viz run` replays it. */
+  const violationLines = (id: number, f: Failure, count: number): CheckResult => {
+    const chain = chainTo(id);
+    let cur = init;
+    let top = 0;
+    const saw = (s: State) => { for (const v of canonical(s, colls, owidth).values) { const n = Number(v.slice(1)); if (Number.isInteger(n)) top = Math.max(top, n); } };
+    saw(cur);
+    const path: { a: Action; ext: boolean[]; lp: PathStep }[] = [];
+    for (let j = 1; j < chain.length; j++) {
+      const want = how[chain[j]];
+      let k = 0;
+      let pick: Succ | null = null;
+      expand(cur, null, valuesOf(cur, fresh(top)), (x) => {
+        const mine = k++ === want;
+        if (pick) return;
+        if ((mine || colls.size) && canonical(x.n, colls, owidth).key === states[chain[j]]) pick = x;
+      }, undefined, () => pick !== null); // the pieces after the one taken are not made
+      const got = pick as Succ | null;
+      if (!got) throw new Error(`internal error: the counterexample cannot be replayed at step ${j}`);
+      path.push({ a: got.a, ext: got.ext, lp: got.lp! });
+      cur = got.n;
+      saw(cur);
+    }
+    // only the violating step matters: one piece of each other successor is enough
+    const g = expand(cur, null, valuesOf(cur, fresh(top)), () => {}, undefined, () => true, colls.size ? same(f) : undefined);
+    if (!g || g.kind !== f.kind || g.property !== f.property) throw new Error("internal error: the replay does not reproduce the violation");
+    if (g.step) path.push({ a: g.step.a, ext: g.step.ext, lp: { ops: g.step.lineOps ?? [] } });
+    const sol = solveLines(path.map((p) => p.lp), sem.lines.length);
+    if (!sol) throw new Error("internal error: no concrete run for the counterexample on the timelines");
+    const acts = path.map((p, j) => {
+      let act: Action = p.a;
+      if (act.type === "move") {
+        const li = sem.lines.findIndex((l) => l.name === (act as { line: string }).line);
+        act = { ...act, delta: sol[j].delta[li]! };
+      } else if (act.type === "deliver" && sol[j].lines.length) act = { ...act, lines: sol[j].lines } as Action;
+      else if (act.type === "env_send") {
+        // a date or an ordered value as viz run reads it (F5b, F6)
+        const fs = service.portByName.get(act.port)!.contract.messages.get(act.msg)!.fields;
+        if (fs.some((x) => x.type.k === "date" || x.type.k === "ordered")) act = { ...act, values: datesOf(fs, act.values, "out") as Value[] };
+      }
+      return { act, externals: p.ext.map((result) => ({ result })) };
+    });
+    const r = runTrace(service, impl, { trace: acts });
+    const kindOk = r.result === "violation" && r.kind === g.kind && (r.property ?? undefined) === (g.property ?? undefined);
+    if (!kindOk) throw new Error(`internal error: viz run does not reproduce the counterexample on the timelines (${r.result === "violation" ? `${r.kind} ${r.property ?? ""}` : r.result === "error" ? r.message : r.reason}) ${JSON.stringify(acts)}`);
+    return { result: "violation", kind: g.kind, detail: g.detail, ...(g.property !== undefined ? { property: g.property } : {}), steps: r.steps, states: count, ...ms() };
+  };
+
+  /** With time: the symbolic trace to state `id` and its violation, solved for concrete instants (timed.ts), then
+   *  replayed by `viz run`, whose steps are the counterexample. */
+  const violationTimed = (id: number, f: Failure, count: number): CheckResult => {
+    const chain = chainTo(id);
+    let next = 0;
+    const ids = () => ++next;
+    let cur = init, zone = new Zone();
+    let top = 0;
+    const saw = (s: State) => { for (const v of canonical(s, colls, owidth).values) { const n = Number(v.slice(1)); if (Number.isInteger(n)) top = Math.max(top, n); } };
+    saw(cur);
+    const trace: { act: Action; ext: boolean[]; windows: number[] }[] = [];
+    const tsteps: TraceStep[] = [];
+    const windowsOf = (ops: ClockOp[]) => ops.filter((o): o is Extract<ClockOp, { k: "make" }> => o.k === "make" && !!o.w).map((o) => o.h);
+    for (let j = 1; j < chain.length; j++) {
+      const want = how[chain[j]];
+      let k = 0;
+      let pick: Succ | null = null;
+      const inv = sem.invariants(cur).map((x) => ({ h: x.h, b: x.b }));
+      const fl = expand(cur, zone, valuesOf(cur, fresh(top)), (x) => {
+        const mine = k++ === want;
+        if (pick) return;
+        if ((mine || colls.size) && keyOf(x.n, x.zone, x.atoms).key === states[chain[j]]) pick = x;
+      }, ids);
+      const got = pick as Succ | null;
+      if (!got) throw new Error(`internal error: the counterexample cannot be replayed at step ${j}${fl ? ` (${fl.kind})` : ""}`);
+      const c = normalize(got.n, got.zone!, slots, K, false, got.atoms);
+      const kk = keyOf(got.n, got.zone, got.atoms);
+      if (kk.key !== states[chain[j]]) throw new Error(`internal error: the replayed state at step ${j} differs from the state found by the search`);
+      tsteps.push({ inv, ops: got.ops! });
+      trace.push({ act: got.a, ext: got.ext, windows: windowsOf(got.ops!) });
+      cur = c.state;
+      zone = c.zone;
+      saw(cur);
+    }
+    const inv = sem.invariants(cur).map((x) => ({ h: x.h, b: x.b }));
+    const g = expand(cur, zone, valuesOf(cur, fresh(top)), () => {}, ids, undefined, colls.size ? same(f) : undefined);
+    if (!g || g.kind !== f.kind || g.property !== f.property) throw new Error("internal error: the replay does not reproduce the violation");
+    let last: { h: number; b: number; inv: { h: number; b: number }[] } | null = null;
+    if (g.alarm) last = { ...g.alarm, inv };
+    else if (g.step) {
+      // the violating step needs its clock operations: run it again with a recording clock
+      let clk: ZoneClock | null = null;
+      const r = sem.step(cur, g.step.full, g.step.ext, { fork: true, clock: () => (clk = new ZoneClock(elapse(sem, cur, zone), g.step!.tests, ids)) });
+      if (r.k !== "violation") throw new Error("internal error: the violating step does not violate again");
+      const c = clk as ZoneClock | null;
+      tsteps.push({ inv, ops: c ? c.log : [] });
+      trace.push({ act: g.step.a, ext: g.step.ext, windows: c ? windowsOf(c.log) : [] });
+    }
+    const sol = solveTrace(tsteps, last);
+    if (!sol) throw new Error("internal error: no concrete instants for the counterexample");
+    const T = [0, ...sol.at];
+    const ms2 = (ticks: number) => Number((ticks / sol.scale).toFixed(sol.digits));
+    const acts: unknown[] = [];
+    // F5b: the model starts a run with a date clock by `begin`, and ends its units by `tick`; viz run starts at the
+    // run's first instant, and a unit ends as time passes
+    let start: number | undefined;
+    trace.forEach((x, j) => {
+      if (x.act.type === "begin") {
+        // the first window is the time left in the start's segment
+        const left = sol.clock.get(x.windows[0])! - T[j + 1];
+        start = Number((sem.clocks!.segment(x.act.unit).hi - left / sol.scale).toFixed(sol.digits));
+        return;
+      }
+      const d = T[j + 1] - T[j];
+      if (d > 0) acts.push({ act: { type: "advance", ms: ms2(d) } });
+      if (x.act.type === "tick") return;
+      // a date in a message as viz run reads it (F5b)
+      if (x.act.type === "env_send") {
+        const fs = service.portByName.get(x.act.port)!.contract.messages.get(x.act.msg)!.fields;
+        // and an ordered value (F6)
+        const vals = datesOf(fs, x.act.values, "out") as Value[];
+        if (fs.some((f) => f.type.k === "date" || f.type.k === "ordered")) x = { ...x, act: { ...x.act, values: vals } };
+      }
+      const act: Action = x.windows.length ? { ...x.act, times: x.windows.map((h) => ms2(sol.clock.get(h)! - T[j + 1])) } as Action : x.act;
+      acts.push({ act, externals: x.ext.map((result) => ({ result })) });
+    });
+    if (last) acts.push({ act: { type: "advance", ms: ms2(T[T.length - 1] - T[T.length - 2]) } });
+    const r = runTrace(service, impl, { trace: acts, scale: sol.scale, ...(start !== undefined ? { start } : {}) });
+    const kindOk = r.result === "violation" && r.kind === g.kind && (r.property ?? undefined) === (g.property ?? undefined);
+    if (!kindOk) throw new Error(`internal error: viz run does not reproduce the counterexample (${r.result === "violation" ? `${r.kind} ${r.property ?? ""}` : r.result === "error" ? r.message : r.reason}; the checker: ${g.kind} ${g.property ?? ""}) ${JSON.stringify(acts)}`);
+    return { result: "violation", kind: g.kind, detail: g.detail, ...(g.property !== undefined ? { property: g.property } : {}), steps: r.steps, states: count, ...ms() };
+  };
+
+  for (let id = 0; id < states.length; id++) {
+    const s = timed ? bodies[id] : (JSON.parse(states[id]) as State);
+    service.goals.forEach((g, i) => { if (s.goal[i] >= g.seq.length) goalReached[i] = true; });
+    const before = states.length;
+    const present = canonical(s, colls, owidth).values; // #1 … #n: the state is in canonical form
+    // F6: a peer message takes every combination of the candidates of its ordered fields, which grow with the values
+    // present; more combinations than the state budget are not listed
+    if (owidth) {
+      const ord = orderedIn(s);
+      const cands = ord.length + (ord.length + 1) * owidth;
+      for (const [p, m, n] of ordMsgs) {
+        const combos = cands ** n;
+        if (combos > maxStates) {
+          return {
+            result: "inconclusive",
+            reason: `${p}.${m} takes every order of its ${n} ordered fields against the ${ord.length} values present, ${combos} combinations, more than the state budget of ${maxStates} states; ` +
+              `this is a resource limit, not a verdict: raise it with --max-states <N> (command line) or the maxStates option (API)`,
+            states: states.length,
+            max_states: maxStates,
+            ...ms(),
+          };
+        }
+      }
+    }
+    let k = 0, over = false;
+    const f = expand(s, zones[id], valuesOf(s, fresh(present.length)), (x) => {
+      transitions++;
+      if (over) { k++; return; }
+      add(keyOf(x.n, x.zone, x.atoms), id, k++);
+      if (states.length > maxStates) over = true;
+    }, undefined, () => over);
+    if (f) return violation(id, f, before);
+    if (over) {
+      return {
+        result: "inconclusive",
+        reason: `state budget of ${maxStates} states exhausted before the search ended; this is a resource limit, not a verdict: ` +
+          `raise it with --max-states <N> (command line) or the maxStates option (API)`,
+        states: states.length,
+        max_states: maxStates,
+        ...ms(),
+      };
+    }
+  }
+
+  const missing = service.goals.filter((_, i) => !goalReached[i]);
+  if (missing.length) {
+    const g = missing[0];
+    return {
+      result: "violation",
+      kind: "unreachable_goal",
+      detail: `no trace reaches the goal '${g.name}' (reach ${g.seq.map((e) => `${e.port}${e.dir}${e.msg}`).join(", ")})`,
+      steps: [],
+      states: states.length,
+      ...ms(),
+    };
+  }
+  return {
+    result: "proved",
+    states: states.length,
+    transitions,
+    ...ms(),
+    properties: service.properties.map((p) => `${p.name}: ${describeProperty(p)}`),
+    goals: service.goals.map((g) => g.name),
+    // F5b: runs stop at the end of the date clock's range
+    ...(sem.clocks ? { range: sem.clocks.text() } : {}),
+  };
+}

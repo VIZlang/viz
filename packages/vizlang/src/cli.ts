@@ -1,0 +1,223 @@
+#!/usr/bin/env node
+// viz check [--max-states N] [--timing] [--engine bdd] <service.viz> <component.viz>   -> JSON result on stdout
+// viz run [--trace FILE] [--seed S] [--steps N] <service.viz> <component.viz>   -> JSON run on stdout
+// viz gen [--out FILE] [--runtime MODULE] <service.viz> <component.viz>   -> TypeScript module
+// Exit codes: 0 proved (check) or stopped (run), 1 violation, 2 error (syntax or type error, unreadable file, bad
+// trace, usage), 3 state budget exhausted, 4 internal error (a bug in the checker).
+import fs from "node:fs";
+import { DEFAULT_MAX_STATES } from "./check/explore.js";
+import { check, generate, runComponent } from "./check/oracle.js";
+
+const USAGE = `Usage: viz check [--max-states N] [--timing] [--engine bdd] <service.viz> <component.viz>
+       viz run [--trace FILE] [--seed S] [--steps N] <service.viz> <component.viz>
+       viz gen [--out FILE] [--runtime MODULE] <service.viz> <component.viz>
+       viz --help
+       viz --version
+
+Checks a component against a service. The checker explores every reachable state
+of the component with its environment and prints a JSON result on stdout: a proof
+("result": "proved") or a counterexample ("result": "violation", with the steps
+that lead to it). Syntax and type errors come back as "result": "error".
+
+Options:
+  --max-states N   state budget (default ${DEFAULT_MAX_STATES}). A search that finds more
+                   states stops with "result": "inconclusive": the budget was too
+                   small for this check, which is not a verdict on the component.
+  --timing         add "ms", the time the check took. Without it the output is the
+                   same, byte for byte, on every run and every machine.
+  --engine bdd     check with engine E4: the integers as sets, in BDDs, for wide
+                   ranges such as int[0..1000000000]. It gives the verdict of the
+                   default engine and adds "engine": "bdd". It takes the forms of
+                   0.x without opaque values, and refuses other programs. Its
+                   --max-states counts states without their integers (same
+                   default); beyond 4,000,000 BDD nodes it ends "inconclusive".
+
+viz run runs the component, one step at a time, and prints the run in the same
+format as a counterexample. It replays the steps of FILE (a counterexample of viz
+check, or an earlier output of viz run: each step's "act" and "externals"), then:
+  without --seed   stops ("result": "stopped") and lists the actions enabled next;
+  --seed S         chooses actions, values and external results pseudo-randomly
+                   from S (a whole number), the same ones on every run, for at most
+                   --steps N steps (default 100).
+A violation stops the run ("result": "violation").
+
+viz gen writes the component as a TypeScript module for the runtime: the message
+types, the external predicates to implement, the service's protocol tables and
+properties, and one function per handler. It prints the module on stdout, or writes
+it to --out FILE. --runtime MODULE is the module it imports the runtime from
+(default vizlang/runtime). Syntax and type errors come back as for viz check.
+
+Exit codes: 0 proved (check) or stopped (run), 1 violation, 2 error (syntax or type
+error, unreadable file, bad trace, usage), 3 inconclusive (the state budget was
+exhausted), 4 internal error (a bug in the checker: "result": "internal_error" on
+stdout, details on stderr).
+Language reference: https://github.com/VIZlang/viz/blob/main/docs/spec.md`;
+
+function version(): string {
+  const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
+  return pkg.version;
+}
+
+/** Ends the command with an exit code. The process is never ended with process.exit(): on Node 26, process.exit()
+ *  can hang for ever when a V8 background compiler thread is waiting for a garbage collection at that moment (the
+ *  exiting main thread waits for that thread, which waits for the main thread). Setting process.exitCode and
+ *  letting the process end by itself avoids it, and also lets a large result reach a pipe in full. */
+class Exit {
+  constructor(readonly code: number) {}
+}
+
+function read(p: string): string {
+  try {
+    return fs.readFileSync(p, "utf8");
+  } catch (e) {
+    console.error(`viz: cannot read '${p}': ${(e as NodeJS.ErrnoException).code ?? (e as Error).message}`);
+    throw new Exit(2);
+  }
+}
+
+function usage(problem?: string): never {
+  if (problem) console.error(`viz: ${problem}`);
+  console.error(USAGE);
+  throw new Exit(2);
+}
+
+/** `check` arguments: options may come before, between or after the two files. */
+function checkArgs(args: string[]): { files: string[]; maxStates?: number; timing: boolean; engine?: "bdd" } {
+  const files: string[] = [];
+  let maxStates: number | undefined;
+  let timing = false;
+  let engine: "bdd" | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--timing") timing = true;
+    else if (a === "--engine" || a.startsWith("--engine=")) {
+      const v = a.includes("=") ? a.slice(a.indexOf("=") + 1) : args[++i];
+      if (v !== "bdd") usage(`--engine takes 'bdd' (engine E4), got ${v === undefined ? "nothing" : `'${v}'`}`);
+      engine = "bdd";
+    }
+    else if (a === "--max-states" || a.startsWith("--max-states=")) {
+      const v = a.includes("=") ? a.slice(a.indexOf("=") + 1) : args[++i];
+      if (v === undefined || !/^[1-9][0-9]*$/.test(v) || !Number.isSafeInteger(Number(v))) {
+        usage(`--max-states needs a positive whole number, got ${v === undefined ? "nothing" : `'${v}'`}`);
+      }
+      maxStates = Number(v);
+    } else if (a.startsWith("--")) usage(`unknown option '${a}'`);
+    else files.push(a);
+  }
+  if (files.length !== 2) usage();
+  return { files, maxStates, timing, ...(engine ? { engine } : {}) };
+}
+
+/** The exit code of each result. */
+const EXIT = { proved: 0, stopped: 0, violation: 1, error: 2, inconclusive: 3 } as const;
+
+/** `run` arguments: options may come before, between or after the two files. */
+function runArgs(args: string[]): { files: string[]; trace?: string; seed?: number; steps?: number } {
+  const files: string[] = [];
+  let trace: string | undefined, seed: number | undefined, steps: number | undefined;
+  const whole = (name: string, v: string | undefined, min: number) => {
+    if (v === undefined || !/^[0-9]+$/.test(v) || !Number.isSafeInteger(Number(v)) || Number(v) < min) {
+      usage(`${name} needs a whole number${min ? " above 0" : ""}, got ${v === undefined ? "nothing" : `'${v}'`}`);
+    }
+    return Number(v);
+  };
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    const opt = (name: string) => (a === name ? args[++i] : a.startsWith(name + "=") ? a.slice(name.length + 1) : null);
+    let v: string | null | undefined;
+    if ((v = opt("--trace")) !== null) { if (v === undefined || v === "") usage("--trace needs a file"); trace = v; }
+    else if ((v = opt("--seed")) !== null) seed = whole("--seed", v, 0);
+    else if ((v = opt("--steps")) !== null) steps = whole("--steps", v, 1);
+    else if (a.startsWith("--")) usage(`unknown option '${a}'`);
+    else files.push(a);
+  }
+  if (files.length !== 2) usage();
+  if (steps !== undefined && seed === undefined) usage("--steps needs --seed");
+  return { files, trace, seed, steps };
+}
+
+/** The steps of a trace file: a result with "steps" (viz check or viz run), or a list of steps. */
+function traceSteps(file: string): unknown[] {
+  const text = read(file);
+  let x: unknown;
+  try { x = JSON.parse(text); } catch (e) {
+    console.error(`viz: '${file}' is not JSON: ${(e as Error).message}`);
+    throw new Exit(2);
+  }
+  const steps = Array.isArray(x) ? x : x && typeof x === "object" ? (x as { steps?: unknown }).steps : undefined;
+  if (!Array.isArray(steps)) {
+    console.error(`viz: '${file}' has no steps: give a result of viz check or viz run, or a list of steps`);
+    throw new Exit(2);
+  }
+  return steps;
+}
+
+function main(cmd: string | undefined, args: string[]): number {
+  if (cmd === "check") {
+    const { files: [svc, comp], maxStates, timing, engine } = checkArgs(args);
+    const r = check(read(svc), read(comp), { maxStates, timing, ...(engine ? { engine } : {}) });
+    console.log(JSON.stringify(r, null, 2));
+    return EXIT[r.result];
+  }
+  if (cmd === "run") {
+    const { files: [svc, comp], trace, seed, steps } = runArgs(args);
+    const r = runComponent(read(svc), read(comp), { trace: trace === undefined ? undefined : traceSteps(trace), seed, steps });
+    console.log(JSON.stringify(r, null, 2));
+    return EXIT[r.result];
+  }
+  if (cmd === "gen") {
+    const files: string[] = [];
+    let out: string | undefined, runtime: string | undefined;
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i];
+      const val = (name: string) => {
+        const v = a.includes("=") ? a.slice(a.indexOf("=") + 1) : args[++i];
+        if (v === undefined || v === "") usage(`${name} needs a value`);
+        return v;
+      };
+      if (a === "--out" || a.startsWith("--out=")) out = val("--out");
+      else if (a === "--runtime" || a.startsWith("--runtime=")) runtime = val("--runtime");
+      else if (a.startsWith("--")) usage(`unknown option '${a}'`);
+      else files.push(a);
+    }
+    if (files.length !== 2) usage();
+    const r = generate(read(files[0]), read(files[1]), { runtime, version: version() });
+    if (r.result !== "generated") {
+      console.log(JSON.stringify(r, null, 2));
+      return EXIT[r.result];
+    }
+    if (out === undefined) process.stdout.write(r.code);
+    else {
+      try { fs.writeFileSync(out, r.code); } catch (e) {
+        console.error(`viz: cannot write '${out}': ${(e as NodeJS.ErrnoException).code ?? (e as Error).message}`);
+        throw new Exit(2);
+      }
+    }
+    return 0;
+  }
+  if ((cmd === "--help" || cmd === "-h" || cmd === "help") && args.length === 0) {
+    console.log(USAGE);
+    return 0;
+  }
+  if ((cmd === "--version" || cmd === "-v") && args.length === 0) {
+    console.log(version());
+    return 0;
+  }
+  return usage();
+}
+
+/** A failure of the checker itself, never a verdict on the component: its own exit code, and a result a caller
+ *  can read. Out of memory, Node ends the process before this runs. */
+function internalError(e: unknown): number {
+  const message = e instanceof Error ? e.message : String(e);
+  try { console.log(JSON.stringify({ result: "internal_error", message }, null, 2)); } catch { /* stdout is gone */ }
+  console.error(`viz: internal error, a bug in the checker; please report it with the two files.\n${e instanceof Error && e.stack ? e.stack : message}`);
+  return 4;
+}
+
+const [cmd, ...args] = process.argv.slice(2);
+try {
+  process.exitCode = main(cmd, args);
+} catch (e) {
+  process.exitCode = e instanceof Exit ? e.code : internalError(e);
+}

@@ -1,0 +1,152 @@
+// Difference-bound matrices for the zones of time (F5, docs/design/0.1-language.md "Why exact: zones and the region
+// theorem"). A zone is a convex set of valuations of clocks x_1 … x_n, each x = now - t for a stored instant t (an
+// instant in the future has a negative clock). Index 0 is the reference clock, always 0. Entry (i, j) bounds
+// x_i - x_j by a constant, strict or not.
+//
+// A bound is one number: 2c + 1 for "<= c", 2c for "< c", Infinity for no bound. Bounds compare as numbers, and
+// constants are whole milliseconds, below 2^47, so every value stays an exact integer.
+//
+// Each clock carries a handle: the number by which the step function's state refers to it (see src/run/step.ts,
+// StepClock). Handles are kept apart from positions, so that removing or reordering clocks never touches the state.
+
+export const INF = Infinity;
+export const le = (c: number) => 2 * c + 1;
+export const lt = (c: number) => 2 * c;
+const LE0 = 1;
+/** the constant of a bound */
+export const bc = (b: number) => Math.floor(b / 2);
+/** whether a bound is non-strict */
+export const bns = (b: number) => b - 2 * Math.floor(b / 2) === 1;
+function add(a: number, b: number): number {
+  if (a === INF || b === INF) return INF;
+  return 2 * (bc(a) + bc(b)) + (bns(a) && bns(b) ? 1 : 0);
+}
+
+export class Zone {
+  /** n x n bounds, row-major; n = clocks + 1 */
+  m: number[];
+  /** the handle of each clock; ids[0] = 0 is the reference */
+  ids: number[];
+
+  constructor(m: number[] = [LE0], ids: number[] = [0]) { this.m = m; this.ids = ids; }
+  get n() { return this.ids.length; }
+  copy(): Zone { return new Zone([...this.m], [...this.ids]); }
+  at(i: number, j: number) { return this.m[i * this.n + j]; }
+  private set(i: number, j: number, b: number) { this.m[i * this.n + j] = b; }
+
+  /** the position of handle `h`; throws if the zone has no such clock */
+  pos(h: number): number {
+    const i = this.ids.indexOf(h);
+    if (i <= 0) throw new Error(`internal error: no clock ${h} in the zone`);
+    return i;
+  }
+  /** a handle not used by the zone */
+  freshId(): number { return Math.max(0, ...this.ids) + 1; }
+
+  empty(): boolean {
+    for (let i = 0; i < this.n; i++) if (this.at(i, i) < LE0) return true;
+    return false;
+  }
+
+  /** Closes the zone by shortest paths (Floyd-Warshall). */
+  close(): this {
+    const n = this.n;
+    for (let k = 0; k < n; k++) {
+      for (let i = 0; i < n; i++) {
+        const ik = this.at(i, k);
+        if (ik === INF) continue;
+        for (let j = 0; j < n; j++) {
+          const v = add(ik, this.at(k, j));
+          if (v < this.at(i, j)) this.set(i, j, v);
+        }
+      }
+    }
+    return this;
+  }
+
+  /** x_i - x_j bounded by `b`; keeps the zone closed (it may become empty). */
+  constrain(i: number, j: number, b: number): this {
+    if (b >= this.at(i, j)) return this;
+    this.set(i, j, b);
+    const n = this.n;
+    // a closed DBM with one entry lowered: every path can only improve through that entry
+    for (let k = 0; k < n; k++) {
+      const ki = this.at(k, i);
+      if (ki === INF) continue;
+      for (let l = 0; l < n; l++) {
+        const v = add(add(ki, b), this.at(j, l));
+        if (v < this.at(k, l)) this.set(k, l, v);
+      }
+    }
+    return this;
+  }
+
+  /** Whether x_i - x_j can satisfy bound `b` somewhere in the zone. */
+  allows(i: number, j: number, b: number): boolean {
+    // x_i - x_j <= b is possible iff not (x_j - x_i <= -b … ) : the cycle through (i, j) with b stays non-negative
+    return add(b, this.at(j, i)) >= LE0;
+  }
+
+  /** A new clock with handle `h` and value in [lo, hi] (whole ms): x_h = lo..hi. */
+  addClock(h: number, lo: number, hi: number): this {
+    const n = this.n, n2 = n + 1;
+    const m: number[] = new Array(n2 * n2);
+    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) m[i * n2 + j] = this.at(i, j);
+    // x_h - x_j <= hi + (0 - x_j) and x_j - x_h <= (x_j - 0) - lo
+    for (let j = 0; j < n; j++) {
+      m[n * n2 + j] = add(le(hi), this.at(0, j));
+      m[j * n2 + n] = add(this.at(j, 0), le(-lo));
+    }
+    m[n * n2 + n] = LE0;
+    this.m = m;
+    this.ids = [...this.ids, h];
+    return this;
+  }
+
+  /** Keeps only the clocks whose handles are in `keep`, in the order given (a closed zone stays closed). */
+  restrict(keep: number[]): Zone {
+    const pos = [0, ...keep.map((h) => this.pos(h))];
+    const n2 = pos.length;
+    const m: number[] = new Array(n2 * n2);
+    for (let i = 0; i < n2; i++) for (let j = 0; j < n2; j++) m[i * n2 + j] = this.at(pos[i], pos[j]);
+    return new Zone(m, [0, ...keep]);
+  }
+
+  /** Time passes: every clock grows by the same amount, without bound. */
+  up(): this {
+    for (let i = 1; i < this.n; i++) this.set(i, 0, INF);
+    return this;
+  }
+
+  /** Classical max-constant extrapolation (Extra_M), on clocks shifted by `shift` so that they are never negative:
+   *  x' = x + shift. Bounds of x' above M are forgotten, and lower bounds beyond M are weakened to "> M". */
+  extrapolate(M: number, shift: number): this {
+    const n = this.n;
+    const sh = (i: number, j: number, b: number) => (b === INF ? INF : b + 2 * ((i === 0 ? 0 : shift) - (j === 0 ? 0 : shift)));
+    const un = (i: number, j: number, b: number) => (b === INF ? INF : b - 2 * ((i === 0 ? 0 : shift) - (j === 0 ? 0 : shift)));
+    for (let i = 0; i < n; i++) {
+      for (let j = 0; j < n; j++) {
+        if (i === j) continue;
+        let b = sh(i, j, this.at(i, j));
+        const Mi = i === 0 ? 0 : M, Mj = j === 0 ? 0 : M;
+        if (b !== INF && b > le(Mi)) b = INF;
+        else if (b !== INF && b < lt(-Mj)) b = lt(-Mj);
+        this.set(i, j, un(i, j, b));
+      }
+    }
+    return this.close();
+  }
+
+  /** Whether every valuation of this zone is in `other` (both closed and not empty, with the same clocks in the
+   *  same order): each bound is at most the other's. */
+  within(other: Zone): boolean {
+    if (other.n !== this.n) return false;
+    for (let k = 0; k < this.m.length; k++) if (this.m[k] > other.m[k]) return false;
+    return true;
+  }
+
+  /** The zone's bytes, for the store: its bounds in order (the handles are the caller's, in canonical order). */
+  encode(): string {
+    return this.m.map((b) => (b === INF ? "i" : String(b))).join(",");
+  }
+}

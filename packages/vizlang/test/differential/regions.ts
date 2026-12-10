@@ -1,0 +1,287 @@
+// The region-graph reference for programs with time (F5, docs/design/0.1-language.md "Tests": "On generated timed
+// programs with constants up to 3, the region-graph reference explorer and the zone checker agree on verdicts").
+//
+// Breadth-first search over the step function, as referenceKeyed (reference.ts) does, with a different abstraction
+// of time from the checker's zones: the region of Alur and Dill. Each clock x = now - t, shifted by `shift` so that it
+// is never negative, is known by its integer part up to M (above M: "beyond") and the order of the fractional
+// parts. Time passes one region at a time. A guard against a constant up to M is decided by the region; an instant
+// chosen in a window is tried at every region it can be in. It shares with the checker the parser, the typechecker,
+// the handler interpreter, the step function and the order of the state's instants (handlesOf); not the DBMs.
+import { parse } from "../../src/lang/parser.js";
+import { RService, RType, Value, buildModel } from "../../src/lang/typecheck.js";
+import { DslComponent, TimeRef } from "../../src/check/impl.js";
+import { NeedTest, Semantics, State, StepClock, entryTimersOf } from "../../src/run/step.js";
+import { handlesOf, renameHandles, timeConstants, timeSlots } from "../../src/check/timed.js";
+import { RefResult, canon, keyedPool } from "./reference.js";
+
+/** A clock's region: integer part `I` and fractional class `c` (0: a whole number; 1, 2, …: increasing fractional
+ *  parts), or beyond M (`I` = -1). */
+interface Reg { I: number; c: number }
+const BEYOND: Reg = { I: -1, c: 0 };
+
+/** With comparisons of two stored instants (D2): the place of x_a - x_b among the constants K of G*, as an
+ *  index: 2p for an open interval with p constants below it, 2p + 1 for the p-th constant itself. */
+function placeOf(v: number, exact: boolean, K: number[]): number {
+  const below = K.filter((k) => k < v).length;
+  return exact && K.includes(v) ? 2 * below + 1 : 2 * below;
+}
+
+class Region {
+  /** `df`: for a pair "a|b" with one clock beyond M, the place of x_a - x_b, kept from the moment it went beyond: a
+   *  difference does not change as time passes, so this is the relation ≈ of the design ("Why exact" in D2) */
+  constructor(public cl: Map<number, Reg> = new Map(), public df: Map<string, number> = new Map()) {}
+  copy() { return new Region(new Map([...this.cl].map(([h, r]) => [h, { ...r }])), new Map(this.df)); }
+  /** The place of x_a - x_b among K: from the regions when both are at most M, else as kept. */
+  place(a: number, b: number, K: number[]): number {
+    // a copy shares its clock: the difference is 0
+    if (a === b) return placeOf(0, true, K);
+    const ra = this.cl.get(a)!, rb = this.cl.get(b)!;
+    if (ra.I < 0 || rb.I < 0) {
+      const kept = this.df.get(`${a}|${b}`);
+      if (kept !== undefined) return kept;
+      const back = this.df.get(`${b}|${a}`);
+      if (back === undefined) throw new Error(`reference: no kept difference of ${a} and ${b}`);
+      // x_a - x_b is the opposite of x_b - x_a: mirror its place among the (symmetric) constants
+      return 2 * K.length - back;
+    }
+    const d = ra.I - rb.I;
+    if (ra.c === rb.c) return placeOf(d, true, K);
+    // (d, d + 1) or (d - 1, d): a value strictly inside, which no whole constant equals
+    return placeOf(ra.c > rb.c ? d + 0.5 : d - 0.5, false, K);
+  }
+  /** the number of fractional classes in use */
+  classes(): number { return Math.max(0, ...[...this.cl.values()].map((r) => r.c)); }
+  /** renumbers the classes 1, 2, … in order, without gaps */
+  compact(): this {
+    const used = [...new Set([...this.cl.values()].filter((r) => r.I >= 0 && r.c > 0).map((r) => r.c))].sort((a, b) => a - b);
+    for (const r of this.cl.values()) if (r.c > 0) r.c = used.indexOf(r.c) + 1;
+    return this;
+  }
+  /** Whether x_h op k (shifted k, whole) holds. */
+  holds(h: number, op: string, k: number, M: number): boolean {
+    const r = this.cl.get(h)!;
+    if (k > M || k < 0) throw new Error(`reference: constant ${k} outside 0..${M}`);
+    if (r.I < 0) return op === ">" || op === ">=" || op === "!=";
+    if (r.c === 0) {
+      switch (op) { case "<": return r.I < k; case "<=": return r.I <= k; case ">": return r.I > k; case ">=": return r.I >= k; case "==": return r.I === k; case "!=": return r.I !== k; }
+    }
+    // I < x < I + 1
+    switch (op) { case "<": case "<=": return r.I + 1 <= k; case ">": case ">=": return r.I >= k; case "==": return false; case "!=": return true; }
+    throw new Error(op);
+  }
+  /** The next region as time passes, or null when time passing changes nothing. */
+  delay(M: number, K: number[] = []): Region | null {
+    const n = this.copy();
+    const live = [...n.cl.values()].filter((r) => r.I >= 0);
+    if (!live.length) return null;
+    if (live.some((r) => r.c === 0)) {
+      // the whole clocks become the smallest fractional class
+      for (const r of live) if (r.c > 0) r.c++;
+      for (const r of live) if (r.c === 0) r.c = 1;
+      return n.compact();
+    }
+    const top = n.classes();
+    const crossing: number[] = [];
+    for (const [h, r] of n.cl) {
+      if (r.I < 0 || r.c !== top) continue;
+      r.I++; r.c = 0;
+      if (r.I > M) crossing.push(h);
+    }
+    // a clock going beyond M keeps the place of its difference with every other clock (D2)
+    if (K.length) {
+      for (const h of crossing) {
+        for (const g of n.cl.keys()) {
+          if (g === h || n.df.has(`${h}|${g}`) || n.df.has(`${g}|${h}`)) continue;
+          n.df.set(`${h}|${g}`, n.place(h, g, K));
+        }
+      }
+    }
+    for (const h of crossing) n.cl.get(h)!.I = -1;
+    return n.compact();
+  }
+  encode(order: number[], K: number[] = []): string {
+    const cls = order.map((h) => { const r = this.cl.get(h)!; return r.I < 0 ? "b" : `${r.I}.${r.c}`; }).join(",");
+    if (!K.length) return cls;
+    // the kept places of the pairs with a clock beyond M, in order
+    const kept: string[] = [];
+    for (let x = 0; x < order.length; x++) for (let y = x + 1; y < order.length; y++) {
+      const a = order[x], b = order[y];
+      if (this.cl.get(a)!.I < 0 || this.cl.get(b)!.I < 0) kept.push(String(this.place(a, b, K)));
+    }
+    return `${cls};${kept.join(",")}`;
+  }
+}
+
+/** The clock of a step over regions. */
+class RegionClock implements StepClock {
+  private k = 0;
+  constructor(public reg: Region, private choices: readonly boolean[], private ids: () => number, private shift: number, private M: number, private K: number[] = []) {}
+  private choose(n: number): number {
+    let lo = 0, hi = n;
+    while (hi - lo > 1) {
+      if (this.k >= this.choices.length) throw new NeedTest();
+      const mid = lo + Math.ceil((hi - lo) / 2);
+      if (this.choices[this.k++]) hi = mid; else lo = mid;
+    }
+    return lo;
+  }
+  private put(v: number): number {
+    const h = this.ids();
+    this.reg.cl.set(h, v > this.M ? { ...BEYOND } : { I: v, c: 0 });
+    this.beside(h);
+    return h;
+  }
+  /** A new clock h (at most R once shifted) beside a clock g beyond M: x_h - x_g < R - M <= -D, below every constant
+   *  of G* (this is why M >= R + D) */
+  private beside(h: number) {
+    if (!this.K.length) return;
+    for (const [g, r] of this.reg.cl) if (g !== h && r.I < 0) this.reg.df.set(`${h}|${g}`, 0);
+  }
+  make(off: number) { return this.put(this.shift - off); }
+  window(lo: number, hi: number) {
+    // shifted: x in [shift - hi, shift - lo]
+    const a = this.shift - hi, b = this.shift - lo;
+    const opts: Reg[] = [];
+    const top = this.reg.classes();
+    for (let v = a; v <= b; v++) {
+      opts.push({ I: v, c: 0 });
+      if (v < b) for (let p = 1; p <= 2 * top + 1; p++) opts.push({ I: v, c: p / 2 });
+    }
+    const pick = opts[this.choose(opts.length)];
+    const h = this.ids();
+    // a half class sits between two classes (or before the first, after the last); compact renumbers them in order
+    this.reg.cl.set(h, { I: pick.I, c: pick.c });
+    this.reg.compact();
+    this.beside(h);
+    return h;
+  }
+  /** a op b, with x = now - t: x_B - x_A op (offB - offA); one side is now */
+  private decide(a: TimeRef, op: string, b: TimeRef): boolean {
+    const c = b.off - a.off;
+    if (a.base === "now" && b.base === "now") return op === "<" ? 0 < c : op === "<=" ? 0 <= c : op === ">" ? 0 > c : op === ">=" ? 0 >= c : op === "==" ? c === 0 : c !== 0;
+    if (a.base !== "now" && b.base !== "now") {
+      // two stored instants: x_B - x_A op c, decided by the place of the difference among K (c is one of them)
+      if (!this.K.includes(c)) throw new Error(`reference: constant ${c} of a comparison of two instants is not in G*`);
+      const place = this.reg.place(b.base, a.base, this.K);
+      const v = place % 2 === 1 ? this.K[(place - 1) / 2] : null;
+      // an open interval: compare a point strictly inside it with c
+      const lo = place === 0 ? -Infinity : this.K[place / 2 - 1], hi = place / 2 >= this.K.length ? Infinity : this.K[place / 2];
+      const x = v !== null ? v : lo === -Infinity ? hi - 0.5 : hi === Infinity ? lo + 0.5 : (lo + hi) / 2;
+      return op === "<" ? x < c : op === "<=" ? x <= c : op === ">" ? x > c : op === ">=" ? x >= c : op === "==" ? x === c : x !== c;
+    }
+    // x_B op c (a is now), or -x_A op c, that is x_A op' -c
+    if (a.base === "now") return this.reg.holds(b.base as number, op, c + this.shift, this.M);
+    const flip: Record<string, string> = { "<": ">", "<=": ">=", ">": "<", ">=": "<=", "==": "==", "!=": "!=" };
+    return this.reg.holds(a.base, flip[op], -c + this.shift, this.M);
+  }
+  test(a: TimeRef, op: string, b: TimeRef) { return this.decide(a, op, b); }
+  require(a: TimeRef, op: string, b: TimeRef) { return this.decide(a, op, b); }
+}
+
+/** With `target`, only that violation counts: a state or step with another one is a dead end, and the search goes on
+ *  until it finds the target or ends. */
+export function referenceTimed(serviceSrc: string, componentSrc: string, opts: { maxStates?: number; target?: { kind: string; property?: string }; discrete?: Set<string> } = {}): RefResult {
+  const maxStates = opts.maxStates ?? 200_000;
+  let service: RService, sem: Semantics, vars: { name: string; type: RType }[], K: { shift: number; M: number; K: number[] };
+  try {
+    const model = buildModel(parse(serviceSrc, "service"), parse(componentSrc, "component"));
+    service = model.service;
+    const c = model.component!;
+    sem = new Semantics(service, new DslComponent(c, service), { ...(c.per ? { per: c.per.type } : {}), timers: c.timers, entryTimers: entryTimersOf(c.vars) });
+    vars = c.vars;
+    K = timeConstants(service, c);
+  } catch (e) {
+    return { result: "error", message: (e as Error).message };
+  }
+  const slots = timeSlots(vars);
+  const pool = keyedPool(service, vars, sem.bindTypes(), sem);
+  const domain = (t: RType): Value[] => {
+    switch (t.k) {
+      case "bool": return [false, true];
+      case "enum": return t.values;
+      case "int": return Array.from({ length: t.hi - t.lo + 1 }, (_, i) => t.lo + i);
+      case "opaque": return Array.from({ length: pool.get(t.name) ?? 1 }, (_, i) => `#${i + 1}`);
+      case "duration": return t.values;
+      case "time": return [null];
+      // a timeline field (F6b) takes its value in its window when the message arrives
+      case "timeline": return [null];
+      case "date": return Array.from({ length: t.n }, (_, i) => i); // every unit (F5b)
+      case "ordered": throw new Error("the reference explorer takes no ordered values (F6: test/ordered.ts has its own)");
+      case "map": case "set": return []; // a variable only: no message carries one
+    }
+  };
+  /** the stored form: instants renamed in order, the region restricted to them */
+  const norm = (s: State, reg: Region): { s: State; reg: Region; key: string } => {
+    const live = handlesOf(s, slots);
+    const map = new Map(live.map((h, i) => [h, i + 1]));
+    const df = new Map<string, number>();
+    for (const [k, v] of reg.df) {
+      const [a, b] = k.split("|").map(Number);
+      if (map.has(a) && map.has(b)) df.set(`${map.get(a)}|${map.get(b)}`, v);
+    }
+    const r = new Region(new Map(live.map((h) => [map.get(h)!, { ...reg.cl.get(h)! }])), df).compact();
+    const n = renameHandles(s, slots, map);
+    return { s: n, reg: r, key: `${JSON.stringify(n)}|${r.encode(live.map((h) => map.get(h)!), K.K)}` };
+  };
+  const st = sem.initial();
+  if (st.k !== "ok") return { result: "violation", kind: "runtime_error", failures: [{ kind: "runtime_error" }], level: 0, states: 0 };
+  const first = norm(st.state, new Region());
+  const seen = new Set<string>([first.key]);
+  opts.discrete?.add(canon(first.s));
+  let level = [first];
+  const goalReached = service.goals.map(() => false);
+  const failures: { kind: string; property?: string }[] = [];
+  const holds = (reg: Region, h: number, op: string, b: number) => reg.holds(h, op, b + K.shift, K.M);
+  for (let depth = 0; level.length; depth++) {
+    const next: typeof level = [];
+    for (const { s, reg } of level) {
+      if (seen.size > maxStates) return { result: "inconclusive", states: seen.size };
+      service.goals.forEach((g, i) => { if (s.goal[i] >= g.seq.length) goalReached[i] = true; });
+      let dead = false;
+      const fail = (kind: string, property?: string) => {
+        const t = opts.target;
+        if (t && (t.kind !== kind || t.property !== property)) { dead = true; return; }
+        failures.push(property === undefined ? { kind } : { kind, property });
+      };
+      const before = failures.length;
+      const sc = sem.checkState(s);
+      if (sc) { fail(sc.kind, sc.kind === "obligation" ? sc.property : undefined); continue; }
+      // a timed response owed beyond its bound
+      for (const x of sem.alarms(s)) if (holds(reg, x.h, ">", x.b)) fail("property", x.property);
+      if (failures.length > before || dead) continue;
+      const succ: { s: State; reg: Region }[] = [];
+      // time passes by one region, within the invariants
+      const d = reg.delay(K.M, K.K);
+      if (d && sem.invariants(s).every((x) => holds(d, x.h, "<=", x.b))) succ.push({ s, reg: d });
+      let top = Math.max(0, ...reg.cl.keys());
+      const ids = () => ++top;
+      outer: for (const a of sem.enabled(s, domain)) {
+        const stack: { ext: boolean[]; watch: boolean[]; tests: boolean[]; order: number[] }[] = [{ ext: [], watch: [], tests: [], order: [] }];
+        while (stack.length) {
+          const { ext, watch, tests, order } = stack.pop()!;
+          let clk: RegionClock | null = null;
+          const r = sem.step(s, { ...a, watch, order }, ext, { fork: true, everyOrder: true, clock: () => (clk = new RegionClock(reg.copy(), tests, ids, K.shift, K.M, K.K)) });
+          if (r.k === "need_external") { stack.push({ ext: [...ext, true], watch, tests, order }, { ext: [...ext, false], watch, tests, order }); continue; }
+          if (r.k === "need_watch") { stack.push({ ext, watch: [...watch, true], tests, order }, { ext, watch: [...watch, false], tests, order }); continue; }
+          if (r.k === "need_test") { stack.push({ ext, watch, tests: [...tests, true], order }, { ext, watch, tests: [...tests, false], order }); continue; }
+          if (r.k === "need_order") { for (let i = r.n - 1; i >= 0; i--) stack.push({ ext, watch, tests, order: [...order, i] }); continue; }
+          if (r.k === "disabled") continue;
+          if (r.k === "violation") { fail(r.kind, r.property); if (opts.target) continue; break outer; }
+          succ.push({ s: r.state, reg: (clk as RegionClock | null)?.reg ?? reg });
+        }
+      }
+      if (failures.length > before) continue;
+      for (const x of succ) {
+        const nx = norm(x.s, x.reg);
+        if (seen.has(nx.key)) continue;
+        seen.add(nx.key);
+        opts.discrete?.add(canon(nx.s));
+        next.push(nx);
+      }
+    }
+    if (failures.length) return { result: "violation", kind: failures[0].kind, failures, level: depth, states: seen.size };
+    level = next;
+  }
+  if (service.goals.some((_, i) => !goalReached[i])) return { result: "unreachable_goal", states: seen.size };
+  return { result: "proved", states: seen.size };
+}
