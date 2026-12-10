@@ -1,0 +1,11 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# CodeRabbit is this repository's independent reviewer. It reviews every pull request into the default branch,
+# main and the release branches on its own; a pull request is merged only after its review is published.
+language: en-US
+reviews:
+  auto_review:
+    enabled: true
+    drafts: false
+    base_branches:
+      - "^main$"
+      - "^release/.*$"
