@@ -525,7 +525,8 @@ component C for S {
   - Instants cannot be subtracted, and cannot be passed to externals, bound in properties or sent.
 - **Instants in messages.** A field `time[A..B]` is an instant the peer sends; the receiver's runtime checks that
   it lies between arrival + A and arrival + B, and rejects the message otherwise (an explicit error to the
-  sender; nothing else changes).
+  sender; nothing else changes). The one exception is a copy on a `dedup` port that a record answers: it is
+  replayed from its record, late or not (see `dedup` in "Keys, conversations and instances").
 - **Timers.** `timer T` declares one; it needs a handler `on T { … }`. `start T after D` arms it at now + D,
   `start T at E` at the instant E (an instant already past fires at once); arming it again re-arms it, and
   `cancel T` disarms it. A timer fires at some instant in [deadline, deadline + lag].
@@ -552,7 +553,7 @@ component C for S {
   property); a timer fires (once due: its deadline is disarmed and its handler runs, as rule 5.3 to 5.5); a
   timeout fires (once due: the conversation is dropped, then the event `port?M` happens and its handler runs).
   A delivery of a message with instants chooses each in its window after arrival, or chooses one outside it,
-  and the message is rejected (`late`).
+  and the message is rejected (`late`), unless it is a copy that a `dedup` record answers, which is replayed.
 - A copy of a message with an instant (rule 7 or 8) chooses its instant again at its own arrival.
 - The checks on a state come first in a state with time, before time passes. An armed timer or timeout counts as
   an action for the checks: such a state is not quiet and not a deadlock. `after A respond B within D` has no
@@ -951,7 +952,7 @@ the clock, so the same input gives the same output, byte for byte.
 
 With time, a `deliver` of a message with instants may have `times`, the offset of each instant after arrival in
 ms (default: the start of its window), or `late: true`: an instant is outside its window and the runtime rejects
-the message. `viz run` keeps a virtual clock that only `advance` moves; its ticks are as fine as the decimals of
+the message (a copy that a `dedup` record answers is replayed instead). `viz run` keeps a virtual clock that only `advance` moves; its ticks are as fine as the decimals of
 the trace.
 
 On a keyed port every `act` has `key`, the conversation's key, and a step may have `watch` (see "Keys,
