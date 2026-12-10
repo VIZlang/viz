@@ -1,0 +1,11 @@
+component W for S {
+  var cur: T
+  var busy: bool
+  on cli?First(v) { cur = v }
+  on cli?Second(v) {
+    cur = v
+    if not busy { busy = true  send be!Note(v) }
+  }
+  on cli?Get { send cli!Val(cur) }
+  on be?Noted { busy = false }
+}

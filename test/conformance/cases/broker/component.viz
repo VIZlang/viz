@@ -1,0 +1,3 @@
+component W for Worker {
+  on jobs[m]?Job(b) { if ok(b) { send jobs[m]!Ack } else { send jobs[m]!Nack } }
+}

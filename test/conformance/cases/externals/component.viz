@@ -1,0 +1,5 @@
+component Grant for Grants {
+  var last: Res
+  on cli?Req(u, r) { if verified(r) and allowed(u, r) { send up!Release(r)  last = r } }
+  on cli?Go(r) { if last != none and last == r and verified(r) { send up!Release(r) } }
+}

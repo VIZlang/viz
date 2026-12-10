@@ -1,0 +1,24 @@
+// `key exchange`: each check is its own conversation with a hidden key, one at a time.
+type Acct = opaque
+contract Pay {
+  key a: Acct
+  message Charge(amount: int[1..2])
+  message Ok
+  message Fail
+  queue 1
+  protocol { initial Idle  Idle ? Charge -> Busy  Busy ! Ok -> Idle  Busy ! Fail -> Idle }
+}
+contract Check {
+  key exchange
+  message Ask(amount: int[1..2])
+  message Yes
+  message No
+  queue 1
+  protocol { initial Idle  Idle ? Ask -> Wait  Wait ! Yes -> Done  Wait ! No -> Done }
+}
+service Payments {
+  provides cli: Pay
+  requires risk: Check
+  property answered: after cli?Charge respond cli!Ok or cli!Fail
+  faults { loss 0, dup 1 }
+}

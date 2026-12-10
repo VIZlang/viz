@@ -1,0 +1,49 @@
+// Room booking: a client books a room; the component holds it in a shared calendar.
+// Walked through in docs/guide/getting-started.md. Check it with:
+//   viz check examples/room-booking/service.viz examples/room-booking/component.viz
+type People = int[1..8]
+type Key = opaque
+
+contract Booking {
+  message Request(people: People)
+  message Withdraw
+  message Confirmed(key: Key)
+  message Full
+  message Released
+  queue 2
+  protocol {
+    initial Free
+    Free      ? Request   -> Deciding
+    Deciding  ! Confirmed -> Booked
+    Deciding  ! Full      -> Free
+    Booked    ? Withdraw  -> Releasing
+    Releasing ! Released  -> Closed
+  }
+}
+
+contract Calendar {
+  message Hold(people: People)
+  message Drop(key: Key)
+  message Held(key: Key)
+  message NoRoom
+  message Dropped
+  idempotent Hold                    // the calendar discards a network copy of a Hold
+  protocol {
+    initial Ready
+    Ready    ? Hold    -> Busy
+    Busy     ! Held    -> Holding
+    Busy     ! NoRoom  -> Ready
+    Holding  ? Drop    -> Dropping
+    Dropping ! Dropped -> Ready
+  }
+}
+
+service Rooms {
+  provides cli: Booking
+  requires cal: Calendar
+  external large_room(p: People): bool
+  property no_room_first: cal?NoRoom precedes cli!Full
+  property drop_once:     at_most 1 cal!Drop
+  goal book_and_release: reach cli!Confirmed, cli!Released
+  faults { loss 1, dup 1 }
+}

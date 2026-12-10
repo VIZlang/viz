@@ -1,0 +1,27 @@
+// Maps, sets, aggregates and `for` (F3): holds of a small budget, one per client conversation.
+type K = opaque
+type Amount = int[1..2]
+type Tag = enum { red, blue }
+
+contract Holds {
+  key id: K
+  message Hold(a: Amount, t: Tag)
+  message Held
+  message Refused
+  message Release
+  message Released(n: int[0..2])
+  queue 1
+  protocol {
+    initial Idle
+    Idle      ? Hold     -> Deciding
+    Deciding  ! Held     -> Holding
+    Deciding  ! Refused  -> Done
+    Holding   ? Release  -> Releasing
+    Releasing ! Released -> Done
+  }
+}
+
+service Hotel {
+  provides cli: Holds max 3
+  property refused_first: never cli!Released
+}

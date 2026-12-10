@@ -1,0 +1,19 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    ignore:
+      # TypeScript 7 is the native compiler, without the JavaScript API that the maintainer scripts use: moving
+      # to it is a migration of its own
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
+      # the types follow the oldest Node the project supports (engines: >= 20), so that code cannot use newer APIs
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

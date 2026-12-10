@@ -1,0 +1,24 @@
+// Ordered values (F6): stamps compared in their order, stored, and kept as the elements of a set. The values cover
+// a negative, a decimal and one beyond 2^53, which the wire writes as a string.
+type Stamp = ordered
+contract Feed {
+  message Report(at: Stamp)
+  message Accepted(at: Stamp)
+  message Stale
+  message Ask(at: Stamp)
+  message Known
+  message Unknown
+  queue 2
+  protocol {
+    initial Idle
+    Idle ? Report     -> Wait
+    Wait ! Accepted   -> Idle
+    Wait ! Stale      -> Idle
+    Idle ? Ask        -> Asked
+    Asked ! Known     -> Idle
+    Asked ! Unknown   -> Idle
+  }
+}
+service Feeds {
+  provides cli: Feed
+}

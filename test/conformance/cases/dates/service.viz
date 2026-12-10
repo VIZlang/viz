@@ -1,0 +1,19 @@
+// Integer dates as data (F5b): a booking keeps its last date; dates cross the wire as "2027-01-28" in the type's
+// offset, and the calendar functions run in the generated code as in viz run. A month after the last day of the
+// range is past it, a runtime error.
+type Day = date 1d in @2027-01-28 .. @2027-03-03 zone -03:00
+contract Book {
+  message Book(d: Day)
+  message Booked(d: Day, w: int[0..6])
+  message Full
+  queue 1
+  protocol {
+    initial Idle
+    Idle ? Book    -> Deciding
+    Deciding ! Booked -> Idle
+    Deciding ! Full   -> Idle
+  }
+}
+service Agenda {
+  provides cli: Book
+}

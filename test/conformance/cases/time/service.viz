@@ -1,0 +1,42 @@
+// Time (F5): a session with an instant in a window after arrival, a timer started at it, a backend call with a
+// contract timeout on a 'key exchange' conversation, and timed properties.
+type Code = opaque
+contract Session {
+  key s: Code
+  message Open(expires: time[2ms..4ms])
+  message Use
+  message Done
+  message Failed
+  message Expired
+  queue 2
+  protocol {
+    initial Idle
+    Idle ? Open    -> Live
+    Live ? Use     -> Busy
+    Busy ! Done    -> Live
+    Busy ! Failed  -> Live
+    Busy ! Expired -> Closed
+    Live ! Expired -> Closed
+  }
+}
+contract Backend {
+  key exchange
+  message Call
+  message Ok
+  message Unknown
+  queue 1
+  protocol {
+    initial Idle
+    Idle ? Call -> Waiting
+    Waiting ! Ok -> Closed
+    Waiting after 3ms ! Unknown -> Closed
+  }
+}
+service Sessions {
+  provides cli: Session
+  requires be: Backend
+  time { timer lag 1ms }
+  property answered: after cli?Use respond cli!Done or cli!Failed or cli!Expired within 5ms
+  property final:    after cli!Expired until cli?Open: never cli!Done
+  property prompt:   cli?Use precedes each cli!Done within 4ms
+}

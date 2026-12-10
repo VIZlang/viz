@@ -1,0 +1,27 @@
+// A `per` component: one instance per order key. Each order asks a lender for a lease under a fresh key (`new`),
+// with at most two leases open at once; the client's copies are answered from the record (`dedup`).
+type Order = opaque
+type V = opaque
+contract Shop {
+  key order: Order
+  message Open(v: V)
+  message Done(v: V)
+  message Err
+  queue 1
+  protocol { initial Idle  Idle ? Open -> Busy  Busy ! Done -> Idle  Busy ! Err -> End }
+}
+contract Lend {
+  key lease: Order
+  message Ask(w: V)
+  message Ans
+  message No
+  queue 1
+  protocol { initial Idle  Idle ? Ask -> Wait  Wait ! Ans -> Fin  Wait ! No -> Fin }
+}
+service Orders {
+  provides cli: Shop dedup
+  requires up: Lend max 2
+  property same: first cli?Open(v) precedes each up!Ask(v)
+  property once: at_most 2 up!Ask
+  faults { loss 1, dup 1 }
+}

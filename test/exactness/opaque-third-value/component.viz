@@ -1,0 +1,11 @@
+component Impl for S {
+  var a: T = none
+  var b: T = none
+  on cli?Req(t) {
+    if a == none { a = t  send cli!Ok }
+    else if t == a { send cli!Ok }
+    else if b == none { b = t  send cli!Ok }
+    else if t == b { send cli!Ok }
+    else { send cli!Error }
+  }
+}

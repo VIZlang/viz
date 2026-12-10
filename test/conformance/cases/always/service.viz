@@ -1,0 +1,27 @@
+// `always` properties (F4): a refund cap per key, and a total whose bound the component can leave. The runtime
+// refuses a step that breaks `spent`, as viz run reports it; it does not monitor `for each` properties such as `cap`
+// (docs/limitations.md), which viz check checks.
+type K = opaque
+type Amt = int[1..3]
+contract Order {
+  key id: K
+  message Capture(c: Amt)
+  message Captured(c: Amt)
+  message Refund(a: Amt)
+  message Refunded(a: Amt)
+  message Denied
+  queue 1
+  protocol {
+    initial Idle
+    Idle ? Capture  -> Capturing
+    Capturing ! Captured -> Open
+    Open ? Refund   -> Refunding
+    Refunding ! Refunded -> Open
+    Refunding ! Denied   -> Open
+  }
+}
+service Shop {
+  provides cli: Order max 2
+  property cap: for each k: always sum(cli[k]!Refunded(a): a) bound 3 <= sum(cli[k]!Captured(c): c) bound 3
+  property spent: always sum(cli!Captured(c): c) bound 4 <= 4
+}

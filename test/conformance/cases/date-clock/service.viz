@@ -1,0 +1,27 @@
+// The clock of dates (F5b): now(D) of two date types in different offsets, a timer at a date, and the end of the
+// ranges, and a field in a window of days from today. Half has units of 12 hours in -03:00, so its boundaries
+// (03:00 and 15:00 UTC) fall between Day's.
+type Day  = date 1d in @2027-01-01 .. @2027-01-03 zone +00:00
+type Half = date 12h in @2026-12-31T12:00 .. @2027-01-03T12:00 zone -03:00
+contract Billing {
+  message Book(day: Day)
+  message Booked(days: int[0..2])
+  message Late
+  message Due(weekday: int[0..6])
+  message Hold(until: Day[1..2])
+  message Held(days: int[1..2])
+  queue 2
+  protocol {
+    initial Idle
+    Idle ? Book    -> Wait
+    Wait ! Late    -> Idle
+    Wait ! Booked  -> Armed
+    Armed ! Due    -> Idle
+    Idle ? Hold    -> Holding
+    Holding ! Held -> Idle
+  }
+}
+service Bills {
+  provides cli: Billing
+  time { timer lag 0ms }
+}

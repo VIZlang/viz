@@ -1,0 +1,9 @@
+component ShopImpl for Shop {
+  var orders: map K -> { cap: int[0..3], back: int[0..3] } max 2
+  on cli[id]?Capture(c) { orders[id] = { cap: c, back: 0 }  send cli[id]!Captured(c) }
+  on cli[id]?Refund(a) {
+    // the cap over all orders together, not per order
+    if (sum o in orders: orders[o].back) + a <= (sum o in orders: orders[o].cap) { orders[id].back = orders[id].back + a  send cli[id]!Refunded(a) }
+    else { send cli[id]!Denied }
+  }
+}

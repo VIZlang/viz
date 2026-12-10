@@ -1,0 +1,48 @@
+// Checks every example under examples/ with the viz CLI and compares the verdict with the expected one below.
+// Every .viz component in examples/ must be listed here, so a new example cannot go unchecked.
+//
+//   tsx test/examples/check-examples.ts [--cli dist|src]     (default: dist; run `npm run build` first)
+import fs from "node:fs";
+import path from "node:path";
+import { REPO_ROOT, runProcess, vizCommand } from "../lib/run.js";
+
+interface Expect { service: string; component: string; result: string; kind?: string; property?: string; states: number }
+
+const EXPECTED: Expect[] = [
+  { service: "payment/service.viz", component: "payment/component.viz", result: "proved", states: 537 },
+  { service: "payment/service.viz", component: "payment/component-small-amounts.viz", result: "violation", kind: "property", property: "approved_first", states: 501 },
+  { service: "room-booking/service.viz", component: "room-booking/component.viz", result: "violation", kind: "property", property: "no_room_first", states: 21 },
+  { service: "room-booking/service.viz", component: "room-booking/component-fixed.viz", result: "proved", states: 289 },
+];
+
+const args = process.argv.slice(2);
+const mode = (args.includes("--cli") ? args[args.indexOf("--cli") + 1] : "dist") as "dist" | "src";
+const { cmd, pre } = vizCommand(mode);
+if (mode === "dist" && !fs.existsSync(pre[0])) {
+  console.error("packages/vizlang/dist/cli.js not found: run `npm run build` first, or pass --cli src");
+  process.exit(1);
+}
+const dir = path.join(REPO_ROOT, "examples");
+let failures = 0;
+
+// every component file under examples/ is listed
+const listed = new Set(EXPECTED.flatMap((e) => [e.service, e.component]));
+const walk = (d: string): string[] => fs.readdirSync(d, { withFileTypes: true })
+  .flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]));
+for (const f of walk(dir).filter((f) => f.endsWith(".viz"))) {
+  const rel = path.relative(dir, f).split(path.sep).join("/");
+  if (!listed.has(rel)) { failures++; console.log(`  FAIL examples/${rel} is not listed in test/examples/check-examples.ts`); }
+}
+
+for (const e of EXPECTED) {
+  const p = await runProcess(cmd, [...pre, "check", path.join(dir, e.service), path.join(dir, e.component)], REPO_ROOT);
+  let r: Record<string, unknown> = {};
+  try { r = JSON.parse(p.stdout); } catch { /* reported below */ }
+  const ok = r.result === e.result && r.kind === e.kind && r.property === e.property && r.states === e.states &&
+    p.exit === ({ proved: 0, violation: 1, error: 2, inconclusive: 3 } as Record<string, number>)[e.result];
+  if (!ok) failures++;
+  const got = `${r.result ?? "no JSON"}${r.kind ? "/" + r.kind : ""}${r.property ? "/" + r.property : ""}, ${r.states} states, exit ${p.exit}`;
+  console.log(`${ok ? "  ok  " : "  FAIL"} examples/${e.component}: ${got}${ok ? "" : ` (expected ${e.result}${e.kind ? "/" + e.kind : ""}${e.property ? "/" + e.property : ""}, ${e.states} states)`}`);
+}
+console.log(failures ? `${failures} example check(s) FAILED` : `all ${EXPECTED.length} examples give the expected verdict (cli = ${mode})`);
+process.exit(failures ? 1 : 0);
