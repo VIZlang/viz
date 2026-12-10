@@ -1,0 +1,12 @@
+// Closes again when the height is found below the deadline after a close, as if the close had not happened: it
+// assumes the height only grows. After a reorganization it sends Close twice, which the protocol does not allow.
+component Watch for Htlcs {
+  var expiry: Height
+  var delta: Delta
+  var closed: bool = false
+  on cli?Offer(e, d) { if expiry == none { expiry = e  delta = d } }
+  on cli?Beat {
+    if expiry != none and not closed and now(Height) >= expiry - delta { closed = true  send cli!Close }
+    else if closed and now(Height) < expiry - delta { send cli!Close }
+  }
+}

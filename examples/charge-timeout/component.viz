@@ -1,0 +1,5 @@
+component Charger for Payments {
+  on cli?Charge  { send bank!Debit }
+  on bank?Ok      { send cli!Done }
+  on bank?Unknown { send cli!Failed }
+}

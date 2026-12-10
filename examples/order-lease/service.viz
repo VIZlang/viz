@@ -1,0 +1,43 @@
+// One instance per order (0.1: keys and instances). Each order asks a lender for a lease, under a fresh key (`new`),
+// with at most two leases open at once. The client's copies of a request are answered from the record (`dedup`),
+// and the network may lose and duplicate messages. Every lease must ask for the value of the order's first request.
+type Order = opaque
+type V = opaque
+
+contract Shop {
+  key order: Order
+  message Open(v: V)
+  message Done(v: V)
+  message Err
+  // 2, not 1: a duplicated Done can make the client send its next request early (it takes the copy for the answer),
+  // so the component may answer twice before the client takes the first answer
+  queue 2
+  protocol {
+    initial Idle
+    Idle ? Open -> Busy
+    Busy ! Done -> Idle
+    Busy ! Err  -> End
+  }
+}
+
+contract Lend {
+  key lease: Order
+  message Ask(w: V)
+  message Ans
+  message No
+  queue 1
+  protocol {
+    initial Idle
+    Idle ? Ask -> Wait
+    Wait ! Ans -> Fin
+    Wait ! No  -> Fin
+  }
+}
+
+service Orders {
+  provides cli: Shop dedup
+  requires up: Lend max 2
+  property same_value: first cli?Open(v) precedes each up!Ask(v)
+  property two_leases: at_most 2 up!Ask
+  faults { loss 1, dup 1 }
+}

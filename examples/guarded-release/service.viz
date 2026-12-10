@@ -1,0 +1,34 @@
+// A release guarded by a permission (0.1: external predicates in properties). The client asks to release a
+// resource; the component asks `allowed`, a permission that can be revoked at any time, and releases only if it
+// says yes. The property states that every release was checked in the same step, for that resource.
+type User = opaque
+type Res = opaque
+
+contract Front {
+  message Req(u: User, r: Res)
+  message Done
+  message Denied
+  protocol {
+    initial Idle
+    Idle ? Req    -> Busy
+    Busy ! Done   -> Idle
+    Busy ! Denied -> Idle
+  }
+}
+
+contract Store {
+  message Release(r: Res)
+  message Released
+  protocol {
+    initial Ready
+    Ready ? Release  -> Working
+    Working ! Released -> Ready
+  }
+}
+
+service Grants {
+  provides cli: Front
+  requires store: Store
+  external allowed(u: User, r: Res): bool
+  property guarded: store!Release(r) only if allowed(_, r) is true
+}

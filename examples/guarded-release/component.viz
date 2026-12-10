@@ -1,0 +1,4 @@
+component Grant for Grants {
+  on cli?Req(u, r) { if allowed(u, r) { send store!Release(r) } else { send cli!Denied } }
+  on store?Released { send cli!Done }
+}
