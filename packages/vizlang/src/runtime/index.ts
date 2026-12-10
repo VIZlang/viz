@@ -282,6 +282,9 @@ export class Runtime {
   private view: Renderer;
   private instances = new Map<string, Instance>();
   private seq = 0;
+  /** a random prefix of this runtime's outgoing ids and exchange keys: a restarted runtime counts from 1 again, and
+   *  a peer that is still running must not take its new messages for copies of the old ones */
+  private readonly run = crypto.randomUUID().slice(0, 12);
   /** the values `new` gave in the current step: the step function asks again when it runs a handler again */
   private made: Value[] = [];
   /** the state the current step starts from */
@@ -638,11 +641,11 @@ export class Runtime {
       const at = next.get(qk) ?? ids.length;
       next.set(qk, at + 1);
       const om = this.outQueue(r.state, j, k)[at];
-      if (this.sem.kind[j] === "exchange" && !this.sem.ports[j].provided && inst.exch[j] === null) inst.exch[j] = `${entity}:x${++this.seq}`;
+      if (this.sem.kind[j] === "exchange" && !this.sem.ports[j].provided && inst.exch[j] === null) inst.exch[j] = `${entity}:${this.run}:x${++this.seq}`;
       const okey = this.sem.kind[j] === "keyed" ? k : this.sem.kind[j] === "inst" ? r.state.ik : this.sem.kind[j] === "exchange" && !this.sem.ports[j].provided ? inst.exch[j]! : undefined;
       // a date leaves as the wire writes it (F5b)
       const values = datesOf(this.sem.ports[j].contract.messages.get(om.m)!.fields, om.a, "out") as Value[];
-      const o: Outbound = { entity, port: this.sem.ports[j].name, msg: om.m, values, id: `${entity}:${++this.seq}`, ...(okey !== undefined ? { key: okey } : {}) };
+      const o: Outbound = { entity, port: this.sem.ports[j].name, msg: om.m, values, id: `${entity}:${this.run}:${++this.seq}`, ...(okey !== undefined ? { key: okey } : {}) };
       inst.inflight.set(qk, [...ids.slice(0, at), o.id]);
       sent.push(o);
     };

@@ -90,7 +90,7 @@ suggests. The language reference is [spec.md](spec.md).
   - The runtime replays a copy only from a record for the same port, conversation key and message id, and keeps
     at most 64 records per port (one per message its handler handled), in memory. The checker keeps a record as
     long as a copy can arrive. So in the runtime a copy runs its handler again, if its protocol state allows it,
-    when it arrives past 64 newer records on its port, in another conversation than its original, or after a
+    when it arrives after 64 or more newer records on its port, in another conversation than its original, or after a
     restart of the runtime (a durable runtime is planned after 0.1). A proof that relies on `dedup` holds in the
     runtime only for copies that avoid these three cases.
   - The sender must give the original and every copy the same message id (`receive`'s `id` option, or the
