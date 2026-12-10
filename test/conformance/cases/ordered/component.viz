@@ -1,0 +1,12 @@
+component FeedImpl for Feeds {
+  var last: Stamp
+  var kept: set Stamp max 2
+  on cli?Report(at) {
+    if last == none or last < at {
+      last = at
+      if size(kept) < 2 { add at to kept }
+      send cli!Accepted(at)
+    } else { send cli!Stale }
+  }
+  on cli?Ask(at) { if at in kept { send cli!Known } else { send cli!Unknown } }
+}

@@ -13,8 +13,8 @@ body:
       label: Area
       options:
         - Language proposal (syntax or semantics)
-        - Checker
-        - Tooling
+        - Checker (output, limits, performance)
+        - Command line
         - Other
     validations:
       required: true
@@ -35,7 +35,9 @@ body:
     id: proposal
     attributes:
       label: Proposal
-      description: The syntax, its meaning, and its effect on existing services and verdicts.
+      description: >
+        For a language proposal: the syntax, its meaning in terms of the checker's semantics, and its effect
+        on existing services and verdicts.
   - type: textarea
     id: alternatives
     attributes:

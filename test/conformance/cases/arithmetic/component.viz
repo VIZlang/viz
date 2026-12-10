@@ -1,0 +1,14 @@
+component CalcImpl for Calculator {
+  var last: R = 0
+  on cli?Go(a, b) {
+    if b == 0 { send cli!ByZero }
+    else {
+      last = a / b * 10 + a % b + round_div(a, b, half_even) - round_div(a, b, half_up) + round_div(a, b, floor) * 2 - round_div(a, b, ceil) + round_div(a, b, trunc)
+      send cli!Ok(min(last, 100) + max(-a * b, 0) - abs(a))
+    }
+  }
+  on cli?Big(x, y) {
+    last = (x * y) / y - x + (x * y) % y + round_div(x * y + 1, y, half_up) - x
+    send cli!Ok(last)
+  }
+}

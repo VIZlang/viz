@@ -1,0 +1,14 @@
+{
+  // Compiles the checker (packages/vizlang/src/lang and src/check) into ./checker as CommonJS,
+  // so the extension can load it with require(). Run through scripts/build-checker.js.
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "module": "commonjs",
+    "moduleResolution": "node10",
+    "rootDir": "../../packages/vizlang/src",
+    "outDir": "checker",
+    "declaration": false,
+    "sourceMap": false
+  },
+  "include": ["../../packages/vizlang/src/lang/**/*.ts", "../../packages/vizlang/src/check/**/*.ts"]
+}

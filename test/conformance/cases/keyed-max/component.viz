@@ -1,0 +1,8 @@
+component GatewayImpl for Gateway {
+  var last: K
+  on cli[c]?Open(n) {
+    last = c
+    send be[c]!Ask(n)
+  }
+  on be[x]?Ans { send cli[x]!Done(1) }
+}

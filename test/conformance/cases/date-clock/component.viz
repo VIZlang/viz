@@ -1,0 +1,10 @@
+component BillsImpl for Bills {
+  var due: Day
+  timer remind
+  on cli?Book(d) {
+    if d < now(Day) { send cli!Late }
+    else { due = d  start remind at d  send cli!Booked(d - now(Day)) }
+  }
+  on remind { send cli!Due(weekday(now(Half))) }
+  on cli?Hold(u) { send cli!Held(u - now(Day)) }
+}
