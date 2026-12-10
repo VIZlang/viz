@@ -1,0 +1,586 @@
+// The conformance harness: traces from the model's state graph, run against `viz run` (the interpreter) and against
+// the runtime with the code that `viz gen` wrote, step by step.
+//
+// Traces. A breadth-first search over the step function, with small value domains (see `domains`), records the
+// shortest trace to each target it meets: every transition of every protocol, on the component's side; every
+// outcome of a delivery (received, rejected, discarded) per message; every path through a handler (its external
+// results and the messages it sends), and every handler run on each combination of field values and variables the
+// domains hold; every fault; every violation. That covers every protocol transition and every handler branch the
+// domains reach, on both sides of each boundary they hold.
+//
+// Runs. The harness plays the network and every peer: it holds the messages in flight, delivers them to the runtime,
+// takes the runtime's messages and settles them, and applies the faults. After every action it compares the
+// runtime with the interpreter: the events, the variables, the protocol state of each port and the messages in
+// flight; and at the end, the violation. The checks on a state (obligation, deadlock) concern whole runs and are not
+// checked by the runtime, so a trace that ends with one is compared up to its last step.
+//
+// Time (F5). The search lets time pass to each deadline (a timer's, a timeout's) and just past each bound of an owed
+// timed response, and fires each timer and timeout that is due; a message with an instant arrives at the start of
+// its window, or outside it. The harness gives the runtime a virtual clock, moves it on `advance`, fires timers and
+// timeouts through the runtime with the generation the runtime scheduled, and compares instants from the start of
+// each trace.
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { Expr, Stmt } from "../../packages/vizlang/src/lang/ast.js";
+import { parse } from "../../packages/vizlang/src/lang/parser.js";
+import { RComponent, RService, RType, Value, buildModel } from "../../packages/vizlang/src/lang/typecheck.js";
+import { DslComponent } from "../../packages/vizlang/src/check/impl.js";
+import { Action, Msg, Semantics, State, StepResult, entryTimersOf } from "../../packages/vizlang/src/run/step.js";
+import { run } from "../../packages/vizlang/src/run/run.js";
+import { generateTs } from "../../packages/vizlang/src/gen/ts.js";
+import { Delivery, Generated, Outbound, Runtime, Scheduled } from "../../packages/vizlang/src/runtime/index.js";
+import { REPO_ROOT } from "../lib/run.js";
+import { Clocks, absStart, datesOf, format, parseUnit } from "../../packages/vizlang/src/lang/dates.js";
+import { shown as shownValue } from "../../packages/vizlang/src/run/render.js";
+
+export interface TraceStep { act: Action; externals: boolean[] }
+export interface Trace { target: string; steps: TraceStep[] }
+
+export interface Pair { service: RService; component: RComponent; serviceSrc: string; componentSrc: string }
+
+export function load(serviceSrc: string, componentSrc: string): Pair {
+  const m = buildModel(parse(serviceSrc, "service"), parse(componentSrc, "component"));
+  return { service: m.service, component: m.component!, serviceSrc, componentSrc };
+}
+
+/** Small domains: both booleans, every enum value, two opaque values (one more than the most conversations a
+ *  keyed port takes, if that is more: so that an opening beyond `max` is refused), and for an int range its ends and
+ *  every integer literal of the component (and the one on each side) inside the range. */
+export function domains(pair: Pair): (t: RType) => Value[] {
+  const lits = new Set<number>();
+  const expr = (e: Expr) => {
+    if (e.k === "int") lits.add(e.v);
+    if (e.k === "un") expr(e.e);
+    if (e.k === "bin") { expr(e.l); expr(e.r); }
+    if (e.k === "call") e.args.forEach(expr);
+    if (e.k === "field") expr(e.key);
+    if (e.k === "in") expr(e.e);
+    if (e.k === "agg") { expr(e.e); if (e.where) expr(e.where); }
+  };
+  const stmt = (s: Stmt) => {
+    if (s.k === "assign") expr(s.e);
+    else if (s.k === "send") s.args.forEach(expr);
+    else if (s.k === "if") { expr(s.cond); s.then.forEach(stmt); s.else.forEach(stmt); }
+    else if (s.k === "put") { expr(s.key); s.fields.forEach((f) => expr(f.e)); }
+    else if (s.k === "setField") { expr(s.key); expr(s.e); }
+    else if (s.k === "remove") expr(s.key);
+    else if (s.k === "add") expr(s.e);
+    else if (s.k === "for") s.body.forEach(stmt);
+  };
+  for (const h of pair.component.handlers.values()) h.body.forEach(stmt);
+  for (const v of pair.component.vars) if (typeof v.init === "number") lits.add(v.init);
+  const opaque = Array.from({ length: Math.max(2, ...pair.service.ports.map((p) => (p.max ?? 0) + 1)) }, (_x, n) => `#${n + 1}`);
+  return (t) => {
+    switch (t.k) {
+      case "bool": return [false, true];
+      case "enum": return t.values;
+      case "opaque": return opaque;
+      case "duration": return t.values;
+      case "time": return [null];
+      // a timeline field (F6b) takes its value in its window when the message arrives
+      case "timeline": return [null];
+      // a date (F5b): the first units and the last
+      case "date": return [...new Set([0, Math.min(1, t.n - 1), t.n - 1])];
+      // an ordered value (F6): a negative, a decimal and one beyond 2^53, which the wire writes as a string
+      case "ordered": return ["~-1", "~0.5", "~18446744073709551617"];
+      case "map": case "set": return []; // a variable only: no message carries one
+      case "int": {
+        const vs = new Set<number>([t.lo, t.hi]);
+        for (const c of lits) for (const d of [c - 1, c, c + 1]) if (d >= t.lo && d <= t.hi) vs.add(d);
+        return [...vs].sort((a, b) => a - b);
+      }
+    }
+  };
+}
+
+/** The semantics of a pair: a `per` component has its instance key. */
+export function semantics(pair: Pair, impl = new DslComponent(pair.component, pair.service)): Semantics {
+  // with date clocks (F5b): a trace starts at the first instant where their ranges overlap, as viz run's default
+  const clocks = pair.component.clocks?.length ? { clocks: pair.component.clocks, dateStart: 0 } : {};
+  return new Semantics(pair.service, impl, { ...(pair.component.per ? { per: pair.component.per.type } : {}), timers: pair.component.timers, entryTimers: entryTimersOf(pair.component.vars), ...clocks });
+}
+
+/** With date clocks (F5b): the runtime's clock when a trace starts, ms since 1970-01-01 UTC; 0 without them. */
+export function dateBase(clocks: { g: number; a: number; n: number; off: number; name: string }[] | undefined): number {
+  return clocks?.length ? new Clocks(clocks).from : 0;
+}
+
+/** With time: a delivery of a message with instants at the start of each window (the default), and also at its end;
+ *  with timelines (F6b), the same for the values of each window H[A..B]. */
+function windowEnds(sem: Semantics, s: State, a: Action): Action[] {
+  if (a.type !== "deliver" || a.late) return [a];
+  const i = sem.ports.findIndex((p) => p.name === a.port);
+  const m = queueOf(sem, s, i, a, "ci")[a.index ?? 0];
+  const fs = m ? sem.ports[i].contract.messages.get(m.m)!.fields : [];
+  const tf = sem.timed ? fs.filter((f) => f.type.k === "time") : [];
+  const lf = fs.filter((f) => f.type.k === "timeline");
+  const out: Action[] = [a];
+  if (tf.length) out.push({ ...a, times: tf.map((f) => (f.type as { hi: number }).hi) } as Action);
+  if (lf.length) out.push({ ...a, lines: lf.map((f) => (f.type as { win: { hi: number } }).win.hi) } as Action);
+  return out;
+}
+
+/** With time: the delays worth trying from `s`, in whole ms: to each deadline of a timer (of a map entry too, F3) or
+ *  timeout, and 1 ms past each bound of an owed timed response. */
+function delays(sem: Semantics, s: State): Action[] {
+  if (!sem.timed) return [];
+  const ds = new Set<number>();
+  s.tm!.forEach((h) => { if (h !== null) ds.add(h - s.now!); });
+  for (const x of sem.armedEntries(s)) ds.add(x.h - s.now!);
+  s.cv?.forEach((cs, i) => cs.forEach((c) => {
+    if (c.te === undefined || c.te === null) return;
+    for (const x of sem.cto[i].get(c.mv)!) ds.add(c.te + x.d - s.now!);
+  }));
+  for (const x of sem.alarms(s)) ds.add(x.h + x.b + 1 - s.now!);
+  // F5b: the next boundary of each date clock, and the boundary each timer at a date waits for
+  if (s.dk && s.dk.t[0] >= 0) {
+    s.dk.h.forEach((h) => { if (h !== null) ds.add(h - s.now!); });
+    s.dk.ta.forEach((x) => { if (x !== null) ds.add(s.dk!.h[x.c]! + (x.d - s.dk!.t[x.c] - 1) * sem.dclocks[x.c].g - s.now!); });
+  }
+  return [...ds].filter((d) => d > 0).sort((a, b) => a - b).map((ms) => ({ type: "advance", ms }));
+}
+
+/** The queue of port `i` that action `a` names in `s` (on a keyed port, its conversation's), or []. */
+function queueOf(sem: Semantics, s: State, i: number, a: Action, which: "ci" | "co"): Msg[] {
+  if (sem.kind[i] === "plain") return s[which][i];
+  const c = s.cv![i][sem.convIndex(s, i, sem.kind[i] === "inst" ? s.ik : a.key)];
+  return c ? c[which] : [];
+}
+
+/** The coverage targets of one step from `s`. */
+function targets(sem: Semantics, s: State, a: Action, ext: boolean[], r: StepResult): string[] {
+  if (r.k !== "ok" && r.k !== "violation") return [];
+  if (a.type === "advance" || a.type === "timer" || a.type === "timeout") {
+    const what = a.type === "advance" ? "time passes" : a.type === "timer" ? `timer ${a.timer} fires` : `timeout ${a.port} ${a.msg}`;
+    const sends = r.events.filter((e) => e.dir === "!").map((e) => `${e.port}!${e.msg}`);
+    return [what, ...(a.type !== "advance" ? [`${what} externals [${ext.join(",")}] sends [${sends.join(",")}]`] : []), ...transitions(sem, s, r.events),
+      ...(r.k === "violation" ? [`violation ${r.kind}${r.property ? " " + r.property : ""}`] : [])];
+  }
+  const out: string[] = [];
+  if (a.type === "deliver" && a.late) out.push(`deliver ${a.port} late`);
+  const port = a.port;
+  if (a.type === "lose" || a.type === "dup") out.push(`fault ${a.type} ${port} ${a.queue}`);
+  if (a.type === "resend") out.push(`fault resend ${port}`);
+  if (a.type === "redeliver") out.push(`broker redeliver ${port}`);
+  if (a.type === "deliver" || a.type === "env_receive") {
+    const i = sem.ports.findIndex((p) => p.name === port);
+    const m = queueOf(sem, s, i, a, a.type === "deliver" ? "ci" : "co")[a.index ?? 0];
+    if (a.index) out.push(`out of order ${a.type} ${port}`);
+    const outcome = r.k === "violation" ? "violation" : r.outcome ?? "received";
+    out.push(`${a.type} ${port} ${m.m}${m.d ? " (copy)" : ""}: ${outcome}`);
+  }
+  if (a.type === "deliver" && r.events.length) {
+    const recv = r.events[0];
+    const sends = r.events.slice(1).map((e) => `${e.port}!${e.msg}`);
+    out.push(`handler ${recv.port}?${recv.msg} externals [${ext.join(",")}] sends [${sends.join(",")}]`);
+    // the same path with each combination of the values it read: the message's fields and the variables, from
+    // the small domains, so that a decision is run on both sides of each boundary the domains hold
+    out.push(`handler ${recv.port}?${recv.msg}(${JSON.stringify(recv.values)}) variables ${JSON.stringify(s.v)} externals [${ext.join(",")}]`);
+    out.push(...transitions(sem, s, r.events));
+  }
+  if (r.k === "violation") out.push(`violation ${r.kind}${r.property ? " " + r.property : ""}`);
+  return out;
+}
+
+/** The component's protocol transitions of a step's events, in order (per conversation on a keyed port). A timeout's
+ *  message is not a transition of the protocol: it ends the walk. */
+function transitions(sem: Semantics, s: State, events: { port: string; dir: string; msg: string; key?: Value }[]): string[] {
+  const out: string[] = [];
+  const mv = new Map<string, string>();
+  const at = (j: number, k: Value | undefined): string => {
+    if (sem.kind[j] === "plain") return s.mv[j];
+    const c = s.cv![j][sem.convIndex(s, j, sem.kind[j] === "inst" ? s.ik : k)];
+    return c && c.o === 1 ? c.mv : sem.ports[j].contract.initial;
+  };
+  for (const e of events) {
+    if (e.dir === "~") continue;
+    const j = sem.ports.findIndex((p) => p.name === e.port);
+    const p = sem.ports[j];
+    const slot = `${j}|${JSON.stringify(e.key ?? null)}`;
+    const from = mv.get(slot) ?? at(j, e.key);
+    const dir = e.dir === "?" ? Semantics.peerSendDir(p) : Semantics.peerRecvDir(p);
+    const to = p.contract.trans.get(from)!.get(dir + e.msg);
+    if (!to) break;
+    out.push(`transition ${e.port}: ${from} ${dir}${e.msg} -> ${to}`);
+    mv.set(slot, to);
+  }
+  return out;
+}
+
+/** Every protocol transition of the service, on the component's side: what full coverage means. */
+export function allTransitions(service: RService): string[] {
+  return service.ports.flatMap((p) => [...p.contract.trans].flatMap(([from, m]) =>
+    [...m].map(([dm, to]) => `transition ${p.name}: ${from} ${dm} -> ${to}`)));
+}
+
+/** Breadth-first search over the step function; the shortest trace to each target. */
+export function traces(pair: Pair, maxStates = 20_000): { traces: Trace[]; states: number; complete: boolean } {
+  // without `fork`, the `for each` monitors watch no key: the runtime does not monitor `for each` properties
+  const sem = semantics(pair);
+  const values = domains(pair);
+  const start = sem.initial();
+  if (start.k !== "ok") return { traces: [], states: 0, complete: true };
+  const key = (s: State) => JSON.stringify(s);
+  const parent = new Map<string, { from: string; step: TraceStep } | null>([[key(start.state), null]]);
+  const path = (k: string): TraceStep[] => {
+    const out: TraceStep[] = [];
+    for (let e = parent.get(k); e; e = parent.get(e.from)) out.push(e.step);
+    return out.reverse();
+  };
+  const found = new Map<string, Trace>();
+  const hit = (t: string, steps: () => TraceStep[]) => { if (!found.has(t)) found.set(t, { target: t, steps: steps() }); };
+  let level: State[] = [start.state];
+  let complete = true;
+  while (level.length) {
+    const next: State[] = [];
+    for (const s of level) {
+      const ks = key(s);
+      const c = sem.checkState(s);
+      if (c) { hit(`state ${c.kind}`, () => path(ks)); continue; }
+      for (const a of [...sem.enabled(s, values).flatMap((a) => windowEnds(sem, s, a)), ...delays(sem, s)]) {
+        const stack: boolean[][] = [[]];
+        while (stack.length) {
+          const ext = stack.pop()!;
+          let r: StepResult;
+          try { r = sem.step(s, a, ext); } catch (e) { if (a.type === "advance") continue; throw e; } // past a deadline
+          if (r.k === "need_external") { stack.push([...ext, true], [...ext, false]); continue; }
+          if (r.k === "need_watch" || r.k === "disabled") continue;
+          const step: TraceStep = { act: a, externals: ext };
+          for (const t of targets(sem, s, a, ext, r)) hit(t, () => [...path(ks), step]);
+          if (r.k !== "ok") continue;
+          const kn = key(r.state);
+          if (parent.has(kn)) continue;
+          if (parent.size >= maxStates) { complete = false; continue; }
+          parent.set(kn, { from: ks, step });
+          next.push(r.state);
+        }
+      }
+    }
+    level = next;
+  }
+  return { traces: [...found.values()], states: parent.size, complete };
+}
+
+/** Writes the generated module of a pair under `dir` and imports it. */
+export async function loadGenerated(pair: Pair, dir: string, name: string): Promise<Generated> {
+  const runtime = pathToFileURL(path.join(REPO_ROOT, "packages", "vizlang", "src", "runtime", "index.ts")).href;
+  const code = generateTs(pair.service, pair.component, { runtime, sources: { service: pair.serviceSrc, component: pair.componentSrc } });
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `${name.replace(/[^\w.-]+/g, "_")}.ts`);
+  fs.writeFileSync(file, code);
+  const mod = (await import(pathToFileURL(file).href)) as { generated: Generated };
+  return mod.generated;
+}
+
+/** What one action did, as both sides report it. */
+export interface Observed { events: string[]; variables: unknown; protocol: unknown; in_flight: number[]; violation?: string }
+
+/** A network the harness controls, between the runtime and its peers. */
+export interface Transport {
+  /** delivers a message to the runtime, whose external predicates answer `externals` in order, and returns what
+   *  the runtime reports. `key`: the conversation's key on a keyed port, the exchange id on a requires port with
+   *  `key exchange`. */
+  deliver(port: string, msg: string, values: Value[], id: string, externals: boolean[], key?: Value): Promise<{ outcome: string; events: string[]; violation?: string }>;
+  /** the peer took the message, or the network lost it: either way the runtime settles it */
+  settle(port: string, id: string, how: "taken" | "lost"): Promise<void>;
+  /** the runtime's state for the comparison */
+  snapshot(): Promise<{ variables: unknown; protocol: unknown; in_flight: Record<string, string[]>; now?: number; timers?: Record<string, number> }>;
+  /** the messages the runtime sent since the last call, in order */
+  drain(): Promise<Outbound[]>;
+  /** with time: the runtime's clock moves on by `ms`; returns the timed responses owed beyond their bound */
+  advance(ms: number): Promise<{ late: string[] }>;
+  /** fires a timer, or a contract timeout, with the generation the runtime scheduled */
+  fire(timer: string, externals: boolean[], key?: Value): Promise<{ outcome: string; events: string[]; violation?: string }>;
+  timeout(port: string, msg: string, externals: boolean[], key?: Value): Promise<{ outcome: string; events: string[]; violation?: string }>;
+  /** the runtime's clock when the trace started */
+  base(): number;
+  /** with timelines (F6b): the counter of `line` moves by `delta`; the runtime reads it at its next step */
+  move(line: string, delta: number): Promise<void>;
+}
+
+/** The host's side of time for a runtime: a virtual clock and the generations it was asked to schedule. */
+export class VirtualTime {
+  now = 0;
+  gens = new Map<string, number>();
+  /** F6b: the counter of each timeline, from 0 as in viz run */
+  line = new Map<string, number>();
+  /** the runtime's counters, reading `line` */
+  counters(g: Generated) { return Object.fromEntries((g.component.lines ?? []).map((l) => [l.name, () => this.line.get(l.name) ?? 0])); }
+  readonly options = {
+    clock: () => this.now,
+    schedule: (t: Scheduled) => { this.gens.set("timer" in t ? `${t.entity}|${t.timer}${t.key !== undefined ? `|${JSON.stringify(t.key)}` : ""}` : `${t.entity}|${t.port}|${JSON.stringify(t.key ?? null)}|${t.msg}`, t.generation); },
+  };
+  /** the generation of a timer; the timer of a map entry (F3) with the entry's key */
+  timerGen(entity: string, timer: string, key?: Value) { return this.gens.get(`${entity}|${timer}${key !== undefined ? `|${JSON.stringify(key)}` : ""}`) ?? -1; }
+  timeoutGen(entity: string, port: string, msg: string, key?: Value) { return this.gens.get(`${entity}|${port}|${JSON.stringify(key ?? null)}|${msg}`) ?? -1; }
+}
+
+/** External predicates that answer from a list the harness fills before each delivery. A call with no answer left
+ *  is a difference between the runtime and the trace. A `pure` one (F7) answers a call with arguments it has answered
+ *  before (in this trace: `known`, cleared by `reset`) with the same result, without taking an answer: the runtime's
+ *  purity check (`checkPure`) repeats each call, and the runtime may ask again for a value the model's memo still
+ *  keeps (the model's state holds the messages in flight towards the runtime; the instance does not yet). */
+export function scriptedExternals(service: RService): { answers: boolean[]; externals: Record<string, (...a: Value[]) => boolean>; reset(): void } {
+  const answers: boolean[] = [];
+  const externals: Record<string, (...a: Value[]) => boolean> = {};
+  const known = new Map<string, boolean>();
+  const pure = new Set(service.pure ?? []);
+  for (const name of service.externals.keys()) {
+    externals[name] = (...a: Value[]) => {
+      const key = JSON.stringify([name, a]);
+      if (pure.has(name) && known.has(key)) return known.get(key)!;
+      if (!answers.length) throw new Error(`the runtime called '${name}' more often than the trace`);
+      const v = answers.shift()!;
+      if (pure.has(name)) known.set(key, v);
+      return v;
+    };
+  }
+  return { answers, externals, reset: () => known.clear() };
+}
+
+/** The runtime in this process, without a network. `R` is the runtime's class: the sources by default, or the
+ *  built package's. */
+/** The opaque values the harness holds on the network, which the model's `new` avoids; compare sets them. */
+export const network: { values: Value[] } = { values: [] };
+
+/** The options that make the runtime comparable with `viz run`: `new` by the model's rule (avoiding the values on
+ *  the network too), and the instance key of a `per` component the model's, #1. */
+export const MODEL_OPTIONS = { fresh: { avoid: () => network.values }, instanceKey: () => "#1", checkPure: true };
+
+/** An event as viz run names it. */
+export const eventName = (e: { port: string; dir: string; msg: string; key?: Value }) => `${e.port}${e.key !== undefined && e.key !== null ? `[${e.key}]` : ""}${e.dir}${e.msg}`;
+
+/** What the harness compares of a delivery, a firing or a timeout. */
+export const observed = (d: Delivery) => ({ outcome: d.outcome, events: d.events.map(eventName), ...(d.violation ? { violation: `${d.violation.kind}${d.violation.property ? " " + d.violation.property : ""}` } : {}) });
+
+export function inProcess(generated: Generated, service: RService, entity: string, R: typeof Runtime = Runtime): Transport {
+  const out: Outbound[] = [];
+  const ext = scriptedExternals(service);
+  const vt = new VirtualTime();
+  vt.now = dateBase(generated.component.clocks);
+  const rt = new R(generated, { externals: ext.externals, output: (o) => { out.push(o); }, ...MODEL_OPTIONS, ...vt.options, counters: vt.counters(generated) });
+  const scripted = (externals: boolean[], f: () => Delivery) => {
+    ext.answers.splice(0, ext.answers.length, ...externals);
+    const d = f();
+    if (ext.answers.length) throw new Error(`the runtime made fewer external calls than the trace`);
+    return observed(d);
+  };
+  return {
+    async advance(ms) { vt.now += ms; return { late: rt.tick(entity).late }; },
+    async fire(timer, externals, key) { return scripted(externals, () => rt.fire(entity, timer, vt.timerGen(entity, timer, key), key)); },
+    async timeout(port, msg, externals, key) { return scripted(externals, () => rt.timeout(entity, port, msg, vt.timeoutGen(entity, port, msg, key), key)); },
+    base: () => dateBase(generated.component.clocks),
+    async move(line, delta) { vt.line.set(line, (vt.line.get(line) ?? 0) + delta); },
+    async deliver(port, msg, values, id, externals, key) {
+      ext.answers.splice(0, ext.answers.length, ...externals);
+      const d = rt.receive(entity, port, msg, values, { id, ...(typeof key === "string" ? { key } : {}) });
+      if (ext.answers.length) throw new Error(`the runtime made fewer external calls than the trace`);
+      return { outcome: d.outcome, events: d.events.map(eventName), ...(d.violation ? { violation: `${d.violation.kind}${d.violation.property ? " " + d.violation.property : ""}` } : {}) };
+    },
+    async settle(port, id) { rt.settle(entity, port, id); },
+    async snapshot() { return rt.snapshot(entity); },
+    async drain() { return out.splice(0); },
+  };
+}
+
+interface Flying { m: string; a: Value[]; id: string; d?: 1; key?: Value }
+
+/** A message as viz run shows it in `in_flight` (an instant in flight has no value yet: it is chosen at arrival). */
+const show = (port: RService["ports"][number], f: Flying) => {
+  const fs = port.contract.messages.get(f.m)!.fields;
+  return fs.length ? `${f.m}(${fs.map((x, i) => `${x.name}=${x.type.k === "time" ? "?" : JSON.stringify(shownValue(x.type, f.a[i]))}`).join(", ")})` : f.m;
+};
+/** An object with its keys sorted, to compare two maps whatever their order. */
+const sorted = (o: Record<string, unknown>) => JSON.stringify(Object.fromEntries(Object.entries(o).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))));
+
+/** Runs a trace against the runtime through `net`, and against `viz run`; returns the first difference, or null. */
+export async function compare(pair: Pair, trace: Trace, net: Transport): Promise<string | null> {
+  const ports = pair.service.ports;
+  const impl = new DslComponent(pair.component, pair.service);
+  const sem = semantics(pair, impl);
+  // the trace as viz run reads it: a date as a string (F5b)
+  const written = (a: Action): Action => (a.type === "env_send"
+    ? { ...a, values: datesOf(pair.service.portByName.get(a.port)!.contract.messages.get(a.msg)!.fields, a.values, "out") as Value[] }
+    : a);
+  const ir = run(pair.service, impl, { trace: trace.steps.map((s) => ({ act: written(s.act), externals: s.externals.map((result) => ({ result })) })) });
+  if (ir.result === "error") return `viz run refused the trace: ${ir.message}`;
+  const steps = ir.steps;
+  // what the harness holds in flight, per port and conversation (see `slot`): to the component, and from it
+  const toComp = new Map<string, Flying[]>(), fromComp = new Map<string, Flying[]>();
+  const last = new Map<string, Flying>();
+  // F9: the message last delivered on each slot, which the broker may deliver again (redeliver)
+  const delivered = new Map<string, Flying>();
+  // F9: a dead letter ends its conversation on the component's side: its copies in flight to the component go, as in
+  // the step function (the originals stay)
+  const deadLetters = (got: { events: string[] }) => {
+    for (const e of got.events) {
+      const m = /^(\w+)(?:\[(.*)\])?~DeadLetter$/.exec(e);
+      if (!m) continue;
+      const j = ports.findIndex((p) => p.name === m[1]);
+      const ds = slot(j, m[2]);
+      delivered.delete(ds);
+      const qu = toComp.get(ds);
+      if (qu) toComp.set(ds, qu.filter((x) => !x.d));
+    }
+  };
+  const q = (m: Map<string, Flying[]>, k: string) => { if (!m.has(k)) m.set(k, []); return m.get(k)!; };
+  /** the conversation of a keyed port by its key; every other port has one queue each way */
+  const slot = (i: number, key: Value | undefined) => (sem.kind[i] === "keyed" ? `${i}|${JSON.stringify(key)}` : `${i}|`);
+  const label = (k: string) => {
+    const [i, key] = [Number(k.slice(0, k.indexOf("|"))), k.slice(k.indexOf("|") + 1)];
+    return sem.kind[i] === "keyed" ? `${ports[i].name}[${JSON.parse(key)}]` : ports[i].name;
+  };
+  /** the exchange id of the open conversation of a requires port with `key exchange`, from the runtime's messages */
+  const exch = ports.map((): Value | undefined => undefined);
+  let ids = 0;
+  const take = async () => {
+    for (const o of await net.drain()) {
+      const i = ports.findIndex((p) => p.name === o.port);
+      if (sem.kind[i] === "exchange" && !ports[i].provided) exch[i] = o.key;
+      // a date comes off the wire as the model's unit index (F5b)
+      const a = datesOf(ports[i].contract.messages.get(o.msg)!.fields, o.values, "in") as Value[];
+      q(fromComp, slot(i, o.key)).push({ m: o.msg, a, id: o.id, ...(o.key !== undefined ? { key: o.key } : {}) });
+    }
+  };
+  // with time: the runtime's instants, from the start of the trace, as viz run shows them
+  const base = net.base();
+  let clock = base;
+  const at = (t: number) => `@${t - base}ms`;
+  const timeVars = new Set(pair.component.vars.filter((v) => v.type.k === "time").map((v) => v.name));
+  const varTypes = new Map(pair.component.vars.map((v) => [v.name, v.type]));
+  const entryTimes = new Map(pair.component.vars.flatMap((v) => v.type.k === "map"
+    ? [[v.name, [...v.type.fields.filter((f) => f.type.k === "time").map((f) => f.name), ...(v.type.timers ?? [])]] as const] : []));
+  // F6b: the counters, as viz run moves them from 0
+  const counter = new Map<string, number>();
+  for (let k = 0; k < trace.steps.length; k++) {
+    const { act } = trace.steps[k];
+    const i = act.port !== undefined ? ports.findIndex((p) => p.name === act.port) : -1;
+    const sl = slot(i, act.key);
+    const want = steps[k + 1];
+    let got: { outcome?: string; events: string[]; violation?: string } = { events: [] };
+    switch (act.type) {
+      case "advance": {
+        clock += act.ms;
+        const r = await net.advance(act.ms);
+        if (r.late.length) got = { events: [], violation: `property ${r.late[0]}` };
+        break;
+      }
+      case "timer": got = await net.fire(act.timer, trace.steps[k].externals, act.key); await take(); deadLetters(got); break;
+      case "move": counter.set(act.line, (counter.get(act.line) ?? 0) + act.delta); await net.move(act.line, act.delta); break;
+      case "timeout": {
+        // the conversation closes on the component's side: what is in flight on it is discarded
+        toComp.delete(sl);
+        fromComp.delete(sl);
+        got = await net.timeout(act.port, act.msg, trace.steps[k].externals, sem.kind[i] === "keyed" ? act.key : undefined);
+        await take();
+        deadLetters(got);
+        break;
+      }
+      case "env_send": {
+        const f: Flying = { m: act.msg, a: act.values, id: `peer:${++ids}`, ...(sem.kind[i] === "exchange" && !ports[i].provided && exch[i] !== undefined ? { key: exch[i] } : {}) };
+        q(toComp, sl).push(f);
+        if (ports[i].provided) last.set(sl, f);
+        break;
+      }
+      case "deliver": {
+        const f = q(toComp, sl).splice(act.index ?? 0, 1)[0];
+        // the values on the network once the message is taken off it: the step function's state holds them
+        network.values = [...toComp.values(), ...fromComp.values()].flat().concat([...last.values()])
+          .flatMap((x) => [...x.a, ...(x.key !== undefined ? [x.key] : [])]).filter((v) => typeof v === "string" && v.startsWith("#"));
+        const key = sem.kind[i] === "keyed" ? act.key : f.key;
+        // an instant arrives as the runtime's clock: at the offset the trace chose, or outside its window
+        const fields = ports[i].contract.messages.get(f.m)!.fields;
+        let t = 0, l = 0;
+        const values = fields.map((x, j) => {
+          // a timeline value arrives as the counter plus the offset the trace chose (F6b)
+          if (x.type.k === "timeline") return (counter.get(x.type.name) ?? 0) + (act.lines?.[l++] ?? x.type.win!.lo);
+          if (x.type.k !== "time") return f.a[j];
+          const off = act.late ? x.type.hi! + 1 : act.times?.[t] ?? x.type.lo!;
+          t++;
+          return clock + off;
+        });
+        got = await net.deliver(act.port, f.m, datesOf(fields, values, "out") as Value[], f.id, trace.steps[k].externals, key);
+        await take();
+        // the broker keeps a message for redelivery once the component took it (not a rejected one)
+        if (got.outcome === "received") delivered.set(sl, f);
+        deadLetters(got);
+        break;
+      }
+      case "env_receive": {
+        const f = q(fromComp, sl).splice(act.index ?? 0, 1)[0];
+        if (!f) return `step ${k + 1} (${JSON.stringify(act)}): nothing from the component on that slot; held: ${JSON.stringify([...fromComp])}`;
+        if (!f.d) await net.settle(act.port, f.id, "taken");
+        break;
+      }
+      case "lose": {
+        const qu = act.queue === "to_component" ? q(toComp, sl) : q(fromComp, sl);
+        const [f] = qu.splice(act.index, 1);
+        if (act.queue === "from_component" && !f.d) await net.settle(act.port, f.id, "lost");
+        break;
+      }
+      case "dup": {
+        const qu = act.queue === "to_component" ? q(toComp, sl) : q(fromComp, sl);
+        qu.push({ ...qu[act.index], d: 1 });
+        break;
+      }
+      case "resend": q(toComp, sl).push({ ...last.get(sl)!, d: 1 }); break;
+      case "redeliver": q(toComp, sl).push({ ...delivered.get(sl)!, d: 1 }); break;
+    }
+    if (!want) return `step ${k + 1}: viz run stopped before it (${ir.result})`;
+    const isLast = k === trace.steps.length - 1;
+    if (isLast && ir.result === "violation" && got.violation === undefined && (ir.kind === "obligation" || ir.kind === "deadlock")) {
+      // a check on the state after the last step: the runtime does not check it; compare the step itself below
+    } else if (isLast && ir.result === "violation") {
+      const w = `${ir.kind}${ir.property ? " " + ir.property : ""}`;
+      if (got.violation !== w) return `step ${k + 1} (${JSON.stringify(act)}): viz run gives the violation ${w}, the runtime ${got.violation ?? "none"}`;
+      return null; // a refused step: the runtime keeps its state, the interpreter shows the partial one
+    } else if (got.violation) {
+      return `step ${k + 1} (${JSON.stringify(act)}): the runtime reports ${got.violation}, viz run does not`;
+    }
+    if (act.type === "deliver") {
+      // what happened to the message, as viz run words it
+      const a = want.action;
+      const w = a.startsWith("runtime discards") ? "discarded" : a.startsWith("runtime rejects") ? "rejected"
+        : a.startsWith("runtime refuses") ? "refused" : a.startsWith("runtime answers the copy") ? "replayed" : "received";
+      if (got.outcome !== w) return `step ${k + 1} (${JSON.stringify(act)}): the runtime says ${got.outcome}, viz run ${w} (${a})`;
+    }
+    const wantEvents = want.events ?? [];
+    if (JSON.stringify(got.events) !== JSON.stringify(wantEvents)) return `step ${k + 1} (${JSON.stringify(act)}): events ${JSON.stringify(got.events)}, viz run ${JSON.stringify(wantEvents)}`;
+    const snap = await net.snapshot();
+    // a date (F5b), in a variable, a map or a set, as viz run shows it; then the instants
+    const vars = Object.fromEntries(Object.entries(snap.variables as Record<string, Value>).map(([n, v0]) => [n, varTypes.has(n) ? shownValue(varTypes.get(n)!, v0) as Value : v0] as const).map(([n, v]) => [n, timeVars.has(n) && v !== null ? at(v as number)
+      // the instants and timers of map entries (F3), as viz run shows them
+      : entryTimes.has(n) ? (v as unknown as [Value, Record<string, Value>][]).map(([k, rec]) => [k, Object.fromEntries(Object.entries(rec).map(([f, x]) => [f, entryTimes.get(n)!.includes(f) && typeof x === "number" ? at(x) : x]))])
+      : v]));
+    if (JSON.stringify(vars) !== JSON.stringify(want.variables)) return `step ${k + 1}: variables ${JSON.stringify(vars)}, viz run ${JSON.stringify(want.variables)}`;
+    if (want.now !== undefined && at(snap.now!) !== want.now) return `step ${k + 1}: the runtime's now is ${at(snap.now!)}, viz run's ${want.now}`;
+    const timers = snap.timers ? Object.fromEntries(Object.entries(snap.timers).map(([n, t]) => [n, at(t)])) : undefined;
+    // a timer at a date (F5b): viz run shows the date it waits for, the runtime the first instant of that unit
+    const clocks = pair.component.clocks ?? [];
+    const unitAt = (v: string): string => {
+      if (!v.startsWith("at @")) return v;
+      for (const c of clocks) {
+        const u = parseUnit(v.slice(3), c, "");
+        if (typeof u === "number" && `@${format(u, c)}` === v.slice(3)) return at(absStart(c) + u * c.g);
+      }
+      return v;
+    };
+    if (want.timers) want.timers = Object.fromEntries(Object.entries(want.timers).map(([n, v]) => [n, unitAt(v)]));
+    if (JSON.stringify(timers ?? {}) !== JSON.stringify(want.timers ?? {})) return `step ${k + 1}: timers ${JSON.stringify(timers ?? {})}, viz run ${JSON.stringify(want.timers ?? {})}`;
+    if (sorted(snap.protocol as Record<string, unknown>) !== sorted(want.protocol)) return `step ${k + 1}: protocol ${JSON.stringify(snap.protocol)}, viz run ${JSON.stringify(want.protocol)}`;
+    // in flight from the component: the runtime holds the messages that are not copies, in the harness's order
+    const mine: Record<string, string[]> = {};
+    for (const [sk, fl] of fromComp) { const ids = fl.filter((x) => !x.d).map((x) => x.id); if (ids.length) mine[label(sk)] = ids; }
+    const theirs: Record<string, string[]> = {};
+    for (const [lb, ids] of Object.entries(snap.in_flight)) if (ids.length) theirs[lb] = ids;
+    if (sorted(mine) !== sorted(theirs)) return `step ${k + 1}: in flight the runtime holds ${JSON.stringify(snap.in_flight)}, the network ${JSON.stringify(mine)}`;
+    // the messages themselves, with their values, as viz run shows them
+    const shown: Record<string, string[]> = {};
+    for (const [lab, m] of [["from the component", fromComp], ["to the component", toComp]] as const) {
+      for (const [sk, fl] of m) if (fl.length) shown[`${lab} on '${label(sk)}'`] = fl.map((x) => show(ports[Number(sk.slice(0, sk.indexOf("|")))], x));
+    }
+    if (sorted(shown) !== sorted(want.in_flight ?? {})) return `step ${k + 1}: in flight ${JSON.stringify(shown)}, viz run ${JSON.stringify(want.in_flight ?? {})}`;
+  }
+  return null;
+}

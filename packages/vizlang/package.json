@@ -1,0 +1,57 @@
+{
+  "name": "vizlang",
+  "version": "0.1.0",
+  "description": "VIZ: a contract and verification language for agent-written components. Checker and the `viz` CLI.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "viz": "dist/cli.js"
+  },
+  "exports": {
+    "./runtime": {
+      "types": "./dist/runtime/index.d.ts",
+      "default": "./dist/runtime/index.js"
+    },
+    "./runtime/http": {
+      "types": "./dist/runtime/http.d.ts",
+      "default": "./dist/runtime/http.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "std",
+    "LICENSE",
+    "README.md",
+    "NOTICE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/VIZlang/viz.git",
+    "directory": "packages/vizlang"
+  },
+  "bugs": {
+    "url": "https://github.com/VIZlang/viz/issues"
+  },
+  "homepage": "https://github.com/VIZlang/viz#readme",
+  "keywords": [
+    "verification",
+    "model-checking",
+    "contracts",
+    "protocols",
+    "language",
+    "agents"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node -e \"require('fs').chmodSync('dist/cli.js', 0o755)\"",
+    "test": "tsx test/selftest.ts && tsx test/keyed.ts && tsx test/faults.ts && tsx test/time.ts && tsx test/collections.ts && tsx test/entry-time.ts && tsx test/arith.ts && tsx test/always.ts && tsx test/dates.ts && tsx test/date-clock.ts && tsx test/ordered.ts && tsx test/timeline.ts && tsx test/timeline-zones.ts && tsx test/externals.ts && tsx test/brokers.ts && tsx test/e4.ts && tsx test/cli.ts && tsx test/differential/run.ts --count 300 && tsx test/differential/run-keyed.ts --count 60 && tsx test/differential/run-faults.ts --count 40 && tsx test/differential/run-timed.ts --count 1000 && tsx test/differential/run-collections.ts --count 40 && tsx test/differential/run-timed.ts --entries --count 300 && tsx test/differential/run-e4.ts --count 1000"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.43",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3"
+  }
+}

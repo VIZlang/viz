@@ -1,0 +1,19 @@
+// The component fails only when a third distinct value arrives. An exact checker must find it.
+type T = opaque
+contract C {
+  message Req(t: T)
+  message Ok
+  message Error
+  queue 1
+  protocol {
+    initial Idle
+    Idle ? Req -> Busy
+    Busy ! Ok -> Idle
+    Busy ! Error -> Idle
+  }
+}
+service S {
+  provides cli: C
+  property no_error: never cli!Error
+  goal ok: reach cli!Ok
+}
