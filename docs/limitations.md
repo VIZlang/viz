@@ -92,8 +92,13 @@ suggests. The language reference is [spec.md](spec.md).
   state allows it. A proof that relies on `dedup` holds in the runtime only for copies that arrive within
   that window.
   - The runtime recognizes a copy by its message id (`receive`'s `id` option, or the `Message-Id` header over
-    HTTP). The sender must give the original and every copy the same id; a message without an id gets no
-    `dedup` record and finds none, so a repeated delivery of it runs the handler again.
+    HTTP). The sender must give the original and every copy the same id, and each distinct message an id of
+    its own: a new message that reuses a handled id is answered with the earlier replies, and its handler
+    does not run. A message without an id gets no `dedup` record and finds none, so a repeated delivery of it
+    runs the handler again.
+  - The runtime keeps its instances, their state and their `dedup` records in memory: a restart loses them
+    (a durable runtime is planned after 0.1). A copy that arrives after a restart finds no record and runs
+    its handler again if its protocol state allows it, however few messages came between.
   - A client cannot resend its last message once its conversation has closed and nothing of it is in
     flight; a copy already on the network may still arrive and opens a new conversation (or is answered
     from a `dedup` record).

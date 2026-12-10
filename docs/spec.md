@@ -331,8 +331,10 @@ service Orders {
   discarded copies add none): a copy delayed past 64 newer records on the port finds no record, and if its
   protocol state allows it, it runs the handler again, like a new message. The runtime recognizes a copy by
   its message id (the `id` option of `receive`; the `Message-Id` header in the HTTP adapter): the sender
-  gives the original and each copy the same id, and a message without one is neither recorded nor
-  recognized (see [limitations](limitations.md)).
+  gives the original and each copy the same id, and every distinct message an id of its own (a new message
+  with an id already handled is answered as a copy, with the earlier replies, and its handler does not run).
+  A message without an id is neither recorded nor recognized. The records live in the runtime's memory and
+  do not survive a restart (see [limitations](limitations.md)).
 - **`for each k:`** before a property makes one copy of it per key value: `port[k]` events count only for
   that key, events written without a key count for every key. The key's type is that of the ports written
   `port[k]`. In a `per` component, `for each` over the instance key is not allowed (properties are already
