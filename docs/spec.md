@@ -323,18 +323,22 @@ service Orders {
   (it is always different); assign it first. In the checker, `new` is the smallest `#n` that appears
   nowhere in the state (variables, monitors, keys, messages in flight, records). The runtime uses
   `#` and a random UUID.
-- **`dedup`** on a `provides` port: the runtime records, for each message received on it, the replies its
-  handler sent on that port and conversation. A copy of the message (by message id) does not run the
-  handler; the recorded replies are sent again (outcome `replayed`). In the checker and `viz run`, a record
-  lasts while a copy of its message can still arrive, also after its conversation closed. The runtime keeps
-  only the last 64 records per port, one for each message its handler handled (replayed, rejected and
-  discarded copies add none): a copy delayed past 64 newer records on the port finds no record, and if its
-  protocol state allows it, it runs the handler again, like a new message. The runtime recognizes a copy by
-  its message id (the `id` option of `receive`; the `Message-Id` header in the HTTP adapter): the sender
-  gives the original and each copy the same id, and every distinct message an id of its own (a new message
-  with an id already handled is answered as a copy, with the earlier replies, and its handler does not run).
-  A message without an id is neither recorded nor recognized. The records live in the runtime's memory and
-  do not survive a restart (see [limitations](limitations.md)).
+- **`dedup`** on a `provides` port: the runtime records, for each message its handler handles on that port, the
+  replies the handler sent on that port and conversation. A copy of a handled message does not run the handler: the
+  recorded replies are sent again (outcome `replayed`).
+  - **Which message is a copy.** In the checker and `viz run`, a copy is the network's or the client's (rules 7 and
+    8), and its record lasts while a copy of its message can still arrive, also after its conversation closed. In
+    the runtime, a message is a copy when it carries the message id of one received earlier on the same port of the
+    same instance (the `id` option of `receive`; the `Message-Id` header in the HTTP adapter). It is replayed when a
+    record exists for the same port, conversation and id; otherwise it is delivered like any message (rule 3), and
+    runs the handler if its protocol state allows it.
+  - **The runtime's records.** One per message the handler handled (replayed, rejected and discarded messages add
+    none), at most 64 per port, kept in memory. A copy delayed past 64 newer records on its port, a copy in another
+    conversation than its original, and a copy that arrives after the runtime restarted find no record.
+  - **The sender's part.** The original and every copy carry the same id and the same conversation key, and each
+    distinct message an id of its own: a new message whose id and conversation match a record is answered with the
+    earlier replies, and its handler does not run. A message without an id is neither recorded nor recognized.
+  See [limitations](limitations.md).
 - **`for each k:`** before a property makes one copy of it per key value: `port[k]` events count only for
   that key, events written without a key count for every key. The key's type is that of the ports written
   `port[k]`. In a `per` component, `for each` over the instance key is not allowed (properties are already
