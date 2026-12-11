@@ -20,9 +20,11 @@ suggests. The language reference is [spec.md](spec.md).
   being checked before A re-arms.
 - **Alternatives that bind values** must bind the same names, with the same types, in every alternative;
   fields of different types cannot be joined.
-- **No properties across instances.** In a `per` component, every property is about one instance; the cutoff
-  theorem makes it hold for any number of instances. A rule over all instances together, such as a limit on the
-  leases of all orders, cannot be written: keep the entities in a map of one component instead.
+- **No properties across instances.** In a `per` component, every property is about one instance, and the cutoff
+  theorem carries the verdict for one instance to any number of them: a property proved for one instance holds for
+  every instance, however many there are. A rule over all instances together, such as a limit on the leases of all
+  orders, cannot be written. The way around it is a map in one component, whose `max N` then bounds the entities it
+  holds: one more is `capacity_exceeded`.
 - **Requests and responses are not paired.** No property ties a provider's response to the specific
   request it answers.
 
