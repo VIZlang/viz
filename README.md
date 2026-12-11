@@ -182,8 +182,8 @@ npm install -g vizlang
 viz check service.viz component.viz
 ```
 
-The examples are in this repository's [examples](examples) folder; the
-[getting started guide](docs/guide/getting-started.md) writes a service and a component from scratch.
+The examples are in this repository's [examples](examples) folder, and the
+[getting started guide](docs/guide/getting-started.md) walks through one of them.
 
 Or with Docker (linux/amd64 and linux/arm64), in the directory of your `.viz` files:
 
