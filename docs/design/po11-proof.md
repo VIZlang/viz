@@ -57,11 +57,16 @@ object). With an empty list the exception leaves unchanged, as in 0.1. A call of
 hook then does, including throwing. `onBreach` is optional: without it, the theorem holds for the attempt's own
 report alone, and with it, for both, which carry the same list.
 
-**The HTTP adapter's own timers.** The adapter calls `fire` and `timeout` itself, so their reports go to the
-adapter, not to the host. The adapter passes them on: a non-empty `breach` of a `Delivery`, and a `StepError` from
-the call, go to the runtime's `onBreach` when the host set it (the runtime already called it), and otherwise to the
-adapter's `onError`, or to standard error when that is not set either, as the adapter does with the errors of its
-timers today. For a timer the adapter fires, "the attempt's own report" is this channel.
+**The HTTP adapter.** It reaches the runtime in two ways, and passes every report on:
+- *A message* (`receive`, for a request). A `Delivery`'s `breach` is in the response body, as in 0.1. When
+  `receive` throws a `StepError`, the response is the one its `cause` gets today (status 400 for a `BadMessage`,
+  500 with `"outcome": "error"` otherwise), plus a `breach` field with the list, the same field as a `Delivery`'s.
+  (A `BadMessage` is thrown before any monitor runs, so it never comes with a list; the rule covers it anyway.)
+- *Its own timers* (`fire` and `timeout`, which the adapter calls itself). A non-empty `breach` of a `Delivery`,
+  and the list of a `StepError`, go to the runtime's `onBreach` when the host set it (the runtime already called
+  it), and otherwise to the adapter's `onError`, or to standard error when that is not set either. Independently,
+  a timer that throws has its error (the `StepError`'s `cause`) passed to `onError`, or to standard error, as
+  today, whether or not `onBreach` is set: the breach report never replaces the error report.
 
 **PO11.** In every run of the runtime (any sequence of entry-point calls, including calls made from inside a hook,
 and calls that end with an exception), every occurrence a monitor observes is reported exactly once.
@@ -157,6 +162,9 @@ PO11's test obligation is a test per breach kind and per path:
 - Without `onBreach`: each occurrence appears once across the attempts' own reports, also when the attempt throws a
   primitive or a frozen object (the `StepError` carries it), and for a timer the adapter fires (`onError`, or
   standard error).
+- The HTTP adapter: a request whose `receive` throws a `StepError` gets the status its `cause` gets today and the
+  same `breach` field as a `Delivery`'s response; a timer that finds a breach and then throws reports the breach
+  (to `onBreach` when set) and, in every case, its error to `onError` or standard error.
 - A purity mismatch, then a retry that mismatches again: two occurrences, each reported once.
 - A hook that calls the runtime again, and a hook that throws: each occurrence is still reported once.
 - A new arming of the same deadline, and a new episode outside the ranges, are reported again (new occurrences).
