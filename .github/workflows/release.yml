@@ -206,8 +206,9 @@ jobs:
       - id: meta
         uses: docker/metadata-action@v6
         with:
-          # Labels (org.opencontainers.image.revision) from the checked-out commit, the npm release's, not the run's.
-          context: git
+          # The checkout is detached at the npm release's commit, from which `context: git` cannot infer a ref; the
+          # run's context names the ref, and the revision label is set below to the npm release's commit, not the run's.
+          context: workflow
           # `latest` only from the raw entry below, which follows npm's dist-tag (auto would add it to any stable version)
           flavor: latest=false
           images: ${{ env.IMAGE }}
@@ -215,6 +216,9 @@ jobs:
             type=semver,pattern={{version}},value=${{ inputs.version }}
             type=semver,pattern={{major}}.{{minor}},value=${{ inputs.version }}
             type=raw,value=latest,enable=${{ steps.npm.outputs.latest == 'true' }}
+          labels: |
+            org.opencontainers.image.revision=${{ steps.npm.outputs.sha }}
+            org.opencontainers.image.version=${{ inputs.version }}
       - id: push
         uses: docker/build-push-action@v7
         with:
@@ -227,6 +231,10 @@ jobs:
       - name: Smoke-test the pushed image
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
+          SHA: ${{ steps.npm.outputs.sha }}
         run: |
           scripts/smoke-image.sh "$IMAGE@$DIGEST" "$VERSION" linux/amd64
           scripts/smoke-image.sh "$IMAGE@$DIGEST" "$VERSION" linux/arm64
+          revision=$(docker buildx imagetools inspect "$IMAGE@$DIGEST" --format '{{ json .Image }}' | jq -r '[.. | objects | .Labels? // empty | .["org.opencontainers.image.revision"] // empty] | unique | join(",")' || true)
+          echo "revision label: ${revision:-none}"
+          if [ "$revision" != "$SHA" ]; then echo "the image's revision label is not the npm release's commit $SHA"; exit 1; fi
