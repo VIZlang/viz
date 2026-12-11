@@ -231,9 +231,9 @@ and only if every existing verdict stayed the same.
 9. **Release:** the language reference, the guide, the known limits, the examples and the changelog. Released as
    0.1.0 on 2026-12-11.
 
-Next is 0.2, whose [design](docs/design/0.2-design.md) is approved: a durable runtime, fault injection against a running system and trace
-checking of its logs, a contract for frontends (request/response ports, state reads, who may send what), and the
-proof that the generated code computes the checked model.
+Next is 0.2, whose [design](docs/design/0.2-design.md) is approved: a durable runtime, fault injection against a
+running system and trace checking of its logs, a contract for frontends (request/response ports, state reads, who
+may send what), and the proof that the generated code computes the checked model.
 
 ## Status
 
