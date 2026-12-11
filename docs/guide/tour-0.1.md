@@ -30,7 +30,9 @@ component OrderImpl for Orders per order: Order {
 `new` makes a value never seen before, here the key of a lease with the lender, and `up[lease]` sends in that
 conversation. `max 2` on the lender's port bounds the leases open at once. `dedup` on the client's port answers a
 copy of a request from the record of the first one instead of handling it again. The checker checks one instance:
-by the cutoff theorem of the design, a bug that needs several instances also shows in one.
+by the cutoff theorem of the design, the properties of each instance then hold for any number of instances. A
+property across instances, such as a limit on the leases of all orders together, cannot be written in 0.1 (it would
+need a map in one component; see "Known limitations").
 
 The property `first cli?Open(v) precedes each up!Ask(v)` says that every lease asks for the value of the order's
 first request. `component-latest-value.viz` asks with the latest value instead, and fails it.
