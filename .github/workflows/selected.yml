@@ -1,0 +1,29 @@
+# The merge gate of the release branches: a pull request into one of them must carry the label `coderabbit`, which
+# only a maintainer (triage permission or more) can give. CodeRabbit reviews only labelled pull requests, and its
+# check on an unlabelled one is `skipped`, which GitHub counts as passing; this check fails instead.
+#
+# `pull_request_target` runs this file as the base branch has it, so a pull request (from a fork or not) cannot
+# change the check. It reads only the event's labels: no code of the pull request is checked out or run.
+name: Selected
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, labeled, unlabeled, edited]
+    branches: ["release/**"]
+
+permissions: {}
+
+jobs:
+  selected:
+    name: selected by a maintainer
+    runs-on: ubuntu-latest
+    steps:
+      - name: The pull request carries the label coderabbit
+        env:
+          SELECTED: ${{ contains(github.event.pull_request.labels.*.name, 'coderabbit') }}
+        run: |
+          if [ "$SELECTED" != "true" ]; then
+            echo "This pull request has no label 'coderabbit': a maintainer chooses which pull requests go into a release branch."
+            exit 1
+          fi
+          echo "Selected by a maintainer (label 'coderabbit')."
