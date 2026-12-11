@@ -50,10 +50,18 @@ adapter's timers call `fire` and `timeout`, and its messages call `receive`, so 
 
 **Reported.** An occurrence is reported when it reaches the host through the one exit of its attempt: `onBreach`
 called with a list that contains it, when the host set the hook; and in every case the attempt's own report, which
-carries the same list: `Delivery.breach`, `tick`'s `breach`, or, when the attempt ends with an exception, the
-`breach` field the runtime attaches to that exception before it leaves. A call of `onBreach` counts whatever the
+carries the same list: `Delivery.breach`, `tick`'s `breach`, or, when the attempt ends with an exception and the
+list is not empty, a `StepError`: an error of the runtime's own class, which the runtime creates, so it can always
+carry the list (`breach`) and the original thrown value (`cause`), whatever that value is (a primitive, a frozen
+object). With an empty list the exception leaves unchanged, as in 0.1. A call of `onBreach` counts whatever the
 hook then does, including throwing. `onBreach` is optional: without it, the theorem holds for the attempt's own
 report alone, and with it, for both, which carry the same list.
+
+**The HTTP adapter's own timers.** The adapter calls `fire` and `timeout` itself, so their reports go to the
+adapter, not to the host. The adapter passes them on: a non-empty `breach` of a `Delivery`, and a `StepError` from
+the call, go to the runtime's `onBreach` when the host set it (the runtime already called it), and otherwise to the
+adapter's `onError`, or to standard error when that is not set either, as the adapter does with the errors of its
+timers today. For a timer the adapter fires, "the attempt's own report" is this channel.
 
 **PO11.** In every run of the runtime (any sequence of entry-point calls, including calls made from inside a hook,
 and calls that end with an exception), every occurrence a monitor observes is reported exactly once.
@@ -146,7 +154,9 @@ PO11's test obligation is a test per breach kind and per path:
 - The exception paths: a timeline move back found by a step that then throws (the clock goes back; a timer fired
   before it was due; an `onViolation` hook that throws) is reported once, in `onBreach` and in the exception's
   `breach` field.
-- Without `onBreach`: each occurrence appears once across the attempts' own reports.
+- Without `onBreach`: each occurrence appears once across the attempts' own reports, also when the attempt throws a
+  primitive or a frozen object (the `StepError` carries it), and for a timer the adapter fires (`onError`, or
+  standard error).
 - A purity mismatch, then a retry that mismatches again: two occurrences, each reported once.
 - A hook that calls the runtime again, and a hook that throws: each occurrence is still reported once.
 - A new arming of the same deadline, and a new episode outside the ranges, are reported again (new occurrences).
