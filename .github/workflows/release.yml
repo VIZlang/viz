@@ -158,7 +158,8 @@ jobs:
           if [ -n "$sha" ]; then
             echo "vizlang@$VERSION was published from $sha"
             echo "compare=false" >> "$GITHUB_OUTPUT"
-          elif printf '%s' "$COMMIT" | grep -Eq '^[0-9a-f]{40}$'; then
+          elif [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+            # a Bash match tests the whole value: a line break anywhere fails it
             # npm recorded no commit (a version published by hand from a git worktree, for instance): the commit
             # given is used only if the package built from it has the same files as npm's, checked below
             sha=$COMMIT
