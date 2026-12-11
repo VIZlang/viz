@@ -179,8 +179,11 @@ From npm (Node.js 20 or later; the package has no runtime dependencies), which i
 
 ```
 npm install -g vizlang
-viz check examples/payment/service.viz examples/payment/component.viz
+viz check service.viz component.viz
 ```
+
+The examples are in this repository's [examples](examples) folder; the
+[getting started guide](docs/guide/getting-started.md) writes a service and a component from scratch.
 
 Or with Docker (linux/amd64 and linux/arm64), in the directory of your `.viz` files:
 
