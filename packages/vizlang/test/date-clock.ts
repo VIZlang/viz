@@ -412,7 +412,9 @@ component X for S {
   // outside the range, time does not pass in the state
   const before = rt.snapshot("e").now;
   const tk = rt.tick("e");
-  line(rt.snapshot("e").now === before && /outside_date_range/.test(tk.breach.join(" ")), `tick after the range keeps the state (${tk.breach.join(" ")})`);
+  // PO11: the episode outside the range was reported once, by the step that first saw it; tick does not repeat it
+  line(rt.snapshot("e").now === before && /outside_date_range/.test(after.breach?.join(" ") ?? "") && tk.breach.length === 0,
+    `tick after the range keeps the state; the breach came once, with the first step outside (${after.breach?.join(" ")}), not again with tick`);
   // a notification refused before the range is not recorded: its retry inside the range is not a copy
   const req = load(`
 type Day = date 1d in @2027-01-01 .. @2027-01-04 zone +00:00

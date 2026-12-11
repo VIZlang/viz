@@ -24,6 +24,21 @@ breaking changes.
   release branch of this repository (the check `main takes release branches only`, which the rules of `main` already
   required but no workflow produced). Both checks run from the protected branch's copy of
   `.github/workflows/selected.yml`, so a pull request cannot change them.
+- **Breaking, the runtime: every breach exactly once (PO11, docs/design/po11-proof.md).** A breach of a monitored
+  assumption reaches the host exactly once, whatever found it:
+  - `tick` calls `onBreach`, whose third argument (the delivery) is now optional: `tick` and a step that threw
+    have none.
+  - `Delivery.breach` and `tick`'s `breach` list only what that call reports for the first time: a deadline passed
+    beyond the lag once per arming (before, again on every later step and tick), the date ranges once per stretch
+    outside them.
+  - Leaving the date ranges is also a breach in a step (before, only in `tick`), and a pure external answering two
+    ways under `checkPure` is also a breach (before, only a `runtime_error`); both steps are still refused.
+  - A step that throws after it found breaches throws a `StepError` (new export) with the list and the thrown value
+    as `cause`; before, those breaches were lost. With no breach, the thrown value leaves unchanged.
+  - `tick` describes a late deadline as a step does (how far past it is).
+  - The HTTP adapter puts the list of a step that threw in its response (`breach`), and passes on the breaches of
+    the timers it fires itself: to `onBreach`, or else to `onError` (a `StepError` with no `cause`), or else to
+    standard error; a timer's error still goes to `onError` or standard error.
 
 ## [0.1.0] - 2026-12-11
 

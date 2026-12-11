@@ -673,8 +673,9 @@ on cli?Cancel { if now(Day) < end { send cli!Refund(round_div(price * (end - now
   boundary event; a timer at a date is scheduled at the first instant of its unit. A step whose instant is outside
   the ranges (before the first instant, or after the end of the last unit) is refused and the state kept: the
   delivery is a violation of kind `outside_date_range` (500 over HTTP), and a message refused there is not
-  recorded, so its retry inside the ranges is not a copy. `Runtime.tick` outside the ranges keeps the state and
-  reports `outside_date_range` as a breach.
+  recorded, so its retry inside the ranges is not a copy. `Runtime.tick` outside the ranges keeps the state. Leaving
+  the ranges is also an assumption breach, `outside_date_range`, reported once per stretch outside them (see
+  "Breaches" under the runtime below), by the first step or `tick` that sees it.
 - **The cost** grows with the number of units: the start adds one choice per unit (with several clocks, per
   stretch between boundaries), and a program whose only date is `now(D)` has a fixed number of states per unit. A date place in a message or a variable multiplies that by its
   own units.
@@ -1010,16 +1011,26 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   start of each step. It asks the host to fire each armed timer and contract timeout through `schedule`
   (`{entity, timer | port, msg, key?, generation, at}`); the host calls `fire(entity, timer, generation)` or
   `timeout(entity, port, msg, generation, key?)` once it is due, and one of an older generation (cancelled or
-  re-armed since) is discarded. A firing later than its deadline plus the lag is an assumption breach, returned
-  in `breach`, never a verdict. An instant in a message is a whole ms of the runtime's clock, checked against
-  its window at arrival (outcome `rejected` outside it). `tick(entity)` lets time pass and returns the timed
-  responses owed beyond their bound, and its breaches in its own `breach` (it does not call `onBreach`).
-  `unschedule` tells the host that a scheduled entry is no longer armed, and `onBreach` reports every breach of a
-  step, also of one the host fired. A message rejected for an instant outside its
-  window has `reason: "late"` (else `"protocol"`, with `state`). The HTTP adapter fires timers with `setTimeout`
-  (in steps, past the 24.8-day limit of `setTimeout`) unless `schedule` is given, keeps one handle per timer,
-  reports a timer's error to `onError`, and puts `breach` in its responses. A timer or timeout that the adapter
-  fires itself has no response: a host of the HTTP adapter receives its breaches through `onBreach` only.
+  re-armed since) is discarded. A deadline (of a timer or a timeout) passed beyond the lag is an assumption
+  breach, never a verdict, reported once per arming (see "Breaches"). An instant in a message is a whole ms of the
+  runtime's clock, checked against its window at arrival (outcome `rejected` outside it). `tick(entity)` lets time
+  pass and returns the timed responses owed beyond their bound, and the breaches it found in its own `breach`.
+  `unschedule` tells the host that a scheduled entry is no longer armed. A message rejected for an instant outside
+  its window has `reason: "late"` (else `"protocol"`, with `state`). The HTTP adapter fires timers with
+  `setTimeout` (in steps, past the 24.8-day limit of `setTimeout`) unless `schedule` is given, keeps one handle per
+  timer, reports a timer's error to `onError`, and puts `breach` in its responses.
+- **Breaches** (0.2, PO11; the proof is docs/design/po11-proof.md). A breach is a monitored assumption found false:
+  a deadline passed beyond the lag, a timeline moved back beyond its budget, the clock outside the ranges of the
+  date clocks, or a pure external answering two ways under `checkPure`. Each is reported exactly once, whatever
+  found it (`receive`, `fire`, `timeout`, `tick`): a deadline once per arming, a timeline once per reading that
+  moved it back, the date ranges once per stretch outside them, and a pure external once per pair of calls that
+  disagree. The report goes to `onBreach(entity, breach, delivery?)` when it is set, and in every case in the
+  call's own result: `Delivery.breach`, `tick`'s `breach`, or, when the call throws after it found breaches, a
+  `StepError` with the list (`breach`) and the value the step threw (`cause`); with no breach, a thrown value
+  leaves unchanged. A step refused for the date ranges or for purity is still refused (a violation). The HTTP
+  adapter puts the list in its response (`breach`), also with the status of a step that threw; for a timer or a
+  timeout it fires itself, the breaches go to `onBreach`, or else to `onError` (a `StepError` with no `cause`),
+  or else to standard error, and a timer's error goes to `onError` or standard error in every case.
 - **Timelines** (0.1, F6b). The runtime reads each timeline's counter from `counters` (by the type's name, a
   function returning a whole number below 2^53) once at the start of each step: that reading is now(H) for the
   whole step, and an instance starts at its first reading. A move back by more than R, more than N times, or at all
@@ -1032,7 +1043,7 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   when its opaque or ordered argument is no longer in the instance's state (a message on its way to the runtime is
   not), so a pure adapter may be called again with arguments it saw: it must answer alike. With `checkPure: true`
   the runtime calls a pure external twice with the same arguments and refuses the step as a `runtime_error` when
-  the results differ; the conformance suite runs with it. It compares only those two calls, one right after the
+  the results differ, which is also a breach (see "Breaches"); the conformance suite runs with it. It compares only those two calls, one right after the
   other: an adapter whose answer changes between steps (true twice, then false twice) passes it, so it is a test of
   the promise, not a proof of it.
 - The checks on a state (`obligation`, `deadlock`) and the goals are about whole runs; the runtime does
