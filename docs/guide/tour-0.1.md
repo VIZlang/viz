@@ -164,8 +164,9 @@ without opaque values, and properties that bind no integer field; see "Engine E4
 The same component runs outside the checker. `viz gen` writes it as a TypeScript module, and the runtime in
 `vizlang/runtime` runs it: one instance per entity, the protocols, queues and ranges enforced (a step that breaks one is refused),
 and the properties monitored at each step (all but `for each` ones, which `viz check` covers). The assumptions of
-a proof, such as a timer's lag or a timeline's budget of moves back, are reported when they break (`breach` in the
-result of a step, and `onBreach`), not prevented: the step still runs, so a host should watch for them. The conformance suite of this repository checks that the generated code in the runtime and `viz run`
+a proof, such as a timer's lag or a timeline's budget of moves back, are reported when they break, not prevented: the step still runs. A host should read the `breach` of each step's
+result and of `tick`'s (which reports a timer late beyond the lag without calling `onBreach`), or use `onBreach` for
+the steps. The conformance suite of this repository checks that the generated code in the runtime and `viz run`
 agree on traces generated from each model's states to reach every protocol transition and handler branch (a
 shortest trace per target, within a state budget). See "Generating code and running it" in the reference.
 
