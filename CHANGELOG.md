@@ -20,7 +20,9 @@ breaking changes.
 ### Changed
 
 - CodeRabbit reviews only the pull requests a maintainer labels `coderabbit`, and a pull request into a release
-  branch needs that label (the check `selected by a maintainer`).
+  branch needs that label (the check `selected by a maintainer`). A pull request into `main` must come from a
+  release branch of this repository (the check `main takes release branches only`, which the rules of `main` already
+  required but no workflow produced).
 
 ## [0.1.0] - 2026-12-11
 

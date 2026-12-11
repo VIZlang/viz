@@ -1,0 +1,35 @@
+# The merge gate of main: main takes only pull requests from a release branch of this repository. The ruleset of
+# main requires this check (`main takes release branches only`); the release branches have their own gate
+# (selected.yml), so what reaches main was chosen by a maintainer and reviewed there.
+#
+# It runs on `pull_request`, so the check exists on the first release pull request, before main has this file. A
+# pull request from a fork runs the fork's copy and could change it; that is why it also requires the head to be
+# this repository, and why merging into main stays a maintainer's action.
+name: Main gate
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited]
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  main-gate:
+    name: main takes release branches only
+    runs-on: ubuntu-latest
+    steps:
+      - name: The pull request comes from a release branch of this repository
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ "$HEAD_REPO" != "$REPO" ]; then
+            echo "main takes pull requests from this repository only, not from $HEAD_REPO"
+            exit 1
+          fi
+          case "$HEAD_REF" in
+            release/*) echo "From the release branch $HEAD_REF." ;;
+            *) echo "main takes release branches only; this pull request comes from $HEAD_REF"; exit 1 ;;
+          esac
