@@ -235,6 +235,10 @@ jobs:
         run: |
           scripts/smoke-image.sh "$IMAGE@$DIGEST" "$VERSION" linux/amd64
           scripts/smoke-image.sh "$IMAGE@$DIGEST" "$VERSION" linux/arm64
-          revision=$(docker buildx imagetools inspect "$IMAGE@$DIGEST" --format '{{ json .Image }}' | jq -r '[.. | objects | .Labels? // empty | .["org.opencontainers.image.revision"] // empty] | unique | join(",")' || true)
-          echo "revision label: ${revision:-none}"
-          if [ "$revision" != "$SHA" ]; then echo "the image's revision label is not the npm release's commit $SHA"; exit 1; fi
+          # every platform must carry the label, and it must be the npm release's commit
+          for platform in linux/amd64 linux/arm64; do
+            revision=$(docker buildx imagetools inspect "$IMAGE@$DIGEST" --format "{{ json (index .Image \"$platform\") }}" \
+              | jq -r '.config.Labels["org.opencontainers.image.revision"] // ""')
+            echo "$platform: revision label ${revision:-missing}"
+            if [ "$revision" != "$SHA" ]; then echo "the $platform image's revision label is not the npm release's commit $SHA"; exit 1; fi
+          done
