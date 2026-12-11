@@ -41,7 +41,7 @@
 | What is it for? | Components that talk to each other through messages, where the bugs hide in order, loss and retries |
 | Who writes it? | AI agents first: a small syntax, one way to write each thing, and output agents read as JSON |
 | What does it check? | Every state the component can reach. No value is sampled |
-| Can I use it today? | As a preview: build it from this repository (see [Install](#install)). The npm package comes with the 0.1 release |
+| Can I use it today? | As a preview, 0.1.0: `npm install -g vizlang`, or the Docker image `vizlang/viz` (see [Install](#install)) |
 | License | Apache-2.0 |
 
 ## The problem
@@ -175,8 +175,20 @@ what 0.1 does not cover.
 
 ## Install
 
-The npm package comes with the 0.1 release. Until then, build it from this repository (Node.js 20 or later; the
-package has no runtime dependencies):
+From npm (Node.js 20 or later; the package has no runtime dependencies), which installs the `viz` command:
+
+```
+npm install -g vizlang
+viz check examples/payment/service.viz examples/payment/component.viz
+```
+
+Or with Docker (linux/amd64 and linux/arm64), in the directory of your `.viz` files:
+
+```
+docker run --rm -v "$PWD:/work" vizlang/viz check service.viz component.viz
+```
+
+Or from this repository:
 
 ```
 npm install
@@ -213,12 +225,17 @@ and only if every existing verdict stayed the same.
 7. **Timelines:** integer offsets on an external counter, released after their proof closed.
 8. **External checks and brokers:** pure predicates, outcome events, redelivery and dead letters; and the BDD engine
    for wide integer ranges.
-9. **Release:** the language reference, the guide, the known limits, the examples and the changelog. This is next.
+9. **Release:** the language reference, the guide, the known limits, the examples and the changelog. Released as
+   0.1.0 on 2026-12-11.
+
+Next is 0.2, whose design is under review: a durable runtime, fault injection against a running system and trace
+checking of its logs, a contract for frontends (request/response ports, state reads, who may send what), and the
+proof that the generated code computes the checked model.
 
 ## Status
 
-**Preview, 0.x.** Steps 1 to 8 are implemented here. The language and the JSON output may still change before the
-0.1 release, and every change is listed in the [changelog](CHANGELOG.md).
+**Preview, 0.x.** 0.1.0 is released. The language and the JSON output may still change in 0.x, and every change is
+listed in the [changelog](CHANGELOG.md).
 
 ## Contributing and security
 
