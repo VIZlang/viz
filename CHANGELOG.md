@@ -194,8 +194,31 @@ First public preview.
 - A VS Code extension in `editors/vscode`: syntax highlighting for `.viz` files, syntax and type errors
   while typing, and the result of `viz check` in the editor, with the counterexample (built from source,
   not on the Marketplace).
+- Examples of 0.1, each with a component that the checker proves and one with a realistic bug that it catches:
+  `order-lease` (keys and instances), `charge-timeout` (time), `prorated-refund` (arithmetic), `guarded-release`
+  (external predicates in properties), `queue-worker` (brokers) and `htlc-deadline` (timelines). All are listed in
+  `test/examples/check-examples.ts`.
+- The guide [A tour of 0.1](docs/guide/tour-0.1.md): one section per feature, each built on its example.
+- A release workflow (`.github/workflows/release.yml`, [docs/releasing.md](docs/releasing.md)): the npm package
+  through trusted publishing and a staged version approved by a maintainer, and the Docker Hub image built from
+  the commit npm recorded. A pre-release goes to the dist-tag `next`, a maintenance release to `release-X.Y`, and
+  `latest`, on npm and on Docker Hub, only to the newest stable version.
 
 ### Fixed
+
+- Brokers: a redelivery is enabled only when nothing waits in the queue to the component and the broker has taken
+  the component's replies, and it moves the broker's side of the protocol as a send does. Before, a broker could
+  send a job twice (a redelivery and a new send) or redeliver while a refusal was in flight, so a correct worker
+  hit `queue_full`.
+- `dedup` with `redeliver`: the checker kept a message's record only while a copy was in the queue or was the
+  client's last message, not while the broker could still redeliver it; a redelivered copy could then run the
+  handler again. The record now also stays while the broker may redeliver its message, which is the last one
+  delivered in the conversation until the component's Ack or the message's dead letter.
+- The runtime's outgoing message ids and exchange keys carry a random prefix per start, so a restarted runtime does
+  not repeat an id that a running peer has recorded (and would answer from its `dedup` record).
+- The spec states the runtime's `dedup` rules: a copy is replayed from a record for the same port, conversation
+  and id; at most 64 records per port, in memory; a late copy is still replayed, while a copy with a timeline value
+  outside its window is rejected before its record is looked up.
 
 - Anonymous types (`opaque` or `enum { … }` written directly on a field or variable) of the service and of
   the component could be the same type, so a component could compare or assign values across them. Every
