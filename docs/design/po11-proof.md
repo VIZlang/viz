@@ -1,0 +1,181 @@
+# PO11: every breach through `onBreach`, exactly once (the proof)
+
+The proof gate of item 8 of the 0.2 design (docs/design/0.2-design.md, "Every breach through `onBreach`"). It
+states the rule the runtime follows for breaches and shows that, under it, every breach of a monitored assumption
+reaches `onBreach` exactly once, whatever fired the step. **Status: draft for review.** The code lands only after
+this proof is reviewed.
+
+## 1. What 0.1 does, and where it falls short
+
+A breach is a monitored assumption found false: the proof of a verdict rests on the assumption, the world broke it,
+and the run is no longer covered (the closed loop, in the 0.2 design). The runtime of 0.1 (`src/runtime/index.ts`)
+finds breaches in four places, and reports them in three ways:
+
+| Source | Found in | Reported |
+|---|---|---|
+| a deadline (timer or timeout) passed beyond the lag | `passTime`, run by every step; `tick` | a step: `Delivery.breach` and `onBreach`. `tick`: its own result only |
+| a timeline counter moved back beyond its budget | `observeLines`, run before a step | `Delivery.breach` and `onBreach` |
+| the clock outside the ranges of the date clocks | `outsideDates`, before a step; `tick` | a step: a refusal (`violation`, kind `outside_date_range`). `tick`: its result's `breach` |
+| a `pure` external answering two ways (with `checkPure`) | the external loop of `apply` | a refusal (`runtime_error`), not a breach |
+
+Five defects follow, each found by reading the paths:
+
+- **D1. `tick` does not call `onBreach`.** A host that only ticks never hears of a deadline passed beyond the lag.
+- **D2. Repeats.** A deadline passed beyond the lag is found again on every later step and every `tick` until it
+  fires, and reported each time; a refused step does not keep what it found, so the next one finds it again.
+- **D3. Lost on an exception.** `observeLines` keeps the new counter readings in the instance at once (a refused
+  step must not forget them). If the step then ends with an exception (the clock went back, the host fired a timer
+  before it was due, an internal error), the moves back it found are never reported, and never found again, since
+  the readings are kept.
+- **D4. One assumption, two kinds.** Leaving the date ranges is a breach in `tick` and a refusal in a step; a
+  purity failure is a refusal only. The 0.2 design lists both as monitored assumptions.
+- **D5. Two texts.** `tick` reports a deadline by its name only; a step adds how far past it is.
+
+## 2. Definitions
+
+**Monitors.** A monitor is a function of the instance's state and the inputs of a step attempt (the clock's
+reading, the counters' readings, the externals' answers) that returns a set of *occurrences*. An occurrence is one
+instance of an assumption being false, with an identity:
+
+| Assumption | Occurrence identity |
+|---|---|
+| A1, lag: a deadline fires within the lag | (the deadline's name, its arming). An arming starts when the runtime gives the deadline a new generation (it is armed anew, or fired and re-armed) and ends when the deadline fires or is forgotten. |
+| A2, timeline budget | (the timeline, the reading that moved it back). Every reading is a new event. |
+| A3, date ranges | (the date clocks, the episode). An episode starts with the first observation outside the ranges and ends with the next observation inside them. |
+| A4, purity (with `checkPure`) | (the external, its arguments, the attempt): each pair of calls that answers two ways is one event. A refused step keeps no result, so a retry calls the external again, and a new mismatch is a new event, as a new reading is for A2. |
+
+**Entry points.** The calls that run a step or let time pass: `receive`, `fire`, `timeout` and `tick`. The HTTP
+adapter's timers call `fire` and `timeout`, and its messages call `receive`, so they are covered by these four.
+`settle` and `snapshot` read neither the clock nor the counters and run no monitor.
+
+**Reported.** An occurrence is reported when it reaches the host through the one exit of its attempt: `onBreach`
+called with a list that contains it, when the host set the hook; and in every case the attempt's own report, which
+carries the same list: `Delivery.breach`, `tick`'s `breach`, or, when the attempt ends with an exception and the
+list is not empty, a `StepError`: an error of the runtime's own class, which the runtime creates, so it can always
+carry the list (`breach`) and the original thrown value (`cause`), whatever that value is (a primitive, a frozen
+object). With an empty list the exception leaves unchanged, as in 0.1. A call of `onBreach` counts whatever the
+hook then does, including throwing. `onBreach` is optional: without it, the theorem holds for the attempt's own
+report alone, and with it, for both, which carry the same list.
+
+**The HTTP adapter.** It reaches the runtime in two ways, and passes every report on:
+- *A message* (`receive`, for a request). A `Delivery`'s `breach` is in the response body, as in 0.1. When
+  `receive` throws a `StepError`, the response is the one its `cause` gets today (status 400 for a `BadMessage`,
+  500 with `"outcome": "error"` otherwise), plus a `breach` field with the list, the same field as a `Delivery`'s.
+  (A `BadMessage` is thrown before any monitor runs, so it never comes with a list; the rule covers it anyway.)
+- *Its own timers* (`fire` and `timeout`, which the adapter calls itself). A non-empty `breach` of a `Delivery`,
+  and the list of a `StepError`, go to the runtime's `onBreach` when the host set it (the runtime already called
+  it), and otherwise to the adapter's `onError`, or to standard error when that is not set either. Independently,
+  a timer that throws has its error (the `StepError`'s `cause`) passed to `onError`, or to standard error, as
+  today, whether or not `onBreach` is set: the breach report never replaces the error report.
+
+**PO11.** In every run of the runtime (any sequence of entry-point calls, including calls made from inside a hook,
+and calls that end with an exception), every occurrence a monitor observes is reported exactly once.
+
+## 3. The rule
+
+Each instance keeps a **ledger**: the identities of the occurrences already reported. Every entry point follows
+three steps:
+
+1. **Observe and record, one occurrence at a time.** The attempt keeps a list `fresh`, empty at its start. As soon
+   as a monitor observes an occurrence, before the next monitor runs and before any hook (`onViolation` included)
+   is called: if the occurrence is not in the ledger, it is added to the ledger, in the instance itself, and to
+   `fresh`. A monitor that commits something at once (the counters' readings) records its occurrences in the same
+   motion, so nothing it found can be lost by a later throw.
+2. **Nothing else writes `fresh`.** An exception at any point leaves the occurrences recorded so far in both.
+3. **Report on every exit.** When the entry point ends (the step accepted, refused or discarded, `tick` done, or an
+   exception on its way out), and after the step's state is committed when there is one, call
+   `onBreach(entity, fresh, report)` once if `fresh` is not empty. This is a `finally`: no exit skips it.
+   `Delivery.breach` and `tick`'s `breach` are copies of `fresh`.
+
+The ledger forgets an identity only when its occurrence can no longer be observed:
+
+- A1: when the arming ends (the runtime gives the deadline a new generation or forgets it, in the scheduling pass
+  of `apply`).
+- A2: never needed: the reading that moved the counter back is not read again, so its identity cannot recur. The
+  ledger does not store A2 identities at all.
+- A3: when an observation inside the ranges ends the episode.
+- A4: never needed, as for A2: each mismatch is one event, not read again. The ledger does not store A4 identities.
+
+The same rule classifies D4: leaving the date ranges is an A3 breach in a step as in `tick`, and the step outside
+them is still refused (the model does not cover it); a purity failure under `checkPure` is an A4 breach, and the
+step is still refused. D5: every report of an occurrence uses one text, the step's (with how far past it is).
+
+## 4. Lemma 1: an identity in the ledger is never observed again as a new occurrence
+
+By cases on the assumption, an identity leaves the ledger only when its occurrence can no longer be observed
+(section 3), so while it is in the ledger, an observation of it is the same occurrence:
+
+- A1: an identity names one arming. While the arming lasts, every observation of the deadline past its lag is the
+  same occurrence. A new arming has a new identity, since it starts with a new generation, which the runtime
+  increments and never reuses.
+- A2: each reading is observed once (`observeLines` keeps it in the instance before anything else can fail), so no
+  identity recurs.
+- A3: while the episode lasts, every observation outside the ranges belongs to it; one inside ends it, and a later
+  one outside starts a new episode, a new identity.
+- A4: each mismatch is observed once, in the attempt that made the two calls, so no identity recurs.
+
+## 5. Theorem: PO11 holds
+
+**At most once.** An occurrence is reported only in `fresh`, and it enters `fresh` only together with the ledger,
+in step 1, at the moment it is observed and before any hook runs. A later attempt (also one made from inside a hook, since the ledger is
+already written) finds it in the ledger (Lemma 1) and leaves it out of its own `fresh`.
+
+**At least once.** Take an observed occurrence `o`. Either `o` was in the ledger, so it entered it in an earlier
+attempt's step 2 and that attempt's step 3 reported it; or `o` is in this attempt's `fresh`, and step 3 reports it
+on every exit, since it is a `finally`. Invariant: every identity in the ledger was reported, or is in the `fresh`
+of an attempt still running, which reports it before it returns or throws. It holds initially (empty ledger), step
+1 keeps it (what it adds to the ledger it adds to `fresh` in the same motion, before anything can throw), and step 3
+restores the first case. A hook that throws (`onViolation` in `passTime`, for instance) ends the attempt through
+the same `finally`, with every occurrence recorded before it.
+
+**Whatever fired the step.** The four entry points follow the same three steps, and the HTTP adapter reaches the
+runtime only through them (section 2), so the theorem holds for a message, for `tick`, and for a timer that the
+adapter fires.
+
+**Outside the proof.** The host process ending between step 2 and step 3 loses the report: the runtime of 0.1 keeps
+its state in memory, and that state is lost with it. The durable runtime (item 1) must commit the ledger and the
+pending `fresh` with the step, so that a restart reports what was pending; that is part of PO1's obligation, not
+this one.
+
+## 6. Changes this brings (O5: approved by the owner on 2026-12-11)
+
+- `tick` calls `onBreach` (D1).
+- `Delivery.breach` and `tick`'s `breach` list only the occurrences that call reports for the first time; a host
+  that counted repeats sees each occurrence once (D2).
+- A step that ends with an exception still reports what it found first (D3).
+- Leaving the date ranges is also reported as a breach in a step, and a purity failure under `checkPure` is also a
+  breach (D4); the refusals stay as they are.
+- `tick` reports a deadline with the step's text (D5).
+
+The spec's paragraph on the runtime (it says `tick` "does not call `onBreach`") changes with the code.
+
+## 7. What the tests check
+
+PO11's test obligation is a test per breach kind and per path:
+
+- Every assumption (A1 to A4) on every path (`receive`, `fire`, `timeout`, `tick`, a timer the HTTP adapter fires):
+  `onBreach` is called once per occurrence, and the same occurrence observed again on later steps and ticks is not
+  reported again.
+- The exception paths: a timeline move back found by a step that then throws (the clock goes back; a timer fired
+  before it was due; an `onViolation` hook that throws) is reported once, in `onBreach` and in the exception's
+  `breach` field.
+- Without `onBreach`: each occurrence appears once across the attempts' own reports, also when the attempt throws a
+  primitive or a frozen object (the `StepError` carries it), and for a timer the adapter fires (`onError`, or
+  standard error).
+- The HTTP adapter: a request whose `receive` throws a `StepError` gets the status its `cause` gets today and the
+  same `breach` field as a `Delivery`'s response; a timer that finds a breach and then throws reports the breach
+  (to `onBreach` when set) and, in every case, its error to `onError` or standard error.
+- A purity mismatch, then a retry that mismatches again: two occurrences, each reported once.
+- A hook that calls the runtime again, and a hook that throws: each occurrence is still reported once.
+- A new arming of the same deadline, and a new episode outside the ranges, are reported again (new occurrences).
+- Mutations that must fail the tests: the ledger removed (repeats), the `finally` removed (lost reports), the
+  ledger written after the hook (a re-entrant repeat).
+
+## 8. For the reviewer
+
+1. Check the A1 identity against the scheduling pass of `apply`: every point where a deadline gets a new handle
+   gives it a new generation, also for a timer armed for an absolute date and for a contract timeout, whose
+   deadline is the earliest of its list.
+2. Check that the units of a date clock (the invariants marked `tick`, with bound 0) cannot be found past after
+   `syncDates`, so they never appear as A1 occurrences.
+3. Check that no entry point other than the four runs a monitor.
