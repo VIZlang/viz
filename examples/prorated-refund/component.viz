@@ -1,0 +1,5 @@
+component Biller for Billing {
+  var price: Price = 1
+  on cli?Pay(p) { price = p  send cli!Paid(p) }
+  on cli?Cancel(used) { send cli!Refunded(round_div(price * (30 - used), 30, floor)) }
+}

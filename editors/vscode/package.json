@@ -1,0 +1,107 @@
+{
+  "name": "viz",
+  "displayName": "VIZ",
+  "description": "Syntax highlighting and checking for VIZ service and component files (.viz).",
+  "version": "0.1.0",
+  "publisher": "vizlang",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/VIZlang/viz.git",
+    "directory": "editors/vscode"
+  },
+  "bugs": {
+    "url": "https://github.com/VIZlang/viz/issues"
+  },
+  "homepage": "https://github.com/VIZlang/viz#readme",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "keywords": [
+    "viz",
+    "verification",
+    "model checking",
+    "contracts",
+    "protocols"
+  ],
+  "main": "./src/extension.js",
+  "activationEvents": [
+    "onLanguage:viz"
+  ],
+  "scripts": {
+    "build": "node scripts/build-checker.js",
+    "test": "node --test test/*.test.js",
+    "vscode:prepublish": "node scripts/build-checker.js"
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "viz",
+        "aliases": [
+          "VIZ",
+          "viz"
+        ],
+        "extensions": [
+          ".viz"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "viz",
+        "scopeName": "source.viz",
+        "path": "./syntaxes/viz.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "viz.check",
+        "title": "Check Component",
+        "category": "VIZ"
+      },
+      {
+        "command": "viz.chooseService",
+        "title": "Choose Service for This Component",
+        "category": "VIZ"
+      },
+      {
+        "command": "viz.showOutput",
+        "title": "Show Output",
+        "category": "VIZ"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "viz.check",
+          "when": "editorLangId == viz"
+        },
+        {
+          "command": "viz.chooseService",
+          "when": "editorLangId == viz"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "VIZ",
+      "properties": {
+        "viz.maxStates": {
+          "type": "integer",
+          "default": 1000000,
+          "minimum": 1,
+          "markdownDescription": "State budget of a check run by the editor. A search that finds more states stops without a verdict (`inconclusive`). The `viz` command's own default is much larger."
+        },
+        "viz.timeoutSeconds": {
+          "type": "integer",
+          "default": 60,
+          "minimum": 1,
+          "markdownDescription": "A check that runs longer than this is stopped, without a verdict."
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,8 @@
+component Book for Booking {
+  var booked: time
+  on cli?Book(start) {
+    if start < now + 2ms { send cli!No }
+    else if booked != none and start < booked + 3ms and booked < start + 3ms { send cli!No }
+    else { booked = start  send cli!Ok }
+  }
+}

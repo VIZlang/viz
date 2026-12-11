@@ -1,0 +1,12 @@
+component AgendaImpl for Agenda {
+  var last: Day
+  var due: map int[0..0] -> { until: Day } max 1
+  on cli?Book(d) {
+    if last != none and d <= last + 1d { send cli!Full }
+    else {
+      last = d
+      due[0] = { until: add_months(month_start(d), 1) - 1 }
+      send cli!Booked(due[0].until, weekday(d))
+    }
+  }
+}

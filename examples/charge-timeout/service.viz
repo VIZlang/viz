@@ -1,0 +1,37 @@
+// A charge with a deadline (0.1: time). The bank may lose the request, so its contract times out: if no answer
+// comes within 5 s, the conversation ends with Unknown. The client must get an answer within 6 s, and never a
+// Done after it was told Failed.
+contract Pay {
+  message Charge
+  message Done
+  message Failed
+  queue 1
+  protocol {
+    initial Idle
+    Idle ? Charge -> Busy
+    Busy ! Done   -> Idle
+    Busy ! Failed -> Idle
+  }
+}
+
+contract Bank {
+  key exchange
+  message Debit
+  message Ok
+  message Unknown
+  protocol {
+    initial Idle
+    Idle ? Debit -> Wait
+    Wait ! Ok    -> End
+    Wait after 5s ! Unknown -> End
+  }
+}
+
+service Payments {
+  provides cli: Pay
+  requires bank: Bank
+  time { timer lag 50ms }
+  property answered: after cli?Charge respond cli!Done or cli!Failed within 6s
+  property no_done_after_failed: after cli!Failed until cli?Charge: never cli!Done
+  faults { loss 1 on bank }
+}

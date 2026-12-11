@@ -1,0 +1,18 @@
+// Asks with the value of the latest request instead of the first: a second request of the same order breaks
+// `same_value`.
+component OrderImpl for Orders per order: Order {
+  var lease: Order
+  var first: V
+  var n: int[0..2] = 0
+  on cli?Open(v) {
+    if n == 2 { send cli!Err }
+    else {
+      if n == 0 { first = v }
+      n = n + 1
+      lease = new
+      send up[lease]!Ask(v)
+    }
+  }
+  on up[x]?Ans { if x == lease { send cli!Done(first) } else { send cli!Err } }
+  on up[x]?No  { send cli!Err }
+}

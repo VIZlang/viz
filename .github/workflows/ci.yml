@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # One configuration for now (the release's: Linux, Node 22), to keep the build minutes low while the language lives
+  # in this repository. When it moves to its official repository, restore the full matrix:
+  #   os: [ubuntu-latest, windows-latest, macos-latest], node: [20, 22], fail-fast: false
+  test:
+    name: ${{ matrix.os }}, Node ${{ matrix.node }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        node: [22]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Keep the files as committed: VIZ must give the same results whatever the operating system's line endings.
+      - name: Keep line endings as committed
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+      # There is no lockfile yet; switch to `npm ci` once package-lock.json is committed.
+      - name: Install
+        run: npm install --no-audit --no-fund
+      # Build first: test/conformance/examples.ts imports the built package (vizlang/runtime), which the
+      # typecheck resolves only once dist exists.
+      - name: Build
+        run: npm run build
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Unit tests
+        run: npm test
+      - name: Examples
+        run: npm run test:examples
+      - name: viz run reproduces every counterexample
+        run: npm run test:replay
+      - name: Generated code in the runtime conforms to viz run (in process and over HTTP)
+        run: npm run test:conformance

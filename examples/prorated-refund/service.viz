@@ -1,0 +1,24 @@
+// A prorated refund (0.1: arithmetic). A subscription is paid for a 30-day period; when it is cancelled after
+// `used` days, the unused part is refunded, in whole currency units. The refunds never exceed what was paid.
+type Price = int[1..12]
+type Used = int[0..30]
+
+contract Plan {
+  message Pay(p: Price)
+  message Paid(p: Price)
+  message Cancel(used: Used)
+  message Refunded(r: int[0..12])
+  queue 1
+  protocol {
+    initial New
+    New ? Pay       -> Paying
+    Paying ! Paid   -> Active
+    Active ? Cancel -> Cancelling
+    Cancelling ! Refunded -> Closed
+  }
+}
+
+service Billing {
+  provides cli: Plan
+  property refund_cap: always sum(cli!Refunded(r): r) bound 12 <= sum(cli!Paid(p): p) bound 12
+}

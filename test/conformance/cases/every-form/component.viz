@@ -1,0 +1,33 @@
+component ShopImpl for Shop {
+  var phase: Phase = Idle
+  var owner: Token
+  var stock: Qty = 4
+  var noted: bool
+  var picks: int[0..2]
+  on cli?Open(who, n, rush) {
+    if phase == Shut or not allowed(who, n) {
+      send cli!Refused(phase)
+    } else if rush and n > stock {
+      stock = stock - n
+      send cli!Refused(Open)
+    } else {
+      phase = Open
+      owner = who
+      stock = stock - n
+      picks = 0
+      send led!Note(who, n)
+      send cli!Opened(who, stock)
+    }
+  }
+  on cli?Pick(a, b) {
+    if a >= b { send cli!Picked(a, b, a == b) }
+    else if lucky() and -a + b <= 2 { picks = picks + 1  send cli!Picked(b, a, false) }
+    else { send cli!Refused(phase) }
+  }
+  on cli?Close {
+    if owner != none { owner = none }
+    phase = Idle
+    send cli!Closed
+  }
+  on led?Noted { noted = true }
+}

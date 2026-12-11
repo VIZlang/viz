@@ -1,0 +1,53 @@
+# The merge gates of the protected branches, one job each:
+# - `selected by a maintainer`: a pull request into a release branch must carry the label `coderabbit`, which only
+#   a maintainer (triage permission or more) can give. CodeRabbit reviews only labelled pull requests, and its check
+#   on an unlabelled one is `skipped`, which GitHub counts as passing; this check fails instead.
+# - `main takes release branches only`: a pull request into main must come from a release branch of this repository.
+#
+# `pull_request_target` runs this file as a protected branch has it, never the pull request's copy, so a pull request
+# (from a fork or not) cannot change the checks. They read only the event's metadata: no code of the pull request is
+# checked out or run. The repository's Actions policy allows `pull_request_target` for this file only.
+name: Selected
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, labeled, unlabeled, edited]
+    branches: ["release/**", "main"]
+
+permissions: {}
+
+jobs:
+  selected:
+    name: selected by a maintainer
+    if: ${{ startsWith(github.base_ref, 'release/') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: The pull request carries the label coderabbit
+        env:
+          SELECTED: ${{ contains(github.event.pull_request.labels.*.name, 'coderabbit') }}
+        run: |
+          if [ "$SELECTED" != "true" ]; then
+            echo "This pull request has no label 'coderabbit': a maintainer chooses which pull requests go into a release branch."
+            exit 1
+          fi
+          echo "Selected by a maintainer (label 'coderabbit')."
+
+  main-gate:
+    name: main takes release branches only
+    if: ${{ github.base_ref == 'main' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: The pull request comes from a release branch of this repository
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ "$HEAD_REPO" != "$REPO" ]; then
+            echo "main takes pull requests from this repository only, not from $HEAD_REPO"
+            exit 1
+          fi
+          case "$HEAD_REF" in
+            release/*) echo "From the release branch $HEAD_REF." ;;
+            *) echo "main takes release branches only; this pull request comes from $HEAD_REF"; exit 1 ;;
+          esac

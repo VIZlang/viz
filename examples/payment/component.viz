@@ -1,0 +1,5 @@
+component PaymentImpl for Payments {
+  on cli?Authorize(amount) { send acq!Request(amount) }
+  on acq?Approved          { send cli!Authorized }
+  on acq?Rejected          { send cli!Declined }
+}

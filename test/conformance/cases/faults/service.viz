@@ -1,0 +1,25 @@
+// The 0.1 faults: an unordered client channel ('order none'), and a backend whose messages may be lost, copied and
+// reordered ('loss 1 on be', 'dup 1 on be', 'reorder 1 on be').
+type T = opaque
+contract C {
+  message First(v: T)
+  message Second(v: T)
+  message Get
+  message Val(v: T)
+  order none
+  queue 3
+  protocol { initial S0  S0 ? First -> S1  S1 ? Second -> S2  S2 ? Get -> W  W ! Val -> S0 }
+}
+contract B {
+  message Note(v: T)
+  message Noted
+  queue 2
+  protocol { initial R  R ? Note -> A  A ! Noted -> R }
+}
+service S {
+  provides cli: C
+  requires be: B
+  property last: cli?Second(x) precedes each cli!Val(x)
+  property noted: be!Note precedes cli!Val
+  faults { loss 1 on be, dup 1 on be, reorder 1 on be }
+}

@@ -1,0 +1,13 @@
+component OrderImpl for Orders per order: Order {
+  var lease: Order
+  var first: V
+  var n: int[0..2]
+  on cli?Open(v) {
+    if n == 0 { first = v }
+    lease = new
+    send up[lease]!Ask(first)
+    if n < 2 { n = n + 1 }
+  }
+  on up[x]?Ans { if x == lease { send cli!Done(first) } else { send cli!Err } }
+  on up[x]?No { send cli!Err }
+}

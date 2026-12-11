@@ -1,0 +1,24 @@
+// External predicates in properties (F7): a release is guarded by a permission check of its resource in the same
+// step. The component checks on Req, and releases without a check on Go, so some traces break the property.
+// `verified` is pure: the runtime keeps its result per resource, and the harness checks that it answers alike twice.
+type User = opaque
+type Res = opaque
+contract Front {
+  message Req(u: User, r: Res)
+  message Go(r: Res)
+  queue 2
+  protocol { initial I  I ? Req -> J  J ? Req -> K  J ? Go -> E  K ? Go -> E }
+}
+contract Up {
+  message Release(r: Res)
+  queue 2
+  protocol { initial I  I ? Release -> I }
+}
+service Grants {
+  provides cli: Front
+  requires up: Up
+  external allowed(u: User, r: Res): bool
+  external pure verified(r: Res): bool
+  property guarded: up!Release(r) only if allowed(_, r) is true
+  property no_refusal_then_release: after allowed(_, _) is false never up!Release
+}

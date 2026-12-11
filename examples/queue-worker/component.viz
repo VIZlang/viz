@@ -1,0 +1,10 @@
+// Retries a failing job twice, then parks it (Ack, and the failure kept in `parked`) instead of refusing it again.
+component Work for Worker {
+  var retries: int[0..2] = 0
+  var parked: bool = false
+  on jobs[m]?Job(b) {
+    if run(b) { retries = 0  send jobs[m]!Ack }
+    else if retries < 2 { retries = retries + 1  send jobs[m]!Nack }
+    else { retries = 0  parked = true  send jobs[m]!Ack }
+  }
+}

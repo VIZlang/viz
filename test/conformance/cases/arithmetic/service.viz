@@ -1,0 +1,23 @@
+// Arithmetic (F4): * / %, min, max, abs and round_div on exact integers. Small ranges compile to plain number
+// operations; the products of Big lie beyond 2^53 and compile to the exact helpers.
+type A = int[-7..7]
+type B = int[-3..3]
+type X = int[1099511627774..1099511627776]
+type R = int[-200..200]
+contract Calc {
+  message Go(a: A, b: B)
+  message Big(x: X, y: X)
+  message Ok(r: R)
+  message ByZero
+  queue 1
+  protocol {
+    initial Idle
+    Idle ? Go     -> Busy
+    Idle ? Big    -> Busy
+    Busy ! Ok     -> Idle
+    Busy ! ByZero -> Idle
+  }
+}
+service Calculator {
+  provides cli: Calc
+}

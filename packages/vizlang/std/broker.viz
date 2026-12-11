@@ -1,0 +1,43 @@
+// The broker contracts of VIZ 0.1 (F9: docs/spec.md "Brokers"). VIZ 0.1 has no imports: copy the contracts you use
+// into your service file, and give Body the fields of your messages.
+//
+// A broker is the peer of these ports. What it may do besides the protocol is declared in the service's faults:
+//   redeliver on p       while the component has not sent Ack for a message, the broker may deliver it again
+//   dead_letter N on p   at the N-th Nack of a message, the broker gives up on it: the event p~DeadLetter(fields)
+// together with loss, dup and order, which describe the broker's variant (see the spec's table).
+
+type MsgKey = opaque
+type Body = opaque
+
+// The consumer's side (`provides jobs: Deliver`): each message is a conversation of its own, keyed by the message's
+// key. The component acknowledges it (Ack, the conversation ends) or refuses it (Nack, the broker may deliver it
+// again).
+contract Deliver {
+  key m: MsgKey
+  message Job(b: Body)
+  message Ack
+  message Nack
+  queue 1
+  protocol {
+    initial Ready
+    Ready   ? Job  -> Working
+    Working ! Ack  -> Done
+    Working ! Nack -> Ready
+  }
+}
+
+// The producer's side (`requires out: Publish`): the component publishes a message, and the broker takes it or
+// pushes back (backpressure: Rejected, an ordinary message of the protocol).
+contract Publish {
+  key m: MsgKey
+  message Put(b: Body)
+  message Accepted
+  message Rejected
+  queue 1
+  protocol {
+    initial Idle
+    Idle ? Put      -> Sent
+    Sent ! Accepted -> Done
+    Sent ! Rejected -> Done
+  }
+}

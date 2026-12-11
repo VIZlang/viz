@@ -1,0 +1,19 @@
+// The component fails only on one value in the middle of the range. An exact checker must find it.
+type V = int[1..500]
+contract C {
+  message Req(v: V)
+  message Ok
+  message Error
+  queue 1
+  protocol {
+    initial Idle
+    Idle ? Req -> Busy
+    Busy ! Ok -> Idle
+    Busy ! Error -> Idle
+  }
+}
+service S {
+  provides cli: C
+  property no_error: never cli!Error
+  goal ok: reach cli!Ok
+}

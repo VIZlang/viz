@@ -1,0 +1,38 @@
+// Payment authorization: the component answers a client's Authorize after asking an acquirer.
+// Check it with:
+//   viz check examples/payment/service.viz examples/payment/component.viz
+type Amount = int[1..500]
+
+contract Payment {
+  message Authorize(amount: Amount)
+  message Authorized
+  message Declined
+  protocol {
+    initial Idle
+    Idle    ? Authorize  -> Pending
+    Pending ! Authorized -> Idle
+    Pending ! Declined   -> Idle
+  }
+}
+
+contract Acquirer {
+  message Request(amount: Amount)
+  message Approved
+  message Rejected
+  protocol {
+    initial Ready
+    Ready ? Request  -> Busy
+    Busy  ! Approved -> Ready
+    Busy  ! Rejected -> Ready
+  }
+}
+
+service Payments {
+  provides cli: Payment
+  requires acq: Acquirer
+  property approved_first: acq?Approved precedes each cli!Authorized
+  property same_amount:    cli?Authorize(a) precedes each acq!Request(a)
+  goal authorize: reach cli!Authorized
+  goal decline:   reach cli!Declined
+  faults { loss 1, dup 1 }
+}

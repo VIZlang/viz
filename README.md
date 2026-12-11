@@ -6,7 +6,8 @@
 </h1>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/status-in%20design-0B1426?style=flat-square" alt="Status: in design">
+  <a href="https://github.com/VIZlang/viz/actions/workflows/ci.yml"><img src="https://github.com/VIZlang/viz/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <img src="https://img.shields.io/badge/status-0.1%20preview-0B1426?style=flat-square" alt="Status: 0.1 preview">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-0B1426?style=flat-square" alt="License: Apache-2.0"></a>
 </p>
 
@@ -40,7 +41,7 @@
 | What is it for? | Components that talk to each other through messages, where the bugs hide in order, loss and retries |
 | Who writes it? | AI agents first: a small syntax, one way to write each thing, and output agents read as JSON |
 | What does it check? | Every state the component can reach. No value is sampled |
-| Can I use it today? | Not yet. VIZ is in early design, and there is nothing to install |
+| Can I use it today? | As a preview, 0.1.0: `npm install -g vizlang`, or the Docker image `vizlang/viz` (see [Install](#install)) |
 | License | Apache-2.0 |
 
 ## The problem
@@ -135,6 +136,10 @@ Proved in 537 states:
 }
 ```
 
+These files are in [examples/payment](examples/payment), with a wrong component that the checker rejects, and
+[docs/guide/getting-started.md](docs/guide/getting-started.md) walks through both. [examples/](examples) has one
+example per feature of 0.1, each with a correct component and a broken one.
+
 Let small amounts skip the acquirer, `if amount <= 2 { send cli!Authorized }`, and the answer is a counterexample
 in three steps: the initial state, the client sends `Authorize(amount=1)`, and the component answers `Authorized`
 without asking the acquirer.
@@ -150,37 +155,90 @@ without asking the acquirer.
 }
 ```
 
-## What VIZ will describe
+## What VIZ 0.1 describes
 
-VIZ 0.1 is being designed to cover:
+- **Entities:** one instance per key, with its own state and conversations
+  ([keys, conversations and instances](docs/spec.md#keys-conversations-and-instances-01)).
+- **Collections:** maps and sets with a declared capacity, aggregates over them, and `for` loops.
+- **Arithmetic:** exact integers, `* / %`, `min`, `max`, `abs` and `round_div`, and amounts in properties.
+- **Time:** timers, deadlines, timeouts in contracts, comparisons between two instants, and calendar dates.
+- **Ordered data and timelines:** values compared by order, and integer offsets on an external counter such as a
+  block height.
+- **External checks:** predicates whose outcomes properties can name (`only if`), and `pure` ones.
+- **Faults and brokers:** loss, reordering, duplication, redelivery and dead letters.
+- **Running code:** `viz run`, a TypeScript generator and a thin runtime with an HTTP adapter, kept in agreement by
+  a conformance suite.
+- **Wide integer ranges:** `viz check --engine bdd`, which keeps integers as sets instead of listing them.
 
-- **Entities:** one instance per key, with its own state and conversations.
-- **Collections:** maps and sets with a declared capacity, and aggregates over them.
-- **Time:** timers, deadlines and calendar dates.
-- **External checks:** parsing, cryptography and permissions, as pure predicates.
-- **Faults and brokers:** loss, reordering, duplication and redelivery.
-- **Running code:** `viz run`, a TypeScript generator and a thin runtime that enforces every declared bound.
+The [language reference](docs/spec.md) defines each of them, and [docs/limitations.md](docs/limitations.md) lists
+what 0.1 does not cover.
+
+## Install
+
+From npm (Node.js 20 or later; the package has no runtime dependencies), which installs the `viz` command:
+
+```
+npm install -g vizlang
+viz check service.viz component.viz
+```
+
+The examples are in this repository's [examples](examples) folder, and the
+[getting started guide](docs/guide/getting-started.md) walks through one of them.
+
+Or with Docker (linux/amd64 and linux/arm64), in the directory of your `.viz` files:
+
+```
+docker run --rm -v "$PWD:/work" vizlang/viz check service.viz component.viz
+```
+
+Or from this repository:
+
+```
+npm install
+npm run build
+node packages/vizlang/dist/cli.js check examples/payment/service.viz examples/payment/component.viz
+```
+
+`viz check` prints one JSON object. The exit code is 0 for `proved`, 1 for a violation, 2 for an error (a syntax
+or type error, an unreadable file, a usage error), 3 when the state budget runs out (`inconclusive`) and 4 for an
+internal error of the checker. `viz run` replays a counterexample step by step, and `viz gen` writes a component as
+TypeScript for the runtime.
+
+## Documentation
+
+- [Getting started](docs/guide/getting-started.md), then [a tour of 0.1](docs/guide/tour-0.1.md)
+- [Language reference](docs/spec.md)
+- [Known limitations](docs/limitations.md)
+- [The 0.1 design](docs/design/0.1-language.md), with its proofs ([zones](docs/design/at14-proof.md),
+  [timelines](docs/design/f6b-proof.md))
+- [VS Code extension](editors/vscode/README.md): highlighting and checking of `.viz` files
+- [Changelog](CHANGELOG.md)
 
 ## Roadmap
 
-VIZ 0.1 is designed and under review. It lands in this order. Each step ships in the checker, `viz run`, the
-generator and the runtime together, and only if every existing verdict stays the same.
+VIZ 0.1 landed in this order. Each step shipped in the checker, `viz run`, the generator and the runtime together,
+and only if every existing verdict stayed the same.
 
 1. **Foundations:** one step function shared by the checker and the interpreter, `viz run`, and a single trace format.
-2. **Running code:** the TypeScript generator, the thin runtime, an HTTP adapter and a conformance suite, for the
-   current language.
+2. **Running code:** the TypeScript generator, the thin runtime, an HTTP adapter and a conformance suite.
 3. **Entities and keys:** one instance per key, keyed conversations and per-key properties.
 4. **Faults:** loss on any port, reordering and deduplication, with fault budgets in the verdict.
 5. **Time:** timers, deadlines and comparisons between two instants.
 6. **Data:** collections and aggregates, arithmetic, calendar dates and ordered data.
-7. **Timelines:** integer offsets on an external counter, released only if their proof closes.
-8. **External checks and brokers:** pure predicates, outcome events, redelivery and dead letters.
-9. **Release:** the language reference, the guide, the known limits, the examples and the changelog.
+7. **Timelines:** integer offsets on an external counter, released after their proof closed.
+8. **External checks and brokers:** pure predicates, outcome events, redelivery and dead letters; and the BDD engine
+   for wide integer ranges.
+9. **Release:** the language reference, the guide, the known limits, the examples and the changelog. Released as
+   0.1.0 on 2026-12-11.
+
+Next is 0.2, whose design is under review: a durable runtime, fault injection against a running system and trace
+checking of its logs, a contract for frontends (request/response ports, state reads, who may send what), and the
+proof that the generated code computes the checked model.
 
 ## Status
 
-VIZ is in early design, and there is nothing to install yet. This repository holds only consolidated material: the
-language reference, the checker and the examples land here as each one is settled.
+**Preview, 0.x.** 0.1.0 is released. The language and the JSON output may still change in 0.x, and every change is
+listed in the [changelog](CHANGELOG.md).
 
 ## Contributing and security
 

@@ -1,0 +1,24 @@
+// A component without `per`: clients open conversations with keys of their choice, at most two at once; a third
+// opening is refused. The component forwards each one to a backend, under the same key.
+type K = opaque
+contract Req {
+  key id: K
+  message Open(n: int[0..1])
+  message Done(n: int[0..1])
+  queue 1
+  protocol { initial Idle  Idle ? Open -> Busy  Busy ! Done -> End }
+}
+contract Back {
+  key r: K
+  message Ask(n: int[0..1])
+  message Ans
+  queue 1
+  protocol { initial Idle  Idle ? Ask -> Wait  Wait ! Ans -> Fin }
+}
+service Gateway {
+  provides cli: Req max 2
+  requires be: Back max 2
+  property refusals: at_most 1 cli~Refused
+  property same: for each k: first cli[k]?Open(n) precedes each be[k]!Ask(n)
+  faults { loss 0, dup 1 }
+}

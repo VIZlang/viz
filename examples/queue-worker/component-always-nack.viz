@@ -1,0 +1,5 @@
+// Refuses every job that fails, so that the broker tries it again: the third refusal sends it to the dead-letter
+// queue, and `handled` fails.
+component Work for Worker {
+  on jobs[m]?Job(b) { if run(b) { send jobs[m]!Ack } else { send jobs[m]!Nack } }
+}
