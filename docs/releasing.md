@@ -33,8 +33,10 @@ before it publishes anything.
    run fails. A new entry must be used within two days, so add it right before a release.
 3. If npmjs.com has no settings page for a name that was never published, publish the first version from a
    maintainer's machine (`npm ci`, `npm run build`, `npm login`, `npm publish --workspace vizlang --access public`
-   from a clean checkout of the release commit, so that npm records its `gitHead`), then add the trusted publisher
-   for the versions after it.
+   from a clean clone of the release commit, so that npm records its `gitHead`; not from a `git worktree`, where npm
+   records none), then add the trusted publisher for the versions after it. If npm recorded no `gitHead`, give the
+   Docker run the commit in the **commit** field: the job builds the package at that commit and pushes the image only
+   if every file equals the one on npm.
 4. Then, in the package's settings, require two-factor authentication and disallow tokens for publishing.
 
 ### Docker Hub
