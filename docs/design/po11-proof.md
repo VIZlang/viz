@@ -115,7 +115,7 @@ its state in memory, and that state is lost with it. The durable runtime (item 1
 pending `fresh` with the step, so that a restart reports what was pending; that is part of PO1's obligation, not
 this one.
 
-## 6. Changes this brings (O5: a regression update for the owner's review)
+## 6. Changes this brings (O5: approved by the owner on 2026-12-11)
 
 - `tick` calls `onBreach` (D1).
 - `Delivery.breach` and `tick`'s `breach` list only the occurrences that call reports for the first time; a host
@@ -149,4 +149,3 @@ PO11's test obligation is a test per breach kind and per path:
 2. Check that the units of a date clock (the invariants marked `tick`, with bound 0) cannot be found past after
    `syncDates`, so they never appear as A1 occurrences.
 3. Check that no entry point other than the four runs a monitor.
-4. Decide the changes of section 6 (O5).
