@@ -1,11 +1,19 @@
 # yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
-# CodeRabbit is this repository's independent reviewer. It reviews every pull request into the default branch,
-# main and the release branches on its own; a pull request is merged only after its review is published.
+# CodeRabbit is this repository's independent reviewer. It reviews only the pull requests a maintainer chooses, by
+# giving them the label `coderabbit`, into main or a release branch; a pull request is merged there only after its
+# review is published (the rules of those branches require it). A pull request from a fork is read with this file
+# as the base branch has it, so it cannot change these settings.
 language: en-US
 reviews:
   auto_review:
-    enabled: true
+    # no review on its own: only a pull request labelled `coderabbit` (labels need the triage permission)
+    enabled: false
+    labels:
+      - "coderabbit"
     drafts: false
     base_branches:
       - "^main$"
       - "^release/.*$"
+chat:
+  # only members of the VIZlang organization can talk to CodeRabbit in comments
+  allow_non_org_members: false
