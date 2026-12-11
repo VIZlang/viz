@@ -6,6 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). During 0.x, minor versions may contain
 breaking changes.
 
+## [Unreleased]
+
+### Fixed
+
+- `viz gen` writes every literal of the generated module with `<`, `>`, U+2028 and U+2029 as escapes, so the
+  module stays the same value wherever it is embedded (an HTML script, an engine before ES2019). The values are
+  unchanged; a test reads 4,019 literals back and compares them.
+- The release workflow: the Docker image of a version npm recorded no commit for is built from a commit given by
+  hand, only if the package built there has the same files as npm's; the image's labels no longer need a branch at
+  the checked-out commit, and the smoke test checks the revision label on each platform.
+
+### Changed
+
+- CodeRabbit reviews only the pull requests a maintainer labels `coderabbit`, and a pull request into a release
+  branch needs that label (the check `selected by a maintainer`). A pull request into `main` must come from a
+  release branch of this repository (the check `main takes release branches only`, which the rules of `main` already
+  required but no workflow produced). Both checks run from the protected branch's copy of
+  `.github/workflows/selected.yml`, so a pull request cannot change them.
+
 ## [0.1.0] - 2026-12-11
 
 First public preview.

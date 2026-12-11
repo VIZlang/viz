@@ -371,7 +371,7 @@ component X for S {
   for (const [what, svcText, comp, want] of [
     ["on a variable", win("Day"), "component X for S {\n  var v: Day[1..3]\n  on cli?Go(e) { send cli!Ok }\n}\n", "applies to a message field"],
     ["of a type that is not a date", win("Day").replace("message Go(end: Day)", "message Go(end: Cents[1..3])").replace("contract C", "type Cents = int[0..9]\ncontract C"), c, "applies to a date or timeline type"],
-    ["on a message the component sends", win("Day").replace("message Ok", "message Ok(at: Day[0..1])").replace("W ! Ok -> I", "W ! Ok -> I"), "component X for S {\n  on cli?Go(e) { send cli!Ok(now(Day)) }\n}\n", "the component sends 'Ok'"],
+    ["on a message the component sends", win("Day").replace("message Ok", "message Ok(at: Day[0..1])"), "component X for S {\n  on cli?Go(e) { send cli!Ok(now(Day)) }\n}\n", "the component sends 'Ok'"],
     ["that is empty", win("Day[3..1]"), c, "empty window"],
   ] as const) {
     const out = check(svcText, comp);

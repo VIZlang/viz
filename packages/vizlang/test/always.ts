@@ -188,7 +188,7 @@ console.log("[what is rejected]");
   line(r.result === "proved", `a port named 'always' still names events in a property: ${show(r)}`);
   const kv = check(shop.replace("for each k: always sum(cli[k]!Refunded(a): a)", "always sum(cli[k]!Refunded(a): a)"), perKey);
   line(kv.result === "error" && errs(kv).includes("needs 'for each k:'"), `a keyed event without 'for each': ${errs(kv)}`);
-  const bool = check(pay("p: always sum(cli!Accepted(a): a) bound 7 <= 7").replace("message Accepted(a: Amt)", "message Accepted(a: bool)").replace("W ! Accepted", "W ! Accepted"), `
+  const bool = check(pay("p: always sum(cli!Accepted(a): a) bound 7 <= 7").replace("message Accepted(a: Amt)", "message Accepted(a: bool)"), `
 component TillImpl for Till {
   on cli?Pay(a) { send cli!Accepted(true) }
 }

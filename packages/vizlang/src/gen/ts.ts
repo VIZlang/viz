@@ -22,7 +22,13 @@ export interface GenOptions {
 }
 
 const hash = (s: string) => crypto.createHash("sha256").update(s).digest("hex").slice(0, 16);
-const q = (s: string) => JSON.stringify(s);
+/** A value written into the generated code as a literal: JSON (a JavaScript expression), with `<`, `>`, U+2028 and
+ *  U+2029 written as escapes. They occur only inside strings there, so the value is the same; the escapes keep the
+ *  literal safe wherever the module is embedded (an escaped `<` keeps `</script>` out of an HTML script; U+2028 and
+ *  U+2029 end a line in a JavaScript engine before ES2019). */
+const UNSAFE: Record<string, string> = { "<": "\\u003C", ">": "\\u003E", "\u2028": "\\u2028", "\u2029": "\\u2029" };
+export const js = (v: unknown) => JSON.stringify(v).replace(/[<>\u2028\u2029]/g, (c) => UNSAFE[c]);
+const q = (s: string) => js(s);
 const tsType = (t: RType): string => {
   switch (t.k) {
     case "bool": return "boolean";
@@ -77,14 +83,14 @@ export function generateTs(service: RService, component: RComponent, opts: GenOp
 
   // ---- the service as data
   w("/** The service, as data: ports, protocol tables, properties and goals. The runtime monitors it. */");
-  w(`export const service = ${JSON.stringify(serviceToData({ ...service, portByName: undefined as unknown as RService["portByName"] }))} as const;`);
+  w(`export const service = ${js(serviceToData({ ...service, portByName: undefined as unknown as RService["portByName"] }))} as const;`);
   w();
 
   // ---- the component
   const varType = new Map(component.vars.map((v) => [v.name, v.type]));
   const types: string[] = [];
   const typeRef = (t: RType) => {
-    const s = JSON.stringify(t);
+    const s = js(t);
     let i = types.indexOf(s);
     if (i < 0) { types.push(s); i = types.length - 1; }
     return `T${i}`;
@@ -235,7 +241,7 @@ export function generateTs(service: RService, component: RComponent, opts: GenOp
           if (e.spec) {
             // the calendar (F5b): the interpreter's functions
             intHelpers.add("calendar"); intHelpers.add("dateArg");
-            return `calendar(${q(e.name)}, dateArg(${args[0]}, ${q(e.name)}, ${q(`line ${e.loc.line}`)}), ${args[1] ?? "0"}, ${JSON.stringify({ g: e.spec.g, a: e.spec.a, n: e.spec.n, off: e.spec.off })}, ${q(`line ${e.loc.line}`)})`;
+            return `calendar(${q(e.name)}, dateArg(${args[0]}, ${q(e.name)}, ${q(`line ${e.loc.line}`)}), ${args[1] ?? "0"}, ${js({ g: e.spec.g, a: e.spec.a, n: e.spec.n, off: e.spec.off })}, ${q(`line ${e.loc.line}`)})`;
           }
           return e.name === "round_div" ? `${helper("roundDiv", args[0], args[1])}`.replace(/\)$/, `, ${q(e.mode!)}, ${q(`line ${e.loc.line}`)})`) : helper({ min: "imin", max: "imax", abs: "iabs" }[e.name as "min" | "max" | "abs"], ...args);
         }
@@ -325,7 +331,7 @@ export function generateTs(service: RService, component: RComponent, opts: GenOp
         } else if (s.k === "start") {
           if (s.date) {
             const { name, g, a, n, off } = s.date;
-            body.push(`${ind}x.startDate(${q(s.timer)}, ${expr(s.at!)}, ${JSON.stringify({ name, g, a, n, off })}, ${where});`);
+            body.push(`${ind}x.startDate(${q(s.timer)}, ${expr(s.at!)}, ${js({ name, g, a, n, off })}, ${where});`);
             continue;
           }
           const at = s.after ? `{ base: "now", off: (${expr(s.after)}) as number }` : ref(s.at!, `'start ${s.timer} at': the instant is none`);
@@ -395,13 +401,13 @@ export function generateTs(service: RService, component: RComponent, opts: GenOp
   w(" *  sends through `x`, and throws a RuntimeError when a value leaves its declared bounds. */");
   w("export const component: Generated[\"component\"] = {");
   w(`  name: ${q(component.name)},`);
-  w(`  variables: ${JSON.stringify(component.vars.map((v) => ({ name: v.name, type: v.type })))},`);
+  w(`  variables: ${js(component.vars.map((v) => ({ name: v.name, type: v.type })))},`);
   // a map or a set starts as an empty list, which the runtime's Value type does not name (F3)
-  w(`  init: () => (${JSON.stringify(Object.fromEntries(component.vars.map((v) => [v.name, v.init])))})${colls ? " as Record<string, any>" : ""},`);
-  if (component.per) w(`  per: ${JSON.stringify(component.per)},`);
-  if (component.timers.length) w(`  timers: ${JSON.stringify(component.timers)},`);
-  if (component.clocks?.length) w(`  clocks: ${JSON.stringify(component.clocks)},`);
-  if (component.lines?.length) w(`  lines: ${JSON.stringify(component.lines.map((l) => ({ name: l.name, R: l.R, N: l.N })))},`);
+  w(`  init: () => (${js(Object.fromEntries(component.vars.map((v) => [v.name, v.init])))})${colls ? " as Record<string, any>" : ""},`);
+  if (component.per) w(`  per: ${js(component.per)},`);
+  if (component.timers.length) w(`  timers: ${js(component.timers)},`);
+  if (component.clocks?.length) w(`  clocks: ${js(component.clocks)},`);
+  if (component.lines?.length) w(`  lines: ${js(component.lines.map((l) => ({ name: l.name, R: l.R, N: l.N })))},`);
   w("  handlers: {");
   for (const h of handlers) w(h);
   w("  },");
