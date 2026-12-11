@@ -1013,11 +1013,13 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   re-armed since) is discarded. A firing later than its deadline plus the lag is an assumption breach, returned
   in `breach`, never a verdict. An instant in a message is a whole ms of the runtime's clock, checked against
   its window at arrival (outcome `rejected` outside it). `tick(entity)` lets time pass and returns the timed
-  responses owed beyond their bound. `unschedule` tells the host that a scheduled entry is no longer armed, and
-  `onBreach` reports every breach, also of a step the host fired. A message rejected for an instant outside its
+  responses owed beyond their bound, and its breaches in its own `breach` (it does not call `onBreach`).
+  `unschedule` tells the host that a scheduled entry is no longer armed, and `onBreach` reports every breach of a
+  step, also of one the host fired. A message rejected for an instant outside its
   window has `reason: "late"` (else `"protocol"`, with `state`). The HTTP adapter fires timers with `setTimeout`
   (in steps, past the 24.8-day limit of `setTimeout`) unless `schedule` is given, keeps one handle per timer,
-  reports a timer's error to `onError`, and puts `breach` in its responses.
+  reports a timer's error to `onError`, and puts `breach` in its responses. A timer or timeout that the adapter
+  fires itself has no response: a host of the HTTP adapter receives its breaches through `onBreach` only.
 - **Timelines** (0.1, F6b). The runtime reads each timeline's counter from `counters` (by the type's name, a
   function returning a whole number below 2^53) once at the start of each step: that reading is now(H) for the
   whole step, and an instance starts at its first reading. A move back by more than R, more than N times, or at all
@@ -1030,7 +1032,9 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   when its opaque or ordered argument is no longer in the instance's state (a message on its way to the runtime is
   not), so a pure adapter may be called again with arguments it saw: it must answer alike. With `checkPure: true`
   the runtime calls a pure external twice with the same arguments and refuses the step as a `runtime_error` when
-  the results differ; the conformance suite runs with it.
+  the results differ; the conformance suite runs with it. It compares only those two calls, one right after the
+  other: an adapter whose answer changes between steps (true twice, then false twice) passes it, so it is a test of
+  the promise, not a proof of it.
 - The checks on a state (`obligation`, `deadlock`) and the goals are about whole runs; the runtime does
   not check them. `viz check` does.
 
