@@ -24,6 +24,11 @@ on:
         required: true
         type: boolean
         default: false
+      commit:
+        description: "Only if npm recorded no gitHead: the full commit the version was published from (checked against npm's files)"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -142,13 +147,27 @@ jobs:
       # started on, so npm and Docker Hub serve the same code under the same version.
       - name: Find the commit of the npm release
         id: npm
+        env:
+          COMMIT: ${{ inputs.commit }}
         run: |
-          sha=$(npm view "vizlang@$VERSION" gitHead 2>/dev/null || true)
-          if [ -z "$sha" ]; then
-            echo "vizlang@$VERSION is not public on npm, or has no gitHead: stage it, approve it, then run this again"
+          if ! npm view "vizlang@$VERSION" version >/dev/null 2>&1; then
+            echo "vizlang@$VERSION is not public on npm: stage it, approve it, then run this again"
             exit 1
           fi
-          echo "vizlang@$VERSION was published from $sha"
+          sha=$(npm view "vizlang@$VERSION" gitHead 2>/dev/null || true)
+          if [ -n "$sha" ]; then
+            echo "vizlang@$VERSION was published from $sha"
+            echo "compare=false" >> "$GITHUB_OUTPUT"
+          elif printf '%s' "$COMMIT" | grep -Eq '^[0-9a-f]{40}$'; then
+            # npm recorded no commit (a version published by hand from a git worktree, for instance): the commit
+            # given is used only if the package built from it has the same files as npm's, checked below
+            sha=$COMMIT
+            echo "vizlang@$VERSION has no gitHead; checking the given commit $sha against npm's files"
+            echo "compare=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "vizlang@$VERSION has no gitHead: run this again with the full commit it was published from"
+            exit 1
+          fi
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           # the image's `latest` follows npm's: only when npm's latest is this version (not a pre-release, not a
           # maintenance release)
@@ -163,6 +182,20 @@ jobs:
             echo "the npm release commit has version $actual, not $VERSION"
             exit 1
           fi
+      # Without a gitHead, the given commit must build the very package npm serves: every file the same, byte for byte.
+      - name: Compare the package built at that commit with npm's
+        if: ${{ steps.npm.outputs.compare == 'true' }}
+        run: |
+          npm ci
+          npm run build
+          mkdir -p "$RUNNER_TEMP/built" "$RUNNER_TEMP/npm"
+          npm pack --workspace vizlang --pack-destination "$RUNNER_TEMP/built"
+          curl -fsSL "$(npm view "vizlang@$VERSION" dist.tarball)" -o "$RUNNER_TEMP/npm/vizlang-$VERSION.tgz"
+          tar -xzf "$RUNNER_TEMP/built/vizlang-$VERSION.tgz" -C "$RUNNER_TEMP/built"
+          tar -xzf "$RUNNER_TEMP/npm/vizlang-$VERSION.tgz" -C "$RUNNER_TEMP/npm"
+          diff -r "$RUNNER_TEMP/built/package" "$RUNNER_TEMP/npm/package"
+          echo "the package built at ${{ steps.npm.outputs.sha }} has the same files as vizlang@$VERSION on npm"
+          git clean -fdxq
       - uses: docker/setup-qemu-action@v4
       - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@v4
