@@ -1032,7 +1032,9 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   when its opaque or ordered argument is no longer in the instance's state (a message on its way to the runtime is
   not), so a pure adapter may be called again with arguments it saw: it must answer alike. With `checkPure: true`
   the runtime calls a pure external twice with the same arguments and refuses the step as a `runtime_error` when
-  the results differ; the conformance suite runs with it.
+  the results differ; the conformance suite runs with it. It compares only those two calls, one right after the
+  other: an adapter whose answer changes between steps (true twice, then false twice) passes it, so it is a test of
+  the promise, not a proof of it.
 - The checks on a state (`obligation`, `deadlock`) and the goals are about whole runs; the runtime does
   not check them. `viz check` does.
 

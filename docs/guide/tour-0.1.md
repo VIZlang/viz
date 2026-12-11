@@ -166,9 +166,8 @@ The same component runs outside the checker. `viz gen` writes it as a TypeScript
 and the properties monitored at each step (all but `for each` ones, which `viz check` covers). A proof also
 rests on assumptions about the world. The runtime reports two of them when they break, a timer's lag and a
 timeline's budget of moves back, and the step still runs; how a host receives these breaches, in process and over
-HTTP, is in the reference. Others it does not watch: a `pure` external that answers differently for equal arguments
-is caught only with the runtime's `checkPure` option, and a broker that does not behave like its declared variant
-is not detected (see [Known limitations](../limitations.md)). The conformance suite of this repository checks that the generated code in the runtime and `viz run`
+HTTP, is in the reference. Others, such as the purity of a `pure` external or a broker's declared variant, it does not
+monitor; the reference and [Known limitations](../limitations.md) say what is tested and what is assumed. The conformance suite of this repository checks that the generated code in the runtime and `viz run`
 agree on traces generated from each model's states to reach every protocol transition and handler branch (a
 shortest trace per target, within a state budget). See "Generating code and running it" in the reference.
 
