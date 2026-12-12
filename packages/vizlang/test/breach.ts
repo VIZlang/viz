@@ -330,6 +330,19 @@ console.log("[A4, a pure external answering two ways: each mismatch once]");
   line(d1.outcome === "violation" && d1.violation?.kind === "runtime_error" && d1.breach?.length === 1 && /purity: the external predicate 'ok'/.test(d1.breach[0])
     && d2.outcome === "violation" && d2.breach?.length === 1 && count(h) === 2,
     "refused as before, and a breach; a retry that mismatches again is a new occurrence");
+  // answers JSON cannot write: still a breach and a refusal, never a raw TypeError
+  const cyc: Record<string, unknown> = {}; cyc.self = cyc;
+  for (const [what, v] of [["a bigint", 1n], ["a circular object", cyc]] as const) {
+    let n = 0;
+    const hp = harness(gPure, { checkPure: true, externals: { ok: () => (n++ % 2 === 0 ? true : v) as boolean } });
+    const d = hp.rt.receive("e", "cli", "Req", ["#a"]);
+    line(d.outcome === "violation" && d.violation?.kind === "runtime_error" && d.breach?.length === 1 && count(hp) === 1,
+      `a pure external answering true then ${what}: refused, and the breach once (${d.breach?.join()})`);
+    const hb = harness(gPure, { externals: { ok: () => v as unknown as boolean } });
+    const db = hb.rt.receive("e", "cli", "Req", ["#a"]);
+    line(db.outcome === "violation" && db.violation?.kind === "runtime_error" && /not a boolean/.test(db.violation.message),
+      `an external answering ${what}: refused as not a boolean (${db.violation?.message})`);
+  }
 }
 
 console.log("[the HTTP adapter]");
@@ -356,6 +369,19 @@ console.log("[the HTTP adapter]");
   await new Promise((r) => setTimeout(r, 400));
   line(seen.length === 1 && /past its deadline/.test(seen[0]) && errors.length === 1 && errors[0].message === "adapter down" && !(errors[0] instanceof StepError),
     "a timer that finds a breach and then throws: the breach to onBreach, and its error still to onError");
+  await srv.close();
+}
+{
+  // the same, and onBreach itself throws: the timer's error and the hook's both reach onError
+  const errors: Error[] = [];
+  let now = 0;
+  const srv = await serveHttp(gLined, { clock: () => now, counters: { H: () => 5 }, externals: { ok: () => { throw new Error("adapter down"); } }, onBreach: () => { throw new Error("hook failed"); } },
+    { peers: {}, onError: (e) => { errors.push(e); } });
+  await fetch(`${srv.url}/v0/e/cli/Go`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+  now = 200;
+  await new Promise((r) => setTimeout(r, 400));
+  line(errors.map((e) => e.message).join("|") === "adapter down|hook failed",
+    `a timer that throws after a breach, with an onBreach that throws: both errors to onError (${errors.map((e) => e.message).join(" | ")})`);
   await srv.close();
 }
 {

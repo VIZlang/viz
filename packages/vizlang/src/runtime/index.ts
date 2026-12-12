@@ -256,9 +256,6 @@ export interface RuntimeOptions {
  *  port. */
 export class BadMessage extends Error {}
 
-/** PO11: a step that ended with an exception after it found breaches. The runtime creates it, so it always carries
- *  the list (`breach`) and the value the step threw (`cause`), whatever that value is. Without a `cause`, it only
- *  carries breaches (the HTTP adapter passes those of its own timers on this way, when no `onBreach` is set). */
 /** A thrown value as text, never throwing itself (a bigint, a circular object, an object whose toString throws). */
 export function describeThrown(v: unknown): string {
   if (v instanceof Error) return v.message;
@@ -267,7 +264,13 @@ export function describeThrown(v: unknown): string {
   try { return String(v); } catch { return Object.prototype.toString.call(v); }
 }
 
+/** PO11: a step that ended with an exception after it found breaches. The runtime creates it, so it always carries
+ *  the list (`breach`) and the value the step threw (`cause`), whatever that value is. Without a `cause`, it only
+ *  carries breaches (the HTTP adapter passes those of its own timers on this way, when no `onBreach` is set).
+ *  If `onBreach` itself throws while the runtime reports, its error is kept in `hookError`, and this error is still
+ *  thrown, so the step's own error is not lost. */
 export class StepError extends Error {
+  hookError?: unknown;
   constructor(readonly breach: string[], readonly cause?: unknown) {
     super(cause === undefined ? `assumption broken: ${breach.join("; ")}`
       : cause instanceof Error ? cause.message : `the step threw ${describeThrown(cause)}`);
@@ -496,7 +499,7 @@ export class Runtime {
       if (!fresh.length) throw e;
       const list = [...fresh];
       const err = new StepError(list, e);
-      this.opts.onBreach?.(entity, list);
+      try { this.opts.onBreach?.(entity, list); } catch (h) { err.hookError = h; }
       throw err;
     }
     if (fresh.length) {
@@ -686,11 +689,11 @@ export class Runtime {
         const f = this.opts.externals?.[r.name];
         if (!f) throw new RuntimeErr(`no implementation of the external predicate '${r.name}'`);
         const got = f(...r.args);
-        if (typeof got !== "boolean") throw new RuntimeErr(`the external predicate '${r.name}' returned ${JSON.stringify(got)}, not a boolean`);
+        if (typeof got !== "boolean") throw new RuntimeErr(`the external predicate '${r.name}' returned ${describeThrown(got)}, not a boolean`);
         if (this.opts.checkPure && this.sem.pure.has(r.name)) {
           const again = f(...r.args);
-          if (again !== got) fresh.push(`purity: the external predicate '${r.name}' is declared pure, and answered ${got} then ${JSON.stringify(again)} for the same arguments`);
-          if (again !== got) throw new RuntimeErr(`the external predicate '${r.name}' is declared pure, and answered ${got} then ${JSON.stringify(again)} for the same arguments`);
+          if (again !== got) fresh.push(`purity: the external predicate '${r.name}' is declared pure, and answered ${got} then ${describeThrown(again)} for the same arguments`);
+          if (again !== got) throw new RuntimeErr(`the external predicate '${r.name}' is declared pure, and answered ${got} then ${describeThrown(again)} for the same arguments`);
         }
         ext.push(got);
         r = this.sem.step(s, act, ext);
