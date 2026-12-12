@@ -1,0 +1,138 @@
+# PO9: the cap of 12 external calls only cuts the search (the proof)
+
+The proof gate of item 6 of the 0.2 design (docs/design/0.2-design.md, "The cap of 12 external calls (D6)"). It
+states what the checker does when a handler run needs more than 12 external calls, and shows that this changes no
+verdict except the ones the cap itself produced. **Status: draft for review.** The code lands only after this proof
+is reviewed, and the changed verdicts go to a human (section 6).
+
+## 1. What 0.1 does
+
+In the semantics (docs/spec.md, "Events", rule 3), each call to an external predicate returns `true` or `false`, and
+every combination of results is a separate successor. A handler run is finite (a handler has no unbounded loop), so
+a run with k calls has at most 2^k successors. The checker lists them by trying every sequence of results. It stops
+at 12: a run that needs a 13th result is a violation of kind `runtime_error` ("more than 12 external calls"), with
+a counterexample that ends there. The cap is in two places that the three engines share:
+
+- `src/check/explore.ts` (engine E2, a single component): the stack of result sequences, `choices.length >= 12`.
+- `src/run/step.ts` (the step function, `MAX_EXTERNAL_CALLS = 12`): used by the keyed checker, engine E4, `viz run`
+  and the runtime, through `need_external`.
+
+The defect: the counterexample is not a behavior of the program. The program can make a 13th call; only the search
+does not follow it. A resource limit is presented as a violation, which principle 2 of the 0.2 design forbids.
+Nothing tests the cap today.
+
+## 2. The change
+
+The cap becomes a bound of the search, not a rule of the semantics:
+
+1. **The checkers (E2, keyed, E4).** A handler run whose 13th call is reached is *cut*: the search records the cut
+   (the handler, the state, the 12 results so far) and does not follow that run. A cut counts as a successor that
+   the search does not follow (section 3). Every other successor of the state is followed as before.
+2. **The verdict.**
+   - A violation of a *trace kind* (section 3) found by the search is reported, as before.
+   - Otherwise, if any cut happened, the result is `inconclusive`, with the reason: the cut handler and its state,
+     and that this is a bound of the search, not a verdict.
+   - Otherwise the result is what 0.1 gives.
+3. **`viz run` and the runtime.** The step function has no cap when nothing searches: the runtime calls the
+   adapters as often as the handler calls them, and `viz run` asks for as many results as the run needs (decision
+   Q2, section 7).
+
+The bound 12 stays, as a constant of the search. It can become an option later; that changes nothing below.
+
+## 3. Definitions
+
+**The graph.** Let G be the transition system of a program as the semantics defines it: states, and an edge for
+every successor of every enabled action (a message, a timer, a fault, time passing), with every combination of
+external results. G has no cap. Let G₁₂ be what the search builds: the same initial state, and from each state it
+reaches, every edge of G whose handler run needs at most 12 calls; a run that needs more is a cut at that state.
+
+**Trace kinds.** A violation is of a trace kind when it is an event or an error at the end of a finite path:
+`property`, `send_outside_protocol`, `queue_full`, `missing_handler`, `runtime_error` (other than the cap's),
+`too_many_conversations`. A violation rests on an *absence* when it claims that something cannot happen: `deadlock`
+(no action but faults is enabled), `obligation` (with every client quiet, nothing else can happen), and
+`unreachable_goal` (no path reaches the goal). `proved` is an absence too: no path reaches a violation.
+
+**Counting a cut as a successor.** `deadlock` and `obligation` are decided at one state, from the number of its
+successors of each sort (`free` and `quiet` in `explore.ts`). A cut run is a run of an enabled action, so it counts
+in those numbers, as the edges it stands for would.
+
+## 4. Lemma 1: the search adds nothing
+
+Every edge of G₁₂ is an edge of G, with the same target state and the same events.
+
+A successor with at most 12 calls is computed from its sequence of results by the same code with the cap and
+without it: the cap is checked only when a call needs a result beyond the 12th (`explore.ts`: when `NeedChoice` is
+thrown with 12 results; `step.ts`: when `need_external` would be returned with 12). So a run that needs at most 12
+results never reaches the check, and its successor does not depend on it.
+
+## 5. Theorem: only the cap's verdicts change
+
+**(a) A trace-kind violation reported is a violation of the program.** Its counterexample is a path of G₁₂ that
+ends in the event or error, and every edge of it is an edge of G (Lemma 1), so the path is a run of the program.
+
+**(b) Without a cut, nothing changes.** If the search reaches no cut, G₁₂ restricted to the reached states is G
+restricted to its reachable states (by induction on the search: each reached state gets the same successors in
+both, since none needs more than 12 calls). The verdict is computed from the same graph, in the same order, so it
+is 0.1's, byte for byte.
+
+**(c) `deadlock` and `obligation` stay sound with cuts.** Each is decided at one state from the number of its
+successors. At a state with no cut, the number is exact (its successors are the same in G). At a state with a cut,
+the cut counts as a successor (section 3), and in G that run has at least one successor (a handler run ends with a
+successor for each combination of results), so the state is not a deadlock in G either, and the checker does not
+report one there.
+
+**(d) Absences are not claimed past a cut.** `proved` and `unreachable_goal` need every reachable state. With a cut,
+states reachable only through the cut run may be missing, so neither is claimed: the result is `inconclusive`
+(section 2).
+
+**(e) The order of the search.** The checker reports the first violation it meets. In 0.1, the cap's
+`runtime_error` was a violation, so the search stopped at the first cut. In 0.2 it goes on. Take a program:
+
+- If 0.1's verdict was not the cap's `runtime_error`, the 0.1 search ended before any cut, or met none. The 0.2
+  search visits the same states in the same order up to that point (by (b) on that part), so it ends the same way.
+- If 0.1's verdict was the cap's `runtime_error`, the 0.2 verdict is a trace-kind violation found later, or
+  `deadlock` or `obligation` at a state that (c) makes sound, or `inconclusive`.
+
+So **exactly the programs whose 0.1 verdict is the cap's `runtime_error` change**, and each changes to a violation
+of the program, or to `inconclusive`. That is PO9's statement.
+
+## 6. The regression update (for a human)
+
+PO9's test obligation is the regression gate, with the changed verdicts reviewed by a human. By (e), the gate can
+be exact: before the change, run every program of the corpus (the examples, the replay and conformance cases, the
+differential programs at their fixed seeds) and keep each verdict; after it, run them again and list every
+difference. The list must contain only programs whose old verdict was the cap's `runtime_error`; any other
+difference fails the gate, since (e) says it cannot happen. The list goes to the owner with the code.
+
+The tests add what the corpus lacks today (nothing hits the cap):
+
+- A handler with 13 independent calls and no violation: `inconclusive`, with the reason naming the handler (0.1:
+  `runtime_error`).
+- The same with a reachable `property` violation in another handler: that violation (0.1: `runtime_error` or the
+  violation, by the order of the search, as (e) says).
+- A cut at a state where the component owes a response: no `deadlock` there.
+- A handler with exactly 12 calls: the verdict of 0.1, unchanged.
+- In each engine (E2, keyed, E4), the same verdicts.
+- `viz run` and the runtime: a handler with 13 calls runs (decision Q2).
+
+## 7. Decisions for the owner
+
+- **Q1. Old programs.** The 0.2 design keeps `runtime_error` for "programs older than 0.1's forms" unless a
+  reviewed regression update changes them. Recommendation: **one rule for every program**, through the regression
+  update of section 6. By (e), the only programs that change are the ones whose verdict was the cap's
+  `runtime_error`, which was not a behavior of the program; each becomes a real violation or `inconclusive`, and
+  the owner sees the list. Two rules would keep a known-wrong verdict for some programs, and the language has no
+  marker that tells the two kinds of program apart.
+- **Q2. `viz run` and the runtime.** Recommendation: **no cap outside the search.** The cap exists because the
+  checker lists 2^k combinations; the runtime gets one answer per call from the adapter, and `viz run` asks for one
+  result per call, so neither lists anything. A runtime that refuses the 13th call refuses a step of the program
+  for a reason of the checker. A proved program never meets this: (d) says a proof is only given when no reachable
+  run needs more than 12 calls.
+
+## 8. For the reviewer
+
+1. Check that the six trace kinds of section 3 are each an event or an error at the end of a finite path, in all
+   three engines, and that no other kind rests on an absence.
+2. Check that `free` and `quiet` (E2), and their counterparts in the keyed checker and E4, are the only places where
+   a verdict is decided from the number of successors.
+3. Check (e) against the order of each engine's search (E2's stack, the keyed checker's queue, E4's frontier).
