@@ -28,7 +28,7 @@
 // in flight and counts toward the contract's `queue`.
 import http from "node:http";
 import { Value } from "../lang/typecheck.js";
-import { BadMessage, Delivery, Generated, Outbound, Runtime, RuntimeOptions, Scheduled } from "./index.js";
+import { BadMessage, Delivery, Generated, Outbound, Runtime, RuntimeOptions, Scheduled, StepError, describeThrown } from "./index.js";
 
 export interface HttpOptions {
   /** where to listen (default: port 0, any free port, on 127.0.0.1) */
@@ -44,7 +44,8 @@ export interface HttpOptions {
   timeout?: number;
   /** a message sent that was lost after every try */
   onLost?: (m: Outbound, why: string) => void;
-  /** an error of a timer or timeout that the adapter fired (default: written to stderr); the process goes on */
+  /** an error of a timer or timeout that the adapter fired (default: written to stderr); the process goes on. Also,
+   *  when the runtime has no `onBreach`, the breaches such a timer found, as a `StepError` without a `cause` (PO11) */
   onError?: (e: Error, t: Scheduled) => void;
 }
 
@@ -107,12 +108,22 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     const h = setTimeout(() => {
       timers.delete(name);
       if (t.at - clock() > 0) { arm(t); return; }
+      // PO11: this timer's own report goes to the host: its breaches to the runtime's onBreach (which the runtime
+      // already called) or else to onError or stderr; its error, in every case, to onError or stderr
+      const report = (e: unknown) => {
+        const err = e instanceof Error ? e : new Error(`the step threw ${describeThrown(e)}`);
+        if (opts.onError) opts.onError(err, t);
+        else console.error(`viz runtime: ${"timer" in t ? `timer '${t.timer}'` : `timeout of '${t.port}'`} of '${t.entity}': ${err.message}`);
+      };
       try {
-        if ("timer" in t) runtime.fire(t.entity, t.timer, t.generation, t.key);
-        else runtime.timeout(t.entity, t.port, t.msg, t.generation, t.key);
+        const d = "timer" in t ? runtime.fire(t.entity, t.timer, t.generation, t.key) : runtime.timeout(t.entity, t.port, t.msg, t.generation, t.key);
+        if (d.breach?.length && !rt.onBreach) report(new StepError(d.breach));
       } catch (e) {
-        if (opts.onError) opts.onError(e as Error, t);
-        else console.error(`viz runtime: ${"timer" in t ? `timer '${t.timer}'` : `timeout of '${t.port}'`} of '${t.entity}': ${(e as Error).message}`);
+        if (e instanceof StepError) {
+          if (!rt.onBreach) report(new StepError(e.breach));
+          report(e.cause);
+          if (e.hookFailed) report(e.hookError instanceof Error ? e.hookError : new Error(`onBreach threw ${describeThrown(e.hookError)}`));
+        } else report(e);
       }
     }, Math.min(MAX_WAIT, Math.max(0, t.at - clock())));
     timers.set(name, h);
@@ -181,8 +192,12 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         const id = req.headers["message-id"];
         d = runtime.receive(entity, port, msg, values, { ...(typeof id === "string" ? { id } : {}), ...(typeof ckey === "string" ? { key: ckey } : {}) });
       } catch (e) {
-        if (e instanceof BadMessage) { reply(400, { error: e.message }); return; }
-        reply(500, { outcome: "error", error: (e as Error).message });
+        // PO11: a step that threw after it found breaches comes as a StepError; the response is its cause's, with
+        // the same `breach` field as a delivery's
+        const cause = e instanceof StepError ? e.cause : e;
+        const breach = e instanceof StepError ? { breach: e.breach } : {};
+        if (cause instanceof BadMessage) { reply(400, { error: cause.message, ...breach }); return; }
+        reply(500, { outcome: "error", error: cause instanceof Error ? cause.message : `the step threw ${describeThrown(cause)}`, ...breach });
         return;
       }
       const status = d.outcome === "rejected" ? 409 : d.outcome === "refused" ? 429 : d.outcome === "violation" ? 500 : 200;

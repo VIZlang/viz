@@ -244,8 +244,9 @@ export interface RuntimeOptions {
   /** with time: a timer or timeout scheduled before is no longer armed (cancelled, re-armed, or its conversation
    *  closed); the host may drop it (firing it anyway is harmless: its generation is stale) */
   unschedule?: (t: Scheduled) => void;
-  /** with time: a step found an assumption broken (see `Delivery.breach`), also for a step the host fired */
-  onBreach?: (entity: string, breach: string[], d: Delivery) => void;
+  /** PO11 (docs/design/po11-proof.md): every breach of a monitored assumption, exactly once, whatever found it: a
+   *  step (`d`, its delivery), `tick`, or a step that threw (no `d`; the runtime then throws a `StepError`) */
+  onBreach?: (entity: string, breach: string[], d?: Delivery) => void;
   /** with timelines (F6b): each timeline's counter, such as a block height, by the timeline type's name; read once
    *  per step, a whole number */
   counters?: Record<string, () => number>;
@@ -254,6 +255,30 @@ export interface RuntimeOptions {
 /** A message the runtime cannot take: unknown port or message, a value outside its type, or no key on a keyed
  *  port. */
 export class BadMessage extends Error {}
+
+/** A thrown value as text, never throwing itself (a bigint, a circular object, an object whose toString throws). */
+export function describeThrown(v: unknown): string {
+  if (v instanceof Error) return v.message;
+  if (typeof v === "string") return v;
+  try { const j = JSON.stringify(v); if (j !== undefined) return j; } catch { /* not JSON: a bigint or a cycle */ }
+  try { return String(v); } catch { return Object.prototype.toString.call(v); }
+}
+
+/** PO11: a step that ended with an exception after it found breaches. The runtime creates it, so it always carries
+ *  the list (`breach`) and the value the step threw (`cause`), whatever that value is. Without a `cause`, it only
+ *  carries breaches (the HTTP adapter passes those of its own timers on this way, when no `onBreach` is set).
+ *  If `onBreach` itself throws while the runtime reports, its error is kept in `hookError` (and `hookFailed` is set,
+ *  since the hook may throw `undefined`), and this error is still
+ *  thrown, so the step's own error is not lost. */
+export class StepError extends Error {
+  hookError?: unknown;
+  hookFailed = false;
+  constructor(readonly breach: string[], readonly cause?: unknown) {
+    super(cause === undefined ? `assumption broken: ${breach.join("; ")}`
+      : cause instanceof Error ? cause.message : `the step threw ${describeThrown(cause)}`);
+    this.name = "StepError";
+  }
+}
 
 /** The records of a plain `dedup` port that the runtime keeps: the last ones. */
 const DEDUP_KEEP = 64;
@@ -274,6 +299,10 @@ interface Instance {
   late: Set<string>;
   /** F6b: whether a step has read the counters yet (the first reading is the instance's start, not a move) */
   read?: true;
+  /** PO11, the ledger of A1: the deadlines already reported past their lag, as "deadline@handle", while armed */
+  lagged: Set<string>;
+  /** PO11, the ledger of A3: an episode outside the ranges of the date clocks, already reported, is going on */
+  outside?: true;
 }
 
 export class Runtime {
@@ -328,7 +357,7 @@ export class Runtime {
     if (!inst) {
       const s = this.sem.initial(this.sem.opts.per ? { key: (this.opts.instanceKey ?? Runtime.instanceKey)(entity) } : {});
       if (s.k !== "ok") throw new RuntimeErr(`error creating the initial state of '${entity}'`);
-      inst = { state: s.state, inflight: new Map(), seen: this.sem.ports.map(() => new Map()), exch: this.sem.ports.map(() => null), gen: new Map(), due: new Map(), late: new Set() };
+      inst = { state: s.state, inflight: new Map(), seen: this.sem.ports.map(() => new Map()), exch: this.sem.ports.map(() => null), gen: new Map(), due: new Map(), late: new Set(), lagged: new Set() };
       if (this.sem.timed) inst.state.now = this.now();
       this.instances.set(entity, inst);
     }
@@ -382,6 +411,9 @@ export class Runtime {
    *  replies recorded for the first. `key`: the conversation's key on a keyed port; on a requires port with
    *  `key exchange`, the exchange id (a reply with another one than the open exchange's is stale). */
   receive(entity: string, port: string, msg: string, values: unknown[], opts: { id?: string; key?: string } = {}): Delivery {
+    return this.attempt(entity, (fresh) => this.receiveIn(entity, port, msg, values, opts, fresh));
+  }
+  private receiveIn(entity: string, port: string, msg: string, values: unknown[], opts: { id?: string; key?: string }, fresh: string[]): Delivery {
     const i = this.port(port);
     const p = this.sem.ports[i];
     const kind = this.sem.kind[i];
@@ -392,10 +424,10 @@ export class Runtime {
     // F6b: the counters, read once for the step, and kept whatever happens to the step
     const reading = this.readLines();
     const inst = this.instance(entity);
-    const lineBreach = this.observeLines(inst, reading);
+    this.observeLines(inst, reading, fresh);
     const key: Value | undefined = kind === "keyed" ? opts.key : kind === "inst" ? inst.state.ik : null;
     if (kind === "exchange" && !p.provided && opts.key !== undefined && inst.exch[i] !== null && opts.key !== inst.exch[i]) {
-      return this.lineReport(entity, { outcome: "discarded", events: [], sent: [] }, lineBreach); // a reply of an exchange that is closed
+      return { outcome: "discarded", events: [], sent: [] }; // a reply of an exchange that is closed
     }
     // with time: the instants of the message, checked against their windows after arrival (now)
     const fields = p.contract.messages.get(msg)!.fields;
@@ -403,8 +435,9 @@ export class Runtime {
     // F5b: a message outside the ranges of the date clocks is refused before anything is recorded (its id too: a
     // retry inside the ranges is not a copy)
     const out = this.sem.timed ? this.outsideDates(inst.state, now) : null;
+    if (this.sem.timed) this.observeRange(inst, out, fresh);
     if (out) {
-      const d = this.lineReport(entity, { outcome: "violation", events: [{ port, dir: "?", msg, values: values as Value[], ...(kind === "keyed" ? { key: key! } : {}) }], sent: [], violation: out }, lineBreach);
+      const d: Delivery = { outcome: "violation", events: [{ port, dir: "?", msg, values: values as Value[], ...(kind === "keyed" ? { key: key! } : {}) }], sent: [], violation: out };
       this.opts.onViolation?.(entity, out, d);
       return d;
     }
@@ -423,7 +456,7 @@ export class Runtime {
         if (t.k !== "timeline") continue;
         const o = BigInt(vals[k] as number) - BigInt(reading[this.sem.lines.findIndex((l) => l.name === t.name)]);
         if (!t.win || o < BigInt(t.win.lo) || o > BigInt(t.win.hi)) {
-          return this.lineReport(entity, { outcome: "rejected", reason: "window", events: [{ port, dir: "?", msg, values: vals, ...(kind === "keyed" ? { key: key! } : {}) }], sent: [] }, lineBreach);
+          return { outcome: "rejected", reason: "window", events: [{ port, dir: "?", msg, values: vals, ...(kind === "keyed" ? { key: key! } : {}) }], sent: [] };
         }
         offs.push(Number(o));
       }
@@ -446,7 +479,7 @@ export class Runtime {
     }
     const before = kind === "plain" ? s.mv[i] : s.cv![i][this.sem.convIndex(s, i, key)].mv;
     const act: Action = { type: "deliver", port, ...(kind === "keyed" ? { key } : {}), ...times, ...lines };
-    return this.apply(entity, inst, s, act, now, { port, msg, values: vals, key: kind === "keyed" ? key : undefined }, before, lineBreach);
+    return this.apply(entity, inst, s, act, now, { port, msg, values: vals, key: kind === "keyed" ? key : undefined }, before, fresh);
   }
 
   /** F5b: why a step at `now` is refused, when it is outside the ranges of the date clocks; else null. */
@@ -456,13 +489,58 @@ export class Runtime {
     return { kind: "outside_date_range", message: `the step at ${new Date(now).toISOString()} is outside ${cl.text().replace(/^runs inside /, "")}` };
   }
 
-  /** F6b: a delivery that ends before the step runs, with the breaches its reading of the counters found. */
-  private lineReport(entity: string, d: Delivery, lineBreach: string[]): Delivery {
-    if (!lineBreach.length) return d;
-    const out = { ...d, breach: lineBreach };
-    this.opts.onBreach?.(entity, lineBreach, out);
-    return out;
+  /** PO11: one attempt of an entry point. Its monitors record each breach in `fresh` (and in the instance's ledger)
+   *  the moment they observe it; every exit reports the list once: in the result and to `onBreach` after a return,
+   *  or to `onBreach` and in a `StepError` after a throw. */
+  private attempt<T extends { breach?: string[] }>(entity: string, run: (fresh: string[]) => T): T {
+    const fresh: string[] = [];
+    let r: T;
+    try {
+      r = run(fresh);
+    } catch (e) {
+      if (!fresh.length) throw e;
+      const list = [...fresh];
+      const err = new StepError(list, e);
+      try { this.opts.onBreach?.(entity, list); } catch (h) { err.hookFailed = true; err.hookError = h; }
+      throw err;
+    }
+    if (fresh.length) {
+      r.breach = [...fresh];
+      this.opts.onBreach?.(entity, r.breach, "outcome" in r ? (r as unknown as Delivery) : undefined);
+    }
+    return r;
   }
+
+  /** PO11, A3: an observation of the clock against the ranges of the date clocks; the first one outside starts an
+   *  episode, which is reported once, and one inside ends it. */
+  private observeRange(inst: Instance, out: Violation | null, fresh: string[]) {
+    if (!out) { delete inst.outside; return; }
+    if (inst.outside) return;
+    inst.outside = true;
+    fresh.push(`outside_date_range: ${out.message}`);
+  }
+
+  /** PO11, A1: the deadlines past their lag at `now`, each reported once per arming ("deadline@handle"; a keyed
+   *  timeout names its conversation, since two conversations can share the text and the handle). */
+  private observeLag(inst: Instance, s: State, now: number, fresh: string[]) {
+    for (const x of this.sem.invariants(s)) {
+      if (now - x.h <= x.b) continue;
+      const id = `${x.id ?? x.what}@${x.h}`;
+      if (inst.lagged.has(id)) continue;
+      inst.lagged.add(id);
+      fresh.push(`${x.what} is ${now - x.h - (x.b - this.sem.lag)} ms past its deadline, beyond the lag of ${this.sem.lag} ms`);
+    }
+  }
+  /** PO11, A1: after a commit, the ledger keeps only the armings still armed; a timer the step fired is forgotten
+   *  even if it was armed again with the same handle (a new arming). */
+  private forgetLag(inst: Instance, act: Action | null) {
+    const fired = act?.type === "timer" ? (act.key !== undefined && act.timer!.includes(".")
+      ? `timer '${act.timer!.slice(0, act.timer!.indexOf("."))}[${JSON.stringify(act.key)}].${act.timer!.slice(act.timer!.indexOf(".") + 1)}'`
+      : `timer '${act.timer}'`) : null;
+    const armed = new Set(this.sem.invariants(inst.state).filter((x) => x.what !== fired).map((x) => `${x.id ?? x.what}@${x.h}`));
+    for (const id of inst.lagged) if (!armed.has(id)) inst.lagged.delete(id);
+  }
+
 
   /** F6b: the reading of each timeline's counter, in the order of `Semantics.lines`; null without timelines. */
   private readLines(): number[] | null {
@@ -478,13 +556,12 @@ export class Runtime {
 
   /** F6b: before a step, each counter of the instance moves to its reading, kept in the instance at once, so that a
    *  refused step does not forget it; a move back beyond its budget is a breach (the counter still takes the
-   *  reading: it is what the world did). Returns the breaches. */
-  private observeLines(inst: Instance, reading: number[] | null): string[] {
-    const breach: string[] = [];
+   *  reading: it is what the world did). Each breach goes to `breach` in the same motion (PO11, A2). */
+  private observeLines(inst: Instance, reading: number[] | null, breach: string[]) {
     const s = inst.state;
-    if (!reading || !s.tl) return breach;
+    if (!reading || !s.tl) return;
     // the first step of an instance starts at the reading: no move (tick and snapshot do not read the counters)
-    if (!inst.read) { inst.read = true; s.tl.h = [...reading]; return breach; }
+    if (!inst.read) { inst.read = true; s.tl.h = [...reading]; return; }
     this.sem.lines.forEach((l, i) => {
       const back = s.tl!.h[i] - reading[i];
       if (back > 0) {
@@ -495,7 +572,7 @@ export class Runtime {
       }
       s.tl!.h[i] = reading[i];
     });
-    return breach;
+    return;
   }
 
   /** The clock, in whole ms. */
@@ -506,12 +583,12 @@ export class Runtime {
   }
 
   /** Before a step at `now`: time passes in the instance's state; a deadline passed beyond its lag is a breach. */
-  private passTime(inst: Instance, s: State, now: number, breach: string[]) {
+  private passTime(inst: Instance, s: State, now: number, fresh: string[]) {
     if (!this.sem.timed) return;
     if (now < s.now!) throw new Error(`the runtime's clock went back, from ${s.now} to ${now}`);
     s.now = now;
     this.sem.syncDates(s);
-    for (const x of this.sem.invariants(s)) if (now - x.h > x.b) breach.push(`${x.what} is ${now - x.h - (x.b - this.sem.lag)} ms past its deadline, beyond the lag of ${this.sem.lag} ms`);
+    this.observeLag(inst, s, now, fresh);
     for (const x of this.sem.alarms(s)) {
       if (now - x.h > x.b && !inst.late.has(`${x.property}|${x.h}`)) {
         inst.late.add(`${x.property}|${x.h}`);
@@ -529,66 +606,73 @@ export class Runtime {
    *  violation of the property) and the deadlines passed beyond their lag. Outside the ranges of its date clocks
    *  (F5b) the state is kept: `breach` says outside_date_range, and no response is reported late. */
   tick(entity: string): { late: string[]; breach: string[] } {
+    const r = this.attempt<{ late: string[]; breach?: string[] }>(entity, (fresh) => this.tickIn(entity, fresh));
+    return { late: r.late, breach: r.breach ?? [] };
+  }
+  private tickIn(entity: string, fresh: string[]): { late: string[]; breach?: string[] } {
     const inst = this.instance(entity);
-    const breach: string[] = [];
     const s: State = JSON.parse(JSON.stringify(inst.state));
     const now = this.now();
-    if (!this.sem.timed) return { late: [], breach };
+    if (!this.sem.timed) return { late: [] };
     // F5b: outside the ranges of the date clocks, time does not pass in the state (a step there is refused too)
     const out = this.outsideDates(inst.state, now);
-    if (out) return { late: [], breach: [`outside_date_range: ${out.message}`] };
+    this.observeRange(inst, out, fresh);
+    if (out) return { late: [] };
     s.now = now;
     this.sem.syncDates(s);
-    for (const x of this.sem.invariants(s)) if (now - x.h > x.b) breach.push(x.what);
+    this.observeLag(inst, s, now, fresh);
     const late = this.sem.alarms(s).filter((x) => now - x.h > x.b).map((x) => x.property);
     inst.state = s;
-    return { late, breach };
+    this.forgetLag(inst, null);
+    return { late };
   }
 
   /** Timer `timer` of `entity` fires (the host calls it once it is due); one of an older generation is discarded. */
   fire(entity: string, timer: string, generation: number, key?: Value): Delivery {
+    return this.attempt(entity, (fresh) => this.fireIn(entity, timer, generation, key, fresh));
+  }
+  private fireIn(entity: string, timer: string, generation: number, key: Value | undefined, fresh: string[]): Delivery {
     const inst = this.instance(entity);
     const entry = key !== undefined && timer.includes(".");
     if (inst.gen.get(entry ? `${timer}|${JSON.stringify(key)}` : timer) !== generation) return { outcome: "discarded", events: [], sent: [] };
     // F6b: a stale firing is no step: the counters are read only for a current one
-    const lineBreach = this.observeLines(inst, this.readLines());
+    this.observeLines(inst, this.readLines(), fresh);
     const s: State = JSON.parse(JSON.stringify(inst.state));
-    return this.apply(entity, inst, s, { type: "timer", timer, ...(entry ? { key } : {}) }, this.now(), null, undefined, lineBreach);
+    return this.apply(entity, inst, s, { type: "timer", timer, ...(entry ? { key } : {}) }, this.now(), null, undefined, fresh);
   }
 
   /** A contract timeout of `entity` fires: on `port` (conversation `key`, on a keyed port), it delivers `msg`. */
   timeout(entity: string, port: string, msg: string, generation: number, key?: Value): Delivery {
+    return this.attempt(entity, (fresh) => this.timeoutIn(entity, port, msg, generation, key, fresh));
+  }
+  private timeoutIn(entity: string, port: string, msg: string, generation: number, key: Value | undefined, fresh: string[]): Delivery {
     const inst = this.instance(entity);
     const i = this.port(port);
     if (inst.gen.get(`${i}|${JSON.stringify(this.sem.kind[i] === "keyed" ? key : null)}|${msg}`) !== generation) return { outcome: "discarded", events: [], sent: [] };
-    const lineBreach = this.observeLines(inst, this.readLines());
+    this.observeLines(inst, this.readLines(), fresh);
     const s: State = JSON.parse(JSON.stringify(inst.state));
-    return this.apply(entity, inst, s, { type: "timeout", port, msg, ...(this.sem.kind[i] === "keyed" ? { key } : {}) }, this.now(), null, undefined, lineBreach);
+    return this.apply(entity, inst, s, { type: "timeout", port, msg, ...(this.sem.kind[i] === "keyed" ? { key } : {}) }, this.now(), null, undefined, fresh);
   }
 
   /** Runs one step on the instance: the message `m` (for its violation report) or a timer or timeout. */
-  private apply(entity: string, inst: Instance, s: State, act: Action, now: number, m: { port: string; msg: string; values: Value[]; key?: Value } | null, before: string | undefined, lineBreach: string[] = []): Delivery {
-    // F6b: the moves back beyond the budget, found when the counters were read (see `observeLines`)
-    const breach: string[] = [...lineBreach];
+  private apply(entity: string, inst: Instance, s: State, act: Action, now: number, m: { port: string; msg: string; values: Value[]; key?: Value } | null, before: string | undefined, fresh: string[]): Delivery {
     const withBreach = (d0: Delivery): Delivery => {
       // the events' dates as the wire writes them (F5b)
       const d = { ...d0, events: d0.events.map((ev) => {
         const fs = this.sem.ports.find((p) => p.name === ev.port)?.contract.messages.get(ev.msg)?.fields;
         return fs && fs.some((f) => f.type.k === "date" || f.type.k === "ordered") ? { ...ev, values: datesOf(fs, ev.values, "out") as Value[] } : ev;
       }) };
-      if (!breach.length) return d;
-      const out = { ...d, breach };
-      this.opts.onBreach?.(entity, breach, out);
-      return out;
+      return d;
     };
     // F5b: a step outside the ranges of the date clocks is refused, and the state is kept
     const v = this.outsideDates(s, now);
+    if (this.sem.timed) this.observeRange(inst, v, fresh);
     if (v) {
       const d: Delivery = withBreach({ outcome: "violation", events: m ? [{ port: m.port, dir: "?", msg: m.msg, values: m.values, ...(m.key !== undefined ? { key: m.key } : {}) }] : [], sent: [], violation: v });
       this.opts.onViolation?.(entity, v, d);
       return d;
     }
-    this.passTime(inst, s, now, breach);
+    this.passTime(inst, s, now, fresh);
     const i = act.port !== undefined ? this.port(act.port) : -1;
     const key = act.key;
     // F5b: a date outside its window, checked when the message arrives
@@ -607,10 +691,11 @@ export class Runtime {
         const f = this.opts.externals?.[r.name];
         if (!f) throw new RuntimeErr(`no implementation of the external predicate '${r.name}'`);
         const got = f(...r.args);
-        if (typeof got !== "boolean") throw new RuntimeErr(`the external predicate '${r.name}' returned ${JSON.stringify(got)}, not a boolean`);
+        if (typeof got !== "boolean") throw new RuntimeErr(`the external predicate '${r.name}' returned ${describeThrown(got)}, not a boolean`);
         if (this.opts.checkPure && this.sem.pure.has(r.name)) {
           const again = f(...r.args);
-          if (again !== got) throw new RuntimeErr(`the external predicate '${r.name}' is declared pure, and answered ${got} then ${JSON.stringify(again)} for the same arguments`);
+          if (again !== got) fresh.push(`purity: the external predicate '${r.name}' is declared pure, and answered ${got} then ${describeThrown(again)} for the same arguments`);
+          if (again !== got) throw new RuntimeErr(`the external predicate '${r.name}' is declared pure, and answered ${got} then ${describeThrown(again)} for the same arguments`);
         }
         ext.push(got);
         r = this.sem.step(s, act, ext);
@@ -658,6 +743,7 @@ export class Runtime {
       for (const e of r.events) if (e.dir === "!") emit(this.port(e.port), e.key);
     }
     inst.state = r.state;
+    this.forgetLag(inst, act);
     this.prune(inst);
     this.reschedule(entity, inst, act);
     const outcome = (r.outcome ?? "received") as Delivery["outcome"];
