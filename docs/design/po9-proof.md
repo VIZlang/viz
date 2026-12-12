@@ -128,7 +128,10 @@ be missing, so neither is claimed: the result is `inconclusive` (section 2).
   ends the same way; or, in E4, a cut and the reported failure are on the same level, and 0.1 reported the failure
   because E4 picks a failure of a state before one of a step. That failure is reportable in 0.2 (a `deadlock` or
   `obligation` at a state with no cut, by (c), or a trace kind), and E4 picks it by the same rule, so the verdict
-  is the same.
+  is the same: the same result, kind and detail (message, counterexample). The state count is not part of that
+  claim in this case: the pruning can leave out successors of the cut action on that level that 0.1 visited before
+  it stopped, so `states` can be lower. This is the only case where `states` can change for a verdict that does not;
+  everywhere else (b) gives the same count.
 - If 0.1's verdict was a resource limit's `inconclusive` (the state budget, a limit of E4), the 0.2 search reaches
   the same limit at the same point (it follows the same successors up to it, and a cut on the way does not stop it),
   and returns the same `inconclusive` with the same reason (section 2).
@@ -145,7 +148,10 @@ PO9's test obligation is the regression gate, with the changed verdicts reviewed
 be exact: before the change, run every program of the corpus (the examples, the replay and conformance cases, the
 differential programs at their fixed seeds) and keep each verdict; after it, run them again and list every
 difference. The list must contain only programs whose old verdict was the cap's `runtime_error`; any other
-difference fails the gate, since (e) says it cannot happen. The list goes to the owner with the code.
+difference fails the gate, since (e) says it cannot happen. The gate compares the result, its kind and its detail;
+the state count is compared too, and a program whose count changed while its verdict did not must be one of
+(e)'s E4 same-level cases (a cut on the level of the reported failure). Each such program is listed apart, with
+both counts, and any other change of count fails the gate. The list goes to the owner with the code.
 
 The tests add what the corpus lacks today (nothing hits the cap):
 
@@ -224,7 +230,12 @@ The tests add what the corpus lacks today (nothing hits the cap):
       from the front of the remaining list (`impl.ts`, `left.splice`, n²/2 moves over n entries). Every other order
       (an `order` list, or the checker's choices for a body that does not commute) keeps today's rule: each index
       picks among the entries not visited yet, so `order: [1, 0]` over A, B, C still visits B, A, C. Those orders
-      are the search's work, which the state budget bounds, not the runtime's.
+      are the search's work, not the runtime's. The state budget does not bound them: the checker lists the orders of
+      a loop inside the expansion of one state, before the budget can stop it, so a body that does not commute
+      over n entries costs up to n! runs of one action, with or without an external call. That is 0.1's cost,
+      which PO9 does not change (`docs/limitations.md` lists it); the order is finite, since n is at most the
+      collection's `max N`. A limit on that work (the runs listed for one action, with an `inconclusive` that
+      names it) belongs to item 11, the speed of the engines, and is recorded there.
     - *The memo* of the pure externals is a map keyed by the external's name and its serialized arguments instead of
       a list searched on every call (`step.ts`, `memo.find`, n(n-1)/2 comparisons over n distinct calls). The order
       the map keeps its entries in is the order they were added, so the memo the state carries is the same list as
