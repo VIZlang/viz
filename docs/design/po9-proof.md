@@ -26,8 +26,9 @@ Nothing tests the cap today.
 The cap becomes a bound of the search, not a rule of the semantics:
 
 1. **The checkers (E2, keyed, E4).** A handler run that needs a 13th result, counted as 0.1 counts it in each
-   engine, is *cut*. E2 counts every call (`explore.ts`); the keyed checker and E4 count only the results they ask
-   for, so a call to a `pure` external that the memo answers does not count (`step.ts`). The count is the one each
+   engine, is *cut*. E2 counts every call (`explore.ts`); it has no memo, since a program with a `pure` external
+   goes to the keyed checker. The keyed checker counts only the results it asks for, so a call that the memo of a
+   `pure` external answers does not count (`step.ts`); E4 refuses a program with a `pure` external. The count is the one each
    engine has today; a run that 0.1 did not cap is not cut. The search records the cut (the handler, the state,
    the 12 results so far) and does not follow that run. A cut counts as a successor that the search does not
    follow (section 3). Every other successor of the state is followed as before.
@@ -38,6 +39,9 @@ The cap becomes a bound of the search, not a rule of the semantics:
    - Otherwise, if any cut happened, the result is `inconclusive`, with the reason: the cut handler and its state,
      and that this is a bound of the search, not a verdict.
    - Otherwise the result is what 0.1 gives.
+   - A search that stops on a resource limit of its own (the state budget, `max_states`, or a limit of E4) returns
+     that `inconclusive` as 0.1 does, with the same reason, whether or not it cut before: the limit is reached in
+     the same place, since the search follows the same successors up to it (5 (b)), and the cut is not named.
 3. **`viz run` and the runtime.** The step function has no cap when nothing searches: the runtime calls the
    adapters as often as the handler calls them, and `viz run` asks for as many results as the run needs (Q2,
    section 7).
@@ -99,6 +103,9 @@ states reachable only through the cut run may be missing, so neither is claimed:
   because E4 picks a failure of a state before one of a step. That failure is reportable in 0.2 (a `deadlock` or
   `obligation` at a state with no cut, by (c), or a trace kind), and E4 picks it by the same rule, so the verdict
   is the same.
+- If 0.1's verdict was a resource limit's `inconclusive` (the state budget, a limit of E4), the 0.2 search reaches
+  the same limit at the same point (it follows the same successors up to it, and a cut on the way does not stop it),
+  and returns the same `inconclusive` with the same reason (section 2).
 - If 0.1's verdict was the cap's `runtime_error`, the 0.2 verdict is a reportable violation found later (a trace
   kind, or a `deadlock` or `obligation` at a state with no cut, sound by (c)), or `inconclusive`.
 
@@ -123,8 +130,11 @@ The tests add what the corpus lacks today (nothing hits the cap):
 - A cut at a state where the component owes a response: no `deadlock` there.
 - A cut at one state and a `deadlock` at another, with no cut: the `deadlock`.
 - In E4, a cut and a `deadlock` on the same level: the `deadlock`, as in 0.1.
-- In the keyed checker and E4, a handler that calls one `pure` external 13 times with the same arguments: not cut
-  (the memo answers 12 of them), the verdict of 0.1; in E2, cut, as 0.1 capped it.
+- In the keyed checker, a handler that calls one `pure` external 13 times with the same arguments: not cut (the
+  memo answers 12 of them), the verdict of 0.1. (E2 hands such a program to the keyed checker, and E4 refuses it,
+  both as in 0.1.)
+- In E4, a cut and then the state budget on the same level: the state budget's `inconclusive`, with its reason, as
+  in 0.1.
 - A handler with exactly 12 calls: the verdict of 0.1, unchanged.
 - In each engine (E2, keyed, E4), the same verdicts.
 - `viz run` and the runtime: a handler with 13 calls runs (decision Q2).
