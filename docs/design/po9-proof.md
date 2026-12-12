@@ -31,7 +31,15 @@ The cap becomes a bound of the search, not a rule of the semantics:
    `pure` external answers does not count (`step.ts`); E4 refuses a program with a `pure` external. The count is the one each
    engine has today; a run that 0.1 did not cap is not cut. The search records the cut (the handler, the state,
    the 12 results so far) and does not follow that run. A cut counts as a successor that the search does not
-   follow (section 3). Every other successor of the state is followed as before.
+   follow (section 3). Every other successor of the state is followed as before, except one: once a run of an
+   action at a state is cut, the search lists no more runs of that same action at that state (its remaining
+   choices of external results, of order in a `for` that does not commute, of watch). This bounds the work a cut
+   costs: at most what 0.1 spent on that action before its cap stopped the whole search, so a program that
+   reaches a cut never takes longer per action than 0.1 took to return the cap's error. It is sound: it only
+   leaves runs unexplored, and an unexplored run can only turn a verdict into `inconclusive` (the cut is recorded,
+   so neither `proved` nor `unreachable_goal` is claimed), never into a wrong violation or a wrong proof. The
+   successors of that action that were listed before the cut are followed as usual. A `deadlock` or `obligation` at
+   that state is not decided (it has a cut, section 3).
 2. **The verdict.**
    - A *reportable* violation found by the search is reported, as before: one of a trace kind, or a `deadlock` or
      `obligation` decided at a state with no cut (section 3). Each engine picks among those it finds by its own
@@ -156,6 +164,11 @@ The tests add what the corpus lacks today (nothing hits the cap):
   the replay with the same answers, on every handler of the corpus; and the time of a handler that makes 10,000
   calls (a `for` over a `map ... max 10000`, one call per entry) is measured and stated in the PR, with 1,000 calls
   beside it to show the growth is linear.
+- A cut in a `for` over 20 entries that does not commute, with one call per entry: the search stops listing that
+  action's runs at its first cut, and returns in about the time 0.1 took to return the cap's error (a regression
+  test with a time limit).
+- Q2's linear cost also covers the work inside a step: a `for` over 10,000 entries in the runtime's normal order,
+  and 10,000 *distinct* calls to a `pure` external, each measured beside 1,000.
 - Q2's bound: `viz check` reports each handler's bound B on its external calls, and the code PR states the
   largest B in the corpus.
 
@@ -187,7 +200,13 @@ The tests add what the corpus lacks today (nothing hits the cap):
   - *The cost is linear in the calls.* In 0.2 the step takes the results either as a list (the search, which must
     list every combination and keeps the replay under its cut of 12) or as a function that answers a call where it
     is made (`viz run` and the runtime). With the function, a step runs the handler once, and its n calls cost n
-    answers: the cost is linear in n and bounded by B.
+    answers: the cost is linear in n and bounded by B. The work inside that one run is linear too, which the code
+    PR makes so where it is not today: a `for` takes its entries from an index that moves forward instead of
+    removing each one from the front of the remaining list (`impl.ts`, `left.splice`, n²/2 moves over n entries);
+    and the memo of the pure externals is a map keyed by the external's name and its serialized arguments instead
+    of a list searched on every call (`step.ts`, `memo.find`, n(n-1)/2 comparisons over n distinct calls). The
+    order the map keeps its entries in is the order they were added, so the memo the state carries is the same
+    list as before.
   - *The two give the same step.* A handler run is a function of the state, the action and the results in the
     order the calls are made: nothing else enters it (the clock, the fresh values and the memo of the pure
     externals come from the state and the action). The replay with the results r₁ … rₙ and the run with a function
