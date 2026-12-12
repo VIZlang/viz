@@ -113,13 +113,21 @@ about the explored prefix: both searches ran it in the same order, and stopped a
 covers; an unexplored branch that would have needed a 13th result is not a cut, since neither search ran it. Either
 way the verdict is 0.1's, byte for byte.
 
-**(c) `deadlock` and `obligation` stay sound with cuts.** Each is decided at one state from the number of its
-successors. At a state with no cut, the number is exact (its successors are the same in G), so the decision is
-G's. At a state with a cut, the checker decides neither (section 2: only a `deadlock` or `obligation` at a state with
-no cut is reportable), so nothing about that state's successors in G is claimed: a run past the cut may end in a
+**(c) `deadlock` and `obligation` stay sound with cuts.** The engines decide them differently, and each decision is
+unchanged at a state with no cut:
+- E2 decides from counts: the successors of the state that are not faults (`free`), and those that are not a new
+  message from a client (`quiet`). At a state with no cut every handler run there is listed in full, as in 0.1, so
+  the counts, and the decision, are 0.1's.
+- The keyed search and E4 decide with `checkState`, from the state alone: an action is enabled when the state has
+  what fires it (a queued message, an armed timer), whatever its handler then does, a `runtime_error` included. D6
+  changes neither the state nor that test, so at every state the decision is 0.1's.
+
+At a state with a cut, no engine reports either (section 2: only a `deadlock` or `obligation` at a state with no
+cut is reportable), so nothing about that state's successors in G is claimed: a run past the cut may end in a
 successor or in an error (a `runtime_error` such as reading a missing map entry), and either way no verdict rests on
-it. Counting the cut as a successor (section 3) only keeps the counts of such a state from reading as zero; they are
-not used for a verdict.
+it. In E2, counting the cut as a successor (section 3) keeps the counts of such a state from reading as zero; in the
+keyed search and E4 the cut action is enabled by the state already (a cut needs a run of a handler, so a queued
+message or an armed timer), and `checkState` never calls such a state a deadlock.
 
 **(d) Absences are not claimed past a cut.** `proved` and `unreachable_goal` need every reachable state. With a cut,
 states reachable only through the cut run, or through a run of the same action that the pruning did not list, may
