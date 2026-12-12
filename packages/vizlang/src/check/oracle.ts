@@ -1,4 +1,5 @@
 // Entry point of the checker: parse and typecheck a service and a component, then explore every state.
+import { externalCallBound } from "./bound.js";
 import { LangError } from "../lang/ast.js";
 import { parse } from "../lang/parser.js";
 import { RService, buildModel } from "../lang/typecheck.js";
@@ -7,7 +8,9 @@ import { DslComponent } from "./impl.js";
 import { RunOptions, RunResult, run } from "../run/run.js";
 import { GenOptions, generateTs } from "../gen/ts.js";
 
-export type OracleResult = CheckResult | { result: "error"; errors: ReturnType<LangError["toJSON"]>[] };
+/** `external_call_bound` (PO9, Q2): the most external calls one run of each handler can make, for the handlers
+ *  that call an external predicate; a bound above 2^53 - 1 is a decimal string. */
+export type OracleResult = (CheckResult & { external_call_bound?: Record<string, number | string> }) | { result: "error"; errors: ReturnType<LangError["toJSON"]>[] };
 
 /** Parses and typechecks a service file alone. Throws LangError. */
 export function loadService(serviceSrc: string): RService {
@@ -20,7 +23,11 @@ export function check(serviceSrc: string, componentSrc: string, opts: CheckOptio
     const spec = parse(serviceSrc, "service");
     const comp = parse(componentSrc, "component");
     const model = buildModel(spec, comp);
-    return explore(model.service, new DslComponent(model.component!, model.service), opts);
+    const r = explore(model.service, new DslComponent(model.component!, model.service), opts);
+    // PO9, Q2: the most external calls one run of each handler can make (an additive key, only when some handler
+    // calls an external predicate)
+    const bound = externalCallBound(model.component!);
+    return Object.keys(bound).length ? { ...r, external_call_bound: bound } : r;
   } catch (e) {
     if (e instanceof LangError) return { result: "error", errors: [e.toJSON()] };
     throw e;

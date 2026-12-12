@@ -245,6 +245,7 @@ export function traces(pair: Pair, maxStates = 20_000): { traces: Trace[]; state
           let r: StepResult;
           try { r = sem.step(s, a, ext); } catch (e) { if (a.type === "advance") continue; throw e; } // past a deadline
           if (r.k === "need_external") { stack.push([...ext, true], [...ext, false]); continue; }
+          if (r.k === "cut") throw new Error("internal error: a run with more than 12 external results, which this reference explorer does not model (D6)");
           if (r.k === "need_watch" || r.k === "disabled") continue;
           const step: TraceStep = { act: a, externals: ext };
           for (const t of targets(sem, s, a, ext, r)) hit(t, () => [...path(ks), step]);

@@ -24,11 +24,11 @@ import { RService, RType, Value, typeName } from "../lang/typecheck.js";
 import { datesOf, format } from "../lang/dates.js";
 import { gaps, ordOut, orderedIn } from "../lang/ordered.js";
 import { Renderer } from "../run/render.js";
-import { Action, Conv, Ded, Msg, Semantics, State, StepResult, entryTimersOf, termText } from "../run/step.js";
+import { Action, Conv, Ded, MAX_EXTERNAL_CALLS, Msg, Semantics, State, StepResult, entryTimersOf, termText } from "../run/step.js";
 import { run as runTrace } from "../run/run.js";
 import { Zone } from "./dbm.js";
 import { Atom, ClockOp, TraceStep, ZoneClock, alarmAllowed, elapse, normalize, solveTrace, splitDiagonal, storedInstants, timeConstants, timeSlots } from "./timed.js";
-import { CheckOptions, CheckResult, DEFAULT_MAX_STATES, Step } from "./explore.js";
+import { CheckOptions, CheckResult, DEFAULT_MAX_STATES, Step, cutResult } from "./explore.js";
 import { ComponentImpl } from "./impl.js";
 import { Choices, LineOp, LineZoneClock, PathStep, canonical as lineCanonical, emptyZones, lineConstants, solveLines, storeZone, zoneOf } from "./lines.js";
 
@@ -131,6 +131,12 @@ function choices(present: string[], fresh: string[], ordered: string[] = [], ow 
 }
 
 /** A duration in its largest whole unit: 86400000 is "1d", 1500 is "1500ms". */
+/** A counterexample that its replay did not rebuild (an internal error, unless a replay that lists every run past a
+ *  cut rebuilds it). */
+class ReplayMiss extends Error {}
+/** The replay that lists every run past a cut met more cut runs than the state budget. */
+class ReplayBudget extends ReplayMiss {}
+
 export function dur(ms: number): string {
   for (const [u, k] of [["d", 86_400_000], ["h", 3_600_000], ["min", 60_000], ["s", 1000]] as const) if (ms !== 0 && ms % k === 0) return `${ms / k}${u}`;
   return `${ms}ms`;
@@ -222,6 +228,19 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   }
 
   /** The text of a violation of a step. */
+  /** D6 (PO9): the first cut of the search, and the cut met while expanding the current state */
+  let firstCut: string | null = null;
+  /** The search prunes at a cut, and the counterexample's replay first does the same, so that it lists what the search
+   *  listed. With collections the replay keeps their entries in insertion order, not sorted as the search's, so its
+   *  runs of an action can come in another order, and the pruning can drop the run the search took. Only then
+   *  (`rebuild`) it replays again listing every run past a cut, each a run of the program, ignoring the violations of
+   *  the steps before the last (`others`); the cut runs it lists are bounded by the state budget (`cutRuns`). */
+  let pruneCuts = true;
+  let cutRuns = 0;
+  const others = (): ((f: Failure) => boolean) | undefined => (pruneCuts ? undefined : () => false);
+  let cutHere: string | null = null;
+  const cutText = (s: State, a: Action, r: Extract<StepResult, { k: "cut" }>) =>
+    `${view.actionText(s, a, r)}: the call ${r.name}(${r.args.map((v) => JSON.stringify(v)).join(", ")}) needs a result beyond the ${MAX_EXTERNAL_CALLS}th of the run`;
   const detailOf = (a: Action, r: Extract<StepResult, { k: "violation" }>): string => {
     const recv = r.events.find((e) => e.dir === "?");
     switch (r.kind) {
@@ -269,6 +288,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   /** The successors of `s`, to `sink`, or the first failure. `want`: only a failing step it accepts ends the expansion
    *  (others are skipped), for the replay of a counterexample (see `violation`). */
   const expand = (s: State, z: Zone | null, values: (t: RType) => Value[], sink: (x: Succ) => void, ids?: () => number, stop?: () => boolean, want?: (f: Failure) => boolean): Failure | null => {
+    cutHere = null;
     let ze: Zone | null = null;
     if (timed) {
       // with time, a state is checked on arrival, before time passes (as `viz run` does)
@@ -303,6 +323,13 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         } : undefined;
         const r = sem.step(s, { ...a, watch, order }, ext, { fork: true, ...(opts.everyOrder ? { everyOrder: true } : {}), ...(clock ? { clock } : {}), ...(lines ? { lines } : {}) });
         if (r.k === "need_external") { stack.push({ ext: [...ext, true], watch, tests, order }, { ext: [...ext, false], watch, tests, order }); continue; }
+        // D6 (PO9): a run that needs a 13th result is cut, and no other run of this action at this state is listed
+        if (r.k === "cut") {
+          cutHere ??= cutText(s, a, r);
+          if (pruneCuts) stack.length = 0;
+          else if (++cutRuns > maxStates) throw new ReplayBudget(`rebuilding the counterexample past a cut lists more than ${maxStates} cut runs`);
+          continue;
+        }
         if (r.k === "need_watch") { stack.push({ ext, watch: [...watch, true], tests, order }, { ext, watch: [...watch, false], tests, order }); continue; }
         if (r.k === "need_test") { stack.push({ ext, watch, tests: [...tests, true], order }, { ext, watch, tests: [...tests, false], order }); continue; }
         // every order of a `for` whose body does not commute; the collection's order first
@@ -440,10 +467,10 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         if (pick) return;
         if (mine && canonical(x.n, colls, owidth).key === states[chain[j]]) pick = x;
         else if (colls.size && canonical(x.n, colls, owidth).key === states[chain[j]]) pick = x;
-      });
-      if (!pick && f) throw new Error(`internal error: the counterexample cannot be replayed at step ${j}`);
+      }, undefined, undefined, others());
+      if (!pick && f) throw new ReplayMiss(`internal error: the counterexample cannot be replayed at step ${j}`);
       const got = pick as Succ | null;
-      if (!got || canonical(got.n, colls, owidth).key !== states[chain[j]]) throw new Error(`internal error: the replayed state at step ${j} differs from the state found by the search`);
+      if (!got || canonical(got.n, colls, owidth).key !== states[chain[j]]) throw new ReplayMiss(`internal error: the replayed state at step ${j} differs from the state found by the search`);
       steps.push(view.step(got.n, j, view.actionText(cur, got.a, got.r), got.a, view.eventNames(got.r), got.r.calls));
       cur = got.n;
       saw(cur);
@@ -456,11 +483,35 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
    *  equivalence of the two states guarantees. */
   const same = (f: Failure) => (g: Failure) => g.kind === f.kind && g.property === f.property;
   const violation = (id: number, f: Failure, count: number): CheckResult => {
+    pruneCuts = true;
+    try {
+      return violationOnce(id, f, count);
+    } catch (e) {
+      if (!(e instanceof ReplayMiss) || !colls.size || firstCut === null && cutHere === null) throw e;
+      pruneCuts = false;
+      cutRuns = 0;
+      try {
+        return violationOnce(id, f, count);
+      } catch (e2) {
+        if (!(e2 instanceof ReplayBudget)) throw e2;
+        // the violation is one of the program, but its trace is not rebuilt within the budget: a resource limit
+        return {
+          result: "inconclusive",
+          reason: `the search found a violation (${f.kind}${f.property !== undefined ? ` of ${f.property}` : ""}), and rebuilding its trace lists more than ${maxStates} runs past a cut (D6); ` +
+            `this is a resource limit, not a verdict: raise it with --max-states <N> (command line) or the maxStates option (API)`,
+          states: count,
+          max_states: maxStates,
+          ...ms(),
+        };
+      }
+    }
+  };
+  const violationOnce = (id: number, f: Failure, count: number): CheckResult => {
     if (timed) return violationTimed(id, f, count);
     if (lined) return violationLines(id, f, count);
     const { state, steps, top } = replay(id);
     const g = expand(state, null, valuesOf(state, fresh(top)), () => {}, undefined, undefined, colls.size ? same(f) : undefined);
-    if (!g || g.kind !== f.kind || g.property !== f.property) throw new Error("internal error: the replay does not reproduce the violation");
+    if (!g || g.kind !== f.kind || g.property !== f.property) throw new ReplayMiss("internal error: the replay does not reproduce the violation");
     if (g.step) {
       const { a, r } = g.step;
       if (r.k === "violation") steps.push(view.step(r.state, steps.length, view.actionText(state, a, r), a, view.eventNames(r), r.calls));
@@ -485,16 +536,16 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         const mine = k++ === want;
         if (pick) return;
         if ((mine || colls.size) && canonical(x.n, colls, owidth).key === states[chain[j]]) pick = x;
-      }, undefined, () => pick !== null); // the pieces after the one taken are not made
+      }, undefined, () => pick !== null, others()); // the pieces after the one taken are not made
       const got = pick as Succ | null;
-      if (!got) throw new Error(`internal error: the counterexample cannot be replayed at step ${j}`);
+      if (!got) throw new ReplayMiss(`internal error: the counterexample cannot be replayed at step ${j}`);
       path.push({ a: got.a, ext: got.ext, lp: got.lp! });
       cur = got.n;
       saw(cur);
     }
     // only the violating step matters: one piece of each other successor is enough
     const g = expand(cur, null, valuesOf(cur, fresh(top)), () => {}, undefined, () => true, colls.size ? same(f) : undefined);
-    if (!g || g.kind !== f.kind || g.property !== f.property) throw new Error("internal error: the replay does not reproduce the violation");
+    if (!g || g.kind !== f.kind || g.property !== f.property) throw new ReplayMiss("internal error: the replay does not reproduce the violation");
     if (g.step) path.push({ a: g.step.a, ext: g.step.ext, lp: { ops: g.step.lineOps ?? [] } });
     const sol = solveLines(path.map((p) => p.lp), sem.lines.length);
     if (!sol) throw new Error("internal error: no concrete run for the counterexample on the timelines");
@@ -539,12 +590,12 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         const mine = k++ === want;
         if (pick) return;
         if ((mine || colls.size) && keyOf(x.n, x.zone, x.atoms).key === states[chain[j]]) pick = x;
-      }, ids);
+      }, ids, undefined, others());
       const got = pick as Succ | null;
-      if (!got) throw new Error(`internal error: the counterexample cannot be replayed at step ${j}${fl ? ` (${fl.kind})` : ""}`);
+      if (!got) throw new ReplayMiss(`internal error: the counterexample cannot be replayed at step ${j}${fl ? ` (${fl.kind})` : ""}`);
       const c = normalize(got.n, got.zone!, slots, K, false, got.atoms);
       const kk = keyOf(got.n, got.zone, got.atoms);
-      if (kk.key !== states[chain[j]]) throw new Error(`internal error: the replayed state at step ${j} differs from the state found by the search`);
+      if (kk.key !== states[chain[j]]) throw new ReplayMiss(`internal error: the replayed state at step ${j} differs from the state found by the search`);
       tsteps.push({ inv, ops: got.ops! });
       trace.push({ act: got.a, ext: got.ext, windows: windowsOf(got.ops!) });
       cur = c.state;
@@ -553,7 +604,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     }
     const inv = sem.invariants(cur).map((x) => ({ h: x.h, b: x.b }));
     const g = expand(cur, zone, valuesOf(cur, fresh(top)), () => {}, ids, undefined, colls.size ? same(f) : undefined);
-    if (!g || g.kind !== f.kind || g.property !== f.property) throw new Error("internal error: the replay does not reproduce the violation");
+    if (!g || g.kind !== f.kind || g.property !== f.property) throw new ReplayMiss("internal error: the replay does not reproduce the violation");
     let last: { h: number; b: number; inv: { h: number; b: number }[] } | null = null;
     if (g.alarm) last = { ...g.alarm, inv };
     else if (g.step) {
@@ -602,6 +653,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
 
   for (let id = 0; id < states.length; id++) {
     const s = timed ? bodies[id] : (JSON.parse(states[id]) as State);
+    const keepCut: string | null = firstCut;
     service.goals.forEach((g, i) => { if (s.goal[i] >= g.seq.length) goalReached[i] = true; });
     const before = states.length;
     const present = canonical(s, colls, owidth).values; // #1 … #n: the state is in canonical form
@@ -631,6 +683,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       add(keyOf(x.n, x.zone, x.atoms), id, k++);
       if (states.length > maxStates) over = true;
     }, undefined, () => over);
+    firstCut = keepCut ?? cutHere;
     if (f) return violation(id, f, before);
     if (over) {
       return {
@@ -644,6 +697,8 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     }
   }
 
+  // D6 (PO9): past a cut, neither a proof nor an unreachable goal is claimed
+  if (firstCut) return cutResult(firstCut, states.length, maxStates, ms());
   const missing = service.goals.filter((_, i) => !goalReached[i]);
   if (missing.length) {
     const g = missing[0];

@@ -42,7 +42,7 @@ import { RType, Value, typeName } from "../lang/typecheck.js";
 import { ordOf, shownValue } from "../lang/ordered.js";
 import { ComponentImpl, RuntimeErr, TimeRef, TimerOp, Vars, armAt, checkValue, dateTimer } from "../check/impl.js";
 import { datesOf, parseUnit } from "../lang/dates.js";
-import { Action, Conv, Event, Msg, Semantics, State, entryTimersOf, opaqueIn } from "../run/step.js";
+import { Action, AnswerStop, Conv, Event, Msg, Semantics, State, StepResult, entryTimersOf, opaqueIn } from "../run/step.js";
 import { Renderer } from "../run/render.js";
 import { serviceFromData } from "../gen/model.js";
 
@@ -682,32 +682,47 @@ export class Runtime {
       const head = q[act.index ?? 0];
       if (head) win = this.sem.outOfWindow(s, i, head);
     }
-    const ext: boolean[] = [];
-    this.made = [];
+    // an adapter may deliver to another entity while this step runs (PO9: calls are answered inside the step): that
+    // step has its own fresh values and state, and this step's are restored after each answer
+    const made: Value[] = [];
+    this.made = made;
     this.current = s;
-    let r = this.sem.step(s, act, ext);
-    try {
-      while (r.k === "need_external") {
-        const f = this.opts.externals?.[r.name];
-        if (!f) throw new RuntimeErr(`no implementation of the external predicate '${r.name}'`);
-        const got = f(...r.args);
-        if (typeof got !== "boolean") throw new RuntimeErr(`the external predicate '${r.name}' returned ${describeThrown(got)}, not a boolean`);
-        if (this.opts.checkPure && this.sem.pure.has(r.name)) {
-          const again = f(...r.args);
-          if (again !== got) fresh.push(`purity: the external predicate '${r.name}' is declared pure, and answered ${got} then ${describeThrown(again)} for the same arguments`);
-          if (again !== got) throw new RuntimeErr(`the external predicate '${r.name}' is declared pure, and answered ${got} then ${describeThrown(again)} for the same arguments`);
+    // PO9, Q2: each call is answered by the adapter where the handler makes it, so the handler runs once, whatever
+    // its number of calls. An adapter's error, or a refusal of its answer, ends the step as before: the step returns
+    // it untouched (AnswerStop), and it is handled here
+    const answers = (name: string, args: Value[]): boolean => {
+      try {
+        const f = this.opts.externals?.[name];
+        if (!f) throw new RuntimeErr(`no implementation of the external predicate '${name}'`);
+        const got = f(...args);
+        if (typeof got !== "boolean") throw new RuntimeErr(`the external predicate '${name}' returned ${describeThrown(got)}, not a boolean`);
+        if (this.opts.checkPure && this.sem.pure.has(name)) {
+          const again = f(...args);
+          if (again !== got) fresh.push(`purity: the external predicate '${name}' is declared pure, and answered ${got} then ${describeThrown(again)} for the same arguments`);
+          if (again !== got) throw new RuntimeErr(`the external predicate '${name}' is declared pure, and answered ${got} then ${describeThrown(again)} for the same arguments`);
         }
-        ext.push(got);
-        r = this.sem.step(s, act, ext);
+        return got;
+      } catch (e) {
+        throw new AnswerStop(e);
+      } finally {
+        this.made = made;
+        this.current = s;
       }
+    };
+    let r: StepResult;
+    try {
+      r = this.sem.step(s, act, answers);
     } catch (e) {
-      if (!(e instanceof RuntimeErr)) throw e;
-      const v: Violation = { kind: "runtime_error", message: e.message };
+      // only what an answer threw is handled here; anything else the step throws leaves as before
+      if (!(e instanceof AnswerStop)) throw e;
+      if (!(e.cause instanceof RuntimeErr)) throw e.cause;
+      const v: Violation = { kind: "runtime_error", message: e.cause.message };
       const d: Delivery = withBreach({ outcome: "violation", events: m ? [{ port: m.port, dir: "?", msg: m.msg, values: m.values, ...(m.key !== undefined ? { key: m.key } : {}) }] : [], sent: [], violation: v });
       this.opts.onViolation?.(entity, v, d);
       return d;
     }
     if (r.k === "need_watch") throw new Error("internal error: a choice of a 'for each' monitor in the runtime");
+    if (r.k === "need_external" || r.k === "cut") throw new Error("internal error: an external call not answered in the runtime");
     if (r.k === "disabled") throw new Error(`the host fired ${act.type === "timer" ? `timer '${act.timer}'` : "a timeout"} before it was due (${r.why})`);
     if (r.k === "violation") {
       const v: Violation = { kind: r.kind, ...(r.property !== undefined ? { property: r.property } : {}), ...(r.message !== undefined ? { message: r.message } : {}) };

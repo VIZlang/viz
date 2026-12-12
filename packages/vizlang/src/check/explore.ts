@@ -6,7 +6,7 @@ import { Domains, Fresh, TraceFresh, searchFresh } from "./domains.js";
 import { ComponentImpl, NeedChoice, RuntimeErr, Send, Vars } from "./impl.js";
 import { Codec, GState, MonitorLayout, Msg, cloneState } from "./state.js";
 import { StateStore, Writer } from "./store.js";
-import type { Action } from "../run/step.js";
+import { MAX_EXTERNAL_CALLS, type Action } from "../run/step.js";
 
 const used = (ch: Msg[]) => {
   let n = 0;
@@ -60,7 +60,7 @@ export type CheckResult =
       states: number;
       ms?: number;
     }
-  | { result: "inconclusive"; reason: string; states: number; max_states: number; ms?: number };
+  | { result: "inconclusive"; reason: string; states: number; max_states: number; ms?: number; cut?: string };
 /** F10: the profile a `durable` service lacks, as warnings (an additive key of every result; no verdict changes) */
 export type Warned = { warnings?: string[] };
 
@@ -70,6 +70,20 @@ export type Warned = { warnings?: string[] };
  *  for one field with a range of 10^8). On a component whose state grows without bound, the command reaches it in
  *  about 40 seconds. Time per state depends on the service, so the budget bounds memory, not time. */
 export const DEFAULT_MAX_STATES = 10_000_000;
+
+/** D6 (PO9): the result of a search that cut a run (a handler run that needs more than 12 external results) and found
+ *  no reportable violation: neither a proof nor an unreachable goal is claimed past a cut. `cut` names the first one. */
+export function cutResult(cut: string, states: number, maxStates: number, ms: { ms?: number }): CheckResult {
+  return {
+    result: "inconclusive",
+    reason: `a handler run needs more than 12 external results (${cut}); the search lists at most 12 results of one run and does not follow it further: ` +
+      `this is a bound of the search, not a verdict. viz run and the runtime answer every call`,
+    states,
+    max_states: maxStates,
+    ...ms,
+    cut,
+  };
+}
 
 export interface CheckOptions {
   /** state budget: the search stops with `inconclusive` once it has found more than this many states */
@@ -270,7 +284,11 @@ function search(service: RService, impl: ComponentImpl, opts: CheckOptions): Che
   // ---- the successors of a state, in a fixed order; or the violation found while computing them
   /** `enough` (the search past its budget) cuts each message of the environment to its first argument list: the
    *  successors are no longer kept, and one per message is enough to tell an obligation or a deadlock */
+  /** D6 (PO9): the first cut of the search, and the cut met while expanding the current state */
+  let firstCut: string | null = null;
+  let cutHere: string | null = null;
   const expand = (s: GState, wantInfo: boolean, sink: Sink, fresh: Fresh, enough: () => boolean = () => false): Failure | null => {
+    cutHere = null;
     /** successors that are not faults; of those, the ones that are not a new message from a client */
     let free = 0, quiet = 0;
     /** the values present in the state, per renamed class: the environment may send these or fresh ones */
@@ -358,8 +376,14 @@ function search(service: RService, impl: ComponentImpl, opts: CheckOptions): Che
               });
             } catch (e) {
               if (e instanceof NeedChoice) {
-                if (choices.length >= 12) rerr = new RuntimeErr("more than 12 external calls in a single handler");
-                else { stack.push([...choices, true], [...choices, false]); continue; }
+                if (choices.length >= MAX_EXTERNAL_CALLS) {
+                  // D6 (PO9): the run that needs a 13th result is cut: it counts as a successor (an enabled action of
+                  // the component), and no other run of this delivery at this state is listed
+                  free++; quiet++;
+                  cutHere ??= `delivers ${p.name}?${showMsg(p, m)} to the component: the handler needs a result beyond the ${MAX_EXTERNAL_CALLS}th of the run`;
+                  break;
+                }
+                stack.push([...choices, true], [...choices, false]); continue;
               } else rerr = e as Error;
             }
             const n = cloneState(base);
@@ -623,6 +647,7 @@ function search(service: RService, impl: ComponentImpl, opts: CheckOptions): Che
     service.goals.forEach((g, i) => { if (s.goal[i] >= g.seq.length) goalReached[i] = true; });
     const before = store.count;
     const f = expand(s, false, add, searchFresh, enough);
+    firstCut ??= cutHere;
     if (f) { report(); return violation(id, f, before); }
     if (over) {
       report();
@@ -638,6 +663,8 @@ function search(service: RService, impl: ComponentImpl, opts: CheckOptions): Che
   }
   report();
 
+  // D6 (PO9): past a cut, neither a proof nor an unreachable goal is claimed
+  if (firstCut) return cutResult(firstCut, store.count, maxStates, ms());
   const missing = service.goals.filter((_, i) => !goalReached[i]);
   if (missing.length) {
     const g = missing[0];

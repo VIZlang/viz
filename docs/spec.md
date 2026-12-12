@@ -790,8 +790,12 @@ Each rule applies to one port at a time, for every port of the service.
       "Events").
    2. If the component has no handler for it: `missing_handler`.
    3. The handler runs. Each call to an external predicate returns `true` or `false`; every combination of
-      results is a separate successor. More than 12 calls in one run is a `runtime_error`, and so is an integer
-      assigned or sent outside its range.
+      results is a separate successor. An integer assigned or sent outside its range is a `runtime_error`. The
+      search lists at most 12 results of one run (calls a `pure` external answers from its memo do not count): a
+      run that needs a 13th is cut (0.2, D6). The cut action counts as enabled at that state, no other run of it
+      there is listed, and the search goes on elsewhere; a search that met a cut and found no violation ends
+      `inconclusive` (see "Checker output"). This is a bound of the search, not of the program: `viz run` and the
+      runtime answer every call.
    4. Each `send port!Msg(args)` of the run, in order: if the component's protocol state of that port does not
       allow it, `send_outside_protocol`; otherwise that state moves. Then, if the queue from the component
       already holds `queue` messages that are not copies, `queue_full`. Otherwise the message joins the end of
@@ -892,7 +896,7 @@ diagrams (BDDs, built in, with no dependency), instead of listing them value by 
 
 `viz check [--max-states N] [--timing] [--engine bdd] <service> <component>` prints one JSON object on stdout. The exit
 code is 0 for `proved`, 1 for a violation, 2 for an error (a syntax or type error, an unreadable file, a
-usage error), 3 for `inconclusive` (the state budget was exhausted) and 4 for an internal error (a bug in
+usage error), 3 for `inconclusive` (the state budget was exhausted, or a handler run was cut) and 4 for an internal error (a bug in
 the checker, never a verdict on the component). The output is the same, byte for
 byte, on every run and every machine; `--timing` adds `ms`, the time the check took, after `transitions`
 (proof), `states` (violation) or `max_states` (inconclusive).
@@ -911,7 +915,15 @@ byte, on every run and every machine; `--timing` adds `ms`, the time the check t
   the initial state also gives `act`, the action as data, which `viz run --trace` replays (see "Running a
   component").
 - `{"result": "inconclusive", "reason", "states", "max_states"}`: the state budget `max_states` was
-  exhausted after `states` states.
+  exhausted after `states` states. When a handler run needed more than 12 external results (see
+  "Semantics", rule 5.3), the result also has `cut`, the first such run (its action and its call), and no
+  violation was found: a violation found anywhere is reported instead. Its trace is rebuilt from the initial state;
+  when that needs more runs past a cut than the state budget, the result is `inconclusive`, and its `reason` names
+  the violation found.
+- Every result except an error has `external_call_bound` when some handler calls an external predicate (0.2): for
+  each such handler (`port?Msg`, or `Timer?`), the most external calls one run of it can make, the sum over its call
+  sites of the product of the capacities (`max N`) of the loops and aggregates around each site, an `if` counting
+  its condition and its larger branch. The arithmetic is exact: a bound above 2^53 - 1 is a decimal string.
 - `{"result": "error", "errors": [{"phase", "message", "line", "column", "file"}]}`: syntax errors have
   `phase` `syntax`, type errors `type`; `file` is `service` or `component` when known.
 - `{"result": "internal_error", "message"}`, exit code 4: the checker failed, with details on stderr. It is

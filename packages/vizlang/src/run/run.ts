@@ -8,7 +8,7 @@ import { RPort, RService, RType, Value, typeName } from "../lang/typecheck.js";
 import type { Step } from "../check/explore.js";
 import { ComponentImpl, checkValue } from "../check/impl.js";
 import { Renderer } from "./render.js";
-import { Action, Call, Semantics, State, entryTimersOf } from "./step.js";
+import { Action, AnswerStop, Call, Semantics, State, StepResult, entryTimersOf } from "./step.js";
 import { Clocks, parseUnit } from "../lang/dates.js";
 import { gaps, ordOf, orderedIn } from "../lang/ordered.js";
 
@@ -329,17 +329,27 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
   /** Applies `a` with the external results `ext`; returns a result if the run ends here. With `pick`, an external
    *  call beyond `ext` is decided by it; without, the run stops and names the call. */
   const apply = (a: Action, ext: boolean[], pick?: () => boolean): RunResult | null => {
-    let r = sem.step(s, a, ext);
-    while (r.k === "need_external") {
-      if (!pick) {
-        return {
-          result: "stopped", reason: "external result needed", steps,
-          needs: { step: steps.length, act: a, call: `${r.name}(${r.args.map((v) => JSON.stringify(v)).join(", ")})` },
-        };
-      }
-      ext = [...ext, pick()];
-      r = sem.step(s, a, ext);
+    // PO9, Q2: each call is answered where it is made, so the handler runs once, whatever its number of calls: from
+    // `ext` in call order, then from `pick`; without `pick`, the run stops and names the call
+    let next = 0;
+    const answers = (name: string, args: Value[]): boolean => {
+      if (next < ext.length) return ext[next++];
+      if (!pick) throw new AnswerStop({ name, args });
+      next++;
+      return pick();
+    };
+    let r: StepResult;
+    try {
+      r = sem.step(s, a, answers);
+    } catch (e) {
+      if (!(e instanceof AnswerStop)) throw e;
+      const c = e.cause as { name: string; args: Value[] };
+      return {
+        result: "stopped", reason: "external result needed", steps,
+        needs: { step: steps.length, act: a, call: `${c.name}(${c.args.map((v) => JSON.stringify(v)).join(", ")})` },
+      };
     }
+    if (r.k === "need_external" || r.k === "cut") throw new Error("internal error: an external call not answered by the run");
     if (r.k === "need_watch") throw new Error("internal error: a choice of a 'for each' monitor without fork");
     if (r.k === "need_order") throw new Error("internal error: a 'for' order choice without fork");
     if (r.k === "need_test") throw new Error("internal error: a symbolic choice on the concrete clock");

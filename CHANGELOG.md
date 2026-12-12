@@ -19,6 +19,22 @@ breaking changes.
 
 ### Changed
 
+- **Breaking, the checker: the cap of 12 external calls is a bound of the search (D6, PO9, docs/design/po9-proof.md).**
+  A handler run that needs a 13th external result is no longer a `runtime_error`:
+  - the search cuts it, lists no other run of that action at that state, and goes on; a violation found elsewhere
+    is reported as before, and otherwise the result is `inconclusive` (exit code 3) with `cut`, the first such run.
+    A cut state is never a deadlock or an obligation, and neither a proof nor an unreachable goal is claimed past
+    a cut. The same holds in the 0.1 search and in `--engine bdd`;
+  - `viz run` and the runtime answer every call where the handler makes it, so a step runs its handler once,
+    whatever its number of calls (an adapter's error, or a refused answer, ends the step as before);
+  - `viz check` reports `external_call_bound`: for each handler that calls an external predicate, the most calls
+    one run of it can make (exact; a decimal string above 2^53 - 1).
+  - A counterexample whose trace needs more runs past a cut than the state budget to be rebuilt is `inconclusive`,
+    and its reason names the violation found.
+  - An adapter may deliver to another entity of the same runtime while it answers a call: the enclosing step keeps
+    its own clock, order choices and fresh values.
+
+  No program of the corpus met the cap: the whole suite gives the same verdict, field by field, at every check call.
 - CodeRabbit reviews only the pull requests a maintainer labels `coderabbit`, and a pull request into a release
   branch needs that label (the check `selected by a maintainer`). A pull request into `main` must come from a
   release branch of this repository (the check `main takes release branches only`, which the rules of `main` already

@@ -164,6 +164,9 @@ export type StepResult =
     }
   /** the handler called an external predicate beyond the results given: call again with one more result */
   | { k: "need_external"; name: string; args: Value[] }
+  /** D6 (PO9): with the results as a list (a search), the handler needs a result beyond the 12th that it counts: the
+   *  run is cut, a bound of the search, not a behavior of the program. `calls` are the calls made up to the cut. */
+  | { k: "cut"; name: string; args: Value[]; calls: Call[] }
   /** a guard on time does not hold: the action is not enabled at this instant (F5) */
   | { k: "disabled"; why: string }
   /** a symbolic clock needs one more choice: call again with one more (see `StepClock`) */
@@ -175,8 +178,18 @@ export type StepResult =
    *  left: call again with one more choice, from 0 to n - 1 */
   | { k: "need_order"; n: number };
 
-/** The most external calls one handler run may make; one more is a runtime_error (spec rule 5.3). */
+/** D6 (PO9): the most external results a search lists for one handler run; a run that needs one more is cut (a
+ *  bound of the search, not of the semantics: `viz run` and the runtime answer every call). */
 export const MAX_EXTERNAL_CALLS = 12;
+
+/** The results of a handler's external calls: a list, in call order (a search, which lists every combination, and
+ *  a replay); or a function that answers each call where it is made (`viz run` and the runtime), so a step runs the
+ *  handler once whatever its number of calls (PO9, Q2). */
+export type Answers = readonly boolean[] | ((name: string, args: Value[]) => boolean);
+
+/** Thrown by an answering function to end the step without a result of the semantics: the step does not catch it,
+ *  so the caller gets back exactly what it threw (`cause`): a missing result, an adapter's error. */
+export class AnswerStop extends Error { constructor(readonly cause: unknown) { super("answer-stop"); } }
 
 export interface SemanticsOptions {
   /** the instance key's type, for a `per` component */
@@ -701,7 +714,10 @@ export class Semantics {
   /** Applies `a` to `s`, which is not changed. `externals` are the results of the handler's external calls, in call
    *  order (only a `deliver` that runs a handler reads them). With `fork`, a `for each` choice beyond `a.watch` gives
    *  need_watch (a search tries both); without, it is false. Throws if `a` is not enabled in `s`. */
-  step(s: State, a: Action, externals: readonly boolean[] = [], opts: { fork?: boolean; clock?: (n: State) => StepClock; everyOrder?: boolean; lines?: (n: State) => Record<string, LineSym> } = {}): StepResult {
+  step(s: State, a: Action, externals: Answers = [], opts: { fork?: boolean; clock?: (n: State) => StepClock; everyOrder?: boolean; lines?: (n: State) => Record<string, LineSym> } = {}): StepResult {
+    // the context of an enclosing step, restored at the end: an answering function (PO9) may run another step on this
+    // instance, as a runtime adapter that delivers to another entity does
+    const outer = { ck: this.ck, lsym: this.lsym, ord: this.ord, seenC: this.seenC };
     const watch = new Watch(a.watch ?? [], !!opts.fork);
     this.ord = new Order(a.order ?? [], !!opts.fork, !!opts.everyOrder);
     // F7: `only if` looks back within the step only
@@ -748,9 +764,10 @@ export class Semantics {
       if (e instanceof Disabled) return { k: "disabled", why: e.message };
       throw e;
     } finally {
-      this.ck = null;
-      this.lsym = null;
-      this.ord = null;
+      this.ck = outer.ck;
+      this.lsym = outer.lsym;
+      this.ord = outer.ord;
+      this.seenC = outer.seenC;
     }
   }
 
@@ -912,7 +929,7 @@ export class Semantics {
   }
 
   /** The timer `m.t` of the entry of `key` fires (F3): it is disarmed and `on m[k].t` runs with `k` = key. */
-  private fireEntry(n: State, timer: string, key: Value, externals: readonly boolean[], watch: Watch): StepResult {
+  private fireEntry(n: State, timer: string, key: Value, externals: Answers, watch: Watch): StepResult {
     const [map, field] = timer.split(".");
     if (!this.entryTimers.some((t) => t.map === map && t.field === field)) throw new Error(`no timer ${timer}`);
     const e = (n.v[map] as MapValue).find((x) => x[0] === key);
@@ -924,7 +941,7 @@ export class Semantics {
   }
 
   /** Timer `timer` fires: its handler runs (F5). */
-  private fire(n: State, timer: string, externals: readonly boolean[], watch: Watch): StepResult {
+  private fire(n: State, timer: string, externals: Answers, watch: Watch): StepResult {
     const k = this.timers.indexOf(timer);
     if (k < 0 || n.tm![k] === null) throw new Error(`timer ${timer} is not armed`);
     if (!this.clock.require(NOW, ">=", { base: n.tm![k]!, off: 0 })) return { k: "disabled", why: `timer ${timer} is not due` };
@@ -934,7 +951,7 @@ export class Semantics {
 
   /** A contract timeout of port `i` fires (F5): the conversation closes on the component's side, and what is still in
    *  flight on it is discarded; the runtime delivers the timeout's message to the handler. */
-  private timeout(n: State, i: number, a: Extract<Action, { type: "timeout" }>, externals: readonly boolean[], watch: Watch): StepResult {
+  private timeout(n: State, i: number, a: Extract<Action, { type: "timeout" }>, externals: Answers, watch: Watch): StepResult {
     const p = this.ports[i];
     const key = this.kind[i] === "exchange" ? null : this.kind[i] === "inst" ? n.ik! : a.key;
     const ci = n.cv![i].findIndex((c) => c.te !== undefined && c.te !== null && (this.kind[i] === "exchange" || c.k === key));
@@ -951,7 +968,7 @@ export class Semantics {
     return this.handle(n, [recv], { port: p.name, msg: a.msg, args: [], i, key: this.kind[i] !== "exchange" ? c.k : undefined }, null, externals, watch);
   }
 
-  private stepPlain(n: State, s: State, i: number, a: Exclude<Action, { type: "advance" | "timer" | "timeout" | "begin" | "tick" | "move" }>, externals: readonly boolean[], watch: Watch): StepResult {
+  private stepPlain(n: State, s: State, i: number, a: Exclude<Action, { type: "advance" | "timer" | "timeout" | "begin" | "tick" | "move" }>, externals: Answers, watch: Watch): StepResult {
     const p = this.ports[i];
     const q = (queue: Queue) => (queue === "to_component" ? n.ci[i] : n.co[i]);
     switch (a.type) {
@@ -1009,7 +1026,7 @@ export class Semantics {
 
   /** The rules on a keyed port: the same as on a plain one, within the conversation the action names. A peer's
    *  message with a key no conversation has opens one. */
-  private stepConv(n: State, s: State, i: number, a: Exclude<Action, { type: "advance" | "timer" | "timeout" | "begin" | "tick" | "move" }>, externals: readonly boolean[], watch: Watch): StepResult {
+  private stepConv(n: State, s: State, i: number, a: Exclude<Action, { type: "advance" | "timer" | "timeout" | "begin" | "tick" | "move" }>, externals: Answers, watch: Watch): StepResult {
     const p = this.ports[i], kind = this.kind[i];
     const key = kind === "exchange" ? null : kind === "inst" ? n.ik! : a.key;
     if (kind === "keyed" && (key === undefined || key === null)) throw new Error(`${a.type} ${a.port}: a keyed port needs 'key'`);
@@ -1088,7 +1105,7 @@ export class Semantics {
    *  port. On a keyed port, a conversation the component has not taken part in yet opens here, unless the port has
    *  `max` conversations open: the message is then refused, and the event is `port~Refused`. On a `dedup` port, a
    *  copy of a message already handled is answered with the replies recorded for it. */
-  private deliver(n: State, i: number, ci: number | null, a: Extract<Action, { type: "deliver" }>, externals: readonly boolean[], watch: Watch): StepResult {
+  private deliver(n: State, i: number, ci: number | null, a: Extract<Action, { type: "deliver" }>, externals: Answers, watch: Watch): StepResult {
     const p = this.ports[i];
     const conv = ci === null ? null : n.cv![i][ci];
     const queue = conv ? conv.ci : n.ci[i];
@@ -1168,7 +1185,7 @@ export class Semantics {
   /** Runs a handler (rule 5.3 to 5.5) on `n`, after its receive event (in `events`): a message's, with its port,
    *  arguments and conversation key, or a timer's. `rec`: the record to keep on a `dedup` port. */
   private handle(n: State, events: Event[], what: { port: string; msg: string; args: Value[]; i: number; key?: Value } | { timer: string; key?: Value },
-    rec: { id: number; k: Value; conv: Conv | null } | null, externals: readonly boolean[], watch: Watch): StepResult {
+    rec: { id: number; k: Value; conv: Conv | null } | null, externals: Answers, watch: Watch): StepResult {
     const timer = "timer" in what;
     const i = timer ? -1 : what.i;
     let idx = 0;
@@ -1178,6 +1195,7 @@ export class Semantics {
     // F7: the memo of the pure externals, with the results this handler adds
     const memo: Memo[] = n.px ? [...n.px] : [];
     let need = null as { name: string; args: Value[] } | null;
+    let cut = false;
     let out: { vars: Vars; sends: Send[]; timers?: TimerOp[] };
     // the values `new` made, and the `for each` monitors that start watching one of them
     const made = new Set<string>();
@@ -1200,19 +1218,28 @@ export class Semantics {
         const key = pure ? JSON.stringify(args) : "";
         const hit = pure ? memo.find((m) => m.n === name && JSON.stringify(m.a) === key) : undefined;
         if (hit) { calls.push({ name, args: [...args], result: hit.r, memo: true }); callAt.push(at ?? 0); return hit.r; }
+        if (typeof externals === "function") {
+          // `viz run` and the runtime: the call is answered where it is made, with no bound (PO9, Q2)
+          const r = externals(name, [...args]);
+          calls.push({ name, args: [...args], result: r });
+          callAt.push(at ?? 0);
+          if (pure) memo.push({ n: name, a: [...args], r });
+          return r;
+        }
         if (idx < externals.length) {
           calls.push({ name, args: [...args], result: externals[idx] });
           callAt.push(at ?? 0);
           if (pure) memo.push({ n: name, a: [...args], r: externals[idx] });
           return externals[idx++];
         }
-        if (externals.length >= MAX_EXTERNAL_CALLS) throw new RuntimeErr(`more than ${MAX_EXTERNAL_CALLS} external calls`);
         need = { name, args };
+        // D6 (PO9): a search lists at most 12 results of one run; the run that needs a 13th is cut
+        if (externals.length >= MAX_EXTERNAL_CALLS) cut = true;
         throw new NeedChoice();
       }, ctx);
     } catch (e) {
-      if (e instanceof NeedWatch || e instanceof NeedOrder || e instanceof NeedTest || e instanceof Disabled) throw e;
-      if (e instanceof NeedChoice && need) return { k: "need_external", name: need.name, args: need.args };
+      if (e instanceof NeedWatch || e instanceof NeedOrder || e instanceof NeedTest || e instanceof Disabled || e instanceof AnswerStop) throw e;
+      if (e instanceof NeedChoice && need) return cut ? { k: "cut", name: need.name, args: need.args, calls } : { k: "need_external", name: need.name, args: need.args };
       return { k: "violation", kind: "runtime_error", state: n, events, calls, message: (e as Error).message, ...(e instanceof RuntimeErr && e.where ? { where: e.where } : {}) };
     }
     const done = clone(n);
