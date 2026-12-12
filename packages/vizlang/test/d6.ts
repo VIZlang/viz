@@ -112,6 +112,40 @@ component K for S {
   line(r.result === "violation" && r.property === "no_out", `the property is broken, and its trace replays (${show(r)})`);
 }
 
+console.log("[the keyed checker: the replay does not list every run of an unrelated cut action]");
+{
+  // timers A then B are due at once. A runs a loop over 13 entries with a call each, which does not commute: 13!
+  // orders times 2^12 results, every run cut. B breaks the property. The replay prunes A as the search did
+  const sv = `
+contract C {
+  message Fill
+  message Out
+  queue 2
+  protocol { initial I  I ? Fill -> J  J ! Out -> J }
+}
+service S {
+  provides cli: C
+  external p(x: int[0..20]): bool
+  time { timer lag 10ms }
+  property no_out: never cli!Out
+}
+`;
+  const cp = `
+component K for S {
+  timer A
+  timer B
+  var s: set int[0..20] max 13
+  var hits: int[0..1]
+  on cli?Fill { ${Array.from({ length: 13 }, (_, i) => `add ${i + 1} to s`).join("  ")}  start A after 0ms  start B after 0ms }
+  on A { for x in s { if p(x) { hits = 1 } } }
+  on B { send cli!Out }
+}
+`;
+  const t0 = Date.now();
+  const r = check(sv, cp);
+  line(r.result === "violation" && r.property === "no_out" && Date.now() - t0 < 60_000, `the violation of B, with its trace, in ${Date.now() - t0} ms (${show(r)})`);
+}
+
 console.log("[viz run: every call answered, no cap]");
 {
   const trace = { trace: [{ act: { type: "env_send", port: "cli", msg: "Go", values: [] }, externals: [] }, { act: { type: "deliver", port: "cli" }, externals: Array.from({ length: 13 }, () => ({ result: true })) }] };
