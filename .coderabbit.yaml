@@ -7,8 +7,10 @@
 language: en-US
 reviews:
   auto_review:
-    # no review on its own: only a pull request labelled `coderabbit` (labels need the triage permission)
-    enabled: false
+    # automatic reviews on, filtered by the label: CodeRabbit reviews a pull request on its own only when it is
+    # labelled `coderabbit` (labels need the triage permission). With automatic reviews off, the label did not
+    # trigger a review reliably, and the skipped check counted as passing.
+    enabled: true
     labels:
       - "coderabbit"
     drafts: false

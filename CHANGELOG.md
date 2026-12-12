@@ -23,7 +23,8 @@ breaking changes.
   branch needs that label (the check `selected by a maintainer`). A pull request into `main` must come from a
   release branch of this repository (the check `main takes release branches only`, which the rules of `main` already
   required but no workflow produced). Both checks run from the protected branch's copy of
-  `.github/workflows/selected.yml`, so a pull request cannot change them.
+  `.github/workflows/selected.yml`, so a pull request cannot change them. CodeRabbit's automatic reviews are on,
+  filtered by that label: with them off, the label did not trigger a review reliably.
 
 ## [0.1.0] - 2026-12-11
 
