@@ -50,9 +50,11 @@ The bound 12 stays, as a constant of the search. It can become an option later; 
 
 ## 3. Definitions
 
-**The graph.** Let G be the transition system of a program as the semantics defines it: states, and an edge for
-every successor of every enabled action (a message, a timer, a fault, time passing), with every combination of
-external results. G has no cap. Let G₁₂ be what the search builds: the same initial state, and from each state it
+**The graph.** Let G be the transition system of a program as the semantics of 0.2 defines it: states, and an edge
+for every successor of every enabled action (a message, a timer, a fault, time passing), with every combination of
+external results. G has no cap: in 0.2 the cap is not a rule of the semantics (section 2). The code PR changes
+`docs/spec.md` with the code: it removes the rule that a 13th external call is a `runtime_error` (rule 5.3), and
+states the bound of section 7, Q2. Let G₁₂ be what the search builds: the same initial state, and from each state it
 reaches, every edge of G whose handler run needs at most 12 *counted* results; a run that needs more is a cut at that
 state. A counted result is one the engine asks for, as section 2.1 counts them: every call in E2, and in the keyed
 checker every call that the memo of a `pure` external does not answer (a memo answer is fixed by an earlier result
@@ -149,6 +151,13 @@ The tests add what the corpus lacks today (nothing hits the cap):
 - A handler with exactly 12 calls: the verdict of 0.1, unchanged.
 - In each engine (E2, keyed, E4), the same verdicts.
 - `viz run` and the runtime: a handler with 13 calls runs (decision Q2).
+- Q2's linear cost: the runtime and `viz run` run a handler once per step, whatever its number of calls (a counter of
+  handler runs: 1 per step, against n(n+1)/2 today); the result of a step with inline answers equals the result of
+  the replay with the same answers, on every handler of the corpus; and the time of a handler that makes 10,000
+  calls (a `for` over a `map ... max 10000`, one call per entry) is measured and stated in the PR, with 1,000 calls
+  beside it to show the growth is linear.
+- Q2's bound: `viz check` reports each handler's bound B on its external calls, and the code PR states the
+  largest B in the corpus.
 
 ## 7. Decisions (the owner, 2026-12-12)
 
@@ -163,6 +172,29 @@ The tests add what the corpus lacks today (nothing hits the cap):
   result per call, so neither lists anything. A runtime that refuses the 13th call refuses a step of the program
   for a reason of the checker. A proved program never meets this: (d) says a proof is only given when no reachable
   run needs more than 12 counted results (section 3), so every run the runtime can take was checked.
+
+  **The cost without the cap, and its bound.** Today `viz run` and the runtime *replay*: each external result
+  ends the step with `need_external`, and the step runs the handler again from its start with one more result
+  (`run/run.ts`, `runtime/index.ts`). A run with n calls then runs the handler n + 1 times, with about n(n+1)/2
+  calls replayed: under the cap, at most 91, but without it quadratic in n. So the cap is removed together with the
+  replay, as follows.
+  - *The number of calls is bounded by the program.* A handler has no `while` and no recursion; its only loops are
+    `for x in c` and the aggregates over a collection `c`, which run at most `max N` times, the capacity that is part
+    of the program's meaning (`docs/spec.md`, collections). So every handler has a static bound B: the sum, over its
+    call sites, of the product of the capacities of the loops and aggregates around the site. No run of it makes
+    more than B calls. B is finite for every program the language accepts, so the runtime needs no limit of its
+    own; `viz check` reports B for each handler, so the owner sees it.
+  - *The cost is linear in the calls.* In 0.2 the step takes the results either as a list (the search, which must
+    list every combination and keeps the replay under its cut of 12) or as a function that answers a call where it
+    is made (`viz run` and the runtime). With the function, a step runs the handler once, and its n calls cost n
+    answers: the cost is linear in n and bounded by B.
+  - *The two give the same step.* A handler run is a function of the state, the action and the results in the
+    order the calls are made: nothing else enters it (the clock, the fresh values and the memo of the pure
+    externals come from the state and the action). The replay with the results r₁ … rₙ and the run with a function
+    that answers r₁ … rₙ in that order make the same calls with the same arguments, by induction on the calls: the
+    run up to call k depends only on r₁ … rₖ₋₁. So they end in the same successor with the same events. A pure
+    external still goes to the memo first, and `checkPure` still asks twice, in both. This is what the tests of
+    section 6 check, on every handler of the corpus.
 
 ## 8. For the reviewer
 
