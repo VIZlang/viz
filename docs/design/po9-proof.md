@@ -155,8 +155,9 @@ finds one, else `inconclusive` if it cut, else 0.1's. That is PO9's statement.
 PO9's test obligation is the regression gate, with the changed verdicts reviewed by a human. By (e), the gate can
 be exact: before the change, run every program of the corpus (the examples, the replay and conformance cases, the
 differential programs at their fixed seeds) and keep each verdict; after it, run them again and list every
-difference. The list must contain only programs whose old verdict was the cap's `runtime_error`; any other
-difference fails the gate, since (e) says it cannot happen. The gate compares the *whole* verdict, every field the
+difference. The list may contain only the changes (e) allows: a program whose old verdict was the cap's
+`runtime_error`, and the two E4 cases below; any other difference fails the gate, since (e) says it cannot happen.
+The gate compares the *whole* verdict, every field the
 checker returns (`explore.ts`, the verdict type): the result, the kind, the property, the message and detail, the
 counterexample, the state and transition counts, the reason of an `inconclusive`, and the budget. A difference in
 any field is listed. Then:
@@ -169,8 +170,10 @@ any field is listed. Then:
 - any other difference fails the gate.
 
 To tell the last two cases apart, the run before the change also records, for each program, whether its search
-met a capped run before it ended (the cap's first `NeedChoice` past 12 results), even where the verdict did not
-report it. The list goes to the owner with the code.
+met a capped run before it ended, even where the verdict did not report it. The record is taken where each engine
+meets the cap: in E2, the first `NeedChoice` past 12 results (`explore.ts`); in the keyed checker and E4, the
+`RuntimeErr` "more than 12 external calls" that the shared step throws for the 13th result not answered by the
+memo (`step.ts`), which comes before any `NeedChoice` there. The list goes to the owner with the code.
 
 The tests add what the corpus lacks today (nothing hits the cap):
 
