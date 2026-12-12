@@ -2,8 +2,9 @@
 // and queues raised step by step, so the search grows from thousands to millions of states. For each size it prints
 // the states, the time, the states per second and the memory: the peak resident memory of the process during the
 // search (sampled every 20 ms while the check runs in a worker thread, so it includes the heap, typed arrays and
-// every other backing store) minus the resident memory before it, and that peak per state. It stops at the first
-// size over --max-seconds.
+// every other backing store) minus the resident memory just before `check` starts (the worker has loaded by then,
+// and the previous size's worker has exited), and that peak per state. It stops at the first size over
+// --max-seconds.
 //   npx tsx scripts/bench-scale.ts [--max-seconds S] [--json out.json]
 import fs from "node:fs";
 import os from "node:os";
@@ -18,6 +19,8 @@ if (!isMainThread) {
   const svc = fs.readFileSync(dir + "service.viz", "utf8").replace("queue 3", `queue ${z.qc}`).replace("queue 2", `queue ${z.qb}`)
     .replace("loss 1 on be, dup 1 on be, reorder 1 on be", `loss ${z.f} on be, dup ${z.f} on be, reorder ${z.f} on be`);
   const comp = fs.readFileSync(dir + "component.viz", "utf8");
+  // the main thread takes its baseline now, after this worker has loaded, and answers when it has
+  await new Promise<void>((go) => { parentPort!.once("message", () => go()); parentPort!.postMessage({ ready: true }); });
   const t0 = process.hrtime.bigint();
   const r = check(svc, comp, { maxStates: 50_000_000 }) as unknown as { result: string; states?: number; kind?: string };
   const ms = Number(process.hrtime.bigint() - t0) / 1e6;
@@ -35,18 +38,23 @@ if (!isMainThread) {
   console.log(`machine: ${os.cpus()[0].model.trim()}, Node ${process.version}; program: ${dir}`);
   const rows = [];
   for (const z of sizes) {
-    const base = process.memoryUsage.rss();
-    let peak = base;
-    const sample = setInterval(() => { peak = Math.max(peak, process.memoryUsage.rss()); }, 20);
+    let base = 0, peak = 0;
+    let sample: ReturnType<typeof setInterval> | undefined;
+    const w = new Worker(new URL("./bench-scale-worker.mjs", import.meta.url), { workerData: z, resourceLimits: { maxOldGenerationSizeMb: 12000 } });
     const r = await new Promise<{ result: string; states: number; ms: number; heapUsed: number; arrayBuffers: number; external: number }>((res, rej) => {
-      // the worker registers tsx itself, then loads this file, so it runs the TypeScript sources as the main thread does
-      const boot = `(async () => { const { register } = await import("tsx/esm/api"); register(); await import(${JSON.stringify(import.meta.url)}); })()`;
-      const w = new Worker(boot, { eval: true, workerData: z, resourceLimits: { maxOldGenerationSizeMb: 12000 } });
-      w.once("message", res);
+      w.on("message", (m) => {
+        if (m.ready) {
+          base = peak = process.memoryUsage.rss();
+          sample = setInterval(() => { peak = Math.max(peak, process.memoryUsage.rss()); }, 20);
+          w.postMessage("go");
+        } else res(m);
+      });
       w.once("error", rej);
     });
     clearInterval(sample);
     peak = Math.max(peak, process.memoryUsage.rss());
+    // the next size's baseline is taken only once this worker has exited and released its memory
+    await w.terminate();
     const row = {
       faults: z.f, queues: `${z.qc}/${z.qb}`, result: r.result, states: r.states, ms: Math.round(r.ms), perSec: Math.round(r.states / (r.ms / 1000)),
       peakBytes: peak - base, bytesPerState: Math.round((peak - base) / r.states),
