@@ -34,8 +34,8 @@ The cap becomes a bound of the search, not a rule of the semantics:
      and that this is a bound of the search, not a verdict.
    - Otherwise the result is what 0.1 gives.
 3. **`viz run` and the runtime.** The step function has no cap when nothing searches: the runtime calls the
-   adapters as often as the handler calls them, and `viz run` asks for as many results as the run needs (decision
-   Q2, section 7).
+   adapters as often as the handler calls them, and `viz run` asks for as many results as the run needs (Q2,
+   section 7).
 
 The bound 12 stays, as a constant of the search. It can become an option later; that changes nothing below.
 
@@ -115,15 +115,15 @@ The tests add what the corpus lacks today (nothing hits the cap):
 - In each engine (E2, keyed, E4), the same verdicts.
 - `viz run` and the runtime: a handler with 13 calls runs (decision Q2).
 
-## 7. Decisions for the owner
+## 7. Decisions (the owner, 2026-12-12)
 
 - **Q1. Old programs.** The 0.2 design keeps `runtime_error` for "programs older than 0.1's forms" unless a
-  reviewed regression update changes them. Recommendation: **one rule for every program**, through the regression
+  reviewed regression update changes them. **Decided: one rule for every program**, through the regression
   update of section 6. By (e), the only programs that change are the ones whose verdict was the cap's
   `runtime_error`, which was not a behavior of the program; each becomes a real violation or `inconclusive`, and
   the owner sees the list. Two rules would keep a known-wrong verdict for some programs, and the language has no
   marker that tells the two kinds of program apart.
-- **Q2. `viz run` and the runtime.** Recommendation: **no cap outside the search.** The cap exists because the
+- **Q2. `viz run` and the runtime.** **Decided: no cap outside the search.** The cap exists because the
   checker lists 2^k combinations; the runtime gets one answer per call from the adapter, and `viz run` asks for one
   result per call, so neither lists anything. A runtime that refuses the 13th call refuses a step of the program
   for a reason of the checker. A proved program never meets this: (d) says a proof is only given when no reachable
