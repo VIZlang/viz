@@ -57,7 +57,10 @@ reaches, every edge of G whose handler run needs at most 12 *counted* results; a
 state. A counted result is one the engine asks for, as section 2.1 counts them: every call in E2, and in the keyed
 checker every call that the memo of a `pure` external does not answer (a memo answer is fixed by an earlier result
 of the same run, so it adds no combination). So a keyed run that calls one `pure` external 13 times with the same
-arguments needs 1 counted result and is an edge of G₁₂.
+arguments needs at most 1 counted result and is an edge of G₁₂: 1 in the handler that makes the first such call,
+and 0 in a later handler when the memo that the state carries already holds the entry (`step.ts` loads it from the
+state and saves it into the successor). Where the state drops an entry (an opaque or ordered argument, with
+`keepMemo` unset), a later call counts again.
 
 **Trace kinds.** A violation is of a trace kind when it is an event or an error at the end of a finite path:
 `property`, `send_outside_protocol`, `queue_full`, `missing_handler`, `runtime_error` (other than the cap's),
@@ -83,10 +86,14 @@ results never reaches the check, and its successor does not depend on it.
 **(a) A trace-kind violation reported is a violation of the program.** Its counterexample is a path of G₁₂ that
 ends in the event or error, and every edge of it is an edge of G (Lemma 1), so the path is a run of the program.
 
-**(b) Without a cut, nothing changes.** If the search reaches no cut, G₁₂ restricted to the reached states is G
-restricted to its reachable states (by induction on the search: each reached state gets the same successors in
-both, since none needs more than 12 counted results). The verdict is computed from the same graph, in the same order, so it
-is 0.1's, byte for byte.
+**(b) Without a cut, nothing changes.** If the search reaches no cut, the search of 0.2 and the search of 0.1 visit
+the same states with the same successors in the same order (by induction on the search: each visited state gets
+the same successors in both, since none needs more than 12 counted results), up to the point where either stops.
+If the search finishes, G₁₂ restricted to the reached states is G restricted to its reachable states. If it stops
+early on a violation (E2 returns on a `property` or `queue_full` before it runs the next branch), the claim is only
+about the explored prefix: both searches ran it in the same order, and stopped at the same violation, which (a)
+covers; an unexplored branch that would have needed a 13th result is not a cut, since neither search ran it. Either
+way the verdict is 0.1's, byte for byte.
 
 **(c) `deadlock` and `obligation` stay sound with cuts.** Each is decided at one state from the number of its
 successors. At a state with no cut, the number is exact (its successors are the same in G). At a state with a cut,
