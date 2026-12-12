@@ -9,7 +9,8 @@ is reviewed, and the changed verdicts go to a human (section 6).
 
 In the semantics (docs/spec.md, "Events", rule 3), each call to an external predicate returns `true` or `false`, and
 every combination of results is a separate successor. A handler run is finite (a handler has no unbounded loop), so
-a run with k calls has at most 2^k successors. The checker lists them by trying every sequence of results. It stops
+a run with k calls has at most 2^k successors for one order of its loops; a `for` whose body does not commute
+multiplies that by the orders the checker lists (up to n! for n entries), even with no external call. The checker lists them by trying every sequence of results. It stops
 at 12: a run that needs a 13th result is a violation of kind `runtime_error` ("more than 12 external calls"), with
 a counterexample that ends there. The cap is in two places that the three engines share:
 
@@ -193,7 +194,7 @@ The tests add what the corpus lacks today (nothing hits the cap):
 - In each engine (E2, keyed, E4), the same verdicts.
 - `viz run` and the runtime: a handler with 13 calls runs (decision Q2).
 - Q2's linear cost: the runtime and `viz run` run a handler once per step, whatever its number of calls (a counter of
-  handler runs: 1 per step, against n(n+1)/2 today); the result of a step with inline answers equals the result of
+  handler runs: 1 per step, against n + 1 today for n external results, which replay about n(n+1)/2 calls); the result of a step with inline answers equals the result of
   the replay with the same answers, on every handler of the corpus; and the time of a handler that makes 10,000
   calls (a `for` over a `map ... max 10000`, one call per entry) is measured and stated in the PR, with 1,000 calls
   beside it to show the growth is linear.
@@ -214,9 +215,10 @@ The tests add what the corpus lacks today (nothing hits the cap):
 
 - **Q1. Old programs.** The 0.2 design keeps `runtime_error` for "programs older than 0.1's forms" unless a
   reviewed regression update changes them. **Decided: one rule for every program**, through the regression
-  update of section 6. By (e), the only programs that change are the ones whose verdict was the cap's
-  `runtime_error`, which was not a behavior of the program; each becomes a real violation or `inconclusive`, and
-  the owner sees the list. Two rules would keep a known-wrong verdict for some programs, and the language has no
+  update of section 6. By (e), the programs whose verdict changes are the ones whose verdict was the cap's
+  `runtime_error`, which was not a behavior of the program; each becomes a real violation or `inconclusive`. Two
+  expected changes come from the pruning, both only where 0.1 met a capped run, both in E4: the state count of a
+  verdict that stays the same, and a resource limit's `inconclusive`. The owner sees all of them, listed apart. Two rules would keep a known-wrong verdict for some programs, and the language has no
   marker that tells the two kinds of program apart.
 - **Q2. `viz run` and the runtime.** **Decided: no cap outside the search.** The cap exists because the
   checker lists 2^k combinations; the runtime gets one answer per call from the adapter, and `viz run` asks for one
@@ -238,8 +240,10 @@ The tests add what the corpus lacks today (nothing hits the cap):
   - *The cost is linear in the calls.* In 0.2 the step takes the results either as a list (the search, which must
     list every combination and keeps the replay under its cut of 12) or as a function that answers a call where it
     is made (`viz run` and the runtime). With the function, a step runs the handler once, and its n calls cost n
-    answers: the cost is linear in n and bounded by B. The work inside that one run is linear too (in n and in the
-    sizes of the collections it touches), which the code PR makes so where it is not today:
+    answers: the cost is linear in n and bounded by B. The work inside that one run is then linear in what the
+    handler executes: its calls, the loop bodies it runs (two nested loops over n entries run n² bodies, which the
+    program asks for and B and the capacities bound), and the sizes of the collections it touches. No operation
+    adds work beyond that, which the code PR makes so where it is not today:
     - *Collections.* Every operation on a map or a set (`m[k] = …`, `m[k].f = …`, `remove`, `add`, `in`, `m[k].f`)
       scans the list of entries today (`impl.ts`, `mapPut` and its neighbours), so n insertions into a growing map
       cost about n²/2 comparisons. In a run, each collection the handler touches is held as an insertion-ordered
