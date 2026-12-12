@@ -48,8 +48,10 @@ The cap becomes a bound of the search, not a rule of the semantics:
      and that this is a bound of the search, not a verdict.
    - Otherwise the result is what 0.1 gives.
    - A search that stops on a resource limit of its own (the state budget, `max_states`, or a limit of E4) returns
-     that `inconclusive` as 0.1 does, with the same reason, whether or not it cut before: the limit is reached in
-     the same place, since the search follows the same successors up to it (5 (b)), and the cut is not named.
+     that `inconclusive`, with the limit as its reason; the cut is not named. If no cut happened before the limit,
+     the limit is reached at the same point as in 0.1 (5 (b)), with the same count. If one did, the pruning may
+     have left out runs that 0.1 explored on the way, so the limit may be reached later, or not at all, and the
+     result can differ from 0.1's: section 5 (e) lists this as an expected change.
 3. **`viz run` and the runtime.** The step function has no cap when nothing searches: the runtime calls the
    adapters as often as the handler calls them, and `viz run` asks for as many results as the run needs (Q2,
    section 7).
@@ -132,14 +134,20 @@ be missing, so neither is claimed: the result is `inconclusive` (section 2).
   claim in this case: the pruning can leave out successors of the cut action on that level that 0.1 visited before
   it stopped, so `states` can be lower. This is the only case where `states` can change for a verdict that does not;
   everywhere else (b) gives the same count.
-- If 0.1's verdict was a resource limit's `inconclusive` (the state budget, a limit of E4), the 0.2 search reaches
-  the same limit at the same point (it follows the same successors up to it, and a cut on the way does not stop it),
-  and returns the same `inconclusive` with the same reason (section 2).
+- If 0.1's verdict was a resource limit's `inconclusive` (the state budget, a limit of E4), and the 0.1 search met
+  no capped run before the limit, the 0.2 search follows the same successors up to it (by (b) on that part) and
+  returns the same `inconclusive`, with the same reason and count. If the 0.1 search did meet a capped run before
+  the limit (in E4, which finishes a level before it reports a step's failure and checks the budget first), the
+  0.2 search prunes that action's other runs, which 0.1 explored and counted. So 0.2 can reach the limit later
+  with another count, not reach it and return a cut's `inconclusive`, or find a reportable violation. This is an
+  *expected change*: the regression list shows it apart (section 6).
 - If 0.1's verdict was the cap's `runtime_error`, the 0.2 verdict is a reportable violation found later (a trace
   kind, or a `deadlock` or `obligation` at a state with no cut, sound by (c)), or `inconclusive`.
 
-So **exactly the programs whose 0.1 verdict is the cap's `runtime_error` change**, and each changes to a violation
-of the program, or to `inconclusive`. Sections 2 and 5 give one verdict: a reportable violation if the search
+So **the programs whose 0.1 verdict is the cap's `runtime_error` change**, each to a violation of the program or
+to `inconclusive`; and two expected changes come from the pruning, both only where 0.1 met a capped run: in E4, the
+state count of a verdict that stays the same (the same-level case above), and a resource limit's `inconclusive`
+(the case above). No other verdict changes. Sections 2 and 5 give one verdict: a reportable violation if the search
 finds one, else `inconclusive` if it cut, else 0.1's. That is PO9's statement.
 
 ## 6. The regression update (for a human)
@@ -148,10 +156,21 @@ PO9's test obligation is the regression gate, with the changed verdicts reviewed
 be exact: before the change, run every program of the corpus (the examples, the replay and conformance cases, the
 differential programs at their fixed seeds) and keep each verdict; after it, run them again and list every
 difference. The list must contain only programs whose old verdict was the cap's `runtime_error`; any other
-difference fails the gate, since (e) says it cannot happen. The gate compares the result, its kind and its detail;
-the state count is compared too, and a program whose count changed while its verdict did not must be one of
-(e)'s E4 same-level cases (a cut on the level of the reported failure). Each such program is listed apart, with
-both counts, and any other change of count fails the gate. The list goes to the owner with the code.
+difference fails the gate, since (e) says it cannot happen. The gate compares the *whole* verdict, every field the
+checker returns (`explore.ts`, the verdict type): the result, the kind, the property, the message and detail, the
+counterexample, the state and transition counts, the reason of an `inconclusive`, and the budget. A difference in
+any field is listed. Then:
+
+- a program whose 0.1 verdict was the cap's `runtime_error`: listed as a change of verdict;
+- a program whose counts changed while every other field stayed the same: listed apart, with both counts; it must
+  be one of (e)'s E4 same-level cases (a capped run on the level of the reported failure);
+- a program whose 0.1 verdict was a resource limit's `inconclusive`: listed apart, with both verdicts; it must be
+  one where 0.1 met a capped run before the limit (the record of section 2.1 shows it);
+- any other difference fails the gate.
+
+To tell the last two cases apart, the run before the change also records, for each program, whether its search
+met a capped run before it ended (the cap's first `NeedChoice` past 12 results), even where the verdict did not
+report it. The list goes to the owner with the code.
 
 The tests add what the corpus lacks today (nothing hits the cap):
 
