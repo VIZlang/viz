@@ -25,11 +25,16 @@ Nothing tests the cap today.
 
 The cap becomes a bound of the search, not a rule of the semantics:
 
-1. **The checkers (E2, keyed, E4).** A handler run whose 13th call is reached is *cut*: the search records the cut
-   (the handler, the state, the 12 results so far) and does not follow that run. A cut counts as a successor that
-   the search does not follow (section 3). Every other successor of the state is followed as before.
+1. **The checkers (E2, keyed, E4).** A handler run that needs a 13th result, counted as 0.1 counts it in each
+   engine, is *cut*. E2 counts every call (`explore.ts`); the keyed checker and E4 count only the results they ask
+   for, so a call to a `pure` external that the memo answers does not count (`step.ts`). The count is the one each
+   engine has today; a run that 0.1 did not cap is not cut. The search records the cut (the handler, the state,
+   the 12 results so far) and does not follow that run. A cut counts as a successor that the search does not
+   follow (section 3). Every other successor of the state is followed as before.
 2. **The verdict.**
-   - A violation of a *trace kind* (section 3) found by the search is reported, as before.
+   - A *reportable* violation found by the search is reported, as before: one of a trace kind, or a `deadlock` or
+     `obligation` decided at a state with no cut (section 3). Each engine picks among those it finds by its own
+     rule, as in 0.1 (E4 still prefers a failure of a state to a failure of a step on the same level).
    - Otherwise, if any cut happened, the result is `inconclusive`, with the reason: the cut handler and its state,
      and that this is a bound of the search, not a verdict.
    - Otherwise the result is what 0.1 gives.
@@ -88,13 +93,18 @@ states reachable only through the cut run may be missing, so neither is claimed:
 **(e) The order of the search.** The checker reports the first violation it meets. In 0.1, the cap's
 `runtime_error` was a violation, so the search stopped at the first cut. In 0.2 it goes on. Take a program:
 
-- If 0.1's verdict was not the cap's `runtime_error`, the 0.1 search ended before any cut, or met none. The 0.2
-  search visits the same states in the same order up to that point (by (b) on that part), so it ends the same way.
-- If 0.1's verdict was the cap's `runtime_error`, the 0.2 verdict is a trace-kind violation found later, or
-  `deadlock` or `obligation` at a state that (c) makes sound, or `inconclusive`.
+- If 0.1's verdict was not the cap's `runtime_error`, then either the 0.1 search ended before any cut, or met
+  none, and the 0.2 search visits the same states in the same order up to that point (by (b) on that part), so it
+  ends the same way; or, in E4, a cut and the reported failure are on the same level, and 0.1 reported the failure
+  because E4 picks a failure of a state before one of a step. That failure is reportable in 0.2 (a `deadlock` or
+  `obligation` at a state with no cut, by (c), or a trace kind), and E4 picks it by the same rule, so the verdict
+  is the same.
+- If 0.1's verdict was the cap's `runtime_error`, the 0.2 verdict is a reportable violation found later (a trace
+  kind, or a `deadlock` or `obligation` at a state with no cut, sound by (c)), or `inconclusive`.
 
 So **exactly the programs whose 0.1 verdict is the cap's `runtime_error` change**, and each changes to a violation
-of the program, or to `inconclusive`. That is PO9's statement.
+of the program, or to `inconclusive`. Sections 2 and 5 give one verdict: a reportable violation if the search
+finds one, else `inconclusive` if it cut, else 0.1's. That is PO9's statement.
 
 ## 6. The regression update (for a human)
 
@@ -111,6 +121,10 @@ The tests add what the corpus lacks today (nothing hits the cap):
 - The same with a reachable `property` violation in another handler: that violation (0.1: `runtime_error` or the
   violation, by the order of the search, as (e) says).
 - A cut at a state where the component owes a response: no `deadlock` there.
+- A cut at one state and a `deadlock` at another, with no cut: the `deadlock`.
+- In E4, a cut and a `deadlock` on the same level: the `deadlock`, as in 0.1.
+- In the keyed checker and E4, a handler that calls one `pure` external 13 times with the same arguments: not cut
+  (the memo answers 12 of them), the verdict of 0.1; in E2, cut, as 0.1 capped it.
 - A handler with exactly 12 calls: the verdict of 0.1, unchanged.
 - In each engine (E2, keyed, E4), the same verdicts.
 - `viz run` and the runtime: a handler with 13 calls runs (decision Q2).
