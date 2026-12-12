@@ -267,10 +267,12 @@ export function describeThrown(v: unknown): string {
 /** PO11: a step that ended with an exception after it found breaches. The runtime creates it, so it always carries
  *  the list (`breach`) and the value the step threw (`cause`), whatever that value is. Without a `cause`, it only
  *  carries breaches (the HTTP adapter passes those of its own timers on this way, when no `onBreach` is set).
- *  If `onBreach` itself throws while the runtime reports, its error is kept in `hookError`, and this error is still
+ *  If `onBreach` itself throws while the runtime reports, its error is kept in `hookError` (and `hookFailed` is set,
+ *  since the hook may throw `undefined`), and this error is still
  *  thrown, so the step's own error is not lost. */
 export class StepError extends Error {
   hookError?: unknown;
+  hookFailed = false;
   constructor(readonly breach: string[], readonly cause?: unknown) {
     super(cause === undefined ? `assumption broken: ${breach.join("; ")}`
       : cause instanceof Error ? cause.message : `the step threw ${describeThrown(cause)}`);
@@ -499,7 +501,7 @@ export class Runtime {
       if (!fresh.length) throw e;
       const list = [...fresh];
       const err = new StepError(list, e);
-      try { this.opts.onBreach?.(entity, list); } catch (h) { err.hookError = h; }
+      try { this.opts.onBreach?.(entity, list); } catch (h) { err.hookFailed = true; err.hookError = h; }
       throw err;
     }
     if (fresh.length) {

@@ -385,6 +385,19 @@ console.log("[the HTTP adapter]");
   await srv.close();
 }
 {
+  // an onBreach that throws undefined: still reported, as a hook failure
+  const errors: Error[] = [];
+  let now = 0;
+  const srv = await serveHttp(gLined, { clock: () => now, counters: { H: () => 5 }, externals: { ok: () => { throw new Error("adapter down"); } }, onBreach: () => { throw undefined; } },
+    { peers: {}, onError: (e) => { errors.push(e); } });
+  await fetch(`${srv.url}/v0/e/cli/Go`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+  now = 200;
+  await new Promise((r) => setTimeout(r, 400));
+  line(errors.length === 2 && errors[0].message === "adapter down" && errors[1].message === "onBreach threw undefined",
+    `an onBreach that throws undefined: both reach onError (${errors.map((e) => e.message).join(" | ")})`);
+  await srv.close();
+}
+{
   // a request whose step throws after a breach: the cause's response, with the same `breach` field as a delivery's
   let hc = 100, mode: "ok" | "throw" = "ok";
   const srv = await serveHttp(gLined, { clock: () => 1000, counters: { H: () => hc }, externals: { ok: () => { if (mode === "throw") throw new Error("adapter down"); return true; } } }, { peers: {} });

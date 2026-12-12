@@ -122,7 +122,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         if (e instanceof StepError) {
           if (!rt.onBreach) report(new StepError(e.breach));
           report(e.cause);
-          if (e.hookError !== undefined) report(e.hookError);
+          if (e.hookFailed) report(e.hookError instanceof Error ? e.hookError : new Error(`onBreach threw ${describeThrown(e.hookError)}`));
         } else report(e);
       }
     }, Math.min(MAX_WAIT, Math.max(0, t.at - clock())));
