@@ -259,10 +259,18 @@ export class BadMessage extends Error {}
 /** PO11: a step that ended with an exception after it found breaches. The runtime creates it, so it always carries
  *  the list (`breach`) and the value the step threw (`cause`), whatever that value is. Without a `cause`, it only
  *  carries breaches (the HTTP adapter passes those of its own timers on this way, when no `onBreach` is set). */
+/** A thrown value as text, never throwing itself (a bigint, a circular object, an object whose toString throws). */
+export function describeThrown(v: unknown): string {
+  if (v instanceof Error) return v.message;
+  if (typeof v === "string") return v;
+  try { const j = JSON.stringify(v); if (j !== undefined) return j; } catch { /* not JSON: a bigint or a cycle */ }
+  try { return String(v); } catch { return Object.prototype.toString.call(v); }
+}
+
 export class StepError extends Error {
   constructor(readonly breach: string[], readonly cause?: unknown) {
     super(cause === undefined ? `assumption broken: ${breach.join("; ")}`
-      : cause instanceof Error ? cause.message : `the step threw ${typeof cause === "string" ? cause : JSON.stringify(cause) ?? String(cause)}`);
+      : cause instanceof Error ? cause.message : `the step threw ${describeThrown(cause)}`);
     this.name = "StepError";
   }
 }
@@ -286,7 +294,7 @@ interface Instance {
   late: Set<string>;
   /** F6b: whether a step has read the counters yet (the first reading is the instance's start, not a move) */
   read?: true;
-  /** PO11, the ledger of A1: the deadlines already reported past their lag, as "what@handle", while armed */
+  /** PO11, the ledger of A1: the deadlines already reported past their lag, as "deadline@handle", while armed */
   lagged: Set<string>;
   /** PO11, the ledger of A3: an episode outside the ranges of the date clocks, already reported, is going on */
   outside?: true;
@@ -507,11 +515,12 @@ export class Runtime {
     fresh.push(`outside_date_range: ${out.message}`);
   }
 
-  /** PO11, A1: the deadlines past their lag at `now`, each reported once per arming ("what@handle"). */
+  /** PO11, A1: the deadlines past their lag at `now`, each reported once per arming ("deadline@handle"; a keyed
+   *  timeout names its conversation, since two conversations can share the text and the handle). */
   private observeLag(inst: Instance, s: State, now: number, fresh: string[]) {
     for (const x of this.sem.invariants(s)) {
       if (now - x.h <= x.b) continue;
-      const id = `${x.what}@${x.h}`;
+      const id = `${x.id ?? x.what}@${x.h}`;
       if (inst.lagged.has(id)) continue;
       inst.lagged.add(id);
       fresh.push(`${x.what} is ${now - x.h - (x.b - this.sem.lag)} ms past its deadline, beyond the lag of ${this.sem.lag} ms`);
@@ -523,7 +532,7 @@ export class Runtime {
     const fired = act?.type === "timer" ? (act.key !== undefined && act.timer!.includes(".")
       ? `timer '${act.timer!.slice(0, act.timer!.indexOf("."))}[${JSON.stringify(act.key)}].${act.timer!.slice(act.timer!.indexOf(".") + 1)}'`
       : `timer '${act.timer}'`) : null;
-    const armed = new Set(this.sem.invariants(inst.state).filter((x) => x.what !== fired).map((x) => `${x.what}@${x.h}`));
+    const armed = new Set(this.sem.invariants(inst.state).filter((x) => x.what !== fired).map((x) => `${x.id ?? x.what}@${x.h}`));
     for (const id of inst.lagged) if (!armed.has(id)) inst.lagged.delete(id);
   }
 

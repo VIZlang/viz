@@ -28,7 +28,7 @@
 // in flight and counts toward the contract's `queue`.
 import http from "node:http";
 import { Value } from "../lang/typecheck.js";
-import { BadMessage, Delivery, Generated, Outbound, Runtime, RuntimeOptions, Scheduled, StepError } from "./index.js";
+import { BadMessage, Delivery, Generated, Outbound, Runtime, RuntimeOptions, Scheduled, StepError, describeThrown } from "./index.js";
 
 export interface HttpOptions {
   /** where to listen (default: port 0, any free port, on 127.0.0.1) */
@@ -111,7 +111,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       // PO11: this timer's own report goes to the host: its breaches to the runtime's onBreach (which the runtime
       // already called) or else to onError or stderr; its error, in every case, to onError or stderr
       const report = (e: unknown) => {
-        const err = e instanceof Error ? e : new Error(`the step threw ${typeof e === "string" ? e : JSON.stringify(e) ?? String(e)}`);
+        const err = e instanceof Error ? e : new Error(`the step threw ${describeThrown(e)}`);
         if (opts.onError) opts.onError(err, t);
         else console.error(`viz runtime: ${"timer" in t ? `timer '${t.timer}'` : `timeout of '${t.port}'`} of '${t.entity}': ${err.message}`);
       };
@@ -196,7 +196,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         const cause = e instanceof StepError ? e.cause : e;
         const breach = e instanceof StepError ? { breach: e.breach } : {};
         if (cause instanceof BadMessage) { reply(400, { error: cause.message, ...breach }); return; }
-        reply(500, { outcome: "error", error: cause instanceof Error ? cause.message : `the step threw ${typeof cause === "string" ? cause : JSON.stringify(cause) ?? String(cause)}`, ...breach });
+        reply(500, { outcome: "error", error: cause instanceof Error ? cause.message : `the step threw ${describeThrown(cause)}`, ...breach });
         return;
       }
       const status = d.outcome === "rejected" ? 409 : d.outcome === "refused" ? 429 : d.outcome === "violation" ? 500 : 200;

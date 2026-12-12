@@ -133,7 +133,28 @@ component C for S {
 }
 `;
 
+const sess = `
+type Code = opaque
+contract Sess {
+  key s: Code
+  message Open
+  message Gone
+  protocol { initial Idle  Idle ? Open -> Wait  Wait after 100ms ? Gone -> End }
+}
+service S {
+  provides cli: Sess max 2
+  time { timer lag 10ms }
+}
+`;
+const sessComp = `
+component C for S {
+  on cli?Open { }
+  on cli?Gone { }
+}
+`;
+
 const gTimed = await gen(timed, timedComp, "timed");
+const gSess = await gen(sess, sessComp, "sess");
 const gPay = await gen(pay, payComp, "pay");
 const gLined = await gen(lined, linedComp, "lined");
 const gDated = await gen(dated, datedComp, "dated");
@@ -186,6 +207,18 @@ console.log("[A1, a deadline past its lag: every path, once per arming]");
     `a late contract timeout: once (${d.breach?.join()})`);
 }
 
+{
+  // two conversations of a keyed port in the same timeout state, armed in the same ms: two deadlines, two breaches
+  const h = harness(gSess);
+  h.rt.receive("e", "cli", "Open", [], { key: "#a" });
+  h.rt.receive("e", "cli", "Open", [], { key: "#b" });
+  h.now = 200;
+  const t1 = h.rt.tick("e");
+  const t2 = h.rt.tick("e");
+  line(t1.breach.length === 2 && t2.breach.length === 0 && count(h) === 2,
+    `two keyed conversations late in the same state and ms: both reported, once each (${t1.breach.length} then ${t2.breach.length})`);
+}
+
 console.log("[A2, a timeline moved back: kept at once, so reported even when the step throws]");
 {
   let hc = 100;
@@ -224,6 +257,16 @@ console.log("[A2, a timeline moved back: kept at once, so reported even when the
   h3.rt.receive("e", "cli", "Go", []);
   const e3 = thrown(() => h3.rt.receive("e", "cli", "Beat", []));
   line(e3 === 7, "with no breach, the thrown value leaves unchanged, as in 0.1");
+  // values JSON cannot write: a bigint, a cycle. The StepError is still made, with the breach and the value
+  const cyc: Record<string, unknown> = {}; cyc.self = cyc;
+  for (const [what, v] of [["a bigint", 1n], ["a circular object", cyc]] as const) {
+    const h4 = harness(gLined, { counters: { H: () => hc }, externals: { ok: () => { throw v; } } });
+    h4.now = 1000; hc = 100;
+    h4.rt.receive("e", "cli", "Go", []);
+    hc = 99;
+    const e4 = thrown(() => h4.rt.receive("e", "cli", "Beat", []));
+    line(e4 instanceof StepError && e4.cause === v && e4.breach.length === 1 && count(h4) === 1, `${what} thrown after a breach: a StepError with both, and onBreach once (${e4 instanceof Error ? e4.message : typeof e4})`);
+  }
 }
 
 console.log("[hooks: re-entrant, and throwing]");
@@ -330,6 +373,27 @@ console.log("[the HTTP adapter]");
   line(ok.status === 200 && okBody.breach?.length === 1 && bad.status === 500 && badBody.outcome === "error" && badBody.error === "adapter down" && badBody.breach?.length === 1
     && /moved back by 10/.test(badBody.breach[0]),
     `a step that throws: 500 as today, with a 'breach' field like a delivery's (${JSON.stringify(badBody)})`);
+  await srv.close();
+}
+
+{
+  // values JSON cannot write, thrown with no breach: the adapter still answers a request, and still reports a timer's
+  const cyc: Record<string, unknown> = {}; cyc.self = cyc;
+  let throwWhat: unknown = 1n;
+  const errors: Error[] = [];
+  let now = 0;
+  const srv = await serveHttp(gLined, { clock: () => now, counters: { H: () => 5 }, externals: { ok: () => { throw throwWhat; } } }, { peers: {}, onError: (e) => { errors.push(e); } });
+  const post = (msg: string) => fetch(`${srv.url}/v0/e/cli/${msg}`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+  await (await post("Go")).arrayBuffer();
+  const big = await post("Beat");
+  const bigBody = await big.json() as { error?: string };
+  throwWhat = cyc;
+  now = 50; // T fires at 100, within its lag: no breach, only the error
+  await new Promise((r) => setTimeout(r, 300));
+  now = 105;
+  await new Promise((r) => setTimeout(r, 300));
+  line(big.status === 500 && /the step threw 1/.test(bigBody.error ?? "") && errors.length === 1 && /the step threw \[object Object\]/.test(errors[0].message),
+    `a bigint thrown in a request: 500 (${bigBody.error}); a cycle thrown in a timer: to onError (${errors.map((e) => e.message).join()})`);
   await srv.close();
 }
 
