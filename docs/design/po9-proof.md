@@ -62,9 +62,12 @@ The bound 12 stays, as a constant of the search. It can become an option later; 
 for every successor of every enabled action (a message, a timer, a fault, time passing), with every combination of
 external results. G has no cap: in 0.2 the cap is not a rule of the semantics (section 2). The code PR changes
 `docs/spec.md` with the code: it removes the rule that a 13th external call is a `runtime_error` (rule 5.3), and
-states the bound of section 7, Q2. Let G₁₂ be what the search builds: the same initial state, and from each state it
-reaches, every edge of G whose handler run needs at most 12 *counted* results; a run that needs more is a cut at that
-state. A counted result is one the engine asks for, as section 2.1 counts them: every call in E2, and in the keyed
+states the bound of section 7, Q2. Let G₁₂ be what the search builds: the same initial state, and from each state s
+it reaches, for each action enabled at s, the runs of that action in the order the engine lists them, up to the
+first run that needs more than 12 *counted* results. That run is a *cut* of the action at s, and the runs listed
+after it are not in G₁₂ (the pruning of section 2.1); every run listed before it, and every run of an action with no
+cut, gives its edge of G. So an edge of G that needs at most 12 counted results is in G₁₂ unless its action was cut
+at s before the engine listed it, and a state is *cut* when at least one of its actions is. A counted result is one the engine asks for, as section 2.1 counts them: every call in E2, and in the keyed
 checker every call that the memo of a `pure` external does not answer (a memo answer is fixed by an earlier result
 of the same run, so it adds no combination). So a keyed run that calls one `pure` external 13 times with the same
 arguments needs at most 1 counted result and is an edge of G₁₂: 1 in the handler that makes the first such call,
@@ -84,7 +87,9 @@ in those numbers, as the edges it stands for would.
 
 ## 4. Lemma 1: the search adds nothing
 
-Every edge of G₁₂ is an edge of G, with the same target state and the same events.
+Every edge of G₁₂ is an edge of G, with the same target state and the same events. (The pruning only removes
+edges, so it cannot break this; what it removes is accounted for in (b), (c) and (d), where every claim that needs
+all the edges of a state is made only at a state with no cut.)
 
 A successor with at most 12 counted results is computed from its sequence of results by the same code with the cap and
 without it: the cap is checked only when a call needs a result beyond the 12th (`explore.ts`: when `NeedChoice` is
@@ -112,8 +117,8 @@ successor for each combination of results), so the state is not a deadlock in G 
 report one there.
 
 **(d) Absences are not claimed past a cut.** `proved` and `unreachable_goal` need every reachable state. With a cut,
-states reachable only through the cut run may be missing, so neither is claimed: the result is `inconclusive`
-(section 2).
+states reachable only through the cut run, or through a run of the same action that the pruning did not list, may
+be missing, so neither is claimed: the result is `inconclusive` (section 2).
 
 **(e) The order of the search.** The checker reports the first violation it meets. In 0.1, the cap's
 `runtime_error` was a violation, so the search stopped at the first cut. In 0.2 it goes on. Take a program:
@@ -168,7 +173,12 @@ The tests add what the corpus lacks today (nothing hits the cap):
   action's runs at its first cut, and returns in about the time 0.1 took to return the cap's error (a regression
   test with a time limit).
 - Q2's linear cost also covers the work inside a step: a `for` over 10,000 entries in the runtime's normal order,
-  and 10,000 *distinct* calls to a `pure` external, each measured beside 1,000.
+  10,000 *distinct* calls to a `pure` external, and a handler that puts 10,000 results into a second map, each
+  measured beside 1,000.
+- Explicit loop orders unchanged: `order: [1, 0]` over A, B, C visits B, A, C, and the checker's order choices give
+  the same state counts as in 0.1, on every program of the corpus with a loop that does not commute.
+- The collections as maps give the same states: every step of the corpus gives the same successor, byte for byte,
+  as the list form.
 - Q2's bound: `viz check` reports each handler's bound B on its external calls, and the code PR states the
   largest B in the corpus.
 
@@ -200,13 +210,25 @@ The tests add what the corpus lacks today (nothing hits the cap):
   - *The cost is linear in the calls.* In 0.2 the step takes the results either as a list (the search, which must
     list every combination and keeps the replay under its cut of 12) or as a function that answers a call where it
     is made (`viz run` and the runtime). With the function, a step runs the handler once, and its n calls cost n
-    answers: the cost is linear in n and bounded by B. The work inside that one run is linear too, which the code
-    PR makes so where it is not today: a `for` takes its entries from an index that moves forward instead of
-    removing each one from the front of the remaining list (`impl.ts`, `left.splice`, n²/2 moves over n entries);
-    and the memo of the pure externals is a map keyed by the external's name and its serialized arguments instead
-    of a list searched on every call (`step.ts`, `memo.find`, n(n-1)/2 comparisons over n distinct calls). The
-    order the map keeps its entries in is the order they were added, so the memo the state carries is the same
-    list as before.
+    answers: the cost is linear in n and bounded by B. The work inside that one run is linear too (in n and in the
+    sizes of the collections it touches), which the code PR makes so where it is not today:
+    - *Collections.* Every operation on a map or a set (`m[k] = …`, `m[k].f = …`, `remove`, `add`, `in`, `m[k].f`)
+      scans the list of entries today (`impl.ts`, `mapPut` and its neighbours), so n insertions into a growing map
+      cost about n²/2 comparisons. In a run, each collection the handler touches is held as an insertion-ordered
+      map from key (or element) to entry: a put replaces the entry in place or appends it, a removal deletes it and
+      keeps the order of the rest, a look-up is direct. That is the order the list has today (a replacement keeps
+      its place, an insertion goes at the end, a removal closes the gap), so converting it back to the list when
+      the run ends gives the same state. The conversion costs the collection's size, once per run.
+    - *Loops.* In the normal order (no `order` list and no `fork`, as in `viz run` and the runtime), a `for` takes
+      the entries present when it starts from a list it walks with a forward index, instead of removing each one
+      from the front of the remaining list (`impl.ts`, `left.splice`, n²/2 moves over n entries). Every other order
+      (an `order` list, or the checker's choices for a body that does not commute) keeps today's rule: each index
+      picks among the entries not visited yet, so `order: [1, 0]` over A, B, C still visits B, A, C. Those orders
+      are the search's work, which the state budget bounds, not the runtime's.
+    - *The memo* of the pure externals is a map keyed by the external's name and its serialized arguments instead of
+      a list searched on every call (`step.ts`, `memo.find`, n(n-1)/2 comparisons over n distinct calls). The order
+      the map keeps its entries in is the order they were added, so the memo the state carries is the same list as
+      before.
   - *The two give the same step.* A handler run is a function of the state, the action and the results in the
     order the calls are made: nothing else enters it (the clock, the fresh values and the memo of the pure
     externals come from the state and the action). The replay with the results r₁ … rₙ and the run with a function
