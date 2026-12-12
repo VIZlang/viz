@@ -11,7 +11,9 @@ import path from "node:path";
 import { check } from "../packages/vizlang/src/check/oracle.js";
 
 const args = process.argv.slice(2);
-const runs = Number(args[args.indexOf("--runs") + 1]) || 3;
+const runsArg = args.includes("--runs") ? args[args.indexOf("--runs") + 1] : "3";
+const runs = Number(runsArg);
+if (!Number.isInteger(runs) || runs < 1) { console.error(`--runs takes a whole number of at least 1, got '${runsArg}'`); process.exit(2); }
 const out = args.includes("--json") ? args[args.indexOf("--json") + 1] : undefined;
 
 const ROOTS = ["examples", "test/conformance/cases", "test/exactness"];
@@ -35,7 +37,10 @@ const ENGINES: { name: string; opts: Record<string, unknown> }[] = [
 type Row = { program: string; engine: string; result: string; states: number; ms: number; perSec: number };
 const rows: Row[] = [];
 const skipped: { program: string; engine: string; why: string }[] = [];
-const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+const median = (xs: number[]) => {
+  const v = [...xs].sort((a, b) => a - b), m = Math.floor(v.length / 2);
+  return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
+};
 
 for (const p of pairs) {
   const svc = fs.readFileSync(p.svc, "utf8"), comp = fs.readFileSync(p.comp, "utf8");
@@ -53,7 +58,7 @@ for (const p of pairs) {
       continue;
     }
     const states = typeof r.states === "number" ? r.states : NaN;
-    if (!Number.isFinite(states)) { skipped.push({ program: p.name, engine: e.name, why: `${r.result}: ${String(r.error ?? r.message ?? r.reason ?? "no state count").split("\n")[0]}` }); continue; }
+    if (!Number.isFinite(states)) { skipped.push({ program: p.name, engine: e.name, why: `${r.result}: ${String(Array.isArray(r.errors) ? (r.errors as { message: string }[]).map((x) => x.message).join("; ") : r.reason ?? "no state count").split("\n")[0]}` }); continue; }
     const ms = median(times);
     rows.push({ program: p.name, engine: e.name, result: String(r.result) + (r.kind ? `/${r.kind}` : ""), states, ms, perSec: states / (ms / 1000) });
   }
