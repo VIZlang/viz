@@ -110,6 +110,9 @@ component K for S {
 `;
   const r = check(sv, cp);
   line(r.result === "violation" && r.property === "no_out", `the property is broken, and its trace replays (${show(r)})`);
+  // with a budget below the runs the replay lists past the cut: a resource limit, not an internal error
+  const small = check(sv, cp, { maxStates: 100 });
+  line(small.result === "inconclusive" && /found a violation \(property of no_out\)/.test(small.reason) && /resource limit/.test(small.reason), `a budget of 100: inconclusive, naming the violation found (${show(small)})`);
 }
 
 console.log("[the keyed checker: the replay does not list every run of an unrelated cut action]");

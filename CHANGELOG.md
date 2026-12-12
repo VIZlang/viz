@@ -29,6 +29,8 @@ breaking changes.
     whatever its number of calls (an adapter's error, or a refused answer, ends the step as before);
   - `viz check` reports `external_call_bound`: for each handler that calls an external predicate, the most calls
     one run of it can make (exact; a decimal string above 2^53 - 1).
+  - A counterexample whose trace needs more runs past a cut than the state budget to be rebuilt is `inconclusive`,
+    and its reason names the violation found.
   - An adapter may deliver to another entity of the same runtime while it answers a call: the enclosing step keeps
     its own clock, order choices and fresh values.
 

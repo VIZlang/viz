@@ -917,7 +917,9 @@ byte, on every run and every machine; `--timing` adds `ms`, the time the check t
 - `{"result": "inconclusive", "reason", "states", "max_states"}`: the state budget `max_states` was
   exhausted after `states` states. When a handler run needed more than 12 external results (see
   "Semantics", rule 5.3), the result also has `cut`, the first such run (its action and its call), and no
-  violation was found: a violation found anywhere is reported instead.
+  violation was found: a violation found anywhere is reported instead. Its trace is rebuilt from the initial state;
+  when that needs more runs past a cut than the state budget, the result is `inconclusive`, and its `reason` names
+  the violation found.
 - Every result except an error has `external_call_bound` when some handler calls an external predicate (0.2): for
   each such handler (`port?Msg`, or `Timer?`), the most external calls one run of it can make, the sum over its call
   sites of the product of the capacities (`max N`) of the loops and aggregates around each site, an `if` counting

@@ -134,6 +134,8 @@ function choices(present: string[], fresh: string[], ordered: string[] = [], ow 
 /** A counterexample that its replay did not rebuild (an internal error, unless a replay that lists every run past a
  *  cut rebuilds it). */
 class ReplayMiss extends Error {}
+/** The replay that lists every run past a cut met more cut runs than the state budget. */
+class ReplayBudget extends ReplayMiss {}
 
 export function dur(ms: number): string {
   for (const [u, k] of [["d", 86_400_000], ["h", 3_600_000], ["min", 60_000], ["s", 1000]] as const) if (ms !== 0 && ms % k === 0) return `${ms / k}${u}`;
@@ -325,7 +327,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         if (r.k === "cut") {
           cutHere ??= cutText(s, a, r);
           if (pruneCuts) stack.length = 0;
-          else if (++cutRuns > maxStates) throw new ReplayMiss(`internal error: rebuilding the counterexample past a cut lists more than ${maxStates} cut runs`);
+          else if (++cutRuns > maxStates) throw new ReplayBudget(`rebuilding the counterexample past a cut lists more than ${maxStates} cut runs`);
           continue;
         }
         if (r.k === "need_watch") { stack.push({ ext, watch: [...watch, true], tests, order }, { ext, watch: [...watch, false], tests, order }); continue; }
@@ -488,7 +490,20 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       if (!(e instanceof ReplayMiss) || !colls.size || firstCut === null && cutHere === null) throw e;
       pruneCuts = false;
       cutRuns = 0;
-      return violationOnce(id, f, count);
+      try {
+        return violationOnce(id, f, count);
+      } catch (e2) {
+        if (!(e2 instanceof ReplayBudget)) throw e2;
+        // the violation is one of the program, but its trace is not rebuilt within the budget: a resource limit
+        return {
+          result: "inconclusive",
+          reason: `the search found a violation (${f.kind}${f.property !== undefined ? ` of ${f.property}` : ""}), and rebuilding its trace lists more than ${maxStates} runs past a cut (D6); ` +
+            `this is a resource limit, not a verdict: raise it with --max-states <N> (command line) or the maxStates option (API)`,
+          states: count,
+          max_states: maxStates,
+          ...ms(),
+        };
+      }
     }
   };
   const violationOnce = (id: number, f: Failure, count: number): CheckResult => {
