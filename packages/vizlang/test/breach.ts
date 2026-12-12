@@ -340,7 +340,7 @@ console.log("[A4, a pure external answering two ways: each mismatch once]");
       `a pure external answering true then ${what}: refused, and the breach once (${d.breach?.join()})`);
     const hb = harness(gPure, { externals: { ok: () => v as unknown as boolean } });
     const db = hb.rt.receive("e", "cli", "Req", ["#a"]);
-    line(db.outcome === "violation" && db.violation?.kind === "runtime_error" && /not a boolean/.test(db.violation.message),
+    line(db.outcome === "violation" && db.violation?.kind === "runtime_error" && /not a boolean/.test(db.violation.message ?? ""),
       `an external answering ${what}: refused as not a boolean (${db.violation?.message})`);
   }
 }
