@@ -114,10 +114,12 @@ covers; an unexplored branch that would have needed a 13th result is not a cut, 
 way the verdict is 0.1's, byte for byte.
 
 **(c) `deadlock` and `obligation` stay sound with cuts.** Each is decided at one state from the number of its
-successors. At a state with no cut, the number is exact (its successors are the same in G). At a state with a cut,
-the cut counts as a successor (section 3), and in G that run has at least one successor (a handler run ends with a
-successor for each combination of results), so the state is not a deadlock in G either, and the checker does not
-report one there.
+successors. At a state with no cut, the number is exact (its successors are the same in G), so the decision is
+G's. At a state with a cut, the checker decides neither (section 2: only a `deadlock` or `obligation` at a state with
+no cut is reportable), so nothing about that state's successors in G is claimed: a run past the cut may end in a
+successor or in an error (a `runtime_error` such as reading a missing map entry), and either way no verdict rests on
+it. Counting the cut as a successor (section 3) only keeps the counts of such a state from reading as zero; they are
+not used for a verdict.
 
 **(d) Absences are not claimed past a cut.** `proved` and `unreachable_goal` need every reachable state. With a cut,
 states reachable only through the cut run, or through a run of the same action that the pruning did not list, may
@@ -160,8 +162,9 @@ difference. The list may contain only the changes (e) allows: a program whose ol
 `runtime_error`, and the two E4 cases below; any other difference fails the gate, since (e) says it cannot happen.
 The gate compares the *whole* verdict, every field the
 checker returns (`explore.ts`, the verdict type): the result, the kind, the property, the message and detail, the
-counterexample, the state and transition counts, the reason of an `inconclusive`, and the budget. A difference in
-any field is listed. Then:
+counterexample, the state and transition counts, the reason of an `inconclusive`, and the budget. The only field
+left out is `ms`, the wall-clock time that the `timing` option adds, which is not part of a verdict. A difference in
+any other field is listed. Then:
 
 - a program whose 0.1 verdict was the cap's `runtime_error`: listed as a change of verdict;
 - a program whose counts changed while every other field stayed the same: listed apart, with both counts; it must
