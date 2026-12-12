@@ -224,6 +224,11 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   /** The text of a violation of a step. */
   /** D6 (PO9): the first cut of the search, and the cut met while expanding the current state */
   let firstCut: string | null = null;
+  /** The search prunes at a cut. The counterexample's replay keeps the collections' entries in insertion order, not
+   *  sorted as the search's, so its runs of an action come in another order: with collections it lists every run past
+   *  a cut, so that the run the search took is among them (each is a run of the program); without, the orders are the
+   *  same and it prunes as the search did, so that its successors keep the search's numbers. */
+  let pruneCuts = true;
   let cutHere: string | null = null;
   const cutText = (s: State, a: Action, r: Extract<StepResult, { k: "cut" }>) =>
     `${view.actionText(s, a, r)}: the call ${r.name}(${r.args.map((v) => JSON.stringify(v)).join(", ")}) needs a result beyond the ${MAX_EXTERNAL_CALLS}th of the run`;
@@ -310,7 +315,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         const r = sem.step(s, { ...a, watch, order }, ext, { fork: true, ...(opts.everyOrder ? { everyOrder: true } : {}), ...(clock ? { clock } : {}), ...(lines ? { lines } : {}) });
         if (r.k === "need_external") { stack.push({ ext: [...ext, true], watch, tests, order }, { ext: [...ext, false], watch, tests, order }); continue; }
         // D6 (PO9): a run that needs a 13th result is cut, and no other run of this action at this state is listed
-        if (r.k === "cut") { cutHere ??= cutText(s, a, r); stack.length = 0; continue; }
+        if (r.k === "cut") { cutHere ??= cutText(s, a, r); if (pruneCuts) stack.length = 0; continue; }
         if (r.k === "need_watch") { stack.push({ ext, watch: [...watch, true], tests, order }, { ext, watch: [...watch, false], tests, order }); continue; }
         if (r.k === "need_test") { stack.push({ ext, watch, tests: [...tests, true], order }, { ext, watch, tests: [...tests, false], order }); continue; }
         // every order of a `for` whose body does not commute; the collection's order first
@@ -464,6 +469,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
    *  equivalence of the two states guarantees. */
   const same = (f: Failure) => (g: Failure) => g.kind === f.kind && g.property === f.property;
   const violation = (id: number, f: Failure, count: number): CheckResult => {
+    pruneCuts = colls.size === 0;
     if (timed) return violationTimed(id, f, count);
     if (lined) return violationLines(id, f, count);
     const { state, steps, top } = replay(id);
@@ -479,6 +485,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   /** F6b: the symbolic trace to state `id` and its violation, made concrete by `solveLines`: the amount of each move
    *  and the offset of each window field. Then `viz run` replays it. */
   const violationLines = (id: number, f: Failure, count: number): CheckResult => {
+    pruneCuts = colls.size === 0;
     const chain = chainTo(id);
     let cur = init;
     let top = 0;
@@ -528,6 +535,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   /** With time: the symbolic trace to state `id` and its violation, solved for concrete instants (timed.ts), then
    *  replayed by `viz run`, whose steps are the counterexample. */
   const violationTimed = (id: number, f: Failure, count: number): CheckResult => {
+    pruneCuts = colls.size === 0;
     const chain = chainTo(id);
     let next = 0;
     const ids = () => ++next;

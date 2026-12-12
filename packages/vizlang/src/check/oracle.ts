@@ -9,8 +9,8 @@ import { RunOptions, RunResult, run } from "../run/run.js";
 import { GenOptions, generateTs } from "../gen/ts.js";
 
 /** `external_call_bound` (PO9, Q2): the most external calls one run of each handler can make, for the handlers
- *  that call an external predicate. */
-export type OracleResult = (CheckResult & { external_call_bound?: Record<string, number> }) | { result: "error"; errors: ReturnType<LangError["toJSON"]>[] };
+ *  that call an external predicate; a bound above 2^53 - 1 is a decimal string. */
+export type OracleResult = (CheckResult & { external_call_bound?: Record<string, number | string> }) | { result: "error"; errors: ReturnType<LangError["toJSON"]>[] };
 
 /** Parses and typechecks a service file alone. Throws LangError. */
 export function loadService(serviceSrc: string): RService {

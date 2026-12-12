@@ -715,6 +715,9 @@ export class Semantics {
    *  order (only a `deliver` that runs a handler reads them). With `fork`, a `for each` choice beyond `a.watch` gives
    *  need_watch (a search tries both); without, it is false. Throws if `a` is not enabled in `s`. */
   step(s: State, a: Action, externals: Answers = [], opts: { fork?: boolean; clock?: (n: State) => StepClock; everyOrder?: boolean; lines?: (n: State) => Record<string, LineSym> } = {}): StepResult {
+    // the context of an enclosing step, restored at the end: an answering function (PO9) may run another step on this
+    // instance, as a runtime adapter that delivers to another entity does
+    const outer = { ck: this.ck, lsym: this.lsym, ord: this.ord, seenC: this.seenC };
     const watch = new Watch(a.watch ?? [], !!opts.fork);
     this.ord = new Order(a.order ?? [], !!opts.fork, !!opts.everyOrder);
     // F7: `only if` looks back within the step only
@@ -761,9 +764,10 @@ export class Semantics {
       if (e instanceof Disabled) return { k: "disabled", why: e.message };
       throw e;
     } finally {
-      this.ck = null;
-      this.lsym = null;
-      this.ord = null;
+      this.ck = outer.ck;
+      this.lsym = outer.lsym;
+      this.ord = outer.ord;
+      this.seenC = outer.seenC;
     }
   }
 

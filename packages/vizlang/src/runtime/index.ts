@@ -682,7 +682,10 @@ export class Runtime {
       const head = q[act.index ?? 0];
       if (head) win = this.sem.outOfWindow(s, i, head);
     }
-    this.made = [];
+    // an adapter may deliver to another entity while this step runs (PO9: calls are answered inside the step): that
+    // step has its own fresh values and state, and this step's are restored after each answer
+    const made: Value[] = [];
+    this.made = made;
     this.current = s;
     // PO9, Q2: each call is answered by the adapter where the handler makes it, so the handler runs once, whatever
     // its number of calls. An adapter's error, or a refusal of its answer, ends the step as before: the step returns
@@ -701,6 +704,9 @@ export class Runtime {
         return got;
       } catch (e) {
         throw new AnswerStop(e);
+      } finally {
+        this.made = made;
+        this.current = s;
       }
     };
     let r: StepResult;

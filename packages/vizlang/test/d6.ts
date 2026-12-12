@@ -74,6 +74,44 @@ console.log("[the keyed checker: the cut, and the memo of a pure external]");
   line(rp.result === "violation" && rp.property === "no_bad", `13 distinct calls and a property broken elsewhere: that violation (${show(rp)})`);
 }
 
+console.log("[the keyed checker: the counterexample's replay across a cut]");
+{
+  // the search sorts the set (2, 5) and takes 2 first: no external call, then the forbidden send. The replay keeps
+  // the insertion order (5, 2): 5 first makes 13 calls, a cut, and the run the search took must still be listed
+  const sv = `
+contract C {
+  message Hi(v: int[2..5])
+  message Lo(v: int[2..5])
+  message Go
+  message Out
+  queue 2
+  protocol { initial I  I ? Hi -> J  J ? Lo -> K  K ? Go -> K  K ! Out -> K }
+}
+service S {
+  provides cli: C
+  external p(x: int[0..20]): bool
+  property no_out: never cli!Out
+}
+`;
+  const cp = `
+component K for S {
+  var s: set int[2..5] max 2
+  var seen: bool
+  var first: int[0..5]
+  var hits: int[0..1]
+  on cli?Hi(v) { if v == 5 { add v to s } }
+  on cli?Lo(v) { if v == 2 { add v to s } }
+  on cli?Go {
+    seen = false
+    for x in s { if not seen { first = x  seen = true } }
+    if size(s) == 2 { if first == 5 { ${calls(13)} }  send cli!Out }
+  }
+}
+`;
+  const r = check(sv, cp);
+  line(r.result === "violation" && r.property === "no_out", `the property is broken, and its trace replays (${show(r)})`);
+}
+
 console.log("[viz run: every call answered, no cap]");
 {
   const trace = { trace: [{ act: { type: "env_send", port: "cli", msg: "Go", values: [] }, externals: [] }, { act: { type: "deliver", port: "cli" }, externals: Array.from({ length: 13 }, () => ({ result: true })) }] };
@@ -102,6 +140,41 @@ console.log("[the runtime: every call answered once, no cap]");
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
+console.log("[the runtime: an adapter that delivers to another entity inside a call]");
+{
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "viz-d6-"));
+  const ts = `
+contract Front {
+  message Go
+  message Beat
+  protocol { initial I  I ? Go -> I  I ? Beat -> I }
+}
+service S {
+  provides cli: Front
+  external p(x: int[0..1]): bool
+  time { timer lag 10ms }
+}
+`;
+  const tc = `
+component K for S {
+  timer T
+  var hits: int[0..1]
+  on cli?Go { if p(1) { hits = 1 }  start T after 100ms }
+  on cli?Beat { }
+  on T { }
+}
+`;
+  const g = await loadGenerated(load(ts, tc), dir, "d6t");
+  const due: unknown[] = [];
+  let inner: unknown;
+  const rt: Runtime = new Runtime(g, { clock: () => 0, schedule: (t) => { due.push(t); }, externals: { p: () => { inner = rt.receive("other", "cli", "Beat", []).outcome; return true; } } });
+  let err: unknown;
+  let d: unknown;
+  try { d = rt.receive("e", "cli", "Go", []).outcome; } catch (e) { err = e; }
+  line(err === undefined && d === "received" && inner === "received" && due.length === 1, `the outer step keeps its clock and starts its timer (${err instanceof Error ? err.message : `${String(d)}, inner ${String(inner)}, ${due.length} timer`})`);
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
 console.log("[the bound B]");
 {
   const r = check(svc(""), comp(calls(13)));
@@ -111,6 +184,10 @@ console.log("[the bound B]");
   const rl = check(svc(""), loop);
   const bl = rl.result !== "error" ? rl.external_call_bound : rl.errors.map((e) => e.message).join();
   line(JSON.stringify(bl) === JSON.stringify({ "cli?Go": 5 + 1 + 2 }), `a for over a set of max 5, and an if with 1 and 2 calls in its branches: B is 5 + 1 + 2 (${JSON.stringify(bl)})`);
+  const big = check(svc(""), comp("for x in m { for y in m { if p(x) { hits = 1 } } }", "", "  var m: set int[0..20] max 9007199254740991\n"));
+  const bb = big.result !== "error" ? big.external_call_bound : big.errors.map((e) => e.message).join();
+  const want = (9007199254740991n * 9007199254740991n).toString();
+  line(JSON.stringify(bb) === JSON.stringify({ "cli?Go": want }), `two nested loops over a set of max 2^53 - 1: B is exact, as a decimal string (${JSON.stringify(bb)})`);
   const none = check(svc(""), comp("hits = 1"));
   line(none.result !== "error" && none.external_call_bound === undefined, "no external call: no bound reported");
 }

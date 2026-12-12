@@ -3,38 +3,39 @@
 // capacity that is part of the program's meaning. So no run of a handler makes more calls than the sum, over its call
 // sites, of the product of the capacities of the loops and aggregates around the site (an `if` counts its condition
 // and the larger of its branches). `viz check` reports B for each handler that calls an external predicate, so the
-// owner sees how many calls one run can make; `viz run` and the runtime need no limit of their own.
+// owner sees how many calls one run can make; `viz run` and the runtime need no limit of their own. The arithmetic
+// is exact (a capacity may be up to 2^53 - 1, and loops nest): a bound above 2^53 - 1 is reported as a decimal string.
 import type { Expr, Stmt } from "../lang/ast.js";
 import type { RComponent } from "../lang/typecheck.js";
 
 /** B for each handler of `comp` that can call an external predicate, keyed as the handlers are ("port?msg", or the
  *  timer's name with "?"), in declaration order. */
-export function externalCallBound(comp: RComponent): Record<string, number> {
-  const cap = new Map<string, number>();
-  for (const v of comp.vars) if (v.type.k === "map" || v.type.k === "set") cap.set(v.name, v.type.max);
-  const capOf = (c: string) => cap.get(c) ?? 0;
-  const expr = (e: unknown): number => {
-    if (!e || typeof e !== "object") return 0;
-    if (Array.isArray(e)) return e.reduce((a: number, x) => a + expr(x), 0);
+export function externalCallBound(comp: RComponent): Record<string, number | string> {
+  const cap = new Map<string, bigint>();
+  for (const v of comp.vars) if (v.type.k === "map" || v.type.k === "set") cap.set(v.name, BigInt(v.type.max));
+  const capOf = (c: string) => cap.get(c) ?? 0n;
+  const expr = (e: unknown): bigint => {
+    if (!e || typeof e !== "object") return 0n;
+    if (Array.isArray(e)) return e.reduce((a: bigint, x) => a + expr(x), 0n);
     const n = e as Expr & Record<string, unknown>;
-    if (n.k === "call") return 1 + expr(n.args);
+    if (n.k === "call") return 1n + expr(n.args);
     if (n.k === "agg") return capOf(n.coll) * (expr(n.e) + expr(n.where));
-    let total = 0;
+    let total = 0n;
     for (const [key, x] of Object.entries(n)) if (key !== "loc" && x && typeof x === "object") total += expr(x);
     return total;
   };
-  const stmts = (b: Stmt[]): number => b.reduce((a, s) => a + stmt(s), 0);
-  const stmt = (s: Stmt): number => {
-    if (s.k === "if") return expr(s.cond) + Math.max(stmts(s.then), stmts(s.else));
+  const stmts = (b: Stmt[]): bigint => b.reduce((a, s) => a + stmt(s), 0n);
+  const stmt = (s: Stmt): bigint => {
+    if (s.k === "if") { const t = stmts(s.then), f = stmts(s.else); return expr(s.cond) + (t > f ? t : f); }
     if (s.k === "for") return capOf(s.coll) * stmts(s.body);
-    let total = 0;
+    let total = 0n;
     for (const [key, x] of Object.entries(s)) if (key !== "loc" && x && typeof x === "object") total += expr(x);
     return total;
   };
-  const out: Record<string, number> = {};
+  const out: Record<string, number | string> = {};
   for (const [name, h] of comp.handlers) {
     const b = stmts(h.body);
-    if (b > 0) out[name] = b;
+    if (b > 0n) out[name] = b <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(b) : b.toString();
   }
   return out;
 }
