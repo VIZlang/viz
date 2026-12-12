@@ -920,8 +920,8 @@ byte, on every run and every machine; `--timing` adds `ms`, the time the check t
   violation was found: a violation found anywhere is reported instead.
 - Every result except an error has `external_call_bound` when some handler calls an external predicate (0.2): for
   each such handler (`port?Msg`, or `Timer?`), the most external calls one run of it can make, the sum over its call
-  sites of the capacities (`max N`) of the loops and aggregates around each site, an `if` counting its condition and
-  its larger branch.
+  sites of the product of the capacities (`max N`) of the loops and aggregates around each site, an `if` counting
+  its condition and its larger branch. The arithmetic is exact: a bound above 2^53 - 1 is a decimal string.
 - `{"result": "error", "errors": [{"phase", "message", "line", "column", "file"}]}`: syntax errors have
   `phase` `syntax`, type errors `type`; `file` is `service` or `component` when known.
 - `{"result": "internal_error", "message"}`, exit code 4: the checker failed, with details on stderr. It is

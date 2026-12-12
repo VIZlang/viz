@@ -28,7 +28,9 @@ breaking changes.
   - `viz run` and the runtime answer every call where the handler makes it, so a step runs its handler once,
     whatever its number of calls (an adapter's error, or a refused answer, ends the step as before);
   - `viz check` reports `external_call_bound`: for each handler that calls an external predicate, the most calls
-    one run of it can make.
+    one run of it can make (exact; a decimal string above 2^53 - 1).
+  - An adapter may deliver to another entity of the same runtime while it answers a call: the enclosing step keeps
+    its own clock, order choices and fresh values.
 
   No program of the corpus met the cap: the whole suite gives the same verdict, field by field, at every check call.
 - CodeRabbit reviews only the pull requests a maintainer labels `coderabbit`, and a pull request into a release
