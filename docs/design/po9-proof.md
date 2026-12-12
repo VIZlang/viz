@@ -53,7 +53,11 @@ The bound 12 stays, as a constant of the search. It can become an option later; 
 **The graph.** Let G be the transition system of a program as the semantics defines it: states, and an edge for
 every successor of every enabled action (a message, a timer, a fault, time passing), with every combination of
 external results. G has no cap. Let G₁₂ be what the search builds: the same initial state, and from each state it
-reaches, every edge of G whose handler run needs at most 12 calls; a run that needs more is a cut at that state.
+reaches, every edge of G whose handler run needs at most 12 *counted* results; a run that needs more is a cut at that
+state. A counted result is one the engine asks for, as section 2.1 counts them: every call in E2, and in the keyed
+checker every call that the memo of a `pure` external does not answer (a memo answer is fixed by an earlier result
+of the same run, so it adds no combination). So a keyed run that calls one `pure` external 13 times with the same
+arguments needs 1 counted result and is an edge of G₁₂.
 
 **Trace kinds.** A violation is of a trace kind when it is an event or an error at the end of a finite path:
 `property`, `send_outside_protocol`, `queue_full`, `missing_handler`, `runtime_error` (other than the cap's),
@@ -69,7 +73,7 @@ in those numbers, as the edges it stands for would.
 
 Every edge of G₁₂ is an edge of G, with the same target state and the same events.
 
-A successor with at most 12 calls is computed from its sequence of results by the same code with the cap and
+A successor with at most 12 counted results is computed from its sequence of results by the same code with the cap and
 without it: the cap is checked only when a call needs a result beyond the 12th (`explore.ts`: when `NeedChoice` is
 thrown with 12 results; `step.ts`: when `need_external` would be returned with 12). So a run that needs at most 12
 results never reaches the check, and its successor does not depend on it.
@@ -81,7 +85,7 @@ ends in the event or error, and every edge of it is an edge of G (Lemma 1), so t
 
 **(b) Without a cut, nothing changes.** If the search reaches no cut, G₁₂ restricted to the reached states is G
 restricted to its reachable states (by induction on the search: each reached state gets the same successors in
-both, since none needs more than 12 calls). The verdict is computed from the same graph, in the same order, so it
+both, since none needs more than 12 counted results). The verdict is computed from the same graph, in the same order, so it
 is 0.1's, byte for byte.
 
 **(c) `deadlock` and `obligation` stay sound with cuts.** Each is decided at one state from the number of its
@@ -151,7 +155,7 @@ The tests add what the corpus lacks today (nothing hits the cap):
   checker lists 2^k combinations; the runtime gets one answer per call from the adapter, and `viz run` asks for one
   result per call, so neither lists anything. A runtime that refuses the 13th call refuses a step of the program
   for a reason of the checker. A proved program never meets this: (d) says a proof is only given when no reachable
-  run needs more than 12 calls.
+  run needs more than 12 counted results (section 3), so every run the runtime can take was checked.
 
 ## 8. For the reviewer
 
