@@ -24,11 +24,11 @@ import { RService, RType, Value, typeName } from "../lang/typecheck.js";
 import { datesOf, format } from "../lang/dates.js";
 import { gaps, ordOut, orderedIn } from "../lang/ordered.js";
 import { Renderer } from "../run/render.js";
-import { Action, Conv, Ded, Msg, Semantics, State, StepResult, entryTimersOf, termText } from "../run/step.js";
+import { Action, Conv, Ded, MAX_EXTERNAL_CALLS, Msg, Semantics, State, StepResult, entryTimersOf, termText } from "../run/step.js";
 import { run as runTrace } from "../run/run.js";
 import { Zone } from "./dbm.js";
 import { Atom, ClockOp, TraceStep, ZoneClock, alarmAllowed, elapse, normalize, solveTrace, splitDiagonal, storedInstants, timeConstants, timeSlots } from "./timed.js";
-import { CheckOptions, CheckResult, DEFAULT_MAX_STATES, Step } from "./explore.js";
+import { CheckOptions, CheckResult, DEFAULT_MAX_STATES, Step, cutResult } from "./explore.js";
 import { ComponentImpl } from "./impl.js";
 import { Choices, LineOp, LineZoneClock, PathStep, canonical as lineCanonical, emptyZones, lineConstants, solveLines, storeZone, zoneOf } from "./lines.js";
 
@@ -222,6 +222,11 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   }
 
   /** The text of a violation of a step. */
+  /** D6 (PO9): the first cut of the search, and the cut met while expanding the current state */
+  let firstCut: string | null = null;
+  let cutHere: string | null = null;
+  const cutText = (s: State, a: Action, r: Extract<StepResult, { k: "cut" }>) =>
+    `${view.actionText(s, a, r)}: the call ${r.name}(${r.args.map((v) => JSON.stringify(v)).join(", ")}) needs a result beyond the ${MAX_EXTERNAL_CALLS}th of the run`;
   const detailOf = (a: Action, r: Extract<StepResult, { k: "violation" }>): string => {
     const recv = r.events.find((e) => e.dir === "?");
     switch (r.kind) {
@@ -269,6 +274,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   /** The successors of `s`, to `sink`, or the first failure. `want`: only a failing step it accepts ends the expansion
    *  (others are skipped), for the replay of a counterexample (see `violation`). */
   const expand = (s: State, z: Zone | null, values: (t: RType) => Value[], sink: (x: Succ) => void, ids?: () => number, stop?: () => boolean, want?: (f: Failure) => boolean): Failure | null => {
+    cutHere = null;
     let ze: Zone | null = null;
     if (timed) {
       // with time, a state is checked on arrival, before time passes (as `viz run` does)
@@ -303,6 +309,8 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         } : undefined;
         const r = sem.step(s, { ...a, watch, order }, ext, { fork: true, ...(opts.everyOrder ? { everyOrder: true } : {}), ...(clock ? { clock } : {}), ...(lines ? { lines } : {}) });
         if (r.k === "need_external") { stack.push({ ext: [...ext, true], watch, tests, order }, { ext: [...ext, false], watch, tests, order }); continue; }
+        // D6 (PO9): a run that needs a 13th result is cut, and no other run of this action at this state is listed
+        if (r.k === "cut") { cutHere ??= cutText(s, a, r); stack.length = 0; continue; }
         if (r.k === "need_watch") { stack.push({ ext, watch: [...watch, true], tests, order }, { ext, watch: [...watch, false], tests, order }); continue; }
         if (r.k === "need_test") { stack.push({ ext, watch, tests: [...tests, true], order }, { ext, watch, tests: [...tests, false], order }); continue; }
         // every order of a `for` whose body does not commute; the collection's order first
@@ -602,6 +610,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
 
   for (let id = 0; id < states.length; id++) {
     const s = timed ? bodies[id] : (JSON.parse(states[id]) as State);
+    const keepCut: string | null = firstCut;
     service.goals.forEach((g, i) => { if (s.goal[i] >= g.seq.length) goalReached[i] = true; });
     const before = states.length;
     const present = canonical(s, colls, owidth).values; // #1 … #n: the state is in canonical form
@@ -631,6 +640,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       add(keyOf(x.n, x.zone, x.atoms), id, k++);
       if (states.length > maxStates) over = true;
     }, undefined, () => over);
+    firstCut = keepCut ?? cutHere;
     if (f) return violation(id, f, before);
     if (over) {
       return {
@@ -644,6 +654,8 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     }
   }
 
+  // D6 (PO9): past a cut, neither a proof nor an unreachable goal is claimed
+  if (firstCut) return cutResult(firstCut, states.length, maxStates, ms());
   const missing = service.goals.filter((_, i) => !goalReached[i]);
   if (missing.length) {
     const g = missing[0];

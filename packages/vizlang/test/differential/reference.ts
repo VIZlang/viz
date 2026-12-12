@@ -104,6 +104,7 @@ export function referenceCheck(serviceSrc: string, componentSrc: string, maxStat
           const externals = stack.pop()!;
           const r = sem.step(s, a, externals);
           if (r.k === "need_external") { stack.push([...externals, true], [...externals, false]); continue; }
+          if (r.k === "cut") throw new Error("internal error: a run with more than 12 external results, which this reference explorer does not model (D6)");
           if (r.k === "need_watch") continue; // only with fork, which a 0.x program does not need
           if (r.k === "need_order") throw new Error("reference: a 'for' order choice in a 0.x program");
           if (r.k === "violation") { fail(r.kind, r.property); failed = true; break expand; }
@@ -261,6 +262,7 @@ export function referenceKeyed(serviceSrc: string, componentSrc: string, opts: {
             const { ext, watch, order } = stack.pop()!;
             const r = sem.step(s, { ...a, watch, order }, ext, { fork: true, everyOrder: true });
             if (r.k === "need_external") { stack.push({ ext: [...ext, true], watch, order }, { ext: [...ext, false], watch, order }); continue; }
+            if (r.k === "cut") throw new Error("internal error: a run with more than 12 external results, which this reference explorer does not model (D6)");
             if (r.k === "need_watch") { stack.push({ ext, watch: [...watch, true], order }, { ext, watch: [...watch, false], order }); continue; }
             if (r.k === "need_order") { for (let i = r.n - 1; i >= 0; i--) stack.push({ ext, watch, order: [...order, i] }); continue; }
             if (r.k === "violation") { fail(r.kind, r.property); break inst; }

@@ -60,6 +60,7 @@ function reference(svc: string, comp: string, max = 50_000): string {
           const ext = stack.pop()!;
           const r = sem.step(s, a, ext);
           if (r.k === "need_external") { stack.push([...ext, true], [...ext, false]); continue; }
+          if (r.k === "cut") throw new Error("internal error: a run with more than 12 external results, which this reference explorer does not model (D6)");
           if (r.k === "violation") return `${r.kind}${r.property ? `/${r.property}` : ""}`;
           if (r.k !== "ok") continue;
           const n = respace(r.state);

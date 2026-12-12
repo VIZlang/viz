@@ -22,10 +22,10 @@ import { EventSet, Expr, LangError, Stmt, propEvents, eventText } from "../lang/
 import { RComponent, RService, RType, Value, newForms, typeName } from "../lang/typecheck.js";
 import { Bdd, BddLimit, Node, Vec } from "./bdd.js";
 import { ComponentImpl, DslComponent, NeedChoice, RuntimeErr, Send, Vars, Chooser, checkValue } from "./impl.js";
-import { Action, NeedTest, Semantics, State, StepResult, entryTimersOf } from "../run/step.js";
+import { Action, MAX_EXTERNAL_CALLS, NeedTest, Semantics, State, StepResult, entryTimersOf } from "../run/step.js";
 import { Renderer } from "../run/render.js";
 import { run as runTrace } from "../run/run.js";
-import { CheckOptions, CheckResult, DEFAULT_MAX_STATES } from "./explore.js";
+import { CheckOptions, CheckResult, DEFAULT_MAX_STATES, cutResult } from "./explore.js";
 import { describeProperty } from "./keyed.js";
 
 /** the most integer places of one state: the recursion of the BDD operations goes as deep as their bits (64 places of
@@ -337,6 +337,8 @@ function searchBdd(service: RService, impl: ComponentImpl, opts: CheckOptions, t
   }));
   const image = (set: Node, rel: Node): Node => bdd.rename(bdd.relprod(set, rel, isCur, "c"), (v) => v - 1, "n");
 
+  /** D6 (PO9): the first cut of the search */
+  let firstCut: string | null = null;
   /** the successors of a skeleton and its set, per action and per path through the handler */
   function* successors(state: State, set: Node): Generator<{ a: Action; ext: boolean[]; dec: boolean[]; G: Node; r: StepResult; made: Map<string, SymInt> }> {
     for (const a of sem.enabled(state, domain)) {
@@ -347,6 +349,12 @@ function searchBdd(service: RService, impl: ComponentImpl, opts: CheckOptions, t
         const r = sem.step(state, a, ext);
         if (sym.internal) throw sym.internal instanceof RangeError ? new E4Limit(`the integer sets are too deep for engine E4 (${sym.internal.message})`) : sym.internal;
         if (r.k === "need_external") { stack.push({ ext: [...ext, false], dec }, { ext: [...ext, true], dec }); continue; }
+        // D6 (PO9): a run that needs a 13th result is cut, and no other run of this action at this skeleton is listed
+        if (r.k === "cut") {
+          firstCut ??= `${a.type === "timer" ? `timer '${a.timer}' fires` : `${a.type} on '${(a as { port: string }).port}'`}: a call to ${r.name} needs a result beyond the ${MAX_EXTERNAL_CALLS}th of the run`; // E4's integers are symbolic: no arguments
+          stack.length = 0;
+          continue;
+        }
         if (r.k === "need_test") { stack.push({ ext, dec: [...dec, false] }, { ext, dec: [...dec, true] }); continue; }
         if (r.k === "disabled") continue;
         if (r.k !== "ok" && r.k !== "violation") throw new Error(`internal error: E4: a step gave ${r.k}`);
@@ -404,6 +412,8 @@ function searchBdd(service: RService, impl: ComponentImpl, opts: CheckOptions, t
     bdd.clearMemo();
   }
 
+  // D6 (PO9): past a cut, neither a proof nor an unreachable goal is claimed
+  if (firstCut) return { ...cutResult(firstCut, skeletons.size, maxStates, ms()), engine: "bdd" } as CheckResult & { engine: "bdd" };
   const missing = service.goals.filter((_, i) => !goalReached[i]);
   if (missing.length) {
     const g = missing[0];

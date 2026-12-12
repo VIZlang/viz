@@ -115,8 +115,10 @@ suggests. The language reference is [spec.md](spec.md).
 - **The runtime (0.1).**
   - It keeps its instances, their state and their `dedup` records in memory: a restart loses them. A durable runtime
     is planned for 0.2.
-  - More than 12 calls to external predicates in one handler run is a `runtime_error`, in the checker and the
-    runtime alike (calls that a `pure` external answers from its memo do not count); for programs that use the 0.1 forms it is planned to become an `inconclusive` result.
+  - The checker lists at most 12 results of external predicates in one handler run (calls that a `pure` external
+    answers from its memo do not count); a run that needs more is cut, and the check ends `inconclusive` unless it
+    finds a violation elsewhere (0.2, D6). `viz run` and the runtime answer every call, and `viz check` reports the
+    most calls each handler can make (`external_call_bound`).
 - **Engine E4 (0.1).** `--engine bdd` takes the forms of 0.x without opaque values and properties that bind no
   integer field; a state has at most 64 integer places, and the search stops as `inconclusive` beyond 4,000,000
   BDD nodes.

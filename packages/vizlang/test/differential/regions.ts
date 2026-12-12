@@ -262,6 +262,7 @@ export function referenceTimed(serviceSrc: string, componentSrc: string, opts: {
           let clk: RegionClock | null = null;
           const r = sem.step(s, { ...a, watch, order }, ext, { fork: true, everyOrder: true, clock: () => (clk = new RegionClock(reg.copy(), tests, ids, K.shift, K.M, K.K)) });
           if (r.k === "need_external") { stack.push({ ext: [...ext, true], watch, tests, order }, { ext: [...ext, false], watch, tests, order }); continue; }
+          if (r.k === "cut") throw new Error("internal error: a run with more than 12 external results, which this reference explorer does not model (D6)");
           if (r.k === "need_watch") { stack.push({ ext, watch: [...watch, true], tests, order }, { ext, watch: [...watch, false], tests, order }); continue; }
           if (r.k === "need_test") { stack.push({ ext, watch, tests: [...tests, true], order }, { ext, watch, tests: [...tests, false], order }); continue; }
           if (r.k === "need_order") { for (let i = r.n - 1; i >= 0; i--) stack.push({ ext, watch, tests, order: [...order, i] }); continue; }
