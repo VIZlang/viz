@@ -113,31 +113,71 @@ export function checkField(t: RType, v: unknown, what: string, where: string): V
   if ((t.k === "opaque" || t.k === "date" || t.k === "ordered") && (v === null || v === undefined)) return null;
   try { return checkValue(t, v, what); } catch (e) { if (e instanceof RuntimeErr) e.where = where; throw e; }
 }
+/** PO9, Q2: a map or a set while a handler runs, an insertion-ordered map from key (or element) to entry (`null` for
+ *  an element of a set). A replacement keeps its place, an insertion goes at the end and a removal closes the gap,
+ *  as in the list the state keeps, so the list it converts back to is the one the list operations give; and every
+ *  operation is direct instead of a scan of the list. The state keeps the list form. */
+export type CollRun = Map<Value, Record<string, Value> | null>;
+const isRun = (c: unknown): c is CollRun => c instanceof Map;
+/** A collection of the state, as a handler works on it: its own copy (the entries are flat records). */
+export function collToRun(c: MapValue | SetValue, map: boolean): CollRun {
+  return map ? new Map((c as MapValue).map(([k, rec]) => [k, { ...rec }])) : new Map((c as SetValue).map((v) => [v, null]));
+}
+/** The list form of a collection, for the state, in its order. */
+export function collFromRun(r: CollRun, map: boolean): MapValue | SetValue {
+  return map ? [...r].map(([k, rec]) => [k, rec!] as [Value, Record<string, Value>]) : [...r.keys()];
+}
+/** The entry of `key` in map `m`, if present. */
+export function entryIf(m: MapValue | CollRun, key: Value): Record<string, Value> | undefined {
+  if (isRun(m)) return m.get(key) ?? undefined;
+  return m.find((x) => x[0] === key)?.[1];
+}
 /** The entry of `key` in map `m`, or a runtime error (F3). */
-export function entryOf(m: MapValue, key: Value, name: string, where: string): Record<string, Value> {
-  const e = m.find((x) => x[0] === key);
+export function entryOf(m: MapValue | CollRun, key: Value, name: string, where: string): Record<string, Value> {
+  const e = entryIf(m, key);
   if (!e) throw new RuntimeErr(`'${name}' has no entry for key ${showKey(key)}`, where);
-  return e[1];
+  return e;
+}
+/** `k in c` (F3). */
+export function collHas(c: MapValue | SetValue | CollRun, key: Value, map: boolean): boolean {
+  if (isRun(c)) return c.has(key);
+  return map ? (c as MapValue).some((x) => x[0] === key) : (c as SetValue).includes(key);
+}
+/** `size(c)` (F3). */
+export function collSize(c: MapValue | SetValue | CollRun): number {
+  return isRun(c) ? c.size : c.length;
 }
 /** Inserting into a full collection (F3): the runtime error capacity_exceeded. */
 export function capacityExceeded(name: string, max: number, where: string): RuntimeErr {
   return new RuntimeErr(`capacity_exceeded: '${name}' is full (max ${max})`, where);
 }
 /** `m[k] = { … }` (F3): replaces the entry of `key` in place, or inserts one at the end if the map is not full. */
-export function mapPut(m: MapValue, key: Value, rec: Record<string, Value>, name: string, max: number, where: string): void {
+export function mapPut(m: MapValue | CollRun, key: Value, rec: Record<string, Value>, name: string, max: number, where: string): void {
+  if (isRun(m)) {
+    if (!m.has(key) && m.size >= max) throw capacityExceeded(name, max, where);
+    m.set(key, rec);
+    return;
+  }
   const e = m.find((x) => x[0] === key);
   if (e) { e[1] = rec; return; }
   if (m.length >= max) throw capacityExceeded(name, max, where);
   m.push([key, rec]);
 }
 /** `add v to s` (F3): at the end, if absent and the set is not full. */
-export function setAdd(set: SetValue, v: Value, name: string, max: number, where: string): void {
+export function setAdd(set: SetValue | CollRun, v: Value, name: string, max: number, where: string): void {
+  if (isRun(set)) {
+    if (set.has(v)) return;
+    if (set.size >= max) throw capacityExceeded(name, max, where);
+    set.set(v, null);
+    return;
+  }
   if (set.includes(v)) return;
   if (set.length >= max) throw capacityExceeded(name, max, where);
   set.push(v);
 }
 /** `remove m[k]` or `remove v from s` (F3): nothing if absent. */
-export function collRemove(c: MapValue | SetValue, key: Value, map: boolean): MapValue | SetValue {
+export function collRemove(c: MapValue | SetValue | CollRun, key: Value, map: boolean): MapValue | SetValue | CollRun {
+  if (isRun(c)) { c.delete(key); return c; }
   return map ? (c as MapValue).filter((x) => x[0] !== key) : (c as SetValue).filter((x) => x !== key);
 }
 /** The sum of `sum … where` (F3): exact, whatever the order of the terms (whole numbers, added as BigInt), rounded
@@ -243,7 +283,8 @@ export function calendar(name: string, i: number, n: number, spec: DateSpec, whe
 }
 
 /** The keys of a map or the elements of a set, in its order (a copy). */
-export function collKeys(c: MapValue | SetValue, map: boolean): Value[] {
+export function collKeys(c: MapValue | SetValue | CollRun, map: boolean): Value[] {
+  if (isRun(c)) return [...c.keys()];
   return map ? (c as MapValue).map((x) => x[0]) : [...(c as SetValue)];
 }
 
@@ -280,11 +321,13 @@ export class DslComponent implements ComponentImpl {
     if (h.key !== undefined) env.set(h.key, ctx.key ?? null);
     h.params.forEach((p, i) => env.set(p, args[i]));
     const st: Vars = { ...vars };
-    // a collection is changed in place: the handler works on its own copy
-    for (const v of this.c.vars) if (v.type.k === "map" || v.type.k === "set") st[v.name] = JSON.parse(JSON.stringify(vars[v.name]));
+    // a collection is changed in place: the handler works on its own copy, in the run form (PO9, Q2)
+    const colls = this.c.vars.filter((v) => v.type.k === "map" || v.type.k === "set");
+    for (const v of colls) (st as Record<string, unknown>)[v.name] = collToRun(vars[v.name] as MapValue | SetValue, v.type.k === "map");
     const sends: Send[] = [];
     this.sent = sends;
     this.exec(h.body, st, env, sends, choose);
+    for (const v of colls) st[v.name] = collFromRun((st as Record<string, unknown>)[v.name] as CollRun, v.type.k === "map") as never;
     return this.timerOps.length ? { vars: st, sends, timers: this.timerOps } : { vars: st, sends };
   }
 
@@ -418,31 +461,40 @@ export class DslComponent implements ComponentImpl {
       }
       // a new or replaced entry has its timers disarmed
       for (const x of t.timers ?? []) rec[x] = null;
-      mapPut(st[s.map] as MapValue, key, rec, s.map, t.max, where);
+      mapPut(st[s.map] as unknown as CollRun, key, rec, s.map, t.max, where);
     } else if (s.k === "setField") {
       const t = this.varType.get(s.map) as Extract<RType, { k: "map" }>;
       const key = checkKey(t.key, this.eval(s.key, st, env, choose), s.map, where);
-      const rec = entryOf(st[s.map] as MapValue, key, s.map, where);
+      const rec = entryOf(st[s.map] as unknown as CollRun, key, s.map, where);
       const ft = t.fields.find((x) => x.name === s.field)!.type;
       rec[s.field] = ft.k === "time" ? this.handleOf(s.e, st, env, choose) : checkField(ft, this.eval(s.e, st, env, choose), `'${s.map}[${showKey(key)}].${s.field}'`, where);
     } else if (s.k === "remove") {
       const t = this.varType.get(s.coll) as Extract<RType, { k: "map" | "set" }>;
       const key = checkKey(t.key, this.eval(s.key, st, env, choose), s.coll, where);
-      st[s.coll] = collRemove(st[s.coll] as MapValue | SetValue, key, t.k === "map");
+      collRemove(st[s.coll] as unknown as CollRun, key, t.k === "map");
     } else if (s.k === "add") {
       const t = this.varType.get(s.set) as Extract<RType, { k: "set" }>;
       const v = checkKey(t.key, this.eval(s.e, st, env, choose), s.set, where);
-      setAdd(st[s.set] as SetValue, v, s.set, t.max, where);
+      setAdd(st[s.set] as unknown as CollRun, v, s.set, t.max, where);
     } else {
       // once per entry present at the start, in the collection's order when the body commutes, else in the order
       // the run chooses
       const t = this.varType.get(s.coll)!;
-      const left = collKeys(st[s.coll] as MapValue | SetValue, t.k === "map");
-      while (left.length) {
-        const i = left.length > 1 && (!s.commutes || this.ctx.everyOrder) && this.ctx.pick ? this.ctx.pick(left.length) : 0;
-        const [k] = left.splice(i, 1);
-        env.set(s.x, k);
-        this.exec(s.body, st, env, sends, choose);
+      const left = collKeys(st[s.coll] as unknown as CollRun, t.k === "map");
+      // PO9, Q2: in the normal order (no order to follow or choose), a forward walk; any other order picks each entry
+      // among the ones not visited yet, as before
+      if (!this.ctx.pick || (s.commutes && !this.ctx.everyOrder)) {
+        for (const k of left) {
+          env.set(s.x, k);
+          this.exec(s.body, st, env, sends, choose);
+        }
+      } else {
+        while (left.length) {
+          const i = left.length > 1 ? this.ctx.pick(left.length) : 0;
+          const [k] = left.splice(i, 1);
+          env.set(s.x, k);
+          this.exec(s.body, st, env, sends, choose);
+        }
       }
       env.delete(s.x);
     }
@@ -454,11 +506,11 @@ export class DslComponent implements ComponentImpl {
     const t = this.varType.get(s.timer) as Extract<RType, { k: "map" }>;
     const key = checkKey(t.key, this.eval(s.key!, st, env, choose), s.timer, where);
     if (s.k === "cancel") {
-      const e = (st[s.timer] as MapValue).find((x) => x[0] === key);
-      if (e) e[1][s.field!] = null;
+      const e = entryIf(st[s.timer] as unknown as CollRun, key);
+      if (e) e[s.field!] = null;
       return;
     }
-    const rec = entryOf(st[s.timer] as MapValue, key, s.timer, where);
+    const rec = entryOf(st[s.timer] as unknown as CollRun, key, s.timer, where);
     const at = s.after ? { base: "now" as const, off: this.eval(s.after, st, env, choose) as number } : this.timeOf(s.at!, st, env, choose);
     if (!at) throw new RuntimeErr(`'start ${s.timer}[…].${s.field} at': the instant is none`, where);
     rec[s.field!] = armAt(this.clock, at);
@@ -466,7 +518,7 @@ export class DslComponent implements ComponentImpl {
 
   /** The keys of a collection, in its order. */
   private keys(name: string, st: Vars): Value[] {
-    return collKeys(st[name] as MapValue | SetValue, this.varType.get(name)!.k === "map");
+    return collKeys(st[name] as unknown as CollRun, this.varType.get(name)!.k === "map");
   }
 
   private eval(e: Expr, st: Vars, env: Map<string, Value>, choose: Chooser): Value {
@@ -516,14 +568,14 @@ export class DslComponent implements ComponentImpl {
         const t = this.varType.get(e.map) as Extract<RType, { k: "map" }>;
         const where = `line ${e.loc.line}`;
         const key = checkKey(t.key, this.eval(e.key, st, env, choose), e.map, where);
-        return entryOf(st[e.map] as MapValue, key, e.map, where)[e.field];
+        return entryOf(st[e.map] as unknown as CollRun, key, e.map, where)[e.field];
       }
       case "in": {
         const t = this.varType.get(e.coll) as Extract<RType, { k: "map" | "set" }>;
         const key = checkKey(t.key, this.eval(e.e, st, env, choose), e.coll, `line ${e.loc.line}`);
-        return this.keys(e.coll, st).includes(key);
+        return collHas(st[e.coll] as unknown as CollRun, key, t.k === "map");
       }
-      case "size": return this.keys(e.coll, st).length;
+      case "size": return collSize(st[e.coll] as unknown as CollRun);
       case "agg": {
         // every entry is evaluated, in the collection's order, so that the result and the errors do not depend on it
         const had = env.has(e.x), old = env.get(e.x);

@@ -220,8 +220,8 @@ export function generateTs(service: RService, component: RComponent, opts: GenOp
           const where = `line ${e.loc.line}`;
           return `entryOf(v[${q(e.map)}] as any, ${keyExpr(e.map, e.key, where)}, ${q(e.map)}, ${q(where)})[${q(e.field)}]`;
         }
-        case "in": return `collKeys(v[${q(e.coll)}] as any, ${coll(e.coll).k === "map"}).includes(${keyExpr(e.coll, e.e, `line ${e.loc.line}`)})`;
-        case "size": return `(v[${q(e.coll)}] as any).length`;
+        case "in": return `collHas(v[${q(e.coll)}] as any, ${keyExpr(e.coll, e.e, `line ${e.loc.line}`)}, ${coll(e.coll).k === "map"})`;
+        case "size": return `collSize(v[${q(e.coll)}] as any)`;
         case "agg": {
           // every entry, in the collection's order, as the interpreter
           const saved = locals.get(e.x);
@@ -320,8 +320,8 @@ export function generateTs(service: RService, component: RComponent, opts: GenOp
           body.push(`${ind}{`);
           body.push(`${ind}  const k = ${keyExpr(s.timer, s.key!, `line ${s.loc.line}`)};`);
           if (s.k === "cancel") {
-            body.push(`${ind}  const e = (v[${q(s.timer)}] as any).find((y: any) => y[0] === k);`);
-            body.push(`${ind}  if (e) e[1][${q(s.field)}] = null;`);
+            body.push(`${ind}  const e = entryIf(v[${q(s.timer)}] as any, k);`);
+            body.push(`${ind}  if (e) e[${q(s.field)}] = null;`);
           } else {
             body.push(`${ind}  const e = entryOf(v[${q(s.timer)}] as any, k, ${q(s.timer)}, ${where});`);
             const at = s.after ? `{ base: "now", off: (${expr(s.after)}) as number }` : ref(s.at!, `'start ${s.timer}[…].${s.field} at': the instant is none`);
@@ -404,6 +404,8 @@ export function generateTs(service: RService, component: RComponent, opts: GenOp
   w(`  variables: ${js(component.vars.map((v) => ({ name: v.name, type: v.type })))},`);
   // a map or a set starts as an empty list, which the runtime's Value type does not name (F3)
   w(`  init: () => (${js(Object.fromEntries(component.vars.map((v) => [v.name, v.init])))})${colls ? " as Record<string, any>" : ""},`);
+  // PO9, Q2: the handlers take each map and set as an insertion-ordered Map while they run
+  if (colls) w(`  collections: "map",`);
   if (component.per) w(`  per: ${js(component.per)},`);
   if (component.timers.length) w(`  timers: ${js(component.timers)},`);
   if (component.clocks?.length) w(`  clocks: ${js(component.clocks)},`);
@@ -415,7 +417,7 @@ export function generateTs(service: RService, component: RComponent, opts: GenOp
   w();
   w("export const generated: Generated = { service, component };");
   w();
-  out[importAt] = `import { type Generated, type RType, checkAssign, checkSend${colls ? ", checkField, checkKey, collKeys, collRemove, entryOf, mapPut, setAdd, sumOf" : ""}${[...intHelpers].sort().map((x) => `, ${x}`).join("")} } from ${q(runtime)};`;
+  out[importAt] = `import { type Generated, type RType, checkAssign, checkSend${colls ? ", checkField, checkKey, collHas, collKeys, collRemove, collSize, entryIf, entryOf, mapPut, setAdd, sumOf" : ""}${[...intHelpers].sort().map((x) => `, ${x}`).join("")} } from ${q(runtime)};`;
   // the types used by the bound checks, declared once
   const decl = types.map((t, i) => `const T${i}: RType = ${t};`);
   const header = out.findIndex((l) => l.startsWith("import "));
