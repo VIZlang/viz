@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { CODES, type CodeInfo } from "../src/codes/index.js";
 import { AREAS, areaOf, codesJson, codesMarkdown } from "../src/codes/render.js";
-import { codedOf, errorCode, type RuntimeCode } from "../src/codes/index.js";
+import { codedOf, errorCode, MAX_VALUE_TEXT, type RuntimeCode } from "../src/codes/index.js";
 import { renderText } from "../src/text.js";
 
 const pkgDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -72,6 +72,16 @@ for (const [code, info] of Object.entries(CODES as Record<string, CodeInfo>)) {
   changing.values = { get collection() { changing.code = 1n; return "m"; } };
   const got = errorCode(changing as { code: RuntimeCode; values: Record<string, unknown> });
   line(got.code === "runtime.missing_entry" && changing.code === 1n && JSON.stringify(got.values) === '{"collection":"m"}', "errorCode returns the code it checked, even if a getter of a value changes it");
+  // a revoked Proxy as the values: the code stays, no values, no throw
+  {
+    const { proxy, revoke } = Proxy.revocable({ collection: "m" }, {});
+    revoke();
+    let threw = false, r: unknown;
+    try { r = errorCode({ code: ME, values: proxy }); } catch { threw = true; }
+    line(!threw && JSON.stringify(r) === '{"code":"runtime.missing_entry"}', "errorCode keeps the code when the values are a revoked Proxy");
+  }
+  // a value string longer than MAX_VALUE_TEXT is dropped, one at the limit kept
+  line(JSON.stringify(errorCode({ code: ME, values: { collection: "x".repeat(MAX_VALUE_TEXT), key: "y".repeat(MAX_VALUE_TEXT + 1) } })) === JSON.stringify({ code: "runtime.missing_entry", values: { collection: "x".repeat(MAX_VALUE_TEXT) } }), "errorCode keeps a string of MAX_VALUE_TEXT characters and drops a longer one");
   // only the named keys are read: a getter or toJSON elsewhere in the values is never called
   let touched = false;
   const big = { collection: "m", key: 1, get other() { touched = true; return "x"; }, toJSON() { touched = true; return {}; } };

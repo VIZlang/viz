@@ -23,6 +23,9 @@ export function codedJSON(c: Coded): { code: Code; rule: string; values?: Record
   return { code: c.code, rule: (CODES as Record<string, CodeInfo>)[c.code].rule, ...(c.values ? { values: c.values } : {}), ...(c.fix ? { fix: c.fix } : {}) };
 }
 
+/** The longest string a host error's value may be and still reach a result (errorCode). */
+export const MAX_VALUE_TEXT = 1024;
+
 /** The `coded` of an error, read in a guard: a host's error may have a getter that throws, and then it has none. */
 export function codedOf(e: unknown): { code?: RuntimeCode; values?: Record<string, unknown> } | undefined {
   try { return (e as { coded?: { code?: RuntimeCode; values?: Record<string, unknown> } } | null)?.coded; } catch { return undefined; }
@@ -43,14 +46,18 @@ export function errorCode(c: { code?: RuntimeCode; values?: Record<string, unkno
   const named: readonly string[] = (RUNTIME[code as RuntimeCode] as { values?: readonly string[] }).values ?? [];
   let values: Record<string, unknown> | undefined;
   if (named.length) {
-    let raw: unknown;
-    try { raw = c!.values; } catch { raw = undefined; }
-    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    // every look at the host's object is in a guard (a revoked Proxy throws even on Array.isArray); a failure keeps
+    // the code and drops the values
+    let raw: unknown, record = false;
+    try { raw = c!.values; record = !!raw && typeof raw === "object" && !Array.isArray(raw); } catch { record = false; }
+    if (record) {
       const kept: Record<string, unknown> = {};
       for (const k of named) {
         let x: unknown;
-        try { if (!Object.hasOwn(raw, k)) continue; x = (raw as Record<string, unknown>)[k]; } catch { continue; }
-        if (typeof x === "string" || typeof x === "boolean" || (typeof x === "number" && Number.isFinite(x))) kept[k] = x;
+        try { if (!Object.hasOwn(raw as object, k)) continue; x = (raw as Record<string, unknown>)[k]; } catch { continue; }
+        // a string is at most MAX_VALUE_TEXT characters: a value names a collection, a key or an external, and a
+        // longer one is dropped rather than sent and kept for replay
+        if ((typeof x === "string" && x.length <= MAX_VALUE_TEXT) || typeof x === "boolean" || (typeof x === "number" && Number.isFinite(x))) kept[k] = x;
       }
       if (Object.keys(kept).length) values = kept;
     }
