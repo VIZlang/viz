@@ -1,0 +1,205 @@
+// Item 11, second part (docs/design/item11-encoding.md, sections 4 and 5): the byte code of the states of the search
+// without time (src/check/encode.ts) and the encoder of a state (`stateEncoder`, next to `canonical` in
+// src/check/keyed.ts). Notation of the note: K(s) the canonical key, J(s) = JSON.parse(K(s)), T the code of a JSON
+// value (`json`), E(s) the encoder's bytes, D the decoder. Checked, on random data with every case JSON treats apart
+// (-0, NaN, infinities, undefined properties and slots, functions, integer-like keys, '__proto__', long and
+// non-ASCII strings, lone surrogates, integers at 31, 32, 2^31 and 2^53, fractions) and on the states of the corpus
+// runs, as found and perturbed:
+//   - T writes any value as its JSON round trip: T(x) = T(JSON.parse(JSON.stringify(x)));
+//   - D inverts T: D(T(y)) is deep-equal to y, with the same key order, prototypes and text;
+//   - E(s) = T(J(s)), JSON.stringify(D(E(s))) = K(s), D(E(s)) deep-equal to J(s), and the count of values E returns
+//     is the number of values canonical renames; canonical(D(E(s))).values is #1 … #n (lemma 4.5);
+//   - for pairs: T(y1) = T(y2) ⇔ the texts are equal, and E(s1) = E(s2) ⇔ K(s1) = K(s2).
+// Seeded: the same values on every run.
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
+import { StateStore, encodingHooks } from "../src/check/encode.js";
+import { canonical, exploreKeyed, stateEncoder } from "../src/check/keyed.js";
+import { copyJson, State } from "../src/run/step.js";
+import { parse } from "../src/lang/parser.js";
+import { buildModel, newForms } from "../src/lang/typecheck.js";
+import { DslComponent } from "../src/check/impl.js";
+
+let failed = 0, passed = 0;
+const line = (ok: boolean, what: string) => { if (ok) passed++; else { failed++; if (failed <= 30) console.log(`  FAIL ${what}`); } };
+
+// mulberry32: the same values on every run
+let seed = 0x11e2c;
+const rnd = () => { seed |= 0; seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+const pick = <T>(xs: readonly T[]): T => xs[Math.floor(rnd() * xs.length)];
+
+const NUMBERS = [0, -0, 1, 31, 32, -1, -31, -32, 127, 128, 2 ** 31 - 1, 2 ** 31, -(2 ** 31), -(2 ** 31) - 1, 2 ** 32, 2 ** 53, -(2 ** 53), 2 ** 53 + 2,
+  0.5, -0.25, 1 / 3, 1e21, 1e-7, 5e-324, Number.MAX_VALUE, NaN, Infinity, -Infinity];
+const STRINGS = ["", "#1", "#3", "#?", "~0", "~1.5", "a", "__proto__", "é", "日本語", "\u{1F600}", "\ud800", " \u0000\"\\", "x".repeat(300), "ü".repeat(70)];
+const KEYS = ["v", "ci", "k", "a", "m", "0", "10", "2", "4294967294", "4294967295", "-1", "01", "1.5", "__proto__", "a b", "é", ""];
+const leaf = (): unknown => pick<() => unknown>([
+  () => pick(NUMBERS), () => Math.floor(rnd() * 2000) - 1000, () => rnd() * 1e6, () => Math.floor(rnd() * 2 ** 40),
+  () => pick(STRINGS), () => `s${Math.floor(rnd() * 300)}`, () => true, () => false, () => null, () => undefined, () => () => 1,
+])();
+const value = (depth: number): unknown => {
+  if (depth <= 0 || rnd() < 0.3) return leaf();
+  if (rnd() < 0.5) {
+    const a = Array.from({ length: Math.floor(rnd() * (rnd() < 0.1 ? 40 : 5)) }, () => value(depth - 1));
+    return a;
+  }
+  const o: Record<string, unknown> = {};
+  for (let i = Math.floor(rnd() * 6); i > 0; i--) {
+    const k = pick(KEYS);
+    // an own '__proto__' is data, as JSON.parse makes it
+    Object.defineProperty(o, k, { value: value(depth - 1), writable: true, enumerable: true, configurable: true });
+  }
+  return o;
+};
+
+/** The same keys in the same order, at every depth (isDeepStrictEqual ignores the order). */
+const sameOrder = (x: unknown, y: unknown): boolean => {
+  if (Array.isArray(x)) return Array.isArray(y) && x.length === y.length && x.every((e, i) => sameOrder(e, y[i]));
+  if (x && typeof x === "object") {
+    if (!y || typeof y !== "object" || Array.isArray(y)) return false;
+    const a = Object.keys(x), b = Object.keys(y);
+    return a.length === b.length && a.every((k, i) => k === b[i] && sameOrder((x as Record<string, unknown>)[k], (y as Record<string, unknown>)[k]));
+  }
+  return true;
+};
+const hex = (b: Uint8Array) => Buffer.from(b).toString("hex");
+const T = (st: StateStore, x: unknown): Uint8Array => { st.begin(); st.json(x); return st.written(); };
+const eq = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+// ---- T and D on random JSON values
+{
+  const st = new StateStore();
+  for (let i = 0; i < 20000; i++) {
+    const x = rnd() < 0.2 ? leaf() : value(6);
+    const t = JSON.stringify(x);
+    if (t === undefined) continue;
+    const y = JSON.parse(t) as unknown;
+    const ty = T(st, y);
+    line(eq(T(st, x), ty), `random value ${i}: T(x) = T(JSON.parse(JSON.stringify(x))): ${t.slice(0, 200)}`);
+    const d = st.decodeBytes(ty);
+    line(JSON.stringify(d) === t && isDeepStrictEqual(d, y) && sameOrder(d, y), `random value ${i}: D(T(y)) is y: ${t.slice(0, 200)}`);
+  }
+  // each number reads back as the number JSON gives
+  for (const n of NUMBERS) {
+    const d = st.decodeBytes(T(st, n));
+    const want = JSON.parse(JSON.stringify(n)) as unknown;
+    line(Object.is(d, want), `the number ${String(Object.is(n, -0) ? "-0" : n)} reads back as ${JSON.stringify(want)}`);
+  }
+  // an own '__proto__' key, at any depth
+  for (const text of ['{"__proto__":true}', '{"v":{"__proto__":{"x":1},"y":2}}', '{"a":[{"__proto__":[1,2]}]}', '{"__proto__":null,"b":1}']) {
+    const d = st.decodeBytes(T(st, JSON.parse(text)));
+    line(JSON.stringify(d) === text && Object.getPrototypeOf(d) === Object.prototype, `own __proto__ decoded as data: ${text}`);
+  }
+  // pairs from a small domain, so that many are equal: equal codes exactly when equal texts
+  const small = (depth: number): unknown => (depth <= 0 || rnd() < 0.4 ? pick([0, -0, 1, 32, 0.5, NaN, null, undefined, "a", "#1", true])
+    : rnd() < 0.5 ? Array.from({ length: Math.floor(rnd() * 3) }, () => small(depth - 1))
+      : Object.fromEntries(Array.from({ length: Math.floor(rnd() * 3) }, () => [pick(["a", "b", "0", "1"]), small(depth - 1)])));
+  const byText = new Map<string, string>(), byCode = new Map<string, string>();
+  let pairs = true;
+  for (let i = 0; i < 20000; i++) {
+    const x = small(3);
+    const t = JSON.stringify(x);
+    if (t === undefined) continue;
+    const c = hex(T(st, x));
+    if ((byText.get(t) ?? c) !== c || (byCode.get(c) ?? t) !== t) { pairs = false; line(false, `pairs: ${t} and ${byCode.get(c) ?? byText.get(t)}`); }
+    byText.set(t, c);
+    byCode.set(c, t);
+  }
+  line(pairs && byText.size > 100, `pairs of values: ${byText.size} distinct texts, as many distinct codes (${byCode.size})`);
+}
+
+// ---- E on the states of the corpus runs
+const root = fileURLToPath(new URL("../../../", import.meta.url));
+const dirs = ["examples", "test/conformance/cases", "test/exactness"].flatMap((d) => fs.readdirSync(path.join(root, d)).sort().map((x) => path.join(root, d, x)));
+let programs = 0, states = 0;
+/** One check of E against K on state `s`; `seen` holds the pairs of the program. */
+const checkState = (st: StateStore, enc: (s: State) => number, s: State, colls: ReadonlySet<string>, ow: number, what: string, seen: { byKey: Map<string, string>; byCode: Map<string, string> }) => {
+  let K: { key: string; values: string[] };
+  try { K = canonical(s, colls, ow); } catch { return; } // a perturbation canonical does not take
+  states++;
+  st.begin();
+  const n = enc(s);
+  const e = st.written();
+  const j = JSON.parse(K.key) as unknown;
+  line(eq(e, T(st, j)), `${what}: E(s) = T(J(s)): ${K.key.slice(0, 300)}`);
+  const d = st.decodeBytes(e);
+  line(JSON.stringify(d) === K.key && isDeepStrictEqual(d, j) && sameOrder(d, j), `${what}: D(E(s)) is J(s): ${K.key.slice(0, 300)}`);
+  line(n === K.values.length, `${what}: E names ${n} values, canonical ${K.values.length}`);
+  const again = canonical(d as State, colls, ow).values;
+  line(again.length === n && again.every((v, i) => v === `#${i + 1}`), `${what}: lemma 4.5, the values of D(E(s)) are #1 … #${n}: ${again.join(" ")}`);
+  const c = hex(e);
+  const k0 = seen.byCode.get(c), c0 = seen.byKey.get(K.key);
+  line((k0 ?? K.key) === K.key && (c0 ?? c) === c, `${what}: E(s1) = E(s2) exactly when K(s1) = K(s2)`);
+  seen.byCode.set(c, K.key);
+  seen.byKey.set(K.key, c);
+};
+/** A copy of `s` with a random change JSON or the canonical form treats apart. */
+const perturb = (s: State, colls: ReadonlySet<string>): State => {
+  const c = copyJson(s) as State;
+  const vs = c.v as Record<string, unknown>;
+  const names = Object.keys(vs);
+  for (let i = 1 + Math.floor(rnd() * 3); i > 0; i--) {
+    const k = names.length ? pick(names) : "x";
+    switch (Math.floor(rnd() * 10)) {
+      case 0: if (!colls.has(k)) vs[k] = pick([-0, NaN, Infinity, 2 ** 31, 2 ** 53, 0.5, 32, 31, undefined, "日本", "x".repeat(200), "#99", "#1"]); break;
+      // the entries of a collection in another order, or a record with odd keys
+      case 1: if (colls.has(k) && Array.isArray(vs[k])) (vs[k] as unknown[]).reverse(); break;
+      case 2: if (colls.has(k) && Array.isArray(vs[k])) {
+        for (const e of vs[k] as unknown[]) {
+          if (Array.isArray(e) && e[1] && typeof e[1] === "object") {
+            const r = e[1] as Record<string, unknown>;
+            Object.defineProperty(r, pick(["__proto__", "0", "10", "é"]), { value: pick([-0, "#1", "#77", undefined, null, 2 ** 31]), writable: true, enumerable: true, configurable: true });
+          }
+        }
+      } break;
+      // an own variable '__proto__', as a host's own component may make one (the language refuses the name):
+      // canonical keeps it as data (design 3.6), so it is in the key, and lemma 4.5 holds with an opaque value too
+      case 3: Object.defineProperty(vs, "__proto__", { value: pick([1, "x", null, "#5", "#1"]), writable: true, enumerable: true, configurable: true }); break;
+      case 4: if (c.ci.length && c.ci[0].length) c.ci[0][0] = { ...c.ci[0][0], a: [...c.ci[0][0].a, undefined as never, -0, "#42"] }; break;
+      case 5: c.mon = c.mon.map((m) => (typeof m === "number" ? (rnd() < 0.5 ? -0 : m) : [...m].reverse())); break;
+      case 6: if (c.cv) for (const cs of c.cv) for (const cv of cs) { if (rnd() < 0.5) cv.te = undefined; else cv.nk = pick([0, 3, -0]); } break;
+      case 7: c.fb = c.fb.map((x) => (rnd() < 0.5 ? -0 : x)); break;
+      case 8: if (c.last.length) c.last[0] = c.last[0] ? { ...c.last[0], id: pick([1, 7, 2 ** 31]), d: 1 } : null; break;
+      // a value a host's own component may put in a variable that JSON writes another way: a Date, a boxed value, a
+      // toJSON (to a value, to a name, to nothing), a class, nested (encode's plain; the review of the change)
+      case 9: if (!colls.has(k)) {
+        class Point { constructor(public x: number) {} }
+        vs[k] = pick<() => unknown>([
+          () => new Date(Math.floor(rnd() * 3)), () => new String("ab"), () => new Number(3), () => new Boolean(false),
+          // the value drawn once: a toJSON gives the same value each time it is called
+          // (not to a string starting with '#' or '~': that would put an opaque or ordered value where canonical does not
+          // rename it, against (P1) of lemma 4.5; the encoding itself is exact on it, which the probes of the review showed)
+          () => { const t = pick<unknown>([1, "x", null, { a: -0 }, "1970"]); return { toJSON: () => t }; }, () => ({ toJSON: () => undefined }),
+          () => ({ a: new Date(0), b: { toJSON: () => undefined }, c: [new String("z"), { toJSON: () => undefined }] }),
+          () => new Point(Math.floor(rnd() * 2)),
+        ])();
+      } break;
+    }
+  }
+  return c;
+};
+for (const d of dirs) {
+  const sf = path.join(d, "service.viz"), cf = path.join(d, "component.viz");
+  if (!fs.existsSync(sf) || !fs.existsSync(cf)) continue;
+  const model = buildModel(parse(fs.readFileSync(sf, "utf8"), "service"), parse(fs.readFileSync(cf, "utf8"), "component"));
+  if (!model.component || !newForms(model.service, model.component)) continue;
+  const found: { s: State; colls: ReadonlySet<string>; ow: number }[] = [];
+  encodingHooks.observe = (s, colls, ow) => { if (found.length < 4000) found.push({ s: copyJson(s) as State, colls, ow }); };
+  try { exploreKeyed(model.service, new DslComponent(model.component!, model.service), { maxStates: 1000 }); } finally { encodingHooks.observe = undefined; }
+  if (!found.length) continue; // the search with time keeps text keys
+  programs++;
+  const name = path.basename(d);
+  const st = new StateStore();
+  const enc = stateEncoder(st, found[0].colls, found[0].ow);
+  const seen = { byKey: new Map<string, string>(), byCode: new Map<string, string>() };
+  const guarded = (s: State, f: (typeof found)[number], what: string) => {
+    try { checkState(st, enc, s, f.colls, f.ow, what, seen); } catch (e) { line(false, `${what}: ${(e as Error).message}`); }
+  };
+  found.forEach((f, i) => guarded(f.s, f, `${name} state ${i}`));
+  for (let i = 0; i < 1000; i++) { const f = pick(found); guarded(perturb(f.s, f.colls), f, `${name} perturbed ${i}`); }
+  console.log(`  ok   ${name}: ${found.length} states found, ${seen.byKey.size} distinct keys`);
+}
+line(programs >= 15, `${programs} programs of the search without time, ${states} states checked`);
+console.log(failed ? `${failed} FAILED, ${passed} passed` : `all ${passed} checks passed`);
+process.exitCode = failed ? 1 : 0;
