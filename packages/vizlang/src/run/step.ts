@@ -1194,6 +1194,13 @@ export class Semantics {
     const callAt: number[] = [];
     // F7: the memo of the pure externals, with the results this handler adds
     const memo: Memo[] = n.px ? [...n.px] : [];
+    // PO9, Q2: an index of the memo by external and arguments, made at the first pure call; the list keeps its order
+    let index: Map<string, boolean> | null = null;
+    const memoKey = (name: string, args: readonly Value[]) => `${name}\u0000${JSON.stringify(args)}`;
+    const remember = (name: string, args: Value[], r: boolean) => {
+      memo.push({ n: name, a: [...args], r });
+      index!.set(memoKey(name, args), r);
+    };
     let need = null as { name: string; args: Value[] } | null;
     let cut = false;
     let out: { vars: Vars; sends: Send[]; timers?: TimerOp[] };
@@ -1212,24 +1219,27 @@ export class Semantics {
     };
     try {
       const ord = this.ord;
-      const ctx = { ...(what.key !== undefined ? { key: what.key } : {}), ...(n.ik !== undefined ? { inst: n.ik } : {}), fresh, ...(this.ck ? { clock: this.ck } : {}), ...(ord ? { pick: (k: number) => ord.next(k), everyOrder: ord.every } : {}), ...(n.dk ? { today: Object.fromEntries(this.dclocks.map((c, i) => [c.name, n.dk!.t[i]])) } : {}), ...(n.tl ? { lines: this.lineClocks(n) } : {}) };
+      const ctx = { ...(what.key !== undefined ? { key: what.key } : {}), ...(n.ik !== undefined ? { inst: n.ik } : {}), fresh, ...(this.ck ? { clock: this.ck } : {}), ...(ord && ord.chooses ? { pick: (k: number) => ord.next(k), everyOrder: ord.every } : {}), ...(n.dk ? { today: Object.fromEntries(this.dclocks.map((c, i) => [c.name, n.dk!.t[i]])) } : {}), ...(n.tl ? { lines: this.lineClocks(n) } : {}) };
       out = this.impl.run(n.v, timer ? what.timer : what.port, timer ? "" : what.msg, timer ? [] : what.args, (name, args, at) => {
         const pure = this.pure.has(name);
-        const key = pure ? JSON.stringify(args) : "";
-        const hit = pure ? memo.find((m) => m.n === name && JSON.stringify(m.a) === key) : undefined;
-        if (hit) { calls.push({ name, args: [...args], result: hit.r, memo: true }); callAt.push(at ?? 0); return hit.r; }
+        if (pure && !index) {
+          index = new Map();
+          for (const m of memo) { const k = memoKey(m.n, m.a); if (!index.has(k)) index.set(k, m.r); }
+        }
+        const hit = pure ? index!.get(memoKey(name, args)) : undefined;
+        if (hit !== undefined) { calls.push({ name, args: [...args], result: hit, memo: true }); callAt.push(at ?? 0); return hit; }
         if (typeof externals === "function") {
           // `viz run` and the runtime: the call is answered where it is made, with no bound (PO9, Q2)
           const r = externals(name, [...args]);
           calls.push({ name, args: [...args], result: r });
           callAt.push(at ?? 0);
-          if (pure) memo.push({ n: name, a: [...args], r });
+          if (pure) remember(name, args, r);
           return r;
         }
         if (idx < externals.length) {
           calls.push({ name, args: [...args], result: externals[idx] });
           callAt.push(at ?? 0);
-          if (pure) memo.push({ n: name, a: [...args], r: externals[idx] });
+          if (pure) remember(name, args, externals[idx]);
           return externals[idx++];
         }
         need = { name, args };
@@ -1717,6 +1727,9 @@ class Order {
   private k = 0;
   /** `every`: every order, also of a body that commutes (the reference explorer) */
   constructor(private list: readonly number[], private fork: boolean, readonly every = false) {}
+  /** PO9, Q2: whether there is an order to follow (a list) or to choose (a search); without, every loop takes the
+   *  collection's order, which the run walks forward */
+  get chooses(): boolean { return this.list.length > 0 || this.fork; }
   next(n: number): number {
     if (this.k < this.list.length) {
       const i = this.list[this.k++];

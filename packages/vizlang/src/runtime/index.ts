@@ -40,7 +40,7 @@
 import crypto from "node:crypto";
 import { RType, Value, typeName } from "../lang/typecheck.js";
 import { ordOf, shownValue } from "../lang/ordered.js";
-import { ComponentImpl, RuntimeErr, TimeRef, TimerOp, Vars, armAt, checkValue, dateTimer } from "../check/impl.js";
+import { CollRun, ComponentImpl, RuntimeErr, TimeRef, TimerOp, Vars, armAt, checkValue, collFromRun, collToRun, dateTimer } from "../check/impl.js";
 import { datesOf, parseUnit } from "../lang/dates.js";
 import { Action, AnswerStop, Conv, Event, Msg, Semantics, State, StepResult, entryTimersOf, opaqueIn } from "../run/step.js";
 import { Renderer } from "../run/render.js";
@@ -50,7 +50,7 @@ export type { RType, Value } from "../lang/typecheck.js";
 export type { Event } from "../run/step.js";
 export { RuntimeErr as RuntimeError } from "../check/impl.js";
 // the operations on maps and sets (F3), shared with the interpreter so that both do the same
-export { checkField, checkKey, collKeys, collRemove, entryOf, mapPut, setAdd, sumOf } from "../check/impl.js";
+export { checkField, checkKey, collHas, collKeys, collRemove, collSize, entryIf, entryOf, mapPut, setAdd, sumOf } from "../check/impl.js";
 // exact integers (F4)
 export { iabs, iadd, idiv, imax, imin, imod, imul, ineg, isub, roundDiv } from "../check/impl.js";
 // dates (F5b)
@@ -112,6 +112,9 @@ export interface Generated {
     clocks?: Extract<RType, { k: "date" }>[];
     /** the timelines the component reads (F6b), with their budgets of moves back */
     lines?: { name: string; R: number; N: number }[];
+    /** PO9, Q2 (0.2): the handlers take each map and set as an insertion-ordered `Map` while they run (`collHas`,
+     *  `entryOf` and their neighbours take both forms); a module without it takes lists, as one of 0.1 */
+    collections?: "map";
   };
 }
 
@@ -131,13 +134,19 @@ export function checkSend(t: RType, v: unknown, what: string, where: string): Va
 /** The generated component as the step function sees it. */
 export function componentImpl(g: Generated): Pick<ComponentImpl, "init" | "hasHandler" | "run"> {
   const hs = g.component.handlers;
+  const isMap = new Set(g.component.variables.filter((x) => x.type.k === "map").map((x) => x.name));
   return {
     init: () => g.component.init(),
     hasHandler: (port, msg) => Object.prototype.hasOwnProperty.call(hs, `${port}?${msg}`),
     run: (vars, port, msg, args, choose, ctx = {}) => {
       const v = { ...vars } as Record<string, Value>;
-      // a map or a set (F3) is changed in place: the handler works on its own copy
-      for (const [k, x] of Object.entries(v)) if (Array.isArray(x)) v[k] = JSON.parse(JSON.stringify(x));
+      // a map or a set (F3) is changed in place: the handler works on its own copy, in the run form when the module
+      // takes it (PO9, Q2)
+      const asRun = g.component.collections === "map";
+      for (const [k, x] of Object.entries(v)) {
+        if (!Array.isArray(x)) continue;
+        (v as Record<string, unknown>)[k] = asRun ? collToRun(x as never, isMap.has(k)) : JSON.parse(JSON.stringify(x));
+      }
       const sends: { port: string; msg: string; args: Value[]; key?: Value }[] = [];
       const timers: TimerOp[] = [];
       const clock = () => {
@@ -177,6 +186,7 @@ export function componentImpl(g: Generated): Pick<ComponentImpl, "init" | "hasHa
         },
         startDate: (timer, d, spec, where) => { timers.push(dateTimer(timer, d, spec, where)); },
       });
+      if (asRun) for (const [k, x] of Object.entries(v as Record<string, unknown>)) if (x instanceof Map) (v as Record<string, unknown>)[k] = collFromRun(x as CollRun, isMap.has(k));
       return timers.length ? { vars: v, sends, timers } : { vars: v, sends };
     },
   };
