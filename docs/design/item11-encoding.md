@@ -79,6 +79,19 @@ the count of values 2 (4 if a state can hold more than 65,535 opaque values), th
 about 78 bytes per state, plus the growth of the arrays (at most twice, for a moment). The prototype measured 71
 bytes per state in typed arrays and 35 in the JS heap (it kept `parent` and `how` as JS arrays).
 
+The implementation, measured at the same size: arena 50.6 bytes per state; seven per-state arrays of 32-bit numbers
+(chunk, offset, length, hash, `n`, `parent`, `how`) 32.4 including their growth; the table 9.3: 92.7 bytes per state
+in the store, 18 strings and 5 shapes interned. The search ran in 64.7 s (built checker, one process), with a peak
+resident memory of 175 MiB. `scripts/bench-scale.ts` (through `tsx`, in a worker thread) on the same machine, before
+and after, in one session:
+
+| Size | States | Before | After |
+|---|---|---|---|
+| faults 1, queues 3/2 | 7,879 | 1.1 s, peak 42 MiB | 0.7 s, peak 40 MiB |
+| faults 2, queues 3/2 | 72,055 | 10.3 s, peak 121 MiB | 6.7 s, peak 78 MiB |
+| faults 2, queues 4/3 | 113,959 | 17.1 s, peak 151 MiB | 11.1 s, peak 78 MiB |
+| faults 3, queues 4/3 | 905,237 | 163.8 s, peak 1,012 MiB | 105.6 s, peak 137 MiB |
+
 The rest of the peak is the process itself (about 50 MiB) and garbage awaiting collection: the step's copies and
 the decoded states. Less of it needs the changes of section 6.
 
@@ -104,8 +117,9 @@ A token per JSON value; its first byte tells its kind and how much follows, so t
 A string is interned: the store gives each distinct string an id once, in the order it first meets them, and
 never changes or reuses it. A shape is the list of an object's keys in order, interned the same way. For each
 value the encoder always takes the same form (the one-byte forms when they apply), so a value has exactly one
-code. Numbers: `-0` and non-finite numbers do not occur (JSON text has none, section 4.1); an integer
-`0 ≤ x < 32` is one byte, another integer of the 32-bit range is tag 3, any other number tag 4.
+code. Numbers: `-0` and non-finite numbers do not occur in a JSON value (JSON text has none, section 4.1); the
+encoder, which reads the state itself, writes them as `JSON.stringify` does (`-0` as 0, the others as null). An
+integer `0 ≤ x < 32` is one byte, another integer of the 32-bit range is tag 3, any other number tag 4.
 
 ### 3.2 The encoder
 
@@ -118,29 +132,35 @@ then `cv`, `ik`, `now`/`tm`/`tc`, `dk`, `tl`, `dd`, `px` when present; `px` sort
 entries, as now. The entries of a map or a set are sorted by the same sort key as now (their JSON text with the
 names given so far, `#?` for a value not named yet), then encoded in that order.
 
-The shapes of the state, of a message, of a conversation and of `v` are fixed per program and looked up once,
-not per state. The encoder also returns `n`, the number of opaque values it renamed.
+In the code, `stateEncoder` sits right after `canonical` in `keyed.ts`, with a comment that binds them, and the two
+share the sort of the entries (`sortEntries`) and of the memo (`byText`). The shapes of the state, of a message, of a
+conversation and of a record of a `dedup` port are looked up once per set of keys present (a bit mask); the shape
+of `v` and of any other object goes through a trie of keys, one map look-up per key, with no allocation once the
+shape is known. The ranks of the ordered values (`orderedIn`, a walk of the whole state) are computed when the
+encoder first needs one, so a program without ordered values never walks for them. The encoder also returns `n`,
+the number of opaque values it renamed. The token writer and `decode` are in `encode.ts`.
 
 ### 3.3 The store
 
-- An arena of bytes, in fixed-size chunks so that growing never copies; a record never crosses a chunk.
-- Per state, in typed arrays that grow by doubling: the offset of its record, its length, a 32-bit hash of its
-  bytes, its count `n`, `parent`, `how`.
+- An arena of bytes, in chunks of 1 MiB so that growing never copies; a record never crosses a chunk (a record
+  longer than a chunk gets a chunk of its own).
+- Per state, in typed arrays of 32-bit numbers that grow by doubling: the chunk and the offset of its record, its
+  length, a 32-bit hash of its bytes (FNV-1a and a final mix), its count `n`, `parent`, `how`.
 - A table of state ids, open addressing with linear probing, at most half full, doubled and rebuilt from the
   stored hashes when it would be fuller. A look-up probes from the hash's slot until an empty slot; at each id
   whose stored hash and length equal the new record's, it compares the bytes, all of them. Only equal bytes find
   a state. The hash only skips comparisons; a collision costs a comparison, never a merge.
 - No deletion, so a stored record is never moved or changed.
 
-There is no limit at 2^24 states (today's `Map` has one); offsets past 4 GiB need a chunk index in the offset,
-which the chunked arena gives.
+There is no limit at 2^24 states (today's `Map` has one), nor at 4 GiB of arena (a record's place is its chunk and
+its offset in it); the ids are 32-bit (the table holds `id + 1` in an `Int32Array`).
 
 ### 3.4 The search
 
 The loop is the same with four replacements:
 
 1. "seen before?" and "add" are one look-up in the table, in place of `index.has` and `index.set`; a new state gets
-   the next id, as now.
+   the next id, as now, and its `parent` and `how` go into the store's arrays.
 2. The state to expand is `decode(id)`, in place of `JSON.parse(states[id])`: it reads the record and builds fresh
    plain arrays and objects, with keys in the shape's order (an own `__proto__` key made as `JSON.parse` makes it).
 3. The values present are `#1` … `#n`, with `n` stored at the state's look-up, in place of a second `canonical`
@@ -156,6 +176,15 @@ receives, and the replay's `saw`, which needs the original values in order (`val
 With time (`timed`), states keep their text keys and bodies. The same encoder applies to the discrete part and the
 zone's own encoding is already compact, so the timed path is the next step, with its own measurement; it is not in
 this change. Timelines (F6b) go through the path without time and are covered: their zones are data in `tl`.
+
+### 3.6 A key `__proto__`
+
+A variable named `__proto__` is refused by the language (a type error with its own code, in the same change): in
+JavaScript, an assignment to that key sets the object's prototype instead of a property, so today such a variable
+reads wrong in the interpreter and is left out of the key. A host's own component (a `ComponentImpl`) can still put
+an own key `__proto__` in the state it builds; `canonical` then defines it as an own data property of its copy, as
+`JSON.parse` does, so it is in the key, the encoder writes it as any other key, and the count `n` and the key agree.
+This changes no verdict of a program the language accepts.
 
 ## 4. PO18: the argument
 
@@ -187,14 +216,69 @@ form depends only on the value.
 
 ### 4.3 The encoder writes the code of the canonical form
 
-Claim: `E(s) = T(J(s))` for every state `s`. Argument: `canonical` builds a renamed copy `out` and writes
-`JSON.stringify(out)`; the encoder visits the same fields in the same order, calls `rv` and `rid` on the same
-values in the same order (so it gives every opaque value and message id the same name), and writes for each field
-the token of the value that `JSON.stringify` writes for it (a property whose value is `undefined` left out, an
-`undefined` element null, a number as the number its text reads back as). With 4.1, the value `JSON.stringify`
-writes for `out` is `J(s)`. This is a proof by inspection, field by field, against `canonical`; it is the one
-place where a slip is likely (a field added to `State` and not to the encoder), so it has three checks (section 5)
-and the encoder sits next to `canonical` with a comment that binds them.
+Claim: `E(s) = T(J(s))` for every state `s`, and the `n` that `encode` returns is `canonical(s).values.length`. The
+proof is by inspection of `canonical` and `stateEncoder` (`keyed.ts`) and of `json` (`encode.ts`), in three steps.
+
+**(a) `json` writes the JSON round trip.** Let `x` be any value a state holds: null, a boolean, a number, a string,
+an array or a plain object of those, with `undefined` (or a function) possibly as a property or an element; and let
+`x` not be `undefined` itself. Then `json(x)` writes `T(JSON.parse(JSON.stringify(x)))`, and `json(x, f)`, with `f`
+a function on strings, writes `T(JSON.parse(JSON.stringify(x), r))` where the reviver `r` maps each string `y` to
+`f(y)` and leaves every other value as it is; the calls of `f` are on the same strings in the same order. By
+induction on `x`:
+
+- null and booleans: the same token on both sides.
+- a number: if finite, its JSON text is the shortest text that reads back as it, so the round trip gives the same
+  number, except `-0`, written `0`; `num` writes the token of the number, with `x === 0` (true of `-0`) as 0. If not
+  finite, JSON writes null, and `num` writes null.
+- a string: JSON escapes and unescapes it one to one (a lone surrogate included), so the round trip gives the same
+  string, and `str` writes its id. With `f`: the reviver gives `f(y)`, and `json` writes `f(y)` (a string in every
+  use below).
+- an array of length `n`: JSON writes `n` elements, `null` for an `undefined` or a function; `json` writes the head
+  of `n` elements, then each element by `json`, whose case for `undefined` and functions writes null.
+- an object: JSON writes the keys of `Object.keys(x)` in that order, leaving out those whose value is `undefined` or
+  a function (`omitted`); by 4.1 `JSON.parse` makes an object with those keys in that order. `json` walks the trie
+  with the same keys, in the same order, skipping the same ones, and writes the shape of that list, then each value
+  by `json`, in that order.
+- the reviver: `JSON.parse` calls it on every value, children before their holder, elements and properties in the
+  order of the text; only strings change and only strings call `f`, so `f` is called on the strings in the order of
+  the text. `json` calls `f` on the strings in the same order (it writes the text's order, depth first).
+
+**(b) The same renaming.** `canonical` builds `out` in the order of its keys: `v`, then the object literal (`mv`,
+`ev`, `ci`, `co`, `last`, `fb`, `mon`, `goal`, each property evaluated in order), then the `if`s in the order of the
+source (`cv`, `ik`, `now`/`tm`/`tc`, `dk`, `tl`, `dd`, `px`), each adding its key at the end. So `canonical` calls `rv`
+and `rid` in the order of the text of `out`. The encoder writes the same keys in the same order and calls `rv` and
+`rid` on the same values in the same order (table below). By induction on the calls, `vmap` and `imap` are the same
+after each call on both sides, so each call returns the same name. A call of `rv` on a value that is not a string
+starting with `#` has no effect, and neither do the ordered ranks: `omap` is a function of `s` alone (`orderedIn`
+only reads `s`, and neither side changes `s`), so the encoder's map, made at its first use, equals `canonical`'s.
+
+**(c) Field by field.** A key is written when JSON writes it: the encoder decides it from the value before
+renaming, which is the same test, since `rv` maps `undefined` and functions to themselves and a string to a string.
+"JSON value" below means: written by `json`, so by (a) as the token of the value JSON writes.
+
+| Key of `out` | `canonical` | When present | `stateEncoder` |
+|---|---|---|---|
+| (the state) | `out` | always | `obj(top(bits))`: the shape of the keys present, by their bits, in the order of the column |
+| `v` | for each `[k, x]` of `Object.entries(s.v)`: `v[k] = rv(x)`, or for a map or a set `sortEntries(x, vmap, omap)` then `JSON.parse(JSON.stringify(e), rv)` for each entry | always | the shape of the keys `k` of `Object.keys(s.v)` (the same keys, the same order) that JSON writes; then for each, `json(rv(x))`, or `sortEntries(x, vmap, ord)` and `json(e, rv)` for each entry, which is the same by (a) and (b) (an `undefined` entry: `canonical` throws in `JSON.parse`, the encoder throws) |
+| `v.__proto__` | `rv(x)` (or the renaming of the entries), then an own data property `__proto__`, as `JSON.parse` makes it (section 3.6) | only in a state a host's own component builds: the language refuses the name | the same calls, written as any other key |
+| `mv`, `ev`, `fb`, `goal` | `s.mv`, … as they are | when not `omitted` | JSON value |
+| `ci`, `co` | `s.ci.map((q) => q.map(rm))` | always | `queues`: the head, then for each queue the head and `rm` of each message |
+| `last` | `s.last.map(rm)` | always | `list`: the head, then `rm` of each |
+| (a message) `rm(m)` | null for no message; else `{ m: m.m, a: m.a.map(rv), d: 1 if m.d, id: rid(m.id) if defined }` | | null; else the shape of the keys present (`m` unless `omitted`, `a`, `d`, `id`), `m.m` as a JSON value, the head of `a` and `json(rv(y))` for each element (an element `undefined`: no call has an effect, null), `num(1)`, `num(rid(m.id))` |
+| `mon` | `typeof m === "number" ? m : m.map(rv)` | always | the head; `num(m)`, or the head and `json(rv(y))` for each |
+| `cv` | `s.cv.map((cs) => cs.map(…))`: `{ k: rv(c.k), o, mv, ev, ci: c.ci.map(rm), co: c.co.map(rm), last: rm(c.last), te if defined, rd: rm(c.rd) if c.rd, nk if defined }` | `s.cv` truthy | the heads, then for each conversation the shape of the keys present, `json(rv(c.k))`, `o`, `mv`, `ev` as JSON values, `list(c.ci)`, `list(c.co)`, `rm(c.last)`, `te` as a JSON value, `rm(c.rd)`, `nk` as a JSON value |
+| `ik` | `rv(s.ik)` | `s.ik` defined and not `omitted` | `json(rv(s.ik))` |
+| `now`, `tm`, `tc` | as they are | `s.now` defined; each when not `omitted` | JSON values |
+| `dk`, `tl` | as they are | truthy | JSON values |
+| `dd` | `{ p, k: rv(r.k), id: rid(r.id), r: r.r.map(rm) }` | `s.dd` truthy | the head; the shape of the keys present (`id` and `r` always: `rid` returns a number), `p` as a JSON value, `json(rv(r.k))`, `num(rid(r.id))`, `list(r.r)` |
+| `px` | `s.px.map((m) => ({ n, a: m.a.map(rv), r })).sort(byText)` | `s.px` truthy | the same expression, then the head and `json(x)` of each entry |
+
+So the bytes are, key by key, the tokens of the value that `JSON.stringify(out)` writes, with the shape of `out` and
+of each object in it; by (a) and 4.1, that is `T(JSON.parse(K(s))) = T(J(s))`. And `n` is `vmap.size`, which is
+`canonical(s).values.length` (`values` is `[...vmap.keys()]`), by (b).
+
+The one place where a slip is likely is a field added to `State` or to `canonical` and not to the encoder. The two
+sit together with a comment that binds them, and three checks catch a miss (section 5).
 
 ### 4.4 Equal encodings are equal states
 
@@ -207,17 +291,55 @@ exactly as `index` does on the keys.
 
 ### 4.5 The values present need no second pass
 
-Claim: for a state `c` in canonical form (`c = J(s)`, as the loop decodes it), `canonical(c).values` is
-`#1, …, #n`, where `n` is the number of opaque values renamed in `s`. Argument: in `c` the values are already the
-names `#1` … `#n`, at the positions `canonical` put them, so the traversal of `c` meets `#i` first exactly where
-the traversal of `s` named it `#i`, and names it `#i` again. Two places need care. The entries of a map or a set:
-their sort key in `c` equals the sort key of the same entry in `s` (a value named so far has the same name; a value
-not named yet is `#?` in both, since the first-occurrence order is the same), and `c` holds them in sorted order,
-the sort is stable and its ties keep the order `c` has, so the traversal meets them in the same order. Ordered
-values: in `c` they are `~0`, `~(ow+1)`, `~2(ow+1)`, …, distinct and in increasing order, so `orderedIn(c)` gives
-them in that order and the renaming maps each to itself. Hence `n` from the look-up gives the same `present` as the
-second `canonical` today. The prototype checked this at every expanded state of the 44 runs; the proof above is to
-be written in full with the change.
+Claim: for a state `s` the search stores (a successor of a step), with `c = J(s)` (the state the loop decodes) and
+`n` the count `encode(s)` returns (4.3: the number of opaque values `canonical` names in `s`),
+`canonical(c).values` is `#1, …, #n`. Two facts about such states, both kept by the step function:
+
+- (P1) every opaque value (a string starting with `#`) and every ordered value (starting with `~`) of `s` is at a
+  place where `canonical` calls `rv`: a variable, an entry of a map or a set, an argument of a message, a key, a
+  monitor, the memo. The other places hold protocol states, message names, numbers and the clocks' handles.
+- (P2) every opaque value of the memo `px` is also elsewhere in `s` (`forget` in `step.ts` drops an entry once an
+  argument is nowhere else; by (P1) the other place is an `rv` place before `px`, the last key).
+
+Proof. Let `a_1, …, a_m` be the values `canonical(s)` passes to `rv`, in order, and `b_i = rv(a_i)` the values it
+writes in their places. The renaming gives the names in the order of first occurrence: the `j`-th distinct string
+starting with `#` among the `a_i` is named `#j`.
+
+1. **`canonical(c)` passes `b_1, …, b_m` to `rv`, in that order.** `c` has the keys of `out` in the same order, so
+   the traversal of `c` visits the same places in the same order, and at the place of `a_i` it finds `b_i` (4.3).
+   Where `a_i` was `undefined` (a key left out), `c` has no key and the traversal passes `undefined`: no effect on
+   either side. Three places need care:
+   - **the entries of a map or a set.** Suppose (induction) that before the collection both traversals have named
+     the same values, `#1 … #k` in `s`'s run and the names `#1 … #k` themselves in `c`'s (step 2). An entry of `c` is
+     the JSON value of an entry of `s` with its strings renamed, so their sort keys are equal: an opaque value
+     named so far in `s` has its name in both; a value not named yet in `s` is named later, `#j` with `j > k`, which
+     `c`'s run has not named yet either, so `#?` in both; an ordered value has its rank in `s` and in `c` the rank
+     itself, which `c`'s `omap` maps to itself (step 3); the rest is the same text (a JSON value and its round trip
+     write the same text, with the replacer applied the same way). `c` holds the entries in the sorted order, ties
+     in `s`'s order; `sortEntries` on `c` sorts by the same keys with ties in `c`'s order, which keeps it. So `c`'s
+     run renames the entries in the same order, each in the order of its text: `b`'s in the order of `a`'s.
+   - **the memo.** `canonical(s)` calls `rv` on the arguments before sorting, `canonical(c)` on the sorted entries:
+     another order. By (P2) every opaque argument is named before `px` (the last key) in both runs, so these calls
+     name nothing and only return the names given; the order does not matter.
+   - **`v.__proto__`** (a host-built state only, section 3.6): an own key in `s`, kept as data in `c`, so the same
+     place in the order of the keys of `v`, renamed like any variable.
+2. **`c`'s run names each `#j` `#j`.** In the sequence `b`, the first occurrence of `#j` is at the first occurrence
+   of the value of `s` named `#j`, so the distinct strings starting with `#` among the `b_i` are `#1, …, #n` in this
+   order of first occurrence (every `b_i` that starts with `#` is a name, since `rv` names every such `a_i`; and
+   every name `#j` is some `b_i`). The renaming of `c` gives the `j`-th the name `#j`.
+3. **The ordered values of `c` map to themselves.** By (P1) the strings starting with `~` in `c` are exactly the
+   ranks `~0, ~(ow+1), ~2(ow+1), …`, one per distinct ordered value of `s`: each ordered value of `s` is at an `rv`
+   place and is written as its rank there, and no other place holds one. They are distinct and `compare` orders them
+   as numbers, so `orderedIn(c)` lists them in that order, and `omap` of `c` maps the `r`-th, `~r(ow+1)`, to
+   `~r(ow+1)`. So `rv` in `c`'s run returns every ordered value as it is, and nothing in `c`'s run depends on the
+   ranks of `s`.
+
+Hence `canonical(c).values`, the strings named in order, is `#1, …, #n`. In particular `n` depends on `K(s)` only:
+two states with one key give the same `n`, so the `n` stored with the first is right for both.
+
+(P1) and (P2) are facts about the step function, not checked by the type of `State`; the self-check (section 5)
+compares `canonical(c).values` with `#1 … #n` at every expanded state of the corpus, and the property test at every
+state it draws, including states with an own key `__proto__` (section 3.6).
 
 ### 4.6 The search visits the same states in the same order
 
@@ -232,25 +354,35 @@ byte.
 
 ### 4.7 What is proved and what is tested
 
-4.1, 4.2 and 4.4 are general and short. 4.3 and 4.5 depend on the code of `canonical` and of the state; their
-proofs are by inspection, to be written with the change, and are the obligations a reviewer should read closely.
-The hash function, the table's growth policy and the chunk size affect only time and memory.
+4.1, 4.2 and 4.4 are general and short. 4.3 and 4.5 depend on the code of `canonical`, of the encoder and of the
+step function; their proofs above are by inspection, and are the obligations a reviewer should read closely. 4.5
+rests on two facts about the step function, (P1) and (P2), which the self-check tests at every expanded state of
+the corpus. The hash function, the table's growth policy and the chunk size affect only time and memory.
 
 ## 5. How it is checked
 
 - **The regression gate**, at 0 differences: every program of the corpus, its verdict, state count and
   counterexample, byte for byte, with the default budget and with a small budget (so that the `inconclusive` path
-  and the cut is reached at the same state). The prototype passed this on the 44 runs above.
-- **A property test** (as `test/clone.ts` for the first part): random states, from random runs of the corpus
-  programs and from random JSON data with the cases JSON treats apart (`-0`, `NaN`, `undefined` properties and
-  slots, integer-like keys, `__proto__`, long and non-ASCII strings, integers at 31, 32, 2^31 and 2^53, fractions),
-  checking `E(s) = T(JSON.parse(K(s)))`, `JSON.stringify(D(E(s))) = K(s)` and `D(E(s))` deep-equal to
-  `JSON.parse(K(s))` with the same key order; and for pairs, `E(s1) = E(s2) ⇔ K(s1) = K(s2)`.
-- **The table under collisions**: the same search with the hash forced to a constant (every look-up compares bytes
-  with every stored record): same ids as the `Map`. The prototype passed this on the 44 runs.
-- **A self-check mode** (an environment variable, for tests only): the search keeps the `Map` of keys beside the
-  table and stops at the first decision that differs (membership, id, decoded text, `n`). The corpus runs with it in
-  the test suite.
+  and the cut is reached at the same state). The prototype passed this on the 44 runs above, and so did the
+  implementation, against the checker before it.
+- **A property test**, `test/encode.ts` (as `test/clone.ts` for the first part): 20,000 random JSON values with the
+  cases JSON treats apart (`-0`, `NaN`, infinities, `undefined` properties and slots, functions, integer-like keys,
+  `__proto__`, long and non-ASCII strings, lone surrogates, integers at 31, 32, 2^31 and 2^53, fractions), checking
+  that `json` writes the JSON round trip (4.3 (a)) and `D(T(y))` is `y` with the same key order; 20,000 pairs from a
+  small domain, `T(y1) = T(y2) ⇔` equal texts; and the states the search meets in the 17 corpus programs without time
+  (up to 4,000 each, budget 1,000), as they are and with 1,000 random changes each (`-0`, `NaN`, long strings,
+  collections reversed, records with `__proto__` and integer-like keys, `undefined` slots in messages, and so on),
+  checking `E(s) = T(JSON.parse(K(s)))`, `JSON.stringify(D(E(s))) = K(s)`, `D(E(s))` deep-equal to
+  `JSON.parse(K(s))` with the same key order, `n` against `canonical`, lemma 4.5 on `D(E(s))`, and for pairs,
+  `E(s1) = E(s2) ⇔ K(s1) = K(s2)`.
+- **The table under collisions**: the same search with the hash forced to a constant (`encodingHooks.constantHash`;
+  every look-up compares bytes with every stored record), with the self-check on: same ids as the `Map`, and the
+  same result.
+- **A self-check mode** (`VIZ_SELFCHECK_ENCODING=1`, for tests): the search keeps the `Map` of keys beside the
+  store and stops with an internal error at the first decision that differs: membership, id, decoded text, `n`,
+  the values present at expansion (4.5), and each comparison of the replay. `test/encode-corpus.ts`, in `npm test`,
+  runs the 22 programs of the corpus (17 without time, which use the store) without and with it, and with it and the
+  constant hash, at the default budget and at 500 states (132 runs): the same result each time.
 - **The benchmarks**: `scripts/bench-scale.ts` before and after, in the pull request.
 
 ## 6. What remains for the target
@@ -275,3 +407,5 @@ first.
 2. E and G (memory only) come right after C, each measured and with its own proof.
 3. The self-check mode stays in the test suite permanently: the corpus runs with it in `npm test`, so a later
    change to the state or to `canonical` that the encoder misses fails a test.
+4. A variable named `__proto__` is refused by the language, and `canonical` keeps an own key `__proto__` of a
+   host-built state as data (section 3.6).
