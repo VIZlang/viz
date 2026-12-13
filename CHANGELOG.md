@@ -8,6 +8,13 @@ breaking changes.
 
 ## [Unreleased]
 
+### Changed
+
+- The checker is about 1.5 times faster (item 11, first part), with the same states, order and verdicts. A state is
+  copied by a direct walk instead of a JSON round trip, with the same result (`test/clone.ts` compares the two on
+  20,000 random values, -0, NaN, undefined and functions included), and a state's canonical form is computed once per
+  expansion instead of twice. `scripts/bench-scale.ts`: 905,237 states in 165.5 s instead of 253.1 s.
+
 ### Fixed
 
 - `viz gen` writes every literal of the generated module with `<`, `>`, U+2028 and U+2029 as escapes, so the
