@@ -95,7 +95,8 @@ for (const [name, run] of runners) {
   }
   const missing = run(["check", service, path.join(tmp, "nope.viz")]);
   const missingJson = JSON.parse(missing.stdout) as { result?: string; code?: string; file?: string; version?: string };
-  line(missing.status === 2 && missing.stderr.startsWith("viz: cannot read") && missingJson.result === "file_error" && missingJson.code === "file.unreadable" && missingJson.file === path.join(tmp, "nope.viz") && missingJson.version === pkg.version,
+  line(missing.status === 2 && missing.stderr.startsWith("viz: cannot read") && missingJson.result === "file_error" && missingJson.code === "file.unreadable" && missingJson.file === path.join(tmp, "nope.viz") && missingJson.version === pkg.version &&
+    `viz: ${(missingJson as { message?: string }).message}\n` === missing.stderr,
     `unreadable file: one-line message, "result": "file_error" on stdout, exit 2 (${missing.stderr.trim()})`);
   const crash = run(["check", service, nested]);
   let crashJson: { result?: string; message?: string } = {};
@@ -117,7 +118,9 @@ for (const [name, run] of runners) {
   line(seeded.status === 0 && seededJson.reason === "step limit" && seededJson.steps.length === 11 && run(["run", "--seed=3", "--steps=10", service, good]).stdout === seeded.stdout,
     "run --seed 3 --steps 10: 10 steps, the same on a second run");
   const notJson = run(["run", "--trace", broken, service, good]);
-  line(notJson.status === 2 && notJson.stderr.startsWith("viz: ") && JSON.parse(notJson.stdout).code === "trace.invalid", `run with a trace that is not JSON: exit 2 (${notJson.stderr.trim().slice(0, 60)})`);
+  const notJsonOut = JSON.parse(notJson.stdout) as { result?: string; code?: string; message?: string; version?: string };
+  line(notJson.status === 2 && notJsonOut.result === "error" && notJsonOut.code === "trace.invalid" && notJsonOut.version === pkg.version && `viz: ${notJsonOut.message}\n` === notJson.stderr,
+    `run with a trace that is not JSON: "result": "error", "code": "trace.invalid" on stdout, the same text on stderr, exit 2 (${notJson.stderr.trim().slice(0, 60)})`);
   const wrong = run(["run", "--trace", file(`wrong-${name}.json`, JSON.stringify([{ step: 1, act: { type: "deliver", port: "cli" } }])), service, good]);
   line(wrong.status === 2 && JSON.parse(wrong.stdout).result === "error", `run with an action that is not enabled: "result": "error", exit 2`);
   for (const bad of [["--seed"], ["--seed", "-1"], ["--steps", "5"], ["--trace"]]) {
@@ -153,7 +156,8 @@ for (const [name, run] of runners) {
   line(both.status === 2 && usageError(both.stdout), "gen --json --text: a usage error");
   const unwritable = run(["gen", "--out", path.join(tmp, "no-such-dir", "x.ts"), service, good]);
   const unw = JSON.parse(unwritable.stdout || "{}") as { result?: string; code?: string };
-  line(unwritable.status === 2 && unwritable.stderr.startsWith("viz: cannot write") && unw.result === "file_error" && unw.code === "file.unwritable",
+  line(unwritable.status === 2 && unwritable.stderr.startsWith("viz: cannot write") && unw.result === "file_error" && unw.code === "file.unwritable" &&
+    (unw as { version?: string }).version === pkg.version && `viz: ${(unw as { message?: string }).message}\n` === unwritable.stderr && (unw as { file?: string }).file === path.join(tmp, "no-such-dir", "x.ts"),
     `unwritable --out: "result": "file_error", exit 2 (${unwritable.stderr.trim().slice(0, 40)})`);
   outputs[name] = [ok.stdout, bad.stdout, err.stdout, small.stdout, replayed.stdout, fresh.stdout, seeded.stdout, gen.stdout];
 }
