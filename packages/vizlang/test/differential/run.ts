@@ -8,6 +8,7 @@
 //
 // --checker runs another build of the checker (a module that exports `check`, such as an older dist/check/oracle.js),
 // to see which pairs tell it apart from the reference.
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -23,7 +24,6 @@ const args = process.argv.slice(2);
 const opt = (name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
 const count = Number(opt("--count") ?? 300);
 const from = Number(opt("--from") ?? 1);
-const sh = shardOf(args, from, count);
 const verbose = args.includes("--verbose");
 const checkerPath = opt("--checker");
 const { check } = (await import(checkerPath ? pathToFileURL(path.resolve(checkerPath)).href : "../../src/check/oracle.js")) as { check: typeof CheckFn };
@@ -31,6 +31,14 @@ const MAIN_BUDGET = 300_000, REF_BUDGET = 1_000_000;
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
 const exactDir = path.join(repo, "test", "exactness");
+// the fixtures of test/exactness, as one digest: a merge accepts part 1 only if it tested them as they are now
+const fixtures = (() => {
+  const h = createHash("sha256");
+  const walk = (d: string) => { for (const e of fs.readdirSync(d, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) { const f = path.join(d, e.name); if (e.isDirectory()) walk(f); else { h.update(path.relative(exactDir, f).replace(/\\/g, "/") + "\0"); h.update(fs.readFileSync(f)); h.update("\0"); } } };
+  walk(exactDir);
+  return h.digest("hex");
+})();
+const sh = shardOf(args, from, count, fixtures);
 
 type Outcome = "agree" | "skip" | "disagree";
 const tally = new Map<string, number>();

@@ -14,7 +14,7 @@ import path from "node:path";
 export interface Counters {
   /** the run a part belongs to: the script, its arguments but --shard, and the part (a merge accepts only a whole
    *  set of parts of its own run) */
-  run: { script: string; args: string[]; i: number; k: number };
+  run: { script: string; args: string[]; i: number; k: number; fixtures?: string };
   disagreements: number; tally: Record<string, number>; extra: Record<string, number>;
 }
 
@@ -56,7 +56,8 @@ const without = (args: string[], name: string) => {
 const scriptName = () => (process.argv[1] ?? "").replace(/\\/g, "/").split("/").pop() ?? "";
 
 /** The seeds of this process, from the script's own `from` and `count` and the options. */
-export function shardOf(args: string[], from: number, count: number): Shard {
+export function shardOf(args: string[], from: number, count: number, fixtures?: string): Shard {
+  if (!Number.isSafeInteger(from) || !Number.isSafeInteger(count) || count < 0 || !Number.isSafeInteger(from + count)) throw new Error(`the seeds ${from}..${from + count - 1} are not whole numbers of the exact range`);
   // an option present without its value is an error, not the option absent
   const opt = (name: string) => {
     const i = args.indexOf(name);
@@ -77,7 +78,9 @@ export function shardOf(args: string[], from: number, count: number): Shard {
       parts.every((p) => p.run && p.run.script === script && p.run.k === k && JSON.stringify(p.run.args) === JSON.stringify(own)) &&
       new Set(parts.map((p) => p.run.i)).size === k && parts.every((p) => Number.isInteger(p.run.i) && p.run.i >= 1 && p.run.i <= k);
     if (!ok) throw new Error(`--merge: the parts in ${merge} are not the k parts, each once, of '${script} ${own.join(" ")}'`);
-    const merged: Counters = { run: { script, args: own, i: 0, k }, disagreements: 0, tally: {}, extra: {} };
+    // the parts tested the fixtures as they are now (part 1 runs the cases that are not seeds)
+    if (parts.some((p) => p.run.fixtures !== fixtures)) throw new Error(`--merge: the parts in ${merge} tested other fixtures than those on disk now`);
+    const merged: Counters = { run: { script, args: own, i: 0, k, ...(fixtures !== undefined ? { fixtures } : {}) }, disagreements: 0, tally: {}, extra: {} };
     for (const p of parts) {
       merged.disagreements += p.disagreements;
       for (const [k, v] of Object.entries(p.tally)) merged.tally[k] = (merged.tally[k] ?? 0) + v;
@@ -86,12 +89,12 @@ export function shardOf(args: string[], from: number, count: number): Shard {
     return { mode: "merge", seeds: [], first: false, merged };
   }
   /** every k-th seed of from..from+count-1, from the i-th */
-  const every = (i: number, k: number): Iterable<number> => ({ *[Symbol.iterator]() { for (let s = from + i - 1; s < from + count; s += k) yield s; } });
+  const every = (i: number, k: number): Iterable<number> => ({ *[Symbol.iterator]() { for (let o = i - 1; o < count; o += k) yield from + o; } });
   if (spec === undefined) return { mode: "all", seeds: every(1, 1), first: true };
   const m = /^(\d+)\/(\d+)$/.exec(spec);
   const i = m ? Number(m[1]) : NaN, k = m ? Number(m[2]) : NaN;
   if (!(k >= 1 && i >= 1 && i <= k)) throw new Error(`--shard takes i/k with 1 <= i <= k, got '${spec}'`);
-  return { mode: "shard", seeds: every(i, k), first: i === 1, run: { script: scriptName(), args: without(args, "--shard"), i, k } };
+  return { mode: "shard", seeds: every(i, k), first: i === 1, run: { script: scriptName(), args: without(args, "--shard"), i, k, ...(fixtures !== undefined ? { fixtures } : {}) } };
 }
 
 /** The end of the seeds: a part prints its counters and stops (exit code 1 on a disagreement); a merge puts the
