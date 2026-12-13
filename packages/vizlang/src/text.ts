@@ -1,0 +1,101 @@
+// Item 10 (docs/design/item10-output.md, 2.4): the text for people of every output, `--text`. It is a function of the
+// JSON object alone, so the two never disagree; the JSON stays the default output.
+
+type Obj = Record<string, unknown>;
+
+const list = (x: unknown): unknown[] => (Array.isArray(x) ? x : []);
+/** A value as text, with every control character escaped (as JSON writes it): a name or message from a program or
+ *  a trace someone else wrote never reaches the terminal as a control sequence. The renderer adds the line breaks. */
+export const safe = (t: string): string => t.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+const str = (x: unknown): string => safe(typeof x === "string" ? x : JSON.stringify(x) ?? String(x));
+/** appends lines one by one: a step can have more lines (external calls) than a call takes arguments */
+const append = (out: string[], lines: string[]): void => { for (const l of lines) out.push(l); };
+const coded = (o: Obj): string => (typeof o.code === "string" ? ` [${o.code}]` : "");
+
+/** One step of a counterexample or a run, as lines. */
+function step(s: Obj): string[] {
+  const out = [`  ${str(s.step)}. ${str(s.action)}`];
+  if (typeof s.start === "string") out.push(`     start ${str(s.start)}`);
+  if (typeof s.now === "string") out.push(`     at ${str(s.now)}`);
+  const today = s.today as Obj | undefined;
+  if (today && Object.keys(today).length) out.push(`     today ${Object.entries(today).map(([k, v]) => `${str(k)}=${str(v)}`).join(", ")}`);
+  for (const e of list(s.events)) out.push(`     event ${str(e)}`);
+  for (const x of list(s.externals)) { const c = x as Obj; out.push(`     ${str(c.call)} -> ${str(c.result)}${c.memo ? " (memo)" : ""}`); }
+  const protocol = s.protocol as Obj | undefined;
+  if (protocol && Object.keys(protocol).length) out.push(`     protocol ${Object.entries(protocol).map(([k, v]) => `${str(k)}=${str(v)}`).join(", ")}`);
+  const vars = s.variables as Obj | undefined;
+  if (vars && Object.keys(vars).length) out.push(`     variables ${Object.entries(vars).map(([k, v]) => `${str(k)}=${str(v)}`).join(", ")}`);
+  const flight = s.in_flight as Record<string, unknown[]> | undefined;
+  if (flight) for (const [k, v] of Object.entries(flight)) out.push(`     ${str(k)}: ${list(v).map(str).join(", ")}`);
+  return out;
+}
+
+/** The fix of an error, as a line. */
+function fix(f: unknown): string[] {
+  if (!f || typeof f !== "object") return [];
+  const o = f as Obj;
+  const e = o.edit as Obj | undefined;
+  return [`    fix: ${str(o.text)}${e ? ` (line ${str(e.line)}, column ${str(e.column)}: replace ${str(e.length)} with ${str(JSON.stringify(e.text))})` : ""}`];
+}
+
+/** The text of any object a command prints. */
+export function renderText(r: Obj): string {
+  const out: string[] = [];
+  switch (r.result) {
+    case "proved":
+      out.push(`proved: ${str(r.states)} states, ${str(r.transitions)} transitions`);
+      if (list(r.properties).length) out.push(`  properties: ${list(r.properties).map(str).join(", ")}`);
+      if (list(r.goals).length) out.push(`  goals reached: ${list(r.goals).map(str).join(", ")}`);
+      for (const f of list(r.faults)) out.push(`  under the faults: ${str((f as Obj).text)}`);
+      // with a date clock, where the proof holds (up to the horizon)
+      if (r.range !== undefined) out.push(`  ${str(r.range)}`);
+      break;
+    case "violation":
+      out.push(`violation: ${str(r.kind)}${r.property !== undefined ? ` of ${str(r.property)}` : ""}${coded(r)}`);
+      if (r.detail !== undefined) out.push(`  ${str(r.detail)}`);
+      if (r.message !== undefined) out.push(`  ${str(r.message)}`);
+      if (r.states !== undefined) out.push(`  after ${str(r.states)} states`);
+      for (const s of list(r.steps)) append(out, step(s as Obj));
+      break;
+    case "inconclusive":
+      out.push(`inconclusive${coded(r)}: ${str(r.reason)}`);
+      if (typeof r.cut === "string") out.push(`  cut: ${str(r.cut)}`);
+      out.push(`  ${str(r.states)} states, budget ${str(r.max_states)}`);
+      break;
+    case "stopped":
+      out.push(`stopped${coded(r)}: ${str(r.reason)}`);
+      for (const s of list(r.steps)) append(out, step(s as Obj));
+      if (r.needs) { const n = r.needs as Obj; out.push(`  step ${str(n.step)} (${str(n.act)}) needs the result of ${str(n.call)}`); }
+      for (const a of list(r.enabled)) out.push(`  enabled: ${str((a as Obj).action ?? a)}`);
+      break;
+    case "error":
+      if (r.errors) {
+        for (const e of list(r.errors)) {
+          const o = e as Obj;
+          out.push(`${o.file ? `${str(o.file)}:` : ""}${str(o.line)}:${str(o.column)}: ${str(o.phase)} error${coded(o)}: ${str(o.message)}`);
+          append(out, fix(o.fix));
+        }
+      } else out.push(`error${coded(r)}: ${str(r.message)}`);
+      for (const s of list(r.steps)) append(out, step(s as Obj));
+      break;
+    case "generated":
+      out.push(`generated${typeof r.file === "string" ? ` ${str(r.file)}` : ""}`);
+      break;
+    case "usage_error":
+    case "file_error":
+      out.push(`${str(r.result).replace("_", " ")}${coded(r)}: ${str(r.message)}`);
+      break;
+    case "internal_error":
+      out.push(`internal error, a bug in the checker: ${str(r.message)}`);
+      break;
+    default:
+      out.push(JSON.stringify(r));
+  }
+  // --timing, and the most external calls of each handler (PO9): both are in the JSON, so both are in the text
+  if (typeof r.ms === "number") out.push(`  ${r.ms} ms`);
+  const bound = r.external_call_bound as Record<string, unknown> | undefined;
+  if (bound) for (const [h, n] of Object.entries(bound)) out.push(`  at most ${str(n)} external calls in one run of ${str(h)}`);
+  for (const [i, w] of list(r.warnings).entries()) out.push(`warning${coded((list(r.warning_codes)[i] ?? {}) as Obj)}: ${str(w)}`);
+  if (typeof r.version === "string") out.push(`(viz ${r.version})`);
+  return out.join("\n");
+}

@@ -924,11 +924,28 @@ byte, on every run and every machine; `--timing` adds `ms`, the time the check t
   each such handler (`port?Msg`, or `Timer?`), the most external calls one run of it can make, the sum over its call
   sites of the product of the capacities (`max N`) of the loops and aggregates around each site, an `if` counting
   its condition and its larger branch. The arithmetic is exact: a bound above 2^53 - 1 is a decimal string.
-- `{"result": "error", "errors": [{"phase", "message", "line", "column", "file"}]}`: syntax errors have
-  `phase` `syntax`, type errors `type`; `file` is `service` or `component` when known.
+- `{"result": "error", "errors": [{"phase", "message", "line", "column", "file", "code", "rule"}]}`: syntax errors have
+  `phase` `syntax`, type errors `type`; `file` is `service` or `component` when known. Lines and columns count from
+  1, columns in UTF-16 code units.
 - `{"result": "internal_error", "message"}`, exit code 4: the checker failed, with details on stderr. It is
   printed whenever the process can still write; when memory runs out, Node ends the process with its own
   code (134 on most systems) and nothing is printed.
+
+Codes (0.2). Every object the command line prints has `version`, the version of viz that printed it, as its last
+key. Every error,
+runtime error (`kind` `runtime_error`), `inconclusive` result, warning and stop has `code`, a stable dotted name
+listed in [codes.md](codes.md) (and shipped as `vizlang/codes.json`); codes are only added, never renamed, removed or
+given another meaning. A guard that no program reaches, a bug of the checker if it fires, has no code. An error also has `rule`, the section of this reference its rule is in (`spec.md#anchor`),
+and, when its message has parts a program may need, `values` (for example `{"contract": "D"}`). An error may have
+`fix`, `{"text"}` and, only when the fix is certain, `"edit": {"line", "column", "length", "text"}`: replace `length`
+code units at that place with `text`. A runtime error has `code` and `values` after the keys above; an
+`inconclusive` result has `code` (`limit.*`) after `max_states`; the warnings have `warning_codes`, one
+`{"code", "values"}` for each text of `warnings`, in the same order. The codes add keys; no key above changes.
+
+A usage error prints `{"result": "usage_error", "message", "code"}` on stdout, and a file that cannot be read or
+written `{"result": "file_error", "message", "file", "code"}`; both keep their text on stderr and exit with 2.
+`--help` and `--version` print text. `--text` (on `viz check`, `viz run` and `viz gen`) prints the same result as
+text for people, with the same exit code; the JSON stays the default.
 
 ## Running a component
 
@@ -948,9 +965,11 @@ the clock, so the same input gives the same output, byte for byte.
 - A handler that calls an external predicate whose result the trace does not give stops the run with
   `reason` `external result needed` and `needs` (the step, its `act` and the `call`).
 - A violation, at a step or in the checks on a state, ends the run: `{"result": "violation", "kind",
-  "property", "steps"}` (and `message` for a `runtime_error`).
+  "property", "steps"}` (and `message`, `code` and `values` for a `runtime_error`).
 - A trace that cannot happen (an action that is not enabled, a value outside its type, more external
   results than calls) gives `{"result": "error", "message", "steps"}`, with the steps run before it.
+- Every `stopped` result and every such error also has `code` (0.2, see "Checker output"): `stop.end_of_trace`,
+  `stop.step_limit`, `stop.no_action` or `stop.external_needed`; `trace.invalid`, `trace.start` or `trace.decimals`.
 
 `act` is one of these objects (rule numbers from "Actions"):
 
@@ -980,7 +999,9 @@ cannot happen), 4 for an internal error.
 
 ## Generating code and running it
 
-`viz gen [--out FILE] [--runtime MODULE] <service> <component>` writes the component as a TypeScript module.
+`viz gen [--out FILE] [--runtime MODULE] [--json | --text] <service> <component>` writes the component as a
+TypeScript module, on stdout or to `FILE`. With `--json` it prints `{"result": "generated", "code": "gen.generated",
+"module"}` instead of the module (or `"file"` in place of `"module"` with `--out`); with `--text`, a line.
 It holds the type of each contract's messages (`PaymentMessage`, …), an `Externals` interface with one method
 per external predicate, the service as data (ports, protocol tables, properties), and the component: its
 variables with their initial values and one function per `on`. Each function does what the checker's

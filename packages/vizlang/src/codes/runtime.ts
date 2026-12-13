@@ -1,0 +1,22 @@
+import type { CodeInfo } from "./types.js";
+
+/** The runtime errors: a handler's step refused as a `runtime_error`, in the checker, `viz run` and the runtime. */
+export const RUNTIME = {
+  "runtime.out_of_range": { rule: "spec.md#values", summary: "An integer assigned, stored or sent outside the range of its type." },
+  "runtime.none_sent": { rule: "spec.md#values", summary: "A value that is none (an opaque, ordered or date value without a value) sent in a message." },
+  "runtime.not_opaque": { rule: "spec.md#values", summary: "A value that should be an opaque value received in a message is not." },
+  "runtime.date_out_of_range": { rule: "spec.md#dates-01", summary: "A date outside the range of its type." },
+  "runtime.key_none": { rule: "spec.md#maps-sets-and-loops-01", summary: "The key of a map or the element of a set is none.", values: ["collection"] },
+  "runtime.missing_entry": { rule: "spec.md#maps-sets-and-loops-01", summary: "A field of a map entry read or changed for a key the map has no entry for.", values: ["collection", "key"] },
+  "runtime.capacity_exceeded": { rule: "spec.md#maps-sets-and-loops-01", summary: "An insertion into a full map or set.", values: ["collection", "max"] },
+  "runtime.ordered_none": { rule: "spec.md#ordered-values-01", summary: "An operation on an ordered value that is none." },
+  "runtime.division_by_zero": { rule: "spec.md#arithmetic-01", summary: "A division or a remainder by zero." },
+  "runtime.beyond_exact": { rule: "spec.md#arithmetic-01", summary: "An argument of a function beyond the exact integers." },
+  "runtime.date_none": { rule: "spec.md#dates-01", summary: "An operation on a date that is none." },
+  "runtime.months_out_of_range": { rule: "spec.md#dates-01", summary: "add_months gives a date beyond the years 0001 to 9999." },
+  "runtime.instant_none": { rule: "spec.md#time-01", summary: "An instant that is none, where an instant is needed." },
+  "runtime.timeline_none": { rule: "spec.md#timelines-01", summary: "A timeline value that is none, compared." },
+  "runtime.no_adapter": { rule: "spec.md#generating-code-and-running-it", summary: "The runtime has no implementation of an external predicate the handler calls.", values: ["external"] },
+  "runtime.adapter_not_boolean": { rule: "spec.md#generating-code-and-running-it", summary: "An external predicate's implementation returned something other than a boolean.", values: ["external"] },
+  "runtime.impure_answer": { rule: "spec.md#generating-code-and-running-it", summary: "A pure external answered two ways for the same arguments (checkPure).", values: ["external"] },
+} as const satisfies Record<string, CodeInfo>;

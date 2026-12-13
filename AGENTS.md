@@ -65,6 +65,7 @@ Run all of them (`npm run check`) before you report a change as done, and report
 | ordered values (F6): `type T = ordered`, rank renaming | `src/lang/ordered.ts` (exact decimals, the order, the gaps), `src/lang/typecheck.ts` (comparisons), `src/check/impl.ts` (`<` on ordered values), `src/check/keyed.ts` (`canonical` renames by rank, `choices` adds the gaps), `src/run/render.ts` and `src/run/run.ts` (trace form), `src/lang/dates.ts` (`datesOf`: the wire form), `src/runtime/index.ts` (reading a value), `src/check/impl.ts` (`ordLess`, shared with the generated code); tested by `test/ordered.ts` and the conformance case `ordered` |
 | how handlers run | `src/check/impl.ts` |
 | CLI behavior | `src/cli.ts`, tested by `packages/vizlang/test/cli.ts` |
+| codes of errors, limits, warnings and stops (item 10) | `src/codes/` (the registry: a new code goes in its area's table, never renamed or removed), `src/codes/render.ts` and `scripts/codes.ts` (docs/codes.md and codes.json: run `npx tsx scripts/codes.ts` after a change), `src/text.ts` (`--text`); tested by `test/codes.ts` and `test/codes-coverage.ts` (every code raised, every exact edit applied) |
 | the generated TypeScript | `src/gen/ts.ts`, checked by `test/conformance/` |
 | the runtime and its HTTP adapter | `src/runtime/index.ts`, `src/runtime/http.ts`, checked by `test/conformance/` |
 | language reference | `docs/spec.md` |

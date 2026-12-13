@@ -37,6 +37,7 @@
 // outside it, the message is rejected.
 //
 // The checks on a state (obligation, deadlock) and the goals are about whole runs; the runtime does not check them.
+import { codedOf, errorCode, type RuntimeCode } from "../codes/index.js";
 import crypto from "node:crypto";
 import { RType, Value, typeName } from "../lang/typecheck.js";
 import { ordOf, shownValue } from "../lang/ordered.js";
@@ -72,7 +73,9 @@ export interface HandlerContext {
   /** the instance key of a `per` component */
   inst: Value;
   /** with time (F5): a stored instant as a reference (throws `what` if it is none) */
-  ref(h: Value, what: string): TimeRef;
+  /** `kind` (item 10): what the value is, so that its none has its code (runtime.instant_none or
+   *  runtime.timeline_none); a module generated before passes none, and its error then has no code */
+  ref(h: Value, what: string, kind?: "instant" | "line"): TimeRef;
   /** an instant plus a duration in ms */
   shift(r: TimeRef, off: number): TimeRef;
   /** compares two instants */
@@ -167,8 +170,8 @@ export function componentImpl(g: Generated): Pick<ComponentImpl, "init" | "hasHa
         },
         key: ctx.key ?? null,
         inst: ctx.inst ?? null,
-        ref: (h, what) => {
-          if (h === null || h === undefined) throw new RuntimeErr(what);
+        ref: (h, what, kind) => {
+          if (h === null || h === undefined) throw new RuntimeErr(what, undefined, kind === undefined ? undefined : { code: kind === "line" ? "runtime.timeline_none" : "runtime.instant_none" });
           return { base: h as number, off: 0 };
         },
         shift: (r, off) => ({ base: r.base, off: r.off + off }),
@@ -197,7 +200,8 @@ export function componentImpl(g: Generated): Pick<ComponentImpl, "init" | "hasHa
  *  component, the instance key. */
 export interface Outbound { entity: string; port: string; msg: string; values: Value[]; id: string; key?: Value }
 
-export interface Violation { kind: string; property?: string; message?: string }
+/** `code` and `values` (item 10): for a runtime_error, its code and the values of its message */
+export interface Violation { kind: string; property?: string; message?: string; code?: RuntimeCode; values?: Record<string, unknown> }
 
 /** What happened to one incoming message. */
 export interface Delivery {
@@ -703,13 +707,13 @@ export class Runtime {
     const answers = (name: string, args: Value[]): boolean => {
       try {
         const f = this.opts.externals?.[name];
-        if (!f) throw new RuntimeErr(`no implementation of the external predicate '${name}'`);
+        if (!f) throw new RuntimeErr(`no implementation of the external predicate '${name}'`, undefined, { code: "runtime.no_adapter", values: { external: name } });
         const got = f(...args);
-        if (typeof got !== "boolean") throw new RuntimeErr(`the external predicate '${name}' returned ${describeThrown(got)}, not a boolean`);
+        if (typeof got !== "boolean") throw new RuntimeErr(`the external predicate '${name}' returned ${describeThrown(got)}, not a boolean`, undefined, { code: "runtime.adapter_not_boolean", values: { external: name } });
         if (this.opts.checkPure && this.sem.pure.has(name)) {
           const again = f(...args);
           if (again !== got) fresh.push(`purity: the external predicate '${name}' is declared pure, and answered ${got} then ${describeThrown(again)} for the same arguments`);
-          if (again !== got) throw new RuntimeErr(`the external predicate '${name}' is declared pure, and answered ${got} then ${describeThrown(again)} for the same arguments`);
+          if (again !== got) throw new RuntimeErr(`the external predicate '${name}' is declared pure, and answered ${got} then ${describeThrown(again)} for the same arguments`, undefined, { code: "runtime.impure_answer", values: { external: name } });
         }
         return got;
       } catch (e) {
@@ -726,7 +730,7 @@ export class Runtime {
       // only what an answer threw is handled here; anything else the step throws leaves as before
       if (!(e instanceof AnswerStop)) throw e;
       if (!(e.cause instanceof RuntimeErr)) throw e.cause;
-      const v: Violation = { kind: "runtime_error", message: e.cause.message };
+      const v: Violation = { kind: "runtime_error", message: e.cause.message, ...errorCode(codedOf(e.cause)) };
       const d: Delivery = withBreach({ outcome: "violation", events: m ? [{ port: m.port, dir: "?", msg: m.msg, values: m.values, ...(m.key !== undefined ? { key: m.key } : {}) }] : [], sent: [], violation: v });
       this.opts.onViolation?.(entity, v, d);
       return d;
@@ -735,7 +739,7 @@ export class Runtime {
     if (r.k === "need_external" || r.k === "cut") throw new Error("internal error: an external call not answered in the runtime");
     if (r.k === "disabled") throw new Error(`the host fired ${act.type === "timer" ? `timer '${act.timer}'` : "a timeout"} before it was due (${r.why})`);
     if (r.k === "violation") {
-      const v: Violation = { kind: r.kind, ...(r.property !== undefined ? { property: r.property } : {}), ...(r.message !== undefined ? { message: r.message } : {}) };
+      const v: Violation = { kind: r.kind, ...(r.property !== undefined ? { property: r.property } : {}), ...(r.message !== undefined ? { message: r.message } : {}), ...errorCode(r) };
       const d: Delivery = withBreach({ outcome: "violation", events: r.events, sent: [], violation: v });
       this.opts.onViolation?.(entity, v, d);
       return d;

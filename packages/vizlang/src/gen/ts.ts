@@ -188,7 +188,7 @@ export function generateTs(service: RService, component: RComponent, opts: GenOp
     const lref = (e: Expr, what: string): string => {
       if (e.k === "linenow") return `{ base: "now", off: 0 }`;
       if (e.k === "bin") return `x.shift(${lref(e.l, what)}, ${e.op === "-" ? "-" : ""}((${expr(e.r)}) as number))`;
-      return `x.ref(${expr(e)}, ${q(what)})`;
+      return `x.ref(${expr(e)}, ${q(what)}, "line")`;
     };
     /** an instant as { base, off }: `now`, or a stored instant (which must not be none) */
     const ref = (e: Expr, what: string): string => {
@@ -197,7 +197,7 @@ export function generateTs(service: RService, component: RComponent, opts: GenOp
         const inner = ref(e.l, what);
         return `x.shift(${inner}, ${e.op === "-" ? "-" : ""}(${expr(e.r)}) as number)`;
       }
-      return `x.ref(${expr(e)}, ${q(what)})`;
+      return `x.ref(${expr(e)}, ${q(what)}, "instant")`;
     };
     const expr = (e: Expr): string => {
       switch (e.k) {
