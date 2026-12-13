@@ -411,6 +411,15 @@ for (const [code, s, c] of E) {
   const e = (r.result === "error" ? r.errors[0] : undefined) as ErrJSON | undefined;
   line(e?.code === "syntax.bang_not" && !!e.fix && e.fix.edit === undefined, `'== !x': syntax.bang_not with a fix text and no edit (${JSON.stringify(e?.fix)})`);
 }
+// '&&' between the events of a property: 'and' is no event set, so the fix is the text alone; '||' there takes the edit
+{
+  const r = check(svc("  property p: never cli?Ping && cli?Ping"), comp());
+  const e = (r.result === "error" ? r.errors[0] : undefined) as ErrJSON | undefined;
+  line(e?.code === "syntax.unexpected_character" && !!e.fix && e.fix.edit === undefined, `'never a && b': a fix text and no edit (${JSON.stringify(e?.fix)})`);
+  const r2 = check(svc("  property p: never cli?Ping || cli?Ping"), comp());
+  const e2 = (r2.result === "error" ? r2.errors[0] : undefined) as ErrJSON | undefined;
+  line(e2?.fix?.edit?.text === "or", `'never a || b': the edit 'or' (${JSON.stringify(e2?.fix)})`);
+}
 // a program outside engine E4, with --engine bdd (test/e4.ts)
 {
   const r = check(svc("", "type Id = opaque", echo({ ping: "i: Id" })), comp("on cli?Ping(i) { send cli!Pong(1) }"), { engine: "bdd" });

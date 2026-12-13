@@ -28,13 +28,18 @@ export function codedJSON(c: Coded): { code: Code; rule: string; values?: Record
 export function errorCode(c: { code?: RuntimeCode; values?: Record<string, unknown> } | undefined): { code?: RuntimeCode; values?: Record<string, unknown> } {
   // a host's own RuntimeError may carry anything: only a code of the registry, and values that are plain JSON (a
   // copy), reach a result, so that an HTTP reply can always be written
-  if (!c || typeof c.code !== "string" || !Object.hasOwn(RUNTIME, c.code)) return {};
+  // each property is read once, in a guard (a getter may throw, a toJSON may change the object), and the code
+  // returned is the one checked
+  let code: unknown;
+  try { code = c?.code; } catch { return {}; }
+  if (typeof code !== "string" || !Object.hasOwn(RUNTIME, code)) return {};
   let values: Record<string, unknown> | undefined;
-  if (c.values !== undefined) {
-    try {
-      const v = JSON.parse(JSON.stringify(c.values)) as unknown;
+  try {
+    const raw = c!.values;
+    if (raw !== undefined) {
+      const v = JSON.parse(JSON.stringify(raw)) as unknown;
       if (v && typeof v === "object" && !Array.isArray(v)) values = v as Record<string, unknown>;
-    } catch { values = undefined; }
-  }
-  return { code: c.code, ...(values ? { values } : {}) };
+    }
+  } catch { values = undefined; }
+  return { code: code as RuntimeCode, ...(values ? { values } : {}) };
 }

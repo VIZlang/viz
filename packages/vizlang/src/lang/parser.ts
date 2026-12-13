@@ -900,5 +900,26 @@ class Parser {
 }
 
 export function parse(src: string, file?: string): Program {
-  return new Parser(lex(src, file), file).program();
+  let toks: Tok[];
+  try { toks = lex(src, file); } catch (e) { throw e instanceof LangError ? checkedEdit(e, src, file) : e; }
+  return new Parser(toks, file).program();
+}
+
+/** The lexer knows the right word for `&&` and `||` but not where it stands: `and` is no event of an event set
+ *  (`never a?X && b?Y`). Its edit is kept when the edited program gets past it (it parses, or fails further on);
+ *  otherwise only the advice in words stays. */
+function checkedEdit(e: LangError, src: string, file?: string): LangError {
+  const edit = e.coded?.fix?.edit;
+  if (!edit) return e;
+  const lines = src.split("\n");
+  const at = lines.slice(0, edit.line - 1).reduce((a, l) => a + l.length + 1, 0) + edit.column - 1;
+  const edited = src.slice(0, at) + edit.text + src.slice(at + edit.length);
+  let ok = true;
+  try { parse(edited, file); } catch (e2) {
+    // past the replaced text: a later line, or further on the same line
+    ok = e2 instanceof LangError && (e2.loc.line > edit.line || (e2.loc.line === edit.line && e2.loc.col >= edit.column + edit.text.length));
+  }
+  if (ok) return e;
+  const { edit: _dropped, ...advice } = e.coded!.fix!;
+  return new LangError(e.phase, e.message, e.loc, e.file, { ...e.coded!, fix: advice });
 }

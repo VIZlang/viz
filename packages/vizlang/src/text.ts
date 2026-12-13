@@ -21,6 +21,8 @@ function step(s: Obj): string[] {
   if (today && Object.keys(today).length) out.push(`     today ${Object.entries(today).map(([k, v]) => `${str(k)}=${str(v)}`).join(", ")}`);
   for (const e of list(s.events)) out.push(`     event ${str(e)}`);
   for (const x of list(s.externals)) { const c = x as Obj; out.push(`     ${str(c.call)} -> ${str(c.result)}${c.memo ? " (memo)" : ""}`); }
+  const protocol = s.protocol as Obj | undefined;
+  if (protocol && Object.keys(protocol).length) out.push(`     protocol ${Object.entries(protocol).map(([k, v]) => `${str(k)}=${str(v)}`).join(", ")}`);
   const vars = s.variables as Obj | undefined;
   if (vars && Object.keys(vars).length) out.push(`     variables ${Object.entries(vars).map(([k, v]) => `${str(k)}=${str(v)}`).join(", ")}`);
   const flight = s.in_flight as Record<string, unknown[]> | undefined;

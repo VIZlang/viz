@@ -47,11 +47,18 @@ for (const [code, info] of Object.entries(CODES as Record<string, CodeInfo>)) {
   line(JSON.stringify(errorCode({ code: "runtime.made_up" as RuntimeCode })) === "{}", "errorCode drops a code outside the registry");
   line(JSON.stringify(errorCode({ code: "runtime.division_by_zero", values: circular })) === '{"code":"runtime.division_by_zero"}', "errorCode drops values that are not JSON (circular)");
   line(JSON.stringify(errorCode({ code: "runtime.division_by_zero", values: { n: 1n } as unknown as Record<string, unknown> })) === '{"code":"runtime.division_by_zero"}', "errorCode drops values that are not JSON (bigint)");
+  const throwing = { code: "runtime.division_by_zero", get values(): Record<string, unknown> { throw new Error("no"); } } as { code: RuntimeCode; values: Record<string, unknown> };
+  line(JSON.stringify(errorCode(throwing)) === '{"code":"runtime.division_by_zero"}', "errorCode keeps the code when reading the values throws");
+  const changing: { code: unknown; values: Record<string, unknown> } = { code: "runtime.division_by_zero", values: {} };
+  changing.values = { toJSON: () => { changing.code = 1n; return {}; } };
+  const got = errorCode(changing as { code: RuntimeCode; values: Record<string, unknown> });
+  line(got.code === "runtime.division_by_zero", "errorCode returns the code it checked, even if a toJSON changes it");
 }
 // the text of a run: a date clock's start and today, and the action that waits for an external result
 {
   const t = renderText({ result: "stopped", reason: "external result needed", code: "stop.external_needed", steps: [{ step: 0, action: "initial state", start: "2026-01-01T00:00", today: { Day: "2026-01-01" }, variables: {} }],
     needs: { step: 1, act: { type: "env_send", port: "cli", msg: "Ping" }, call: "ok(1)" } });
+  line(renderText({ result: "violation", kind: "deadlock", steps: [{ step: 0, action: "initial state", protocol: { cli: "Waiting" }, variables: {} }] }).includes("protocol cli=Waiting"), "--text shows the state of each port");
   line(t.includes("start 2026-01-01T00:00") && t.includes("today Day=") && t.includes('"port":"cli"') && t.includes("needs the result of ok(1)"), "--text shows start, today and the pending action");
 }
 console.log(failed ? `${failed} FAILED, ${passed} passed` : `all ${passed} checks passed (${Object.keys(CODES).length} codes)`);
