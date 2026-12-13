@@ -278,7 +278,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     .map((m): [string, string, number] => [p.name, m.name, m.fields.filter((f) => f.type.k === "ordered").length])
     .filter((x) => x[2] > 0));
   /** the values the environment may choose in `s` (`fr`: the fresh opaque ones) */
-  const valuesOf = (s: State, fr: string[]) => choices(canonical(s, colls, owidth).values, fr, orderedIn(s), owidth);
+  const valuesOf = (s: State, fr: string[], present: string[] = canonical(s, colls, owidth).values) => choices(present, fr, orderedIn(s), owidth);
   /** `width` values absent from a state whose values are #1 … #top */
   const fresh = (top: number) => Array.from({ length: width }, (_x, k) => `#${top + 1 + k}`);
 
@@ -677,7 +677,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       }
     }
     let k = 0, over = false;
-    const f = expand(s, zones[id], valuesOf(s, fresh(present.length)), (x) => {
+    const f = expand(s, zones[id], valuesOf(s, fresh(present.length), present), (x) => {
       transitions++;
       if (over) { k++; return; }
       add(keyOf(x.n, x.zone, x.atoms), id, k++);
