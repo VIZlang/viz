@@ -11,7 +11,7 @@ import { CODES, type CodeInfo } from "../src/codes/index.js";
 import { check, runComponent } from "../src/check/oracle.js";
 import type { CheckOptions } from "../src/check/explore.js";
 import type { RunOptions } from "../src/run/run.js";
-import { Runtime, type RuntimeOptions } from "../src/runtime/index.js";
+import { Runtime, RuntimeError, type RuntimeOptions } from "../src/runtime/index.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
 
 const t0 = Date.now();
@@ -419,6 +419,12 @@ for (const [code, s, c] of E) {
   const r2 = check(svc("  property p: never cli?Ping || cli?Ping"), comp());
   const e2 = (r2.result === "error" ? r2.errors[0] : undefined) as ErrJSON | undefined;
   line(e2?.fix?.edit?.text === "or", `'never a || b': the edit 'or' (${JSON.stringify(e2?.fix)})`);
+  // many '&&': each edit is checked with one parse of the edited program, not a chain of them (no deep recursion)
+  const many = Array.from({ length: 5000 }, () => "true").join(" && ");
+  const t0 = Date.now();
+  const r3 = check(svc(), comp(h(`if ${many} { }`)));
+  const e3 = (r3.result === "error" ? r3.errors[0] : undefined) as ErrJSON | undefined;
+  line(e3?.fix?.edit?.text === "and" && Date.now() - t0 < 10_000, `5,000 '&&': the first keeps its edit 'and', in ${Date.now() - t0} ms`);
 }
 // a program outside engine E4, with --engine bdd (test/e4.ts)
 {
@@ -481,6 +487,21 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
   await step("runtime.timeline_none", svc("", HLINE), comp(h("if a < now(H) { }"), "  var a: H"), { counters: { H: () => 5 } });
   await step("runtime.instant_none", svc(TIME), comp(`${h("start T at t")}\n  on T { }`, "  timer T\n  var t: time"), { clock: () => 0 });
   await step("runtime.not_opaque", svc("", "type Id = opaque", echo({ pong: "i: Id" })), comp("on cli?Ping(n) { send cli!Pong(new) }"), { fresh: () => "plain" });
+  // a host error whose `coded` getter throws, from an adapter and from the fresh-value provider: still a violation,
+  // with no code, and onViolation is told
+  const hostile = () => { const e = new RuntimeError("metadata unavailable"); Object.defineProperty(e, "coded", { get() { throw new Error("no"); } }); return e; };
+  for (const [what, s, c, opts] of [
+    ["an adapter", ext, calls, { externals: { ok: () => { throw hostile(); } } }],
+    ["the fresh-value provider", svc("", "type Id = opaque", echo({ pong: "i: Id" })), comp("on cli?Ping(n) { send cli!Pong(new) }"), { fresh: () => { throw hostile(); } }],
+  ] as [string, string, string, RuntimeOptions][]) {
+    const g = await loadGenerated(load(s, c), dir, `case${++k}`);
+    const seen: unknown[] = [];
+    const rt = new Runtime(g, { ...opts, onViolation: (_e, v) => { seen.push(v); } });
+    let d: ReturnType<Runtime["receive"]> | undefined, threw = "";
+    try { d = rt.receive("e", "cli", "Ping", [1]); } catch (e) { threw = (e as Error).message; }
+    line(!threw && d?.outcome === "violation" && d.violation?.kind === "runtime_error" && d.violation.code === undefined && seen.length === 1,
+      `a throwing 'coded' getter from ${what}: a violation with no code, onViolation told (${threw || `${d?.outcome}/${d?.violation?.kind}`})`);
+  }
 }
 
 // ---------------------------------------------------------------------------------------------------------------

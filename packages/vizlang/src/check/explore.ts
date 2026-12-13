@@ -1,5 +1,5 @@
 import { Dir, EventRef, EventSet, LangError } from "../lang/ast.js";
-import { errorCode, type LimitCode, type RuntimeCode, type WarningCode } from "../codes/index.js";
+import { codedOf, errorCode, type LimitCode, type RuntimeCode, type WarningCode } from "../codes/index.js";
 import { RPort, RService, RType, Value, newForms } from "../lang/typecheck.js";
 import { exploreKeyed } from "./keyed.js";
 import { exploreBdd } from "./e4.js";
@@ -395,7 +395,7 @@ function search(service: RService, impl: ComponentImpl, opts: CheckOptions): Che
             const info: Info = { action, act, events: [ev0], externals: rec };
             if (rerr || !out) {
               const where = rerr instanceof RuntimeErr && rerr.where ? ` (${rerr.where})` : "";
-              return { kind: "runtime_error", detail: `runtime error in handler ${p.name}?${m.m}${where}: ${rerr?.message}`, last: { state: n, info }, ...(rerr instanceof RuntimeErr ? { coded: rerr.coded } : {}) };
+              return { kind: "runtime_error", detail: `runtime error in handler ${p.name}?${m.m}${where}: ${rerr?.message}`, last: { state: n, info }, ...(rerr instanceof RuntimeErr ? { coded: codedOf(rerr) } : {}) };
             }
             n.v = out.vars;
             for (const snd of out.sends) {

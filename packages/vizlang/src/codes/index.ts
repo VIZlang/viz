@@ -23,6 +23,11 @@ export function codedJSON(c: Coded): { code: Code; rule: string; values?: Record
   return { code: c.code, rule: (CODES as Record<string, CodeInfo>)[c.code].rule, ...(c.values ? { values: c.values } : {}), ...(c.fix ? { fix: c.fix } : {}) };
 }
 
+/** The `coded` of an error, read in a guard: a host's error may have a getter that throws, and then it has none. */
+export function codedOf(e: unknown): { code?: RuntimeCode; values?: Record<string, unknown> } | undefined {
+  try { return (e as { coded?: { code?: RuntimeCode; values?: Record<string, unknown> } } | null)?.coded; } catch { return undefined; }
+}
+
 /** The code of a runtime_error, as the keys a violation adds after its own (item 10): from a RuntimeErr's `coded`,
  *  or from a step's violation. Nothing for another error. */
 export function errorCode(c: { code?: RuntimeCode; values?: Record<string, unknown> } | undefined): { code?: RuntimeCode; values?: Record<string, unknown> } {

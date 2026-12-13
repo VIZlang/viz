@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { CODES, type CodeInfo } from "../src/codes/index.js";
 import { AREAS, areaOf, codesJson, codesMarkdown } from "../src/codes/render.js";
-import { errorCode, type RuntimeCode } from "../src/codes/index.js";
+import { codedOf, errorCode, type RuntimeCode } from "../src/codes/index.js";
 import { renderText } from "../src/text.js";
 
 const pkgDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -20,6 +20,20 @@ line(fs.readFileSync(path.join(root, "docs/codes.md"), "utf8") === codesMarkdown
 const published = (JSON.parse(jsonText) as { codes: { code: string }[] }).codes.map((c) => c.code);
 const gone = published.filter((c) => !(c in CODES));
 line(gone.length === 0, `no code of codes.json was removed (${gone.join(", ")})`);
+// a baseline kept apart from the generated catalog (a catalog rebuilt with a code dropped would agree with itself)
+const ever = fs.readFileSync(path.join(pkgDir, "test", "codes-published.txt"), "utf8").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+const lost = ever.filter((c) => !(c in CODES));
+line(ever.length >= 278 && lost.length === 0, `every code of test/codes-published.txt is still in the registry (${lost.join(", ")})`);
+const unlisted = published.filter((c) => !ever.includes(c));
+line(unlisted.length === 0, `every code of codes.json is in test/codes-published.txt (${unlisted.join(", ")})`);
+// a host error whose coded getter throws: no code, and no throw
+{
+  const e = new Error("x");
+  Object.defineProperty(e, "coded", { get() { throw new Error("metadata unavailable"); } });
+  let threw = false, got: unknown;
+  try { got = errorCode(codedOf(e)); } catch { threw = true; }
+  line(!threw && JSON.stringify(got) === "{}", "a coded getter that throws gives no code and no throw");
+}
 
 // the anchors of docs/spec.md, as GitHub makes them: lower case, punctuation dropped, spaces as '-', '-N' on repeats
 const anchors = new Set<string>();

@@ -37,7 +37,7 @@
 // outside it, the message is rejected.
 //
 // The checks on a state (obligation, deadlock) and the goals are about whole runs; the runtime does not check them.
-import { errorCode, type RuntimeCode } from "../codes/index.js";
+import { codedOf, errorCode, type RuntimeCode } from "../codes/index.js";
 import crypto from "node:crypto";
 import { RType, Value, typeName } from "../lang/typecheck.js";
 import { ordOf, shownValue } from "../lang/ordered.js";
@@ -730,7 +730,7 @@ export class Runtime {
       // only what an answer threw is handled here; anything else the step throws leaves as before
       if (!(e instanceof AnswerStop)) throw e;
       if (!(e.cause instanceof RuntimeErr)) throw e.cause;
-      const v: Violation = { kind: "runtime_error", message: e.cause.message, ...errorCode((e.cause as { coded?: { code?: RuntimeCode; values?: Record<string, unknown> } }).coded) };
+      const v: Violation = { kind: "runtime_error", message: e.cause.message, ...errorCode(codedOf(e.cause)) };
       const d: Delivery = withBreach({ outcome: "violation", events: m ? [{ port: m.port, dir: "?", msg: m.msg, values: m.values, ...(m.key !== undefined ? { key: m.key } : {}) }] : [], sent: [], violation: v });
       this.opts.onViolation?.(entity, v, d);
       return d;
