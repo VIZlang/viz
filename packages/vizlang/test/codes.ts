@@ -57,10 +57,14 @@ for (const [code, info] of Object.entries(CODES as Record<string, CodeInfo>)) {
 // errorCode: a host's RuntimeError reaches a result only with a registered code and plain JSON values
 {
   const circular: Record<string, unknown> = {}; circular.self = circular;
-  line(JSON.stringify(errorCode({ code: "runtime.division_by_zero", values: { n: 1 } })) === '{"code":"runtime.division_by_zero","values":{"n":1}}', "errorCode keeps a registered code and its values");
+  const ME = "runtime.missing_entry" as RuntimeCode;
+  line(JSON.stringify(errorCode({ code: ME, values: { collection: "m", key: 3 } })) === '{"code":"runtime.missing_entry","values":{"collection":"m","key":3}}', "errorCode keeps a registered code and its named values");
+  line(JSON.stringify(errorCode({ code: ME, values: { collection: "m", key: 3, token: "secret" } })) === '{"code":"runtime.missing_entry","values":{"collection":"m","key":3}}', "errorCode drops a value the registry does not name for the code");
+  line(JSON.stringify(errorCode({ code: ME, values: { collection: { deep: "secret" }, key: [1] } })) === '{"code":"runtime.missing_entry"}', "errorCode drops a named value that is not a string, number or boolean");
+  line(JSON.stringify(errorCode({ code: "runtime.division_by_zero", values: { n: 1 } })) === '{"code":"runtime.division_by_zero"}', "errorCode gives no values for a code that names none");
   line(JSON.stringify(errorCode({ code: "runtime.made_up" as RuntimeCode })) === "{}", "errorCode drops a code outside the registry");
-  line(JSON.stringify(errorCode({ code: "runtime.division_by_zero", values: circular })) === '{"code":"runtime.division_by_zero"}', "errorCode drops values that are not JSON (circular)");
-  line(JSON.stringify(errorCode({ code: "runtime.division_by_zero", values: { n: 1n } as unknown as Record<string, unknown> })) === '{"code":"runtime.division_by_zero"}', "errorCode drops values that are not JSON (bigint)");
+  line(JSON.stringify(errorCode({ code: ME, values: { ...circular, key: 1 } as Record<string, unknown> })) === '{"code":"runtime.missing_entry"}', "errorCode drops values that are not JSON (circular)");
+  line(JSON.stringify(errorCode({ code: ME, values: { collection: "m", key: 1n } as unknown as Record<string, unknown> })) === '{"code":"runtime.missing_entry"}', "errorCode drops values that are not JSON (bigint)");
   const throwing = { code: "runtime.division_by_zero", get values(): Record<string, unknown> { throw new Error("no"); } } as { code: RuntimeCode; values: Record<string, unknown> };
   line(JSON.stringify(errorCode(throwing)) === '{"code":"runtime.division_by_zero"}', "errorCode keeps the code when reading the values throws");
   const changing: { code: unknown; values: Record<string, unknown> } = { code: "runtime.division_by_zero", values: {} };

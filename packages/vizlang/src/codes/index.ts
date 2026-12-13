@@ -31,19 +31,29 @@ export function codedOf(e: unknown): { code?: RuntimeCode; values?: Record<strin
 /** The code of a runtime_error, as the keys a violation adds after its own (item 10): from a RuntimeErr's `coded`,
  *  or from a step's violation. Nothing for another error. */
 export function errorCode(c: { code?: RuntimeCode; values?: Record<string, unknown> } | undefined): { code?: RuntimeCode; values?: Record<string, unknown> } {
-  // a host's own RuntimeError may carry anything: only a code of the registry, and values that are plain JSON (a
-  // copy), reach a result, so that an HTTP reply can always be written
+  // a host's own RuntimeError may carry anything: only a code of the registry, and of its values only those the
+  // registry names for that code, each a string, a finite number or a boolean (a copy), reach a result. An HTTP
+  // reply can always be written, and a host's other data is never sent to a caller or kept for replay.
   // each property is read once, in a guard (a getter may throw, a toJSON may change the object), and the code
   // returned is the one checked
   let code: unknown;
   try { code = c?.code; } catch { return {}; }
   if (typeof code !== "string" || !Object.hasOwn(RUNTIME, code)) return {};
+  const named: readonly string[] = (RUNTIME[code as RuntimeCode] as { values?: readonly string[] }).values ?? [];
   let values: Record<string, unknown> | undefined;
   try {
     const raw = c!.values;
-    if (raw !== undefined) {
+    if (raw !== undefined && named.length) {
       const v = JSON.parse(JSON.stringify(raw)) as unknown;
-      if (v && typeof v === "object" && !Array.isArray(v)) values = v as Record<string, unknown>;
+      if (v && typeof v === "object" && !Array.isArray(v)) {
+        const kept: Record<string, unknown> = {};
+        for (const k of named) {
+          if (!Object.hasOwn(v, k)) continue;
+          const x = (v as Record<string, unknown>)[k];
+          if (typeof x === "string" || typeof x === "boolean" || (typeof x === "number" && Number.isFinite(x))) kept[k] = x;
+        }
+        if (Object.keys(kept).length) values = kept;
+      }
     }
   } catch { values = undefined; }
   return { code: code as RuntimeCode, ...(values ? { values } : {}) };
