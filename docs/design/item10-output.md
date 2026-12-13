@@ -43,6 +43,14 @@ The JSON is the default output of every command, with two cases where it was not
 - **A successful `viz gen`** prints the generated module, not JSON, and keeps doing so: a script that captures the
   module does not break. `--json` prints `{"result": "generated", "version", "code": "gen.generated", "module"}`
   instead, with the module as a string. An error of `viz gen` is JSON already.
+- **A file that cannot be read** (an input of any command, a `--trace` file) **or written** (`viz gen --out`) prints
+  today only text on stderr, with exit code 2. It also prints, on stdout, `{"result": "file_error", "version",
+  "code", "message", "file"}` (`file.unreadable` or `file.unwritable`), with the same exit code and the same text on
+  stderr.
+
+`viz --help` and `viz --version` stay text, as they are: they are for people and for scripts that read the bare
+version string (the image's smoke test compares it), and an agent learns the version from the `version` key of any
+other output. The gate compares them as text.
 
 ### 2.2 A code on everything a consumer branches on
 
