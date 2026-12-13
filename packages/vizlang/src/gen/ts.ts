@@ -197,7 +197,7 @@ export function generateTs(service: RService, component: RComponent, opts: GenOp
         const inner = ref(e.l, what);
         return `x.shift(${inner}, ${e.op === "-" ? "-" : ""}(${expr(e.r)}) as number)`;
       }
-      return `x.ref(${expr(e)}, ${q(what)})`;
+      return `x.ref(${expr(e)}, ${q(what)}, "instant")`;
     };
     const expr = (e: Expr): string => {
       switch (e.k) {

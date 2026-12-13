@@ -163,9 +163,10 @@ function traceSteps(file: string): unknown[] {
   const text = read(file);
   let x: unknown;
   try { x = JSON.parse(text); } catch (e) {
-    const message = `'${file}' is not JSON: ${(e as Error).message}`;
+    // the parser's message may quote the trace: it goes to stderr only, the result says what is wrong
+    const message = `'${file}' is not JSON`;
     emit({ result: "error", message, code: "trace.invalid" });
-    console.error(`viz: ${safe(message)}`);
+    console.error(`viz: ${safe(`${message}: ${(e as Error).message}`)}`);
     throw new Exit(2);
   }
   const steps = Array.isArray(x) ? x : x && typeof x === "object" ? (x as { steps?: unknown }).steps : undefined;

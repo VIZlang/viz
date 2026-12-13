@@ -119,8 +119,9 @@ for (const [name, run] of runners) {
     "run --seed 3 --steps 10: 10 steps, the same on a second run");
   const notJson = run(["run", "--trace", broken, service, good]);
   const notJsonOut = JSON.parse(notJson.stdout) as { result?: string; code?: string; message?: string; version?: string };
-  line(notJson.status === 2 && notJsonOut.result === "error" && notJsonOut.code === "trace.invalid" && notJsonOut.version === pkg.version && `viz: ${notJsonOut.message}\n` === notJson.stderr,
-    `run with a trace that is not JSON: "result": "error", "code": "trace.invalid" on stdout, the same text on stderr, exit 2 (${notJson.stderr.trim().slice(0, 60)})`);
+  line(notJson.status === 2 && notJsonOut.result === "error" && notJsonOut.code === "trace.invalid" && notJsonOut.version === pkg.version &&
+    notJsonOut.message === `'${broken}' is not JSON` && notJson.stderr.startsWith(`viz: ${notJsonOut.message}: `),
+    `run with a trace that is not JSON: "result": "error", "code": "trace.invalid" on stdout without the parser's text, which stays on stderr, exit 2 (${notJson.stderr.trim().slice(0, 60)})`);
   const wrong = run(["run", "--trace", file(`wrong-${name}.json`, JSON.stringify([{ step: 1, act: { type: "deliver", port: "cli" } }])), service, good]);
   line(wrong.status === 2 && JSON.parse(wrong.stdout).result === "error", `run with an action that is not enabled: "result": "error", exit 2`);
   for (const bad of [["--seed"], ["--seed", "-1"], ["--steps", "5"], ["--trace"]]) {

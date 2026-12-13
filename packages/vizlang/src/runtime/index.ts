@@ -73,8 +73,9 @@ export interface HandlerContext {
   /** the instance key of a `per` component */
   inst: Value;
   /** with time (F5): a stored instant as a reference (throws `what` if it is none) */
-  /** `kind` (item 10): "line" for a timeline value, whose none is runtime.timeline_none; an instant otherwise */
-  ref(h: Value, what: string, kind?: "line"): TimeRef;
+  /** `kind` (item 10): what the value is, so that its none has its code (runtime.instant_none or
+   *  runtime.timeline_none); a module generated before passes none, and its error then has no code */
+  ref(h: Value, what: string, kind?: "instant" | "line"): TimeRef;
   /** an instant plus a duration in ms */
   shift(r: TimeRef, off: number): TimeRef;
   /** compares two instants */
@@ -170,7 +171,7 @@ export function componentImpl(g: Generated): Pick<ComponentImpl, "init" | "hasHa
         key: ctx.key ?? null,
         inst: ctx.inst ?? null,
         ref: (h, what, kind) => {
-          if (h === null || h === undefined) throw new RuntimeErr(what, undefined, { code: kind === "line" ? "runtime.timeline_none" : "runtime.instant_none" });
+          if (h === null || h === undefined) throw new RuntimeErr(what, undefined, kind === undefined ? undefined : { code: kind === "line" ? "runtime.timeline_none" : "runtime.instant_none" });
           return { base: h as number, off: 0 };
         },
         shift: (r, off) => ({ base: r.base, off: r.off + off }),
