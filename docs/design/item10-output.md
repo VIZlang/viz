@@ -1,0 +1,116 @@
+# Item 10, first part: structured output (design, for review)
+
+This document designs the first part of item 10 of `docs/design/0.2-design.md`, "the agent-first interface": every
+output structured, versioned and stable, with stable codes, so that an agent never parses prose. The decision log
+(O6) puts it before item 11. The rest of item 10 (`viz fmt`, the machine-readable language reference, the cache, the
+parallel search, the assumption ledger) comes after, each with its own document.
+
+Nothing here changes a verdict, a state count or a counterexample. It adds keys to the JSON every command prints,
+and gives every error, violation, warning and limit a code that never changes meaning.
+
+## 1. What exists today
+
+- `viz check`, `viz run`, `viz gen` print one JSON object (`docs/spec.md`, "Checker output", "Running a component",
+  "Generating code"). `result` and the violation's `kind` are already stable values; the rest is prose:
+  - an error is `{"phase", "message", "line", "column", "file"}`: about 60 syntax errors (`parser.ts`) and 244 type
+    errors (`typecheck.ts`) differ only by their text;
+  - a `runtime_error` (39 sites in `impl.ts` and the step function) is a `message`;
+  - an `inconclusive` has a `reason` text, with five causes behind it: the state budget, a cut (D6), E4's node
+    budget, the combinations of ordered fields, and a trace not rebuilt within the budget;
+  - `warnings` of a durable service are texts;
+  - a usage error prints text on stderr;
+  - the runtime throws `RuntimeError` with a `message` and a `where`.
+- No output says which version of its format it is.
+
+An agent that must tell "a name not declared" from "a type mismatch" today matches English text, which changes
+when a message is improved.
+
+## 2. The design
+
+### 2.1 A format version on every output
+
+Every object a command prints gets `"format"`, a whole number per command, starting at 1. It changes only when a key
+is removed or changes meaning; a new key does not change it. A consumer checks `format` once and reads the keys it
+knows.
+
+### 2.2 A code on everything a consumer branches on
+
+Every error, `runtime_error`, `inconclusive`, warning, `stopped` run and usage error gets `code`, a stable lowercase
+dotted name: its area, then what happened. Examples:
+
+| Today | Code |
+|---|---|
+| syntax: `unexpected character '&': write 'and' instead of '&&'` | `syntax.unexpected_character` |
+| type: a name not declared | `type.unknown_name` |
+| type: a value outside `int[0..9]` in a constant | `type.out_of_range` |
+| `runtime_error`: `'m' has no entry for key 3` | `runtime.missing_entry` |
+| `runtime_error`: `capacity_exceeded: 'm' is full (max 8)` | `runtime.capacity_exceeded` |
+| `inconclusive`: the state budget | `limit.state_budget` |
+| `inconclusive`: a cut (D6) | `limit.external_calls` |
+| warning: a durable service without a dedup port | `warning.durable_profile` |
+| `viz run` stopped at the end of its trace | `stop.end_of_trace` |
+| usage: unknown option | `usage.unknown_option` |
+
+The violation's `kind` stays as it is: it is already a stable code (`property`, `deadlock`, …), and renaming it would
+break every consumer for nothing.
+
+Each code also gives:
+
+- `rule`: the section of `docs/spec.md` that the error breaks, as the heading's anchor (`"spec.md#maps-sets-and-loops"`).
+- `fix`, when there is one change that would satisfy the rule: a short text (`"write 'and'"`), and `edit` when the
+  change is exact and local: `{"line", "column", "length", "text"}`, the text to put in place of `length`
+  characters. `edit` is given only where the fix is certain (`&&` to `and`, a missing keyword the parser expected
+  at one place); elsewhere `fix` is text, or absent. A fix that is a guess is never given as an `edit`.
+- `values` where the message has values a consumer needs (the name, the type, the bound), so that the message is
+  never parsed: `{"name": "m", "max": 8}`.
+
+`message` stays, the same text as today, for people.
+
+### 2.3 One registry
+
+The codes live in one table in the source (`src/codes.ts`): code, area, spec section, and the keys of its `values`.
+Every place that raises an error names its code from that table; the type checker refuses a code that is not in it.
+`docs/codes.md` is generated from the table, and the package ships the table as JSON (`vizlang/codes.json`), so an
+agent's prompt can carry it.
+
+Codes are append-only: a code is never renamed or reused with another meaning. A test compares the table with
+the committed list of codes and fails when one disappears or changes area.
+
+### 2.4 Text for people, from the JSON
+
+`--text` on each command prints a human rendering of the same object. The JSON stays the default output, so no
+script that reads it today breaks. The rendering is a function of the JSON alone, so the two never disagree.
+
+### 2.5 The runtime
+
+`RuntimeError` gets `code` (and `values` where the message has them), the same codes as `viz run`'s
+`runtime_error`. `onViolation`'s violation and `Delivery.violation` get `code` too.
+
+## 3. What does not change
+
+- Every verdict, state count, counterexample, exit code and order of keys that exists today. The new keys come after
+  the existing ones in each object, so a byte-for-byte comparison that drops the new keys gives today's output.
+- `message`, `reason`, `detail`: the same texts.
+- Exit codes.
+
+## 4. How it is checked
+
+There is no new theory: this item adds keys to outputs and touches no semantics. The checks are:
+
+- **The regression gate**: the whole suite recorded before and after, as in item 6. Every verdict, with the new keys
+  removed, must equal today's, byte for byte; and the CLI outputs of the tests the same way.
+- **Coverage**: every error the suites produce has a code from the registry; a test raises each code at least once
+  (one small program per code), and the registry has no code that no test raises.
+- **Stability**: the registry test of 2.3.
+- **Fixes**: every `edit` in the suites is applied to its file, and the program is checked again: the error it
+  fixes must be gone.
+
+## 5. Decisions for the owner
+
+| Id | Question | Recommendation |
+|---|---|---|
+| Q1 | The style of the codes | **Dotted names** (`type.unknown_name`): readable in a log and in an agent's prompt, and grouped by area. Numbers (`E0412`) are shorter but say nothing without the table. |
+| Q2 | The version of the format | **A whole number per command** (`"format": 1`), changed only by a removal or a change of meaning. A version of the whole package would change on every release for no reason. |
+| Q3 | The default output | **JSON stays the default**, with `--text` for people. Making text the default would break every script that reads the output today. |
+| Q4 | `edit`, the exact fix | **Only where the fix is certain**, and checked by applying it (section 4). A guess given as an edit would be applied by an agent without thought. |
+| Q5 | How much in the first code PR | **Every code at once** (about 400 sites, mechanical), so that no output is half structured; the registry and the coverage test make it reviewable. |
