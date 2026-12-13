@@ -29,8 +29,18 @@ export interface Shard {
   run?: Counters["run"];
 }
 
-/** The arguments of a run, without an option and its value: what identifies the run (seeds, --entries, …). */
-const without = (args: string[], name: string) => { const i = args.indexOf(name); return i < 0 ? args : [...args.slice(0, i), ...args.slice(i + 2)]; };
+/** The arguments of a run, without an option and its value: what identifies the run (seeds, --entries, …), in a
+ *  form that does not depend on their order (`--from 5 --count 9` is `--count 9 --from 5`). */
+const without = (args: string[], name: string) => {
+  const i = args.indexOf(name);
+  const rest = i < 0 ? args : [...args.slice(0, i), ...args.slice(i + 2)];
+  const items: string[] = [];
+  for (let j = 0; j < rest.length; j++) {
+    const v = rest[j + 1];
+    if (rest[j].startsWith("--") && v !== undefined && !v.startsWith("--")) { items.push(`${rest[j]} ${v}`); j++; } else items.push(rest[j]);
+  }
+  return items.sort();
+};
 const scriptName = () => (process.argv[1] ?? "").replace(/\\/g, "/").split("/").pop() ?? "";
 
 /** The seeds of this process, from the script's own `from` and `count` and the options. */
