@@ -9,6 +9,7 @@
 //                 same totals, as one run over all the seeds.
 // Without either option nothing changes.
 import fs from "node:fs";
+import path from "node:path";
 
 export interface Counters {
   /** the run a part belongs to: the script, its arguments but --shard, and the part (a merge accepts only a whole
@@ -34,10 +35,21 @@ export interface Shard {
 const without = (args: string[], name: string) => {
   const i = args.indexOf(name);
   const rest = i < 0 ? args : [...args.slice(0, i), ...args.slice(i + 2)];
-  const items: string[] = [];
+  const items: string[] = [], seen = new Set<string>();
   for (let j = 0; j < rest.length; j++) {
-    const v = rest[j + 1];
-    if (rest[j].startsWith("--") && v !== undefined && !v.startsWith("--")) { items.push(`${rest[j]} ${v}`); j++; } else items.push(rest[j]);
+    const name = rest[j];
+    if (name.startsWith("--")) {
+      // an option given twice is refused: sorted, two runs with the same options in another order would look alike
+      if (seen.has(name)) throw new Error(`${name} is given twice`);
+      seen.add(name);
+    }
+    let v = rest[j + 1];
+    if (name.startsWith("--") && v !== undefined && !v.startsWith("--")) {
+      // a module is named by its absolute path: the same text from another directory is another checker
+      if (name === "--checker") v = path.resolve(v);
+      items.push(`${name} ${v}`);
+      j++;
+    } else items.push(name);
   }
   return items.sort();
 };
