@@ -128,4 +128,4 @@ There is no new theory: this item adds keys to outputs and touches no semantics.
 | Q2 | The version of the output | **Decided (owner, 2026-12-13): the package version** on every output (`"version": "0.2.0"`), with the CHANGELOG marking every release that removes a key or changes its meaning (2.1). |
 | Q3 | The default output | **Decided (owner, 2026-12-13): JSON stays the default**, with `--text` for people. |
 | Q4 | `edit`, the exact fix | **Decided (owner, 2026-12-13): only where the fix is certain**, and checked by applying it (section 4). |
-| Q5 | How much in the first code PR | **Every code at once** (about 400 sites, mechanical), so that no output is half structured; the registry and the coverage test make it reviewable. |
+| Q5 | How much in the first code PR | **Decided (owner, 2026-12-13): every code at once** (about 400 sites, mechanical), so that no output is half structured; the registry and the coverage test make it reviewable. |
