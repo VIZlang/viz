@@ -17,10 +17,11 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const pkgDir = path.join(root, "packages", "vizlang");
 const tsx = path.join(root, "node_modules", "tsx", "dist", "cli.mjs");
 const args = process.argv.slice(2);
-const opt = (name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
+for (const a of args) if (a.startsWith("--") && !["--jobs", "--shards", "--verbose"].includes(a)) throw new Error(`test-parallel: unknown option '${a}'`);
 const whole = (name: string, def: number) => {
-  const v = opt(name);
-  if (v === undefined) return def;
+  const i = args.indexOf(name);
+  if (i < 0) return def;
+  const v = args[i + 1];
   if (!/^[1-9][0-9]*$/.test(v)) throw new Error(`${name} takes a whole number above 0, got '${v}'`);
   return Number(v);
 };
@@ -65,14 +66,19 @@ try { lastTimes = JSON.parse(fs.readFileSync(timesFile, "utf8")) as Record<strin
 const guess = (j: Job) => lastTimes[j.name] ?? (/\[part /.test(j.name) ? 60_000 : 10_000);
 queue.sort((a, b) => guess(b) - guess(a));
 
-const run = (job: Job): Promise<Done> => new Promise((resolve) => {
+/** A process, as a result: its exit code and output; a process that cannot start is a failed result, settled once. */
+const start = (job: Job, cmd: string, argv: string[], opts: { cwd: string; shell?: boolean }): Promise<Done> => new Promise((resolve) => {
   const t0 = Date.now();
-  const p = spawn(process.execPath, job.argv, { cwd: job.cwd, env: process.env });
-  let out = "";
-  p.stdout.on("data", (d) => { out += d; });
-  p.stderr.on("data", (d) => { out += d; });
-  p.on("close", (code) => resolve({ job, code: code ?? 1, out, ms: Date.now() - t0 }));
+  let out = "", settled = false;
+  const settle = (code: number) => { if (!settled) { settled = true; resolve({ job, code, out, ms: Date.now() - t0 }); } };
+  let p: ReturnType<typeof spawn>;
+  try { p = spawn(cmd, argv, { ...opts, env: process.env }); } catch (e) { out = `could not start: ${(e as Error).message}`; settle(1); return; }
+  p.stdout?.on("data", (d) => { out += d; });
+  p.stderr?.on("data", (d) => { out += d; });
+  p.on("error", (e) => { out += `\ncould not start: ${e.message}`; settle(1); });
+  p.on("close", (code) => settle(code ?? 1));
 });
+const run = (job: Job): Promise<Done> => start(job, process.execPath, job.argv, { cwd: job.cwd });
 
 const t0 = Date.now();
 const done: Done[] = [];
@@ -86,14 +92,7 @@ const report = (d: Done) => {
 
 // 1. the build, alone: the tests read dist/
 {
-  const b = await new Promise<Done>((resolve) => {
-    const s = Date.now();
-    const p = spawn(process.platform === "win32" ? "npm.cmd" : "npm", ["run", "build"], { cwd: root, shell: process.platform === "win32" });
-    let out = "";
-    p.stdout.on("data", (d) => { out += d; });
-    p.stderr.on("data", (d) => { out += d; });
-    p.on("close", (code) => resolve({ job: { name: "build", cwd: root, argv: [] }, code: code ?? 1, out, ms: Date.now() - s }));
-  });
+  const b = await start({ name: "build", cwd: root, argv: [] }, process.platform === "win32" ? "npm.cmd" : "npm", ["run", "build"], { cwd: root, shell: process.platform === "win32" });
   done.push(b);
   report(b);
   if (b.code !== 0) { console.log("test-parallel: the build failed"); process.exit(1); }

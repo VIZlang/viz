@@ -10,7 +10,12 @@
 // Without either option nothing changes.
 import fs from "node:fs";
 
-export interface Counters { disagreements: number; tally: Record<string, number>; extra: Record<string, number> }
+export interface Counters {
+  /** the run a part belongs to: the script, its arguments but --shard, and the part (a merge accepts only a whole
+   *  set of parts of its own run) */
+  run: { script: string; args: string[]; i: number; k: number };
+  disagreements: number; tally: Record<string, number>; extra: Record<string, number>;
+}
 
 export interface Shard {
   mode: "all" | "shard" | "merge";
@@ -20,15 +25,37 @@ export interface Shard {
   first: boolean;
   /** with --merge: the sums of the parts */
   merged?: Counters;
+  /** with --shard: the run this part belongs to */
+  run?: Counters["run"];
 }
+
+/** The arguments of a run, without an option and its value: what identifies the run (seeds, --entries, …). */
+const without = (args: string[], name: string) => { const i = args.indexOf(name); return i < 0 ? args : [...args.slice(0, i), ...args.slice(i + 2)]; };
+const scriptName = () => (process.argv[1] ?? "").replace(/\\/g, "/").split("/").pop() ?? "";
 
 /** The seeds of this process, from the script's own `from` and `count` and the options. */
 export function shardOf(args: string[], from: number, count: number): Shard {
-  const opt = (name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
+  // an option present without its value is an error, not the option absent
+  const opt = (name: string) => {
+    const i = args.indexOf(name);
+    if (i < 0) return undefined;
+    const v = args[i + 1];
+    if (v === undefined || v.startsWith("--")) throw new Error(`${name} takes a value`);
+    return v;
+  };
   const merge = opt("--merge");
+  const spec = opt("--shard");
+  if (merge !== undefined && spec !== undefined) throw new Error("--shard and --merge do not go together");
   if (merge !== undefined) {
     const parts = JSON.parse(fs.readFileSync(merge, "utf8")) as Counters[];
-    const merged: Counters = { disagreements: 0, tally: {}, extra: {} };
+    // the parts of this very run, each of 1..k once: a merge certifies nothing less than a whole run
+    const own = without(args, "--merge"), script = scriptName();
+    const k = parts[0]?.run?.k;
+    const ok = typeof k === "number" && parts.length === k &&
+      parts.every((p) => p.run && p.run.script === script && p.run.k === k && JSON.stringify(p.run.args) === JSON.stringify(own)) &&
+      new Set(parts.map((p) => p.run.i)).size === k && parts.every((p) => Number.isInteger(p.run.i) && p.run.i >= 1 && p.run.i <= k);
+    if (!ok) throw new Error(`--merge: the parts in ${merge} are not the k parts, each once, of '${script} ${own.join(" ")}'`);
+    const merged: Counters = { run: { script, args: own, i: 0, k }, disagreements: 0, tally: {}, extra: {} };
     for (const p of parts) {
       merged.disagreements += p.disagreements;
       for (const [k, v] of Object.entries(p.tally)) merged.tally[k] = (merged.tally[k] ?? 0) + v;
@@ -36,20 +63,19 @@ export function shardOf(args: string[], from: number, count: number): Shard {
     }
     return { mode: "merge", seeds: [], first: false, merged };
   }
-  const spec = opt("--shard");
   const all = Array.from({ length: count }, (_, j) => from + j);
   if (spec === undefined) return { mode: "all", seeds: all, first: true };
   const m = /^(\d+)\/(\d+)$/.exec(spec);
   const i = m ? Number(m[1]) : NaN, k = m ? Number(m[2]) : NaN;
   if (!(k >= 1 && i >= 1 && i <= k)) throw new Error(`--shard takes i/k with 1 <= i <= k, got '${spec}'`);
-  return { mode: "shard", seeds: all.filter((_, j) => j % k === i - 1), first: i === 1 };
+  return { mode: "shard", seeds: all.filter((_, j) => j % k === i - 1), first: i === 1, run: { script: scriptName(), args: without(args, "--shard"), i, k } };
 }
 
 /** The end of the seeds: a part prints its counters and stops (exit code 1 on a disagreement); a merge puts the
  *  sums into the script's counters, for its checks over the totals; a whole run goes on as before. */
 export function endOfSeeds(sh: Shard, c: { disagreements: number; tally: Map<string, number>; extra?: Record<string, number> }): { disagreements: number; extra: Record<string, number> } {
   if (sh.mode === "shard") {
-    const out: Counters = { disagreements: c.disagreements, tally: Object.fromEntries(c.tally), extra: c.extra ?? {} };
+    const out: Counters = { run: sh.run!, disagreements: c.disagreements, tally: Object.fromEntries(c.tally), extra: c.extra ?? {} };
     console.log(`SHARD-RESULT ${JSON.stringify(out)}`);
     process.exit(c.disagreements ? 1 : 0);
   }
