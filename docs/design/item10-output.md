@@ -125,7 +125,9 @@ There is no new theory: this item adds keys to outputs and touches no semantics.
   error and of a `--trace` file that is not JSON or has no steps, empty today, is now an object: the usage and file
   errors of 2.1, and for the trace `{"result": "error", "version", "code": "trace.invalid", "message"}` (exit code 2,
   the text still on stderr). The gate checks that their stderr and exit code are today's, and the CLI test checks
-  the object itself: its `result`, `code`, `message` and `version` and, for a file error, its `file`.
+  the object itself: its `result`, `code`, `message` and `version` and, for a file error, its `file`. Before any
+  comparison, the per-run temporary directory of the tests (`os.tmpdir()` and the name `mkdtempSync` gives it) is
+  replaced by a fixed placeholder, in stderr, in `message` and in `file`.
 - **Coverage**: every error the suites produce has a code from the registry; a test raises each code at least once
   (one small program per code), and the registry has no code that no test raises.
 - **Stability**: the registry test of 2.3.
