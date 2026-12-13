@@ -269,8 +269,9 @@ An estimate, not a measurement: one core may reach 30,000 to 40,000 states per s
 states per second at a million states likely needs the parallel search as well. Each is its own change, measured
 first.
 
-## 7. Decisions for the owner
+## 7. Decisions of the owner
 
-1. Option C as the second part of item 11, path without time first, the timed path next.
-2. Whether E and G (memory only) are wanted now or after the step function's changes.
-3. The self-check mode in the test suite permanently, or only in the pull request of this change.
+1. Option C is the second part of item 11: the path without time first, the timed path next.
+2. E and G (memory only) come right after C, each measured and with its own proof.
+3. The self-check mode stays in the test suite permanently: the corpus runs with it in `npm test`, so a later
+   change to the state or to `canonical` that the encoder misses fails a test.
