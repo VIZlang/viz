@@ -15,7 +15,10 @@ const coded = (o: Obj): string => (typeof o.code === "string" ? ` [${o.code}]` :
 /** One step of a counterexample or a run, as lines. */
 function step(s: Obj): string[] {
   const out = [`  ${str(s.step)}. ${str(s.action)}`];
+  if (typeof s.start === "string") out.push(`     start ${str(s.start)}`);
   if (typeof s.now === "string") out.push(`     at ${str(s.now)}`);
+  const today = s.today as Obj | undefined;
+  if (today && Object.keys(today).length) out.push(`     today ${Object.entries(today).map(([k, v]) => `${str(k)}=${str(v)}`).join(", ")}`);
   for (const e of list(s.events)) out.push(`     event ${str(e)}`);
   for (const x of list(s.externals)) { const c = x as Obj; out.push(`     ${str(c.call)} -> ${str(c.result)}${c.memo ? " (memo)" : ""}`); }
   const vars = s.variables as Obj | undefined;
@@ -60,7 +63,7 @@ export function renderText(r: Obj): string {
     case "stopped":
       out.push(`stopped${coded(r)}: ${str(r.reason)}`);
       for (const s of list(r.steps)) append(out, step(s as Obj));
-      if (r.needs) { const n = r.needs as Obj; out.push(`  step ${str(n.step)} needs the result of ${str(n.call)}`); }
+      if (r.needs) { const n = r.needs as Obj; out.push(`  step ${str(n.step)} (${str(n.act)}) needs the result of ${str(n.call)}`); }
       for (const a of list(r.enabled)) out.push(`  enabled: ${str((a as Obj).action ?? a)}`);
       break;
     case "error":

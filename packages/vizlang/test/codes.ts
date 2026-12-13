@@ -5,6 +5,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { CODES, type CodeInfo } from "../src/codes/index.js";
 import { AREAS, areaOf, codesJson, codesMarkdown } from "../src/codes/render.js";
+import { errorCode, type RuntimeCode } from "../src/codes/index.js";
+import { renderText } from "../src/text.js";
 
 const pkgDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const root = path.resolve(pkgDir, "../..");
@@ -37,6 +39,20 @@ for (const [code, info] of Object.entries(CODES as Record<string, CodeInfo>)) {
   line(!!m && (m[1] === undefined || anchors.has(m[1])), `${code}: its rule '${info.rule}' names a heading of docs/spec.md`);
   line(info.summary.length > 0 && /[.]$/.test(info.summary), `${code}: a summary, one sentence`);
   line(!info.values || new Set(info.values).size === info.values.length, `${code}: its value keys are distinct`);
+}
+// errorCode: a host's RuntimeError reaches a result only with a registered code and plain JSON values
+{
+  const circular: Record<string, unknown> = {}; circular.self = circular;
+  line(JSON.stringify(errorCode({ code: "runtime.division_by_zero", values: { n: 1 } })) === '{"code":"runtime.division_by_zero","values":{"n":1}}', "errorCode keeps a registered code and its values");
+  line(JSON.stringify(errorCode({ code: "runtime.made_up" as RuntimeCode })) === "{}", "errorCode drops a code outside the registry");
+  line(JSON.stringify(errorCode({ code: "runtime.division_by_zero", values: circular })) === '{"code":"runtime.division_by_zero"}', "errorCode drops values that are not JSON (circular)");
+  line(JSON.stringify(errorCode({ code: "runtime.division_by_zero", values: { n: 1n } as unknown as Record<string, unknown> })) === '{"code":"runtime.division_by_zero"}', "errorCode drops values that are not JSON (bigint)");
+}
+// the text of a run: a date clock's start and today, and the action that waits for an external result
+{
+  const t = renderText({ result: "stopped", reason: "external result needed", code: "stop.external_needed", steps: [{ step: 0, action: "initial state", start: "2026-01-01T00:00", today: { Day: "2026-01-01" }, variables: {} }],
+    needs: { step: 1, act: { type: "env_send", port: "cli", msg: "Ping" }, call: "ok(1)" } });
+  line(t.includes("start 2026-01-01T00:00") && t.includes("today Day=") && t.includes('"port":"cli"') && t.includes("needs the result of ok(1)"), "--text shows start, today and the pending action");
 }
 console.log(failed ? `${failed} FAILED, ${passed} passed` : `all ${passed} checks passed (${Object.keys(CODES).length} codes)`);
 process.exitCode = failed ? 1 : 0;

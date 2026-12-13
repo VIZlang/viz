@@ -26,5 +26,15 @@ export function codedJSON(c: Coded): { code: Code; rule: string; values?: Record
 /** The code of a runtime_error, as the keys a violation adds after its own (item 10): from a RuntimeErr's `coded`,
  *  or from a step's violation. Nothing for another error. */
 export function errorCode(c: { code?: RuntimeCode; values?: Record<string, unknown> } | undefined): { code?: RuntimeCode; values?: Record<string, unknown> } {
-  return c?.code ? { code: c.code, ...(c.values ? { values: c.values } : {}) } : {};
+  // a host's own RuntimeError may carry anything: only a code of the registry, and values that are plain JSON (a
+  // copy), reach a result, so that an HTTP reply can always be written
+  if (!c || typeof c.code !== "string" || !Object.hasOwn(RUNTIME, c.code)) return {};
+  let values: Record<string, unknown> | undefined;
+  if (c.values !== undefined) {
+    try {
+      const v = JSON.parse(JSON.stringify(c.values)) as unknown;
+      if (v && typeof v === "object" && !Array.isArray(v)) values = v as Record<string, unknown>;
+    } catch { values = undefined; }
+  }
+  return { code: c.code, ...(values ? { values } : {}) };
 }
