@@ -27,11 +27,13 @@ when a message is improved.
 
 ## 2. The design
 
-### 2.1 A format version on every output
+### 2.1 The version on every output
 
-Every object a command prints gets `"format"`, a whole number per command, starting at 1. It changes only when a key
-is removed or changes meaning; a new key does not change it. A consumer checks `format` once and reads the keys it
-knows.
+Every object a command prints gets `"version"`, the version of the vizlang package that printed it (`"0.2.0"`), so a
+consumer knows which documentation, which registry of codes (2.3) and which CHANGELOG entry describe it. A key is
+only removed or changed in meaning in a release whose CHANGELOG marks it as breaking for the output (decision O5: with
+a regression update a human reviewed); a new key is added in any release. A consumer reads the keys it knows and
+ignores the others.
 
 ### 2.2 A code on everything a consumer branches on
 
@@ -109,8 +111,8 @@ There is no new theory: this item adds keys to outputs and touches no semantics.
 
 | Id | Question | Recommendation |
 |---|---|---|
-| Q1 | The style of the codes | **Dotted names** (`type.unknown_name`): readable in a log and in an agent's prompt, and grouped by area. Numbers (`E0412`) are shorter but say nothing without the table. |
-| Q2 | The version of the format | **A whole number per command** (`"format": 1`), changed only by a removal or a change of meaning. A version of the whole package would change on every release for no reason. |
-| Q3 | The default output | **JSON stays the default**, with `--text` for people. Making text the default would break every script that reads the output today. |
-| Q4 | `edit`, the exact fix | **Only where the fix is certain**, and checked by applying it (section 4). A guess given as an edit would be applied by an agent without thought. |
+| Q1 | The style of the codes | **Decided (owner, 2026-12-13): dotted names** (`type.unknown_name`): readable in a log and in an agent's prompt, and grouped by area. |
+| Q2 | The version of the output | **Decided (owner, 2026-12-13): the package version** on every output (`"version": "0.2.0"`), with the CHANGELOG marking every release that removes a key or changes its meaning (2.1). |
+| Q3 | The default output | **Decided (owner, 2026-12-13): JSON stays the default**, with `--text` for people. |
+| Q4 | `edit`, the exact fix | **Decided (owner, 2026-12-13): only where the fix is certain**, and checked by applying it (section 4). |
 | Q5 | How much in the first code PR | **Every code at once** (about 400 sites, mechanical), so that no output is half structured; the registry and the coverage test make it reviewable. |
