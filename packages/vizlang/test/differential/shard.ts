@@ -20,8 +20,8 @@ export interface Counters {
 
 export interface Shard {
   mode: "all" | "shard" | "merge";
-  /** the seeds this process runs */
-  seeds: number[];
+  /** the seeds this process runs, made one at a time (a large range is never held in memory) */
+  seeds: Iterable<number>;
   /** whether it runs the cases that are not seeds (part 1, or the whole run) */
   first: boolean;
   /** with --merge: the sums of the parts */
@@ -85,12 +85,13 @@ export function shardOf(args: string[], from: number, count: number): Shard {
     }
     return { mode: "merge", seeds: [], first: false, merged };
   }
-  const all = Array.from({ length: count }, (_, j) => from + j);
-  if (spec === undefined) return { mode: "all", seeds: all, first: true };
+  /** every k-th seed of from..from+count-1, from the i-th */
+  const every = (i: number, k: number): Iterable<number> => ({ *[Symbol.iterator]() { for (let s = from + i - 1; s < from + count; s += k) yield s; } });
+  if (spec === undefined) return { mode: "all", seeds: every(1, 1), first: true };
   const m = /^(\d+)\/(\d+)$/.exec(spec);
   const i = m ? Number(m[1]) : NaN, k = m ? Number(m[2]) : NaN;
   if (!(k >= 1 && i >= 1 && i <= k)) throw new Error(`--shard takes i/k with 1 <= i <= k, got '${spec}'`);
-  return { mode: "shard", seeds: all.filter((_, j) => j % k === i - 1), first: i === 1, run: { script: scriptName(), args: without(args, "--shard"), i, k } };
+  return { mode: "shard", seeds: every(i, k), first: i === 1, run: { script: scriptName(), args: without(args, "--shard"), i, k } };
 }
 
 /** The end of the seeds: a part prints its counters and stops (exit code 1 on a disagreement); a merge puts the
