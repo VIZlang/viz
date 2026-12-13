@@ -297,7 +297,13 @@ export const copyJson = (x: unknown): unknown => {
         return a;
       }
       const o: Record<string, unknown> = {};
-      for (const k of Object.keys(x)) { const y = (x as Record<string, unknown>)[k]; if (y !== undefined && typeof y !== "function" && typeof y !== "symbol") o[k] = copyJson(y); }
+      for (const k of Object.keys(x)) {
+        const y = (x as Record<string, unknown>)[k];
+        if (y === undefined || typeof y === "function" || typeof y === "symbol") continue;
+        // an own '__proto__' is data, as JSON.parse makes it: an assignment would call the inherited setter
+        if (k === "__proto__") Object.defineProperty(o, k, { value: copyJson(y), writable: true, enumerable: true, configurable: true });
+        else o[k] = copyJson(y);
+      }
       return o;
     }
     default: throw new Error(`internal error: a state holds a ${typeof x}`);

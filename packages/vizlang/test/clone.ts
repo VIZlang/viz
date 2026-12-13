@@ -32,6 +32,13 @@ const same = (x: unknown, what: string) => {
 };
 // a state is an object: each random value is a property of one
 for (let i = 0; i < 20000; i++) same({ s: value(6), t: [value(3)] }, `random value ${i}`);
+// an own '__proto__' key (JSON.parse makes one) is data, kept as the round trip keeps it, at any depth
+for (const text of ['{"__proto__":true}', '{"v":{"__proto__":{"x":1},"y":2}}', '{"a":[{"__proto__":[1,2]}]}', '{"__proto__":null,"b":1}']) {
+  const x = JSON.parse(text) as unknown;
+  same(x, `own __proto__: ${text}`);
+  line(JSON.stringify(copyJson(x)) === text, `own __proto__ kept as text: ${text}`);
+  line(Object.getPrototypeOf(copyJson(x)) === Object.prototype, `the copy of ${text} has the ordinary prototype`);
+}
 // a copy is a new value: changing it leaves the original as it was
 {
   const s = { v: { x: [1, { y: 2 }] }, ci: [[{ m: "A", a: [1] }]] };
