@@ -23,13 +23,22 @@ const line = (ok: boolean, what: string) => {
 
 console.log("[the run form against the list form, on random sequences]");
 {
-  // a small generator with a fixed seed, so the test is the same on every run
+  // mulberry32, with a fixed seed, so the test is the same on every run: 32-bit integer arithmetic (Math.imul), so no
+  // bit is lost to rounding, and the high bits pick the value
   let seed = 12345;
-  const rnd = (n: number) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+  const rnd = (n: number) => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return Math.floor((((t ^ (t >>> 14)) >>> 0) / 4294967296) * n);
+  };
   const outcome = (f: () => unknown): string => { try { return JSON.stringify(f() ?? null); } catch (e) { return e instanceof RuntimeErr ? `error: ${e.message}` : `throw: ${String(e)}`; } };
   let same = 0, differ = 0, first = "";
+  // what the sequences reached: maps and sets alike, collections of 3 entries or more, a removal between two entries
+  let maps = 0, sets = 0, big = 0, middle = 0;
   for (let trial = 0; trial < 2000; trial++) {
-    const map = rnd(2) === 0;
+    const map = trial % 2 === 0;
+    if (map) maps++; else sets++;
     const max = 1 + rnd(6);
     let list: MapValue | SetValue = [];
     // a start of up to max entries, in an arbitrary order
@@ -45,7 +54,13 @@ console.log("[the run form against the list form, on random sequences]");
       if (which === 0) both((c) => collHas(c, k, map));
       else if (which === 1) both((c) => collSize(c));
       else if (which === 2) both((c) => collKeys(c, map));
-      else if (which === 3) { log.push(outcome(() => { list = collRemove(list, k, map) as MapValue | SetValue; return null; })); runLog.push(outcome(() => { collRemove(run, k, map); return null; })); }
+      else if (which === 3) {
+        const keys = collKeys(list, map);
+        if (keys.length >= 3) big++;
+        const at = keys.indexOf(k);
+        if (at > 0 && at < keys.length - 1) middle++;
+        log.push(outcome(() => { list = collRemove(list, k, map) as MapValue | SetValue; return null; })); runLog.push(outcome(() => { collRemove(run, k, map); return null; }));
+      }
       else if (which === 4) both((c) => map ? mapPut(c, k, { f: v }, "c", max, "line 2") : setAdd(c, k, "c", max, "line 2"));
       else if (which === 5) both((c) => { const e = entryOf(c, k, "c", "line 3"); e.f = v; return e; });
       else both((c) => entryIf(c, k) ?? "absent");
@@ -53,6 +68,7 @@ console.log("[the run form against the list form, on random sequences]");
     const a = JSON.stringify([log, list]), b = JSON.stringify([runLog, collFromRun(run, map)]);
     if (a === b) same++; else { differ++; first ||= `${a}\n    ${b}`; }
   }
+  line(maps === 1000 && sets === 1000 && big > 100 && middle > 100, `the sequences cover maps and sets alike (${maps}, ${sets}), removals in collections of 3 entries or more (${big}) and removals between two entries (${middle})`);
   line(differ === 0, `2,000 sequences of 12 operations on a map or a set: the same results, errors and final list (${same} same, ${differ} differ)${first ? `\n    ${first}` : ""}`);
   // the state's lists are not touched by a run
   const kept: MapValue = [[1, { f: 0 }]];
