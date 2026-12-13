@@ -121,9 +121,11 @@ There is no new theory: this item adds keys to outputs and touches no semantics.
 - **The regression gate**: the whole suite recorded before and after, as in item 6. Every verdict, with the new keys
   removed and without `ms` (the elapsed time of `--timing`, which differs between runs), must equal today's, byte for
   byte; and the CLI outputs of the tests the same way, with the stderr of a usage error compared as text. `ms` is
-  checked apart: present exactly where it was, and a number. One exception: the stdout of a usage error and of a
-  file error, empty today, is the new object of 2.1. The gate checks that their stderr and exit code are today's,
-  and the CLI test checks the object itself (its `result`, its `code` and, for a file error, its `file`).
+  checked apart: present exactly where it was, and a number. One exception: the stdout of a usage error, of a file
+  error and of a `--trace` file that is not JSON or has no steps, empty today, is now an object: the usage and file
+  errors of 2.1, and for the trace `{"result": "error", "version", "code": "trace.invalid", "message"}` (exit code 2,
+  the text still on stderr). The gate checks that their stderr and exit code are today's, and the CLI test checks
+  the object itself: its `result`, `code`, `message` and `version` and, for a file error, its `file`.
 - **Coverage**: every error the suites produce has a code from the registry; a test raises each code at least once
   (one small program per code), and the registry has no code that no test raises.
 - **Stability**: the registry test of 2.3.
