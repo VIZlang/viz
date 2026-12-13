@@ -282,7 +282,34 @@ const NOW: TimeRef = { base: "now", off: 0 };
  *  key (a provides port of a `per` component), or one at a time with a hidden key (`key exchange`). */
 export type PortKind = "plain" | "keyed" | "inst" | "exchange";
 
-const clone = (s: State): State => JSON.parse(JSON.stringify(s));
+/** A copy equal to JSON.parse(JSON.stringify(x)) on the data a state holds (objects, arrays, strings, numbers,
+ *  booleans, null): an undefined property is left out, an undefined or function in an array is null, a number
+ *  that is not finite is null and -0 is 0, as JSON writes them. */
+export const copyJson = (x: unknown): unknown => {
+  if (x === null) return null;
+  switch (typeof x) {
+    case "number": return Number.isFinite(x) ? (x === 0 ? 0 : x) : null;
+    case "string": case "boolean": return x;
+    case "object": {
+      if (Array.isArray(x)) {
+        const n = x.length, a = new Array(n);
+        for (let i = 0; i < n; i++) { const y = x[i]; a[i] = y === undefined || typeof y === "function" || typeof y === "symbol" ? null : copyJson(y); }
+        return a;
+      }
+      const o: Record<string, unknown> = {};
+      for (const k of Object.keys(x)) {
+        const y = (x as Record<string, unknown>)[k];
+        if (y === undefined || typeof y === "function" || typeof y === "symbol") continue;
+        // an own '__proto__' is data, as JSON.parse makes it: an assignment would call the inherited setter
+        if (k === "__proto__") Object.defineProperty(o, k, { value: copyJson(y), writable: true, enumerable: true, configurable: true });
+        else o[k] = copyJson(y);
+      }
+      return o;
+    }
+    default: throw new Error(`internal error: a state holds a ${typeof x}`);
+  }
+};
+const clone = (s: State): State => copyJson(s) as State;
 const used = (q: Msg[]) => q.filter((m) => !m.d).length;
 const matches = (e: EventRef, port: string, dir: EvDir, msg: string) => e.port === port && e.dir === dir && e.msg === msg;
 const hit = (set: EventSet, port: string, dir: EvDir, msg: string) => set.find((e) => matches(e, port, dir, msg));
