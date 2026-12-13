@@ -66,16 +66,20 @@ dotted name: its area, then what happened. Examples:
 | `runtime_error`: `capacity_exceeded: 'm' is full (max 8)` | `runtime.capacity_exceeded` |
 | `inconclusive`: the state budget | `limit.state_budget` |
 | `inconclusive`: a cut (D6) | `limit.external_calls` |
-| warning: a durable service without a dedup port | `warning.durable_profile` |
+| warning: a durable service without a dedup port | `warning.durable_no_dedup` |
 | `viz run` stopped at the end of its trace | `stop.end_of_trace` |
 | usage: unknown option | `usage.unknown_option` |
+
+A warning keeps its text in `warnings`, unchanged, and its code goes in a new key beside it: `warning_codes`, one
+`{"code", "values"}` for each text of `warnings`, in the same order (`values` names the port, and the contract when
+there is one).
 
 The violation's `kind` stays as it is: it is already a stable code (`property`, `deadlock`, …), and renaming it would
 break every consumer for nothing.
 
 Each code also gives:
 
-- `rule`: the section of `docs/spec.md` that the error breaks, as the heading's anchor (`"spec.md#maps-sets-and-loops"`).
+- `rule`: the section of `docs/spec.md` that the error breaks, as the heading's anchor (`"spec.md#maps-sets-and-loops-01"`).
 - `fix`, when there is one change that would satisfy the rule: a short text (`"write 'and'"`), and `edit` when the
   change is exact and local: `{"line", "column", "length", "text"}`, the text to put in place of `length`
   characters. Lines and columns count from 1, and `column` and `length` count UTF-16 code units, as the `column` of
