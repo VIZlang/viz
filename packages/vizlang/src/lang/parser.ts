@@ -68,9 +68,11 @@ export function lex(src: string, file?: string): Tok[] {
     if (!sym && (c === "&" || c === "|")) {
       const word = c === "&" ? "and" : "or";
       const twice = src[i + 1] === c;
+      // the word keeps its tokens apart: a space where the operator touches its neighbor (`a&&b` -> `a and b`)
+      const spaced = `${i > 0 && !/\s/.test(src[i - 1]) ? " " : ""}${word}${i + 2 < src.length && !/\s/.test(src[i + 2]) ? " " : ""}`;
       throw new LangError("syntax", `unexpected character '${c}': write '${word}' instead of '${c}${c}'`, loc, file, {
         code: "syntax.unexpected_character", values: { character: c },
-        fix: { text: `write '${word}'`, ...(twice ? { edit: { line: loc.line, column: loc.col, length: 2, text: word } } : {}) },
+        fix: { text: `write '${word}'`, ...(twice ? { edit: { line: loc.line, column: loc.col, length: 2, text: spaced } } : {}) },
       });
     }
     if (!sym) throw new LangError("syntax", `unexpected character '${c}'`, loc, file, { code: "syntax.unexpected_character", values: { character: c } });
@@ -858,7 +860,12 @@ class Parser {
     if (this.accept("false")) return { k: "bool", v: false, loc };
     if (this.accept("none")) return { k: "none", loc };
     if (this.accept("(")) { const e = this.expr(); this.expect(")"); return e; }
-    if (this.t.kind === "sym" && this.t.v === "!") this.err("syntax.bang_not", `expected an expression, found '!': write 'not' to negate ('!' only appears in sends, as port!Msg)`, undefined, { fix: { text: "write 'not'", edit: { line: this.t.loc.line, column: this.t.loc.col, length: 1, text: "not " } } });
+    if (this.t.kind === "sym" && this.t.v === "!") {
+      // a space before 'not' when a word or number may touch it on the left (`if!x` -> `if not x`); one more space is harmless
+      const prev = this.toks[this.p - 1];
+      const before = prev && prev.kind !== "sym" && prev.loc.line === this.t.loc.line ? " " : "";
+      this.err("syntax.bang_not", `expected an expression, found '!': write 'not' to negate ('!' only appears in sends, as port!Msg)`, undefined, { fix: { text: "write 'not'", edit: { line: this.t.loc.line, column: this.t.loc.col, length: 1, text: `${before}not ` } } });
+    }
     // contextual (F3): `exists x in c: e`, `all …`, `count …`, `sum x in c: e [where w]`
     if (this.t.kind === "id" && ["exists", "all", "count", "sum"].includes(this.t.v) && this.ahead(1).kind === "id" && this.ahead(2).v === "in" && this.ahead(3).kind === "id" && this.ahead(4).v === ":") {
       const op = this.toks[this.p++].v as "exists" | "all" | "count" | "sum";

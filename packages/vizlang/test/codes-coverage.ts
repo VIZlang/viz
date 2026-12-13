@@ -139,6 +139,9 @@ err("syntax.invalid_date", svc("", "type D = date 1d in @2026-02-30 .. @2026-12-
 err("syntax.unexpected_character", svc(), comp(h("$")));
 err("syntax.unexpected_character", svc(), comp(h("if true && true { }"))); // with a certain fix: 'and'
 err("syntax.unexpected_character", svc(), comp(h("if true || false { }"))); // with a certain fix: 'or'
+// the same fixes where the operator touches its operands: the word must keep the tokens apart
+err("syntax.unexpected_character", svc(), comp(h("if true&&true { }")));
+err("syntax.unexpected_character", svc(), comp(h("if (true||false) { }")));
 err("syntax.bare_enum", svc("", "enum { A }"));
 err("syntax.expected_declaration", svc("", "foo"));
 err("syntax.map_needs_max", svc(), comp(HANDLER, "  var m: map int[0..3] -> { a: bool }"));
@@ -176,6 +179,7 @@ err("syntax.expected_in", svc(), comp(h("for x of s { }")));
 err("syntax.remove_form", svc(), comp(h("remove n")));
 err("syntax.add_form", svc(), comp(h("add n into s")));
 err("syntax.bang_not", svc(), comp(h("if !true { }"))); // with a certain fix: 'not '
+err("syntax.bang_not", svc(), comp(h("if(!true) { }")));
 
 // ---- types: expressions
 const MAPV = "  var m: map int[0..3] -> { a: bool } max 2";
@@ -395,8 +399,8 @@ for (const [code, s, c] of E) {
     // the certain fix (design 2.2): applied to its file, the error is gone from that place
     const s2 = e.file === "service" ? applyEdit(s, edit) : s, c2 = e.file === "service" ? c : applyEdit(c, edit);
     const r2 = check(s2, c2);
-    const again = r2.result === "error" && (r2.errors as ErrJSON[]).some((x) => x.code === code && x.file === e.file && x.line === e.line && x.column === e.column);
-    line(!again, `${code}: the fix '${e.fix!.text}' applied, the error is gone (${r2.result === "error" ? (r2.errors[0] as ErrJSON).message : r2.result})`);
+    // the fixtures are valid but for the one operator: after the edit the program checks, with no error at all
+    line(r2.result !== "error", `${code}: the fix ${JSON.stringify(edit.text)} applied, the program checks (${r2.result === "error" ? (r2.errors[0] as ErrJSON).message : r2.result})`);
     fixesApplied.push(`${code} (${JSON.stringify(edit.text)})`);
   }
 }
@@ -452,6 +456,9 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
   let flip = false;
   await step("runtime.impure_answer", svc("  external pure ok(x: int[0..3]): bool"), calls, { checkPure: true, externals: { ok: () => (flip = !flip) } });
   // a value of `new` from the host that is not an opaque value
+  // a none compared, in the generated code: a timeline value and an instant keep their own codes (one helper, x.ref)
+  await step("runtime.timeline_none", svc("", HLINE), comp(h("if a < now(H) { }"), "  var a: H"), { counters: { H: () => 5 } });
+  await step("runtime.instant_none", svc(TIME), comp(`${h("start T at t")}\n  on T { }`, "  timer T\n  var t: time"), { clock: () => 0 });
   await step("runtime.not_opaque", svc("", "type Id = opaque", echo({ pong: "i: Id" })), comp("on cli?Ping(n) { send cli!Pong(new) }"), { fresh: () => "plain" });
 }
 
@@ -618,6 +625,12 @@ component W for Worker {
   for (const code of ["warning.durable_no_dup", "warning.durable_no_dedup", "warning.durable_no_idempotent"]) {
     expect(code, "a durable service without its profile", wc.find((w) => w.code === code) ?? { code: wc.map((w) => w.code).join(",") });
   }
+  // each code belongs to the text at its own index: the text names its port, and says what the code says
+  const says: Record<string, string> = { "warning.durable_no_dup": "has no 'dup' budget", "warning.durable_no_dedup": "has no 'dedup'", "warning.durable_no_idempotent": "declares no 'idempotent'" };
+  wc.forEach((w, i) => {
+    const text = (r.warnings ?? [])[i] ?? "";
+    line(text.includes(says[w.code] ?? "\u0000") && text.includes(`port '${String(w.values.port)}'`), `warning ${i}: ${w.code} (${String(w.values.port)}) is the code of its text: ${text.slice(0, 70)}`);
+  });
 }
 
 // ---------------------------------------------------------------------------------------------------------------

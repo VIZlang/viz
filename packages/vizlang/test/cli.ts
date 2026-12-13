@@ -154,6 +154,30 @@ for (const [name, run] of runners) {
   line(run(["gen", "--text", service, good]).stdout.startsWith("generated"), "gen --text: a line, not the module");
   const both = run(["gen", "--json", "--text", service, good]);
   line(both.status === 2 && usageError(both.stdout), "gen --json --text: a usage error");
+  // --text holds wherever it is among the options, also for an error about an earlier one; a value is not a flag
+  for (const args of [["check", "--frobnicate", "--text", service, good], ["check", "--text", "--frobnicate", service, good]]) {
+    const r = run(args);
+    line(r.status === 2 && r.stdout.startsWith("usage error [usage."), `${args.slice(0, 3).join(" ")}: the usage error as text, whatever the order`);
+  }
+  // `--steps --text`: '--text' is the value of --steps, not the flag, so the error stays JSON
+  const valueNotFlag = run(["run", "--seed", "1", "--steps", "--text", service, good]);
+  line(valueNotFlag.status === 2 && usageError(valueNotFlag.stdout), "run --steps --text: '--text' is the value of --steps, the error is JSON");
+  line(run(["gen", "--frob", "--json", "--text", service, good]).stdout.trimStart().startsWith("{"), "gen --frob --json --text: JSON, the two modes exclude each other");
+  // no command, or --help with arguments: usage.arguments; a word that is no command: usage.unknown_command
+  const bare = JSON.parse(run([]).stdout) as { code?: string };
+  const helpMore = JSON.parse(run(["--help", "x"]).stdout) as { code?: string };
+  const frob = JSON.parse(run(["frobnicate"]).stdout) as { code?: string; values?: { command?: string } };
+  line(bare.code === "usage.arguments" && helpMore.code === "usage.arguments" && frob.code === "usage.unknown_command" && frob.values?.command === "frobnicate",
+    `viz, viz --help x, viz frobnicate: ${bare.code}, ${helpMore.code}, ${frob.code}`);
+  // --text: --timing's ms and the external call bound are in the text; a control character never reaches the terminal
+  const timedText = run(["check", "--timing", "--text", service, good]).stdout;
+  line(/\n  \d+(\.\d+)? ms\n/.test(timedText), "check --timing --text prints the time");
+  const extSvc = file("ext-service.viz", `contract Echo {\n  message Ping\n  message Pong\n  queue 1\n  protocol { initial Idle  Idle ? Ping -> Waiting  Waiting ! Pong -> Idle }\n}\nservice EchoService {\n  provides cli: Echo\n  external ok(x: int[0..1]): bool\n}\n`);
+  const extComp = file("ext.viz", "component E for EchoService {\n  on cli?Ping { if ok(1) { } send cli!Pong }\n}\n");
+  line(run(["check", "--text", extSvc, extComp]).stdout.includes("at most 1 external calls in one run of cli?Ping"), "check --text prints the external call bound");
+  const ctl = file("ctl.viz", "component E for EchoService {\n  on cli?Ping { send cli!Pong \u001b[31m }\n}\n");
+  const ctlOut = run(["check", "--text", service, ctl]).stdout;
+  line(!ctlOut.includes("\u001b") && ctlOut.includes("\\u001b"), `check --text escapes a control character of the file (${ctlOut.split("\n")[0].slice(0, 70)})`);
   const unwritable = run(["gen", "--out", path.join(tmp, "no-such-dir", "x.ts"), service, good]);
   const unw = JSON.parse(unwritable.stdout || "{}") as { result?: string; code?: string };
   line(unwritable.status === 2 && unwritable.stderr.startsWith("viz: cannot write") && unw.result === "file_error" && unw.code === "file.unwritable" &&

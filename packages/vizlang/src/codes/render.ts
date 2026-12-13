@@ -51,7 +51,8 @@ export function codesMarkdown(): string {
     out.push("", `## ${title}`, "", `In ${what}.`, "", "| code | meaning | values | rule |", "|---|---|---|---|");
     for (const code of codes) {
       const c = (CODES as Record<string, CodeInfo>)[code];
-      const cell = (s: string) => s.replace(/\|/g, "\\|");
+      // a backslash first, then the cell separator: the text of the cell reads back as written
+      const cell = (s: string) => s.replace(/\\/g, "\\\\").replace(/\|/g, "\\|");
       out.push(`| \`${code}\` | ${cell(c.summary)} | ${c.values ? c.values.map((v) => `\`${v}\``).join(", ") : ""} | [${c.rule.replace(/^spec\.md#?/, "") || "spec"}](${c.rule}) |`);
     }
   }

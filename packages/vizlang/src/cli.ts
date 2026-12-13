@@ -178,7 +178,23 @@ function traceSteps(file: string): unknown[] {
   return steps;
 }
 
+/** The options that take their value as the next argument (`--out FILE`): that value is never a flag. */
+const TAKES_VALUE = new Set(["--max-states", "--engine", "--trace", "--seed", "--steps", "--out", "--runtime"]);
+
+/** `--text` anywhere among the options, found before any of them is read, so that an error about an earlier
+ *  argument is printed in the mode asked for; with `--json` too (viz gen), the mode stays JSON. */
+function textAsked(args: string[]): boolean {
+  let text = false, json = false;
+  for (let i = 0; i < args.length; i++) {
+    if (TAKES_VALUE.has(args[i])) i++;
+    else if (args[i] === "--text") text = true;
+    else if (args[i] === "--json") json = true;
+  }
+  return text && !json;
+}
+
 function main(cmd: string | undefined, args: string[]): number {
+  if (cmd === "check" || cmd === "run" || cmd === "gen") textMode = textAsked(args);
   if (cmd === "check") {
     const { files: [svc, comp], maxStates, timing, engine } = checkArgs(args);
     const r = check(read(svc), read(comp), { maxStates, timing, ...(engine ? { engine } : {}) });
@@ -237,7 +253,10 @@ function main(cmd: string | undefined, args: string[]): number {
     console.log(version());
     return 0;
   }
-  return usage(cmd === undefined ? undefined : `unknown command '${cmd}'`, "usage.unknown_command", cmd === undefined ? undefined : { command: cmd });
+  // no command, or --help and --version given arguments: the arguments are wrong; any other word is not a command
+  // (the stderr stays as before: the usage alone)
+  if (cmd === undefined || ["--help", "-h", "help", "--version", "-v"].includes(cmd)) return usage(undefined, "usage.arguments");
+  return usage(`unknown command '${cmd}'`, "usage.unknown_command", { command: cmd });
 }
 
 /** A failure of the checker itself, never a verdict on the component: its own exit code, and a result a caller
