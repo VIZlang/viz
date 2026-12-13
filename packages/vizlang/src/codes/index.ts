@@ -32,8 +32,9 @@ export function codedOf(e: unknown): { code?: RuntimeCode; values?: Record<strin
  *  or from a step's violation. Nothing for another error. */
 export function errorCode(c: { code?: RuntimeCode; values?: Record<string, unknown> } | undefined): { code?: RuntimeCode; values?: Record<string, unknown> } {
   // a host's own RuntimeError may carry anything: only a code of the registry, and of its values only those the
-  // registry names for that code, each a string, a finite number or a boolean (a copy), reach a result. An HTTP
-  // reply can always be written, and a host's other data is never sent to a caller or kept for replay.
+  // registry names for that code, each a string, a finite number or a boolean, reach a result. An HTTP reply can
+  // always be written, and a host's other data is never sent to a caller or kept for replay. Only the named keys
+  // are read (no serialization of the whole object: no work, getter or toJSON for data that is dropped).
   // each property is read once, in a guard (a getter may throw, a toJSON may change the object), and the code
   // returned is the one checked
   let code: unknown;
@@ -41,20 +42,18 @@ export function errorCode(c: { code?: RuntimeCode; values?: Record<string, unkno
   if (typeof code !== "string" || !Object.hasOwn(RUNTIME, code)) return {};
   const named: readonly string[] = (RUNTIME[code as RuntimeCode] as { values?: readonly string[] }).values ?? [];
   let values: Record<string, unknown> | undefined;
-  try {
-    const raw = c!.values;
-    if (raw !== undefined && named.length) {
-      const v = JSON.parse(JSON.stringify(raw)) as unknown;
-      if (v && typeof v === "object" && !Array.isArray(v)) {
-        const kept: Record<string, unknown> = {};
-        for (const k of named) {
-          if (!Object.hasOwn(v, k)) continue;
-          const x = (v as Record<string, unknown>)[k];
-          if (typeof x === "string" || typeof x === "boolean" || (typeof x === "number" && Number.isFinite(x))) kept[k] = x;
-        }
-        if (Object.keys(kept).length) values = kept;
+  if (named.length) {
+    let raw: unknown;
+    try { raw = c!.values; } catch { raw = undefined; }
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      const kept: Record<string, unknown> = {};
+      for (const k of named) {
+        let x: unknown;
+        try { if (!Object.hasOwn(raw, k)) continue; x = (raw as Record<string, unknown>)[k]; } catch { continue; }
+        if (typeof x === "string" || typeof x === "boolean" || (typeof x === "number" && Number.isFinite(x))) kept[k] = x;
       }
+      if (Object.keys(kept).length) values = kept;
     }
-  } catch { values = undefined; }
+  }
   return { code: code as RuntimeCode, ...(values ? { values } : {}) };
 }

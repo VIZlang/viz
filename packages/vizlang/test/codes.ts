@@ -63,14 +63,19 @@ for (const [code, info] of Object.entries(CODES as Record<string, CodeInfo>)) {
   line(JSON.stringify(errorCode({ code: ME, values: { collection: { deep: "secret" }, key: [1] } })) === '{"code":"runtime.missing_entry"}', "errorCode drops a named value that is not a string, number or boolean");
   line(JSON.stringify(errorCode({ code: "runtime.division_by_zero", values: { n: 1 } })) === '{"code":"runtime.division_by_zero"}', "errorCode gives no values for a code that names none");
   line(JSON.stringify(errorCode({ code: "runtime.made_up" as RuntimeCode })) === "{}", "errorCode drops a code outside the registry");
-  line(JSON.stringify(errorCode({ code: ME, values: { ...circular, key: 1 } as Record<string, unknown> })) === '{"code":"runtime.missing_entry"}', "errorCode drops values that are not JSON (circular)");
-  line(JSON.stringify(errorCode({ code: ME, values: { collection: "m", key: 1n } as unknown as Record<string, unknown> })) === '{"code":"runtime.missing_entry"}', "errorCode drops values that are not JSON (bigint)");
+  line(JSON.stringify(errorCode({ code: ME, values: { ...circular, key: 1 } as Record<string, unknown> })) === '{"code":"runtime.missing_entry","values":{"key":1}}', "errorCode ignores a circular value it does not name");
+  line(JSON.stringify(errorCode({ code: ME, values: { collection: "m", key: 1n } as unknown as Record<string, unknown> })) === '{"code":"runtime.missing_entry","values":{"collection":"m"}}', "errorCode drops a named value that is not JSON (bigint), keeps the others");
   const throwing = { code: "runtime.division_by_zero", get values(): Record<string, unknown> { throw new Error("no"); } } as { code: RuntimeCode; values: Record<string, unknown> };
   line(JSON.stringify(errorCode(throwing)) === '{"code":"runtime.division_by_zero"}', "errorCode keeps the code when reading the values throws");
-  const changing: { code: unknown; values: Record<string, unknown> } = { code: "runtime.division_by_zero", values: {} };
-  changing.values = { toJSON: () => { changing.code = 1n; return {}; } };
+  // a getter of a named value that changes the code: the code returned is the one checked before
+  const changing: { code: unknown; values: Record<string, unknown> } = { code: "runtime.missing_entry", values: {} };
+  changing.values = { get collection() { changing.code = 1n; return "m"; } };
   const got = errorCode(changing as { code: RuntimeCode; values: Record<string, unknown> });
-  line(got.code === "runtime.division_by_zero", "errorCode returns the code it checked, even if a toJSON changes it");
+  line(got.code === "runtime.missing_entry" && changing.code === 1n && JSON.stringify(got.values) === '{"collection":"m"}', "errorCode returns the code it checked, even if a getter of a value changes it");
+  // only the named keys are read: a getter or toJSON elsewhere in the values is never called
+  let touched = false;
+  const big = { collection: "m", key: 1, get other() { touched = true; return "x"; }, toJSON() { touched = true; return {}; } };
+  line(JSON.stringify(errorCode({ code: ME, values: big as unknown as Record<string, unknown> })) === '{"code":"runtime.missing_entry","values":{"collection":"m","key":1}}' && !touched, "errorCode reads only the values the registry names");
 }
 // the text of a run: a date clock's start and today, and the action that waits for an external result
 {
