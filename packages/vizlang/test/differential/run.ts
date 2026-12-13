@@ -17,11 +17,13 @@ import { buildModel } from "../../src/lang/typecheck.js";
 import { Domains } from "../../src/check/domains.js";
 import { generate } from "./generate.js";
 import { RefResult, referenceCheck } from "./reference.js";
+import { endOfSeeds, shardOf } from "./shard.js";
 
 const args = process.argv.slice(2);
 const opt = (name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
 const count = Number(opt("--count") ?? 300);
 const from = Number(opt("--from") ?? 1);
+const sh = shardOf(args, from, count);
 const verbose = args.includes("--verbose");
 const checkerPath = opt("--checker");
 const { check } = (await import(checkerPath ? pathToFileURL(path.resolve(checkerPath)).href : "../../src/check/oracle.js")) as { check: typeof CheckFn };
@@ -86,7 +88,8 @@ function paths(svc: string, comp: string): string[] {
 
 // the cases that need exact domains
 const expected = JSON.parse(fs.readFileSync(path.join(exactDir, "expected.json"), "utf8")) as { cases: { dir: string; result: string; property?: string }[] };
-for (const c of expected.cases) {
+// in part 1 of a sharded run only (shard.ts)
+for (const c of sh.first ? expected.cases : []) {
   const svc = fs.readFileSync(path.join(exactDir, c.dir, "service.viz"), "utf8");
   const comp = fs.readFileSync(path.join(exactDir, c.dir, "component.viz"), "utf8");
   const o = compare(`test/exactness/${c.dir}`, svc, comp);
@@ -100,10 +103,11 @@ for (const c of expected.cases) {
 }
 
 const t0 = Date.now();
-for (let seed = from; seed < from + count; seed++) {
+for (const seed of sh.seeds) {
   const g = generate(seed);
   compare(`seed ${seed}`, g.service, g.component);
 }
+({ disagreements, extra: { ties } } = endOfSeeds(sh, { disagreements, tally, extra: { ties } }));
 console.log(`differential test: ${count} random pairs (seeds ${from}..${from + count - 1}) and ${expected.cases.length} exactness cases in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
 for (const [k, v] of [...tally].sort()) console.log(`  ${k}: ${v}`);
 console.log(`  violations where the reference found several kinds or properties at the same level: ${ties}`);

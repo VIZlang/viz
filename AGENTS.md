@@ -22,6 +22,7 @@ npm run test:examples    # each example's verdict
 npm run test:replay      # viz run reproduces every counterexample
 npm run test:conformance # the generated code in the runtime agrees with viz run, in process and over HTTP
 npm run check            # all of the above, in order
+npm run check:parallel   # the same, on every core (about 10 times faster on 16)
 ```
 
 Run all of them (`npm run check`) before you report a change as done, and report its summary lines.

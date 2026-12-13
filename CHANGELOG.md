@@ -8,6 +8,13 @@ breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- `npm run check:parallel` (`scripts/test-parallel.ts`): the build, typecheck and every test of `npm run check` on every
+  core. A differential test runs as parts of its seeds, every k-th seed each, and a merge that makes the test's checks
+  over the summed counts (`test/differential/shard.ts`, `--shard i/k` and `--merge`): the same checks on the same totals
+  as one run. On 16 cores: 265 s instead of about 43 minutes. `npm run check` is unchanged.
+
 ### Fixed
 
 - `viz gen` writes every literal of the generated module with `<`, `>`, U+2028 and U+2029 as escapes, so the

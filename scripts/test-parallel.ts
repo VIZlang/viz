@@ -1,0 +1,151 @@
+// `npm run check` on every core: the same build, typecheck and tests, the differential tests split by seed.
+//   npx tsx scripts/test-parallel.ts [--jobs N] [--shards K] [--verbose]
+// It builds first (the tests read dist/), then runs the typecheck and every test of `npm test`, `test:examples`,
+// `test:replay` and `test:conformance` (read from the package.json files, so a new test is picked up) in a pool of
+// N processes (default: the number of cores). A differential test (test/differential/run*.ts with --count) runs as K
+// parts of its seeds (default: N) and a merge that makes its checks over the totals (test/differential/shard.ts), so
+// it checks what one run over all the seeds checks. Each test's output is printed when it ends (in full for a
+// failure, its last lines otherwise; all of it with --verbose), then the time of each test. The exit code is 1 if
+// any failed. The tests share nothing: temporary directories are their own, servers listen on port 0.
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const pkgDir = path.join(root, "packages", "vizlang");
+const tsx = path.join(root, "node_modules", "tsx", "dist", "cli.mjs");
+const args = process.argv.slice(2);
+const opt = (name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
+const whole = (name: string, def: number) => {
+  const v = opt(name);
+  if (v === undefined) return def;
+  if (!/^[1-9][0-9]*$/.test(v)) throw new Error(`${name} takes a whole number above 0, got '${v}'`);
+  return Number(v);
+};
+const jobs = whole("--jobs", os.cpus().length);
+const shards = whole("--shards", jobs);
+const verbose = args.includes("--verbose");
+
+interface Job { name: string; cwd: string; argv: string[]; after?: string[] }
+interface Done { job: Job; code: number; out: string; ms: number }
+
+/** The commands of an npm script: `tsx a.ts --x 1 && tsx b.ts`, each a tsx run in `cwd`. */
+const commandsOf = (script: string, cwd: string): Job[] => script.split("&&").map((c) => c.trim()).map((c) => {
+  const words = c.split(/\s+/);
+  if (words[0] !== "tsx") throw new Error(`test-parallel: a test command that is not 'tsx …': ${c}`);
+  return { name: `${path.relative(root, cwd) || "."}: ${words.slice(1).join(" ")}`, cwd, argv: [tsx, ...words.slice(1)] };
+});
+
+const rootPkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")) as { scripts: Record<string, string> };
+const vizPkg = JSON.parse(fs.readFileSync(path.join(pkgDir, "package.json"), "utf8")) as { scripts: Record<string, string> };
+const tests: Job[] = [
+  ...commandsOf(vizPkg.scripts.test, pkgDir),
+  ...["test:examples", "test:replay", "test:conformance"].flatMap((s) => commandsOf(rootPkg.scripts[s], root)),
+];
+
+// the differential tests as parts, each followed by its merge
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-test-parallel-"));
+const merges = new Map<string, { job: Job; parts: string[] }>();
+const queue: Job[] = [{ name: "typecheck", cwd: root, argv: [path.join(root, "node_modules", "typescript", "bin", "tsc"), "--noEmit"] }];
+for (const t of tests) {
+  const i = t.argv.indexOf("--count");
+  if (!/test[\\/]differential[\\/]run[\w-]*\.ts$/.test(t.argv[1]) || i < 0 || shards === 1) { queue.push(t); continue; }
+  const k = Math.min(shards, Number(t.argv[i + 1]));
+  const file = path.join(tmp, `${merges.size}.json`);
+  const parts = Array.from({ length: k }, (_, j) => `${t.name} [part ${j + 1}/${k}]`);
+  merges.set(t.name, { job: { name: `${t.name} [merge of ${k}]`, cwd: t.cwd, argv: [...t.argv, "--merge", file] }, parts });
+  for (let j = 1; j <= k; j++) queue.push({ name: parts[j - 1], cwd: t.cwd, argv: [...t.argv, "--shard", `${j}/${k}`] });
+}
+// the longest first, by the times of the last run (kept in node_modules/.cache), the parts before the rest otherwise
+const timesFile = path.join(root, "node_modules", ".cache", "viz-test-times.json");
+let lastTimes: Record<string, number> = {};
+try { lastTimes = JSON.parse(fs.readFileSync(timesFile, "utf8")) as Record<string, number>; } catch { lastTimes = {}; }
+const guess = (j: Job) => lastTimes[j.name] ?? (/\[part /.test(j.name) ? 60_000 : 10_000);
+queue.sort((a, b) => guess(b) - guess(a));
+
+const run = (job: Job): Promise<Done> => new Promise((resolve) => {
+  const t0 = Date.now();
+  const p = spawn(process.execPath, job.argv, { cwd: job.cwd, env: process.env });
+  let out = "";
+  p.stdout.on("data", (d) => { out += d; });
+  p.stderr.on("data", (d) => { out += d; });
+  p.on("close", (code) => resolve({ job, code: code ?? 1, out, ms: Date.now() - t0 }));
+});
+
+const t0 = Date.now();
+const done: Done[] = [];
+const report = (d: Done) => {
+  const ok = d.code === 0;
+  console.log(`${ok ? "ok  " : "FAIL"} ${d.job.name} (${(d.ms / 1000).toFixed(1)} s)`);
+  const lines = d.out.trimEnd().split("\n").filter((l) => !l.startsWith("SHARD-RESULT "));
+  const shown = ok && !verbose ? lines.slice(-2) : lines;
+  for (const l of shown) if (l.trim()) console.log(`     ${l}`);
+};
+
+// 1. the build, alone: the tests read dist/
+{
+  const b = await new Promise<Done>((resolve) => {
+    const s = Date.now();
+    const p = spawn(process.platform === "win32" ? "npm.cmd" : "npm", ["run", "build"], { cwd: root, shell: process.platform === "win32" });
+    let out = "";
+    p.stdout.on("data", (d) => { out += d; });
+    p.stderr.on("data", (d) => { out += d; });
+    p.on("close", (code) => resolve({ job: { name: "build", cwd: root, argv: [] }, code: code ?? 1, out, ms: Date.now() - s }));
+  });
+  done.push(b);
+  report(b);
+  if (b.code !== 0) { console.log("test-parallel: the build failed"); process.exit(1); }
+}
+
+// 2. the pool
+const results = new Map<string, Done>();
+await new Promise<void>((resolve) => {
+  let running = 0;
+  const next = () => {
+    if (!queue.length && !running) { resolve(); return; }
+    while (running < jobs && queue.length) {
+      const job = queue.shift()!;
+      running++;
+      void run(job).then((d) => {
+        running--;
+        results.set(job.name, d);
+        done.push(d);
+        report(d);
+        // a differential test whose parts have all ended: its merge, with their counters
+        for (const [name, m] of merges) {
+          if (!m.parts.includes(job.name) || !m.parts.every((p) => results.has(p))) continue;
+          const counters = m.parts.map((p) => results.get(p)!.out.split("\n").find((l) => l.startsWith("SHARD-RESULT ")));
+          if (counters.every((c) => c !== undefined)) {
+            const file = m.job.argv[m.job.argv.length - 1];
+            fs.writeFileSync(file, JSON.stringify(counters.map((c) => JSON.parse(c!.slice("SHARD-RESULT ".length)))));
+            queue.unshift(m.job);
+          } else {
+            const d2: Done = { job: m.job, code: 1, out: `${name}: a part ended without its counters`, ms: 0 };
+            done.push(d2);
+            report(d2);
+          }
+        }
+        next();
+      });
+    }
+  };
+  next();
+});
+
+const failed = done.filter((d) => d.code !== 0);
+const wall = Date.now() - t0;
+const cpu = done.reduce((a, d) => a + d.ms, 0);
+console.log(`\ntimes (the longest first):`);
+for (const d of [...done].sort((a, b) => b.ms - a.ms).slice(0, 15)) console.log(`  ${(d.ms / 1000).toFixed(1).padStart(7)} s  ${d.job.name}`);
+console.log(`\n${done.length} runs on ${jobs} processes: ${(wall / 1000).toFixed(1)} s (the runs one after another: ${(cpu / 1000).toFixed(1)} s)`);
+fs.rmSync(tmp, { recursive: true, force: true });
+try {
+  fs.mkdirSync(path.dirname(timesFile), { recursive: true });
+  fs.writeFileSync(timesFile, JSON.stringify(Object.fromEntries(done.map((d) => [d.job.name, d.ms]))));
+} catch { /* the order of the next run is only a guess */ }
+if (failed.length) {
+  console.log(`test-parallel FAILED: ${failed.length} run(s): ${failed.map((d) => d.job.name).join("; ")}`);
+  process.exitCode = 1;
+} else console.log("test-parallel PASSED: the build, the typecheck and every test");

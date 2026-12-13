@@ -18,7 +18,8 @@
     "test:examples": "tsx test/examples/check-examples.ts",
     "test:replay": "tsx test/replay/replay.ts",
     "test:conformance": "tsx test/conformance/conformance.ts --http && tsx test/conformance/adapter.ts && tsx test/conformance/examples.ts",
-    "check": "npm run build && npm run typecheck && npm test && npm run test:examples && npm run test:replay && npm run test:conformance"
+    "check": "npm run build && npm run typecheck && npm test && npm run test:examples && npm run test:replay && npm run test:conformance",
+    "check:parallel": "tsx scripts/test-parallel.ts"
   },
   "engines": {
     "node": ">=20"

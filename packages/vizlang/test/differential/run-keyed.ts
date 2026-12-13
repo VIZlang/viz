@@ -12,11 +12,13 @@
 import { check, runComponent } from "../../src/check/oracle.js";
 import { generateKeyed } from "./generate-keyed.js";
 import { RefResult, referenceKeyed } from "./reference.js";
+import { endOfSeeds, shardOf } from "./shard.js";
 
 const args = process.argv.slice(2);
 const opt = (name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
 const count = Number(opt("--count") ?? 200);
 const from = Number(opt("--from") ?? 1);
+const sh = shardOf(args, from, count);
 const verbose = args.includes("--verbose");
 const MAIN_BUDGET = 200_000, REF_BUDGET = 150_000;
 /** the most states of one instance's reference for which 2 and 3 instances run */
@@ -27,7 +29,7 @@ const bump = (k: string) => tally.set(k, (tally.get(k) ?? 0) + 1);
 let disagreements = 0;
 const t0 = Date.now();
 
-for (let seed = from; seed < from + count; seed++) {
+for (const seed of sh.seeds) {
   const g = generateKeyed(seed);
   const main = check(g.service, g.component, { maxStates: MAIN_BUDGET });
   const fail = (why: string) => {
@@ -62,6 +64,7 @@ for (let seed = from; seed < from + count; seed++) {
     else bump("counterexample replayed by viz run");
   }
 }
+({ disagreements } = endOfSeeds(sh, { disagreements, tally }));
 console.log(`keyed differential test: ${count} random programs (seeds ${from}..${from + count - 1}) in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
 for (const [k, v] of [...tally].sort()) console.log(`  ${k}: ${v}`);
 const skipped = [...tally].filter(([k]) => k.startsWith("skipped")).reduce((a, [, v]) => a + v, 0);
