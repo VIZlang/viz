@@ -210,6 +210,7 @@ In `"result": "error"`, an error with `"phase": "type"`.
 | `type.now_argument` | 'now(…)' with an argument that is not a date or timeline type. |  | [the-clock-of-dates](spec.md#the-clock-of-dates) |
 | `type.outcome_bind_count` | An outcome event that binds a different number of arguments than the external takes. | `external`, `expected`, `found` | [properties](spec.md#properties) |
 | `type.outcome_bind_type` | An outcome event that binds an argument that is a date or an ordered value. | `external` | [properties](spec.md#properties) |
+| `type.outside_e4` | A program outside engine E4 (--engine bdd), which refuses it: check it without --engine. |  | [engine-e4-wide-integer-ranges-01](spec.md#engine-e4-wide-integer-ranges-01) |
 | `type.per_key_not_opaque` | The key of a 'per' component that is not an opaque type. | `type` | [keys-conversations-and-instances-01](spec.md#keys-conversations-and-instances-01) |
 | `type.per_port_key` | A 'provides' port of a 'per' component that is not keyed by the instance key. | `port` | [keys-conversations-and-instances-01](spec.md#keys-conversations-and-instances-01) |
 | `type.refused_has_no_fields` | A '~Refused' event that binds fields. | `port` | [keys-conversations-and-instances-01](spec.md#keys-conversations-and-instances-01) |
@@ -233,6 +234,7 @@ In `"result": "error"`, an error with `"phase": "type"`.
 | `type.timeline_on_sent_field` | A timeline field in a message the component sends. | `field`, `message`, `port` | [timelines-01](spec.md#timelines-01) |
 | `type.timeline_one_offset` | Two offsets added to one timeline value. |  | [timelines-01](spec.md#timelines-01) |
 | `type.timeline_value_form` | A timeline value stored that is not now(H), now(H) ± n or a copy. | `timeline` | [timelines-01](spec.md#timelines-01) |
+| `type.timeline_with_time` | A timeline and time or a date clock in one program, not in 0.1 yet. |  | [timelines-01](spec.md#timelines-01) |
 | `type.timeout_message_fields` | The message of a timeout with fields. | `message` | [time-01](spec.md#time-01) |
 | `type.timeout_needs_key` | A timeout in a contract that declares no key. | `contract` | [time-01](spec.md#time-01) |
 | `type.timeout_not_final` | A timeout that does not end in a final state. | `state`, `target` | [time-01](spec.md#time-01) |

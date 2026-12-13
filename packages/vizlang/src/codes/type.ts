@@ -189,4 +189,6 @@ export const TYPE = {
   "type.none_stored_only": { rule: "spec.md#time-01", summary: "An instant or timeline value that is not stored compared with none." },
   "type.duration_equality_only": { rule: "spec.md#time-01", summary: "Durations compared by an operator other than == and !=." },
   "type.new_compared": { rule: "spec.md#component", summary: "'new' compared with == or !=, which is always false or always true.", values: ["op"] },
+  "type.outside_e4": { rule: "spec.md#engine-e4-wide-integer-ranges-01", summary: "A program outside engine E4 (--engine bdd), which refuses it: check it without --engine." },
+  "type.timeline_with_time": { rule: "spec.md#timelines-01", summary: "A timeline and time or a date clock in one program, not in 0.1 yet." },
 } as const satisfies Record<string, CodeInfo>;

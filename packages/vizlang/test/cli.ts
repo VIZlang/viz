@@ -169,6 +169,8 @@ for (const [name, run] of runners) {
   const frob = JSON.parse(run(["frobnicate"]).stdout) as { code?: string; values?: { command?: string } };
   line(bare.code === "usage.arguments" && helpMore.code === "usage.arguments" && frob.code === "usage.unknown_command" && frob.values?.command === "frobnicate",
     `viz, viz --help x, viz frobnicate: ${bare.code}, ${helpMore.code}, ${frob.code}`);
+  const ctlCmd = run(["x\u001b[2Jy"]);
+  line(ctlCmd.status === 2 && !ctlCmd.stderr.includes("\u001b") && ctlCmd.stderr.includes("\\u001b"), "an unknown command with a control character: escaped on stderr");
   // --text: --timing's ms and the external call bound are in the text; a control character never reaches the terminal
   const timedText = run(["check", "--timing", "--text", service, good]).stdout;
   line(/\n  \d+(\.\d+)? ms\n/.test(timedText), "check --timing --text prints the time");

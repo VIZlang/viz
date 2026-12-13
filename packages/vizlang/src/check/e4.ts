@@ -272,7 +272,7 @@ export function exploreBdd(service: RService, impl: ComponentImpl, opts: CheckOp
 function searchBdd(service: RService, impl: ComponentImpl, opts: CheckOptions, t0: number, maxStates: number, progress: { states: number }): CheckResult {
   const comp = impl.declaration();
   const why = e4Refusal(service, comp);
-  if (why) throw new LangError("type", `viz check --engine bdd: the program is outside engine E4 in 0.1: ${why}; check it without --engine`, { line: 1, col: 1 }, "component");
+  if (why) throw new LangError("type", `viz check --engine bdd: the program is outside engine E4 in 0.1: ${why}; check it without --engine`, { line: 1, col: 1 }, "component", { code: "type.outside_e4" });
   const ms = (): { ms?: number } => (opts.timing ? { ms: Date.now() - t0 } : {});
 
   // ---- the encoding: every integer place as an offset from the smallest bound of the program, on W bits

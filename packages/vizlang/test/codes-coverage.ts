@@ -180,6 +180,7 @@ err("syntax.remove_form", svc(), comp(h("remove n")));
 err("syntax.add_form", svc(), comp(h("add n into s")));
 err("syntax.bang_not", svc(), comp(h("if !true { }"))); // with a certain fix: 'not '
 err("syntax.bang_not", svc(), comp(h("if(!true) { }")));
+err("type.timeline_with_time", svc(TIME, HLINE), comp(`${h("if a == none { }")}\n  on T { }`, "  timer T\n  var a: H"));
 
 // ---- types: expressions
 const MAPV = "  var m: map int[0..3] -> { a: bool } max 2";
@@ -403,6 +404,17 @@ for (const [code, s, c] of E) {
     line(r2.result !== "error", `${code}: the fix ${JSON.stringify(edit.text)} applied, the program checks (${r2.result === "error" ? (r2.errors[0] as ErrJSON).message : r2.result})`);
     fixesApplied.push(`${code} (${JSON.stringify(edit.text)})`);
   }
+}
+// '!' as the operand of a comparison: 'not' would need parentheses there, so the fix is the text alone, no edit
+{
+  const r = check(svc(), comp(h("if true == !false { }")));
+  const e = (r.result === "error" ? r.errors[0] : undefined) as ErrJSON | undefined;
+  line(e?.code === "syntax.bang_not" && !!e.fix && e.fix.edit === undefined, `'== !x': syntax.bang_not with a fix text and no edit (${JSON.stringify(e?.fix)})`);
+}
+// a program outside engine E4, with --engine bdd (test/e4.ts)
+{
+  const r = check(svc("", "type Id = opaque", echo({ ping: "i: Id" })), comp("on cli?Ping(i) { send cli!Pong(1) }"), { engine: "bdd" });
+  expect("type.outside_e4", "check --engine bdd", (r.result === "error" ? r.errors[0] : { code: r.result }) as ErrJSON);
 }
 // the same errors from generate as from check
 {

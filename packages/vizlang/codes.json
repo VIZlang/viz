@@ -1817,6 +1817,12 @@
       ]
     },
     {
+      "code": "type.outside_e4",
+      "area": "type",
+      "rule": "spec.md#engine-e4-wide-integer-ranges-01",
+      "summary": "A program outside engine E4 (--engine bdd), which refuses it: check it without --engine."
+    },
+    {
       "code": "type.per_key_not_opaque",
       "area": "type",
       "rule": "spec.md#keys-conversations-and-instances-01",
@@ -2015,6 +2021,12 @@
       "values": [
         "timeline"
       ]
+    },
+    {
+      "code": "type.timeline_with_time",
+      "area": "type",
+      "rule": "spec.md#timelines-01",
+      "summary": "A timeline and time or a date clock in one program, not in 0.1 yet."
     },
     {
       "code": "type.timeout_message_fields",

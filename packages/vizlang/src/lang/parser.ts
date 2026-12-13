@@ -864,7 +864,10 @@ class Parser {
       // a space before 'not' when a word or number may touch it on the left (`if!x` -> `if not x`); one more space is harmless
       const prev = this.toks[this.p - 1];
       const before = prev && prev.kind !== "sym" && prev.loc.line === this.t.loc.line ? " " : "";
-      this.err("syntax.bang_not", `expected an expression, found '!': write 'not' to negate ('!' only appears in sends, as port!Msg)`, undefined, { fix: { text: "write 'not'", edit: { line: this.t.loc.line, column: this.t.loc.col, length: 1, text: `${before}not ` } } });
+      // 'not' starts an expression only (notE): as the operand of a comparison or arithmetic it needs parentheses,
+      // so there the fix is the text alone, without an exact edit
+      const operand = prev?.kind === "sym" && ["==", "!=", "<", "<=", ">", ">=", "+", "-", "*", "/", "%"].includes(prev.v);
+      this.err("syntax.bang_not", `expected an expression, found '!': write 'not' to negate ('!' only appears in sends, as port!Msg)`, undefined, { fix: { text: "write 'not'", ...(operand ? {} : { edit: { line: this.t.loc.line, column: this.t.loc.col, length: 1, text: `${before}not ` } }) } });
     }
     // contextual (F3): `exists x in c: e`, `all …`, `count …`, `sum x in c: e [where w]`
     if (this.t.kind === "id" && ["exists", "all", "count", "sum"].includes(this.t.v) && this.ahead(1).kind === "id" && this.ahead(2).v === "in" && this.ahead(3).kind === "id" && this.ahead(4).v === ":") {

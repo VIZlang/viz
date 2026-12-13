@@ -126,7 +126,7 @@ type Sink = (state: GState, fault: boolean, client: boolean, info: Info | undefi
 export function explore(service: RService, impl: ComponentImpl, opts: CheckOptions = {}): CheckResult {
   // F6b: timelines and time in one program are not in 0.1 yet (their zones would share the choices of the guards)
   if (impl.declaration().lines?.length && (service.time || impl.declaration().clocks?.length)) {
-    throw new LangError("type", "viz check: a timeline and time or a date clock in one program are not in 0.1 yet; check them in separate programs", { line: 1, col: 1 }, "component");
+    throw new LangError("type", "viz check: a timeline and time or a date clock in one program are not in 0.1 yet; check them in separate programs", { line: 1, col: 1 }, "component", { code: "type.timeline_with_time" });
   }
   const r = opts.engine === "bdd" ? exploreBdd(service, impl, opts) : search(service, impl, opts);
   // a proof holds for the fault budgets declared: the result says which (an additive key)

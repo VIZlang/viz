@@ -7,7 +7,7 @@
 import fs from "node:fs";
 import { DEFAULT_MAX_STATES } from "./check/explore.js";
 import { check, generate, runComponent } from "./check/oracle.js";
-import { renderText } from "./text.js";
+import { renderText, safe } from "./text.js";
 
 const USAGE = `Usage: viz check [--max-states N] [--timing] [--engine bdd] [--text] <service.viz> <component.viz>
        viz run [--trace FILE] [--seed S] [--steps N] [--text] <service.viz> <component.viz>
@@ -88,7 +88,7 @@ function read(p: string): string {
   } catch (e) {
     const message = `cannot read '${p}': ${(e as NodeJS.ErrnoException).code ?? (e as Error).message}`;
     emit({ result: "file_error", message, file: p, code: "file.unreadable" });
-    console.error(`viz: ${message}`);
+    console.error(`viz: ${safe(message)}`);
     throw new Exit(2);
   }
 }
@@ -96,7 +96,7 @@ function read(p: string): string {
 /** A usage error: its object on stdout (item 10), and the same text as before on stderr. */
 function usage(problem: string | undefined, code: "usage.unknown_option" | "usage.bad_value" | "usage.arguments" | "usage.unknown_command", values?: Record<string, unknown>): never {
   emit({ result: "usage_error", message: problem ?? "the command and its files are not as the usage says", code, ...(values ? { values } : {}) });
-  if (problem) console.error(`viz: ${problem}`);
+  if (problem) console.error(`viz: ${safe(problem)}`);
   console.error(USAGE);
   throw new Exit(2);
 }
@@ -165,14 +165,14 @@ function traceSteps(file: string): unknown[] {
   try { x = JSON.parse(text); } catch (e) {
     const message = `'${file}' is not JSON: ${(e as Error).message}`;
     emit({ result: "error", message, code: "trace.invalid" });
-    console.error(`viz: ${message}`);
+    console.error(`viz: ${safe(message)}`);
     throw new Exit(2);
   }
   const steps = Array.isArray(x) ? x : x && typeof x === "object" ? (x as { steps?: unknown }).steps : undefined;
   if (!Array.isArray(steps)) {
     const message = `'${file}' has no steps: give a result of viz check or viz run, or a list of steps`;
     emit({ result: "error", message, code: "trace.invalid" });
-    console.error(`viz: ${message}`);
+    console.error(`viz: ${safe(message)}`);
     throw new Exit(2);
   }
   return steps;
@@ -236,7 +236,7 @@ function main(cmd: string | undefined, args: string[]): number {
       try { fs.writeFileSync(out, r.code); } catch (e) {
         const message = `cannot write '${out}': ${(e as NodeJS.ErrnoException).code ?? (e as Error).message}`;
         emit({ result: "file_error", message, file: out, code: "file.unwritable" });
-        console.error(`viz: ${message}`);
+        console.error(`viz: ${safe(message)}`);
         throw new Exit(2);
       }
     }

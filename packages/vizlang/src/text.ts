@@ -6,7 +6,7 @@ type Obj = Record<string, unknown>;
 const list = (x: unknown): unknown[] => (Array.isArray(x) ? x : []);
 /** A value as text, with every control character escaped (as JSON writes it): a name or message from a program or
  *  a trace someone else wrote never reaches the terminal as a control sequence. The renderer adds the line breaks. */
-const safe = (t: string): string => t.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+export const safe = (t: string): string => t.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 const str = (x: unknown): string => safe(typeof x === "string" ? x : JSON.stringify(x) ?? String(x));
 /** appends lines one by one: a step can have more lines (external calls) than a call takes arguments */
 const append = (out: string[], lines: string[]): void => { for (const l of lines) out.push(l); };
@@ -42,6 +42,8 @@ export function renderText(r: Obj): string {
       if (list(r.properties).length) out.push(`  properties: ${list(r.properties).map(str).join(", ")}`);
       if (list(r.goals).length) out.push(`  goals reached: ${list(r.goals).map(str).join(", ")}`);
       for (const f of list(r.faults)) out.push(`  under the faults: ${str((f as Obj).text)}`);
+      // with a date clock, where the proof holds (up to the horizon)
+      if (r.range !== undefined) out.push(`  ${str(r.range)}`);
       break;
     case "violation":
       out.push(`violation: ${str(r.kind)}${r.property !== undefined ? ` of ${str(r.property)}` : ""}${coded(r)}`);
