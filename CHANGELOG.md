@@ -8,6 +8,24 @@ breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- **Structured output: a code for every error, limit, warning and stop (item 10, docs/design/item10-output.md).**
+  The keys are added after the existing ones; no key, text, verdict or exit code changes.
+  - Every syntax and type error has `code` (a stable dotted name such as `type.unknown_contract`), `rule` (the
+    section of docs/spec.md its rule is in) and, when its message has parts a program may need, `values`. An
+    error may have `fix`, with an exact `edit` only where the fix is certain (`&&`, `||` and `!` for now).
+  - A `runtime_error` has `code` and `values`, in viz check, viz run and the runtime (`Violation.code`); an
+    `inconclusive` result has `code` (`limit.*`); the warnings of a durable service have `warning_codes`; every
+    `stopped` result and trace error of viz run has `code`.
+  - The registry: docs/codes.md (276 codes) and `vizlang/codes.json`, shipped with the package. Codes are only
+    added; a test checks that none is removed and that every rule names a heading of the spec, and another
+    raises every code with a program (guards no program reaches have no code).
+  - The command line prints `version` as the last key of every object, a usage error as `"result": "usage_error"`
+    and an unreadable or unwritable file as `"result": "file_error"` on stdout (the text stays on stderr, exit
+    code 2), and has `--text`, the same result as text for people. `viz gen --json` prints the module in an
+    object.
+
 ### Fixed
 
 - `viz gen` writes every literal of the generated module with `<`, `>`, U+2028 and U+2029 as escapes, so the

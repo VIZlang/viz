@@ -10,6 +10,7 @@
 // search over this function, with values renamed (src/check/keyed.ts).
 //
 // States are plain JSON data, so a caller can clone, compare and print them.
+import { errorCode, type RuntimeCode } from "../codes/index.js";
 import { Dir, EvDir, EventRef, EventSet, Property, Term, amountsOf, eventText } from "../lang/ast.js";
 import { MapValue, RFault, RPort, RService, RType, Value, isFinal, isTimed, typeName } from "../lang/typecheck.js";
 import { ComponentImpl, HandlerClock, Int, NeedChoice, RuntimeErr, Send, TimeRef, TimerOp, Vars, iadd, imul, isub } from "../check/impl.js";
@@ -161,6 +162,9 @@ export type StepResult =
       /** for a runtime_error: the error's message, and where it happened ("line N"), if known */
       message?: string;
       where?: string;
+      /** for a runtime_error (item 10): its code and the values of its message */
+      code?: RuntimeCode;
+      values?: Record<string, unknown>;
     }
   /** the handler called an external predicate beyond the results given: call again with one more result */
   | { k: "need_external"; name: string; args: Value[] }
@@ -1250,7 +1254,7 @@ export class Semantics {
     } catch (e) {
       if (e instanceof NeedWatch || e instanceof NeedOrder || e instanceof NeedTest || e instanceof Disabled || e instanceof AnswerStop) throw e;
       if (e instanceof NeedChoice && need) return cut ? { k: "cut", name: need.name, args: need.args, calls } : { k: "need_external", name: need.name, args: need.args };
-      return { k: "violation", kind: "runtime_error", state: n, events, calls, message: (e as Error).message, ...(e instanceof RuntimeErr && e.where ? { where: e.where } : {}) };
+      return { k: "violation", kind: "runtime_error", state: n, events, calls, message: (e as Error).message, ...(e instanceof RuntimeErr && e.where ? { where: e.where } : {}), ...errorCode((e as { coded?: { code?: RuntimeCode; values?: Record<string, unknown> } }).coded) };
     }
     const done = clone(n);
     done.v = out.vars;

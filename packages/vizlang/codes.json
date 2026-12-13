@@ -1,0 +1,2306 @@
+{
+  "version": "0.1.0",
+  "codes": [
+    {
+      "code": "file.unreadable",
+      "area": "file",
+      "rule": "spec.md#checker-output",
+      "summary": "A file that cannot be read (its path is the key `file`)."
+    },
+    {
+      "code": "file.unwritable",
+      "area": "file",
+      "rule": "spec.md#generating-code-and-running-it",
+      "summary": "A file that cannot be written (its path is the key `file`)."
+    },
+    {
+      "code": "gen.generated",
+      "area": "gen",
+      "rule": "spec.md#generating-code-and-running-it",
+      "summary": "viz gen generated the module."
+    },
+    {
+      "code": "limit.date_stretches",
+      "area": "limit",
+      "rule": "spec.md#the-clock-of-dates",
+      "summary": "The stretches a run with dates may start in are more than the state budget."
+    },
+    {
+      "code": "limit.date_units",
+      "area": "limit",
+      "rule": "spec.md#dates-01",
+      "summary": "The units a message's date fields may take are more than the state budget."
+    },
+    {
+      "code": "limit.e4_resources",
+      "area": "limit",
+      "rule": "spec.md#engine-e4-wide-integer-ranges-01",
+      "summary": "Engine E4's integer sets grew beyond its bounds (BDD nodes, depth)."
+    },
+    {
+      "code": "limit.external_calls",
+      "area": "limit",
+      "rule": "spec.md#actions",
+      "summary": "A handler run needs more than 12 external results: the search cuts it (D6)."
+    },
+    {
+      "code": "limit.ordered_combinations",
+      "area": "limit",
+      "rule": "spec.md#ordered-values-01",
+      "summary": "The orders of a message's ordered fields against the values present are more than the state budget."
+    },
+    {
+      "code": "limit.state_budget",
+      "area": "limit",
+      "rule": "spec.md#search",
+      "summary": "The search found more states than its budget (--max-states)."
+    },
+    {
+      "code": "limit.timeline_zones",
+      "area": "limit",
+      "rule": "spec.md#timelines-01",
+      "summary": "A limit of the timeline zones of 0.1."
+    },
+    {
+      "code": "limit.trace_rebuild",
+      "area": "limit",
+      "rule": "spec.md#checker-output",
+      "summary": "A violation was found, and rebuilding its trace past a cut needs more runs than the state budget."
+    },
+    {
+      "code": "runtime.adapter_not_boolean",
+      "area": "runtime",
+      "rule": "spec.md#generating-code-and-running-it",
+      "summary": "An external predicate's implementation returned something other than a boolean.",
+      "values": [
+        "external"
+      ]
+    },
+    {
+      "code": "runtime.beyond_exact",
+      "area": "runtime",
+      "rule": "spec.md#arithmetic-01",
+      "summary": "An argument of a function beyond the exact integers."
+    },
+    {
+      "code": "runtime.capacity_exceeded",
+      "area": "runtime",
+      "rule": "spec.md#maps-sets-and-loops-01",
+      "summary": "An insertion into a full map or set.",
+      "values": [
+        "collection",
+        "max"
+      ]
+    },
+    {
+      "code": "runtime.date_none",
+      "area": "runtime",
+      "rule": "spec.md#dates-01",
+      "summary": "An operation on a date that is none."
+    },
+    {
+      "code": "runtime.date_out_of_range",
+      "area": "runtime",
+      "rule": "spec.md#dates-01",
+      "summary": "A date outside the range of its type."
+    },
+    {
+      "code": "runtime.division_by_zero",
+      "area": "runtime",
+      "rule": "spec.md#arithmetic-01",
+      "summary": "A division or a remainder by zero."
+    },
+    {
+      "code": "runtime.impure_answer",
+      "area": "runtime",
+      "rule": "spec.md#generating-code-and-running-it",
+      "summary": "A pure external answered two ways for the same arguments (checkPure).",
+      "values": [
+        "external"
+      ]
+    },
+    {
+      "code": "runtime.instant_none",
+      "area": "runtime",
+      "rule": "spec.md#time-01",
+      "summary": "An instant that is none, where an instant is needed."
+    },
+    {
+      "code": "runtime.key_none",
+      "area": "runtime",
+      "rule": "spec.md#maps-sets-and-loops-01",
+      "summary": "The key of a map or the element of a set is none.",
+      "values": [
+        "collection"
+      ]
+    },
+    {
+      "code": "runtime.missing_entry",
+      "area": "runtime",
+      "rule": "spec.md#maps-sets-and-loops-01",
+      "summary": "A field of a map entry read or changed for a key the map has no entry for.",
+      "values": [
+        "collection",
+        "key"
+      ]
+    },
+    {
+      "code": "runtime.months_out_of_range",
+      "area": "runtime",
+      "rule": "spec.md#dates-01",
+      "summary": "add_months gives a date beyond the years 0001 to 9999."
+    },
+    {
+      "code": "runtime.no_adapter",
+      "area": "runtime",
+      "rule": "spec.md#generating-code-and-running-it",
+      "summary": "The runtime has no implementation of an external predicate the handler calls.",
+      "values": [
+        "external"
+      ]
+    },
+    {
+      "code": "runtime.none_sent",
+      "area": "runtime",
+      "rule": "spec.md#values",
+      "summary": "A value that is none (an opaque, ordered or date value without a value) sent in a message."
+    },
+    {
+      "code": "runtime.not_opaque",
+      "area": "runtime",
+      "rule": "spec.md#values",
+      "summary": "A value that should be an opaque value received in a message is not."
+    },
+    {
+      "code": "runtime.ordered_none",
+      "area": "runtime",
+      "rule": "spec.md#ordered-values-01",
+      "summary": "An operation on an ordered value that is none."
+    },
+    {
+      "code": "runtime.out_of_range",
+      "area": "runtime",
+      "rule": "spec.md#values",
+      "summary": "An integer assigned, stored or sent outside the range of its type."
+    },
+    {
+      "code": "runtime.timeline_none",
+      "area": "runtime",
+      "rule": "spec.md#timelines-01",
+      "summary": "A timeline value that is none, compared."
+    },
+    {
+      "code": "stop.end_of_trace",
+      "area": "stop",
+      "rule": "spec.md#running-a-component",
+      "summary": "The trace has no more steps."
+    },
+    {
+      "code": "stop.external_needed",
+      "area": "stop",
+      "rule": "spec.md#running-a-component",
+      "summary": "A handler calls an external predicate whose result the trace does not give."
+    },
+    {
+      "code": "stop.no_action",
+      "area": "stop",
+      "rule": "spec.md#running-a-component",
+      "summary": "No action is enabled."
+    },
+    {
+      "code": "stop.step_limit",
+      "area": "stop",
+      "rule": "spec.md#running-a-component",
+      "summary": "The run made the number of steps of --steps."
+    },
+    {
+      "code": "syntax.add_form",
+      "area": "syntax",
+      "rule": "spec.md#maps-sets-and-loops-01",
+      "summary": "An 'add' without 'to' and a set."
+    },
+    {
+      "code": "syntax.always_product",
+      "area": "syntax",
+      "rule": "spec.md#properties",
+      "summary": "A term of 'always' multiplied by something other than a constant."
+    },
+    {
+      "code": "syntax.always_term",
+      "area": "syntax",
+      "rule": "spec.md#properties",
+      "summary": "A term of 'always' that is not an integer, count, sum, first or last.",
+      "values": [
+        "found"
+      ]
+    },
+    {
+      "code": "syntax.bang_not",
+      "area": "syntax",
+      "rule": "spec.md#component",
+      "summary": "'!' used to negate: the language writes 'not'."
+    },
+    {
+      "code": "syntax.bare_enum",
+      "area": "syntax",
+      "rule": "spec.md#types-only-three-forms-of-data",
+      "summary": "An enum written alone instead of as a type declaration."
+    },
+    {
+      "code": "syntax.broker_needs_ports",
+      "area": "syntax",
+      "rule": "spec.md#brokers-01",
+      "summary": "A broker clause that does not name its ports."
+    },
+    {
+      "code": "syntax.date_form",
+      "area": "syntax",
+      "rule": "spec.md#dates-01",
+      "summary": "A date literal is not written @YYYY-MM-DD or @YYYY-MM-DDTHH:MM."
+    },
+    {
+      "code": "syntax.date_needs_zone",
+      "area": "syntax",
+      "rule": "spec.md#dates-01",
+      "summary": "A date type without its offset from UTC."
+    },
+    {
+      "code": "syntax.date_type_form",
+      "area": "syntax",
+      "rule": "spec.md#dates-01",
+      "summary": "A date type not written 'date UNIT in FIRST .. LAST zone OFFSET'."
+    },
+    {
+      "code": "syntax.duplicate_clause",
+      "area": "syntax",
+      "rule": "spec.md",
+      "summary": "A clause that may appear once, written twice.",
+      "values": [
+        "clause"
+      ]
+    },
+    {
+      "code": "syntax.duration_too_large",
+      "area": "syntax",
+      "rule": "spec.md#time-01",
+      "summary": "A duration is above the largest, 2^47 ms.",
+      "values": [
+        "text"
+      ]
+    },
+    {
+      "code": "syntax.empty_range",
+      "area": "syntax",
+      "rule": "spec.md#types-only-three-forms-of-data",
+      "summary": "A range whose upper bound is below its lower bound.",
+      "values": [
+        "lo",
+        "hi"
+      ]
+    },
+    {
+      "code": "syntax.empty_window",
+      "area": "syntax",
+      "rule": "spec.md#time-01",
+      "summary": "A window whose upper bound is below its lower bound."
+    },
+    {
+      "code": "syntax.expected_after_body",
+      "area": "syntax",
+      "rule": "spec.md#properties",
+      "summary": "The parser expected 'never', 'until', 'respond' or 'for' after 'after …'.",
+      "values": [
+        "found"
+      ]
+    },
+    {
+      "code": "syntax.expected_comparison",
+      "area": "syntax",
+      "rule": "spec.md#properties",
+      "summary": "The parser expected a comparison after the first term of 'always'.",
+      "values": [
+        "found"
+      ]
+    },
+    {
+      "code": "syntax.expected_component_item",
+      "area": "syntax",
+      "rule": "spec.md#component",
+      "summary": "The parser expected 'var', 'timer' or 'on'.",
+      "values": [
+        "found"
+      ]
+    },
+    {
+      "code": "syntax.expected_contract_item",
+      "area": "syntax",
+      "rule": "spec.md#contract-messages-queue-and-protocol",
+      "summary": "The parser expected 'message', 'queue', 'protocol' or 'idempotent'.",
+      "values": [
+        "found"
+      ]
+    },
+    {
+      "code": "syntax.expected_date",
+      "area": "syntax",
+      "rule": "spec.md#dates-01",
+      "summary": "The parser expected a date literal such as @2026-01-01.",
+      "values": [
+        "found"
+      ]
+    },
+    {
+      "code": "syntax.expected_declaration",
+      "area": "syntax",
+      "rule": "spec.md",
+      "summary": "The parser expected 'type', 'contract', 'service' or 'component'.",
+      "values": [
+        "found"
+      ]
+    },
+    {
+      "code": "syntax.expected_direction",
+      "area": "syntax",
+      "rule": "spec.md#contract-messages-queue-and-protocol",
+      "summary": "The parser expected '?' or '!'."
+    },
+    {
+      "code": "syntax.expected_duration",
+      "area": "syntax",
+      "rule": "spec.md#time-01",
+      "summary": "The parser expected a duration, an integer and a unit with no space (250ms, 5s).",
+      "values": [
+        "found"
+      ]
+    },
+    {
+      "code": "syntax.expected_fault",
+      "area": "syntax",
+      "rule": "spec.md#faults",
+      "summary": "The parser expected a fault: 'loss', 'dup', 'reorder', 'redeliver' or 'dead_letter'.",
+      "values": [
+        "found"
+      ]
+    },
+    {
+      "code": "syntax.expected_in",
+      "area": "syntax",
+      "rule": "spec.md#maps-sets-and-loops-01",
+      "summary": "A 'for' without 'in'."
+    },
+    {
+      "code": "syntax.expected_integer",
+      "area": "syntax",
+      "rule": "spec.md",
+      "summary": "The parser expected an integer literal.",
+      "values": [
+        "found"
+      ]
+    },
+    {
+      "code": "syntax.expected_name",
+      "area": "syntax",
+      "rule": "spec.md",
+      "summary": "The parser expected a name that is not a keyword.",
+      "values": [
+        "found"
+      ]
+    },
+    {
+      "code": "syntax.expected_outcome",
+      "area": "syntax",
+      "rule": "spec.md#properties",
+      "summary": "The parser expected 'is true' or 'is false' after the call of an external in a property.",
+      "values": [
+        "found"
+      ]
+    },
+    {
+      "code": "syntax.expected_scope_body",
+      "area": "syntax",
+      "rule": "spec.md#properties",
+      "summary": "The parser expected 'never' or 'at_most' after the scope of a property.",
+      "values": [
+        "found"
+      ]
+    },
+    {
+      "code": "syntax.expected_service_item",
+      "area": "syntax",
+      "rule": "spec.md#service-ports-externals-properties-goals-and-faults",
+      "summary": "The parser expected an item of a service.",
+      "values": [
+        "found"
+      ]
+    },
+    {
+      "code": "syntax.expected_time_lag",
+      "area": "syntax",
+      "rule": "spec.md#time-01",
+      "summary": "A 'time' block without 'timer lag' and a duration.",
+      "values": [
+        "found"
+      ]
+    },
+    {
+      "code": "syntax.expected_timer_start",
+      "area": "syntax",
+      "rule": "spec.md#instants-and-timers-in-entries",
+      "summary": "The start of the timer of an entry without 'after D' or 'at E'."
+    },
+    {
+      "code": "syntax.expected_token",
+      "area": "syntax",
+      "rule": "spec.md",
+      "summary": "The parser expected a given word or symbol here.",
+      "values": [
+        "expected",
+        "found"
+      ]
+    },
+    {
+      "code": "syntax.first_needs_each",
+      "area": "syntax",
+      "rule": "spec.md#properties",
+      "summary": "'first' without 'precedes each'."
+    },
+    {
+      "code": "syntax.int_needs_range",
+      "area": "syntax",
+      "rule": "spec.md#types-only-three-forms-of-data",
+      "summary": "An int type without its range int[min..max]."
+    },
+    {
+      "code": "syntax.integer_too_large",
+      "area": "syntax",
+      "rule": "spec.md#arithmetic-01",
+      "summary": "An integer literal is beyond 2^53 - 1, the largest exact integer.",
+      "values": [
+        "text"
+      ]
+    },
+    {
+      "code": "syntax.invalid_date",
+      "area": "syntax",
+      "rule": "spec.md#dates-01",
+      "summary": "A date literal names a day or a time that does not exist."
+    },
+    {
+      "code": "syntax.map_needs_max",
+      "area": "syntax",
+      "rule": "spec.md#maps-sets-and-loops-01",
+      "summary": "A map type without its capacity 'max N'."
+    },
+    {
+      "code": "syntax.max_below_one",
+      "area": "syntax",
+      "rule": "spec.md",
+      "summary": "A 'max' below 1."
+    },
+    {
+      "code": "syntax.missing_initial",
+      "area": "syntax",
+      "rule": "spec.md#contract-messages-queue-and-protocol",
+      "summary": "A protocol without 'initial'.",
+      "values": [
+        "contract"
+      ]
+    },
+    {
+      "code": "syntax.no_functions",
+      "area": "syntax",
+      "rule": "spec.md#component",
+      "summary": "A function declaration: the language has none."
+    },
+    {
+      "code": "syntax.offset_form",
+      "area": "syntax",
+      "rule": "spec.md#dates-01",
+      "summary": "An offset from UTC not written +HH:MM or -HH:MM."
+    },
+    {
+      "code": "syntax.offset_out_of_range",
+      "area": "syntax",
+      "rule": "spec.md#dates-01",
+      "summary": "An offset that is not an offset from UTC (hours above 14 or minutes above 59)."
+    },
+    {
+      "code": "syntax.queue_below_one",
+      "area": "syntax",
+      "rule": "spec.md#contract-messages-queue-and-protocol",
+      "summary": "A 'queue' below 1."
+    },
+    {
+      "code": "syntax.remove_form",
+      "area": "syntax",
+      "rule": "spec.md#maps-sets-and-loops-01",
+      "summary": "A 'remove' written neither 'remove m[k]' nor 'remove e from s'."
+    },
+    {
+      "code": "syntax.set_needs_max",
+      "area": "syntax",
+      "rule": "spec.md#maps-sets-and-loops-01",
+      "summary": "A set type without its capacity 'max N'."
+    },
+    {
+      "code": "syntax.timeline_budget_form",
+      "area": "syntax",
+      "rule": "spec.md#timelines-01",
+      "summary": "A budget of moves back not written 'back R max N'."
+    },
+    {
+      "code": "syntax.timeline_budget_zero",
+      "area": "syntax",
+      "rule": "spec.md#timelines-01",
+      "summary": "A budget of moves back with R or N below 1.",
+      "values": [
+        "R",
+        "N"
+      ]
+    },
+    {
+      "code": "syntax.unexpected_character",
+      "area": "syntax",
+      "rule": "spec.md",
+      "summary": "A character that the language does not use.",
+      "values": [
+        "character"
+      ]
+    },
+    {
+      "code": "trace.decimals",
+      "area": "trace",
+      "rule": "spec.md#time-01",
+      "summary": "An instant of the trace has more decimals of ms than are exact."
+    },
+    {
+      "code": "trace.invalid",
+      "area": "trace",
+      "rule": "spec.md#running-a-component",
+      "summary": "A step of the trace cannot happen (an action not enabled, a value outside its type, more results than calls)."
+    },
+    {
+      "code": "trace.start",
+      "area": "trace",
+      "rule": "spec.md#the-clock-of-dates",
+      "summary": "The start of the run is not an instant the clock can take."
+    },
+    {
+      "code": "type.add_months_needs_integer",
+      "area": "type",
+      "rule": "spec.md#dates-01",
+      "summary": "'add_months' with a number of months that is not an integer.",
+      "values": [
+        "found"
+      ]
+    },
+    {
+      "code": "type.add_to_map",
+      "area": "type",
+      "rule": "spec.md#maps-sets-and-loops-01",
+      "summary": "'add' on a map instead of a set.",
+      "values": [
+        "map"
+      ]
+    },
+    {
+      "code": "type.alternatives_bind_differ",
+      "area": "type",
+      "rule": "spec.md#properties",
+      "summary": "The alternatives of '… or …' bind different names."
+    },
+    {
+      "code": "type.amount_needs_bound",
+      "area": "type",
+      "rule": "spec.md#properties",
+      "summary": "A 'count' or 'sum' in 'always' without 'bound N'.",
+      "values": [
+        "op"
+      ]
+    },
+    {
+      "code": "type.amount_needs_integer",
+      "area": "type",
+      "rule": "spec.md#properties",
+      "summary": "An amount of 'always' over a field that is not an integer.",
+      "values": [
+        "op",
+        "name",
+        "type"
+      ]
+    },
+    {
+      "code": "type.amount_needs_value",
+      "area": "type",
+      "rule": "spec.md#properties",
+      "summary": "An amount of 'always' other than 'count' without the value of a field.",
+      "values": [
+        "op"
+      ]
+    },
+    {
+      "code": "type.amount_value_not_bound",
+      "area": "type",
+      "rule": "spec.md#properties",
+      "summary": "The value of an amount that an event of it does not bind.",
+      "values": [
+        "name"
+      ]
+    },
+    {
+      "code": "type.arith_argument_count",
+      "area": "type",
+      "rule": "spec.md#arithmetic-01",
+      "summary": "'min', 'max', 'abs' or 'round_div' called with the wrong number of arguments.",
+      "values": [
+        "function",
+        "expected"
+      ]
+    },
+    {
+      "code": "type.arith_needs_integers",
+      "area": "type",
+      "rule": "spec.md#arithmetic-01",
+      "summary": "'min', 'max', 'abs' or 'round_div' given a value that is not an integer.",
+      "values": [
+        "function",
+        "found"
+      ]
+    },
+    {
+      "code": "type.assign_collection",
+      "area": "type",
+      "rule": "spec.md#maps-sets-and-loops-01",
+      "summary": "A whole map or set assigned with '='.",
+      "values": [
+        "variable"
+      ]
+    },
+    {
+      "code": "type.assign_fixed",
+      "area": "type",
+      "rule": "spec.md#keys-conversations-and-instances-01",
+      "summary": "An assignment to the instance key, a conversation's key, an entry's key or a loop variable.",
+      "values": [
+        "name"
+      ]
+    },
+    {
+      "code": "type.assign_parameter",
+      "area": "type",
+      "rule": "spec.md#component",
+      "summary": "An assignment to a handler parameter.",
+      "values": [
+        "name"
+      ]
+    },
+    {
+      "code": "type.at_most_zero_within",
+      "area": "type",
+      "rule": "spec.md#properties",
+      "summary": "'at_most 0 … within', which is 'never'."
+    },
+    {
+      "code": "type.bind_instant",
+      "area": "type",
+      "rule": "spec.md#time-01",
+      "summary": "A property that binds a field that is an instant.",
+      "values": [
+        "field",
+        "message"
+      ]
+    },
+    {
+      "code": "type.bind_timeline",
+      "area": "type",
+      "rule": "spec.md#timelines-01",
+      "summary": "A property that binds a field that is a timeline value.",
+      "values": [
+        "field",
+        "message"
+      ]
+    },
+    {
+      "code": "type.bind_types_differ",
+      "area": "type",
+      "rule": "spec.md#properties",
+      "summary": "One name bound to fields or values of different types.",
+      "values": [
+        "name"
+      ]
+    },
+    {
+      "code": "type.binding_not_allowed",
+      "area": "type",
+      "rule": "spec.md#properties",
+      "summary": "Values bound between events in a property that does not take bindings."
+    },
+    {
+      "code": "type.broker_port_needs_key",
+      "area": "type",
+      "rule": "spec.md#brokers-01",
+      "summary": "A broker freedom on a port whose contract declares no 'key k: K'.",
+      "values": [
+        "port",
+        "contract"
+      ]
+    },
+    {
+      "code": "type.broker_port_needs_message",
+      "area": "type",
+      "rule": "spec.md#brokers-01",
+      "summary": "A broker freedom on a port whose contract lacks a message the component sends ('Ack' or 'Nack').",
+      "values": [
+        "port",
+        "contract",
+        "message"
+      ]
+    },
+    {
+      "code": "type.broker_port_not_provided",
+      "area": "type",
+      "rule": "spec.md#brokers-01",
+      "summary": "A broker freedom on a port that the component does not provide.",
+      "values": [
+        "port"
+      ]
+    },
+    {
+      "code": "type.calendar_argument_count",
+      "area": "type",
+      "rule": "spec.md#dates-01",
+      "summary": "A calendar function called with the wrong number of arguments.",
+      "values": [
+        "function"
+      ]
+    },
+    {
+      "code": "type.calendar_needs_date",
+      "area": "type",
+      "rule": "spec.md#dates-01",
+      "summary": "A calendar function called on a value that is not a date of a type.",
+      "values": [
+        "function"
+      ]
+    },
+    {
+      "code": "type.calendar_unit",
+      "area": "type",
+      "rule": "spec.md#dates-01",
+      "summary": "A calendar function on a date type whose unit does not divide a day.",
+      "values": [
+        "function",
+        "type"
+      ]
+    },
+    {
+      "code": "type.cannot_assign",
+      "area": "type",
+      "rule": "spec.md#component",
+      "summary": "An assignment of a value of the wrong type to a variable.",
+      "values": [
+        "found",
+        "variable",
+        "type"
+      ]
+    },
+    {
+      "code": "type.cannot_assign_field",
+      "area": "type",
+      "rule": "spec.md#maps-sets-and-loops-01",
+      "summary": "An assignment of a value of the wrong type to a field of a map entry.",
+      "values": [
+        "found",
+        "map",
+        "field",
+        "type"
+      ]
+    },
+    {
+      "code": "type.cannot_compare",
+      "area": "type",
+      "rule": "spec.md#component",
+      "summary": "A comparison of two values whose types cannot be compared.",
+      "values": [
+        "left",
+        "right"
+      ]
+    },
+    {
+      "code": "type.collection_as_value",
+      "area": "type",
+      "rule": "spec.md#maps-sets-and-loops-01",
+      "summary": "A map or set read as a value.",
+      "values": [
+        "variable"
+      ]
+    },
+    {
+      "code": "type.collection_initial_value",
+      "area": "type",
+      "rule": "spec.md#maps-sets-and-loops-01",
+      "summary": "A map or set variable given an initial value.",
+      "values": [
+        "variable"
+      ]
+    },
+    {
+      "code": "type.collection_key_mismatch",
+      "area": "type",
+      "rule": "spec.md#maps-sets-and-loops-01",
+      "summary": "A key or element of the wrong type for the map or set.",
+      "values": [
+        "variable",
+        "type",
+        "found"
+      ]
+    },
+    {
+      "code": "type.collection_key_type",
+      "area": "type",
+      "rule": "spec.md#maps-sets-and-loops-01",
+      "summary": "The key of a map or set that is not an opaque, enum, int or ordered type.",
+      "values": [
+        "type"
+      ]
+    },
+    {
+      "code": "type.collection_not_variable",
+      "area": "type",
+      "rule": "spec.md#maps-sets-and-loops-01",
+      "summary": "A map or set type used outside a component variable.",
+      "values": [
+        "kind"
+      ]
+    },
+    {
+      "code": "type.component_count",
+      "area": "type",
+      "rule": "spec.md#component",
+      "summary": "The component file does not declare exactly one component.",
+      "values": [
+        "found"
+      ]
+    },
+    {
+      "code": "type.component_file_declaration",
+      "area": "type",
+      "rule": "spec.md#component",
+      "summary": "A declaration in the component file other than 'type' and 'component'.",
+      "values": [
+        "kind",
+        "name"
+      ]
+    },
+    {
+      "code": "type.condition_not_bool",
+      "area": "type",
+      "rule": "spec.md#component",
+      "summary": "A condition ('if', 'where' or an aggregate's) that is not bool.",
+      "values": [
+        "found"
+      ]
+    },
+    {
+      "code": "type.contract_has_no_key",
+      "area": "type",
+      "rule": "spec.md#keys-conversations-and-instances-01",
+      "summary": "A key written on a port whose contract declares no key.",
+      "values": [
+        "port",
+        "contract"
+      ]
+    },
+    {
+      "code": "type.count_takes_no_value",
+      "area": "type",
+      "rule": "spec.md#properties",
+      "summary": "'count' in 'always' given a value."
+    },
+    {
+      "code": "type.date_comes_first",
+      "area": "type",
+      "rule": "spec.md#dates-01",
+      "summary": "A number or duration added to a date with the date on the right.",
+      "values": [
+        "op"
+      ]
+    },
+    {
+      "code": "type.date_first_not_midnight",
+      "area": "type",
+      "rule": "spec.md#dates-01",
+      "summary": "A date type with units of whole days whose first unit does not start at midnight."
+    },
+    {
+      "code": "type.date_first_not_on_boundary",
+      "area": "type",
+      "rule": "spec.md#dates-01",
+      "summary": "A date type whose first unit is not on a unit boundary of its day."
+    },
+    {
+      "code": "type.date_literal_needs_date",
+      "area": "type",
+      "rule": "spec.md#dates-01",
+      "summary": "A date literal that meets no date to take its type from."
+    },
+    {
+      "code": "type.date_none_equality_only",
+      "area": "type",
+      "rule": "spec.md#dates-01",
+      "summary": "A date compared with none by an operator other than == and !=."
+    },
+    {
+      "code": "type.date_not_on_boundary",
+      "area": "type",
+      "rule": "spec.md#dates-01",
+      "summary": "A date literal that is not on a unit boundary of the date type it meets.",
+      "values": [
+        "date",
+        "type"
+      ]
+    },
+    {
+      "code": "type.date_offset_type",
+      "area": "type",
+      "rule": "spec.md#dates-01",
+      "summary": "A value added to or subtracted from a date that is neither a number of units nor a duration.",
+      "values": [
+        "op",
+        "found"
+      ]
+    },
+    {
+      "code": "type.date_operator",
+      "area": "type",
+      "rule": "spec.md#dates-01",
+      "summary": "An operator that dates do not take.",
+      "values": [
+        "op"
+      ]
+    },
+    {
+      "code": "type.date_out_of_range",
+      "area": "type",
+      "rule": "spec.md#dates-01",
+      "summary": "A date literal stored, sent or passed outside the range of its date type.",
+      "values": [
+        "date",
+        "type"
+      ]
+    },
+    {
+      "code": "type.date_range_not_whole_units",
+      "area": "type",
+      "rule": "spec.md#dates-01",
+      "summary": "A date type whose last unit is not a whole number of units after its first."
+    },
+    {
+      "code": "type.date_ranges_disjoint",
+      "area": "type",
+      "rule": "spec.md#the-clock-of-dates",
+      "summary": "Date types whose clocks the component reads with ranges that do not overlap."
+    },
+    {
+      "code": "type.date_types_differ",
+      "area": "type",
+      "rule": "spec.md#dates-01",
+      "summary": "A subtraction of dates of two different date types.",
+      "values": [
+        "left",
+        "right"
+      ]
+    },
+    {
+      "code": "type.dead_letter_below_one",
+      "area": "type",
+      "rule": "spec.md#brokers-01",
+      "summary": "'dead_letter N' with N below 1.",
+      "values": [
+        "n"
+      ]
+    },
+    {
+      "code": "type.dead_letter_event_needs_fault",
+      "area": "type",
+      "rule": "spec.md#brokers-01",
+      "summary": "A '~DeadLetter' event on a port without 'dead_letter N' in the faults.",
+      "values": [
+        "port"
+      ]
+    },
+    {
+      "code": "type.dedup_on_requires",
+      "area": "type",
+      "rule": "spec.md#keys-conversations-and-instances-01",
+      "summary": "'dedup' on a 'requires' port.",
+      "values": [
+        "port"
+      ]
+    },
+    {
+      "code": "type.duplicate_bind",
+      "area": "type",
+      "rule": "spec.md#properties",
+      "summary": "A name bound twice in one event.",
+      "values": [
+        "name"
+      ]
+    },
+    {
+      "code": "type.duplicate_broker_fault",
+      "area": "type",
+      "rule": "spec.md#brokers-01",
+      "summary": "'redeliver' or 'dead_letter' written twice on one port.",
+      "values": [
+        "port"
+      ]
+    },
+    {
+      "code": "type.duplicate_contract",
+      "area": "type",
+      "rule": "spec.md#contract-messages-queue-and-protocol",
+      "summary": "A contract declared twice.",
+      "values": [
+        "contract"
+      ]
+    },
+    {
+      "code": "type.duplicate_duration",
+      "area": "type",
+      "rule": "spec.md#time-01",
+      "summary": "A duration repeated in a duration type."
+    },
+    {
+      "code": "type.duplicate_enum_value",
+      "area": "type",
+      "rule": "spec.md#types-only-three-forms-of-data",
+      "summary": "A value repeated in one enum.",
+      "values": [
+        "value"
+      ]
+    },
+    {
+      "code": "type.duplicate_external",
+      "area": "type",
+      "rule": "spec.md#service-ports-externals-properties-goals-and-faults",
+      "summary": "An external declared twice.",
+      "values": [
+        "external"
+      ]
+    },
+    {
+      "code": "type.duplicate_fault_budget",
+      "area": "type",
+      "rule": "spec.md#faults",
+      "summary": "A port with two budgets of the same fault.",
+      "values": [
+        "port"
+      ]
+    },
+    {
+      "code": "type.duplicate_fault_port",
+      "area": "type",
+      "rule": "spec.md#faults",
+      "summary": "A port named twice in one fault.",
+      "values": [
+        "port"
+      ]
+    },
+    {
+      "code": "type.duplicate_field",
+      "area": "type",
+      "rule": "spec.md#contract-messages-queue-and-protocol",
+      "summary": "A field repeated in one message or map entry type.",
+      "values": [
+        "field"
+      ]
+    },
+    {
+      "code": "type.duplicate_handler",
+      "area": "type",
+      "rule": "spec.md#component",
+      "summary": "A handler declared twice."
+    },
+    {
+      "code": "type.duplicate_idempotent",
+      "area": "type",
+      "rule": "spec.md#contract-messages-queue-and-protocol",
+      "summary": "A message repeated in 'idempotent'.",
+      "values": [
+        "message"
+      ]
+    },
+    {
+      "code": "type.duplicate_message",
+      "area": "type",
+      "rule": "spec.md#contract-messages-queue-and-protocol",
+      "summary": "A message declared twice in one contract.",
+      "values": [
+        "message",
+        "contract"
+      ]
+    },
+    {
+      "code": "type.duplicate_name",
+      "area": "type",
+      "rule": "spec.md#component",
+      "summary": "A timer whose name is already declared.",
+      "values": [
+        "name"
+      ]
+    },
+    {
+      "code": "type.duplicate_port",
+      "area": "type",
+      "rule": "spec.md#service-ports-externals-properties-goals-and-faults",
+      "summary": "A port declared twice.",
+      "values": [
+        "port"
+      ]
+    },
+    {
+      "code": "type.duplicate_property",
+      "area": "type",
+      "rule": "spec.md#properties",
+      "summary": "A property declared twice.",
+      "values": [
+        "property"
+      ]
+    },
+    {
+      "code": "type.duplicate_timeout",
+      "area": "type",
+      "rule": "spec.md#time-01",
+      "summary": "A state with two timeouts for the same message.",
+      "values": [
+        "state"
+      ]
+    },
+    {
+      "code": "type.duplicate_transition",
+      "area": "type",
+      "rule": "spec.md#contract-messages-queue-and-protocol",
+      "summary": "A state with two transitions for the same message.",
+      "values": [
+        "state"
+      ]
+    },
+    {
+      "code": "type.duplicate_type",
+      "area": "type",
+      "rule": "spec.md#types-only-three-forms-of-data",
+      "summary": "A type declared twice with different definitions.",
+      "values": [
+        "type"
+      ]
+    },
+    {
+      "code": "type.duplicate_variable",
+      "area": "type",
+      "rule": "spec.md#component",
+      "summary": "A variable declared twice.",
+      "values": [
+        "variable"
+      ]
+    },
+    {
+      "code": "type.duration_equality_only",
+      "area": "type",
+      "rule": "spec.md#time-01",
+      "summary": "Durations compared by an operator other than == and !=."
+    },
+    {
+      "code": "type.duration_needs_instant",
+      "area": "type",
+      "rule": "spec.md#time-01",
+      "summary": "A duration added to something other than an instant."
+    },
+    {
+      "code": "type.duration_not_whole_units",
+      "area": "type",
+      "rule": "spec.md#dates-01",
+      "summary": "A duration added to a date that is not a whole number of the date's units.",
+      "values": [
+        "duration",
+        "type"
+      ]
+    },
+    {
+      "code": "type.empty_date_range",
+      "area": "type",
+      "rule": "spec.md#dates-01",
+      "summary": "A date type whose last unit is before its first."
+    },
+    {
+      "code": "type.entry_field_type",
+      "area": "type",
+      "rule": "spec.md#maps-sets-and-loops-01",
+      "summary": "A field of a map entry given a value of the wrong type.",
+      "values": [
+        "field",
+        "map",
+        "type",
+        "found"
+      ]
+    },
+    {
+      "code": "type.entry_missing_fields",
+      "area": "type",
+      "rule": "spec.md#maps-sets-and-loops-01",
+      "summary": "A map entry written without every field.",
+      "values": [
+        "map"
+      ]
+    },
+    {
+      "code": "type.entry_timer_as_value",
+      "area": "type",
+      "rule": "spec.md#instants-and-timers-in-entries",
+      "summary": "An entry timer read as a value.",
+      "values": [
+        "map",
+        "field"
+      ]
+    },
+    {
+      "code": "type.entry_timer_at_date",
+      "area": "type",
+      "rule": "spec.md#instants-and-timers-in-entries",
+      "summary": "An entry timer started at a date."
+    },
+    {
+      "code": "type.entry_timer_without_handler",
+      "area": "type",
+      "rule": "spec.md#instants-and-timers-in-entries",
+      "summary": "An entry timer that has no handler.",
+      "values": [
+        "map",
+        "timer"
+      ]
+    },
+    {
+      "code": "type.enum_value_not_unique",
+      "area": "type",
+      "rule": "spec.md#types-only-three-forms-of-data",
+      "summary": "An enum value that already belongs to another enum of the file.",
+      "values": [
+        "value"
+      ]
+    },
+    {
+      "code": "type.event_bind_count",
+      "area": "type",
+      "rule": "spec.md#properties",
+      "summary": "An event that binds more names than the message has fields.",
+      "values": [
+        "message",
+        "expected",
+        "found"
+      ]
+    },
+    {
+      "code": "type.event_direction",
+      "area": "type",
+      "rule": "spec.md#properties",
+      "summary": "An event written with the direction opposite to the component's.",
+      "values": [
+        "port",
+        "message"
+      ]
+    },
+    {
+      "code": "type.external_argument_count",
+      "area": "type",
+      "rule": "spec.md#service-ports-externals-properties-goals-and-faults",
+      "summary": "A call of an external with the wrong number of arguments.",
+      "values": [
+        "external",
+        "expected",
+        "found"
+      ]
+    },
+    {
+      "code": "type.external_argument_type",
+      "area": "type",
+      "rule": "spec.md#service-ports-externals-properties-goals-and-faults",
+      "summary": "A call of an external with an argument of the wrong type.",
+      "values": [
+        "external",
+        "index",
+        "type",
+        "found"
+      ]
+    },
+    {
+      "code": "type.external_instant_param",
+      "area": "type",
+      "rule": "spec.md#time-01",
+      "summary": "An external with a parameter that is an instant.",
+      "values": [
+        "external"
+      ]
+    },
+    {
+      "code": "type.external_not_called",
+      "area": "type",
+      "rule": "spec.md#component",
+      "summary": "An external used without parentheses.",
+      "values": [
+        "external"
+      ]
+    },
+    {
+      "code": "type.external_timeline_param",
+      "area": "type",
+      "rule": "spec.md#timelines-01",
+      "summary": "An external with a parameter that is a timeline value.",
+      "values": [
+        "external"
+      ]
+    },
+    {
+      "code": "type.field_given_twice",
+      "area": "type",
+      "rule": "spec.md#maps-sets-and-loops-01",
+      "summary": "A field given twice in a map entry.",
+      "values": [
+        "field"
+      ]
+    },
+    {
+      "code": "type.field_type",
+      "area": "type",
+      "rule": "spec.md#component",
+      "summary": "A value sent in a message field of the wrong type.",
+      "values": [
+        "field",
+        "message",
+        "type",
+        "found"
+      ]
+    },
+    {
+      "code": "type.first_within",
+      "area": "type",
+      "rule": "spec.md#properties",
+      "summary": "'first … precedes each' with 'within'."
+    },
+    {
+      "code": "type.for_each_key_name",
+      "area": "type",
+      "rule": "spec.md#keys-conversations-and-instances-01",
+      "summary": "An event written port[k] whose key is not the name of the property's 'for each'.",
+      "values": [
+        "port",
+        "key"
+      ]
+    },
+    {
+      "code": "type.for_each_key_types",
+      "area": "type",
+      "rule": "spec.md#keys-conversations-and-instances-01",
+      "summary": "A 'for each' key used on ports keyed by two different types.",
+      "values": [
+        "name"
+      ]
+    },
+    {
+      "code": "type.for_each_per_instance",
+      "area": "type",
+      "rule": "spec.md#keys-conversations-and-instances-01",
+      "summary": "A 'for each' over the instance key of a 'per' component.",
+      "values": [
+        "name"
+      ]
+    },
+    {
+      "code": "type.for_each_unused",
+      "area": "type",
+      "rule": "spec.md#keys-conversations-and-instances-01",
+      "summary": "A 'for each k:' with no event written port[k] on a keyed port.",
+      "values": [
+        "name"
+      ]
+    },
+    {
+      "code": "type.goal_key",
+      "area": "type",
+      "rule": "spec.md#keys-conversations-and-instances-01",
+      "summary": "An event of a goal written with a key.",
+      "values": [
+        "port"
+      ]
+    },
+    {
+      "code": "type.goal_outcome",
+      "area": "type",
+      "rule": "spec.md#service-ports-externals-properties-goals-and-faults",
+      "summary": "An outcome of an external used as a step of a goal.",
+      "values": [
+        "external"
+      ]
+    },
+    {
+      "code": "type.handler_on_sent_message",
+      "area": "type",
+      "rule": "spec.md#component",
+      "summary": "A handler of a message that the component sends.",
+      "values": [
+        "message",
+        "port"
+      ]
+    },
+    {
+      "code": "type.handler_param_count",
+      "area": "type",
+      "rule": "spec.md#component",
+      "summary": "A handler that declares a different number of parameters than the message has fields.",
+      "values": [
+        "message",
+        "expected",
+        "found"
+      ]
+    },
+    {
+      "code": "type.idempotent_on_provides",
+      "area": "type",
+      "rule": "spec.md#contract-messages-queue-and-protocol",
+      "summary": "A contract that declares 'idempotent' used on a 'provides' port.",
+      "values": [
+        "contract",
+        "port"
+      ]
+    },
+    {
+      "code": "type.idempotent_on_sent",
+      "area": "type",
+      "rule": "spec.md#contract-messages-queue-and-protocol",
+      "summary": "'idempotent' on a message that the provider sends.",
+      "values": [
+        "message"
+      ]
+    },
+    {
+      "code": "type.initial_not_constant",
+      "area": "type",
+      "rule": "spec.md#component",
+      "summary": "An initial value that is not a constant of the variable's type.",
+      "values": [
+        "type"
+      ]
+    },
+    {
+      "code": "type.initial_out_of_range",
+      "area": "type",
+      "rule": "spec.md#component",
+      "summary": "An initial value outside the range of its int type.",
+      "values": [
+        "value",
+        "type"
+      ]
+    },
+    {
+      "code": "type.instance_keyed_port",
+      "area": "type",
+      "rule": "spec.md#keys-conversations-and-instances-01",
+      "summary": "A key written on a port keyed by the instance key.",
+      "values": [
+        "port"
+      ]
+    },
+    {
+      "code": "type.instant_field_needs_window",
+      "area": "type",
+      "rule": "spec.md#time-01",
+      "summary": "A message field that is an instant without its window after arrival.",
+      "values": [
+        "field",
+        "message"
+      ]
+    },
+    {
+      "code": "type.instant_form",
+      "area": "type",
+      "rule": "spec.md#time-01",
+      "summary": "An instant stored that is not 'now', 'now ± D' or a copy."
+    },
+    {
+      "code": "type.instant_offset",
+      "area": "type",
+      "rule": "spec.md#time-01",
+      "summary": "'+' or '-' after an instant without a duration.",
+      "values": [
+        "op"
+      ]
+    },
+    {
+      "code": "type.instant_one_offset",
+      "area": "type",
+      "rule": "spec.md#time-01",
+      "summary": "Two durations added to one instant."
+    },
+    {
+      "code": "type.key_hidden",
+      "area": "type",
+      "rule": "spec.md#keys-conversations-and-instances-01",
+      "summary": "A key written on a port whose contract hides it ('key exchange').",
+      "values": [
+        "port",
+        "contract"
+      ]
+    },
+    {
+      "code": "type.key_named_as_message",
+      "area": "type",
+      "rule": "spec.md#keys-conversations-and-instances-01",
+      "summary": "A contract key with the name of a message of the contract.",
+      "values": [
+        "name"
+      ]
+    },
+    {
+      "code": "type.key_needs_for_each",
+      "area": "type",
+      "rule": "spec.md#keys-conversations-and-instances-01",
+      "summary": "An event written port[k] in a property without 'for each k:'.",
+      "values": [
+        "port",
+        "key"
+      ]
+    },
+    {
+      "code": "type.key_not_opaque",
+      "area": "type",
+      "rule": "spec.md#keys-conversations-and-instances-01",
+      "summary": "The key of a contract that is not an opaque type.",
+      "values": [
+        "contract",
+        "type"
+      ]
+    },
+    {
+      "code": "type.key_type",
+      "area": "type",
+      "rule": "spec.md#keys-conversations-and-instances-01",
+      "summary": "The key of a send of the wrong type.",
+      "values": [
+        "port",
+        "type",
+        "found"
+      ]
+    },
+    {
+      "code": "type.key_window",
+      "area": "type",
+      "rule": "spec.md#keys-conversations-and-instances-01",
+      "summary": "A contract key whose type has a window."
+    },
+    {
+      "code": "type.keyed_port_needs_max",
+      "area": "type",
+      "rule": "spec.md#keys-conversations-and-instances-01",
+      "summary": "A keyed port without 'max N'.",
+      "values": [
+        "port"
+      ]
+    },
+    {
+      "code": "type.map_field_timeline",
+      "area": "type",
+      "rule": "spec.md#timelines-01",
+      "summary": "A field of a map entry that is a timeline value.",
+      "values": [
+        "field"
+      ]
+    },
+    {
+      "code": "type.max_needs_key",
+      "area": "type",
+      "rule": "spec.md#keys-conversations-and-instances-01",
+      "summary": "'max' on a port whose contract declares no visible key.",
+      "values": [
+        "contract",
+        "port"
+      ]
+    },
+    {
+      "code": "type.message_direction_conflict",
+      "area": "type",
+      "rule": "spec.md#contract-messages-queue-and-protocol",
+      "summary": "A message used with both directions, '?' and '!'.",
+      "values": [
+        "message"
+      ]
+    },
+    {
+      "code": "type.message_not_in_contract",
+      "area": "type",
+      "rule": "spec.md#contract-messages-queue-and-protocol",
+      "summary": "A message that does not exist in the contract of the port.",
+      "values": [
+        "message",
+        "contract"
+      ]
+    },
+    {
+      "code": "type.message_unused",
+      "area": "type",
+      "rule": "spec.md#contract-messages-queue-and-protocol",
+      "summary": "A message that does not appear in the protocol.",
+      "values": [
+        "message",
+        "contract"
+      ]
+    },
+    {
+      "code": "type.name_hidden",
+      "area": "type",
+      "rule": "spec.md#component",
+      "summary": "A key, parameter or loop variable whose name hides another name.",
+      "values": [
+        "name"
+      ]
+    },
+    {
+      "code": "type.name_is_external",
+      "area": "type",
+      "rule": "spec.md#component",
+      "summary": "A name that is already an external, used for another declaration.",
+      "values": [
+        "name"
+      ]
+    },
+    {
+      "code": "type.name_is_instance_key",
+      "area": "type",
+      "rule": "spec.md#keys-conversations-and-instances-01",
+      "summary": "A timer or variable with the name of the instance key.",
+      "values": [
+        "name"
+      ]
+    },
+    {
+      "code": "type.name_not_bound",
+      "area": "type",
+      "rule": "spec.md#properties",
+      "summary": "A name used in the second event that the first event does not bind.",
+      "values": [
+        "name"
+      ]
+    },
+    {
+      "code": "type.needs_bool",
+      "area": "type",
+      "rule": "spec.md#component",
+      "summary": "'and' or 'or' with an operand that is not bool.",
+      "values": [
+        "op"
+      ]
+    },
+    {
+      "code": "type.needs_integers",
+      "area": "type",
+      "rule": "spec.md#arithmetic-01",
+      "summary": "An arithmetic operator or an order comparison with an operand that is not an integer.",
+      "values": [
+        "op"
+      ]
+    },
+    {
+      "code": "type.needs_lag",
+      "area": "type",
+      "rule": "spec.md#time-01",
+      "summary": "A use of time in a service that does not declare 'time { timer lag … }'."
+    },
+    {
+      "code": "type.negate_needs_integer",
+      "area": "type",
+      "rule": "spec.md#arithmetic-01",
+      "summary": "'-' applied to a value that is not an integer.",
+      "values": [
+        "found"
+      ]
+    },
+    {
+      "code": "type.negative_bound",
+      "area": "type",
+      "rule": "spec.md#properties",
+      "summary": "A bound of an amount below 0."
+    },
+    {
+      "code": "type.new_as_key",
+      "area": "type",
+      "rule": "spec.md#maps-sets-and-loops-01",
+      "summary": "'new' used as a key or element of a collection.",
+      "values": [
+        "variable"
+      ]
+    },
+    {
+      "code": "type.new_compared",
+      "area": "type",
+      "rule": "spec.md#component",
+      "summary": "'new' compared with == or !=, which is always false or always true.",
+      "values": [
+        "op"
+      ]
+    },
+    {
+      "code": "type.no_entry_field",
+      "area": "type",
+      "rule": "spec.md#maps-sets-and-loops-01",
+      "summary": "A field that the entries of the map do not have.",
+      "values": [
+        "map",
+        "field"
+      ]
+    },
+    {
+      "code": "type.no_entry_timer",
+      "area": "type",
+      "rule": "spec.md#instants-and-timers-in-entries",
+      "summary": "An entry timer that the entries of the map do not have.",
+      "values": [
+        "map",
+        "timer"
+      ]
+    },
+    {
+      "code": "type.none_stored_only",
+      "area": "type",
+      "rule": "spec.md#time-01",
+      "summary": "An instant or timeline value that is not stored compared with none."
+    },
+    {
+      "code": "type.not_a_collection",
+      "area": "type",
+      "rule": "spec.md#maps-sets-and-loops-01",
+      "summary": "A name used as a map or set that is neither.",
+      "values": [
+        "variable"
+      ]
+    },
+    {
+      "code": "type.not_needs_bool",
+      "area": "type",
+      "rule": "spec.md#component",
+      "summary": "'not' applied to a value that is not bool.",
+      "values": [
+        "found"
+      ]
+    },
+    {
+      "code": "type.now_argument",
+      "area": "type",
+      "rule": "spec.md#the-clock-of-dates",
+      "summary": "'now(…)' with an argument that is not a date or timeline type."
+    },
+    {
+      "code": "type.outcome_bind_count",
+      "area": "type",
+      "rule": "spec.md#properties",
+      "summary": "An outcome event that binds a different number of arguments than the external takes.",
+      "values": [
+        "external",
+        "expected",
+        "found"
+      ]
+    },
+    {
+      "code": "type.outcome_bind_type",
+      "area": "type",
+      "rule": "spec.md#properties",
+      "summary": "An outcome event that binds an argument that is a date or an ordered value.",
+      "values": [
+        "external"
+      ]
+    },
+    {
+      "code": "type.per_key_not_opaque",
+      "area": "type",
+      "rule": "spec.md#keys-conversations-and-instances-01",
+      "summary": "The key of a 'per' component that is not an opaque type.",
+      "values": [
+        "type"
+      ]
+    },
+    {
+      "code": "type.per_port_key",
+      "area": "type",
+      "rule": "spec.md#keys-conversations-and-instances-01",
+      "summary": "A 'provides' port of a 'per' component that is not keyed by the instance key.",
+      "values": [
+        "port"
+      ]
+    },
+    {
+      "code": "type.refused_has_no_fields",
+      "area": "type",
+      "rule": "spec.md#keys-conversations-and-instances-01",
+      "summary": "A '~Refused' event that binds fields.",
+      "values": [
+        "port"
+      ]
+    },
+    {
+      "code": "type.refused_needs_max",
+      "area": "type",
+      "rule": "spec.md#keys-conversations-and-instances-01",
+      "summary": "A '~Refused' event on a port without 'max'.",
+      "values": [
+        "port"
+      ]
+    },
+    {
+      "code": "type.reorder_on_order_none",
+      "area": "type",
+      "rule": "spec.md#faults",
+      "summary": "'reorder' on a port whose contract has 'order none'.",
+      "values": [
+        "port",
+        "contract"
+      ]
+    },
+    {
+      "code": "type.reserved_field_name",
+      "area": "type",
+      "rule": "spec.md#maps-sets-and-loops-01",
+      "summary": "A map field named '__proto__'."
+    },
+    {
+      "code": "type.reserved_type_name",
+      "area": "type",
+      "rule": "spec.md#types-only-three-forms-of-data",
+      "summary": "A type named 'ordered' or 'timeline', which are types of their own.",
+      "values": [
+        "type"
+      ]
+    },
+    {
+      "code": "type.round_div_mode",
+      "area": "type",
+      "rule": "spec.md#arithmetic-01",
+      "summary": "'round_div' whose third argument is not a rounding mode."
+    },
+    {
+      "code": "type.send_arg_count",
+      "area": "type",
+      "rule": "spec.md#component",
+      "summary": "A send that passes a different number of values than the message has fields.",
+      "values": [
+        "message",
+        "expected",
+        "found"
+      ]
+    },
+    {
+      "code": "type.send_instant",
+      "area": "type",
+      "rule": "spec.md#time-01",
+      "summary": "A send of a message with a field that is an instant.",
+      "values": [
+        "field",
+        "message"
+      ]
+    },
+    {
+      "code": "type.send_needs_key",
+      "area": "type",
+      "rule": "spec.md#keys-conversations-and-instances-01",
+      "summary": "A send on a keyed port without the key of the conversation.",
+      "values": [
+        "port"
+      ]
+    },
+    {
+      "code": "type.send_received_message",
+      "area": "type",
+      "rule": "spec.md#component",
+      "summary": "A send of a message that the component receives on the port.",
+      "values": [
+        "message",
+        "port"
+      ]
+    },
+    {
+      "code": "type.service_count",
+      "area": "type",
+      "rule": "spec.md#service-ports-externals-properties-goals-and-faults",
+      "summary": "The files do not declare exactly one service.",
+      "values": [
+        "found"
+      ]
+    },
+    {
+      "code": "type.set_not_map",
+      "area": "type",
+      "rule": "spec.md#maps-sets-and-loops-01",
+      "summary": "A set used as a map.",
+      "values": [
+        "variable"
+      ]
+    },
+    {
+      "code": "type.sum_needs_integers",
+      "area": "type",
+      "rule": "spec.md#maps-sets-and-loops-01",
+      "summary": "'sum' over an expression that is not an integer.",
+      "values": [
+        "found"
+      ]
+    },
+    {
+      "code": "type.time_arithmetic",
+      "area": "type",
+      "rule": "spec.md#time-01",
+      "summary": "'*', '/' or '%' applied to an instant or a duration.",
+      "values": [
+        "op"
+      ]
+    },
+    {
+      "code": "type.time_window_not_field",
+      "area": "type",
+      "rule": "spec.md#time-01",
+      "summary": "'time[…]' used outside a message field."
+    },
+    {
+      "code": "type.timeline_field_needs_window",
+      "area": "type",
+      "rule": "spec.md#timelines-01",
+      "summary": "A message field that is a timeline value without its window.",
+      "values": [
+        "field",
+        "message"
+      ]
+    },
+    {
+      "code": "type.timeline_offset",
+      "area": "type",
+      "rule": "spec.md#timelines-01",
+      "summary": "'+' or '-' on a timeline value without the value on the left and an integer on the right.",
+      "values": [
+        "op"
+      ]
+    },
+    {
+      "code": "type.timeline_offset_form",
+      "area": "type",
+      "rule": "spec.md#timelines-01",
+      "summary": "An offset of a timeline value that is not an integer literal or an int variable, parameter or field."
+    },
+    {
+      "code": "type.timeline_on_sent_field",
+      "area": "type",
+      "rule": "spec.md#timelines-01",
+      "summary": "A timeline field in a message the component sends.",
+      "values": [
+        "field",
+        "message",
+        "port"
+      ]
+    },
+    {
+      "code": "type.timeline_one_offset",
+      "area": "type",
+      "rule": "spec.md#timelines-01",
+      "summary": "Two offsets added to one timeline value."
+    },
+    {
+      "code": "type.timeline_value_form",
+      "area": "type",
+      "rule": "spec.md#timelines-01",
+      "summary": "A timeline value stored that is not now(H), now(H) ± n or a copy.",
+      "values": [
+        "timeline"
+      ]
+    },
+    {
+      "code": "type.timeout_message_fields",
+      "area": "type",
+      "rule": "spec.md#time-01",
+      "summary": "The message of a timeout with fields.",
+      "values": [
+        "message"
+      ]
+    },
+    {
+      "code": "type.timeout_needs_key",
+      "area": "type",
+      "rule": "spec.md#time-01",
+      "summary": "A timeout in a contract that declares no key.",
+      "values": [
+        "contract"
+      ]
+    },
+    {
+      "code": "type.timeout_not_final",
+      "area": "type",
+      "rule": "spec.md#time-01",
+      "summary": "A timeout that does not end in a final state.",
+      "values": [
+        "state",
+        "target"
+      ]
+    },
+    {
+      "code": "type.timer_after_duration",
+      "area": "type",
+      "rule": "spec.md#time-01",
+      "summary": "'start … after' given something other than a duration.",
+      "values": [
+        "found"
+      ]
+    },
+    {
+      "code": "type.timer_at_date_literal",
+      "area": "type",
+      "rule": "spec.md#the-clock-of-dates",
+      "summary": "'start … at' given a date literal, which has no type of its own."
+    },
+    {
+      "code": "type.timer_at_form",
+      "area": "type",
+      "rule": "spec.md#time-01",
+      "summary": "'start … at' given an instant with a duration added to a stored instant."
+    },
+    {
+      "code": "type.timer_at_type",
+      "area": "type",
+      "rule": "spec.md#time-01",
+      "summary": "'start … at' given something other than an instant (or, for a component timer, a date).",
+      "values": [
+        "found"
+      ]
+    },
+    {
+      "code": "type.timer_handler_not_map",
+      "area": "type",
+      "rule": "spec.md#instants-and-timers-in-entries",
+      "summary": "A handler of an entry timer on a name that is not a map variable.",
+      "values": [
+        "variable"
+      ]
+    },
+    {
+      "code": "type.timer_handler_on_port",
+      "area": "type",
+      "rule": "spec.md#time-01",
+      "summary": "A timer handler 'on p { … }' on the name of a port.",
+      "values": [
+        "timer"
+      ]
+    },
+    {
+      "code": "type.timer_is_port",
+      "area": "type",
+      "rule": "spec.md#component",
+      "summary": "A timer with the name of a port.",
+      "values": [
+        "name"
+      ]
+    },
+    {
+      "code": "type.timer_without_handler",
+      "area": "type",
+      "rule": "spec.md#time-01",
+      "summary": "A timer that has no handler.",
+      "values": [
+        "timer"
+      ]
+    },
+    {
+      "code": "type.type_alias",
+      "area": "type",
+      "rule": "spec.md#types-only-three-forms-of-data",
+      "summary": "A type declared as an alias of another type."
+    },
+    {
+      "code": "type.undeclared_message",
+      "area": "type",
+      "rule": "spec.md#contract-messages-queue-and-protocol",
+      "summary": "A message used in the protocol or in 'idempotent' that the contract does not declare.",
+      "values": [
+        "message",
+        "contract"
+      ]
+    },
+    {
+      "code": "type.unknown_contract",
+      "area": "type",
+      "rule": "spec.md#service-ports-externals-properties-goals-and-faults",
+      "summary": "A port of a contract that is not declared.",
+      "values": [
+        "contract"
+      ]
+    },
+    {
+      "code": "type.unknown_external",
+      "area": "type",
+      "rule": "spec.md#service-ports-externals-properties-goals-and-faults",
+      "summary": "A name used as an external that the service does not declare.",
+      "values": [
+        "external"
+      ]
+    },
+    {
+      "code": "type.unknown_name",
+      "area": "type",
+      "rule": "spec.md#component",
+      "summary": "A name that is not a variable, parameter, key, enum value or external.",
+      "values": [
+        "name"
+      ]
+    },
+    {
+      "code": "type.unknown_port",
+      "area": "type",
+      "rule": "spec.md#service-ports-externals-properties-goals-and-faults",
+      "summary": "A port name that the service does not declare.",
+      "values": [
+        "port"
+      ]
+    },
+    {
+      "code": "type.unknown_runtime_event",
+      "area": "type",
+      "rule": "spec.md#keys-conversations-and-instances-01",
+      "summary": "A '~' event that the runtime does not emit.",
+      "values": [
+        "port",
+        "event"
+      ]
+    },
+    {
+      "code": "type.unknown_timer",
+      "area": "type",
+      "rule": "spec.md#time-01",
+      "summary": "A timer that the component does not declare.",
+      "values": [
+        "timer"
+      ]
+    },
+    {
+      "code": "type.unknown_type",
+      "area": "type",
+      "rule": "spec.md#types-only-three-forms-of-data",
+      "summary": "A type name that is not declared.",
+      "values": [
+        "type"
+      ]
+    },
+    {
+      "code": "type.unknown_variable",
+      "area": "type",
+      "rule": "spec.md#component",
+      "summary": "A variable that the component does not declare.",
+      "values": [
+        "variable"
+      ]
+    },
+    {
+      "code": "type.window_needs_date_or_timeline",
+      "area": "type",
+      "rule": "spec.md#the-clock-of-dates",
+      "summary": "A window on a type that is neither a date nor a timeline type.",
+      "values": [
+        "type"
+      ]
+    },
+    {
+      "code": "type.window_not_field",
+      "area": "type",
+      "rule": "spec.md#the-clock-of-dates",
+      "summary": "A window on a date or timeline type used outside a message field.",
+      "values": [
+        "type"
+      ]
+    },
+    {
+      "code": "type.window_on_sent_field",
+      "area": "type",
+      "rule": "spec.md#the-clock-of-dates",
+      "summary": "A field with a window in a message the component sends.",
+      "values": [
+        "field",
+        "message",
+        "port"
+      ]
+    },
+    {
+      "code": "type.within_needs_each",
+      "area": "type",
+      "rule": "spec.md#properties",
+      "summary": "'within' on 'precedes' without 'each'."
+    },
+    {
+      "code": "type.wrong_service",
+      "area": "type",
+      "rule": "spec.md#component",
+      "summary": "A component written for another service than the one checked.",
+      "values": [
+        "found",
+        "service"
+      ]
+    },
+    {
+      "code": "usage.arguments",
+      "area": "usage",
+      "rule": "spec.md#checker-output",
+      "summary": "The command is not given the files it takes."
+    },
+    {
+      "code": "usage.bad_value",
+      "area": "usage",
+      "rule": "spec.md#checker-output",
+      "summary": "An option given a value it does not take."
+    },
+    {
+      "code": "usage.unknown_command",
+      "area": "usage",
+      "rule": "spec.md#checker-output",
+      "summary": "A command viz does not have.",
+      "values": [
+        "command"
+      ]
+    },
+    {
+      "code": "usage.unknown_option",
+      "area": "usage",
+      "rule": "spec.md#checker-output",
+      "summary": "An option the command does not take.",
+      "values": [
+        "option"
+      ]
+    },
+    {
+      "code": "warning.durable_no_dedup",
+      "area": "warning",
+      "rule": "spec.md#durable-services-01",
+      "summary": "A 'provides' port of a durable service has no 'dedup'.",
+      "values": [
+        "port"
+      ]
+    },
+    {
+      "code": "warning.durable_no_dup",
+      "area": "warning",
+      "rule": "spec.md#durable-services-01",
+      "summary": "A port of a durable service has no 'dup' budget.",
+      "values": [
+        "port"
+      ]
+    },
+    {
+      "code": "warning.durable_no_idempotent",
+      "area": "warning",
+      "rule": "spec.md#durable-services-01",
+      "summary": "The contract of a 'requires' port of a durable service declares no 'idempotent' message.",
+      "values": [
+        "port",
+        "contract"
+      ]
+    }
+  ]
+}

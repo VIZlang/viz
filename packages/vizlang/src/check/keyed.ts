@@ -19,6 +19,7 @@
 //
 // Integers are not renamed here: the environment chooses every value of an int field. The result has the shape of
 // the 0.x checker's, and its counterexamples are `viz run` traces with `act`.
+import { errorCode } from "../codes/index.js";
 import { EventSet, eventText } from "../lang/ast.js";
 import { RService, RType, Value, typeName } from "../lang/typecheck.js";
 import { datesOf, format } from "../lang/dates.js";
@@ -134,6 +135,11 @@ function choices(present: string[], fresh: string[], ordered: string[] = [], ow 
 /** A counterexample that its replay did not rebuild (an internal error, unless a replay that lists every run past a
  *  cut rebuilds it). */
 class ReplayMiss extends Error {}
+/** The code of a failure's runtime_error (item 10), from the violating step's result. */
+function stepCode(g: Failure): ReturnType<typeof errorCode> {
+  const r = g.step?.r;
+  return r && r.k === "violation" ? errorCode(r) : {};
+}
 /** The replay that lists every run past a cut met more cut runs than the state budget. */
 class ReplayBudget extends ReplayMiss {}
 
@@ -201,7 +207,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       reason: `a run starts in any of up to ${sem.clocks.maxSegments()} stretches of ${sem.dclocks.map((c) => typeName(c)).join(" and ")}, more than the state budget of ${maxStates} states; ` +
         `this is a resource limit, not a verdict: narrow the range or coarsen the unit, or raise it with --max-states <N> (command line) or the maxStates option (API)`,
       states: 0,
-      max_states: maxStates,
+      max_states: maxStates, code: "limit.date_stretches" as const,
       ...ms(),
     };
   }
@@ -220,7 +226,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
             `${units} ${ds.length > 1 ? "combinations" : "units"}, more than the state budget of ${maxStates} states; ` +
             `this is a resource limit, not a verdict: narrow the range or coarsen the unit, or raise it with --max-states <N> (command line) or the maxStates option (API)`,
           states: 0,
-          max_states: maxStates,
+          max_states: maxStates, code: "limit.date_units" as const,
           ...ms(),
         };
       }
@@ -404,7 +410,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       result: "inconclusive",
       reason: `${lineC.tooMany}; this is a limit of the timeline zones in 0.1, not a verdict: narrow the int ranges or windows of the comparisons`,
       states: 0,
-      max_states: maxStates,
+      max_states: maxStates, code: "limit.timeline_zones" as const,
       ...ms(),
     };
   }
@@ -500,7 +506,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
           reason: `the search found a violation (${f.kind}${f.property !== undefined ? ` of ${f.property}` : ""}), and rebuilding its trace lists more than ${maxStates} runs past a cut (D6); ` +
             `this is a resource limit, not a verdict: raise it with --max-states <N> (command line) or the maxStates option (API)`,
           states: count,
-          max_states: maxStates,
+          max_states: maxStates, code: "limit.trace_rebuild" as const,
           ...ms(),
         };
       }
@@ -516,7 +522,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       const { a, r } = g.step;
       if (r.k === "violation") steps.push(view.step(r.state, steps.length, view.actionText(state, a, r), a, view.eventNames(r), r.calls));
     }
-    return { result: "violation", kind: g.kind, detail: g.detail, ...(g.property !== undefined ? { property: g.property } : {}), steps, states: count, ...ms() };
+    return { result: "violation", kind: g.kind, detail: g.detail, ...(g.property !== undefined ? { property: g.property } : {}), steps, states: count, ...ms(), ...stepCode(g) };
   };
 
   /** F6b: the symbolic trace to state `id` and its violation, made concrete by `solveLines`: the amount of each move
@@ -565,7 +571,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     const r = runTrace(service, impl, { trace: acts });
     const kindOk = r.result === "violation" && r.kind === g.kind && (r.property ?? undefined) === (g.property ?? undefined);
     if (!kindOk) throw new Error(`internal error: viz run does not reproduce the counterexample on the timelines (${r.result === "violation" ? `${r.kind} ${r.property ?? ""}` : r.result === "error" ? r.message : r.reason}) ${JSON.stringify(acts)}`);
-    return { result: "violation", kind: g.kind, detail: g.detail, ...(g.property !== undefined ? { property: g.property } : {}), steps: r.steps, states: count, ...ms() };
+    return { result: "violation", kind: g.kind, detail: g.detail, ...(g.property !== undefined ? { property: g.property } : {}), steps: r.steps, states: count, ...ms(), ...stepCode(g) };
   };
 
   /** With time: the symbolic trace to state `id` and its violation, solved for concrete instants (timed.ts), then
@@ -648,7 +654,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     const r = runTrace(service, impl, { trace: acts, scale: sol.scale, ...(start !== undefined ? { start } : {}) });
     const kindOk = r.result === "violation" && r.kind === g.kind && (r.property ?? undefined) === (g.property ?? undefined);
     if (!kindOk) throw new Error(`internal error: viz run does not reproduce the counterexample (${r.result === "violation" ? `${r.kind} ${r.property ?? ""}` : r.result === "error" ? r.message : r.reason}; the checker: ${g.kind} ${g.property ?? ""}) ${JSON.stringify(acts)}`);
-    return { result: "violation", kind: g.kind, detail: g.detail, ...(g.property !== undefined ? { property: g.property } : {}), steps: r.steps, states: count, ...ms() };
+    return { result: "violation", kind: g.kind, detail: g.detail, ...(g.property !== undefined ? { property: g.property } : {}), steps: r.steps, states: count, ...ms(), ...stepCode(g) };
   };
 
   for (let id = 0; id < states.length; id++) {
@@ -670,7 +676,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
             reason: `${p}.${m} takes every order of its ${n} ordered fields against the ${ord.length} values present, ${combos} combinations, more than the state budget of ${maxStates} states; ` +
               `this is a resource limit, not a verdict: raise it with --max-states <N> (command line) or the maxStates option (API)`,
             states: states.length,
-            max_states: maxStates,
+            max_states: maxStates, code: "limit.ordered_combinations" as const,
             ...ms(),
           };
         }
@@ -691,7 +697,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         reason: `state budget of ${maxStates} states exhausted before the search ended; this is a resource limit, not a verdict: ` +
           `raise it with --max-states <N> (command line) or the maxStates option (API)`,
         states: states.length,
-        max_states: maxStates,
+        max_states: maxStates, code: "limit.state_budget" as const,
         ...ms(),
       };
     }

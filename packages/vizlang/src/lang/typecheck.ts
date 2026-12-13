@@ -3,6 +3,7 @@ import {
   ROUND_MODES, RoundMode, ServiceDecl, Stmt, TypeRef, amountsOf, propEvents,
 } from "./ast.js";
 import { DateSpec, absEnd, absStart, format, indexOf, onBoundary } from "./dates.js";
+import type { Coded, TypeCode } from "../codes/index.js";
 
 export type RType =
   | { k: "bool" }
@@ -183,18 +184,18 @@ function assignable(target: RType, src: ET): boolean {
   }
 }
 /** `new` takes the opaque type of the place it is written in. */
-function annotate(e: Expr, t: RType, cx: { err: (m: string, loc: Loc) => never }) {
+function annotate(e: Expr, t: RType, cx: { err: CtxErr }) {
   if (e.k === "new" && t.k === "opaque") e.type = t.name;
   // a date literal stored, sent or passed (F5b): on a boundary and inside the range
-  if (t.k === "date") { const m = dateLitIn(e, t, true); if (m) cx.err(m, e.loc); }
+  if (t.k === "date") { const m = dateLitIn(e, t, true); if (m) cx.err(m.code, m.msg, e.loc, { values: m.values }); }
 }
 /** A date literal met by date type `t` (F5b): its unit index, which must be on a unit boundary; `inRange`: and inside
  *  the range (where it is stored or sent). Returns an error message, or null. */
-function dateLitIn(e: Expr, t: Extract<RType, { k: "date" }>, inRange: boolean): string | null {
+function dateLitIn(e: Expr, t: Extract<RType, { k: "date" }>, inRange: boolean): { code: TypeCode; msg: string; values: { date: string; type: string } } | null {
   if (e.k !== "datelit") return null;
-  if (!onBoundary(e.v, t)) return `@${e.text} is not on a unit boundary of ${typeName(t)} (units of ${dur(t.g)} from @${format(0, t)})`;
+  if (!onBoundary(e.v, t)) return { code: "type.date_not_on_boundary", msg: `@${e.text} is not on a unit boundary of ${typeName(t)} (units of ${dur(t.g)} from @${format(0, t)})`, values: { date: e.text, type: typeName(t) } };
   const i = indexOf(e.v, t);
-  if (inRange && (i < 0 || i >= t.n)) return `@${e.text} is outside ${typeName(t)} (@${format(0, t)} .. @${format(t.n - 1, t)})`;
+  if (inRange && (i < 0 || i >= t.n)) return { code: "type.date_out_of_range", msg: `@${e.text} is outside ${typeName(t)} (@${format(0, t)} .. @${format(t.n - 1, t)})`, values: { date: e.text, type: typeName(t) } };
   e.idx = i;
   return null;
 }
@@ -252,91 +253,92 @@ export interface Model { service: RService; component: RComponent | null }
  *  number of units), `d1 - d2` (an int), and comparisons of dates of one type, with literals, or with none. */
 function dateOp(e: Extract<Expr, { k: "bin" }>, l: ET, r: ET, cx: Ctx): ET {
   e.date = true;
-  if (e.op === "and" || e.op === "or") cx.err(`'${e.op}' needs bool on both sides`, e.loc);
-  if (l.k === "datelit" && r.k !== "date") cx.err(`a date literal takes the type of the date it meets: write d ${e.op} @${(l as { text: string }).text}, with d a date`, e.loc);
+  if (e.op === "and" || e.op === "or") cx.err("type.needs_bool", `'${e.op}' needs bool on both sides`, e.loc, { values: { op: e.op } });
+  if (l.k === "datelit" && r.k !== "date") cx.err("type.date_literal_needs_date", `a date literal takes the type of the date it meets: write d ${e.op} @${(l as { text: string }).text}, with d a date`, e.loc);
   if (e.op === "+" || e.op === "-") {
-    if (l.k !== "date") cx.err(`a date is added to with 'd ${e.op} n': the date comes first`, e.loc);
+    if (l.k !== "date") cx.err("type.date_comes_first", `a date is added to with 'd ${e.op} n': the date comes first`, e.loc, { values: { op: e.op } });
     if (e.op === "-" && (r.k === "date" || r.k === "datelit")) {
-      if (r.k === "date" && r.t.name !== l.t.name) cx.err(`cannot subtract dates of two types (${typeName(l.t)} and ${typeName(r.t)})`, e.loc);
-      if (r.k === "datelit") { const m = dateLitIn(e.r, l.t, false); if (m) cx.err(m, e.r.loc); }
+      if (r.k === "date" && r.t.name !== l.t.name) cx.err("type.date_types_differ", `cannot subtract dates of two types (${typeName(l.t)} and ${typeName(r.t)})`, e.loc, { values: { left: typeName(l.t), right: typeName(r.t) } });
+      if (r.k === "datelit") { const m = dateLitIn(e.r, l.t, false); if (m) cx.err(m.code, m.msg, e.r.loc, { values: m.values }); }
       return { k: "int" };
     }
     if (r.k === "dur") {
       const vs = r.values ?? [r.lit!];
       const bad = vs.find((v) => v % l.t.g !== 0);
-      if (bad !== undefined) cx.err(`${dur(bad)} is not a whole number of units of ${typeName(l.t)} (${dur(l.t.g)})`, e.r.loc);
+      if (bad !== undefined) cx.err("type.duration_not_whole_units", `${dur(bad)} is not a whole number of units of ${typeName(l.t)} (${dur(l.t.g)})`, e.r.loc, { values: { duration: dur(bad), type: typeName(l.t) } });
       e.unit = l.t.g;
       return { k: "date", t: l.t };
     }
-    if (r.k !== "int") cx.err(`'${e.op}' after a date takes a number of units or a duration, got ${etName(r)}`, e.loc);
+    if (r.k !== "int") cx.err("type.date_offset_type", `'${e.op}' after a date takes a number of units or a duration, got ${etName(r)}`, e.loc, { values: { op: e.op, found: etName(r) } });
     return { k: "date", t: l.t };
   }
   if (["==", "!=", "<", "<=", ">", ">="].includes(e.op)) {
-    if (l.k !== "date" && r.k !== "date") cx.err(`a date literal is compared with a date: write d == ${l.k === "datelit" ? l.text : r.k === "datelit" ? r.text : "@2027-01-01"}, with d a date`, e.loc);
+    if (l.k !== "date" && r.k !== "date") cx.err("type.date_literal_needs_date", `a date literal is compared with a date: write d == ${l.k === "datelit" ? l.text : r.k === "datelit" ? r.text : "@2027-01-01"}, with d a date`, e.loc);
     const d = (l.k === "date" ? l : r) as { k: "date"; t: Extract<RType, { k: "date" }> };
     const other = l.k === "date" ? r : l, oe = l.k === "date" ? e.r : e.l;
     if (other.k === "none") {
-      if (e.op !== "==" && e.op !== "!=") cx.err(`a date is compared with none by == and != only`, e.loc);
+      if (e.op !== "==" && e.op !== "!=") cx.err("type.date_none_equality_only", `a date is compared with none by == and != only`, e.loc);
       return { k: "bool" };
     }
-    if (other.k === "datelit") { const m = dateLitIn(oe, d.t, false); if (m) cx.err(m, oe.loc); return { k: "bool" }; }
-    if (other.k !== "date" || other.t.name !== d.t.name) cx.err(`cannot compare ${etName(l)} with ${etName(r)}`, e.loc);
+    if (other.k === "datelit") { const m = dateLitIn(oe, d.t, false); if (m) cx.err(m.code, m.msg, oe.loc, { values: m.values }); return { k: "bool" }; }
+    if (other.k !== "date" || other.t.name !== d.t.name) cx.err("type.cannot_compare", `cannot compare ${etName(l)} with ${etName(r)}`, e.loc, { values: { left: etName(l), right: etName(r) } });
     return { k: "bool" };
   }
-  cx.err(`dates take no '${e.op}'`, e.loc);
+  cx.err("type.date_operator", `dates take no '${e.op}'`, e.loc, { values: { op: e.op } });
 }
 
 export function buildModel(specProgram: Program, componentProgram: Program | null, componentFile = "component"): Model {
   // ---- types (shared namespace) ----
   const types = new Map<string, RType>();
   const enumLits = new Map<string, RType>();
-  const err: (msg: string, loc: Loc, file?: string) => never = (msg, loc, file) => { throw new LangError("type", msg, loc, file); };
+  // `code` null: a guard no program reaches (item 10, test/codes-coverage.ts UNREACHABLE), an error without a code
+  const err: (code: TypeCode | null, msg: string, loc: Loc, file?: string, more?: Omit<Coded, "code">) => never = (code, msg, loc, file, more = {}) => { throw new LangError("type", msg, loc, file, code === null ? undefined : { code, ...more }); };
 
   const registerEnum = (t: RType, loc: Loc, file?: string) => {
     if (t.k !== "enum") return;
     const seen = new Set<string>();
     for (const v of t.values) {
-      if (seen.has(v)) err(`value '${v}' repeated in the enum`, loc, file);
+      if (seen.has(v)) err("type.duplicate_enum_value", `value '${v}' repeated in the enum`, loc, file, { values: { value: v } });
       seen.add(v);
-      if (enumLits.has(v)) err(`the enum value '${v}' already exists in another enum; value names must be unique in the file`, loc, file);
+      if (enumLits.has(v)) err("type.enum_value_not_unique", `the enum value '${v}' already exists in another enum; value names must be unique in the file`, loc, file, { values: { value: v } });
       enumLits.set(v, t);
     }
   };
   const resolve = (t: TypeRef, loc: Loc, file?: string, field = false): RType => {
-    if (t.k === "map" || t.k === "set") err(`a ${t.k} is the type of a component variable only`, loc, file);
+    if (t.k === "map" || t.k === "set") err("type.collection_not_variable", `a ${t.k} is the type of a component variable only`, loc, file, { values: { kind: t.k } });
     if (t.k === "timeline") return { k: "timeline", name: t.name, R: t.R, N: t.N };
     if (t.k === "window") {
       // F5b: a window of a date type, on a message field only; F6b: of a timeline, `H[A..B]` from now(H)
       const r = types.get(t.name);
       if (r?.k === "timeline") {
-        if (!field) err(`'${t.name}[${t.lo}..${t.hi}]': a window applies to a message field, checked when the message arrives`, t.loc, file);
+        if (!field) err("type.window_not_field", `'${t.name}[${t.lo}..${t.hi}]': a window applies to a message field, checked when the message arrives`, t.loc, file, { values: { type: t.name } });
         return { ...r, win: { lo: t.lo, hi: t.hi } };
       }
-      if (!r || r.k !== "date") err(`'${t.name}[${t.lo}..${t.hi}]': a window applies to a date or timeline type, and '${t.name}' is not one`, t.loc, file);
-      if (!field) err(`'${t.name}[${t.lo}..${t.hi}]': a window applies to a message field, checked when the message arrives`, t.loc, file);
+      if (!r || r.k !== "date") err("type.window_needs_date_or_timeline", `'${t.name}[${t.lo}..${t.hi}]': a window applies to a date or timeline type, and '${t.name}' is not one`, t.loc, file, { values: { type: t.name } });
+      if (!field) err("type.window_not_field", `'${t.name}[${t.lo}..${t.hi}]': a window applies to a message field, checked when the message arrives`, t.loc, file, { values: { type: t.name } });
       return { ...r, win: { lo: t.lo, hi: t.hi } };
     }
     if (t.k === "named") {
       const r = types.get(t.name);
       if (!r && t.name === "time") return { k: "time" };
-      if (!r) err(`unknown type '${t.name}'`, t.loc, file);
+      if (!r) err("type.unknown_type", `unknown type '${t.name}'`, t.loc, file, { values: { type: t.name } });
       return r;
     }
     if (t.k === "date") {
       // F5b: the range and its alignment (a day's boundary is a unit boundary when the unit divides a day)
       const DAY = 86_400_000;
       const text = (x: number) => `@${format(0, { g: t.g, a: x })}`;
-      if (t.b < t.a) err(`an empty date range: ${text(t.a)} .. ${text(t.b)}`, t.loc, file);
-      if ((t.b - t.a) % t.g !== 0) err(`the last unit ${text(t.b)} is not a whole number of ${dur(t.g)} after the first, ${text(t.a)}`, t.loc, file);
+      if (t.b < t.a) err("type.empty_date_range", `an empty date range: ${text(t.a)} .. ${text(t.b)}`, t.loc, file);
+      if ((t.b - t.a) % t.g !== 0) err("type.date_range_not_whole_units", `the last unit ${text(t.b)} is not a whole number of ${dur(t.g)} after the first, ${text(t.a)}`, t.loc, file);
       const tod = ((t.a % DAY) + DAY) % DAY;
-      if (DAY % t.g === 0 && tod % t.g !== 0) err(`the first unit ${text(t.a)} is not on a boundary of ${dur(t.g)} in its day`, t.loc, file);
-      if (t.g % DAY === 0 && tod !== 0) err(`with units of ${dur(t.g)}, the first unit starts at midnight: write ${text(t.a - tod)}`, t.loc, file);
+      if (DAY % t.g === 0 && tod % t.g !== 0) err("type.date_first_not_on_boundary", `the first unit ${text(t.a)} is not on a boundary of ${dur(t.g)} in its day`, t.loc, file);
+      if (t.g % DAY === 0 && tod !== 0) err("type.date_first_not_midnight", `with units of ${dur(t.g)}, the first unit starts at midnight: write ${text(t.a - tod)}`, t.loc, file);
       const n = (t.b - t.a) / t.g + 1;
-      if (!Number.isSafeInteger(n)) err(`the date range has more units than an exact integer counts`, t.loc, file);
+      if (!Number.isSafeInteger(n)) err(null, `the date range has more units than an exact integer counts`, t.loc, file);
       return { k: "date", name: t.name, g: t.g, a: t.a, n, off: t.off };
     }
     if (t.k === "duration") {
-      if (new Set(t.values).size !== t.values.length) err(`a duration repeated in 'duration { … }'`, loc, file);
+      if (new Set(t.values).size !== t.values.length) err("type.duplicate_duration", `a duration repeated in 'duration { … }'`, loc, file);
       return { k: "duration", name: t.name, values: [...t.values] };
     }
     if (t.k === "enum") {
@@ -359,7 +361,7 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
   if (componentProgram) {
     for (const d of componentProgram.decls) {
       if (d.kind !== "component" && d.kind !== "type") {
-        err(`the component file can only declare 'type' and 'component'; '${d.kind} ${d.name}' belongs to the service, which is read-only`, d.loc, componentFile);
+        err("type.component_file_declaration", `the component file can only declare 'type' and 'component'; '${d.kind} ${d.name}' belongs to the service, which is read-only`, d.loc, componentFile, { values: { kind: d.kind, name: d.name } });
       }
     }
   }
@@ -379,12 +381,12 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
         (t.k === "duration" && prev.k === "duration" && t.values.length === prev.values.length && t.values.every((v, i) => v === prev.values[i])) ||
         (t.k === "date" && prev.k === "date" && t.g === prev.g && t.a === prev.a && (t.b - t.a) / t.g + 1 === prev.n && t.off === prev.off);
       if (same) continue;
-      err(`type '${d.name}' declared twice, with different definitions${file === componentFile ? "; the service already declares this type, use it without redeclaring it" : ""}`, d.loc, file);
+      err("type.duplicate_type", `type '${d.name}' declared twice, with different definitions${file === componentFile ? "; the service already declares this type, use it without redeclaring it" : ""}`, d.loc, file, { values: { type: d.name } });
     }
-    if (d.type.k === "named") err(`type '${d.name}' cannot be an alias of another type`, d.loc, file);
+    if (d.type.k === "named") err("type.type_alias", `type '${d.name}' cannot be an alias of another type`, d.loc, file);
     // F6: `ordered` is the ordered type wherever a type is written, so no type takes that name
-    if (d.name === "ordered") err(`'ordered' is a type of its own (type T = ordered): give this type another name`, d.loc, file);
-    if (d.name === "timeline") err(`'timeline' is a type of its own (type H = timeline): give this type another name`, d.loc, file);
+    if (d.name === "ordered") err("type.reserved_type_name", `'ordered' is a type of its own (type T = ordered): give this type another name`, d.loc, file, { values: { type: d.name } });
+    if (d.name === "timeline") err("type.reserved_type_name", `'timeline' is a type of its own (type H = timeline): give this type another name`, d.loc, file, { values: { type: d.name } });
     types.set(d.name, resolve(d.type, d.loc, file));
   }
 
@@ -392,39 +394,39 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
   const contracts = new Map<string, RContract>();
   for (const { d } of allDecls) {
     if (d.kind !== "contract") continue;
-    if (contracts.has(d.name)) err(`contract '${d.name}' declared twice`, d.loc);
-    contracts.set(d.name, buildContract(d, (t, l) => resolve(t, l, undefined, true), err));
+    if (contracts.has(d.name)) err("type.duplicate_contract", `contract '${d.name}' declared twice`, d.loc, undefined, { values: { contract: d.name } });
+    contracts.set(d.name, buildContract(d, (t, l) => resolve(t, l, undefined, true), (code, m, l, more) => err(code, m, l, undefined, more)));
   }
 
   // ---- service ----
   const services = allDecls.filter((x) => x.d.kind === "service").map((x) => x.d as ServiceDecl);
-  if (services.length !== 1) err(`expected exactly one 'service', found ${services.length}`, { line: 1, col: 1 });
+  if (services.length !== 1) err("type.service_count", `expected exactly one 'service', found ${services.length}`, { line: 1, col: 1 }, undefined, { values: { found: services.length } });
   const s = services[0];
   const ports: RPort[] = [];
   const portByName = new Map<string, RPort>();
   for (const p of s.ports) {
     const c = contracts.get(p.contract);
-    if (!c) err(`unknown contract '${p.contract}'`, p.loc);
-    if (portByName.has(p.name)) err(`port '${p.name}' declared twice`, p.loc);
+    if (!c) err("type.unknown_contract", `unknown contract '${p.contract}'`, p.loc, undefined, { values: { contract: p.contract } });
+    if (portByName.has(p.name)) err("type.duplicate_port", `port '${p.name}' declared twice`, p.loc, undefined, { values: { port: p.name } });
     if (p.provided && c.idempotent.size) {
       // On a provided port the component is the provider, and in the model a network copy and a client
       // resend are the same message: keeping the promise there is a separate decision (component-side dedup).
-      err(`contract '${c.name}' declares 'idempotent', which only applies on a 'requires' port; '${p.name}' is 'provides'`, p.loc);
+      err("type.idempotent_on_provides", `contract '${c.name}' declares 'idempotent', which only applies on a 'requires' port; '${p.name}' is 'provides'`, p.loc, undefined, { values: { contract: c.name, port: p.name } });
     }
     if (p.max !== undefined && !c.key) {
-      err(c.exchange
+      err("type.max_needs_key", c.exchange
         ? `contract '${c.name}' declares 'key exchange', which has one conversation at a time; remove 'max' from port '${p.name}'`
-        : `'max' limits the conversations of a keyed port; contract '${c.name}' of port '${p.name}' declares no 'key'`, p.loc);
+        : `'max' limits the conversations of a keyed port; contract '${c.name}' of port '${p.name}' declares no 'key'`, p.loc, undefined, { values: { contract: c.name, port: p.name } });
     }
-    if (p.dedup && !p.provided) err(`'dedup' applies to a 'provides' port; on '${p.name}', a 'requires' port, the runtime already discards copies by message id`, p.loc);
+    if (p.dedup && !p.provided) err("type.dedup_on_requires", `'dedup' applies to a 'provides' port; on '${p.name}', a 'requires' port, the runtime already discards copies by message id`, p.loc, undefined, { values: { port: p.name } });
     // F5b: a window is checked when the message arrives at the component: not on a message the component sends
     for (const m of c.messages.values()) {
       const sends = c.msgDir.get(m.name) === (p.provided ? "!" : "?");
       const f = m.fields.find((x) => x.type.k === "date" && x.type.win);
-      if (sends && f) err(`field '${f.name}' of '${m.name}' has a window, checked when a message arrives; on port '${p.name}' the component sends '${m.name}': use the date type without a window`, p.loc);
+      if (sends && f) err("type.window_on_sent_field", `field '${f.name}' of '${m.name}' has a window, checked when a message arrives; on port '${p.name}' the component sends '${m.name}': use the date type without a window`, p.loc, undefined, { values: { field: f.name, message: m.name, port: p.name } });
       // F6b: the component reads timeline values from messages it receives; it sends none in 0.1
       const l = m.fields.find((x) => x.type.k === "timeline");
-      if (sends && l) err(`field '${l.name}' of '${m.name}' is a value of timeline ${(l.type as { name: string }).name}; on port '${p.name}' the component sends '${m.name}', and it cannot send a timeline value in 0.1`, p.loc);
+      if (sends && l) err("type.timeline_on_sent_field", `field '${l.name}' of '${m.name}' is a value of timeline ${(l.type as { name: string }).name}; on port '${p.name}' the component sends '${m.name}', and it cannot send a timeline value in 0.1`, p.loc, undefined, { values: { field: l.name, message: m.name, port: p.name } });
     }
     const rp: RPort = { name: p.name, provided: p.provided, contract: c, ...(p.max !== undefined ? { max: p.max } : {}), ...(p.dedup ? { dedup: true } : {}) };
     ports.push(rp);
@@ -432,11 +434,11 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
   }
   const externals = new Map<string, RType[]>();
   for (const e of s.externals) {
-    if (externals.has(e.name)) err(`external '${e.name}' declared twice`, e.loc);
+    if (externals.has(e.name)) err("type.duplicate_external", `external '${e.name}' declared twice`, e.loc, undefined, { values: { external: e.name } });
     externals.set(e.name, e.params.map((f) => {
       const t = resolve(f.type, e.loc);
-      if (t.k === "time") err(`external '${e.name}': an instant cannot be passed to an external in 0.1; compare it with 'now' in the handler instead`, e.loc);
-      if (t.k === "timeline") err(`external '${e.name}': a timeline value cannot be passed to an external in 0.1; compare it in the handler instead`, e.loc);
+      if (t.k === "time") err("type.external_instant_param", `external '${e.name}': an instant cannot be passed to an external in 0.1; compare it with 'now' in the handler instead`, e.loc, undefined, { values: { external: e.name } });
+      if (t.k === "timeline") err("type.external_timeline_param", `external '${e.name}': a timeline value cannot be passed to an external in 0.1; compare it in the handler instead`, e.loc, undefined, { values: { external: e.name } });
       return t;
     }));
   }
@@ -444,27 +446,27 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
     if (e.dir === "is") {
       // F7: the outcome of a call to an external predicate
       const ps = externals.get(e.port);
-      if (!ps) err(`unknown external '${e.port}'${portByName.has(e.port) ? `; '${e.port}' is a port: write ${e.port}?M or ${e.port}!M` : ""}`, e.loc);
-      if ((e.binds ?? []).length !== ps.length) err(`external '${e.port}' takes ${ps.length} argument(s); the event binds ${(e.binds ?? []).length}: write one name or '_' for each`, e.loc);
+      if (!ps) err("type.unknown_external", `unknown external '${e.port}'${portByName.has(e.port) ? `; '${e.port}' is a port: write ${e.port}?M or ${e.port}!M` : ""}`, e.loc, undefined, { values: { external: e.port } });
+      if ((e.binds ?? []).length !== ps.length) err("type.outcome_bind_count", `external '${e.port}' takes ${ps.length} argument(s); the event binds ${(e.binds ?? []).length}: write one name or '_' for each`, e.loc, undefined, { values: { external: e.port, expected: ps.length, found: (e.binds ?? []).length } });
       return;
     }
     const port = portByName.get(e.port);
-    if (!port) err(`unknown port '${e.port}'`, e.loc);
+    if (!port) err("type.unknown_port", `unknown port '${e.port}'`, e.loc, undefined, { values: { port: e.port } });
     if (e.dir === "~" && e.msg === "DeadLetter") {
       // F9: the broker gave up on a message after `dead_letter N` Nacks
-      if (!s.broker?.some((b) => b.kind === "dead_letter" && b.on.some((o) => o.name === e.port))) err(`'${e.port}~DeadLetter' needs 'dead_letter N on ${e.port}' in the faults: only a broker that gives up on a message emits it`, e.loc);
+      if (!s.broker?.some((b) => b.kind === "dead_letter" && b.on.some((o) => o.name === e.port))) err("type.dead_letter_event_needs_fault", `'${e.port}~DeadLetter' needs 'dead_letter N on ${e.port}' in the faults: only a broker that gives up on a message emits it`, e.loc, undefined, { values: { port: e.port } });
       return;
     }
     if (e.dir === "~") {
-      if (e.msg !== "Refused") err(`there is no runtime event '${e.port}~${e.msg}'; the '~' events are '${e.port}~Refused', an opening beyond the port's 'max', and '${e.port}~DeadLetter' (F9)`, e.loc);
-      if (port.max === undefined) err(`'${e.port}~Refused' needs 'max' on port '${e.port}': only a port with a limit refuses an opening`, e.loc);
-      if (e.binds) err(`'${e.port}~Refused' has no fields to bind`, e.loc);
+      if (e.msg !== "Refused") err("type.unknown_runtime_event", `there is no runtime event '${e.port}~${e.msg}'; the '~' events are '${e.port}~Refused', an opening beyond the port's 'max', and '${e.port}~DeadLetter' (F9)`, e.loc, undefined, { values: { port: e.port, event: e.msg } });
+      if (port.max === undefined) err("type.refused_needs_max", `'${e.port}~Refused' needs 'max' on port '${e.port}': only a port with a limit refuses an opening`, e.loc, undefined, { values: { port: e.port } });
+      if (e.binds) err("type.refused_has_no_fields", `'${e.port}~Refused' has no fields to bind`, e.loc, undefined, { values: { port: e.port } });
       return;
     }
     const cd = compDir(port, e.msg);
-    if (!cd) err(`message '${e.msg}' does not exist in contract '${port.contract.name}'`, e.loc);
+    if (!cd) err("type.message_not_in_contract", `message '${e.msg}' does not exist in contract '${port.contract.name}'`, e.loc, undefined, { values: { message: e.msg, contract: port.contract.name } });
     if (cd !== e.dir) {
-      err(`on port '${e.port}' the component ${cd === "!" ? "sends" : "receives"} '${e.msg}'; write '${e.port}${cd}${e.msg}'`, e.loc);
+      err("type.event_direction", `on port '${e.port}' the component ${cd === "!" ? "sends" : "receives"} '${e.msg}'; write '${e.port}${cd}${e.msg}'`, e.loc, undefined, { values: { port: e.port, message: e.msg } });
     }
   };
   const fieldsOf = (e: EventRef) => e.dir === "is"
@@ -477,14 +479,14 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
     if (!e.binds) return out;
     const fs = fieldsOf(e);
     if (e.binds.length > fs.length) {
-      err(`'${e.msg}' has ${fs.length} field(s) (${fs.map((f) => f.name).join(", ") || "none"}); the event binds ${e.binds.length}`, e.loc);
+      err("type.event_bind_count", `'${e.msg}' has ${fs.length} field(s) (${fs.map((f) => f.name).join(", ") || "none"}); the event binds ${e.binds.length}`, e.loc, undefined, { values: { message: e.msg, expected: fs.length, found: e.binds.length } });
     }
     e.binds.forEach((b, i) => {
       if (b === null) return;
-      if (e.dir === "is" && (fs[i].type.k === "date" || fs[i].type.k === "ordered")) err(`${fs[i].name} of '${e.port}' is ${fs[i].type.k === "date" ? "a date" : "an ordered value"}, and a property cannot bind it in 0.1; write '_' in its place`, e.loc);
-      if (fs[i].type.k === "time") err(`field '${fs[i].name}' of '${e.msg}' is an instant, and a property cannot bind it in 0.1; write '_' in its place`, e.loc);
-      if (fs[i].type.k === "timeline") err(`field '${fs[i].name}' of '${e.msg}' is a timeline value, and a property cannot bind it (docs/design/f6b-proof.md, T3); write '_' in its place`, e.loc);
-      if (out.has(b)) err(`the name '${b}' appears twice in the same event`, e.loc);
+      if (e.dir === "is" && (fs[i].type.k === "date" || fs[i].type.k === "ordered")) err("type.outcome_bind_type", `${fs[i].name} of '${e.port}' is ${fs[i].type.k === "date" ? "a date" : "an ordered value"}, and a property cannot bind it in 0.1; write '_' in its place`, e.loc, undefined, { values: { external: e.port } });
+      if (fs[i].type.k === "time") err("type.bind_instant", `field '${fs[i].name}' of '${e.msg}' is an instant, and a property cannot bind it in 0.1; write '_' in its place`, e.loc, undefined, { values: { field: fs[i].name, message: e.msg } });
+      if (fs[i].type.k === "timeline") err("type.bind_timeline", `field '${fs[i].name}' of '${e.msg}' is a timeline value, and a property cannot bind it (docs/design/f6b-proof.md, T3); write '_' in its place`, e.loc, undefined, { values: { field: fs[i].name, message: e.msg } });
+      if (out.has(b)) err("type.duplicate_bind", `the name '${b}' appears twice in the same event`, e.loc, undefined, { values: { name: b } });
       out.set(b, fs[i].type);
     });
     return out;
@@ -496,8 +498,8 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
       if (e.dir === "is") {
         // the rules on what an outcome event may bind hold in every position (a `count` reads no field)
         bindsOf(e);
-        if (!bindsAllowed && e.binds!.some((b) => b !== null)) err(`binding values between events only works in 'precedes each', 'respond' and 'only if'; write '_' for each argument of ${e.port} in ${what}`, e.loc);
-      } else if (e.binds && !bindsAllowed) err(`binding values between events only works in 'precedes each' and 'respond'; remove the '(…)' from ${what}`, e.loc);
+        if (!bindsAllowed && e.binds!.some((b) => b !== null)) err("type.binding_not_allowed", `binding values between events only works in 'precedes each', 'respond' and 'only if'; write '_' for each argument of ${e.port} in ${what}`, e.loc);
+      } else if (e.binds && !bindsAllowed) err("type.binding_not_allowed", `binding values between events only works in 'precedes each' and 'respond'; remove the '(…)' from ${what}`, e.loc);
     }
   };
   /** A binds names (every alternative binds the same names); B may use any of them, with the same type */
@@ -507,14 +509,14 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
     per.forEach((m, i) => {
       const ns = [...m.keys()];
       if (ns.length !== names.length || ns.some((n) => !names.includes(n))) {
-        err(`the alternatives of '… or …' must bind the same names (${names.join(", ") || "none"})`, a[i].loc);
+        err("type.alternatives_bind_differ", `the alternatives of '… or …' must bind the same names (${names.join(", ") || "none"})`, a[i].loc);
       }
-      for (const n of ns) if (!sameType(m.get(n)!, per[0].get(n)!)) err(`'${n}' binds fields of different types`, a[i].loc);
+      for (const n of ns) if (!sameType(m.get(n)!, per[0].get(n)!)) err("type.bind_types_differ", `'${n}' binds fields of different types`, a[i].loc, undefined, { values: { name: n } });
     });
     for (const e of b) {
       for (const [n, t] of bindsOf(e)) {
-        if (!names.includes(n)) err(`'${n}' is not bound in the first event; bind it there, for example ${a[0].port}${a[0].dir}${a[0].msg}(${n})`, e.loc);
-        if (!sameType(t, per[0].get(n)!)) err(`'${n}' binds fields of different types (${typeName(per[0].get(n)!)} and ${typeName(t)})`, e.loc);
+        if (!names.includes(n)) err("type.name_not_bound", `'${n}' is not bound in the first event; bind it there, for example ${a[0].port}${a[0].dir}${a[0].msg}(${n})`, e.loc, undefined, { values: { name: n } });
+        if (!sameType(t, per[0].get(n)!)) err("type.bind_types_differ", `'${n}' binds fields of different types (${typeName(per[0].get(n)!)} and ${typeName(t)})`, e.loc, undefined, { values: { name: n } });
       }
     }
   };
@@ -522,30 +524,30 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
   const propNames = new Set<string>();
   const forEachTypes = new Map<string, { name: string; type: RType }>();
   for (const pr of s.properties) {
-    if (propNames.has(pr.name)) err(`property '${pr.name}' declared twice`, pr.loc);
+    if (propNames.has(pr.name)) err("type.duplicate_property", `property '${pr.name}' declared twice`, pr.loc, undefined, { values: { property: pr.name } });
     propNames.add(pr.name);
     const p = pr.p;
-    if (p.k === "precedes" && p.within !== undefined && !p.each) err(`'within' applies to 'precedes each': write ${setText(p.a)} precedes each ${setText(p.b)} within …`, pr.loc);
-    if (p.k === "precedes" && p.within !== undefined && p.first) err(`'first … precedes each' does not take 'within' in 0.1`, pr.loc);
-    if (p.k === "at_most" && p.within !== undefined && p.scope) err(`'at_most … within' counts in every window of its length, and takes no scope`, pr.loc);
-    if (p.k === "at_most" && p.within !== undefined && p.n < 1) err(`'at_most 0 … within' is 'never': write never …`, pr.loc);
+    if (p.k === "precedes" && p.within !== undefined && !p.each) err("type.within_needs_each", `'within' applies to 'precedes each': write ${setText(p.a)} precedes each ${setText(p.b)} within …`, pr.loc);
+    if (p.k === "precedes" && p.within !== undefined && p.first) err("type.first_within", `'first … precedes each' does not take 'within' in 0.1`, pr.loc);
+    if (p.k === "at_most" && p.within !== undefined && p.scope) err(null, `'at_most … within' counts in every window of its length, and takes no scope`, pr.loc);
+    if (p.k === "at_most" && p.within !== undefined && p.n < 1) err("type.at_most_zero_within", `'at_most 0 … within' is 'never': write never …`, pr.loc);
     if (p.k === "always") {
       // F4: what each amount takes, and the bounds of count and sum
       for (const a of [...amountsOf(p.l), ...amountsOf(p.r)]) {
         checkSet(a.e, true, "");
         const ev = (e: EventRef) => `${e.port}${e.key !== undefined ? `[${e.key}]` : ""}${e.dir}${e.msg}`;
         if (a.op === "count") {
-          if (a.x !== undefined) err(`'count' counts events and takes no value: write count(${a.e.map(ev).join(" or ")}) bound N`, a.loc);
+          if (a.x !== undefined) err("type.count_takes_no_value", `'count' counts events and takes no value: write count(${a.e.map(ev).join(" or ")}) bound N`, a.loc);
         } else {
-          if (a.x === undefined) err(`'${a.op}' takes the value of a field: write ${a.op}(${ev(a.e[0])}(x): x)`, a.loc);
+          if (a.x === undefined) err("type.amount_needs_value", `'${a.op}' takes the value of a field: write ${a.op}(${ev(a.e[0])}(x): x)`, a.loc, undefined, { values: { op: a.op } });
           for (const e of a.e) {
             const t = bindsOf(e).get(a.x);
-            if (!t) err(`'${a.x}' is not bound by ${ev(e)}; bind it, for example ${ev(e)}(${a.x})`, e.loc);
-            if (t.k !== "int") err(`'${a.op}' takes an integer field; '${a.x}' is ${typeName(t)}`, e.loc);
+            if (!t) err("type.amount_value_not_bound", `'${a.x}' is not bound by ${ev(e)}; bind it, for example ${ev(e)}(${a.x})`, e.loc, undefined, { values: { name: a.x } });
+            if (t.k !== "int") err("type.amount_needs_integer", `'${a.op}' takes an integer field; '${a.x}' is ${typeName(t)}`, e.loc, undefined, { values: { op: a.op, name: a.x, type: typeName(t) } });
           }
         }
-        if ((a.op === "count" || a.op === "sum") && a.bound === undefined) err(`'${a.op}' needs a bound: write ${a.op}(…) bound N; leaving -N..N is the violation bound_exceeded`, a.loc);
-        if (a.bound !== undefined && a.bound < 0) err(`a bound is at least 0: bound N means -N..N`, a.loc);
+        if ((a.op === "count" || a.op === "sum") && a.bound === undefined) err("type.amount_needs_bound", `'${a.op}' needs a bound: write ${a.op}(…) bound N; leaving -N..N is the violation bound_exceeded`, a.loc, undefined, { values: { op: a.op } });
+        if (a.bound !== undefined && a.bound < 0) err("type.negative_bound", `a bound is at least 0: bound N means -N..N`, a.loc);
       }
     } else if (p.k === "never" || p.k === "at_most") {
       checkSet(p.e, false, "never/at_most");
@@ -557,7 +559,7 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
       for (const e of [...p.b, ...p.c]) {
         for (const [n, t] of bindsOf(e)) {
           const was = seen.get(n);
-          if (was && !sameType(was, t)) err(`'${n}' binds values of different types (${typeName(was)} and ${typeName(t)})`, e.loc);
+          if (was && !sameType(was, t)) err("type.bind_types_differ", `'${n}' binds values of different types (${typeName(was)} and ${typeName(t)})`, e.loc, undefined, { values: { name: n } });
           seen.set(n, t);
         }
       }
@@ -574,41 +576,41 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
     for (const e of refs) {
       if (e.key === undefined) continue;
       if (!pr.forEach || e.key !== pr.forEach.name) {
-        err(pr.forEach ? `'${e.port}[${e.key}]': the key of this property is named '${pr.forEach.name}'` : `'${e.port}[${e.key}]' in a property needs 'for each ${e.key}:' before it`, e.loc);
+        err(pr.forEach ? "type.for_each_key_name" : "type.key_needs_for_each", pr.forEach ? `'${e.port}[${e.key}]': the key of this property is named '${pr.forEach.name}'` : `'${e.port}[${e.key}]' in a property needs 'for each ${e.key}:' before it`, e.loc, undefined, { values: { port: e.port, key: e.key } });
       }
       const c = portByName.get(e.port)!.contract;
-      if (!c.key) err(c.exchange ? `the key of port '${e.port}' is hidden ('key exchange'); write '${e.port}${e.dir}${e.msg}'` : `contract '${c.name}' of port '${e.port}' declares no 'key'; write '${e.port}${e.dir}${e.msg}'`, e.loc);
-      if (ft && typeName(ft) !== typeName(c.key.type)) err(`'${pr.forEach.name}' would be a key of two types (${typeName(ft)} and ${typeName(c.key.type)})`, e.loc);
+      if (!c.key) err(c.exchange ? "type.key_hidden" : "type.contract_has_no_key", c.exchange ? `the key of port '${e.port}' is hidden ('key exchange'); write '${e.port}${e.dir}${e.msg}'` : `contract '${c.name}' of port '${e.port}' declares no 'key'; write '${e.port}${e.dir}${e.msg}'`, e.loc, undefined, { values: { port: e.port, contract: c.name } });
+      if (ft && typeName(ft) !== typeName(c.key.type)) err("type.for_each_key_types", `'${pr.forEach.name}' would be a key of two types (${typeName(ft)} and ${typeName(c.key.type)})`, e.loc, undefined, { values: { name: pr.forEach.name } });
       ft = c.key.type;
     }
-    if (pr.forEach && !ft) err(`'for each ${pr.forEach.name}:' needs at least one event written port[${pr.forEach.name}], on a port whose contract declares 'key'`, pr.forEach.loc);
+    if (pr.forEach && !ft) err("type.for_each_unused", `'for each ${pr.forEach.name}:' needs at least one event written port[${pr.forEach.name}], on a port whose contract declares 'key'`, pr.forEach.loc, undefined, { values: { name: pr.forEach.name } });
     if (ft) forEachTypes.set(pr.name, { name: pr.forEach!.name, type: ft });
   }
   for (const g of s.goals) {
     for (const e of g.seq) {
-      if (e.dir === "is") err(`a goal reaches messages; the outcome of '${e.port}' cannot be a step of a goal in 0.1`, e.loc);
+      if (e.dir === "is") err("type.goal_outcome", `a goal reaches messages; the outcome of '${e.port}' cannot be a step of a goal in 0.1`, e.loc, undefined, { values: { external: e.port } });
       checkEvent(e);
-      if (e.key !== undefined) err(`a goal is reached in any conversation; write '${e.port}${e.dir}${e.msg}' without '[${e.key}]'`, e.loc);
+      if (e.key !== undefined) err("type.goal_key", `a goal is reached in any conversation; write '${e.port}${e.dir}${e.msg}' without '[${e.key}]'`, e.loc, undefined, { values: { port: e.port } });
     }
   }
   // ---- the broker's freedoms (F9): on a keyed provides port whose contract has Ack (and Nack, for dead_letter),
   // sent by the component
   let broker: RService["broker"];
   for (const b of s.broker ?? []) {
-    if (b.kind === "dead_letter" && b.n! < 1) err(`'dead_letter ${b.n}': the broker gives up at the N-th Nack, so N is at least 1`, b.loc);
+    if (b.kind === "dead_letter" && b.n! < 1) err("type.dead_letter_below_one", `'dead_letter ${b.n}': the broker gives up at the N-th Nack, so N is at least 1`, b.loc, undefined, { values: { n: b.n } });
     for (const o of b.on) {
       const p = portByName.get(o.name);
-      if (!p) err(`'${b.kind} … on ${o.name}': there is no port '${o.name}'`, o.loc);
-      if (!p.provided) err(`'${b.kind} on ${o.name}': the broker delivers to the component, so the port is one it provides`, o.loc);
-      if (!p.contract.key) err(`'${b.kind} on ${o.name}': contract '${p.contract.name}' needs 'key k: K', one conversation per message`, o.loc);
+      if (!p) err("type.unknown_port", `'${b.kind} … on ${o.name}': there is no port '${o.name}'`, o.loc, undefined, { values: { port: o.name } });
+      if (!p.provided) err("type.broker_port_not_provided", `'${b.kind} on ${o.name}': the broker delivers to the component, so the port is one it provides`, o.loc, undefined, { values: { port: o.name } });
+      if (!p.contract.key) err("type.broker_port_needs_key", `'${b.kind} on ${o.name}': contract '${p.contract.name}' needs 'key k: K', one conversation per message`, o.loc, undefined, { values: { port: o.name, contract: p.contract.name } });
       for (const m of b.kind === "redeliver" ? ["Ack"] : ["Ack", "Nack"]) {
-        if (compDir(p, m) !== "!") err(`'${b.kind} on ${o.name}': contract '${p.contract.name}' needs the message '${m}', sent by the component`, o.loc);
+        if (compDir(p, m) !== "!") err("type.broker_port_needs_message", `'${b.kind} on ${o.name}': contract '${p.contract.name}' needs the message '${m}', sent by the component`, o.loc, undefined, { values: { port: o.name, contract: p.contract.name, message: m } });
       }
       // no prototype: a port may be named __proto__ or constructor
       broker ??= Object.create(null) as NonNullable<RService["broker"]>;
       const x = (Object.hasOwn(broker, o.name) ? broker[o.name] : (broker[o.name] = {}));
-      if (b.kind === "redeliver") { if (x.redeliver) err(`'redeliver' on port '${o.name}' twice`, o.loc); x.redeliver = true; }
-      else { if (x.deadLetter !== undefined) err(`'dead_letter' on port '${o.name}' twice`, o.loc); x.deadLetter = b.n!; }
+      if (b.kind === "redeliver") { if (x.redeliver) err("type.duplicate_broker_fault", `'redeliver' on port '${o.name}' twice`, o.loc, undefined, { values: { port: o.name } }); x.redeliver = true; }
+      else { if (x.deadLetter !== undefined) err("type.duplicate_broker_fault", `'dead_letter' on port '${o.name}' twice`, o.loc, undefined, { values: { port: o.name } }); x.deadLetter = b.n!; }
     }
   }
   // the fields of a message the broker gives up on: those of the one message the component receives on the port
@@ -628,9 +630,9 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
       names = [];
       for (const o of f.on) {
         const p = portByName.get(o.name);
-        if (!p) err(`'${f.kind} … on ${o.name}': there is no port '${o.name}'`, o.loc);
-        if (names.includes(o.name)) err(`port '${o.name}' is named twice in '${f.kind} … on'`, o.loc);
-        if (f.kind === "reorder" && p.contract.orderNone) err(`'reorder' on port '${o.name}': its contract '${p.contract.name}' has 'order none', where any order is already possible`, o.loc);
+        if (!p) err("type.unknown_port", `'${f.kind} … on ${o.name}': there is no port '${o.name}'`, o.loc, undefined, { values: { port: o.name } });
+        if (names.includes(o.name)) err("type.duplicate_fault_port", `port '${o.name}' is named twice in '${f.kind} … on'`, o.loc, undefined, { values: { port: o.name } });
+        if (f.kind === "reorder" && p.contract.orderNone) err("type.reorder_on_order_none", `'reorder' on port '${o.name}': its contract '${p.contract.name}' has 'order none', where any order is already possible`, o.loc, undefined, { values: { port: o.name, contract: p.contract.name } });
         names.push(o.name);
       }
     } else {
@@ -638,7 +640,7 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
     }
     for (const n of names) {
       const k = `${f.kind} ${n}`;
-      if (owner.has(k)) err(`port '${n}' has two '${f.kind}' budgets; give each port at most one`, f.loc);
+      if (owner.has(k)) err("type.duplicate_fault_budget", `port '${n}' has two '${f.kind}' budgets; give each port at most one`, f.loc, undefined, { values: { port: n } });
       owner.set(k, f.loc);
     }
     list.push({ kind: f.kind, n: f.n, ports: names, ...(f.on ? { named: true } : {}) });
@@ -649,9 +651,9 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
   const timeoutPort = ports.find((p) => p.contract.timeouts?.size);
   const timeField = ports.find((p) => [...p.contract.messages.values()].some((m) => m.fields.some((f) => f.type.k === "time")));
   if (!s.time) {
-    if (timedProp) err(`property '${timedProp.name}' uses time: declare the lag in service '${s.name}', for example time { timer lag 50ms }`, timedProp.loc);
-    if (timeoutPort) err(`contract '${timeoutPort.contract.name}' of port '${timeoutPort.name}' has a timeout: declare the lag in service '${s.name}', for example time { timer lag 50ms }`, s.ports.find((x) => x.name === timeoutPort.name)!.loc);
-    if (timeField) err(`contract '${timeField.contract.name}' of port '${timeField.name}' has a field of type time: declare the lag in service '${s.name}', for example time { timer lag 50ms }`, s.ports.find((x) => x.name === timeField.name)!.loc);
+    if (timedProp) err("type.needs_lag", `property '${timedProp.name}' uses time: declare the lag in service '${s.name}', for example time { timer lag 50ms }`, timedProp.loc);
+    if (timeoutPort) err("type.needs_lag", `contract '${timeoutPort.contract.name}' of port '${timeoutPort.name}' has a timeout: declare the lag in service '${s.name}', for example time { timer lag 50ms }`, s.ports.find((x) => x.name === timeoutPort.name)!.loc);
+    if (timeField) err("type.needs_lag", `contract '${timeField.contract.name}' of port '${timeField.name}' has a field of type time: declare the lag in service '${s.name}', for example time { timer lag 50ms }`, s.ports.find((x) => x.name === timeField.name)!.loc);
   }
 
   const service: RService = {
@@ -668,24 +670,24 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
   // ---- component ----
   const comps = (componentProgram?.decls ?? []).filter((d) => d.kind === "component") as ComponentDecl[];
   if (!componentProgram) return { service, component: null };
-  if (comps.length !== 1) err(`the component file must declare exactly one 'component', found ${comps.length}`, { line: 1, col: 1 }, componentFile);
+  if (comps.length !== 1) err("type.component_count", `the component file must declare exactly one 'component', found ${comps.length}`, { line: 1, col: 1 }, componentFile, { values: { found: comps.length } });
   const c = comps[0];
-  const cerr: (msg: string, loc: Loc) => never = (msg, loc) => err(msg, loc, componentFile);
-  if (c.service !== s.name) cerr(`the component says 'for ${c.service}', but the service is '${s.name}'`, c.loc);
+  const cerr: CtxErr = (code, msg, loc, more) => err(code, msg, loc, componentFile, more);
+  if (c.service !== s.name) cerr("type.wrong_service", `the component says 'for ${c.service}', but the service is '${s.name}'`, c.loc, { values: { found: c.service, service: s.name } });
 
   // `per k: K` (R1 to R5 of docs/design/0.1-language.md, "The per-instance cutoff theorem")
   let per: RComponent["per"];
   if (c.per) {
     const t = resolve(c.per.type, c.per.loc, componentFile);
-    if (t.k !== "opaque") cerr(`the key of a 'per' component must be an opaque type; ${typeName(t)} is not`, c.per.loc);
-    if (externals.has(c.per.name)) cerr(`'${c.per.name}' is already an external`, c.per.loc);
+    if (t.k !== "opaque") cerr("type.per_key_not_opaque", `the key of a 'per' component must be an opaque type; ${typeName(t)} is not`, c.per.loc, { values: { type: typeName(t) } });
+    if (externals.has(c.per.name)) cerr("type.name_is_external", `'${c.per.name}' is already an external`, c.per.loc, { values: { name: c.per.name } });
     per = { name: c.per.name, type: t };
     for (const p of ports) {
       if (!p.provided) continue;
       const k = p.contract.key;
       if (!k || typeName(k.type) !== typeName(t)) {
-        cerr(`in a 'per ${c.per.name}: ${typeName(t)}' component every 'provides' port is keyed by ${typeName(t)}, so that each message goes to the instance of its key; ` +
-          `port '${p.name}' (contract '${p.contract.name}') ${k ? `is keyed by ${typeName(k.type)}` : p.contract.exchange ? "has a hidden key ('key exchange')" : "declares no 'key'"}`, c.per.loc);
+        cerr("type.per_port_key", `in a 'per ${c.per.name}: ${typeName(t)}' component every 'provides' port is keyed by ${typeName(t)}, so that each message goes to the instance of its key; ` +
+          `port '${p.name}' (contract '${p.contract.name}') ${k ? `is keyed by ${typeName(k.type)}` : p.contract.exchange ? "has a hidden key ('key exchange')" : "declares no 'key'"}`, c.per.loc, { values: { port: p.name } });
       }
     }
   }
@@ -693,15 +695,15 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
   const instPort = (p: RPort) => !!per && p.provided;
   for (const p of ports) {
     if (p.contract.key && !instPort(p) && p.max === undefined) {
-      err(`port '${p.name}' is keyed (contract '${p.contract.name}' declares 'key'): write after the contract 'max N', the most conversations open at once` +
-        (per ? "" : "; only the provides ports of a 'per' component, keyed by the instance key, go without"), s.ports.find((x) => x.name === p.name)!.loc, "service");
+      err("type.keyed_port_needs_max", `port '${p.name}' is keyed (contract '${p.contract.name}' declares 'key'): write after the contract 'max N', the most conversations open at once` +
+        (per ? "" : "; only the provides ports of a 'per' component, keyed by the instance key, go without"), s.ports.find((x) => x.name === p.name)!.loc, "service", { values: { port: p.name } });
     }
   }
   if (per) {
     for (const pr of s.properties) {
       const fe = forEachTypes.get(pr.name);
       if (fe && typeName(fe.type) === typeName(per.type)) {
-        err(`in a 'per ${per.name}: ${typeName(per.type)}' component, properties are already per instance; 'for each ${fe.name}:' over ${typeName(per.type)} is not needed: remove it`, pr.forEach!.loc, "service");
+        err("type.for_each_per_instance", `in a 'per ${per.name}: ${typeName(per.type)}' component, properties are already per instance; 'for each ${fe.name}:' over ${typeName(per.type)} is not needed: remove it`, pr.forEach!.loc, "service", { values: { name: fe.name } });
       }
     }
   }
@@ -709,15 +711,15 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
   /** `map K -> { … } max N` or `set K max N` (F3): keys are opaque, enum or int; fields are scalar */
   const collection = (t: Extract<TypeRef, { k: "map" | "set" }>, loc: Loc): RType => {
     const key = resolve(t.key, loc, componentFile);
-    if (key.k !== "opaque" && key.k !== "enum" && key.k !== "int" && key.k !== "ordered") cerr(`the key of a ${t.k} is an opaque, enum, int or ordered type; ${typeName(key)} is not`, loc);
+    if (key.k !== "opaque" && key.k !== "enum" && key.k !== "int" && key.k !== "ordered") cerr("type.collection_key_type", `the key of a ${t.k} is an opaque, enum, int or ordered type; ${typeName(key)} is not`, loc, { values: { type: typeName(key) } });
     if (t.k === "set") return { k: "set", key, max: t.max };
     const names = new Set<string>();
     const fields: { name: string; type: RType }[] = [];
     const timerFields: string[] = [];
     for (const f of t.fields) {
-      if (names.has(f.name)) cerr(`field '${f.name}' repeated in the map`, loc);
+      if (names.has(f.name)) cerr("type.duplicate_field", `field '${f.name}' repeated in the map`, loc, { values: { field: f.name } });
       // an entry is a JavaScript object, in the checker and in the generated code
-      if (f.name === "__proto__") cerr(`'__proto__' cannot name a field of a map; use another name`, loc);
+      if (f.name === "__proto__") cerr("type.reserved_field_name", `'__proto__' cannot name a field of a map; use another name`, loc);
       names.add(f.name);
       // `ttl: timer`: a timer of each entry, started with `start m[k].ttl …` and handled by `on m[k].ttl { … }`
       if (f.type.k === "named" && f.type.name === "timer" && !types.has("timer")) {
@@ -726,9 +728,9 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
         continue;
       }
       const ft = resolve(f.type, loc, componentFile);
-      if (ft.k === "timeline") cerr(`the field '${f.name}' of a map entry is a timeline value: not in 0.1 yet; keep it in a variable`, loc);
+      if (ft.k === "timeline") cerr("type.map_field_timeline", `the field '${f.name}' of a map entry is a timeline value: not in 0.1 yet; keep it in a variable`, loc, { values: { field: f.name } });
       if (ft.k === "time") {
-        if (ft.lo !== undefined) cerr(`'time[…]' is the type of a message field; a field of a map entry is 'time'`, loc);
+        if (ft.lo !== undefined) cerr("type.time_window_not_field", `'time[…]' is the type of a message field; a field of a map entry is 'time'`, loc);
         needLag(`the field '${f.name}' of a map entry`, loc);
       }
       fields.push({ name: f.name, type: ft });
@@ -739,24 +741,24 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
   const varTypes = new Map<string, RType>();
   const timers: string[] = [];
   const needLag = (what: string, loc: Loc) => {
-    if (!s.time) cerr(`${what} uses time: declare the lag in service '${s.name}', for example time { timer lag 50ms }`, loc);
+    if (!s.time) cerr("type.needs_lag", `${what} uses time: declare the lag in service '${s.name}', for example time { timer lag 50ms }`, loc);
   };
   for (const t of c.timers) {
-    if (timers.includes(t.name) || c.vars.some((v) => v.name === t.name)) cerr(`'${t.name}' is declared twice`, t.loc);
-    if (portByName.has(t.name)) cerr(`'${t.name}' is the name of a port; give the timer another name`, t.loc);
-    if (externals.has(t.name)) cerr(`'${t.name}' is already an external`, t.loc);
-    if (per && t.name === per.name) cerr(`'${t.name}' is the instance key; give the timer another name`, t.loc);
+    if (timers.includes(t.name) || c.vars.some((v) => v.name === t.name)) cerr("type.duplicate_name", `'${t.name}' is declared twice`, t.loc, { values: { name: t.name } });
+    if (portByName.has(t.name)) cerr("type.timer_is_port", `'${t.name}' is the name of a port; give the timer another name`, t.loc, { values: { name: t.name } });
+    if (externals.has(t.name)) cerr("type.name_is_external", `'${t.name}' is already an external`, t.loc, { values: { name: t.name } });
+    if (per && t.name === per.name) cerr("type.name_is_instance_key", `'${t.name}' is the instance key; give the timer another name`, t.loc, { values: { name: t.name } });
     needLag(`timer '${t.name}'`, t.loc);
     timers.push(t.name);
   }
   for (const v of c.vars) {
-    if (varTypes.has(v.name)) cerr(`variable '${v.name}' declared twice`, v.loc);
-    if (per && v.name === per.name) cerr(`'${v.name}' is the instance key; give the variable another name`, v.loc);
-    if (externals.has(v.name)) cerr(`'${v.name}' is already an external`, v.loc);
+    if (varTypes.has(v.name)) cerr("type.duplicate_variable", `variable '${v.name}' declared twice`, v.loc, { values: { variable: v.name } });
+    if (per && v.name === per.name) cerr("type.name_is_instance_key", `'${v.name}' is the instance key; give the variable another name`, v.loc, { values: { name: v.name } });
+    if (externals.has(v.name)) cerr("type.name_is_external", `'${v.name}' is already an external`, v.loc, { values: { name: v.name } });
     const t = v.type.k === "map" || v.type.k === "set" ? collection(v.type, v.loc) : resolve(v.type, v.loc, componentFile);
-    if ((t.k === "map" || t.k === "set") && v.init) cerr(`a ${t.k} starts empty; remove the initial value of '${v.name}'`, v.loc);
+    if ((t.k === "map" || t.k === "set") && v.init) cerr("type.collection_initial_value", `a ${t.k} starts empty; remove the initial value of '${v.name}'`, v.loc, { values: { variable: v.name } });
     if (t.k === "time") {
-      if (t.lo !== undefined) cerr(`'time[…]' is the type of a message field; a variable is 'time'`, v.loc);
+      if (t.lo !== undefined) cerr("type.time_window_not_field", `'time[…]' is the type of a message field; a variable is 'time'`, v.loc);
       needLag(`variable '${v.name}'`, v.loc);
     }
     let init: Value;
@@ -765,7 +767,7 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
     } else {
       init = t.k === "int" ? t.lo : t.k === "bool" ? false : t.k === "enum" ? t.values[0] : t.k === "duration" ? t.values[0] : t.k === "map" || t.k === "set" ? [] as unknown as Value : null;
     }
-    if (t.k === "int" && typeof init === "number" && (init < t.lo || init > t.hi)) cerr(`initial value ${init} outside ${typeName(t)}`, v.loc);
+    if (t.k === "int" && typeof init === "number" && (init < t.lo || init > t.hi)) cerr("type.initial_out_of_range", `initial value ${init} outside ${typeName(t)}`, v.loc, { values: { value: init, type: typeName(t) } });
     varTypes.set(v.name, t);
     vars.push({ name: v.name, type: t, init });
   }
@@ -779,14 +781,14 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
     if (h.timer && h.field !== undefined) {
       // `on m[k].t { … }` (F3): the timer `t` of the entries of map `m`, `k` the entry's key
       const t = varTypes.get(h.port);
-      if (!t || t.k !== "map") cerr(`'on ${h.port}[${h.key}].${h.field}': '${h.port}' is not a map variable`, h.loc);
-      if (!(t.timers ?? []).includes(h.field)) cerr(`'on ${h.port}[${h.key}].${h.field}': the entries of '${h.port}' have no timer '${h.field}'`, h.loc);
+      if (!t || t.k !== "map") cerr("type.timer_handler_not_map", `'on ${h.port}[${h.key}].${h.field}': '${h.port}' is not a map variable`, h.loc, { values: { variable: h.port } });
+      if (!(t.timers ?? []).includes(h.field)) cerr("type.no_entry_timer", `'on ${h.port}[${h.key}].${h.field}': the entries of '${h.port}' have no timer '${h.field}'`, h.loc, { values: { map: h.port, timer: h.field } });
       const key = `${h.port}.${h.field}?`;
-      if (handlers.has(key)) cerr(`handler 'on ${h.port}[…].${h.field}' declared twice`, h.loc);
+      if (handlers.has(key)) cerr("type.duplicate_handler", `handler 'on ${h.port}[…].${h.field}' declared twice`, h.loc);
       const scope = new Map<string, RType>(varTypes);
       const fixed = new Map<string, string>();
       if (per) { scope.set(per.name, per.type); fixed.set(per.name, "the instance key"); }
-      if (scope.has(h.key!) || enumLits.has(h.key!)) cerr(`the key name '${h.key}' hides another name; use another name`, h.loc);
+      if (scope.has(h.key!) || enumLits.has(h.key!)) cerr("type.name_hidden", `the key name '${h.key}' hides another name; use another name`, h.loc, { values: { name: h.key } });
       scope.set(h.key!, t.key);
       fixed.set(h.key!, "the entry's key");
       block(h, scope, new Set(), fixed);
@@ -794,9 +796,9 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
       continue;
     }
     if (h.timer) {
-      if (!timers.includes(h.port)) cerr(portByName.has(h.port) ? `'on ${h.port} { … }' handles a timer; for a message write 'on ${h.port}?Msg'` : `unknown timer '${h.port}'; declare it with 'timer ${h.port}'`, h.loc);
+      if (!timers.includes(h.port)) cerr(portByName.has(h.port) ? "type.timer_handler_on_port" : "type.unknown_timer", portByName.has(h.port) ? `'on ${h.port} { … }' handles a timer; for a message write 'on ${h.port}?Msg'` : `unknown timer '${h.port}'; declare it with 'timer ${h.port}'`, h.loc, { values: { timer: h.port } });
       const key = `${h.port}?`;
-      if (handlers.has(key)) cerr(`handler 'on ${h.port}' declared twice`, h.loc);
+      if (handlers.has(key)) cerr("type.duplicate_handler", `handler 'on ${h.port}' declared twice`, h.loc);
       const scope = new Map<string, RType>(varTypes);
       const fixed = new Map<string, string>();
       if (per) { scope.set(per.name, per.type); fixed.set(per.name, "the instance key"); }
@@ -805,28 +807,28 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
       continue;
     }
     const port = portByName.get(h.port);
-    if (!port) cerr(`unknown port '${h.port}'`, h.loc);
+    if (!port) cerr("type.unknown_port", `unknown port '${h.port}'`, h.loc, { values: { port: h.port } });
     const msg = port.contract.messages.get(h.msg);
-    if (!msg) cerr(`message '${h.msg}' does not exist in contract '${port.contract.name}'`, h.loc);
-    if (compDir(port, h.msg) !== "?") cerr(`the component sends '${h.msg}' on port '${h.port}', it does not receive it; a handler is not allowed`, h.loc);
+    if (!msg) cerr("type.message_not_in_contract", `message '${h.msg}' does not exist in contract '${port.contract.name}'`, h.loc, { values: { message: h.msg, contract: port.contract.name } });
+    if (compDir(port, h.msg) !== "?") cerr("type.handler_on_sent_message", `the component sends '${h.msg}' on port '${h.port}', it does not receive it; a handler is not allowed`, h.loc, { values: { message: h.msg, port: h.port } });
     const key = `${h.port}?${h.msg}`;
-    if (handlers.has(key)) cerr(`handler '${key}' declared twice`, h.loc);
+    if (handlers.has(key)) cerr("type.duplicate_handler", `handler '${key}' declared twice`, h.loc);
     if (h.params.length !== msg.fields.length) {
-      cerr(`'${h.msg}' has ${msg.fields.length} field(s) (${msg.fields.map((f) => f.name).join(", ") || "none"}); the handler declares ${h.params.length}`, h.loc);
+      cerr("type.handler_param_count", `'${h.msg}' has ${msg.fields.length} field(s) (${msg.fields.map((f) => f.name).join(", ") || "none"}); the handler declares ${h.params.length}`, h.loc, { values: { message: h.msg, expected: msg.fields.length, found: h.params.length } });
     }
     const scope = new Map<string, RType>(varTypes);
     const fixed = new Map<string, string>();
     if (per) { scope.set(per.name, per.type); fixed.set(per.name, "the instance key"); }
     h.params.forEach((pn, i) => {
-      if (varTypes.has(pn)) cerr(`the parameter '${pn}' hides the variable of the same name; use another name`, h.loc);
-      if (per && pn === per.name) cerr(`the parameter '${pn}' hides the instance key; use another name`, h.loc);
+      if (varTypes.has(pn)) cerr("type.name_hidden", `the parameter '${pn}' hides the variable of the same name; use another name`, h.loc, { values: { name: pn } });
+      if (per && pn === per.name) cerr("type.name_hidden", `the parameter '${pn}' hides the instance key; use another name`, h.loc, { values: { name: pn } });
       scope.set(pn, msg.fields[i].type);
     });
     if (h.key !== undefined) {
       const ck = port.contract;
-      if (!ck.key) cerr(ck.exchange ? `the key of port '${h.port}' is hidden ('key exchange'); write 'on ${h.port}?${h.msg}'` : `contract '${ck.name}' declares no 'key'; write 'on ${h.port}?${h.msg}'`, h.loc);
-      if (instPort(port)) cerr(`port '${h.port}' is keyed by the instance key: write 'on ${h.port}?${h.msg}' and read the key as '${per!.name}'`, h.loc);
-      if (scope.has(h.key)) cerr(`the key name '${h.key}' hides another name; use another name`, h.loc);
+      if (!ck.key) cerr(ck.exchange ? "type.key_hidden" : "type.contract_has_no_key", ck.exchange ? `the key of port '${h.port}' is hidden ('key exchange'); write 'on ${h.port}?${h.msg}'` : `contract '${ck.name}' declares no 'key'; write 'on ${h.port}?${h.msg}'`, h.loc, { values: { port: h.port, contract: ck.name } });
+      if (instPort(port)) cerr("type.instance_keyed_port", `port '${h.port}' is keyed by the instance key: write 'on ${h.port}?${h.msg}' and read the key as '${per!.name}'`, h.loc, { values: { port: h.port } });
+      if (scope.has(h.key)) cerr("type.name_hidden", `the key name '${h.key}' hides another name; use another name`, h.loc, { values: { name: h.key } });
       scope.set(h.key, ck.key.type);
       fixed.set(h.key, "the conversation's key");
     }
@@ -834,11 +836,11 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
     block(h, scope, params, fixed);
     handlers.set(key, h);
   }
-  for (const t of timers) if (!handlers.has(`${t}?`)) cerr(`timer '${t}' has no handler: write 'on ${t} { … }'`, c.timers.find((x) => x.name === t)!.loc);
+  for (const t of timers) if (!handlers.has(`${t}?`)) cerr("type.timer_without_handler", `timer '${t}' has no handler: write 'on ${t} { … }'`, c.timers.find((x) => x.name === t)!.loc, { values: { timer: t } });
   for (const v of vars) {
     if (v.type.k !== "map") continue;
     for (const t of v.type.timers ?? []) {
-      if (!handlers.has(`${v.name}.${t}?`)) cerr(`the timer '${t}' of the entries of '${v.name}' has no handler: write 'on ${v.name}[k].${t} { … }'`, c.vars.find((x) => x.name === v.name)!.loc);
+      if (!handlers.has(`${v.name}.${t}?`)) cerr("type.entry_timer_without_handler", `the timer '${t}' of the entries of '${v.name}' has no handler: write 'on ${v.name}[k].${t} { … }'`, c.vars.find((x) => x.name === v.name)!.loc, { values: { map: v.name, timer: t } });
     }
   }
   // F5b: a window of a field the component receives reads now(D)
@@ -851,7 +853,7 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
   const clocks = [...named, ...[...clock.values()].filter((t) => !named.some((x) => x.name === t.name))];
   if (clocks.length > 1) {
     const from = Math.max(...clocks.map(absStart)), to = Math.min(...clocks.map(absEnd));
-    if (from >= to) cerr(`the ranges of ${clocks.map((t) => typeName(t)).join(" and ")} do not overlap: a run is inside the range of every date it reads now() of`, c.loc);
+    if (from >= to) cerr("type.date_ranges_disjoint", `the ranges of ${clocks.map((t) => typeName(t)).join(" and ")} do not overlap: a run is inside the range of every date it reads now() of`, c.loc);
   }
   // F6b: every timeline the component reads, by its variables, the messages of its ports or now(H)
   const noteLine = (t: RType) => { if (t.k === "timeline" && !lineUse.has(t.name)) lineUse.set(t.name, t); };
@@ -864,14 +866,14 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
 function buildContract(
   d: ContractDecl,
   resolve: (t: TypeRef, loc: Loc) => RType,
-  err: (m: string, l: Loc) => never,
+  err: CtxErr,
 ): RContract {
   const messages = new Map<string, RMessage>();
   for (const m of d.messages) {
-    if (messages.has(m.name)) err(`message '${m.name}' declared twice in '${d.name}'`, m.loc);
+    if (messages.has(m.name)) err("type.duplicate_message", `message '${m.name}' declared twice in '${d.name}'`, m.loc, { values: { message: m.name, contract: d.name } });
     const names = new Set<string>();
     for (const f of m.fields) {
-      if (names.has(f.name)) err(`field '${f.name}' repeated in '${m.name}'`, m.loc);
+      if (names.has(f.name)) err("type.duplicate_field", `field '${f.name}' repeated in '${m.name}'`, m.loc, { values: { field: f.name } });
       names.add(f.name);
     }
     messages.set(m.name, { name: m.name, fields: m.fields.map((f) => ({ name: f.name, type: resolve(f.type, m.loc) })) });
@@ -879,61 +881,61 @@ function buildContract(
   for (const m of d.messages) {
     for (const f of m.fields) {
       const ft = messages.get(m.name)!.fields.find((x) => x.name === f.name)!.type;
-      if (ft.k === "time" && ft.lo === undefined) err(`field '${f.name}' of '${m.name}' is an instant: give its window after arrival, for example time[1min..30d]`, m.loc);
-      if (ft.k === "timeline" && !ft.win) err(`field '${f.name}' of '${m.name}' is a value of timeline ${ft.name}: give its window from now(${ft.name}), for example ${ft.name}[0..100]`, m.loc);
+      if (ft.k === "time" && ft.lo === undefined) err("type.instant_field_needs_window", `field '${f.name}' of '${m.name}' is an instant: give its window after arrival, for example time[1min..30d]`, m.loc, { values: { field: f.name, message: m.name } });
+      if (ft.k === "timeline" && !ft.win) err("type.timeline_field_needs_window", `field '${f.name}' of '${m.name}' is a value of timeline ${ft.name}: give its window from now(${ft.name}), for example ${ft.name}[0..100]`, m.loc, { values: { field: f.name, message: m.name } });
     }
   }
   const msgDir = new Map<string, Dir>();
   const trans = new Map<string, Map<string, string>>();
   const timeouts = new Map<string, RTimeout[]>();
   for (const t of d.transitions) {
-    if (!messages.has(t.msg)) err(`message '${t.msg}' is not declared in '${d.name}'`, t.loc);
+    if (!messages.has(t.msg)) err("type.undeclared_message", `message '${t.msg}' is not declared in '${d.name}'`, t.loc, { values: { message: t.msg, contract: d.name } });
     const prev = msgDir.get(t.msg);
-    if (prev && prev !== t.dir) err(`message '${t.msg}' appears with '?' and with '!'; each message has a single direction`, t.loc);
+    if (prev && prev !== t.dir) err("type.message_direction_conflict", `message '${t.msg}' appears with '?' and with '!'; each message has a single direction`, t.loc, { values: { message: t.msg } });
     msgDir.set(t.msg, t.dir);
     if (!trans.has(t.from)) trans.set(t.from, new Map());
     const key = t.dir + t.msg;
     if (t.after !== undefined) {
-      if (!d.key) err(`a timeout needs a keyed contract ('key k: K' or 'key exchange'), so that it closes one conversation; '${d.name}' declares no key`, t.loc);
-      if (messages.get(t.msg)!.fields.length) err(`'${t.msg}' is the message of a timeout, which the runtime delivers with no values: it cannot have fields`, t.loc);
+      if (!d.key) err("type.timeout_needs_key", `a timeout needs a keyed contract ('key k: K' or 'key exchange'), so that it closes one conversation; '${d.name}' declares no key`, t.loc, { values: { contract: d.name } });
+      if (messages.get(t.msg)!.fields.length) err("type.timeout_message_fields", `'${t.msg}' is the message of a timeout, which the runtime delivers with no values: it cannot have fields`, t.loc, { values: { message: t.msg } });
       const list = timeouts.get(t.from) ?? [];
-      if (list.some((x) => x.dm === key)) err(`state '${t.from}' has two timeouts for '${t.dir}${t.msg}'`, t.loc);
+      if (list.some((x) => x.dm === key)) err("type.duplicate_timeout", `state '${t.from}' has two timeouts for '${t.dir}${t.msg}'`, t.loc, { values: { state: t.from } });
       list.push({ d: t.after, dm: key, to: t.to });
       timeouts.set(t.from, list);
       if (!trans.has(t.to)) trans.set(t.to, new Map());
       continue;
     }
     const m = trans.get(t.from)!;
-    if (m.has(key)) err(`state '${t.from}' has two transitions for '${t.dir}${t.msg}'`, t.loc);
+    if (m.has(key)) err("type.duplicate_transition", `state '${t.from}' has two transitions for '${t.dir}${t.msg}'`, t.loc, { values: { state: t.from } });
     m.set(key, t.to);
     if (!trans.has(t.to)) trans.set(t.to, new Map());
   }
   if (!trans.has(d.initial)) trans.set(d.initial, new Map());
   for (const m of d.messages) {
-    if (!msgDir.has(m.name)) err(`message '${m.name}' does not appear in the protocol of '${d.name}'`, m.loc);
+    if (!msgDir.has(m.name)) err("type.message_unused", `message '${m.name}' does not appear in the protocol of '${d.name}'`, m.loc, { values: { message: m.name, contract: d.name } });
   }
   const idempotent = new Set<string>();
   for (const i of d.idempotent) {
-    if (!messages.has(i.name)) err(`'idempotent ${i.name}': the message is not declared in '${d.name}'`, i.loc);
-    if (idempotent.has(i.name)) err(`'${i.name}' appears twice in 'idempotent' of '${d.name}'`, i.loc);
+    if (!messages.has(i.name)) err("type.undeclared_message", `'idempotent ${i.name}': the message is not declared in '${d.name}'`, i.loc, { values: { message: i.name, contract: d.name } });
+    if (idempotent.has(i.name)) err("type.duplicate_idempotent", `'${i.name}' appears twice in 'idempotent' of '${d.name}'`, i.loc, { values: { message: i.name } });
     if (msgDir.get(i.name) !== "?") {
-      err(`'idempotent ${i.name}': only applies to messages the provider receives ('?'); '${i.name}' is sent by the provider`, i.loc);
+      err("type.idempotent_on_sent", `'idempotent ${i.name}': only applies to messages the provider receives ('?'); '${i.name}' is sent by the provider`, i.loc, { values: { message: i.name } });
     }
     idempotent.add(i.name);
   }
   for (const [st, list] of timeouts) {
     for (const x of list) {
       if (trans.get(x.to)!.size || timeouts.get(x.to)?.length) {
-        err(`the timeout of state '${st}' must end in a final state, which closes the conversation; '${x.to}' has transitions`, d.transitions.find((t) => t.from === st && t.after !== undefined)!.loc);
+        err("type.timeout_not_final", `the timeout of state '${st}' must end in a final state, which closes the conversation; '${x.to}' has transitions`, d.transitions.find((t) => t.from === st && t.after !== undefined)!.loc, { values: { state: st, target: x.to } });
       }
     }
   }
   let key: RContract["key"];
   if (d.key && !("exchange" in d.key)) {
     const t = resolve(d.key.type, d.key.loc);
-    if (t.k === "date" && t.win) err(`a key is not a message field: its type takes no window`, d.key.loc);
-    if (t.k !== "opaque") err(`the key of contract '${d.name}' must be an opaque type; ${typeName(t)} is not`, d.key.loc);
-    if (messages.get(d.key.name)) err(`the key '${d.key.name}' has the name of a message of '${d.name}'`, d.key.loc);
+    if (t.k === "date" && t.win) err("type.key_window", `a key is not a message field: its type takes no window`, d.key.loc);
+    if (t.k !== "opaque") err("type.key_not_opaque", `the key of contract '${d.name}' must be an opaque type; ${typeName(t)} is not`, d.key.loc, { values: { contract: d.name, type: typeName(t) } });
+    if (messages.get(d.key.name)) err("type.key_named_as_message", `the key '${d.key.name}' has the name of a message of '${d.name}'`, d.key.loc, { values: { name: d.key.name } });
     key = { name: d.key.name, type: t };
   }
   return {
@@ -949,7 +951,7 @@ export function isTimed(p: Property): boolean {
   return ((p.k === "respond" || p.k === "precedes" || p.k === "at_most") && p.within !== undefined) || ((p.k === "never" || p.k === "at_most") && p.scope?.k === "for");
 }
 
-function constValue(e: Expr, t: RType, enumLits: Map<string, RType>, err: (m: string, l: Loc) => never): Value {
+function constValue(e: Expr, t: RType, enumLits: Map<string, RType>, err: CtxErr): Value {
   if (e.k === "int" && t.k === "int") return e.v;
   if (e.k === "un" && e.op === "-" && e.e.k === "int" && t.k === "int") return -e.e.v;
   if (e.k === "bool" && t.k === "bool") return e.v;
@@ -959,8 +961,11 @@ function constValue(e: Expr, t: RType, enumLits: Map<string, RType>, err: (m: st
     const et = enumLits.get(e.name);
     if (et && et.k === "enum" && et.name === t.name) return e.name;
   }
-  return err(`initial value must be a constant of type ${typeName(t)}`, e.loc);
+  return err("type.initial_not_constant", `initial value must be a constant of type ${typeName(t)}`, e.loc, { values: { type: typeName(t) } });
 }
+
+/** The error helper of the checks that know their file: a type error with its code (item 10). */
+type CtxErr = (code: TypeCode | null, msg: string, loc: Loc, more?: Omit<Coded, "code">) => never;
 
 interface Ctx {
   scope: Map<string, RType>;
@@ -982,7 +987,7 @@ interface Ctx {
   clock: Map<string, Extract<RType, { k: "date" }>>;
   /** the timelines whose now(H) the component reads (F6b) */
   lines: Map<string, Extract<RType, { k: "timeline" }>>;
-  err: (m: string, l: Loc) => never;
+  err: CtxErr;
 }
 
 /** The date type `t` gets a clock (F5b). */
@@ -993,64 +998,64 @@ function useClock(t: Extract<RType, { k: "date" }>, cx: Ctx, _loc: Loc) {
 function checkBlock(stmts: Stmt[], cx: Ctx) {
   for (const s of stmts) {
     if (s.k === "assign") {
-      if (cx.params.has(s.name)) cx.err(`'${s.name}' is a handler parameter and cannot be assigned`, s.loc);
-      if (cx.fixed.has(s.name)) cx.err(`'${s.name}' is ${cx.fixed.get(s.name)} and cannot be assigned`, s.loc);
+      if (cx.params.has(s.name)) cx.err("type.assign_parameter", `'${s.name}' is a handler parameter and cannot be assigned`, s.loc, { values: { name: s.name } });
+      if (cx.fixed.has(s.name)) cx.err("type.assign_fixed", `'${s.name}' is ${cx.fixed.get(s.name)} and cannot be assigned`, s.loc, { values: { name: s.name } });
       const t = cx.varTypes.get(s.name);
-      if (!t) cx.err(`unknown variable '${s.name}'`, s.loc);
-      if (t.k === "map") cx.err(`'${s.name}' is a map: write '${s.name}[k] = { … }', '${s.name}[k].f = e' or 'remove ${s.name}[k]'`, s.loc);
-      if (t.k === "set") cx.err(`'${s.name}' is a set: write 'add e to ${s.name}' or 'remove e from ${s.name}'`, s.loc);
+      if (!t) cx.err("type.unknown_variable", `unknown variable '${s.name}'`, s.loc, { values: { variable: s.name } });
+      if (t.k === "map") cx.err("type.assign_collection", `'${s.name}' is a map: write '${s.name}[k] = { … }', '${s.name}[k].f = e' or 'remove ${s.name}[k]'`, s.loc, { values: { variable: s.name } });
+      if (t.k === "set") cx.err("type.assign_collection", `'${s.name}' is a set: write 'add e to ${s.name}' or 'remove e from ${s.name}'`, s.loc, { values: { variable: s.name } });
       const et = exprType(s.e, cx);
-      if (!assignable(t, et)) cx.err(`cannot assign ${etName(et)} to '${s.name}' (${typeName(t)})`, s.loc);
-      if (et.k === "time" && et.off && !et.now) cx.err(`an instant is built from 'now', 'now + D', 'now - D' or a copy; '${s.name} = t + D' is not allowed (docs/design/0.1-language.md, F5)`, s.e.loc);
+      if (!assignable(t, et)) cx.err("type.cannot_assign", `cannot assign ${etName(et)} to '${s.name}' (${typeName(t)})`, s.loc, { values: { found: etName(et), variable: s.name, type: typeName(t) } });
+      if (et.k === "time" && et.off && !et.now) cx.err("type.instant_form", `an instant is built from 'now', 'now + D', 'now - D' or a copy; '${s.name} = t + D' is not allowed (docs/design/0.1-language.md, F5)`, s.e.loc);
       // F6b, T2: a timeline value is now(H), now(H) ± n, a copy or none
-      if (et.k === "line" && et.off && !et.now) cx.err(`a timeline value is built from 'now(${et.name})', 'now(${et.name}) + n', 'now(${et.name}) - n' or a copy; '${s.name} = e + n' is not allowed (docs/design/f6b-proof.md, T2)`, s.e.loc);
+      if (et.k === "line" && et.off && !et.now) cx.err("type.timeline_value_form", `a timeline value is built from 'now(${et.name})', 'now(${et.name}) + n', 'now(${et.name}) - n' or a copy; '${s.name} = e + n' is not allowed (docs/design/f6b-proof.md, T2)`, s.e.loc, { values: { timeline: et.name } });
       annotate(s.e, t, cx);
     } else if (s.k === "send") {
       const port = cx.portByName.get(s.port);
-      if (!port) cx.err(`unknown port '${s.port}'`, s.loc);
+      if (!port) cx.err("type.unknown_port", `unknown port '${s.port}'`, s.loc, { values: { port: s.port } });
       const msg = port.contract.messages.get(s.msg);
-      if (!msg) cx.err(`message '${s.msg}' does not exist in contract '${port.contract.name}'`, s.loc);
-      if (compDir(port, s.msg) !== "!") cx.err(`the component receives '${s.msg}' on port '${s.port}', it does not send it`, s.loc);
+      if (!msg) cx.err("type.message_not_in_contract", `message '${s.msg}' does not exist in contract '${port.contract.name}'`, s.loc, { values: { message: s.msg, contract: port.contract.name } });
+      if (compDir(port, s.msg) !== "!") cx.err("type.send_received_message", `the component receives '${s.msg}' on port '${s.port}', it does not send it`, s.loc, { values: { message: s.msg, port: s.port } });
       if (s.args.length !== msg.fields.length) {
-        cx.err(`'${s.msg}' has ${msg.fields.length} field(s) (${msg.fields.map((f) => f.name).join(", ") || "none"}); the send passes ${s.args.length}`, s.loc);
+        cx.err("type.send_arg_count", `'${s.msg}' has ${msg.fields.length} field(s) (${msg.fields.map((f) => f.name).join(", ") || "none"}); the send passes ${s.args.length}`, s.loc, { values: { message: s.msg, expected: msg.fields.length, found: s.args.length } });
       }
       const ck = port.contract;
       if (s.key) {
-        if (!ck.key) cx.err(ck.exchange ? `the key of port '${s.port}' is hidden ('key exchange'); write 'send ${s.port}!${s.msg}'` : `contract '${ck.name}' declares no 'key'; write 'send ${s.port}!${s.msg}'`, s.loc);
-        if (cx.inst(port)) cx.err(`port '${s.port}' is keyed by the instance key: write 'send ${s.port}!${s.msg}'`, s.loc);
+        if (!ck.key) cx.err(ck.exchange ? "type.key_hidden" : "type.contract_has_no_key", ck.exchange ? `the key of port '${s.port}' is hidden ('key exchange'); write 'send ${s.port}!${s.msg}'` : `contract '${ck.name}' declares no 'key'; write 'send ${s.port}!${s.msg}'`, s.loc, { values: { port: s.port, contract: ck.name } });
+        if (cx.inst(port)) cx.err("type.instance_keyed_port", `port '${s.port}' is keyed by the instance key: write 'send ${s.port}!${s.msg}'`, s.loc, { values: { port: s.port } });
         const kt = exprType(s.key, cx);
-        if (!assignable(ck.key.type, kt)) cx.err(`the key of port '${s.port}' is ${typeName(ck.key.type)}, got ${etName(kt)}`, s.key.loc);
+        if (!assignable(ck.key.type, kt)) cx.err("type.key_type", `the key of port '${s.port}' is ${typeName(ck.key.type)}, got ${etName(kt)}`, s.key.loc, { values: { port: s.port, type: typeName(ck.key.type), found: etName(kt) } });
         annotate(s.key, ck.key.type, cx);
       } else if (ck.key && !cx.inst(port)) {
-        cx.err(`port '${s.port}' is keyed: write 'send ${s.port}[key]!${s.msg}', with the key of the conversation`, s.loc);
+        cx.err("type.send_needs_key", `port '${s.port}' is keyed: write 'send ${s.port}[key]!${s.msg}', with the key of the conversation`, s.loc, { values: { port: s.port } });
       }
       s.args.forEach((a, i) => {
-        if (msg.fields[i].type.k === "time") cx.err(`field '${msg.fields[i].name}' of '${s.msg}' is an instant; the component cannot send one in 0.1`, a.loc);
+        if (msg.fields[i].type.k === "time") cx.err("type.send_instant", `field '${msg.fields[i].name}' of '${s.msg}' is an instant; the component cannot send one in 0.1`, a.loc, { values: { field: msg.fields[i].name, message: s.msg } });
         const et = exprType(a, cx);
-        if (!assignable(msg.fields[i].type, et)) cx.err(`field '${msg.fields[i].name}' of '${s.msg}' is ${typeName(msg.fields[i].type)}, got ${etName(et)}`, a.loc);
+        if (!assignable(msg.fields[i].type, et)) cx.err("type.field_type", `field '${msg.fields[i].name}' of '${s.msg}' is ${typeName(msg.fields[i].type)}, got ${etName(et)}`, a.loc, { values: { field: msg.fields[i].name, message: s.msg, type: typeName(msg.fields[i].type), found: etName(et) } });
         annotate(a, msg.fields[i].type, cx);
       });
     } else if ((s.k === "start" || s.k === "cancel") && s.field !== undefined) {
       // the timer of a map entry (F3)
       const t = mapVar(s.timer, cx, s.loc);
       keyOf(s.key!, t, s.timer, cx);
-      if (!(t.timers ?? []).includes(s.field)) cx.err(`the entries of '${s.timer}' have no timer '${s.field}'${t.fields.some((f) => f.name === s.field) ? ` ('${s.field}' is a field)` : ""}`, s.loc);
+      if (!(t.timers ?? []).includes(s.field)) cx.err("type.no_entry_timer", `the entries of '${s.timer}' have no timer '${s.field}'${t.fields.some((f) => f.name === s.field) ? ` ('${s.field}' is a field)` : ""}`, s.loc, { values: { map: s.timer, timer: s.field } });
       const what = `${s.timer}[…].${s.field}`;
       if (s.k === "start" && s.after) {
         const et = exprType(s.after, cx);
-        if (et.k !== "dur") cx.err(`'start ${what} after' takes a duration, such as 5s, got ${etName(et)}`, s.after.loc);
+        if (et.k !== "dur") cx.err("type.timer_after_duration", `'start ${what} after' takes a duration, such as 5s, got ${etName(et)}`, s.after.loc, { values: { found: etName(et) } });
       }
       if (s.k === "start" && s.at) {
         const et = exprType(s.at, cx);
-        if (et.k === "date") cx.err(`'start ${what} at' a date: the timers of map entries take instants in 0.1; a component timer takes a date`, s.at.loc);
-        if (et.k !== "time") cx.err(`'start ${what} at' takes an instant, got ${etName(et)}`, s.at.loc);
-        if (et.off && !et.now) cx.err(`'start ${what} at' takes 'now', 'now + D', 'now - D' or a stored instant, without a duration added to it`, s.at.loc);
+        if (et.k === "date") cx.err("type.entry_timer_at_date", `'start ${what} at' a date: the timers of map entries take instants in 0.1; a component timer takes a date`, s.at.loc);
+        if (et.k !== "time") cx.err("type.timer_at_type", `'start ${what} at' takes an instant, got ${etName(et)}`, s.at.loc, { values: { found: etName(et) } });
+        if (et.off && !et.now) cx.err("type.timer_at_form", `'start ${what} at' takes 'now', 'now + D', 'now - D' or a stored instant, without a duration added to it`, s.at.loc);
       }
     } else if (s.k === "start" || s.k === "cancel") {
-      if (!cx.timers.includes(s.timer)) cx.err(`unknown timer '${s.timer}'; declare it with 'timer ${s.timer}'`, s.loc);
+      if (!cx.timers.includes(s.timer)) cx.err("type.unknown_timer", `unknown timer '${s.timer}'; declare it with 'timer ${s.timer}'`, s.loc, { values: { timer: s.timer } });
       if (s.k === "start" && s.after) {
         const et = exprType(s.after, cx);
-        if (et.k !== "dur") cx.err(`'start ${s.timer} after' takes a duration, such as 5s, got ${etName(et)}`, s.after.loc);
+        if (et.k !== "dur") cx.err("type.timer_after_duration", `'start ${s.timer} after' takes a duration, such as 5s, got ${etName(et)}`, s.after.loc, { values: { found: etName(et) } });
       }
       if (s.k === "start" && s.at) {
         const et = exprType(s.at, cx);
@@ -1060,9 +1065,9 @@ function checkBlock(stmts: Stmt[], cx: Ctx) {
           s.date = et.t;
           continue;
         }
-        if (et.k === "datelit") cx.err(`'start ${s.timer} at' a date literal: the literal takes the type of a date it meets; store it in a date variable first`, s.at.loc);
-        if (et.k !== "time") cx.err(`'start ${s.timer} at' takes an instant or a date, got ${etName(et)}`, s.at.loc);
-        if (et.off && !et.now) cx.err(`'start ${s.timer} at' takes 'now', 'now + D', 'now - D' or a stored instant, without a duration added to it`, s.at.loc);
+        if (et.k === "datelit") cx.err("type.timer_at_date_literal", `'start ${s.timer} at' a date literal: the literal takes the type of a date it meets; store it in a date variable first`, s.at.loc);
+        if (et.k !== "time") cx.err("type.timer_at_type", `'start ${s.timer} at' takes an instant or a date, got ${etName(et)}`, s.at.loc, { values: { found: etName(et) } });
+        if (et.off && !et.now) cx.err("type.timer_at_form", `'start ${s.timer} at' takes 'now', 'now + D', 'now - D' or a stored instant, without a duration added to it`, s.at.loc);
       }
     } else if (s.k === "put" || s.k === "setField") {
       const t = mapVar(s.map, cx, s.loc);
@@ -1070,22 +1075,22 @@ function checkBlock(stmts: Stmt[], cx: Ctx) {
       if (s.k === "setField") {
         const f = fieldOf(t, s.field, s.map, cx, s.loc);
         const et = exprType(s.e, cx);
-        if (!assignable(f.type, et)) cx.err(`cannot assign ${etName(et)} to '${s.map}[…].${s.field}' (${typeName(f.type)})`, s.e.loc);
-        if (et.k === "time" && et.off && !et.now) cx.err(`an instant is built from 'now', 'now + D', 'now - D' or a copy; '${s.map}[…].${s.field} = t + D' is not allowed (docs/design/0.1-language.md, F5)`, s.e.loc);
+        if (!assignable(f.type, et)) cx.err("type.cannot_assign_field", `cannot assign ${etName(et)} to '${s.map}[…].${s.field}' (${typeName(f.type)})`, s.e.loc, { values: { found: etName(et), map: s.map, field: s.field, type: typeName(f.type) } });
+        if (et.k === "time" && et.off && !et.now) cx.err("type.instant_form", `an instant is built from 'now', 'now + D', 'now - D' or a copy; '${s.map}[…].${s.field} = t + D' is not allowed (docs/design/0.1-language.md, F5)`, s.e.loc);
         annotate(s.e, f.type, cx);
       } else {
         const seen = new Set<string>();
         for (const x of s.fields) {
           const f = fieldOf(t, x.name, s.map, cx, x.e.loc);
-          if (seen.has(x.name)) cx.err(`field '${x.name}' given twice`, x.e.loc);
+          if (seen.has(x.name)) cx.err("type.field_given_twice", `field '${x.name}' given twice`, x.e.loc, { values: { field: x.name } });
           seen.add(x.name);
           const et = exprType(x.e, cx);
-          if (!assignable(f.type, et)) cx.err(`field '${x.name}' of '${s.map}' is ${typeName(f.type)}, got ${etName(et)}`, x.e.loc);
-          if (et.k === "time" && et.off && !et.now) cx.err(`an instant is built from 'now', 'now + D', 'now - D' or a copy; '${x.name}: t + D' is not allowed (docs/design/0.1-language.md, F5)`, x.e.loc);
+          if (!assignable(f.type, et)) cx.err("type.entry_field_type", `field '${x.name}' of '${s.map}' is ${typeName(f.type)}, got ${etName(et)}`, x.e.loc, { values: { field: x.name, map: s.map, type: typeName(f.type), found: etName(et) } });
+          if (et.k === "time" && et.off && !et.now) cx.err("type.instant_form", `an instant is built from 'now', 'now + D', 'now - D' or a copy; '${x.name}: t + D' is not allowed (docs/design/0.1-language.md, F5)`, x.e.loc);
           annotate(x.e, f.type, cx);
         }
         const missing = t.fields.filter((f) => !seen.has(f.name)).map((f) => f.name);
-        if (missing.length) cx.err(`an entry of '${s.map}' needs every field: ${missing.join(", ")} missing`, s.loc);
+        if (missing.length) cx.err("type.entry_missing_fields", `an entry of '${s.map}' needs every field: ${missing.join(", ")} missing`, s.loc, { values: { map: s.map } });
         // the entry's fields in declaration order, as the interpreter and the generator evaluate them
         s.fields.sort((a, b) => t.fields.findIndex((f) => f.name === a.name) - t.fields.findIndex((f) => f.name === b.name));
       }
@@ -1094,11 +1099,11 @@ function checkBlock(stmts: Stmt[], cx: Ctx) {
       keyOf(s.key, t, s.coll, cx);
     } else if (s.k === "add") {
       const t = collVar(s.set, cx, s.loc);
-      if (t.k !== "set") cx.err(`'${s.set}' is a map: write '${s.set}[k] = { … }'`, s.loc);
+      if (t.k !== "set") cx.err("type.add_to_map", `'${s.set}' is a map: write '${s.set}[k] = { … }'`, s.loc, { values: { map: s.set } });
       keyOf(s.e, t, s.set, cx);
     } else if (s.k === "for") {
       const t = collVar(s.coll, cx, s.loc);
-      if (cx.scope.has(s.x) || cx.enumLits.has(s.x)) cx.err(`the loop variable '${s.x}' hides another name; use another name`, s.loc);
+      if (cx.scope.has(s.x) || cx.enumLits.has(s.x)) cx.err("type.name_hidden", `the loop variable '${s.x}' hides another name; use another name`, s.loc, { values: { name: s.x } });
       const scope = new Map(cx.scope);
       scope.set(s.x, t.key);
       const fixed = new Map(cx.fixed);
@@ -1107,7 +1112,7 @@ function checkBlock(stmts: Stmt[], cx: Ctx) {
       s.commutes = commutes(s.body, s.coll, s.x, cx);
     } else {
       const ct = exprType(s.cond, cx);
-      if (ct.k !== "bool") cx.err(`the 'if' condition must be bool, it is ${etName(ct)}`, s.cond.loc);
+      if (ct.k !== "bool") cx.err("type.condition_not_bool", `the 'if' condition must be bool, it is ${etName(ct)}`, s.cond.loc, { values: { found: etName(ct) } });
       checkBlock(s.then, cx);
       checkBlock(s.else, cx);
     }
@@ -1117,27 +1122,27 @@ function checkBlock(stmts: Stmt[], cx: Ctx) {
 /** A collection variable (F3): a map or a set, written in a handler. */
 function collVar(name: string, cx: Ctx, loc: Loc): Extract<RType, { k: "map" | "set" }> {
   const t = cx.scope.get(name);
-  if (!t) cx.err(`unknown variable '${name}'`, loc);
-  if (t.k !== "map" && t.k !== "set") cx.err(`'${name}' is not a map or a set`, loc);
-  if (cx.varTypes.get(name) !== t) cx.err(`'${name}' is not a variable of the component`, loc);
+  if (!t) cx.err("type.unknown_variable", `unknown variable '${name}'`, loc, { values: { variable: name } });
+  if (t.k !== "map" && t.k !== "set") cx.err("type.not_a_collection", `'${name}' is not a map or a set`, loc, { values: { variable: name } });
+  if (cx.varTypes.get(name) !== t) cx.err(null, `'${name}' is not a variable of the component`, loc);
   return t;
 }
 function mapVar(name: string, cx: Ctx, loc: Loc): Extract<RType, { k: "map" }> {
   const t = collVar(name, cx, loc);
-  if (t.k !== "map") cx.err(`'${name}' is a set: write 'add e to ${name}', 'remove e from ${name}' or 'e in ${name}'`, loc);
+  if (t.k !== "map") cx.err("type.set_not_map", `'${name}' is a set: write 'add e to ${name}', 'remove e from ${name}' or 'e in ${name}'`, loc, { values: { variable: name } });
   return t;
 }
 function fieldOf(t: Extract<RType, { k: "map" }>, field: string, map: string, cx: Ctx, loc: Loc) {
-  if ((t.timers ?? []).includes(field)) cx.err(`'${field}' is a timer of the entries of '${map}', not a value: write 'start ${map}[k].${field} after D', 'cancel ${map}[k].${field}' or 'on ${map}[k].${field} { … }'`, loc);
+  if ((t.timers ?? []).includes(field)) cx.err("type.entry_timer_as_value", `'${field}' is a timer of the entries of '${map}', not a value: write 'start ${map}[k].${field} after D', 'cancel ${map}[k].${field}' or 'on ${map}[k].${field} { … }'`, loc, { values: { map, field } });
   const f = t.fields.find((x) => x.name === field);
-  if (!f) cx.err(`the entries of '${map}' have no field '${field}' (${t.fields.map((x) => x.name).join(", ")})`, loc);
+  if (!f) cx.err("type.no_entry_field", `the entries of '${map}' have no field '${field}' (${t.fields.map((x) => x.name).join(", ")})`, loc, { values: { map, field } });
   return f;
 }
 /** A key of map `name`, or an element of set `name`. */
 function keyOf(e: Expr, t: Extract<RType, { k: "map" | "set" }>, name: string, cx: Ctx) {
   const et = exprType(e, cx);
-  if (et.k === "new") cx.err(`'new' is a value never seen before, so it is never in '${name}': assign it to a variable first`, e.loc);
-  if (!assignable(t.key, et) || et.k === "none") cx.err(`the ${t.k === "map" ? "keys" : "elements"} of '${name}' are ${typeName(t.key)}, got ${etName(et)}`, e.loc);
+  if (et.k === "new") cx.err("type.new_as_key", `'new' is a value never seen before, so it is never in '${name}': assign it to a variable first`, e.loc, { values: { variable: name } });
+  if (!assignable(t.key, et) || et.k === "none") cx.err("type.collection_key_mismatch", `the ${t.k === "map" ? "keys" : "elements"} of '${name}' are ${typeName(t.key)}, got ${etName(et)}`, e.loc, { values: { variable: name, type: typeName(t.key), found: etName(et) } });
 }
 
 /** Whether the body of `for x in coll` gives the same result in every order of the entries (F3), decided on the
@@ -1185,13 +1190,13 @@ function exprType(e: Expr, cx: Ctx): ET {
     }
     case "id": {
       const t = cx.scope.get(e.name);
-      if (t && (t.k === "map" || t.k === "set")) cx.err(`'${e.name}' is a ${t.k}: read it with ${t.k === "map" ? `'${e.name}[k].f', ` : ""}'k in ${e.name}', 'size(${e.name})' or an aggregate`, e.loc);
+      if (t && (t.k === "map" || t.k === "set")) cx.err("type.collection_as_value", `'${e.name}' is a ${t.k}: read it with ${t.k === "map" ? `'${e.name}[k].f', ` : ""}'k in ${e.name}', 'size(${e.name})' or an aggregate`, e.loc, { values: { variable: e.name } });
       if (t) return toET(t);
       const lit = cx.enumLits.get(e.name);
       if (lit) return toET(lit);
       if (e.name === "now") {
         // contextual: `now` is the step's instant unless a variable, a parameter or an enum value has that name
-        if (!cx.timed) cx.err(`'now' uses time: declare the lag in the service, for example time { timer lag 50ms }`, e.loc);
+        if (!cx.timed) cx.err("type.needs_lag", `'now' uses time: declare the lag in the service, for example time { timer lag 50ms }`, e.loc);
         const n = e as unknown as { k: string; name?: string };
         n.k = "now";
         delete n.name;
@@ -1204,8 +1209,8 @@ function exprType(e: Expr, cx: Ctx): ET {
         delete n.name;
         return { k: "new" };
       }
-      if (cx.externals.has(e.name)) cx.err(`'${e.name}' is an external; call it with parentheses`, e.loc);
-      return cx.err(`unknown name '${e.name}'`, e.loc);
+      if (cx.externals.has(e.name)) cx.err("type.external_not_called", `'${e.name}' is an external; call it with parentheses`, e.loc, { values: { external: e.name } });
+      return cx.err("type.unknown_name", `unknown name '${e.name}'`, e.loc, { values: { name: e.name } });
     }
     case "field": {
       const t = mapVar(e.map, cx, e.loc);
@@ -1220,20 +1225,20 @@ function exprType(e: Expr, cx: Ctx): ET {
     case "size": collVar(e.coll, cx, e.loc); return { k: "int" };
     case "agg": {
       const t = collVar(e.coll, cx, e.loc);
-      if (cx.scope.has(e.x) || cx.enumLits.has(e.x)) cx.err(`'${e.x}' hides another name; use another name`, e.loc);
+      if (cx.scope.has(e.x) || cx.enumLits.has(e.x)) cx.err("type.name_hidden", `'${e.x}' hides another name; use another name`, e.loc, { values: { name: e.x } });
       const scope = new Map(cx.scope);
       scope.set(e.x, t.key);
       const inner = { ...cx, scope };
       const et = exprType(e.e, inner);
       if (e.op === "sum") {
-        if (et.k !== "int") cx.err(`'sum' adds integers; the expression is ${etName(et)}`, e.e.loc);
+        if (et.k !== "int") cx.err("type.sum_needs_integers", `'sum' adds integers; the expression is ${etName(et)}`, e.e.loc, { values: { found: etName(et) } });
         if (e.where) {
           const wt = exprType(e.where, inner);
-          if (wt.k !== "bool") cx.err(`'where' takes a condition, it is ${etName(wt)}`, e.where.loc);
+          if (wt.k !== "bool") cx.err("type.condition_not_bool", `'where' takes a condition, it is ${etName(wt)}`, e.where.loc, { values: { found: etName(wt) } });
         }
         return { k: "int" };
       }
-      if (et.k !== "bool") cx.err(`'${e.op}' takes a condition, it is ${etName(et)}`, e.e.loc);
+      if (et.k !== "bool") cx.err("type.condition_not_bool", `'${e.op}' takes a condition, it is ${etName(et)}`, e.e.loc, { values: { found: etName(et) } });
       return e.op === "count" ? { k: "int" } : { k: "bool" };
     }
     case "fn": return e.name === "weekday" || !e.spec ? { k: "int" } : { k: "date", t: e.spec as Extract<RType, { k: "date" }> };
@@ -1253,7 +1258,7 @@ function exprType(e: Expr, cx: Ctx): ET {
           delete n.args;
           return { k: "line", name: t.name, now: true };
         }
-        if (!t || t.k !== "date") cx.err(`'now' takes a date type: now(Day), with Day = date 1d in … ; 'now' alone is the step's instant`, e.loc);
+        if (!t || t.k !== "date") cx.err("type.now_argument", `'now' takes a date type: now(Day), with Day = date 1d in … ; 'now' alone is the step's instant`, e.loc);
         useClock(t, cx, e.loc);
         const n = e as unknown as { k: string; name?: string; args?: Expr[]; spec?: DateSpec; type?: string };
         n.k = "today";
@@ -1266,13 +1271,13 @@ function exprType(e: Expr, cx: Ctx): ET {
         // F5b: the calendar functions; the parser writes a call
         const n = e as unknown as { k: string; name: string; args: Expr[]; spec?: DateSpec };
         const want = e.name === "add_months" ? 2 : 1;
-        if (e.args.length !== want) cx.err(`'${e.name}' takes ${want === 2 ? "a date and a number of months: add_months(d, n)" : `one date: ${e.name}(d)`}`, e.loc);
+        if (e.args.length !== want) cx.err("type.calendar_argument_count", `'${e.name}' takes ${want === 2 ? "a date and a number of months: add_months(d, n)" : `one date: ${e.name}(d)`}`, e.loc, { values: { function: e.name } });
         const dt = exprType(e.args[0], cx);
-        if (dt.k !== "date") cx.err(`'${e.name}' takes a date${dt.k === "datelit" ? " of a type: store the literal in a date variable first" : `, got ${etName(dt)}`}`, e.args[0].loc);
-        if (86_400_000 % dt.t.g !== 0) cx.err(`'${e.name}' needs a unit that divides a day; ${typeName(dt.t)} has units of ${dur(dt.t.g)}`, e.loc);
+        if (dt.k !== "date") cx.err("type.calendar_needs_date", `'${e.name}' takes a date${dt.k === "datelit" ? " of a type: store the literal in a date variable first" : `, got ${etName(dt)}`}`, e.args[0].loc, { values: { function: e.name } });
+        if (86_400_000 % dt.t.g !== 0) cx.err("type.calendar_unit", `'${e.name}' needs a unit that divides a day; ${typeName(dt.t)} has units of ${dur(dt.t.g)}`, e.loc, { values: { function: e.name, type: typeName(dt.t) } });
         if (want === 2) {
           const mt = exprType(e.args[1], cx);
-          if (mt.k !== "int") cx.err(`the second argument of 'add_months' is a number of months, got ${etName(mt)}`, e.args[1].loc);
+          if (mt.k !== "int") cx.err("type.add_months_needs_integer", `the second argument of 'add_months' is a number of months, got ${etName(mt)}`, e.args[1].loc, { values: { found: etName(mt) } });
         }
         n.k = "fn";
         n.spec = dt.t;
@@ -1282,16 +1287,16 @@ function exprType(e: Expr, cx: Ctx): ET {
         // F4: the parser writes a call
         const n = e as unknown as { k: string; name: string; args: Expr[]; mode?: RoundMode };
         const want = e.name === "abs" ? 1 : e.name === "round_div" ? 3 : 2;
-        if (e.args.length !== want) cx.err(`'${e.name}' takes ${want} argument${want > 1 ? "s" : ""}${e.name === "round_div" ? ": round_div(a, b, mode), the mode one of " + ROUND_MODES.join(", ") : ""}`, e.loc);
+        if (e.args.length !== want) cx.err("type.arith_argument_count", `'${e.name}' takes ${want} argument${want > 1 ? "s" : ""}${e.name === "round_div" ? ": round_div(a, b, mode), the mode one of " + ROUND_MODES.join(", ") : ""}`, e.loc, { values: { function: e.name, expected: want } });
         if (e.name === "round_div") {
           const m = e.args[2];
-          if (m.k !== "id" || !(ROUND_MODES as readonly string[]).includes(m.name)) cx.err(`the third argument of 'round_div' is its rounding: one of ${ROUND_MODES.join(", ")}`, m.loc);
+          if (m.k !== "id" || !(ROUND_MODES as readonly string[]).includes(m.name)) cx.err("type.round_div_mode", `the third argument of 'round_div' is its rounding: one of ${ROUND_MODES.join(", ")}`, m.loc);
           n.mode = (m as { name: RoundMode }).name;
           n.args = e.args.slice(0, 2);
         }
         for (const a of n.args) {
           const at = exprType(a, cx);
-          if (at.k !== "int") cx.err(`'${e.name}' takes integers, got ${etName(at)}`, a.loc);
+          if (at.k !== "int") cx.err("type.arith_needs_integers", `'${e.name}' takes integers, got ${etName(at)}`, a.loc, { values: { function: e.name, found: etName(at) } });
         }
         n.k = "fn";
         return { k: "int" };
@@ -1306,11 +1311,11 @@ function exprType(e: Expr, cx: Ctx): ET {
         return { k: "int" };
       }
       const ps = cx.externals.get(e.name);
-      if (!ps) cx.err(`unknown external '${e.name}' (only externals declared in the service can be called)`, e.loc);
-      if (ps.length !== e.args.length) cx.err(`'${e.name}' expects ${ps.length} argument(s), got ${e.args.length}`, e.loc);
+      if (!ps) cx.err("type.unknown_external", `unknown external '${e.name}' (only externals declared in the service can be called)`, e.loc, { values: { external: e.name } });
+      if (ps.length !== e.args.length) cx.err("type.external_argument_count", `'${e.name}' expects ${ps.length} argument(s), got ${e.args.length}`, e.loc, { values: { external: e.name, expected: ps.length, found: e.args.length } });
       e.args.forEach((a, i) => {
         const at = exprType(a, cx);
-        if (!assignable(ps[i], at)) cx.err(`argument ${i + 1} of '${e.name}' should be ${typeName(ps[i])}, it is ${etName(at)}`, a.loc);
+        if (!assignable(ps[i], at)) cx.err("type.external_argument_type", `argument ${i + 1} of '${e.name}' should be ${typeName(ps[i])}, it is ${etName(at)}`, a.loc, { values: { external: e.name, index: i + 1, type: typeName(ps[i]), found: etName(at) } });
         annotate(a, ps[i], cx);
       });
       return { k: "bool" };
@@ -1318,81 +1323,81 @@ function exprType(e: Expr, cx: Ctx): ET {
     case "new": return { k: "new" };
     case "un": {
       const t = exprType(e.e, cx);
-      if (e.op === "not" && t.k !== "bool") cx.err(`'not' needs bool, got ${etName(t)}`, e.loc);
-      if (e.op === "-" && t.k !== "int") cx.err(`'-' needs an integer, got ${etName(t)}`, e.loc);
+      if (e.op === "not" && t.k !== "bool") cx.err("type.not_needs_bool", `'not' needs bool, got ${etName(t)}`, e.loc, { values: { found: etName(t) } });
+      if (e.op === "-" && t.k !== "int") cx.err("type.negate_needs_integer", `'-' needs an integer, got ${etName(t)}`, e.loc, { values: { found: etName(t) } });
       return t;
     }
     case "bin": {
       const l = exprType(e.l, cx), r = exprType(e.r, cx);
       if (e.op === "and" || e.op === "or") {
-        if (l.k !== "bool" || r.k !== "bool") cx.err(`'${e.op}' needs bool on both sides`, e.loc);
+        if (l.k !== "bool" || r.k !== "bool") cx.err("type.needs_bool", `'${e.op}' needs bool on both sides`, e.loc, { values: { op: e.op } });
         return { k: "bool" };
       }
       if (l.k === "date" || r.k === "date" || l.k === "datelit" || r.k === "datelit") return dateOp(e, l, r, cx);
       if (e.op === "*" || e.op === "/" || e.op === "%") {
-        if (l.k === "time" || r.k === "time" || l.k === "dur" || r.k === "dur") cx.err(`instants and durations take no '${e.op}': a duration is a constant, and an instant takes only a constant offset`, e.loc);
-        if (l.k !== "int" || r.k !== "int") cx.err(`'${e.op}' needs integers on both sides`, e.loc);
+        if (l.k === "time" || r.k === "time" || l.k === "dur" || r.k === "dur") cx.err("type.time_arithmetic", `instants and durations take no '${e.op}': a duration is a constant, and an instant takes only a constant offset`, e.loc, { values: { op: e.op } });
+        if (l.k !== "int" || r.k !== "int") cx.err("type.needs_integers", `'${e.op}' needs integers on both sides`, e.loc, { values: { op: e.op } });
         return { k: "int" };
       }
       if (e.op === "+" || e.op === "-") {
         if (l.k === "line" || r.k === "line") {
           // F6b: a timeline value plus or minus an offset: an integer literal, or an int variable, parameter or field
-          if (l.k !== "line" || r.k !== "int") cx.err(`'${e.op}' on a timeline value takes it on the left and an integer offset on the right, such as now(H) + 6; two timeline values cannot be ${e.op === "-" ? "subtracted" : "added"} (compare them instead: a - b >= d is written a >= b + d)`, e.loc);
-          if (l.off) cx.err(`add one offset to a timeline value: 'now(H) + 6', not 'now(H) + 6 + 1'`, e.loc);
+          if (l.k !== "line" || r.k !== "int") cx.err("type.timeline_offset", `'${e.op}' on a timeline value takes it on the left and an integer offset on the right, such as now(H) + 6; two timeline values cannot be ${e.op === "-" ? "subtracted" : "added"} (compare them instead: a - b >= d is written a >= b + d)`, e.loc, { values: { op: e.op } });
+          if (l.off) cx.err("type.timeline_one_offset", `add one offset to a timeline value: 'now(H) + 6', not 'now(H) + 6 + 1'`, e.loc);
           const o = e.r.k === "un" && e.r.op === "-" ? e.r.e : e.r;
-          if (o.k !== "int" && o.k !== "id" && o.k !== "field") cx.err(`the offset of a timeline value is an integer literal or an int variable, parameter or field, whose values the checker lists`, e.r.loc);
+          if (o.k !== "int" && o.k !== "id" && o.k !== "field") cx.err("type.timeline_offset_form", `the offset of a timeline value is an integer literal or an int variable, parameter or field, whose values the checker lists`, e.r.loc);
           return { k: "line", name: l.name, now: l.now, off: true };
         }
         if (l.k === "time") {
-          if (r.k !== "dur") cx.err(`'${e.op}' after an instant takes a duration, such as 5s; two instants cannot be ${e.op === "-" ? "subtracted" : "added"}`, e.loc);
-          if (l.off) cx.err(`add one duration to an instant: 'now + 5s', not 'now + 5s + 1s'`, e.loc);
+          if (r.k !== "dur") cx.err("type.instant_offset", `'${e.op}' after an instant takes a duration, such as 5s; two instants cannot be ${e.op === "-" ? "subtracted" : "added"}`, e.loc, { values: { op: e.op } });
+          if (l.off) cx.err("type.instant_one_offset", `add one duration to an instant: 'now + 5s', not 'now + 5s + 1s'`, e.loc);
           return { k: "time", now: l.now, off: true };
         }
-        if (l.k === "dur" || r.k === "dur" || r.k === "time") cx.err(`a duration is added to an instant: write 'now + D' or 't + D' in a comparison`, e.loc);
-        if (l.k !== "int" || r.k !== "int") cx.err(`'${e.op}' needs integers on both sides`, e.loc);
+        if (l.k === "dur" || r.k === "dur" || r.k === "time") cx.err("type.duration_needs_instant", `a duration is added to an instant: write 'now + D' or 't + D' in a comparison`, e.loc);
+        if (l.k !== "int" || r.k !== "int") cx.err("type.needs_integers", `'${e.op}' needs integers on both sides`, e.loc, { values: { op: e.op } });
         return { k: "int" };
       }
       if (l.k === "line" || r.k === "line") {
         // F6b: two values of one timeline, each possibly with an offset; a stored value compared with none
         if ((e.op === "==" || e.op === "!=") && (l.k === "none" || r.k === "none")) {
           const t = l.k === "line" ? l : r as { k: "line"; name: string; now?: boolean; off?: boolean };
-          if (t.now || t.off) cx.err(`only a stored timeline value can be none; compare the value itself with none`, e.loc);
+          if (t.now || t.off) cx.err("type.none_stored_only", `only a stored timeline value can be none; compare the value itself with none`, e.loc);
           return { k: "bool" };
         }
-        if (l.k !== "line" || r.k !== "line" || l.name !== r.name) cx.err(`cannot compare ${etName(l)} with ${etName(r)}`, e.loc);
+        if (l.k !== "line" || r.k !== "line" || l.name !== r.name) cx.err("type.cannot_compare", `cannot compare ${etName(l)} with ${etName(r)}`, e.loc, { values: { left: etName(l), right: etName(r) } });
         e.line = l.name;
         return { k: "bool" };
       }
       if (l.k === "time" || r.k === "time") {
         if ((e.op === "==" || e.op === "!=") && (l.k === "none" || r.k === "none")) {
           const t = l.k === "time" ? l : r as { k: "time"; now?: boolean; off?: boolean };
-          if (t.now || t.off) cx.err(`only a stored instant can be none; compare the instant itself with none`, e.loc);
+          if (t.now || t.off) cx.err("type.none_stored_only", `only a stored instant can be none; compare the instant itself with none`, e.loc);
           return { k: "bool" };
         }
-        if (l.k !== "time" || r.k !== "time") cx.err(`cannot compare ${etName(l)} with ${etName(r)}`, e.loc);
+        if (l.k !== "time" || r.k !== "time") cx.err("type.cannot_compare", `cannot compare ${etName(l)} with ${etName(r)}`, e.loc, { values: { left: etName(l), right: etName(r) } });
         return { k: "bool" };
       }
       if (l.k === "dur" || r.k === "dur") {
-        if (e.op !== "==" && e.op !== "!=") cx.err(`durations are compared with == and != only`, e.loc);
+        if (e.op !== "==" && e.op !== "!=") cx.err("type.duration_equality_only", `durations are compared with == and != only`, e.loc);
         const ok = l.k === "dur" && r.k === "dur" && (l.name === undefined || r.name === undefined || l.name === r.name);
-        if (!ok) cx.err(`cannot compare ${etName(l)} with ${etName(r)}`, e.loc);
+        if (!ok) cx.err("type.cannot_compare", `cannot compare ${etName(l)} with ${etName(r)}`, e.loc, { values: { left: etName(l), right: etName(r) } });
         return { k: "bool" };
       }
       if (e.op === "==" || e.op === "!=") {
-        if (l.k === "new" || r.k === "new") cx.err(`'new' is a value never seen before, so '${e.op}' with it is always ${e.op === "==" ? "false" : "true"}: assign it to a variable first`, e.loc);
+        if (l.k === "new" || r.k === "new") cx.err("type.new_compared", `'new' is a value never seen before, so '${e.op}' with it is always ${e.op === "==" ? "false" : "true"}: assign it to a variable first`, e.loc, { values: { op: e.op } });
         const same =
           l.k === r.k && (l.k !== "enum" && l.k !== "opaque" && l.k !== "ordered" ? true : (l as { name: string }).name === (r as { name: string }).name);
         const noneCmp = (l.k === "none" && (r.k === "opaque" || r.k === "ordered")) || (r.k === "none" && (l.k === "opaque" || l.k === "ordered"));
-        if (!same && !noneCmp) cx.err(`cannot compare ${etName(l)} with ${etName(r)}`, e.loc);
+        if (!same && !noneCmp) cx.err("type.cannot_compare", `cannot compare ${etName(l)} with ${etName(r)}`, e.loc, { values: { left: etName(l), right: etName(r) } });
         return { k: "bool" };
       }
       // F6: two values of one ordered type, in its order
       if (l.k === "ordered" || r.k === "ordered") {
-        if (l.k !== "ordered" || r.k !== "ordered" || l.name !== r.name) cx.err(`cannot compare ${etName(l)} with ${etName(r)}${l.k === "none" || r.k === "none" ? `: an ordered value is compared with none by == and != only` : ""}`, e.loc);
+        if (l.k !== "ordered" || r.k !== "ordered" || l.name !== r.name) cx.err("type.cannot_compare", `cannot compare ${etName(l)} with ${etName(r)}${l.k === "none" || r.k === "none" ? `: an ordered value is compared with none by == and != only` : ""}`, e.loc, { values: { left: etName(l), right: etName(r) } });
         e.ord = true;
         return { k: "bool" };
       }
-      if (l.k !== "int" || r.k !== "int") cx.err(`'${e.op}' needs integers on both sides`, e.loc);
+      if (l.k !== "int" || r.k !== "int") cx.err("type.needs_integers", `'${e.op}' needs integers on both sides`, e.loc, { values: { op: e.op } });
       return { k: "bool" };
     }
   }

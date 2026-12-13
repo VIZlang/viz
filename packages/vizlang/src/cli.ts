@@ -7,10 +7,11 @@
 import fs from "node:fs";
 import { DEFAULT_MAX_STATES } from "./check/explore.js";
 import { check, generate, runComponent } from "./check/oracle.js";
+import { renderText } from "./text.js";
 
-const USAGE = `Usage: viz check [--max-states N] [--timing] [--engine bdd] <service.viz> <component.viz>
-       viz run [--trace FILE] [--seed S] [--steps N] <service.viz> <component.viz>
-       viz gen [--out FILE] [--runtime MODULE] <service.viz> <component.viz>
+const USAGE = `Usage: viz check [--max-states N] [--timing] [--engine bdd] [--text] <service.viz> <component.viz>
+       viz run [--trace FILE] [--seed S] [--steps N] [--text] <service.viz> <component.viz>
+       viz gen [--out FILE] [--runtime MODULE] [--json | --text] <service.viz> <component.viz>
        viz --help
        viz --version
 
@@ -51,6 +52,12 @@ Exit codes: 0 proved (check) or stopped (run), 1 violation, 2 error (syntax or t
 error, unreadable file, bad trace, usage), 3 inconclusive (the state budget was
 exhausted), 4 internal error (a bug in the checker: "result": "internal_error" on
 stdout, details on stderr).
+Every JSON output has "version", the version of viz that printed it, and every
+error, limit, warning and stop has "code", a stable name (docs/codes.md). --text
+prints the same result as text for people. viz gen --json prints the module in
+an object ("result": "generated", "module"). A usage error or a file that cannot
+be read or written prints "result": "usage_error" or "file_error" on stdout, and
+its text on stderr.
 Language reference: https://github.com/VIZlang/viz/blob/main/docs/spec.md`;
 
 function version(): string {
@@ -66,16 +73,29 @@ class Exit {
   constructor(readonly code: number) {}
 }
 
+/** `--text` (item 10): the output as text for people, rendered from the same object. */
+let textMode = false;
+
+/** Prints one result: the object with `version` after its keys (item 10), as JSON or, with --text, as text. */
+function emit(r: object): void {
+  const o = { ...r, version: version() } as Record<string, unknown>;
+  console.log(textMode ? renderText(o) : JSON.stringify(o, null, 2));
+}
+
 function read(p: string): string {
   try {
     return fs.readFileSync(p, "utf8");
   } catch (e) {
-    console.error(`viz: cannot read '${p}': ${(e as NodeJS.ErrnoException).code ?? (e as Error).message}`);
+    const message = `cannot read '${p}': ${(e as NodeJS.ErrnoException).code ?? (e as Error).message}`;
+    emit({ result: "file_error", message, file: p, code: "file.unreadable" });
+    console.error(`viz: ${message}`);
     throw new Exit(2);
   }
 }
 
-function usage(problem?: string): never {
+/** A usage error: its object on stdout (item 10), and the same text as before on stderr. */
+function usage(problem: string | undefined, code: "usage.unknown_option" | "usage.bad_value" | "usage.arguments" | "usage.unknown_command", values?: Record<string, unknown>): never {
+  emit({ result: "usage_error", message: problem ?? "the command and its files are not as the usage says", code, ...(values ? { values } : {}) });
   if (problem) console.error(`viz: ${problem}`);
   console.error(USAGE);
   throw new Exit(2);
@@ -90,21 +110,22 @@ function checkArgs(args: string[]): { files: string[]; maxStates?: number; timin
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "--timing") timing = true;
+    else if (a === "--text") textMode = true;
     else if (a === "--engine" || a.startsWith("--engine=")) {
       const v = a.includes("=") ? a.slice(a.indexOf("=") + 1) : args[++i];
-      if (v !== "bdd") usage(`--engine takes 'bdd' (engine E4), got ${v === undefined ? "nothing" : `'${v}'`}`);
+      if (v !== "bdd") usage(`--engine takes 'bdd' (engine E4), got ${v === undefined ? "nothing" : `'${v}'`}`, "usage.bad_value");
       engine = "bdd";
     }
     else if (a === "--max-states" || a.startsWith("--max-states=")) {
       const v = a.includes("=") ? a.slice(a.indexOf("=") + 1) : args[++i];
       if (v === undefined || !/^[1-9][0-9]*$/.test(v) || !Number.isSafeInteger(Number(v))) {
-        usage(`--max-states needs a positive whole number, got ${v === undefined ? "nothing" : `'${v}'`}`);
+        usage(`--max-states needs a positive whole number, got ${v === undefined ? "nothing" : `'${v}'`}`, "usage.bad_value");
       }
       maxStates = Number(v);
-    } else if (a.startsWith("--")) usage(`unknown option '${a}'`);
+    } else if (a.startsWith("--")) usage(`unknown option '${a}'`, "usage.unknown_option", { option: a });
     else files.push(a);
   }
-  if (files.length !== 2) usage();
+  if (files.length !== 2) usage(undefined, "usage.arguments");
   return { files, maxStates, timing, ...(engine ? { engine } : {}) };
 }
 
@@ -117,7 +138,7 @@ function runArgs(args: string[]): { files: string[]; trace?: string; seed?: numb
   let trace: string | undefined, seed: number | undefined, steps: number | undefined;
   const whole = (name: string, v: string | undefined, min: number) => {
     if (v === undefined || !/^[0-9]+$/.test(v) || !Number.isSafeInteger(Number(v)) || Number(v) < min) {
-      usage(`${name} needs a whole number${min ? " above 0" : ""}, got ${v === undefined ? "nothing" : `'${v}'`}`);
+      usage(`${name} needs a whole number${min ? " above 0" : ""}, got ${v === undefined ? "nothing" : `'${v}'`}`, "usage.bad_value");
     }
     return Number(v);
   };
@@ -125,14 +146,15 @@ function runArgs(args: string[]): { files: string[]; trace?: string; seed?: numb
     const a = args[i];
     const opt = (name: string) => (a === name ? args[++i] : a.startsWith(name + "=") ? a.slice(name.length + 1) : null);
     let v: string | null | undefined;
-    if ((v = opt("--trace")) !== null) { if (v === undefined || v === "") usage("--trace needs a file"); trace = v; }
+    if (a === "--text") textMode = true;
+    else if ((v = opt("--trace")) !== null) { if (v === undefined || v === "") usage("--trace needs a file", "usage.bad_value"); trace = v; }
     else if ((v = opt("--seed")) !== null) seed = whole("--seed", v, 0);
     else if ((v = opt("--steps")) !== null) steps = whole("--steps", v, 1);
-    else if (a.startsWith("--")) usage(`unknown option '${a}'`);
+    else if (a.startsWith("--")) usage(`unknown option '${a}'`, "usage.unknown_option", { option: a });
     else files.push(a);
   }
-  if (files.length !== 2) usage();
-  if (steps !== undefined && seed === undefined) usage("--steps needs --seed");
+  if (files.length !== 2) usage(undefined, "usage.arguments");
+  if (steps !== undefined && seed === undefined) usage("--steps needs --seed", "usage.bad_value");
   return { files, trace, seed, steps };
 }
 
@@ -141,12 +163,16 @@ function traceSteps(file: string): unknown[] {
   const text = read(file);
   let x: unknown;
   try { x = JSON.parse(text); } catch (e) {
-    console.error(`viz: '${file}' is not JSON: ${(e as Error).message}`);
+    const message = `'${file}' is not JSON: ${(e as Error).message}`;
+    emit({ result: "error", message, code: "trace.invalid" });
+    console.error(`viz: ${message}`);
     throw new Exit(2);
   }
   const steps = Array.isArray(x) ? x : x && typeof x === "object" ? (x as { steps?: unknown }).steps : undefined;
   if (!Array.isArray(steps)) {
-    console.error(`viz: '${file}' has no steps: give a result of viz check or viz run, or a list of steps`);
+    const message = `'${file}' has no steps: give a result of viz check or viz run, or a list of steps`;
+    emit({ result: "error", message, code: "trace.invalid" });
+    console.error(`viz: ${message}`);
     throw new Exit(2);
   }
   return steps;
@@ -156,43 +182,51 @@ function main(cmd: string | undefined, args: string[]): number {
   if (cmd === "check") {
     const { files: [svc, comp], maxStates, timing, engine } = checkArgs(args);
     const r = check(read(svc), read(comp), { maxStates, timing, ...(engine ? { engine } : {}) });
-    console.log(JSON.stringify(r, null, 2));
+    emit(r);
     return EXIT[r.result];
   }
   if (cmd === "run") {
     const { files: [svc, comp], trace, seed, steps } = runArgs(args);
     const r = runComponent(read(svc), read(comp), { trace: trace === undefined ? undefined : traceSteps(trace), seed, steps });
-    console.log(JSON.stringify(r, null, 2));
+    emit(r);
     return EXIT[r.result];
   }
   if (cmd === "gen") {
     const files: string[] = [];
-    let out: string | undefined, runtime: string | undefined;
+    let out: string | undefined, runtime: string | undefined, json = false;
     for (let i = 0; i < args.length; i++) {
       const a = args[i];
       const val = (name: string) => {
         const v = a.includes("=") ? a.slice(a.indexOf("=") + 1) : args[++i];
-        if (v === undefined || v === "") usage(`${name} needs a value`);
+        if (v === undefined || v === "") usage(`${name} needs a value`, "usage.bad_value");
         return v;
       };
       if (a === "--out" || a.startsWith("--out=")) out = val("--out");
       else if (a === "--runtime" || a.startsWith("--runtime=")) runtime = val("--runtime");
-      else if (a.startsWith("--")) usage(`unknown option '${a}'`);
+      else if (a === "--json") json = true;
+      else if (a === "--text") textMode = true;
+      else if (a.startsWith("--")) usage(`unknown option '${a}'`, "usage.unknown_option", { option: a });
       else files.push(a);
     }
-    if (files.length !== 2) usage();
+    if (files.length !== 2) usage(undefined, "usage.arguments");
+    // the two modes exclude each other: the error itself in the default, JSON
+    if (json && textMode) { textMode = false; usage("--json and --text exclude each other", "usage.bad_value"); }
     const r = generate(read(files[0]), read(files[1]), { runtime, version: version() });
     if (r.result !== "generated") {
-      console.log(JSON.stringify(r, null, 2));
+      emit(r);
       return EXIT[r.result];
     }
-    if (out === undefined) process.stdout.write(r.code);
-    else {
+    if (out !== undefined) {
       try { fs.writeFileSync(out, r.code); } catch (e) {
-        console.error(`viz: cannot write '${out}': ${(e as NodeJS.ErrnoException).code ?? (e as Error).message}`);
+        const message = `cannot write '${out}': ${(e as NodeJS.ErrnoException).code ?? (e as Error).message}`;
+        emit({ result: "file_error", message, file: out, code: "file.unwritable" });
+        console.error(`viz: ${message}`);
         throw new Exit(2);
       }
     }
+    // the module itself on stdout, as before; with --json or --text, a result (design 2.1)
+    if (json || textMode) emit({ result: "generated", code: "gen.generated", ...(out === undefined ? { module: r.code } : { file: out }) });
+    else if (out === undefined) process.stdout.write(r.code);
     return 0;
   }
   if ((cmd === "--help" || cmd === "-h" || cmd === "help") && args.length === 0) {
@@ -203,14 +237,14 @@ function main(cmd: string | undefined, args: string[]): number {
     console.log(version());
     return 0;
   }
-  return usage();
+  return usage(cmd === undefined ? undefined : `unknown command '${cmd}'`, "usage.unknown_command", cmd === undefined ? undefined : { command: cmd });
 }
 
 /** A failure of the checker itself, never a verdict on the component: its own exit code, and a result a caller
  *  can read. Out of memory, Node ends the process before this runs. */
 function internalError(e: unknown): number {
   const message = e instanceof Error ? e.message : String(e);
-  try { console.log(JSON.stringify({ result: "internal_error", message }, null, 2)); } catch { /* stdout is gone */ }
+  try { emit({ result: "internal_error", message }); } catch { /* stdout is gone */ }
   console.error(`viz: internal error, a bug in the checker; please report it with the two files.\n${e instanceof Error && e.stack ? e.stack : message}`);
   return 4;
 }

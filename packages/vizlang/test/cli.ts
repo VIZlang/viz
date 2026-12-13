@@ -43,6 +43,13 @@ const broken = file("broken.txt", "component E for EchoService {\n  on cli?Ping 
 const nested = file("nested.viz", `component E for EchoService {\n  var x: int[0..1] = 0\n  on cli?Ping { if ${"(".repeat(100_000)}x == 1${")".repeat(100_000)} { } send cli!Pong }\n}\n`);
 
 type Run = { status: number | null; stdout: string; stderr: string };
+/** Item 10: a usage error prints its object on stdout, with a code of the usage area and the version. */
+const usageError = (stdout: string): boolean => {
+  try {
+    const j = JSON.parse(stdout) as { result?: string; code?: string; version?: string; message?: string };
+    return j.result === "usage_error" && /^usage\./.test(j.code ?? "") && j.version === pkg.version && typeof j.message === "string";
+  } catch { return false; }
+};
 const runners: [string, (args: string[]) => Run][] = [
   ["src", (args) => spawnSync(process.execPath, [tsx, path.join(pkgDir, "src", "cli.ts"), ...args], { encoding: "utf8" })],
 ];
@@ -53,7 +60,7 @@ const outputs: Record<string, string[]> = {};
 for (const [name, run] of runners) {
   console.log(`[${name}]`);
   const help = run(["--help"]);
-  line(help.status === 0 && help.stdout.startsWith("Usage: viz check [--max-states N] [--timing] [--engine bdd] <service.viz> <component.viz>"), "--help prints the usage on stdout and exits 0");
+  line(help.status === 0 && help.stdout.startsWith("Usage: viz check [--max-states N] [--timing] [--engine bdd] [--text] <service.viz> <component.viz>"), "--help prints the usage on stdout and exits 0");
   const ver = run(["--version"]);
   line(ver.status === 0 && ver.stdout.trim() === pkg.version, `--version prints ${pkg.version}`);
   const none = run([]);
@@ -84,10 +91,12 @@ for (const [name, run] of runners) {
   line(big.status === 0 && JSON.parse(big.stdout).result === "proved", "--max-states=1000 is accepted");
   for (const bad of [["--max-states"], ["--max-states", "0"], ["--max-states", "-5"], ["--max-states", "1e6"], ["--max-states", "abc"], ["--frobnicate"]]) {
     const r = run(["check", service, good, ...bad]);
-    line(r.status === 2 && r.stdout === "" && r.stderr.includes("Usage: viz check"), `'${bad.join(" ")}': usage error, exit 2`);
+    line(r.status === 2 && usageError(r.stdout) && r.stderr.includes("Usage: viz check"), `'${bad.join(" ")}': usage error, exit 2`);
   }
   const missing = run(["check", service, path.join(tmp, "nope.viz")]);
-  line(missing.status === 2 && missing.stderr.startsWith("viz: cannot read") && missing.stdout === "", `unreadable file: one-line message, exit 2 (${missing.stderr.trim()})`);
+  const missingJson = JSON.parse(missing.stdout) as { result?: string; code?: string; file?: string; version?: string };
+  line(missing.status === 2 && missing.stderr.startsWith("viz: cannot read") && missingJson.result === "file_error" && missingJson.code === "file.unreadable" && missingJson.file === path.join(tmp, "nope.viz") && missingJson.version === pkg.version,
+    `unreadable file: one-line message, "result": "file_error" on stdout, exit 2 (${missing.stderr.trim()})`);
   const crash = run(["check", service, nested]);
   let crashJson: { result?: string; message?: string } = {};
   try { crashJson = JSON.parse(crash.stdout); } catch { /* checked below */ }
@@ -108,12 +117,12 @@ for (const [name, run] of runners) {
   line(seeded.status === 0 && seededJson.reason === "step limit" && seededJson.steps.length === 11 && run(["run", "--seed=3", "--steps=10", service, good]).stdout === seeded.stdout,
     "run --seed 3 --steps 10: 10 steps, the same on a second run");
   const notJson = run(["run", "--trace", broken, service, good]);
-  line(notJson.status === 2 && notJson.stderr.startsWith("viz: ") && notJson.stdout === "", `run with a trace that is not JSON: exit 2 (${notJson.stderr.trim().slice(0, 60)})`);
+  line(notJson.status === 2 && notJson.stderr.startsWith("viz: ") && JSON.parse(notJson.stdout).code === "trace.invalid", `run with a trace that is not JSON: exit 2 (${notJson.stderr.trim().slice(0, 60)})`);
   const wrong = run(["run", "--trace", file(`wrong-${name}.json`, JSON.stringify([{ step: 1, act: { type: "deliver", port: "cli" } }])), service, good]);
   line(wrong.status === 2 && JSON.parse(wrong.stdout).result === "error", `run with an action that is not enabled: "result": "error", exit 2`);
   for (const bad of [["--seed"], ["--seed", "-1"], ["--steps", "5"], ["--trace"]]) {
     const r = run(["run", service, good, ...bad]);
-    line(r.status === 2 && r.stdout === "" && r.stderr.includes("Usage: viz check"), `run '${bad.join(" ")}': usage error, exit 2`);
+    line(r.status === 2 && usageError(r.stdout) && r.stderr.includes("Usage: viz check"), `run '${bad.join(" ")}': usage error, exit 2`);
   }
   // viz gen
   const gen = run(["gen", service, good]);
@@ -130,6 +139,22 @@ for (const [name, run] of runners) {
     const r = run(["gen", service, good, ...bad]);
     line(r.status === 2 && r.stderr.includes("Usage: viz check"), `gen '${bad.join(" ")}': usage error, exit 2`);
   }
+  // item 10: the version on every output, --text, viz gen --json and --text, an unwritable file
+  const proved = JSON.parse(run(["check", service, good]).stdout) as { result: string; version?: string };
+  line(proved.result === "proved" && proved.version === pkg.version, `every output has "version" (${proved.version})`);
+  const asText = run(["check", "--text", service, silent]);
+  line(asText.status === 1 && asText.stdout.startsWith("violation: ") && asText.stdout.includes(`(viz ${pkg.version})`), "check --text: the result as text, the same exit code");
+  const genJson = run(["gen", "--json", service, good]);
+  const genJ = JSON.parse(genJson.stdout) as { result?: string; code?: string; module?: string; version?: string };
+  line(genJson.status === 0 && genJ.result === "generated" && genJ.code === "gen.generated" && genJ.module === run(["gen", service, good]).stdout && genJ.version === pkg.version,
+    "gen --json: the module in an object, the same module as without it");
+  line(run(["gen", "--text", service, good]).stdout.startsWith("generated"), "gen --text: a line, not the module");
+  const both = run(["gen", "--json", "--text", service, good]);
+  line(both.status === 2 && usageError(both.stdout), "gen --json --text: a usage error");
+  const unwritable = run(["gen", "--out", path.join(tmp, "no-such-dir", "x.ts"), service, good]);
+  const unw = JSON.parse(unwritable.stdout || "{}") as { result?: string; code?: string };
+  line(unwritable.status === 2 && unwritable.stderr.startsWith("viz: cannot write") && unw.result === "file_error" && unw.code === "file.unwritable",
+    `unwritable --out: "result": "file_error", exit 2 (${unwritable.stderr.trim().slice(0, 40)})`);
   outputs[name] = [ok.stdout, bad.stdout, err.stdout, small.stdout, replayed.stdout, fresh.stdout, seeded.stdout, gen.stdout];
 }
 if (outputs.dist) line(JSON.stringify(outputs.src) === JSON.stringify(outputs.dist), "the build and the sources print the same results, byte for byte");

@@ -18,6 +18,7 @@
 //
 // The subset of 0.1 (E4 refuses the rest): the forms of 0.x without opaque values (integers, enums and bools; + and
 // -; plain ports; faults; externals that are not pure), and properties that bind no integer field.
+import { errorCode } from "../codes/index.js";
 import { EventSet, Expr, LangError, Stmt, propEvents, eventText } from "../lang/ast.js";
 import { RComponent, RService, RType, Value, newForms, typeName } from "../lang/typecheck.js";
 import { Bdd, BddLimit, Node, Vec } from "./bdd.js";
@@ -156,7 +157,7 @@ class SymComponent implements ComponentImpl {
     if (t.k === "int") {
       const x = this.int(v);
       const ok = this.bdd.and(this.cmp(x, ">=", this.cst(BigInt(t.lo))), this.cmp(x, "<=", this.cst(BigInt(t.hi))));
-      if (!this.branch(ok)) throw new RuntimeErr(`${what} is outside ${typeName(t)}`, where);
+      if (!this.branch(ok)) throw new RuntimeErr(`${what} is outside ${typeName(t)}`, where, { code: "runtime.out_of_range" });
       // a place copied as it is keeps its placeholder: the next state takes it by the cheap relation of a copy
       return typeof v === "string" ? v : this.place(x);
     }
@@ -263,7 +264,7 @@ export function exploreBdd(service: RService, impl: ComponentImpl, opts: CheckOp
     const why = e instanceof BddLimit ? `the integer sets grew beyond ${e.limit} BDD nodes` : e.message;
     return {
       result: "inconclusive", reason: `${why}; this is a resource limit of engine E4, not a verdict: check without --engine`,
-      states: progress.states, max_states: maxStates, ...(opts.timing ? { ms: Date.now() - t0 } : {}), engine: "bdd",
+      states: progress.states, max_states: maxStates, code: "limit.e4_resources" as const, ...(opts.timing ? { ms: Date.now() - t0 } : {}), engine: "bdd",
     };
   }
 }
@@ -376,7 +377,7 @@ function searchBdd(service: RService, impl: ComponentImpl, opts: CheckOptions, t
   const goalReached = service.goals.map(() => false);
   let transitions = 0;
 
-  const inconclusive = (reason: string) => ({ result: "inconclusive" as const, reason, states: skeletons.size, max_states: maxStates, ...ms() });
+  const inconclusive = (reason: string) => ({ result: "inconclusive" as const, reason, states: skeletons.size, max_states: maxStates, code: "limit.state_budget" as const, ...ms() });
   for (let level = 0; levels[level].size; level++) {
     const frontier = levels[level];
     const next = new Map<string, Node>();
@@ -484,7 +485,7 @@ function searchBdd(service: RService, impl: ComponentImpl, opts: CheckOptions, t
       ? r.result !== "error"
       : r.result === "violation" && r.kind === f.kind && (f.property === undefined || r.property === f.property);
     if (!kindOk) throw new Error(`internal error: E4: the witness of ${f.kind} does not replay (${JSON.stringify(r).slice(0, 400)})`);
-    return { result: "violation", kind: f.kind as never, detail: detailOf(dsl, steps, f), ...(f.property !== undefined ? { property: f.property } : {}), steps: (r as unknown as { steps: never[] }).steps, states: skeletons.size, ...ms() };
+    return { result: "violation", kind: f.kind as never, detail: detailOf(dsl, steps, f), ...(f.property !== undefined ? { property: f.property } : {}), steps: (r as unknown as { steps: never[] }).steps, states: skeletons.size, ...ms(), ...errorCode(r.result === "violation" ? r : undefined) };
   }
   function canonSlots(key: string): number { return (key.match(/"\$\d+"/g) ?? []).length; }
 

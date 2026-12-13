@@ -2,6 +2,7 @@ import {
   ComponentDecl, ContractDecl, Decl, Dir, EvDir, EventRef, Expr, Field, Handler, LangError, Loc,
   FaultDecl, MessageDecl, Program, Property, Scope, EventSet, ServiceDecl, Stmt, Term, Transition, TypeRef, VarDecl,
 } from "./ast.js";
+import type { Coded, SyntaxCode } from "../codes/index.js";
 import { parseLocal } from "./dates.js";
 
 type TokKind = "id" | "int" | "dur" | "date" | "sym" | "eof";
@@ -43,7 +44,7 @@ export function lex(src: string, file?: string): Tok[] {
       const unit = /^(ms|min|s|h|d)(?![A-Za-z0-9_])/.exec(src.slice(j, j + 4));
       if (unit) {
         const ms = parseInt(src.slice(i, j), 10) * UNITS[unit[1]];
-        if (!(ms <= MAX_MS)) throw new LangError("syntax", `the duration ${src.slice(i, j + unit[1].length)} is above the largest, 2^47 ms`, loc, file);
+        if (!(ms <= MAX_MS)) throw new LangError("syntax", `the duration ${src.slice(i, j + unit[1].length)} is above the largest, 2^47 ms`, loc, file, { code: "syntax.duration_too_large", values: { text: src.slice(i, j + unit[1].length) } });
         toks.push({ kind: "dur", v: String(ms), loc });
         adv(j + unit[1].length - i);
         continue;
@@ -55,17 +56,24 @@ export function lex(src: string, file?: string): Tok[] {
     if (c === "@" && /[0-9]/.test(src[i + 1] ?? "")) {
       // a date literal (F5b): one token
       const m = /^@[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]{1,3})?)?)?(?![A-Za-z0-9_])/.exec(src.slice(i, i + 30));
-      if (!m) throw new LangError("syntax", `a date is written @2026-01-31, or @2026-01-31T09:30 with a time`, loc, file);
+      if (!m) throw new LangError("syntax", `a date is written @2026-01-31, or @2026-01-31T09:30 with a time`, loc, file, { code: "syntax.date_form" });
       const t = parseLocal(m[0].slice(1));
-      if (typeof t === "string") throw new LangError("syntax", t, loc, file);
+      if (typeof t === "string") throw new LangError("syntax", t, loc, file, { code: "syntax.invalid_date" });
       toks.push({ kind: "date", v: m[0].slice(1), loc });
       adv(m[0].length);
       continue;
     }
     const sym = SYMS.find((s) => src.startsWith(s, i));
-    if (!sym && c === "&") throw new LangError("syntax", `unexpected character '&': write 'and' instead of '&&'`, loc, file);
-    if (!sym && c === "|") throw new LangError("syntax", `unexpected character '|': write 'or' instead of '||'`, loc, file);
-    if (!sym) throw new LangError("syntax", `unexpected character '${c}'`, loc, file);
+    // item 10: '&&' and '||' have one certain fix, 'and' and 'or'; a single '&' or '|' has none
+    if (!sym && (c === "&" || c === "|")) {
+      const word = c === "&" ? "and" : "or";
+      const twice = src[i + 1] === c;
+      throw new LangError("syntax", `unexpected character '${c}': write '${word}' instead of '${c}${c}'`, loc, file, {
+        code: "syntax.unexpected_character", values: { character: c },
+        fix: { text: `write '${word}'`, ...(twice ? { edit: { line: loc.line, column: loc.col, length: 2, text: word } } : {}) },
+      });
+    }
+    if (!sym) throw new LangError("syntax", `unexpected character '${c}'`, loc, file, { code: "syntax.unexpected_character", values: { character: c } });
     toks.push({ kind: "sym", v: sym, loc });
     adv(sym.length);
   }
@@ -100,7 +108,7 @@ class Parser {
   private get t() { return this.toks[this.p]; }
   /** the token `k` places ahead */
   private ahead(k: number) { return this.toks[Math.min(this.p + k, this.toks.length - 1)]; }
-  private err(msg: string, loc: Loc = this.t.loc): never { throw new LangError("syntax", msg, loc, this.file); }
+  private err(code: SyntaxCode, msg: string, loc: Loc = this.t.loc, more: Omit<Coded, "code"> = {}): never { throw new LangError("syntax", msg, loc, this.file, { code, ...more }); }
   /** F9: whether the tokens `k` places ahead start a broker's freedom, `redeliver on …` or `dead_letter N …` (the words
    *  are not reserved: a port may be named redeliver) */
   /** whether the tokens `k` places ahead start another fault: `loss` or `dup` (reserved), `reorder N`, or a broker's
@@ -116,33 +124,33 @@ class Parser {
   private is(v: string) { return (this.t.kind === "sym" || this.t.kind === "id") && this.t.v === v; }
   private accept(v: string) { if (this.is(v)) { this.p++; return true; } return false; }
   private expect(v: string): Tok {
-    if (!this.is(v)) this.err(`expected '${v}', found '${this.t.v}'`);
+    if (!this.is(v)) this.err("syntax.expected_token", `expected '${v}', found '${this.t.v}'`, undefined, { values: { expected: v, found: this.t.v } });
     return this.toks[this.p++];
   }
   private ident(what = "a name"): Tok {
-    if (this.t.kind !== "id" || KEYWORDS.has(this.t.v)) this.err(`expected ${what}, found '${this.t.v}'`);
+    if (this.t.kind !== "id" || KEYWORDS.has(this.t.v)) this.err("syntax.expected_name", `expected ${what}, found '${this.t.v}'`, undefined, { values: { found: this.t.v } });
     return this.toks[this.p++];
   }
   private dur(what = "a duration"): number {
-    if (this.t.kind !== "dur") this.err(`expected ${what} (an integer and a unit with no space: 250ms, 5s, 30min, 24h, 7d), found '${this.t.v}'`);
+    if (this.t.kind !== "dur") this.err("syntax.expected_duration", `expected ${what} (an integer and a unit with no space: 250ms, 5s, 30min, 24h, 7d), found '${this.t.v}'`, undefined, { values: { found: this.t.v } });
     return parseInt(this.toks[this.p++].v, 10);
   }
   /** a date literal, in local ms (F5b) */
   private dateLit(what: string): number {
-    if (this.t.kind !== "date") this.err(`expected ${what}, a date such as @2026-01-01, found '${this.t.v}'`);
+    if (this.t.kind !== "date") this.err("syntax.expected_date", `expected ${what}, a date such as @2026-01-01, found '${this.t.v}'`, undefined, { values: { found: this.t.v } });
     return parseLocal(this.toks[this.p++].v) as number;
   }
   private int(): number {
     let neg = false;
     if (this.accept("-")) neg = true;
-    if (this.t.kind !== "int") this.err(`expected an integer, found '${this.t.v}'`);
+    if (this.t.kind !== "int") this.err("syntax.expected_integer", `expected an integer, found '${this.t.v}'`, undefined, { values: { found: this.t.v } });
     const v = this.safeInt(this.toks[this.p++].v);
     return neg ? -v : v;
   }
   /** An integer literal: exact, so at most 2^53 - 1 (F4) */
   private safeInt(text: string): number {
     const v = parseInt(text, 10);
-    if (!Number.isSafeInteger(v)) this.err(`the integer ${text} is beyond 2^53 - 1 (9007199254740991), the largest exact integer`, this.toks[this.p - 1].loc);
+    if (!Number.isSafeInteger(v)) this.err("syntax.integer_too_large", `the integer ${text} is beyond 2^53 - 1 (9007199254740991), the largest exact integer`, this.toks[this.p - 1].loc, { values: { text } });
     return v;
   }
 
@@ -166,8 +174,8 @@ class Parser {
       } else if (this.accept("contract")) decls.push(this.contract(loc));
       else if (this.accept("service")) decls.push(this.service(loc));
       else if (this.accept("component")) decls.push(this.component(loc));
-      else if (this.is("enum")) this.err(`a bare enum is not a declaration: write type Name = enum { A, B }`);
-      else this.err(`expected 'type', 'contract', 'service' or 'component', found '${this.t.v}'`);
+      else if (this.is("enum")) this.err("syntax.bare_enum", `a bare enum is not a declaration: write type Name = enum { A, B }`);
+      else this.err("syntax.expected_declaration", `expected 'type', 'contract', 'service' or 'component', found '${this.t.v}'`, undefined, { values: { found: this.t.v } });
     }
     return { decls };
   }
@@ -189,30 +197,30 @@ class Parser {
         fields.push({ name, type: this.typeRef() });
       } while (this.accept(","));
       this.expect("}");
-      if (!(this.is("max") && this.ahead(1).kind === "int")) this.err(`a map needs its capacity: write 'max N' after its fields`);
+      if (!(this.is("max") && this.ahead(1).kind === "int")) this.err("syntax.map_needs_max", `a map needs its capacity: write 'max N' after its fields`);
       this.p++;
       const max = this.int();
-      if (max < 1) this.err("max must be at least 1", loc);
+      if (max < 1) this.err("syntax.max_below_one", "max must be at least 1", loc);
       return { k: "map", key, fields, max };
     }
     if (this.is("set") && this.t.kind === "id" && keyThen("max")) {
       this.p++;
       const key = this.typeRef();
-      if (!(this.is("max") && this.ahead(1).kind === "int")) this.err(`a set needs its capacity: write 'max N' after its element type`);
+      if (!(this.is("max") && this.ahead(1).kind === "int")) this.err("syntax.set_needs_max", `a set needs its capacity: write 'max N' after its element type`);
       this.p++;
       const max = this.int();
-      if (max < 1) this.err("max must be at least 1", loc);
+      if (max < 1) this.err("syntax.max_below_one", "max must be at least 1", loc);
       return { k: "set", key, max };
     }
     if (this.accept("bool")) return { k: "bool" };
     if (this.accept("int")) {
-      if (!this.is("[")) this.err(`int needs a range: write int[min..max], for example int[0..3]`);
+      if (!this.is("[")) this.err("syntax.int_needs_range", `int needs a range: write int[min..max], for example int[0..3]`);
       this.expect("[");
       const lo = this.int();
       this.expect("..");
       const hi = this.int();
       this.expect("]");
-      if (hi < lo) this.err(`empty range int[${lo}..${hi}]`, loc);
+      if (hi < lo) this.err("syntax.empty_range", `empty range int[${lo}..${hi}]`, loc, { values: { lo, hi } });
       return { k: "int", lo, hi };
     }
     if (this.accept("enum")) {
@@ -232,10 +240,10 @@ class Parser {
       if (this.is("back")) {
         this.p++;
         R = this.int();
-        if (!this.accept("max")) this.err(`a budget of moves back is written 'back R max N': at most R each time, at most N times per run`);
+        if (!this.accept("max")) this.err("syntax.timeline_budget_form", `a budget of moves back is written 'back R max N': at most R each time, at most N times per run`);
         N = this.int();
         // T4 (docs/design/f6b-proof.md): a move back by at most 0, or never, is no budget
-        if (R < 1 || N < 1) this.err(`'back ${R} max ${N}': a budget of moves back needs R >= 1 and N >= 1; without moves back, write 'timeline'`, loc);
+        if (R < 1 || N < 1) this.err("syntax.timeline_budget_zero", `'back ${R} max ${N}': a budget of moves back needs R >= 1 and N >= 1; without moves back, write 'timeline'`, loc, { values: { R, N } });
       }
       return { k: "timeline", name: nameHint ?? this.anonName("timeline"), R, N, loc };
     }
@@ -243,26 +251,26 @@ class Parser {
     if (this.is("date") && this.ahead(1).kind === "dur") {
       this.p++;
       const g = this.dur("the granularity");
-      if (!this.is("in")) this.err(`a date type is written date 1d in @2026-01-01 .. @2028-12-31 zone +00:00`);
+      if (!this.is("in")) this.err("syntax.date_type_form", `a date type is written date 1d in @2026-01-01 .. @2028-12-31 zone +00:00`);
       this.p++;
       const a = this.dateLit("the first unit");
       this.expect("..");
       const b = this.dateLit("the last unit");
-      if (!this.is("zone")) this.err(`a date type needs its offset from UTC: write 'zone +00:00' (named zones are not in 0.1)`);
+      if (!this.is("zone")) this.err("syntax.date_needs_zone", `a date type needs its offset from UTC: write 'zone +00:00' (named zones are not in 0.1)`);
       this.p++;
       let sign = 0;
       if (this.accept("+")) sign = 1; else if (this.accept("-")) sign = -1;
-      else this.err(`the offset is written +HH:MM or -HH:MM, such as +00:00 or -03:00`);
+      else this.err("syntax.offset_form", `the offset is written +HH:MM or -HH:MM, such as +00:00 or -03:00`);
       const two = () => {
         const t = this.ahead(0);
-        if (t.kind !== "int" || !/^\d\d$/.test(t.v)) this.err(`the offset is written +HH:MM or -HH:MM with two digits each, such as +00:00 or -03:00`);
+        if (t.kind !== "int" || !/^\d\d$/.test(t.v)) this.err("syntax.offset_form", `the offset is written +HH:MM or -HH:MM with two digits each, such as +00:00 or -03:00`);
         this.p++;
         return Number(t.v);
       };
       const hh = two();
       this.expect(":");
       const mm = two();
-      if (hh > 14 || mm > 59) this.err(`the offset ${sign > 0 ? "+" : "-"}${hh}:${mm} is not an offset from UTC`, loc);
+      if (hh > 14 || mm > 59) this.err("syntax.offset_out_of_range", `the offset ${sign > 0 ? "+" : "-"}${hh}:${mm} is not an offset from UTC`, loc);
       return { k: "date", name: nameHint ?? this.anonName("date"), g, a, b, off: sign * (hh * 60 + mm), loc };
     }
     // contextual: `time[A..B]`, an instant in a window after arrival (a bare `time` is resolved by the typechecker)
@@ -272,7 +280,7 @@ class Parser {
       this.expect("..");
       const hi = this.dur("the end of the window");
       this.expect("]");
-      if (hi < lo) this.err(`empty window time[${lo}ms..${hi}ms]`, loc);
+      if (hi < lo) this.err("syntax.empty_window", `empty window time[${lo}ms..${hi}ms]`, loc);
       return { k: "time", lo, hi };
     }
     const n = this.ident("a type");
@@ -282,7 +290,7 @@ class Parser {
       this.expect("..");
       const hi = this.int();
       this.expect("]");
-      if (hi < lo) this.err(`empty window ${n.v}[${lo}..${hi}]`, n.loc);
+      if (hi < lo) this.err("syntax.empty_window", `empty window ${n.v}[${lo}..${hi}]`, n.loc);
       return { k: "window", name: n.v, lo, hi, loc: n.loc };
     }
     return { k: "named", name: n.v, loc: n.loc };
@@ -316,7 +324,7 @@ class Parser {
       const l = this.t.loc;
       // contextual: `key` starts a declaration only when a name follows
       if (this.is("key") && this.ahead(1).kind === "id") {
-        if (key) this.err(`contract '${name}' declares 'key' twice`);
+        if (key) this.err("syntax.duplicate_clause", `contract '${name}' declares 'key' twice`, undefined, { values: { clause: "key" } });
         this.p++;
         if (this.is("exchange") && !(this.ahead(1).kind === "sym" && this.ahead(1).v === ":")) { this.p++; key = { exchange: true, loc: l }; }
         else {
@@ -326,7 +334,7 @@ class Parser {
         }
       } else if (this.is("order") && (this.ahead(1).v === "fifo" || this.ahead(1).v === "none") && this.ahead(1).kind === "id") {
         // contextual: `order fifo` or `order none`
-        if (order) this.err(`contract '${name}' declares 'order' twice`);
+        if (order) this.err("syntax.duplicate_clause", `contract '${name}' declares 'order' twice`, undefined, { values: { clause: "order" } });
         this.p++;
         order = { none: this.toks[this.p++].v === "none", loc: l };
       } else if (this.accept("idempotent")) {
@@ -339,7 +347,7 @@ class Parser {
         messages.push({ name: n, fields: this.fields(), loc: l });
       } else if (this.accept("queue")) {
         queue = this.int();
-        if (queue < 1) this.err("queue must be at least 1", l);
+        if (queue < 1) this.err("syntax.queue_below_one", "queue must be at least 1", l);
       } else if (this.accept("protocol")) {
         this.expect("{");
         while (!this.accept("}")) {
@@ -351,16 +359,16 @@ class Parser {
           let dir: Dir;
           if (this.accept("?")) dir = "?";
           else if (this.accept("!")) dir = "!";
-          else this.err(`expected '?' or '!' after the state '${from}'`);
+          else this.err("syntax.expected_direction", `expected '?' or '!' after the state '${from}'`);
           const msg = this.ident("the message name").v;
           this.expect("->");
           const to = this.ident("the target state").v;
           transitions.push({ from, dir, msg, to, loc: tl, ...(after !== undefined ? { after } : {}) });
         }
-      } else this.err(`expected 'message', 'queue', 'protocol' or 'idempotent', found '${this.t.v}'`);
+      } else this.err("syntax.expected_contract_item", `expected 'message', 'queue', 'protocol' or 'idempotent', found '${this.t.v}'`, undefined, { values: { found: this.t.v } });
       this.accept(";");
     }
-    if (!initial) this.err(`the protocol of contract '${name}' does not declare 'initial'`, loc);
+    if (!initial) this.err("syntax.missing_initial", `the protocol of contract '${name}' does not declare 'initial'`, loc, { values: { contract: name } });
     return { kind: "contract", name, messages, queue, initial, transitions, idempotent, ...(key ? { key } : {}), ...(order ? { order } : {}), loc };
   }
 
@@ -371,12 +379,12 @@ class Parser {
     // F7: the outcome of an external predicate, `p(x, _) is true`
     if (this.is("(")) {
       const binds = this.binds();
-      if (!(this.t.kind === "id" && this.t.v === "is")) this.err(`expected 'is true' or 'is false' after '${port}(…)', found '${this.t.v}'`);
+      if (!(this.t.kind === "id" && this.t.v === "is")) this.err("syntax.expected_outcome", `expected 'is true' or 'is false' after '${port}(…)', found '${this.t.v}'`, undefined, { values: { found: this.t.v } });
       this.p++;
       let v: string;
       if (this.accept("true")) v = "true";
       else if (this.accept("false")) v = "false";
-      else this.err(`expected 'true' or 'false' after '${port}(…) is', found '${this.t.v}'`);
+      else this.err("syntax.expected_outcome", `expected 'true' or 'false' after '${port}(…) is', found '${this.t.v}'`, undefined, { values: { found: this.t.v } });
       return { port, dir: "is", msg: v, loc, binds };
     }
     if (this.accept("[")) { key = this.ident("the key name").v; this.expect("]"); }
@@ -384,7 +392,7 @@ class Parser {
     if (this.accept("?")) dir = "?";
     else if (this.accept("!")) dir = "!";
     else if (this.accept("~")) dir = "~";
-    else this.err(`expected '?' or '!' after the port '${port}'`);
+    else this.err("syntax.expected_direction", `expected '?' or '!' after the port '${port}'`);
     const msg = this.ident("the message name").v;
     const e: EventRef = { port, dir, msg, loc, ...(key !== undefined ? { key } : {}) };
     if (this.is("(")) e.binds = this.binds();
@@ -412,7 +420,7 @@ class Parser {
     this.expect(":");
     if (this.accept("never")) return { k: "never", e: this.eventSet(), scope };
     if (this.accept("at_most")) { const n = this.int(); return { k: "at_most", n, e: this.eventSet(), scope }; }
-    this.err(`after the scope, expected 'never' or 'at_most', found '${this.t.v}'`);
+    this.err("syntax.expected_scope_body", `after the scope, expected 'never' or 'at_most', found '${this.t.v}'`, undefined, { values: { found: this.t.v } });
   }
 
   /** contextual: `within D` after a property */
@@ -425,7 +433,7 @@ class Parser {
   private always(): Property {
     const l = this.term();
     const cmps = ["==", "!=", "<=", ">=", "<", ">"];
-    if (this.t.kind !== "sym" || !cmps.includes(this.t.v)) this.err(`after the first term of 'always', expected a comparison (${cmps.join(" ")}), found '${this.t.v}'`);
+    if (this.t.kind !== "sym" || !cmps.includes(this.t.v)) this.err("syntax.expected_comparison", `after the first term of 'always', expected a comparison (${cmps.join(" ")}), found '${this.t.v}'`, undefined, { values: { found: this.t.v } });
     const cmp = this.toks[this.p++].v as "==" | "!=" | "<" | "<=" | ">" | ">=";
     return { k: "always", l, cmp, r: this.term() };
   }
@@ -447,7 +455,7 @@ class Parser {
     const loc = this.t.loc;
     const word = this.t.kind === "id" ? this.t.v : "";
     if (!["count", "sum", "first", "last"].includes(word) || this.ahead(1).v !== "(") {
-      this.err(`a term of 'always' is an integer, count(E), sum(E: x), first(E: x) or last(E: x), found '${this.t.v}'`);
+      this.err("syntax.always_term", `a term of 'always' is an integer, count(E), sum(E: x), first(E: x) or last(E: x), found '${this.t.v}'`, undefined, { values: { found: this.t.v } });
     }
     this.p++;
     const op = word as "count" | "sum" | "first" | "last";
@@ -458,7 +466,7 @@ class Parser {
     this.expect(")");
     let bound: number | undefined;
     if (this.is("bound") && (this.ahead(1).kind === "int" || this.ahead(1).v === "-")) { this.p++; bound = this.int(); }
-    if (this.is("*")) this.err(`only a constant multiplies a term of 'always': write 2 * ${op}(…), not ${op}(…) * …`);
+    if (this.is("*")) this.err("syntax.always_product", `only a constant multiplies a term of 'always': write 2 * ${op}(…), not ${op}(…) * …`);
     return { k: "amount", op, e, ...(x !== undefined ? { x } : {}), ...(bound !== undefined ? { bound } : {}), loc };
   }
 
@@ -478,7 +486,7 @@ class Parser {
       if (this.accept("until")) return this.scopedBody({ k: "after_until", s: a, t: this.eventSet() });
       if (this.accept("respond")) return { k: "respond", a, b: this.eventSet(), ...this.within() };
       if (this.accept("for")) return this.scopedBody({ k: "for", s: a, d: this.dur() });
-      this.err(`after 'after …', expected 'never', 'until', 'respond' or 'for', found '${this.t.v}'`);
+      this.err("syntax.expected_after_body", `after 'after …', expected 'never', 'until', 'respond' or 'for', found '${this.t.v}'`, undefined, { values: { found: this.t.v } });
     }
     // contextual: `first` is a word only before a port name (`first?M` is an event on a port named first)
     const first = this.is("first") && this.ahead(1).kind === "id";
@@ -491,7 +499,7 @@ class Parser {
     }
     this.expect("precedes");
     const each = this.accept("each");
-    if (first && !each) this.err(`'first' needs 'precedes each': write first … precedes each …`);
+    if (first && !each) this.err("syntax.first_needs_each", `'first' needs 'precedes each': write first … precedes each …`);
     return { k: "precedes", a, b: this.eventSet(), each, ...(first ? { first } : {}), ...this.within() };
   }
 
@@ -516,11 +524,11 @@ class Parser {
           if (this.is("max") && this.ahead(1).kind === "int") {
             const ml = this.t.loc;
             this.p++;
-            if (port.max !== undefined) this.err(`port '${pn}' declares 'max' twice`, ml);
+            if (port.max !== undefined) this.err("syntax.duplicate_clause", `port '${pn}' declares 'max' twice`, ml, { values: { clause: "max" } });
             port.max = this.int();
-            if (port.max < 1) this.err("max must be at least 1", ml);
+            if (port.max < 1) this.err("syntax.max_below_one", "max must be at least 1", ml);
           } else if (this.is("dedup") && !(this.ahead(1).kind === "sym" && this.ahead(1).v === ":")) {
-            if (port.dedup) this.err(`port '${pn}' declares 'dedup' twice`);
+            if (port.dedup) this.err("syntax.duplicate_clause", `port '${pn}' declares 'dedup' twice`, undefined, { values: { clause: "dedup" } });
             this.p++;
             port.dedup = true;
           } else break;
@@ -528,9 +536,9 @@ class Parser {
         s.ports.push(port);
       } else if (this.is("time") && this.ahead(1).v === "{") {
         // contextual: `time { timer lag L }`
-        if (s.time) this.err(`service '${name}' declares 'time' twice`);
+        if (s.time) this.err("syntax.duplicate_clause", `service '${name}' declares 'time' twice`, undefined, { values: { clause: "time" } });
         this.p += 2;
-        if (!(this.is("timer") && this.ahead(1).v === "lag")) this.err(`expected 'timer lag' and a duration, for example time { timer lag 50ms }, found '${this.t.v}'`);
+        if (!(this.is("timer") && this.ahead(1).v === "lag")) this.err("syntax.expected_time_lag", `expected 'timer lag' and a duration, for example time { timer lag 50ms }, found '${this.t.v}'`, undefined, { values: { found: this.t.v } });
         this.p += 2;
         s.time = { lag: this.dur("the lag"), loc: l };
         this.expect("}");
@@ -570,7 +578,7 @@ class Parser {
             const bk = this.t.v as "redeliver" | "dead_letter";
             this.p++;
             const bn = bk === "dead_letter" ? this.int() : undefined;
-            if (!(this.is("on") && this.ahead(1).kind === "id")) this.err(`'${bk}' names its ports: write ${bk}${bk === "dead_letter" ? " N" : ""} on p`);
+            if (!(this.is("on") && this.ahead(1).kind === "id")) this.err("syntax.broker_needs_ports", `'${bk}' names its ports: write ${bk}${bk === "dead_letter" ? " N" : ""} on p`);
             this.p++;
             const on: { name: string; loc: Loc }[] = [];
             do { const t = this.ident("a port name"); on.push({ name: t.v, loc: t.loc }); } while (this.is(",") && this.ahead(1).kind === "id" && !this.faultAhead(1) && this.accept(","));
@@ -582,7 +590,7 @@ class Parser {
           if (this.accept("loss")) kind = "loss";
           else if (this.accept("dup")) kind = "dup";
           else if (this.is("reorder") && this.ahead(1).kind === "int") { this.p++; kind = "reorder"; }
-          else this.err(`expected 'loss', 'dup', 'reorder', 'redeliver' or 'dead_letter', found '${this.t.v}'`);
+          else this.err("syntax.expected_fault", `expected 'loss', 'dup', 'reorder', 'redeliver' or 'dead_letter', found '${this.t.v}'`, undefined, { values: { found: this.t.v } });
           // contextual: `any` (loss only) and `on p, q`
           let n: number | "any";
           if (kind === "loss" && this.is("any") && this.ahead(1).kind !== "int") { this.p++; n = "any"; }
@@ -598,7 +606,7 @@ class Parser {
           if (!f.on && typeof n === "number" && kind !== "reorder") s.faults[kind] = n;
           this.accept(",");
         }
-      } else this.err(`expected 'provides', 'requires', 'external', 'property', 'goal', 'faults' or 'time', found '${this.t.v}'`);
+      } else this.err("syntax.expected_service_item", `expected 'provides', 'requires', 'external', 'property', 'goal', 'faults' or 'time', found '${this.t.v}'`, undefined, { values: { found: this.t.v } });
       this.accept(";");
     }
     return s;
@@ -652,8 +660,8 @@ class Parser {
         }
         handlers.push({ port, msg, params, body: this.block(), loc: l, ...(key !== undefined ? { key } : {}) });
       } else if (["fun", "function", "def", "fn", "func"].includes(this.t.v)) {
-        this.err(`there are no functions in the language: a component only has 'var' and 'on' handlers; repeat the logic in the handler or keep the result in a variable`);
-      } else this.err(`expected 'var', 'timer' or 'on', found '${this.t.v}'`);
+        this.err("syntax.no_functions", `there are no functions in the language: a component only has 'var' and 'on' handlers; repeat the logic in the handler or keep the result in a variable`);
+      } else this.err("syntax.expected_component_item", `expected 'var', 'timer' or 'on', found '${this.t.v}'`, undefined, { values: { found: this.t.v } });
       this.accept(";");
     }
     return { kind: "component", name, service, ...(per ? { per } : {}), vars, timers, handlers, loc };
@@ -697,7 +705,7 @@ class Parser {
       const field = this.ident("the timer field").v;
       if (!start) return { k: "cancel", timer, key, field, loc };
       if (this.accept("after")) return { k: "start", timer, key, field, after: this.expr(), loc };
-      if (!(this.is("at") && this.t.kind === "id")) this.err(`expected 'after D' or 'at E' after 'start ${timer}[…].${field}'`);
+      if (!(this.is("at") && this.t.kind === "id")) this.err("syntax.expected_timer_start", `expected 'after D' or 'at E' after 'start ${timer}[…].${field}'`);
       this.p++;
       return { k: "start", timer, key, field, at: this.expr(), loc };
     }
@@ -716,7 +724,7 @@ class Parser {
     // F3: `for x in c { … }`, `remove m[k]`, `remove e from s`, `add e to s`
     if (this.accept("for")) {
       const x = this.ident("the loop variable").v;
-      if (!(this.is("in") && this.t.kind === "id")) this.err(`expected 'in' after 'for ${x}'`);
+      if (!(this.is("in") && this.t.kind === "id")) this.err("syntax.expected_in", `expected 'in' after 'for ${x}'`);
       this.p++;
       const coll = this.ident("the map or set").v;
       return { k: "for", x, coll, body: this.block(), loc };
@@ -734,14 +742,14 @@ class Parser {
         this.p = save;
       }
       const e = this.expr();
-      if (!(this.is("from") && this.t.kind === "id")) this.err(`expected 'remove m[k]' (a map entry) or 'remove e from s' (a set element)`);
+      if (!(this.is("from") && this.t.kind === "id")) this.err("syntax.remove_form", `expected 'remove m[k]' (a map entry) or 'remove e from s' (a set element)`);
       this.p++;
       return { k: "remove", coll: this.ident("the set").v, key: e, loc };
     }
     if (this.is("add") && !(this.ahead(1).kind === "sym" && ["=", "[", "."].includes(this.ahead(1).v))) {
       this.p++;
       const e = this.expr();
-      if (!(this.is("to") && this.t.kind === "id")) this.err(`expected 'to' and a set after 'add …'`);
+      if (!(this.is("to") && this.t.kind === "id")) this.err("syntax.add_form", `expected 'to' and a set after 'add …'`);
       this.p++;
       return { k: "add", set: this.ident("the set").v, e, loc };
     }
@@ -850,7 +858,7 @@ class Parser {
     if (this.accept("false")) return { k: "bool", v: false, loc };
     if (this.accept("none")) return { k: "none", loc };
     if (this.accept("(")) { const e = this.expr(); this.expect(")"); return e; }
-    if (this.t.kind === "sym" && this.t.v === "!") this.err(`expected an expression, found '!': write 'not' to negate ('!' only appears in sends, as port!Msg)`);
+    if (this.t.kind === "sym" && this.t.v === "!") this.err("syntax.bang_not", `expected an expression, found '!': write 'not' to negate ('!' only appears in sends, as port!Msg)`, undefined, { fix: { text: "write 'not'", edit: { line: this.t.loc.line, column: this.t.loc.col, length: 1, text: "not " } } });
     // contextual (F3): `exists x in c: e`, `all …`, `count …`, `sum x in c: e [where w]`
     if (this.t.kind === "id" && ["exists", "all", "count", "sum"].includes(this.t.v) && this.ahead(1).kind === "id" && this.ahead(2).v === "in" && this.ahead(3).kind === "id" && this.ahead(4).v === ":") {
       const op = this.toks[this.p++].v as "exists" | "all" | "count" | "sum";

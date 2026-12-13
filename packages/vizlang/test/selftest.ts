@@ -383,9 +383,9 @@ service S { provides cli: C  property p: never cli!Err }`;
 console.log("[result shape]");
 {
   const e = check(login(""), "component C for LoginService {\n  on cli?Login(c) { send cred!Verify(c) &&");
-  line(e.result === "error" && JSON.stringify(Object.keys(e.errors[0])) === JSON.stringify(["phase", "message", "line", "column", "file"]) &&
+  line(e.result === "error" && JSON.stringify(Object.keys(e.errors[0])) === JSON.stringify(["phase", "message", "line", "column", "file", "code", "rule", "values", "fix"]) &&
     e.errors[0].phase === "syntax" && e.errors[0].file === "component" && e.errors[0].line === 2,
-    `errors carry phase, message, line, column and file (${JSON.stringify(e.result === "error" ? e.errors[0] : e)})`);
+    `errors carry phase, message, line, column, file, and (item 10) code, rule, values and fix (${JSON.stringify(e.result === "error" ? e.errors[0] : e)})`);
   const t = check(login(""), loginRight.replace("send cli!Refused", "send cli!Nope"));
   line(t.result === "error" && t.errors[0].phase === "type" && t.errors[0].message === "message 'Nope' does not exist in contract 'Session'",
     `type errors have phase 'type' (${t.result === "error" ? t.errors[0].message : t.result})`);
@@ -401,8 +401,8 @@ console.log("[result shape]");
     !!step && "step" in step && "action" in step && "variables" in step && "protocol" in step && v.steps[0].action === "initial state",
     `a violation carries kind, detail, property and steps (step, action, events, externals, variables, protocol, in_flight)`);
   const inc = check(login(""), loginCounter, { maxStates: 3000 });
-  line(inc.result === "inconclusive" && JSON.stringify(Object.keys(inc)) === JSON.stringify(["result", "reason", "states", "max_states"]),
-    `an inconclusive result carries reason, states and max_states`);
+  line(inc.result === "inconclusive" && JSON.stringify(Object.keys(inc)) === JSON.stringify(["result", "reason", "states", "max_states", "code"]) && inc.code === "limit.state_budget",
+    `an inconclusive result carries reason, states, max_states and (item 10) its code`);
   const again = [check(login(""), loginRight), check(login("property p: cli?Login(c) precedes each cred!Verify(c)"), loginKeepsOld), check(login(""), loginCounter, { maxStates: 3000 })];
   line(JSON.stringify(again) === JSON.stringify([p, v, inc]), `without the timing option, the same check gives the same result, byte for byte`);
 }
