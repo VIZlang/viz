@@ -35,6 +35,15 @@ only removed or changed in meaning in a release whose CHANGELOG marks it as brea
 a regression update a human reviewed); a new key is added in any release. A consumer reads the keys it knows and
 ignores the others.
 
+The JSON is the default output of every command, with two cases where it was not before:
+
+- **A usage error** (an unknown option, a missing file name) prints today only text on stderr. It also prints, on
+  stdout, `{"result": "usage_error", "version", "code", "message"}`, with exit code 2 as now and the same text on
+  stderr, so a consumer reading stdout always gets one JSON object.
+- **A successful `viz gen`** prints the generated module, not JSON, and keeps doing so: a script that captures the
+  module does not break. `--json` prints `{"result": "generated", "version", "code": "gen.generated", "module"}`
+  instead, with the module as a string. An error of `viz gen` is JSON already.
+
 ### 2.2 A code on everything a consumer branches on
 
 Every error, `runtime_error`, `inconclusive`, warning, `stopped` run and usage error gets `code`, a stable lowercase
@@ -61,7 +70,9 @@ Each code also gives:
 - `rule`: the section of `docs/spec.md` that the error breaks, as the heading's anchor (`"spec.md#maps-sets-and-loops"`).
 - `fix`, when there is one change that would satisfy the rule: a short text (`"write 'and'"`), and `edit` when the
   change is exact and local: `{"line", "column", "length", "text"}`, the text to put in place of `length`
-  characters. `edit` is given only where the fix is certain (`&&` to `and`, a missing keyword the parser expected
+  characters. Lines and columns count from 1, and `column` and `length` count UTF-16 code units, as the `column` of
+  every error does today (a character outside the Basic Multilingual Plane, such as an emoji, counts 2); the spec
+  says so where it describes errors. `edit` is given only where the fix is certain (`&&` to `and`, a missing keyword the parser expected
   at one place); elsewhere `fix` is text, or absent. A fix that is a guess is never given as an `edit`.
 - `values` where the message has values a consumer needs (the name, the type, the bound), so that the message is
   never parsed: `{"name": "m", "max": 8}`.
@@ -100,7 +111,9 @@ script that reads it today breaks. The rendering is a function of the JSON alone
 There is no new theory: this item adds keys to outputs and touches no semantics. The checks are:
 
 - **The regression gate**: the whole suite recorded before and after, as in item 6. Every verdict, with the new keys
-  removed, must equal today's, byte for byte; and the CLI outputs of the tests the same way.
+  removed and without `ms` (the elapsed time of `--timing`, which differs between runs), must equal today's, byte for
+  byte; and the CLI outputs of the tests the same way, with the stderr of a usage error compared as text. `ms` is
+  checked apart: present exactly where it was, and a number.
 - **Coverage**: every error the suites produce has a code from the registry; a test raises each code at least once
   (one small program per code), and the registry has no code that no test raises.
 - **Stability**: the registry test of 2.3.
