@@ -59,8 +59,9 @@ before it publishes anything.
 
 ## Each release
 
-1. Set the version in `packages/vizlang/package.json` and add it to `CHANGELOG.md`, then run `npx tsx scripts/codes.ts`
-   so that `packages/vizlang/codes.json` carries the new version (`test/codes.ts` fails otherwise), and commit the three
+1. Set the version in `packages/vizlang/package.json` and in `packages/vizlang/src/version.ts` (the same; the CLI test
+   fails when they differ), and add it to `CHANGELOG.md`, then run `npx tsx scripts/codes.ts`
+   so that `packages/vizlang/codes.json` carries the new version (`test/codes.ts` fails otherwise), and commit the four
    files in a reviewed pull request.
 2. Actions > Release > Run workflow, on the release branch, with the version and both boxes unticked. This dry run
    installs from the lockfile, builds, runs the tests and examples, packs, builds the image and runs

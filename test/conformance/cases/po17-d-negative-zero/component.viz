@@ -1,0 +1,5 @@
+component C for S {
+  var x: int[-3..3] = 0
+  var y: int[-9..9] = 0
+  on cli?Go(n) { x = -n  y = x * 3  send cli!Ok(-n) }
+}

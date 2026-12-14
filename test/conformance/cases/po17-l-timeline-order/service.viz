@@ -1,0 +1,5 @@
+// PO17, found with M2: a comparison of two timeline values evaluates both before it refuses one that is none:
+// with h none and no entry for n, h >= g + m[n].x is runtime.missing_entry, not timeline_none.
+type H = timeline
+contract F { message Go(n: int[0..3])  message Ok  queue 1  protocol { initial I  I ? Go -> W  W ! Ok -> I } }
+service S { provides cli: F }

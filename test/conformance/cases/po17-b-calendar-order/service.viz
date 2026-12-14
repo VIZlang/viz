@@ -1,0 +1,5 @@
+// PO17, divergence B: a calendar function evaluates every argument before it refuses a date that is none: with
+// d none and n = 0, add_months(d, 1 / n) is a division by zero, not date_none.
+type Day = date 1d in @2027-01-01 .. @2027-12-31 zone +00:00
+contract F { message Go(n: int[0..3])  message Ok  queue 1  protocol { initial I  I ? Go -> W  W ! Ok -> I } }
+service S { provides cli: F }

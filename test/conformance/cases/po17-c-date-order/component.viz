@@ -1,0 +1,9 @@
+component C for S {
+  var d: Day
+  var e: Day
+  on cli?Go(n) {
+    if n == 2 { d = @2027-03-01 }
+    e = @2027-02-01
+    if d < add_months(e, 1 / n) { send cli!Ok } else { send cli!Ok }
+  }
+}

@@ -1,0 +1,4 @@
+// PO17, found with M2: a comparison of two instants evaluates both before it refuses one that is none: with t
+// none and no entry for n, t < m[n].b is runtime.missing_entry, not instant_none.
+contract F { message Go(n: int[0..3])  message Ok  queue 1  protocol { initial I  I ? Go -> W  W ! Ok -> I } }
+service S { provides cli: F  time { timer lag 1ms } }

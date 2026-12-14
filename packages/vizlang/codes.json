@@ -145,6 +145,16 @@
       ]
     },
     {
+      "code": "runtime.module_version",
+      "area": "runtime",
+      "rule": "spec.md#generating-code-and-running-it",
+      "summary": "The runtime was given a module that another version of vizlang generated (or one without its version).",
+      "values": [
+        "module",
+        "runtime"
+      ]
+    },
+    {
       "code": "runtime.months_out_of_range",
       "area": "runtime",
       "rule": "spec.md#dates-01",

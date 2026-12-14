@@ -276,6 +276,22 @@ export async function loadGenerated(pair: Pair, dir: string, name: string): Prom
   return mod.generated;
 }
 
+/** PO17 (G6): values compared strictly: a number by Object.is (so -0 is not 0), undefined is not null, an array
+ *  element by element, a record by its own keys in order. */
+export function strictEqual(a: unknown, b: unknown): boolean {
+  if (typeof a !== "object" || a === null || typeof b !== "object" || b === null) return Object.is(a, b);
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const ka = Object.keys(a), kb = Object.keys(b);
+  if (ka.length !== kb.length || ka.some((k, i) => k !== kb[i])) return false;
+  return ka.every((k) => strictEqual((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]));
+}
+/** A value as text for a difference, with -0 and bigints shown. */
+export const strictText = (v: unknown) => JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? `${x}n` : Object.is(x, -0) ? "-0" : x === undefined ? "undefined" : x));
+
+/** What a side reports of a runtime_error (G6): its message, where, code and values. Over HTTP the peer sees the code
+ *  only, so the transport gives only that key. */
+export interface ErrorDetail { message?: string; where?: string; code?: string; values?: unknown }
+
 /** What one action did, as both sides report it. */
 export interface Observed { events: string[]; variables: unknown; protocol: unknown; in_flight: number[]; violation?: string }
 
@@ -284,7 +300,7 @@ export interface Transport {
   /** delivers a message to the runtime, whose external predicates answer `externals` in order, and returns what
    *  the runtime reports. `key`: the conversation's key on a keyed port, the exchange id on a requires port with
    *  `key exchange`. */
-  deliver(port: string, msg: string, values: Value[], id: string, externals: boolean[], key?: Value): Promise<{ outcome: string; events: string[]; violation?: string }>;
+  deliver(port: string, msg: string, values: Value[], id: string, externals: boolean[], key?: Value): Promise<{ outcome: string; events: string[]; violation?: string; detail?: ErrorDetail }>;
   /** the peer took the message, or the network lost it: either way the runtime settles it */
   settle(port: string, id: string, how: "taken" | "lost"): Promise<void>;
   /** the runtime's state for the comparison */
@@ -294,12 +310,30 @@ export interface Transport {
   /** with time: the runtime's clock moves on by `ms`; returns the timed responses owed beyond their bound */
   advance(ms: number): Promise<{ late: string[] }>;
   /** fires a timer, or a contract timeout, with the generation the runtime scheduled */
-  fire(timer: string, externals: boolean[], key?: Value): Promise<{ outcome: string; events: string[]; violation?: string }>;
-  timeout(port: string, msg: string, externals: boolean[], key?: Value): Promise<{ outcome: string; events: string[]; violation?: string }>;
+  fire(timer: string, externals: boolean[], key?: Value): Promise<{ outcome: string; events: string[]; violation?: string; detail?: ErrorDetail }>;
+  timeout(port: string, msg: string, externals: boolean[], key?: Value): Promise<{ outcome: string; events: string[]; violation?: string; detail?: ErrorDetail }>;
   /** the runtime's clock when the trace started */
   base(): number;
   /** with timelines (F6b): the counter of `line` moves by `delta`; the runtime reads it at its next step */
   move(line: string, delta: number): Promise<void>;
+  /** G6: the calls the runtime made of the host's external predicates since the last call, in order */
+  calls(): Promise<ExtCall[]>;
+}
+
+/** G6: a call of an external predicate: its name, its arguments, the number of messages the handler sent before it
+ *  (`at`: its position among the sends) and its result. */
+export interface ExtCall { name: string; args: Value[]; at: number; result: boolean }
+
+/** G6: the generated module with its handlers watched: `sends()` is the number of messages the running handler has
+ *  sent so far, the position the runtime gives a call (`at`, componentImpl), which the host does not see. The
+ *  handlers themselves run unchanged. */
+export function watchSends(g: Generated): { generated: Generated; sends(): number } {
+  let sends = 0;
+  const handlers = Object.fromEntries(Object.entries(g.component.handlers).map(([k, h]) => [k, ((v, a, x) => {
+    sends = 0;
+    h(v, a, { ...x, send: (...m) => { sends++; x.send(...m); } });
+  }) as typeof h]));
+  return { generated: { ...g, component: { ...g.component, handlers } }, sends: () => sends };
 }
 
 /** The host's side of time for a runtime: a virtual clock and the generations it was asked to schedule. */
@@ -324,22 +358,60 @@ export class VirtualTime {
  *  before (in this trace: `known`, cleared by `reset`) with the same result, without taking an answer: the runtime's
  *  purity check (`checkPure`) repeats each call, and the runtime may ask again for a value the model's memo still
  *  keeps (the model's state holds the messages in flight towards the runtime; the instance does not yet). */
-export function scriptedExternals(service: RService): { answers: boolean[]; externals: Record<string, (...a: Value[]) => boolean>; reset(): void } {
+export function scriptedExternals(service: RService, at: () => number = () => 0): { answers: boolean[]; calls: ExtCall[]; externals: Record<string, (...a: Value[]) => boolean>; reset(): void } {
   const answers: boolean[] = [];
+  // G6: every call the host gets, with its position among the sends (`at`, see watchSends)
+  const calls: ExtCall[] = [];
   const externals: Record<string, (...a: Value[]) => boolean> = {};
   const known = new Map<string, boolean>();
   const pure = new Set(service.pure ?? []);
   for (const name of service.externals.keys()) {
     externals[name] = (...a: Value[]) => {
       const key = JSON.stringify([name, a]);
-      if (pure.has(name) && known.has(key)) return known.get(key)!;
-      if (!answers.length) throw new Error(`the runtime called '${name}' more often than the trace`);
-      const v = answers.shift()!;
-      if (pure.has(name)) known.set(key, v);
-      return v;
+      const answer = (): boolean => {
+        if (pure.has(name) && known.has(key)) return known.get(key)!;
+        if (!answers.length) throw new Error(`the runtime called '${name}' more often than the trace`);
+        const v = answers.shift()!;
+        if (pure.has(name)) known.set(key, v);
+        return v;
+      };
+      const r = answer();
+      calls.push({ name, args: [...a], at: at(), result: r });
+      return r;
     };
   }
-  return { answers, externals, reset: () => known.clear() };
+  return { answers, calls, externals, reset: () => known.clear() };
+}
+
+/** G6: the runtime's calls of one step (`got`, as the host got them) against viz run's (`want`), by name, arguments
+ *  (strictly: a number by Object.is), position among the sends and result; null when they agree.
+ *  - A call viz run answered from the memo of a pure external (`memo`) took no answer from the trace. The runtime
+ *    answers it from its own memo, which the host does not see, or, when its memo no longer keeps it (the model's
+ *    memo is never smaller: viz run keeps every result, and the model's state holds the messages in flight towards
+ *    the runtime), asks the host, which answers from what it answered before (scriptedExternals). So a memo call of
+ *    viz run is matched by the runtime's next call when that call is the same, and skipped otherwise; every other
+ *    call of viz run must be the runtime's next call.
+ *  - With `checkPure` (MODEL_OPTIONS), the runtime calls a pure external a second time at once, with the same
+ *    arguments, to test its promise: that repeat must follow each host call of a pure external, and is not a call
+ *    of viz run. */
+export function callsDiffer(want: (ExtCall & { memo?: boolean })[], got: ExtCall[], pure: ReadonlySet<string>): string | null {
+  const text = (c: ExtCall) => `${c.name}(${c.args.map(strictText).join(", ")}) = ${c.result} after ${c.at} send(s)`;
+  const same = (a: ExtCall, b: ExtCall) => a.name === b.name && a.at === b.at && a.result === b.result && strictEqual(a.args, b.args);
+  let i = 0;
+  for (let j = 0; j < got.length; j++) {
+    const g = got[j];
+    while (i < want.length && want[i].memo && !same(want[i], g)) i++;
+    if (i >= want.length) return `the runtime called ${text(g)}, viz run made no more calls`;
+    if (!same(want[i], g)) return `the runtime called ${text(g)}, viz run ${text(want[i])}`;
+    i++;
+    if (MODEL_OPTIONS.checkPure && pure.has(g.name)) {
+      const again = got[++j];
+      if (!again || !same(again, g)) return `the runtime called the pure ${text(g)} without its repeat (checkPure)${again ? `: then ${text(again)}` : ""}`;
+    }
+  }
+  while (i < want.length && want[i].memo) i++;
+  if (i < want.length) return `viz run called ${text(want[i])}, the runtime did not`;
+  return null;
 }
 
 /** The runtime in this process, without a network. `R` is the runtime's class: the sources by default, or the
@@ -355,14 +427,18 @@ export const MODEL_OPTIONS = { fresh: { avoid: () => network.values }, instanceK
 export const eventName = (e: { port: string; dir: string; msg: string; key?: Value }) => `${e.port}${e.key !== undefined && e.key !== null ? `[${e.key}]` : ""}${e.dir}${e.msg}`;
 
 /** What the harness compares of a delivery, a firing or a timeout. */
-export const observed = (d: Delivery) => ({ outcome: d.outcome, events: d.events.map(eventName), ...(d.violation ? { violation: `${d.violation.kind}${d.violation.property ? " " + d.violation.property : ""}` } : {}) });
+export const observed = (d: Delivery) => ({ outcome: d.outcome, events: d.events.map(eventName), ...(d.violation ? { violation: `${d.violation.kind}${d.violation.property ? " " + d.violation.property : ""}`, detail: detailOf(d.violation) } : {}) });
+/** The runtime's report of a runtime_error, in this process: every key, present or not (G6). */
+export const detailOf = (v: NonNullable<Delivery["violation"]>): ErrorDetail | undefined =>
+  (v.kind === "runtime_error" ? { message: v.message, where: v.where, code: v.code, values: v.values } : undefined);
 
 export function inProcess(generated: Generated, service: RService, entity: string, R: typeof Runtime = Runtime): Transport {
   const out: Outbound[] = [];
-  const ext = scriptedExternals(service);
+  const w = watchSends(generated);
+  const ext = scriptedExternals(service, w.sends);
   const vt = new VirtualTime();
   vt.now = dateBase(generated.component.clocks);
-  const rt = new R(generated, { externals: ext.externals, output: (o) => { out.push(o); }, ...MODEL_OPTIONS, ...vt.options, counters: vt.counters(generated) });
+  const rt = new R(w.generated, { externals: ext.externals, output: (o) => { out.push(o); }, ...MODEL_OPTIONS, ...vt.options, counters: vt.counters(generated) });
   const scripted = (externals: boolean[], f: () => Delivery) => {
     ext.answers.splice(0, ext.answers.length, ...externals);
     const d = f();
@@ -379,11 +455,12 @@ export function inProcess(generated: Generated, service: RService, entity: strin
       ext.answers.splice(0, ext.answers.length, ...externals);
       const d = rt.receive(entity, port, msg, values, { id, ...(typeof key === "string" ? { key } : {}) });
       if (ext.answers.length) throw new Error(`the runtime made fewer external calls than the trace`);
-      return { outcome: d.outcome, events: d.events.map(eventName), ...(d.violation ? { violation: `${d.violation.kind}${d.violation.property ? " " + d.violation.property : ""}` } : {}) };
+      return observed(d);
     },
     async settle(port, id) { rt.settle(entity, port, id); },
     async snapshot() { return rt.snapshot(entity); },
     async drain() { return out.splice(0); },
+    async calls() { return ext.calls.splice(0); },
   };
 }
 
@@ -392,7 +469,8 @@ interface Flying { m: string; a: Value[]; id: string; d?: 1; key?: Value }
 /** A message as viz run shows it in `in_flight` (an instant in flight has no value yet: it is chosen at arrival). */
 const show = (port: RService["ports"][number], f: Flying) => {
   const fs = port.contract.messages.get(f.m)!.fields;
-  return fs.length ? `${f.m}(${fs.map((x, i) => `${x.name}=${x.type.k === "time" ? "?" : JSON.stringify(shownValue(x.type, f.a[i]))}`).join(", ")})` : f.m;
+  // G6: a -0 the runtime sent is shown as such (viz run's text never has it), so it is not taken for 0
+  return fs.length ? `${f.m}(${fs.map((x, i) => `${x.name}=${x.type.k === "time" ? "?" : Object.is(f.a[i], -0) ? "-0" : JSON.stringify(shownValue(x.type, f.a[i]))}`).join(", ")})` : f.m;
 };
 /** An object with its keys sorted, to compare two maps whatever their order. */
 const sorted = (o: Record<string, unknown>) => JSON.stringify(Object.fromEntries(Object.entries(o).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))));
@@ -406,9 +484,44 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
   const written = (a: Action): Action => (a.type === "env_send"
     ? { ...a, values: datesOf(pair.service.portByName.get(a.port)!.contract.messages.get(a.msg)!.fields, a.values, "out") as Value[] }
     : a);
-  const ir = run(pair.service, impl, { trace: trace.steps.map((s) => ({ act: written(s.act), externals: s.externals.map((result) => ({ result })) })) });
+  // G6: viz run's calls with their arguments as values and their position among the sends, which its output does not
+  // show (it shows each call as text): the interpreter's calls, per run of a handler
+  const runs: ExtCall[][] = [];
+  const watched = Object.create(impl) as DslComponent;
+  watched.run = (vars, port, msg, args, choose, ctx) => {
+    const mine: ExtCall[] = [];
+    runs.push(mine);
+    return impl.run(vars, port, msg, args, (name, a, at) => {
+      const r = choose(name, a, at);
+      mine.push({ name, args: [...a], at: at ?? 0, result: r });
+      return r;
+    }, ctx);
+  };
+  const ir = run(pair.service, watched, { trace: trace.steps.map((s) => ({ act: written(s.act), externals: s.externals.map((result) => ({ result })) })) });
   if (ir.result === "error") return `viz run refused the trace: ${ir.message}`;
   const steps = ir.steps;
+  // each step with calls is, in order, the next run of a handler with calls (a step runs its handler once, PO9; the
+  // runs after the trace list what is enabled); each call must be the one viz run shows, by its text and result
+  const pure = new Set(pair.service.pure ?? []);
+  const wantCalls: (ExtCall & { memo?: boolean })[][] = [];
+  {
+    const withCalls = runs.filter((r) => r.length);
+    let next = 0;
+    for (const st of steps.slice(1)) {
+      const shownCalls = st.externals ?? [];
+      if (!shownCalls.length) { wantCalls.push([]); continue; }
+      const mine = withCalls[next++];
+      const callText = (c: ExtCall) => {
+        const ps = pair.service.externals.get(c.name);
+        return `${c.name}(${c.args.map((a, k) => JSON.stringify(ps ? shownValue(ps[k], a) : a)).join(", ")})`;
+      };
+      if (!mine || mine.length !== shownCalls.length || mine.some((c, k) => callText(c) !== shownCalls[k].call || c.result !== shownCalls[k].result)) {
+        throw new Error(`internal error: viz run's calls of step ${wantCalls.length + 1} (${JSON.stringify(shownCalls)}) are not those of its handler (${JSON.stringify(mine)})`);
+      }
+      // the shown step marks a call answered from the memo (its type does not list the key)
+      wantCalls.push(mine.map((c, k) => ((shownCalls[k] as { memo?: boolean }).memo ? { ...c, memo: true } : c)));
+    }
+  }
   // what the harness holds in flight, per port and conversation (see `slot`): to the component, and from it
   const toComp = new Map<string, Flying[]>(), fromComp = new Map<string, Flying[]>();
   const last = new Map<string, Flying>();
@@ -461,7 +574,7 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
     const i = act.port !== undefined ? ports.findIndex((p) => p.name === act.port) : -1;
     const sl = slot(i, act.key);
     const want = steps[k + 1];
-    let got: { outcome?: string; events: string[]; violation?: string } = { events: [] };
+    let got: { outcome?: string; events: string[]; violation?: string; detail?: ErrorDetail } = { events: [] };
     switch (act.type) {
       case "advance": {
         clock += act.ms;
@@ -531,12 +644,22 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
       case "redeliver": q(toComp, sl).push({ ...delivered.get(sl)!, d: 1 }); break;
     }
     if (!want) return `step ${k + 1}: viz run stopped before it (${ir.result})`;
+    // G6: the calls of the external predicates, by name, arguments and position among the sends
+    const callDiff = callsDiffer(wantCalls[k], await net.calls(), pure);
+    if (callDiff) return `step ${k + 1} (${JSON.stringify(act)}): ${callDiff}`;
     const isLast = k === trace.steps.length - 1;
     if (isLast && ir.result === "violation" && got.violation === undefined && (ir.kind === "obligation" || ir.kind === "deadlock")) {
       // a check on the state after the last step: the runtime does not check it; compare the step itself below
     } else if (isLast && ir.result === "violation") {
       const w = `${ir.kind}${ir.property ? " " + ir.property : ""}`;
       if (got.violation !== w) return `step ${k + 1} (${JSON.stringify(act)}): viz run gives the violation ${w}, the runtime ${got.violation ?? "none"}`;
+      // G6: a runtime_error by its message, where, code and values too, each one the runtime's side reports
+      if (ir.kind === "runtime_error" && got.detail) {
+        const theirs = { message: ir.message, where: ir.where, code: ir.code, values: ir.values } as Record<string, unknown>;
+        for (const [key, v] of Object.entries(got.detail)) {
+          if (!strictEqual(v, theirs[key])) return `step ${k + 1} (${JSON.stringify(act)}): the runtime_error's ${key} is ${strictText(v)} in the runtime, ${strictText(theirs[key])} in viz run`;
+        }
+      }
       return null; // a refused step: the runtime keeps its state, the interpreter shows the partial one
     } else if (got.violation) {
       return `step ${k + 1} (${JSON.stringify(act)}): the runtime reports ${got.violation}, viz run does not`;
@@ -556,7 +679,8 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
       // the instants and timers of map entries (F3), as viz run shows them
       : entryTimes.has(n) ? (v as unknown as [Value, Record<string, Value>][]).map(([k, rec]) => [k, Object.fromEntries(Object.entries(rec).map(([f, x]) => [f, entryTimes.get(n)!.includes(f) && typeof x === "number" ? at(x) : x]))])
       : v]));
-    if (JSON.stringify(vars) !== JSON.stringify(want.variables)) return `step ${k + 1}: variables ${JSON.stringify(vars)}, viz run ${JSON.stringify(want.variables)}`;
+    // G6: strictly (-0 is not 0)
+    if (!strictEqual(vars, want.variables)) return `step ${k + 1}: variables ${strictText(vars)}, viz run ${strictText(want.variables)}`;
     if (want.now !== undefined && at(snap.now!) !== want.now) return `step ${k + 1}: the runtime's now is ${at(snap.now!)}, viz run's ${want.now}`;
     const timers = snap.timers ? Object.fromEntries(Object.entries(snap.timers).map(([n, t]) => [n, at(t)])) : undefined;
     // a timer at a date (F5b): viz run shows the date it waits for, the runtime the first instant of that unit

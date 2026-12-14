@@ -1,0 +1,3 @@
+component C for S {
+  on cli?Go(n) { send cli!Ok  if f(n) { send cli!Done } else { send cli!Done } }
+}

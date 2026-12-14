@@ -1,0 +1,4 @@
+// PO17, G6: an external called after a send. The conformance harness compares each call by its name, arguments and
+// position among the sends, so code that sent Ok after the call (the same messages, in the same order) would differ.
+contract F { message Go(n: int[0..1])  message Ok  message Done  queue 2  protocol { initial I  I ? Go -> W  W ! Ok -> X  X ! Done -> I } }
+service S { provides cli: F  external f(a: int[0..1]): bool }

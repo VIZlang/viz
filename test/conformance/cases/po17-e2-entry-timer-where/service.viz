@@ -1,0 +1,4 @@
+// PO17, divergence E for the timer of a map entry: 'start m[n].t at u' with u none is runtime.instant_none at
+// the line of the statement.
+contract F { message Go(n: int[0..3])  message Ok  queue 1  protocol { initial I  I ? Go -> W  W ! Ok -> I } }
+service S { provides cli: F  time { timer lag 1ms } }

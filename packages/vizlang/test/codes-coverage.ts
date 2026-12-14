@@ -489,6 +489,14 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
   await step("runtime.timeline_none", svc("", HLINE), comp(h("if a < now(H) { }"), "  var a: H"), { counters: { H: () => 5 } });
   await step("runtime.instant_none", svc(TIME), comp(`${h("start T at t")}\n  on T { }`, "  timer T\n  var t: time"), { clock: () => 0 });
   await step("runtime.not_opaque", svc("", "type Id = opaque", echo({ pong: "i: Id" })), comp("on cli?Ping(n) { send cli!Pong(new) }"), { fresh: () => "plain" });
+  // PO17, Q6: a module of another version, or one that records none, is refused when the runtime is made
+  {
+    const g = await loadGenerated(load(svc(), comp(h("x = n"), "  var x: int[0..3]")), dir, `case${++k}`);
+    const made = (m: unknown) => { try { new Runtime(m as typeof g); return undefined; } catch (e) { return e instanceof RuntimeError ? { code: e.code, values: e.coded?.values } : { code: String(e) }; } };
+    line(made(g) === undefined, "runtime.module_version: a module of this version is taken");
+    expect("runtime.module_version", "new Runtime of a module of another version", made({ ...g, version: "0.0.1" }));
+    expect("runtime.module_version", "new Runtime of a module without a version", made({ service: g.service, component: g.component }));
+  }
   // a host error whose `coded` getter throws, from an adapter and from the fresh-value provider: still a violation,
   // with no code, and onViolation is told
   const hostile = () => { const e = new RuntimeError("metadata unavailable"); Object.defineProperty(e, "coded", { get() { throw new Error("no"); } }); return e; };
