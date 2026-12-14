@@ -44,7 +44,7 @@ export const encodingHooks: { constantHash: boolean; observe?: (s: State, colls:
 
 /** The largest chunk of an arena: a table's chunks start at 4 KiB and double up to this (a record longer than a
  *  chunk gets a chunk of its own). */
-const CHUNK = 1 << 20;
+const CHUNK_BITS = 20, CHUNK = 1 << CHUNK_BITS, MAX_CHUNKS = 4096;
 /** The first token of a reference to sub-table 0; sub-tables 0 to 31 (the sharing note, 3.1). */
 export const REF = 224;
 /** The number of sub-tables. */
@@ -57,20 +57,55 @@ interface ShapeNode { id: number; next: Map<string, ShapeNode>; up: ShapeNode | 
 /** Whether JSON.stringify leaves out a property with this value (and writes null for it in an array). */
 export const omitted = (y: unknown): boolean => y === undefined || typeof y === "function" || typeof y === "symbol";
 
+/** The per-id columns of a table: pages of numbers that never move. The first page
+ *  doubles from 64 entries up to PAGE; past it, a new page of PAGE entries is added, so the columns never hold more
+ *  than one page of slack and are never copied once past the first page. An id's entry is page id >>> PAGE_BITS,
+ *  place id & (PAGE - 1). Ids are given in order 0, 1, 2, ...: `set(i)` is called for i < size + 1. */
+const PAGE_BITS = 16, PAGE = 1 << PAGE_BITS, PMASK = PAGE - 1;
+type Num = Uint8Array | Uint16Array | Uint32Array | Int32Array;
+class Col<A extends Num> {
+  pages: A[];
+  private cap = 64;
+  constructor(private readonly make: (n: number) => A) { this.pages = [make(64)]; }
+  get(i: number): number { return this.pages[i >>> PAGE_BITS][i & PMASK]; }
+  set(i: number, v: number): void {
+    if (i >= this.cap) {
+      if (this.cap < PAGE) { const x = this.make(this.cap * 2); x.set(this.pages[0]); this.pages[0] = x; this.cap *= 2; }
+      else { this.pages.push(this.make(PAGE)); this.cap += PAGE; }
+    }
+    this.pages[i >>> PAGE_BITS][i & PMASK] = v;
+  }
+  bytes(): number { let n = 0; for (const p of this.pages) n += p.byteLength; return n; }
+}
+/** A column of small numbers with an escape: an entry is the number if below `esc`, else `esc`, and then the number
+ *  is in `big`. `get` returns the number set, whatever its size (any non-negative integer below 2^53). */
+class SmallCol<A extends Uint8Array | Uint16Array> {
+  private readonly col: Col<A>;
+  private readonly big = new Map<number, number>();
+  constructor(make: (n: number) => A, private readonly esc: number) { this.col = new Col(make); }
+  get(i: number): number { const x = this.col.get(i); return x < this.esc ? x : this.big.get(i)!; }
+  set(i: number, v: number): void {
+    if (v < this.esc) { this.col.set(i, v); return; }
+    this.col.set(i, this.esc);
+    this.big.set(i, v);
+  }
+  bytes(): number { return this.col.bytes() + this.big.size * 32; }
+  escapes(): number { return this.big.size; }
+}
+
 /** An exact table of byte strings (the sharing note, 3.2): `intern` gives the id of a string, the same id as an
  *  equal string stored before, found by comparing every byte, or else the next id. An id names one string for the
  *  life of the table: no string is changed, moved or removed, and no id is reused. The bytes are kept in an arena of
- *  chunks that never move; per id, its chunk, offset, length and hash; and a table of ids, open addressing with
- *  linear probing, at most half full, doubled and rebuilt from the stored hashes. The hash only skips comparisons. */
+ *  chunks that never move; per id, its place (chunk * CHUNK + offset, one 32-bit number), its length (one byte, or
+ *  255 and the length in a map) and its hash, in columns of pages; and a table of ids, open addressing with linear
+ *  probing, at most half full, doubled and rebuilt from the stored hashes. The hash only skips comparisons. */
 export class ExactTable {
   private readonly chunks: Uint8Array[] = [];
   private cur: Uint8Array = new Uint8Array(0);
   private used = 0;
-  private cap = 64;
-  private chunkOf = new Uint32Array(this.cap);
-  private offOf = new Uint32Array(this.cap);
-  private lenOf = new Uint32Array(this.cap);
-  private hashOf = new Uint32Array(this.cap);
+  private readonly posOf = new Col((n) => new Uint32Array(n));
+  private readonly lenOf = new SmallCol((n) => new Uint8Array(n), 255);
+  private readonly hashOf = new Col((n) => new Uint32Array(n));
   private table = new Int32Array(128);
   /** the number of strings */
   size = 0;
@@ -90,8 +125,9 @@ export class ExactTable {
   /** Whether string `id` equals b[a .. e), byte for byte. */
   equals(id: number, b: Uint8Array, a: number, e: number): boolean {
     const L = e - a;
-    if (this.lenOf[id] !== L) return false;
-    const c = this.chunks[this.chunkOf[id]], o = this.offOf[id];
+    if (this.lenOf.get(id) !== L) return false;
+    const pos = this.posOf.get(id);
+    const c = this.chunks[pos >>> CHUNK_BITS], o = pos & (CHUNK - 1);
     for (let j = 0; j < L; j++) if (c[o + j] !== b[a + j]) return false;
     return true;
   }
@@ -104,22 +140,25 @@ export class ExactTable {
       const x = t[i];
       if (x === 0) break;
       const id = x - 1;
-      if (this.hashOf[id] === h && this.equals(id, b, a, e)) { this.added = false; return id; }
+      if (this.hashOf.get(id) === h && this.equals(id, b, a, e)) { this.added = false; return id; }
       i = (i + 1) & mask;
     }
     const id = this.size;
-    if (id === this.cap) this.grow();
-    // the first record opens a chunk even when it is empty, so every record names a chunk that exists
-    if (this.chunks.length === 0 || this.used + L > this.cur.length) {
+    // the first record opens a chunk even when it is empty, so every record names a chunk that exists; and a record
+    // opens a chunk when the current one has CHUNK bytes or more (full, or holding one longer record), even when the
+    // record is empty, so that every offset is below CHUNK and a place names its own chunk
+    if (this.chunks.length === 0 || this.used + L > this.cur.length || this.used >= CHUNK) {
+      // a place is chunk * CHUNK + offset in 32 bits: at most 4,096 chunks (4 GiB of records)
+      if (this.chunks.length === MAX_CHUNKS) throw new Error(`internal error: more than ${MAX_CHUNKS} chunks of records`);
       this.cur = new Uint8Array(Math.max(Math.min(CHUNK, 4096 * 2 ** this.chunks.length), L));
       this.chunks.push(this.cur);
       this.used = 0;
     }
     this.cur.set(b.subarray(a, e), this.used);
-    this.chunkOf[id] = this.chunks.length - 1;
-    this.offOf[id] = this.used;
-    this.lenOf[id] = L;
-    this.hashOf[id] = h;
+    // the offset is below CHUNK (the test above)
+    this.posOf.set(id, (this.chunks.length - 1) * CHUNK + this.used);
+    this.lenOf.set(id, L);
+    this.hashOf.set(id, h);
     this.used += L;
     this.size = id + 1;
     t[i] = id + 1;
@@ -127,30 +166,25 @@ export class ExactTable {
     this.added = true;
     return id;
   }
-  private grow(): void {
-    this.cap *= 2;
-    const g = (a: Uint32Array) => { const x = new Uint32Array(this.cap); x.set(a); return x; };
-    this.chunkOf = g(this.chunkOf); this.offOf = g(this.offOf); this.lenOf = g(this.lenOf); this.hashOf = g(this.hashOf);
-  }
   /** Doubles the table and puts every id back from its stored hash, in id order. */
   private rebuild(): void {
     const t = new Int32Array(this.table.length * 2), mask = t.length - 1;
     for (let id = 0; id < this.size; id++) {
-      let i = this.hashOf[id] & mask;
+      let i = this.hashOf.get(id) & mask;
       while (t[i] !== 0) i = (i + 1) & mask;
       t[i] = id + 1;
     }
     this.table = t;
   }
   /** The chunk holding string `id`; it starts at `start(id)` and has `length(id)` bytes. */
-  chunk(id: number): Uint8Array { return this.chunks[this.chunkOf[id]]; }
-  start(id: number): number { return this.offOf[id]; }
-  length(id: number): number { return this.lenOf[id]; }
-  /** Bytes held (chunks, per-id arrays, table), for measurements. */
+  chunk(id: number): Uint8Array { return this.chunks[this.posOf.get(id) >>> CHUNK_BITS]; }
+  start(id: number): number { return this.posOf.get(id) & (CHUNK - 1); }
+  length(id: number): number { return this.lenOf.get(id); }
+  /** Bytes held (chunks, per-id columns, table), for measurements. */
   bytes(): number {
     let n = 0;
     for (const c of this.chunks) n += c.length;
-    return n + this.cap * 16 + this.table.byteLength;
+    return n + this.posOf.bytes() + this.lenOf.bytes() + this.hashOf.bytes() + this.table.byteLength;
   }
 }
 
@@ -194,10 +228,9 @@ export class StateStore {
   /** the sub-tables, made when first used */
   private readonly subs: ExactTable[] = [];
   // per state, by id
-  private cap = 1024;
-  private nOf = new Uint32Array(this.cap);
-  private parentOf = new Int32Array(this.cap);
-  private howOf = new Uint32Array(this.cap);
+  private readonly nOf = new SmallCol((n) => new Uint8Array(n), 255);
+  private readonly parentOf = new Col((n) => new Int32Array(n));
+  private readonly howOf = new SmallCol((n) => new Uint16Array(n), 65535);
   /** the number of states */
   size = 0;
   /** whether the last `intern` added a state */
@@ -354,22 +387,17 @@ export class StateStore {
     const id = this.states.intern(this.buf, 0, this.p);
     this.added = this.states.added;
     if (!this.added) return id;
-    if (id === this.cap) {
-      this.cap *= 2;
-      const g = <A extends Uint32Array | Int32Array>(a: A): A => { const x = new (a.constructor as new (n: number) => A)(this.cap); x.set(a); return x; };
-      this.nOf = g(this.nOf); this.parentOf = g(this.parentOf); this.howOf = g(this.howOf);
-    }
-    this.nOf[id] = n;
-    this.parentOf[id] = parent;
-    this.howOf[id] = how;
+    this.nOf.set(id, n);
+    this.parentOf.set(id, parent);
+    this.howOf.set(id, how);
     this.size = id + 1;
     return id;
   }
 
   /** The count of opaque values of state `id` (#1 … #n). */
-  count(id: number): number { return this.nOf[id]; }
-  parent(id: number): number { return this.parentOf[id]; }
-  how(id: number): number { return this.howOf[id]; }
+  count(id: number): number { return this.nOf.get(id); }
+  parent(id: number): number { return this.parentOf.get(id); }
+  how(id: number): number { return this.howOf.get(id); }
 
   // ---- reading: one reader of the tokens, for `decode` and `expand`
 
@@ -541,7 +569,7 @@ export class StateStore {
   /** Bytes held by the store (the table of states with its arena, the per-state arrays, the sub-tables), for
    *  measurements. */
   bytes(): number {
-    let n = this.states.bytes() + this.cap * 12;
+    let n = this.states.bytes() + this.nOf.bytes() + this.parentOf.bytes() + this.howOf.bytes();
     for (const s of this.subs) if (s) n += s.bytes();
     return n;
   }

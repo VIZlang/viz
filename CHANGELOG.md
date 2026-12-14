@@ -38,6 +38,14 @@ breaking changes.
 
 ### Changed
 
+- The checker's store of explored states takes 30% less memory: 37.5 bytes per state instead of 53.8 at 905,237
+  states. On the built checker the peak of `bench-scale` there is 59 to 60 MiB instead of 71 to 80 MiB, for about 3%
+  more time (37.4 s instead of 36.2 s, three alternated runs each) (docs/design/item11-sharing.md, 7.1).
+  Each string's place is one 32-bit number, its length one byte, a state's count one byte and its action two
+  bytes, each with an escape to a map for larger values, in columns of pages that are never copied once past the
+  first. Results, state counts and the order of the search are unchanged. A search of more than about 4 GiB of
+  state records now stops with an internal error.
+
 - A step copies only what it writes into (structural sharing, item 11): the state object, the queues, the
   conversations and the other containers the semantics changes in place are new, and the messages, the records of
   `dedup` and, with the interpreter's own component, the variables are shared with the step's input (nothing writes
