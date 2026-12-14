@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Runtime, Scheduled, StepError } from "../src/runtime/index.js";
-import { serveHttp } from "../src/runtime/http.js";
+import { RefusedStep, serveHttp } from "../src/runtime/http.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
 
 let failures = 0, passes = 0;
@@ -434,6 +434,75 @@ console.log("[the HTTP adapter]");
   line(big.status === 500 && /the step threw 1/.test(bigBody.error ?? "") && errors.length === 1 && /the step threw \[object Object\]/.test(errors[0].message),
     `a bigint thrown in a request: 500 (${bigBody.error}); a cycle thrown in a timer: to onError (${errors.map((e) => e.message).join()})`);
   await srv.close();
+}
+
+console.log("[serveHttp: a refused step]");
+{
+  // a reply whose handler stores x + k (k from the state): x = 1 is out of range, a runtime error whose message
+  // holds a value of the state. The sender sees the kind and the code only; onViolation gets the message. The
+  // Message-Id of the refused attempt is not kept: the same id is delivered again, and kept once a step commits.
+  const svc = `
+contract Cli { message Go  message Done  queue 1  protocol { initial I  I ? Go -> W  W ! Done -> I } }
+contract Back { message Req  message Res(x: int[0..9])  protocol { initial I  I ? Req -> W  W ! Res -> I } }
+service S { provides cli: Cli  requires be: Back }
+`;
+  const comp = `
+component C for S {
+  var k: int[0..9] = 9
+  var n: int[0..9]
+  on cli?Go { send be!Req }
+  on be?Res(x) { n = x + k  send cli!Done }
+}
+`;
+  const g = await gen(svc, comp, "refused");
+  const seen: { message?: string }[] = [];
+  const srv = await serveHttp(g, { onViolation: (_e, v) => { seen.push(v); } }, { peers: {}, onLost: () => {} });
+  const post = async (msg: string, body: unknown, id?: string) => {
+    const res = await fetch(`${srv.url}/v0/e/${msg === "Go" ? "cli" : "be"}/${msg}`, { method: "POST", headers: { "content-type": "application/json", ...(id ? { "message-id": id } : {}) }, body: JSON.stringify(body) });
+    return { status: res.status, body: await res.json() as { outcome?: string; violation?: Record<string, unknown> } };
+  };
+  await post("Go", {});
+  await srv.idle();
+  const r1 = await post("Res", { x: 1 }, "m1");
+  line(r1.status === 500 && r1.body.outcome === "violation" && JSON.stringify(r1.body.violation) === '{"kind":"runtime_error","code":"runtime.out_of_range"}',
+    `a refused step: the sender gets the kind and the code only (${JSON.stringify(r1.body.violation)})`);
+  line(seen.length === 1 && /= 10 is outside/.test(seen[0].message ?? ""), `a refused step: onViolation gets its message (${seen[0]?.message})`);
+  const r2 = await post("Res", { x: 1 }, "m1");
+  line(r2.status === 500 && r2.body.outcome === "violation", `the same Message-Id after a refused step: delivered again, not discarded (${r2.status} ${r2.body.outcome})`);
+  const r3 = await post("Res", { x: 0 }, "m1");
+  const r4 = await post("Res", { x: 0 }, "m1");
+  line(r3.status === 200 && r3.body.outcome === "received" && r4.status === 200 && r4.body.outcome === "discarded",
+    `the same Message-Id once a step commits: received, then a copy, discarded (${r3.body.outcome}, ${r4.body.outcome})`);
+  await srv.close();
+}
+{
+  // a timer the adapter fires, whose step is refused (k + 1 out of range): without onViolation, to onError as a
+  // RefusedStep; with onViolation, there only
+  const svc = `
+contract Front { message Go  protocol { initial I  I ? Go -> I } }
+service S { provides cli: Front  time { timer lag 10ms } }
+`;
+  const comp = `
+component C for S {
+  var k: int[0..9] = 9
+  timer T
+  on cli?Go { start T after 100ms }
+  on T { k = k + 1 }
+}
+`;
+  const g = await gen(svc, comp, "refusedTimer");
+  for (const hook of [false, true]) {
+    let now = 0;
+    const errors: Error[] = [], seen: unknown[] = [];
+    const srv = await serveHttp(g, { clock: () => now, ...(hook ? { onViolation: (_e: string, v: unknown) => { seen.push(v); } } : {}) }, { peers: {}, onError: (e) => { errors.push(e); } });
+    await (await fetch(`${srv.url}/v0/e/cli/Go`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).arrayBuffer();
+    now = 100;
+    await new Promise((r) => setTimeout(r, 300));
+    if (hook) line(errors.length === 0 && seen.length === 1, `a timer's refused step, with onViolation: there only (${seen.length} to onViolation, ${errors.length} to onError)`);
+    else line(errors.length === 1 && errors[0] instanceof RefusedStep && (errors[0] as RefusedStep).violation.code === "runtime.out_of_range" && /refused: runtime_error \[runtime.out_of_range\]: .*= 10 is outside/.test(errors[0].message),
+      `a timer's refused step, without onViolation: to onError as a RefusedStep (${errors.map((e) => e.message).join(" | ")})`);
+    await srv.close();
+  }
 }
 
 console.log(failures ? `${failures} FAILED, ${passes} passed` : `all ${passes} checks passed`);

@@ -38,6 +38,15 @@ breaking changes.
 
 ### Changed
 
+- `serveHttp` (the runtime's HTTP adapter), three changes to a refused step (500, a violation):
+  - the sender of the message gets the violation's `kind`, `property` and `code` only. Its message and values, which
+    can come from the component's state, go to the runtime's `onViolation` only;
+  - the `Message-Id` of a message whose step is refused or throws is no longer kept: nothing was committed, so a
+    retry with the same id is delivered again instead of being discarded as a copy (and a sender that keeps
+    failing reaches `onLost`). A `dedup` port forgets that id the same way;
+  - a step of a timer or timeout the adapter fires that is refused goes to `onError` (a new `RefusedStep`, with the
+    violation) or standard error when the runtime has no `onViolation`; before, nobody heard of it.
+
 - The explicit search passes the action to each step as it is when no `for each` or order choice is made yet,
   instead of a copy of it, and one options object to every step without time or timelines. The copy of an action
   (of many shapes) was most of the time of a step's expansion. `Semantics.step` only reads the action and the options;

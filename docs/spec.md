@@ -1075,7 +1075,9 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   leaves unchanged. A step refused for the date ranges or for purity is still refused (a violation). The HTTP
   adapter puts the list in its response (`breach`), also with the status of a step that threw; for a timer or a
   timeout it fires itself, the breaches go to `onBreach`, or else to `onError` (a `StepError` with no `cause`),
-  or else to standard error, and a timer's error goes to `onError` or standard error in every case.
+  or else to standard error, and a timer's error goes to `onError` or standard error in every case. A step of
+  such a timer or timeout that is refused (a violation, nothing changed) goes to the runtime's `onViolation`, or
+  else to `onError` (a `RefusedStep`, with the violation) or standard error.
 - **Timelines** (0.1, F6b). The runtime reads each timeline's counter from `counters` (by the type's name, a
   function returning a whole number below 2^53) once at the start of each step: that reading is now(H) for the
   whole step, and an instance starts at its first reading. A move back by more than R, more than N times, or at all
@@ -1098,12 +1100,14 @@ The HTTP adapter (`vizlang/runtime/http`, `serveHttp`) carries every message, in
 `POST {base}/v0/{entity}/{port}/{Msg}` whose body has one key per field:
 - Incoming, on a `provides` port, `Idempotency-Key`: a second request with the same key for the same entity
   and port is not delivered again; the first response is replayed, with `Idempotent-Replayed: true`. On a
-  `requires` port, `Message-Id`: a message with an id already received is a copy, and is discarded.
+  `requires` port, `Message-Id`: a message with an id already received is a copy, and is discarded. The id of a
+  message whose step is refused (500) or throws is not kept, so a retry with the same id is delivered again.
 - On a keyed port, `Conversation-Key`: the conversation's key (required). On a `requires` port with
   `key exchange`, it carries the exchange id the runtime sent.
 - Responses: 200 (`received`, `discarded` or `replayed`, with the `events` and the ids `sent`), 409
   (`rejected`, with the protocol `state`), 429 (`refused`: an opening beyond the port's `max`), 500
-  (`violation`: the step was refused), 400 (a message the port does not have, a missing or extra field, a
+  (`violation`: the step was refused; the sender gets the violation's `kind`, `property` and `code`, and its
+  message and values, which can come from the component's state, go to `onViolation` only), 400 (a message the port does not have, a missing or extra field, a
   value outside its type, a keyed port without `Conversation-Key`), 404 and 405.
 - Outgoing: each message the component sends is POSTed to the peer of its port with `Message-Id` and
   `Idempotency-Key` set to its id, and `Conversation-Key` on a keyed port. A 2xx or 4xx answer settles it; a network error, a timeout or a 5xx is

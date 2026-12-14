@@ -483,10 +483,13 @@ export class Runtime {
       lines = { lines: offs };
     }
     const m: Msg = { m: msg, a: fields.map((f, k) => (f.type.k === "time" || f.type.k === "timeline" ? null : vals[k])) };
+    // the id this attempt records, if any: a step refused (a violation) or that throws commits nothing, so its id is
+    // forgotten again, and a retry of the message is delivered as the message, not discarded as a copy
+    let recorded: string | undefined;
     if (opts.id !== undefined && (!p.provided || p.dedup)) {
       const seen = inst.seen[i];
       if (seen.has(opts.id)) m.d = 1;
-      else seen.set(opts.id, seen.size + 1);
+      else { seen.set(opts.id, seen.size + 1); recorded = opts.id; }
       if (p.dedup) m.id = seen.get(opts.id)!;
     }
     // the message arrives: in its conversation's queue, which it opens if there is none
@@ -499,7 +502,16 @@ export class Runtime {
     }
     const before = kind === "plain" ? s.mv[i] : s.cv![i][this.sem.convIndex(s, i, key)].mv;
     const act: Action = { type: "deliver", port, ...(kind === "keyed" ? { key } : {}), ...times, ...lines };
-    return this.apply(entity, inst, s, act, now, { port, msg, values: vals, key: kind === "keyed" ? key : undefined }, before, fresh);
+    let d: Delivery;
+    try {
+      d = this.apply(entity, inst, s, act, now, { port, msg, values: vals, key: kind === "keyed" ? key : undefined }, before, fresh);
+    } catch (e) {
+      if (recorded !== undefined) inst.seen[i].delete(recorded);
+      throw e;
+    }
+    // the id was the last one recorded, so the next new id takes its number again: nothing committed holds it
+    if (recorded !== undefined && d.outcome === "violation") inst.seen[i].delete(recorded);
+    return d;
   }
 
   /** F5b: why a step at `now` is refused, when it is outside the ranges of the date clocks; else null. */
