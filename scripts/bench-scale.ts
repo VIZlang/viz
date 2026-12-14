@@ -5,11 +5,12 @@
 // every other backing store) minus the resident memory just before `check` starts (the worker has loaded by then,
 // and the previous size's worker has exited), and that peak per state. It stops at the first size over
 // --max-seconds.
-//   npx tsx scripts/bench-scale.ts [--max-seconds S] [--json out.json]
+//   npm run build && npx tsx scripts/bench-scale.ts [--max-seconds S] [--json out.json]
 import fs from "node:fs";
 import os from "node:os";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
-import { check } from "../packages/vizlang/src/check/oracle.js";
+// the built checker (scripts/built.ts): run npm run build first
+import { check } from "./built.js";
 
 const dir = "test/conformance/cases/faults/";
 type Size = { f: number; qc: number; qb: number };

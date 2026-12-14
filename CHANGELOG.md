@@ -34,6 +34,13 @@ breaking changes.
 
 ### Changed
 
+- `scripts/bench-scale.ts` and `scripts/bench-states.ts` measure the built checker (`packages/vizlang/dist`, as `viz`
+  runs it) instead of the TypeScript sources through `tsx`, which ran about 1.6 times slower (tsx wraps every
+  function to keep its name); they stop if the sources are newer than the build (run `npm run build` first). The
+  numbers given before for item 11 were measured through `tsx`: their ratios hold, their absolute values are low by
+  about that factor. On the build, `bench-scale` gives 905,237 states in 65.4 s (13,848 states per second) instead
+  of 105.6 s.
+
 - The 0.1 search without time is about 1.55 times faster and its peak memory about 7 times smaller at 900,000
   states (item 11, second part, docs/design/item11-encoding.md), with the same states, order and verdicts. A state is
   kept as a byte code of its canonical form in an arena instead of its key text in a `Map`: a table of ids finds a
