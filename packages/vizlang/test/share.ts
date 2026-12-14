@@ -12,6 +12,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { check } from "../src/check/oracle.js";
+import { parse } from "../src/lang/parser.js";
+import { buildModel } from "../src/lang/typecheck.js";
+import { ComponentImpl, DslComponent } from "../src/check/impl.js";
+import { exploreKeyed } from "../src/check/keyed.js";
 import { Semantics, State, shareHooks } from "../src/run/step.js";
 
 let failed = 0, passed = 0;
@@ -58,6 +62,29 @@ for (const d of dirs) {
       }
       line(plain === frozen, `${what} ${JSON.stringify(opts)}: the same result with the shared parts frozen`);
     }
+  }
+}
+// a host's own component whose handler writes into its `args` (its contract forbids writes into the variables only):
+// each step gives it the arguments in an array of its own, so the queued message of the step's input is unchanged
+{
+  const svc = `contract C { message A(x: int[0..1], y: int[0..2])  message B(x: int[0..1])  queue 2  protocol { initial S  S ? A -> T  T ! B -> S } }
+service X { provides p: C }`;
+  const model = buildModel(parse(svc, "service"), parse(`component W for X { var n: int[0..2]  on p?A(x, y) { n = y  send p!B(x) } }`, "component"));
+  const dsl = new DslComponent(model.component!, model.service);
+  const host: ComponentImpl = {
+    variables: () => dsl.variables(), declaration: () => dsl.declaration(), init: () => dsl.init(),
+    hasHandler: (p, m) => dsl.hasHandler(p, m),
+    run: (v, p, m, a, c, ctx) => { (a as unknown[]).reverse(); return dsl.run(v, p, m, [...a].reverse(), c, ctx); },
+  };
+  for (const freeze of [false, true]) {
+    const before = changed;
+    shareHooks.freeze = freeze;
+    try {
+      const r = exploreKeyed(model.service, host, {}), b = exploreKeyed(model.service, dsl, {});
+      line(strip(r) === strip(b), `a host that reverses its args${freeze ? ", frozen" : ""}: the same result as the component (${r.result}, ${r.states} states)`);
+    } catch (e) { line(false, `a host that reverses its args${freeze ? ", frozen" : ""}: ${(e as Error).message}`); }
+    finally { shareHooks.freeze = false; }
+    line(changed === before, `a host that reverses its args${freeze ? ", frozen" : ""}: no step changed its input`);
   }
 }
 line(runs > 100, `the corpus: ${runs} runs`);
