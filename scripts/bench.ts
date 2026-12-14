@@ -281,8 +281,9 @@ async function runOne(oracle: string, index: number, maxSeconds: number): Promis
   return { ...r, peakBytes: peak - base };
 }
 
-/** a run that ended with a verdict (proved, or a violation): anything else is a failure of the run, not a result */
-const finished = (r: Result) => r.result !== "crash" && r.result !== "timeout" && r.result !== "error" && Number.isFinite(r.ms);
+/** a run that ended with a verdict (proved, or a violation): anything else (a crash, a timeout, a refused program, or
+ *  an inconclusive search stopped by a limit, whose reason is in `error`) is a failure of the run, not a result */
+const finished = (r: Result) => (r.result === "proved" || r.result.startsWith("violation")) && Number.isFinite(r.ms);
 const median = (xs: number[]) => {
   const v = [...xs].sort((a, b) => a - b), m = Math.floor(v.length / 2);
   return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
@@ -401,8 +402,9 @@ async function main() {
     console.log(`  by engine: ${Object.entries(byEngine).map(([e, g]) => `${e} ${g.toFixed(3)}${g > threshold + 0.05 ? " SLOWER" : ""}`).join(", ")} (threshold ${(threshold + 0.05).toFixed(2)})`);
     console.log(`  geometric mean ${geomean.toFixed(3)} (threshold ${threshold})${fail ? "  FAIL" : ""}`);
   }
-  console.log(`\nwall ${wall.toFixed(0)} s; machine busy ${(100 * busy).toFixed(0)}% of all threads during the run (this run included)`);
   if (out) fs.writeFileSync(out, JSON.stringify({ meta: { ...meta, wallSeconds: wall, machineBusy: busy }, rows, compare, geomean, byEngine }, null, 2));
+  // the last line, and the workflow's sign that the report is complete: printed only once the JSON is written
+  console.log(`\nwall ${wall.toFixed(0)} s; machine busy ${(100 * busy).toFixed(0)}% of all threads during the run (this run included)`);
   // a slowdown fails only without --report-only; a run that did not finish fails always, after the reports are written
   const runFailures = rows.filter((r) => r.failed);
   if (runFailures.length) console.log(`\n${runFailures.length} variant(s) had runs that did not finish: ${runFailures.map((r) => `${r.root} ${r.variant}`).join(", ")}`);
