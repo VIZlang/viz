@@ -31,6 +31,10 @@ breaking changes.
     it to get the codes.
   - A `--trace` file that is not JSON: the result on stdout says so (`trace.invalid`) without the parser's
     message, which may quote the file; the message stays on stderr.
+- `npm run check:parallel` (`scripts/test-parallel.ts`): the build, typecheck and every test of `npm run check` on every
+  core. A differential test runs as parts of its seeds, every k-th seed each, and a merge that makes the test's checks
+  over the summed counts (`test/differential/shard.ts`, `--shard i/k` and `--merge`): the same checks on the same totals
+  as one run. On 16 cores: 265 s instead of about 43 minutes. `npm run check` is unchanged.
 
 ### Changed
 

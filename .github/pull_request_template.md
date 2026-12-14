@@ -10,7 +10,7 @@
 
 ## Checklist
 
-- [ ] `npm run check` passes (build, typecheck, tests, examples, replay and conformance).
+- [ ] `npm run check` (or `npm run check:parallel`) passes (build, typecheck, tests, examples, replay and conformance).
 - [ ] `docs/spec.md` and `docs/limitations.md` are updated if the language or its limits change.
 - [ ] `CHANGELOG.md` has an entry for user-visible changes.
 - [ ] No personal data, absolute paths or secrets in the change.

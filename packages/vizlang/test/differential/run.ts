@@ -8,6 +8,7 @@
 //
 // --checker runs another build of the checker (a module that exports `check`, such as an older dist/check/oracle.js),
 // to see which pairs tell it apart from the reference.
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -17,6 +18,7 @@ import { buildModel } from "../../src/lang/typecheck.js";
 import { Domains } from "../../src/check/domains.js";
 import { generate } from "./generate.js";
 import { RefResult, referenceCheck } from "./reference.js";
+import { endOfSeeds, shardOf } from "./shard.js";
 
 const args = process.argv.slice(2);
 const opt = (name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
@@ -24,11 +26,30 @@ const count = Number(opt("--count") ?? 300);
 const from = Number(opt("--from") ?? 1);
 const verbose = args.includes("--verbose");
 const checkerPath = opt("--checker");
+// a build of the checker given by path is not part of a part's identity (shard.ts binds the repository's sources):
+// with it, the seeds run in one process
+if (checkerPath && (args.includes("--shard") || args.includes("--merge"))) throw new Error("--checker runs in one process: it cannot be split with --shard or merged with --merge");
 const { check } = (await import(checkerPath ? pathToFileURL(path.resolve(checkerPath)).href : "../../src/check/oracle.js")) as { check: typeof CheckFn };
 const MAIN_BUDGET = 300_000, REF_BUDGET = 1_000_000;
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
 const exactDir = path.join(repo, "test", "exactness");
+// the fixtures of test/exactness, read once: expected.json and the two files of each case it lists, as the cases below
+// read them, and nothing else of the tree. The cases are tested from these bytes, and their digest is the one a merge
+// compares, so a merge accepts part 1 only if part 1 tested the fixtures as they are now (a file changed on disk
+// while part 1 ran changes nothing part 1 tested)
+type Case = { dir: string; result: string; property?: string };
+const expectedBytes = fs.readFileSync(path.join(exactDir, "expected.json"));
+const expected = JSON.parse(expectedBytes.toString("utf8")) as { cases: Case[] };
+const caseFiles = expected.cases.map((c) => ({ c, svc: fs.readFileSync(path.join(exactDir, c.dir, "service.viz")), comp: fs.readFileSync(path.join(exactDir, c.dir, "component.viz")) }));
+const fixtures = (() => {
+  const h = createHash("sha256");
+  const add = (name: string, bytes: Buffer) => { h.update(name + "\0"); h.update(bytes); h.update("\0"); };
+  add("expected.json", expectedBytes);
+  for (const f of caseFiles) { add(`${f.c.dir}/service.viz`, f.svc); add(`${f.c.dir}/component.viz`, f.comp); }
+  return h.digest("hex");
+})();
+const sh = shardOf(args, from, count, fixtures);
 
 type Outcome = "agree" | "skip" | "disagree";
 const tally = new Map<string, number>();
@@ -85,10 +106,11 @@ function paths(svc: string, comp: string): string[] {
 }
 
 // the cases that need exact domains
-const expected = JSON.parse(fs.readFileSync(path.join(exactDir, "expected.json"), "utf8")) as { cases: { dir: string; result: string; property?: string }[] };
-for (const c of expected.cases) {
-  const svc = fs.readFileSync(path.join(exactDir, c.dir, "service.viz"), "utf8");
-  const comp = fs.readFileSync(path.join(exactDir, c.dir, "component.viz"), "utf8");
+// in part 1 of a sharded run only (shard.ts)
+for (const f of sh.first ? caseFiles : []) {
+  const c = f.c;
+  const svc = f.svc.toString("utf8");
+  const comp = f.comp.toString("utf8");
   const o = compare(`test/exactness/${c.dir}`, svc, comp);
   if (o !== "agree") console.log(`  test/exactness/${c.dir} must agree with the reference (got: ${o})`);
   const r = check(svc, comp);
@@ -100,10 +122,11 @@ for (const c of expected.cases) {
 }
 
 const t0 = Date.now();
-for (let seed = from; seed < from + count; seed++) {
+for (const seed of sh.seeds) {
   const g = generate(seed);
   compare(`seed ${seed}`, g.service, g.component);
 }
+({ disagreements, extra: { ties } } = endOfSeeds(sh, { disagreements, tally, extra: { ties } }));
 console.log(`differential test: ${count} random pairs (seeds ${from}..${from + count - 1}) and ${expected.cases.length} exactness cases in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
 for (const [k, v] of [...tally].sort()) console.log(`  ${k}: ${v}`);
 console.log(`  violations where the reference found several kinds or properties at the same level: ${ties}`);

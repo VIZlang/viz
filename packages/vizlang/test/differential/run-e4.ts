@@ -6,11 +6,13 @@
 //   tsx packages/vizlang/test/differential/run-e4.ts [--count N] [--from SEED] [--verbose]
 import { check, runComponent } from "../../src/check/oracle.js";
 import { generateInts } from "./generate-ints.js";
+import { endOfSeeds, shardOf } from "./shard.js";
 
 const args = process.argv.slice(2);
 const opt = (name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
 const count = Number(opt("--count") ?? 100);
 const from = Number(opt("--from") ?? 1);
+const sh = shardOf(args, from, count);
 const verbose = args.includes("--verbose");
 
 const tally = new Map<string, number>();
@@ -20,7 +22,7 @@ const t0 = Date.now();
 type R = ReturnType<typeof check>;
 const show = (r: R) => r.result === "violation" ? `violation ${r.kind}${r.property ? `/${r.property}` : ""} in ${r.steps.length} steps` : r.result === "error" ? `error ${r.errors.map((e) => e.message).join(" | ")}` : r.result;
 
-for (let seed = from; seed < from + count; seed++) {
+for (const seed of sh.seeds) {
   const g = generateInts(seed);
   const fail = (why: string) => {
     disagreements++;
@@ -50,6 +52,7 @@ for (let seed = from; seed < from + count; seed++) {
   }
   bump("agree");
 }
+({ disagreements } = endOfSeeds(sh, { disagreements, tally }));
 console.log(`E4 differential test: ${count} random programs (seeds ${from}..${from + count - 1}) in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
 for (const [k, v] of [...tally].sort()) console.log(`  ${k}: ${v}`);
 if (disagreements) { console.log(`E4 differential test FAILED: ${disagreements} disagreement(s)`); process.exit(1); }
