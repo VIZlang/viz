@@ -313,6 +313,10 @@ export const copyJson = (x: unknown): unknown => {
     default: throw new Error(`internal error: a state holds a ${typeof x}`);
   }
 };
+/** The arguments of a new message, in an array of its own, -0 as 0: a message is shared by the states after it
+ *  (`share`), so it holds what the copy of the whole state, which JSON made of each state, would hold. Every message
+ *  of a state is made with it (the runtime's `receive` normalizes the same way). */
+export const zeroed = (xs: readonly Value[]): Value[] => { const n = xs.length, a = new Array<Value>(n); for (let k = 0; k < n; k++) { const y = xs[k]; a[k] = y === 0 ? 0 : y; } return a; };
 /** The messages of a queue, in a new array: the Msg objects are shared (never written in place, see `share`). */
 const queue = (q: Msg[]): Msg[] => { const n = q.length, a = new Array<Msg>(n); for (let i = 0; i < n; i++) a[i] = q[i]; return a; };
 /** A conversation with new queues; its messages (`last`, `rd` and those of the queues) shared. Its keys in their order,
@@ -1081,7 +1085,7 @@ export class Semantics {
       case "env_send": { // rule 1
         const to = p.contract.trans.get(n.ev[i])!.get(Semantics.peerSendDir(p) + a.msg);
         if (!to || used(n.ci[i]) >= p.contract.queue) throw new Error(`env_send ${a.port} ${a.msg} is not enabled`);
-        const m: Msg = { m: a.msg, a: [...a.values] };
+        const m: Msg = { m: a.msg, a: zeroed(a.values) };
         if (p.dedup) m.id = this.freshId(n);
         n.ci[i].push(m);
         n.ev[i] = to;
@@ -1151,7 +1155,7 @@ export class Semantics {
       case "env_send": { // rule 1
         const to = p.contract.trans.get(c.ev)!.get(Semantics.peerSendDir(p) + a.msg);
         if (!to || used(c.ci) >= p.contract.queue) throw new Error(`env_send ${a.port} ${a.msg} is not enabled`);
-        const m: Msg = { m: a.msg, a: [...a.values] };
+        const m: Msg = { m: a.msg, a: zeroed(a.values) };
         if (p.dedup) m.id = this.freshId(n);
         c.ci.push(m);
         c.ev = to;
@@ -1406,7 +1410,7 @@ export class Semantics {
       const r = this.kind[j] === "plain" ? this.sendPlain(done, j, snd) : this.sendConv(done, j, snd);
       if (r.k !== "ok") return { k: "violation", kind: r.k, state: done, events, calls, attempted: r.ev };
       events.push(r.ev);
-      if (rec && j === i && (this.kind[i] !== "keyed" || r.ev.key === rec.conv!.k)) replies.push({ m: snd.msg, a: snd.args });
+      if (rec && j === i && (this.kind[i] !== "keyed" || r.ev.key === rec.conv!.k)) replies.push({ m: snd.msg, a: zeroed(snd.args) });
       const vp = this.observe(done, r.ev);
       if (vp) return { k: "violation", kind: "property", property: vp, state: done, events, calls };
       const dead = this.brokerReply(done, j, r.ev);
@@ -1458,7 +1462,7 @@ export class Semantics {
     if (!tj) return { k: "send_outside_protocol", ev };
     done.mv[j] = tj;
     if (used(done.co[j]) >= pj.contract.queue) return { k: "queue_full", ev };
-    done.co[j].push({ m: snd.msg, a: snd.args });
+    done.co[j].push({ m: snd.msg, a: zeroed(snd.args) });
     return { k: "ok", ev };
   }
 
@@ -1479,7 +1483,7 @@ export class Semantics {
     }
     this.enter(c, j, tj);
     if (used(c.co) >= pj.contract.queue) return { k: "queue_full", ev };
-    c.co.push({ m: snd.msg, a: snd.args });
+    c.co.push({ m: snd.msg, a: zeroed(snd.args) });
     return { k: "ok", ev };
   }
 

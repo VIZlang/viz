@@ -957,7 +957,8 @@ export function isTimed(p: Property): boolean {
 
 function constValue(e: Expr, t: RType, enumLits: Map<string, RType>, err: CtxErr): Value {
   if (e.k === "int" && t.k === "int") return e.v;
-  if (e.k === "un" && e.op === "-" && e.e.k === "int" && t.k === "int") return -e.e.v;
+  // 0 - v, not -v: the initial value of -0 is 0, as in every state (a state is shared, never copied through JSON)
+  if (e.k === "un" && e.op === "-" && e.e.k === "int" && t.k === "int") return 0 - e.e.v;
   if (e.k === "bool" && t.k === "bool") return e.v;
   if (e.k === "none" && (t.k === "opaque" || t.k === "time" || t.k === "ordered" || t.k === "timeline")) return null;
   if (e.k === "dur" && t.k === "duration" && t.values.includes(e.v)) return e.v;

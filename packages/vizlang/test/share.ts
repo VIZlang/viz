@@ -109,6 +109,22 @@ service X { provides p: C${timed ? "  time { timer lag 10ms }" : ""} }`;
   line(r.k === "ok" && got.length === 1 && Object.is(got[0], 0) && !!ev && Object.is(ev.values[0], 0),
     `-0 in a message${timed ? " with a time field" : ""}: the handler and the receive event get 0 (${r.k}; ${got.map((x) => Object.is(x, -0) ? "-0" : String(x)).join()}; event ${ev ? (Object.is(ev.values[0], -0) ? "-0" : String(ev.values[0])) : "none"})`);
 }
+// an initial value of -0: the variable and what the handler sends are 0, as when each step copied the whole state
+{
+  const svc = `contract C { message A  message B(x: int[-1..1])  queue 1  protocol { initial S  S ? A -> T  T ! B -> S } }
+service X { provides p: C }`;
+  const model = buildModel(parse(svc, "service"), parse(`component W for X { var x: int[-1..1] = -0  on p?A { send p!B(x) } }`, "component"));
+  const sem = new Semantics(model.service, new DslComponent(model.component!, model.service));
+  const i0 = sem.initial();
+  const s0 = (i0.k === "ok" ? i0.state : null) as State;
+  const s1 = sem.step(s0, { type: "env_send", port: "p", msg: "A", values: [] });
+  const r = s1.k === "ok" ? sem.step(s1.state, { type: "deliver", port: "p" }) : s1;
+  const ev = r.k === "ok" ? r.events.find((e) => e.dir === "!") : undefined;
+  const v = r.k === "ok" ? (r.state.v as Record<string, unknown>).x : undefined;
+  const show = (y: unknown) => (Object.is(y, -0) ? "-0" : String(y));
+  line(Object.is((s0.v as Record<string, unknown>).x, 0) && Object.is(v, 0) && !!ev && Object.is(ev.values[0], 0),
+    `an initial value of -0: the variable and the value sent are 0 (initial ${show((s0.v as Record<string, unknown>).x)}, after ${show(v)}, sent ${ev ? show(ev.values[0]) : "none"})`);
+}
 line(runs > 100, `the corpus: ${runs} runs`);
 line(steps > 10_000, `the frozen runs went through Semantics.step (${steps} steps)`);
 line(changed === 0, `no step changed its input (${changed} of ${steps}${firstChange ? `; the first: ${firstChange}` : ""})`);

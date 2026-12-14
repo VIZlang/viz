@@ -482,7 +482,8 @@ export class Runtime {
       }
       lines = { lines: offs };
     }
-    const m: Msg = { m: msg, a: fields.map((f, k) => (f.type.k === "time" || f.type.k === "timeline" ? null : vals[k])) };
+    // -0 is 0 in the message, as in every message a step makes (`zeroed`): the message is shared by later states
+    const m: Msg = { m: msg, a: fields.map((f, k) => (f.type.k === "time" || f.type.k === "timeline" ? null : vals[k] === 0 ? 0 : vals[k])) };
     if (opts.id !== undefined && (!p.provided || p.dedup)) {
       const seen = inst.seen[i];
       if (seen.has(opts.id)) m.d = 1;
