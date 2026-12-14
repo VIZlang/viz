@@ -38,6 +38,13 @@ breaking changes.
 
 ### Changed
 
+- The checker's store of explored states takes 30% less memory: 37.5 bytes per state instead of 53.8 at 905,237
+  states, and a peak of 77.6 MiB instead of 91.7 MiB, for about 2.4% more time (docs/design/item11-sharing.md, 7.1).
+  Each string's place is one 32-bit number, its length one byte, a state's count one byte and its action two
+  bytes, each with an escape to a map for larger values, in columns of pages that are never copied once past the
+  first. Results, state counts and the order of the search are unchanged. A search of more than about 4 GiB of
+  state records now stops with an internal error.
+
 - The explicit search passes the action to each step as it is when no `for each` or order choice is made yet,
   instead of a copy of it, and one options object to every step without time or timelines. The copy of an action
   (of many shapes) was most of the time of a step's expansion. `Semantics.step` only reads the action and the options;

@@ -150,7 +150,7 @@ stored form of a value is therefore a function of the value and of the sub-table
 
 - an arena of chunks that never move, starting at 4 KiB and doubling up to 1 MiB (a string longer than a chunk
   gets a chunk of its own);
-- per id, its chunk, offset, length and hash (FNV-1a and a final mix);
+- per id, its place, length and hash (FNV-1a and a final mix), in columns (section 7.1);
 - a table of ids with open addressing and linear probing, at most half full, rebuilt from the stored hashes when
   doubled.
 
@@ -158,7 +158,7 @@ stored form of a value is therefore a function of the value and of the sub-table
 lengths and then every byte. It returns that id if they are equal, and otherwise stores the bytes under the next
 id. Nothing is ever removed or changed, and no id is reused.
 
-The store keeps `n`, `parent` and `how` per state beside its table of states, as before.
+The store keeps `n`, `parent` and `how` per state beside its table of states, in columns too (section 7.1).
 
 ### 3.3 Writing a record
 
@@ -351,12 +351,64 @@ corpus states and their changes.
   C. No program of the corpus is like that once conversations are shared, but a program whose `v` changes with
   every state comes close for that field. E (section 7) does not have this cost.
 
-## 7. What remains
+## 7. After G
 
-- **E, next:** a fixed layout per program (no tags for known shapes). On top of G its gain is mostly in the side
-  tables and in the records of ids: G's records are already about 10 to 13 bytes per state. It is studied, measured
-  and proved on its own.
-- **The per-state arrays and the table** are now most of the store: 41.7 of the bytes per state at 905k. A slimmer
-  layout (one position instead of chunk and offset, a one-byte length, a narrower `n` and `how`, a fuller table)
-  could save about 14 to 18 bytes per state with nothing to prove about equality. Not measured.
+### 7.1 Slimmer per-id columns
+
+After G, the per-id arrays and the table were most of the store. The arrays are now narrower, with the same values:
+
+| Column | Before | Now |
+|---|---|---|
+| place of a string in the arena | chunk and offset, two `Uint32` | one `Uint32`: chunk × 2^20 + offset |
+| length of a string | `Uint32` | `Uint8`; 255 means the length is in a map |
+| hash | `Uint32` | `Uint32` |
+| `n` of a state | `Uint32` | `Uint8`; 255 means the count is in a map |
+| `how` of a state | `Uint32` | `Uint16`; 65,535 means the action is in a map |
+| `parent` of a state | `Int32` | `Int32` |
+
+The columns are kept in pages of 65,536 entries. The first page doubles from 64 entries up to that size; after it,
+pages are added, so a column is never copied once past its first page and holds at most one page of slack. Before,
+each array doubled, and held up to as many unused entries as used ones.
+
+**What it proves.** These three facts give back, for every id, the values stored before, so `equals`, `intern`,
+`chunk`, `start`, `length`, `count`, `parent` and `how` return what they returned. Nothing of section 4 changes:
+equality is decided by the same bytes.
+
+1. **The place.** `(c, o) ↦ c × 2^20 + o` is injective while `o < 2^20` and `c < 4,096`, so `chunk(id)` and
+   `start(id)` return the chunk and offset stored.
+   - **The offset:** a string opens a new chunk when it does not fit in the current one, or when the current one
+     holds 2^20 bytes or more. That covers a full chunk, and a chunk that holds one string longer than a chunk. So
+     every offset is below 2^20, also for an empty string. A test interns an empty string after each of those
+     cases, and it fails without the second condition.
+   - **The chunk:** more than 4,096 chunks is an internal error, about 4 GiB of state records. Before, there was no
+     such limit.
+2. **A column with an escape** returns the last value set at an id. A value below the escape is stored directly;
+   otherwise the entry holds the escape and the map holds the value.
+3. **A paged column.** Ids are set in order, 0, 1, 2 and so on. Page `i >>> 16`, slot `i & 65535` is a bijection
+   onto the slots, and the first page's growth copies its entries before it is used again.
+
+**Measured at 905,237 states** on the built checker, three alternated runs each:
+
+| | Before | After |
+|---|---|---|
+| store, bytes per state | 53.8 | 37.5 (-30%) |
+| of which: the per-id columns of the table of states | 18.5 | 9.1 |
+| of which: `n`, `parent`, `how` | 13.9 | 7.1 |
+| peak memory | 91.7 MiB | 77.6 MiB (-15%) |
+| time | 42.1 s | 43.1 s (+2.4%) |
+
+The time cost comes from the paged access. The result, the state count and the visit order are byte-identical on
+every corpus program, under the default options, `maxStates 500` and `everyOrder`. A build with pages of 8 entries,
+chunks of 4 KiB and low escapes runs every page, chunk and escape path, and also gives identical results.
+
+### 7.2 What remains
+
+- **E, a fixed layout per program: not planned.** On top of G and 7.1 it saves about 1 byte per state with an
+  escape that can be built. The ceiling is about 10 bytes, and it needs the final size of each sub-table, which
+  the types do not give. At 905k, the conversation queues reach 1,700 and 4,909 distinct values, sizes of the
+  reachable set rather than of a type's domain. So E would need a layout proof for each kind of slot, and a new
+  equality proof if records are re-encoded as tables grow, for a few percent of the store.
+- **The table of ids** (9.3 bytes per state at 905k) and its stored hashes. Dropping the hash column, re-hashing on
+  rebuild and comparing bytes on every probe gave 33.4 bytes per state for about 1% more time, in a single run.
+  Not adopted.
 - **The time path** keeps its text keys (3.5 of the encoding note).

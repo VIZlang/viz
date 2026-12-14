@@ -19,7 +19,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { StateStore, encodingHooks } from "../src/check/encode.js";
+import { ExactTable, StateStore, encodingHooks } from "../src/check/encode.js";
 import { canonical, exploreKeyed, stateEncoder } from "../src/check/keyed.js";
 import { copyJson, State } from "../src/run/step.js";
 import { parse } from "../src/lang/parser.js";
@@ -313,6 +313,27 @@ service X { provides p: C }`;
   line(r.result === "violation" && steps.length > 0, `a host with an own '__proto__': the 0.1 search finds the violation (${r.result}, ${steps.length} steps)`);
   line(steps.every((s) => Object.getPrototypeOf(s.variables) === Object.prototype && Object.prototype.hasOwnProperty.call(s.variables, "__proto__") && JSON.stringify(s.variables) === '{"n":0,"__proto__":{"y":1}}'),
     `a host with an own '__proto__': every step of the trace lists it as data (${steps.map((s) => JSON.stringify(s.variables)).join(" ")})`);
+}
+{
+  // A table keeps a string's place as chunk * 2^20 + offset in one number: every offset must stay below 2^20. An
+  // empty string after a chunk of exactly 2^20 bytes, or after a string longer than a chunk (which has a chunk of
+  // its own), opens a new chunk instead of taking the offset 2^20 or more.
+  const C = 1 << 20;
+  const cases: [string, Uint8Array[]][] = [
+    ["a full chunk", [new Uint8Array([1, 2, 3]), new Uint8Array(C).fill(7), new Uint8Array(0)]],
+    ["a string longer than a chunk", [new Uint8Array([4]), new Uint8Array(C + 5).fill(8), new Uint8Array(0)]],
+    ["small strings, then a full chunk", [new Uint8Array(4096).fill(1), new Uint8Array(C - 4096).fill(2), new Uint8Array(C).fill(3), new Uint8Array(0)]],
+  ];
+  for (const [what, strings] of cases) {
+    const t = new ExactTable(false);
+    const ids = strings.map((x) => t.intern(x, 0, x.length));
+    const same = strings.every((x, k) => {
+      const id = ids[k], c = t.chunk(id), a = t.start(id);
+      return c instanceof Uint8Array && t.length(id) === x.length && a + x.length <= c.length && a < C && x.every((y, j) => c[a + j] === y);
+    });
+    line(same && new Set(ids).size === strings.length && strings.every((x, k) => t.intern(x, 0, x.length) === ids[k]),
+      `an exact table after ${what}: every string is read back from its own chunk, and found again under its id`);
+  }
 }
 console.log(failed ? `${failed} FAILED, ${passed} passed` : `all ${passed} checks passed`);
 process.exitCode = failed ? 1 : 0;
