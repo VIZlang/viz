@@ -511,6 +511,30 @@ component C for S {
     `a delivery from onViolation during a refused step: a new id after it is received, the callback's id is replayed (${a.outcome}, ${inner}, ${c.outcome} ${JSON.stringify(c.violation)}, ${b.outcome})`);
 }
 {
+  // a delivery nested in a step (from an adapter's answer) that commits with the step's own id and number, then the
+  // outer step throws: the id is kept, since a committed record holds its number, and a new id gets a number of its own
+  const svc = `
+contract P { message Put(x: int[0..9])  message Ok  queue 3  protocol { initial I  I ? Put -> W  W ! Ok -> I } }
+service S { provides cli: P dedup  external ok(x: int[0..9]): bool }
+`;
+  const comp = `
+component C for S {
+  var n: int[0..9]
+  on cli?Put(x) { if ok(x) { n = x }  send cli!Ok }
+}
+`;
+  const g = await gen(svc, comp, "nestedCommit");
+  let nested: string | undefined;
+  const rt: Runtime = new Runtime(g, { externals: { ok: (x: unknown) => {
+    if (x === 1 && nested === undefined) { nested = rt.receive("e", "cli", "Put", [0], { id: "a" }).outcome; throw new Error("adapter down"); }
+    return true;
+  } } });
+  let threw = false;
+  try { rt.receive("e", "cli", "Put", [1], { id: "a" }); } catch { threw = true; }
+  const b = rt.receive("e", "cli", "Put", [0], { id: "b" });
+  line(threw && nested === "received" && b.outcome === "received", `a nested delivery that commits the step's id, then the step throws: a new id is received, not replayed (${threw}, ${nested}, ${b.outcome})`);
+}
+{
   // a timer the adapter fires, whose step is refused (k + 1 out of range): without onViolation, to onError as a
   // RefusedStep; with onViolation, there only
   const svc = `
@@ -534,9 +558,27 @@ component C for S {
     now = 100;
     await new Promise((r) => setTimeout(r, 300));
     if (hook) line(errors.length === 0 && seen.length === 1, `a timer's refused step, with onViolation: there only (${seen.length} to onViolation, ${errors.length} to onError)`);
-    else line(errors.length === 1 && errors[0] instanceof RefusedStep && (errors[0] as RefusedStep).violation.code === "runtime.out_of_range" && /refused: runtime_error \[runtime.out_of_range\]: .*= 10 is outside/.test(errors[0].message),
-      `a timer's refused step, without onViolation: to onError as a RefusedStep (${errors.map((e) => e.message).join(" | ")})`);
+    else line(errors.length === 1 && errors[0] instanceof RefusedStep && (errors[0] as RefusedStep).violation.code === "runtime.out_of_range" && errors[0].message === "the step was refused: runtime_error [runtime.out_of_range]" && /= 10 is outside/.test((errors[0] as RefusedStep).violation.message ?? ""),
+      `a timer's refused step, without onViolation: to onError as a RefusedStep, its message without the state's values (${errors.map((e) => e.message).join(" | ")})`);
     await srv.close();
+  }
+  // without onError: standard error gets the kind and the code, not the violation's message; and an onError that
+  // throws is written to standard error once, not called again, and the process goes on
+  for (const mode of ["none", "throws"] as const) {
+    let now = 0, calls = 0;
+    const logged: string[] = [];
+    const was = console.error;
+    console.error = (...a: unknown[]) => { logged.push(a.map(String).join(" ")); };
+    try {
+      const srv = await serveHttp(g, { clock: () => now }, { peers: {}, ...(mode === "throws" ? { onError: () => { calls++; throw new Error("hook failed"); } } : {}) });
+      await (await fetch(`${srv.url}/v0/e/cli/Go`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).arrayBuffer();
+      now = 100;
+      await new Promise((r) => setTimeout(r, 300));
+      await srv.close();
+    } finally { console.error = was; }
+    const text = logged.join(" | ");
+    if (mode === "none") line(logged.length === 1 && /\[runtime.out_of_range\]$/.test(logged[0]) && !/is outside/.test(text), `a timer's refused step, without onViolation or onError: standard error gets the kind and code only (${text})`);
+    else line(calls === 1 && logged.length === 1 && /onError threw .*hook failed.* on: the step was refused/.test(logged[0]), `an onError that throws on a refused step: written to standard error once, not called again (${calls} calls; ${text})`);
   }
 }
 

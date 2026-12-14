@@ -493,14 +493,17 @@ export class Runtime {
       else { num = seen.size + 1; seen.set(opts.id, num); recorded = opts.id; }
       if (p.dedup) m.id = seen.get(opts.id)!;
     }
-    // Forgets the id, once, and only while it is still the last one recorded with its number: then the next new id
-    // takes that number again, and no committed record holds it. `apply` calls it before it tells `onViolation` of a
-    // refusal, so a delivery the callback makes is numbered after the id is gone. An id that is no longer the last
-    // (another delivery recorded one after it) is kept: a retry is then discarded as a copy, as before this rule.
+    // Forgets the id, once, and only while nothing has committed on the instance since the attempt began and the id
+    // is still the last one recorded with its number: then the next new id takes that number again, and no committed
+    // record holds it. Every commit replaces `inst.state`, so a delivery nested in this attempt (from an adapter's
+    // answer, or from a callback) that committed, perhaps with this id and number, keeps it. `apply` calls it before
+    // it tells `onViolation` of a refusal, so a delivery the callback makes is numbered after the id is gone. An id
+    // that is kept makes a retry a copy, discarded, as before this rule.
+    const startState = inst.state;
     const forget = () => {
       if (recorded === undefined) return;
       const seen = inst.seen[i];
-      if (seen.get(recorded) === num && seen.size === num) seen.delete(recorded);
+      if (inst.state === startState && seen.get(recorded) === num && seen.size === num) seen.delete(recorded);
       recorded = undefined;
     };
     const att = { committed: false, refused: forget };

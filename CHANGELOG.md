@@ -48,7 +48,11 @@ breaking changes.
     `Idempotency-Key` is answered as before: the 500 of a refused step is kept under that key and replayed, so a
     retry with the same key does not run the step again;
   - a step of a timer or timeout the adapter fires that is refused goes to `onError` (a new `RefusedStep`, with the
-    violation) or standard error when the runtime has no `onViolation`; before, nobody heard of it.
+    violation) or standard error when the runtime has no `onViolation`; before, nobody heard of it. The message of a
+    `RefusedStep` has the violation's kind, property and code only, so standard error gets no value of the state;
+  - an `onError` that throws while the adapter reports a timer's error, breaches or refused step is no longer called
+    again from the timer's error path, where a second throw escaped the timer: the adapter writes both errors to
+    standard error and goes on.
 
 - The explicit search passes the action to each step as it is when no `for each` or order choice is made yet,
   instead of a copy of it, and one options object to every step without time or timelines. The copy of an action

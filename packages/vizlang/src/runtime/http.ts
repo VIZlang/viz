@@ -113,10 +113,14 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       if (t.at - clock() > 0) { arm(t); return; }
       // PO11: this timer's own report goes to the host: its breaches to the runtime's onBreach (which the runtime
       // already called) or else to onError or stderr; its error, in every case, to onError or stderr
+      // a report never throws: an onError that throws is written to stderr, with what it was given, and not called
+      // again for it
       const report = (e: unknown) => {
         const err = e instanceof Error ? e : new Error(`the step threw ${describeThrown(e)}`);
-        if (opts.onError) opts.onError(err, t);
-        else console.error(`viz runtime: ${"timer" in t ? `timer '${t.timer}'` : `timeout of '${t.port}'`} of '${t.entity}': ${err.message}`);
+        const where = `viz runtime: ${"timer" in t ? `timer '${t.timer}'` : `timeout of '${t.port}'`} of '${t.entity}'`;
+        if (!opts.onError) { console.error(`${where}: ${err.message}`); return; }
+        try { opts.onError(err, t); }
+        catch (h) { console.error(`${where}: onError threw ${describeThrown(h)} on: ${err.message}`); }
       };
       try {
         const d = "timer" in t ? runtime.fire(t.entity, t.timer, t.generation, t.key) : runtime.timeout(t.entity, t.port, t.msg, t.generation, t.key);
@@ -233,10 +237,12 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
   };
 }
 
-/** A step of a timer or timeout that the adapter fired, refused with `violation` (nothing changed). */
+/** A step of a timer or timeout that the adapter fired, refused with `violation` (nothing changed). Its message has
+ *  the violation's kind, property and code only, as a peer's 500: it may reach standard error, and the violation's
+ *  own message can hold values of the state; that message is in `violation`. */
 export class RefusedStep extends Error {
   constructor(readonly violation: Violation) {
-    super(`the step was refused: ${violation.kind}${violation.property ? ` of '${violation.property}'` : ""}${violation.code ? ` [${violation.code}]` : ""}${violation.message ? `: ${violation.message}` : ""}`);
+    super(`the step was refused: ${violation.kind}${violation.property ? ` of '${violation.property}'` : ""}${violation.code ? ` [${violation.code}]` : ""}`);
     this.name = "RefusedStep";
   }
 }

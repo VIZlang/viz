@@ -1077,7 +1077,10 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   timeout it fires itself, the breaches go to `onBreach`, or else to `onError` (a `StepError` with no `cause`),
   or else to standard error, and a timer's error goes to `onError` or standard error in every case. A step of
   such a timer or timeout that is refused (a violation, nothing changed) goes to the runtime's `onViolation`, or
-  else to `onError` (a `RefusedStep`, with the violation) or standard error.
+  else to `onError` (a `RefusedStep`, with the violation) or standard error. The message of a `RefusedStep`, the
+  one standard error gets, has the violation's kind, property and code only, as a peer's 500; the violation's own
+  message is in its `violation`. An `onError` that throws is not called again for that report: the adapter writes
+  both to standard error, and the process goes on.
 - **Timelines** (0.1, F6b). The runtime reads each timeline's counter from `counters` (by the type's name, a
   function returning a whole number below 2^53) once at the start of each step: that reading is now(H) for the
   whole step, and an instance starts at its first reading. A move back by more than R, more than N times, or at all
