@@ -18,7 +18,7 @@ breaking changes.
   - A `runtime_error` has `code` and `values`, in viz check, viz run and the runtime (`Violation.code`); an
     `inconclusive` result has `code` (`limit.*`); the warnings of a durable service have `warning_codes`; every
     `stopped` result and trace error of viz run has `code`.
-  - The registry: docs/codes.md (278 codes) and `vizlang/codes.json`, shipped with the package. Codes are only
+  - The registry: docs/codes.md (279 codes) and `vizlang/codes.json`, shipped with the package. Codes are only
     added; a test checks that none is removed and that every rule names a heading of the spec, and another
     raises every code with a program (guards no program reaches have no code).
   - The command line prints `version` as the last key of every object, a usage error as `"result": "usage_error"`
@@ -44,6 +44,13 @@ breaking changes.
   expansion instead of twice. `scripts/bench-scale.ts`: 905,237 states in 165.5 s instead of 253.1 s.
 
 ### Fixed
+
+- A component variable or an enum value named `__proto__` is refused (`type.reserved_name`), as a map field of that
+  name already was. Each is a key of a plain object in the checker, where that name sets the prototype instead of
+  a value: a program with a `bool` variable `__proto__` explored 2 states where the same program with another name
+  explores 5, and an enum value `__proto__` gave a runtime error. Every other kind of name (ports, messages and
+  their fields, protocol states, types, timers, parameters, loop variables, properties, externals) behaves the same
+  with that name, checked one by one, and stays accepted.
 
 - `viz gen` writes every literal of the generated module with `<`, `>`, U+2028 and U+2029 as escapes, so the
   module stays the same value wherever it is embedded (an HTML script, an engine before ES2019). The values are

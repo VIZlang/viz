@@ -332,6 +332,8 @@ err("type.keyed_port_needs_max", ksvc("", "  provides cli: Conv"), comp(KHANDLER
 err("type.for_each_per_instance", ksvc("  property p: for each j: never cli[j]?Open", "  provides cli: Conv"), comp("on cli?Open(n) { send cli!Done }", "", "component C for S per k: K"));
 err("type.collection_key_type", svc(), comp(HANDLER, "  var s: set bool max 2"));
 err("type.reserved_field_name", svc(), comp(HANDLER, "  var m: map int[0..3] -> { __proto__: bool } max 2"));
+err("type.reserved_name", svc(), comp(HANDLER, "  var __proto__: bool"));
+err("type.reserved_name", svc("", "type E = enum { a, __proto__ }"), comp());
 err("type.map_field_timeline", svc("", HLINE), comp(HANDLER, "  var m: map int[0..3] -> { a: H } max 2"));
 err("type.time_window_not_field", svc(TIME), comp(HANDLER, "  var t: time[0ms..5s]"));
 err("type.duplicate_name", svc(TIME), comp(`${HANDLER}\n  on T { }`, "  timer T\n  timer T"));
