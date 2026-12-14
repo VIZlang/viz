@@ -59,7 +59,9 @@ port.on("message", (m: { t: string; [k: string]: unknown }) => {
       const model = buildModel(parse(m.service as string, "service"), parse(m.component as string, "component"));
       exploreKeyed(model.service, new DslComponent(model.component!, model.service), m.opts as object, (a) => { api = a; });
       if (!api) fatal = "the program has no search without time";
-      else if ((api as ParWorkerApi).initKey !== m.initKey) fatal = "the sources given are not those of the program checked (another initial state)";
+      else if ((api as ParWorkerApi).programKey !== m.programKey || (api as ParWorkerApi).initKey !== m.initKey) {
+        fatal = "the sources given are not those of the program checked (another typechecked program or initial state)";
+      }
     } catch (e) { fatal = (e as Error).stack ?? String(e); }
     return;
   }

@@ -16,12 +16,15 @@
 //
 // Main waits synchronously (Atomics.wait on a shared counter, then receiveMessageOnPort), so that exploreKeyed stays
 // a synchronous function. A worker that exits or crashes is seen through a small monitor thread, which owns the
-// workers and whose event loop stays free to receive their 'exit' events: main then drops every chunk in flight and
-// goes on serially from the first state not merged, which is exact by construction. So does a worker that is alive but
-// expands no state for `parallelHooks.stallMs` (two minutes) while main waits for its chunk: main ends the pool.
+// workers and whose event loop stays free to receive their 'exit' events: main then ends the pool without waiting for
+// the chunks in flight and goes on serially from the first state not merged, which is exact by construction. So does a
+// worker that is alive but expands no state for `parallelHooks.stallMs` (two minutes) while main waits for its chunk,
+// and a pool that cannot be made (worker threads denied).
+import { createHash } from "node:crypto";
 import { MessageChannel, MessagePort, ResourceLimits, Worker, receiveMessageOnPort } from "node:worker_threads";
 import type { CheckOptions, CheckResult } from "./explore.js";
 import type { StateStore, TableDelta, TableSizes, Tentative } from "./encode.js";
+import type { RComponent, RService } from "../lang/typecheck.js";
 import type { State } from "../run/step.js";
 
 /** What a worker learns from expanding one state, besides its successors. `redo`: the worker's encoding made a
@@ -29,15 +32,30 @@ import type { State } from "../run/step.js";
  *  again itself. */
 export interface ParOutcome { goals: number[]; limit: string | null; failure: { kind: string; property?: string } | null; cut: string | null; redo: boolean }
 /** The worker's side of exploreKeyed: its store (encoder, decoder and replica of the tables), the canonical key of
- *  the initial state (to check that the worker built the same program), and the expansion of one state, whose
- *  successors it writes (as the store's record written) and passes on with their counts of opaque values. */
-export interface ParWorkerApi { store: StateStore; initKey: string; expandOne: (s: State, nv: number, emit: (n: number) => void) => ParOutcome }
+ *  the initial state and the key of the typechecked program (`programKey`; both to check that the worker built the
+ *  program main checks), and the expansion of one state, whose successors it writes (as the store's record written)
+ *  and passes on with their counts of opaque values. */
+export interface ParWorkerApi { store: StateStore; initKey: string; programKey: string; expandOne: (s: State, nv: number, emit: (n: number) => void) => ParOutcome }
 /** One expanded state, as main merges it: `add(k, parent)` interns successor k (as successor number k of `parent`). */
 export interface ParMerged extends ParOutcome { nSucc: number; add: (k: number, parent: number) => void }
+
+/** The SHA-256 of the typechecked program (the service and the component as `buildModel` gives them, every field,
+ *  positions included, maps and sets as their entries in order), computed on main and in each worker: a worker whose
+ *  texts build another program refuses them. About 0.1 to 0.4 ms on the programs of the corpus. */
+export function programKey(service: RService, component: RComponent): string {
+  const text = JSON.stringify([service, component], (_k, v: unknown) => {
+    if (v instanceof Map) return { map: [...v] };
+    if (v instanceof Set) return { set: [...v] };
+    if (typeof v === "bigint") return { bigint: String(v) };
+    return v;
+  });
+  return createHash("sha256").update(text).digest("hex");
+}
 
 interface Ctx {
   store: StateStore;
   initKey: string;
+  programKey: string;
   count: () => number;
   stepSerial: (id: number) => CheckResult | null;
   merge: (id: number, o: ParMerged) => CheckResult | null;
@@ -56,7 +74,9 @@ export const parallelHooks: {
   /** the worker that receives the search's chunk number `chunk` does this after expanding its first state: exits,
    *  throws from a timer (it dies once the chunk is answered), runs out of memory (needs `resourceLimits`), or hangs
    *  alive, in an endless loop (`spin`) or blocked in Atomics.wait for ever (`block`) */
-  crash?: { chunk: number; how: "exit" | "throw" | "oom" | "spin" | "block" };
+  crash?: { chunk: number | number[]; how: "exit" | "throw" | "oom" | "spin" | "block" };
+  /** making the pool throws, as `new Worker` does where worker threads are denied (the permission model) */
+  failPool?: boolean;
   /** the stall bound: a worker that expands no state of the chunk main waits for during this many milliseconds is
    *  taken as lost (section 7.2 of the design note). Two minutes by default; tests make it shorter. */
   stallMs: number;
@@ -65,7 +85,7 @@ export const parallelHooks: {
 } = { serialBelow: 64, minChunk: 16, maxChunk: 512, breakTranscode: false, stallMs: 120_000 };
 
 /** For tests and measurements: what the parallel searches of this process did. */
-export const parStats = { searches: 0, chunks: 0, statesSent: 0, serialSteps: 0, redone: 0, records: 0, transcoded: 0, fallbacks: 0, lastFallback: "" };
+export const parStats = { searches: 0, chunks: 0, statesSent: 0, serialSteps: 0, redone: 0, records: 0, transcoded: 0, fallbacks: 0, lastFallback: "", poolsMade: 0, poolsClosed: 0 };
 
 interface Reply {
   done: number;
@@ -81,18 +101,22 @@ interface Reply {
 /** A worker that exited, crashed, or could not build the program: main goes on serially. */
 class WorkerLost extends Error {}
 
-/** The worker threads are made by the monitor (eval'd CommonJS), whose event loop is free while main waits: it
- *  receives a worker's 'exit' or 'error' event and marks the worker dead in `sig`, waking main. It also makes each
- *  worker's channel to main, and sends main its ends over `ctl`, so that every port crosses threads once (a port
- *  passed on through a thread it was sent to has lost the messages sent back to it). */
+/** The worker threads are made by the monitor, whose event loop is free while main waits: it receives a worker's
+ *  'exit' or 'error' event and marks the worker dead in `sig`, waking main. It also makes each worker's channel to
+ *  main, and sends main its ends over `ctl`, so that every port crosses threads once (a port passed on through a
+ *  thread it was sent to has lost the messages sent back to it).
+ *  The monitor and the workers are eval'd code that loads what it needs with `import()`, which means the same as
+ *  CommonJS and as an ES module: so they start whatever format the process gives eval'd code (`--input-type`), and a
+ *  worker inherits the process's options (its heap or stack flags) without a file entry, which `--input-type` would
+ *  refuse (ERR_INPUT_TYPE_NOT_ALLOWED). */
 const MONITOR = `
-const { workerData, Worker, MessageChannel } = require("node:worker_threads");
+import("node:worker_threads").then(({ workerData, Worker, MessageChannel }) => {
 const { url, n, ctl, sig, dead, beat, ready, limits } = workerData;
 const mains = [];
 const ws = [];
 for (let i = 0; i < n; i++) {
   const ch = new MessageChannel();
-  const w = new Worker(new URL(url), { workerData: { port: ch.port2, sig, slot: 1 + i, dead: dead + i, beat: beat + i }, transferList: [ch.port2], ...(limits ? { resourceLimits: limits } : {}) });
+  const w = new Worker("import(" + JSON.stringify(url) + ")", { eval: true, workerData: { port: ch.port2, sig, slot: 1 + i, dead: dead + i, beat: beat + i }, transferList: [ch.port2], ...(limits ? { resourceLimits: limits } : {}) });
   const down = () => { Atomics.store(sig, dead + i, 1); Atomics.add(sig, 1 + i, 1); Atomics.notify(sig, 1 + i); };
   w.on("exit", down);
   w.on("error", down);
@@ -105,6 +129,7 @@ Atomics.notify(sig, ready);
 ctl.on("message", (m) => {
   if (m.kill !== undefined) ws[m.kill].terminate();
   if (m.close) { for (const w of ws) w.terminate(); ctl.close(); }
+});
 });
 `;
 
@@ -120,8 +145,8 @@ class Pool {
   readonly sig = new Int32Array(new SharedArrayBuffer(4 * 256));
   readonly monitor: Worker;
   private readonly ctl: MessagePort;
+  /** Throws if the monitor thread cannot be made (worker threads denied); then nothing of the pool is left open. */
   constructor(readonly n: number) {
-    if (!(Number.isInteger(n) && n >= 1 && n <= MAX_WORKERS)) throw new Error(`the parallel search takes a whole number of workers from 1 to ${MAX_WORKERS}, got ${n}`);
     const ts = import.meta.url.endsWith(".ts");
     // from the TypeScript sources (tests), a bootstrap registers tsx first
     const url = new URL(ts ? "./par-worker.mjs" : "./par-worker.js", import.meta.url).href;
@@ -129,9 +154,16 @@ class Pool {
     ch.port1.unref();
     this.ctl = ch.port1;
     for (let i = 0; i < n; i++) this.sent.push(empty());
-    this.monitor = new Worker(MONITOR, {
-      eval: true, workerData: { url, n, ctl: ch.port2, sig: this.sig, dead: DEAD, beat: BEAT, ready: READY, limits: parallelHooks.resourceLimits }, transferList: [ch.port2],
-    });
+    try {
+      if (parallelHooks.failPool) throw new Error("worker threads denied (injected by a test)");
+      this.monitor = new Worker(MONITOR, {
+        eval: true, workerData: { url, n, ctl: ch.port2, sig: this.sig, dead: DEAD, beat: BEAT, ready: READY, limits: parallelHooks.resourceLimits }, transferList: [ch.port2],
+      });
+    } catch (e) {
+      ch.port1.close(); ch.port2.close();
+      throw e;
+    }
+    parStats.poolsMade++;
     this.monitor.unref();
     // nothing to do with these events but to take them (an 'error' without a listener would end the process)
     this.monitor.on("error", () => { this.broken = true; });
@@ -154,8 +186,6 @@ class Pool {
       Atomics.wait(this.sig, READY, 0, 1000);
     }
   }
-  /** the workers found down or failed: their answers are not waited for again */
-  readonly lost = new Set<number>();
   down(i: number): boolean { return this.broken || Atomics.load(this.sig, DEAD + i) !== 0; }
   /** Worker i's next message. A worker that shows no progress (its counter at BEAT + i unchanged) for
    *  `parallelHooks.stallMs` is taken as lost: it is alive, but hung (a worker that loops for ever in an expansion
@@ -168,57 +198,81 @@ class Pool {
       const m = receiveMessageOnPort(port);
       if (m) {
         const r = m.message as Reply | { fatal: string };
-        if ("fatal" in r) { this.lost.add(i); throw new WorkerLost(`worker ${i} could not run: ${r.fatal}`); }
+        if ("fatal" in r) { throw new WorkerLost(`worker ${i} could not run: ${r.fatal}`); }
         return r;
       }
-      if (this.down(i)) { this.lost.add(i); throw new WorkerLost(`worker ${i} stopped`); }
+      if (this.down(i)) { throw new WorkerLost(`worker ${i} stopped`); }
       const b = Atomics.load(this.sig, BEAT + i), now = Date.now();
       if (b !== beat) { beat = b; since = now; }
-      else if (now - since >= stall) { this.lost.add(i); throw new WorkerLost(`worker ${i} stalled: no progress for ${stall} ms`); }
+      else if (now - since >= stall) { throw new WorkerLost(`worker ${i} stalled: no progress for ${stall} ms`); }
       Atomics.wait(this.sig, slot, v, Math.max(1, Math.min(1000, stall - (now - since))));
     }
   }
   kill(i: number): void { this.ctl.postMessage({ kill: i }); }
+  /** Ends the workers without waiting for them: what they still send is never read (their ports are closed, and a
+   *  later search makes a new pool, with new workers and new ports). */
   close(): void {
+    parStats.poolsClosed++;
+    Atomics.store(this.sig, 0, 1); // the abort flag: a worker in a chunk stops at its next state
     this.ctl.postMessage({ close: true });
     for (const p of this.ports) p.close();
     this.ctl.close();
   }
 }
 const empty = (): TableSizes => ({ strs: 0, shapes: 0, subs: new Array<number>(32).fill(0) });
-const pools = new Map<number, Pool>();
-/** The pool of `n` workers, made now if there is none (for measurements: so that their start is not timed). */
-export function parallelPool(n: number): void { if (!pools.has(n)) pools.set(n, new Pool(n)); }
-/** Ends every pool's workers (for tests). */
-export function disposePools(): void { for (const p of pools.values()) p.close(); pools.clear(); }
+/** The idle pool, kept for the next search with the same number of workers; at most one is kept. */
+let idle: Pool | null = null;
+const checkCount = (n: number) => {
+  if (!(Number.isInteger(n) && n >= 1 && n <= MAX_WORKERS)) throw new Error(`the parallel search takes a whole number of workers from 1 to ${MAX_WORKERS}, got ${n}`);
+};
+/** The pool of `n` workers: the idle one if it has `n` workers; otherwise the idle pool is ended and a pool made.
+ *  Throws if it cannot be made. Called with no search running (a search takes the pool it uses out of `idle`). */
+function takePool(n: number): Pool {
+  checkCount(n);
+  if (idle && idle.n === n && !idle.broken) { const p = idle; idle = null; return p; }
+  disposePools();
+  return new Pool(n);
+}
+/** Makes the pool of `n` workers now, and keeps it idle (for measurements: so that its start is not timed). */
+export function parallelPool(n: number): void { idle = takePool(n); }
+/** Ends the idle pool's workers, if there is one (the workers do not keep the process alive; this frees their threads
+ *  and memory at once). */
+export function disposePools(): void { if (idle) { idle.close(); idle = null; } }
 
 export function parallelSearch(n: number, sources: { service: string; component: string }, opts: CheckOptions) {
+  checkCount(n);
   return {
     run(ctx: Ctx): CheckResult | null {
-      parallelPool(n);
-      const pool = pools.get(n)!;
       parStats.searches++;
       const store = ctx.store;
-      // the workers are given the program when the first chunk is sent (a search that stays small never waits for them)
+      // the pool is taken, and the workers given the program, when the first chunk is sent (a search that stays small
+      // never makes or waits for them); a pool that cannot be made is a fall back, as a lost worker is
+      let pool: Pool | null = null;
       let started = false;
-      const start = () => {
-        pool.start();
+      const start = (): Pool => {
+        let p: Pool;
+        try { p = takePool(n); }
+        catch (e) { throw new WorkerLost(`the workers of the parallel search could not be made: ${(e as Error).message}`); }
+        pool = p;
+        p.start();
         for (let i = 0; i < n; i++) {
-          pool.ports[i].postMessage({
-            t: "load", service: sources.service, component: sources.component, initKey: ctx.initKey,
+          p.ports[i].postMessage({
+            t: "load", service: sources.service, component: sources.component, initKey: ctx.initKey, programKey: ctx.programKey,
             opts: { maxStates: opts.maxStates, everyOrder: opts.everyOrder, noSplit: opts.noSplit },
           });
-          pool.sent[i] = empty();
+          p.sent[i] = empty();
         }
         started = true;
+        return p;
       };
       const W = n, MAXQ = 2 * W;
       const q: { w: number; lo: number; hi: number; base: TableSizes }[] = [];
       const load = new Array<number>(W).fill(0);
       /** `next`: the first state not merged; `disp`: the first state not sent */
       let next = 0, disp = 0, chunkNo = 0;
+      const use = (): Pool => pool!;
       const send = (lo: number, hi: number) => {
-        if (!started) start();
+        const pool = started ? use() : start();
         let w = 0;
         for (let i = 1; i < W; i++) if (load[i] < load[w]) w = i;
         const k = hi - lo;
@@ -230,7 +284,8 @@ export function parallelSearch(n: number, sources: { service: string; component:
         const delta = store.delta(pool.sent[w]);
         const base = pool.sent[w] = store.sizes();
         chunkNo++;
-        const crash = parallelHooks.crash?.chunk === chunkNo ? parallelHooks.crash.how : undefined;
+        const cc = parallelHooks.crash?.chunk;
+        const crash = cc === chunkNo || (Array.isArray(cc) && cc.includes(chunkNo)) ? parallelHooks.crash!.how : undefined;
         const tr: ArrayBuffer[] = [bytes.buffer, lens.buffer, ns.buffer];
         for (const r of delta.subs) if (r) tr.push(r.bytes.buffer as ArrayBuffer, r.lens.buffer as ArrayBuffer);
         pool.ports[w].postMessage({ t: "chunk", bytes, lens, ns, delta, crash }, tr);
@@ -261,7 +316,7 @@ export function parallelSearch(n: number, sources: { service: string; component:
             disp += size;
           }
           const h = q[0];
-          const rep = pool.receive(h.w);
+          const rep = use().receive(h.w);
           q.shift();
           load[h.w]--;
           if (rep.done !== h.hi - h.lo) throw new Error("internal error: a worker of the parallel search stopped a chunk it was not asked to stop");
@@ -296,21 +351,21 @@ export function parallelSearch(n: number, sources: { service: string; component:
         if (!(e instanceof WorkerLost)) throw e;
         lost = e;
       } finally {
-        // the chunks in flight are dropped, the store untouched by them
-        if (q.length) {
-          Atomics.store(pool.sig, 0, 1);
-          // (a worker found lost is not waited for: it may have answered a chunk already read, or none)
-          for (const h of q) {
-            if (pool.lost.has(h.w)) continue;
-            try { pool.receive(h.w); } catch (e) { if (!(e instanceof WorkerLost)) throw e; lost ??= e; }
+        // The chunks in flight are dropped, the store untouched by them. Their answers are not waited for: the pool is
+        // ended (a lost worker, or chunks in flight at a result or an error) and the next search makes another, so no
+        // answer of this search can reach it. A pool with nothing in flight is kept idle for the next search.
+        const p = pool as Pool | null;
+        if (p) {
+          if (lost || q.length || p.broken) p.close();
+          else {
+            for (const port of p.ports) port.postMessage({ t: "free" });
+            disposePools();
+            idle = p;
           }
-          q.length = 0;
-          Atomics.store(pool.sig, 0, 0);
         }
-        if (lost) { pool.close(); pools.delete(n); }
-        else if (started) for (const p of pool.ports) p.postMessage({ t: "free" });
+        q.length = 0;
       }
-      // a worker is lost: every state below `next` is merged, as the serial loop would have it; the serial loop goes on
+      // the pool is lost: every state below `next` is merged, as the serial loop would have it; the serial loop goes on
       parStats.fallbacks++;
       parStats.lastFallback = lost!.message;
       for (let id = next; id < ctx.count(); id++) {

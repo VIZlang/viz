@@ -48,7 +48,10 @@ breaking changes.
   programs running), the search alone: 905,237 states, 38.2 s serially, 21.4 s with 2 workers, 12.1 s with 4, 8.4 to
   10.3 s with 8 when the machine was not loaded; 113,959 states, 4.0 s serially, 1.6 to 1.8 s with 4 or 8 workers.
   The whole `viz check` command on the 905,237 states: 37.6 s serially, 11.9 s with `--workers 4`. The pool's start
-  costs about 0.5 s, and each worker about 40 to 70 MiB of memory.
+  costs about 0.5 s, and each worker about 40 to 70 MiB of memory. One pool of workers is kept idle after a check, for
+  the next check with the same number of workers; `disposeWorkers()`, beside `check`, ends it. Where worker threads
+  are denied (Node's permission model), or the workers are lost or hung, the check goes on serially with the same
+  result; a worker refuses texts that build another program than the one checked.
 - `npm run check:parallel` (`scripts/test-parallel.ts`): the build, typecheck and every test of `npm run check` on every
   core. A differential test runs as parts of its seeds, every k-th seed each, and a merge that makes the test's checks
   over the summed counts (`test/differential/shard.ts`, `--shard i/k` and `--merge`): the same checks on the same totals

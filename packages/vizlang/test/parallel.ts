@@ -5,19 +5,23 @@
 // to 3 states, nothing expanded on the main thread): the result's JSON (without `ms`) and a hash of the whole store
 // (every record of every table in id order, and each state's count, parent and successor number) are equal. Then
 // small programs reach what the corpus does not (an unreachable goal, a cut of D6, the F6 limit, the budget of a
-// trace's rebuild); a worker killed, exiting, crashing, out of memory or hung in the middle of a search, and workers
-// given other sources, leave the result and the store as they are (the search goes on serially); and a transcoding
-// broken on purpose is seen.
+// trace's rebuild); a worker killed, exiting, crashing, out of memory or hung in the middle of a search (two at once
+// included), workers given other sources (another initial state, or the same initial state and another program), and a
+// pool that cannot be made, leave the result and the store as they are (the search goes on serially, without waiting
+// for the chunks in flight); a result with chunks in flight does not wait for them; at most one idle pool is kept; the
+// built checker runs its workers under `--input-type=module` and falls back where worker threads are denied (the
+// permission model); and a transcoding broken on purpose is seen.
+import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { parse } from "../src/lang/parser.js";
 import { buildModel, newForms } from "../src/lang/typecheck.js";
 import { DslComponent } from "../src/check/impl.js";
 import { exploreKeyed } from "../src/check/keyed.js";
 import { encodingHooks } from "../src/check/encode.js";
-import { disposePools, parStats, parallelHooks } from "../src/check/par.js";
+import { disposePools, parStats, parallelHooks, programKey } from "../src/check/par.js";
 import type { CheckOptions } from "../src/check/explore.js";
 
 let failed = 0, passed = 0;
@@ -210,6 +214,111 @@ for (const [how, w] of [["spin", 2], ["block", 2], ["spin", 4]] as const) {
   const x = run(faults, { workers: 2, sources: { service: other.service, component: other.component } });
   line(x.r === fs0.r && x.d === fs0.d && parStats.fallbacks === fb + 1, `workers given other sources: the serial result and store (${parStats.lastFallback.split("\n")[0].slice(0, 100)})`);
   disposePools();
+}
+{
+  // workers given another program with the same initial state (one assignment of a handler changed, at the same
+  // positions): the initial state's key cannot tell them apart, the program's key does
+  const fb = parStats.fallbacks;
+  const mutant = faults.component.replace("on be?Noted { busy = false }", "on be?Noted { busy = true  }");
+  const keys = (component: string) => {
+    const m = buildModel(parse(faults.service, "service"), parse(component, "component"));
+    let init = "";
+    exploreKeyed(m.service, new DslComponent(m.component!, m.service), {}, (a) => { init = a.initKey; });
+    return { init, program: programKey(m.service, m.component!) };
+  };
+  const a = keys(faults.component), b = keys(mutant);
+  line(mutant !== faults.component && a.init === b.init && a.program !== b.program, "a changed handler: the same initial state's key, another program's key");
+  const x = run(faults, { workers: 2, sources: { service: faults.service, component: mutant } });
+  line(x.r === fs0.r && x.d === fs0.d && parStats.fallbacks === fb + 1 && /typechecked program/.test(parStats.lastFallback),
+    `workers given another program with the same initial state: the serial result and store (${parStats.lastFallback.split("\n")[0].slice(0, 100)})`);
+  disposePools();
+}
+{
+  // a pool that cannot be made (as where worker threads are denied): a fall back, not an error; and a search that never
+  // sends a chunk does not make one
+  const fb = parStats.fallbacks, made = parStats.poolsMade;
+  parallelHooks.failPool = true;
+  const x = run(faults, par(faults, 2));
+  line(x.r === fs0.r && x.d === fs0.d && parStats.fallbacks === fb + 1 && /could not be made/.test(parStats.lastFallback) && parStats.poolsMade === made,
+    `a pool that cannot be made: the serial result and store, after one fall back (${parStats.lastFallback.split("\n")[0].slice(0, 100)})`);
+  parallelHooks.serialBelow = 1e9;
+  const y = run(faults, par(faults, 2));
+  parallelHooks.serialBelow = 64;
+  line(y.r === fs0.r && y.d === fs0.d && parStats.fallbacks === fb + 1, "a pool that cannot be made, a search that sends no chunk: the serial result, no fall back");
+  parallelHooks.failPool = false;
+}
+{
+  // at most one idle pool: the same number of workers reuses it, another number ends it first
+  disposePools();
+  const made = parStats.poolsMade, closed = parStats.poolsClosed;
+  for (const w of [2, 2, 3, 2]) run(faults, par(faults, w));
+  line(parStats.poolsMade - made === 3 && parStats.poolsClosed - closed === 2, `pools for 2, 2, 3 and 2 workers: ${parStats.poolsMade - made} made, ${parStats.poolsClosed - closed} ended (3 and 2)`);
+  disposePools();
+  line(parStats.poolsMade - parStats.poolsClosed === 0, "disposePools ends the idle pool");
+}
+{
+  // two workers hung at once: one fall back after about one stall bound (their chunks are not waited for one by one)
+  const fb = parStats.fallbacks;
+  run(faults, par(faults, 2));
+  parallelHooks.stallMs = 3000;
+  parallelHooks.crash = { chunk: [5, 6, 7, 8], how: "block" };
+  const t = Date.now();
+  const x = run(faults, par(faults, 2));
+  const took = Date.now() - t;
+  parallelHooks.crash = undefined; parallelHooks.stallMs = 120_000;
+  console.log(`  two workers hung at once: one fall back in ${took} ms (bound 3000 ms)`);
+  line(x.r === fs0.r && x.d === fs0.d && parStats.fallbacks === fb + 1 && /stalled/.test(parStats.lastFallback) && took < 5500,
+    `two workers hung at once: the serial result and store, after one fall back in ${took} ms (bound 3000 ms)`);
+  disposePools();
+}
+{
+  // a result with a chunk in flight whose worker hangs: the result is returned without waiting for that chunk
+  const km = corpus.find((p) => p.what.endsWith("/keyed-max"))!;
+  const s = base.get(`${km.what} {}`)!;
+  regime("stress");
+  const c0 = parStats.chunks;
+  const a = run(km, par(km, 2));
+  const last = parStats.chunks - c0;
+  run(faults, par(faults, 2)); // a warm pool of 2 (the result above ended its pool: it had chunks in flight)
+  const fb = parStats.fallbacks;
+  parallelHooks.stallMs = 3000;
+  parallelHooks.crash = { chunk: last, how: "block" };
+  const t = Date.now();
+  const x = run(km, par(km, 2));
+  const took = Date.now() - t;
+  parallelHooks.crash = undefined; parallelHooks.stallMs = 120_000;
+  console.log(`  a result with the last chunk (${last}) in flight and its worker hung: ${took} ms`);
+  line(a.r === s.r && x.r === s.r && x.d === s.d && /"violation"/.test(s.r) && parStats.fallbacks === fb && took < 2000,
+    `a result with the last chunk (${last}) in flight and its worker hung: the serial result in ${took} ms, no fall back`);
+  disposePools();
+  regime("default");
+  parallelHooks.minChunk = 4; parallelHooks.maxChunk = 64;
+}
+{
+  // the built checker, in a child process: its workers start under --input-type=module (the format of eval'd code),
+  // and where worker threads are denied (the permission model) the check falls back instead of failing
+  const dist = pathToFileURL(path.join(root, "packages/vizlang/dist/check/")).href;
+  const dir = path.join(root, "test/conformance/cases/faults");
+  const code = `
+const [dist, dir] = process.argv.slice(-2);
+const fs = await import("node:fs");
+const { check } = await import(dist + "oracle.js");
+const { parStats, parallelHooks } = await import(dist + "par.js");
+const sv = fs.readFileSync(dir + "/service.viz", "utf8"), cp = fs.readFileSync(dir + "/component.viz", "utf8");
+const serial = JSON.stringify(check(sv, cp, {}));
+Object.assign(parallelHooks, { serialBelow: 0, minChunk: 1, maxChunk: 3 });
+const par = JSON.stringify(check(sv, cp, { workers: 2 }));
+console.log(JSON.stringify({ same: serial === par, fallbacks: parStats.fallbacks, sent: parStats.statesSent, why: parStats.lastFallback }));`;
+  const child = (flags: string[]) => {
+    const r = spawnSync(process.execPath, [...flags, "--input-type=module", "-e", code, dist, dir], { encoding: "utf8", timeout: 120_000 });
+    try { return JSON.parse(r.stdout.trim().split("\n").pop()!) as { same: boolean; fallbacks: number; sent: number; why: string }; }
+    catch { return { same: false, fallbacks: -1, sent: 0, why: `${r.status} ${r.stderr.slice(0, 300)}` }; }
+  };
+  const esm = child([]);
+  line(esm.same && esm.fallbacks === 0 && esm.sent > 0, `the build under --input-type=module: the serial result, the workers ran (${esm.sent} states sent, ${esm.fallbacks} fall backs ${esm.why})`);
+  const perm = process.allowedNodeEnvironmentFlags.has("--permission") ? "--permission" : "--experimental-permission";
+  const denied = child([perm, "--allow-fs-read=*", "--no-warnings"]);
+  line(denied.same && denied.fallbacks === 1 && /could not be made/.test(denied.why), `the build with worker threads denied (${perm}): the serial result, one fall back (${denied.why.split("\n")[0].slice(0, 120)})`);
 }
 
 // ---- the negative control: the test sees a transcoding broken on purpose

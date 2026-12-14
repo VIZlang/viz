@@ -32,7 +32,7 @@ import { Atom, ClockOp, TraceStep, ZoneClock, alarmAllowed, elapse, normalize, s
 import { CheckOptions, CheckResult, DEFAULT_MAX_STATES, Step, cutResult } from "./explore.js";
 import { ComponentImpl, isOwnComponent } from "./impl.js";
 import { StateStore, encodingHooks, omitted, sameJson } from "./encode.js";
-import { ParMerged, ParWorkerApi, parallelSearch } from "./par.js";
+import { ParMerged, ParWorkerApi, parallelSearch, programKey } from "./par.js";
 import { Choices, LineOp, LineZoneClock, PathStep, canonical as lineCanonical, emptyZones, lineConstants, solveLines, storeZone, zoneOf } from "./lines.js";
 
 type Kind = Extract<CheckResult, { result: "violation" }>["kind"];
@@ -943,6 +943,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     worker({
       store,
       initKey: canonical(init, colls, owidth).key,
+      programKey: programKey(service, impl.declaration()),
       expandOne: (s, nv, emit) => {
         const goals: number[] = [];
         service.goals.forEach((g, i) => { if (s.goal[i] >= g.seq.length) goals.push(i); });
@@ -1000,6 +1001,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     const r = par.run({
       store: store!,
       initKey: canonical(init, colls, owidth).key,
+      programKey: programKey(service, impl.declaration()),
       stepSerial,
       count,
       /** what `stepSerial(id)` does with the outcome of a worker's expansion of state `id` */

@@ -39,7 +39,7 @@ ids that are already stored. For each state of its chunk, a worker:
 Main merges the chunks **strictly in id order**. For each state it does what `stepSerial` does with an expansion:
 it marks the goals, returns the F6 limit, then interns each successor in order (`transitions`, the budget's `over`
 rule), keeps the first cut, and on a failure calls `violation(id, f, before)`, which replays on main exactly as the
-serial loop does. A result ends the search; chunks still in flight are dropped.
+serial loop does. A result ends the search; chunks still in flight are dropped, and their answers never waited for (section 7.2).
 
 - A frontier of fewer than 64 states with nothing in flight is expanded on main (`stepSerial`).
 - Chunks are 16 to 512 states; at most two chunks per worker are in flight.
@@ -49,8 +49,16 @@ serial loop does. A result ends the search; chunks still in flight are dropped.
 **What crosses threads.**
 
 - Once per search, main to each worker: the texts of the program, the options the expansion reads (`maxStates`,
-  `everyOrder`, `noSplit`), and the canonical key of the initial state, which the worker compares with its own (a
-  worker given other texts refuses, and the search goes on serially).
+  `everyOrder`, `noSplit`), and two keys the worker compares with its own: the canonical key of the initial state, and
+  the program's key (`programKey`: the SHA-256 of the typechecked service and component, every field, positions
+  included; about 0.1 to 0.4 ms on the corpus). A worker whose texts give another typechecked program or another
+  initial state refuses them, and the search goes on serially. The keys check the texts against the program main
+  checks, not the converse: they are a guard, and the contract is that `sources` are the texts the service and the
+  component were built from. `check` always fills them from its own two arguments (it never takes a caller's
+  `sources`), and the command line goes through `check`; a library caller of `exploreKeyed` that passes `workers` and
+  `sources` itself must keep that contract. Texts that differ only where the typechecked program keeps nothing
+  (comments, trailing spaces) build the same program, which is all the workers need; texts that build the same
+  program at other positions are refused, which costs only the parallelism.
 - Per chunk, main to the worker: the records' bytes and counts `n`, and what main's tables gained since that worker's
   last chunk: the new strings, the new shapes (their keys), and per sub-table its new records' bytes.
 - Per chunk, the worker to main: the successors' records, their counts `n`, per record whether it is clean
@@ -164,8 +172,8 @@ both stored the initial state with the same encoder. Assume `M_i = Σ_i`.
    `stepSerial(i)` on `M_i = Σ_i`: the serial step, by definition. (No conversation of the language is that short:
    `ci`, `co` and `last` are always written, so its code has at least 4 bytes; the rule only keeps the argument
    independent of that.) A small frontier is expanded on main the same way.
-7. **Dropped work.** A chunk merged after a result is never merged: its answer is read and dropped, and the store
-   is untouched. A worker's tentative entries never reach main except through `transcode`.
+7. **Dropped work.** A chunk after a result is never merged: its answer is not read (the pool is ended), and the
+   store is untouched. A worker's tentative entries never reach main except through `transcode`.
 
 By induction, the parallel search ends at the same state with the same result, and its store is the serial one in
 every table. Besides the lemmas of the encoding and sharing notes, the argument rests on (D), and on structured clone
@@ -193,10 +201,21 @@ These are the obligations a reviewer should read closely, with (D).
 - **A worker lost** (section 7.2) in the middle of the faults program: killed by main after its fifth chunk was sent,
   exiting in its fifth chunk, throwing from a timer after it, and out of memory (a heap limit of 256 MiB). Each gives
   the serial result and store, after one fall back. Workers given another program's texts refuse it, and the search is
-  serial.
+  serial; so do workers given a program whose initial state is the same (one assignment of a handler changed, at the
+  same positions: the test checks that the initial state's keys are equal and the program's keys differ). A pool that
+  cannot be made (`parallelHooks.failPool`, which throws where the monitor thread is made) gives the serial result
+  after one fall back, and a search that sends no chunk makes no pool.
 - **A worker hung** (section 7.2): alive, in an endless loop or blocked in `Atomics.wait` for ever after the first
   state of its fifth chunk, with 2 and 4 workers and a stall bound of 3 seconds (the pool started before, so that the
   workers' start is not taken for a stall). Each gives the serial result and store, after one fall back for a stall.
+  Two workers hung at once (both blocked, 2 workers) give one fall back within 5.5 s of a 3 s bound: their chunks are
+  not waited for one after the other. A result (a violation of `keyed-max`) reached while the last chunk sent is in
+  flight and its worker hung is returned in under 2 s, with no fall back.
+- **The pool** (section 7.4): for 2, 2, 3 and 2 workers, three pools are made and two ended (the second search reuses
+  the first pool, the third ends it, the fourth ends the third's); `disposePools` ends the idle one.
+- **The build in a child process**: under `node --input-type=module` the workers run (no fall back, the serial
+  result); with worker threads denied by the permission model (`--permission`, or `--experimental-permission` on
+  Node 20 and 22, reading allowed) the check gives the serial result after one fall back, instead of an error.
 - **The command line** (`test/cli.ts`, on the sources and the build): `viz check --workers 1`, `--workers 4` and
   `--workers=2` print the serial output byte for byte, with the same exit code, on a program proved (`faults`) and on
   one with a violation (`keyed-max`); a value that is not a whole number from 1 to 64 is a usage error
@@ -257,8 +276,14 @@ beside it (option 2 above), added without changing `check` or its option, so not
 
 ### 7.2 A lost worker
 
-A small monitor thread owns the workers (it is eval'd CommonJS, so that it runs the same from the sources and from
-the build). Its event loop is free while main waits, so it receives a worker's `exit` or `error` event, whatever the
+A small monitor thread owns the workers. The monitor and each worker are eval'd code that loads what it needs with
+`import()` (the monitor `node:worker_threads`, a worker its module: `par-worker.js` in the build, the bootstrap
+`par-worker.mjs` that registers tsx from the sources), so they run the same from the sources and from the build, and
+whatever format the process gives eval'd code: `import()` means the same in CommonJS and in an ES module. A worker
+started from a file instead would inherit `--input-type=module` from a process run as `node --input-type=module -e`,
+and Node refuses that option with a file entry (`ERR_INPUT_TYPE_NOT_ALLOWED`); the workers would then all stop at
+once and the search would be serial. Passing the workers an `execArgv` without it is no way out: an explicit
+`execArgv` is checked, and refuses V8 options a caller may run Node with (`--max-old-space-size`, `--stack-size`). Its event loop is free while main waits, so it receives a worker's `exit` or `error` event, whatever the
 cause (an exception, `process.exit`, being terminated, running out of memory), marks the worker down in the shared
 array and wakes main. A worker also marks itself down from its own `exit` event. Main checks the mark whenever it
 finds no answer. A worker that could not build the program, or whose chunk threw outside an expansion, answers
@@ -272,11 +297,15 @@ synchronous check does not allow).
 The monitor makes each worker's channel, gives one end to the worker and sends the other to main over a channel of
 its own, so that every port crosses threads once; main waits for those ends (`start`, when the first chunk is sent).
 
-Then main drops every chunk in flight (it raises the abort flag, and reads and drops the answers of the workers not
-found lost; a lost worker's chunks are not waited for, since it may have answered one already read, or none), ends
-the pool, and runs `stepSerial` from the first state not merged to the end. Every state below it was merged
+Then main drops every chunk in flight without waiting for any answer: it ends the pool (it raises the abort flag, asks
+the monitor to terminate the workers and closes its ports), and runs `stepSerial` from the first state not merged to
+the end. Nothing of a dropped answer is needed: only the merge writes the store, and every state below the first not
+merged is merged; and no dropped answer can reach a later search, which makes a new pool, with new workers and new
+ports. (Reading the answers of the other workers first would make main wait one stall bound per hung worker.) Every state below it was merged
 exactly as serially (section 4), so the rest is the serial loop from `Σ_next`: exact by construction.
-`parStats.fallbacks` counts these.
+A pool that cannot be made is the same fall back: where worker threads are denied (Node's permission model without
+`--allow-worker`), `new Worker` throws at once. The pool is made when the first chunk is sent (a search with a small
+frontier never makes one), in the part of the search that falls back; the ports already made are closed. `parStats.fallbacks` counts these.
 
 **A hung worker.** A worker can also stay alive and make no progress: a bug of the platform, a thread starved or
 blocked, a message that never comes. Main would wait for it for ever. So each worker bumps a counter of progress in the
@@ -307,3 +336,12 @@ serial loop loops for ever in the same expansion, and so does main after the fal
   (`resourceLimits.stackSizeMb`, about 0.75 MiB reaches about 8,000 calls), so that a worker overflows first and main
   redoes the state; it is not exact for any `--stack-size` the caller gives Node, and frames differ in size between
   the tiers of the JIT, so it narrows the gap without closing it.
+
+### 7.4 The pool's life
+
+The workers outlive a search: a pool whose search ended with nothing in flight is kept idle, and the next search with
+the same number of workers reuses it (the workers take the new program with its first chunk). At most one pool is
+idle: a search with another number of workers ends it first. A pool is ended, not kept, when a worker is lost or a
+chunk is still in flight at the end of its search (a result, or an error of the serial step): its answers are never
+waited for (7.2). The pool does not keep the process alive (its threads are unreferenced); `disposeWorkers()`, exported
+beside `check` (`src/check/oracle.ts`), ends the idle pool at once and frees its threads and memory.

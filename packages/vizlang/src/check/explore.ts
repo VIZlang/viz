@@ -115,8 +115,9 @@ export interface CheckOptions {
    *  of the encoding. The result is the serial one, byte for byte. The caller's thread waits for the workers
    *  synchronously (Atomics.wait), so its event loop does not run until the check returns. */
   workers?: number;
-  /** with `workers`: the texts the service and the component were built from (each worker builds the program again);
-   *  `check` fills them itself */
+  /** with `workers`: the texts the service and the component were built from (each worker builds the program again,
+   *  and refuses texts that give another typechecked program or initial state); `check` always sets them to its own
+   *  two texts. A caller of `exploreKeyed` that passes them must pass those texts. */
   sources?: { service: string; component: string };
 }
 
