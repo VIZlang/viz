@@ -11,11 +11,13 @@
 import { check, runComponent } from "../../src/check/oracle.js";
 import { generateCollections } from "./generate-collections.js";
 import { referenceKeyed } from "./reference.js";
+import { endOfSeeds, shardOf } from "./shard.js";
 
 const args = process.argv.slice(2);
 const opt = (name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
 const count = Number(opt("--count") ?? 100);
 const from = Number(opt("--from") ?? 1);
+const sh = shardOf(args, from, count);
 const verbose = args.includes("--verbose");
 const MAIN_BUDGET = 200_000, REF_BUDGET = 200_000;
 
@@ -24,7 +26,7 @@ const bump = (k: string) => tally.set(k, (tally.get(k) ?? 0) + 1);
 let disagreements = 0;
 const t0 = Date.now();
 
-for (let seed = from; seed < from + count; seed++) {
+for (const seed of sh.seeds) {
   const g = generateCollections(seed);
   const fail = (why: string) => {
     disagreements++;
@@ -66,6 +68,7 @@ for (let seed = from; seed < from + count; seed++) {
     }
   }
 }
+({ disagreements } = endOfSeeds(sh, { disagreements, tally }));
 console.log(`collections differential test: ${count} random programs (seeds ${from}..${from + count - 1}) in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
 for (const [k, v] of [...tally].sort()) console.log(`  ${k}: ${v}`);
 const skipped = [...tally].filter(([k]) => k.startsWith("skipped")).reduce((a, [, v]) => a + v, 0);

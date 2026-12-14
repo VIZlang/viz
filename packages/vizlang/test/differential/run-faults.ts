@@ -18,11 +18,13 @@
 import { check, runComponent } from "../../src/check/oracle.js";
 import { generate } from "./generate.js";
 import { referenceKeyed } from "./reference.js";
+import { endOfSeeds, shardOf } from "./shard.js";
 
 const args = process.argv.slice(2);
 const opt = (name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
 const count = Number(opt("--count") ?? 200);
 const from = Number(opt("--from") ?? 1);
+const sh = shardOf(args, from, count);
 const verbose = args.includes("--verbose");
 const BUDGET = 150_000;
 
@@ -148,7 +150,7 @@ function compareWithReference(part: string, svc: string, comp: string, fail: (pa
   }
 }
 
-for (let seed = from; seed < from + count; seed++) {
+for (const seed of sh.seeds) {
   const g = generate(seed);
   const backend = /requires be: B/.test(g.service);
   const ports = backend ? "cli, be" : "cli";
@@ -203,6 +205,7 @@ for (let seed = from; seed < from + count; seed++) {
     });
   }
 }
+({ disagreements } = endOfSeeds(sh, { disagreements, tally }));
 console.log(`faults differential test: ${count} random programs (seeds ${from}..${from + count - 1}) in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
 for (const [k, v] of [...tally].sort()) console.log(`  ${k}: ${v}`);
 const skipped = [...tally].filter(([k]) => k.includes("skipped")).reduce((a, [, v]) => a + v, 0);
