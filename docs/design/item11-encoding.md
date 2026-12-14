@@ -12,7 +12,9 @@ the argument, section 5 the checks.
 **Status.** The code this note describes is added by pull request #38, not by the revision of this note alone:
 `src/check/encode.ts`, the encoder `stateEncoder` and the change to `canonical` of section 3.6 in `keyed.ts`, the
 self-check `VIZ_SELFCHECK_ENCODING`, and the tests `test/encode.ts` and `test/encode-corpus.ts`. Sections 3.6, 4.3,
-4.5 and 5 refer to that code; the numbers of sections 2 and 5 were measured on it and on the prototype.
+4.5 and 5 refer to that code; the numbers of sections 2 and 5 were measured on it and on the prototype. Option G, now
+on top of it, is designed in `docs/design/item11-sharing.md`: the store keeps each field and each conversation once,
+and the one-byte strings of 3.1 are ids 0 to 127 (bytes 96 to 223), bytes 224 to 255 being references.
 
 ## 1. What exists today
 
@@ -117,7 +119,7 @@ A token per JSON value; its first byte tells its kind and how much follows, so t
 | 8 to 39 | the integer 0 to 31 |
 | 40 to 63 | an array of length 0 to 23, then its elements |
 | 64 to 95 | an object of shape 0 to 31, then its values |
-| 96 to 255 | the string of id 0 to 159 |
+| 96 to 223 | the string of id 0 to 127 (with option G; 224 to 255 are references, docs/design/item11-sharing.md) |
 
 A string is interned: the store gives each distinct string an id once, in the order it first meets them, and
 never changes or reuses it. A shape is the list of an object's keys in order, interned the same way. For each
