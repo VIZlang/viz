@@ -9,6 +9,11 @@ remains).
 Nothing here changes a verdict, a state count, a counterexample or the order of the search (PO18). Section 4 is
 the argument, section 5 the checks.
 
+**Status.** The code this note describes is added by pull request #38, not by the revision of this note alone:
+`src/check/encode.ts`, the encoder `stateEncoder` and the change to `canonical` of section 3.6 in `keyed.ts`, the
+self-check `VIZ_SELFCHECK_ENCODING`, and the tests `test/encode.ts` and `test/encode-corpus.ts`. Sections 3.6, 4.3,
+4.5 and 5 refer to that code; the numbers of sections 2 and 5 were measured on it and on the prototype.
+
 ## 1. What exists today
 
 The search is breadth-first. Each state found is stored as its canonical key, `canonical(s).key`: the JSON text of
@@ -179,12 +184,18 @@ this change. Timelines (F6b) go through the path without time and are covered: t
 
 ### 3.6 A key `__proto__`
 
-A variable named `__proto__` is refused by the language (a type error with its own code, in the same change): in
-JavaScript, an assignment to that key sets the object's prototype instead of a property, so today such a variable
-reads wrong in the interpreter and is left out of the key. A host's own component (a `ComponentImpl`) can still put
-an own key `__proto__` in the state it builds; `canonical` then defines it as an own data property of its copy, as
-`JSON.parse` does, so it is in the key, the encoder writes it as any other key, and the count `n` and the key agree.
-This changes no verdict of a program the language accepts.
+In JavaScript, an assignment to the key `__proto__` sets the object's prototype instead of a property. Today
+`canonical` copies the variables with `v[k] = …`, so an own variable `__proto__` is left out of the key: two states
+that differ only in it (values `1` and `2`) get one key and are taken for one state, and a variable of that name
+also reads wrong in the interpreter.
+
+The change (owner's decision 4) has two parts. The language refuses a variable named `__proto__` (a type error with
+its own code, in its own pull request), so no program of the language makes one. A host's own component (a
+`ComponentImpl`) can still put an own key `__proto__` in the state it builds; with #38, `canonical` defines it as an
+own data property of its copy, as `JSON.parse` does, so it is in the key, and the encoder writes it as any other
+key. Section 4 is about this `canonical`: `K(s)` is its key. For a host-built state with such a key, the key changes
+from today's (the two states above become two, which they are); no verdict of a program the language accepts
+changes.
 
 ## 4. PO18: the argument
 
@@ -215,6 +226,8 @@ by its shape (one list of keys), then its values by induction. So `D(T(x)) ≡ x
 form depends only on the value.
 
 ### 4.3 The encoder writes the code of the canonical form
+
+(The encoder and `canonical` as #38 has them.)
 
 Claim: `E(s) = T(J(s))` for every state `s`, and the `n` that `encode` returns is `canonical(s).values.length`. The
 proof is by inspection of `canonical` and `stateEncoder` (`keyed.ts`) and of `json` (`encode.ts`), in three steps.
@@ -360,6 +373,8 @@ rests on two facts about the step function, (P1) and (P2), which the self-check 
 the corpus. The hash function, the table's growth policy and the chunk size affect only time and memory.
 
 ## 5. How it is checked
+
+(The tests and the self-check below are added by #38.)
 
 - **The regression gate**, at 0 differences: every program of the corpus, its verdict, state count and
   counterexample, byte for byte, with the default budget and with a small budget (so that the `inconclusive` path
