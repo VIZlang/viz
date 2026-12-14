@@ -1,0 +1,3 @@
+type E = enum { toString, b }
+contract F { message Go(e: E)  message Ok  queue 1  protocol { initial I  I ? Go -> W  W ! Ok -> I } }
+service S { provides cli: F }

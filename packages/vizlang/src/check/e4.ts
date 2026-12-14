@@ -204,7 +204,7 @@ class SymComponent implements ComponentImpl {
       case "none": return null;
       case "id":
         if (env.has(e.name)) return env.get(e.name)!;
-        if (e.name in st) return st[e.name];
+        if (Object.prototype.hasOwnProperty.call(st, e.name)) return st[e.name]; // own properties only, as in impl.ts
         return e.name; // enum literal
       case "call": {
         const args = e.args.map((a) => {

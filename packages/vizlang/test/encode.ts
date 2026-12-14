@@ -25,6 +25,7 @@ import { copyJson, State } from "../src/run/step.js";
 import { parse } from "../src/lang/parser.js";
 import { buildModel, newForms } from "../src/lang/typecheck.js";
 import { ComponentImpl, DslComponent } from "../src/check/impl.js";
+import { explore } from "../src/check/explore.js";
 
 let failed = 0, passed = 0;
 const line = (ok: boolean, what: string) => { if (ok) passed++; else { failed++; if (failed <= 30) console.log(`  FAIL ${what}`); } };
@@ -290,6 +291,28 @@ service X { provides p: C }`;
     const a = exploreKeyed(model.service, proxy, {}), b = exploreKeyed(model.service, dsl, {});
     line(JSON.stringify(a) === JSON.stringify(b), `with time, a Proxy adapter that refuses reflection: the same result as the component (${a.result})`);
   } catch (e) { line(false, `with time, a Proxy adapter that refuses reflection: ${(e as Error).message}`); }
+}
+// the 0.1 search's trace of a host's own component whose state has an own '__proto__' (the language refuses the
+// name): every step lists it as a variable, as data, and the variables object keeps Object.prototype
+{
+  const svc = `contract C { message A  message B  queue 1  protocol { initial S  S ? A -> T  T ! B -> S } }
+service X { provides p: C }`;
+  const model = buildModel(parse(svc, "service"), parse(`component W for X { var n: int[0..3]  on p?A { send p!B  send p!B } }`, "component"));
+  const dsl = new DslComponent(model.component!, model.service);
+  const withProto = (v: Record<string, unknown>) => {
+    const o = { ...v };
+    Object.defineProperty(o, "__proto__", { value: { y: 1 }, writable: true, enumerable: true, configurable: true });
+    return o;
+  };
+  const host: ComponentImpl = {
+    variables: () => dsl.variables(), declaration: () => dsl.declaration(), init: () => withProto(dsl.init()) as ReturnType<ComponentImpl["init"]>,
+    hasHandler: (p, m) => dsl.hasHandler(p, m), run: (v, p, m, a, c, ctx) => dsl.run(v, p, m, a, c, ctx),
+  };
+  const r = explore(model.service, host, {}) as { result: string; steps?: { variables: Record<string, unknown> }[] };
+  const steps = r.steps ?? [];
+  line(r.result === "violation" && steps.length > 0, `a host with an own '__proto__': the 0.1 search finds the violation (${r.result}, ${steps.length} steps)`);
+  line(steps.every((s) => Object.getPrototypeOf(s.variables) === Object.prototype && Object.prototype.hasOwnProperty.call(s.variables, "__proto__") && JSON.stringify(s.variables) === '{"n":0,"__proto__":{"y":1}}'),
+    `a host with an own '__proto__': every step of the trace lists it as data (${steps.map((s) => JSON.stringify(s.variables)).join(" ")})`);
 }
 console.log(failed ? `${failed} FAILED, ${passed} passed` : `all ${passed} checks passed`);
 process.exitCode = failed ? 1 : 0;

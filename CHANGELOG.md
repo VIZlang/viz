@@ -86,6 +86,15 @@ breaking changes.
 
 ### Fixed
 
+- Three places where `viz gen`'s code and `viz check`/`viz run` disagreed (PO17), each now a conformance case:
+  - an ordered variable assigned none: the runtime refused it; it is valid, as for opaque values and dates
+    (only sending none is an error) (`ordered-none`);
+  - an external's argument beyond 2^53: the runtime passed it on; it is now the runtime error
+    `runtime.beyond_exact`, as in the checker (`big-arg`);
+  - an enum value named like a member of `Object.prototype` (`toString`, `constructor`): the checker, E4 and
+    `viz run` read it as a variable and reported a runtime error that is not there. **Verdict change**: such a
+    program can now be proved (`enum-tostring`).
+
 - A component variable or an enum value named `__proto__` is refused (`type.reserved_name`), as a map field of that
   name already was. Each is a key of a plain object in the checker, where that name sets the prototype instead of
   a value: a program with a `bool` variable `__proto__` explored 2 states where the same program with another name
