@@ -7,21 +7,22 @@
 // states of each variant are fixed below: a run that finds others says so (`drift`), since a change of the state count
 // is a change of the search, not of its speed.
 //
-//   npx tsx scripts/bench.ts [--quick] [--repeats N] [--only REGEX] [--json out.json] [--max-seconds S]
+//   npx tsx scripts/bench.ts [--quick] [--repeats N] [--only TEXT] [--json out.json] [--max-seconds S]
 //                            [--root DIR] [--compare BASE_DIR] [--threshold R] [--report-only] [--verbose]
 //
 // --quick       the CI set (one or two sizes of each family, 0.03 to 2.5 s each on the build: about 65 s at 5 repeats,
 //               135 s with --compare on an 8-core machine)
 // --repeats N   runs of each variant (default 5 with --quick, 3 without); the runs go round-robin over the variants,
 //               so a burst of load on the machine falls on several variants once rather than on one variant N times
+// --only TEXT  only the variants whose name contains TEXT (a plain substring)
 // --root DIR    the checkout whose checker is measured (default: this one); the corpus always comes from this one
 // --compare DIR also measure the checker of DIR (the base of a pull request), alternating with --root run by run
 //               (ABBA order), and report the ratio head/base of each variant and their geometric mean
 // --threshold R with --compare, exit 1 when the geometric mean of the ratios is above R (default 1.10), when the
 //               geometric mean of one engine's variants is above R + 0.05, or when a variant is above R + its noise
 //               band and above 1.25
-// --report-only with --compare, report what --threshold would flag, without the exit code (a run that fails for
-//               another reason still exits non-zero)
+// --report-only with --compare, report what --threshold would flag, without the exit code. A run that does not end
+//               with a verdict (crash, timeout, refused program) still exits non-zero, and is left out of the ratios
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -280,6 +281,8 @@ async function runOne(oracle: string, index: number, maxSeconds: number): Promis
   return { ...r, peakBytes: peak - base };
 }
 
+/** a run that ended with a verdict (proved, or a violation): anything else is a failure of the run, not a result */
+const finished = (r: Result) => r.result !== "crash" && r.result !== "timeout" && r.result !== "error" && Number.isFinite(r.ms);
 const median = (xs: number[]) => {
   const v = [...xs].sort((a, b) => a - b), m = Math.floor(v.length / 2);
   return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
@@ -307,18 +310,21 @@ async function main() {
   if (!Number.isInteger(repeats) || repeats < 1) { console.error("--repeats takes a whole number of at least 1"); process.exit(2); }
   const maxSeconds = Number(val("--max-seconds") ?? 300);
   const threshold = Number(val("--threshold") ?? 1.1);
-  const only = val("--only") ? new RegExp(val("--only")!) : null;
+  // a plain substring of the variants' names, not a pattern: the argument is never compiled
+  const only = val("--only") ?? null;
   const out = val("--json");
   const roots: { label: string; dir: string; oracle: string }[] = [];
   const addRoot = (label: string, dir: string) => roots.push({ label, dir, oracle: oracleOf(dir) });
   addRoot("head", path.resolve(val("--root") ?? "."));
   if (val("--compare")) addRoot("base", path.resolve(val("--compare")!));
 
-  const chosen = variants.map((v, i) => ({ v, i })).filter(({ v }) => (!quick || v.quick) && (!only || only.test(v.name)));
+  const chosen = variants.map((v, i) => ({ v, i })).filter(({ v }) => (!quick || v.quick) && (only === null || v.name.includes(only)));
   const cpu = os.cpus();
   const meta = {
     node: process.version, cpu: cpu[0].model.trim(), threads: cpu.length, platform: `${os.platform()} ${os.release()}`,
-    totalMemMiB: Math.round(os.totalmem() / 2 ** 20), set: quick ? "quick" : "full", repeats, roots, date: new Date().toISOString(),
+    totalMemMiB: Math.round(os.totalmem() / 2 ** 20), set: quick ? "quick" : "full", repeats,
+    // the checkouts by label and their path relative to the current directory: no absolute path is written out
+    roots: roots.map((r) => ({ label: r.label, dir: path.relative(process.cwd(), r.dir) || "." })), date: new Date().toISOString(),
   };
   console.log(`machine: ${meta.cpu}, ${meta.threads} threads, Node ${meta.node}; ${meta.set} set, ${chosen.length} variants, ${repeats} repeats${roots.length > 1 ? ", head and base alternated" : ""}`);
 
@@ -348,21 +354,23 @@ async function main() {
       const ms = rs.map((x) => x.ms), med = median(ms), last = rs[rs.length - 1];
       const stable = rs.every((x) => x.result === last.result && (x.states === last.states || (Number.isNaN(x.states) && Number.isNaN(last.states))));
       const drift = v.expect && (v.expect.result !== last.result || v.expect.states !== last.states);
+      // a run that did not end with a verdict: a crash, a timeout, or a program the checker refused
+      const failed = rs.filter((x) => !finished(x)).length;
       rows.push({
         root: root.label, family: v.family, engine: v.engine, variant: v.name, quick: !!v.quick,
-        result: last.result, states: last.states, stable, drift: !!drift, expect: v.expect, ...(last.error ? { error: last.error } : {}),
+        result: last.result, states: last.states, stable, drift: !!drift, failed, complete: failed === 0, expect: v.expect, ...(last.error ? { error: last.error } : {}),
         msMedian: med, msMin: Math.min(...ms), msMax: Math.max(...ms), spread: (Math.max(...ms) - Math.min(...ms)) / med, msAll: ms,
         perSec: v.engine === "e4" ? null : last.states / (med / 1000), peakBytes: median(rs.map((x) => x.peakBytes)),
       });
     }
   }
   for (const root of roots) {
-    console.log(`\n== ${root.label} (${root.dir})`);
+    console.log(`\n== ${root.label} (${path.relative(process.cwd(), root.dir) || "."})`);
     for (const r of rows.filter((x) => x.root === root.label)) {
-      console.log(`  ${r.variant.padEnd(38)} ${r.result.padEnd(22)} ${fmt(r.states).padStart(10)} st ${r.msMedian.toFixed(0).padStart(7)} ms ±${(100 * r.spread / 2).toFixed(0).padStart(2)}% ${r.perSec === null ? "".padStart(10) : fmt(r.perSec).padStart(10)} st/s ${fmt(r.peakBytes / 2 ** 20).padStart(6)} MiB${r.stable ? "" : "  UNSTABLE"}${r.drift ? `  DRIFT (expected ${r.expect!.result} ${fmt(r.expect!.states)})` : ""}${r.error ? `  ${r.error}` : ""}`);
+      console.log(`  ${r.variant.padEnd(38)} ${r.result.padEnd(22)} ${fmt(r.states).padStart(10)} st ${r.msMedian.toFixed(0).padStart(7)} ms ±${(100 * r.spread / 2).toFixed(0).padStart(2)}% ${r.perSec === null ? "".padStart(10) : fmt(r.perSec).padStart(10)} st/s ${fmt(r.peakBytes / 2 ** 20).padStart(6)} MiB${r.failed ? `  FAILED (${r.failed} of ${r.msAll.length} runs)` : ""}${r.stable ? "" : "  UNSTABLE"}${r.drift ? `  DRIFT (expected ${r.expect!.result} ${fmt(r.expect!.states)})` : ""}${r.error ? `  ${r.error}` : ""}`);
     }
   }
-  let compare: { variant: string; engine: Engine; ratio: number; band: number; flagged: boolean; sameSearch: boolean }[] = [];
+  let compare: { variant: string; engine: Engine; ratio: number; band: number; flagged: boolean; sameSearch: boolean; finished: boolean }[] = [];
   let geomean = NaN, fail = false;
   const byEngine: Record<string, number> = {};
   const gm = (rs: number[]) => Math.exp(rs.reduce((a, r) => a + Math.log(r), 0) / rs.length);
@@ -370,11 +378,12 @@ async function main() {
     const head = rows.filter((x) => x.root === "head"), base = rows.filter((x) => x.root === "base");
     compare = head.map((h, j) => {
       const b = base[j];
-      const ok = Number.isFinite(h.msMedian) && Number.isFinite(b.msMedian) && h.result === b.result;
+      // only complete, stable work is compared: a timeout has a finite time (the limit) but measures nothing
+      const ok = h.complete && b.complete && h.stable && b.stable && h.result === b.result;
       const ratio = ok ? h.msMedian / b.msMedian : NaN;
       // the noise band of this variant: half the relative spread of each side, added
       const band = (h.spread + b.spread) / 2;
-      return { variant: h.variant, engine: h.engine, ratio, band, flagged: ratio > Math.max(1.25, threshold + band), sameSearch: h.result === b.result && h.states === b.states };
+      return { variant: h.variant, engine: h.engine, ratio, band, flagged: ratio > Math.max(1.25, threshold + band), sameSearch: h.result === b.result && h.states === b.states, finished: h.complete && b.complete };
     });
     const rs = compare.map((c) => c.ratio).filter(Number.isFinite);
     geomean = gm(rs);
@@ -387,13 +396,16 @@ async function main() {
     const engineFail = Object.values(byEngine).some((g) => g > threshold + 0.05);
     fail = geomean > threshold || engineFail || compare.some((c) => c.flagged);
     console.log(`\n== head / base (time ratio; > 1 is slower)`);
-    for (const c of compare) console.log(`  ${c.variant.padEnd(38)} ${Number.isFinite(c.ratio) ? c.ratio.toFixed(3) : "  n/a"}  band ±${(100 * c.band).toFixed(0)}%${c.flagged ? "  SLOWER" : ""}${c.sameSearch ? "" : "  (search differs)"}`);
+    for (const c of compare) console.log(`  ${c.variant.padEnd(38)} ${Number.isFinite(c.ratio) ? c.ratio.toFixed(3) : "  n/a"}  band ±${(100 * c.band).toFixed(0)}%${c.flagged ? "  SLOWER" : ""}${!c.finished ? "  (did not finish)" : c.sameSearch ? "" : "  (search differs)"}`);
     console.log(`  by engine: ${Object.entries(byEngine).map(([e, g]) => `${e} ${g.toFixed(3)}${g > threshold + 0.05 ? " SLOWER" : ""}`).join(", ")} (threshold ${(threshold + 0.05).toFixed(2)})`);
     console.log(`  geometric mean ${geomean.toFixed(3)} (threshold ${threshold})${fail ? "  FAIL" : ""}`);
   }
   console.log(`\nwall ${wall.toFixed(0)} s; machine busy ${(100 * busy).toFixed(0)}% of all threads during the run (this run included)`);
   if (out) fs.writeFileSync(out, JSON.stringify({ meta: { ...meta, wallSeconds: wall, machineBusy: busy }, rows, compare, geomean, byEngine }, null, 2));
-  if (fail && !flag("--report-only")) process.exitCode = 1;
+  // a slowdown fails only without --report-only; a run that did not finish fails always, after the reports are written
+  const runFailures = rows.filter((r) => r.failed);
+  if (runFailures.length) console.log(`\n${runFailures.length} variant(s) had runs that did not finish: ${runFailures.map((r) => `${r.root} ${r.variant}`).join(", ")}`);
+  if (runFailures.length || (fail && !flag("--report-only"))) process.exitCode = 1;
 }
 
 await main();

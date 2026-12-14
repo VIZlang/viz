@@ -5,6 +5,10 @@
 # One runner checks out the head and the base side by side and builds both. The head's scripts/bench.ts runs its quick
 # set on both built checkers in one process, alternating them run by run (ABBA), so both see the same machine. Only the
 # ratio head/base means anything: hosted runners differ from one run to the next by more than the changes to see.
+#
+# Trust: the pull request's own code builds and measures both sides, so its numbers are evidence only as far as the
+# pull request is trusted. That is enough to report; before this becomes a gate, the base must be built and measured
+# by code that the pull request cannot change. The job fails only when a run does not finish (crash, timeout).
 name: Bench
 
 on:
@@ -38,11 +42,13 @@ jobs:
         uses: actions/checkout@v7
         with:
           path: head
+          persist-credentials: false
       - name: Check out the base
         uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.base.sha || 'release/0.2' }}
           path: base
+          persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: 22
@@ -53,7 +59,7 @@ jobs:
         working-directory: base
         run: npm install --no-audit --no-fund && npm run build
       - name: Machine
-        run: nproc; grep -m1 'model name' /proc/cpuinfo; free -m; node --version
+        run: nproc; free -m; node --version
       # The quick set, 5 repeats on each side, alternated. A slowdown is reported, not failed (report only); a change
       # of a verdict or a state count shows as DRIFT, and a variant whose search differs between head and base as
       # "search differs".
@@ -66,7 +72,12 @@ jobs:
           {
             echo '### Checker benchmark (quick set; time head / base, > 1 is slower; median of 5 alternated runs)'
             echo '```'
-            if [ -f bench.txt ]; then sed -n '/== head \/ base/,$p' bench.txt; else echo 'no result'; fi
+            if [ -f bench.txt ]; then
+              # the warnings of each side first (a changed search, unstable or unfinished runs), then the comparison
+              grep -E 'DRIFT|UNSTABLE|FAILED|did not finish' bench.txt || echo 'no DRIFT, UNSTABLE or FAILED variant'
+              echo
+              sed -n '/== head \/ base/,$p' bench.txt
+            else echo 'no result'; fi
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
