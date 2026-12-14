@@ -132,6 +132,12 @@ breaking changes.
 
 ### Fixed
 
+- **The generated code mixed an exact value beyond 2^53 with plain numbers (PO17, finding F1 of the lemma
+  document).** `viz gen` wrote `+`, `-` and `*` as plain JavaScript arithmetic when the result's bounds were safe,
+  without checking the operands'. An operand beyond 2^53 is held exactly as a bigint, so `a + b - 1`, with `a + b`
+  reaching 2^53, threw a TypeError in the generated code, and `(a + b) - (a + b)` gave a bigint where the checker
+  gives 0. The plain form now needs safe operands too, and the conformance case `po17-f1-operand-beyond` covers it
+  (it fails on the previous generator). No verdict of `viz check` changes; regenerate modules with `viz gen`.
 - **The generated code now agrees with `viz check` and `viz run` in ten more places (PO17, milestone M2).** Each was
   found by running a handler through both at the same inputs, and each is now a conformance case that fails on the
   code before this fix. No verdict of `viz check` changes: the interpreter is unchanged, the generated code now
