@@ -1067,7 +1067,8 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   `counters`, `schedule`, `unschedule` or `onViolation` for a late response; while a committed step hands its
   messages to `output`, `receive`, `fire` and `timeout` are still refused (their messages would reach the
   transport before the rest of the step's, out of the queue's order), and `settle` and `tick` are taken. After
-  that, `onViolation` for a refused step and `onBreach` may deliver to the entity. A host that wants to deliver to
+  that, `onViolation` for a refused step and `onBreach` may deliver to the entity, unless the call itself is
+  nested in one of these windows (a `tick` taken from `output`: its `onBreach` is still within the hand-off). A host that wants to deliver to
   the same entity defers it until the call returns (a queue, or `queueMicrotask`). An adapter that lets the error
   out refuses its own step with that code, as any adapter's error does. A call on another entity is taken at any
   time.

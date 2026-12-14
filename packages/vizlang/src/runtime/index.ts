@@ -348,8 +348,9 @@ type Entry = "receive" | "fire" | "timeout" | "tick" | "settle";
 /** An entry going on for an instance (see `Runtime.exclusive`). `p`: "step" while the instance's state is not final
  *  (the step runs, commits and schedules its timers); "out" while a committed step hands its messages to `output`;
  *  null once the entry is done with the instance (it reports a refusal to `onViolation`, or its breaches to
- *  `onBreach`). */
-interface Hold { p: "step" | "out" | null }
+ *  `onBreach`). `outer`: the entry this one is nested in (a `tick` or `settle` taken from `output`), whose
+ *  restriction still holds while this one runs and after it is done (`exclusive`). */
+interface Hold { p: "step" | "out" | null; outer?: Hold }
 
 interface Instance {
   state: State;
@@ -509,11 +510,15 @@ export class Runtime {
    *  until the call returns (a queue, or `queueMicrotask`). */
   private exclusive<T>(entity: string, entry: Entry, run: (hold: Hold) => T): T {
     const was = this.holds.get(entity);
-    if (was && (was.p === "step" || (was.p === "out" && entry !== "tick" && entry !== "settle"))) {
-      throw new RuntimeErr(`'${entry}' on entity '${entity}' while a step of that instance is ${was.p === "step" ? "running" : "handing its messages to output"}: one message at a time per instance; deliver after the call returns`,
-        undefined, { code: "runtime.reentrant_delivery", values: { entity, entry } });
+    // every entry this one would be nested in restricts it, not only the innermost: a `tick` taken from `output` and
+    // done with the instance (its `onBreach`) leaves the enclosing hand-off going on
+    for (let h = was; h; h = h.outer) {
+      if (h.p === "step" || (h.p === "out" && entry !== "tick" && entry !== "settle")) {
+        throw new RuntimeErr(`'${entry}' on entity '${entity}' while a step of that instance is ${h.p === "step" ? "running" : "handing its messages to output"}: one message at a time per instance; deliver after the call returns`,
+          undefined, { code: "runtime.reentrant_delivery", values: { entity, entry } });
+      }
     }
-    const hold: Hold = { p: "step" };
+    const hold: Hold = was ? { p: "step", outer: was } : { p: "step" };
     this.holds.set(entity, hold);
     try {
       return run(hold);

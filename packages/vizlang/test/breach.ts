@@ -770,6 +770,44 @@ service S { provides cli: Front }
     ]), `schedule refuses a delivery to the same entity; output refuses one, and takes settle and tick (${log.join(" | ")})`);
   }
   {
+    // a tick taken from output, whose onBreach delivers to the same entity: the enclosing hand-off is still going on,
+    // so the delivery is refused (its messages would reach the transport before the rest of the step's)
+    const gAck = await gen(`
+contract Front {
+  message Go
+  message Ack
+  queue 4
+  protocol { initial I  I ? Go -> I  I ! Ack -> I }
+}
+service S {
+  provides cli: Front
+  time { timer lag 10ms }
+}
+`, `
+component C for S {
+  timer T
+  on cli?Go { start T after 100ms  send cli!Ack  send cli!Ack }
+  on T { }
+}
+`, "ack");
+    let now = 0;
+    const log: string[] = [];
+    const sent: string[] = [];
+    const rt: Runtime = new Runtime(gAck, {
+      clock: () => now,
+      onBreach: () => { log.push(`onBreach receive: ${entryOf(() => rt.receive("e", "cli", "Go", []))}`); },
+      output: (o) => {
+        sent.push(o.id);
+        if (sent.length === 1) { now = 200; log.push(`output tick: ${entryOf(() => { const t = rt.tick("e"); if (!t.breach.length) throw new Error("no breach"); })}`); }
+      },
+    });
+    const d = rt.receive("e", "cli", "Go", []);
+    line(d.outcome === "received" && sent.length === 2 && JSON.stringify(log) === JSON.stringify([
+      'onBreach receive: runtime.reentrant_delivery {"entity":"e","entry":"receive"}',
+      "output tick: taken",
+    ]), `a tick from output: its onBreach still cannot deliver to the entity while the hand-off goes on (${log.join(" | ")}; ${sent.length} sent)`);
+  }
+  {
     // serveHttp: an adapter's delivery to the entity whose request runs is refused, the request is answered as if it
     // had not been tried, and the nested Message-Id is not consumed: a later request with it is received
     const h = { nest: true, code: "" };
