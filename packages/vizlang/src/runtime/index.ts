@@ -62,8 +62,9 @@ import type { DateSpec } from "../lang/dates.js";
 
 /** What a generated handler can do besides changing the variables. */
 export interface HandlerContext {
-  /** calls an external predicate */
-  call(name: string, args: Value[]): boolean;
+  /** calls an external predicate. An argument may be an exact integer beyond 2^53 (a bigint, F4): the call is
+   *  then the runtime error `runtime.beyond_exact`, as in the checker, and the external is not called. */
+  call(name: string, args: readonly (Value | bigint)[]): boolean;
   /** sends a message; `key`: the conversation's key, on a keyed port */
   send(port: string, msg: string, args: Value[], key?: Value): void;
   /** a fresh value of an opaque type (`new`) */
@@ -166,7 +167,7 @@ export function componentImpl(g: Generated): Pick<ComponentImpl, "init" | "hasHa
         call: (name, a) => {
           // as the interpreter (impl.ts): an exact integer beyond 2^53 (F4) never leaves the handler
           for (const x of a) if (typeof x === "bigint") throw new RuntimeErr(`argument of '${name}' = ${x} is beyond the exact integers`, undefined, { code: "runtime.beyond_exact" });
-          return choose(name, a, sends.length);
+          return choose(name, a as Value[], sends.length);
         },
         send: (p, m, a, key) => { sends.push(key === undefined ? { port: p, msg: m, args: a } : { port: p, msg: m, args: a, key }); },
         fresh: (type) => {
