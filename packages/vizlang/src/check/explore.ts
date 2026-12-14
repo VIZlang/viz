@@ -110,6 +110,14 @@ export interface CheckOptions {
   /** for tests of collections (F3): explore every order of every `for`, also of a body that commutes (keyed search
    *  only) */
   everyOrder?: boolean;
+  /** PO16: the search without time on this many worker threads besides the caller's (docs/design/item11-parallel.md).
+   *  Off by default; it needs `sources`, and is off with time, with a host's own component and with the tests' hooks
+   *  of the encoding. The result is the serial one, byte for byte. The caller's thread waits for the workers
+   *  synchronously (Atomics.wait), so its event loop does not run until the check returns. */
+  workers?: number;
+  /** with `workers`: the texts the service and the component were built from (each worker builds the program again);
+   *  `check` fills them itself */
+  sources?: { service: string; component: string };
 }
 
 type Kind = Extract<CheckResult, { result: "violation" }>["kind"];

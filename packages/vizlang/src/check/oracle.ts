@@ -23,7 +23,9 @@ export function check(serviceSrc: string, componentSrc: string, opts: CheckOptio
     const spec = parse(serviceSrc, "service");
     const comp = parse(componentSrc, "component");
     const model = buildModel(spec, comp);
-    const r = explore(model.service, new DslComponent(model.component!, model.service), opts);
+    // the parallel search's workers build the program again from its texts
+    const o = opts.workers !== undefined && !opts.sources ? { ...opts, sources: { service: serviceSrc, component: componentSrc } } : opts;
+    const r = explore(model.service, new DslComponent(model.component!, model.service), o);
     // PO9, Q2: the most external calls one run of each handler can make (an additive key, only when some handler
     // calls an external predicate)
     const bound = externalCallBound(model.component!);

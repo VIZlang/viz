@@ -169,6 +169,8 @@ without asking the acquirer.
 - **Running code:** `viz run`, a TypeScript generator and a thin runtime with an HTTP adapter, kept in agreement by
   a conformance suite.
 - **Wide integer ranges:** `viz check --engine bdd`, which keeps integers as sets instead of listing them.
+- **Parallel search:** `viz check --workers N` spreads the search without time over N threads, with the same output,
+  byte for byte.
 
 The [language reference](docs/spec.md) defines each of them, and [docs/limitations.md](docs/limitations.md) lists
 what 0.1 does not cover.

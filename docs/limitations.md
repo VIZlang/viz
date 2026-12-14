@@ -70,6 +70,13 @@ suggests. The language reference is [spec.md](spec.md).
   state takes about 55 to 105 bytes, plus about 60 bytes for each distinct integer value when a wide
   range is sent in full. Variables that the requirements do not need add states. There is no
   time limit.
+- **Parallel search (`--workers N`).** It covers the search without time only: a program with time, a program of
+  the 0.x forms and `--engine bdd` are checked serially whatever N. A library caller's own component object (not one
+  built by `check`) and the tests' hooks of the encoding keep the search serial too. Each worker holds a copy of the
+  tables of the store and its own heap: about 40 to 70 MiB more per worker on the programs measured, so 8 workers
+  can take several times the memory of the serial search. The call blocks its thread until the check ends (as the
+  serial search does); there is no asynchronous entry point yet. If a worker stops, or makes no progress for two
+  minutes, the search goes on serially from where it was, with the same result.
 - **Very deep nesting.** The parser is recursive: an expression nested tens of thousands of levels deep (for
   example 100,000 parentheses) exhausts its stack. `viz check` then reports an internal error (exit code 4),
   not a verdict.
