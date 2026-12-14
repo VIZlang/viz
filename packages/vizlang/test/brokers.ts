@@ -301,6 +301,30 @@ console.log("[the runtime's outgoing ids after a restart]");
   line(!!before && !!after && before !== after, `the first outgoing id of a runtime and of the same runtime restarted differ: ${before}, ${after}`);
 }
 
+console.log("[-0 in a message the runtime receives: 0 in every event, the dead letter's too]");
+{
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "viz-zero-"));
+  const s = `type MsgKey = opaque
+contract Deliver {
+  key m: MsgKey
+  message Job(b: int[-1..1])
+  message Ack
+  message Nack
+  queue 1
+  protocol { initial Ready  Ready ? Job -> Working  Working ! Ack -> Done  Working ! Nack -> Ready }
+}
+service Worker {
+  provides jobs: Deliver max 1
+  faults { dead_letter 1 on jobs }
+}
+`;
+  const g = await loadGenerated(load(s, `component W for Worker { on jobs[m]?Job(b) { send jobs[m]!Nack } }`), dir, "zero");
+  const rt = new Runtime(g, {});
+  const d = rt.receive("e", "jobs", "Job", [-0], { key: "#k" });
+  const vals = d.events.flatMap((e) => (e.msg === "Job" || e.msg === "DeadLetter" ? [`${e.msg}:${Object.is(e.values[0], -0) ? "-0" : String(e.values[0])}`] : []));
+  line(vals.includes("DeadLetter:0") && vals.every((x) => !x.endsWith(":-0")), `-0 in a received Job: its events and the dead letter have 0 (${vals.join(" ")})`);
+}
+
 console.log("[durable (F10): the profile, as warnings]");
 {
   const dsvc = (extra: string, faults: string) => `${STD}

@@ -45,6 +45,32 @@ breaking changes.
   first. Results, state counts and the order of the search are unchanged. A search of more than about 4 GiB of
   state records now stops with an internal error.
 
+- A step copies only what it writes into (structural sharing, item 11): the state object, the queues, the
+  conversations and the other containers the semantics changes in place are new, and the messages, the records of
+  `dedup` and, with the interpreter's own component, the variables are shared with the step's input (nothing writes
+  into them; a timer of a map entry now clears its deadline in a copy of the variables). The copy of the whole state
+  was about 16% of the search. `test/share.ts` runs the corpus with the shared parts frozen
+  (`VIZ_SELFCHECK_SHARE=1`, which any test run can set) and checks that every step leaves its input unchanged; results
+  are byte-identical. On the built checker, 905,237 states take 35.1 s instead of 42.0 s.
+
+- `serveHttp` (the runtime's HTTP adapter), three changes to a refused step (500, a violation):
+  - the sender of the message gets the violation's `kind`, `property` and `code` only. Its message and values, which
+    can come from the component's state, go to the runtime's `onViolation` only;
+  - the `Message-Id` of a message whose step is refused or throws is no longer kept: nothing was committed, so a
+    retry with the same id is delivered again instead of being discarded as a copy (and a sender that keeps
+    failing reaches `onLost`). A `dedup` port forgets that id the same way. A step that throws after it committed
+    (a host's `schedule` or `output` callback) keeps the id. On a `provides` port, a request with an
+    `Idempotency-Key` is answered as before: the 500 of a refused step is kept under that key and replayed, so a
+    retry with the same key does not run the step again;
+  - a step of a timer or timeout the adapter fires that is refused goes to `onError` (a new `RefusedStep`, with the
+    violation) or standard error when the runtime has no `onViolation`; before, nobody heard of it. The message of a
+    `RefusedStep` has the violation's kind, property and code only, so the adapter's own line on standard error
+    has no value of the state (what an `onError` throws or rejects with is written as it is);
+  - an `onError` that throws while the adapter reports a timer's error, breaches or refused step is no longer called
+    again from the timer's error path, where a second throw escaped the timer: the adapter writes both errors to
+    standard error and goes on. The same for an `onError` that returns a promise that rejects (no unhandled
+    rejection), and for a thrown value whose description itself throws.
+
 - The explicit search passes the action to each step as it is when no `for each` or order choice is made yet,
   instead of a copy of it, and one options object to every step without time or timelines. The copy of an action
   (of many shapes) was most of the time of a step's expansion. `Semantics.step` only reads the action and the options;
