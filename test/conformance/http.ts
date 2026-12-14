@@ -6,7 +6,7 @@ import http from "node:http";
 import { RService, Value } from "../../packages/vizlang/src/lang/typecheck.js";
 import { Generated, Outbound } from "../../packages/vizlang/src/runtime/index.js";
 import { serveHttp } from "../../packages/vizlang/src/runtime/http.js";
-import { MODEL_OPTIONS, Transport, VirtualTime, dateBase, eventName, observed, scriptedExternals } from "./harness.js";
+import { MODEL_OPTIONS, Transport, VirtualTime, dateBase, eventName, observed, scriptedExternals, watchSends } from "./harness.js";
 
 /** One runtime and one peer server for a pair; `session(entity)` gives the transport of one trace, on its own entity. */
 export async function overHttp(generated: Generated, service: RService): Promise<{ session(entity: string): Transport; close(): Promise<void> }> {
@@ -30,10 +30,13 @@ export async function overHttp(generated: Generated, service: RService): Promise
   const peerUrl = `http://127.0.0.1:${(peer.address() as { port: number }).port}`;
 
   // ---- the runtime behind its adapter
-  const ext = scriptedExternals(service);
+  // G6: the runtime runs in this process, so the host sees each call, and the watched handlers its position among
+  // the sends
+  const w = watchSends(generated);
+  const ext = scriptedExternals(service, w.sends);
   // timers fire inside the runtime's process: the harness drives its clock and fires them there
   const vt = new VirtualTime();
-  const rt = await serveHttp(generated, { externals: ext.externals, ...MODEL_OPTIONS, ...vt.options, counters: vt.counters(generated) }, {
+  const rt = await serveHttp(w.generated, { externals: ext.externals, ...MODEL_OPTIONS, ...vt.options, counters: vt.counters(generated) }, {
     peers: Object.fromEntries(service.ports.map((p) => [p.name, peerUrl])),
     attempts: 1,
   });
@@ -48,6 +51,7 @@ export async function overHttp(generated: Generated, service: RService): Promise
   vt.line.clear();
   // F7: each trace has its own memo of the pure externals
   ext.reset();
+  ext.calls.splice(0);
   const local = (externals: boolean[], f: () => import("../../packages/vizlang/src/runtime/index.js").Delivery) => {
     ext.answers.splice(0, ext.answers.length, ...externals);
     const d = f();
@@ -86,6 +90,7 @@ export async function overHttp(generated: Generated, service: RService): Promise
       await rt.settled(id);
     },
     async snapshot() { return rt.runtime.snapshot(entity); },
+    async calls() { return ext.calls.splice(0); },
     async drain() {
       // every message of the last delivery must reach the peer server; they come in the runtime's order
       const deadline = Date.now() + 10_000;

@@ -147,7 +147,10 @@ breaking changes.
     the calls, the memo of a pure external and the state by the interpreter, and turned into 0 on the generated
     path; the step function now makes it 0 before the handler sees it (`test/share.ts`).
   - The conformance suite compares more: a `runtime_error` by its message, `where`, code and values (over HTTP, its
-    code), and variables strictly, so that `-0` is not taken for 0.
+    code), and variables strictly, so that `-0` is not taken for 0; and each call of an external predicate by its
+    name, its arguments (strictly) and its position among the step's sends, in process and over HTTP, not only the
+    number of calls (a call answered from a pure external's memo, and the repeat of `checkPure`, are matched as
+    such; `po17-g6-call-after-send`).
 
 - Three places where `viz gen`'s code and `viz check`/`viz run` disagreed (PO17), each now a conformance case:
   - an ordered variable assigned none: the runtime refused it; it is valid, as for opaque values and dates
