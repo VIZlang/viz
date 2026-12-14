@@ -13,6 +13,10 @@ viz check service.viz component.viz
 The service file declares the types, contracts and the service. The component file may only declare `type`
 and `component`; the service's types are available in it.
 
+A name is a letter or `_` followed by letters, digits and `_`. A component variable, an enum value and a field of a
+map entry may not be named `__proto__` (`type.reserved_name`, `type.reserved_field_name`): in the checker and the
+generated code each is a key of a plain object, where that name sets the object's prototype instead of a value.
+
 ## Types (only three forms of data)
 
 ```
