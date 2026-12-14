@@ -1056,7 +1056,21 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
 ```
 
 - **Routing.** One instance per entity identifier, created on its first message; one message at a time
-  per instance. The entity is the runtime's routing key; there are no ids in the model.
+  per instance. The entity is the runtime's routing key; there are no ids in the model. A call that runs a step
+  or changes an instance's state (`receive`, `fire`, `timeout`, `tick`, `settle`), made by a host callback while
+  another call on the same entity is going on, is refused: it throws a `RuntimeError` of code
+  `runtime.reentrant_delivery` (`values`: `entity`, `entry`) before it reads or records anything, so the
+  instance, the ids it has seen and its timers are unchanged; had it committed, the going-on step would then have
+  committed a state computed before it, and erased it. The window: from the start of the call until the
+  instance's state is final (the step committed and its timers were passed to `schedule` and `unschedule`, or it
+  was refused, or the call threw), every such call is refused, from an external's adapter, `fresh`, `clock`,
+  `counters`, `schedule`, `unschedule` or `onViolation` for a late response; while a committed step hands its
+  messages to `output`, `receive`, `fire` and `timeout` are still refused (their messages would reach the
+  transport before the rest of the step's, out of the queue's order), and `settle` and `tick` are taken. After
+  that, `onViolation` for a refused step and `onBreach` may deliver to the entity. A host that wants to deliver to
+  the same entity defers it until the call returns (a queue, or `queueMicrotask`). An adapter that lets the error
+  out refuses its own step with that code, as any adapter's error does. A call on another entity is taken at any
+  time.
 - **The protocol gate.** A message the component's protocol does not allow in its state is rejected
   (rule 4): the handler does not run, and the sender gets an explicit error.
 - **Copies.** On a `requires` port, a message whose id the instance has already received is a network
@@ -1126,8 +1140,8 @@ The HTTP adapter (`vizlang/runtime/http`, `serveHttp`) carries every message, in
   and port is not delivered again; the first response is replayed, with `Idempotent-Replayed: true`. On a
   `requires` port, `Message-Id`: a message with an id already received is a copy, and is discarded. The id of a
   message whose step is refused (500) or throws before it commits is not kept, so a retry with the same id is
-  delivered again, also when an adapter delivered other messages to the entity during the step and they committed
-  (the id keeps its number, so no new id takes it); a step that throws after it committed (a host's `schedule` or `output` callback) keeps it. The
+  delivered again (a delivery to the same entity during the step is refused, see "Routing", so the id is still
+  the last one recorded, and is forgotten); a step that throws after it committed (a host's `schedule` or `output` callback) keeps it. The
   `Idempotency-Key` of a `provides` port is not affected: the 500 of a refused step is its first response, and a
   retry with the same key gets it replayed.
 - On a keyed port, `Conversation-Key`: the conversation's key (required). On a `requires` port with
@@ -1136,7 +1150,11 @@ The HTTP adapter (`vizlang/runtime/http`, `serveHttp`) carries every message, in
   (`rejected`, with the protocol `state`), 429 (`refused`: an opening beyond the port's `max`), 500
   (`violation`: the step was refused; the sender gets the violation's `kind`, `property` and `code`, and its
   message and values, which can come from the component's state, go to `onViolation` only), 400 (a message the port does not have, a missing or extra field, a
-  value outside its type, a keyed port without `Conversation-Key`), 404 and 405.
+  value outside its type, a keyed port without `Conversation-Key`), 404 and 405. A request the runtime refuses
+  because a step of its entity is going on (`runtime.reentrant_delivery`) gets the 500 of a step that threw
+  (`"outcome": "error"`): nothing changed and its `Message-Id` and `Idempotency-Key` are not recorded, so the
+  sender's retry is delivered. (Requests never nest: a step runs synchronously, and the server takes the next
+  request after it; the refusal comes from a host callback that calls the runtime itself.)
 - Outgoing: each message the component sends is POSTed to the peer of its port with `Message-Id` and
   `Idempotency-Key` set to its id, and `Conversation-Key` on a keyed port. A 2xx or 4xx answer settles it; a network error, a timeout or a 5xx is
   retried (3 tries by default), and then the message is lost: settled, and passed to `onLost`.

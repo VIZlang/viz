@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { Runtime, Scheduled, StepError } from "../src/runtime/index.js";
+import { Runtime, RuntimeError, Scheduled, StepError, describeThrown as describe } from "../src/runtime/index.js";
 import { RefusedStep, serveHttp } from "../src/runtime/http.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
 
@@ -28,6 +28,8 @@ const harness = (g: Awaited<ReturnType<typeof gen>>, extra: Record<string, unkno
 };
 const count = (h: { calls: { breach: string[] }[] }) => h.calls.reduce((n, c) => n + c.breach.length, 0);
 const thrown = (f: () => unknown): unknown => { try { f(); } catch (e) { return e; } return undefined; };
+/** the code an entry throws ("taken" when it does not throw) */
+const codeOf = (f: () => unknown): string => { try { f(); return "taken"; } catch (e) { return e instanceof RuntimeError ? String(e.code) : describe(e); } };
 
 // ---- programs
 const timed = `
@@ -511,8 +513,9 @@ component C for S {
     `a delivery from onViolation during a refused step: a new id after it is received, the callback's id is replayed (${a.outcome}, ${inner}, ${c.outcome} ${JSON.stringify(c.violation)}, ${b.outcome})`);
 }
 {
-  // a delivery nested in a step (from an adapter's answer) that commits with the step's own id and number, then the
-  // outer step throws: the id is kept, since a committed record holds its number, and a new id gets a number of its own
+  // (changed with runtime.reentrant_delivery: the nested delivery used to commit) an adapter's answer delivers to the
+  // entity whose step runs, with the step's own id, and then throws: the delivery is refused and changes nothing, the
+  // step throws the adapter's error, and its id is forgotten, so the same id again is the message, received
   const svc = `
 contract P { message Put(x: int[0..9])  message Ok  queue 3  protocol { initial I  I ? Put -> W  W ! Ok -> I } }
 service S { provides cli: P dedup  external ok(x: int[0..9]): bool }
@@ -526,18 +529,19 @@ component C for S {
   const g = await gen(svc, comp, "nestedCommit");
   let nested: string | undefined;
   const rt: Runtime = new Runtime(g, { externals: { ok: (x: unknown) => {
-    if (x === 1 && nested === undefined) { nested = rt.receive("e", "cli", "Put", [0], { id: "a" }).outcome; throw new Error("adapter down"); }
+    if (x === 1 && nested === undefined) { nested = codeOf(() => rt.receive("e", "cli", "Put", [0], { id: "a" })); throw new Error("adapter down"); }
     return true;
   } } });
-  let threw = false;
-  try { rt.receive("e", "cli", "Put", [1], { id: "a" }); } catch { threw = true; }
+  const e = thrown(() => rt.receive("e", "cli", "Put", [1], { id: "a" }));
+  const again = rt.receive("e", "cli", "Put", [1], { id: "a" });
   const b = rt.receive("e", "cli", "Put", [0], { id: "b" });
-  line(threw && nested === "received" && b.outcome === "received", `a nested delivery that commits the step's id, then the step throws: a new id is received, not replayed (${threw}, ${nested}, ${b.outcome})`);
+  line(e instanceof Error && e.message === "adapter down" && nested === "runtime.reentrant_delivery" && again.outcome === "received" && rt.snapshot("e").variables.n === 0 && b.outcome === "received",
+    `a nested delivery with the step's own id is refused, then the step throws: the id is forgotten, received again; a new id is received (${describe(e)}, ${nested}, ${again.outcome}, ${b.outcome})`);
 }
 {
-  // a step is refused after an adapter's answer, during which the adapter delivered another message (another id) to
-  // the same entity, which committed: that commit does not hold the refused step's id, so a retry with the id is the
-  // message again (the handler runs), not a copy discarded as if it had been handled
+  // (changed with runtime.reentrant_delivery) a step is refused after an adapter's answer, during which the adapter
+  // tried to deliver another message (another id) to the same entity: that delivery is refused and records nothing,
+  // so its id is new later; the refused step's id is forgotten, and a retry with it is the message again
   const svc = `
 contract Back { message Res(x: int[0..9])  queue 3  protocol { initial I  I ! Res -> I } }
 service S { requires be: Back  external ok(x: int[0..9]): bool }
@@ -550,24 +554,24 @@ component C for S {
 }
 `;
   const g = await gen(svc, comp, "refusedAfterNested");
-  // ok(1) answers true once (n = 10: refused), and delivers Res(0) with id "y" first; then false (n = 1: committed)
+  // ok(1) answers true once (n = 10: refused), and tries to deliver Res(0) with id "y" first; then false (n = 1)
   const t = { calls: 0, nested: undefined as string | undefined, rt: null as unknown as Runtime };
   t.rt = new Runtime(g, { externals: { ok: (x: unknown) => {
     if (x !== 1) return false;
-    if (t.calls++ === 0) { t.nested = t.rt.receive("e", "be", "Res", [0], { id: "y" }).outcome; return true; }
+    if (t.calls++ === 0) { t.nested = codeOf(() => t.rt.receive("e", "be", "Res", [0], { id: "y" })); return true; }
     return false;
   } } });
   const a = t.rt.receive("e", "be", "Res", [1], { id: "x" });
   const retry = t.rt.receive("e", "be", "Res", [1], { id: "x" });
   const copy = t.rt.receive("e", "be", "Res", [1], { id: "x" });
   const y = t.rt.receive("e", "be", "Res", [0], { id: "y" });
-  line(a.outcome === "violation" && t.nested === "received" && retry.outcome === "received" && t.rt.snapshot("e").variables.n === 1 && copy.outcome === "discarded" && y.outcome === "discarded",
-    `a step refused after a nested delivery of another id committed: a retry of its id is received, then a copy is discarded; the nested id stays a copy (${a.outcome}, ${t.nested}, ${retry.outcome}, ${copy.outcome}, ${y.outcome})`);
-  // over HTTP: the retry runs the handler (received), not a 200 for a discarded copy
+  line(a.outcome === "violation" && t.nested === "runtime.reentrant_delivery" && retry.outcome === "received" && copy.outcome === "discarded" && y.outcome === "received" && t.rt.snapshot("e").variables.n === 0,
+    `a step refused after its adapter's delivery to the same entity was refused: a retry of its id is received, then a copy is discarded; the refused nested id is new (${a.outcome}, ${t.nested}, ${retry.outcome}, ${copy.outcome}, ${y.outcome})`);
+  // over HTTP: the retry runs the handler (received), not a 200 for a discarded copy; the nested id is received later
   const h = { calls: 0, nested: undefined as string | undefined };
   const srv: Awaited<ReturnType<typeof serveHttp>> = await serveHttp(g, { externals: { ok: (x: unknown) => {
     if (x !== 1) return false;
-    if (h.calls++ === 0) { h.nested = srv.runtime.receive("e", "be", "Res", [0], { id: "y" }).outcome; return true; }
+    if (h.calls++ === 0) { h.nested = codeOf(() => srv.runtime.receive("e", "be", "Res", [0], { id: "y" })); return true; }
     return false;
   } } }, { peers: {}, onLost: () => {} });
   const post = async (x: number, id: string) => {
@@ -577,13 +581,15 @@ component C for S {
   const r1 = await post(1, "x");
   const r2 = await post(1, "x");
   const r3 = await post(1, "x");
-  line(r1.status === 500 && h.nested === "received" && r2.status === 200 && r2.outcome === "received" && r3.status === 200 && r3.outcome === "discarded",
-    `serveHttp: the same Message-Id after a refused step whose adapter delivered another id: received, then a copy (${r1.status} ${r1.outcome}, ${h.nested}, ${r2.status} ${r2.outcome}, ${r3.outcome})`);
+  const r4 = await post(0, "y");
+  line(r1.status === 500 && h.nested === "runtime.reentrant_delivery" && r2.status === 200 && r2.outcome === "received" && r3.status === 200 && r3.outcome === "discarded" && r4.status === 200 && r4.outcome === "received",
+    `serveHttp: the same Message-Id after a refused step whose adapter's delivery was refused: received, then a copy; the nested id is new (${r1.status} ${r1.outcome}, ${h.nested}, ${r2.status} ${r2.outcome}, ${r3.outcome}, ${r4.outcome})`);
   await srv.close();
 }
 {
-  // the same on a dedup port, where the number of an id is in the message and in its record: the nested id keeps its
-  // number and its record, the refused id gets its own number back on its retry, and a new id a number of its own
+  // (changed with runtime.reentrant_delivery) the same on a dedup port, where the number of an id is in the message
+  // and in its record: the refused nested delivery takes no number, the refused step's id gets its number back on its
+  // retry, and each later id a number of its own
   const svc = `
 contract P { message Put(x: int[0..9])  message Ok(x: int[0..9])  queue 3  protocol { initial I  I ? Put -> W  W ! Ok -> I } }
 service S { provides cli: P dedup  external ok(x: int[0..9]): bool }
@@ -599,7 +605,7 @@ component C for S {
   let calls = 0, nested: string | undefined;
   const rt: Runtime = new Runtime(g, { externals: { ok: (x: unknown) => {
     if (x !== 1) return false;
-    if (calls++ === 0) { nested = rt.receive("e", "cli", "Put", [2], { id: "y" }).outcome; return true; }
+    if (calls++ === 0) { nested = codeOf(() => rt.receive("e", "cli", "Put", [2], { id: "y" })); return true; }
     return false;
   } } });
   const ok = (d: { sent: { values: unknown[] }[] }) => d.sent.map((o) => o.values[0]).join();
@@ -609,13 +615,14 @@ component C for S {
   const y = rt.receive("e", "cli", "Put", [2], { id: "y" });
   const x2 = rt.receive("e", "cli", "Put", [1], { id: "x" });
   const z2 = rt.receive("e", "cli", "Put", [3], { id: "z" });
-  line(a.outcome === "violation" && nested === "received" && retry.outcome === "received" && ok(retry) === "1" && z.outcome === "received" && ok(z) === "3"
-    && y.outcome === "replayed" && ok(y) === "2" && x2.outcome === "replayed" && ok(x2) === "1" && z2.outcome === "replayed" && ok(z2) === "3",
-    `dedup: a step refused after a nested delivery of another id committed: its retry is received, a new id too, and each copy replays its own replies (${a.outcome}, ${nested}, ${retry.outcome} ${ok(retry)}, ${z.outcome} ${ok(z)}, ${y.outcome} ${ok(y)}, ${x2.outcome} ${ok(x2)}, ${z2.outcome} ${ok(z2)})`);
+  const y2 = rt.receive("e", "cli", "Put", [2], { id: "y" });
+  line(a.outcome === "violation" && nested === "runtime.reentrant_delivery" && retry.outcome === "received" && ok(retry) === "1" && z.outcome === "received" && ok(z) === "3"
+    && y.outcome === "received" && ok(y) === "2" && x2.outcome === "replayed" && ok(x2) === "1" && z2.outcome === "replayed" && ok(z2) === "3" && y2.outcome === "replayed" && ok(y2) === "2",
+    `dedup: a step refused after its adapter's delivery was refused: its retry is received, new ids too, and each copy replays its own replies (${a.outcome}, ${nested}, ${retry.outcome} ${ok(retry)}, ${z.outcome} ${ok(z)}, ${y.outcome} ${ok(y)}, ${x2.outcome} ${ok(x2)}, ${z2.outcome} ${ok(z2)}, ${y2.outcome} ${ok(y2)})`);
 }
 {
-  // a nested delivery with the step's own id commits (on a dedup port: with its number), then the step is refused:
-  // the id belongs to committed work and is kept, so a retry replays the nested delivery's replies
+  // (changed with runtime.reentrant_delivery) a nested delivery with the step's own id is refused, then the step is
+  // refused: no committed work holds the id, so it is forgotten, and a retry is the message again (received)
   const svc = `
 contract P { message Put(x: int[0..9])  message Ok(x: int[0..9])  queue 3  protocol { initial I  I ? Put -> W  W ! Ok -> I } }
 service S { provides cli: P dedup  external ok(x: int[0..9]): bool }
@@ -630,15 +637,173 @@ component C for S {
   const g = await gen(svc, comp, "refusedNestedSameId");
   let nested: string | undefined;
   const rt: Runtime = new Runtime(g, { externals: { ok: (x: unknown) => {
-    if (x === 1 && nested === undefined) { nested = rt.receive("e", "cli", "Put", [2], { id: "x" }).outcome; return true; }
+    if (x === 1 && nested === undefined) { nested = codeOf(() => rt.receive("e", "cli", "Put", [2], { id: "x" })); return true; }
     return false;
   } } });
   const ok = (d: { sent: { values: unknown[] }[] }) => d.sent.map((o) => o.values[0]).join();
   const a = rt.receive("e", "cli", "Put", [1], { id: "x" });
   const b = rt.receive("e", "cli", "Put", [3], { id: "b" });
   const retry = rt.receive("e", "cli", "Put", [1], { id: "x" });
-  line(a.outcome === "violation" && nested === "received" && retry.outcome === "replayed" && ok(retry) === "2" && b.outcome === "received" && ok(b) === "3",
-    `dedup: a nested delivery with the step's own id commits, then the step is refused: the id is kept, a new id is received, a retry replays (${a.outcome}, ${nested}, ${b.outcome} ${ok(b)}, ${retry.outcome} ${ok(retry)})`);
+  const copy = rt.receive("e", "cli", "Put", [1], { id: "x" });
+  line(a.outcome === "violation" && nested === "runtime.reentrant_delivery" && b.outcome === "received" && ok(b) === "3" && retry.outcome === "received" && ok(retry) === "1" && copy.outcome === "replayed" && ok(copy) === "1",
+    `dedup: a nested delivery with the step's own id is refused, then the step is refused: a new id is received, a retry is received, then replayed (${a.outcome}, ${nested}, ${b.outcome} ${ok(b)}, ${retry.outcome} ${ok(retry)}, ${copy.outcome})`);
+}
+
+console.log("[one message at a time per instance: a re-entrant entry is refused, runtime.reentrant_delivery]");
+{
+  const svc = `
+contract Front { message Go(x: int[0..9])  message Open  protocol { initial I  I ? Go -> I  I ? Open -> I } }
+contract Back { message Res(x: int[0..9])  queue 3  protocol { initial I  I ! Res -> I } }
+contract Bank {
+  key exchange
+  message Debit
+  message Ok
+  message Unknown
+  protocol { initial Idle  Idle ? Debit -> Wait  Wait ! Ok -> End  Wait after 5s ! Unknown -> End }
+}
+service S { provides cli: Front  requires be: Back  requires bank: Bank  external ok(x: int[0..9]): bool  time { timer lag 10ms } }
+`;
+  const comp = `
+component C for S {
+  var n: int[0..9]
+  timer T
+  on cli?Go(x) { if ok(x) { n = x }  start T after 100ms }
+  on cli?Open { send bank!Debit }
+  on be?Res(x) { if ok(x) { n = x } }
+  on T { n = 7 }
+  on bank?Ok { }
+  on bank?Unknown { n = 8 }
+}
+`;
+  const g = await gen(svc, comp, "reentry");
+  const entryOf = (f: () => unknown): string => {
+    try { f(); return "taken"; } catch (e) { return e instanceof RuntimeError ? `${e.code} ${JSON.stringify(e.coded?.values)}` : describe(e); }
+  };
+  {
+    // from an adapter: receive, fire, timeout, tick and settle on the entity whose step runs are each refused, and
+    // change nothing; the step then commits as if they had not been tried; each is taken after the call returns
+    const t = { now: 0, due: [] as Scheduled[], nest: null as null | (() => void) };
+    const rt: Runtime = new Runtime(g, { clock: () => t.now, schedule: (s) => { t.due.push(s); }, externals: { ok: () => { const f = t.nest; t.nest = null; f?.(); return true; } } });
+    const debit = rt.receive("e", "cli", "Open", []).sent[0].id;
+    rt.receive("e", "cli", "Go", [2]);
+    const T = t.due.find((x) => "timer" in x)!;
+    const U = t.due.find((x) => "port" in x) as Extract<Scheduled, { port: string }>;
+    t.now = 5000;
+    const before = JSON.stringify(rt.snapshot("e"));
+    const tried: string[] = [];
+    let during = "";
+    t.nest = () => {
+      tried.push(entryOf(() => rt.receive("e", "be", "Res", [5], { id: "y" })));
+      tried.push(entryOf(() => rt.fire("e", "T", T.generation)));
+      tried.push(entryOf(() => rt.timeout("e", U.port, U.msg, U.generation, U.key)));
+      tried.push(entryOf(() => rt.tick("e")));
+      tried.push(entryOf(() => rt.settle("e", "bank", debit)));
+      during = JSON.stringify(rt.snapshot("e"));
+    };
+    const d = rt.receive("e", "be", "Res", [1], { id: "x" });
+    const want = ["receive", "fire", "timeout", "tick", "settle"].map((x) => `runtime.reentrant_delivery {"entity":"e","entry":"${x}"}`);
+    line(JSON.stringify(tried) === JSON.stringify(want), `from an adapter, each entry on the same entity is refused with its code (${tried.join(" | ")})`);
+    line(during === before && d.outcome === "received" && rt.snapshot("e").variables.n === 1 && rt.snapshot("e").in_flight.bank.length === 1,
+      `the refused entries change nothing, and the step then commits normally (${d.outcome}, n = ${rt.snapshot("e").variables.n})`);
+    const y = rt.receive("e", "be", "Res", [5], { id: "y" });
+    const n1 = rt.snapshot("e").variables.n;
+    rt.settle("e", "bank", debit);
+    const settled = rt.snapshot("e").in_flight.bank.length;
+    const f = rt.fire("e", "T", T.generation);
+    const n2 = rt.snapshot("e").variables.n;
+    const to = rt.timeout("e", U.port, U.msg, U.generation, U.key);
+    const n3 = rt.snapshot("e").variables.n;
+    const x = rt.receive("e", "be", "Res", [1], { id: "x" });
+    line(y.outcome === "received" && n1 === 5 && settled === 0 && f.outcome === "received" && n2 === 7 && to.outcome === "received" && n3 === 8 && x.outcome === "discarded",
+      `after the call returns: the refused id is new (received), settle, fire and timeout are taken; the step's id is a copy (${y.outcome} ${n1}, ${settled}, ${f.outcome} ${n2}, ${to.outcome} ${n3}, ${x.outcome})`);
+  }
+  {
+    // from an adapter, to another entity: taken, and both steps commit
+    let inner = "";
+    const rt: Runtime = new Runtime(g, { clock: () => 0, externals: { ok: (x: unknown) => { if (x === 1) inner = rt.receive("f", "be", "Res", [4], { id: "y" }).outcome; return true; } } });
+    const d = rt.receive("e", "be", "Res", [1], { id: "x" });
+    line(inner === "received" && d.outcome === "received" && rt.snapshot("e").variables.n === 1 && rt.snapshot("f").variables.n === 4,
+      `from an adapter, a delivery to another entity is taken, and both steps commit (${inner}, ${d.outcome})`);
+  }
+  {
+    // from the host's source of `new` values, to another entity: taken, and the step goes on with its own values
+    // (before, it took the other step's list of values made, and gave a value that step had already used)
+    const svc = `
+type Id = opaque
+contract Front { message Go  message Got(a: Id, b: Id)  queue 3  protocol { initial I  I ? Go -> W  W ! Got -> I } }
+service S { provides cli: Front }
+`;
+    const g = await gen(svc, `component C for S {\n  on cli?Go { send cli!Got(new, new) }\n}\n`, "freshOther");
+    let count = 0, inner = "";
+    const rt: Runtime = new Runtime(g, { fresh: () => {
+      const mine = ++count;
+      if (mine === 1) inner = rt.receive("f", "cli", "Go", []).outcome;
+      return `#v${mine}`;
+    } });
+    const d = rt.receive("e", "cli", "Go", []);
+    const vals = [...d.sent[0].values, ...(inner === "received" ? ["#v2", "#v3"] : [])];
+    line(inner === "received" && d.outcome === "received" && new Set(vals).size === 4,
+      `from the source of new values, a delivery to another entity is taken, and no value is given twice (${inner}, ${d.outcome}, ${vals.join(" ")})`);
+  }
+  {
+    // the callbacks after the step: schedule is inside the window (the timers are part of the state); output refuses
+    // a delivery (its messages would reach the transport before the rest of the step's) and takes settle and tick
+    const log: string[] = [];
+    let armed = 0;
+    const rt: Runtime = new Runtime(g, {
+      clock: () => 0, externals: { ok: () => true },
+      schedule: (s) => { if ("timer" in s && armed++ === 0) log.push(`schedule receive: ${entryOf(() => rt.receive("e", "cli", "Go", [3]))}`); },
+      output: (o) => {
+        log.push(`output receive: ${entryOf(() => rt.receive("e", "cli", "Go", [4]))}`);
+        log.push(`output settle: ${entryOf(() => rt.settle(o.entity, o.port, o.id))}`);
+        log.push(`output tick: ${entryOf(() => rt.tick("e"))}`);
+      },
+    });
+    const go = rt.receive("e", "cli", "Go", [2]);
+    const open = rt.receive("e", "cli", "Open", []);
+    const s = rt.snapshot("e");
+    line(go.outcome === "received" && open.outcome === "received" && s.variables.n === 2 && s.in_flight.bank.length === 0 && JSON.stringify(log) === JSON.stringify([
+      'schedule receive: runtime.reentrant_delivery {"entity":"e","entry":"receive"}',
+      'output receive: runtime.reentrant_delivery {"entity":"e","entry":"receive"}',
+      "output settle: taken",
+      "output tick: taken",
+    ]), `schedule refuses a delivery to the same entity; output refuses one, and takes settle and tick (${log.join(" | ")})`);
+  }
+  {
+    // serveHttp: an adapter's delivery to the entity whose request runs is refused, the request is answered as if it
+    // had not been tried, and the nested Message-Id is not consumed: a later request with it is received
+    const h = { nest: true, code: "" };
+    const srv: Awaited<ReturnType<typeof serveHttp>> = await serveHttp(g, { clock: () => 0, externals: { ok: () => {
+      if (h.nest) { h.nest = false; h.code = entryOf(() => srv.runtime.receive("e", "be", "Res", [5], { id: "y" })); }
+      return true;
+    } } }, { peers: {}, onLost: () => {} });
+    const post = async (path: string, body: unknown, headers: Record<string, string>) => {
+      const res = await fetch(`${srv.url}/v0/e/${path}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+      return { status: res.status, body: await res.json() as { outcome?: string; error?: string } };
+    };
+    const r1 = await post("be/Res", { x: 1 }, { "message-id": "x" });
+    const n1 = srv.runtime.snapshot("e").variables.n;
+    const r2 = await post("be/Res", { x: 5 }, { "message-id": "y" });
+    const r3 = await post("be/Res", { x: 5 }, { "message-id": "y" });
+    line(h.code === 'runtime.reentrant_delivery {"entity":"e","entry":"receive"}' && r1.status === 200 && r1.body.outcome === "received" && n1 === 1
+      && r2.status === 200 && r2.body.outcome === "received" && r3.body.outcome === "discarded" && srv.runtime.snapshot("e").variables.n === 5,
+      `serveHttp: an adapter's delivery to the same entity is refused; the request commits; the nested Message-Id is received later (${h.code}, ${r1.status} ${r1.body.outcome}, ${r2.status} ${r2.body.outcome}, ${r3.body.outcome})`);
+    // a request to an entity whose step is going on (simulated: requests never nest in one event loop, since a step
+    // runs synchronously) gets the 500 of an error, which a sender retries; its Message-Id and Idempotency-Key are
+    // not recorded, so the retry after the step is delivered
+    const holds = (srv.runtime as unknown as { holds?: Map<string, { p: string | null }> }).holds ?? new Map();
+    holds.set("e", { p: "step" });
+    const b1 = await post("be/Res", { x: 2 }, { "message-id": "z" });
+    const c1 = await post("cli/Go", { x: 3 }, { "idempotency-key": "k" });
+    const mid = srv.runtime.snapshot("e").variables.n;
+    holds.delete("e");
+    const b2 = await post("be/Res", { x: 2 }, { "message-id": "z" });
+    const c2 = await post("cli/Go", { x: 3 }, { "idempotency-key": "k" });
+    line(b1.status === 500 && b1.body.outcome === "error" && /one message at a time per instance/.test(b1.body.error ?? "") && c1.status === 500 && mid === 5
+      && b2.status === 200 && b2.body.outcome === "received" && c2.status === 200 && c2.body.outcome === "received" && srv.runtime.snapshot("e").variables.n === 3,
+      `serveHttp: a request while a step of its entity runs gets 500, changes nothing, and its retry is delivered (${b1.status} ${b1.body.error}, ${c1.status}, ${b2.status} ${b2.body.outcome}, ${c2.status} ${c2.body.outcome})`);
+    await srv.close();
+  }
 }
 {
   // a timer the adapter fires, whose step is refused (k + 1 out of range): without onViolation, to onError as a

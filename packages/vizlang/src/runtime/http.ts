@@ -20,7 +20,11 @@
 // error and was refused, nothing changed (the id of the message is not recorded either: a retry is delivered again).
 // The sender gets the violation's `kind`, `property` and `code` only: its message and values, which can come from
 // the component's state, go to the runtime's `onViolation`; 400 for a message the port does not have, a value outside its type or a
-// keyed port without Conversation-Key; 404 and 405 for other paths and methods.
+// keyed port without Conversation-Key; 404 and 405 for other paths and methods; 500 {"outcome": "error", "error"} for
+// a step that threw, and for a delivery the runtime refused because a step of the same entity was going on (a host
+// callback that delivered to it, `runtime.reentrant_delivery`): nothing changed and its Message-Id is not recorded,
+// so a sender's retry (a 5xx is retried) is delivered once the step is done. Requests themselves never nest: a
+// step runs synchronously, and the server takes the next request after it.
 //
 // Outgoing. Each message the component sends is POSTed to the peer of its port, `peers[port]`, with Message-Id and
 // Idempotency-Key set to the message's id, so that the peer can drop the copies that retries make, and

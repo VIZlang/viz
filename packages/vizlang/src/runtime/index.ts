@@ -3,6 +3,8 @@
 // For each message it applies the rules of docs/spec.md "Semantics" with the step function (src/run/step.ts), so
 // the runtime does what the checker explored:
 //   - routing: an instance per entity identifier, created on its first message; one message at a time per instance.
+//     A host callback that, while a step of an instance runs, delivers to that same instance (an external's adapter
+//     calling `receive`, say) is refused with `runtime.reentrant_delivery`, and nothing changes (see `exclusive`);
 //     For a `per k: K` component the entity is the instance key. On a keyed port, each message names its
 //     conversation's key, and the runtime keeps a conversation per key: its own protocol state and queue. A
 //     conversation closes once the component's side is in a final state with nothing in flight, and is forgotten;
@@ -341,19 +343,21 @@ export class StepError extends Error {
 /** The records of a plain `dedup` port that the runtime keeps: the last ones. */
 const DEDUP_KEEP = 64;
 
+/** The entries of the runtime that run a step or change an instance's state. */
+type Entry = "receive" | "fire" | "timeout" | "tick" | "settle";
+/** An entry going on for an instance (see `Runtime.exclusive`). `p`: "step" while the instance's state is not final
+ *  (the step runs, commits and schedules its timers); "out" while a committed step hands its messages to `output`;
+ *  null once the entry is done with the instance (it reports a refusal to `onViolation`, or its breaches to
+ *  `onBreach`). */
+interface Hold { p: "step" | "out" | null }
+
 interface Instance {
   state: State;
   /** the ids of the messages in flight from the component, per port and conversation (see `qkey`), in queue order */
   inflight: Map<string, string[]>;
-  /** per port, the ids received (requires ports, to tell copies; `dedup` ports, to tell copies and number them) */
+  /** per port, the ids received (requires ports, to tell copies; `dedup` ports, to tell copies and number them), each
+   *  with its number: the ids are numbered 1, 2, … in the order they were first received */
   seen: Map<string, number>[];
-  /** per port, the ids in `seen` that no committed step holds: recorded by an attempt that was refused or threw
-   *  before it committed, when they could not be forgotten (see `receiveIn`). Each keeps its number; its next
-   *  arrival is delivered as the message, not as a copy */
-  unowned: Set<string>[];
-  /** per port, the ids of the attempts going on that recorded them; `held`: a delivery nested in the attempt, with
-   *  the same id, committed with its number (a `dedup` port) */
-  open: Map<string, { held: boolean }>[];
   /** per port, the exchange id of the open conversation of a requires port with `key exchange` */
   exch: (string | null)[];
   /** with time: the generation of each timer, and of each timeout (by "port|key|msg") */
@@ -383,6 +387,8 @@ export class Runtime {
   private made: Value[] = [];
   /** the state the current step starts from */
   private current: State | null = null;
+  /** the entry going on for each entity, if any (see `exclusive`) */
+  private holds = new Map<string, Hold>();
 
   constructor(readonly generated: Generated, readonly opts: RuntimeOptions = {}) {
     const per = generated.component.per;
@@ -399,7 +405,12 @@ export class Runtime {
       entryTimers: entryTimersOf(generated.component.variables),
       ...(generated.component.clocks?.length ? { clocks: generated.component.clocks, epoch: true } : {}),
       ...(generated.component.lines?.length ? { lines: generated.component.lines } : {}),
-      ...(gen ? { fresh: (type: string, n: number) => (this.made[n] ??= gen(type)) } : {}),
+      // the host's source of values may deliver to another entity, whose step sets `made` and `current` for itself:
+      // this step's are restored after it, as after an adapter's answer (`apply`)
+      ...(gen ? { fresh: (type: string, n: number) => {
+        const made = this.made, current = this.current;
+        try { return (made[n] ??= gen(type)); } finally { this.made = made; this.current = current; }
+      } } : {}),
       keepRecords: true,
     });
     this.variables = generated.component.variables;
@@ -422,7 +433,7 @@ export class Runtime {
     if (!inst) {
       const s = this.sem.initial(this.sem.opts.per ? { key: (this.opts.instanceKey ?? Runtime.instanceKey)(entity) } : {});
       if (s.k !== "ok") throw new RuntimeErr(`error creating the initial state of '${entity}'`);
-      inst = { state: s.state, inflight: new Map(), seen: this.sem.ports.map(() => new Map()), unowned: this.sem.ports.map(() => new Set()), open: this.sem.ports.map(() => new Map()), exch: this.sem.ports.map(() => null), gen: new Map(), due: new Map(), late: new Set(), lagged: new Set() };
+      inst = { state: s.state, inflight: new Map(), seen: this.sem.ports.map(() => new Map()), exch: this.sem.ports.map(() => null), gen: new Map(), due: new Map(), late: new Set(), lagged: new Set() };
       if (this.sem.timed) inst.state.now = this.now();
       this.instances.set(entity, inst);
     }
@@ -476,9 +487,42 @@ export class Runtime {
    *  replies recorded for the first. `key`: the conversation's key on a keyed port; on a requires port with
    *  `key exchange`, the exchange id (a reply with another one than the open exchange's is stale). */
   receive(entity: string, port: string, msg: string, values: unknown[], opts: { id?: string; key?: string } = {}): Delivery {
-    return this.attempt(entity, (fresh) => this.receiveIn(entity, port, msg, values, opts, fresh));
+    return this.exclusive(entity, "receive", (hold) => this.attempt(entity, hold, (fresh) => this.receiveIn(entity, port, msg, values, opts, fresh, hold)));
   }
-  private receiveIn(entity: string, port: string, msg: string, values: unknown[], opts: { id?: string; key?: string }, fresh: string[]): Delivery {
+
+  /** Routing (docs/spec.md): one message at a time per instance. An entry that runs a step or changes the state of
+   *  `entity` (receive, fire, timeout, tick, settle) while another entry on that instance is going on would commit
+   *  between the snapshot the going-on step started from and its own commit, which would then erase it (a lost
+   *  update the model does not have). Such an entry, made by a host callback the runtime calls (an external's
+   *  adapter, `fresh`, `clock`, `counters`, `schedule`, `unschedule`, `output`, or `onViolation` for a late
+   *  response), is refused: it throws a RuntimeError of code `runtime.reentrant_delivery` before it reads or records
+   *  anything, so the instance, its ids and its timers are unchanged. The window:
+   *    - from the start of the entry until the instance's state is final (the step committed and its timers are
+   *      scheduled, or it was refused, or the entry threw): every entry on the instance is refused;
+   *    - while a committed step hands its messages to `output`: `receive`, `fire` and `timeout` are still refused,
+   *      since their messages would reach the transport before the rest of this step's, out of the queue's order;
+   *      `settle` and `tick` are taken (they send nothing, and the state is final);
+   *    - after: `onViolation` for a refused step (nothing changed, nothing sent) and `onBreach` are called once the
+   *      entry is done with the instance, and may deliver to it.
+   *  An entry on another entity is taken at any time: its instance is its own, and the step's context (`made`,
+   *  `current`, the semantics' own) is restored after each callback. A host defers a delivery to the same entity
+   *  until the call returns (a queue, or `queueMicrotask`). */
+  private exclusive<T>(entity: string, entry: Entry, run: (hold: Hold) => T): T {
+    const was = this.holds.get(entity);
+    if (was && (was.p === "step" || (was.p === "out" && entry !== "tick" && entry !== "settle"))) {
+      throw new RuntimeErr(`'${entry}' on entity '${entity}' while a step of that instance is ${was.p === "step" ? "running" : "handing its messages to output"}: one message at a time per instance; deliver after the call returns`,
+        undefined, { code: "runtime.reentrant_delivery", values: { entity, entry } });
+    }
+    const hold: Hold = { p: "step" };
+    this.holds.set(entity, hold);
+    try {
+      return run(hold);
+    } finally {
+      if (was) this.holds.set(entity, was); else this.holds.delete(entity);
+    }
+  }
+
+  private receiveIn(entity: string, port: string, msg: string, values: unknown[], opts: { id?: string; key?: string }, fresh: string[], hold: Hold): Delivery {
     const i = this.port(port);
     const p = this.sem.ports[i];
     const kind = this.sem.kind[i];
@@ -503,6 +547,7 @@ export class Runtime {
     if (this.sem.timed) this.observeRange(inst, out, fresh);
     if (out) {
       const d: Delivery = { outcome: "violation", events: [{ port, dir: "?", msg, values: values as Value[], ...(kind === "keyed" ? { key: key! } : {}) }], sent: [], violation: out };
+      hold.p = null;
       this.opts.onViolation?.(entity, out, d);
       return d;
     }
@@ -529,46 +574,25 @@ export class Runtime {
     }
     // -0 is 0 in the message, as in every message a step makes (`zeroed`): the message is shared by later states
     const m: Msg = { m: msg, a: fields.map((f, k) => (f.type.k === "time" || f.type.k === "timeline" ? null : vals[k] === 0 ? 0 : vals[k])) };
-    // the id this attempt records, if any, and its number: a step refused (a violation) or that throws before it
-    // commits leaves nothing, so its id is released again (`forget`), and a retry of the message is delivered as
-    // the message, not discarded as a copy. An id new to the port gets the next number (`seen.size + 1`, never
-    // reused while an id holds it); an unowned id (released, see below) is delivered as new with the number it has.
-    let recorded: string | undefined, num = 0;
-    // `own`: this attempt's entry in `open`; `copyOf`: on a copy, the entry of the attempt going on with its id
-    let own: { held: boolean } | undefined, copyOf: { held: boolean } | undefined;
+    // the id this attempt records, if any: a step refused (a violation) or that throws before it commits leaves
+    // nothing, so its id is forgotten again (`forget`), and a retry of the message is delivered as the message, not
+    // discarded as a copy. An id new to the port gets the next number (`seen.size + 1`). No other entry on this
+    // instance runs between the record and `forget` (`exclusive`), so the id is still the last one numbered when it is
+    // forgotten, and its number, which no committed state holds (only a delivery with the id puts it in a message,
+    // and a requires port puts none), goes to the next new id. `apply` calls `forget` before it tells
+    // `onViolation` of a refusal, so a delivery the callback makes finds the id forgotten.
+    let recorded: string | undefined;
     if (opts.id !== undefined && (!p.provided || p.dedup)) {
       const seen = inst.seen[i];
-      if (!seen.has(opts.id)) { num = seen.size + 1; seen.set(opts.id, num); recorded = opts.id; }
-      else if (inst.unowned[i].delete(opts.id)) { num = seen.get(opts.id)!; recorded = opts.id; }
-      else { m.d = 1; copyOf = inst.open[i].get(opts.id); }
-      if (recorded !== undefined) { own = { held: false }; inst.open[i].set(recorded, own); }
+      if (!seen.has(opts.id)) { seen.set(opts.id, seen.size + 1); recorded = opts.id; }
+      else m.d = 1;
       if (p.dedup) m.id = seen.get(opts.id)!;
     }
-    // Releases the id, once, unless committed work holds it: a delivery nested in this attempt (from an adapter's
-    // answer, or from a callback) with the same id that committed on a `dedup` port, whose message and record hold
-    // its number (`held`). Then a retry is a copy, and is replayed from that record. Otherwise no committed state
-    // holds the id or its number: only a delivery with the id puts its number in a message, and a requires port
-    // puts none. The id is forgotten when it is still the last one numbered, so the next new id takes its number
-    // again; else (a nested delivery, say, numbered a newer id) it stays in `seen` with its number, marked unowned,
-    // so that no new id is ever given a number a committed record may hold, and its next arrival is delivered as
-    // the message. A commit nested in the attempt with another id does not hold this one. `apply` calls it before
-    // it tells `onViolation` of a refusal, so a delivery the callback makes finds the id released.
     const forget = () => {
-      if (recorded === undefined) return;
-      const seen = inst.seen[i];
-      if (inst.open[i].get(recorded) === own) inst.open[i].delete(recorded);
-      if (!own!.held) {
-        if (seen.get(recorded) === num && seen.size === num) seen.delete(recorded);
-        else inst.unowned[i].add(recorded);
-      }
+      if (recorded !== undefined) inst.seen[i].delete(recorded);
       recorded = undefined;
     };
     const att = { committed: false, refused: forget };
-    const done = () => {
-      // a copy of an attempt going on that committed holds the id with its number on a `dedup` port
-      if (copyOf && att.committed && p.dedup) copyOf.held = true;
-      if (att.committed && recorded !== undefined && inst.open[i].get(recorded) === own) inst.open[i].delete(recorded);
-    };
     // the message arrives: in its conversation's queue, which it opens if there is none
     const s: State = JSON.parse(JSON.stringify(inst.state));
     if (kind === "plain") s.ci[i].push(m);
@@ -579,17 +603,13 @@ export class Runtime {
     }
     const before = kind === "plain" ? s.mv[i] : s.cv![i][this.sem.convIndex(s, i, key)].mv;
     const act: Action = { type: "deliver", port, ...(kind === "keyed" ? { key } : {}), ...times, ...lines };
-    let d: Delivery;
     try {
-      d = this.apply(entity, inst, s, act, now, { port, msg, values: vals, key: kind === "keyed" ? key : undefined }, before, fresh, att);
+      return this.apply(entity, inst, s, act, now, { port, msg, values: vals, key: kind === "keyed" ? key : undefined }, before, fresh, hold, att);
     } catch (e) {
       // a throw after the step committed (a host's schedule or output callback) keeps the id: the state holds the step
-      done();
       if (!att.committed) forget();
       throw e;
     }
-    done();
-    return d;
   }
 
   /** F5b: why a step at `now` is refused, when it is outside the ranges of the date clocks; else null. */
@@ -601,19 +621,22 @@ export class Runtime {
 
   /** PO11: one attempt of an entry point. Its monitors record each breach in `fresh` (and in the instance's ledger)
    *  the moment they observe it; every exit reports the list once: in the result and to `onBreach` after a return,
-   *  or to `onBreach` and in a `StepError` after a throw. */
-  private attempt<T extends { breach?: string[] }>(entity: string, run: (fresh: string[]) => T): T {
+   *  or to `onBreach` and in a `StepError` after a throw. `onBreach` is called once the entry is done with the
+   *  instance (`hold`), so it may deliver to it. */
+  private attempt<T extends { breach?: string[] }>(entity: string, hold: Hold, run: (fresh: string[]) => T): T {
     const fresh: string[] = [];
     let r: T;
     try {
       r = run(fresh);
     } catch (e) {
+      hold.p = null;
       if (!fresh.length) throw e;
       const list = [...fresh];
       const err = new StepError(list, e);
       try { this.opts.onBreach?.(entity, list); } catch (h) { err.hookFailed = true; err.hookError = h; }
       throw err;
     }
+    hold.p = null;
     if (fresh.length) {
       r.breach = [...fresh];
       this.opts.onBreach?.(entity, r.breach, "outcome" in r ? (r as unknown as Delivery) : undefined);
@@ -716,7 +739,7 @@ export class Runtime {
    *  violation of the property) and the deadlines passed beyond their lag. Outside the ranges of its date clocks
    *  (F5b) the state is kept: `breach` says outside_date_range, and no response is reported late. */
   tick(entity: string): { late: string[]; breach: string[] } {
-    const r = this.attempt<{ late: string[]; breach?: string[] }>(entity, (fresh) => this.tickIn(entity, fresh));
+    const r = this.exclusive(entity, "tick", (hold) => this.attempt<{ late: string[]; breach?: string[] }>(entity, hold, (fresh) => this.tickIn(entity, fresh)));
     return { late: r.late, breach: r.breach ?? [] };
   }
   private tickIn(entity: string, fresh: string[]): { late: string[]; breach?: string[] } {
@@ -739,33 +762,33 @@ export class Runtime {
 
   /** Timer `timer` of `entity` fires (the host calls it once it is due); one of an older generation is discarded. */
   fire(entity: string, timer: string, generation: number, key?: Value): Delivery {
-    return this.attempt(entity, (fresh) => this.fireIn(entity, timer, generation, key, fresh));
+    return this.exclusive(entity, "fire", (hold) => this.attempt(entity, hold, (fresh) => this.fireIn(entity, timer, generation, key, fresh, hold)));
   }
-  private fireIn(entity: string, timer: string, generation: number, key: Value | undefined, fresh: string[]): Delivery {
+  private fireIn(entity: string, timer: string, generation: number, key: Value | undefined, fresh: string[], hold: Hold): Delivery {
     const inst = this.instance(entity);
     const entry = key !== undefined && timer.includes(".");
     if (inst.gen.get(entry ? `${timer}|${JSON.stringify(key)}` : timer) !== generation) return { outcome: "discarded", events: [], sent: [] };
     // F6b: a stale firing is no step: the counters are read only for a current one
     this.observeLines(inst, this.readLines(), fresh);
     const s: State = JSON.parse(JSON.stringify(inst.state));
-    return this.apply(entity, inst, s, { type: "timer", timer, ...(entry ? { key } : {}) }, this.now(), null, undefined, fresh);
+    return this.apply(entity, inst, s, { type: "timer", timer, ...(entry ? { key } : {}) }, this.now(), null, undefined, fresh, hold);
   }
 
   /** A contract timeout of `entity` fires: on `port` (conversation `key`, on a keyed port), it delivers `msg`. */
   timeout(entity: string, port: string, msg: string, generation: number, key?: Value): Delivery {
-    return this.attempt(entity, (fresh) => this.timeoutIn(entity, port, msg, generation, key, fresh));
+    return this.exclusive(entity, "timeout", (hold) => this.attempt(entity, hold, (fresh) => this.timeoutIn(entity, port, msg, generation, key, fresh, hold)));
   }
-  private timeoutIn(entity: string, port: string, msg: string, generation: number, key: Value | undefined, fresh: string[]): Delivery {
+  private timeoutIn(entity: string, port: string, msg: string, generation: number, key: Value | undefined, fresh: string[], hold: Hold): Delivery {
     const inst = this.instance(entity);
     const i = this.port(port);
     if (inst.gen.get(`${i}|${JSON.stringify(this.sem.kind[i] === "keyed" ? key : null)}|${msg}`) !== generation) return { outcome: "discarded", events: [], sent: [] };
     this.observeLines(inst, this.readLines(), fresh);
     const s: State = JSON.parse(JSON.stringify(inst.state));
-    return this.apply(entity, inst, s, { type: "timeout", port, msg, ...(this.sem.kind[i] === "keyed" ? { key } : {}) }, this.now(), null, undefined, fresh);
+    return this.apply(entity, inst, s, { type: "timeout", port, msg, ...(this.sem.kind[i] === "keyed" ? { key } : {}) }, this.now(), null, undefined, fresh, hold);
   }
 
   /** Runs one step on the instance: the message `m` (for its violation report) or a timer or timeout. */
-  private apply(entity: string, inst: Instance, s: State, act: Action, now: number, m: { port: string; msg: string; values: Value[]; key?: Value } | null, before: string | undefined, fresh: string[], att?: { committed: boolean; refused: () => void }): Delivery {
+  private apply(entity: string, inst: Instance, s: State, act: Action, now: number, m: { port: string; msg: string; values: Value[]; key?: Value } | null, before: string | undefined, fresh: string[], hold: Hold, att?: { committed: boolean; refused: () => void }): Delivery {
     const withBreach = (d0: Delivery): Delivery => {
       // the events' dates as the wire writes them (F5b)
       const d = { ...d0, events: d0.events.map((ev) => {
@@ -780,6 +803,7 @@ export class Runtime {
     if (v) {
       const d: Delivery = withBreach({ outcome: "violation", events: m ? [{ port: m.port, dir: "?", msg: m.msg, values: m.values, ...(m.key !== undefined ? { key: m.key } : {}) }] : [], sent: [], violation: v });
       att?.refused();
+      hold.p = null;
       this.opts.onViolation?.(entity, v, d);
       return d;
     }
@@ -794,7 +818,8 @@ export class Runtime {
       if (head) win = this.sem.outOfWindow(s, i, head);
     }
     // an adapter may deliver to another entity while this step runs (PO9: calls are answered inside the step): that
-    // step has its own fresh values and state, and this step's are restored after each answer
+    // step has its own fresh values and state, and this step's are restored after each answer. A delivery to this
+    // entity is refused (`exclusive`)
     const made: Value[] = [];
     this.made = made;
     this.current = s;
@@ -830,6 +855,7 @@ export class Runtime {
       const v: Violation = { kind: "runtime_error", message: e.cause.message, ...errorCode(codedOf(e.cause)) };
       const d: Delivery = withBreach({ outcome: "violation", events: m ? [{ port: m.port, dir: "?", msg: m.msg, values: m.values, ...(m.key !== undefined ? { key: m.key } : {}) }] : [], sent: [], violation: v });
       att?.refused();
+      hold.p = null;
       this.opts.onViolation?.(entity, v, d);
       return d;
     }
@@ -840,6 +866,7 @@ export class Runtime {
       const v: Violation = { kind: r.kind, ...(r.property !== undefined ? { property: r.property } : {}), ...(r.message !== undefined ? { message: r.message } : {}), ...(r.where !== undefined ? { where: r.where } : {}), ...errorCode(r) };
       const d: Delivery = withBreach({ outcome: "violation", events: r.events, sent: [], violation: v });
       att?.refused();
+      hold.p = null;
       this.opts.onViolation?.(entity, v, d);
       return d;
     }
@@ -875,6 +902,9 @@ export class Runtime {
     this.forgetLag(inst, act);
     this.prune(inst);
     this.reschedule(entity, inst, act);
+    // the state is final: from here on, only `settle` and `tick` are taken on this instance until the messages are
+    // handed to the transport, in order (`exclusive`)
+    hold.p = "out";
     const outcome = (r.outcome ?? "received") as Delivery["outcome"];
     const d: Delivery = withBreach({ outcome, events: r.events, sent });
     if (r.outcome === "rejected") {
@@ -882,6 +912,7 @@ export class Runtime {
       if (d.reason === "protocol") d.state = before;
     }
     for (const o of sent) this.opts.output?.(o);
+    hold.p = null;
     return d;
   }
 
@@ -949,6 +980,9 @@ export class Runtime {
 
   /** The transport is done with a sent message: the peer took it, or it was lost. It is no longer in flight. */
   settle(entity: string, port: string, id: string): void {
+    this.exclusive(entity, "settle", () => this.settleIn(entity, port, id));
+  }
+  private settleIn(entity: string, port: string, id: string): void {
     const inst = this.instances.get(entity);
     if (!inst) return;
     const j = this.port(port);

@@ -194,6 +194,16 @@
       "summary": "An integer assigned, stored or sent outside the range of its type."
     },
     {
+      "code": "runtime.reentrant_delivery",
+      "area": "runtime",
+      "rule": "spec.md#generating-code-and-running-it",
+      "summary": "A delivery (or another entry that runs a step or changes the state) to an instance while a step of that instance is going on, from a host callback; refused, nothing changes.",
+      "values": [
+        "entity",
+        "entry"
+      ]
+    },
+    {
       "code": "runtime.timeline_none",
       "area": "runtime",
       "rule": "spec.md#timelines-01",

@@ -128,6 +128,9 @@ suggests. The language reference is [spec.md](spec.md).
   - A generated module runs only in the runtime of the vizlang version that generated it (0.2, PO17): after an
     upgrade, every module must be generated again, even when its sources did not change; an older module is refused
     with `runtime.module_version`.
+  - One message at a time per instance is enforced, not queued: a host callback that delivers to the entity whose
+    step is going on (an external's adapter calling `receive`, say) gets `runtime.reentrant_delivery`, and the host
+    must deliver again after the call returns. The runtime has no inbox per instance in 0.x.
   - The generated code runs a `for` in the collection's order only. That order is one the checker explores, so every
     run of the code is a run of the model; but a trace of `viz run` that gives another `order` for a loop whose body
     does not commute cannot be reproduced by the runtime.
