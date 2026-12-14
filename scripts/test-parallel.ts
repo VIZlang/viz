@@ -45,6 +45,13 @@ const commandsOf = (script: string, cwd: string): Job[] => script.split("&&").ma
 
 const rootPkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")) as { scripts: Record<string, string> };
 const vizPkg = JSON.parse(fs.readFileSync(path.join(pkgDir, "package.json"), "utf8")) as { scripts: Record<string, string> };
+// npm runs a script's pre and post hooks around it; this runner launches the commands of the scripts directly, so a
+// hook on any script `npm run check` goes through would be skipped here: refuse to run rather than pass without it
+const hooked = [
+  ...["check", "build", "typecheck", "test", "test:examples", "test:replay", "test:conformance"].map((n) => ({ pkg: rootPkg, where: "package.json", n })),
+  ...["build", "test"].map((n) => ({ pkg: vizPkg, where: "packages/vizlang/package.json", n })),
+].flatMap(({ pkg, where, n }) => ["pre", "post"].filter((p) => Object.hasOwn(pkg.scripts, p + n)).map((p) => `${where}: ${p}${n}`));
+if (hooked.length) throw new Error(`test-parallel: npm hooks this runner does not run (${hooked.join(", ")}); run npm run check, or add their commands to the runner`);
 const tests: Job[] = [
   ...commandsOf(vizPkg.scripts.test, pkgDir),
   ...["test:examples", "test:replay", "test:conformance"].flatMap((s) => commandsOf(rootPkg.scripts[s], root)),
