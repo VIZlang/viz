@@ -33,6 +33,7 @@ npm run test:examples       # every example gives its expected verdict
 npm run test:replay         # viz run reproduces every counterexample, step for step
 npm run test:conformance    # the generated code in the runtime agrees with viz run (needs the build)
 npm run check               # all of the above, in order
+npm run check:parallel      # the same, on every core; the differential tests split by seed
 ```
 
 Run the CLI from the repository with `node packages/vizlang/dist/cli.js check <service.viz> <component.viz>`.

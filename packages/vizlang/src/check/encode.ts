@@ -1,9 +1,12 @@
-// Item 11, second part (docs/design/item11-encoding.md, option C): the store of the states of the search without
-// time. A state is kept as the byte code of its canonical form (the JSON value of its canonical key), in an arena;
-// a table of ids answers "seen before?" by comparing those bytes in full; `decode` rebuilds the JSON value.
+// Item 11, second part (docs/design/item11-encoding.md, option C, and docs/design/item11-sharing.md, option G): the
+// store of the states of the search without time. A state is kept as the byte code of its canonical form (the JSON
+// value of its canonical key), with its sub-records (the fields of the state and each conversation) stored
+// once each in exact tables and referenced by id; a table of ids answers "seen before?" by comparing the stored
+// bytes in full; `decode` rebuilds the JSON value.
 //
-// The code of a JSON value (section 3.1 of the note): one token per value, its first byte telling its kind and how
-// much follows, so that the code is prefix-free:
+// The code of a JSON value (section 3.1 of the encoding note, with the strings' one-byte range narrowed by the
+// sharing note): one token per value, its first byte telling its kind and how much follows, so that the code is
+// prefix-free:
 //   0, 1, 2      null, false, true
 //   3, varint    an integer of the 32-bit range outside 0..31 (zigzag)
 //   4, 8 bytes   any other finite number (IEEE 754, little endian)
@@ -13,26 +16,39 @@
 //   8 to 39      the integer 0 to 31
 //   40 to 63     an array of length 0 to 23, then its elements
 //   64 to 95     an object of shape 0 to 31, then its values
-//   96 to 255    the string of id 0 to 159
+//   96 to 223    the string of id 0 to 127
 // Strings and shapes (the keys of an object, in order) are interned: an id names one string or one shape, given in
 // the order they are first met and never changed. Each value has one form (the one-byte forms when they apply), so
-// a value has exactly one code, and equal codes are equal values (section 4.2).
+// a value has exactly one code, and equal codes are equal values (section 4.2 of the encoding note).
+//
+// The stored form (the sharing note, section 3). A state's record is the head of its object (its shape), then for each
+// of its keys, in the shape's order, the id (a varint) of that field's value in the sub-table of the key. A value is
+// stored in a sub-table in stored form: its code, except that the code of a value at an inner sharing place (a
+// conversation), when longer than 2 bytes, is replaced by a reference:
+//   224 to 255, varint   the value whose stored form is record `id` (the varint) of sub-table 0 to 31
+// No token of the code starts with 224 to 255, so a reference is a token of its own, and the stored form is
+// prefix-free too. A record that is not an object (a host's state: its key text, one string token) is its code.
 //
 // The writer (`json` and the token methods) writes into a reused buffer; the state's encoder, next to `canonical`
-// in keyed.ts, uses them. `json` writes any value of a state as JSON.stringify writes it and JSON.parse reads it
-// back: -0 as 0, a number that is not finite as null, an undefined element (or a function) as null; the caller
-// leaves out an undefined property.
+// in keyed.ts, uses them, with `mark` and `share` around each sharing place. `json` writes any value of a state as
+// JSON.stringify writes it and JSON.parse reads it back: -0 as 0, a number that is not finite as null, an undefined
+// element (or a function) as null; the caller leaves out an undefined property.
 
 import type { State } from "../run/step.js";
 
-/** For tests only. With `constantHash`, every record has the same hash, so that every look-up compares bytes with
- *  every stored record (section 5, "the table under collisions"); read when a store is made. `observe` receives each
- *  successor the search without time stores or finds again, with the collections and the width of the ordered values
- *  its encoder takes (test/encode.ts); read when a search starts. */
+/** For tests only. With `constantHash`, every record has the same hash, in every table, so that every look-up
+ *  compares bytes with every stored record of its table (section 5, "the table under collisions"); read when a store
+ *  is made. `observe` receives each successor the search without time stores or finds again, with the collections and
+ *  the width of the ordered values its encoder takes (test/encode.ts); read when a search starts. */
 export const encodingHooks: { constantHash: boolean; observe?: (s: State, colls: ReadonlySet<string>, ow: number) => void } = { constantHash: false };
 
-/** Each chunk of the arena holds this many bytes (a record longer than that gets a chunk of its own). */
+/** The largest chunk of an arena: a table's chunks start at 4 KiB and double up to this (a record longer than a
+ *  chunk gets a chunk of its own). */
 const CHUNK = 1 << 20;
+/** The first token of a reference to sub-table 0; sub-tables 0 to 31 (the sharing note, 3.1). */
+export const REF = 224;
+/** The number of sub-tables. */
+export const SUBTABLES = 32;
 
 /** A node of the trie of shapes: the shape made of the keys on the path to it (`key`, after the keys of `up`), with
  *  its id once it is one. */
@@ -40,6 +56,124 @@ interface ShapeNode { id: number; next: Map<string, ShapeNode>; up: ShapeNode | 
 
 /** Whether JSON.stringify leaves out a property with this value (and writes null for it in an array). */
 export const omitted = (y: unknown): boolean => y === undefined || typeof y === "function" || typeof y === "symbol";
+
+/** An exact table of byte strings (the sharing note, 3.2): `intern` gives the id of a string, the same id as an
+ *  equal string stored before, found by comparing every byte, or else the next id. An id names one string for the
+ *  life of the table: no string is changed, moved or removed, and no id is reused. The bytes are kept in an arena of
+ *  chunks that never move; per id, its chunk, offset, length and hash; and a table of ids, open addressing with
+ *  linear probing, at most half full, doubled and rebuilt from the stored hashes. The hash only skips comparisons. */
+export class ExactTable {
+  private readonly chunks: Uint8Array[] = [];
+  private cur: Uint8Array = new Uint8Array(0);
+  private used = 0;
+  private cap = 64;
+  private chunkOf = new Uint32Array(this.cap);
+  private offOf = new Uint32Array(this.cap);
+  private lenOf = new Uint32Array(this.cap);
+  private hashOf = new Uint32Array(this.cap);
+  private table = new Int32Array(128);
+  /** the number of strings */
+  size = 0;
+  /** whether the last `intern` added a string */
+  added = false;
+
+  constructor(private readonly constHash: boolean) {}
+
+  private hash(b: Uint8Array, a: number, e: number): number {
+    if (this.constHash) return 7;
+    // FNV-1a, then a final mix: any function is exact
+    let h = 0x811c9dc5 | 0;
+    for (let i = a; i < e; i++) h = Math.imul(h ^ b[i], 0x01000193);
+    h ^= h >>> 15; h = Math.imul(h, 0x2c1b3c6d); h ^= h >>> 12;
+    return h >>> 0;
+  }
+  /** Whether string `id` equals b[a .. e), byte for byte. */
+  equals(id: number, b: Uint8Array, a: number, e: number): boolean {
+    const L = e - a;
+    if (this.lenOf[id] !== L) return false;
+    const c = this.chunks[this.chunkOf[id]], o = this.offOf[id];
+    for (let j = 0; j < L; j++) if (c[o + j] !== b[a + j]) return false;
+    return true;
+  }
+  /** The id of the string b[a .. e): the stored string with the same bytes, or a new one (then `added`). */
+  intern(b: Uint8Array, a: number, e: number): number {
+    const h = this.hash(b, a, e), L = e - a;
+    const t = this.table, mask = t.length - 1;
+    let i = h & mask;
+    for (;;) {
+      const x = t[i];
+      if (x === 0) break;
+      const id = x - 1;
+      if (this.hashOf[id] === h && this.equals(id, b, a, e)) { this.added = false; return id; }
+      i = (i + 1) & mask;
+    }
+    const id = this.size;
+    if (id === this.cap) this.grow();
+    // the first record opens a chunk even when it is empty, so every record names a chunk that exists
+    if (this.chunks.length === 0 || this.used + L > this.cur.length) {
+      this.cur = new Uint8Array(Math.max(Math.min(CHUNK, 4096 * 2 ** this.chunks.length), L));
+      this.chunks.push(this.cur);
+      this.used = 0;
+    }
+    this.cur.set(b.subarray(a, e), this.used);
+    this.chunkOf[id] = this.chunks.length - 1;
+    this.offOf[id] = this.used;
+    this.lenOf[id] = L;
+    this.hashOf[id] = h;
+    this.used += L;
+    this.size = id + 1;
+    t[i] = id + 1;
+    if (this.size * 2 > t.length) this.rebuild();
+    this.added = true;
+    return id;
+  }
+  private grow(): void {
+    this.cap *= 2;
+    const g = (a: Uint32Array) => { const x = new Uint32Array(this.cap); x.set(a); return x; };
+    this.chunkOf = g(this.chunkOf); this.offOf = g(this.offOf); this.lenOf = g(this.lenOf); this.hashOf = g(this.hashOf);
+  }
+  /** Doubles the table and puts every id back from its stored hash, in id order. */
+  private rebuild(): void {
+    const t = new Int32Array(this.table.length * 2), mask = t.length - 1;
+    for (let id = 0; id < this.size; id++) {
+      let i = this.hashOf[id] & mask;
+      while (t[i] !== 0) i = (i + 1) & mask;
+      t[i] = id + 1;
+    }
+    this.table = t;
+  }
+  /** The chunk holding string `id`; it starts at `start(id)` and has `length(id)` bytes. */
+  chunk(id: number): Uint8Array { return this.chunks[this.chunkOf[id]]; }
+  start(id: number): number { return this.offOf[id]; }
+  length(id: number): number { return this.lenOf[id]; }
+  /** Bytes held (chunks, per-id arrays, table), for measurements. */
+  bytes(): number {
+    let n = 0;
+    for (const c of this.chunks) n += c.length;
+    return n + this.cap * 16 + this.table.byteLength;
+  }
+}
+
+/** The kinds of token `head` reads. */
+const enum Tok { Null, False, True, Int, Num, Str, Arr, Obj, Ref }
+
+/** Whether two JSON values are the same value, strictly: the same kind, numbers by Object.is (-0 is not 0), arrays
+ *  of the same length with no hole and equal elements, objects with the same own keys in the same order and equal
+ *  values. For the self-check, which a comparison of texts would not make (JSON writes -0 as 0 and a hole as null). */
+export function sameJson(a: unknown, b: unknown): boolean {
+  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return Object.is(a, b);
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a)) {
+    const y = b as unknown[];
+    if (a.length !== y.length) return false;
+    for (let i = 0; i < a.length; i++) if (!(i in a) || !(i in y) || !sameJson(a[i], y[i])) return false;
+    return true;
+  }
+  const ka = Object.keys(a), kb = Object.keys(b);
+  if (ka.length !== kb.length) return false;
+  for (let i = 0; i < ka.length; i++) if (ka[i] !== kb[i] || !sameJson((a as Record<string, unknown>)[ka[i]], (b as Record<string, unknown>)[kb[i]])) return false;
+  return true;
+}
 
 export class StateStore {
   // the intern tables
@@ -54,27 +188,18 @@ export class StateStore {
   private p = 0;
   private readonly f64 = new DataView(new ArrayBuffer(8));
 
-  // the arena: records never cross a chunk, and never move
-  private readonly chunks: Uint8Array[] = [];
-  private cur: Uint8Array = new Uint8Array(0);
-  private used = 0;
-
+  private readonly constHash = encodingHooks.constantHash;
+  /** the states: their stored forms, by id */
+  private readonly states = new ExactTable(this.constHash);
+  /** the sub-tables, made when first used */
+  private readonly subs: ExactTable[] = [];
   // per state, by id
   private cap = 1024;
-  private chunkOf = new Uint32Array(this.cap);
-  private offOf = new Uint32Array(this.cap);
-  private lenOf = new Uint32Array(this.cap);
-  private hashOf = new Uint32Array(this.cap);
   private nOf = new Uint32Array(this.cap);
   private parentOf = new Int32Array(this.cap);
   private howOf = new Uint32Array(this.cap);
   /** the number of states */
   size = 0;
-
-  // the table of ids: open addressing, linear probing, at most half full; a slot holds id + 1, 0 when empty
-  private table = new Int32Array(2048);
-  private readonly constHash = encodingHooks.constantHash;
-
   /** whether the last `intern` added a state */
   added = false;
 
@@ -106,7 +231,7 @@ export class StateStore {
   str(s: string): void {
     let id = this.strIds.get(s);
     if (id === undefined) { id = this.strs.length; this.strs.push(s); this.strIds.set(s, id); }
-    if (id < 160) this.byte(96 + id);
+    if (id < 128) this.byte(96 + id);
     else { this.byte(5); this.varint(id); }
   }
   /** The head of an array of `n` elements; the caller writes them. */
@@ -176,78 +301,69 @@ export class StateStore {
     }
   }
 
+  // ---- sharing (the sharing note, 3.1)
+
+  /** The sub-table of each key of a state (its fields), given by the encoder: the key's place in its list. */
+  private readonly fieldTable = new Map<string, number>();
+  /** the id of each field of the state last decoded, or -1: the first candidate of `field` */
+  private readonly hint = new Int32Array(SUBTABLES).fill(-1);
+  /** The keys a state may have, in order; the field of key `keys[i]` is stored in sub-table `i`. */
+  fields(keys: readonly string[]): void {
+    if (keys.length > SUBTABLES) throw new Error(`internal error: ${keys.length} fields, more than the ${SUBTABLES} sub-tables a reference byte can name`);
+    keys.forEach((k, i) => this.fieldTable.set(k, i));
+  }
+  /** Where the value written next starts: give it to `share` or `field` once the value is written. */
+  mark(): number { return this.p; }
+  /** The value written since `mark` is the field of key `fields()[t]` of the state: it is stored once in sub-table
+   *  `t` and replaced here by its id, always (the record of a state is its head and the ids of its fields). */
+  field(t: number, a: number): void {
+    if (!(t >= 0 && t < SUBTABLES)) throw new Error(`internal error: sub-table ${t} is not one of the ${SUBTABLES}`);
+    let sub = this.subs[t];
+    if (!sub) sub = this.subs[t] = new ExactTable(this.constHash);
+    // most fields of a successor are those of the state expanded (the last one decoded): its field's id is tried
+    // first, by comparing every byte, before the table is looked up; either way the id is that of equal bytes
+    const h = this.hint[t];
+    const id = h >= 0 && sub.equals(h, this.buf, a, this.p) ? h : sub.intern(this.buf, a, this.p);
+    this.p = a;
+    this.varint(id);
+  }
+  /** The value written since `mark` (one complete value, in stored form) is a sub-record of sub-table `t`: if its
+   *  bytes are more than 2, they are stored once in that sub-table and replaced here by a reference to them. */
+  share(t: number, a: number): void {
+    // REF + t must stay one byte of the reference range: a larger t would wrap into another token
+    if (!(t >= 0 && t < SUBTABLES)) throw new Error(`internal error: sub-table ${t} is not one of the ${SUBTABLES}`);
+    if (this.p - a <= 2) return;
+    let sub = this.subs[t];
+    if (!sub) sub = this.subs[t] = new ExactTable(this.constHash);
+    const id = sub.intern(this.buf, a, this.p);
+    this.p = a;
+    this.byte(REF + t);
+    this.varint(id);
+  }
+
   /** The record written since `begin`, as a copy (for tests). */
   written(): Uint8Array { return this.buf.slice(0, this.p); }
 
-  // ---- the table
+  // ---- the table of states
 
-  private hash(): number {
-    if (this.constHash) return 7;
-    // FNV-1a, then a final mix: the hash only skips comparisons, any function is exact
-    let h = 0x811c9dc5 | 0;
-    const b = this.buf, p = this.p;
-    for (let i = 0; i < p; i++) h = Math.imul(h ^ b[i], 0x01000193);
-    h ^= h >>> 15; h = Math.imul(h, 0x2c1b3c6d); h ^= h >>> 12;
-    return h >>> 0;
-  }
   /** Whether the record written equals the stored record `id`, byte for byte. */
-  equals(id: number): boolean {
-    const L = this.p;
-    if (this.lenOf[id] !== L) return false;
-    const a = this.chunks[this.chunkOf[id]], o = this.offOf[id], b = this.buf;
-    for (let j = 0; j < L; j++) if (a[o + j] !== b[j]) return false;
-    return true;
-  }
+  equals(id: number): boolean { return this.states.equals(id, this.buf, 0, this.p); }
   /** The id of the record written: the stored state with the same bytes, or a new state (then `added`), whose count
    *  of opaque values is `n` and whose predecessor and successor number are `parent` and `how`. */
   intern(n: number, parent: number, how: number): number {
-    const h = this.hash(), L = this.p;
-    const t = this.table, mask = t.length - 1;
-    let i = h & mask;
-    for (;;) {
-      const e = t[i];
-      if (e === 0) break;
-      const id = e - 1;
-      if (this.hashOf[id] === h && this.equals(id)) { this.added = false; return id; }
-      i = (i + 1) & mask;
+    const id = this.states.intern(this.buf, 0, this.p);
+    this.added = this.states.added;
+    if (!this.added) return id;
+    if (id === this.cap) {
+      this.cap *= 2;
+      const g = <A extends Uint32Array | Int32Array>(a: A): A => { const x = new (a.constructor as new (n: number) => A)(this.cap); x.set(a); return x; };
+      this.nOf = g(this.nOf); this.parentOf = g(this.parentOf); this.howOf = g(this.howOf);
     }
-    const id = this.size;
-    if (id === this.cap) this.growStates();
-    if (this.used + L > this.cur.length) {
-      this.cur = new Uint8Array(Math.max(CHUNK, L));
-      this.chunks.push(this.cur);
-      this.used = 0;
-    }
-    this.cur.set(this.buf.subarray(0, L), this.used);
-    this.chunkOf[id] = this.chunks.length - 1;
-    this.offOf[id] = this.used;
-    this.lenOf[id] = L;
-    this.used += L;
-    this.hashOf[id] = h;
     this.nOf[id] = n;
     this.parentOf[id] = parent;
     this.howOf[id] = how;
     this.size = id + 1;
-    t[i] = id + 1;
-    if (this.size * 2 > t.length) this.growTable();
-    this.added = true;
     return id;
-  }
-  private growStates(): void {
-    this.cap *= 2;
-    const g = <A extends Uint32Array | Int32Array>(a: A): A => { const x = new (a.constructor as new (n: number) => A)(this.cap); x.set(a); return x; };
-    this.chunkOf = g(this.chunkOf); this.offOf = g(this.offOf); this.lenOf = g(this.lenOf); this.hashOf = g(this.hashOf);
-    this.nOf = g(this.nOf); this.parentOf = g(this.parentOf); this.howOf = g(this.howOf);
-  }
-  /** Doubles the table and puts every id back from its stored hash, in id order. */
-  private growTable(): void {
-    const t = new Int32Array(this.table.length * 2), mask = t.length - 1;
-    for (let id = 0; id < this.size; id++) {
-      let i = this.hashOf[id] & mask;
-      while (t[i] !== 0) i = (i + 1) & mask;
-      t[i] = id + 1;
-    }
-    this.table = t;
   }
 
   /** The count of opaque values of state `id` (#1 … #n). */
@@ -255,18 +371,95 @@ export class StateStore {
   parent(id: number): number { return this.parentOf[id]; }
   how(id: number): number { return this.howOf[id]; }
 
-  // ---- reading a record
+  // ---- reading: one reader of the tokens, for `decode` and `expand`
 
   private rb: Uint8Array = new Uint8Array(0);
   private rp = 0;
+  /** what `head` read: the kind of the token, and its value (an integer, a string id, an array's length, a shape id,
+   *  a sub-table), and for a reference its record id */
+  private hk: Tok = Tok.Null;
+  private hv = 0;
+  private hid = 0;
+  private rvarint(): number {
+    let n = 0, sh = 0, b: number;
+    do { b = this.rb[this.rp++]; n += (b & 127) * 2 ** sh; sh += 7; } while (b & 128);
+    return n;
+  }
+  /** Reads the head of the token at rb[rp] (its first byte and the varint or the 8 bytes that follow), not the
+   *  elements or values of an array or an object, which are the tokens after it. */
+  private head(): void {
+    const b = this.rb[this.rp++];
+    if (b >= REF) { this.hk = Tok.Ref; this.hv = b - REF; this.hid = this.rvarint(); return; }
+    if (b >= 96) { this.hk = Tok.Str; this.hv = b - 96; return; }
+    if (b >= 64) { this.hk = Tok.Obj; this.hv = b - 64; return; }
+    if (b >= 40) { this.hk = Tok.Arr; this.hv = b - 40; return; }
+    if (b >= 8) { this.hk = Tok.Int; this.hv = b - 8; return; }
+    switch (b) {
+      case 0: this.hk = Tok.Null; return;
+      case 1: this.hk = Tok.False; return;
+      case 2: this.hk = Tok.True; return;
+      case 3: { const z = this.rvarint(); this.hk = Tok.Int; this.hv = (z >>> 1) ^ -(z & 1); return; }
+      case 4: {
+        for (let i = 0; i < 8; i++) this.f64.setUint8(i, this.rb[this.rp++]);
+        this.hk = Tok.Num; this.hv = this.f64.getFloat64(0, true);
+        return;
+      }
+      case 5: this.hk = Tok.Str; this.hv = this.rvarint(); return;
+      case 6: this.hk = Tok.Arr; this.hv = this.rvarint(); return;
+      case 7: this.hk = Tok.Obj; this.hv = this.rvarint(); return;
+    }
+    throw new Error(`internal error: no token starts with byte ${b}`);
+  }
+  /** The sub-table of a reference, which must exist. */
+  private sub(t: number): ExactTable {
+    const s = this.subs[t];
+    if (!s) throw new Error(`internal error: a reference to the empty sub-table ${t}`);
+    return s;
+  }
 
   /** The JSON value of state `id`, as fresh plain objects and arrays. */
   decode(id: number): unknown {
-    this.rb = this.chunks[this.chunkOf[id]];
-    this.rp = this.offOf[id];
-    return this.read();
+    this.rb = this.states.chunk(id);
+    this.rp = this.states.start(id);
+    return this.readRecord();
   }
-  /** The JSON value of a code given as bytes (for tests: `written()`). */
+  /** The JSON value of a state's record given as bytes (for tests: `written()` after the encoder). */
+  decodeRecord(b: Uint8Array): unknown {
+    this.rb = b;
+    this.rp = 0;
+    const x = this.readRecord();
+    if (this.rp !== b.length) throw new Error("internal error: bytes left after a record");
+    return x;
+  }
+  /** A state's record at rb[rp]: an object's head then the ids of its fields, or else a code (a host's state). */
+  private readRecord(): unknown {
+    const at = this.rp;
+    this.head();
+    if (this.hk !== Tok.Obj) { this.rp = at; return this.read(); }
+    const o: Record<string, unknown> = {};
+    this.hint.fill(-1);
+    const keys = this.shapes[this.hv], ts = this.tablesOf(this.hv);
+    for (let j = 0; j < keys.length; j++) {
+      const k = keys[j], t = ts[j], s = this.sub(t), id = this.rvarint();
+      this.hint[t] = id;
+      const rb = this.rb, rp = this.rp;
+      this.rb = s.chunk(id); this.rp = s.start(id);
+      const y = this.read();
+      this.rb = rb; this.rp = rp;
+      if (k === "__proto__") Object.defineProperty(o, k, { value: y, writable: true, enumerable: true, configurable: true });
+      else o[k] = y;
+    }
+    return o;
+  }
+  /** The sub-table of each key of shape `sid`, in order. */
+  private readonly tablesByShape: number[][] = [];
+  private tablesOf(sid: number): number[] { return (this.tablesByShape[sid] ??= this.shapes[sid].map((k) => this.fieldOf(k))); }
+  private fieldOf(k: string): number {
+    const t = this.fieldTable.get(k);
+    if (t === undefined) throw new Error(`internal error: a state's key '${k}' has no sub-table`);
+    return t;
+  }
+  /** The JSON value of a code given as bytes (for tests: `written()` after `json`). */
   decodeBytes(b: Uint8Array): unknown {
     this.rb = b;
     this.rp = 0;
@@ -274,52 +467,88 @@ export class StateStore {
     if (this.rp !== b.length) throw new Error("internal error: bytes left after a value");
     return x;
   }
-  private rvarint(): number {
-    let n = 0, sh = 0, b: number;
-    do { b = this.rb[this.rp++]; n += (b & 127) * 2 ** sh; sh += 7; } while (b & 128);
-    return n;
-  }
   private read(): unknown {
-    const b = this.rb[this.rp++];
-    if (b >= 96) return this.strs[b - 96];
-    if (b >= 64) return this.readObj(this.shapes[b - 64]);
-    if (b >= 40) return this.readArr(b - 40);
-    if (b >= 8) return b - 8;
-    switch (b) {
-      case 0: return null;
-      case 1: return false;
-      case 2: return true;
-      case 3: { const z = this.rvarint(); return (z >>> 1) ^ -(z & 1); }
-      case 4: {
-        for (let i = 0; i < 8; i++) this.f64.setUint8(i, this.rb[this.rp++]);
-        return this.f64.getFloat64(0, true);
+    this.head();
+    switch (this.hk) {
+      case Tok.Null: return null;
+      case Tok.False: return false;
+      case Tok.True: return true;
+      case Tok.Int: case Tok.Num: return this.hv;
+      case Tok.Str: return this.strs[this.hv];
+      case Tok.Arr: {
+        const n = this.hv;
+        const x = new Array<unknown>(n);
+        for (let i = 0; i < n; i++) x[i] = this.read();
+        return x;
       }
-      case 5: return this.strs[this.rvarint()];
-      case 6: return this.readArr(this.rvarint());
-      case 7: return this.readObj(this.shapes[this.rvarint()]);
+      case Tok.Obj: {
+        const o: Record<string, unknown> = {};
+        for (const k of this.shapes[this.hv]) {
+          const y = this.read();
+          // an own '__proto__' is data, as JSON.parse makes it: an assignment would call the inherited setter
+          if (k === "__proto__") Object.defineProperty(o, k, { value: y, writable: true, enumerable: true, configurable: true });
+          else o[k] = y;
+        }
+        return o;
+      }
+      case Tok.Ref: {
+        // the value of the sub-record, read where it is stored, then back here
+        const s = this.sub(this.hv), id = this.hid;
+        const rb = this.rb, rp = this.rp;
+        this.rb = s.chunk(id); this.rp = s.start(id);
+        const x = this.read();
+        this.rb = rb; this.rp = rp;
+        return x;
+      }
     }
-    throw new Error(`internal error: no token starts with byte ${b}`);
-  }
-  private readArr(n: number): unknown[] {
-    const x = new Array<unknown>(n);
-    for (let i = 0; i < n; i++) x[i] = this.read();
-    return x;
-  }
-  private readObj(keys: string[]): Record<string, unknown> {
-    const o: Record<string, unknown> = {};
-    for (const k of keys) {
-      const y = this.read();
-      // an own '__proto__' is data, as JSON.parse makes it: an assignment would call the inherited setter
-      if (k === "__proto__") Object.defineProperty(o, k, { value: y, writable: true, enumerable: true, configurable: true });
-      else o[k] = y;
-    }
-    return o;
   }
 
-  /** Bytes held by the store (arena chunks, per-state arrays, table), for measurements. */
+  /** The code (without references) of state `id`: its stored form with each reference replaced by the code of its
+   *  sub-record (the sharing note, X of 4.2), for the self-check and the tests. */
+  expand(id: number): Uint8Array { return this.expandFrom(this.states.chunk(id), this.states.start(id), this.states.length(id)); }
+  /** The code of a state's record given as bytes (for tests: `written()` after the encoder). */
+  expandRecord(b: Uint8Array): Uint8Array { return this.expandFrom(b, 0, b.length); }
+  private expandFrom(b: Uint8Array, a: number, L: number): Uint8Array {
+    const out: number[] = [];
+    const walk = (b: Uint8Array, a: number, e: number) => {
+      this.rb = b; this.rp = a;
+      while (this.rp < e) {
+        const i = this.rp;
+        this.head();
+        if (this.hk !== Tok.Ref) { for (let j = i; j < this.rp; j++) out.push(b[j]); continue; }
+        // the tokens of a value follow one another (heads before their elements), so a reference is replaced in place
+        const s = this.sub(this.hv), id = this.hid, back = this.rp;
+        walk(s.chunk(id), s.start(id), s.start(id) + s.length(id));
+        this.rb = b; this.rp = back;
+      }
+    };
+    // a state's record: its head, then the code of each field from its sub-table
+    this.rb = b; this.rp = a;
+    this.head();
+    if (this.hk !== Tok.Obj) walk(b, a, a + L);
+    else {
+      for (let j = a; j < this.rp; j++) out.push(b[j]);
+      for (const k of this.shapes[this.hv]) {
+        const s = this.sub(this.fieldOf(k)), id = this.rvarint(), back = this.rp;
+        walk(s.chunk(id), s.start(id), s.start(id) + s.length(id));
+        this.rb = b; this.rp = back;
+      }
+      if (this.rp !== a + L) throw new Error("internal error: bytes left after a record");
+    }
+    return Uint8Array.from(out);
+  }
+
+  /** Bytes held by the store (the table of states with its arena, the per-state arrays, the sub-tables), for
+   *  measurements. */
   bytes(): number {
-    let n = 0;
-    for (const c of this.chunks) n += c.length;
-    return n + this.cap * 4 * 7 + this.table.byteLength;
+    let n = this.states.bytes() + this.cap * 12;
+    for (const s of this.subs) if (s) n += s.bytes();
+    return n;
+  }
+  /** For measurements: the number of states' stored bytes, and per sub-table its records and bytes held. */
+  stats(): { records: number; subs: { t: number; size: number; bytes: number }[] } {
+    let records = 0;
+    for (let id = 0; id < this.size; id++) records += this.states.length(id);
+    return { records, subs: this.subs.flatMap((s, t) => (s ? [{ t, size: s.size, bytes: s.bytes() }] : [])) };
   }
 }
