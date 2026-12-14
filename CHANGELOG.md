@@ -38,6 +38,10 @@ breaking changes.
 
 ### Changed
 
+- The explicit search passes the action to each step as it is when no `for each` or order choice is made yet,
+  instead of a copy of it, and one options object to every step without time or timelines. The copy of an action
+  (of many shapes) was most of the time of a step's expansion. `Semantics.step` only reads the action and the options;
+  results are byte-identical. On the built checker (with each part of a state stored once), 905,237 states take 43.3 s instead of 70.5 s.
 - `scripts/bench-scale.ts` and `scripts/bench-states.ts` measure the built checker (`packages/vizlang/dist`, as `viz`
   runs it) instead of the TypeScript sources through `tsx`, which ran about 1.6 times slower (tsx wraps every
   function to keep its name); they stop if the sources are newer than the build (run `npm run build` first). The
