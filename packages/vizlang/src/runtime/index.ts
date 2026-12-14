@@ -394,12 +394,15 @@ export class Runtime {
   constructor(readonly generated: Generated, readonly opts: RuntimeOptions = {}) {
     const per = generated.component.per;
     const f = opts.fresh;
-    const gen = f === "model" ? null
-      : typeof f === "object" ? () => {
-        const taken = new Set([...opaqueIn(this.current!), ...f.avoid().map(String), ...this.made.map(String)]);
+    // `made` and `current` are this step's, taken before any host code runs: `avoid` may deliver to another entity,
+    // whose step sets the runtime's own for itself while it runs
+    const gen: ((type: string, made: Value[], current: State) => string) | null = f === "model" ? null
+      : typeof f === "object" ? (_type, made, current) => {
+        const taken = new Set([...opaqueIn(current), ...made.map(String)]);
+        for (const v of f.avoid()) taken.add(String(v));
         for (let k = 1; ; k++) if (!taken.has(`#${k}`)) return `#${k}`;
       }
-      : f ?? (() => `#${crypto.randomUUID()}`);
+      : typeof f === "function" ? (type) => f(type) : () => `#${crypto.randomUUID()}`;
     this.sem = new Semantics(serviceFromData(generated.service), componentImpl(generated), {
       ...(per ? { per: per.type } : {}),
       timers: generated.component.timers ?? [],
@@ -410,7 +413,7 @@ export class Runtime {
       // this step's are restored after it, as after an adapter's answer (`apply`)
       ...(gen ? { fresh: (type: string, n: number) => {
         const made = this.made, current = this.current;
-        try { return (made[n] ??= gen(type)); } finally { this.made = made; this.current = current; }
+        try { return (made[n] ??= gen(type, made, current!)); } finally { this.made = made; this.current = current; }
       } } : {}),
       keepRecords: true,
     });

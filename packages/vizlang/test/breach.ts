@@ -746,6 +746,26 @@ service S { provides cli: Front }
       `from the source of new values, a delivery to another entity is taken, and no value is given twice (${inner}, ${d.outcome}, ${vals.join(" ")})`);
   }
   {
+    // the same with the model's rule (`fresh: { avoid }`), whose `avoid` delivers to another entity a message that
+    // makes no value: the values this step made are still its own when it picks the next (before, they were read after
+    // `avoid`, from the other step's empty list, and the second `new` gave the first one's value again)
+    const svc = `
+type Id = opaque
+contract Front { message Go  message Ping  message Got(a: Id, b: Id)  queue 3  protocol { initial I  I ? Go -> W  W ! Got -> I  I ? Ping -> I } }
+service S { provides cli: Front }
+`;
+    const g = await gen(svc, `component C for S {\n  on cli?Go { send cli!Got(new, new) }\n  on cli?Ping { }\n}\n`, "freshAvoid");
+    let inner = "", calls = 0;
+    const rt: Runtime = new Runtime(g, { fresh: { avoid: () => {
+      if (++calls <= 2) inner += `${rt.receive(`f${calls}`, "cli", "Ping", []).outcome} `;
+      return [];
+    } } });
+    const d = rt.receive("e", "cli", "Go", []);
+    const [a, b] = d.sent[0]?.values ?? [];
+    line(d.outcome === "received" && a !== undefined && a !== b,
+      `the model's rule of new values, whose avoid delivers to another entity: the step's two values differ (${inner.trim()}; ${a}, ${b})`);
+  }
+  {
     // the callbacks after the step: schedule is inside the window (the timers are part of the state); output refuses
     // a delivery (its messages would reach the transport before the rest of the step's) and takes settle and tick
     const log: string[] = [];
