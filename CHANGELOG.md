@@ -42,8 +42,8 @@ breaking changes.
   runs it) instead of the TypeScript sources through `tsx`, which ran about 1.6 times slower (tsx wraps every
   function to keep its name); they stop if the sources are newer than the build (run `npm run build` first). The
   numbers given before for item 11 were measured through `tsx`: their ratios hold, their absolute values are low by
-  about that factor. On the build, `bench-scale` gives 905,237 states in 65.4 s (13,848 states per second) instead
-  of 105.6 s.
+  about that factor. On the build, `bench-scale` gives 905,237 states in 65.4 s with the byte encoding alone
+  (105.6 s through `tsx`), and 69.8 s with each part of a state stored once (108 s through `tsx`).
 
 - The 0.1 search without time keeps each part of a state once (item 11, second part, option G,
   docs/design/item11-sharing.md), with the same states, order and verdicts. Each field of a state, and each
