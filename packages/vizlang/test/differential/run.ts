@@ -31,13 +31,25 @@ const MAIN_BUDGET = 300_000, REF_BUDGET = 1_000_000;
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
 const exactDir = path.join(repo, "test", "exactness");
-// the fixtures of test/exactness, as one digest: a merge accepts part 1 only if it tested them as they are now
+// the fixtures of test/exactness, read once: the cases below are tested from these bytes, and their digest is the one
+// a merge compares, so a merge accepts part 1 only if part 1 tested the fixtures as they are now (a file changed on
+// disk while part 1 ran changes nothing part 1 tested)
+const fixtureFiles = new Map<string, Buffer>();
+{
+  const walk = (d: string) => { for (const e of fs.readdirSync(d, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) { const f = path.join(d, e.name); if (e.isDirectory()) walk(f); else fixtureFiles.set(path.relative(exactDir, f).replace(/\\/g, "/"), fs.readFileSync(f)); } };
+  walk(exactDir);
+}
 const fixtures = (() => {
   const h = createHash("sha256");
-  const walk = (d: string) => { for (const e of fs.readdirSync(d, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) { const f = path.join(d, e.name); if (e.isDirectory()) walk(f); else { h.update(path.relative(exactDir, f).replace(/\\/g, "/") + "\0"); h.update(fs.readFileSync(f)); h.update("\0"); } } };
-  walk(exactDir);
+  for (const [name, bytes] of fixtureFiles) { h.update(name + "\0"); h.update(bytes); h.update("\0"); }
   return h.digest("hex");
 })();
+/** A fixture file as read for the digest. */
+const fixture = (name: string): string => {
+  const b = fixtureFiles.get(name);
+  if (!b) throw new Error(`test/exactness/${name}: no such fixture`);
+  return b.toString("utf8");
+};
 const sh = shardOf(args, from, count, fixtures);
 
 type Outcome = "agree" | "skip" | "disagree";
@@ -95,11 +107,11 @@ function paths(svc: string, comp: string): string[] {
 }
 
 // the cases that need exact domains
-const expected = JSON.parse(fs.readFileSync(path.join(exactDir, "expected.json"), "utf8")) as { cases: { dir: string; result: string; property?: string }[] };
+const expected = JSON.parse(fixture("expected.json")) as { cases: { dir: string; result: string; property?: string }[] };
 // in part 1 of a sharded run only (shard.ts)
 for (const c of sh.first ? expected.cases : []) {
-  const svc = fs.readFileSync(path.join(exactDir, c.dir, "service.viz"), "utf8");
-  const comp = fs.readFileSync(path.join(exactDir, c.dir, "component.viz"), "utf8");
+  const svc = fixture(`${c.dir}/service.viz`);
+  const comp = fixture(`${c.dir}/component.viz`);
   const o = compare(`test/exactness/${c.dir}`, svc, comp);
   if (o !== "agree") console.log(`  test/exactness/${c.dir} must agree with the reference (got: ${o})`);
   const r = check(svc, comp);

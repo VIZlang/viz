@@ -52,8 +52,11 @@ const merges = new Map<string, { job: Job; parts: string[] }>();
 const queue: Job[] = [{ name: "typecheck", cwd: root, argv: [path.join(root, "node_modules", "typescript", "bin", "tsc"), "--noEmit"] }];
 for (const t of tests) {
   const i = t.argv.indexOf("--count");
-  if (!/test[\\/]differential[\\/]run[\w-]*\.ts$/.test(t.argv[1]) || i < 0 || shards === 1) { queue.push(t); continue; }
-  const k = Math.min(shards, Number(t.argv[i + 1]));
+  const n = i < 0 ? NaN : Number(t.argv[i + 1]);
+  // run as it is, as npm test runs it: not a differential test, one part asked for, or fewer than two seeds (a count of
+  // 0 still tests the fixtures of part 1; a count that is not a whole number is the test's to refuse)
+  if (!/test[\\/]differential[\\/]run[\w-]*\.ts$/.test(t.argv[1]) || shards === 1 || !Number.isSafeInteger(n) || n < 2) { queue.push(t); continue; }
+  const k = Math.min(shards, n);
   const file = path.join(tmp, `${merges.size}.json`);
   const parts = Array.from({ length: k }, (_, j) => `${t.name} [part ${j + 1}/${k}]`);
   merges.set(t.name, { job: { name: `${t.name} [merge of ${k}]`, cwd: t.cwd, argv: [...t.argv, "--merge", file] }, parts });
