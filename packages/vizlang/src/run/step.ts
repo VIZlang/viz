@@ -1241,8 +1241,9 @@ export class Semantics {
     const to = p.contract.trans.get(conv ? conv.mv : n.mv[i])!.get(Semantics.peerSendDir(p) + m.m);
     if (!to) return { k: "ok", state: n, events: [], outcome: "rejected" }; // rule 4
     // the arguments in this step's own array: the message is shared with the step's input (`share`), and the array
-    // goes to the handler (a host's `run` may write into its `args`) and into the receive event the step returns
-    let args: Value[] = [...m.a];
+    // goes to the handler (a host's `run` may write into its `args`) and into the receive event the step returns.
+    // -0 is 0 there, as the copy of the whole state made it before (a caller of Runtime.receive may pass -0).
+    let args: Value[] = m.a.map((y) => (y === 0 ? 0 : y));
     if (timeFields) {
       let t = 0;
       args = fields.map((f, k) => f.type.k === "time" ? this.clock.window(f.type.lo!, f.type.hi!, a.times?.[t++]) : m.a[k]);

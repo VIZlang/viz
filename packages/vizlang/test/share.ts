@@ -87,6 +87,27 @@ service X { provides p: C }`;
     line(changed === before, `a host that reverses its args${freeze ? ", frozen" : ""}: no step changed its input`);
   }
 }
+// -0 in a message (Runtime.receive takes it for an integer field): the handler and the receive event get 0, as
+// when each step copied the whole state
+{
+  const svc = `contract C { message A(x: int[-1..1])  message B(x: int[-1..1])  queue 1  protocol { initial S  S ? A -> T  T ! B -> S } }
+service X { provides p: C }`;
+  const model = buildModel(parse(svc, "service"), parse(`component W for X { on p?A(x) { send p!B(x) } }`, "component"));
+  const dsl = new DslComponent(model.component!, model.service);
+  const got: unknown[] = [];
+  const host: ComponentImpl = {
+    variables: () => dsl.variables(), declaration: () => dsl.declaration(), init: () => dsl.init(),
+    hasHandler: (p, m) => dsl.hasHandler(p, m), run: (v, p, m, a, c, ctx) => { got.push(a[0]); return dsl.run(v, p, m, a, c, ctx); },
+  };
+  const sem = new Semantics(model.service, host);
+  const i0 = sem.initial();
+  const s0 = (i0.k === "ok" ? i0.state : null) as State;
+  const s1 = sem.step(s0, { type: "env_send", port: "p", msg: "A", values: [-0] });
+  const r = s1.k === "ok" ? sem.step(s1.state, { type: "deliver", port: "p" }) : s1;
+  const ev = r.k === "ok" ? r.events.find((e) => e.dir === "?") : undefined;
+  line(r.k === "ok" && got.length === 1 && Object.is(got[0], 0) && !!ev && Object.is(ev.values[0], 0),
+    `-0 in a message: the handler and the receive event get 0 (${got.map((x) => Object.is(x, -0) ? "-0" : String(x)).join()}; event ${ev ? (Object.is(ev.values[0], -0) ? "-0" : String(ev.values[0])) : "none"})`);
+}
 line(runs > 100, `the corpus: ${runs} runs`);
 line(steps > 10_000, `the frozen runs went through Semantics.step (${steps} steps)`);
 line(changed === 0, `no step changed its input (${changed} of ${steps}${firstChange ? `; the first: ${firstChange}` : ""})`);
