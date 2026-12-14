@@ -1,0 +1,4 @@
+component C for S {
+  var x: E = b
+  on cli?Go(e) { x = toString  send cli!Ok }
+}

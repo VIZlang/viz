@@ -524,8 +524,14 @@ function search(service: RService, impl: ComponentImpl, opts: CheckOptions): Che
   /** every step lists the variables in declaration order */
   const inDeclarationOrder = (v: Vars): Vars => {
     const o: Vars = {};
-    for (const x of variables) if (x.name in v) o[x.name] = v[x.name];
-    for (const k of Object.keys(v)) if (!(k in o)) o[k] = v[k];
+    for (const x of variables) if (Object.prototype.hasOwnProperty.call(v, x.name)) o[x.name] = v[x.name];
+    // an own key '__proto__' (only from a host's own component: the language refuses the name) is defined as data,
+    // as in keyed.ts; an assignment would set the prototype and drop the variable from the trace
+    for (const k of Object.keys(v)) {
+      if (Object.prototype.hasOwnProperty.call(o, k)) continue;
+      if (k === "__proto__") Object.defineProperty(o, k, { value: v[k], writable: true, enumerable: true, configurable: true });
+      else o[k] = v[k];
+    }
     return o;
   };
   const render = (s: GState, n: number, info: Info): Step => {

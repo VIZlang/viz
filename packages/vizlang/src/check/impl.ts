@@ -545,7 +545,9 @@ export class DslComponent implements ComponentImpl {
       case "none": return null;
       case "id":
         if (env.has(e.name)) return env.get(e.name)!;
-        if (e.name in st) return st[e.name] as Value;
+        // a variable is an own property of the state: an enum value named like a member of Object.prototype
+        // (`toString`, `constructor`) is not a variable
+        if (Object.prototype.hasOwnProperty.call(st, e.name)) return st[e.name] as Value;
         return e.name; // enum literal
       case "call": return choose(e.name, e.args.map((a) => {
         const v = this.eval(a, st, env, choose);
