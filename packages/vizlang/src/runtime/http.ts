@@ -17,7 +17,9 @@
 // Responses: 200 {"outcome": "received" | "discarded" | "replayed", "events", "sent"}; 409 {"outcome": "rejected",
 // "state"}: the message is outside the component's protocol in its state; 429 {"outcome": "refused"}: an opening
 // beyond the port's `max`; 500 {"outcome": "violation", "violation"}: the step broke a property or hit a runtime
-// error and was refused, nothing changed; 400 for a message the port does not have, a value outside its type or a
+// error and was refused, nothing changed (the id of the message is not recorded either: a retry is delivered again).
+// The sender gets the violation's `kind`, `property` and `code` only: its message and values, which can come from
+// the component's state, go to the runtime's `onViolation`; 400 for a message the port does not have, a value outside its type or a
 // keyed port without Conversation-Key; 404 and 405 for other paths and methods.
 //
 // Outgoing. Each message the component sends is POSTed to the peer of its port, `peers[port]`, with Message-Id and
@@ -28,7 +30,7 @@
 // in flight and counts toward the contract's `queue`.
 import http from "node:http";
 import { Value } from "../lang/typecheck.js";
-import { BadMessage, Delivery, Generated, Outbound, Runtime, RuntimeOptions, Scheduled, StepError, describeThrown } from "./index.js";
+import { BadMessage, Delivery, Generated, Outbound, Runtime, RuntimeOptions, Scheduled, StepError, Violation, describeThrown } from "./index.js";
 
 export interface HttpOptions {
   /** where to listen (default: port 0, any free port, on 127.0.0.1) */
@@ -45,7 +47,8 @@ export interface HttpOptions {
   /** a message sent that was lost after every try */
   onLost?: (m: Outbound, why: string) => void;
   /** an error of a timer or timeout that the adapter fired (default: written to stderr); the process goes on. Also,
-   *  when the runtime has no `onBreach`, the breaches such a timer found, as a `StepError` without a `cause` (PO11) */
+   *  when the runtime has no `onBreach`, the breaches such a timer found, as a `StepError` without a `cause` (PO11),
+   *  and when it has no `onViolation`, a step of such a timer that was refused, as a `RefusedStep` */
   onError?: (e: Error, t: Scheduled) => void;
 }
 
@@ -110,14 +113,27 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       if (t.at - clock() > 0) { arm(t); return; }
       // PO11: this timer's own report goes to the host: its breaches to the runtime's onBreach (which the runtime
       // already called) or else to onError or stderr; its error, in every case, to onError or stderr
+      // a report never throws, and leaves no rejection behind: an onError that throws, or returns a promise that
+      // rejects, is written to stderr with what it was given, and not called again for it; a thrown value whose
+      // description itself throws is named as such
+      const describe = (x: unknown): string => { try { return String(describeThrown(x)); } catch { return "a value whose description throws"; } };
+      const text = (x: Error): string => { try { return String(x.message); } catch { return describe(x); } };
       const report = (e: unknown) => {
-        const err = e instanceof Error ? e : new Error(`the step threw ${describeThrown(e)}`);
-        if (opts.onError) opts.onError(err, t);
-        else console.error(`viz runtime: ${"timer" in t ? `timer '${t.timer}'` : `timeout of '${t.port}'`} of '${t.entity}': ${err.message}`);
+        const err = e instanceof Error ? e : new Error(`the step threw ${describe(e)}`);
+        const where = `viz runtime: ${"timer" in t ? `timer '${t.timer}'` : `timeout of '${t.port}'`} of '${t.entity}'`;
+        if (!opts.onError) { console.error(`${where}: ${text(err)}`); return; }
+        try {
+          const r: unknown = opts.onError(err, t);
+          if (r !== null && (typeof r === "object" || typeof r === "function") && typeof (r as PromiseLike<unknown>).then === "function") {
+            (r as PromiseLike<unknown>).then(undefined, (h: unknown) => { console.error(`${where}: onError rejected with ${describe(h)} on: ${text(err)}`); });
+          }
+        } catch (h) { console.error(`${where}: onError threw ${describe(h)} on: ${text(err)}`); }
       };
       try {
         const d = "timer" in t ? runtime.fire(t.entity, t.timer, t.generation, t.key) : runtime.timeout(t.entity, t.port, t.msg, t.generation, t.key);
         if (d.breach?.length && !rt.onBreach) report(new StepError(d.breach));
+        // a refused step has no caller to answer: without onViolation, the host learns of it here
+        if (d.outcome === "violation" && d.violation && !rt.onViolation) report(new RefusedStep(d.violation));
       } catch (e) {
         if (e instanceof StepError) {
           if (!rt.onBreach) report(new StepError(e.breach));
@@ -207,7 +223,8 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         sent: d.sent.map((o) => o.id),
         ...(d.state !== undefined ? { state: d.state, error: `${port}?${msg} is outside the protocol in state '${d.state}'` } : {}),
         ...(d.reason === "late" ? { error: `${port}?${msg}: an instant of the message is outside its window after arrival` } : {}),
-        ...(d.violation ? { violation: d.violation } : {}),
+        // what the sender learns of a refused step: its kind, property and code (see the header)
+        ...(d.violation ? { violation: peerViolation(d.violation) } : {}),
         ...(d.breach ? { breach: d.breach } : {}),
       };
       const text = reply(status, body);
@@ -225,6 +242,21 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     async settled(id) { await pending.get(id); },
     close: () => new Promise((resolve) => { for (const h of timers.values()) clearTimeout(h); timers.clear(); server.closeAllConnections(); server.close(() => resolve()); }),
   };
+}
+
+/** A step of a timer or timeout that the adapter fired, refused with `violation` (nothing changed). Its message has
+ *  the violation's kind, property and code only, as a peer's 500: it may reach standard error, and the violation's
+ *  own message can hold values of the state; that message is in `violation`. */
+export class RefusedStep extends Error {
+  constructor(readonly violation: Violation) {
+    super(`the step was refused: ${violation.kind}${violation.property ? ` of '${violation.property}'` : ""}${violation.code ? ` [${violation.code}]` : ""}`);
+    this.name = "RefusedStep";
+  }
+}
+
+/** The part of a violation the sender of the message sees: not its message or values, which can hold the state. */
+export function peerViolation(v: Violation): Pick<Violation, "kind" | "property" | "code"> {
+  return { kind: v.kind, ...(v.property !== undefined ? { property: v.property } : {}), ...(v.code !== undefined ? { code: v.code } : {}) };
 }
 
 /** The identity of a scheduled timer or timeout in the default scheduler: one handle per entity and timer (per
