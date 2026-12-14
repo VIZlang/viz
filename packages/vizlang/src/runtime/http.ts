@@ -113,14 +113,21 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       if (t.at - clock() > 0) { arm(t); return; }
       // PO11: this timer's own report goes to the host: its breaches to the runtime's onBreach (which the runtime
       // already called) or else to onError or stderr; its error, in every case, to onError or stderr
-      // a report never throws: an onError that throws is written to stderr, with what it was given, and not called
-      // again for it
+      // a report never throws, and leaves no rejection behind: an onError that throws, or returns a promise that
+      // rejects, is written to stderr with what it was given, and not called again for it; a thrown value whose
+      // description itself throws is named as such
+      const describe = (x: unknown): string => { try { return describeThrown(x); } catch { return "a value whose description throws"; } };
+      const text = (x: Error): string => { try { return String(x.message); } catch { return describe(x); } };
       const report = (e: unknown) => {
-        const err = e instanceof Error ? e : new Error(`the step threw ${describeThrown(e)}`);
+        const err = e instanceof Error ? e : new Error(`the step threw ${describe(e)}`);
         const where = `viz runtime: ${"timer" in t ? `timer '${t.timer}'` : `timeout of '${t.port}'`} of '${t.entity}'`;
-        if (!opts.onError) { console.error(`${where}: ${err.message}`); return; }
-        try { opts.onError(err, t); }
-        catch (h) { console.error(`${where}: onError threw ${describeThrown(h)} on: ${err.message}`); }
+        if (!opts.onError) { console.error(`${where}: ${text(err)}`); return; }
+        try {
+          const r: unknown = opts.onError(err, t);
+          if (r !== null && (typeof r === "object" || typeof r === "function") && typeof (r as PromiseLike<unknown>).then === "function") {
+            (r as PromiseLike<unknown>).then(undefined, (h: unknown) => { console.error(`${where}: onError rejected with ${describe(h)} on: ${text(err)}`); });
+          }
+        } catch (h) { console.error(`${where}: onError threw ${describe(h)} on: ${text(err)}`); }
       };
       try {
         const d = "timer" in t ? runtime.fire(t.entity, t.timer, t.generation, t.key) : runtime.timeout(t.entity, t.port, t.msg, t.generation, t.key);

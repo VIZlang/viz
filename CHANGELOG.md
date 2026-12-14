@@ -52,7 +52,8 @@ breaking changes.
     `RefusedStep` has the violation's kind, property and code only, so standard error gets no value of the state;
   - an `onError` that throws while the adapter reports a timer's error, breaches or refused step is no longer called
     again from the timer's error path, where a second throw escaped the timer: the adapter writes both errors to
-    standard error and goes on.
+    standard error and goes on. The same for an `onError` that returns a promise that rejects (no unhandled
+    rejection), and for a thrown value whose description itself throws.
 
 - The explicit search passes the action to each step as it is when no `for each` or order choice is made yet,
   instead of a copy of it, and one options object to every step without time or timelines. The copy of an action

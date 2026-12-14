@@ -564,13 +564,24 @@ component C for S {
   }
   // without onError: standard error gets the kind and the code, not the violation's message; and an onError that
   // throws is written to standard error once, not called again, and the process goes on
-  for (const mode of ["none", "throws"] as const) {
+  const rejections: unknown[] = [];
+  const onRejection = (r: unknown) => { rejections.push(r); };
+  process.on("unhandledRejection", onRejection);
+  for (const mode of ["none", "throws", "getter", "async"] as const) {
     let now = 0, calls = 0;
     const logged: string[] = [];
     const was = console.error;
     console.error = (...a: unknown[]) => { logged.push(a.map(String).join(" ")); };
     try {
-      const srv = await serveHttp(g, { clock: () => now }, { peers: {}, ...(mode === "throws" ? { onError: () => { calls++; throw new Error("hook failed"); } } : {}) });
+      const bad = new Error("x");
+      Object.defineProperty(bad, "message", { get() { throw new Error("getter"); } });
+      const hooks = {
+        none: {},
+        throws: { onError: () => { calls++; throw new Error("hook failed"); } },
+        getter: { onError: () => { calls++; throw bad; } },
+        async: { onError: async () => { calls++; throw new Error("hook rejected"); } },
+      }[mode];
+      const srv = await serveHttp(g, { clock: () => now }, { peers: {}, ...hooks });
       await (await fetch(`${srv.url}/v0/e/cli/Go`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).arrayBuffer();
       now = 100;
       await new Promise((r) => setTimeout(r, 300));
@@ -578,8 +589,13 @@ component C for S {
     } finally { console.error = was; }
     const text = logged.join(" | ");
     if (mode === "none") line(logged.length === 1 && /\[runtime.out_of_range\]$/.test(logged[0]) && !/is outside/.test(text), `a timer's refused step, without onViolation or onError: standard error gets the kind and code only (${text})`);
-    else line(calls === 1 && logged.length === 1 && /onError threw .*hook failed.* on: the step was refused/.test(logged[0]), `an onError that throws on a refused step: written to standard error once, not called again (${calls} calls; ${text})`);
+    else if (mode === "throws") line(calls === 1 && logged.length === 1 && /onError threw .*hook failed.* on: the step was refused/.test(logged[0]), `an onError that throws on a refused step: written to standard error once, not called again (${calls} calls; ${text})`);
+    else if (mode === "getter") line(calls === 1 && logged.length === 1 && /onError threw .* on: the step was refused/.test(logged[0]), `an onError that throws an Error whose message throws: written to standard error once, not called again (${calls} calls; ${text})`);
+    else line(calls === 1 && logged.length === 1 && /onError rejected with .*hook rejected.* on: the step was refused/.test(logged[0]), `an async onError that rejects: written to standard error, no unhandled rejection (${calls} calls; ${text})`);
   }
+  await new Promise((r) => setTimeout(r, 50));
+  process.off("unhandledRejection", onRejection);
+  line(rejections.length === 0, `no unhandled rejection from the adapter's reports (${rejections.length})`);
 }
 
 console.log(failures ? `${failures} FAILED, ${passes} passed` : `all ${passes} checks passed`);
