@@ -25,8 +25,26 @@ const dirs = ["examples", "test/conformance/cases", "test/exactness"].flatMap((d
 
 // every step of the frozen runs: its input before and after, and whether its messages were frozen
 let steps = 0, changed = 0, unfrozen = 0, firstChange = "";
+// the -0 pass: every 0 an environment sends is -0 (as a caller of Runtime.receive may pass it), and no state or event
+// a step returns holds a -0, as when each step copied the whole state through JSON
+let negZero = false, zeroSteps = 0, zeroFound = 0, firstZero = "";
+const hasNegZero = (x: unknown): boolean => {
+  if (typeof x === "number") return Object.is(x, -0);
+  if (x === null || typeof x !== "object") return false;
+  for (const y of Object.values(x)) if (hasNegZero(y)) return true;
+  return false;
+};
 const step = Semantics.prototype.step;
 Semantics.prototype.step = function (this: Semantics, s: State, ...rest: unknown[]) {
+  if (negZero) {
+    const a = rest[0] as { type: string; values?: unknown[] };
+    const act = a.type === "env_send" && a.values ? { ...a, values: a.values.map((y) => (y === 0 ? -0 : y)) } : a;
+    const r = step.call(this, s, ...([act, ...rest.slice(1)] as [never]));
+    zeroSteps++;
+    const out = r as { state?: unknown; events?: unknown };
+    if (hasNegZero(out.state) || hasNegZero(out.events)) { zeroFound++; firstZero ||= `${a.type}: ${JSON.stringify(a).slice(0, 120)}`; }
+    return r;
+  }
   if (!shareHooks.freeze) return step.call(this, s, ...(rest as [never]));
   const before = structuredClone(s);
   const r = step.call(this, s, ...(rest as [never]));
@@ -61,6 +79,13 @@ for (const d of dirs) {
         shareHooks.freeze = false;
       }
       line(plain === frozen, `${what} ${JSON.stringify(opts)}: the same result with the shared parts frozen`);
+      if (Object.keys(opts).length === 0) {
+        let zeroed = "";
+        try { negZero = true; zeroed = strip(check(svc, comp, opts)); }
+        catch (e) { line(false, `${what}, -0 sent: ${(e as Error).message}`); }
+        finally { negZero = false; }
+        line(zeroed === plain, `${what}: the same result when the environment sends -0 for 0`);
+      }
     }
   }
 }
@@ -126,6 +151,7 @@ service X { provides p: C }`;
     `an initial value of -0: the variable and the value sent are 0 (initial ${show((s0.v as Record<string, unknown>).x)}, after ${show(v)}, sent ${ev ? show(ev.values[0]) : "none"})`);
 }
 line(runs > 100, `the corpus: ${runs} runs`);
+line(zeroSteps > 10_000 && zeroFound === 0, `-0 sent for every 0 over the corpus: no state or event of a step holds -0 (${zeroFound} of ${zeroSteps} steps${firstZero ? `; first: ${firstZero}` : ""})`);
 line(steps > 10_000, `the frozen runs went through Semantics.step (${steps} steps)`);
 line(changed === 0, `no step changed its input (${changed} of ${steps}${firstChange ? `; the first: ${firstChange}` : ""})`);
 line(unfrozen === 0, `the messages of every step's input were frozen (${unfrozen} of ${steps} were not)`);

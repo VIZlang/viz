@@ -1089,7 +1089,7 @@ export class Semantics {
         if (p.dedup) m.id = this.freshId(n);
         n.ci[i].push(m);
         n.ev[i] = to;
-        if (p.provided) n.last[i] = { ...m, a: [...a.values] };
+        if (p.provided) n.last[i] = { ...m, a: [...m.a] };
         this.introduce(s, n, i, a, watch);
         return { k: "ok", state: n, events: [] };
       }
@@ -1159,7 +1159,7 @@ export class Semantics {
         if (p.dedup) m.id = this.freshId(n);
         c.ci.push(m);
         c.ev = to;
-        if (p.provided) c.last = { ...m, a: [...a.values] };
+        if (p.provided) c.last = { ...m, a: [...m.a] };
         this.introduce(s, n, i, a, watch);
         return { k: "ok", state: n, events: [] };
       }
@@ -1457,7 +1457,8 @@ export class Semantics {
   /** A send of the handler on plain port `j` (rule 5.4). */
   private sendPlain(done: State, j: number, snd: Send): { k: "ok" | "send_outside_protocol" | "queue_full"; ev: Event } {
     const pj = this.ports[j];
-    const ev: Event = { port: snd.port, dir: "!", msg: snd.msg, values: snd.args };
+    // the event and the message each have their own array, -0 as 0 in both (`zeroed`)
+    const ev: Event = { port: snd.port, dir: "!", msg: snd.msg, values: zeroed(snd.args) };
     const tj = pj.contract.trans.get(done.mv[j])!.get(Semantics.peerRecvDir(pj) + snd.msg);
     if (!tj) return { k: "send_outside_protocol", ev };
     done.mv[j] = tj;
@@ -1471,7 +1472,7 @@ export class Semantics {
   private sendConv(done: State, j: number, snd: Send): { k: "ok" | "send_outside_protocol" | "queue_full" | "too_many_conversations"; ev: Event } {
     const pj = this.ports[j], kind = this.kind[j];
     const key = kind === "exchange" ? null : kind === "inst" ? done.ik! : snd.key!;
-    const ev: Event = { port: snd.port, dir: "!", msg: snd.msg, values: snd.args, ...this.keyProp(j, key) };
+    const ev: Event = { port: snd.port, dir: "!", msg: snd.msg, values: zeroed(snd.args), ...this.keyProp(j, key) };
     const cs = done.cv![j];
     let c: Conv | undefined = cs[this.convIndex(done, j, key)];
     const tj = pj.contract.trans.get(c ? c.mv : pj.contract.initial)!.get(Semantics.peerRecvDir(pj) + snd.msg);
