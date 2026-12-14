@@ -34,6 +34,9 @@ interface Done { job: Job; code: number; out: string; ms: number }
 
 /** The commands of an npm script: `tsx a.ts --x 1 && tsx b.ts`, each a tsx run in `cwd`. */
 const commandsOf = (script: string, cwd: string): Job[] => script.split("&&").map((c) => c.trim()).map((c) => {
+  // plain words only: a quote, an escape, a variable, a glob or another operator means something to the shell npm runs
+  // the script in, which this split would not reproduce (a quoted '--entries' would reach the test with its quotes)
+  if (/[^\w\s./:=,@+-]/.test(c)) throw new Error(`test-parallel: a test command with shell syntax this runner does not reproduce: ${c}`);
   const words = c.split(/\s+/);
   if (words[0] !== "tsx") throw new Error(`test-parallel: a test command that is not 'tsx …': ${c}`);
   return { name: `${path.relative(root, cwd) || "."}: ${words.slice(1).join(" ")}`, cwd, argv: [tsx, ...words.slice(1)] };

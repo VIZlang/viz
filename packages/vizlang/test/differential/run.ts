@@ -46,7 +46,8 @@ const fixtures = (() => {
 })();
 /** A fixture file as read for the digest. */
 const fixture = (name: string): string => {
-  const b = fixtureFiles.get(name);
+  // a case path as a contributor may write it ('./a', 'a/../b', 'a\\b'), named as the snapshot names it
+  const b = fixtureFiles.get(path.posix.normalize(name.replace(/\\/g, "/")).replace(/^\.\//, ""));
   if (!b) throw new Error(`test/exactness/${name}: no such fixture`);
   return b.toString("utf8");
 };
