@@ -49,7 +49,8 @@ breaking changes.
     retry with the same key does not run the step again;
   - a step of a timer or timeout the adapter fires that is refused goes to `onError` (a new `RefusedStep`, with the
     violation) or standard error when the runtime has no `onViolation`; before, nobody heard of it. The message of a
-    `RefusedStep` has the violation's kind, property and code only, so standard error gets no value of the state;
+    `RefusedStep` has the violation's kind, property and code only, so the adapter's own line on standard error
+    has no value of the state (what an `onError` throws or rejects with is written as it is);
   - an `onError` that throws while the adapter reports a timer's error, breaches or refused step is no longer called
     again from the timer's error path, where a second throw escaped the timer: the adapter writes both errors to
     standard error and goes on. The same for an `onError` that returns a promise that rejects (no unhandled
