@@ -13,7 +13,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-/** The checker and the differential tests as one digest: the files of packages/vizlang/src and test/differential, read
+/** The checker and the differential tests as one digest: the .ts files of packages/vizlang/src and test/differential, read
  *  when the part starts (the modules it runs are loaded then). A merge accepts only parts of the same code, its own:
  *  a part made by another checkout, or before a change to the source, is refused. Computed in shard and merge modes
  *  only: a whole run reads nothing more than before. */
@@ -25,7 +25,8 @@ const sourceDigest = (): string => (digest ??= (() => {
     for (const e of fs.readdirSync(d, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
       const f = path.join(d, e.name), n = `${name}/${e.name}`;
       if (e.isDirectory()) walk(f, n);
-      else if (e.isFile()) { h.update(n + "\0"); h.update(fs.readFileSync(f)); h.update("\0"); }
+      // the TypeScript sources only: a result file (a merge's own JSON, a part's output) may be written there
+      else if (e.isFile() && e.name.endsWith(".ts")) { h.update(n + "\0"); h.update(fs.readFileSync(f)); h.update("\0"); }
     }
   };
   walk(path.join(here, "..", "..", "src"), "src");
