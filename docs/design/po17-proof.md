@@ -358,8 +358,10 @@ Each rule: the construct, the generated form (after erasure), and what the lemma
   bounds lie within the safe integers, and (Q1 strict) for `*` when the product cannot be `-0`.
 - R12 `/`, R13 `%`: `idiv`/`imod([[l]], [[r]], w)` (**exact**). R14 unary `-`: `ineg` or, after M2, `0 - [[e]]`
   within the safe integers. R15 to R17 `min`, `max`, `abs`: `imin`/`imax`/`iabs`. R18 `round_div`: `roundDiv(…, mode,
-  w)`. R19 comparisons `<`…`>=` of integers: plain. R20 `==`, `!=`: `===`, `!==` (on every kind; the lemma: the
-  interpreter's `===` on the same values).
+  w)`. R19 comparisons `<`…`>=` of integers: plain. R20 `==`, `!=`: `===`, `!==` on every kind but instants and
+  timeline values (the lemma: the interpreter's `===` on the same values); a comparison of two instants is R39 and of
+  two timeline values R41, through the clock's or the timeline's `test` (an observable call, O1), and a comparison
+  with none is R38 or R40.
 
 **Booleans.** R21 `not`: `!`. R22 `and`, R23 `or`: `&&`, `||` (short-circuit on both sides).
 
