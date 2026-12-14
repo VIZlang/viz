@@ -50,6 +50,12 @@ suggests. The language reference is [spec.md](spec.md).
   violated at S.
 - **Network copies of requests.** Without `idempotent`, a network copy of a request to a provider is
   processed as a new request, which can reopen a flow that had finished.
+- **A reply is matched to its conversation by key only.** On a keyed `requires` port, a key can be used again
+  once its conversation has closed (a timeout, for example). A reply that arrives late, or a retry of a reply whose
+  step was refused (its `Message-Id` is not kept, docs/spec.md), then reaches the new conversation under that key,
+  and is processed there if its protocol admits it. The check covers that delivery, since the environment may send
+  that reply to the new conversation; what it cannot know is that the reply was meant for the old one. Where that
+  matters, use a fresh key for each conversation, or `key exchange`, whose exchange id the reply carries.
 
 ## Cost of checking
 

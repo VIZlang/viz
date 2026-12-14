@@ -10,6 +10,13 @@ breaking changes.
 
 ### Added
 
+- `scripts/bench.ts`: the benchmark corpus of the checker. It has 41 variants in 11 families (one per engine and
+  feature), each at 3 or 4 sizes, and the verdict and state count of each is fixed, so a change of the search shows
+  as `DRIFT`. It measures the built checker of one checkout, or of two (`--compare`, alternated run by run), and
+  reports the time ratio per variant, per engine and overall. A new workflow, `Bench`, runs its quick set on every
+  pull request that touches the checker, against the pull request's base. For now it only reports: a table in the
+  run's summary and the JSON as an artifact, without failing on a slowdown. An A/A run (the release against itself)
+  gives a geometric mean of 1.004 and flags nothing.
 - **Structured output: a code for every error, limit, warning and stop (item 10, docs/design/item10-output.md).**
   The keys are added after the existing ones; no key, text, verdict or exit code changes.
   - Every syntax and type error has `code` (a stable dotted name such as `type.unknown_contract`), `rule` (the
