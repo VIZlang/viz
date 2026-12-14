@@ -51,6 +51,15 @@ const hooked = [
   ...["check", "build", "typecheck", "test", "test:examples", "test:replay", "test:conformance"].map((n) => ({ pkg: rootPkg, where: "package.json", n })),
   ...["build", "test"].map((n) => ({ pkg: vizPkg, where: "packages/vizlang/package.json", n })),
 ].flatMap(({ pkg, where, n }) => ["pre", "post"].filter((p) => Object.hasOwn(pkg.scripts, p + n)).map((p) => `${where}: ${p}${n}`));
+// the scripts around the tests, which this runner does itself (the build, the typecheck, npm test into the package):
+// a command added to one of them would run in npm run check and not here, so they must be these
+const mirrored: [Record<string, string>, string, string][] = [
+  [rootPkg.scripts, "check", "npm run build && npm run typecheck && npm test && npm run test:examples && npm run test:replay && npm run test:conformance"],
+  [rootPkg.scripts, "build", "npm run build --workspace vizlang"],
+  [rootPkg.scripts, "typecheck", "tsc --noEmit"],
+  [rootPkg.scripts, "test", "npm run test --workspace vizlang"],
+];
+for (const [scripts, n, body] of mirrored) if (scripts[n] !== body) throw new Error(`test-parallel: the script '${n}' is not the one this runner does ('${body}'): update scripts/test-parallel.ts with it`);
 if (hooked.length) throw new Error(`test-parallel: npm hooks this runner does not run (${hooked.join(", ")}); run npm run check, or add their commands to the runner`);
 const tests: Job[] = [
   ...commandsOf(vizPkg.scripts.test, pkgDir),
