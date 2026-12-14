@@ -284,8 +284,9 @@ the gates; V16 is O7.
   interpreter's `declaration` gives P's, so both build the same clocks; for a component not its own, `copyJson` changes no value of a well-typed state (it changes
   `-0`, which a well-typed state does not hold under Q1's recommendation, and nothing else that a state holds).
   *Method:* proof by inspection of `step.ts`, plus a test that runs the corpus with a component wrapped in a proxy
-  that records every property read (`declaration` included, with the clocks it returns compared). *Gate:* the proxy
-  test.
+  that records every property read (`declaration` included); the interpreter's `declaration().clocks` is compared
+  with `generated.component.clocks`, an absent value on either side counting as no clocks (the generated component
+  has no `declaration`: the runtime passes its clocks through the options). *Gate:* the proxy test.
 - **V3. The module's data (PO17-D).** `fromData(toData(x)) = x` on the values a service holds (records without
   `undefined` and `loc`, `Map`, `Set`, arrays, strings, numbers, booleans, null), and `js` is JSON with four escapes
   inside strings, which `JSON.parse` and a JavaScript literal read back as the same string. *Method:* proof by
@@ -302,12 +303,12 @@ the gates; V16 is O7.
 - **V6. The value invariants.** A well-typed `V` and `args` as in 1.3; an `Int` is a number iff it is a safe
   integer (every helper returns `normInt`); plain `+`, `-`, `*` on safe integers whose exact result is safe are exact
   (IEEE-754 doubles hold every integer up to 2^53 exactly). With Q1 strict: no value of a state is `-0`. Its routes
-  in are the handlers' arithmetic (the generator, M2), the messages (already normalized where they are received, item
-  11) and the answers of externals: the host may answer `-0`, which `checkValue` accepts in a range holding 0, so the
-  step normalizes every answer at the boundary (`-0` as `0`, in the shared `choose` of `step.ts`, before the
-  component sees it, on both sides), part of M2. *Method:* proof, one case per route (handler values, messages,
-  answers, `init`). *Gate:* a corpus pass answering `-0` for every 0 (as item 11's `-0` pass for messages) finds no
-  `-0` in a state, a send or an event.
+  in are the handlers' arithmetic (the generator, M2) and the messages (already normalized where they are received,
+  item 11). The answers of externals are not a route: they are booleans at every supported boundary (the runtime
+  refuses another answer with `runtime.adapter_not_boolean`, and `viz run` a trace result that is not a boolean); the
+  step still turns a `-0` answer into `0`, a guard for a direct caller of `Semantics.step` that breaks `Answers`,
+  outside the statement. *Method:* proof, one case per route (handler values, messages, `init`). *Gate:* the
+  conformance case of D and item 11's `-0` pass for messages.
 - **V7. The interval analysis.** The validator's bounds over-approximate every value the interpreter computes for an
   integer expression (rules R30 to R33). *Method:* proof by induction on the expression, one case per operator;
   `round_div`'s bound `|a| + 1` and `%`'s `min(|a|, |b|)` with their arithmetic. *Gate:* the mutations of G2 that
@@ -434,7 +435,8 @@ R67 `init`. R68 the handler keys and the handler form `(v, a, x) => { … }`.
   (`gen.validation_failed`, with the rule and the line), so every user's program is validated, not only the corpus.
 - **G6. The conformance suite, kept and strengthened.** A violation is compared by kind, property, code, message and
   `where`, and its `values`, each compared by presence as well as value (a field on one side only is a difference: E
-  and F are exactly that); variables strictly (`-0`); and the calls (already). A conformance case per
+  and F are exactly that); variables strictly (`-0`); and the calls of externals by name, arguments and position
+  among the sends, not only by their number (a call `f(2)` for `f(1)` with the same scripted answer is a difference). A conformance case per
   divergence of section 2, as #43 did.
 
 ## 6. What remains assumed, and how it is named
@@ -460,7 +462,7 @@ Each enters the assumption ledger of the design ("The closed loop") as *assumed,
 | | Milestone | Size |
 |---|---|---|
 | M1 | This document reviewed, Q1 to Q8 decided | — |
-| M2 | The fixes of section 2 (generator, `x.arg`, `dateBin`, `calendar`, `x.ref`/`x.lineTest` with `where`, `-0`, answers of externals normalized, V6), a conformance case per divergence, G6's stronger comparison, a regenerated corpus; a module of this version needs this version's runtime (as item 10) | about 200 lines changed, 7 cases |
+| M2 | The fixes of section 2 (generator, `x.arg`, `dateBin`, `calendar`, `x.ref`/`x.lineTest` with `where`, `-0`), a conformance case per divergence, G6's stronger comparison, a regenerated corpus; a module of this version needs this version's runtime (as item 10) | about 200 lines changed, 7 cases |
 | M3 | The lemma document: V2 to V12, one lemma per rule of 4.1 (about 65), each with its proof; reviewed | the largest part: about 1,200 lines of proof |
 | M4 | The validator in the package: a parser for the generated subset (no TypeScript at run time), the rules, the side conditions, the bounds; `viz gen` runs it (Q5) | about 900 lines and their tests |
 | M5 | The gates G1 to G4 in `npm run check`: corpus and seeds, the mutation list, the lemma checks, rule coverage | about 500 lines |
