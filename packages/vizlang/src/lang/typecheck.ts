@@ -298,6 +298,8 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
     if (t.k !== "enum") return;
     const seen = new Set<string>();
     for (const v of t.values) {
+      // an enum value is a key of plain objects in the checker; '__proto__' would set a prototype instead
+      if (v === "__proto__") err("type.reserved_name", `'__proto__' cannot name an enum value; use another name`, loc, file, { values: { name: v } });
       if (seen.has(v)) err("type.duplicate_enum_value", `value '${v}' repeated in the enum`, loc, file, { values: { value: v } });
       seen.add(v);
       if (enumLits.has(v)) err("type.enum_value_not_unique", `the enum value '${v}' already exists in another enum; value names must be unique in the file`, loc, file, { values: { value: v } });
@@ -752,6 +754,8 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
     timers.push(t.name);
   }
   for (const v of c.vars) {
+    // a variable is a key of the state's variables; '__proto__' would set their prototype instead of a value
+    if (v.name === "__proto__") cerr("type.reserved_name", `'__proto__' cannot name a variable; use another name`, v.loc, { values: { name: v.name } });
     if (varTypes.has(v.name)) cerr("type.duplicate_variable", `variable '${v.name}' declared twice`, v.loc, { values: { variable: v.name } });
     if (per && v.name === per.name) cerr("type.name_is_instance_key", `'${v.name}' is the instance key; give the variable another name`, v.loc, { values: { name: v.name } });
     if (externals.has(v.name)) cerr("type.name_is_external", `'${v.name}' is already an external`, v.loc, { values: { name: v.name } });

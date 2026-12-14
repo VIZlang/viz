@@ -279,3 +279,4 @@ usage.unknown_option
 warning.durable_no_dedup
 warning.durable_no_dup
 warning.durable_no_idempotent
+type.reserved_name
