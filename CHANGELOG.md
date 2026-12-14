@@ -132,6 +132,15 @@ breaking changes.
 
 ### Fixed
 
+- The runtime: a step refused (or that throws before it commits) after a host adapter delivered another message, with
+  another `Message-Id`, to the same entity during the step (from an external predicate's answer) kept its own id, so
+  a retry on a `requires` port was discarded as a copy (over HTTP, a 200 `discarded`) although the message was never
+  handled. The id is now released whenever no committed step holds it: forgotten if it is still the last one
+  numbered on its port, else kept with its number and marked unowned, so its next arrival is delivered as the
+  message and a new id never takes a number a committed record may hold. It is kept only when a delivery nested in
+  the step, with the same id, committed on a `dedup` port (its record holds the id's number). On a `dedup` port the
+  retry already ran the handler (no record matched it), and still does.
+
 - **The generated code now agrees with `viz check` and `viz run` in ten more places (PO17, milestone M2).** Each was
   found by running a handler through both at the same inputs, and each is now a conformance case that fails on the
   code before this fix. No verdict of `viz check` changes: the interpreter is unchanged, the generated code now

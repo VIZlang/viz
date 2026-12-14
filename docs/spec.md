@@ -1126,7 +1126,8 @@ The HTTP adapter (`vizlang/runtime/http`, `serveHttp`) carries every message, in
   and port is not delivered again; the first response is replayed, with `Idempotent-Replayed: true`. On a
   `requires` port, `Message-Id`: a message with an id already received is a copy, and is discarded. The id of a
   message whose step is refused (500) or throws before it commits is not kept, so a retry with the same id is
-  delivered again; a step that throws after it committed (a host's `schedule` or `output` callback) keeps it. The
+  delivered again, also when an adapter delivered other messages to the entity during the step and they committed
+  (the id keeps its number, so no new id takes it); a step that throws after it committed (a host's `schedule` or `output` callback) keeps it. The
   `Idempotency-Key` of a `provides` port is not affected: the 500 of a refused step is its first response, and a
   retry with the same key gets it replayed.
 - On a keyed port, `Conversation-Key`: the conversation's key (required). On a `requires` port with
