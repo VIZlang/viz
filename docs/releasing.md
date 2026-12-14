@@ -59,7 +59,9 @@ before it publishes anything.
 
 ## Each release
 
-1. Set the version in `packages/vizlang/package.json` and add it to `CHANGELOG.md`, in a reviewed pull request.
+1. Set the version in `packages/vizlang/package.json` and add it to `CHANGELOG.md`, then run `npx tsx scripts/codes.ts`
+   so that `packages/vizlang/codes.json` carries the new version (`test/codes.ts` fails otherwise), and commit the three
+   files in a reviewed pull request.
 2. Actions > Release > Run workflow, on the release branch, with the version and both boxes unticked. This dry run
    installs from the lockfile, builds, runs the tests and examples, packs, builds the image and runs
    `scripts/smoke-image.sh` on it: the image must answer the version and prove the README's payment service.

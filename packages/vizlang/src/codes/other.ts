@@ -1,0 +1,46 @@
+import type { CodeInfo } from "./types.js";
+
+/** The limits (`inconclusive`): a bound of the search or of a resource, never a verdict. */
+export const LIMIT = {
+  "limit.state_budget": { rule: "spec.md#search", summary: "The search found more states than its budget (--max-states)." },
+  "limit.external_calls": { rule: "spec.md#actions", summary: "A handler run needs more than 12 external results: the search cuts it (D6)." },
+  "limit.trace_rebuild": { rule: "spec.md#checker-output", summary: "A violation was found, and rebuilding its trace past a cut needs more runs than the state budget." },
+  "limit.e4_resources": { rule: "spec.md#engine-e4-wide-integer-ranges-01", summary: "Engine E4's integer sets grew beyond its bounds (BDD nodes, depth)." },
+  "limit.ordered_combinations": { rule: "spec.md#ordered-values-01", summary: "The orders of a message's ordered fields against the values present are more than the state budget." },
+  "limit.date_stretches": { rule: "spec.md#the-clock-of-dates", summary: "The stretches a run with dates may start in are more than the state budget." },
+  "limit.date_units": { rule: "spec.md#dates-01", summary: "The units a message's date fields may take are more than the state budget." },
+  "limit.timeline_zones": { rule: "spec.md#timelines-01", summary: "A limit of the timeline zones of 0.1." },
+} as const satisfies Record<string, CodeInfo>;
+
+/** The warnings: a result that holds, with a part of a profile the service lacks. */
+export const WARNING = {
+  "warning.durable_no_dup": { rule: "spec.md#durable-services-01", summary: "A port of a durable service has no 'dup' budget.", values: ["port"] },
+  "warning.durable_no_dedup": { rule: "spec.md#durable-services-01", summary: "A 'provides' port of a durable service has no 'dedup'.", values: ["port"] },
+  "warning.durable_no_idempotent": { rule: "spec.md#durable-services-01", summary: "The contract of a 'requires' port of a durable service declares no 'idempotent' message.", values: ["port", "contract"] },
+} as const satisfies Record<string, CodeInfo>;
+
+/** Why `viz run` stopped without a violation. */
+export const STOP = {
+  "stop.end_of_trace": { rule: "spec.md#running-a-component", summary: "The trace has no more steps." },
+  "stop.step_limit": { rule: "spec.md#running-a-component", summary: "The run made the number of steps of --steps." },
+  "stop.no_action": { rule: "spec.md#running-a-component", summary: "No action is enabled." },
+  "stop.external_needed": { rule: "spec.md#running-a-component", summary: "A handler calls an external predicate whose result the trace does not give." },
+} as const satisfies Record<string, CodeInfo>;
+
+/** A trace `viz run` cannot follow. */
+export const TRACE = {
+  "trace.invalid": { rule: "spec.md#running-a-component", summary: "A step of the trace cannot happen (an action not enabled, a value outside its type, more results than calls)." },
+  "trace.start": { rule: "spec.md#the-clock-of-dates", summary: "The start of the run is not an instant the clock can take." },
+  "trace.decimals": { rule: "spec.md#time-01", summary: "An instant of the trace has more decimals of ms than are exact." },
+} as const satisfies Record<string, CodeInfo>;
+
+/** The command line: a usage error, a file, `viz gen`. */
+export const CLI = {
+  "usage.unknown_option": { rule: "spec.md#checker-output", summary: "An option the command does not take.", values: ["option"] },
+  "usage.bad_value": { rule: "spec.md#checker-output", summary: "An option given a value it does not take." },
+  "usage.arguments": { rule: "spec.md#checker-output", summary: "The command is not given the files it takes." },
+  "usage.unknown_command": { rule: "spec.md#checker-output", summary: "A command viz does not have.", values: ["command"] },
+  "file.unreadable": { rule: "spec.md#checker-output", summary: "A file that cannot be read (its path is the key `file`)." },
+  "file.unwritable": { rule: "spec.md#generating-code-and-running-it", summary: "A file that cannot be written (its path is the key `file`)." },
+  "gen.generated": { rule: "spec.md#generating-code-and-running-it", summary: "viz gen generated the module." },
+} as const satisfies Record<string, CodeInfo>;

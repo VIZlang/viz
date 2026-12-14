@@ -1,3 +1,5 @@
+import { Coded, codedJSON } from "../codes/index.js";
+
 export interface Loc { line: number; col: number }
 
 export type TypeRef =
@@ -239,10 +241,11 @@ export interface Program { decls: Decl[] }
 
 /** A syntax or type error in a source file, with its position. `file` is "service" or "component". */
 export class LangError extends Error {
-  constructor(public phase: "syntax" | "type", message: string, public loc: Loc, public file?: string) {
+  /** `code` and the rest (item 10): the code from the registry, the values of the message and the fix */
+  constructor(public phase: "syntax" | "type", message: string, public loc: Loc, public file?: string, public coded?: Coded) {
     super(message);
   }
   toJSON() {
-    return { phase: this.phase, message: this.message, line: this.loc.line, column: this.loc.col, file: this.file };
+    return { phase: this.phase, message: this.message, line: this.loc.line, column: this.loc.col, file: this.file, ...(this.coded ? codedJSON(this.coded) : {}) };
   }
 }

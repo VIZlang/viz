@@ -1,4 +1,5 @@
 import { Expr, Stmt } from "../lang/ast.js";
+import type { RuntimeCode } from "../codes/index.js";
 import { DateSpec, addMonths, dayStart, format, monthStart, weekday } from "../lang/dates.js";
 import { compare as ordCompare, isOrdered } from "../lang/ordered.js";
 import { MapValue, RComponent, RService, RType, SetValue, Value, typeName } from "../lang/typecheck.js";
@@ -35,7 +36,10 @@ export type TimerOp = { timer: string; at: TimeRef } | { timer: string; cancel: 
 export type Vars = Record<string, unknown>;
 
 export class RuntimeErr extends Error {
-  constructor(message: string, public where?: string) { super(message); }
+  /** `coded` (item 10): the code of the error, and the values of its message */
+  constructor(message: string, public where?: string, public coded?: { code: RuntimeCode; values?: Record<string, unknown> }) { super(message); }
+  /** the code, for a consumer of the runtime (`RuntimeError.code`) */
+  get code(): RuntimeCode | undefined { return this.coded?.code; }
 }
 /** Thrown by `choose` when the handler asks for an external result not yet decided. */
 export class NeedChoice extends Error { constructor() { super("need-choice"); } }
@@ -56,6 +60,9 @@ export interface ComponentImpl {
   run(vars: Vars, port: string, msg: string, args: Value[], choose: Chooser, ctx?: RunContext): { vars: Vars; sends: Send[]; timers?: TimerOp[] };
 }
 
+/** The kind checks below (a bool, an integer, an enum value, …) are guards without a code (item 10): the interpreter
+ *  and the generated code only make values of the declared kind, and the runtime refuses a message with a bad value
+ *  before it runs a handler (test/codes-coverage.ts, UNREACHABLE). The range, none and opaque checks have codes. */
 export function checkValue(t: RType, v: unknown, what: string): Value {
   switch (t.k) {
     case "bool":
@@ -63,20 +70,20 @@ export function checkValue(t: RType, v: unknown, what: string): Value {
       return v;
     case "int":
       // an exact integer beyond 2^53 (F4) is outside every range
-      if (typeof v === "bigint") throw new RuntimeErr(`${what} = ${v} is outside ${typeName(t)}`);
+      if (typeof v === "bigint") throw new RuntimeErr(`${what} = ${v} is outside ${typeName(t)}`, undefined, { code: "runtime.out_of_range" });
       if (typeof v !== "number" || !Number.isInteger(v)) throw new RuntimeErr(`${what} should be an integer, it is ${JSON.stringify(v)}`);
-      if (v < t.lo || v > t.hi) throw new RuntimeErr(`${what} = ${v} is outside ${typeName(t)}`);
+      if (v < t.lo || v > t.hi) throw new RuntimeErr(`${what} = ${v} is outside ${typeName(t)}`, undefined, { code: "runtime.out_of_range" });
       return v;
     case "enum":
       if (typeof v !== "string" || !t.values.includes(v)) throw new RuntimeErr(`${what} should be one of ${t.values.join(", ")}, it is ${JSON.stringify(v)}`);
       return v;
     case "opaque":
-      if (v === null || v === undefined) throw new RuntimeErr(`${what} is none (an opaque without a value) and cannot be sent`);
-      if (typeof v !== "string" || !v.startsWith("#")) throw new RuntimeErr(`${what} should be an opaque value received in a message, it is ${JSON.stringify(v)}`);
+      if (v === null || v === undefined) throw new RuntimeErr(`${what} is none (an opaque without a value) and cannot be sent`, undefined, { code: "runtime.none_sent" });
+      if (typeof v !== "string" || !v.startsWith("#")) throw new RuntimeErr(`${what} should be an opaque value received in a message, it is ${JSON.stringify(v)}`, undefined, { code: "runtime.not_opaque" });
       return v;
     case "ordered":
       // F6: "~" and a canonical decimal (ordered.ts); none is stored, not sent
-      if (v === null || v === undefined) throw new RuntimeErr(`${what} is none (an ordered value without a value) and cannot be sent`);
+      if (v === null || v === undefined) throw new RuntimeErr(`${what} is none (an ordered value without a value) and cannot be sent`, undefined, { code: "runtime.none_sent" });
       if (!isOrdered(v)) throw new RuntimeErr(`${what} should be a value of ${typeName(t)}, it is ${JSON.stringify(v)}`);
       return v;
     case "time":
@@ -91,10 +98,10 @@ export function checkValue(t: RType, v: unknown, what: string): Value {
       return v;
     case "date":
       // a unit index (F5b); none is stored, not sent
-      if (v === null || v === undefined) throw new RuntimeErr(`${what} is none (a date without a value) and cannot be sent`);
-      if (typeof v === "bigint") throw new RuntimeErr(`${what} is a date ${v} units from the first, outside ${typeName(t)} (@${format(0, t)} .. @${format(t.n - 1, t)})`);
+      if (v === null || v === undefined) throw new RuntimeErr(`${what} is none (a date without a value) and cannot be sent`, undefined, { code: "runtime.none_sent" });
+      if (typeof v === "bigint") throw new RuntimeErr(`${what} is a date ${v} units from the first, outside ${typeName(t)} (@${format(0, t)} .. @${format(t.n - 1, t)})`, undefined, { code: "runtime.date_out_of_range" });
       if (typeof v !== "number" || !Number.isInteger(v)) throw new RuntimeErr(`${what} should be a date, it is ${JSON.stringify(v)}`);
-      if (v < 0 || v >= t.n) throw new RuntimeErr(`${what} = @${format(v, t)} is outside ${typeName(t)} (@${format(0, t)} .. @${format(t.n - 1, t)})`);
+      if (v < 0 || v >= t.n) throw new RuntimeErr(`${what} = @${format(v, t)} is outside ${typeName(t)} (@${format(0, t)} .. @${format(t.n - 1, t)})`, undefined, { code: "runtime.date_out_of_range" });
       return v;
     case "map": case "set": throw new Error(`internal error: ${what} is a collection`);
   }
@@ -105,7 +112,7 @@ const showKey = (k: Value) => JSON.stringify(k);
 
 /** A key of map `name` or an element of set `name`, checked against the key type (F3). `where`: the line. */
 export function checkKey(t: RType, v: unknown, name: string, where: string): Value {
-  if (v === null || v === undefined) throw new RuntimeErr(`the key of '${name}' is none`, where);
+  if (v === null || v === undefined) throw new RuntimeErr(`the key of '${name}' is none`, where, { code: "runtime.key_none", values: { collection: name } });
   return checkField(t, v, `the key of '${name}'`, where);
 }
 /** A value stored in a collection, checked against its type (an opaque field may hold none). */
@@ -135,7 +142,7 @@ export function entryIf(m: MapValue | CollRun, key: Value): Record<string, Value
 /** The entry of `key` in map `m`, or a runtime error (F3). */
 export function entryOf(m: MapValue | CollRun, key: Value, name: string, where: string): Record<string, Value> {
   const e = entryIf(m, key);
-  if (!e) throw new RuntimeErr(`'${name}' has no entry for key ${showKey(key)}`, where);
+  if (!e) throw new RuntimeErr(`'${name}' has no entry for key ${showKey(key)}`, where, { code: "runtime.missing_entry", values: { collection: name, key } });
   return e;
 }
 /** `k in c` (F3). */
@@ -149,7 +156,7 @@ export function collSize(c: MapValue | SetValue | CollRun): number {
 }
 /** Inserting into a full collection (F3): the runtime error capacity_exceeded. */
 export function capacityExceeded(name: string, max: number, where: string): RuntimeErr {
-  return new RuntimeErr(`capacity_exceeded: '${name}' is full (max ${max})`, where);
+  return new RuntimeErr(`capacity_exceeded: '${name}' is full (max ${max})`, where, { code: "runtime.capacity_exceeded", values: { collection: name, max } });
 }
 /** `m[k] = { … }` (F3): replaces the entry of `key` in place, or inserts one at the end if the map is not full. */
 export function mapPut(m: MapValue | CollRun, key: Value, rec: Record<string, Value>, name: string, max: number, where: string): void {
@@ -195,15 +202,15 @@ export function sumOf(terms: readonly Int[]): Int {
  *  stored. Shared by the interpreter and the generated code. */
 export function dateTimer(timer: string, v: Value, spec: DateSpec & { name: string }, where: string): TimerOp {
   const d = dateArg(v, `start ${timer} at`, where);
-  if (typeof d !== "number") throw new RuntimeErr(`'start ${timer} at' a date ${d} units from the first, outside ${spec.name}`, where);
-  if (d < 0 || d >= spec.n) throw new RuntimeErr(`'start ${timer} at' @${format(d, spec)} is outside ${spec.name} (@${format(0, spec)} .. @${format(spec.n - 1, spec)})`, where);
+  if (typeof d !== "number") throw new RuntimeErr(`'start ${timer} at' a date ${d} units from the first, outside ${spec.name}`, where, { code: "runtime.date_out_of_range" });
+  if (d < 0 || d >= spec.n) throw new RuntimeErr(`'start ${timer} at' @${format(d, spec)} is outside ${spec.name} (@${format(0, spec)} .. @${format(spec.n - 1, spec)})`, where, { code: "runtime.date_out_of_range" });
   return { timer, date: d, clock: spec.name };
 }
 
 /** `a op b` on two ordered values (F6), in their order; none is a runtime error. Shared by the interpreter and the
  *  generated code. */
 export function ordLess(a: Value, op: string, b: Value, where: string): boolean {
-  if (a === null || b === null) throw new RuntimeErr(`'${op}' on an ordered value that is none: compare it with none first`, where);
+  if (a === null || b === null) throw new RuntimeErr(`'${op}' on an ordered value that is none: compare it with none first`, where, { code: "runtime.ordered_none" });
   const c = ordCompare(a as string, b as string);
   return op === "<" ? c < 0 : op === "<=" ? c <= 0 : op === ">" ? c > 0 : c >= 0;
 }
@@ -242,7 +249,7 @@ export function iabs(a: Int): Int { return a < 0 ? ineg(a) : a; }
 export function imin(a: Int, b: Int): Int { return b < a ? b : a; }
 export function imax(a: Int, b: Int): Int { return b > a ? b : a; }
 /** `where`: the line of the division, for the runtime error */
-const nonzero = (b: Int, where?: string) => { if (b === 0 || b === BigInt(0)) throw new RuntimeErr("division by zero", where); };
+const nonzero = (b: Int, where?: string) => { if (b === 0 || b === BigInt(0)) throw new RuntimeErr("division by zero", where, { code: "runtime.division_by_zero" }); };
 /** `a / b`: the quotient truncated toward zero */
 export function idiv(a: Int, b: Int, where?: string): Int { nonzero(b, where); return normInt(bigOf(a) / bigOf(b)); }
 /** `a % b`: the remainder, with the sign of the dividend */
@@ -267,14 +274,14 @@ export function roundDiv(a: Int, b: Int, mode: string, where?: string): Int {
 
 /** An operand of a date operation other than == and != (F5b): none is a runtime error */
 export function dateArg(v: unknown, op: string, where?: string): number {
-  if (v === null || v === undefined) throw new RuntimeErr(/^[a-z]/.test(op) ? `'${op}' of a date that is none` : `a date in '${op}' is none; test it with '== none' first`, where);
+  if (v === null || v === undefined) throw new RuntimeErr(/^[a-z]/.test(op) ? `'${op}' of a date that is none` : `a date in '${op}' is none; test it with '== none' first`, where, { code: "runtime.date_none" });
   return v as number;
 }
 /** A calendar function of a date (F5b), on unit indices */
 export function calendar(name: string, i: number, n: number, spec: DateSpec, where?: string): number {
   switch (name) {
     case "add_months":
-      try { return addMonths(i, n, spec); } catch { throw new RuntimeErr(`add_months(…, ${n}) is beyond the years 0001 to 9999`, where); }
+      try { return addMonths(i, n, spec); } catch { throw new RuntimeErr(`add_months(…, ${n}) is beyond the years 0001 to 9999`, where, { code: "runtime.months_out_of_range" }); }
     case "month_start": return monthStart(i, spec);
     case "day_start": return dayStart(i, spec);
     case "weekday": return weekday(i, spec);
@@ -407,7 +414,7 @@ export class DslComponent implements ComponentImpl {
       }
       if (s.k === "start") {
         const at = s.after ? { base: "now" as const, off: this.eval(s.after, st, env, choose) as number } : this.timeOf(s.at!, st, env, choose);
-        if (!at) throw new RuntimeErr(`'start ${s.timer} at': the instant is none`, where);
+        if (!at) throw new RuntimeErr(`'start ${s.timer} at': the instant is none`, where, { code: "runtime.instant_none" });
         this.timerOps.push({ timer: s.timer, at });
         continue;
       }
@@ -512,7 +519,7 @@ export class DslComponent implements ComponentImpl {
     }
     const rec = entryOf(st[s.timer] as unknown as CollRun, key, s.timer, where);
     const at = s.after ? { base: "now" as const, off: this.eval(s.after, st, env, choose) as number } : this.timeOf(s.at!, st, env, choose);
-    if (!at) throw new RuntimeErr(`'start ${s.timer}[…].${s.field} at': the instant is none`, where);
+    if (!at) throw new RuntimeErr(`'start ${s.timer}[…].${s.field} at': the instant is none`, where, { code: "runtime.instant_none" });
     rec[s.field!] = armAt(this.clock, at);
   }
 
@@ -533,7 +540,7 @@ export class DslComponent implements ComponentImpl {
       case "call": return choose(e.name, e.args.map((a) => {
         const v = this.eval(a, st, env, choose);
         // an exact integer beyond 2^53 (F4) never leaves the handler
-        if (typeof v === "bigint") throw new RuntimeErr(`argument of '${e.name}' = ${v} is beyond the exact integers`);
+        if (typeof v === "bigint") throw new RuntimeErr(`argument of '${e.name}' = ${v} is beyond the exact integers`, undefined, { code: "runtime.beyond_exact" });
         return v;
       }), this.sent.length);
       case "datelit": return e.idx!;
@@ -548,7 +555,7 @@ export class DslComponent implements ComponentImpl {
         const [a, b] = e.args.map((x) => this.eval(x, st, env, choose) as Int);
         if (e.spec) {
           // the calendar (F5b)
-          if (a === null) throw new RuntimeErr(`'${e.name}' of a date that is none`, `line ${e.loc.line}`);
+          if (a === null) throw new RuntimeErr(`'${e.name}' of a date that is none`, `line ${e.loc.line}`, { code: "runtime.date_none" });
           return calendar(e.name, a as number, b as number, e.spec, `line ${e.loc.line}`);
         }
         switch (e.name) {
@@ -608,7 +615,7 @@ export class DslComponent implements ComponentImpl {
             return e.op === "==" ? t === null : t !== null;
           }
           const a = this.lineOf(e.l, st, env, choose), b = this.lineOf(e.r, st, env, choose);
-          if (!a || !b) throw new RuntimeErr(`a timeline value compared with '${e.op}' is none; test it with '== none' first`, `line ${e.loc.line}`);
+          if (!a || !b) throw new RuntimeErr(`a timeline value compared with '${e.op}' is none; test it with '== none' first`, `line ${e.loc.line}`, { code: "runtime.timeline_none" });
           return this.line((this.lineName(e.l, env) ?? this.lineName(e.r, env))!).test(a, e.op, b);
         }
         if (["==", "!=", "<", "<=", ">", ">="].includes(e.op) && (this.isTime(e.l, env) || this.isTime(e.r, env))) {
@@ -618,13 +625,13 @@ export class DslComponent implements ComponentImpl {
             return e.op === "==" ? t === null : t !== null;
           }
           const a = this.timeOf(e.l, st, env, choose), b = this.timeOf(e.r, st, env, choose);
-          if (!a || !b) throw new RuntimeErr(`an instant compared with '${e.op}' is none; test it with '== none' first`);
+          if (!a || !b) throw new RuntimeErr(`an instant compared with '${e.op}' is none; test it with '== none' first`, undefined, { code: "runtime.instant_none" });
           return this.clock.test(a, e.op, b);
         }
         let l = this.eval(e.l, st, env, choose), r = this.eval(e.r, st, env, choose);
         if (e.date) {
           // a date (F5b): none only in == and !=; a duration counts units
-          if ((l === null || r === null) && e.op !== "==" && e.op !== "!=") throw new RuntimeErr(`a date in '${e.op}' is none; test it with '== none' first`, `line ${e.loc.line}`);
+          if ((l === null || r === null) && e.op !== "==" && e.op !== "!=") throw new RuntimeErr(`a date in '${e.op}' is none; test it with '== none' first`, `line ${e.loc.line}`, { code: "runtime.date_none" });
           if (e.unit) r = (r as number) / e.unit;
         }
         switch (e.op) {
