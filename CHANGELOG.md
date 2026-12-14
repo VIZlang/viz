@@ -34,6 +34,11 @@ breaking changes.
 
 ### Changed
 
+- The explicit search passes the action to each step as it is when no `for each` or order choice is made yet,
+  instead of a copy of it, and one options object to every step without time or timelines. The copy of an action
+  (of many shapes) was most of the time of a step's expansion. `Semantics.step` only reads the action and the options;
+  results are byte-identical. On the built checker, 905,237 states take 41.1 s instead of 67.7 s.
+
 - The 0.1 search without time is about 1.55 times faster and its peak memory about 7 times smaller at 900,000
   states (item 11, second part, docs/design/item11-encoding.md), with the same states, order and verdicts. A state is
   kept as a byte code of its canonical form in an arena instead of its key text in a `Map`: a table of ids finds a

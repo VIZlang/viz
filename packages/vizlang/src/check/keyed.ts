@@ -444,6 +444,8 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
    *  successor. `ids` gives the handles of new clocks. */
   /** The successors of `s`, to `sink`, or the first failure. `want`: only a failing step it accepts ends the expansion
    *  (others are skipped), for the replay of a counterexample (see `violation`). */
+  // the options of a step without a clock or timelines: one object for every step (Semantics.step only reads them)
+  const plainStep = { fork: true, ...(opts.everyOrder ? { everyOrder: true } : {}) } as const;
   const expand = (s: State, z: Zone | null, values: (t: RType) => Value[], sink: (x: Succ) => void, ids?: () => number, stop?: () => boolean, want?: (f: Failure) => boolean): Failure | null => {
     cutHere = null;
     let ze: Zone | null = null;
@@ -478,7 +480,12 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
           lc.clocks = sem.lines.map((_l, i) => new LineZoneClock(zoneOf(n, i), ch));
           return Object.fromEntries(sem.lines.map((l, i) => [l.name, lc.clocks[i]]));
         } : undefined;
-        const r = sem.step(s, { ...a, watch, order }, ext, { fork: true, ...(opts.everyOrder ? { everyOrder: true } : {}), ...(clock ? { clock } : {}), ...(lines ? { lines } : {}) });
+        // with no choice made yet, the action itself: Semantics.step reads the choices as `a.watch ?? []` and
+        // `a.order ?? []` (into Watch and Order, which only read them), an action of `enabled` has neither, and nothing
+        // in step.ts writes into the action or the options. A copy of the action (of many shapes) per step was most of
+        // the time of `expand` (item 11).
+        const given = watch.length || order.length ? { ...a, watch, order } : a;
+        const r = sem.step(s, given, ext, !clock && !lines ? plainStep : { ...plainStep, ...(clock ? { clock } : {}), ...(lines ? { lines } : {}) });
         if (r.k === "need_external") { stack.push({ ext: [...ext, true], watch, tests, order }, { ext: [...ext, false], watch, tests, order }); continue; }
         // D6 (PO9): a run that needs a 13th result is cut, and no other run of this action at this state is listed
         if (r.k === "cut") {
