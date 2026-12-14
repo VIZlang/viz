@@ -483,15 +483,27 @@ export class Runtime {
       lines = { lines: offs };
     }
     const m: Msg = { m: msg, a: fields.map((f, k) => (f.type.k === "time" || f.type.k === "timeline" ? null : vals[k])) };
-    // the id this attempt records, if any: a step refused (a violation) or that throws commits nothing, so its id is
-    // forgotten again, and a retry of the message is delivered as the message, not discarded as a copy
-    let recorded: string | undefined;
+    // the id this attempt records, if any, and its number: a step refused (a violation) or that throws before it
+    // commits leaves nothing, so its id is forgotten again, and a retry of the message is delivered as the message,
+    // not discarded as a copy
+    let recorded: string | undefined, num = 0;
     if (opts.id !== undefined && (!p.provided || p.dedup)) {
       const seen = inst.seen[i];
       if (seen.has(opts.id)) m.d = 1;
-      else { seen.set(opts.id, seen.size + 1); recorded = opts.id; }
+      else { num = seen.size + 1; seen.set(opts.id, num); recorded = opts.id; }
       if (p.dedup) m.id = seen.get(opts.id)!;
     }
+    // Forgets the id, once, and only while it is still the last one recorded with its number: then the next new id
+    // takes that number again, and no committed record holds it. `apply` calls it before it tells `onViolation` of a
+    // refusal, so a delivery the callback makes is numbered after the id is gone. An id that is no longer the last
+    // (another delivery recorded one after it) is kept: a retry is then discarded as a copy, as before this rule.
+    const forget = () => {
+      if (recorded === undefined) return;
+      const seen = inst.seen[i];
+      if (seen.get(recorded) === num && seen.size === num) seen.delete(recorded);
+      recorded = undefined;
+    };
+    const att = { committed: false, refused: forget };
     // the message arrives: in its conversation's queue, which it opens if there is none
     const s: State = JSON.parse(JSON.stringify(inst.state));
     if (kind === "plain") s.ci[i].push(m);
@@ -504,13 +516,12 @@ export class Runtime {
     const act: Action = { type: "deliver", port, ...(kind === "keyed" ? { key } : {}), ...times, ...lines };
     let d: Delivery;
     try {
-      d = this.apply(entity, inst, s, act, now, { port, msg, values: vals, key: kind === "keyed" ? key : undefined }, before, fresh);
+      d = this.apply(entity, inst, s, act, now, { port, msg, values: vals, key: kind === "keyed" ? key : undefined }, before, fresh, att);
     } catch (e) {
-      if (recorded !== undefined) inst.seen[i].delete(recorded);
+      // a throw after the step committed (a host's schedule or output callback) keeps the id: the state holds the step
+      if (!att.committed) forget();
       throw e;
     }
-    // the id was the last one recorded, so the next new id takes its number again: nothing committed holds it
-    if (recorded !== undefined && d.outcome === "violation") inst.seen[i].delete(recorded);
     return d;
   }
 
@@ -687,7 +698,7 @@ export class Runtime {
   }
 
   /** Runs one step on the instance: the message `m` (for its violation report) or a timer or timeout. */
-  private apply(entity: string, inst: Instance, s: State, act: Action, now: number, m: { port: string; msg: string; values: Value[]; key?: Value } | null, before: string | undefined, fresh: string[]): Delivery {
+  private apply(entity: string, inst: Instance, s: State, act: Action, now: number, m: { port: string; msg: string; values: Value[]; key?: Value } | null, before: string | undefined, fresh: string[], att?: { committed: boolean; refused: () => void }): Delivery {
     const withBreach = (d0: Delivery): Delivery => {
       // the events' dates as the wire writes them (F5b)
       const d = { ...d0, events: d0.events.map((ev) => {
@@ -701,6 +712,7 @@ export class Runtime {
     if (this.sem.timed) this.observeRange(inst, v, fresh);
     if (v) {
       const d: Delivery = withBreach({ outcome: "violation", events: m ? [{ port: m.port, dir: "?", msg: m.msg, values: m.values, ...(m.key !== undefined ? { key: m.key } : {}) }] : [], sent: [], violation: v });
+      att?.refused();
       this.opts.onViolation?.(entity, v, d);
       return d;
     }
@@ -750,6 +762,7 @@ export class Runtime {
       if (!(e.cause instanceof RuntimeErr)) throw e.cause;
       const v: Violation = { kind: "runtime_error", message: e.cause.message, ...errorCode(codedOf(e.cause)) };
       const d: Delivery = withBreach({ outcome: "violation", events: m ? [{ port: m.port, dir: "?", msg: m.msg, values: m.values, ...(m.key !== undefined ? { key: m.key } : {}) }] : [], sent: [], violation: v });
+      att?.refused();
       this.opts.onViolation?.(entity, v, d);
       return d;
     }
@@ -759,6 +772,7 @@ export class Runtime {
     if (r.k === "violation") {
       const v: Violation = { kind: r.kind, ...(r.property !== undefined ? { property: r.property } : {}), ...(r.message !== undefined ? { message: r.message } : {}), ...errorCode(r) };
       const d: Delivery = withBreach({ outcome: "violation", events: r.events, sent: [], violation: v });
+      att?.refused();
       this.opts.onViolation?.(entity, v, d);
       return d;
     }
@@ -790,6 +804,7 @@ export class Runtime {
       for (const e of r.events) if (e.dir === "!") emit(this.port(e.port), e.key);
     }
     inst.state = r.state;
+    if (att) att.committed = true;
     this.forgetLag(inst, act);
     this.prune(inst);
     this.reschedule(entity, inst, act);

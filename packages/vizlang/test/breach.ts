@@ -474,6 +474,41 @@ component C for S {
   line(r3.status === 200 && r3.body.outcome === "received" && r4.status === 200 && r4.body.outcome === "discarded",
     `the same Message-Id once a step commits: received, then a copy, discarded (${r3.body.outcome}, ${r4.body.outcome})`);
   await srv.close();
+  // a step that throws after it committed (here the host's output callback) keeps its id: the state holds the step,
+  // so the same id again is a copy, discarded
+  let throwOut = false;
+  const rt = new Runtime(g, { output: () => { if (throwOut) throw new Error("output failed"); } });
+  rt.receive("e", "cli", "Go", []);
+  throwOut = true;
+  let threw = false;
+  try { rt.receive("e", "be", "Res", [0], { id: "m2" }); } catch { threw = true; }
+  throwOut = false;
+  const again = rt.receive("e", "be", "Res", [0], { id: "m2" });
+  line(threw && again.outcome === "discarded", `a step that throws after it commits: its Message-Id is kept, the same id is a copy (${threw}, ${again.outcome})`);
+}
+{
+  // onViolation delivers another message while a refused step is reported: the refused id is forgotten before the
+  // callback runs, so that delivery takes its number, and a later new id on the dedup port gets a number of its own
+  // (not the callback's, whose recorded replies it would replay)
+  const svc = `
+contract P { message Put(x: int[0..9])  message Ok  queue 3  protocol { initial I  I ? Put -> W  W ! Ok -> I } }
+service S { provides cli: P dedup }
+`;
+  const comp = `
+component C for S {
+  var k: int[0..9] = 9
+  var n: int[0..9]
+  on cli?Put(x) { n = x + k  send cli!Ok }
+}
+`;
+  const g = await gen(svc, comp, "refusedReentrant");
+  let inner: string | undefined;
+  const rt: Runtime = new Runtime(g, { onViolation: () => { if (inner === undefined) inner = rt.receive("e", "cli", "Put", [0], { id: "b" }).outcome; } });
+  const a = rt.receive("e", "cli", "Put", [1], { id: "a" });
+  const c = rt.receive("e", "cli", "Put", [0], { id: "c" });
+  const b = rt.receive("e", "cli", "Put", [0], { id: "b" });
+  line(a.outcome === "violation" && inner === "received" && c.outcome === "received" && b.outcome === "replayed",
+    `a delivery from onViolation during a refused step: a new id after it is received, the callback's id is replayed (${a.outcome}, ${inner}, ${c.outcome} ${JSON.stringify(c.violation)}, ${b.outcome})`);
 }
 {
   // a timer the adapter fires, whose step is refused (k + 1 out of range): without onViolation, to onError as a

@@ -43,7 +43,10 @@ breaking changes.
     can come from the component's state, go to the runtime's `onViolation` only;
   - the `Message-Id` of a message whose step is refused or throws is no longer kept: nothing was committed, so a
     retry with the same id is delivered again instead of being discarded as a copy (and a sender that keeps
-    failing reaches `onLost`). A `dedup` port forgets that id the same way;
+    failing reaches `onLost`). A `dedup` port forgets that id the same way. A step that throws after it committed
+    (a host's `schedule` or `output` callback) keeps the id. On a `provides` port, a request with an
+    `Idempotency-Key` is answered as before: the 500 of a refused step is kept under that key and replayed, so a
+    retry with the same key does not run the step again;
   - a step of a timer or timeout the adapter fires that is refused goes to `onError` (a new `RefusedStep`, with the
     violation) or standard error when the runtime has no `onViolation`; before, nobody heard of it.
 
