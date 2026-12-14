@@ -2,9 +2,10 @@
 // codes (src/check/encode.ts). Here every program of the corpus that the 0.1 search checks (examples/,
 // test/conformance/cases/, test/exactness/) runs with the self-check on (VIZ_SELFCHECK_ENCODING=1: the search also
 // keeps the canonical keys and stops at the first decision where the two differ: membership, id, decoded text,
-// count of values, replay), with the default budget and with a budget of 500 states; then again with the hash of the
-// table forced to a constant, so that every look-up compares bytes with every stored record. The three runs of each
-// program give the same result, byte for byte.
+// count of values, the expanded record of each new state against the code of its key (docs/design/item11-sharing.md),
+// replay), with the default budget and with a budget of 500 states; then again with the hash of every table forced
+// to a constant, so that every look-up compares bytes with every stored record. The three runs of each program give
+// the same result, byte for byte.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";

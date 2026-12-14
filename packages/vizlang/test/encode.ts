@@ -9,7 +9,11 @@
 //   - D inverts T: D(T(y)) is deep-equal to y, with the same key order, prototypes and text;
 //   - E(s) = T(J(s)), JSON.stringify(D(E(s))) = K(s), D(E(s)) deep-equal to J(s), and the count of values E returns
 //     is the number of values canonical renames; canonical(D(E(s))).values is #1 … #n (lemma 4.5);
-//   - for pairs: T(y1) = T(y2) ⇔ the texts are equal, and E(s1) = E(s2) ⇔ K(s1) = K(s2).
+//   - for pairs: T(y1) = T(y2) ⇔ the texts are equal, and S(s1) = S(s2) ⇔ K(s1) = K(s2);
+//   - the shared sub-records (docs/design/item11-sharing.md): the record written, S(s), expands to E(s) (X of its
+//     4.2) and decodes to J(s); interned in the store, the same id exactly when the same key (a new id, the next
+//     one, exactly when a new key), decode(id) is J(s) with the same key order, expand(id) is T(J(s)), and the
+//     state written again equals its record; with the hash as it is and with every hash equal.
 // Seeded: the same values on every run.
 import fs from "node:fs";
 import path from "node:path";
@@ -113,24 +117,38 @@ const eq = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((x
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const dirs = ["examples", "test/conformance/cases", "test/exactness"].flatMap((d) => fs.readdirSync(path.join(root, d)).sort().map((x) => path.join(root, d, x)));
 let programs = 0, states = 0;
-/** One check of E against K on state `s`; `seen` holds the pairs of the program. */
-const checkState = (st: StateStore, enc: (s: State) => number, s: State, colls: ReadonlySet<string>, ow: number, what: string, seen: { byKey: Map<string, string>; byCode: Map<string, string> }) => {
+/** One check of E against K on state `s`; `seen` holds the pairs of the program and the ids of its store. With
+ *  sharing (docs/design/item11-sharing.md), `written()` is the stored form S(s): its expansion X(S(s)) is E(s). */
+type Seen = { byKey: Map<string, string>; byCode: Map<string, string>; ids: Map<string, number> };
+const checkState = (st: StateStore, enc: (s: State) => number, s: State, colls: ReadonlySet<string>, ow: number, what: string, seen: Seen) => {
   let K: { key: string; values: string[] };
   try { K = canonical(s, colls, ow); } catch { return; } // a perturbation canonical does not take
   states++;
   st.begin();
   const n = enc(s);
   const e = st.written();
+  // the table of states: the same id exactly when the same key, a new id (the next one) exactly when a new key
+  const id = st.intern(n, -1, 0);
+  const known = seen.ids.get(K.key);
+  line(known === undefined ? st.added && id === seen.ids.size : !st.added && id === known, `${what}: the store's id ${id} (added: ${st.added}) for a key ${known === undefined ? "not seen before" : `of id ${known}`}`);
+  if (known === undefined) seen.ids.set(K.key, id);
   const j = JSON.parse(K.key) as unknown;
-  line(eq(e, T(st, j)), `${what}: E(s) = T(J(s)): ${K.key.slice(0, 300)}`);
-  const d = st.decodeBytes(e);
-  line(JSON.stringify(d) === K.key && isDeepStrictEqual(d, j) && sameOrder(d, j), `${what}: D(E(s)) is J(s): ${K.key.slice(0, 300)}`);
+  const dId = st.decode(id);
+  line(JSON.stringify(dId) === K.key && isDeepStrictEqual(dId, j) && sameOrder(dId, j), `${what}: decode(id) is J(s): ${K.key.slice(0, 300)}`);
+  const xId = st.expand(id);
+  st.begin();
+  enc(s);
+  line(st.equals(id), `${what}: the state written again equals its stored record`);
+  const t = T(st, j);
+  line(eq(st.expandRecord(e), t) && eq(xId, t), `${what}: E(s) = X(S(s)) = T(J(s)): ${K.key.slice(0, 300)}`);
+  const d = st.decodeRecord(e);
+  line(JSON.stringify(d) === K.key && isDeepStrictEqual(d, j) && sameOrder(d, j), `${what}: D(S(s)) is J(s): ${K.key.slice(0, 300)}`);
   line(n === K.values.length, `${what}: E names ${n} values, canonical ${K.values.length}`);
   const again = canonical(d as State, colls, ow).values;
   line(again.length === n && again.every((v, i) => v === `#${i + 1}`), `${what}: lemma 4.5, the values of D(E(s)) are #1 … #${n}: ${again.join(" ")}`);
   const c = hex(e);
   const k0 = seen.byCode.get(c), c0 = seen.byKey.get(K.key);
-  line((k0 ?? K.key) === K.key && (c0 ?? c) === c, `${what}: E(s1) = E(s2) exactly when K(s1) = K(s2)`);
+  line((k0 ?? K.key) === K.key && (c0 ?? c) === c, `${what}: S(s1) = S(s2) exactly when K(s1) = K(s2)`);
   seen.byCode.set(c, K.key);
   seen.byKey.set(K.key, c);
 };
@@ -172,19 +190,30 @@ for (const d of dirs) {
   if (!model.component || !newForms(model.service, model.component)) continue;
   const found: { s: State; colls: ReadonlySet<string>; ow: number }[] = [];
   encodingHooks.observe = (s, colls, ow) => { if (found.length < 4000) found.push({ s: copyJson(s) as State, colls, ow }); };
-  try { exploreKeyed(model.service, new DslComponent(model.component!, model.service), { maxStates: 1000 }); } finally { encodingHooks.observe = undefined; }
+  // the search that collects the states: a failure of it is a failed check, and the states it met are checked anyway
+  try { exploreKeyed(model.service, new DslComponent(model.component!, model.service), { maxStates: 1000 }); }
+  catch (e) { line(false, `${path.basename(d)}: the search collecting the states: ${(e as Error).message}`); }
+  finally { encodingHooks.observe = undefined; }
   if (!found.length) continue; // the search with time keeps text keys
   programs++;
   const name = path.basename(d);
-  const st = new StateStore();
-  const enc = stateEncoder(st, found[0].colls, found[0].ow);
-  const seen = { byKey: new Map<string, string>(), byCode: new Map<string, string>() };
-  const guarded = (s: State, f: (typeof found)[number], what: string) => {
-    try { checkState(st, enc, s, f.colls, f.ow, what, seen); } catch (e) { line(false, `${what}: ${(e as Error).message}`); }
-  };
-  found.forEach((f, i) => guarded(f.s, f, `${name} state ${i}`));
-  for (let i = 0; i < 1000; i++) { const f = pick(found); guarded(perturb(f.s, f.colls), f, `${name} perturbed ${i}`); }
-  console.log(`  ok   ${name}: ${found.length} states found, ${seen.byKey.size} distinct keys`);
+  // the same states and changes, with the hash as it is and forced to a constant (every look-up of every table then
+  // compares bytes with every record of that table)
+  const changed = Array.from({ length: 1000 }, () => { const f = pick(found); return { f, s: perturb(f.s, f.colls) }; });
+  for (const constantHash of [false, true]) {
+    encodingHooks.constantHash = constantHash;
+    const st = new StateStore();
+    encodingHooks.constantHash = false;
+    const enc = stateEncoder(st, found[0].colls, found[0].ow);
+    const seen: Seen = { byKey: new Map(), byCode: new Map(), ids: new Map() };
+    const hashed = constantHash ? ", constant hash" : "";
+    const guarded = (s: State, f: (typeof found)[number], what: string) => {
+      try { checkState(st, enc, s, f.colls, f.ow, what, seen); } catch (e) { line(false, `${what}: ${(e as Error).message}`); }
+    };
+    found.forEach((f, i) => guarded(f.s, f, `${name}${hashed} state ${i}`));
+    changed.forEach((c, i) => guarded(c.s, c.f, `${name}${hashed} perturbed ${i}`));
+    console.log(`  ok   ${name}${hashed}: ${found.length} states found, ${seen.byKey.size} distinct keys, ${st.size} stored`);
+  }
 }
 line(programs >= 15, `${programs} programs of the search without time, ${states} states checked`);
 

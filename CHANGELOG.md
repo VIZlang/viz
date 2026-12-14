@@ -38,6 +38,17 @@ breaking changes.
 
 ### Changed
 
+- The 0.1 search without time keeps each part of a state once (item 11, second part, option G,
+  docs/design/item11-sharing.md), with the same states, order and verdicts. Each field of a state, and each
+  conversation of a keyed port, is stored once in an exact table of its own (an id is given only after every byte is
+  compared, and never reused), and a state's record is its shape and the ids of its fields, with a reference in place
+  of each conversation. The design note proves that two records are equal exactly when the canonical keys are. At
+  905,237 states the store takes 53.8 bytes per state instead of 92.7, and on two keyed programs scaled up 124 and 127
+  instead of 178 and 170; `scripts/bench-scale.ts`: peak 105 to 108 MiB instead of 141 to 144 MiB, in 108 s instead of
+  103 s. `test/encode.ts` now sends the states of the corpus and 1,000 random changes per program through the store
+  (ids, decode, the expanded code, `equals`), with the hash as it is and with every hash equal, and the self-check
+  (`VIZ_SELFCHECK_ENCODING=1`) also compares each new state's expanded record with the code of its key. One-byte
+  string tokens are now ids 0 to 127 (bytes 224 to 255 are references).
 - The 0.1 search without time is about 1.55 times faster and its peak memory about 7 times smaller at 900,000
   states (item 11, second part, docs/design/item11-encoding.md), with the same states, order and verdicts. A state is
   kept as a byte code of its canonical form in an arena instead of its key text in a `Map`: a table of ids finds a
