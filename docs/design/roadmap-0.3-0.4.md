@@ -190,7 +190,7 @@ behavior is assumed.
 - **2026-12-14: wire compatibility.** 0.4 speaks the Kafka protocol, AMQP and RESP, so existing clients can talk to
   the native services.
 - **2026-12-14: own storage.** `node:sqlite` counts as a runtime dependency, so it is not allowed. Storage is VIZ's
-  own code.
+  own code, already for 0.2's durable runtime (O1 revised the same day).
 - **2026-12-14: end-to-end properties ship in 0.4.** An example is "no confirmed message is lost from producer to
   consumer". The composition theory (N8) is on 0.4's critical path.
 
@@ -373,12 +373,11 @@ VIZ competes in D0 to D2 on a single node. The others' D3 results are context on
 
 ### Open questions
 
-- **O1 of 0.2 against the storage decision.** The 0.2 design chose SQLite as the first store of the durable runtime
-  (O1, 2026-12-11). The owner decided on 2026-12-14 that `node:sqlite` counts as a runtime dependency. Either the
-  0.2 durable runtime also uses VIZ's own engine (with the in-memory reference model for PO1 and PO2), or SQLite
-  stays for 0.2 through a store the host supplies, outside the package. The owner decides before item 1 of 0.2
-  starts.
 - **The supported subset of each wire protocol,** decided in the 0.4 design document.
+
+**Decided: the store of 0.2.** The 0.2 durable runtime uses VIZ's own storage engine too (owner, 2026-12-14,
+replacing O1's SQLite). PO1 and PO2 are proved against it, with the in-memory reference model. 0.4 then builds on that
+engine instead of starting one: its M1 adds what the services need, and M5 completes the crash-refinement proof (N4).
 
 ## Dependencies between the releases
 
