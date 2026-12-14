@@ -41,7 +41,7 @@ breaking changes.
 - The explicit search passes the action to each step as it is when no `for each` or order choice is made yet,
   instead of a copy of it, and one options object to every step without time or timelines. The copy of an action
   (of many shapes) was most of the time of a step's expansion. `Semantics.step` only reads the action and the options;
-  results are byte-identical. On the built checker, 905,237 states take 41.1 s instead of 67.7 s.
+  results are byte-identical. On the built checker (with each part of a state stored once), 905,237 states take 43.3 s instead of 70.5 s.
 
 - The 0.1 search without time keeps each part of a state once (item 11, second part, option G,
   docs/design/item11-sharing.md), with the same states, order and verdicts. Each field of a state, and each
