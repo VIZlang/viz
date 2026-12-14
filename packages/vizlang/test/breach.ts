@@ -567,7 +567,7 @@ component C for S {
   const rejections: unknown[] = [];
   const onRejection = (r: unknown) => { rejections.push(r); };
   process.on("unhandledRejection", onRejection);
-  for (const mode of ["none", "throws", "getter", "async"] as const) {
+  for (const mode of ["none", "throws", "getter", "async", "symbol"] as const) {
     let now = 0, calls = 0;
     const logged: string[] = [];
     const was = console.error;
@@ -580,6 +580,7 @@ component C for S {
         throws: { onError: () => { calls++; throw new Error("hook failed"); } },
         getter: { onError: () => { calls++; throw bad; } },
         async: { onError: async () => { calls++; throw new Error("hook rejected"); } },
+        symbol: { onError: async () => { calls++; const e = new Error("x"); Object.defineProperty(e, "message", { value: Symbol("sym") }); throw e; } },
       }[mode];
       const srv = await serveHttp(g, { clock: () => now }, { peers: {}, ...hooks });
       await (await fetch(`${srv.url}/v0/e/cli/Go`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).arrayBuffer();
@@ -591,7 +592,8 @@ component C for S {
     if (mode === "none") line(logged.length === 1 && /\[runtime.out_of_range\]$/.test(logged[0]) && !/is outside/.test(text), `a timer's refused step, without onViolation or onError: standard error gets the kind and code only (${text})`);
     else if (mode === "throws") line(calls === 1 && logged.length === 1 && /onError threw .*hook failed.* on: the step was refused/.test(logged[0]), `an onError that throws on a refused step: written to standard error once, not called again (${calls} calls; ${text})`);
     else if (mode === "getter") line(calls === 1 && logged.length === 1 && /onError threw .* on: the step was refused/.test(logged[0]), `an onError that throws an Error whose message throws: written to standard error once, not called again (${calls} calls; ${text})`);
-    else line(calls === 1 && logged.length === 1 && /onError rejected with .*hook rejected.* on: the step was refused/.test(logged[0]), `an async onError that rejects: written to standard error, no unhandled rejection (${calls} calls; ${text})`);
+    else if (mode === "async") line(calls === 1 && logged.length === 1 && /onError rejected with .*hook rejected.* on: the step was refused/.test(logged[0]), `an async onError that rejects: written to standard error, no unhandled rejection (${calls} calls; ${text})`);
+    else line(calls === 1 && logged.length === 1 && /onError rejected with Symbol\(sym\) on: the step was refused/.test(logged[0]), `an async onError that rejects with an Error whose message is a symbol: written to standard error (${calls} calls; ${text})`);
   }
   await new Promise((r) => setTimeout(r, 50));
   process.off("unhandledRejection", onRejection);

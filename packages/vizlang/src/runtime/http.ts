@@ -116,7 +116,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       // a report never throws, and leaves no rejection behind: an onError that throws, or returns a promise that
       // rejects, is written to stderr with what it was given, and not called again for it; a thrown value whose
       // description itself throws is named as such
-      const describe = (x: unknown): string => { try { return describeThrown(x); } catch { return "a value whose description throws"; } };
+      const describe = (x: unknown): string => { try { return String(describeThrown(x)); } catch { return "a value whose description throws"; } };
       const text = (x: Error): string => { try { return String(x.message); } catch { return describe(x); } };
       const report = (e: unknown) => {
         const err = e instanceof Error ? e : new Error(`the step threw ${describe(e)}`);
