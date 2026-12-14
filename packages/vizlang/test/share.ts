@@ -16,7 +16,7 @@ import { parse } from "../src/lang/parser.js";
 import { buildModel } from "../src/lang/typecheck.js";
 import { ComponentImpl, DslComponent } from "../src/check/impl.js";
 import { exploreKeyed } from "../src/check/keyed.js";
-import { Semantics, State, shareHooks } from "../src/run/step.js";
+import { Action, Semantics, State, shareHooks } from "../src/run/step.js";
 
 let failed = 0, passed = 0;
 const line = (ok: boolean, what: string) => { if (ok) passed++; else { failed++; console.log(`  FAIL ${what}`); } };
@@ -88,11 +88,12 @@ service X { provides p: C }`;
   }
 }
 // -0 in a message (Runtime.receive takes it for an integer field): the handler and the receive event get 0, as
-// when each step copied the whole state
-{
-  const svc = `contract C { message A(x: int[-1..1])  message B(x: int[-1..1])  queue 1  protocol { initial S  S ? A -> T  T ! B -> S } }
-service X { provides p: C }`;
-  const model = buildModel(parse(svc, "service"), parse(`component W for X { on p?A(x) { send p!B(x) } }`, "component"));
+// when each step copied the whole state; also beside a time field, whose arguments are built field by field
+for (const timed of [false, true]) {
+  const fields = timed ? "x: int[-1..1], t: time[0ms..1ms]" : "x: int[-1..1]";
+  const svc = `contract C { message A(${fields})  message B(x: int[-1..1])  queue 1  protocol { initial S  S ? A -> T  T ! B -> S } }
+service X { provides p: C${timed ? "  time { timer lag 10ms }" : ""} }`;
+  const model = buildModel(parse(svc, "service"), parse(`component W for X { on p?A(${timed ? "x, t" : "x"}) { send p!B(x) } }`, "component"));
   const dsl = new DslComponent(model.component!, model.service);
   const got: unknown[] = [];
   const host: ComponentImpl = {
@@ -102,11 +103,11 @@ service X { provides p: C }`;
   const sem = new Semantics(model.service, host);
   const i0 = sem.initial();
   const s0 = (i0.k === "ok" ? i0.state : null) as State;
-  const s1 = sem.step(s0, { type: "env_send", port: "p", msg: "A", values: [-0] });
-  const r = s1.k === "ok" ? sem.step(s1.state, { type: "deliver", port: "p" }) : s1;
+  const s1 = sem.step(s0, { type: "env_send", port: "p", msg: "A", values: timed ? [-0, null] : [-0] } as Action);
+  const r = s1.k === "ok" ? sem.step(s1.state, { type: "deliver", port: "p", ...(timed ? { times: [0] } : {}) } as Action) : s1;
   const ev = r.k === "ok" ? r.events.find((e) => e.dir === "?") : undefined;
   line(r.k === "ok" && got.length === 1 && Object.is(got[0], 0) && !!ev && Object.is(ev.values[0], 0),
-    `-0 in a message: the handler and the receive event get 0 (${got.map((x) => Object.is(x, -0) ? "-0" : String(x)).join()}; event ${ev ? (Object.is(ev.values[0], -0) ? "-0" : String(ev.values[0])) : "none"})`);
+    `-0 in a message${timed ? " with a time field" : ""}: the handler and the receive event get 0 (${r.k}; ${got.map((x) => Object.is(x, -0) ? "-0" : String(x)).join()}; event ${ev ? (Object.is(ev.values[0], -0) ? "-0" : String(ev.values[0])) : "none"})`);
 }
 line(runs > 100, `the corpus: ${runs} runs`);
 line(steps > 10_000, `the frozen runs went through Semantics.step (${steps} steps)`);

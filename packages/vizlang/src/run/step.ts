@@ -1246,7 +1246,7 @@ export class Semantics {
     let args: Value[] = m.a.map((y) => (y === 0 ? 0 : y));
     if (timeFields) {
       let t = 0;
-      args = fields.map((f, k) => f.type.k === "time" ? this.clock.window(f.type.lo!, f.type.hi!, a.times?.[t++]) : m.a[k]);
+      args = fields.map((f, k) => f.type.k === "time" ? this.clock.window(f.type.lo!, f.type.hi!, a.times?.[t++]) : args[k]);
     }
     if (n.tl && fields.some((f) => f.type.k === "timeline")) {
       // F6b: a timeline value takes its value in its window from now(H) when the message arrives
