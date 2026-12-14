@@ -15,8 +15,10 @@ import { fileURLToPath } from "node:url";
 
 /** The checker and the differential tests as one digest: the files of packages/vizlang/src and test/differential, read
  *  when the part starts (the modules it runs are loaded then). A merge accepts only parts of the same code, its own:
- *  a part made by another checkout, or before a change to the source, is refused. */
-const sourceDigest = (() => {
+ *  a part made by another checkout, or before a change to the source, is refused. Computed in shard and merge modes
+ *  only: a whole run reads nothing more than before. */
+let digest: string | undefined;
+const sourceDigest = (): string => (digest ??= (() => {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const h = createHash("sha256");
   const walk = (d: string, name: string) => {
@@ -29,7 +31,7 @@ const sourceDigest = (() => {
   walk(path.join(here, "..", "..", "src"), "src");
   walk(here, "test/differential");
   return h.digest("hex");
-})();
+})());
 
 export interface Counters {
   /** the run a part belongs to: the script, its arguments but --shard, and the part (a merge accepts only a whole
@@ -101,8 +103,8 @@ export function shardOf(args: string[], from: number, count: number, fixtures?: 
     // the parts tested the fixtures as they are now (part 1 runs the cases that are not seeds)
     if (parts.some((p) => p.run.fixtures !== fixtures)) throw new Error(`--merge: the parts in ${merge} tested other fixtures than those on disk now`);
     // and ran the checker and the tests as they are now
-    if (parts.some((p) => p.run.source !== sourceDigest)) throw new Error(`--merge: the parts in ${merge} ran another checker or other tests than those on disk now (packages/vizlang/src, test/differential)`);
-    const merged: Counters = { run: { script, args: own, i: 0, k, source: sourceDigest, ...(fixtures !== undefined ? { fixtures } : {}) }, disagreements: 0, tally: {}, extra: {} };
+    if (parts.some((p) => p.run.source !== sourceDigest())) throw new Error(`--merge: the parts in ${merge} ran another checker or other tests than those on disk now (packages/vizlang/src, test/differential)`);
+    const merged: Counters = { run: { script, args: own, i: 0, k, source: sourceDigest(), ...(fixtures !== undefined ? { fixtures } : {}) }, disagreements: 0, tally: {}, extra: {} };
     for (const p of parts) {
       merged.disagreements += p.disagreements;
       for (const [k, v] of Object.entries(p.tally)) merged.tally[k] = (merged.tally[k] ?? 0) + v;
@@ -116,7 +118,7 @@ export function shardOf(args: string[], from: number, count: number, fixtures?: 
   const m = /^(\d+)\/(\d+)$/.exec(spec);
   const i = m ? Number(m[1]) : NaN, k = m ? Number(m[2]) : NaN;
   if (!(k >= 1 && i >= 1 && i <= k)) throw new Error(`--shard takes i/k with 1 <= i <= k, got '${spec}'`);
-  return { mode: "shard", seeds: every(i, k), first: i === 1, run: { script: scriptName(), args: without(args, "--shard"), i, k, source: sourceDigest, ...(fixtures !== undefined ? { fixtures } : {}) } };
+  return { mode: "shard", seeds: every(i, k), first: i === 1, run: { script: scriptName(), args: without(args, "--shard"), i, k, source: sourceDigest(), ...(fixtures !== undefined ? { fixtures } : {}) } };
 }
 
 /** The end of the seeds: a part prints its counters and stops (exit code 1 on a disagreement); a merge puts the

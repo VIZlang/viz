@@ -26,6 +26,9 @@ const count = Number(opt("--count") ?? 300);
 const from = Number(opt("--from") ?? 1);
 const verbose = args.includes("--verbose");
 const checkerPath = opt("--checker");
+// a build of the checker given by path is not part of a part's identity (shard.ts binds the repository's sources):
+// with it, the seeds run in one process
+if (checkerPath && (args.includes("--shard") || args.includes("--merge"))) throw new Error("--checker runs in one process: it cannot be split with --shard or merged with --merge");
 const { check } = (await import(checkerPath ? pathToFileURL(path.resolve(checkerPath)).href : "../../src/check/oracle.js")) as { check: typeof CheckFn };
 const MAIN_BUDGET = 300_000, REF_BUDGET = 1_000_000;
 
