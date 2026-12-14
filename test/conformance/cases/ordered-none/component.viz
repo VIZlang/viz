@@ -1,0 +1,5 @@
+component C for S {
+  var last: Stamp
+  var b: Stamp
+  on cli?Report(at) { last = at  last = b  send cli!Ok }
+}

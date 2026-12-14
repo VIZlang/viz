@@ -1,0 +1,2 @@
+contract F { message Go(n: int[0..3])  message Ok  queue 1  protocol { initial I  I ? Go -> W  W ! Ok -> I } }
+service S { provides cli: F  external big(n: int[0..9007199254740991]): bool }

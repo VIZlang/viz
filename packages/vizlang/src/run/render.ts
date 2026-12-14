@@ -102,7 +102,7 @@ export class Renderer {
   private inDeclarationOrder(v: Vars): Vars {
     const o: Vars = {};
     for (const x of this.variables) {
-      if (!(x.name in v)) continue;
+      if (!Object.prototype.hasOwnProperty.call(v, x.name)) continue;
       o[x.name] = this.timeVars.has(x.name) && v[x.name] !== null ? this.instant(v[x.name] as number) : hasDate(x.type) ? shown(x.type!, v[x.name] as Value) as Value : v[x.name];
     }
     for (const [name, fs] of this.entryTimes) {
