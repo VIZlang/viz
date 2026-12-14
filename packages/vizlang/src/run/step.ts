@@ -13,7 +13,7 @@
 import { codedOf, errorCode, type RuntimeCode } from "../codes/index.js";
 import { Dir, EvDir, EventRef, EventSet, Property, Term, amountsOf, eventText } from "../lang/ast.js";
 import { MapValue, RFault, RPort, RService, RType, Value, isFinal, isTimed, typeName } from "../lang/typecheck.js";
-import { ComponentImpl, HandlerClock, Int, NeedChoice, RuntimeErr, Send, TimeRef, TimerOp, Vars, iadd, imul, isub } from "../check/impl.js";
+import { ComponentImpl, HandlerClock, Int, NeedChoice, RuntimeErr, Send, TimeRef, TimerOp, Vars, iadd, imul, isub, isOwnComponent } from "../check/impl.js";
 import { Clocks, absStart, format } from "../lang/dates.js";
 
 /** A message in flight. `d` marks a copy made by a fault (rules 7 and 8). `id` identifies a message from the client
@@ -313,7 +313,78 @@ export const copyJson = (x: unknown): unknown => {
     default: throw new Error(`internal error: a state holds a ${typeof x}`);
   }
 };
-const clone = (s: State): State => copyJson(s) as State;
+/** The arguments of a new message, in an array of its own, -0 as 0: a message is shared by the states after it
+ *  (`share`), so it holds what the copy of the whole state, which JSON made of each state, would hold. Every message
+ *  of a state is made with it (the runtime's `receive` normalizes the same way). */
+export const zeroed = (xs: readonly Value[]): Value[] => { const n = xs.length, a = new Array<Value>(n); for (let k = 0; k < n; k++) { const y = xs[k]; a[k] = y === 0 ? 0 : y; } return a; };
+/** The messages of a queue, in a new array: the Msg objects are shared (never written in place, see `share`). */
+const queue = (q: Msg[]): Msg[] => { const n = q.length, a = new Array<Msg>(n); for (let i = 0; i < n; i++) a[i] = q[i]; return a; };
+/** A conversation with new queues; its messages (`last`, `rd` and those of the queues) shared. Its keys in their order,
+ *  an undefined one left out, as copyJson does. */
+const conv = (c: Conv): Conv => {
+  const o: Record<string, unknown> = {};
+  for (const k of Object.keys(c)) {
+    const y = (c as unknown as Record<string, unknown>)[k];
+    if (y === undefined) continue;
+    o[k] = k === "ci" || k === "co" ? queue(y as Msg[]) : y;
+  }
+  return o as unknown as Conv;
+};
+/** The copy of `s` a step writes into (item 11, structural sharing). Every container the semantics writes in
+ *  place is new: the state object, `mv`, `ev`, `fb`, `goal`, `mon` (and its arrays), the queues (`ci`, `co`, each
+ *  conversation's), `last`, `cv` and its conversations, `dd`, and the parts of time (`tm`, `tc`, `dk`, `tl`, `px`,
+ *  copied whole). Shared with `s`, never written in place by any code (the invariant this rests on): the messages
+ *  (Msg objects and their `a`), the records of `dd`, and with `ownVars` the variables object `v` and all it holds
+ *  (the interpreter works on its own copy: `{ ...vars }` and collToRun; the step only replaces `v`). The keys keep the
+ *  order of `s`, an undefined one left out, as copyJson does. */
+const share = (s: State, ownVars: boolean): State => {
+  if (shareHooks.freeze) freezeLeaves(s, ownVars);
+  const o: Record<string, unknown> = {};
+  for (const k of Object.keys(s)) {
+    const y = (s as unknown as Record<string, unknown>)[k];
+    if (y === undefined) continue;
+    switch (k) {
+      case "v": o.v = ownVars ? y : copyJson(y); break;
+      case "mv": case "ev": case "fb": case "goal": o[k] = prims(y as unknown[]); break;
+      case "mon": o.mon = monitors(y as (number | Value[])[]); break;
+      case "ci": case "co": { const qs = y as Msg[][], n = qs.length, a = new Array<Msg[]>(n); for (let i = 0; i < n; i++) a[i] = queue(qs[i]); o[k] = a; break; }
+      case "last": o.last = queue(y as Msg[]); break;
+      case "cv": o.cv = (y as Conv[][]).map((cs) => cs.map(conv)); break;
+      case "dd": o.dd = queue(y as unknown as Msg[]); break;
+      default: o[k] = copyJson(y);
+    }
+  }
+  return o as unknown as State;
+};
+/** An array as copyJson copies it, without the recursion when an element is not an object or an array. */
+const prims = (xs: unknown[]): unknown[] => {
+  const n = xs.length, a = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const y = xs[i];
+    a[i] = typeof y === "string" || typeof y === "boolean" ? y : typeof y === "number" && y !== 0 && Number.isFinite(y) ? y : copyJson(y === undefined || typeof y === "function" || typeof y === "symbol" ? null : y);
+  }
+  return a;
+};
+const monitors = (ms: (number | Value[])[]): (number | Value[])[] => {
+  const n = ms.length, a = new Array(n);
+  for (let i = 0; i < n; i++) { const m = ms[i]; a[i] = Array.isArray(m) ? prims(m) : copyJson(m); }
+  return a;
+};
+/** For tests (`freeze`, on with VIZ_SELFCHECK_SHARE=1): the parts a step shares with its input are frozen before the
+ *  step, so that a write into one throws (modules are strict) instead of changing another state. */
+export const shareHooks = { freeze: typeof process !== "undefined" && process.env?.VIZ_SELFCHECK_SHARE === "1" };
+const deepFreeze = (x: unknown): void => {
+  if (x === null || typeof x !== "object" || Object.isFrozen(x)) return;
+  Object.freeze(x);
+  for (const y of Object.values(x)) deepFreeze(y);
+};
+const freezeLeaves = (s: State, ownVars: boolean): void => {
+  if (ownVars) deepFreeze(s.v);
+  const msgs = (q: (Msg | null)[]) => q.forEach(deepFreeze);
+  s.ci.forEach(msgs); s.co.forEach(msgs); msgs(s.last);
+  s.cv?.forEach((cs) => cs.forEach((c) => { msgs(c.ci); msgs(c.co); deepFreeze(c.last); deepFreeze(c.rd); }));
+  s.dd?.forEach(deepFreeze);
+};
 const used = (q: Msg[]) => q.filter((m) => !m.d).length;
 const matches = (e: EventRef, port: string, dir: EvDir, msg: string) => e.port === port && e.dir === dir && e.msg === msg;
 const hit = (set: EventSet, port: string, dir: EvDir, msg: string) => set.find((e) => matches(e, port, dir, msg));
@@ -372,9 +443,13 @@ export class Semantics {
   private lsym: Record<string, LineSym> | null = null;
   /** the `for` order choices of the current step (F3) */
   private ord: Order | null = null;
+  /** the component is the interpreter's own (isOwnComponent), which never writes into the variables it is given:
+   *  a step may share them with its input (`share`) */
+  private readonly ownVars: boolean;
 
   constructor(readonly service: RService, readonly impl: Pick<ComponentImpl, "init" | "hasHandler" | "run">, readonly opts: SemanticsOptions = {}) {
     this.ports = service.ports;
+    this.ownVars = isOwnComponent(impl as ComponentImpl);
     this.bindNames = service.properties.map((pr) => {
       const p = pr.p;
       if (p.k !== "respond" && !(p.k === "precedes" && p.each)) return [] as string[];
@@ -753,7 +828,7 @@ export class Semantics {
     this.ord = new Order(a.order ?? [], !!opts.fork, !!opts.everyOrder);
     // F7: `only if` looks back within the step only
     if (this.onlyIf) this.seenC = this.service.properties.map(() => []);
-    const n = clone(s);
+    const n = share(s, this.ownVars);
     this.ck = this.timed ? this.clockFor(n, opts.clock) : null;
     this.lsym = n.tl && opts.lines ? opts.lines(n) : null;
     try {
@@ -967,7 +1042,11 @@ export class Semantics {
     const h = e ? e[1][field] : null;
     if (h === null || h === undefined) throw new Error(`timer ${map}[${JSON.stringify(key)}].${field} is not armed`);
     if (!this.clock.require(NOW, ">=", { base: h as number, off: 0 })) return { k: "disabled", why: `timer ${map}[${JSON.stringify(key)}].${field} is not due` };
-    e![1][field] = null;
+    // the variables may be shared with the step's input (share): the entry is written in a copy
+    if (this.ownVars) {
+      n.v = copyJson(n.v) as Vars;
+      (n.v[map] as MapValue).find((x) => x[0] === key)![1][field] = null;
+    } else e![1][field] = null;
     return this.handle(n, [], { timer, key }, null, externals, watch);
   }
 
@@ -1006,11 +1085,11 @@ export class Semantics {
       case "env_send": { // rule 1
         const to = p.contract.trans.get(n.ev[i])!.get(Semantics.peerSendDir(p) + a.msg);
         if (!to || used(n.ci[i]) >= p.contract.queue) throw new Error(`env_send ${a.port} ${a.msg} is not enabled`);
-        const m: Msg = { m: a.msg, a: [...a.values] };
+        const m: Msg = { m: a.msg, a: zeroed(a.values) };
         if (p.dedup) m.id = this.freshId(n);
         n.ci[i].push(m);
         n.ev[i] = to;
-        if (p.provided) n.last[i] = { ...m, a: [...a.values] };
+        if (p.provided) n.last[i] = { ...m, a: [...m.a] };
         this.introduce(s, n, i, a, watch);
         return { k: "ok", state: n, events: [] };
       }
@@ -1076,11 +1155,11 @@ export class Semantics {
       case "env_send": { // rule 1
         const to = p.contract.trans.get(c.ev)!.get(Semantics.peerSendDir(p) + a.msg);
         if (!to || used(c.ci) >= p.contract.queue) throw new Error(`env_send ${a.port} ${a.msg} is not enabled`);
-        const m: Msg = { m: a.msg, a: [...a.values] };
+        const m: Msg = { m: a.msg, a: zeroed(a.values) };
         if (p.dedup) m.id = this.freshId(n);
         c.ci.push(m);
         c.ev = to;
-        if (p.provided) c.last = { ...m, a: [...a.values] };
+        if (p.provided) c.last = { ...m, a: [...m.a] };
         this.introduce(s, n, i, a, watch);
         return { k: "ok", state: n, events: [] };
       }
@@ -1165,10 +1244,13 @@ export class Semantics {
     if (this.outOfWindow(n, i, m)) return { k: "ok", state: n, events: [], outcome: "rejected" };
     const to = p.contract.trans.get(conv ? conv.mv : n.mv[i])!.get(Semantics.peerSendDir(p) + m.m);
     if (!to) return { k: "ok", state: n, events: [], outcome: "rejected" }; // rule 4
-    let args = m.a;
+    // the arguments in this step's own array: the message is shared with the step's input (`share`), and the array
+    // goes to the handler (a host's `run` may write into its `args`) and into the receive event the step returns.
+    // -0 is 0 there, as the copy of the whole state made it before (a caller of Runtime.receive may pass -0).
+    let args: Value[] = m.a.map((y) => (y === 0 ? 0 : y));
     if (timeFields) {
       let t = 0;
-      args = fields.map((f, k) => f.type.k === "time" ? this.clock.window(f.type.lo!, f.type.hi!, a.times?.[t++]) : m.a[k]);
+      args = fields.map((f, k) => f.type.k === "time" ? this.clock.window(f.type.lo!, f.type.hi!, a.times?.[t++]) : args[k]);
     }
     if (n.tl && fields.some((f) => f.type.k === "timeline")) {
       // F6b: a timeline value takes its value in its window from now(H) when the message arrives
@@ -1283,7 +1365,9 @@ export class Semantics {
       if (e instanceof NeedChoice && need) return cut ? { k: "cut", name: need.name, args: need.args, calls } : { k: "need_external", name: need.name, args: need.args };
       return { k: "violation", kind: "runtime_error", state: n, events, calls, message: (e as Error).message, ...(e instanceof RuntimeErr && e.where ? { where: e.where } : {}), ...errorCode(codedOf(e)) };
     }
-    const done = clone(n);
+    // `n` is this step's own copy (share), and nothing reads it after the handler but through `done` (every caller
+    // returns the result of `handle` as it is)
+    const done = n;
     done.v = out.vars;
     if (done.px) done.px = memo;
     for (const w of watched) { const mon = done.mon[w.i] as Value[]; mon[0] = 1; mon[1] = w.v; }
@@ -1326,7 +1410,7 @@ export class Semantics {
       const r = this.kind[j] === "plain" ? this.sendPlain(done, j, snd) : this.sendConv(done, j, snd);
       if (r.k !== "ok") return { k: "violation", kind: r.k, state: done, events, calls, attempted: r.ev };
       events.push(r.ev);
-      if (rec && j === i && (this.kind[i] !== "keyed" || r.ev.key === rec.conv!.k)) replies.push({ m: snd.msg, a: snd.args });
+      if (rec && j === i && (this.kind[i] !== "keyed" || r.ev.key === rec.conv!.k)) replies.push({ m: snd.msg, a: zeroed(snd.args) });
       const vp = this.observe(done, r.ev);
       if (vp) return { k: "violation", kind: "property", property: vp, state: done, events, calls };
       const dead = this.brokerReply(done, j, r.ev);
@@ -1373,12 +1457,13 @@ export class Semantics {
   /** A send of the handler on plain port `j` (rule 5.4). */
   private sendPlain(done: State, j: number, snd: Send): { k: "ok" | "send_outside_protocol" | "queue_full"; ev: Event } {
     const pj = this.ports[j];
-    const ev: Event = { port: snd.port, dir: "!", msg: snd.msg, values: snd.args };
+    // the event and the message each have their own array, -0 as 0 in both (`zeroed`)
+    const ev: Event = { port: snd.port, dir: "!", msg: snd.msg, values: zeroed(snd.args) };
     const tj = pj.contract.trans.get(done.mv[j])!.get(Semantics.peerRecvDir(pj) + snd.msg);
     if (!tj) return { k: "send_outside_protocol", ev };
     done.mv[j] = tj;
     if (used(done.co[j]) >= pj.contract.queue) return { k: "queue_full", ev };
-    done.co[j].push({ m: snd.msg, a: snd.args });
+    done.co[j].push({ m: snd.msg, a: zeroed(snd.args) });
     return { k: "ok", ev };
   }
 
@@ -1387,7 +1472,7 @@ export class Semantics {
   private sendConv(done: State, j: number, snd: Send): { k: "ok" | "send_outside_protocol" | "queue_full" | "too_many_conversations"; ev: Event } {
     const pj = this.ports[j], kind = this.kind[j];
     const key = kind === "exchange" ? null : kind === "inst" ? done.ik! : snd.key!;
-    const ev: Event = { port: snd.port, dir: "!", msg: snd.msg, values: snd.args, ...this.keyProp(j, key) };
+    const ev: Event = { port: snd.port, dir: "!", msg: snd.msg, values: zeroed(snd.args), ...this.keyProp(j, key) };
     const cs = done.cv![j];
     let c: Conv | undefined = cs[this.convIndex(done, j, key)];
     const tj = pj.contract.trans.get(c ? c.mv : pj.contract.initial)!.get(Semantics.peerRecvDir(pj) + snd.msg);
@@ -1399,7 +1484,7 @@ export class Semantics {
     }
     this.enter(c, j, tj);
     if (used(c.co) >= pj.contract.queue) return { k: "queue_full", ev };
-    c.co.push({ m: snd.msg, a: snd.args });
+    c.co.push({ m: snd.msg, a: zeroed(snd.args) });
     return { k: "ok", ev };
   }
 

@@ -482,7 +482,8 @@ export class Runtime {
       }
       lines = { lines: offs };
     }
-    const m: Msg = { m: msg, a: fields.map((f, k) => (f.type.k === "time" || f.type.k === "timeline" ? null : vals[k])) };
+    // -0 is 0 in the message, as in every message a step makes (`zeroed`): the message is shared by later states
+    const m: Msg = { m: msg, a: fields.map((f, k) => (f.type.k === "time" || f.type.k === "timeline" ? null : vals[k] === 0 ? 0 : vals[k])) };
     // the id this attempt records, if any, and its number: a step refused (a violation) or that throws before it
     // commits leaves nothing, so its id is forgotten again, and a retry of the message is delivered as the message,
     // not discarded as a copy
