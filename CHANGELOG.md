@@ -38,6 +38,14 @@ breaking changes.
 
 ### Changed
 
+- A step copies only what it writes into (structural sharing, item 11): the state object, the queues, the
+  conversations and the other containers the semantics changes in place are new, and the messages, the records of
+  `dedup` and, with the interpreter's own component, the variables are shared with the step's input (nothing writes
+  into them; a timer of a map entry now clears its deadline in a copy of the variables). The copy of the whole state
+  was about 16% of the search. `test/share.ts` runs the corpus with the shared parts frozen
+  (`VIZ_SELFCHECK_SHARE=1`, which any test run can set) and checks that every step leaves its input unchanged; results
+  are byte-identical. On the built checker, 905,237 states take 35.1 s instead of 42.0 s.
+
 - The explicit search passes the action to each step as it is when no `for each` or order choice is made yet,
   instead of a copy of it, and one options object to every step without time or timelines. The copy of an action
   (of many shapes) was most of the time of a step's expansion. `Semantics.step` only reads the action and the options;
