@@ -347,6 +347,13 @@ interface Instance {
   inflight: Map<string, string[]>;
   /** per port, the ids received (requires ports, to tell copies; `dedup` ports, to tell copies and number them) */
   seen: Map<string, number>[];
+  /** per port, the ids in `seen` that no committed step holds: recorded by an attempt that was refused or threw
+   *  before it committed, when they could not be forgotten (see `receiveIn`). Each keeps its number; its next
+   *  arrival is delivered as the message, not as a copy */
+  unowned: Set<string>[];
+  /** per port, the ids of the attempts going on that recorded them; `held`: a delivery nested in the attempt, with
+   *  the same id, committed with its number (a `dedup` port) */
+  open: Map<string, { held: boolean }>[];
   /** per port, the exchange id of the open conversation of a requires port with `key exchange` */
   exch: (string | null)[];
   /** with time: the generation of each timer, and of each timeout (by "port|key|msg") */
@@ -415,7 +422,7 @@ export class Runtime {
     if (!inst) {
       const s = this.sem.initial(this.sem.opts.per ? { key: (this.opts.instanceKey ?? Runtime.instanceKey)(entity) } : {});
       if (s.k !== "ok") throw new RuntimeErr(`error creating the initial state of '${entity}'`);
-      inst = { state: s.state, inflight: new Map(), seen: this.sem.ports.map(() => new Map()), exch: this.sem.ports.map(() => null), gen: new Map(), due: new Map(), late: new Set(), lagged: new Set() };
+      inst = { state: s.state, inflight: new Map(), seen: this.sem.ports.map(() => new Map()), unowned: this.sem.ports.map(() => new Set()), open: this.sem.ports.map(() => new Map()), exch: this.sem.ports.map(() => null), gen: new Map(), due: new Map(), late: new Set(), lagged: new Set() };
       if (this.sem.timed) inst.state.now = this.now();
       this.instances.set(entity, inst);
     }
@@ -523,29 +530,45 @@ export class Runtime {
     // -0 is 0 in the message, as in every message a step makes (`zeroed`): the message is shared by later states
     const m: Msg = { m: msg, a: fields.map((f, k) => (f.type.k === "time" || f.type.k === "timeline" ? null : vals[k] === 0 ? 0 : vals[k])) };
     // the id this attempt records, if any, and its number: a step refused (a violation) or that throws before it
-    // commits leaves nothing, so its id is forgotten again, and a retry of the message is delivered as the message,
-    // not discarded as a copy
+    // commits leaves nothing, so its id is released again (`forget`), and a retry of the message is delivered as
+    // the message, not discarded as a copy. An id new to the port gets the next number (`seen.size + 1`, never
+    // reused while an id holds it); an unowned id (released, see below) is delivered as new with the number it has.
     let recorded: string | undefined, num = 0;
+    // `own`: this attempt's entry in `open`; `copyOf`: on a copy, the entry of the attempt going on with its id
+    let own: { held: boolean } | undefined, copyOf: { held: boolean } | undefined;
     if (opts.id !== undefined && (!p.provided || p.dedup)) {
       const seen = inst.seen[i];
-      if (seen.has(opts.id)) m.d = 1;
-      else { num = seen.size + 1; seen.set(opts.id, num); recorded = opts.id; }
+      if (!seen.has(opts.id)) { num = seen.size + 1; seen.set(opts.id, num); recorded = opts.id; }
+      else if (inst.unowned[i].delete(opts.id)) { num = seen.get(opts.id)!; recorded = opts.id; }
+      else { m.d = 1; copyOf = inst.open[i].get(opts.id); }
+      if (recorded !== undefined) { own = { held: false }; inst.open[i].set(recorded, own); }
       if (p.dedup) m.id = seen.get(opts.id)!;
     }
-    // Forgets the id, once, and only while nothing has committed on the instance since the attempt began and the id
-    // is still the last one recorded with its number: then the next new id takes that number again, and no committed
-    // record holds it. Every commit replaces `inst.state`, so a delivery nested in this attempt (from an adapter's
-    // answer, or from a callback) that committed, perhaps with this id and number, keeps it. `apply` calls it before
-    // it tells `onViolation` of a refusal, so a delivery the callback makes is numbered after the id is gone. An id
-    // that is kept makes a retry a copy, discarded, as before this rule.
-    const startState = inst.state;
+    // Releases the id, once, unless committed work holds it: a delivery nested in this attempt (from an adapter's
+    // answer, or from a callback) with the same id that committed on a `dedup` port, whose message and record hold
+    // its number (`held`). Then a retry is a copy, and is replayed from that record. Otherwise no committed state
+    // holds the id or its number: only a delivery with the id puts its number in a message, and a requires port
+    // puts none. The id is forgotten when it is still the last one numbered, so the next new id takes its number
+    // again; else (a nested delivery, say, numbered a newer id) it stays in `seen` with its number, marked unowned,
+    // so that no new id is ever given a number a committed record may hold, and its next arrival is delivered as
+    // the message. A commit nested in the attempt with another id does not hold this one. `apply` calls it before
+    // it tells `onViolation` of a refusal, so a delivery the callback makes finds the id released.
     const forget = () => {
       if (recorded === undefined) return;
       const seen = inst.seen[i];
-      if (inst.state === startState && seen.get(recorded) === num && seen.size === num) seen.delete(recorded);
+      if (inst.open[i].get(recorded) === own) inst.open[i].delete(recorded);
+      if (!own!.held) {
+        if (seen.get(recorded) === num && seen.size === num) seen.delete(recorded);
+        else inst.unowned[i].add(recorded);
+      }
       recorded = undefined;
     };
     const att = { committed: false, refused: forget };
+    const done = () => {
+      // a copy of an attempt going on that committed holds the id with its number on a `dedup` port
+      if (copyOf && att.committed && p.dedup) copyOf.held = true;
+      if (att.committed && recorded !== undefined && inst.open[i].get(recorded) === own) inst.open[i].delete(recorded);
+    };
     // the message arrives: in its conversation's queue, which it opens if there is none
     const s: State = JSON.parse(JSON.stringify(inst.state));
     if (kind === "plain") s.ci[i].push(m);
@@ -561,9 +584,11 @@ export class Runtime {
       d = this.apply(entity, inst, s, act, now, { port, msg, values: vals, key: kind === "keyed" ? key : undefined }, before, fresh, att);
     } catch (e) {
       // a throw after the step committed (a host's schedule or output callback) keeps the id: the state holds the step
+      done();
       if (!att.committed) forget();
       throw e;
     }
+    done();
     return d;
   }
 
