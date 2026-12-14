@@ -1,5 +1,5 @@
 // Benchmark of the checker: states per second of each engine, on every program of the corpus.
-//   npx tsx scripts/bench-states.ts [--runs N] [--json out.json]
+//   npm run build && npx tsx scripts/bench-states.ts [--runs N] [--json out.json]
 // For each (service, component) pair of examples/, test/conformance/cases/ and test/exactness/, it runs `check`
 // with the default engine and with `--engine bdd` (E4) where E4 takes the program, N times each (default 3), and
 // keeps the median time. A pair's rate is its states over that median. The total rate is the sum of the states over
@@ -8,7 +8,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { check } from "../packages/vizlang/src/check/oracle.js";
+// the built checker (scripts/built.ts): run npm run build first
+import { check } from "./built.js";
 
 const args = process.argv.slice(2);
 const runsArg = args.includes("--runs") ? args[args.indexOf("--runs") + 1] : "3";
