@@ -378,8 +378,9 @@ async function main() {
     const head = rows.filter((x) => x.root === "head"), base = rows.filter((x) => x.root === "base");
     compare = head.map((h, j) => {
       const b = base[j];
-      // only complete, stable work is compared: a timeout has a finite time (the limit) but measures nothing
-      const ok = h.complete && b.complete && h.stable && b.stable && h.result === b.result;
+      // only complete, stable work of the same search is compared: a timeout has a finite time (the limit) but
+      // measures nothing, and a search of other states is other work (it shows as "search differs", not as a speed)
+      const ok = h.complete && b.complete && h.stable && b.stable && h.result === b.result && h.states === b.states;
       const ratio = ok ? h.msMedian / b.msMedian : NaN;
       // the noise band of this variant: half the relative spread of each side, added
       const band = (h.spread + b.spread) / 2;

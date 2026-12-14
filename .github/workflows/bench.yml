@@ -72,11 +72,12 @@ jobs:
           {
             echo '### Checker benchmark (quick set; time head / base, > 1 is slower; median of 5 alternated runs)'
             echo '```'
-            if [ -f bench.txt ]; then
+            if [ -f bench.txt ] && grep -q '^wall ' bench.txt; then
               # the warnings of each side first (a changed search, unstable or unfinished runs), then the comparison
               grep -E 'DRIFT|UNSTABLE|FAILED|did not finish' bench.txt || echo 'no DRIFT, UNSTABLE or FAILED variant'
               echo
               sed -n '/== head \/ base/,$p' bench.txt
+            elif [ -f bench.txt ]; then echo 'incomplete: the benchmark stopped before its report'; tail -n 20 bench.txt
             else echo 'no result'; fi
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
