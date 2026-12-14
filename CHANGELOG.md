@@ -39,7 +39,8 @@ breaking changes.
 ### Changed
 
 - The checker's store of explored states takes 30% less memory: 37.5 bytes per state instead of 53.8 at 905,237
-  states, and a peak of 77.6 MiB instead of 91.7 MiB, for about 2.4% more time (docs/design/item11-sharing.md, 7.1).
+  states. On the built checker the peak of `bench-scale` there is 59 to 60 MiB instead of 71 to 80 MiB, for about 3%
+  more time (37.4 s instead of 36.2 s, three alternated runs each) (docs/design/item11-sharing.md, 7.1).
   Each string's place is one 32-bit number, its length one byte, a state's count one byte and its action two
   bytes, each with an escape to a map for larger values, in columns of pages that are never copied once past the
   first. Results, state counts and the order of the search are unchanged. A search of more than about 4 GiB of

@@ -387,15 +387,16 @@ equality is decided by the same bytes.
 3. **A paged column.** Ids are set in order, 0, 1, 2 and so on. Page `i >>> 16`, slot `i & 65535` is a bijection
    onto the slots, and the first page's growth copies its entries before it is used again.
 
-**Measured at 905,237 states** on the built checker, three alternated runs each:
+**Measured at 905,237 states** on the built checker, three alternated runs each (`scripts/bench-scale.ts`, after the
+structural sharing of the step):
 
 | | Before | After |
 |---|---|---|
 | store, bytes per state | 53.8 | 37.5 (-30%) |
 | of which: the per-id columns of the table of states | 18.5 | 9.1 |
 | of which: `n`, `parent`, `how` | 13.9 | 7.1 |
-| peak memory | 91.7 MiB | 77.6 MiB (-15%) |
-| time | 42.1 s | 43.1 s (+2.4%) |
+| peak memory | 71 to 80 MiB | 59 to 60 MiB (about -20%) |
+| time | 36.2 s | 37.4 s (+3%) |
 
 The time cost comes from the paged access. The result, the state count and the visit order are byte-identical on
 every corpus program, under the default options, `maxStates 500` and `everyOrder`. A build with pages of 8 entries,
