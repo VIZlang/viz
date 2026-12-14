@@ -217,7 +217,7 @@ In `"result": "error"`, an error with `"phase": "type"`.
 | `type.refused_needs_max` | A '~Refused' event on a port without 'max'. | `port` | [keys-conversations-and-instances-01](spec.md#keys-conversations-and-instances-01) |
 | `type.reorder_on_order_none` | 'reorder' on a port whose contract has 'order none'. | `port`, `contract` | [faults](spec.md#faults) |
 | `type.reserved_field_name` | A map field named '__proto__'. |  | [maps-sets-and-loops-01](spec.md#maps-sets-and-loops-01) |
-| `type.reserved_name` | A component variable or an enum value named '__proto__'. | `name` | [component](spec.md#component) |
+| `type.reserved_name` | A component variable or an enum value named '__proto__'. | `name` | [names](spec.md#names) |
 | `type.reserved_type_name` | A type named 'ordered' or 'timeline', which are types of their own. | `type` | [types-only-three-forms-of-data](spec.md#types-only-three-forms-of-data) |
 | `type.round_div_mode` | 'round_div' whose third argument is not a rounding mode. |  | [arithmetic-01](spec.md#arithmetic-01) |
 | `type.send_arg_count` | A send that passes a different number of values than the message has fields. | `message`, `expected`, `found` | [component](spec.md#component) |

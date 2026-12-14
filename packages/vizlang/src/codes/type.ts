@@ -101,7 +101,7 @@ export const TYPE = {
   "type.collection_key_type": { rule: "spec.md#maps-sets-and-loops-01", summary: "The key of a map or set that is not an opaque, enum, int or ordered type.", values: ["type"] },
   "type.duplicate_field": { rule: "spec.md#contract-messages-queue-and-protocol", summary: "A field repeated in one message or map entry type.", values: ["field"] },
   "type.reserved_field_name": { rule: "spec.md#maps-sets-and-loops-01", summary: "A map field named '__proto__'." },
-  "type.reserved_name": { rule: "spec.md#component", summary: "A component variable or an enum value named '__proto__'.", values: ["name"] },
+  "type.reserved_name": { rule: "spec.md#names", summary: "A component variable or an enum value named '__proto__'.", values: ["name"] },
   "type.map_field_timeline": { rule: "spec.md#timelines-01", summary: "A field of a map entry that is a timeline value.", values: ["field"] },
   "type.time_window_not_field": { rule: "spec.md#time-01", summary: "'time[…]' used outside a message field." },
   "type.duplicate_name": { rule: "spec.md#component", summary: "A timer whose name is already declared.", values: ["name"] },

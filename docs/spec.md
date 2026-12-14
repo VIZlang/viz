@@ -13,9 +13,17 @@ viz check service.viz component.viz
 The service file declares the types, contracts and the service. The component file may only declare `type`
 and `component`; the service's types are available in it.
 
-A name is a letter or `_` followed by letters, digits and `_`. A component variable, an enum value and a field of a
-map entry may not be named `__proto__` (`type.reserved_name`, `type.reserved_field_name`): in the checker and the
-generated code each is a key of a plain object, where that name sets the object's prototype instead of a value.
+## Names
+
+A name is an ASCII letter (`A`-`Z`, `a`-`z`) or `_`, followed by ASCII letters, digits and `_`; a letter outside
+ASCII, such as `é`, is not part of a name. A keyword is not a name: `type`, `int`, `bool`, `enum`, `opaque`,
+`contract`, `message`, `queue`, `protocol`, `initial`, `service`, `provides`, `requires`, `external`, `property`,
+`goal`, `reach`, `faults`, `loss`, `dup`, `never`, `at_most`, `precedes`, `after`, `component`, `for`, `var`, `on`,
+`send`, `if`, `else`, `and`, `or`, `not`, `true`, `false`, `none` and `idempotent` (`syntax.expected_name`).
+
+A component variable, an enum value and a field of a map entry may not be named `__proto__` (`type.reserved_name`,
+`type.reserved_field_name`): in the checker and the generated code each is a key of a plain object, where that name
+sets the object's prototype instead of a value.
 
 ## Types (only three forms of data)
 
