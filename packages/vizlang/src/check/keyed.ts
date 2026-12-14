@@ -30,7 +30,8 @@ import { run as runTrace } from "../run/run.js";
 import { Zone } from "./dbm.js";
 import { Atom, ClockOp, TraceStep, ZoneClock, alarmAllowed, elapse, normalize, solveTrace, splitDiagonal, storedInstants, timeConstants, timeSlots } from "./timed.js";
 import { CheckOptions, CheckResult, DEFAULT_MAX_STATES, Step, cutResult } from "./explore.js";
-import { ComponentImpl } from "./impl.js";
+import { ComponentImpl, isOwnComponent } from "./impl.js";
+import { StateStore, encodingHooks, omitted } from "./encode.js";
 import { Choices, LineOp, LineZoneClock, PathStep, canonical as lineCanonical, emptyZones, lineConstants, solveLines, storeZone, zoneOf } from "./lines.js";
 
 type Kind = Extract<CheckResult, { result: "violation" }>["kind"];
@@ -41,7 +42,7 @@ type Kind = Extract<CheckResult, { result: "violation" }>["kind"];
  *  by "unnamed"; ties keep their place. The order of a collection changes nothing that can happen next (a `for`
  *  whose body does not commute is explored in every order, an aggregate reads every entry), so a sorted state is
  *  equivalent; ties make the form partial, which costs states and never exactness. */
-function canonical(s: State, colls: ReadonlySet<string> = new Set(), ow = 0): { key: string; values: string[] } {
+export function canonical(s: State, colls: ReadonlySet<string> = new Set(), ow = 0): { key: string; values: string[] } {
   const vmap = new Map<string, string>();
   const imap = new Map<number, number>();
   // F6: ordered values renamed by their rank in the state, equal values sharing one, ow + 1 apart so that the
@@ -67,12 +68,12 @@ function canonical(s: State, colls: ReadonlySet<string> = new Set(), ow = 0): { 
     return o;
   };
   const v: Record<string, unknown> = {};
+  // an own key '__proto__' (only in a state a host's own component builds: the language refuses the name) is
+  // defined as data, as JSON.parse makes it; an assignment would set the prototype and leave it out of the key
+  const put = (k: string, y: unknown) => { if (k === "__proto__") Object.defineProperty(v, k, { value: y, writable: true, enumerable: true, configurable: true }); else v[k] = y; };
   for (const [k, x] of Object.entries(s.v)) {
-    if (!colls.has(k)) { v[k] = rv(x); continue; }
-    const sortKey = (e: unknown) => JSON.stringify(e, (_k, y) => (typeof y === "string" && y.startsWith("#") ? vmap.get(y) ?? "#?" : typeof y === "string" && y.startsWith("~") ? omap.get(y) : y));
-    const items = (x as unknown[]).map((e, i) => ({ e, i, key: sortKey(e) }));
-    items.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.i - b.i));
-    v[k] = items.map((it) => JSON.parse(JSON.stringify(it.e), (_k, y) => rv(y)));
+    if (!colls.has(k)) { put(k, rv(x)); continue; }
+    put(k, sortEntries(x as unknown[], vmap, (y) => omap.get(y)).map((e) => JSON.parse(JSON.stringify(e), (_k, y) => rv(y))));
   }
   const out: State = {
     v,
@@ -101,8 +102,158 @@ function canonical(s: State, colls: ReadonlySet<string> = new Set(), ow = 0): { 
   if (s.dd) out.dd = s.dd.map((r): Ded => ({ p: r.p, k: rv(r.k) as Value, id: rid(r.id), r: r.r.map((m) => rm(m)!) }));
   // F7: the memo of the pure externals, renamed with the rest of the state (each opaque or ordered argument is
   // elsewhere in it, so it has its name already) and sorted: the order of its entries changes nothing
-  if (s.px) out.px = s.px.map((m) => ({ n: m.n, a: m.a.map(rv) as Value[], r: m.r })).sort((a, b) => { const x = JSON.stringify(a), y = JSON.stringify(b); return x < y ? -1 : x > y ? 1 : 0; });
+  if (s.px) out.px = s.px.map((m) => ({ n: m.n, a: m.a.map(rv) as Value[], r: m.r })).sort(byText);
   return { key: JSON.stringify(out), values: [...vmap.keys()] };
+}
+
+/** The entries of a map or a set in the order of the canonical form: by their text with each opaque value replaced by
+ *  its name so far (`vmap`), or "#?" when it has none yet, and each ordered value by its rank (`ord`); ties keep their
+ *  place. Shared by `canonical` and `stateEncoder`. */
+function sortEntries(xs: unknown[], vmap: ReadonlyMap<string, string>, ord: (y: string) => string | undefined): unknown[] {
+  const sortKey = (e: unknown) => JSON.stringify(e, (_k, y) => (typeof y === "string" && y.startsWith("#") ? vmap.get(y) ?? "#?" : typeof y === "string" && y.startsWith("~") ? ord(y) : y));
+  const items = xs.map((e, i) => ({ e, i, key: sortKey(e) }));
+  items.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.i - b.i));
+  return items.map((it) => it.e);
+}
+/** The order of the memo's entries (F7): by their text. Shared by `canonical` and `stateEncoder`. */
+const byText = (a: unknown, b: unknown) => { const x = JSON.stringify(a), y = JSON.stringify(b); return x < y ? -1 : x > y ? 1 : 0; };
+
+/** The encoder of the states without time (item 11, docs/design/item11-encoding.md, 3.2 and 4.3): it writes into
+ *  `w` the code of the JSON value of the canonical key, T(JSON.parse(canonical(s, colls, ow).key)), in one walk of
+ *  `s` without building the renamed copy or its text, and returns the number of opaque values it named.
+ *
+ *  IT IS BOUND TO `canonical` ABOVE, line for line: the same fields in the same order, `rv` and `rid` called on the
+ *  same values in the same order, entries of maps and sets sorted by `sortEntries` and the memo by `byText`, each
+ *  value written as JSON.stringify writes it (a property whose value is undefined left out, an undefined element
+ *  null). A field added to the state or to `canonical` must be added here too; the self-check of the search
+ *  (VIZ_SELFCHECK_ENCODING=1, run on the corpus by test/encode-corpus.ts) and test/encode.ts catch a miss. */
+export function stateEncoder(w: StateStore, colls: ReadonlySet<string>, ow: number): (s: State) => number {
+  // the shapes, by the bits of the keys present: the state, a message, a conversation, a record of a dedup port
+  const TOP = ["v", "mv", "ev", "ci", "co", "last", "fb", "mon", "goal", "cv", "ik", "now", "tm", "tc", "dk", "tl", "dd", "px"];
+  const MSG = ["m", "a", "d", "id"];
+  const CONV = ["k", "o", "mv", "ev", "ci", "co", "last", "te", "rd", "nk"];
+  const DED = ["p", "k", "id", "r"];
+  const cache = (names: string[]) => {
+    const ids = new Map<number, number>();
+    return (bits: number): number => {
+      let id = ids.get(bits);
+      if (id === undefined) { id = w.shape(names.filter((_n, i) => bits & (1 << i))); ids.set(bits, id); }
+      return id;
+    };
+  };
+  const top = cache(TOP), msg = cache(MSG), conv = cache(CONV), ded = cache(DED);
+  return (s: State): number => {
+    const vmap = new Map<string, string>();
+    const imap = new Map<number, number>();
+    // the ranks of the ordered values, as canonical's `omap`: made when first needed (orderedIn walks the state)
+    let omap: Map<string, string> | null = null;
+    const ord = (y: string) => (omap ??= new Map(orderedIn(s).map((v, r) => [v, `~${r * (ow + 1)}`]))).get(y);
+    const rv = (x: unknown): unknown => {
+      if (typeof x === "string" && x.startsWith("~")) return ord(x) ?? x;
+      if (typeof x !== "string" || !x.startsWith("#")) return x;
+      let y = vmap.get(x);
+      if (!y) { y = `#${vmap.size + 1}`; vmap.set(x, y); }
+      return y;
+    };
+    const rid = (id: number) => {
+      let y = imap.get(id);
+      if (y === undefined) { y = imap.size + 1; imap.set(id, y); }
+      return y;
+    };
+    // rm: { m, a: renamed, d: 1 when m.d, id: renamed when m.id is defined }, or null
+    const rm = (m: Msg | null): void => {
+      if (!m) { w.nul(); return; }
+      const hasId = m.id !== undefined;
+      w.obj(msg((omitted(m.m) ? 0 : 1) | 2 | (m.d ? 4 : 0) | (hasId ? 8 : 0)));
+      if (!omitted(m.m)) w.json(m.m);
+      const a = m.a;
+      w.arr(a.length);
+      for (let i = 0; i < a.length; i++) w.json(rv(a[i]));
+      if (m.d) w.num(1);
+      if (hasId) w.num(rid(m.id!));
+    };
+    const list = (ms: (Msg | null)[]) => { w.arr(ms.length); for (const m of ms) rm(m); };
+    const queues = (qs: Msg[][]) => { w.arr(qs.length); for (const q of qs) list(q); };
+
+    const timedNow = s.now !== undefined;
+    w.obj(top(
+      1 | (omitted(s.mv) ? 0 : 2) | (omitted(s.ev) ? 0 : 4) | 8 | 16 | 32 | (omitted(s.fb) ? 0 : 64) | 128 | (omitted(s.goal) ? 0 : 256) |
+      (s.cv ? 1 << 9 : 0) | (s.ik !== undefined && !omitted(s.ik) ? 1 << 10 : 0) |
+      (timedNow && !omitted(s.now) ? 1 << 11 : 0) | (timedNow && !omitted(s.tm) ? 1 << 12 : 0) | (timedNow && !omitted(s.tc) ? 1 << 13 : 0) |
+      (s.dk && !omitted(s.dk) ? 1 << 14 : 0) | (s.tl && !omitted(s.tl) ? 1 << 15 : 0) | (s.dd ? 1 << 16 : 0) | (s.px ? 1 << 17 : 0)));
+    // v: canonical keeps every own key, '__proto__' as data, so the encoder writes each as it is
+    const vs = s.v as Record<string, unknown>;
+    const ks = Object.keys(vs);
+    w.shapeStart();
+    for (const k of ks) if (colls.has(k) || !omitted(vs[k])) w.key(k);
+    w.obj(w.shapeId());
+    for (const k of ks) {
+      const x = vs[k];
+      if (!colls.has(k)) { if (!omitted(x)) w.json(rv(x)); continue; }
+      const es = sortEntries(x as unknown[], vmap, ord);
+      w.arr(es.length);
+      // JSON.parse(JSON.stringify(e), (_k, y) => rv(y)): rv on each string in the order of the text
+      for (const e of es) {
+        if (omitted(e)) throw new Error("internal error: an entry of a collection is not a JSON value");
+        w.json(e, rv);
+      }
+    }
+    if (!omitted(s.mv)) w.json(s.mv);
+    if (!omitted(s.ev)) w.json(s.ev);
+    queues(s.ci);
+    queues(s.co);
+    list(s.last);
+    if (!omitted(s.fb)) w.json(s.fb);
+    w.arr(s.mon.length);
+    for (const m of s.mon) {
+      if (typeof m === "number") { w.num(m); continue; }
+      w.arr(m.length);
+      for (let i = 0; i < m.length; i++) w.json(rv(m[i]));
+    }
+    if (!omitted(s.goal)) w.json(s.goal);
+    if (s.cv) {
+      w.arr(s.cv.length);
+      for (const cs of s.cv) {
+        w.arr(cs.length);
+        for (const c of cs) {
+          w.obj(conv((omitted(c.k) ? 0 : 1) | (omitted(c.o) ? 0 : 2) | (omitted(c.mv) ? 0 : 4) | (omitted(c.ev) ? 0 : 8) | 16 | 32 | 64 |
+            (!omitted(c.te) ? 128 : 0) | (c.rd ? 256 : 0) | (!omitted(c.nk) ? 512 : 0)));
+          const k = rv(c.k);
+          if (!omitted(k)) w.json(k);
+          if (!omitted(c.o)) w.json(c.o);
+          if (!omitted(c.mv)) w.json(c.mv);
+          if (!omitted(c.ev)) w.json(c.ev);
+          list(c.ci);
+          list(c.co);
+          rm(c.last);
+          if (!omitted(c.te)) w.json(c.te);
+          if (c.rd) rm(c.rd);
+          if (!omitted(c.nk)) w.json(c.nk);
+        }
+      }
+    }
+    if (s.ik !== undefined) { const k = rv(s.ik); if (!omitted(k)) w.json(k); }
+    if (timedNow) { if (!omitted(s.now)) w.json(s.now); if (!omitted(s.tm)) w.json(s.tm); if (!omitted(s.tc)) w.json(s.tc); }
+    if (s.dk && !omitted(s.dk)) w.json(s.dk);
+    if (s.tl && !omitted(s.tl)) w.json(s.tl);
+    if (s.dd) {
+      w.arr(s.dd.length);
+      for (const r of s.dd) {
+        w.obj(ded((omitted(r.p) ? 0 : 1) | (omitted(r.k) ? 0 : 2) | 4 | 8));
+        if (!omitted(r.p)) w.json(r.p);
+        const k = rv(r.k);
+        if (!omitted(k)) w.json(k);
+        w.num(rid(r.id));
+        list(r.r);
+      }
+    }
+    if (s.px) {
+      const xs = s.px.map((m) => ({ n: m.n, a: m.a.map(rv) as Value[], r: m.r })).sort(byText);
+      w.arr(xs.length);
+      for (const x of xs) w.json(x);
+    }
+    return vmap.size;
+  };
 }
 
 /** The values the environment may choose for a field of each type: every value of a bool, an enum or an int range;
@@ -391,9 +542,9 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     return { kind: "deadlock", step: null, detail: `nothing else can happen and the component still owes a response on ${owed.join(", ")}` };
   };
 
-  /** The stored form of a successor: its key, and with time its canonical state and zone. */
+  /** With time, the stored form of a successor: its key, its canonical state and zone, and its discrete key. (Without
+   *  time, the store keeps the code of the canonical form instead, `addEncoded`.) */
   const keyOf = (n: State, zone?: Zone, atoms: Atom[] = []): { key: string; state: State; zone: Zone | null; discrete?: string } => {
-    if (!timed) return { key: canonical(n, colls, owidth).key, state: n, zone: null };
     const c = normalize(n, zone!, slots, K, true, atoms);
     const discrete = canonical(c.state, colls, owidth).key;
     return { key: `${discrete}|${c.zone.encode()}`, state: c.state, zone: c.zone, discrete };
@@ -414,16 +565,74 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       ...ms(),
     };
   }
+  // with time, a state is its key text (`index`, `states`), its body and its zone; without, it is a record of `store`
+  // (item 11, docs/design/item11-encoding.md): the code of its canonical form, found again by its bytes, decoded to
+  // be expanded, with the count of its opaque values, its predecessor and its successor number
   const index = new Map<string, number>();
   const states: string[] = [];
   const bodies: State[] = [];
   const zones: (Zone | null)[] = [];
   const parent: number[] = [];
   const how: number[] = [];
+  const store = timed ? null : new StateStore();
+  // a host's own component (any ComponentImpl the interpreter did not construct itself: a subclass, an object with
+  // DslComponent.prototype, an instance whose init or run was replaced) may put in its
+  // variables a value JSON writes another way (a Date, a toJSON, a class, a Proxy): for its states the store keeps
+  // canonical's key text itself, as one string, so two states are one exactly when their texts are equal (each toJSON
+  // called once, by that text, with its key), the state to expand is that text read back, and the values present come
+  // from canonical, as before. The one-walk encoder and lemma 4.5 are for the programs of the language, whose states
+  // hold JSON values only (checkValue on what enters a variable or a message, the checker's own choices for the rest).
+  // asked only without time: with time every component keeps the text keys, and nothing of the component is inspected
+  const host = !!store && !isOwnComponent(impl);
+  let hostKey: { key: string; values: string[] } | null = null;
+  const encode = !store ? null
+    : host ? (n: State): number => { hostKey = canonical(n, colls, owidth); store.json(hostKey.key); return 0; }
+      : stateEncoder(store, colls, owidth);
+  /** The stored state `id`, to expand. */
+  const stored = (id: number): State => (host ? JSON.parse(store!.decode(id) as string) : store!.decode(id)) as State;
+  const count = () => (store ? store.size : states.length);
+  const parentOf = (id: number) => (store ? store.parent(id) : parent[id]);
+  const howOf = (id: number) => (store ? store.how(id) : how[id]);
+  /** For tests (VIZ_SELFCHECK_ENCODING=1): the search keeps the canonical keys beside the store, and stops at the
+   *  first decision where the two differ (membership, id, decoded text, count of values, replay). */
+  const selfCheck = !!store && typeof process !== "undefined" && process.env?.VIZ_SELFCHECK_ENCODING === "1";
+  const selfKeys: string[] = [];
+  const observe = store ? encodingHooks.observe : undefined;
+  const selfFail = (what: string, id: number): never => {
+    throw new Error(`internal error: the encoding of states disagrees with the canonical keys (${what}, state ${id})`);
+  };
+  /** Without time: adds the successor `n` of state `from` (its successor number `h`) unless an equal state is stored. */
+  const addEncoded = (n: State, from: number, h: number) => {
+    observe?.(n, colls, owidth);
+    store!.begin();
+    const nv = encode!(n);
+    const id = store!.intern(nv, from, h);
+    if (!selfCheck) return;
+    // a host's state: the canonical result its encoding was made from (a toJSON may give another value if called again)
+    const c = host ? hostKey! : canonical(n, colls, owidth);
+    const known = index.get(c.key);
+    if ((known === undefined) !== store!.added) selfFail("membership", id);
+    if (known !== undefined && known !== id) selfFail("id", id);
+    if (!store!.added) return;
+    if (id !== selfKeys.length) selfFail("id", id);
+    index.set(c.key, id);
+    selfKeys.push(c.key);
+    if ((host ? store!.decode(id) : JSON.stringify(store!.decode(id))) !== c.key) selfFail("decoded text", id);
+    if (!host && c.values.length !== nv) selfFail("count of values", id);
+  };
+  /** Without time: whether `n` has the stored form of state `id` (equal codes, 4.4). */
+  const sameAs = (n: State, id: number): boolean => {
+    store!.begin();
+    encode!(n);
+    const r = store!.equals(id);
+    if (selfCheck && r !== ((host ? hostKey! : canonical(n, colls, owidth)).key === selfKeys[id])) selfFail("replay", id);
+    return r;
+  };
   /** with time: the stored states of each discrete part, for inclusion (D3, decided for 0.1 on 2026-12-08): a zone
    *  inside a stored zone of the same discrete state adds nothing, since every successor of it is inside a
    *  successor of the stored one */
   const byDiscrete = new Map<string, number[]>();
+  /** With time: adds a successor unless its key is stored, or its zone is inside a stored zone of its discrete part. */
   const add = (k: { key: string; state: State; zone: Zone | null; discrete?: string }, from: number, h: number) => {
     if (index.has(k.key)) return;
     if (k.discrete !== undefined) {
@@ -435,21 +644,22 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     }
     index.set(k.key, states.length);
     states.push(k.key);
-    // with time the search reads the stored body (in canonical form: opaque values renamed too, so that the
-    // values present are #1 … #n and the fresh ones absent); without, it decodes the key
-    bodies.push(timed ? (JSON.parse(k.discrete!) as State) : (null as unknown as State));
+    // the search reads the stored body (in canonical form: opaque values renamed too, so that the values present are
+    // #1 … #n and the fresh ones absent)
+    bodies.push(JSON.parse(k.discrete!) as State);
     zones.push(k.zone);
     parent.push(from);
     how.push(h);
   };
-  add(keyOf(init, timed ? new Zone() : undefined), -1, 0);
+  if (store) addEncoded(init, -1, 0);
+  else add(keyOf(init, new Zone()), -1, 0);
   let transitions = 0;
   const goalReached = service.goals.map(() => false);
 
   /** The chain of states from the initial one to `id`. */
   const chainTo = (id: number) => {
     const chain: number[] = [];
-    for (let k = id; k >= 0; k = parent[k]) chain.push(k);
+    for (let k = id; k >= 0; k = parentOf(k)) chain.push(k);
     return chain.reverse();
   };
 
@@ -463,7 +673,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     saw(cur);
     const steps: Step[] = [view.step(cur, 0, "initial state")];
     for (let j = 1; j < chain.length; j++) {
-      const want = how[chain[j]];
+      const want = howOf(chain[j]);
       let k = 0;
       let pick: Succ | null = null;
       // the successor of the same number, or with collections (whose entries the stored state has sorted, so that
@@ -471,12 +681,12 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       const f = expand(cur, null, valuesOf(cur, fresh(top)), (x) => {
         const mine = k++ === want;
         if (pick) return;
-        if (mine && canonical(x.n, colls, owidth).key === states[chain[j]]) pick = x;
-        else if (colls.size && canonical(x.n, colls, owidth).key === states[chain[j]]) pick = x;
+        if (mine && sameAs(x.n, chain[j])) pick = x;
+        else if (colls.size && sameAs(x.n, chain[j])) pick = x;
       }, undefined, undefined, others());
       if (!pick && f) throw new ReplayMiss(`internal error: the counterexample cannot be replayed at step ${j}`);
       const got = pick as Succ | null;
-      if (!got || canonical(got.n, colls, owidth).key !== states[chain[j]]) throw new ReplayMiss(`internal error: the replayed state at step ${j} differs from the state found by the search`);
+      if (!got || !sameAs(got.n, chain[j])) throw new ReplayMiss(`internal error: the replayed state at step ${j} differs from the state found by the search`);
       steps.push(view.step(got.n, j, view.actionText(cur, got.a, got.r), got.a, view.eventNames(got.r), got.r.calls));
       cur = got.n;
       saw(cur);
@@ -535,13 +745,13 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     saw(cur);
     const path: { a: Action; ext: boolean[]; lp: PathStep }[] = [];
     for (let j = 1; j < chain.length; j++) {
-      const want = how[chain[j]];
+      const want = howOf(chain[j]);
       let k = 0;
       let pick: Succ | null = null;
       expand(cur, null, valuesOf(cur, fresh(top)), (x) => {
         const mine = k++ === want;
         if (pick) return;
-        if ((mine || colls.size) && canonical(x.n, colls, owidth).key === states[chain[j]]) pick = x;
+        if ((mine || colls.size) && sameAs(x.n, chain[j])) pick = x;
       }, undefined, () => pick !== null, others()); // the pieces after the one taken are not made
       const got = pick as Succ | null;
       if (!got) throw new ReplayMiss(`internal error: the counterexample cannot be replayed at step ${j}`);
@@ -588,7 +798,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     const tsteps: TraceStep[] = [];
     const windowsOf = (ops: ClockOp[]) => ops.filter((o): o is Extract<ClockOp, { k: "make" }> => o.k === "make" && !!o.w).map((o) => o.h);
     for (let j = 1; j < chain.length; j++) {
-      const want = how[chain[j]];
+      const want = howOf(chain[j]);
       let k = 0;
       let pick: Succ | null = null;
       const inv = sem.invariants(cur).map((x) => ({ h: x.h, b: x.b }));
@@ -657,12 +867,14 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     return { result: "violation", kind: g.kind, detail: g.detail, ...(g.property !== undefined ? { property: g.property } : {}), steps: r.steps, states: count, ...ms(), ...stepCode(g) };
   };
 
-  for (let id = 0; id < states.length; id++) {
-    const s = timed ? bodies[id] : (JSON.parse(states[id]) as State);
+  for (let id = 0; id < count(); id++) {
+    const s = store ? stored(id) : bodies[id];
     const keepCut: string | null = firstCut;
     service.goals.forEach((g, i) => { if (s.goal[i] >= g.seq.length) goalReached[i] = true; });
-    const before = states.length;
-    const present = canonical(s, colls, owidth).values; // #1 … #n: the state is in canonical form
+    const before = count();
+    // #1 … #n: the state is in canonical form; without time, n is the count stored with it (4.5)
+    const present = store && !host ? Array.from({ length: store.count(id) }, (_x, i) => `#${i + 1}`) : canonical(s, colls, owidth).values;
+    if (selfCheck && JSON.stringify(canonical(s, colls, owidth).values) !== JSON.stringify(present)) selfFail("values present", id);
     // F6: a peer message takes every combination of the candidates of its ordered fields, which grow with the values
     // present; more combinations than the state budget are not listed
     if (owidth) {
@@ -675,7 +887,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
             result: "inconclusive",
             reason: `${p}.${m} takes every order of its ${n} ordered fields against the ${ord.length} values present, ${combos} combinations, more than the state budget of ${maxStates} states; ` +
               `this is a resource limit, not a verdict: raise it with --max-states <N> (command line) or the maxStates option (API)`,
-            states: states.length,
+            states: count(),
             max_states: maxStates, code: "limit.ordered_combinations" as const,
             ...ms(),
           };
@@ -683,11 +895,12 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       }
     }
     let k = 0, over = false;
-    const f = expand(s, zones[id], valuesOf(s, fresh(present.length), present), (x) => {
+    const f = expand(s, store ? null : zones[id], valuesOf(s, fresh(present.length), present), (x) => {
       transitions++;
       if (over) { k++; return; }
-      add(keyOf(x.n, x.zone, x.atoms), id, k++);
-      if (states.length > maxStates) over = true;
+      if (store) addEncoded(x.n, id, k++);
+      else add(keyOf(x.n, x.zone, x.atoms), id, k++);
+      if (count() > maxStates) over = true;
     }, undefined, () => over);
     firstCut = keepCut ?? cutHere;
     if (f) return violation(id, f, before);
@@ -696,7 +909,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         result: "inconclusive",
         reason: `state budget of ${maxStates} states exhausted before the search ended; this is a resource limit, not a verdict: ` +
           `raise it with --max-states <N> (command line) or the maxStates option (API)`,
-        states: states.length,
+        states: count(),
         max_states: maxStates, code: "limit.state_budget" as const,
         ...ms(),
       };
@@ -704,7 +917,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   }
 
   // D6 (PO9): past a cut, neither a proof nor an unreachable goal is claimed
-  if (firstCut) return cutResult(firstCut, states.length, maxStates, ms());
+  if (firstCut) return cutResult(firstCut, count(), maxStates, ms());
   const missing = service.goals.filter((_, i) => !goalReached[i]);
   if (missing.length) {
     const g = missing[0];
@@ -713,13 +926,13 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       kind: "unreachable_goal",
       detail: `no trace reaches the goal '${g.name}' (reach ${g.seq.map((e) => `${e.port}${e.dir}${e.msg}`).join(", ")})`,
       steps: [],
-      states: states.length,
+      states: count(),
       ...ms(),
     };
   }
   return {
     result: "proved",
-    states: states.length,
+    states: count(),
     transitions,
     ...ms(),
     properties: service.properties.map((p) => `${p.name}: ${describeProperty(p)}`),

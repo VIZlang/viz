@@ -34,6 +34,17 @@ breaking changes.
 
 ### Changed
 
+- The 0.1 search without time is about 1.55 times faster and its peak memory about 7 times smaller at 900,000
+  states (item 11, second part, docs/design/item11-encoding.md), with the same states, order and verdicts. A state is
+  kept as a byte code of its canonical form in an arena instead of its key text in a `Map`: a table of ids finds a
+  state again by comparing its bytes in full (the hash only skips comparisons), the state to expand is decoded from
+  its bytes, and the values present come from a count stored with it instead of a second canonical form. The encoder
+  writes the code of the canonical key's JSON value in one walk, next to `canonical`, and the design note proves the
+  two equal. `test/encode.ts` checks it on 20,000 random values and on the states of the corpus (as found and
+  perturbed: -0, NaN, undefined, `__proto__`, integer-like keys), and `test/encode-corpus.ts` runs the corpus with a
+  self-check (`VIZ_SELFCHECK_ENCODING=1`) that compares every decision with the text keys, also with every hash
+  equal. The search with time keeps its text keys for now. `scripts/bench-scale.ts`: 905,237 states in 105.6 s
+  instead of 163.8 s, peak 137 MiB instead of 1,012 MiB.
 - The checker is about 1.5 times faster (item 11, first part), with the same states, order and verdicts. A state is
   copied by a direct walk instead of a JSON round trip, with the same result (`test/clone.ts` compares the two on
   20,000 random values, -0, NaN, undefined and functions included), and a state's canonical form is computed once per
@@ -47,6 +58,11 @@ breaking changes.
   explores 5, and an enum value `__proto__` gave a runtime error. Every other kind of name (ports, messages and
   their fields, protocol states, types, timers, parameters, loop variables, properties, externals) behaves the same
   with that name, checked one by one, and stays accepted.
+
+- A state a host's own component builds is keyed as JSON writes it: an own variable `__proto__` is part of the key
+  (an assignment set the prototype and left it out, so two different states could be one), and a value JSON writes
+  another way (a `Date`, a boxed value, a `toJSON`, a Proxy) is stored as canonical's key text itself, as before item 11,
+  with the values present taken from it. Programs of the language are not affected.
 
 - `viz gen` writes every literal of the generated module with `<`, `>`, U+2028 and U+2029 as escapes, so the
   module stays the same value wherever it is embedded (an HTML script, an engine before ES2019). The values are

@@ -297,6 +297,15 @@ export function collKeys(c: MapValue | SetValue | CollRun, map: boolean): Value[
 
 // ---------------------------------------------------------------- DSL interpreter
 
+/** The components the interpreter constructed itself, as `new DslComponent(…)` (not a subclass): their states hold JSON
+ *  values only, so the search without time may encode them in one walk (keyed.ts, item 11). */
+const ownComponents = new WeakSet<object>();
+/** Whether `impl` is a component the interpreter constructed, its `init` and `run` its own: a WeakSet lookup, which no
+ *  Proxy can intercept, then own properties of that very object. */
+export function isOwnComponent(impl: ComponentImpl): boolean {
+  return ownComponents.has(impl) && !Object.prototype.hasOwnProperty.call(impl, "init") && !Object.prototype.hasOwnProperty.call(impl, "run");
+}
+
 export class DslComponent implements ComponentImpl {
   private varType: Map<string, RType>;
   /** the types of the current handler's parameters */
@@ -304,6 +313,7 @@ export class DslComponent implements ComponentImpl {
   private timerOps: TimerOp[] = [];
   constructor(private c: RComponent, private s: RService) {
     this.varType = new Map(c.vars.map((v) => [v.name, v.type]));
+    if (new.target === DslComponent) ownComponents.add(this);
   }
   variables() { return this.c.vars.map((v) => ({ name: v.name, type: v.type })); }
   declaration() { return this.c; }
