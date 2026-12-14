@@ -4,6 +4,7 @@
 // The trace format is the counterexample format of `viz check`: a list of steps, each with `act` (the action as data)
 // and `externals` (the results of the handler's external calls). `viz run` prints its own run in the same format, so
 // its output is again a valid input, and replaying a counterexample of `viz check` prints that counterexample's steps.
+import { errorCode, type RuntimeCode, type StopCode, type TraceCode } from "../codes/index.js";
 import { RPort, RService, RType, Value, typeName } from "../lang/typecheck.js";
 import type { Step } from "../check/explore.js";
 import { ComponentImpl, checkValue } from "../check/impl.js";
@@ -42,6 +43,9 @@ export type RunResult =
       /** for a runtime_error: the error's message */
       message?: string;
       steps: Step[];
+      /** for a runtime_error (item 10): its code, and the values of its message */
+      code?: RuntimeCode;
+      values?: Record<string, unknown>;
     }
   | {
       result: "stopped";
@@ -53,8 +57,10 @@ export type RunResult =
       /** for "external result needed": the step that needs it, and the call; add its result to that step's
        *  `externals` to go on */
       needs?: { step: number; act: Action; call: string };
+      /** why, as a code (item 10) */
+      code: StopCode;
     }
-  | { result: "error"; message: string; steps?: Step[] };
+  | { result: "error"; message: string; steps?: Step[]; code: TraceCode };
 
 const DEFAULT_SEED_STEPS = 100;
 
@@ -104,17 +110,17 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
   if (clocks) {
     const given = opts.start ?? (opts.trace?.[0] as { start?: unknown } | undefined)?.start;
     const parsed = given === undefined ? 0 : typeof given === "number" ? given : clocks.parseStart(given);
-    if (typeof parsed === "string") return { result: "error", message: parsed };
+    if (typeof parsed === "string") return { result: "error", message: parsed, code: "trace.start" };
     // a written start has the decimals it writes, below 1 ms after its three of ms
     const sub = typeof given === "string" ? (/\.\d{3}(\d+)/.exec(given)?.[1].length ?? 0) : decimals(parsed);
-    if (sub > MAX_DIGITS) return { result: "error", message: `the run's start has ${sub} decimals of ms; at most ${MAX_DIGITS} are exact` };
+    if (sub > MAX_DIGITS) return { result: "error", message: `the run's start has ${sub} decimals of ms; at most ${MAX_DIGITS} are exact`, code: "trace.decimals" };
     const st = Number(parsed.toFixed(sub));
-    if (!(st >= 0 && st < clocks.span)) return { result: "error", message: `the run starts ${st} ms after ${clocks.startText(0)}, outside ${clocks.text().replace(/^runs inside /, "")}` };
+    if (!(st >= 0 && st < clocks.span)) return { result: "error", message: `the run starts ${st} ms after ${clocks.startText(0)}, outside ${clocks.text().replace(/^runs inside /, "")}`, code: "trace.start" };
     dateStart = st;
   }
   const digits = Math.max(traceDigits(opts.trace ?? []), dateStart !== undefined ? decimals(dateStart) : 0);
   if (opts.scale === undefined && digits > MAX_DIGITS) {
-    return { result: "error", message: `the trace writes an instant with ${digits} decimals of ms; at most ${MAX_DIGITS} are exact` };
+    return { result: "error", message: `the trace writes an instant with ${digits} decimals of ms; at most ${MAX_DIGITS} are exact`, code: "trace.decimals" };
   }
   const scale = opts.scale ?? 10 ** digits;
   // F5b: with a scale given, the start is one of its ticks (an inferred scale counts the start's decimals). With 10^k
@@ -127,7 +133,7 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
     return Math.abs(x - Math.round(x)) <= 1e-9 * Math.max(1, Math.abs(x));
   };
   if (opts.scale !== undefined && dateStart !== undefined && !onTick(dateStart)) {
-    return { result: "error", message: `the run starts ${dateStart} ms after ${clocks!.startText(0)}, between two ticks of the clock (${scale} per ms)` };
+    return { result: "error", message: `the run starts ${dateStart} ms after ${clocks!.startText(0)}, between two ticks of the clock (${scale} per ms)`, code: "trace.start" };
   }
   // F7: a run (a trace or a seed) may send again a value that left the state, so it keeps every result of a pure
   // external; only the checker, whose values never come back, drops them
@@ -346,7 +352,7 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
       const c = e.cause as { name: string; args: Value[] };
       return {
         result: "stopped", reason: "external result needed", steps,
-        needs: { step: steps.length, act: a, call: `${c.name}(${c.args.map((v) => JSON.stringify(v)).join(", ")})` },
+        needs: { step: steps.length, act: a, call: `${c.name}(${c.args.map((v) => JSON.stringify(v)).join(", ")})` }, code: "stop.external_needed",
       };
     }
     if (r.k === "need_external" || r.k === "cut") throw new Error("internal error: an external call not answered by the run");
@@ -359,7 +365,7 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
     steps.push(render(r.state, steps.length, view.actionText(s, a, r), a, view.eventNames(r), r.calls));
     if (r.k === "violation") {
       return r.kind === "runtime_error"
-        ? { result: "violation", kind: r.kind, message: r.message, steps }
+        ? { result: "violation", kind: r.kind, message: r.message, steps, ...errorCode(r) }
         : { result: "violation", kind: r.kind, ...(r.property !== undefined ? { property: r.property } : {}), ...(r.message !== undefined ? { message: r.message } : {}), steps };
     }
     s = r.state;
@@ -391,7 +397,7 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
       }
       if (end) return end;
     }
-    if (opts.seed === undefined) return { result: "stopped", reason: "end of trace", steps, enabled: listEnabled(s) };
+    if (opts.seed === undefined) return { result: "stopped", reason: "end of trace", steps, enabled: listEnabled(s), code: "stop.end_of_trace" };
 
     const rand = rng(opts.seed);
     const below = (n: number) => Math.floor(rand() * n);
@@ -435,7 +441,7 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
         const next = Math.min(...sem.invariants(s).map((x) => x.h + x.b * scale - s.now!).filter((d) => d > 0));
         if (Number.isFinite(next)) choices.push({ type: "advance", ms: next / scale });
       }
-      if (!choices.length) return { result: "stopped", reason: "no action enabled", steps, enabled: [] };
+      if (!choices.length) return { result: "stopped", reason: "no action enabled", steps, enabled: [], code: "stop.no_action" };
       let a = choices[below(choices.length)];
       // F6b: a message with timeline values takes each in its window, drawn at random
       if (a.type === "deliver" && s.tl && sem.kind[portOf(a.port)[1]] === "plain") {
@@ -466,9 +472,9 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
       const end = apply(a, [], () => below(2) === 1);
       if (end) return end;
     }
-    return { result: "stopped", reason: "step limit", steps, enabled: listEnabled(s) };
+    return { result: "stopped", reason: "step limit", steps, enabled: listEnabled(s), code: "stop.step_limit" };
   } catch (e) {
-    if (e instanceof BadInput) return { result: "error", message: e.message, steps };
+    if (e instanceof BadInput) return { result: "error", message: e.message, steps, code: "trace.invalid" };
     throw e;
   }
 }

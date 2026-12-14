@@ -1,4 +1,5 @@
 import { Dir, EventRef, EventSet, LangError } from "../lang/ast.js";
+import { codedOf, errorCode, type LimitCode, type RuntimeCode, type WarningCode } from "../codes/index.js";
 import { RPort, RService, RType, Value, newForms } from "../lang/typecheck.js";
 import { exploreKeyed } from "./keyed.js";
 import { exploreBdd } from "./e4.js";
@@ -59,10 +60,13 @@ export type CheckResult =
       steps: Step[];
       states: number;
       ms?: number;
+      /** for a runtime_error (item 10): its code, and the values of its message */
+      code?: RuntimeCode;
+      values?: Record<string, unknown>;
     }
-  | { result: "inconclusive"; reason: string; states: number; max_states: number; ms?: number; cut?: string };
+  | { result: "inconclusive"; reason: string; states: number; max_states: number; ms?: number; cut?: string; code?: LimitCode };
 /** F10: the profile a `durable` service lacks, as warnings (an additive key of every result; no verdict changes) */
-export type Warned = { warnings?: string[] };
+export type Warned = { warnings?: string[]; warning_codes?: { code: WarningCode; values: Record<string, unknown> }[] };
 
 /** The state budget used when `maxStates` is not given. Chosen from measurement: the store takes about 55 to 105 bytes
  *  per state on the measured cases, so a full budget needs 0.55 to 1.05 GB, within a laptop's or a CI runner's
@@ -79,7 +83,7 @@ export function cutResult(cut: string, states: number, maxStates: number, ms: { 
     reason: `a handler run needs more than 12 external results (${cut}); the search lists at most 12 results of one run and does not follow it further: ` +
       `this is a bound of the search, not a verdict. viz run and the runtime answer every call`,
     states,
-    max_states: maxStates,
+    max_states: maxStates, code: "limit.external_calls" as const,
     ...ms,
     cut,
   };
@@ -112,7 +116,7 @@ type Kind = Extract<CheckResult, { result: "violation" }>["kind"];
 /** how a state was reached from its parent, as shown in a counterexample */
 interface Info { action: string; act?: Action; events?: string[]; externals?: { call: string; result: boolean }[] }
 /** a violation found while computing the successors of a state; `last` is the state it leads to, if any */
-interface Failure { kind: Kind; detail: string; property?: string; last: { state: GState; info: Info } | null }
+interface Failure { kind: Kind; detail: string; property?: string; last: { state: GState; info: Info } | null; coded?: { code?: RuntimeCode; values?: Record<string, unknown> } }
 /** receives the successors of a state, in order; `info` is only built when the caller asks for it */
 type Sink = (state: GState, fault: boolean, client: boolean, info: Info | undefined) => void;
 
@@ -122,28 +126,29 @@ type Sink = (state: GState, fault: boolean, client: boolean, info: Info | undefi
 export function explore(service: RService, impl: ComponentImpl, opts: CheckOptions = {}): CheckResult {
   // F6b: timelines and time in one program are not in 0.1 yet (their zones would share the choices of the guards)
   if (impl.declaration().lines?.length && (service.time || impl.declaration().clocks?.length)) {
-    throw new LangError("type", "viz check: a timeline and time or a date clock in one program are not in 0.1 yet; check them in separate programs", { line: 1, col: 1 }, "component");
+    throw new LangError("type", "viz check: a timeline and time or a date clock in one program are not in 0.1 yet; check them in separate programs", { line: 1, col: 1 }, "component", { code: "type.timeline_with_time" });
   }
   const r = opts.engine === "bdd" ? exploreBdd(service, impl, opts) : search(service, impl, opts);
   // a proof holds for the fault budgets declared: the result says which (an additive key)
   const budgets = faultBudgets(service);
   const out: CheckResult & Warned = r.result === "proved" && budgets.length ? { ...r, faults: budgets } : r;
   const warnings = durableWarnings(service);
-  if (warnings.length) out.warnings = warnings;
+  // item 10: the code of each warning, in the same order (`warnings` stays a list of texts)
+  if (warnings.length) { out.warnings = warnings.map((w) => w.text); out.warning_codes = warnings.map(({ code, values }) => ({ code, values })); }
   return out;
 }
 
 /** F10: what a `durable` service lacks of the profile for durable backends: `dup` on every port (a crash after the
  *  commit publishes the outbox again), `dedup` on every `provides` port (the input comes again, and the inbox answers
  *  it), and `idempotent` messages on every `requires` contract (whose provider must guarantee them). */
-export function durableWarnings(service: RService): string[] {
+export function durableWarnings(service: RService): { text: string; code: WarningCode; values: Record<string, unknown> }[] {
   if (!service.durable) return [];
-  const out: string[] = [];
+  const out: { text: string; code: WarningCode; values: Record<string, unknown> }[] = [];
   const dup = (name: string) => service.faults.list.some((f) => f.kind === "dup" && f.n !== 0 && f.ports.includes(name));
   for (const p of service.ports) {
-    if (!dup(p.name)) out.push(`durable service '${service.name}': port '${p.name}' has no 'dup' budget; a crash after the commit sends the outputs again (faults { dup N on ${p.name} })`);
-    if (p.provided && !p.dedup) out.push(`durable service '${service.name}': 'provides' port '${p.name}' has no 'dedup'; after a crash the input comes again, and the inbox answers it (provides ${p.name}: … dedup)`);
-    if (!p.provided && !p.contract.idempotent.size) out.push(`durable service '${service.name}': contract '${p.contract.name}' of 'requires' port '${p.name}' declares no 'idempotent' message; declare the ones its provider processes once per message`);
+    if (!dup(p.name)) out.push({ text: `durable service '${service.name}': port '${p.name}' has no 'dup' budget; a crash after the commit sends the outputs again (faults { dup N on ${p.name} })`, code: "warning.durable_no_dup", values: { port: p.name } });
+    if (p.provided && !p.dedup) out.push({ text: `durable service '${service.name}': 'provides' port '${p.name}' has no 'dedup'; after a crash the input comes again, and the inbox answers it (provides ${p.name}: … dedup)`, code: "warning.durable_no_dedup", values: { port: p.name } });
+    if (!p.provided && !p.contract.idempotent.size) out.push({ text: `durable service '${service.name}': contract '${p.contract.name}' of 'requires' port '${p.name}' declares no 'idempotent' message; declare the ones its provider processes once per message`, code: "warning.durable_no_idempotent", values: { port: p.name, contract: p.contract.name } });
   }
   return out;
 }
@@ -390,7 +395,7 @@ function search(service: RService, impl: ComponentImpl, opts: CheckOptions): Che
             const info: Info = { action, act, events: [ev0], externals: rec };
             if (rerr || !out) {
               const where = rerr instanceof RuntimeErr && rerr.where ? ` (${rerr.where})` : "";
-              return { kind: "runtime_error", detail: `runtime error in handler ${p.name}?${m.m}${where}: ${rerr?.message}`, last: { state: n, info } };
+              return { kind: "runtime_error", detail: `runtime error in handler ${p.name}?${m.m}${where}: ${rerr?.message}`, last: { state: n, info }, ...(rerr instanceof RuntimeErr ? { coded: codedOf(rerr) } : {}) };
             }
             n.v = out.vars;
             for (const snd of out.sends) {
@@ -580,7 +585,7 @@ function search(service: RService, impl: ComponentImpl, opts: CheckOptions): Che
     const g = expand(state, true, () => {}, fresh, () => true);
     if (!g || g.kind !== f.kind || g.property !== f.property) throw new Error("internal error: the replay does not reproduce the violation");
     if (g.last) steps.push(render(g.last.state, steps.length, g.last.info));
-    return { result: "violation", kind: g.kind, detail: g.detail, property: g.property, steps, states, ...ms() };
+    return { result: "violation", kind: g.kind, detail: g.detail, property: g.property, steps, states, ...ms(), ...errorCode(g.coded) };
   };
 
   /** When the budget is exhausted, say which variables keep growing. The search is breadth-first, so a value that grows
@@ -656,7 +661,7 @@ function search(service: RService, impl: ComponentImpl, opts: CheckOptions): Che
         reason: `state budget of ${maxStates} states exhausted before the search ended; this is a resource limit, not a verdict: ` +
           `raise it with --max-states <N> (command line) or the maxStates option (API)${growth()}${listed()}`,
         states: store.count,
-        max_states: maxStates,
+        max_states: maxStates, code: "limit.state_budget" as const,
         ...ms(),
       };
     }

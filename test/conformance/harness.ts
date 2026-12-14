@@ -268,6 +268,8 @@ export async function loadGenerated(pair: Pair, dir: string, name: string): Prom
   const runtime = pathToFileURL(path.join(REPO_ROOT, "packages", "vizlang", "src", "runtime", "index.ts")).href;
   const code = generateTs(pair.service, pair.component, { runtime, sources: { service: pair.serviceSrc, component: pair.componentSrc } });
   fs.mkdirSync(dir, { recursive: true });
+  // an ES module, so it shares the one copy of the runtime (item 10: a second copy breaks `instanceof RuntimeErr`)
+  fs.writeFileSync(path.join(dir, "package.json"), '{"type":"module"}\n');
   const file = path.join(dir, `${name.replace(/[^\w.-]+/g, "_")}.ts`);
   fs.writeFileSync(file, code);
   const mod = (await import(pathToFileURL(file).href)) as { generated: Generated };
