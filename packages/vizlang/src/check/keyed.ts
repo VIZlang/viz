@@ -29,8 +29,8 @@ import { run as runTrace } from "../run/run.js";
 import { Zone } from "./dbm.js";
 import { Atom, ClockOp, TraceStep, ZoneClock, alarmAllowed, elapse, normalize, solveTrace, splitDiagonal, storedInstants, timeConstants, timeSlots } from "./timed.js";
 import { CheckOptions, CheckResult, DEFAULT_MAX_STATES, Step, cutResult } from "./explore.js";
-import { ComponentImpl } from "./impl.js";
-import { StateStore, encodingHooks, omitted, plain } from "./encode.js";
+import { ComponentImpl, DslComponent } from "./impl.js";
+import { StateStore, encodingHooks, omitted } from "./encode.js";
 import { Choices, LineOp, LineZoneClock, PathStep, canonical as lineCanonical, emptyZones, lineConstants, solveLines, storeZone, zoneOf } from "./lines.js";
 
 type Kind = Extract<CheckResult, { result: "violation" }>["kind"];
@@ -184,11 +184,11 @@ export function stateEncoder(w: StateStore, colls: ReadonlySet<string>, ow: numb
     const vs = s.v as Record<string, unknown>;
     const ks = Object.keys(vs);
     w.shapeStart();
-    for (const k of ks) if (colls.has(k) || !omitted(plain(vs[k]))) w.key(k);
+    for (const k of ks) if (colls.has(k) || !omitted(vs[k])) w.key(k);
     w.obj(w.shapeId());
     for (const k of ks) {
       const x = vs[k];
-      if (!colls.has(k)) { if (!omitted(plain(x))) w.json(rv(x)); continue; }
+      if (!colls.has(k)) { if (!omitted(x)) w.json(rv(x)); continue; }
       const es = sortEntries(x as unknown[], vmap, ord);
       w.arr(es.length);
       // JSON.parse(JSON.stringify(e), (_k, y) => rv(y)): rv on each string in the order of the text
@@ -569,7 +569,15 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   const parent: number[] = [];
   const how: number[] = [];
   const store = timed ? null : new StateStore();
-  const encode = store ? stateEncoder(store, colls, owidth) : null;
+  // a host's own component (any ComponentImpl but the language's) may put in its variables a value JSON writes another
+  // way (a Date, a toJSON, a class): for its states the store keeps T(J(s)) itself, the code of canonical's own text
+  // read back (each toJSON called once, by that text, with its key), and the values present come from canonical, as
+  // before. The one-walk encoder and lemma 4.5 are for the programs of the language, whose states hold JSON values
+  // only (checkValue on what enters a variable or a message, the checker's own choices for the rest).
+  const host = !(impl instanceof DslComponent);
+  const encode = !store ? null
+    : host ? (n: State): number => { store.json(JSON.parse(canonical(n, colls, owidth).key)); return 0; }
+      : stateEncoder(store, colls, owidth);
   const count = () => (store ? store.size : states.length);
   const parentOf = (id: number) => (store ? store.parent(id) : parent[id]);
   const howOf = (id: number) => (store ? store.how(id) : how[id]);
@@ -597,7 +605,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     index.set(c.key, id);
     selfKeys.push(c.key);
     if (JSON.stringify(store!.decode(id)) !== c.key) selfFail("decoded text", id);
-    if (c.values.length !== nv) selfFail("count of values", id);
+    if (!host && c.values.length !== nv) selfFail("count of values", id);
   };
   /** Without time: whether `n` has the stored form of state `id` (equal codes, 4.4). */
   const sameAs = (n: State, id: number): boolean => {
@@ -852,7 +860,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     service.goals.forEach((g, i) => { if (s.goal[i] >= g.seq.length) goalReached[i] = true; });
     const before = count();
     // #1 … #n: the state is in canonical form; without time, n is the count stored with it (4.5)
-    const present = store ? Array.from({ length: store.count(id) }, (_x, i) => `#${i + 1}`) : canonical(s, colls, owidth).values;
+    const present = store && !host ? Array.from({ length: store.count(id) }, (_x, i) => `#${i + 1}`) : canonical(s, colls, owidth).values;
     if (selfCheck && JSON.stringify(canonical(s, colls, owidth).values) !== JSON.stringify(present)) selfFail("values present", id);
     // F6: a peer message takes every combination of the candidates of its ordered fields, which grow with the values
     // present; more combinations than the state budget are not listed

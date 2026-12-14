@@ -41,18 +41,6 @@ interface ShapeNode { id: number; next: Map<string, ShapeNode>; up: ShapeNode | 
 /** Whether JSON.stringify leaves out a property with this value (and writes null for it in an array). */
 export const omitted = (y: unknown): boolean => y === undefined || typeof y === "function" || typeof y === "symbol";
 
-/** A value as JSON sees it: an object that is not a plain object or array (a Date, a boxed string, a class) or that
- *  has a toJSON is replaced by what JSON.stringify writes for it, read back (undefined if it writes nothing), so the
- *  encoder agrees with canonical's JSON.stringify on values a host's own component may put in its variables. A
- *  plain value is returned as it is. */
-export const plain = (y: unknown): unknown => {
-  if (y === null || typeof y !== "object") return y;
-  const proto = Object.getPrototypeOf(y);
-  if (typeof (y as { toJSON?: unknown }).toJSON !== "function" && (proto === Object.prototype || proto === Array.prototype || proto === null)) return y;
-  const t = JSON.stringify(y);
-  return t === undefined ? undefined : JSON.parse(t);
-};
-
 export class StateStore {
   // the intern tables
   private readonly strs: string[] = [];
@@ -158,7 +146,6 @@ export class StateStore {
   /** Any value of a state, as JSON.stringify writes it in an array (undefined and functions as null) and JSON.parse
    *  reads it back; with `f`, each string `y` as `f(y)` (as a reviver of JSON.parse that maps strings). */
   json(x: unknown, f?: (y: string) => unknown): void {
-    x = plain(x);
     if (x === null) { this.byte(0); return; }
     switch (typeof x) {
       case "boolean": this.byte(x ? 2 : 1); return;
@@ -178,12 +165,10 @@ export class StateStore {
         }
         const o = x as Record<string, unknown>;
         const ks = Object.keys(o);
-        // plain twice, not an array of values: no allocation per object (it is the value itself unless the host put
-        // an object JSON writes another way)
         this.shapeStart();
-        for (const k of ks) if (!omitted(plain(o[k]))) this.key(k);
+        for (const k of ks) if (!omitted(o[k])) this.key(k);
         this.obj(this.shapeId());
-        for (const k of ks) { const y = plain(o[k]); if (!omitted(y)) this.json(y, f); }
+        for (const k of ks) { const y = o[k]; if (!omitted(y)) this.json(y, f); }
         return;
       }
       case "undefined": case "function": case "symbol": this.byte(0); return;

@@ -20,7 +20,7 @@ import { canonical, exploreKeyed, stateEncoder } from "../src/check/keyed.js";
 import { copyJson, State } from "../src/run/step.js";
 import { parse } from "../src/lang/parser.js";
 import { buildModel, newForms } from "../src/lang/typecheck.js";
-import { DslComponent } from "../src/check/impl.js";
+import { ComponentImpl, DslComponent } from "../src/check/impl.js";
 
 let failed = 0, passed = 0;
 const line = (ok: boolean, what: string) => { if (ok) passed++; else { failed++; if (failed <= 30) console.log(`  FAIL ${what}`); } };
@@ -141,7 +141,7 @@ const perturb = (s: State, colls: ReadonlySet<string>): State => {
   const names = Object.keys(vs);
   for (let i = 1 + Math.floor(rnd() * 3); i > 0; i--) {
     const k = names.length ? pick(names) : "x";
-    switch (Math.floor(rnd() * 10)) {
+    switch (Math.floor(rnd() * 9)) {
       case 0: if (!colls.has(k)) vs[k] = pick([-0, NaN, Infinity, 2 ** 31, 2 ** 53, 0.5, 32, 31, undefined, "日本", "x".repeat(200), "#99", "#1"]); break;
       // the entries of a collection in another order, or a record with odd keys
       case 1: if (colls.has(k) && Array.isArray(vs[k])) (vs[k] as unknown[]).reverse(); break;
@@ -161,20 +161,6 @@ const perturb = (s: State, colls: ReadonlySet<string>): State => {
       case 6: if (c.cv) for (const cs of c.cv) for (const cv of cs) { if (rnd() < 0.5) cv.te = undefined; else cv.nk = pick([0, 3, -0]); } break;
       case 7: c.fb = c.fb.map((x) => (rnd() < 0.5 ? -0 : x)); break;
       case 8: if (c.last.length) c.last[0] = c.last[0] ? { ...c.last[0], id: pick([1, 7, 2 ** 31]), d: 1 } : null; break;
-      // a value a host's own component may put in a variable that JSON writes another way: a Date, a boxed value, a
-      // toJSON (to a value, to a name, to nothing), a class, nested (encode's plain; the review of the change)
-      case 9: if (!colls.has(k)) {
-        class Point { constructor(public x: number) {} }
-        vs[k] = pick<() => unknown>([
-          () => new Date(Math.floor(rnd() * 3)), () => new String("ab"), () => new Number(3), () => new Boolean(false),
-          // the value drawn once: a toJSON gives the same value each time it is called
-          // (not to a string starting with '#' or '~': that would put an opaque or ordered value where canonical does not
-          // rename it, against (P1) of lemma 4.5; the encoding itself is exact on it, which the probes of the review showed)
-          () => { const t = pick<unknown>([1, "x", null, { a: -0 }, "1970"]); return { toJSON: () => t }; }, () => ({ toJSON: () => undefined }),
-          () => ({ a: new Date(0), b: { toJSON: () => undefined }, c: [new String("z"), { toJSON: () => undefined }] }),
-          () => new Point(Math.floor(rnd() * 2)),
-        ])();
-      } break;
     }
   }
   return c;
@@ -201,5 +187,45 @@ for (const d of dirs) {
   console.log(`  ok   ${name}: ${found.length} states found, ${seen.byKey.size} distinct keys`);
 }
 line(programs >= 15, `${programs} programs of the search without time, ${states} states checked`);
+
+// ---- a host's own component: values JSON writes another way (the review of the change). Its states are stored as
+// T(J(s)), canonical's own text read back, and the values present come from canonical; the self-check compares every
+// decision with the text keys. The encoder above sees the programs of the language only: their states hold JSON values.
+{
+  const svc = `type Id = opaque
+contract C { message A(i: Id)  message B  protocol { initial S  S ? A -> T  T ! B -> S } }
+service X { provides p: C }`;
+  const comp = `component W for X { var seen: set Id max 2  var x: bool  on p?A(i) { if size(seen) < 2 { add i to seen }  send p!B } }`;
+  const model = buildModel(parse(svc, "service"), parse(comp, "component"));
+  line(!!model.component && newForms(model.service, model.component), "the host program is one of the search without time");
+  const dsl = new DslComponent(model.component!, model.service);
+  const hostOf = (x: () => unknown): ComponentImpl => ({
+    variables: () => dsl.variables(), declaration: () => dsl.declaration(), init: () => ({ ...dsl.init(), x: x() }),
+    hasHandler: (p, m) => dsl.hasHandler(p, m), run: (v, p, m, a, c, ctx) => dsl.run(v, p, m, a, c, ctx),
+  });
+  class Point { constructor(public x: number) {} }
+  const cases: [string, () => unknown][] = [
+    // a toJSON to an opaque name: canonical leaves it as it is, and the decoded state has it as a value present
+    ["a toJSON to '#1'", () => ({ toJSON: () => "#1" })],
+    // a toJSON that reads its key: called by canonical's text, with the key 'x'
+    ["a toJSON of its key", () => ({ toJSON: (k: string) => (k === "x" ? 1 : 2) })],
+    ["a toJSON to nothing", () => ({ toJSON: () => undefined })],
+    ["a Date", () => new Date(0)],
+    ["a boxed string", () => new String("ab")],
+    ["a class", () => new Point(1)],
+    ["nested", () => ({ a: [new Date(0), { toJSON: (k: string) => k }], b: { toJSON: () => "#2" } })],
+  ];
+  const before = process.env.VIZ_SELFCHECK_ENCODING;
+  for (const [what, x] of cases) {
+    try {
+      process.env.VIZ_SELFCHECK_ENCODING = "1";
+      const a = exploreKeyed(model.service, hostOf(x), { maxStates: 1000 });
+      delete process.env.VIZ_SELFCHECK_ENCODING;
+      const b = exploreKeyed(model.service, hostOf(x), { maxStates: 1000 });
+      line(JSON.stringify(a) === JSON.stringify(b), `host component, ${what}: the self-check passes, the same result without it (${a.result}, ${"states" in a ? a.states : ""} states)`);
+    } catch (e) { line(false, `host component, ${what}: ${(e as Error).message}`); }
+  }
+  if (before === undefined) delete process.env.VIZ_SELFCHECK_ENCODING; else process.env.VIZ_SELFCHECK_ENCODING = before;
+}
 console.log(failed ? `${failed} FAILED, ${passed} passed` : `all ${passed} checks passed`);
 process.exitCode = failed ? 1 : 0;

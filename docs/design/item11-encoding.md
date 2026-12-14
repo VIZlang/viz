@@ -197,6 +197,17 @@ key. Section 4 is about this `canonical`: `K(s)` is its key. For a host-built st
 from today's (the two states above become two, which they are); no verdict of a program the language accepts
 changes.
 
+### 3.7 A host's own component
+
+The one-walk encoder of 4.3 and lemma 4.5 hold for states whose values are JSON values. The states of a program of
+the language are: what enters a variable or a message passes `checkValue`, and the checker chooses the rest itself.
+A host's own component (any `ComponentImpl` but the language's `DslComponent`) may put in its variables a value that
+JSON writes another way: a `Date`, a boxed value, a class, a `toJSON` (which may read its key, or name an opaque value
+that `rv` never sees). For such a component the search writes `E(s) = T(J(s))` as defined, the code of canonical's
+own text read back, so each `toJSON` is called once, by that text, with its key; and it takes the values present
+from `canonical` of the decoded state, as before, instead of the stored count. Its states are the same states, in the
+same order, as with the text keys; `test/encode.ts` runs such components under the self-check.
+
 ## 4. PO18: the argument
 
 Notation: `K(s)` is `canonical(s, colls, ow).key`, the stored key today; `J(s)` is `JSON.parse(K(s))`, its JSON
