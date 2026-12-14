@@ -80,11 +80,20 @@ suggests. The language reference is [spec.md](spec.md).
   the 0.x forms and `--engine bdd` are checked serially whatever N. A library caller's own component object (not one
   built by `check`) and the tests' hooks of the encoding keep the search serial too. Each worker holds a copy of the
   tables of the store and its own heap: about 40 to 70 MiB more per worker on the programs measured, so 8 workers
-  can take several times the memory of the serial search. The call blocks its thread until the check ends (as the
-  serial search does); there is no asynchronous entry point yet. If a worker stops, or makes no progress for two
+  can take several times the memory of the serial search. A worker's answer for a chunk of states is bounded (16 MiB,
+  and the successors the remaining budget can take plus 4,096); past that, the main thread expands the rest of that
+  chunk itself, with the same result. One expansion is not bounded: a state is expanded with all its actions listed
+  first (a message of two `int[0..1000]` fields is a million sends, about 350 MiB), serially as in a worker, and N
+  workers can each expand such a state at once (about 2 GiB with 4 workers, measured, against 0.4 GiB serially). The
+  call blocks its thread until the check ends (as the serial search does); there is no asynchronous entry point yet. If a worker stops, or makes no progress for two
   minutes, or worker threads are denied (Node's permission model), the search goes on serially from where it was, with
-  the same result. After a check, its pool of workers stays idle (it does not keep the process alive) until a check
-  with another number of workers or `disposeWorkers()` ends it.
+  the same result. After a check, its pool of workers stays idle (it does not keep the process alive). A later check
+  with another number of workers replaces it only when that check actually sends states to workers: a check without
+  `workers`, one the parallel search does not cover, or one whose search stays small (it never sends a chunk) leaves
+  the idle pool allocated. (In the library, `workers: 1` is a pool of one worker thread, so it replaces the idle pool
+  once it sends a chunk; on the command line `--workers 1` is the serial search.) `disposeWorkers()` ends the idle
+  pool explicitly: it is synchronous, and returns once the pool's threads have exited (at most ten seconds). A new
+  pool starts only after the threads of the pools ended before it have exited (the same bound).
 - **Very deep nesting.** The parser is recursive: an expression nested tens of thousands of levels deep (for
   example 100,000 parentheses) exhausts its stack. `viz check` then reports an internal error (exit code 4),
   not a verdict.

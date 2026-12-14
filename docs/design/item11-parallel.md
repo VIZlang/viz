@@ -48,7 +48,8 @@ serial loop does. A result ends the search; chunks still in flight are dropped, 
 
 **What crosses threads.**
 
-- Once per search, main to each worker: the texts of the program, the options the expansion reads (`maxStates`,
+- Once per search, main to each worker it gives a chunk, just before its first chunk (a worker given no chunk gets
+  nothing): the texts of the program, the options the expansion reads (`maxStates`,
   `everyOrder`, `noSplit`), and two keys the worker compares with its own: the canonical key of the initial state, and
   the program's key (`programKey`: the SHA-256 of the typechecked service and component, every field, positions
   included; about 0.1 to 0.4 ms on the corpus). A worker whose texts give another typechecked program or another
@@ -59,8 +60,9 @@ serial loop does. A result ends the search; chunks still in flight are dropped, 
   `sources` itself must keep that contract. Texts that differ only where the typechecked program keeps nothing
   (comments, trailing spaces) build the same program, which is all the workers need; texts that build the same
   program at other positions are refused, which costs only the parallelism.
-- Per chunk, main to the worker: the records' bytes and counts `n`, and what main's tables gained since that worker's
-  last chunk: the new strings, the new shapes (their keys), and per sub-table its new records' bytes.
+- Per chunk, main to the worker: the records' bytes and counts `n`, what main's tables gained since that worker's
+  last chunk (the new strings, the new shapes (their keys), and per sub-table its new records' bytes), and the bounds
+  of the answer (section 7.5).
 - Per chunk, the worker to main: the successors' records, their counts `n`, per record whether it is clean
   (section 3) and if so its hash, the per-state outcomes, and the worker's tentative entries: its new strings, shapes
   and sub-records, in id order.
@@ -171,7 +173,11 @@ both stored the initial state with the same encoder. Assume `M_i = Σ_i`.
    decision on a length that depends on the ids), or its expansion threw, the worker marks the state, and main runs
    `stepSerial(i)` on `M_i = Σ_i`: the serial step, by definition. (No conversation of the language is that short:
    `ci`, `co` and `last` are always written, so its code has at least 4 bytes; the rule only keeps the argument
-   independent of that.) A small frontier is expanded on main the same way.
+   independent of that.) A small frontier is expanded on main the same way. So is a chunk stopped at the bounds of
+   its answer (section 7.5): the worker answers for the states before the one that passed a bound, main merges those
+   (steps 1 to 5), then runs `stepSerial` for that state and each later state of the chunk, in id order; the chunks
+   sent after it are merged as they come, each against its own sizes `B`, which do not depend on how the states
+   before it were expanded.
 7. **Dropped work.** A chunk after a result is never merged: its answer is not read (the pool is ended), and the
    store is untouched. A worker's tentative entries never reach main except through `transcode`.
 
@@ -212,7 +218,18 @@ These are the obligations a reviewer should read closely, with (D).
   not waited for one after the other. A result (a violation of `keyed-max`) reached while the last chunk sent is in
   flight and its worker hung is returned in under 2 s, with no fall back.
 - **The pool** (section 7.4): for 2, 2, 3 and 2 workers, three pools are made and two ended (the second search reuses
-  the first pool, the third ends it, the fourth ends the third's); `disposePools` ends the idle one.
+  the first pool, the third ends it, the fourth ends the third's), and each pool ended is seen to exit (its monitor,
+  after its workers) before the next starts; `disposePools` ends the idle one and returns once it has exited. At the
+  end of the test every pool ended has been seen to exit, none past the wait. Ten checks with 4 workers whose chunks
+  all go to worker 0 (one chunk at a time) send the program 10 times, once per check; a check after them whose chunks
+  go to the 4 workers sends it to each with its first chunk, and gives the serial result with no fall back.
+- **The bounds of an answer** (section 7.5): no chunk of the corpus passes them (the largest answer is printed; about
+  0.66 MB against 16 MiB). The reviewer's wide program (`queue 2`, `I ? Seed -> W`, `W ? Wide -> F`, `Seed` with one
+  `int[0..100]` field, `Wide` with two `int[0..1000]` fields, an unused set to select this search, budget 1000) gives
+  the serial result and store with 2 and 4 workers, under the bound in successors (the default) and under a bound of
+  1 MiB in bytes alone, with chunks stopped (`parStats.bigChunks`) and no fall back. The faults program with answers
+  of at most 2 KiB gives the serial result and store with 2 and 4 workers: chunks stop, the search goes on in
+  parallel after them (successors still merged from the workers), no fall back.
 - **The build in a child process**: under `node --input-type=module` the workers run (no fall back, the serial
   result); with worker threads denied by the permission model (`--permission`, or `--experimental-permission` on
   Node 20 and 22, reading allowed) the check gives the serial result after one fall back, instead of an error.
@@ -298,7 +315,8 @@ The monitor makes each worker's channel, gives one end to the worker and sends t
 its own, so that every port crosses threads once; main waits for those ends (`start`, when the first chunk is sent).
 
 Then main drops every chunk in flight without waiting for any answer: it ends the pool (it raises the abort flag, asks
-the monitor to terminate the workers and closes its ports), and runs `stepSerial` from the first state not merged to
+the monitor to terminate the workers and closes its ports; the threads' exit is waited for only before another pool
+starts, section 7.4), and runs `stepSerial` from the first state not merged to
 the end. Nothing of a dropped answer is needed: only the merge writes the store, and every state below the first not
 merged is merged; and no dropped answer can reach a later search, which makes a new pool, with new workers and new
 ports. (Reading the answers of the other workers first would make main wait one stall bound per hung worker.) Every state below it was merged
@@ -344,4 +362,61 @@ the same number of workers reuses it (the workers take the new program with its 
 idle: a search with another number of workers ends it first. A pool is ended, not kept, when a worker is lost or a
 chunk is still in flight at the end of its search (a result, or an error of the serial step): its answers are never
 waited for (7.2). The pool does not keep the process alive (its threads are unreferenced); `disposeWorkers()`, exported
-beside `check` (`src/check/oracle.ts`), ends the idle pool at once and frees its threads and memory.
+beside `check` (`src/check/oracle.ts`), ends the idle pool and frees its threads and memory.
+
+**Ending a pool, and waiting for it.** Ending a pool only asks: main raises the abort flag, posts `close` to the
+monitor and closes its ports. The monitor then terminates each worker; `Worker.terminate()` settles once that worker's
+thread has stopped (its `exit` event), and when all have, the monitor calls `process.exit`, and its `exit` handler, its
+last act, sets a flag in the shared array (`GONE`) and notifies it. Main keeps the pools it ended in a list, and waits
+on each one's flag (`Atomics.wait`, synchronous, within the existing design) before it makes another pool (a search
+with another number of workers, or after a pool was lost) and in `disposeWorkers()`: so the old threads never overlap
+the new pool's. The wait is bounded: ten seconds in all (`CLOSE_WAIT_MS`); ending a pool takes milliseconds,
+including workers hung in a loop or in `Atomics.wait` (the test's hung workers are ended so). A pool not seen to exit
+by then is no longer waited for (`parStats.closeTimeouts`): its threads end on their own and hold nothing of main's
+(their ports are closed). A search that falls back does not wait: it goes on serially at once, and the next pool made
+waits instead. `disposeWorkers()` is synchronous (it returns nothing, and blocks its thread for that wait): when it
+returns, the pools ended have exited, or ten seconds have passed. When the idle pool is reused, nothing is waited for.
+
+**A worker gets the program with its first chunk.** Main gives a worker the program's texts (the message `load`) just
+before the first chunk it sends it in a search, not to every worker when the pool is taken. A search keeps its pool
+only when no chunk is in flight, so every worker loaded in it has answered all its chunks, and has built the program
+first (its messages are taken in order): no load is left in a worker's queue for a later search to wait behind. (Before,
+every worker got the program of every search, a worker never given a chunk built them all later, and a chunk could
+wait behind them, which the stall bound would count.) What remains in a queue at the end of a search is `free` (drop
+the program), which takes no time. A worker also bumps its counter of progress when a load starts and ends, so a load
+before a chunk is progress for the stall bound; a load taking two minutes (building a program main has just built in
+milliseconds) is not expected, and would cost only the fall back.
+
+### 7.5 The bounds of a chunk's answer
+
+A worker writes the successors of every state of its chunk before main merges any, and main applies the budget only
+when it merges. A wide action (a message of two `int[0..1000]` fields gives about a million successors per state, and
+a chunk can hold 16 to 512 such states) would make a worker keep hundreds of MiB to GiB of successors that the serial
+search, which stops writing successors once the budget is passed (`stepSerial`'s `over`), never keeps. So each chunk
+carries two bounds, and the worker checks them before it keeps each successor:
+
+- **bytes**: the successors' stored forms plus 13 bytes per successor (its offset, count, hash and mark) at most
+  `parallelHooks.chunkBytes`, 16 MiB. The largest answer of the corpus is about 0.66 MB, so the bound leaves a margin
+  of about 25.
+- **successors**: at most `maxStates + 1 - count()` (the states the budget still takes when the chunk is sent; the last
+  one passes it) plus `parallelHooks.chunkSlack`, 4,096. A chunk with more successors than that is likely to end the
+  search by the budget inside it, where the serial step stops writing.
+
+When a successor would pass either bound, the worker drops what it wrote for that state, stops the chunk, and answers
+for the states before it, with `big`. Main merges those, then runs `stepSerial` itself for that state and every later
+state of the chunk, in id order, and the pipeline goes on: the chunks sent after it are merged as they come (section 4,
+step 6). Exact by construction, whatever the bounds: a stopped chunk costs only time (the rest of that chunk is
+serial). A bound passed without reason (a chunk of many successors already stored, near the end of the budget) costs
+the same, never a result. So an answer holds at most 16 MiB, and at most `2 × workers` answers wait at once (the
+chunks in flight).
+
+Not bounded by this: what one expansion holds while it runs. `Semantics.enabled` lists every action of a state
+before the first is taken (an array: the million sends of the wide message, about 350 MiB measured on the serial
+search of the program above), in the serial search as in a worker; with N workers, N such expansions can run at once.
+On the program above with 4 workers the process peaked at about 1.9 to 2.1 GiB, against 0.39 GiB serially, whatever
+the bound on answers (1 MiB or 16 MiB). Making `enabled` lazy (a generator) would bound both searches; it changes
+`step.ts`, shared with the runtime and the interpreter, so it is left as an open point.
+
+The remaining budget is used as a trigger of the redo, not as a stop of the search in the worker: a worker cannot know
+how many of its successors are new states (most are often states already stored), so it cannot end the search
+itself; only main's merge decides the budget's result.

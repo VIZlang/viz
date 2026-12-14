@@ -8,7 +8,9 @@
 // trace's rebuild); a worker killed, exiting, crashing, out of memory or hung in the middle of a search (two at once
 // included), workers given other sources (another initial state, or the same initial state and another program), and a
 // pool that cannot be made, leave the result and the store as they are (the search goes on serially, without waiting
-// for the chunks in flight); a result with chunks in flight does not wait for them; at most one idle pool is kept; the
+// for the chunks in flight); a result with chunks in flight does not wait for them; at most one idle pool is kept, and a
+// pool ended has exited before another starts; a worker is given the program only with its first chunk; a chunk whose
+// answer passes its bounds (a wide action, the budget) is expanded on the main thread from where its worker stopped; the
 // built checker runs its workers under `--input-type=module` and falls back where worker threads are denied (the
 // permission model); and a transcoding broken on purpose is seen.
 import { spawnSync } from "node:child_process";
@@ -109,6 +111,8 @@ regime("default");
 line(diffs === 0, `the corpus: ${runs} parallel runs, ${diffs} differences`);
 console.log(`  the workers expanded ${parStats.statesSent - sentBefore} states (${parStats.redone} redone on the main thread, ${parStats.transcoded} of ${parStats.records} records rewritten)`);
 line(parStats.statesSent > sentBefore, `the workers expanded ${parStats.statesSent - sentBefore} states (${parStats.redone} redone on the main thread, ${parStats.transcoded} of ${parStats.records} records rewritten)`);
+console.log(`  the largest answer of a chunk: ${parStats.maxAnswer} bytes (bound ${parallelHooks.chunkBytes}); ${parStats.bigChunks} chunks stopped at a bound`);
+line(parStats.bigChunks === 0 && parStats.maxAnswer < parallelHooks.chunkBytes / 4, `the corpus: no chunk passes the bounds of an answer (the largest ${parStats.maxAnswer} bytes)`);
 
 // ---- what the corpus does not reach
 const calls = (n: number) => Array.from({ length: n }, (_, i) => `if p(${i + 1}) { hits = 1 }`).join("  ");
@@ -250,11 +254,78 @@ for (const [how, w] of [["spin", 2], ["block", 2], ["spin", 4]] as const) {
 {
   // at most one idle pool: the same number of workers reuses it, another number ends it first
   disposePools();
-  const made = parStats.poolsMade, closed = parStats.poolsClosed;
+  const made = parStats.poolsMade, closed = parStats.poolsClosed, gone = parStats.poolsGone;
   for (const w of [2, 2, 3, 2]) run(faults, par(faults, w));
   line(parStats.poolsMade - made === 3 && parStats.poolsClosed - closed === 2, `pools for 2, 2, 3 and 2 workers: ${parStats.poolsMade - made} made, ${parStats.poolsClosed - closed} ended (3 and 2)`);
+  // each pool ended was seen to exit (its monitor, after its workers) before the next was made
+  line(parStats.poolsGone - gone === 2 && parStats.closeTimeouts === 0, `the 2 pools ended exited before the next started: ${parStats.poolsGone - gone} seen to exit, ${parStats.closeTimeouts} not`);
+  const t = Date.now();
   disposePools();
-  line(parStats.poolsMade - parStats.poolsClosed === 0, "disposePools ends the idle pool");
+  console.log(`  disposePools: the idle pool ended and seen to exit in ${Date.now() - t} ms`);
+  line(parStats.poolsMade - parStats.poolsClosed === 0 && parStats.poolsGone - gone === 3, `disposePools ends the idle pool and returns once it has exited (${Date.now() - t} ms)`);
+}
+{
+  // a worker is given the program with its first chunk: checks that send every chunk to worker 0 load only it, and a
+  // later check that sends chunks to all 4 workers gives the program to the 3 others then, with no fall back
+  disposePools();
+  const fb = parStats.fallbacks, l0 = parStats.loads, s0 = parStats.searches;
+  Object.assign(parallelHooks, { serialBelow: 64, minChunk: 1e6, maxChunk: 1e6 }); // one chunk at a time: always to worker 0
+  let same = 0;
+  for (let i = 0; i < 10; i++) { const x = run(faults, par(faults, 4)); if (x.r === fs0.r && x.d === fs0.d) same++; }
+  const first = parStats.loads - l0;
+  regime("default");
+  const l1 = parStats.loads, c1 = parStats.chunks;
+  const x = run(faults, par(faults, 4));
+  line(same === 10 && first === 10 && parStats.searches - s0 === 11, `10 checks with 4 workers whose chunks all go to worker 0: the serial result each time, ${first} programs sent (one per check)`);
+  line(x.r === fs0.r && x.d === fs0.d && parStats.loads - l1 === 4 && parStats.chunks - c1 >= 4 && parStats.fallbacks === fb,
+    `then a check whose chunks go to the 4 workers: the serial result, the program sent to each with its first chunk (${parStats.loads - l1}), no fall back`);
+  disposePools();
+  parallelHooks.minChunk = 4; parallelHooks.maxChunk = 64;
+}
+{
+  // a wide action (a message of two int[0..1000] fields: about a million successors per state, 101 such states): a
+  // worker stops its chunk at the bounds of its answer instead of keeping every successor, and main expands the rest
+  // of the chunk itself; the result and the store are the serial ones, with no fall back
+  const wide: Program = {
+    what: "a wide action",
+    service: `contract C { message Seed(a: int[0..100])  message Wide(x: int[0..1000], y: int[0..1000])  queue 2  protocol { initial I  I ? Seed -> W  W ? Wide -> F } }
+service S { provides cli: C }`,
+    component: `component K for S { var s: set int[0..3] max 4  on cli?Seed(a) { }  on cli?Wide(x, y) { } }`,
+  };
+  regime("default");
+  const s = run(wide, { maxStates: 1000 });
+  line(/limit\.state_budget/.test(s.r), `${wide.what}, budget 1000, serially: ${short(s.r)}`);
+  for (const [what, set] of [
+    ["the bound in successors (the budget)", () => {}],
+    ["the bound in bytes (1 MiB)", () => { parallelHooks.chunkSlack = 1e9; parallelHooks.chunkBytes = 1 << 20; }],
+  ] as const) {
+    for (const w of [2, 4]) {
+      const fb = parStats.fallbacks, big = parStats.bigChunks, max = parStats.maxAnswer;
+      parStats.maxAnswer = 0;
+      set();
+      const t = Date.now();
+      const x = run(wide, { maxStates: 1000, ...par(wide, w) });
+      const took = Date.now() - t, answer = parStats.maxAnswer;
+      parallelHooks.chunkSlack = 4096; parallelHooks.chunkBytes = 16 << 20; parStats.maxAnswer = Math.max(max, answer);
+      const msg = `${wide.what}, budget 1000, ${w} workers, ${what}: the serial result and store, ${parStats.bigChunks - big} chunks stopped, largest answer ${answer} bytes, ${took} ms`;
+      console.log(`  ${msg}`);
+      line(x.r === s.r && x.d === s.d && parStats.bigChunks > big && parStats.fallbacks === fb && answer <= (what.includes("bytes") ? 1 << 20 : 64 * 5200), msg);
+      disposePools();
+    }
+  }
+  // chunks stopped in the middle of a search that goes on: the faults program with answers of at most 2 KiB
+  regime("default");
+  parallelHooks.minChunk = 4; parallelHooks.maxChunk = 64;
+  for (const w of [2, 4]) {
+    const fb = parStats.fallbacks, big = parStats.bigChunks, rec = parStats.records;
+    parallelHooks.chunkBytes = 2048;
+    const x = run(faults, par(faults, w));
+    parallelHooks.chunkBytes = 16 << 20;
+    const msg = `${faults.what}, answers of at most 2 KiB, ${w} workers: the serial result and store, ${parStats.bigChunks - big} chunks stopped, ${parStats.records - rec} successors merged from the workers, no fall back`;
+    console.log(`  ${msg}`);
+    line(x.r === fs0.r && x.d === fs0.d && parStats.bigChunks > big && parStats.records > rec && parStats.fallbacks === fb, msg);
+    disposePools();
+  }
 }
 {
   // two workers hung at once: one fall back after about one stall bound (their chunks are not waited for one by one)
@@ -335,6 +406,9 @@ console.log(JSON.stringify({ same: serial === par, fallbacks: parStats.fallbacks
   disposePools();
 }
 regime("default");
+disposePools();
+console.log(`  pools ended: ${parStats.poolsClosed}, seen to exit: ${parStats.poolsGone}, not within the wait: ${parStats.closeTimeouts}; programs sent: ${parStats.loads}`);
+line(parStats.poolsClosed === parStats.poolsGone && parStats.closeTimeouts === 0, `every pool ended was seen to exit: ${parStats.poolsGone} of ${parStats.poolsClosed}, ${parStats.closeTimeouts} not within the wait`);
 
 console.log(failed ? `${failed} FAILED, ${passed} passed` : `all ${passed} checks passed`);
 process.exitCode = failed ? 1 : 0;

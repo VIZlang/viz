@@ -19,7 +19,9 @@
 // workers and whose event loop stays free to receive their 'exit' events: main then ends the pool without waiting for
 // the chunks in flight and goes on serially from the first state not merged, which is exact by construction. So does a
 // worker that is alive but expands no state for `parallelHooks.stallMs` (two minutes) while main waits for its chunk,
-// and a pool that cannot be made (worker threads denied).
+// and a pool that cannot be made (worker threads denied). A chunk whose answer would pass `parallelHooks.chunkBytes`
+// is stopped by its worker at the state that passes it; main expands that state and the rest of the chunk itself, and
+// the pipeline goes on.
 import { createHash } from "node:crypto";
 import { MessageChannel, MessagePort, ResourceLimits, Worker, receiveMessageOnPort } from "node:worker_threads";
 import type { CheckOptions, CheckResult } from "./explore.js";
@@ -56,6 +58,8 @@ interface Ctx {
   store: StateStore;
   initKey: string;
   programKey: string;
+  /** the state budget */
+  maxStates: number;
   count: () => number;
   stepSerial: (id: number) => CheckResult | null;
   merge: (id: number, o: ParMerged) => CheckResult | null;
@@ -82,13 +86,27 @@ export const parallelHooks: {
   stallMs: number;
   /** the workers' resource limits, for a pool made from now on */
   resourceLimits?: ResourceLimits;
-} = { serialBelow: 64, minChunk: 16, maxChunk: 512, breakTranscode: false, stallMs: 120_000 };
+  /** the bounds on a chunk's answer: in bytes (its successors' stored forms and 13 bytes per successor), and in
+   *  successors past the states the budget still allows when the chunk is sent. A worker stops the chunk at the state
+   *  whose successors would pass either, and main expands the rest of the chunk itself (section 7.5 of the design
+   *  note). 16 MiB and 4,096 by default; tests make them smaller. */
+  chunkBytes: number; chunkSlack: number;
+} = { serialBelow: 64, minChunk: 16, maxChunk: 512, breakTranscode: false, stallMs: 120_000, chunkBytes: 16 << 20, chunkSlack: 4096 };
 
 /** For tests and measurements: what the parallel searches of this process did. */
-export const parStats = { searches: 0, chunks: 0, statesSent: 0, serialSteps: 0, redone: 0, records: 0, transcoded: 0, fallbacks: 0, lastFallback: "", poolsMade: 0, poolsClosed: 0 };
+export const parStats = {
+  searches: 0, chunks: 0, statesSent: 0, serialSteps: 0, redone: 0, records: 0, transcoded: 0, fallbacks: 0, lastFallback: "",
+  /** chunks stopped at `parallelHooks.chunkBytes`, and the largest answer received (bytes, as the bound counts them) */
+  bigChunks: 0, maxAnswer: 0,
+  /** the programs sent to workers (one per worker given a chunk in a search) */
+  loads: 0,
+  /** pools made, ended, seen to have exited (their monitor and workers), and not seen to within `closeWaitMs` */
+  poolsMade: 0, poolsClosed: 0, poolsGone: 0, closeTimeouts: 0,
+};
 
 interface Reply {
   done: number;
+  big: boolean; // stopped at the bound: `done` states expanded, the rest left to main
   per: Uint32Array; // successors per state
   offs: Uint32Array; // successor j is out[offs[j] .. offs[j + 1])
   succN: Uint32Array; // its count of opaque values
@@ -111,7 +129,9 @@ class WorkerLost extends Error {}
  *  refuse (ERR_INPUT_TYPE_NOT_ALLOWED). */
 const MONITOR = `
 import("node:worker_threads").then(({ workerData, Worker, MessageChannel }) => {
-const { url, n, ctl, sig, dead, beat, ready, limits } = workerData;
+const { url, n, ctl, sig, dead, beat, ready, gone, limits } = workerData;
+// the monitor's last act, once its workers have exited: main waits for it before it starts another pool (settle)
+process.on("exit", () => { Atomics.store(sig, gone, 1); Atomics.notify(sig, gone); });
 const mains = [];
 const ws = [];
 for (let i = 0; i < n; i++) {
@@ -128,15 +148,16 @@ Atomics.store(sig, ready, 1);
 Atomics.notify(sig, ready);
 ctl.on("message", (m) => {
   if (m.kill !== undefined) ws[m.kill].terminate();
-  if (m.close) { for (const w of ws) w.terminate(); ctl.close(); }
+  // terminate() settles once the worker's thread has stopped (its 'exit' event); then the monitor exits too
+  if (m.close) { ctl.close(); Promise.all(ws.map((w) => w.terminate())).then(() => process.exit(0), () => process.exit(0)); }
 });
 });
 `;
 
 /** Slots of `sig`: 0 is the abort flag, 1 + i worker i's counter of answers, DEAD + i whether it is down, BEAT + i
- *  worker i's counter of progress (bumped when a chunk starts and after each state it expands), READY whether the
- *  monitor has sent the ports. */
-const DEAD = 128, BEAT = 192, READY = 255;
+ *  worker i's counter of progress (bumped when a load or a chunk starts, after a load and after each state it
+ *  expands), READY whether the monitor has sent the ports, GONE whether the monitor has exited (after its workers). */
+const DEAD = 128, BEAT = 192, GONE = 254, READY = 255;
 /** The most workers (the slots of `sig`). */
 export const MAX_WORKERS = 64;
 class Pool {
@@ -157,7 +178,7 @@ class Pool {
     try {
       if (parallelHooks.failPool) throw new Error("worker threads denied (injected by a test)");
       this.monitor = new Worker(MONITOR, {
-        eval: true, workerData: { url, n, ctl: ch.port2, sig: this.sig, dead: DEAD, beat: BEAT, ready: READY, limits: parallelHooks.resourceLimits }, transferList: [ch.port2],
+        eval: true, workerData: { url, n, ctl: ch.port2, sig: this.sig, dead: DEAD, beat: BEAT, ready: READY, gone: GONE, limits: parallelHooks.resourceLimits }, transferList: [ch.port2],
       });
     } catch (e) {
       ch.port1.close(); ch.port2.close();
@@ -209,15 +230,34 @@ class Pool {
     }
   }
   kill(i: number): void { this.ctl.postMessage({ kill: i }); }
-  /** Ends the workers without waiting for them: what they still send is never read (their ports are closed, and a
-   *  later search makes a new pool, with new workers and new ports). */
+  /** Asks the monitor to end the workers, and returns at once: what they still send is never read (their ports are
+   *  closed, and a later search makes a new pool, with new workers and new ports). The pool is then `closing` until
+   *  its monitor has exited, after its workers: `settle` waits for that before another pool starts. */
   close(): void {
     parStats.poolsClosed++;
     Atomics.store(this.sig, 0, 1); // the abort flag: a worker in a chunk stops at its next state
     this.ctl.postMessage({ close: true });
     for (const p of this.ports) p.close();
     this.ctl.close();
+    closing.push(this);
   }
+  /** Whether the monitor has exited (it does so once each of its workers has). */
+  gone(): boolean { return Atomics.load(this.sig, GONE) !== 0; }
+}
+/** The pools ended whose threads may still run. */
+const closing: Pool[] = [];
+/** How long `settle` waits for the pools ended to exit, in all (ten seconds; ending a pool takes milliseconds). */
+const CLOSE_WAIT_MS = 10_000;
+/** Waits, blocking, until every pool ended has exited (its monitor and its workers), at most `CLOSE_WAIT_MS` in all;
+ *  one that has not by then is no longer waited for (its threads end on their own; they hold no state of main's). */
+function settle(): void {
+  const end = Date.now() + CLOSE_WAIT_MS;
+  for (const p of closing) {
+    for (let now = Date.now(); !p.gone() && now < end; now = Date.now()) Atomics.wait(p.sig, GONE, 0, end - now);
+    if (p.gone()) parStats.poolsGone++;
+    else parStats.closeTimeouts++;
+  }
+  closing.length = 0;
 }
 const empty = (): TableSizes => ({ strs: 0, shapes: 0, subs: new Array<number>(32).fill(0) });
 /** The idle pool, kept for the next search with the same number of workers; at most one is kept. */
@@ -225,8 +265,9 @@ let idle: Pool | null = null;
 const checkCount = (n: number) => {
   if (!(Number.isInteger(n) && n >= 1 && n <= MAX_WORKERS)) throw new Error(`the parallel search takes a whole number of workers from 1 to ${MAX_WORKERS}, got ${n}`);
 };
-/** The pool of `n` workers: the idle one if it has `n` workers; otherwise the idle pool is ended and a pool made.
- *  Throws if it cannot be made. Called with no search running (a search takes the pool it uses out of `idle`). */
+/** The pool of `n` workers: the idle one if it has `n` workers; otherwise the idle pool is ended, and a pool made
+ *  once every pool ended has exited (`settle`). Throws if it cannot be made. Called with no search running (a search
+ *  takes the pool it uses out of `idle`). */
 function takePool(n: number): Pool {
   checkCount(n);
   if (idle && idle.n === n && !idle.broken) { const p = idle; idle = null; return p; }
@@ -235,9 +276,13 @@ function takePool(n: number): Pool {
 }
 /** Makes the pool of `n` workers now, and keeps it idle (for measurements: so that its start is not timed). */
 export function parallelPool(n: number): void { idle = takePool(n); }
-/** Ends the idle pool's workers, if there is one (the workers do not keep the process alive; this frees their threads
- *  and memory at once). */
-export function disposePools(): void { if (idle) { idle.close(); idle = null; } }
+/** Ends the idle pool's workers, if there is one, and returns once they and every pool ended before have exited (at
+ *  most ten seconds in all): synchronous, it blocks its thread meanwhile (milliseconds). The workers do not keep the
+ *  process alive; this frees their threads and memory at once. */
+export function disposePools(): void {
+  if (idle) { idle.close(); idle = null; }
+  settle();
+}
 
 export function parallelSearch(n: number, sources: { service: string; component: string }, opts: CheckOptions) {
   checkCount(n);
@@ -245,8 +290,8 @@ export function parallelSearch(n: number, sources: { service: string; component:
     run(ctx: Ctx): CheckResult | null {
       parStats.searches++;
       const store = ctx.store;
-      // the pool is taken, and the workers given the program, when the first chunk is sent (a search that stays small
-      // never makes or waits for them); a pool that cannot be made is a fall back, as a lost worker is
+      // the pool is taken when the first chunk is sent (a search that stays small never makes or waits for it); a pool
+      // that cannot be made is a fall back, as a lost worker is
       let pool: Pool | null = null;
       let started = false;
       const start = (): Pool => {
@@ -255,15 +300,21 @@ export function parallelSearch(n: number, sources: { service: string; component:
         catch (e) { throw new WorkerLost(`the workers of the parallel search could not be made: ${(e as Error).message}`); }
         pool = p;
         p.start();
-        for (let i = 0; i < n; i++) {
-          p.ports[i].postMessage({
-            t: "load", service: sources.service, component: sources.component, initKey: ctx.initKey, programKey: ctx.programKey,
-            opts: { maxStates: opts.maxStates, everyOrder: opts.everyOrder, noSplit: opts.noSplit },
-          });
-          p.sent[i] = empty();
-        }
         started = true;
         return p;
+      };
+      /** Whether worker i was given the program in this search: it is, just before its first chunk. So a worker gets
+       *  no program it does not expand, and none waits in its queue: by the end of a search whose pool is kept, each
+       *  worker given the program has answered its chunks, so it has built the program first. */
+      const loaded = new Array<boolean>(n).fill(false);
+      const giveProgram = (p: Pool, i: number) => {
+        p.ports[i].postMessage({
+          t: "load", service: sources.service, component: sources.component, initKey: ctx.initKey, programKey: ctx.programKey,
+          opts: { maxStates: opts.maxStates, everyOrder: opts.everyOrder, noSplit: opts.noSplit },
+        });
+        p.sent[i] = empty(); // its replica of the tables starts empty
+        loaded[i] = true;
+        parStats.loads++;
       };
       const W = n, MAXQ = 2 * W;
       const q: { w: number; lo: number; hi: number; base: TableSizes }[] = [];
@@ -275,6 +326,7 @@ export function parallelSearch(n: number, sources: { service: string; component:
         const pool = started ? use() : start();
         let w = 0;
         for (let i = 1; i < W; i++) if (load[i] < load[w]) w = i;
+        if (!loaded[w]) giveProgram(pool, w);
         const k = hi - lo;
         const lens = new Uint32Array(k), ns = new Uint32Array(k);
         let total = 0;
@@ -288,7 +340,11 @@ export function parallelSearch(n: number, sources: { service: string; component:
         const crash = cc === chunkNo || (Array.isArray(cc) && cc.includes(chunkNo)) ? parallelHooks.crash!.how : undefined;
         const tr: ArrayBuffer[] = [bytes.buffer, lens.buffer, ns.buffer];
         for (const r of delta.subs) if (r) tr.push(r.bytes.buffer as ArrayBuffer, r.lens.buffer as ArrayBuffer);
-        pool.ports[w].postMessage({ t: "chunk", bytes, lens, ns, delta, crash }, tr);
+        // the bounds of the answer: the budget can take `maxStates + 1 - count()` more states (the last passes it), so a
+        // chunk with many more successors than that most likely ends the search inside it, where the serial step stops
+        // writing successors; past them the worker stops, and main expands the rest
+        const records = Math.max(0, ctx.maxStates + 1 - ctx.count()) + parallelHooks.chunkSlack;
+        pool.ports[w].postMessage({ t: "chunk", bytes, lens, ns, delta, crash, bound: parallelHooks.chunkBytes, records }, tr);
         if (parallelHooks.kill?.chunk === chunkNo) pool.kill(w);
         load[w]++;
         parStats.chunks++; parStats.statesSent += k;
@@ -319,12 +375,13 @@ export function parallelSearch(n: number, sources: { service: string; component:
           const rep = use().receive(h.w);
           q.shift();
           load[h.w]--;
-          if (rep.done !== h.hi - h.lo) throw new Error("internal error: a worker of the parallel search stopped a chunk it was not asked to stop");
+          if (rep.big ? rep.done >= h.hi - h.lo : rep.done !== h.hi - h.lo) throw new Error("internal error: a worker of the parallel search stopped a chunk it was not asked to stop");
+          parStats.maxAnswer = Math.max(parStats.maxAnswer, rep.out.length + 13 * rep.succN.length);
           const x: Tentative = {
             sb: h.base.strs, ts: rep.tent.strs, hb: h.base.shapes, th: rep.tent.shapes, base: h.base.subs, subs: rep.tent.subs, memo: [], offs: [],
           };
           let b = 0;
-          for (let i = 0; i < h.hi - h.lo; i++) {
+          for (let i = 0; i < rep.done; i++) {
             const id = h.lo + i, inf = rep.info[i], b0 = b;
             b += rep.per[i];
             let r: CheckResult | null;
@@ -346,6 +403,17 @@ export function parallelSearch(n: number, sources: { service: string; component:
             next = id + 1;
             if (r) return r;
           }
+          // a chunk stopped at its bound: main expands the state that passed it and the rest of the chunk, serially (the
+          // serial step from the first state not merged, as after a redo); the chunks after it are merged as they come
+          if (rep.big) {
+            parStats.bigChunks++;
+            for (let id = h.lo + rep.done; id < h.hi; id++) {
+              parStats.redone++;
+              const r = ctx.stepSerial(id);
+              next = id + 1;
+              if (r) return r;
+            }
+          }
         }
       } catch (e) {
         if (!(e instanceof WorkerLost)) throw e;
@@ -358,8 +426,8 @@ export function parallelSearch(n: number, sources: { service: string; component:
         if (p) {
           if (lost || q.length || p.broken) p.close();
           else {
-            for (const port of p.ports) port.postMessage({ t: "free" });
-            disposePools();
+            for (let i = 0; i < n; i++) if (loaded[i]) p.ports[i].postMessage({ t: "free" });
+            if (idle) (idle as Pool).close();
             idle = p;
           }
         }

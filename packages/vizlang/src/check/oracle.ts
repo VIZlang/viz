@@ -14,7 +14,8 @@ export type OracleResult = (CheckResult & { external_call_bound?: Record<string,
 
 /** Ends the idle threads of the parallel search (the option `workers`): `check` keeps one pool of workers, for the
  *  last number of workers used, so that the next check with that number does not start them again. The pool does
- *  not keep the process alive; this frees its threads and memory at once. A later check makes a new pool. */
+ *  not keep the process alive; this frees its threads and memory. Synchronous: it returns once the pool's threads (and
+ *  those of any pool ended before) have exited, or after ten seconds. A later check makes a new pool. */
 export { disposePools as disposeWorkers } from "./par.js";
 
 /** Parses and typechecks a service file alone. Throws LangError. */

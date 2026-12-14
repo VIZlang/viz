@@ -1002,6 +1002,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       store: store!,
       initKey: canonical(init, colls, owidth).key,
       programKey: programKey(service, impl.declaration()),
+      maxStates,
       stepSerial,
       count,
       /** what `stepSerial(id)` does with the outcome of a worker's expansion of state `id` */

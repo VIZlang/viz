@@ -51,7 +51,13 @@ breaking changes.
   costs about 0.5 s, and each worker about 40 to 70 MiB of memory. One pool of workers is kept idle after a check, for
   the next check with the same number of workers; `disposeWorkers()`, beside `check`, ends it. Where worker threads
   are denied (Node's permission model), or the workers are lost or hung, the check goes on serially with the same
-  result; a worker refuses texts that build another program than the one checked.
+  result; a worker refuses texts that build another program than the one checked. A worker's answer for a chunk is
+  bounded (16 MiB, and the successors the remaining state budget can take plus 4,096): a wide action no longer makes
+  a worker keep every successor of its chunk; past the bound, the main thread expands the rest of that chunk itself,
+  with the same result, and the parallel search goes on. A pool ended (another number of workers, a lost worker,
+  `disposeWorkers()`) is waited for until its threads have exited before another starts, and `disposeWorkers()` returns
+  then (synchronously, at most ten seconds). A worker is given the program only with its first chunk of a check, so
+  no program waits in the queue of a worker that a later chunk would wait behind.
 - `npm run check:parallel` (`scripts/test-parallel.ts`): the build, typecheck and every test of `npm run check` on every
   core. A differential test runs as parts of its seeds, every k-th seed each, and a merge that makes the test's checks
   over the summed counts (`test/differential/shard.ts`, `--shard i/k` and `--merge`): the same checks on the same totals
