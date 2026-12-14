@@ -228,6 +228,10 @@ service X { provides p: C }`;
     ["integer keys in another order", () => hostOf(() => ordered(["1", "2"]), () => ordered(["2", "1"]))],
     // a subclass of the language's component is a host's component
     ["a subclass of DslComponent", () => new Sub(model.component!, model.service)],
+    // an adapter with the language's prototype and its own methods: the interpreter did not construct it
+    ["an adapter with DslComponent.prototype", () => Object.assign(Object.create(DslComponent.prototype) as ComponentImpl, hostOf(() => new Date(0)))],
+    // the language's component with its init replaced on the instance
+    ["a DslComponent whose init was replaced", () => { const d = new DslComponent(model.component!, model.service); const i = d.init.bind(d); d.init = () => ({ ...i(), x: new Boolean(true) }); return d; }],
   ];
   for (const [what, mk] of impls) {
     try {
@@ -239,6 +243,24 @@ service X { provides p: C }`;
     } catch (e) { line(false, `host component, ${what}: ${(e as Error).message}`); }
   }
   if (before === undefined) delete process.env.VIZ_SELFCHECK_ENCODING; else process.env.VIZ_SELFCHECK_ENCODING = before;
+}
+
+// ---- with time, nothing of the component is inspected: a Proxy adapter that refuses every reflection still gets a
+// verdict (the search with time keeps its text keys)
+{
+  const ex = path.join(root, "examples", "charge-timeout");
+  const model = buildModel(parse(fs.readFileSync(path.join(ex, "service.viz"), "utf8"), "service"), parse(fs.readFileSync(path.join(ex, "component.viz"), "utf8"), "component"));
+  const dsl = new DslComponent(model.component!, model.service);
+  const methods: ComponentImpl = {
+    variables: () => dsl.variables(), declaration: () => dsl.declaration(), init: () => dsl.init(),
+    hasHandler: (p, m) => dsl.hasHandler(p, m), run: (v, p, m, a, c, ctx) => dsl.run(v, p, m, a, c, ctx),
+  };
+  const refuse = () => { throw new Error("no reflection"); };
+  const proxy = new Proxy(methods, { getPrototypeOf: refuse, getOwnPropertyDescriptor: refuse, has: refuse, ownKeys: refuse });
+  try {
+    const a = exploreKeyed(model.service, proxy, {}), b = exploreKeyed(model.service, dsl, {});
+    line(JSON.stringify(a) === JSON.stringify(b), `with time, a Proxy adapter that refuses reflection: the same result as the component (${a.result})`);
+  } catch (e) { line(false, `with time, a Proxy adapter that refuses reflection: ${(e as Error).message}`); }
 }
 console.log(failed ? `${failed} FAILED, ${passed} passed` : `all ${passed} checks passed`);
 process.exitCode = failed ? 1 : 0;

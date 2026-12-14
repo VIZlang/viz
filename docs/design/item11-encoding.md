@@ -201,15 +201,17 @@ changes.
 
 The one-walk encoder of 4.3 and lemma 4.5 hold for states whose values are JSON values. The states of a program of
 the language are: what enters a variable or a message passes `checkValue`, and the checker chooses the rest itself.
-A host's own component (any `ComponentImpl` whose prototype is not the language's `DslComponent.prototype`, a
-subclass included) may put in its variables a value that JSON writes another way: a `Date`, a boxed value, a class, a
+A host's own component (any `ComponentImpl` the interpreter did not construct itself as `new DslComponent(…)`: a
+subclass, an object given `DslComponent.prototype`, an instance whose `init` or `run` was replaced; the interpreter
+records its own in a `WeakSet`, which no Proxy can intercept) may put in its variables a value that JSON writes another way: a `Date`, a boxed value, a class, a
 `toJSON` (which may read its key, have a side effect, or name an opaque value that `rv` never sees), a Proxy (whose
 text may list integer keys in an order `JSON.parse` does not keep). For such a component the store keeps canonical's
 key text `K(s)` itself, as one string record: two states are one exactly when their texts are equal, as with the
 text keys, and each `toJSON` is called once, by that text, with its key. The state to expand is that text read back,
 and the values present come from `canonical` of it, as before, instead of the stored count. Its states are the same
-states, in the same order, as with the text keys; `test/encode.ts` runs ten such components under the self-check, which
-reuses the text the record was made from.
+states, in the same order, as with the text keys; `test/encode.ts` runs twelve such components under the self-check,
+which reuses the text the record was made from. The search with time inspects nothing of the component: it keeps its
+text keys for every component.
 
 ## 4. PO18: the argument
 

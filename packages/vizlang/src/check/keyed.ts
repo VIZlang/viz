@@ -30,7 +30,7 @@ import { run as runTrace } from "../run/run.js";
 import { Zone } from "./dbm.js";
 import { Atom, ClockOp, TraceStep, ZoneClock, alarmAllowed, elapse, normalize, solveTrace, splitDiagonal, storedInstants, timeConstants, timeSlots } from "./timed.js";
 import { CheckOptions, CheckResult, DEFAULT_MAX_STATES, Step, cutResult } from "./explore.js";
-import { ComponentImpl, DslComponent } from "./impl.js";
+import { ComponentImpl, isOwnComponent } from "./impl.js";
 import { StateStore, encodingHooks, omitted } from "./encode.js";
 import { Choices, LineOp, LineZoneClock, PathStep, canonical as lineCanonical, emptyZones, lineConstants, solveLines, storeZone, zoneOf } from "./lines.js";
 
@@ -575,13 +575,15 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   const parent: number[] = [];
   const how: number[] = [];
   const store = timed ? null : new StateStore();
-  // a host's own component (any ComponentImpl but the language's own DslComponent, a subclass included) may put in its
+  // a host's own component (any ComponentImpl the interpreter did not construct itself: a subclass, an object with
+  // DslComponent.prototype, an instance whose init or run was replaced) may put in its
   // variables a value JSON writes another way (a Date, a toJSON, a class, a Proxy): for its states the store keeps
   // canonical's key text itself, as one string, so two states are one exactly when their texts are equal (each toJSON
   // called once, by that text, with its key), the state to expand is that text read back, and the values present come
   // from canonical, as before. The one-walk encoder and lemma 4.5 are for the programs of the language, whose states
   // hold JSON values only (checkValue on what enters a variable or a message, the checker's own choices for the rest).
-  const host = Object.getPrototypeOf(impl) !== DslComponent.prototype;
+  // asked only without time: with time every component keeps the text keys, and nothing of the component is inspected
+  const host = !!store && !isOwnComponent(impl);
   let hostKey: { key: string; values: string[] } | null = null;
   const encode = !store ? null
     : host ? (n: State): number => { hostKey = canonical(n, colls, owidth); store.json(hostKey.key); return 0; }
