@@ -23,7 +23,7 @@ import { buildModel, newForms } from "../src/lang/typecheck.js";
 import { DslComponent } from "../src/check/impl.js";
 import { exploreKeyed } from "../src/check/keyed.js";
 import { encodingHooks } from "../src/check/encode.js";
-import { disposePools, parStats, parallelHooks, programKey } from "../src/check/par.js";
+import { MAX_WORKERS, disposePools, parStats, parallelHooks, programKey, sigLayout } from "../src/check/par.js";
 import type { CheckOptions } from "../src/check/explore.js";
 
 let failed = 0, passed = 0;
@@ -79,6 +79,17 @@ for (const d of dirs) {
   const model = buildModel(parse(service, "service"), parse(component, "component"));
   if (!model.component || !newForms(model.service, model.component)) continue;
   corpus.push({ what: path.relative(root, d).split(path.sep).join("/"), service, component });
+}
+{
+  // the shared slots: each worker's answer counter, down flag and progress counter, and the two flags of the pool,
+  // are all distinct for every count up to MAX_WORKERS (a progress counter on a flag made a pool look exited early)
+  const used = new Map<number, string>();
+  let clash = "";
+  const take = (k: number, what: string) => { if (used.has(k)) clash ||= `${what} on ${used.get(k)}`; used.set(k, what); };
+  take(0, "abort");
+  for (let i = 0; i < MAX_WORKERS; i++) { take(sigLayout.answers + i, `answers ${i}`); take(sigLayout.dead + i, `dead ${i}`); take(sigLayout.beat + i, `beat ${i}`); }
+  take(sigLayout.gone, "gone"); take(sigLayout.ready, "ready");
+  line(!clash && Math.max(...used.keys()) < sigLayout.slots, `the shared slots of ${MAX_WORKERS} workers are distinct and inside the array${clash ? ` (${clash})` : ""}`);
 }
 line(corpus.length >= 20, `the corpus has ${corpus.length} programs of the 0.1 search`);
 const budgets: CheckOptions[] = [{}, { maxStates: 500 }];

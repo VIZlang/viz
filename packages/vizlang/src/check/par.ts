@@ -157,13 +157,16 @@ ctl.on("message", (m) => {
 /** Slots of `sig`: 0 is the abort flag, 1 + i worker i's counter of answers, DEAD + i whether it is down, BEAT + i
  *  worker i's counter of progress (bumped when a load or a chunk starts, after a load and after each state it
  *  expands), READY whether the monitor has sent the ports, GONE whether the monitor has exited (after its workers). */
-const DEAD = 128, BEAT = 192, GONE = 254, READY = 255;
 /** The most workers (the slots of `sig`). */
 export const MAX_WORKERS = 64;
+// each range follows the one before, MAX_WORKERS long, so no worker's slot is another's or a flag
+const DEAD = 1 + MAX_WORKERS, BEAT = DEAD + MAX_WORKERS, GONE = BEAT + MAX_WORKERS, READY = GONE + 1, SLOTS = READY + 1;
+/** The layout of `sig`, for the tests: the first slot of each range and the size. */
+export const sigLayout = { answers: 1, dead: DEAD, beat: BEAT, gone: GONE, ready: READY, slots: SLOTS };
 class Pool {
   ports: MessagePort[] = [];
   readonly sent: TableSizes[] = [];
-  readonly sig = new Int32Array(new SharedArrayBuffer(4 * 256));
+  readonly sig = new Int32Array(new SharedArrayBuffer(4 * SLOTS));
   readonly monitor: Worker;
   private readonly ctl: MessagePort;
   /** Throws if the monitor thread cannot be made (worker threads denied); then nothing of the pool is left open. */
