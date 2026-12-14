@@ -385,12 +385,16 @@ R33 of `+`, `-`, `*`, `/`, `%`.
 w)`. R36 comparisons other than `==`/`!=`: the same helper. R37 the calendar functions: `calendar(name, …, spec, w)`;
 after M2 the none check after both arguments.
 
-**Instants (F5).** R38 compared with none: `[[t]] === null` (side condition: t a stored instant, a name or a field).
+**Instants (F5).** R38 compared with none: `[[t]] === null` for `==`, `[[t]] !== null` for `!=` (side condition: t a
+stored instant, a name or a field).
 R39 compared: `x.test(ref(l), op, ref(r))`, `ref` being `{ base: "now", off: 0 }` for `now`, `x.shift(ref(l), ±[[d]])`
-for an offset, `x.ref([[t]], what, "instant")` for a stored one; after M2, with `where` (E).
+for an offset, `x.ref([[t]])` for a stored one. After M2 `x.ref` never throws: a none is a null reference (`x.shift`
+keeps it null), so both operands are evaluated first and `x.test` refuses a null one (`runtime.instant_none`), the
+interpreter's order (K: `t == now + m[k].d`, `t` none, `k` absent, is `runtime.missing_entry` on both sides).
+`start T at` and the timer of an entry refuse it in `x.start` and `x.arm`, with `where` (E).
 
 **Timelines (F6b).** R40 compared with none: as R38. R41 compared: `x.lineTest("H", lref(l), op, lref(r), w)`, with
-`lref` as `ref`; after M2, the none check with `where` after both sides (F).
+`lref` as `ref`; after M2, the none check with `where` after both sides (F, L), as in R39.
 
 R42 to R45 are kept free for the forms M2 adds (`x.arg`, `dateBin`, the new `calendar` and `ref`).
 
