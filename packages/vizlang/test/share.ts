@@ -150,6 +150,31 @@ service X { provides p: C }`;
   line(Object.is((s0.v as Record<string, unknown>).x, 0) && Object.is(v, 0) && !!ev && Object.is(ev.values[0], 0),
     `an initial value of -0: the variable and the value sent are 0 (initial ${show((s0.v as Record<string, unknown>).x)}, after ${show(v)}, sent ${ev ? show(ev.values[0]) : "none"})`);
 }
+// PO17 (V6): a host that answers an external call with -0 (a function of answers, as the runtime and viz run give,
+// and a list, as the checker gives): the answer returned, the call recorded, the memo of a pure external and the
+// state are 0, as the generated path's copy makes them
+{
+  const svc = `contract C { message A  message B(x: int[0..1])  queue 1  protocol { initial S  S ? A -> T  T ! B -> S } }
+service X { provides p: C  external pure ok(x: int[0..1]): bool  external other(x: int[0..1]): bool }`;
+  const model = buildModel(parse(svc, "service"), parse(`component W for X { var y: int[0..1] = 0  on p?A { if ok(0) { y = 1 }  if other(1) { y = 1 }  send p!B(y) } }`, "component"));
+  const dsl = new DslComponent(model.component!, model.service);
+  const seen: unknown[] = [];
+  const host: ComponentImpl = {
+    variables: () => dsl.variables(), declaration: () => dsl.declaration(), init: () => dsl.init(), hasHandler: (p, m) => dsl.hasHandler(p, m),
+    run: (v, p, m, a, c, ctx) => dsl.run(v, p, m, a, (n, xs, at) => { const r = c(n, xs, at); seen.push(r); return r; }, ctx),
+  };
+  const negZero = (x: unknown): boolean => Object.is(x, -0) || (typeof x === "object" && x !== null && Object.values(x).some(negZero));
+  const sem = new Semantics(model.service, host);
+  const i0 = sem.initial();
+  const s0 = (i0.k === "ok" ? i0.state : null) as State;
+  const s1 = sem.step(s0, { type: "env_send", port: "p", msg: "A", values: [] });
+  for (const [how, answers] of [["a function", () => -0 as unknown as boolean], ["a list", [-0, -0] as unknown as boolean[]]] as const) {
+    seen.length = 0;
+    const r = s1.k === "ok" ? sem.step(s1.state, { type: "deliver", port: "p" }, answers) : s1;
+    const ok = r.k === "ok" && seen.length === 2 && seen.every((x) => Object.is(x, 0)) && !negZero(r.state) && !negZero(r.events) && !negZero(r.calls);
+    line(ok, `an external answered with -0 (${how}): the handler, the calls, the memo, the state and the events see 0 (${r.k}; answers ${seen.map((x) => (Object.is(x, -0) ? "-0" : String(x))).join()}; state ${r.k === "ok" && negZero(r.state) ? "holds -0" : "clean"}; calls ${r.k === "ok" && negZero(r.calls) ? "hold -0" : "clean"})`);
+  }
+}
 line(runs > 100, `the corpus: ${runs} runs`);
 line(zeroSteps > 10_000 && zeroFound === 0, `-0 sent for every 0 over the corpus: no state or event of a step holds -0 (${zeroFound} of ${zeroSteps} steps${firstZero ? `; first: ${firstZero}` : ""})`);
 line(steps > 10_000, `the frozen runs went through Semantics.step (${steps} steps)`);

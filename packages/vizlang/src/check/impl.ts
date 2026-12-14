@@ -277,14 +277,32 @@ export function dateArg(v: unknown, op: string, where?: string): number {
   if (v === null || v === undefined) throw new RuntimeErr(/^[a-z]/.test(op) ? `'${op}' of a date that is none` : `a date in '${op}' is none; test it with '== none' first`, where, { code: "runtime.date_none" });
   return v as number;
 }
-/** A calendar function of a date (F5b), on unit indices */
-export function calendar(name: string, i: number, n: number, spec: DateSpec, where?: string): number {
+/** A date operation other than == and != (F5b), once both operands are evaluated, as the interpreter does it: none
+ *  in either is a runtime error, a duration counts units (`unit`, 0 for none), then the operation. The generated code
+ *  calls it, so that a failure in the right operand comes before a none on the left (PO17). */
+export function dateBin(op: string, l: unknown, r: unknown, unit: number, where: string): Int | boolean {
+  if (l === null || l === undefined || r === null || r === undefined) throw new RuntimeErr(`a date in '${op}' is none; test it with '== none' first`, where, { code: "runtime.date_none" });
+  const a = l as Int, b = (unit ? (r as number) / unit : r) as Int;
+  switch (op) {
+    case "+": return iadd(a, b);
+    case "-": return isub(a, b);
+    case "<": return a < b;
+    case "<=": return a <= b;
+    case ">": return a > b;
+    case ">=": return a >= b;
+  }
+  throw new Error(`dateBin: operator ${op}`);
+}
+/** A calendar function of a date (F5b), on unit indices. `i` is the date as evaluated: none is a runtime error, after
+ *  every argument is evaluated, as in the interpreter (PO17) */
+export function calendar(name: string, i: unknown, n: number, spec: DateSpec, where?: string): number {
+  const d = dateArg(i, name, where);
   switch (name) {
     case "add_months":
-      try { return addMonths(i, n, spec); } catch { throw new RuntimeErr(`add_months(…, ${n}) is beyond the years 0001 to 9999`, where, { code: "runtime.months_out_of_range" }); }
-    case "month_start": return monthStart(i, spec);
-    case "day_start": return dayStart(i, spec);
-    case "weekday": return weekday(i, spec);
+      try { return addMonths(d, n, spec); } catch { throw new RuntimeErr(`add_months(…, ${n}) is beyond the years 0001 to 9999`, where, { code: "runtime.months_out_of_range" }); }
+    case "month_start": return monthStart(d, spec);
+    case "day_start": return dayStart(d, spec);
+    case "weekday": return weekday(d, spec);
   }
   throw new Error(`calendar: ${name}`);
 }

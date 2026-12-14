@@ -42,6 +42,8 @@ export type RunResult =
       property?: string;
       /** for a runtime_error: the error's message */
       message?: string;
+      /** for a runtime_error (PO17): where in the component it happened ("line N"), when known */
+      where?: string;
       steps: Step[];
       /** for a runtime_error (item 10): its code, and the values of its message */
       code?: RuntimeCode;
@@ -365,7 +367,7 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
     steps.push(render(r.state, steps.length, view.actionText(s, a, r), a, view.eventNames(r), r.calls));
     if (r.k === "violation") {
       return r.kind === "runtime_error"
-        ? { result: "violation", kind: r.kind, message: r.message, steps, ...errorCode(r) }
+        ? { result: "violation", kind: r.kind, message: r.message, ...(r.where !== undefined ? { where: r.where } : {}), steps, ...errorCode(r) }
         : { result: "violation", kind: r.kind, ...(r.property !== undefined ? { property: r.property } : {}), ...(r.message !== undefined ? { message: r.message } : {}), steps };
     }
     s = r.state;

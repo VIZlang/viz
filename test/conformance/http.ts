@@ -69,13 +69,14 @@ export async function overHttp(generated: Generated, service: RService): Promise
         headers: { "content-type": "application/json", "message-id": id, ...(typeof key === "string" ? { "conversation-key": key } : {}) },
         body: JSON.stringify(Object.fromEntries(fields.map((f, k) => [f.name, values[k]]))),
       });
-      const body = (await res.json()) as { outcome: string; events?: { port: string; dir: string; msg: string; key?: Value }[]; sent?: string[]; violation?: { kind: string; property?: string }; error?: string };
+      const body = (await res.json()) as { outcome: string; events?: { port: string; dir: string; msg: string; key?: Value }[]; sent?: string[]; violation?: { kind: string; property?: string; code?: string }; error?: string };
       if (ext.answers.length) throw new Error("the runtime made fewer external calls than the trace");
       if (res.status >= 400 && res.status !== 409 && res.status !== 429 && res.status !== 500) throw new Error(`HTTP ${res.status}: ${body.error ?? JSON.stringify(body)}`);
       if (body.outcome === "error") throw new Error(`runtime error: ${body.error}`);
       sent = body.sent ?? [];
       const v = body.violation;
-      return { outcome: body.outcome, events: (body.events ?? []).map(eventName), ...(v ? { violation: `${v.kind}${v.property ? " " + v.property : ""}` } : {}) };
+      // G6: the peer sees the code of a runtime_error only (its message and values can hold the state)
+      return { outcome: body.outcome, events: (body.events ?? []).map(eventName), ...(v ? { violation: `${v.kind}${v.property ? " " + v.property : ""}`, ...(v.kind === "runtime_error" ? { detail: { code: v.code } } : {}) } : {}) };
     },
     async settle(port, id, how) {
       const a = arrived.get(id);

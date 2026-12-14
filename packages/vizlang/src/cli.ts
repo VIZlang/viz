@@ -8,6 +8,7 @@ import fs from "node:fs";
 import { DEFAULT_MAX_STATES } from "./check/explore.js";
 import { check, generate, runComponent } from "./check/oracle.js";
 import { renderText, safe } from "./text.js";
+import { VERSION } from "./version.js";
 
 const USAGE = `Usage: viz check [--max-states N] [--timing] [--engine bdd] [--text] <service.viz> <component.viz>
        viz run [--trace FILE] [--seed S] [--steps N] [--text] <service.viz> <component.viz>
@@ -61,8 +62,7 @@ its text on stderr.
 Language reference: https://github.com/VIZlang/viz/blob/main/docs/spec.md`;
 
 function version(): string {
-  const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
-  return pkg.version;
+  return VERSION;
 }
 
 /** Ends the command with an exit code. The process is never ended with process.exit(): on Node 26, process.exit()

@@ -1,0 +1,10 @@
+component C for S {
+  var h: H
+  var g: H
+  var m: map int[0..3] -> { x: int[0..3] } max 4
+  on cli?Go(n) {
+    g = now(H)
+    if n == 1 { h = now(H)  m[n] = { x: 0 } }
+    if h >= g + m[n].x { send cli!Ok } else { send cli!Ok }
+  }
+}

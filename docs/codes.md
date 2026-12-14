@@ -279,6 +279,7 @@ In `"result": "violation"` with `"kind": "runtime_error"`, in viz check, viz run
 | `runtime.instant_none` | An instant that is none, where an instant is needed. |  | [time-01](spec.md#time-01) |
 | `runtime.key_none` | The key of a map or the element of a set is none. | `collection` | [maps-sets-and-loops-01](spec.md#maps-sets-and-loops-01) |
 | `runtime.missing_entry` | A field of a map entry read or changed for a key the map has no entry for. | `collection`, `key` | [maps-sets-and-loops-01](spec.md#maps-sets-and-loops-01) |
+| `runtime.module_version` | The runtime was given a module that another version of vizlang generated (or one without its version). | `module`, `runtime` | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `runtime.months_out_of_range` | add_months gives a date beyond the years 0001 to 9999. |  | [dates-01](spec.md#dates-01) |
 | `runtime.no_adapter` | The runtime has no implementation of an external predicate the handler calls. | `external` | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `runtime.none_sent` | A value that is none (an opaque, ordered or date value without a value) sent in a message. |  | [values](spec.md#values) |

@@ -977,7 +977,8 @@ the clock, so the same input gives the same output, byte for byte.
 - A handler that calls an external predicate whose result the trace does not give stops the run with
   `reason` `external result needed` and `needs` (the step, its `act` and the `call`).
 - A violation, at a step or in the checks on a state, ends the run: `{"result": "violation", "kind",
-  "property", "steps"}` (and `message`, `code` and `values` for a `runtime_error`).
+  "property", "steps"}` (and `message`, `where`, `code` and `values` for a `runtime_error`; `where` is the line, such as
+  `"line 4"`, when the error has one, as `viz check` prints it).
 - A trace that cannot happen (an action that is not enabled, a value outside its type, more external
   results than calls) gives `{"result": "error", "message", "steps"}`, with the steps run before it.
 - Every `stopped` result and every such error also has `code` (0.2, see "Checker output"): `stop.end_of_trace`,
@@ -1019,7 +1020,27 @@ per external predicate, the service as data (ports, protocol tables, properties)
 variables with their initial values and one function per `on`. Each function does what the checker's
 interpreter does for that handler: the same order of evaluation, the same bound checks, the same runtime
 errors. The module imports only the runtime, `vizlang/runtime` (or MODULE), and is the same, byte for byte,
-for the same sources.
+for the same sources and the same version of vizlang.
+
+- **The version** (0.2, PO17). The module exports `version`, the version of vizlang that generated it (also in
+  `generated.version` and in its first line). The runtime takes only a module of its own version: `new Runtime`
+  (and `serveHttp`) given a module of another version, or one that records none (an older module), throws a
+  `RuntimeError` with the code `runtime.module_version` (`values`: `module`, `runtime`). The generated code calls the
+  runtime's helpers as the generator of its version wrote them, so after an upgrade of vizlang generate the module
+  again (`viz gen`) from the same sources.
+- **The order of a `for`.** The generated code visits the entries of a collection in the collection's order (the
+  order of insertion), the canonical order: it is one of the orders `viz check` explores, so every run of the code is
+  a run of the model. It does not take `viz run`'s `order` (the `order` of `act`, "Maps, sets and loops"); a trace
+  that picks another order for a loop whose body does not commute is a run of the model, not of the generated code.
+  The statement that the generated code computes `viz run`'s step function (PO17) is made for the canonical order.
+- **Agreement with the checker** (0.2, PO17). Each handler of the module gives what the interpreter gives on the same
+  variables, message, external answers and clock: the same variables (compared strictly: never `-0` for `0`), the
+  same sends and timers, the same external calls in the same order, and the same runtime error, with its message,
+  code and line (`where`). Operands are evaluated in the interpreter's order before a value is refused: an
+  external's arguments one by one (an argument beyond 2^53 is `runtime.beyond_exact` before the next is evaluated),
+  both operands of a date operation or a comparison of instants or timeline values, and every argument of a calendar
+  function, before a none among them is refused. The runtime's `Violation` of a `runtime_error` has `where`, when
+  the error has a line (the HTTP adapter's peer still sees the kind, property and code only).
 
 The runtime (`vizlang/runtime`) runs a generated module for many entities:
 

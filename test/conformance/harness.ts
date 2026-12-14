@@ -276,6 +276,22 @@ export async function loadGenerated(pair: Pair, dir: string, name: string): Prom
   return mod.generated;
 }
 
+/** PO17 (G6): values compared strictly: a number by Object.is (so -0 is not 0), undefined is not null, an array
+ *  element by element, a record by its own keys in order. */
+export function strictEqual(a: unknown, b: unknown): boolean {
+  if (typeof a !== "object" || a === null || typeof b !== "object" || b === null) return Object.is(a, b);
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const ka = Object.keys(a), kb = Object.keys(b);
+  if (ka.length !== kb.length || ka.some((k, i) => k !== kb[i])) return false;
+  return ka.every((k) => strictEqual((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]));
+}
+/** A value as text for a difference, with -0 and bigints shown. */
+export const strictText = (v: unknown) => JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? `${x}n` : Object.is(x, -0) ? "-0" : x === undefined ? "undefined" : x));
+
+/** What a side reports of a runtime_error (G6): its message, where, code and values. Over HTTP the peer sees the code
+ *  only, so the transport gives only that key. */
+export interface ErrorDetail { message?: string; where?: string; code?: string; values?: unknown }
+
 /** What one action did, as both sides report it. */
 export interface Observed { events: string[]; variables: unknown; protocol: unknown; in_flight: number[]; violation?: string }
 
@@ -284,7 +300,7 @@ export interface Transport {
   /** delivers a message to the runtime, whose external predicates answer `externals` in order, and returns what
    *  the runtime reports. `key`: the conversation's key on a keyed port, the exchange id on a requires port with
    *  `key exchange`. */
-  deliver(port: string, msg: string, values: Value[], id: string, externals: boolean[], key?: Value): Promise<{ outcome: string; events: string[]; violation?: string }>;
+  deliver(port: string, msg: string, values: Value[], id: string, externals: boolean[], key?: Value): Promise<{ outcome: string; events: string[]; violation?: string; detail?: ErrorDetail }>;
   /** the peer took the message, or the network lost it: either way the runtime settles it */
   settle(port: string, id: string, how: "taken" | "lost"): Promise<void>;
   /** the runtime's state for the comparison */
@@ -294,8 +310,8 @@ export interface Transport {
   /** with time: the runtime's clock moves on by `ms`; returns the timed responses owed beyond their bound */
   advance(ms: number): Promise<{ late: string[] }>;
   /** fires a timer, or a contract timeout, with the generation the runtime scheduled */
-  fire(timer: string, externals: boolean[], key?: Value): Promise<{ outcome: string; events: string[]; violation?: string }>;
-  timeout(port: string, msg: string, externals: boolean[], key?: Value): Promise<{ outcome: string; events: string[]; violation?: string }>;
+  fire(timer: string, externals: boolean[], key?: Value): Promise<{ outcome: string; events: string[]; violation?: string; detail?: ErrorDetail }>;
+  timeout(port: string, msg: string, externals: boolean[], key?: Value): Promise<{ outcome: string; events: string[]; violation?: string; detail?: ErrorDetail }>;
   /** the runtime's clock when the trace started */
   base(): number;
   /** with timelines (F6b): the counter of `line` moves by `delta`; the runtime reads it at its next step */
@@ -355,7 +371,10 @@ export const MODEL_OPTIONS = { fresh: { avoid: () => network.values }, instanceK
 export const eventName = (e: { port: string; dir: string; msg: string; key?: Value }) => `${e.port}${e.key !== undefined && e.key !== null ? `[${e.key}]` : ""}${e.dir}${e.msg}`;
 
 /** What the harness compares of a delivery, a firing or a timeout. */
-export const observed = (d: Delivery) => ({ outcome: d.outcome, events: d.events.map(eventName), ...(d.violation ? { violation: `${d.violation.kind}${d.violation.property ? " " + d.violation.property : ""}` } : {}) });
+export const observed = (d: Delivery) => ({ outcome: d.outcome, events: d.events.map(eventName), ...(d.violation ? { violation: `${d.violation.kind}${d.violation.property ? " " + d.violation.property : ""}`, detail: detailOf(d.violation) } : {}) });
+/** The runtime's report of a runtime_error, in this process: every key, present or not (G6). */
+export const detailOf = (v: NonNullable<Delivery["violation"]>): ErrorDetail | undefined =>
+  (v.kind === "runtime_error" ? { message: v.message, where: v.where, code: v.code, values: v.values } : undefined);
 
 export function inProcess(generated: Generated, service: RService, entity: string, R: typeof Runtime = Runtime): Transport {
   const out: Outbound[] = [];
@@ -379,7 +398,7 @@ export function inProcess(generated: Generated, service: RService, entity: strin
       ext.answers.splice(0, ext.answers.length, ...externals);
       const d = rt.receive(entity, port, msg, values, { id, ...(typeof key === "string" ? { key } : {}) });
       if (ext.answers.length) throw new Error(`the runtime made fewer external calls than the trace`);
-      return { outcome: d.outcome, events: d.events.map(eventName), ...(d.violation ? { violation: `${d.violation.kind}${d.violation.property ? " " + d.violation.property : ""}` } : {}) };
+      return observed(d);
     },
     async settle(port, id) { rt.settle(entity, port, id); },
     async snapshot() { return rt.snapshot(entity); },
@@ -392,7 +411,8 @@ interface Flying { m: string; a: Value[]; id: string; d?: 1; key?: Value }
 /** A message as viz run shows it in `in_flight` (an instant in flight has no value yet: it is chosen at arrival). */
 const show = (port: RService["ports"][number], f: Flying) => {
   const fs = port.contract.messages.get(f.m)!.fields;
-  return fs.length ? `${f.m}(${fs.map((x, i) => `${x.name}=${x.type.k === "time" ? "?" : JSON.stringify(shownValue(x.type, f.a[i]))}`).join(", ")})` : f.m;
+  // G6: a -0 the runtime sent is shown as such (viz run's text never has it), so it is not taken for 0
+  return fs.length ? `${f.m}(${fs.map((x, i) => `${x.name}=${x.type.k === "time" ? "?" : Object.is(f.a[i], -0) ? "-0" : JSON.stringify(shownValue(x.type, f.a[i]))}`).join(", ")})` : f.m;
 };
 /** An object with its keys sorted, to compare two maps whatever their order. */
 const sorted = (o: Record<string, unknown>) => JSON.stringify(Object.fromEntries(Object.entries(o).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))));
@@ -461,7 +481,7 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
     const i = act.port !== undefined ? ports.findIndex((p) => p.name === act.port) : -1;
     const sl = slot(i, act.key);
     const want = steps[k + 1];
-    let got: { outcome?: string; events: string[]; violation?: string } = { events: [] };
+    let got: { outcome?: string; events: string[]; violation?: string; detail?: ErrorDetail } = { events: [] };
     switch (act.type) {
       case "advance": {
         clock += act.ms;
@@ -537,6 +557,13 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
     } else if (isLast && ir.result === "violation") {
       const w = `${ir.kind}${ir.property ? " " + ir.property : ""}`;
       if (got.violation !== w) return `step ${k + 1} (${JSON.stringify(act)}): viz run gives the violation ${w}, the runtime ${got.violation ?? "none"}`;
+      // G6: a runtime_error by its message, where, code and values too, each one the runtime's side reports
+      if (ir.kind === "runtime_error" && got.detail) {
+        const theirs = { message: ir.message, where: ir.where, code: ir.code, values: ir.values } as Record<string, unknown>;
+        for (const [key, v] of Object.entries(got.detail)) {
+          if (!strictEqual(v, theirs[key])) return `step ${k + 1} (${JSON.stringify(act)}): the runtime_error's ${key} is ${strictText(v)} in the runtime, ${strictText(theirs[key])} in viz run`;
+        }
+      }
       return null; // a refused step: the runtime keeps its state, the interpreter shows the partial one
     } else if (got.violation) {
       return `step ${k + 1} (${JSON.stringify(act)}): the runtime reports ${got.violation}, viz run does not`;
@@ -556,7 +583,8 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
       // the instants and timers of map entries (F3), as viz run shows them
       : entryTimes.has(n) ? (v as unknown as [Value, Record<string, Value>][]).map(([k, rec]) => [k, Object.fromEntries(Object.entries(rec).map(([f, x]) => [f, entryTimes.get(n)!.includes(f) && typeof x === "number" ? at(x) : x]))])
       : v]));
-    if (JSON.stringify(vars) !== JSON.stringify(want.variables)) return `step ${k + 1}: variables ${JSON.stringify(vars)}, viz run ${JSON.stringify(want.variables)}`;
+    // G6: strictly (-0 is not 0)
+    if (!strictEqual(vars, want.variables)) return `step ${k + 1}: variables ${strictText(vars)}, viz run ${strictText(want.variables)}`;
     if (want.now !== undefined && at(snap.now!) !== want.now) return `step ${k + 1}: the runtime's now is ${at(snap.now!)}, viz run's ${want.now}`;
     const timers = snap.timers ? Object.fromEntries(Object.entries(snap.timers).map(([n, t]) => [n, at(t)])) : undefined;
     // a timer at a date (F5b): viz run shows the date it waits for, the runtime the first instant of that unit

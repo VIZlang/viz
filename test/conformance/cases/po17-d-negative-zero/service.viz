@@ -1,0 +1,4 @@
+// PO17, divergence D (decision Q1): the generated code never makes -0. With n = 0, -n and x * 3 are 0, as in
+// the interpreter, in the variables and in the message sent.
+contract F { message Go(n: int[0..3])  message Ok(m: int[-3..3])  queue 1  protocol { initial I  I ? Go -> W  W ! Ok -> I } }
+service S { provides cli: F }
