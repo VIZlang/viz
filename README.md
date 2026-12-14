@@ -235,6 +235,10 @@ Next is 0.2, whose [design](docs/design/0.2-design.md) is approved: a durable ru
 running system and trace checking of its logs, a contract for frontends (request/response ports, state reads, who
 may send what), and the proof that the generated code computes the checked model.
 
+After 0.2 come 0.3, a symbolic backend with VIZ's own solver and certified answers, and 0.4, a native, proven queue,
+log and cache in place of Kafka, RabbitMQ and Redis. Their scope is in the
+[roadmap for 0.3 and 0.4](docs/design/roadmap-0.3-0.4.md).
+
 ## Status
 
 **Preview, 0.x.** 0.1.0 is released. The language and the JSON output may still change in 0.x, and every change is
