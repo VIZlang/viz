@@ -3,7 +3,7 @@
 The proof gate of PO17 in the 0.2 design (docs/design/0.2-design.md, "Proof obligations", and decision O7). It
 states exactly what "the code generated for a component computes the step function of `viz run`" means, compares the
 methods that can establish it program by program, recommends one, and lists the obligations, the lemmas and the gates.
-**Status: draft for review.** Nothing of it is built yet; a feasibility prototype (section 2 and 3.4) was run outside
+**Status: reviewed; decisions Q1 to Q8 taken (section 8).** Nothing of it is built yet; a feasibility prototype (section 2 and 3.4) was run outside
 the repository and is not part of this change. The code lands only after this document is reviewed, and a proof that
 does not close stops the item (the design's "How 0.2 is built", point 4).
 
@@ -460,6 +460,9 @@ M2 can start right after M1 and is independent of M3. M4 needs M2 (otherwise the
 side conditions of section 2) and M3's rule list. The prototype suggests the risk is in M3's review, not in feasibility.
 
 ## 8. Decisions for the owner
+
+**Decided (owner, 2026-12-14): every recommendation below is taken**: Q1 (a), Q2 (a), Q3 yes, Q4 (a), Q5 (a), Q6
+yes, Q7 (a) now, Q8 (a).
 
 - **Q1. `-0`.** (a) Strict equality, and the generator never makes `-0` (negation as `0 - x`, a product that can be
   `-0` through `imul`), or (b) equality up to `-0 = 0`, which needs a proof that nothing downstream tells them apart
