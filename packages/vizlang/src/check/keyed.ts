@@ -31,7 +31,7 @@ import { Zone } from "./dbm.js";
 import { Atom, ClockOp, TraceStep, ZoneClock, alarmAllowed, elapse, normalize, solveTrace, splitDiagonal, storedInstants, timeConstants, timeSlots } from "./timed.js";
 import { CheckOptions, CheckResult, DEFAULT_MAX_STATES, Step, cutResult } from "./explore.js";
 import { ComponentImpl, isOwnComponent } from "./impl.js";
-import { StateStore, encodingHooks, omitted } from "./encode.js";
+import { StateStore, encodingHooks, omitted, sameJson } from "./encode.js";
 import { Choices, LineOp, LineZoneClock, PathStep, canonical as lineCanonical, emptyZones, lineConstants, solveLines, storeZone, zoneOf } from "./lines.js";
 
 type Kind = Extract<CheckResult, { result: "violation" }>["kind"];
@@ -142,6 +142,11 @@ export function stateEncoder(w: StateStore, colls: ReadonlySet<string>, ow: numb
     };
   };
   const top = cache(TOP), msg = cache(MSG), conv = cache(CONV), ded = cache(DED);
+  // sharing (docs/design/item11-sharing.md, 3.1): each field of the state is stored once in the sub-table of its
+  // place in TOP, and the record holds its id; each conversation is stored once in sub-table T_CONV, and the field
+  // `cv` holds a reference to it. Where to share was chosen by measurement (the note, section 2).
+  w.fields(TOP);
+  const T_CONV = TOP.length;
   return (s: State): number => {
     const vmap = new Map<string, string>();
     const imap = new Map<number, number>();
@@ -174,6 +179,7 @@ export function stateEncoder(w: StateStore, colls: ReadonlySet<string>, ow: numb
     };
     const list = (ms: (Msg | null)[]) => { w.arr(ms.length); for (const m of ms) rm(m); };
     const queues = (qs: Msg[][]) => { w.arr(qs.length); for (const q of qs) list(q); };
+    let a = 0;
 
     const timedNow = s.now !== undefined;
     w.obj(top(
@@ -184,6 +190,7 @@ export function stateEncoder(w: StateStore, colls: ReadonlySet<string>, ow: numb
     // v: canonical keeps every own key, '__proto__' as data, so the encoder writes each as it is
     const vs = s.v as Record<string, unknown>;
     const ks = Object.keys(vs);
+    a = w.mark();
     w.shapeStart();
     for (const k of ks) if (colls.has(k) || !omitted(vs[k])) w.key(k);
     w.obj(w.shapeId());
@@ -198,24 +205,29 @@ export function stateEncoder(w: StateStore, colls: ReadonlySet<string>, ow: numb
         w.json(e, rv);
       }
     }
-    if (!omitted(s.mv)) w.json(s.mv);
-    if (!omitted(s.ev)) w.json(s.ev);
-    queues(s.ci);
-    queues(s.co);
-    list(s.last);
-    if (!omitted(s.fb)) w.json(s.fb);
+    w.field(0, a);
+    if (!omitted(s.mv)) { a = w.mark(); w.json(s.mv); w.field(1, a); }
+    if (!omitted(s.ev)) { a = w.mark(); w.json(s.ev); w.field(2, a); }
+    a = w.mark(); queues(s.ci); w.field(3, a);
+    a = w.mark(); queues(s.co); w.field(4, a);
+    a = w.mark(); list(s.last); w.field(5, a);
+    if (!omitted(s.fb)) { a = w.mark(); w.json(s.fb); w.field(6, a); }
+    a = w.mark();
     w.arr(s.mon.length);
     for (const m of s.mon) {
       if (typeof m === "number") { w.num(m); continue; }
       w.arr(m.length);
       for (let i = 0; i < m.length; i++) w.json(rv(m[i]));
     }
-    if (!omitted(s.goal)) w.json(s.goal);
+    w.field(7, a);
+    if (!omitted(s.goal)) { a = w.mark(); w.json(s.goal); w.field(8, a); }
     if (s.cv) {
+      a = w.mark();
       w.arr(s.cv.length);
       for (const cs of s.cv) {
         w.arr(cs.length);
         for (const c of cs) {
+          const ca = w.mark();
           w.obj(conv((omitted(c.k) ? 0 : 1) | (omitted(c.o) ? 0 : 2) | (omitted(c.mv) ? 0 : 4) | (omitted(c.ev) ? 0 : 8) | 16 | 32 | 64 |
             (!omitted(c.te) ? 128 : 0) | (c.rd ? 256 : 0) | (!omitted(c.nk) ? 512 : 0)));
           const k = rv(c.k);
@@ -229,14 +241,21 @@ export function stateEncoder(w: StateStore, colls: ReadonlySet<string>, ow: numb
           if (!omitted(c.te)) w.json(c.te);
           if (c.rd) rm(c.rd);
           if (!omitted(c.nk)) w.json(c.nk);
+          w.share(T_CONV, ca);
         }
       }
+      w.field(9, a);
     }
-    if (s.ik !== undefined) { const k = rv(s.ik); if (!omitted(k)) w.json(k); }
-    if (timedNow) { if (!omitted(s.now)) w.json(s.now); if (!omitted(s.tm)) w.json(s.tm); if (!omitted(s.tc)) w.json(s.tc); }
-    if (s.dk && !omitted(s.dk)) w.json(s.dk);
-    if (s.tl && !omitted(s.tl)) w.json(s.tl);
+    if (s.ik !== undefined) { const k = rv(s.ik); if (!omitted(k)) { a = w.mark(); w.json(k); w.field(10, a); } }
+    if (timedNow) {
+      if (!omitted(s.now)) { a = w.mark(); w.json(s.now); w.field(11, a); }
+      if (!omitted(s.tm)) { a = w.mark(); w.json(s.tm); w.field(12, a); }
+      if (!omitted(s.tc)) { a = w.mark(); w.json(s.tc); w.field(13, a); }
+    }
+    if (s.dk && !omitted(s.dk)) { a = w.mark(); w.json(s.dk); w.field(14, a); }
+    if (s.tl && !omitted(s.tl)) { a = w.mark(); w.json(s.tl); w.field(15, a); }
     if (s.dd) {
+      a = w.mark();
       w.arr(s.dd.length);
       for (const r of s.dd) {
         w.obj(ded((omitted(r.p) ? 0 : 1) | (omitted(r.k) ? 0 : 2) | 4 | 8));
@@ -246,11 +265,14 @@ export function stateEncoder(w: StateStore, colls: ReadonlySet<string>, ow: numb
         w.num(rid(r.id));
         list(r.r);
       }
+      w.field(16, a);
     }
     if (s.px) {
       const xs = s.px.map((m) => ({ n: m.n, a: m.a.map(rv) as Value[], r: m.r })).sort(byText);
+      a = w.mark();
       w.arr(xs.length);
       for (const x of xs) w.json(x);
+      w.field(17, a);
     }
     return vmap.size;
   };
@@ -594,7 +616,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   const parentOf = (id: number) => (store ? store.parent(id) : parent[id]);
   const howOf = (id: number) => (store ? store.how(id) : how[id]);
   /** For tests (VIZ_SELFCHECK_ENCODING=1): the search keeps the canonical keys beside the store, and stops at the
-   *  first decision where the two differ (membership, id, decoded text, count of values, replay). */
+   *  first decision where the two differ (membership, id, decoded text, count of values, expanded code, replay). */
   const selfCheck = !!store && typeof process !== "undefined" && process.env?.VIZ_SELFCHECK_ENCODING === "1";
   const selfKeys: string[] = [];
   const observe = store ? encodingHooks.observe : undefined;
@@ -617,8 +639,15 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     if (id !== selfKeys.length) selfFail("id", id);
     index.set(c.key, id);
     selfKeys.push(c.key);
-    if ((host ? store!.decode(id) : JSON.stringify(store!.decode(id))) !== c.key) selfFail("decoded text", id);
+    if (host ? store!.decode(id) !== c.key : !sameJson(store!.decode(id), JSON.parse(c.key))) selfFail("decoded text", id);
     if (!host && c.values.length !== nv) selfFail("count of values", id);
+    // sharing (docs/design/item11-sharing.md): the stored form with each reference replaced by its sub-record is the
+    // code of the key's JSON value (of the key text itself for a host's state), byte for byte
+    const x = store!.expand(id);
+    store!.begin();
+    store!.json(host ? c.key : JSON.parse(c.key));
+    const t = store!.written();
+    if (x.length !== t.length || x.some((b, i) => b !== t[i])) selfFail("expanded code", id);
   };
   /** Without time: whether `n` has the stored form of state `id` (equal codes, 4.4). */
   const sameAs = (n: State, id: number): boolean => {
@@ -875,6 +904,8 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     // #1 … #n: the state is in canonical form; without time, n is the count stored with it (4.5)
     const present = store && !host ? Array.from({ length: store.count(id) }, (_x, i) => `#${i + 1}`) : canonical(s, colls, owidth).values;
     if (selfCheck && JSON.stringify(canonical(s, colls, owidth).values) !== JSON.stringify(present)) selfFail("values present", id);
+    // the state expanded is the state stored, read again now (not only when it was added)
+    if (selfCheck && (host ? store.decode(id) !== selfKeys[id] : !sameJson(s, JSON.parse(selfKeys[id])))) selfFail("decoded text at expansion", id);
     // F6: a peer message takes every combination of the candidates of its ordered fields, which grow with the values
     // present; more combinations than the state budget are not listed
     if (owidth) {
