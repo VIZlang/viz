@@ -388,7 +388,8 @@ after M2 the none check after both arguments.
 **Instants (F5).** R38 compared with none: `[[t]] === null` for `==`, `[[t]] !== null` for `!=` (side condition: t a
 stored instant, a name or a field).
 R39 compared: `x.test(ref(l), op, ref(r))`, `ref` being `{ base: "now", off: 0 }` for `now`, `x.shift(ref(l), ±[[d]])`
-for an offset, `x.ref([[t]])` for a stored one. After M2 `x.ref` never throws: a none is a null reference (`x.shift`
+for an offset, `x.ref([[t]])` for a stored one (one argument since M2, which moved the message, code and
+`where` to the users of the reference: `x.test`, `x.lineTest`, `x.start`, `x.arm`). After M2 `x.ref` never throws: a none is a null reference (`x.shift`
 keeps it null), so both operands are evaluated first and `x.test` refuses a null one (`runtime.instant_none`), the
 interpreter's order (K: `t == now + m[k].d`, `t` none, `k` absent, is `runtime.missing_entry` on both sides).
 `start T at` and the timer of an entry refuse it in `x.start` and `x.arm`, with `where` (E).
@@ -414,7 +415,8 @@ R42 to R45 are kept free for the forms M2 adds (`x.arg`, `dateBin`, the new `cal
 - R57 `start T after d`: `x.start("T", { base: "now", off: [[d]] }, w)`. R58 `start T at t`: `x.start("T", ref(t),
   w)` (E). R59 `start T at d`, d a date: `x.startDate("T", [[d]], spec, w)` (**`dateTimer`**, shared). R60 `cancel T`:
   `x.cancel("T")`.
-- R61 `start m[k].t …`: a block: the key, `entryOf`, then `e["t"] = x.arm(at)` (**`armAt`**). R62 `cancel m[k].t`:
+- R61 `start m[k].t …`: a block: the key, `entryOf`, then `e["t"] = x.arm(at, what, w)` (**`armAt`**; after M2 a none deadline is refused in `x.arm` with the
+  interpreter's message `what` and `where` `w`, E2). R62 `cancel m[k].t`:
   the key, `entryIf`, and the field set to `null` only if the entry exists.
 
 **The module.** R63 imports (V4). R64 the type data `Ti` (each the JSON of the type a template names). R65 the
