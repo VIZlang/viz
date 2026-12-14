@@ -575,15 +575,19 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   const parent: number[] = [];
   const how: number[] = [];
   const store = timed ? null : new StateStore();
-  // a host's own component (any ComponentImpl but the language's) may put in its variables a value JSON writes another
-  // way (a Date, a toJSON, a class): for its states the store keeps T(J(s)) itself, the code of canonical's own text
-  // read back (each toJSON called once, by that text, with its key), and the values present come from canonical, as
-  // before. The one-walk encoder and lemma 4.5 are for the programs of the language, whose states hold JSON values
-  // only (checkValue on what enters a variable or a message, the checker's own choices for the rest).
-  const host = !(impl instanceof DslComponent);
+  // a host's own component (any ComponentImpl but the language's own DslComponent, a subclass included) may put in its
+  // variables a value JSON writes another way (a Date, a toJSON, a class, a Proxy): for its states the store keeps
+  // canonical's key text itself, as one string, so two states are one exactly when their texts are equal (each toJSON
+  // called once, by that text, with its key), the state to expand is that text read back, and the values present come
+  // from canonical, as before. The one-walk encoder and lemma 4.5 are for the programs of the language, whose states
+  // hold JSON values only (checkValue on what enters a variable or a message, the checker's own choices for the rest).
+  const host = Object.getPrototypeOf(impl) !== DslComponent.prototype;
+  let hostKey: { key: string; values: string[] } | null = null;
   const encode = !store ? null
-    : host ? (n: State): number => { store.json(JSON.parse(canonical(n, colls, owidth).key)); return 0; }
+    : host ? (n: State): number => { hostKey = canonical(n, colls, owidth); store.json(hostKey.key); return 0; }
       : stateEncoder(store, colls, owidth);
+  /** The stored state `id`, to expand. */
+  const stored = (id: number): State => (host ? JSON.parse(store!.decode(id) as string) : store!.decode(id)) as State;
   const count = () => (store ? store.size : states.length);
   const parentOf = (id: number) => (store ? store.parent(id) : parent[id]);
   const howOf = (id: number) => (store ? store.how(id) : how[id]);
@@ -602,7 +606,8 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     const nv = encode!(n);
     const id = store!.intern(nv, from, h);
     if (!selfCheck) return;
-    const c = canonical(n, colls, owidth);
+    // a host's state: the canonical result its encoding was made from (a toJSON may give another value if called again)
+    const c = host ? hostKey! : canonical(n, colls, owidth);
     const known = index.get(c.key);
     if ((known === undefined) !== store!.added) selfFail("membership", id);
     if (known !== undefined && known !== id) selfFail("id", id);
@@ -610,7 +615,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     if (id !== selfKeys.length) selfFail("id", id);
     index.set(c.key, id);
     selfKeys.push(c.key);
-    if (JSON.stringify(store!.decode(id)) !== c.key) selfFail("decoded text", id);
+    if ((host ? store!.decode(id) : JSON.stringify(store!.decode(id))) !== c.key) selfFail("decoded text", id);
     if (!host && c.values.length !== nv) selfFail("count of values", id);
   };
   /** Without time: whether `n` has the stored form of state `id` (equal codes, 4.4). */
@@ -618,7 +623,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     store!.begin();
     encode!(n);
     const r = store!.equals(id);
-    if (selfCheck && r !== (canonical(n, colls, owidth).key === selfKeys[id])) selfFail("replay", id);
+    if (selfCheck && r !== ((host ? hostKey! : canonical(n, colls, owidth)).key === selfKeys[id])) selfFail("replay", id);
     return r;
   };
   /** with time: the stored states of each discrete part, for inclusion (D3, decided for 0.1 on 2026-12-08): a zone
@@ -861,7 +866,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   };
 
   for (let id = 0; id < count(); id++) {
-    const s = store ? (store.decode(id) as State) : bodies[id];
+    const s = store ? stored(id) : bodies[id];
     const keepCut: string | null = firstCut;
     service.goals.forEach((g, i) => { if (s.goal[i] >= g.seq.length) goalReached[i] = true; });
     const before = count();

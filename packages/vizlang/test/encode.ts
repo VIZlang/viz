@@ -199,10 +199,13 @@ service X { provides p: C }`;
   const model = buildModel(parse(svc, "service"), parse(comp, "component"));
   line(!!model.component && newForms(model.service, model.component), "the host program is one of the search without time");
   const dsl = new DslComponent(model.component!, model.service);
-  const hostOf = (x: () => unknown): ComponentImpl => ({
+  const hostOf = (x: () => unknown, after?: () => unknown): ComponentImpl => ({
     variables: () => dsl.variables(), declaration: () => dsl.declaration(), init: () => ({ ...dsl.init(), x: x() }),
-    hasHandler: (p, m) => dsl.hasHandler(p, m), run: (v, p, m, a, c, ctx) => dsl.run(v, p, m, a, c, ctx),
+    hasHandler: (p, m) => dsl.hasHandler(p, m),
+    run: (v, p, m, a, c, ctx) => { const r = dsl.run(v, p, m, a, c, ctx); return after ? { ...r, vars: { ...r.vars, x: after() } } : r; },
   });
+  // an object whose text has its integer keys in the order given (JSON.parse reads them back in ascending order)
+  const ordered = (keys: string[]) => new Proxy({ 1: 0, 2: 0 } as Record<string, number>, { ownKeys: () => keys });
   class Point { constructor(public x: number) {} }
   const cases: [string, () => unknown][] = [
     // a toJSON to an opaque name: canonical leaves it as it is, and the decoded state has it as a value present
@@ -216,12 +219,22 @@ service X { provides p: C }`;
     ["nested", () => ({ a: [new Date(0), { toJSON: (k: string) => k }], b: { toJSON: () => "#2" } })],
   ];
   const before = process.env.VIZ_SELFCHECK_ENCODING;
-  for (const [what, x] of cases) {
+  class Sub extends DslComponent { override init() { return { ...super.init(), x: new Boolean(false) }; } }
+  const impls: [string, () => ComponentImpl][] = [
+    ...cases.map(([what, x]): [string, () => ComponentImpl] => [what, () => hostOf(x)]),
+    // a toJSON with a side effect: each state is written from one call, and the self-check reuses that text
+    ["a toJSON with a side effect", () => { let calls = 0; return hostOf(() => ({ toJSON: () => ++calls })); }],
+    // two texts that differ only in the order of their integer keys are two states, as with the text keys
+    ["integer keys in another order", () => hostOf(() => ordered(["1", "2"]), () => ordered(["2", "1"]))],
+    // a subclass of the language's component is a host's component
+    ["a subclass of DslComponent", () => new Sub(model.component!, model.service)],
+  ];
+  for (const [what, mk] of impls) {
     try {
       process.env.VIZ_SELFCHECK_ENCODING = "1";
-      const a = exploreKeyed(model.service, hostOf(x), { maxStates: 1000 });
+      const a = exploreKeyed(model.service, mk(), { maxStates: 1000 });
       delete process.env.VIZ_SELFCHECK_ENCODING;
-      const b = exploreKeyed(model.service, hostOf(x), { maxStates: 1000 });
+      const b = exploreKeyed(model.service, mk(), { maxStates: 1000 });
       line(JSON.stringify(a) === JSON.stringify(b), `host component, ${what}: the self-check passes, the same result without it (${a.result}, ${"states" in a ? a.states : ""} states)`);
     } catch (e) { line(false, `host component, ${what}: ${(e as Error).message}`); }
   }

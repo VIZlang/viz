@@ -54,8 +54,8 @@ breaking changes.
 
 - A state a host's own component builds is keyed as JSON writes it: an own variable `__proto__` is part of the key
   (an assignment set the prototype and left it out, so two different states could be one), and a value JSON writes
-  another way (a `Date`, a boxed value, a `toJSON`) is encoded from canonical's own text, with the values present taken
-  from it as before. Programs of the language are not affected.
+  another way (a `Date`, a boxed value, a `toJSON`, a Proxy) is stored as canonical's key text itself, as before item 11,
+  with the values present taken from it. Programs of the language are not affected.
 
 - `viz gen` writes every literal of the generated module with `<`, `>`, U+2028 and U+2029 as escapes, so the
   module stays the same value wherever it is embedded (an HTML script, an engine before ES2019). The values are
