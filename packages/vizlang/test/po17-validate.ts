@@ -1,8 +1,10 @@
-// PO17 M4 (docs/design/po17-proof.md, 3.1, G1, G2, G5 and Q8): the validator of the generated module.
+// PO17 M4 (docs/design/po17-proof.md, 3.1, G5 and Q8): the validator of the generated module. The gates G1 to G4
+// (every program of the corpus and 300 seeds of each generator, every mutation of the generator, the lemma checks,
+// rule coverage) are test/po17-gates.ts (M5); this test checks the validator itself:
 //   - the corpus (the examples' components, the conformance cases, the exactness cases), the gate's own programs and
-//     random programs of the six differential generators: every one validated with no finding (G1, V14);
-//   - the mutations of the generator (test/po17-mutants.ts): each rejected on these programs (G2, V15), and
-//     mutations of the written text itself;
+//     random programs of the six differential generators (test/po17-programs.ts; 25 seeds of each by default):
+//     every one validated with no finding;
+//   - mutations of the written text itself, each rejected;
 //   - the parser of the subset against TypeScript's (Q8): the same tree, after erasure, on every module; and text
 //     outside the subset refused;
 //   - `viz gen` with a mutated generator (run from a copy of the sources): refused, exit 4, `gen.validation_failed`, no file.
@@ -11,21 +13,14 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { parse } from "../src/lang/parser.js";
-import { buildModel, type RComponent, type RService } from "../src/lang/typecheck.js";
 import { generateTs } from "../src/gen/ts.js";
 import { generate as genCommand } from "../src/check/oracle.js";
 import { validateModule, findingsText } from "../src/gen/validate/index.js";
 import { parseExpr, parseModule, parseStmt, SubsetError, type Node, type Stmt, type Top } from "../src/gen/validate/parse.js";
-import { MUTATIONS, writeMutant, writeMutantSources } from "./po17-mutants.js";
-import { generate } from "./differential/generate.js";
-import { generateCollections } from "./differential/generate-collections.js";
-import { generateInts } from "./differential/generate-ints.js";
-import { generateKeyed } from "./differential/generate-keyed.js";
-import { generateTimed } from "./differential/generate-timed.js";
-import { generateEntryTime } from "./differential/generate-entry-time.js";
+import { MUTATIONS, writeMutantSources } from "./po17-mutants.js";
+import { corpusPrograms, gatePrograms, randomPrograms } from "./po17-programs.js";
 
 const pkgDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const root = path.resolve(pkgDir, "../..");
@@ -33,58 +28,12 @@ const args = process.argv.slice(2);
 const SEEDS = args.includes("--seeds") ? Number(args[args.indexOf("--seeds") + 1]) : 25;
 let failures = 0, passes = 0;
 const line = (ok: boolean, what: string) => { if (ok) passes++; else { failures++; console.log(`  FAIL ${what}`); } };
-const read = (p: string) => fs.readFileSync(p, "utf8");
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-po17-validate-"));
 
-interface Program { name: string; svc: string; comp: string; service: RService; component: RComponent }
-const load = (name: string, svc: string, comp: string): Program => {
-  const m = buildModel(parse(svc, "service"), parse(comp, "component"));
-  return { name, svc, comp, service: m.service, component: m.component! };
-};
+// ---- the programs (test/po17-programs.ts)
+const corpus = corpusPrograms(), own = gatePrograms(), random = randomPrograms(SEEDS).programs;
 
-// ---- the programs (G1)
-const corpus: Program[] = [];
-for (const d of fs.readdirSync(path.join(root, "examples")).sort()) {
-  const dir = path.join(root, "examples", d);
-  if (!fs.existsSync(path.join(dir, "service.viz"))) continue;
-  for (const f of fs.readdirSync(dir).sort()) if (f.endsWith(".viz") && f !== "service.viz") corpus.push(load(`examples/${d}/${f}`, read(path.join(dir, "service.viz")), read(path.join(dir, f))));
-}
-const cases = path.join(root, "test", "conformance", "cases");
-for (const d of fs.readdirSync(cases).sort()) corpus.push(load(`cases/${d}`, read(path.join(cases, d, "service.viz")), read(path.join(cases, d, "component.viz"))));
-const exact = path.join(root, "test", "exactness");
-for (const d of fs.readdirSync(exact).sort()) {
-  if (fs.existsSync(path.join(exact, d, "service.viz"))) corpus.push(load(`exactness/${d}`, read(path.join(exact, d, "service.viz")), read(path.join(exact, d, "component.viz"))));
-}
-// the gate's own programs: each makes a choice depend on a bound or a type the corpus does not exercise (G4; 3.4)
-const F = "contract F { message Go(n: int[0..3])  message Ok  queue 1  protocol { initial I  I ? Go -> W  W ! Ok -> I } }";
-const own: Program[] = [
-  load("own/product-negative-end", `${F} service S { provides cli: F }`, `component C for S { var a: int[-9007199254740991..0] = 0  var r: int[-9007199254740991..0] = 0
-    on cli?Go(n) { r = max(a * n, -9007199254740991)  send cli!Ok } }`),
-  load("own/product-corners", `${F} service S { provides cli: F }`, `component C for S { var a: int[-100000000..-1] = -1  var b: int[1..100000000] = 1  var r: int[-100..-1] = -1
-    on cli?Go(n) { r = max(a * b, -100)  send cli!Ok } }`),
-  load("own/sum-capacity", `${F} service S { provides cli: F }`, `component C for S { var m: map int[0..3] -> { x: int[0..4503599627370496] } max 4  var r: int[0..1] = 0
-    on cli?Go(n) { if (sum k in m: m[k].x) + 1 > 4503599627370497 { r = 1 }  send cli!Ok } }`),
-  load("own/instant-fields", `${F} service S { provides cli: F  time { timer lag 1ms } }`, `component C for S { var m: map int[0..3] -> { a: time, b: time } max 2  var r: int[0..1] = 0
-    on cli?Go(n) { m[n] = { a: now, b: now + 1ms }  if m[n].a < m[n].b { r = 1 }  send cli!Ok } }`),
-  load("own/negation-wide", `${F} service S { provides cli: F  external f(a: int[-9007199254740991..9007199254740991]): bool }`, `component C for S { var a: int[0..9007199254740991] = 0  var r: int[-9007199254740991..0] = 0
-    on cli?Go(n) { r = -(a * n)  if f(a * n - a) { r = 0 }  send cli!Ok } }`),
-  load("own/per-timers", "type Q = opaque  contract F { key k: Q  message Go(n: int[0..3])  message Ok  queue 1  protocol { initial I  I ? Go -> W  W ! Ok -> I } } service S { provides cli: F  time { timer lag 1ms } }",
-    `component C for S per q: Q { var w: Q  timer T  on cli?Go(n) { w = q  start T after 5ms  send cli!Ok }  on T { cancel T } }`),
-];
-const RANDOM: [string, (seed: number) => { service: string; component: string }][] = [
-  ["generate", generate], ["generate-collections", generateCollections], ["generate-ints", generateInts],
-  ["generate-keyed", generateKeyed], ["generate-timed", generateTimed], ["generate-entry-time", generateEntryTime],
-];
-const random: Program[] = [];
-for (const [name, gen] of RANDOM) {
-  for (let seed = 1; seed <= SEEDS; seed++) {
-    let p: Program;
-    try { const g = gen(seed); p = load(`${name} seed ${seed}`, g.service, g.component); } catch { continue; }
-    random.push(p);
-  }
-}
-
-console.log("[G1: every program validated with no finding]");
+console.log("[every program validated with no finding (the gate G1, with all its seeds, is test/po17-gates.ts)]");
 const rules = new Map<string, number>();
 const t0 = performance.now();
 let genMs = 0, valMs = 0, handlers = 0;
@@ -107,33 +56,11 @@ for (const [group, ps] of [["corpus", corpus], ["own", own], ["random", random]]
 }
 console.log(`  ${corpus.length + own.length + random.length} programs, ${handlers} handlers; ${rules.size} rules used, ${[...rules.values()].reduce((a, b) => a + b, 0)} times`);
 console.log(`  time: generation ${genMs.toFixed(0)} ms, validation ${valMs.toFixed(0)} ms (${(valMs / (corpus.length + own.length + random.length)).toFixed(2)} ms a program), total ${(performance.now() - t0).toFixed(0)} ms`);
-{
-  // rule coverage (G4 is M5's gate; here it is printed): R30 to R33 are the bounds, used through the side
-  // conditions; R43 and R44 are R35's and R37's forms after M2 (po17-lemmas.md)
-  const base = new Set([...rules.keys()].map((r) => r.split(".")[0]));
-  const unused = Array.from({ length: 68 }, (_x, i) => `R${i + 1}`).filter((r) => !base.has(r) && !["R30", "R31", "R32", "R33", "R43", "R44"].includes(r));
-  console.log(`  rules of 4.1 not used: ${unused.length ? unused.join(", ") : "none"}`);
-}
 line(corpus.length >= 48, `the corpus has its programs (${corpus.length})`);
 
-console.log("[G2: every mutation of the generator rejected]");
-const gate = [...corpus, ...own, ...random];
+console.log("[mutations of the written module rejected (those of the generator are G2, test/po17-gates.ts)]");
 const mutDir = path.join(tmp, "mutants");
 fs.mkdirSync(mutDir);
-let killed = 0, byCorpus = 0;
-for (const mu of MUTATIONS) {
-  const { generateTs: gen } = await import(pathToFileURL(writeMutant(mutDir, mu)).href) as { generateTs: typeof generateTs };
-  let by: string | undefined, rule = "";
-  for (const p of gate) {
-    let code: string;
-    try { code = gen(p.service, p.component); } catch { continue; }
-    const r = validateModule(p.service, p.component, code);
-    if (r.findings.length) { by = p.name; rule = r.findings[0].rule; break; }
-  }
-  line(by !== undefined, `${mu.name} (${mu.what}) rejected`);
-  if (by !== undefined) { killed++; if (corpus.some((p) => p.name === by)) byCorpus++; console.log(`  rejected ${mu.name}: on ${by}, ${rule}`); }
-}
-console.log(`  ${killed} of ${MUTATIONS.length} mutations rejected, ${byCorpus} by a program of the corpus first`);
 // mutations of the written text itself
 {
   const base = corpus.find((p) => p.name === "cases/every-form")!;

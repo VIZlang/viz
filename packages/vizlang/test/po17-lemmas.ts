@@ -37,9 +37,11 @@ const MAX = Number.MAX_SAFE_INTEGER;
 type Run = Pick<impl.ComponentImpl, "init" | "hasHandler" | "run">;
 interface Loaded { service: RService; component: RComponent; code: string; interp: impl.DslComponent; gen: Run; g: rt.Generated }
 let nFile = 0;
-async function load(svc: string, comp: string): Promise<Loaded> {
+async function load(svc: string, comp: string, edit?: (code: string) => string): Promise<Loaded> {
   const m = buildModel(parse(svc, "service"), parse(comp, "component"));
-  const code = generateTs(m.service, m.component!, { runtime: RUNTIME });
+  const written = generateTs(m.service, m.component!, { runtime: RUNTIME });
+  const code = edit ? edit(written) : written;
+  if (code === written && edit) throw new Error("the edit of the module changed nothing");
   const file = path.join(dir, `l${nFile++}.ts`);
   fs.writeFileSync(file, code);
   const g = (await import(pathToFileURL(file).href)).generated as rt.Generated;
@@ -97,11 +99,11 @@ function observe(c: Run, vars: Record<string, unknown>, k: Case): { obs: string;
 // ---------------------------------------------------------------- the checks
 interface Result { name: string; rules: string[]; cases: number; bad: string[] }
 const results: Result[] = [];
-async function check(rules: string[], name: string, svc: string, comp: string, cases: Case[]) {
+async function check(rules: string[], name: string, svc: string, comp: string, cases: Case[], edit?: (code: string) => string) {
   const r: Result = { name, rules, cases: 0, bad: [] };
   results.push(r);
   let L: Loaded;
-  try { L = await load(svc, comp); } catch (e) { r.bad.push(`does not load: ${(e as Error).message}`); return; }
+  try { L = await load(svc, comp, edit); } catch (e) { r.bad.push(`does not load: ${(e as Error).message}`); return; }
   for (const k of cases) {
     const vars = { ...L.interp.init(), ...(k.v ?? {}) };
     // each side gets its own copy, so that a change by one could not reach the other
@@ -241,6 +243,13 @@ await check(["R24", "R42"], "call.order", svc({ fields: "n: int[0..3], z: int[0.
      on cli?Go(n, z) { send cli!Ok  x = f(n * k + k, 1 / z)  x = h(k * n, g(n))  x = h(n * k + k, g(n)) } }`, grid({ n: [0, 1, 3], z: [0, 1] }).map((g) => ({ a: [g.n, g.z] })));
 await check(["R24", "R42"], "call.beyond", svc({ fields: "n: int[0..3]", service: EXT }),
   `component C for S { var k: int[0..${MAX}] = ${MAX}  on cli?Go(n) { if f(n * k + k, n) { send cli!Ok } else { send cli!Ok } } }`, range(0, 3).map((n) => ({ a: [n] })));
+// R24: x.call keeps its own check (#43 (2); po17-proof.md section 2, A): a bigint that reaches it is refused before
+// the call, as the interpreter refuses the argument. A validated module never passes it one (x.arg refuses it first,
+// R42), so this check runs the module of call.beyond with x.arg taken out: without it, reverting #43's fix in `call`
+// would fail no check (G3)
+await check(["R24"], "call.helper", svc({ fields: "n: int[0..3]", service: EXT }),
+  `component C for S { var k: int[0..${MAX}] = ${MAX}  on cli?Go(n) { if f(n * k + k, n) { send cli!Ok } else { send cli!Ok } } }`, range(0, 3).map((n) => ({ a: [n] })),
+  (code) => code.replaceAll(`x.arg("f", `, "("));
 await check(["R24"], "call.thrown", svc({ fields: "n: int[0..3]", service: EXT }),
   `component C for S { var x: bool = false  on cli?Go(n) { send cli!Ok  x = g(n)  if stop() { send cli!Ok } } }`, [{ a: [1] }]);
 

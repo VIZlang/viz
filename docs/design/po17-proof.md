@@ -4,8 +4,9 @@ The proof gate of PO17 in the 0.2 design (docs/design/0.2-design.md, "Proof obli
 states exactly what "the code generated for a component computes the step function of `viz run`" means, compares the
 methods that can establish it program by program, recommends one, and lists the obligations, the lemmas and the gates.
 **Status: reviewed; decisions Q1 to Q8 taken (section 8).** Built so far: M2 (the fixes of section 2), M3 (the lemmas,
-docs/design/po17-lemmas.md) and M4 (the validator, `packages/vizlang/src/gen/validate/`, which `viz gen` runs before it
-writes a module, G5; tested by `packages/vizlang/test/po17-validate.ts`). A feasibility prototype (section 2 and 3.4)
+docs/design/po17-lemmas.md), M4 (the validator, `packages/vizlang/src/gen/validate/`, which `viz gen` runs before it
+writes a module, G5; tested by `packages/vizlang/test/po17-validate.ts`) and M5 (the gates G1 to G4,
+`packages/vizlang/test/po17-gates.ts`, in `npm run check`). A feasibility prototype (section 2 and 3.4)
 was run outside the repository and is not part of the package. A proof that does not close stops the item (the
 design's "How 0.2 is built", point 4).
 
@@ -477,7 +478,7 @@ Each enters the assumption ledger of the design ("The closed loop") as *assumed,
 | M2 | The fixes of section 2 (generator, `x.arg`, `dateBin`, `calendar`, `x.ref`/`x.lineTest` with `where`, `-0`), a conformance case per divergence, G6's stronger comparison, a regenerated corpus; a module of this version needs this version's runtime (as item 10) | about 200 lines changed, 7 cases |
 | M3 | The lemma document: V2 to V12, one lemma per rule of 4.1 (about 65), each with its proof; reviewed | the largest part: about 1,200 lines of proof |
 | M4 | The validator in the package: a parser for the generated subset (no TypeScript at run time), the rules, the side conditions, the bounds; `viz gen` runs it (Q5). **Done**: `src/gen/validate/` (the parser about 470 lines, the rules about 600), `test/po17-validate.ts` | about 900 lines and their tests |
-| M5 | The gates G1 to G4 in `npm run check`: corpus and seeds, the mutation list, the lemma checks, rule coverage | about 500 lines |
+| M5 | The gates G1 to G4 in `npm run check`: corpus and seeds, the mutation list, the lemma checks, rule coverage. **Done**: `test/po17-gates.ts` (part of `npm test`), its programs in `test/po17-programs.ts`. G1: 1,858 programs (50 of the corpus, 8 of the gate's own, seeds 1 to 300 of each of the six generators), no finding, none skipped, about 2 s. G2: 88 mutations (the 22 of 3.4, M2's fixes and F1's guard reverted, one or more per rule R1 to R68, R30 to R33 included), each printed with the rules it targets and the program and finding that reject it; 16 are rejected only by the gate's own programs. G3: the lemma checks on a copy of the sources, and #43's three fixes reverted in copies, each failing its check (`call` alone fails the new `call.helper`); the 26 helpers a module may import and `dateTimer`, `armAt` are the interpreter's functions (or, `checkAssign` and `checkSend`, the runtime's own). G4: R1 to R68 and 63 branches the validator counts (the cases of the bounds R30 to R33, the branches of SC-F1, of R24's `mayBeBig`, of R38's stored instant, of the offsets, the forms of R6, R47, R48, R58, R61), all used; 13 only by the gate's own programs. About 9 s, most of it the five lemma runs (in parallel) | about 500 lines |
 | M6 | O7: the proof that `gen/ts.ts` always emits an image under R (V16); afterwards the validator stays as a check | about 500 lines of proof; may suggest small changes to the generator so that each case is one rule |
 
 M2 can start right after M1 and is independent of M3. M4 needs M2 (otherwise the validator rejects programs with the

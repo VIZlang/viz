@@ -42,7 +42,7 @@ type Iv = [bigint, bigint] | null;
 type Sub = Expr | ((n: Node) => boolean);
 
 /** The helpers the rules name (V4): the runtime's, each the interpreter's own function or the step's checks. */
-const HELPERS = new Set(["checkAssign", "checkSend", "checkField", "checkKey", "collHas", "collKeys", "collRemove", "collSize", "entryIf", "entryOf", "mapPut", "setAdd", "sumOf", "iabs", "iadd", "idiv", "imax", "imin", "imod", "imul", "ineg", "isub", "roundDiv", "calendar", "dateBin", "ordLess"]);
+export const HELPERS: ReadonlySet<string> = new Set(["checkAssign", "checkSend", "checkField", "checkKey", "collHas", "collKeys", "collRemove", "collSize", "entryIf", "entryOf", "mapPut", "setAdd", "sumOf", "iabs", "iadd", "idiv", "imax", "imin", "imod", "imul", "ineg", "isub", "roundDiv", "calendar", "dateBin", "ordLess"]);
 const MAXB = BigInt(Number.MAX_SAFE_INTEGER);
 const CMP = ["==", "!=", "<", "<=", ">", ">="];
 const js = (v: unknown) => JSON.stringify(v);
@@ -283,38 +283,46 @@ export function validateModule(service: RService, component: RComponent, code: s
       return e.k === "bin" && (e.op === "+" || e.op === "-") ? lineName(e.l) : null;
     };
     // V7, rules R30 to R33: the validator's own interval bounds of an integer expression, a sound over-approximation of
-    // every value the interpreter computes for it; null claims nothing
+    // every value the interpreter computes for it; null claims nothing. Each case it computes is counted as a branch of
+    // its rule (`R30.name`, `R33.*`, …) for the rule coverage of G4
     const ofType = (t: RType | undefined): Iv => (t?.k === "int" ? [BigInt(t.lo), BigInt(t.hi)] : null);
     const mn = (...x: bigint[]) => x.reduce((p, q) => (q < p ? q : p)), mx = (...x: bigint[]) => x.reduce((p, q) => (q > p ? q : p));
     const mag = (i: [bigint, bigint]) => mx(-i[0], i[1], 0n);
     const bounds = (e: Expr, inner?: Map<string, RType>): Iv => {
       switch (e.k) {
-        case "int": return [BigInt(e.v), BigInt(e.v)];
-        case "id": return ofType(inner?.get(e.name) ?? typeOfId(e.name));
-        case "field": return ofType(fieldType(e.map, e.field));
-        case "size": return [0n, BigInt(coll(e.coll).max)];
+        case "int": use("R30.literal"); return [BigInt(e.v), BigInt(e.v)];
+        case "id": {
+          const t = ofType(inner?.get(e.name) ?? typeOfId(e.name));
+          if (t) use(inner?.has(e.name) || locals.has(e.name) ? "R30.loop" : "R30.name");
+          return t;
+        }
+        case "field": { const t = ofType(fieldType(e.map, e.field)); if (t) use("R31.field"); return t; }
+        case "size": use("R31.size"); return [0n, BigInt(coll(e.coll).max)];
         case "agg": {
           const n = BigInt(coll(e.coll).max);
-          if (e.op === "count") return [0n, n];
+          if (e.op === "count") { use("R31.count"); return [0n, n]; }
           if (e.op !== "sum") return null;
           const t = bounds(e.e, new Map([...(inner ?? []), [e.x, coll(e.coll).key]]));
+          if (t) use("R31.sum");
           return t && [n * mn(t[0], 0n), n * mx(t[1], 0n)];
         }
-        case "un": { if (e.op !== "-") return null; const t = bounds(e.e, inner); return t && [-t[1], -t[0]]; }
+        case "un": { if (e.op !== "-") return null; const t = bounds(e.e, inner); if (t) use("R32.neg"); return t && [-t[1], -t[0]]; }
         case "fn": {
           if (e.spec) return null;
           const [a, b] = e.args.map((x) => bounds(x, inner));
           if (!a) return null;
-          if (e.name === "abs") return [0n, mag(a)];
+          if (e.name === "abs") { use("R32.abs"); return [0n, mag(a)]; }
           if (!b) return null;
-          if (e.name === "min") return [mn(a[0], b[0]), mn(a[1], b[1])];
-          if (e.name === "max") return [mx(a[0], b[0]), mx(a[1], b[1])];
+          if (e.name === "min") { use("R32.min"); return [mn(a[0], b[0]), mn(a[1], b[1])]; }
+          if (e.name === "max") { use("R32.max"); return [mx(a[0], b[0]), mx(a[1], b[1])]; }
+          use("R32.round_div");
           return [-(mag(a) + 1n), mag(a) + 1n]; // round_div: |a / b| <= |a|, and the rounding adds at most 1
         }
         case "bin": {
           if (e.date) return null;
           const a = bounds(e.l, inner), b = bounds(e.r, inner);
           if (!a || !b) return null;
+          if (["+", "-", "*", "/", "%"].includes(e.op)) use(`R33.${e.op}`);
           if (e.op === "+") return [a[0] + b[0], a[1] + b[1]];
           if (e.op === "-") return [a[0] - b[1], a[1] - b[0]];
           if (e.op === "*") { const p = [a[0] * b[0], a[0] * b[1], a[1] * b[0], a[1] * b[1]]; return [mn(...p), mx(...p)]; }
@@ -336,6 +344,10 @@ export function validateModule(service: RService, component: RComponent, code: s
     /** R24: whether an argument of an external may be an exact integer beyond 2^53 (a bigint): an integer or date
      *  computed outside the safe integers; a stored value, a literal, now(D) and size never are */
     const mayBeBig = (e: Expr, t: RType | undefined) => (t?.k === "int" || t?.k === "date") && !["id", "field", "int", "datelit", "today", "size"].includes(e.k) && !safe(e);
+    /** the branch of R24's side condition an argument takes (G4): not an integer or a date, a stored or literal value,
+     *  a computed value within the safe integers, or one that may be beyond them (refused by x.arg, R42) */
+    const argBranch = (e: Expr, t: RType | undefined) =>
+      !(t?.k === "int" || t?.k === "date") ? "R24.arg.other" : ["id", "field", "int", "datelit", "today", "size"].includes(e.k) ? "R24.arg.stored" : safe(e) ? "R24.arg.safe" : "R24.arg.big";
     const W = (e: { loc: { line: number } }) => js(`line ${e.loc.line}`);
     const bad = (rule: string, s: { loc: { line: number } }, message: string) => fail(rule, key, s.loc.line, message);
 
@@ -374,7 +386,11 @@ export function validateModule(service: RService, component: RComponent, code: s
       holes(n, `checkKey($T, $k, ${js(name)}, ${W(s)})`, { $T: isType(coll(name).key, "R25.key", s), $k: e }, "R25.key", s);
     /** an offset of an instant or a timeline value: a stored or literal number (H1, `type.time_arithmetic` and
      *  `type.timeline_offset_form`), so `0 - d` is `-d` and nothing fails in it but a missing entry, on both sides */
-    const offset = (e: Expr, rule: string) => (n: Node): boolean => (["dur", "int", "id", "field"].includes(e.k) ? expr(n, e) : bad(rule, e, "an offset that is not a stored or literal number"));
+    const offset = (e: Expr, rule: string) => (n: Node): boolean => {
+      if (!["dur", "int", "id", "field"].includes(e.k)) return bad(rule, e, "an offset that is not a stored or literal number");
+      use(e.k === "dur" || e.k === "int" ? "R45.offset.literal" : "R45.offset.stored");
+      return expr(n, e);
+    };
     /** an instant as a reference { base, off } (R39, R45) */
     const ref = (e: Expr, rule: string) => (g: Node): boolean => {
       if (e.k === "now") return holes(g, `{ base: "now", off: 0 }`, {}, `${rule}.now`, e);
@@ -400,6 +416,7 @@ export function validateModule(service: RService, component: RComponent, code: s
       // R24, R42: `x.arg` refuses a bigint as it is evaluated, as the interpreter does; the bare argument only when it
       // is never one
       const b = new Map<string, Node>();
+      use(argBranch(a, service.externals.get(e.name)?.[i]));
       if (unify(tplE(`x.arg(${js(e.name)}, $e)`), n, b)) { use("R42"); return expr(b.get("$e")!, a); }
       if (mayBeBig(a, service.externals.get(e.name)?.[i])) return bad("R24", a, `argument ${i + 1} of '${e.name}' may be beyond 2^53 and is not refused as it is evaluated (x.arg)`);
       return expr(n, a);
@@ -443,12 +460,17 @@ export function validateModule(service: RService, component: RComponent, code: s
         case "un":
           if (e.op === "not") return holes(g, "!$e", { $e: e.e }, "R21", e);
           // R14: ineg always; `0 - e` within the safe integers (never -0)
-          if (unify(tplE("ineg($e)"), g, new Map())) return holes(g, "ineg($e)", { $e: e.e }, "R14.exact", e);
+          if (unify(tplE("ineg($e)"), g, new Map())) {
+            // the branch of the side condition (G4): the helper where the plain form would be refused
+            if (!safe(e)) use("R14.sc.node");
+            return holes(g, "ineg($e)", { $e: e.e }, "R14.exact", e);
+          }
           if (!safe(e)) return bad("R14", e, "a plain negation outside the safe integers");
           return holes(g, "0 - $e", { $e: e.e }, "R14.plain", e);
         case "fn": {
           if (e.spec) {
             const spec = { g: e.spec.g, a: e.spec.a, n: e.spec.n, off: e.spec.off };
+            use("R44"); // the form M2 gave R37: the none check after both arguments (po17-lemmas.md)
             return holes(g, `calendar(${js(e.name)}, $a, ${e.args[1] ? "$b" : "0"}, $s, ${W(e)})`, { $a: e.args[0], ...(e.args[1] ? { $b: e.args[1] } : {}), $s: isData(spec, "R37", e) }, "R37", e);
           }
           if (e.name === "round_div") return holes(g, `roundDiv($a, $b, ${js(e.mode)}, ${W(e)})`, { $a: e.args[0], $b: e.args[1] }, "R18", e);
@@ -474,11 +496,14 @@ export function validateModule(service: RService, component: RComponent, code: s
         if (e.l.k === "none" || e.r.k === "none") {
           const t = e.l.k === "none" ? e.r : e.l;
           if (t.k !== "id" && t.k !== "field") return bad("R38", e, "an instant other than a stored one compared with none (type.none_stored_only)");
+          use(t.k === "id" ? "R38.name" : "R38.field");
           return holes(g, `$t ${e.op === "==" ? "===" : "!=="} null`, { $t: t }, "R38", e);
         }
         return holes(g, `x.test($a, ${js(e.op)}, $b)`, { $a: ref(e.l, "R39"), $b: ref(e.r, "R39") }, "R39", e);
       }
       if (e.date && e.op !== "==" && e.op !== "!=") {
+        // R43: dateBin, the form M2 gave R35 and R36 (po17-lemmas.md)
+        use("R43");
         return holes(g, `dateBin(${js(e.op)}, $l, $r, ${e.unit ?? 0}, ${W(e)})`, { $l: e.l, $r: e.r }, e.op === "+" || e.op === "-" ? "R35" : "R36", e);
       }
       switch (e.op) {
@@ -486,7 +511,13 @@ export function validateModule(service: RService, component: RComponent, code: s
         case "+": case "-": case "*": {
           const rule = { "+": "R9", "-": "R10", "*": "R11" }[e.op];
           const helper = { "+": "iadd", "-": "isub", "*": "imul" }[e.op];
-          if (unify(tplE(`${helper}($l, $r)`), g, new Map())) return holes(g, `${helper}($l, $r)`, { $l: e.l, $r: e.r }, `${rule}.exact`, e);
+          if (unify(tplE(`${helper}($l, $r)`), g, new Map())) {
+            // the branch of SC-F1 that makes the helper necessary (G4): the node's bounds, an operand's, or -0 (Q1)
+            if (!safe(e)) use(`${rule}.sc.node`);
+            else if (!safe(e.l) || !safe(e.r)) use(`${rule}.sc.operand`);
+            else if (e.op === "*" && negZero(e)) use("R11.sc.negzero");
+            return holes(g, `${helper}($l, $r)`, { $l: e.l, $r: e.r }, `${rule}.exact`, e);
+          }
           // SC-F1 (po17-lemmas.md, finding F1): the bounds of the node and of both operands within the safe integers,
           // and (Q1) a product that cannot be -0
           if (!safe(e) || !safe(e.l) || !safe(e.r)) return bad(rule, e, `a plain '${e.op}' whose bounds or operands' bounds are not within the safe integers (SC-F1)`);
@@ -513,6 +544,7 @@ export function validateModule(service: RService, component: RComponent, code: s
     const instant = (e: Expr) => (n: Node): boolean => {
       if (e.k === "none") return holes(n, "null", {}, "R47.none", e);
       if (e.k === "now" || (e.k === "bin" && isTime(e))) return holes(n, "x.store($r)", { $r: ref(e, "R47") }, "R47.store", e);
+      use("R47.copy");
       return expr(n, e);
     };
     const fieldValue = (map: string, name: string, e: Expr, s: Stmt) => (n: Node): boolean => {
