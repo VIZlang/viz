@@ -5,8 +5,7 @@ PO2, decision O1). It states the store interface the runtime rests on, the runti
 reduction theorem (PO1) and the monitor theorem (PO2), designs VIZ's own storage engine against the interface, and
 plans how item 2 (fault injection PO3, trace checking PO4, measurement) attaches to it. **Status: reviewed; the
 owner took every recommendation of section 11 (2026-12-15) and confirmed the four amended after review; item 1 is
-blocked until OP-5 closes, with no fallback (Q20). OP-0 and OP-5 are still open, and the review added OP-6 and
-OP-7.**
+blocked until OP-0, OP-5 and OP-6 close, with no fallback (Q20, section 11). OP-7 is open too.**
 Nothing of item 1 is built before this document is reviewed, and a proof that does not close stops its item (the
 design's "How 0.2 is built", point 4). Section 10 lists what does not close.
 
@@ -206,7 +205,8 @@ rebuild it (lemma L2):
 - the ledgers of PO11 (`lagged`, `outside`, `late`, `read`), and the breaches found by the step and not yet reported
   (section 10.2, F3);
 - `lastId`: per provides queue, the id of the client's last message (for rule 8, section 4.7);
-- `responses`: per port, the ids of the last `R` inputs taken on it, each with the key of its commit record (the
+- `responses`: per port and conversation (the key the model's `dedup` matches on with the id,
+  `Semantics.deliver`), the ids of the last `R` inputs taken there, each with the key of its commit record (the
   response index; `R` is the response horizon, configurable, default 64, decision Q10). It is what lets a retry be
   answered from its commit record (3.7) across a restart, and what the deletion rule (3.4) reads.
 
@@ -241,7 +241,7 @@ STEP(x, a)                                   a: a delivery (port, message, value
 Lines 1 to 11 run inside the instance's exclusive window; 12 and 13 run as 0.1 runs them (`reschedule`, `attempt`).
 A step that replays a `dedup` copy is a step like any other: the replay appends copies of the recorded replies to
 the queue (`Semantics.deliver`, `outcome: "replayed"`), and they become outbox entries. The step adds `a`'s id to
-the response index of `P'` (3.2). Every commit of the executor on `x` (a step, a settlement, an observation commit)
+the response index of `P'` and `a`'s conversation (3.2). Every commit of the executor on `x` (a step, a settlement, an observation commit)
 carries the marks of `acked(x)` as line 6 does, and empties `acked(x)` when it returns `ok`; the marks cost no write
 of their own.
 
@@ -269,7 +269,7 @@ effects (section 5.5). After a store breach the instance is quarantined: the run
 - a commit record without an input (a timer, a settlement, an observation commit): it answers no one, and the new
   commit's own record takes its place for K4;
 - a commit record with an input that is marked `acknowledged` and whose input has left the response index (more than
-  `R` later inputs on its port). It is marked by the first commit, after the acknowledgement, of the executor that
+  `R` later inputs on its port and conversation). It is marked by the first commit, after the acknowledgement, of the executor that
   gave it (`acked(x)`, 3.3); a record of an earlier run is marked by the first commit on `x` after a restart, whose
   check passed after that run stopped (section 7 is what makes "stopped" hold; OP-6 says what follows when it does
   not).
@@ -331,7 +331,7 @@ instance that only a partial first commit created: `list` returns it by the reco
   of a timeline (`observeLines` keeps them at once, even for a refused step), the ledgers. It has no input and no
   outbox entries (decision Q17).
 - **A retry of an acknowledged input** (the HTTP adapter, Q8: a request whose `Idempotency-Key`, the message id, is
-  in the response index of its port). Inside the exclusive window: read, check, answer with the response of the
+  in the response index of its port and conversation). Inside the exclusive window: read, check, answer with the response of the
   commit record the index names, add that record to `acked(x)`, check (the answer is an effect: 5.4). No step runs
   and nothing is committed. A request whose id is in `seen` but no longer in the index (it left the horizon `R`) is
   not run either: it is reported as a breach of the retention (Q10) and answered with an error that says so.
@@ -891,7 +891,10 @@ process). SA1 and SA2 hold in the process by this structure; across a crash they
    - otherwise it is the log's **last frame**, and the log alone cannot say whether its commit was acknowledged. Under
      SA3 it was not (the argument below). Without SA3, a disk that damaged the last acknowledged frame after its
      `fsync` can leave bytes that look the same. Recovery copies the bytes from that frame on to a side file
-     (`tail-NNNNNN.viz`), truncates the segment there, `fsync`s it, and classifies them:
+     (`tail-NNNNNN.viz`), `fsync`s that file and the directory, and only then truncates the segment there and
+     `fsync`s it, so that a crash at any point of this leaves the bytes either still in the segment or durable in the
+     side file. A side file that recovery finds with no classification note (a crash after the truncation) is
+     classified first, before anything else is recovered, by the same rules. It classifies them:
      - **a torn append**: the bytes are fewer than a header, or all zero, or the header is valid and the file ends
        before the length it declares. `fdatasync` makes a frame's size durable with its data, so an acknowledged frame
        lies whole within the file; one cut short was never acknowledged unless the disk lost bytes it had confirmed.
@@ -1157,7 +1160,7 @@ M2 and M3 are independent. M4 needs both. M5 needs M3 only (the reference model)
   once, which section 7 prevents as well as Node.js allows and K0, the log length check and recovery report: the
   second executor is detected, but the breach is not proved to name every effect. A closure would make every release
   name its executor's run and let only that run release (with the restart's release reserved to a run the lock proves
-  dead), which needs a lock that can prove death; not in 0.2.
+  dead), which needs a lock that can prove death; not in 0.2. Until it closes, item 1 is blocked (section 11).
 - **OP-7, the last frame of the log** (section 6.5). When the last frame fails its hash, the log cannot say whether
   its commit was acknowledged. Recovery takes a cut or zeroed frame as a torn append, and quarantines the instance of
   a whole frame that fails. Damage that destroys an acknowledged frame and also makes it look cut short or zeroed is
@@ -1191,12 +1194,15 @@ M2 and M3 are independent. M4 needs both. M5 needs M3 only (the reference model)
 ## 11. Decisions for the owner
 
 **Decided (owner, 2026-12-15): every recommendation below, Q1 to Q20.** Item 1's code still waits for OP-0 (L0,
-milestone M2) and OP-5 (P5, milestone M3). Q20 is decided without its fallback: see Q20.
+milestone M2), OP-5 (P5, milestone M3) and OP-6 (see below). Q20 is decided without its fallback: see Q20.
 
 **Amended after review, and confirmed by the owner (2026-12-15):** Q1, Q6, Q8 and Q10 below were changed to match
 fixes of the design that the review called for: a unit receipt in one commit (Q1, EA5), lock files by generation
 instead of a take-over by rename (Q6), and a response horizon for acknowledged inputs (Q8, Q10). Each amendment is
-marked in its item. The review also added OP-6 and OP-7 (section 10.1), which need no decision now.
+marked in its item. The review also added OP-6 and OP-7 (section 10.1). **OP-6 blocks item 1 as OP-0 and OP-5 do:**
+the design's PO2 promises that a breach names every effect sent since the last passing check, with no condition on
+the number of executors, and an item is not released weakened (as decided for Q20); so PO2 is not restated for one
+executor, and item 1's code waits for OP-6 too.
 
 - **Q1. OP-1: copies of several messages of one commit on one queue.** (a) A unit hand-off per commit and queue;
   (b) a static restriction with a warning; (c) a semantics in which copies may arrive late. **Recommended: (a)**: it
