@@ -370,7 +370,8 @@ read and test. No log (a read of the context). ∎
 
 **R9 to R11 (`+`, `-`, `*`).** I: `l = eval(e.l)`, `r = eval(e.r)`, then `iadd`, `isub` or `imul(l, r)`. G: either
 the *exact form* `iadd((l) as any, (r) as any)` (`isub`, `imul`), or the *plain form* `(((l) as number) op ((r) as
-number))`, chosen when `safe(e)` and, for `*`, not `negZero(e)`.
+number))`, chosen when `safe(e)`, `safe(e.l)` and `safe(e.r)` and, for `*`, not `negZero(e)` (the guard since #54;
+before it, `safe(e)` alone: finding F1, section 9).
 
 *Exact form.* By LR, `[[l]]` then `[[r]]`; by the IH their outcomes are ≡ I's; then the same shared helper with ≡
 arguments (SH). If `[[l]]` throws, so does `eval(e.l)`, before `e.r` on both sides. ∎
@@ -379,14 +380,13 @@ arguments (SH). If `[[l]]` throws, so does `eval(e.l)`, before `e.r` on both sid
 operation on two safe integers whose exact result is safe (V7: `bounds(e)` is safe) is exact, and equals `iadd`'s
 fast path (`r = a + b`, returned since it is safe), `isub`'s, and `imul`'s except when `r` is `-0`; `r = a * b` is `-0`
 only when one factor is `0` and the other negative (no `-0` operand, V6), which `negZero(e)` excludes by the operands'
-bounds (V7). So the results are ≡. **Side condition the proof needs:** u and w are numbers. By V6(a) and V7 this holds
-when `bounds(e.l)` and `bounds(e.r)` are both within the safe integers. **The generator does not check it:** it tests
-`safe(e)` only, and `bounds(e)` can be safe while an operand's is not (for `+`, `-`, two unsafe operands can cancel;
-for `*`, a factor's range can be wide while the other is `[0, 0]`). Then u, w may be bigints: JavaScript computes
-`bigint op bigint` as a bigint (G's value `0n` where I's is `0`, breaking V6(a) on G), and `bigint op number` throws a
-`TypeError`. **The proof does not close: finding F1.** It closes for every node where the operands' bounds are safe
-(then the template is exact, as shown); the bounded checks `int.small`, `int.edge`, `int.exact`, `int.negative-zero`,
-`bounds.product at the limit` and `bounds.sum at the limit` pass, and the `finding F1` checks fail.
+bounds (V7). So the results are ≡. **Side condition the proof needs (SC-F1):** u and w are numbers. By V6(a) and V7
+this holds when `bounds(e.l)` and `bounds(e.r)` are both within the safe integers, which the guard tests (`safe(e.l)`,
+`safe(e.r)`), so the proof closes. ∎ (Before #54 the guard tested `safe(e)` only, and `bounds(e)` can be safe while an
+operand's is not: for `+`, `-`, two unsafe operands can cancel; for `*`, a factor's range can be wide while the other
+is `[0, 0]`. Then u, w could be bigints, and the proof did not close: finding F1, section 9.) The bounded checks
+`int.small`, `int.edge`, `int.exact`, `int.negative-zero`, `bounds.product at the limit`, `bounds.sum at the limit`
+and the `finding F1` probes pass on the generator with the guard; the probes fail on the one before it.
 
 **R12, R13 (`/`, `%`).** I: both operands, then `idiv`/`imod(l, r, "line N")`, which refuse a zero divisor with
 `runtime.division_by_zero` at `where`. G: `idiv((l) as any, (r) as any, "line N")` (`imod`), always the helper. LR,
@@ -815,9 +815,11 @@ code; 29 on the release before M2). `npm run test:po17-lemmas -w vizlang` runs i
 
 ## 9. Findings
 
-### F1 (the proof does not close): a plain `+`, `-` or `*` whose operands may be exact integers beyond 2^53
+### F1 (fixed in #54): a plain `+`, `-` or `*` whose operands may be exact integers beyond 2^53
 
-**Where.** `gen/ts.ts`, `expr`, case `bin`, operators `+`, `-`, `*`: the plain form is written when `safe(e) &&
+This section describes the generator before #54, as found; the guard is now the one of R9 to R11.
+
+**Where.** `gen/ts.ts`, `expr`, case `bin`, operators `+`, `-`, `*`: the plain form was written when `safe(e) &&
 !(e.op === "*" && negZero(e))`. `safe(e)` bounds the node's result only. Rules R9 to R11 (and, through R24's
 `mayBeBig`, the external arguments).
 
@@ -827,7 +829,8 @@ are. For `+` and `-` the bounds of two unsafe operands can cancel; for `*`, a fa
 product's bounds safe whatever the other factor's. The operand is then an exact intermediate, a bigint, from a helper
 (`imul`, `iadd`, `isub`, `sumOf`, `roundDiv`, …) below the node.
 
-**Probes** (each a bounded check of the script; the outputs are the script's):
+**Probes** (each a bounded check of the script; the outputs are the script's on the generator before #54; all pass
+now):
 
 ```
 var k: int[94906266..94906267] = 94906266        // k * k > 2^53 - 1

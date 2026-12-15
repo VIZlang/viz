@@ -65,7 +65,8 @@ const clockOf = (name: string, now: number, log: unknown[]): impl.HandlerClock =
   };
 };
 interface Case { v?: Record<string, unknown>; a?: unknown[]; key?: Value; inst?: Value; port?: string; msg?: string }
-function observe(c: Run, vars: Record<string, unknown>, k: Case): string {
+/** what a run shows (compared between the two sides), and whether it changed its inputs (never allowed, O4) */
+function observe(c: Run, vars: Record<string, unknown>, k: Case): { obs: string; changed: boolean } {
   const log: unknown[] = [];
   let fresh = 0;
   const ctx: impl.RunContext = {
@@ -90,8 +91,7 @@ function observe(c: Run, vars: Record<string, unknown>, k: Case): string {
     out = e === STOP ? { thrown: "the object choose threw" }
       : { err: [e instanceof impl.RuntimeErr, (e as Error)?.constructor?.name, (e as Error).message, (e as impl.RuntimeErr).where, (e as impl.RuntimeErr).code, (e as impl.RuntimeErr).coded?.values] };
   }
-  const changed = show([vars, args]) !== before;
-  return show({ out, log, ...(changed ? { inputChanged: true } : {}) });
+  return { obs: show({ out, log }), changed: show([vars, args]) !== before };
 }
 
 // ---------------------------------------------------------------- the checks
@@ -107,7 +107,9 @@ async function check(rules: string[], name: string, svc: string, comp: string, c
     // each side gets its own copy, so that a change by one could not reach the other
     const x = observe(L.interp, structuredClone(vars), k), y = observe(L.gen, structuredClone(vars), k);
     r.cases++;
-    if (x !== y) r.bad.push(`input ${show(k)}\n       interpreter ${x}\n       generated   ${y}`);
+    // a change of the inputs fails on either side, even when both make the same one
+    if (x.changed || y.changed) r.bad.push(`input ${show(k)}\n       changed its inputs:${x.changed ? " interpreter" : ""}${y.changed ? " generated" : ""}`);
+    if (x.obs !== y.obs) r.bad.push(`input ${show(k)}\n       interpreter ${x.obs}\n       generated   ${y.obs}`);
   }
 }
 /** a module-level check: `f` returns its failures */
