@@ -80,6 +80,9 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     const fields = runtime.service.portByName.get(o.port)!.contract.messages.get(o.msg)!.fields;
     const body = JSON.stringify(Object.fromEntries(fields.map((f, k) => [f.name, o.values[k]])));
     let why = base ? "" : `no peer URL for port '${o.port}'`;
+    // the loss is reported after the hand-off: `send` starts inside the runtime's `output`, where a delivery to the
+    // same entity (from onLost, say) is refused (runtime.reentrant_delivery)
+    await null;
     for (let k = 0; base && k < attempts; k++) {
       if (k) await new Promise((r) => setTimeout(r, retryDelay));
       try {
@@ -97,7 +100,13 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       }
     }
     runtime.settle(o.entity, o.port, o.id);
-    opts.onLost?.(o, why);
+    // onLost's own failure leaves no rejection behind (nothing awaits `send` but `idle`): it goes to stderr
+    try {
+      const r: unknown = opts.onLost?.(o, why);
+      if (r !== null && (typeof r === "object" || typeof r === "function") && typeof (r as PromiseLike<unknown>).then === "function") {
+        await (r as PromiseLike<unknown>).then(undefined, (h: unknown) => { console.error(`viz runtime: onLost rejected with ${describeThrown(h)} for message '${o.id}'`); });
+      }
+    } catch (h) { console.error(`viz runtime: onLost threw ${describeThrown(h)} for message '${o.id}'`); }
   };
 
   // with time (F5), unless the caller schedules them: each timer and timeout fires when the runtime's clock reaches

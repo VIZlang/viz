@@ -815,6 +815,45 @@ service S { provides cli: Front }
     ]), `from schedule, a stale firing is discarded and a current one refused (${log.join(" | ")})`);
   }
   {
+    // serveHttp, a port with no peer URL: the loss is reported after the hand-off, so onLost may deliver a fallback to
+    // the same entity; an onLost that throws leaves no unhandled rejection
+    const gLost = await gen(`
+contract Front {
+  message Go
+  message Ack
+  message Fallback
+  queue 3
+  protocol { initial I  I ? Go -> I  I ! Ack -> I  I ? Fallback -> I }
+}
+service S { provides cli: Front }
+`, `
+component C for S {
+  var n: int[0..3] = 0
+  on cli?Go { send cli!Ack }
+  on cli?Fallback { if n < 3 { n = n + 1 } }
+}
+`, "lost");
+    const unhandled: unknown[] = [];
+    const onUnhandled = (e: unknown) => { unhandled.push(e); };
+    process.on("unhandledRejection", onUnhandled);
+    const errs: string[] = [];
+    const origErr = console.error;
+    console.error = (...a: unknown[]) => { errs.push(a.join(" ")); };
+    let fallback = "";
+    const srv: Awaited<ReturnType<typeof serveHttp>> = await serveHttp(gLost, {}, { peers: {}, onLost: () => {
+      fallback = codeOf(() => srv.runtime.receive("e", "cli", "Fallback", []));
+      if (srv.runtime.snapshot("e").variables.n === 1) throw new Error("onLost failed");
+    } });
+    const go = srv.runtime.receive("e", "cli", "Go", []);
+    await srv.idle();
+    await new Promise((r) => setTimeout(r, 20));
+    console.error = origErr;
+    process.off("unhandledRejection", onUnhandled);
+    await srv.close();
+    line(go.outcome === "received" && fallback === "taken" && srv.runtime.snapshot("e").variables.n === 1 && unhandled.length === 0 && errs.length === 1 && /onLost threw/.test(errs[0]),
+      `serveHttp, no peer URL: onLost delivers its fallback to the same entity after the hand-off, and its own error goes to stderr, not an unhandled rejection (${fallback}, ${unhandled.length} unhandled, ${errs.join(" | ")})`);
+  }
+  {
     // a tick taken from output, whose onBreach delivers to the same entity: the enclosing hand-off is still going on,
     // so the delivery is refused (its messages would reach the transport before the rest of the step's)
     const gAck = await gen(`
