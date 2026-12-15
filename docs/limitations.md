@@ -149,6 +149,12 @@ suggests. The language reference is [spec.md](spec.md).
   - A generated module runs only in the runtime of the vizlang version that generated it (0.2, PO17): after an
     upgrade, every module must be generated again, even when its sources did not change; an older module is refused
     with `runtime.module_version`.
+  - `viz gen` validates each module before it writes it (0.2, PO17): the validator checks the text against the
+    rules of docs/design/po17-proof.md, and the lemmas (docs/design/po17-lemmas.md) are written proofs, reviewed but
+    not machine-checked, with bounded checks. The validator, its parser of the generated subset and the lemmas are
+    trusted, as are the JavaScript engine and the TypeScript toolchain that compiles the module; a change to a helper
+    of the runtime or to the interpreter that the text does not show is caught by the lemmas' bounded checks and the
+    conformance suite, not by the validator.
   - The generated code runs a `for` in the collection's order only. That order is one the checker explores, so every
     run of the code is a run of the model; but a trace of `viz run` that gives another `order` for a loop whose body
     does not commute cannot be reproduced by the runtime.

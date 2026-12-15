@@ -68,6 +68,6 @@ Run all of them (`npm run check`) before you report a change as done, and report
 | how handlers run | `src/check/impl.ts` |
 | CLI behavior | `src/cli.ts`, tested by `packages/vizlang/test/cli.ts` |
 | codes of errors, limits, warnings and stops (item 10) | `src/codes/` (the registry: a new code goes in its area's table, never renamed or removed), `src/codes/render.ts` and `scripts/codes.ts` (docs/codes.md and codes.json: run `npx tsx scripts/codes.ts` after a change), `src/text.ts` (`--text`); tested by `test/codes.ts` and `test/codes-coverage.ts` (every code raised, every exact edit applied) |
-| the generated TypeScript | `src/gen/ts.ts`, checked by `test/conformance/` |
+| the generated TypeScript | `src/gen/ts.ts`, checked by `test/conformance/`; its validator (PO17: the rules R1 to R68, the parser of the generated subset) in `src/gen/validate/`, run by `viz gen` and tested by `test/po17-validate.ts` (corpus, mutations of the generator in `test/po17-mutants.ts`, the parser against TypeScript's) |
 | the runtime and its HTTP adapter | `src/runtime/index.ts`, `src/runtime/http.ts`, checked by `test/conformance/` |
 | language reference | `docs/spec.md` |

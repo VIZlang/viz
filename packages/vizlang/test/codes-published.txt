@@ -4,6 +4,7 @@
 file.unreadable
 file.unwritable
 gen.generated
+gen.validation_failed
 limit.date_stretches
 limit.date_units
 limit.e4_resources

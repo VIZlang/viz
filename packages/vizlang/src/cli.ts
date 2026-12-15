@@ -3,7 +3,7 @@
 // viz run [--trace FILE] [--seed S] [--steps N] <service.viz> <component.viz>   -> JSON run on stdout
 // viz gen [--out FILE] [--runtime MODULE] <service.viz> <component.viz>   -> TypeScript module
 // Exit codes: 0 proved (check) or stopped (run), 1 violation, 2 error (syntax or type error, unreadable file, bad
-// trace, usage), 3 state budget exhausted, 4 internal error (a bug in the checker).
+// trace, usage), 3 state budget exhausted, 4 internal error (a bug in the checker, or a module viz gen refuses).
 import fs from "node:fs";
 import { DEFAULT_MAX_STATES } from "./check/explore.js";
 import { MAX_WORKERS } from "./check/par.js";
@@ -55,11 +55,15 @@ types, the external predicates to implement, the service's protocol tables and
 properties, and one function per handler. It prints the module on stdout, or writes
 it to --out FILE. --runtime MODULE is the module it imports the runtime from
 (default vizlang/runtime). Syntax and type errors come back as for viz check.
+Before it writes the module, viz gen checks it against the component, rule by rule
+(the validator of PO17); a module that fails is not written ("result": "refused",
+"code": "gen.validation_failed", exit code 4).
 
 Exit codes: 0 proved (check) or stopped (run), 1 violation, 2 error (syntax or type
 error, unreadable file, bad trace, usage), 3 inconclusive (the state budget was
 exhausted), 4 internal error (a bug in the checker: "result": "internal_error" on
-stdout, details on stderr).
+stdout, details on stderr; or viz gen refusing a module its validator rejects:
+"result": "refused", nothing written).
 Every JSON output has "version", the version of viz that printed it, and every
 error, limit, warning and stop has "code", a stable name (docs/codes.md). --text
 prints the same result as text for people. viz gen --json prints the module in
@@ -244,6 +248,12 @@ function main(cmd: string | undefined, args: string[]): number {
     // the two modes exclude each other: the error itself in the default, JSON
     if (json && textMode) { textMode = false; usage("--json and --text exclude each other", "usage.bad_value"); }
     const r = generate(read(files[0]), read(files[1]), { runtime, version: version() });
+    // PO17 (Q5): a module the validator rejects is not written; a bug of viz gen, with the exit code of one
+    if (r.result === "refused") {
+      emit(r);
+      console.error(`viz: ${safe(r.message)}`);
+      return 4;
+    }
     if (r.result !== "generated") {
       emit(r);
       return EXIT[r.result];

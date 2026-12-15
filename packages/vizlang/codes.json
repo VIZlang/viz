@@ -20,6 +20,12 @@
       "summary": "viz gen generated the module."
     },
     {
+      "code": "gen.validation_failed",
+      "area": "gen",
+      "rule": "spec.md#generating-code-and-running-it",
+      "summary": "viz gen refused to write a module its validator rejects (PO17): a bug of viz gen, not of the component."
+    },
+    {
       "code": "limit.date_stretches",
       "area": "limit",
       "rule": "spec.md#the-clock-of-dates",

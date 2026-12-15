@@ -10,6 +10,18 @@ breaking changes.
 
 ### Added
 
+- **`viz gen` validates the module it writes (PO17, milestone M4, decisions Q5 and Q8).** Before it writes or prints
+  a module, `viz gen` parses the text back with its own parser of the generated subset of TypeScript (no TypeScript
+  at run time; the package still has no runtime dependency) and checks it against the component, rule by rule (R1 to
+  R68 of docs/design/po17-proof.md, with their side conditions, among them the interval bounds of the plain integer
+  forms and SC-F1): each handler must be the image of the source handler, and the module's data the source's. A
+  module that fails is refused and nothing is written: `"result": "refused"`, the new code `gen.validation_failed`,
+  `findings` (each with `rule`, `handler`, `line`, `message`), exit code 4 (a bug of viz gen, never of the
+  component). Every module of the examples, the conformance and exactness cases and the random programs of the
+  differential generators validates with no finding, in about 1 ms a program; each of 50 mutations of the generator
+  (the prototype's 22, the fixes of M2 and F1 reverted, one per rule) is rejected; and the parser gives TypeScript's
+  tree on every one of those modules (`test/po17-validate.ts`). The library function is `validateModule`
+  (`src/gen/validate/index.ts`); `generate` (`src/check/oracle.ts`) runs it.
 - `scripts/bench.ts`: the benchmark corpus of the checker. It has 41 variants in 11 families (one per engine and
   feature), each at 3 or 4 sizes, and the verdict and state count of each is fixed, so a change of the search shows
   as `DRIFT`. It measures the built checker of one checkout, or of two (`--compare`, alternated run by run), and

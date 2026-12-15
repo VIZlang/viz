@@ -3,9 +3,11 @@
 The proof gate of PO17 in the 0.2 design (docs/design/0.2-design.md, "Proof obligations", and decision O7). It
 states exactly what "the code generated for a component computes the step function of `viz run`" means, compares the
 methods that can establish it program by program, recommends one, and lists the obligations, the lemmas and the gates.
-**Status: reviewed; decisions Q1 to Q8 taken (section 8).** Nothing of it is built yet; a feasibility prototype (section 2 and 3.4) was run outside
-the repository and is not part of this change. The code lands only after this document is reviewed, and a proof that
-does not close stops the item (the design's "How 0.2 is built", point 4).
+**Status: reviewed; decisions Q1 to Q8 taken (section 8).** Built so far: M2 (the fixes of section 2), M3 (the lemmas,
+docs/design/po17-lemmas.md) and M4 (the validator, `packages/vizlang/src/gen/validate/`, which `viz gen` runs before it
+writes a module, G5; tested by `packages/vizlang/test/po17-validate.ts`). A feasibility prototype (section 2 and 3.4)
+was run outside the repository and is not part of the package. A proof that does not close stops the item (the
+design's "How 0.2 is built", point 4).
 
 PO17 is the link between "the model is proved" and "the running code is proved" (the design's "The closed loop"). In
 0.1 that link was the conformance suite, a test. Every runtime item of 0.2 (the durable runtime, fault injection, trace
@@ -474,7 +476,7 @@ Each enters the assumption ledger of the design ("The closed loop") as *assumed,
 | M1 | This document reviewed, Q1 to Q8 decided | — |
 | M2 | The fixes of section 2 (generator, `x.arg`, `dateBin`, `calendar`, `x.ref`/`x.lineTest` with `where`, `-0`), a conformance case per divergence, G6's stronger comparison, a regenerated corpus; a module of this version needs this version's runtime (as item 10) | about 200 lines changed, 7 cases |
 | M3 | The lemma document: V2 to V12, one lemma per rule of 4.1 (about 65), each with its proof; reviewed | the largest part: about 1,200 lines of proof |
-| M4 | The validator in the package: a parser for the generated subset (no TypeScript at run time), the rules, the side conditions, the bounds; `viz gen` runs it (Q5) | about 900 lines and their tests |
+| M4 | The validator in the package: a parser for the generated subset (no TypeScript at run time), the rules, the side conditions, the bounds; `viz gen` runs it (Q5). **Done**: `src/gen/validate/` (the parser about 470 lines, the rules about 600), `test/po17-validate.ts` | about 900 lines and their tests |
 | M5 | The gates G1 to G4 in `npm run check`: corpus and seeds, the mutation list, the lemma checks, rule coverage | about 500 lines |
 | M6 | O7: the proof that `gen/ts.ts` always emits an image under R (V16); afterwards the validator stays as a check | about 500 lines of proof; may suggest small changes to the generator so that each case is one rule |
 

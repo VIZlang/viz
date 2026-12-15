@@ -7,6 +7,7 @@ import { CheckOptions, CheckResult, explore } from "./explore.js";
 import { DslComponent } from "./impl.js";
 import { RunOptions, RunResult, run } from "../run/run.js";
 import { GenOptions, generateTs } from "../gen/ts.js";
+import { type Finding, findingsText, validateModule } from "../gen/validate/index.js";
 
 /** `external_call_bound` (PO9, Q2): the most external calls one run of each handler can make, for the handlers
  *  that call an external predicate; a bound above 2^53 - 1 is a decimal string. */
@@ -43,11 +44,23 @@ export function check(serviceSrc: string, componentSrc: string, opts: CheckOptio
   }
 }
 
-/** Generates the TypeScript module of a component (`viz gen`). Syntax and type errors come back as an error result. */
-export function generate(serviceSrc: string, componentSrc: string, opts: GenOptions = {}): { result: "generated"; code: string } | OracleResult {
+/** `viz gen` refusing the module it wrote (PO17, Q5): the validator found it is not an image of the component under the
+ *  rules (docs/design/po17-proof.md), so it is not proved to compute what `viz run` computes. A bug of viz gen,
+ *  never of the program. */
+export interface GenRefused { result: "refused"; code: "gen.validation_failed"; message: string; findings: Finding[] }
+
+/** Generates the TypeScript module of a component (`viz gen`), and validates the text before it is given back
+ *  (PO17, G5): a module the validator rejects is refused. Syntax and type errors come back as an error result. */
+export function generate(serviceSrc: string, componentSrc: string, opts: GenOptions = {}): { result: "generated"; code: string } | GenRefused | OracleResult {
   try {
     const model = buildModel(parse(serviceSrc, "service"), parse(componentSrc, "component"));
-    return { result: "generated", code: generateTs(model.service, model.component!, { ...opts, sources: { service: serviceSrc, component: componentSrc } }) };
+    const code = generateTs(model.service, model.component!, { ...opts, sources: { service: serviceSrc, component: componentSrc } });
+    const { findings } = validateModule(model.service, model.component!, code, { runtime: opts.runtime, version: opts.version });
+    if (findings.length) {
+      const message = `viz gen wrote a module that its validator rejects (${findings.length} finding${findings.length === 1 ? "" : "s"}, the first: ${findingsText(findings.slice(0, 1))}); nothing is written. This is a bug of viz gen, not of the component: please report it with the two files.`;
+      return { result: "refused", code: "gen.validation_failed", message, findings };
+    }
+    return { result: "generated", code };
   } catch (e) {
     if (e instanceof LangError) return { result: "error", errors: [e.toJSON()] };
     throw e;
