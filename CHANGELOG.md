@@ -104,6 +104,12 @@ breaking changes.
 
 ### Changed
 
+- **The runtime's interface (L0-F1, L0-F3).** `Delivery.outcome` has a new value, `deferred` (an opening at `max + 1`
+  conversations, not taken: retry it later), answered over HTTP as 503 with `Retry-After: 1`. `settle(entity, port,
+  id, how)` takes `how`, `"taken"` (the default) or `"lost"`: a transport that reports a lost message as lost keeps
+  the runtime's view of the peer exact. docs/design/durable-l0.md restates Theorem L0 without its conditions C1 to
+  C4, but a residue on ports with `loss` or `dup` budgets or a reordered queue (C4f), and `test/durable-l0.ts` is in
+  `npm test` (a reduced run, `--late-settle`, and `--findings`, which now fails if a finding is present again).
 - **Breaking, the language: a negated timeline offset and three port names are refused (PO17, findings F3 and F4 of
   docs/design/po17-o7.md).** The offset of a timeline value is written as it is: `now(H) + -3` and `now(H) - -n` are
   refused with `type.timeline_offset_form` (write `now(H) - 3` and `now(H) + n`); `viz gen` refused them before, after
@@ -221,6 +227,30 @@ breaking changes.
 
 ### Fixed
 
+- **The runtime follows the model where the proof of L0 found it does not (findings L0-F1 to L0-F6 of
+  docs/design/durable-l0.md).**
+  - L0-F1: a message sent by the component counted toward `queue` until the transport's settlement was processed,
+    so a peer that answered before its acknowledgement arrived (a broker that redelivers before the Nack's POST is
+    answered) was refused as `queue_full`. The runtime now follows each peer's protocol state and settles, before
+    the step of a peer's message, the messages in flight that the message implies the peer took (a lazy receipt); a
+    later `settle` of them changes nothing. Over HTTP the broker's redelivery gets the model's 200. On a queue kept
+    in order, a message settled as taken settles the earlier ones of its queue first (a transport that processed B's
+    settlement before A's left A counting toward `queue`).
+  - L0-F2: the HTTP adapter POSTed every message at once and retried each on its own, so two messages of one queue
+    could reach the peer out of order. It now sends one queue (entity, port, conversation) one message at a
+    time, in order, across retries; after `close` it still starts no request and arms no timer.
+  - L0-F3: an opening on a keyed port that found `max + 1` conversations (open, or closed with a message in flight)
+    was taken and refused, though the model's peer cannot send it then. It is now not taken (outcome `deferred`, HTTP
+    503 with `Retry-After`), and nothing of it is recorded.
+  - L0-F4: the runtime kept the last 64 `dedup` records per port, also when the model kept more, so a copy of a
+    conversation's last message could run its handler again. It now never drops a record the model keeps.
+  - L0-F5: the memo of a pure external dropped entries whose values were only in the clients' last messages, which
+    the model keeps. The runtime now keeps each queue's last taken message, and its memo every entry the model's has.
+  - L0-F6: a rejection for a timeline value outside its window reported a receive event; it now has `events: []`,
+    as every rejection.
+- The HTTP adapter kept the 500 of a refused step under its `Idempotency-Key`, so a retry with the same key got the
+  500 again without delivery, although the step changed nothing and the message id was forgotten. Only the
+  responses of steps the runtime took are kept now; the retry is delivered.
 - The parser reads `-0` as 0 (PO17, finding F2 of docs/design/po17-o7.md): in an integer range (`int[-0..3]`), a
   window, `at_most`, a `bound` or a fault budget, and the zone `-00:00`. It gave `-0`, so a variable of `int[-0..3]`
   started at `-0` in `viz check` and `viz run` but at 0 in the generated module, and `viz gen` refused these programs.

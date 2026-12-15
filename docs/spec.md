@@ -355,7 +355,9 @@ service Orders {
     record exists for the same port, conversation and id; otherwise it is delivered like any message (rule 3), and
     runs the handler if its protocol state allows it.
   - **The runtime's records.** One per message the handler handled (replayed, rejected and discarded messages add
-    none), at most 64 per port, kept in memory. A copy that arrives after 64 or more newer records on its port, a copy in another
+    none), kept in memory: every record the semantics keeps (the record of each conversation's last message from its
+    client, and of a broker's unacknowledged message), and at most 64 others per port. A copy whose record the
+    semantics no longer keeps and that arrives after 64 or more newer such records on its port, a copy in another
     conversation than its original, and a copy that arrives after the runtime restarted find no record.
     A copy whose instants arrive late is still replayed from its record. A timeline value, though, is checked
     against its window before the record is looked up: a copy with one outside its window is rejected (outcome
@@ -1106,12 +1108,24 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
 - **Monitors.** Every property is checked at every event. A step that breaks a property, sends outside the
   protocol, overflows a queue or hits a runtime error is refused as a whole: the instance keeps its state,
   nothing is sent, and the violation is returned (and passed to `onViolation`).
-- **In flight.** A message the component sent stays in flight until the transport calls `settle` (the
-  peer took it, or it was lost); the contract's `queue` bounds the messages in flight on a port.
+- **In flight.** A message the component sent stays in flight until the transport calls `settle(entity, port,
+  id, how)` (`how` is `"taken"`, the default, when the peer took it, `"lost"` when it was lost); the contract's
+  `queue` bounds the messages in flight on a port. The runtime follows each peer's protocol state from what it
+  sees (the messages it takes, and the settlements): a message from a peer that the peer could send only after
+  taking earlier messages still in flight settles them before its step (a lazy receipt), as the semantics frees a
+  queue's place when the peer takes the message, so a peer that answers before its acknowledgement arrives is
+  not refused as `queue_full`. A later `settle` of such a message changes nothing. On a queue the network keeps in
+  order (no `order none`, no `reorder` budget), a message settled as taken settles every earlier one of its queue
+  first: the peer took them before it. On a port with a `loss` or `dup`
+  budget, or whose queue to the component may be reordered, the runtime settles only what every explanation of
+  what it saw implies (docs/design/durable-l0.md, C4f): settle a message as soon as the peer takes it there.
 - **Keys.** On a keyed port, `receive(entity, port, msg, values, { key })` names the conversation, and each
   outbound message has `key`. A `per` component's instance key is the entity with `#` in front
   (`instanceKey` changes it). The runtime keeps a conversation per key, counts them against `max` and
-  refuses an opening beyond it (outcome `refused`), answers copies on a `dedup` port from its record
+  refuses an opening beyond it (outcome `refused`). An opening that finds `max + 1` conversations on the port
+  (open ones, and closed ones with a message of the component still in flight) is one the semantics' peer cannot
+  send yet: it is not taken (outcome `deferred`, no event, nothing recorded, its id included), and the sender
+  retries it later. It answers copies on a `dedup` port from its record
   (outcome `replayed`), and discards stale replies of a `key exchange`. `new` is `#` and a random UUID
   (`fresh` changes it). `for each` properties are not monitored by the runtime in 0.1; `viz check` checks
   them.
@@ -1149,12 +1163,14 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   whole step, and an instance starts at its first reading. A move back by more than R, more than N times, or at all
   on a timeline without `back`, is an assumption breach, returned in `breach` (the step still runs on the new
   reading). A timeline value in a message is the counter's absolute whole number, checked against its window
-  H[A..B] from the step's reading (outcome `rejected`, `reason: "window"`, outside it). The generated code compares
+  H[A..B] from the step's reading (outcome `rejected`, `reason: "window"`, outside it, with no event, as every
+  rejection). The generated code compares
   timeline values as whole numbers, exactly.
 - **Pure externals** (0.1, F7). An instance keeps the result of each call to a pure external, as the memo of the
   semantics, and answers a later call with the same arguments from it, without calling the adapter. An entry leaves
-  when its opaque or ordered argument is no longer in the instance's state (a message on its way to the runtime is
-  not), so a pure adapter may be called again with arguments it saw: it must answer alike. With `checkPure: true`
+  when its opaque or ordered argument is no longer in the instance's state, which holds, as the semantics' does,
+  the last message the runtime took from each client (a message on its way to the runtime is not in it), so the
+  runtime asks the adapter again only where the semantics would; a pure adapter must answer alike. With `checkPure: true`
   the runtime calls a pure external twice with the same arguments and refuses the step as a `runtime_error` when
   the results differ, which is also a breach (see "Breaches"); the conformance suite runs with it. It compares only those two calls, one right after the
   other: an adapter whose answer changes between steps (true twice, then false twice) passes it, so it is a test of
@@ -1170,14 +1186,14 @@ The HTTP adapter (`vizlang/runtime/http`, `serveHttp`) carries every message, in
   message whose step is refused (500) or throws before it commits is not kept, so a retry with the same id is
   delivered again (a delivery to the same entity during the step is refused, see "Routing", so the id is still
   the last one recorded, and is forgotten); a step that throws after it committed (a host's `schedule` or `output` callback) keeps it. The
-  `Idempotency-Key` of a `provides` port is not affected: the 500 of a refused step is its first response, and a
-  retry with the same key gets it replayed, except a step refused with `runtime.reentrant_delivery` (an adapter let
-  the refusal of its own delivery to the entity out): that says nothing of the message, as a thrown step does, so it
-  is not kept, and the retry is delivered.
+  `Idempotency-Key` of a `provides` port keeps only the response of a step the runtime took (200, 409, 429): the
+  500 of a refused step, of any code, and the 503 of a deferred opening are not kept, as the 500 of a step that
+  threw is not, so a retry with the same key is delivered again.
 - On a keyed port, `Conversation-Key`: the conversation's key (required). On a `requires` port with
   `key exchange`, it carries the exchange id the runtime sent.
 - Responses: 200 (`received`, `discarded` or `replayed`, with the `events` and the ids `sent`), 409
-  (`rejected`, with the protocol `state`), 429 (`refused`: an opening beyond the port's `max`), 500
+  (`rejected`, with the protocol `state`), 429 (`refused`: an opening beyond the port's `max`), 503 with
+  `Retry-After: 1` (`deferred`: an opening that finds `max + 1` conversations on the port; not taken, retry it), 500
   (`violation`: the step was refused; the sender gets the violation's `kind`, `property` and `code`, and its
   message and values, which can come from the component's state, go to `onViolation` only), 400 (a message the port does not have, a missing or extra field, a
   value outside its type, a keyed port without `Conversation-Key`), 404 and 405. A request the runtime refuses
@@ -1187,7 +1203,9 @@ The HTTP adapter (`vizlang/runtime/http`, `serveHttp`) carries every message, in
   request after it; the refusal comes from a host callback that calls the runtime itself.)
 - Outgoing: each message the component sends is POSTed to the peer of its port with `Message-Id` and
   `Idempotency-Key` set to its id, and `Conversation-Key` on a keyed port. A 2xx or 4xx answer settles it; a network error, a timeout or a 5xx is
-  retried (3 tries by default), and then the message is lost: settled, and passed to `onLost`. A message on a port
+  retried (3 tries by default), and then the message is lost: settled as lost, and passed to `onLost`. One queue
+  (an entity's port, and on a keyed or `key exchange` port one conversation) is sent one message at a time, in order: a message
+  is POSTed once the one before it on its queue is settled, whatever its retries. A message on a port
   with no peer URL is settled at once, before the call that sent it returns. `onLost` is called in a microtask after
   that call, so it may deliver a fallback to the same entity; the fallback is checked against the instance as it is
   then (a delivery the host made in between may have moved it on). Neither `idle` nor `settled` waits for `onLost`,

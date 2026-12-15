@@ -304,6 +304,79 @@ console.log("[the runtime's outgoing ids after a restart]");
   line(!!before && !!after && before !== after, `the first outgoing id of a runtime and of the same runtime restarted differ: ${before}, ${after}`);
 }
 
+console.log("[the runtime: a redelivery before the Nack settles (L0-F1, a lazy receipt)]");
+{
+  // the broker took the Nack and redelivers before the transport has settled the Nack: the redelivery implies that
+  // the broker took it (the model's redeliver waits for that), so the runtime settles the Nack first, and the step
+  // does not overflow the queue of 1
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "viz-lazy-"));
+  const g = await loadGenerated(load(svc("redeliver on jobs", ""), comp("send jobs[m]!Nack")), dir, "lazy");
+  const out: { port: string; id: string }[] = [];
+  const rt = new Runtime(g, { externals: { ok: () => true }, output: (o) => { out.push(o); } });
+  const d1 = rt.receive("e", "jobs", "Job", ["#b"], { key: "#k", id: "j1" });
+  const d2 = rt.receive("e", "jobs", "Job", ["#b"], { key: "#k", id: "j1" });
+  const ev = (d: { events: { msg: string }[] }) => d.events.map((e) => e.msg).join();
+  const flight = () => rt.snapshot("e").in_flight["jobs[#k]"] ?? [];
+  line(d1.outcome === "received" && d2.outcome === "received" && ev(d2) === "Job,Nack" && flight().join() === out[1]?.id,
+    `the redelivery is received (${d2.outcome} ${ev(d2)} ${d2.violation?.kind ?? ""}), and only its own Nack is in flight`);
+  rt.settle("e", "jobs", out[0].id);
+  line(flight().join() === out[1]?.id, "the transport's late settlement of the first Nack changes nothing");
+  // a message that does not imply the receipt settles nothing: a new job on another key
+  const d3 = rt.receive("e", "jobs", "Job", ["#c"], { key: "#q", id: "j2" });
+  line(d3.outcome === "refused" && flight().join() === out[1]?.id, `an opening on another key implies nothing of #k (${d3.outcome})`);
+  // a lost message is not taken: the broker's state does not move, and a redelivery then implies nothing
+  rt.settle("e", "jobs", out[1].id, "lost");
+  const d4 = rt.receive("e", "jobs", "Job", ["#b"], { key: "#k", id: "j1" });
+  line(d4.outcome === "received" && ev(d4) === "Job,Nack", `after the Nack was lost, a redelivery is received as the model's (${d4.outcome} ${ev(d4)})`);
+}
+{
+  // a requires port: the backend's reply comes before its acknowledgement of the request, and the handler sends the
+  // next request on the same queue of 1
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "viz-lazy-req-"));
+  const s = `
+contract Cli { message Go  protocol { initial I  I ? Go -> I } }
+contract Back { message Req  message Resp  queue 1  protocol { initial I  I ? Req -> W  W ! Resp -> I } }
+service S { provides cli: Cli  requires be: Back }
+`;
+  const c = "component C for S { var n: int[0..2] = 0  on cli?Go { send be!Req }  on be?Resp { if n < 2 { n = n + 1  send be!Req } } }";
+  const g = await loadGenerated(load(s, c), dir, "lazyreq");
+  const out: { port: string; id: string }[] = [];
+  const rt = new Runtime(g, { output: (o) => { out.push(o); } });
+  rt.receive("e", "cli", "Go", [], { id: "g" });
+  const r1 = rt.receive("e", "be", "Resp", [], { id: "r1" });
+  const r2 = rt.receive("e", "be", "Resp", [], { id: "r2" });
+  const r3 = rt.receive("e", "be", "Resp", [], { id: "r3" });
+  const left = rt.snapshot("e").in_flight.be.length;
+  const r4 = rt.receive("e", "be", "Resp", [], { id: "r4" });
+  line([r1, r2, r3].every((r) => r.outcome === "received") && rt.snapshot("e").variables.n === 2 && left === 0 && r4.outcome === "rejected",
+    `each Resp settles the Req it answers: ${[r1, r2, r3].map((r) => r.outcome).join(", ")}, n = ${rt.snapshot("e").variables.n}, ${left} in flight; a Resp with no Req behind it is outside the protocol (${r4.outcome})`);
+}
+
+{
+  // a queue kept in order: the peer took A before B, so the settlement of B, reported first, settles A too
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "viz-order-"));
+  const s = `
+contract Api {
+  message Go
+  message A
+  message B
+  queue 2
+  protocol { initial I  I ? Go -> W1  W1 ! A -> W2  W2 ! B -> I }
+}
+service S { provides api: Api }
+`;
+  const g = await loadGenerated(load(s, "component X for S { on api?Go { send api!A  send api!B } }"), dir, "order");
+  const out: { port: string; id: string }[] = [];
+  const rt = new Runtime(g, { output: (o) => { out.push(o); } });
+  rt.receive("e", "api", "Go", [], { id: "g1" });
+  rt.settle("e", "api", out[1].id);
+  const left = rt.snapshot("e").in_flight.api.length;
+  rt.settle("e", "api", out[0].id);
+  const d = rt.receive("e", "api", "Go", [], { id: "g2" });
+  line(left === 0 && d.outcome === "received" && d.events.map((e) => `${e.dir}${e.msg}`).join(" ") === "?Go !A !B",
+    `B settled before A: ${left} left in flight, A's late settlement changes nothing, and the next Go is ${d.outcome} [${d.events.map((e) => `${e.dir}${e.msg}`).join(" ")}] ${d.violation?.kind ?? ""}`);
+}
+
 console.log("[-0 in a message the runtime receives: 0 in every event, the dead letter's too]");
 {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "viz-zero-"));

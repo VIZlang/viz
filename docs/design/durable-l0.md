@@ -2,16 +2,18 @@
 
 Milestone M2 of item 1 (docs/design/durable-proof.md, section 9): open problem OP-0, lemma L0 of durable-proof.md 4.5,
 stated precisely and proved, with its bounded check G7 (`packages/vizlang/test/durable-l0.ts`). **Status: draft for
-review.** L0 closes with conditions. Writing the proof found six places where the runtime does not do what the model
-does (section 7, L0-F1 to L0-F6): two of them make L0 fail for the HTTP adapter as it is (L0-F1, a message counts
-toward `queue` until its settlement is processed, after the peer may have acted on it; L0-F2, the adapter hands the
-messages of one queue to the network concurrently and retries each on its own), one is an environment bound of the
-model that the runtime does not enforce (L0-F3), two are known limits that L0 names as conditions (L0-F4, L0-F5),
-and one is a report that differs from the model's (L0-F6). Each has a reproduction, run against the code, and a
-proposed fix; none is fixed here.
+review.** Writing the proof found six places where the runtime did not do what the model does (section 7, L0-F1 to
+L0-F6): two of them made L0 fail for the HTTP adapter (L0-F1, a message counted toward `queue` until its settlement
+was processed, after the peer may have acted on it; L0-F2, the adapter handed the messages of one queue to the network
+concurrently and retried each on its own), one was an environment bound of the model that the runtime did not enforce
+(L0-F3), two were known limits that L0 named as conditions (L0-F4, L0-F5), and one was a report that differed from
+the model's (L0-F6). The owner approved fixing all six in the runtime, so that it follows the model; they are fixed
+(section 7 says how), and the conditions C1 to C4 that named them are gone, but for one residue of C4 on ports whose
+faults the runtime cannot see (section 5.2, C4f). The first version of this document, before the fixes, is commit
+79cb4ce.
 
 The proof is written by inspection and induction, in the style of po17-lemmas.md, and cites functions by name. It is
-about the code at commit 92a89fd: `packages/vizlang/src/runtime/index.ts` (`Runtime` and its methods),
+about the code at commit 92a89fd with the fixes of section 7: `packages/vizlang/src/runtime/index.ts` (`Runtime` and its methods),
 `packages/vizlang/src/runtime/http.ts` (`serveHttp`), and `packages/vizlang/src/run/step.ts` (`Semantics`). PO17
 (po17-proof.md, po17-lemmas.md, po17-o7.md) is taken as proved: the handler the generated module runs computes the
 interpreter's handler (its variables, sends, timer operations, calls and errors), so inside `Semantics.step` the
@@ -20,7 +22,8 @@ runtime and the model run the same handler. L0 is about everything around it.
 ## 0. The results in brief
 
 - **The statement** (Theorem L0, section 5). For every execution of the 0.1 runtime on one entity, in an environment
-  that satisfies E1 to E5 and under the conditions C1 to C4, there is a run of the model `M(P)` such that, after every
+  that satisfies E1 to E5 (and, on a port with a `loss` or `dup` budget or a reordered queue to the component, C4f),
+  there is a run of the model `M(P)` such that, after every
   transition of the runtime, the abstraction `α` of the runtime's instance (section 4) is the component part of the
   run's last state, every step the runtime commits is a `deliver`, `timer` or `timeout` of the run (after an
   `advance` and the counters' moves) with the same outcome, events and calls, and every step the runtime refuses is
@@ -29,18 +32,24 @@ runtime and the model run the same handler. L0 is about everything around it.
   (a *late send*: `env_send` right before its `deliver`), and a message the component sent leaves the model's queue
   when the transport settles it, or earlier, right before the runtime takes a message that the peer could only send
   after taking it (a *lazy receipt*). With it, the queues to the component are empty in `α` between steps, and the
-  model's `tidy` and `dedup` rules, which read those queues, agree with the runtime's (lemmas T and D). The mapping of
+  model's `tidy` and `dedup` rules, which read those queues, agree with the runtime's (lemmas T and D). Since the fix
+  of L0-F1 the lazy receipt is the runtime's own: it keeps what it knows of each peer's protocol state and settles the
+  receipts a message implies before the step (section 3), so the runtime's queues from the component are `α`'s. The mapping of
   durable-proof.md 4.4 (a send enters the model when the peer sends) does not give L0: a peer's send may not be
   enabled in the model at that moment, and a rejected message would have to be the model's rule 4, which needs it.
 - **Renamings** (lemma R, section 4.2): the runtime's `new` values, `dedup` ids, instance key, instants and timeline
   counters are the model's up to a bijection on opaque values, a bijection on ids, and a translation of each clock's
   origin; the step function commutes with each.
 - **Where it holds without condition**: routing (one instance per entity, one step at a time), the protocol gate, the
-  `max` refusal given C3, rule 3's discard, the `dedup` replay given C1, key exchange, timers and timeouts with their
-  generations, the clock and the counters, the monitors, and the refusals.
+  `max` refusal and the deferral of an opening at `max + 1` entries, rule 3's discard, the `dedup` replay, the memo
+  of the pure externals, key exchange, timers and timeouts with their generations, the clock and the counters, the
+  monitors, the refusals, and the queues from the component, also over HTTP, on every port whose faults the runtime
+  sees (C4f names the others).
 - **The bounded check** (G7, section 8): the reference explorer's runs on every example and every conformance case
   (48 programs, 29,372 runs), played on the model and on the runtime side by side, `α` compared strictly 78,968 times:
-  no difference, with the checker's step function and with `viz run`'s. A second mode reproduces the six findings.
+  no difference, with the checker's step function and with `viz run`'s, and again with every acknowledgement
+  arriving after the runtime's next step (`--late-settle`, where the runtime must infer the receipts itself). A third
+  mode checks the fix of each finding.
 - **Corrections for durable-proof.md** (section 9): EA1 is not "nothing"; case 5 of 4.6 (a rejected original) is a
   stutter, not rule 4; case 8 must exclude the refusals for the host's errors, which are not model violations; `α`'s
   queues from the component are those the transport has not settled, less the lazy receipts.
@@ -94,8 +103,8 @@ empty); the others (`discarded`, `rejected`, `replayed`) are **invisible**.
 
 The runtime's state for `x` is the `Instance` of `Runtime.instances` (none before the first entry), plus, outside it,
 the transport's messages and the host's scheduled firings. An `Instance` holds `state` (a `State`), `inflight`,
-`seen`, `exch`, `gen`, `due`, and the ledgers of PO11 (`late`, `lagged`, `outside`, `read`). Only `state` is the
-model's; the rest is the runtime's bookkeeping, and five invariants tie it to `state`. Each holds after every entry
+`seen`, `exch`, `gen`, `due`, `peer` (L0-F1's fix), and the ledgers of PO11 (`late`, `lagged`, `outside`, `read`).
+Only `state` is the model's; the rest is the runtime's bookkeeping, and six invariants tie it to `state`. Each holds after every entry
 returns (or throws), by induction over the entries of section 2.3.
 
 - **I1 (nothing waits to be delivered).** Every queue to the component of `state` is empty: `ci[i] = []` and
@@ -103,16 +112,20 @@ returns (or throws), by induction over the entries of section 2.3.
   copy `s` it passes to `apply`; `Semantics.deliver` takes it first thing (`take`, index 0, since the runtime's action
   has no `index`), whatever the outcome (discarded, replayed, rejected, refused or received); a refused step commits
   nothing; `brokerReply` only filters `c.ci`. `fireIn`, `timeoutIn`, `tickIn` and `settleIn` push nothing.
-- **I2 (the environment part is constant).** `ev[i]` and each `c.ev` are the contract's initial state, `last[i]` and
-  each `c.last` are null, `fb` is the declared budgets. Base: `initial`, and `receiveIn`, which creates a conversation
-  with `ev: p.contract.initial`. Step: only the environment's rules (`env_send`, `env_receive`, `lose`, `dup`,
-  `resend`, `redeliver`) and `take` with an index above 0 write them; the runtime takes none of those actions and
-  never gives an index. `tidy` sets an `ev` to the initial state only when it is final.
+- **I2 (the environment part).** `ev[i]` and each `c.ev` are the contract's initial state and `fb` is the declared
+  budgets; `last[i]` and each `c.last` are, on a `provides` port, the last message the runtime took from the client
+  in a committed step (`lazyReceipt` writes it into the step's copy `s`, as `env_send` writes it; with the message's
+  `dedup` number as its id, without a copy mark), and null on a `requires` port. Base: `initial`, and `receiveIn`,
+  which creates a conversation with `ev: p.contract.initial` and `last: null`. Step: only the environment's rules
+  (`env_send`, `env_receive`, `lose`, `dup`, `resend`, `redeliver`), `take` with an index above 0 and `lazyReceipt`
+  write them; the runtime takes none of those actions and never gives an index. `tidy` sets an `ev` to the initial
+  state only when it is final. The peer's protocol state is kept outside `state`, in `peer` (I6), as sets.
 - **I3 (in flight is the queue).** For every queue from the component, `inflight.get(qkey)` lists one id per message
   of the queue in `state`, in the same order. Base: both empty. Step: `apply`'s `emit` appends one id per message the
   step appended to the end of the queue (the `!` events give the sends in order, `sendPlain` and `sendConv` push at
   the end; a replay's copies are the queue's new tail, counted by `fresh`); `settleIn` removes the id at index `k` and
-  the message at the same index of the same queue; a `timeout` drops both (`inflight.delete`, and `Semantics.timeout`
+  the message at the same index of the same queue; `lazyReceipt` removes messages at some indexes of the queue of
+  the step's copy, and `apply`, once the step commits, the ids at the same indexes, before `emit`; a `timeout` drops both (`inflight.delete`, and `Semantics.timeout`
   splices the conversation); `tidy` drops a conversation only when its `co` is empty; `brokerReply` leaves `co` alone.
 - **I4 (ids).** `seen[i]` holds, for a `requires` port and a `dedup` port, every id the port took in a committed step
   (or in an attempt still going on), each with a distinct number. `receiveIn` records a new id with `seen.size + 1`
@@ -121,6 +134,19 @@ returns (or throws), by induction over the entries of section 2.3.
 - **I5 (conversations).** Every conversation of `state` has `o = 1` or a non-empty `co`. `tidy` (called by
   `Semantics.step` after every `ok` step and by `settleIn`) keeps exactly those with `o = 1` or `ci` or `co`
   non-empty, and `ci` is empty (I1).
+- **I6 (the peer's side, L0-F1).** For each queue from the component (`qkey`), `peer` holds a `PeerSide` while its
+  conversation lives (`prune` drops it with the conversation; none stands for the initial state closed as below):
+  `c`, every protocol state the peer may be in now; `p`, every state it may have been in since it sent the last
+  message the runtime took on the queue; `h`, the messages it took since. "May": in some explanation of what the
+  runtime saw, a run of the model's environment that, with the runtime's committed steps, gives the runtime's
+  observations (its deliveries, in order, and its settlements, taken or lost), the network's unseen faults counted
+  without their budget: on a port with a `loss` budget the peer may have sent a message the network lost, with a
+  `dup` budget it may have taken a network copy of a message the component sent (`unseen` closes each set under
+  both). Every explanation's state is in the sets: a settlement taken moves `c` by the peer's receive (`peerTakes`,
+  as `env_receive`: a message outside its protocol is ignored; a final state of a conversation goes back to the
+  initial one, as `tidy`), keeps a replay's copy's explanation that ignored it, and adds to `p` and `h`; a lost one
+  changes nothing; a delivery the step takes moves them as `lazyReceipt` says (section 3). Base: no entry. The sets
+  are subsets of the contract's states, and `h` of its messages: bounded.
 
 ### 2.3 The runtime's transitions
 
@@ -133,19 +159,20 @@ that changes nothing). The cases of each entry, by the code that decides them:
 | T1 | `receive`: unknown port or message, a value outside its type, no key on a keyed port | `message`, `receiveIn` | nothing | BadMessage (thrown) |
 | T2 | `receive`: a reply of a closed exchange (`opts.key` is not `exch[i]`) | `receiveIn` | the counters' reading | discarded |
 | T3 | `receive`: the clock outside the date clocks' ranges | `outsideDates`, `receiveIn`, `apply` | the ledger `outside` | refused, a breach of A3 |
-| T4 | `receive`: a timeline value outside its window | `receiveIn` | the counters' reading | rejected (L0-F6) |
-| T5 | `receive`: the step function's `deliver` | `receiveIn`, then `apply` | see T9 to T12 | |
+| T4 | `receive`: a timeline value outside its window | `receiveIn` | the counters' reading | rejected, no event |
+| T4' | `receive`: an opening on a keyed port that has `max + 1` conversation entries (`cap`) | `receiveIn` | the counters' reading | deferred (L0-F3) |
+| T5 | `receive`: the step function's `deliver` | `receiveIn`, then `apply` (`lazyReceipt`) | see T9 to T12 | |
 | T6 | `fire` / `timeout` of a stale generation | `fire`, `fireIn`, `timeout`, `timeoutIn` | nothing | discarded |
 | T7 | `fire` / `timeout` of the current generation | `fireIn`, `timeoutIn`, then `apply` | see T9 to T12 | |
 | T8 | `tick` | `tickIn` | `now`, `dk`; the ledgers | time passes |
 | T9 | `apply`: the clock went back; the host fired too early (`disabled`); an internal error | `passTime`, `apply` | nothing (`forget`) | thrown |
 | T10 | `apply`: the host's external answered with an error, or not a boolean, or impurely (`checkPure`), or the adapter's delivery was reentrant | `apply`'s `answers`, `AnswerStop` | nothing (`forget`) | refused, `runtime_error` |
 | T11 | `apply`: `Semantics.step` gives `violation` | `apply` | nothing (`forget`) | refused, the step's violation |
-| T12 | `apply`: `Semantics.step` gives `ok` | `apply`, `prune`, `reschedule` | `r.state`; ids; `inflight` | the step's outcome |
-| T13 | `settle` of a message in flight | `settleIn` | the queue less the message, `tidy`, `prune` | settled |
+| T12 | `apply`: `Semantics.step` gives `ok` | `apply`, `prune`, `reschedule` | `r.state` (with the lazy receipts); ids; `inflight`; `peer` | the step's outcome |
+| T13 | `settle` of a message in flight, taken or lost | `settleIn` | the queue less the message, `peer` if taken, `tidy`, `prune` | settled |
 
 In every case that reads the clock or the counters, the reading is kept even when the step is not: `observeLines`
-moves `tl` to the reading at once (T2 to T5, T7), and `passTime` moves `now` and `dk` in the copy that T12 commits.
+moves `tl` to the reading at once (T2 to T5, T4', T7), and `passTime` moves `now` and `dk` in the copy that T12 commits.
 `passTime` also reports each owed timed response past its bound (`onViolation`, a property violation) and each
 deadline past its lag (a breach of A1); T8 reports the same, and a step after a breach of A1 still commits.
 
@@ -169,7 +196,35 @@ The late send is what makes the queues to the component empty between steps in `
 that read those queues (`tidy`'s entry rule, the `dedup` records' rule, `forget`'s presence test, `freshValue`) read
 in `α` what the runtime's state holds. It also makes copies cheap: a copy that the runtime discards or answers from a
 record is not in `ρ` at all (section 6.5). The lazy receipt is what lets a peer's reply be enabled in `ρ` when the
-runtime takes it; `G` is where the runtime and the model can part (L0-F1).
+runtime takes it; `G` was where the runtime and the model could part (L0-F1).
+
+**The lazy receipt in the runtime (the fix of L0-F1).** The runtime now takes the lazy receipts itself, so `G` is
+always empty: before a step that will take a peer's message `M` (`lazyReceipt`, called by `apply` once the clock has
+passed: the message is not a copy that rule 3 discards or a record replays, not late, not outside a window, and the
+protocol gate lets it in), it reads the queue's `PeerSide` (I6) and the queue's originals in flight `u1 … un` (a
+replay's copies are not the model's):
+
+1. if some state of `p` lets the peer send `M` (the peer may have sent it before it took what settled since its last
+   message, a race the model has), or `M` may be a copy the runtime cannot tell (a `provides` port without `dedup`
+   with a `dup` budget, or on a `dedup` port a copy whose record is gone), `M` implies no receipt: `j = 0`, and the
+   peer's states after it are the sends from `p`, closed under taking the messages of `h` (a peer that sent `M`
+   earlier took them after it), and with the copy's explanation the states of `c` as they are;
+2. otherwise `j` is the least number such that, from a state of `c`, taking `u1 … uj` (each followed by the unseen
+   moves) lets the peer send `M`; a broker's redelivery of the unacknowledged message also comes once the peer took
+   all of `u1 … un` (the model's `redeliver` needs an empty queue) and moves the peer as a send if it can; if no `j`
+   does, the peer broke its contract (E1) and nothing is implied;
+3. `u1 … uj` are taken off the step's copy of the queue (`apply` drops their ids once the step commits), the
+   client's message becomes `last` on a `provides` port, and the queue's `PeerSide` becomes `c` (the states after `M`,
+   closed under the unseen moves), `p = c` (on a queue to the component that the network may reorder, `p` keeps its
+   old states too) and `h` empty.
+
+`j` is the least over every explanation, so every explanation takes at least `u1 … uj` before `M`: the runtime settles
+nothing the peer may not have taken. `ρ` is one of the explanations that takes exactly `u1 … uj`: with E1 and E3 the
+peer's real run is an explanation, and on a port without `loss` and `dup` budgets and with an ordered queue to the
+component the explanations differ only by races, each a run of the model; C4f (section 5.2) is the rest. The
+transport's later settlement of `u1 … uj` finds nothing in flight and changes nothing (T13). Over HTTP this is what a
+broker that POSTs a redelivery before it answers the POST of the Nack needs: the redelivery implies the Nack, and is
+taken as the model takes it.
 
 Both rules choose among the runs of the model: neither adds a behavior. The model allows any delay of `env_send` and
 `env_receive` (no rule must be taken, durable-proof.md 4.1), and the order of independent actions of different queues
@@ -182,17 +237,18 @@ is free.
 For a configuration `K` (the instance `I` of `x`, the set `G`, the run `ρ` so far), `α(K)` is the `State` with:
 
 - **the component part**: that of `I.state`, renamed by lemma R (section 4.2), with these differences:
-  - each queue from the component (`co[i]`, `c.co`) without the messages of `G` and without the runtime's copies
+  - each queue from the component (`co[i]`, `c.co`) without the messages of `G` (none since the fix of L0-F1) and without the runtime's copies
     (`d: 1`, the copies of a replay); a conversation that is then neither open (`o = 1`) nor holds anything from the
     component is left out, as `tidy` leaves it out;
   - `dd`: the records of `I.state.dd` that the model keeps in `α` (`tidy` without `keepRecords`, evaluated on `α`:
     on a plain port the record of the client's `last` message, on a keyed port the record of the conversation's
     `last` or `rd`), each id renamed by `σ`;
-  - `px`: the model's memo along `ρ` (a ghost of the proof, lemma M: it differs from `I.state.px` only in entries
-    whose values are in `last`);
+  - `px`: the model's memo along `ρ` (a ghost of the proof, lemma M: `I.state.px` holds every entry of it, with the
+    same results, and may hold more);
   - with date clocks, a timer waiting for a date is written the model's way (`tm[k] = null`, `dk.ta[k] = {c, d}`)
     where the runtime arms it at the first instant of its unit (`epoch`, `handle`);
-- **the environment part**: `ci` empty; `ev`, `last`, `fb` as `ρ` left them.
+- **the environment part**: `ci` empty; `last` that of `I.state` (I2); `ev`, `fb` as `ρ` left them (`ev` one state of
+  each queue's `PeerSide`, I6).
 
 Before the instance exists, `α(K)` is `Semantics.initial` (the runtime's `instance` creates exactly that, with the
 instance key and the clock: lemma R).
@@ -259,21 +315,34 @@ only by `move`; a move before the first step is no move in the runtime, so η's 
 
 ### 5.2 The conditions
 
-- **C1 (`dedup` retention).** On each `dedup` port, at most 64 records are kept by the model at once (`DEDUP_KEEP`;
-  L0-F4).
-- **C2 (pure externals).** A `pure` external answers alike for alike arguments across the steps of an instance
-  (L0-F5). `checkPure` tests it within a step only.
-- **C3 (openings).** No opening of a conversation on a keyed port reaches the runtime while the port has `max + 1`
-  conversation entries in `α` before it (L0-F3).
-- **C4 (settlement).** `G` is empty at every step that sends on a queue: the transport settles a message before the
-  runtime takes any message that the peer sent after taking it (L0-F1). The in-process runtime meets it when the host
-  calls `settle` as soon as the peer takes a message; the HTTP adapter does not, and does not meet E2 either (L0-F2).
+The first version of L0 had four conditions; the fixes of section 7 remove them:
+
+- **C1 (`dedup` retention)**, removed by the fix of L0-F4: `prune` never drops a record the model keeps (lemma D).
+- **C2 (pure externals answer alike across steps)**, removed by the fix of L0-F5: the runtime's state holds the
+  client's last message (I2), so its memo holds every entry the model's does (lemma M). A `pure` adapter must still
+  answer alike within the runtime's memo, which is F7's promise; L0 no longer depends on it across steps.
+- **C3 (openings)**, removed by the fix of L0-F3: the runtime does not take an opening while the port has `max + 1`
+  conversation entries (T4', a delay of the peer's send, no action of `ρ`).
+- **C4 (settlement)**, removed by the fix of L0-F1 (section 3): the runtime settles the receipts a message implies
+  before its step, so `G` is empty, whenever the transport settles; and by the fix of L0-F2 the HTTP adapter keeps
+  each queue in order (E2 holds for it).
+
+One residue of C4 is left, on the ports whose network the runtime cannot see entirely:
+
+- **C4f (unseen faults).** On a port with a `loss` or `dup` budget, or whose queue to the component may be reordered
+  (`order none`, a `reorder` budget), the explanations of I6 count the network's unseen faults (a lost message of the
+  peer, a network copy the peer took, a message sent earlier and reordered) without their budget, and the runtime
+  infers only the receipts that every explanation implies. C4f: whenever an explanation that implies fewer receipts
+  than the peer's real run is used to settle fewer, it is within the port's budgets. When C4f fails, the runtime
+  settles fewer messages than the peer took, as before the fix, and a step that overflows the queue is refused as
+  `queue_full` where the model takes it. In-process, the host meets C4f by settling a message as soon as the peer
+  takes it; G7's runs meet it, also with every settlement late (section 8).
 
 ### 5.3 Theorem L0
 
 *Let `P` be a program, `g = viz gen(P)`, and `E` an execution of `new Runtime(g, opts)` on entity `x` in an
-environment that satisfies E1 to E5, under C1 to C4. Then there is a run `ρ` of `M(P)` such that, up to the first
-breach of a monitored assumption reported on `x` (A1 to A3 of PO11, the clock going back) and up to the first
+environment that satisfies E1 to E5, and C4f on the ports it names. Then there is a run `ρ` of `M(P)` such that, up
+to the first breach of a monitored assumption reported on `x` (A1 to A3 of PO11, the clock going back) and up to the first
 violation reported on `x`, after every transition of `E`:*
 
 1. *`α(K)` is the component part of the last state of `ρ`, up to R;*
@@ -282,7 +351,7 @@ violation reported on `x`, after every transition of `E`:*
    events, and calls with their results;*
 3. *every step of `E` refused with a violation that the step function gave (T11) is that violation of the model from
    `α(K)` (after the same `advance` and `move`s), and every other transition that is not a committed step (T1 to T4,
-   T6, T8 to T10, T13) is either no action of `ρ` or one of `advance`, `move`, `env_receive`, `lose`, and changes
+   T4', T6, T8 to T10, T13) is either no action of `ρ` or one of `advance`, `move`, `env_receive`, `lose`, and changes
    nothing of `α` but `now`, `dk`, `tl` and the queues from the component.*
 
 *In particular, every sequence of events the runtime reports on `x` is the sequence of events of a run of `M(P)`, so a
@@ -328,10 +397,10 @@ final; this is the same function on `I.state` and on `α`, up to the conversatio
 
 *Proof.* `tidy` (step.ts): the reset of `x.o`, `x.mv`, `x.te` reads `x.o` and `x.mv`; the reset of `x.ev` reads `x.ev`
 (environment, written only); the filter reads `x.o`, `x.ci.length` (0) and `x.co.length`. A conversation `α` leaves
-out has `o = 0` and only messages of `G` or copies in `co`; its fields are those of a fresh entry except `co`, which
-no later step reads but through `used` (copies and messages of `G` aside, it is empty) and the end where sends go; so
-`α` leaving it out and the runtime keeping it differ in nothing a step reads, except under L0-F1 (`used` counts a
-message of `G`). The `dedup` rule and `forget` are lemmas D and M. ∎
+out has `o = 0` and only copies in `co` (`G` is empty); its fields are those of a fresh entry except `co` and `last`,
+which no later step reads but through `used` (copies aside, it is empty) and the end where sends go; so `α` leaving it
+out and the runtime keeping it differ in nothing a step reads (before the fix of L0-F1, `used` counted a message of
+`G`). The `dedup` rule and `forget` are lemmas D and M. ∎
 
 This is the projection lemma's clause on `tidy` of durable-proof.md 4.5, exactly: with late sends, the model keeps a
 conversation for a message to the component never, so "the model forgets it or keeps it with nothing of the component
@@ -339,32 +408,35 @@ in it" becomes "the model forgets it".
 
 ### 6.3 Lemma D (`dedup` records)
 
-*Under C1, `α.dd` is the model's `dd` along `ρ`, and a delivery on a `dedup` port finds a record in the runtime if and
-only if the message is a copy of one whose handler ran in a committed step, and its record is still among the
-last 64 of the port; when the model finds one, the runtime finds the same.*
+*`α.dd` is the model's `dd` along `ρ`, and a delivery on a `dedup` port finds a record in the runtime if and only if
+the message is a copy of one whose handler ran in a committed step, and its record is one the model keeps or among the
+last 64 others of the port; when the model finds one, the runtime finds the same.*
 
-*Proof.* The runtime keeps every record its handler made (`keepRecords: true`, so `tidy` never filters `dd`) up to the
-last 64 per port (`prune`); the model keeps a record while its id is in its conversation's `ci`, `last` or `rd`
-(`tidy`). With late sends `ci` is empty in `α`, so the model keeps exactly the records of the client's last messages
-and of the broker's unacknowledged ones, at most two per conversation entry. A record the model keeps is kept by the
-runtime under C1, so when the model finds a record the runtime finds the same. When the runtime finds a record the
+*Proof.* The runtime keeps every record its handler made (`keepRecords: true`, so `tidy` never filters `dd`), and
+`prune` drops only records the model does not keep, beyond the last 64 of them per port; the model keeps a record
+while its id is in its conversation's `ci`, `last` or `rd` (`tidy`). With late sends `ci` is empty in `α`, so the
+model keeps exactly the records of the client's last messages and of the broker's unacknowledged ones, at most two
+per conversation entry; `prune` evaluates the same test on `I.state`, whose `last` and `rd` are `α`'s (I2) and whose
+conversations are `α`'s and those `α` leaves out (lemma T: those have no record the model keeps). So a record the model
+keeps is kept by the runtime, and when the model finds a record the runtime finds the same (before the fix of L0-F4,
+`prune` kept the last 64 records of a port, whatever the model kept: condition C1). When the runtime finds a record the
 model has dropped, it replays; a replay is no action of `ρ` (section 6.5), so the model's record is never needed
 there. The lookup is by port, conversation key and id on both sides (`deliver`); the id is the runtime's number,
 mapped by σ. ∎
 
 ### 6.4 Lemma M (the memo of pure externals)
 
-*`I.state.px` and the model's `px` along `ρ` agree on every entry both hold; an entry the model holds and the runtime
-does not has a value that is present in `α` only in `last`; under C2 every call the handler makes gets the same result
-on both sides.*
+*`I.state.px` holds every entry of the model's `px` along `ρ`, with the same result, and every call the handler makes
+gets the same result on both sides.*
 
 *Proof.* Both drop an entry when one of its opaque or ordered arguments is nowhere in their state (`forget`, called by
-`tidy`). The runtime's state is `α`'s component part plus the records of D's surplus, the messages of `G`, the copies,
-and the conversations `α` leaves out, and minus `last` (I2). So the runtime keeps an entry the model has dropped only
-for values in those surplus parts, and drops an entry the model keeps only for values in `last` (verified, L0-F5). On
-a call: if both hold the entry, the same result; if only the runtime does, the model calls, and any result is a model
-result, so `ρ` takes the runtime's; if only the model does, the runtime asks the host, and C2 makes the answer the
-memo's. ∎
+`tidy`). The runtime's state is `α`'s component part with `last` (I2), plus the records of D's surplus, the copies and
+the conversations `α` leaves out; the model's adds to `α` only its `ev`s and `fb`, which hold no value. So every value
+present in the model's state is present in the runtime's, and the runtime keeps every entry the model keeps (it may
+keep more). On a call: if both hold the entry, the same result; if only the runtime does, the model calls, and any
+result is a model result, so `ρ` takes the runtime's. (Before the fix of L0-F5 the runtime's state had no `last`, and
+dropped entries the model kept: condition C2.) A copy the runtime cannot tell (a `provides` port without `dedup`)
+sets `last` to itself, which is the client's last message by E4. ∎
 
 ### 6.5 The cases
 
@@ -380,8 +452,13 @@ is `α`'s initial state under π and τ. Assume the theorem after a prefix, with
   beyond the budget the runtime reports a breach of A2, which ends the prefix). Nothing else changes; the message is
   not in `ρ` (late send). T2: a reply of an exchange the component's side has closed (`prune` sets `exch[i]` to null
   once no conversation of the port has `o = 1`; a reply with another exchange id is a reply to an earlier exchange).
-  T4: a message the model's peer cannot send (its window is relative to the reading: E1); the runtime's report differs
-  from a rule-4 rejection (L0-F6).
+  T4: a message the model's peer cannot send (its window is relative to the reading: E1); reported, as every
+  rejection, with no event (before the fix of L0-F6 it had a receive event).
+- **T4'.** An opening on a keyed port whose conversation entries, as `α` counts them (`o = 1` or an original in `co`),
+  are `max + 1` already (`Semantics.cap`): the model's peer cannot send it (`env_send` needs fewer, `stepConv`), and
+  the runtime does not take it (outcome `deferred`, HTTP 503 with Retry-After). Nothing else changes, not even `seen`;
+  the message is not in `ρ`: it is the peer's send delayed, and a later delivery of it is a first one (before the fix
+  of L0-F3 the runtime took it and refused it, visibly: condition C3).
 - **T3.** The clock is outside the date clocks' ranges, where no model state has its `now` (`advance` stops at the end
   of a range). The runtime records A3 (`observeRange`) and reports it: a breach, which ends the prefix.
 - **T5 then T9 to T12, a delivery.** `receiveIn` builds `s`: a copy of `I.state` (I1: empty queues to the component)
@@ -393,13 +470,14 @@ is `α`'s initial state under π and τ. Assume the theorem after a prefix, with
   For time fields the action carries their offsets (`times`, or `late` when one is outside its window), for timeline
   fields their offsets (`lines`); the step function computes the same instants and values from them
   (`ConcreteClock.window`, `deliver`). `apply` then runs `passTime` (`now`, `dk`) and `Semantics.step(s, deliver)`.
-  - **The message is an original** (`d` absent). `ρ` takes the lazy receipts it needs (E1 says the peer took them;
-    they exist in the queue from the component, by I3 and E2), `env_send` (enabled: the peer's state allows it by E1;
-    the queue to the component is empty, so `used(ci) < queue`; a new conversation needs fewer than `max + 1` entries,
-    which is C3; the budgets are not read), then `deliver`. By lemma P with `s1 = s` and `s2` the state of `ρ` after
-    `env_send`, whose component part is `α`'s by the induction hypothesis and whose queue holds the same message (the
-    model's message has the model's id, σ), the results agree (with R for `new` and M for the memo). Under C4 the
-    queues from the component are the same in both (G empty on the queues the step sends on), so `used` agrees.
+  - **The message is an original** (`d` absent). `ρ` takes the lazy receipts `lazyReceipt` settled (section 3: the
+    peer took them in every explanation; they are the first originals of the queue from the component, by I3 and
+    E2), `env_send` (enabled: the peer's state, in the explanation `ρ` follows, allows it, by E1 and I6; the queue to
+    the component is empty, so `used(ci) < queue`; a new conversation has fewer than `max + 1` entries, or T4' would
+    have deferred it; the budgets are not read but in C4f's unseen faults), then `deliver`. By lemma P with `s1 = s`
+    and `s2` the state of `ρ` after `env_send`, whose component part is `α`'s by the induction hypothesis and whose
+    queue holds the same message (the model's message has the model's id, σ), the results agree (with R for `new` and
+    M for the memo). The queues from the component are the same in both, `G` being empty, so `used` agrees.
   - **The message is a copy** (`d: 1`). On a `requires` port the step discards it (rule 3): no change but `now`, `ρ`
     takes `advance` only. On a `dedup` port with a record the step replays it: the queue gets copies, which `α` leaves
     out; `ρ` takes `advance` only. On a `dedup` port without a record (its original was rejected, so it is not in `ρ`,
@@ -432,10 +510,14 @@ is `α`'s initial state under π and τ. Assume the theorem after a prefix, with
   is past its bound (the model's violation; `tick` returns it in `late`, and the next step's `passTime` reports it
   through `onViolation`: the cut at a violation).
 - **T13, `settle`.** `settleIn` removes the message at index `k` of its queue (I3: the index of the id in `inflight`)
-  and runs `tidy` and `prune`. If the message is in `G`, `ρ` took its `env_receive` already: it leaves `G`, and `α` is
-  unchanged. Otherwise `ρ` takes `env_receive` (taken) or `lose` (lost) of index `k`: index 0 unless an earlier
-  message of the queue is still unsettled, which needs `order none` or a `reorder` budget (E2; L0-F2 is where the
-  HTTP adapter breaks it). A replay's copy settling is no model action (`α` leaves copies out). `tidy` then forgets
+  and runs `tidy` and `prune`. A message `lazyReceipt` settled already is not in flight: the settlement finds nothing
+  and changes nothing (`ρ` took its `env_receive` before the message that implied it). Otherwise `ρ` takes
+  `env_receive` (`settle(…, "taken")`, the default) or `lose` (`settle(…, "lost")`) of index `k`, and I6 moves with it:
+  index 0 unless an earlier message of the queue is still unsettled. On a queue the network keeps in order (no
+  `order none`, no `reorder` budget) the peer took every earlier original before this one (E2), so `settleIn`
+  settles them first, in order, as lazy receipts (`ρ` takes their `env_receive`, or with a `loss` budget their
+  `env_receive` or `lose`, and I6 keeps both explanations), and the message is then the head: index 0. Only with
+  `order none` or a `reorder` budget is the index above 0. A replay's copy settling is no model action (`α` leaves copies out). `tidy` then forgets
   the conversation if it is closed and empty, as the model's `tidy` after `env_receive` does (lemma T).
 
 **Timers and their generations.** `reschedule` arms, after every committed step, each timer and timeout the committed
@@ -453,22 +535,30 @@ the transport and calls `settle`, its `arm` is the scheduler. Its role in L0:
   is the sender's. 400 (`BadMessage`), 500 with `outcome: "error"` (a thrown step, T9, or a reentrant delivery) leave
   nothing recorded, and the sender's retry is a first send. On a `provides` port a repeated `Idempotency-Key` for the
   same entity, port and conversation key is answered from `replies` and never reaches the runtime: a copy that is not
-  in `ρ` (E4). (The header comment says the id of a refused step is not recorded "either: a retry is delivered
-  again"; that holds for the runtime's `seen`, but the adapter keeps the 500 of a violation under its
-  `Idempotency-Key`, so a retry with the same key gets the same 500 without delivery. After a violation the theorem
-  is cut, so L0 does not depend on it.)
-- **Outgoing.** `output` starts `send(o)` at once for each message, without waiting for the previous one of its queue;
-  each is retried apart. A 2xx or 4xx settles it (`settle`, T13 as `env_receive`: a peer that refused it ignores it,
-  rule 2's "ignored"), a last failure settles it as lost (T13 as `lose`, within the `loss` budget by E2). Two sends of
-  one queue can reach the peer out of order (L0-F2), and a settlement is processed only after the answer reaches this
-  process, while the peer may already have acted (L0-F1).
+  in `ρ` (E4). Only a step the runtime took is kept under the key: the 500 of a refused step (a violation) and the 503
+  of a deferred opening (T4') are not, as the 500 of a thrown step is not, so the sender's retry is delivered again,
+  as the header says. (Before, the adapter kept the 500 of a violation, except `runtime.reentrant_delivery`, and a
+  retry with the same key got it without delivery; after a violation the theorem is cut, so L0 did not depend on it.)
+  An opening deferred by T4' is answered 503 with `Retry-After: 1`, which the sender retries.
+- **Outgoing.** `output` hands each message to its queue's publisher (one per entity, port and, on a keyed or `key exchange`
+  port, conversation): the first message of an idle queue is POSTed at once (with no peer URL, it settles inside
+  `output`, as before), a later one waits until the one before it settled, taken, refused or given up. A 2xx or 4xx
+  settles it (`settle`, T13 as `env_receive`: a peer that refused it ignores it, rule 2's "ignored"), a last failure
+  settles it as lost (`settle(…, "lost")`, T13 as `lose`, within the `loss` budget by E2). So one queue reaches the
+  peer in order, whatever the retries (E2 for the adapter; before the fix of L0-F2 each message was POSTed at once and
+  retried apart). A message a contract timeout discarded is still POSTed until its tries end, and a new conversation
+  with the same key waits for it: a delay of the network, which the model has. A settlement is processed only after
+  the answer reaches this process, while the peer may already
+  have acted; the lazy receipt (section 3) covers that window (L0-F1).
 - **Timers.** `arm` fires each scheduled firing with its generation when the clock reaches its deadline, and arms it
   again if it wakes early: E5 holds for it, up to the event loop's delay (beyond the lag, A1).
 
 ## 7. Findings
 
-Each finding was reproduced by running the code; `tsx test/durable-l0.ts --findings` runs the reproductions and says
-of each whether it is still present (all six are, at commit 92a89fd). The outputs below are that mode's, shortened.
+Each finding was reproduced by running the code at commit 92a89fd; the outputs below are the reproductions', shortened.
+All six are fixed, in the runtime, so that it does what the model does; each ends with its fix. `tsx
+test/durable-l0.ts --findings` (part of `npm test`) now runs each reproduction as a check of its fix, against the
+model's step, and fails if a finding is present again.
 
 ### L0-F1. A message counts toward `queue` until its settlement is processed
 
@@ -495,6 +585,18 @@ contract, already in `Semantics`. (b) Without a code change, C4 as a named assum
 adapter does not meet. Recommended: (a), in 0.2, also for the durable runtime, whose publisher (durable-proof.md 3.5)
 waits for a settlement commit and so makes the window longer.
 
+**Fixed** ((a), section 3). The runtime keeps, per queue from the component, the peer's possible protocol states
+(`PeerSide`, I6), moved by its settlements (`settle(…, "taken" | "lost")`) and by the messages it takes, and
+`lazyReceipt` settles, before the step of a message, the first messages in flight that every explanation says the
+peer took before it sent the message. The reproduction now gives `received [#k1?Job #k1!Nack]` for the redelivery,
+with one Nack in flight, as the model; over HTTP the broker's redelivery POSTed before it answers the Nack gets `200
+received`, and both Nacks reach it. G7's `--late-settle` mode runs every trace with each settlement after the
+runtime's next step: with the fix, no difference; without it, 22 of the 48 programs differ (`queue_full`). The review
+added a second reproduction: a transport that processes B's settlement before A's on a queue kept in order (the
+peer took A, then B). `settleIn` now settles the earlier originals of the queue first, so the next `Go` is
+`received [?Go !A !B]`, as the model's. C4 is gone; C4f is its residue on the ports whose faults the runtime cannot
+see.
+
 ### L0-F2. The HTTP adapter does not keep the order of a queue
 
 **What.** `output` calls `send` for each message at once; `send` awaits its own `fetch` and retries alone. Two
@@ -512,6 +614,11 @@ served by `serveHttp` with `retryDelay: 50` and a client that answers 503 to the
 after the previous one settled: durable-proof.md's sequential publisher (3.5, Q9) already requires it for item 1;
 for 0.1's adapter it is a queue of pending sends per `qkey`. A sequence number per queue with reordering at the
 receiver is the 0.4 alternative (N6).
+
+**Fixed.** The adapter has a publisher per queue (entity, port, and the conversation on a keyed or `key exchange` port): a message
+waits until the one before it on its queue settled (taken, refused, or given up after its tries), and only then is
+POSTed; a message of an idle queue starts at once, so with no peer URL it still settles inside `output`. The
+reproduction's client now takes `A, B` (A's first try answered 503, B posted after A's retry).
 
 ### L0-F3. The model bounds the peers' openings; the runtime refuses beyond the bound
 
@@ -537,6 +644,12 @@ not taken (over HTTP a 503, which the sender retries; in process an error that r
 (b) The model's bound counts only open entries; that changes the state space and may change verdicts (a human
 review). Recommended: (a).
 
+**Fixed** ((a)). `receiveIn` does not take an opening on a keyed port while the port has `max + 1` conversation
+entries, counted as `α` counts them (`o = 1`, or an original in flight on it): the outcome is `deferred`, with no
+event, and nothing is recorded (not even the message's id); over HTTP it is a 503 with `Retry-After: 1`, not kept
+under its `Idempotency-Key`. The reproduction's third opening is now `deferred []`, and once `#k1`'s Resp settles the
+same opening with the same id is `refused [#k3~Refused]`, as the model's after `env_receive(#k1)`.
+
 ### L0-F4. At most 64 `dedup` records per port (known: docs/limitations.md, "Keys (0.1)")
 
 **What.** `prune` keeps the last 64 records of a port, whatever their conversation. The model keeps every record of a
@@ -553,6 +666,14 @@ int[0..100] = 0 on p[k]?Req { if n < 100 { n = n + 1 } send p[k]!Ok } }`: `Req` 
 message taken, and of its `rd`), which the runtime can tell if it keeps each conversation's last taken id; keep up to
 64 others. In durable mode Q10's horizon and its breach report replace the silent run (durable-proof.md 3.4). C1 until
 then.
+
+**Fixed.** The runtime's state keeps each conversation's last message from its client (`last`, as the model's `env_send`
+keeps it, with its `dedup` number; I2), and `prune` never drops a record of a conversation's `last` or `rd`: it keeps
+those and the last 64 others per port. The reproduction's copy on `#k1` is now `replayed`, `n = 65`, as the model's, and so is the review's second one,
+with two keys (`max 2`: one request on `#a`, then 64 on `#b`, each `Ok` settled at once; `#a`'s copy is replayed,
+`n = 65`), which a larger or per-conversation limit would not fix.
+A record goes once its conversation is gone (closed, nothing in flight) or a newer message of the client replaced it,
+and 64 newer such records are kept; that is when the model drops it too, but for the 64.
 
 ### L0-F5. The memo of a pure external is kept by the component's part of the state only (C2)
 
@@ -572,6 +693,10 @@ true to its first two calls and false after: `Req("#a")` gives `[?Req !Yes]`, th
 queue's last taken message (the fix of L0-F4), `forget` can count its values as present, and the runtime's memo is
 then never smaller than the model's: C2 is no longer needed for L0.
 
+**Fixed** (with L0-F4's `last`). `forget` reads the client's last message in the runtime's state, so the memo keeps
+`ok("#a")` while the client's `Req("#a")` is its last message: the reproduction's second `Req("#a")` gives `[?Req
+!Yes]` from the memo, without asking the adapter again, as the model.
+
 ### L0-F6. A timeline value outside its window: a rejection before the step, reported with a receive event
 
 **What.** `receiveIn` rejects a message whose timeline value is outside its window before the step, with `events:
@@ -586,9 +711,14 @@ events [?Offer]`; `Beat` in `Idle` gives `rejected (protocol) events []`.
 **Fix (proposed).** Report these with `events: []` like every other rejection, or document the difference in
 `Delivery`. No proof depends on it.
 
+**Fixed** (the first). The rejection of a timeline value outside its window has `events: []`. The refusal outside the
+date ranges (T3) still reports its `?` event: it is a violation report (a breach of A3), not a rejection, and its
+event says which message was refused.
+
 ## 8. The bounded check (G7)
 
-`packages/vizlang/test/durable-l0.ts` (`npm run test:durable-l0 --workspace vizlang`; not in `npm test`). For each
+`packages/vizlang/test/durable-l0.ts` (`npm run test:durable-l0 --workspace vizlang`; `npm test` runs it with at
+most 2,000 states per program, with `--late-settle`, and `--findings`). For each
 component of each example and each conformance case, the reference explorer's runs (`traces` of
 test/conformance/harness.ts: the shortest run to each coverage target, over the step function, at most 20,000 states)
 are played on the model and on the runtime, side by side. The runtime sees only what it sees in production: a delivery
@@ -598,24 +728,32 @@ virtual clock and counters, and the firings with the generations it scheduled. A
 component part: variables (instants from the trace's start), monitors, goals, instance key, each port's protocol
 state, the conversations the model keeps with something of the component, their `o`, `mv`, `te`, `rd`, `nk`, the
 messages from the component (the network's copies left out), every `dedup` record the model keeps (renamed by σ), the
-memo where both keep an entry, `now`, the timers (a timer at a date the model's way), the timed monitors, the date
+memo where both keep an entry (the runtime's holds every entry of the model's, lemma M), `now`, the timers (a timer at a date the model's way), the timed monitors, the date
 clocks and the timelines (the budget of moves back with η). A step the model refuses must be refused with the same
 violation and leave `α` as it was; the outcome and the events of every delivery must agree. The renamings are the
 identity there: the runtime's `new` is given the model's values, its instance key is `#1`, its clock and counters
 start where the model's do, and σ is built at each delivery from the runtime's `seen`. One script of external results
-answers both sides, a pure external alike for alike arguments (C2).
+answers both sides, a pure external alike for alike arguments.
 
 **Results** (the code at 92a89fd): 48 programs (16 example components, 32 conformance cases), 29,372 runs, `α`
 compared 78,968 times, no difference; the same with `--viz-run` (the model is `viz run`'s step function, which keeps
-its memo). About 40 seconds on one core. With `--findings` it runs the six reproductions of section 7 instead.
-The check is not vacuous: with `settleIn`'s call of `tidy` removed from the runtime, it fails on
-test/conformance/cases/keyed-max and keyed-per (a closed conversation the model forgets and the runtime keeps).
+its memo). About 40 seconds on one core. The check is not vacuous: with `settleIn`'s call of `tidy` removed from the
+runtime, it fails on test/conformance/cases/keyed-max and keyed-per (a closed conversation the model forgets and the
+runtime keeps).
 
-What it does not cover: the runs are the model's, so the environment in them satisfies E1 to E5 and C1 to C4 by
-construction; the findings are the cases where the real environment does not, and they have their own reproductions.
+**Results with the fixes of section 7**: the same 48 programs, 29,372 runs, 78,968 comparisons, no difference, with
+either step function. `--late-settle` plays every run with the runtime's `settle` of each message the peer takes held
+back until after the runtime's next delivery, firing or tick (the runtime must infer the receipts, section 3; `α` is
+compared once nothing is held back, 69,419 times): no difference. Not vacuous: with `lazyReceipt` settling nothing,
+22 of the 48 programs differ in that mode (`queue_full` where the model takes the step). `--findings` runs the
+reproductions of section 7 as checks of the fixes (three of L0-F1: in process, over HTTP, and settlements out of
+order; two of L0-F4; one of each other finding), each against the model's outcome: all fixed.
+
+What it does not cover: the runs are the model's, so the environment in them satisfies E1 to E5 and C4f by
+construction; the findings were the cases where the real environment did not, and they have their own checks.
 Thirteen programs reach the 20,000-state budget, so their runs are a prefix of the reachable space. The check runs the
-runtime in process; the HTTP adapter is exercised only by the reproductions of L0-F1 and L0-F2 and by the conformance
-suite.
+runtime in process; the HTTP adapter is exercised by the checks of L0-F1 (HTTP), L0-F2 and L0-F3, by
+test/conformance/adapter.ts, and by the conformance suite (`--http`).
 
 ## 9. For the integration into durable-proof.md
 
@@ -628,9 +766,11 @@ These are the places of durable-proof.md that L0's proof changes; the document i
   follows its contract. A peer that does not is then either rejected (a stutter) or taken as one that took what it had
   not (a premature lazy receipt, harmless as in L0-F3).
 - **4.4, `α`.** The queues to the component must be empty in `α` (late send), not "the messages that peers have sent
-  ... that no committed step has taken"; the queues from the component hold what the transport has not settled less
-  `G` (lazy receipt), not "the originals that the peer has not taken". The difference is exactly L0-F1.
-- **4.5, L0.** Replace the statement by Theorem L0 (5.3) with its environment E1 to E5 and conditions C1 to C4, and
+  ... that no committed step has taken"; the queues from the component hold what the transport has not settled and
+  the runtime's lazy receipts have not (section 3), which, by the fix of L0-F1, is what the peer has not taken in
+  every explanation of what the runtime saw. The durable runtime must keep the peer's side (I6) in its state, in the
+  same transaction as the step.
+- **4.5, L0.** Replace the statement by Theorem L0 (5.3) with its environment E1 to E5 and the residue C4f, and
   the projection lemma by lemmas P and T. L1's "`apply` commits `r.state`" is T12. L4 (a) is lemma D and section
   6.5's copy cases.
 - **4.6, case 3.** A peer's first send is `env_send` when the runtime takes the message, not when the peer sends it.
@@ -640,20 +780,23 @@ These are the places of durable-proof.md that L0's proof changes; the document i
   host's error (`runtime.no_adapter`, `runtime.adapter_not_boolean`, `runtime.impure_answer`, a reentrant delivery:
   T10), a thrown step (T9) and a refusal outside the date ranges (T3, a breach) are not model violations; they change
   nothing and are no action of `ρ`.
-- **10.2 and 9.** Add L0-F1 to L0-F6 to 10.2, and to M2's row of section 9 the fixes of L0-F1, L0-F2 and L0-F3 (or C3
-  and C4 named), and C1, C2 named until L0-F4 is fixed.
+- **10.2 and 9.** Add L0-F1 to L0-F6 to 10.2, fixed, and to M2's row of section 9 the fixes and C4f; the durable
+  runtime's publisher (3.5) must keep L0-F2's order per queue, and its inbox L0-F3's deferral.
 
 ## 10. For the reviewer
 
 1. Check lemma P's list of reads against `Semantics.deliver`, `handle`, `fire`, `fireEntry`, `timeout`, `sendPlain`,
    `sendConv`, `brokerReply` and `observe`: nothing of `ev`, `last`, `fb` or a queue to the component other than the
    taken head.
-2. Check I1 to I5 against every writer of `Instance` in `runtime/index.ts`, in particular I3 against `emit` (the
-   `replayed` branch) and `settleIn`.
+2. Check I1 to I6 against every writer of `Instance` in `runtime/index.ts`, in particular I3 against `emit` (the
+   `replayed` branch), `settleIn` and the lazy receipts' cut in `apply`.
 3. Check that with late sends the model's `env_send` before each committed delivery is enabled: E1 for the protocol,
-   I1 for the queue bound, C3 for a new conversation.
+   I1 for the queue bound, T4' for a new conversation.
+3'. Check `lazyReceipt` against section 3: that every receipt it settles is implied by every explanation (in
+   particular the `p` and copy cases that give `j = 0`), and I6 against `settleIn`, `peerTakes` and `unseen`.
 4. Check lemma R's claim that opaque values are read only by `===` and "absent from the state", including the memos,
    the `for each` monitors and the collections' order.
 5. Check lemma D's claim that with empty queues to the component the model keeps at most the records of each
    conversation's `last` and `rd`, and the treatment of a copy of an older message as no action of `ρ`.
-6. Run `tsx test/durable-l0.ts --findings` and check each reproduction against the model's rule it cites.
+6. Run `tsx test/durable-l0.ts --findings` and check each check of a fix against the model's rule it cites, and
+   `--late-settle`.

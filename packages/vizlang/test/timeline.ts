@@ -160,6 +160,8 @@ console.log("[the runtime: the counter adapter and the generated code (12c)]");
   line(reads === 1, `the counter is read once for the step (${reads} reading(s))`);
   const early = rt.receive("f", "cli", "Offer", [h + 39, 20]);
   line(early.outcome === "rejected" && early.reason === "window", `an expiry 39 heights ahead is outside Height[40..2016]: ${early.outcome}, ${early.reason}`);
+  // L0-F6: no event, as every rejection: the message was not taken
+  line(early.events.length === 0 && early.sent.length === 0, `the rejection outside the window reports no event (${JSON.stringify(early.events)})`);
   let thrown: unknown = null;
   try { rt.receive("g", "cli", "Offer", ["1040", 20]); } catch (e) { thrown = e; }
   line(thrown instanceof BadMessage && /whole number of its counter/.test(thrown.message), `a timeline value on the wire is a whole number, a BadMessage (HTTP 400): ${thrown instanceof Error ? `${thrown.constructor.name}: ${thrown.message}` : String(thrown)}`);

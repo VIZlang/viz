@@ -15,11 +15,15 @@
 // `dedup` ids are matched by the delivery that numbered them. An external predicate answers both sides from one
 // script, a pure one alike for alike arguments (the condition C-pure of durable-l0.md).
 //
+// With `--late-settle`, the transport settles each message the peer takes only after the runtime's next step: the
+// peer's answer arrives before the acknowledgement of what it took, and the runtime must infer the receipts the answer
+// implies (L0-F1, the lazy receipt made operational) to agree with the model all the same.
+//
 // With `--findings`, it runs instead the reproductions of the findings of durable-l0.md (section 7), the divergences
 // of the runtime from the model that the runs above cannot show (they come from an environment that only the runtime
-// sees), and says of each whether it is still present. That mode reports; it fails only on an error of its own.
+// sees), each now a check that the runtime does what the model does there; it fails if a finding is present again.
 //
-//   tsx test/durable-l0.ts [--max-states N] [--viz-run] [filter]
+//   tsx test/durable-l0.ts [--max-states N] [--viz-run] [--late-settle] [filter]
 //   tsx test/durable-l0.ts --findings
 import fs from "node:fs";
 import os from "node:os";
@@ -39,6 +43,10 @@ const MAX_STATES = maxAt >= 0 ? Number(argv[maxAt + 1]) : 20_000;
 /** `--viz-run`: the model is `viz run`'s step function (it keeps every memo entry of the pure externals) instead of
  *  the checker's (which forgets an entry once its opaque arguments leave the state) */
 const VIZ_RUN = argv.includes("--viz-run");
+/** `--late-settle`: the transport settles each message the peer takes only after the runtime's next step (L0-F1:
+ *  the peer's answer reaches the runtime before the acknowledgement of what it took); the runtime must infer the
+ *  receipts the answer implies, and agree with the model all the same */
+const LATE = argv.includes("--late-settle");
 const filter = argv.filter((a, k) => !a.startsWith("--") && (maxAt < 0 || k !== maxAt + 1))[0];
 
 /** The runtime's instance, as `Runtime` keeps it (private there: read, never written, by this test). */
@@ -183,6 +191,8 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace, mk: (o
     return null;
   };
   const show = (a: Action) => JSON.stringify(a);
+  // with --late-settle: the messages the peer took that the transport has not settled yet
+  const owed: { port: string; id: string }[] = [];
 
   let s = (sem.initial(sem.opts.per ? { key: "#1" } : {}) as { state: State }).state;
   for (let k = 0; k < tr.steps.length; k++) {
@@ -211,12 +221,12 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace, mk: (o
         case "redeliver": q(toComp, sl).push({ ...delivered.get(sl)!, d: 1 }); break;
         case "lose": {
           const [f] = (act.queue === "to_component" ? q(toComp, sl) : q(fromComp, sl)).splice(act.index, 1);
-          if (act.queue === "from_component" && !f.env) rt.settle(entity, act.port, f.id);
+          if (act.queue === "from_component" && !f.env) rt.settle(entity, act.port, f.id, "lost");
           break;
         }
         case "env_receive": {
           const [f] = q(fromComp, sl).splice(act.index ?? 0, 1);
-          if (!f.env) rt.settle(entity, act.port, f.id);
+          if (!f.env) { if (LATE) owed.push({ port: act.port, id: f.id }); else rt.settle(entity, act.port, f.id); }
           break;
         }
         case "deliver": {
@@ -257,6 +267,11 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace, mk: (o
       }
     } catch (e) { return `${where}: the runtime threw ${(e as Error).message}`; }
     if (act.type === "deliver" || act.type === "timer" || act.type === "timeout") read = linesRead = true;
+    // with --late-settle, the acknowledgements arrive after the runtime's step (one the runtime settled already, as a
+    // lazy receipt, changes nothing)
+    if (LATE && (act.type === "deliver" || act.type === "timer" || act.type === "timeout" || act.type === "advance")) {
+      try { for (const o of owed.splice(0)) rt.settle(entity, o.port, o.id); } catch (e) { return `${where}: the runtime threw ${(e as Error).message}`; }
+    }
     if (given.length || fresh.length) return `${where}: the runtime took fewer external results or new values than the model`;
     if (got && "outcome" in got) {
       take();
@@ -285,7 +300,7 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace, mk: (o
     if (r.k === "violation") return null; // a refusal of an environment's action ends the run in the model as well
     s = r.state;
     // alpha is compared after every action the runtime sees; a move of a timeline is read at the next step
-    if (act.type !== "move" && act.type !== "begin" && act.type !== "tick" && act.type !== "env_send" && act.type !== "dup" && act.type !== "resend" && act.type !== "redeliver" && !(act.type === "lose" && act.queue === "to_component")) {
+    if (!owed.length && act.type !== "move" && act.type !== "begin" && act.type !== "tick" && act.type !== "env_send" && act.type !== "dup" && act.type !== "resend" && act.type !== "redeliver" && !(act.type === "lose" && act.queue === "to_component")) {
       const d = alphaDiff(s);
       if (d) return `${where}: ${d}`;
     }
@@ -321,10 +336,19 @@ function modelOf(pair: Pair) {
 }
 const evText = (es: { dir: string; msg: string; key?: Value }[]) => es.map((e) => `${e.key ?? ""}${e.dir}${e.msg}`).join(" ");
 
-/** The reproductions of durable-l0.md, section 7. Each returns what it saw and whether the finding is present. */
-async function findings(tmp: string): Promise<{ id: string; present: boolean; saw: string }[]> {
-  const out: { id: string; present: boolean; saw: string }[] = [];
-  // L0-F1: settlement lag. The broker takes the worker's Nack and redelivers before the runtime settles the Nack.
+/** The reproductions of durable-l0.md, section 7, each now a check of its fix: each returns what it saw and whether
+ *  the runtime does what the model does (`fixed`); a fix that regresses makes `--findings` fail. */
+async function findings(tmp: string): Promise<{ id: string; fixed: boolean; saw: string }[]> {
+  const out: { id: string; fixed: boolean; saw: string }[] = [];
+  const { serveHttp } = await import("../src/runtime/http.js");
+  const http = await import("node:http");
+  const listen = async (srv: import("node:http").Server) => { await new Promise<void>((ok) => srv.listen(0, "127.0.0.1", ok)); return `http://127.0.0.1:${(srv.address() as { port: number }).port}`; };
+  const post = async (url: string, headers: Record<string, string>, body = "{}") => {
+    const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json", ...headers }, body });
+    return { status: res.status, retry: res.headers.get("retry-after"), body: await res.json() as { outcome?: string; violation?: { kind: string } } };
+  };
+  // L0-F1: settlement lag. The broker takes the worker's Nack and redelivers before the runtime settles the Nack: the
+  // redelivery implies the broker took the Nack, which the runtime settles first (a lazy receipt), as the model does.
   {
     const ex = path.join(ROOT, "examples", "queue-worker");
     const pair = load(fs.readFileSync(path.join(ex, "service.viz"), "utf8"), fs.readFileSync(path.join(ex, "component.viz"), "utf8"));
@@ -339,10 +363,70 @@ async function findings(tmp: string): Promise<{ id: string; present: boolean; sa
     m.st({ type: "env_receive", port: "jobs", key: "#k1" });
     m.st({ type: "redeliver", port: "jobs", key: "#k1" });
     const r = m.st({ type: "deliver", port: "jobs", key: "#k1" }, [false]);
-    out.push({ id: "L0-F1", present: d2.outcome === "violation" && d2.violation?.kind === "queue_full" && r.outcome === "received",
-      saw: `runtime: ${d1.outcome} [${evText(d1.events)}], then the redelivery before the Nack settles: ${d2.outcome} ${d2.violation?.kind ?? ""}; model: redeliver with the Nack in flight ${early ? "enabled" : "not enabled"}, after env_receive ${r.outcome} [${evText(r.events)}]` });
+    const inFlight = rt.snapshot("e").in_flight["jobs[#k1]"]?.length;
+    out.push({ id: "L0-F1", fixed: !early && d2.outcome === r.outcome && evText(d2.events) === evText(r.events) && inFlight === 1,
+      saw: `runtime: ${d1.outcome} [${evText(d1.events)}], then the redelivery before the Nack settles: ${d2.outcome} [${evText(d2.events)}] ${d2.violation?.kind ?? ""}, ${inFlight} in flight; model: redeliver with the Nack in flight ${early ? "enabled" : "not enabled"}, after env_receive ${r.outcome} [${evText(r.events)}]` });
+    // the same over HTTP: a broker that, on the POST of the Nack, first POSTs the redelivery, then answers the Nack
+    let url = "";
+    const redelivery: { status: number; outcome?: string }[] = [];
+    let first = true;
+    const broker = http.createServer((req, res) => {
+      req.resume();
+      req.on("end", async () => {
+        if (first && req.url!.endsWith("/Nack")) {
+          first = false;
+          const r2 = await post(`${url}/v0/e/jobs/Job`, { "message-id": "j1", "conversation-key": "#k1" }, JSON.stringify({ b: "#b" }));
+          redelivery.push({ status: r2.status, outcome: r2.body.outcome });
+        }
+        res.writeHead(200).end("{}");
+      });
+    });
+    const h = await serveHttp(g, { externals: { run: () => false } }, { peers: { jobs: await listen(broker) } });
+    url = h.url;
+    let r1;
+    try {
+      r1 = await post(`${h.url}/v0/e/jobs/Job`, { "message-id": "j1", "conversation-key": "#k1" }, JSON.stringify({ b: "#b" }));
+      for (let k = 0; k < 100 && !redelivery.length; k++) await new Promise((ok) => setTimeout(ok, 20));
+      await h.idle();
+    } finally { await h.close(); broker.close(); }
+    out.push({ id: "L0-F1 (HTTP)", fixed: r1.status === 200 && redelivery.length === 1 && redelivery[0].status === 200 && redelivery[0].outcome === "received",
+      saw: `the Job: ${r1.status} ${r1.body.outcome}; the broker's redelivery, POSTed before it answers the Nack: ${redelivery.map((x) => `${x.status} ${x.outcome}`).join(", ") || "none"}` });
   }
-  // L0-F2: the HTTP adapter's sends of one queue are concurrent and retried apart: the peer takes them out of order.
+  // L0-F1, out of order: the peer takes A then B, in order, but B's settlement is processed before A's. On a queue
+  // the network keeps in order, B taken settles A first, as the model's env_receive takes the head: the next Go is the
+  // model's step.
+  {
+    const pair = load(`
+contract Api {
+  message Go
+  message A
+  message B
+  queue 2
+  protocol { initial I  I ? Go -> W1  W1 ! A -> W2  W2 ! B -> I }
+}
+service S { provides api: Api }
+`, "component X for S { on api?Go { send api!A  send api!B } }");
+    const g = await loadGenerated(pair, tmp, "f1b");
+    const sent: Outbound[] = [];
+    const rt = new Runtime(g, { output: (o) => { sent.push(o); } });
+    rt.receive("e", "api", "Go", [], { id: "g1" });
+    const [a, b] = sent.splice(0);
+    rt.settle("e", "api", b.id);
+    const held = instOf(rt, "e")!.inflight.get("0|")?.length ?? 0;
+    rt.settle("e", "api", a.id);
+    const d = rt.receive("e", "api", "Go", [], { id: "g2" });
+    const m = modelOf(pair);
+    m.st({ type: "env_send", port: "api", msg: "Go", values: [] });
+    m.st({ type: "deliver", port: "api" });
+    const bFirst = m.enabled({ type: "env_receive", port: "api", index: 1 });
+    m.st({ type: "env_receive", port: "api" });
+    m.st({ type: "env_receive", port: "api" });
+    m.st({ type: "env_send", port: "api", msg: "Go", values: [] });
+    const r = m.st({ type: "deliver", port: "api" });
+    out.push({ id: "L0-F1 (out of order)", fixed: held === 0 && !bFirst && d.outcome === r.outcome && evText(d.events) === evText(r.events),
+      saw: `B settled before A: the runtime holds ${held} message(s), A's late settlement changes nothing, then Go: ${d.outcome} [${evText(d.events)}] ${d.violation?.kind ?? ""}; model: B taken before A ${bFirst ? "enabled" : "not enabled"}, A then B taken, then Go: ${r.outcome} [${evText(r.events)}]` });
+  }
+  // L0-F2: the HTTP adapter sends the messages of one queue one at a time: a retry of A does not let B overtake it.
   {
     const pair = load(`
 contract Api {
@@ -355,8 +439,6 @@ contract Api {
 service S { provides api: Api }
 `, "component X for S { on api?Go { send api!A  send api!B } }");
     const g = await loadGenerated(pair, tmp, "f2");
-    const { serveHttp } = await import("../src/runtime/http.js");
-    const http = await import("node:http");
     const took: string[] = [];
     let failedA = false;
     const client = http.createServer((req, res) => {
@@ -367,21 +449,21 @@ service S { provides api: Api }
         res.writeHead(200).end("{}");
       });
     });
-    await new Promise<void>((ok) => client.listen(0, "127.0.0.1", ok));
-    const h = await serveHttp(g, {}, { peers: { api: `http://127.0.0.1:${(client.address() as { port: number }).port}` }, retryDelay: 50 });
+    const h = await serveHttp(g, {}, { peers: { api: await listen(client) }, retryDelay: 50 });
     try {
-      await fetch(`${h.url}/v0/e/api/Go`, { method: "POST", headers: { "content-type": "application/json", "message-id": "g1", "idempotency-key": "g1" }, body: "{}" });
+      await post(`${h.url}/v0/e/api/Go`, { "message-id": "g1", "idempotency-key": "g1" });
       await h.idle();
     } finally { await h.close(); client.close(); }
     const m = modelOf(pair);
     m.st({ type: "env_send", port: "api", msg: "Go", values: [] });
     m.st({ type: "deliver", port: "api" });
     const bFirst = m.enabled({ type: "env_receive", port: "api", index: 1 });
-    out.push({ id: "L0-F2", present: took.join(",") === "B,A" && !bFirst, saw: `the client took ${took.join(", ")} (the first try of A answered 503); model: B before A ${bFirst ? "enabled" : "not enabled"}` });
+    out.push({ id: "L0-F2", fixed: took.join(",") === "A,B" && failedA && !bFirst, saw: `the client took ${took.join(", ")} (the first try of A answered 503); model: B before A ${bFirst ? "enabled" : "not enabled"}` });
   }
-  // L0-F3: an opening while max + 1 conversation entries exist (one closed, its reply in flight) is refused, visibly.
+  // L0-F3: an opening while max + 1 conversation entries exist (one closed, its reply in flight) is not taken, and
+  // nothing is recorded: once the reply settles, the same opening (same id) is what the model makes of it.
   {
-    const pair = load(`
+    const svc = `
 type K = opaque
 contract C {
   key k: K
@@ -391,19 +473,27 @@ contract C {
   protocol { initial I  I ? Req -> W  W ! Resp -> D }
 }
 service S { provides p: C max 1 }
-`, "component X for S { on p[k]?Req(now) { if now { send p[k]!Resp } } }");
+`;
+    const pair = load(svc, "component X for S { on p[k]?Req(now) { if now { send p[k]!Resp } } }");
     const g = await loadGenerated(pair, tmp, "f3");
-    const rt = new Runtime(g, { output: () => {} });
+    const sent: Outbound[] = [];
+    const rt = new Runtime(g, { output: (o) => { sent.push(o); } });
     const ds = [rt.receive("e", "p", "Req", [true], { key: "#k1", id: "a" }), rt.receive("e", "p", "Req", [false], { key: "#k2", id: "b" }), rt.receive("e", "p", "Req", [true], { key: "#k3", id: "c" })];
+    for (const o of sent.splice(0)) rt.settle("e", o.port, o.id);
+    const again = rt.receive("e", "p", "Req", [true], { key: "#k3", id: "c" });
     const m = modelOf(pair);
     m.st({ type: "env_send", port: "p", key: "#k1", msg: "Req", values: [true] });
     m.st({ type: "deliver", port: "p", key: "#k1" });
     m.st({ type: "env_send", port: "p", key: "#k2", msg: "Req", values: [false] });
     m.st({ type: "deliver", port: "p", key: "#k2" });
     const open = m.enabled({ type: "env_send", port: "p", key: "#k3", msg: "Req", values: [true] });
-    out.push({ id: "L0-F3", present: ds[2].outcome === "refused" && !open, saw: `runtime: ${ds.map((d) => `${d.outcome} [${evText(d.events)}]`).join(" | ")}; model with #k1's Resp in flight: the opening of #k3 ${open ? "enabled" : "not enabled"}` });
+    m.st({ type: "env_receive", port: "p", key: "#k1" });
+    m.st({ type: "env_send", port: "p", key: "#k3", msg: "Req", values: [true] });
+    const r = m.st({ type: "deliver", port: "p", key: "#k3" });
+    out.push({ id: "L0-F3", fixed: ds[2].outcome === "deferred" && ds[2].events.length === 0 && !open && again.outcome === r.outcome && evText(again.events) === evText(r.events),
+      saw: `runtime: ${ds.map((d) => `${d.outcome} [${evText(d.events)}]`).join(" | ")}, then after #k1's Resp settles, the same opening: ${again.outcome} [${evText(again.events)}]; model with #k1's Resp in flight: the opening of #k3 ${open ? "enabled" : "not enabled"}, after env_receive ${r.outcome} [${evText(r.events)}]` });
   }
-  // L0-F4: more than 64 live dedup records on one port: a copy of a client's last message runs its handler again.
+  // L0-F4: more than 64 live dedup records on one port: a copy of a client's last message is still replayed.
   {
     const pair = load(`
 type K = opaque
@@ -430,9 +520,45 @@ service S { provides p: C max 70 dedup  faults { dup 1 on p } }
     const d = rt.receive("e", "p", "Req", [], { key: "#k1", id: "r1" });
     m.st({ type: "resend", port: "p", key: "#k1" });
     const r = m.st({ type: "deliver", port: "p", key: "#k1" });
-    out.push({ id: "L0-F4", present: d.outcome === "received" && r.outcome === "replayed", saw: `65 conversations, then the client's copy on #k1: runtime ${d.outcome} [${evText(d.events)}] n = ${rt.snapshot("e").variables.n}; model ${r.outcome} [${evText(r.events)}] n = ${m.s.v.n}` });
+    const n = rt.snapshot("e").variables.n;
+    out.push({ id: "L0-F4", fixed: d.outcome === "replayed" && r.outcome === "replayed" && n === m.s.v.n, saw: `65 conversations, then the client's copy on #k1: runtime ${d.outcome} [${evText(d.events)}] n = ${n}; model ${r.outcome} [${evText(r.events)}] n = ${m.s.v.n}` });
   }
-  // L0-F5: the memo of a pure external is kept by the component's part of the state only.
+  // L0-F4, two keys: one request on #a, then 64 on #b. The model keeps #a's record (its client's last message) and
+  // #b's; the runtime keeps every record the model keeps, so #a's copy is replayed.
+  {
+    const pair = load(`
+type K = opaque
+contract C {
+  key k: K
+  message Req
+  message Ok
+  queue 1
+  protocol { initial I  I ? Req -> W  W ! Ok -> I }
+}
+service S { provides p: C max 2 dedup  faults { dup 1 on p } }
+`, "component X for S { var n: int[0..100] = 0  on p[k]?Req { if n < 100 { n = n + 1 }  send p[k]!Ok } }");
+    const g = await loadGenerated(pair, tmp, "f4b");
+    const sent: Outbound[] = [];
+    const rt = new Runtime(g, { output: (o) => { sent.push(o); } });
+    const m = modelOf(pair);
+    const one = (key: string, id: string) => {
+      rt.receive("e", "p", "Req", [], { key, id });
+      for (const o of sent.splice(0)) rt.settle("e", o.port, o.id);
+      m.st({ type: "env_send", port: "p", key, msg: "Req", values: [] });
+      m.st({ type: "deliver", port: "p", key });
+      m.st({ type: "env_receive", port: "p", key });
+    };
+    one("#a", "a1");
+    for (let k = 1; k <= 64; k++) one("#b", `b${k}`);
+    const kept = m.s.dd?.length ?? 0;
+    const d = rt.receive("e", "p", "Req", [], { key: "#a", id: "a1" });
+    const n = rt.snapshot("e").variables.n;
+    m.st({ type: "resend", port: "p", key: "#a" });
+    const r = m.st({ type: "deliver", port: "p", key: "#a" });
+    out.push({ id: "L0-F4 (two keys)", fixed: d.outcome === "replayed" && r.outcome === "replayed" && n === m.s.v.n,
+      saw: `the model keeps ${kept} record(s); #a's copy: runtime ${d.outcome} [${evText(d.events)}] n = ${n}; model ${r.outcome} [${evText(r.events)}] n = ${m.s.v.n}` });
+  }
+  // L0-F5: the memo of a pure external is kept while the client's last message holds its value, as in the model.
   {
     const pair = load(`
 type V = opaque
@@ -452,7 +578,7 @@ service S { provides p: C  external pure ok(v: V): bool }
     const rt = new Runtime(g, { output: (o) => { sent.push(o); }, externals: { ok: () => ++calls <= 2 }, checkPure: true });
     const d1 = rt.receive("e", "p", "Req", ["#a"], { id: "x1" });
     for (const o of sent.splice(0)) rt.settle("e", o.port, o.id);
-    const memo = instOf(rt, "e")!.state.px;
+    const memo = JSON.stringify(instOf(rt, "e")!.state.px);
     const d2 = rt.receive("e", "p", "Req", ["#a"], { id: "x2" });
     const m = modelOf(pair);
     m.st({ type: "env_send", port: "p", msg: "Req", values: ["#a"] });
@@ -461,10 +587,10 @@ service S { provides p: C  external pure ok(v: V): bool }
     const kept = JSON.stringify(m.s.px);
     m.st({ type: "env_send", port: "p", msg: "Req", values: ["#a"] });
     const r = m.st({ type: "deliver", port: "p" }, [false]);
-    out.push({ id: "L0-F5", present: !memo?.length && evText(d2.events).includes("No") && evText(r.events).includes("Yes"),
-      saw: `runtime: [${evText(d1.events)}] then [${evText(d2.events)}], its memo between the steps ${JSON.stringify(memo)}; model: memo ${kept}, then [${evText(r.events)}]` });
+    out.push({ id: "L0-F5", fixed: memo === kept && evText(d2.events) === evText(r.events) && calls === 2,
+      saw: `runtime: [${evText(d1.events)}] then [${evText(d2.events)}], its memo between the steps ${memo}, the adapter called ${calls} times; model: memo ${kept}, then [${evText(r.events)}]` });
   }
-  // L0-F6: a timeline value outside its window is rejected before the step, with a receive event in the delivery.
+  // L0-F6: a timeline value outside its window is rejected with no event, as every rejection.
   {
     const dir = path.join(ROOT, "test", "conformance", "cases", "timeline");
     const pair = load(fs.readFileSync(path.join(dir, "service.viz"), "utf8"), fs.readFileSync(path.join(dir, "component.viz"), "utf8"));
@@ -472,7 +598,7 @@ service S { provides p: C  external pure ok(v: V): bool }
     const rt = new Runtime(g, { output: () => {}, counters: { Height: () => 100 } });
     const w = rt.receive("e", "cli", "Offer", [200, 1], { id: "o1" });
     const p = rt.receive("e", "cli", "Beat", [], { id: "b1" });
-    out.push({ id: "L0-F6", present: w.outcome === "rejected" && w.events.length > 0 && p.events.length === 0,
+    out.push({ id: "L0-F6", fixed: w.outcome === "rejected" && w.reason === "window" && w.events.length === 0 && p.events.length === 0,
       saw: `outside the window: ${w.outcome} (${w.reason}) events [${evText(w.events)}]; outside the protocol: ${p.outcome} (${p.reason}) events [${evText(p.events)}]` });
   }
   return out;
@@ -480,12 +606,14 @@ service S { provides p: C  external pure ok(v: V): bool }
 
 if (argv.includes("--findings")) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-durable-l0-"));
+  let bad = 0;
   try {
-    for (const f of await findings(tmp)) console.log(`  ${f.present ? "present" : "absent "} ${f.id}: ${f.saw}`);
+    for (const f of await findings(tmp)) { if (!f.fixed) bad++; console.log(`  ${f.fixed ? "fixed  " : "PRESENT"} ${f.id}: ${f.saw}`); }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
-  process.exit(0);
+  console.log(bad ? `\n${bad} finding(s) present again` : "\nevery finding is fixed: the runtime does what the model does");
+  process.exit(bad ? 1 : 0);
 }
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-durable-l0-"));
@@ -507,7 +635,7 @@ try {
     let n = 0;
     for (const tr of t.traces) {
       const d = await play(pair, sem, made, tr, (o) => new Runtime(generated, o), `l0-${++n}`, stats);
-      if (d) { bad++; first ||= `"${tr.target}": ${d}`; }
+      if (d) { bad++; first ||= `"${tr.target}": ${d}`; if (process.env.L0_DEBUG) console.log(d, JSON.stringify(tr.steps.map((x) => x.act))); }
     }
     runs += t.traces.length;
     compared += stats.compared;
