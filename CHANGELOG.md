@@ -10,6 +10,10 @@ breaking changes.
 
 ### Added
 
+- **The proof document for the durable runtime (item 1 of 0.2: PO1 and PO2; a draft for review).**
+  docs/design/durable-proof.md states the store interface, the runtime's algorithm with its crash points, the
+  reduction theorem and the manifest chain's detection theorem, VIZ's own log-structured storage engine, how fault
+  injection and trace checking attach to it, the open problems it found, and the decisions left to the owner.
 - **The proof that `viz gen` always writes a module its validator accepts (PO17, milestone M6, V16; a draft for
   review).** docs/design/po17-o7.md proves, case by case over the generator, that every well-typed program's module is
   an image under the rules R1 to R68 with their side conditions met. The generator's bounds agree with the
