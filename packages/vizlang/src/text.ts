@@ -81,6 +81,10 @@ export function renderText(r: Obj): string {
     case "generated":
       out.push(`generated${typeof r.file === "string" ? ` ${str(r.file)}` : ""}`);
       break;
+    case "refused":
+      out.push(`refused${coded(r)}: ${str(r.message)}`);
+      for (const f of list(r.findings)) { const o = f as Obj; out.push(`  ${str(o.rule)}${o.handler !== null ? ` in ${str(o.handler)}` : ""}${o.line !== null ? ` at line ${str(o.line)}` : ""}: ${str(o.message)}`); }
+      break;
     case "usage_error":
     case "file_error":
       out.push(`${str(r.result).replace("_", " ")}${coded(r)}: ${str(r.message)}`);

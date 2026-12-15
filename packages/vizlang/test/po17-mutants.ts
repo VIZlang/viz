@@ -1,0 +1,123 @@
+// PO17 (po17-proof.md, G2 and V15): mutations of the generator, each a small change to a copy of src/gen/ts.ts that
+// makes it write code the interpreter does not compute. The validator must reject each one on the gate's programs.
+// Used by test/po17-validate.ts (every mutation rejected), test/codes-coverage.ts and the refusal of `viz gen`
+// (a mutant written in place of the generator, in a copy of the sources: writeMutantSources).
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const pkgDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+export const GENERATOR = path.join(pkgDir, "src", "gen", "ts.ts");
+
+/** A mutation: its name, what it re-introduces, the text of the generator replaced, and its replacement. */
+export interface Mutation { name: string; what: string; from: string; to: string }
+const m = (name: string, what: string, from: string, to: string): Mutation => ({ name, what, from, to });
+
+export const MUTATIONS: Mutation[] = [
+  // the 22 of the feasibility prototype (po17-proof.md 3.4), on the generator after M2
+  m("enum-tostring", "#43 (3): a name resolved as a variable by `in` (an enum value `toString` read as a variable)",
+    "if (varType.has(e.name)) return `v[${q(e.name)}]`;", "if (e.name in Object.fromEntries(varType)) return `v[${q(e.name)}]`;"),
+  m("ordered-none", "#43 (1): an ordered variable's assignment checked as a send (none refused)",
+    "body.push(`${ind}v[${q(s.name)}] = checkAssign(", "body.push(`${ind}v[${q(s.name)}] = ${varType.get(s.name)!.k === \"ordered\" ? \"checkSend\" : \"checkAssign\"}("),
+  m("big-arg", "#43 (2): an external's argument passed as a float (Number)",
+    ": expr(a))).join(\", \")}])`;", ": `Number(${expr(a)})`)).join(\", \")}])`;"),
+  m("safe-always", "F4: plain numbers beyond the safe integers",
+    "const safe = (e: Expr) => { const t = bounds(e); return !!t && t[0] >= -MAXB && t[1] <= MAXB; };", "const safe = (_e: Expr) => true;"),
+  m("bounds-mul", "F4: the bounds of a product from the ends only",
+    "if (e.op === \"*\") { const p = [a[0] * b[0], a[0] * b[1], a[1] * b[0], a[1] * b[1]]; return [bmin(...p), bmax(...p)]; }", "if (e.op === \"*\") { return [a[0] * b[0], a[1] * b[1]]; }"),
+  m("bounds-sum", "F4: the bounds of a sum aggregate without the capacity",
+    "return t && [n * bmin(t[0], BigInt(0)), n * bmax(t[1], BigInt(0))];", "return t && [bmin(t[0], BigInt(0)), bmax(t[1], BigInt(0))];"),
+  m("send-key-order", "the key of a keyed send evaluated after the arguments",
+    "body.push(`${ind}  const k = checkSend(${typeRef(contract.key!.type)}, ${expr(s.key)}, ${q(`the key of ${s.port}!${s.msg}`)}, ${where});`);\n            body.push(`${ind}  x.send(${q(s.port)}, ${q(s.msg)}, [${args.join(\", \")}], k);`);",
+    "body.push(`${ind}  const as = [${args.join(\", \")}];`);\n            body.push(`${ind}  const k = checkSend(${typeRef(contract.key!.type)}, ${expr(s.key)}, ${q(`the key of ${s.port}!${s.msg}`)}, ${where});`);\n            body.push(`${ind}  x.send(${q(s.port)}, ${q(s.msg)}, as, k);`);"),
+  m("for-live", "a `for` over the live collection instead of the keys present at its start",
+    "body.push(`${ind}for (const ${x} of collKeys(v[${q(s.coll)}] as any, ${coll(s.coll).k === \"map\"})) {`);", "body.push(`${ind}for (const ${x} of (v[${q(s.coll)}] as any).keys()) {`);"),
+  m("istime-field", "an instant field of a map not seen as an instant",
+    "if (e.k === \"field\") return (coll(e.map) as Extract<RType, { k: \"map\" }>).fields.find((f) => f.name === e.field)?.type.k === \"time\";\n", ""),
+  m("loose-neq", "`!=` written as JavaScript's loose `!=`", "case \"!=\": return `((${l}) !== (${r}))`;", "case \"!=\": return `((${l}) != (${r}))`;"),
+  m("round-mode", "round_div's mode dropped (always trunc)", "`, ${q(e.mode!)}, ${q(`line ${e.loc.line}`)})`)", "`, \"trunc\", ${q(`line ${e.loc.line}`)})`)"),
+  m("where-off-by-one", "the line of an assignment's error off by one", "${q(`'${s.name}'`)}, ${where});`);", "${q(`'${s.name}'`)}, ${q(`line ${s.loc.line + 1}`)});`);"),
+  m("put-timers", "a replaced entry keeps its timers armed (the disarm dropped)",
+    "...(t.timers ?? []).map((x) => `${q(x)}: null`)];\n          body.push(`${ind}  mapPut(", "];\n          body.push(`${ind}  mapPut("),
+  m("and-or", "`and` written as `||`", "case \"and\": return `(((${l}) as boolean) && ((${r}) as boolean))`;", "case \"and\": return `(((${l}) as boolean) || ((${r}) as boolean))`;"),
+  m("else-swap", "if/else branches swapped",
+    "stmts(s.then, ind + \"  \");\n          if (s.else.length) {\n            body.push(`${ind}} else {`);\n            stmts(s.else, ind + \"  \");",
+    "stmts(s.else, ind + \"  \");\n          if (s.then.length) {\n            body.push(`${ind}} else {`);\n            stmts(s.then, ind + \"  \");"),
+  m("date-plain-add", "a date operation written with plain numbers",
+    "return `dateBin(${q(e.op)}, ${l}, ${r}, ${e.unit ?? 0}, ${q(`line ${e.loc.line}`)})`;", "return `((${l}) ${e.op} (${r}))`;"),
+  m("lt-le", "`<` written as `<=`", "return `(((${l}) as number) ${e.op} ((${r}) as number))`;\n          }", "return `(((${l}) as number) ${e.op === \"<\" ? \"<=\" : e.op} ((${r}) as number))`;\n          }"),
+  m("init-int", "an integer variable's initial value off by one",
+    "w(`  init: () => (${js(Object.fromEntries(component.vars.map((v) => [v.name, v.init])))})", "w(`  init: () => (${js(Object.fromEntries(component.vars.map((v) => [v.name, typeof v.init === \"number\" ? v.init + 1 : v.init])))})"),
+  m("key-type", "a map key checked against the type of the first variable",
+    "const keyExpr = (name: string, e: Expr, where: string) => `checkKey(${typeRef(coll(name).key)}", "const keyExpr = (name: string, e: Expr, where: string) => `checkKey(${typeRef(component.vars[0].type)}"),
+  m("ord-plain", "two ordered values compared as strings",
+    "if (e.ord) { intHelpers.add(\"ordLess\"); return `ordLess(${l}, ${q(e.op)}, ${r}, ${q(`line ${e.loc.line}`)})`; }", ""),
+  m("entry-cancel-absent", "cancelling the timer of an absent entry refused (entryOf for entryIf)",
+    "body.push(`${ind}  const e = entryIf(v[${q(s.timer)}] as any, k);`);", "body.push(`${ind}  const e = entryOf(v[${q(s.timer)}] as any, k, ${q(s.timer)}, ${where});`);"),
+  m("sum-where-dropped", "the `where` of a sum aggregate dropped", "${e.where ? `if (!(${expr(e.where)})) continue; ` : \"\"}", ""),
+  // the fixes of M2 reverted (po17-proof.md section 2, A to F), and F1's guard (po17-lemmas.md section 9)
+  m("m2-a-arg", "A: an external's argument that may be beyond 2^53 not refused as it is evaluated (x.arg dropped)",
+    "(mayBeBig(a, ps?.[i]) ? `x.arg(${q(e.name)}, ${expr(a)})` : expr(a))", "expr(a)"),
+  m("m2-b-calendar", "B: the calendar's date refused before its second argument is evaluated",
+    "return `calendar(${q(e.name)}, ${args[0]}, ", "return `calendar(${q(e.name)}, dateArg(${args[0]}, ${q(e.name)}, ${q(`line ${e.loc.line}`)}), "),
+  m("m2-c-date", "C: a date operand refused before the other is evaluated (iadd of dateArg)",
+    "return `dateBin(${q(e.op)}, ${l}, ${r}, ${e.unit ?? 0}, ${q(`line ${e.loc.line}`)})`;", "return `iadd(dateArg(${l}, ${q(e.op)}, ${q(`line ${e.loc.line}`)}), ${r})`;"),
+  m("m2-d-negation", "D: negation as plain `-x` (gives -0)", "`(0 - ((${expr(e.e)}) as number))`", "`(-((${expr(e.e)}) as number))`"),
+  m("m2-d-product", "D: a product that can be -0 written plain", "!(e.op === \"*\" && negZero(e))", "true"),
+  m("m2-e-start", "E: `start T at t` refused without the line", "body.push(`${ind}x.start(${q(s.timer)}, ${at}, ${where});`);", "body.push(`${ind}x.start(${q(s.timer)}, ${at}, \"\");`);"),
+  m("m2-e2-arm", "E2: the timer of an entry refused without the line",
+    "the instant is none`)}, ${where});`);", "the instant is none`)}, \"\");`);"),
+  m("m2-f-line", "F: a none timeline value refused without the line",
+    "${q(e.op)}, ${lref(e.r)}, ${q(`line ${e.loc.line}`)})`;", "${q(e.op)}, ${lref(e.r)}, \"\")`;"),
+  m("m2-k-ref", "K: a none instant refused as soon as it is read (x.ref with a message)", "return `x.ref(${expr(e)})`;\n    };\n    /** PO17", "return `x.ref(${expr(e)}, \"none\")`;\n    };\n    /** PO17"),
+  m("f1-guard", "F1: the plain form chosen from the node's bounds only (SC-F1)", "if (safe(e) && safe(e.l) && safe(e.r) && !(e.op === \"*\" && negZero(e)))", "if (safe(e) && !(e.op === \"*\" && negZero(e)))"),
+  // one per rule more, on templates the list above does not change
+  m("r3-none", "R3: none written as undefined", "case \"none\": return \"null\";", "case \"none\": return \"undefined\";"),
+  m("r6-param", "R6: a parameter read one place off", "return `a[${params.get(e.name)}]`;", "return `a[${params.get(e.name)! + 1}]`;"),
+  m("r7-fresh", "R7: `new` of the wrong type", "case \"new\": return `x.fresh(${q(e.type!)})`;", "case \"new\": return `x.fresh(${q(e.type! + \"X\")})`;"),
+  m("r12-div", "R12: `/` as `%`", "case \"/\": return `${helper(\"idiv\", l, r)}`", "case \"/\": return `${helper(\"imod\", l, r)}`"),
+  m("r15-min", "R15: min as max", "{ min: \"imin\", max: \"imax\", abs: \"iabs\" }", "{ min: \"imax\", max: \"imax\", abs: \"iabs\" }"),
+  m("r21-not", "R21: `not` dropped", "case \"un\": return e.op === \"not\" ? `(!(${expr(e.e)}))`", "case \"un\": return e.op === \"not\" ? `(${expr(e.e)})`"),
+  m("r26-in-kind", "R26: a map tested as a set", "${keyExpr(e.coll, e.e, `line ${e.loc.line}`)}, ${coll(e.coll).k === \"map\"})`;", "${keyExpr(e.coll, e.e, `line ${e.loc.line}`)}, false)`;"),
+  m("r28-any-all", "R28: exists and all swapped", "return ${e.op === \"exists\" ? \"any\" : e.op === \"all\" ? \"every\" : \"n\"};", "return ${e.op === \"exists\" ? \"every\" : e.op === \"all\" ? \"any\" : \"n\"};"),
+  m("r39-op", "R39: two instants compared with the operator reversed", "return `x.test(${ref(e.l)}, ${q(e.op)}, ${ref(e.r)})`;", "return `x.test(${ref(e.r)}, ${q(e.op)}, ${ref(e.l)})`;"),
+  m("r45-shift-sign", "R45: an offset subtracted added", "if (e.k === \"bin\") return `x.shift(${ref(e.l)}, ${e.op === \"-\" ? \"0 - \" : \"\"}", "if (e.k === \"bin\") return `x.shift(${ref(e.l)}, ${e.op === \"+\" ? \"0 - \" : \"\"}"),
+  m("r48-line-store", "R48: now(H) stored as the reference itself", "`x.lineStore(${q(t.name)}, ${lref(s.e)})`", "lref(s.e)"),
+  m("r49-send-arg", "R49: a send's arguments reversed", "x.send(${q(s.port)}, ${q(s.msg)}, [${args.join(\", \")}]);`);", "x.send(${q(s.port)}, ${q(s.msg)}, [${args.reverse().join(\", \")}]);`);"),
+  m("r53-remove", "R53: remove of a map as of a set", "${keyExpr(s.coll, s.key, `line ${s.loc.line}`)}, ${coll(s.coll).k === \"map\"}) as any;`);", "${keyExpr(s.coll, s.key, `line ${s.loc.line}`)}, false) as any;`);"),
+  m("r54-add-max", "R54: a set's capacity off by one", "${q(s.set)}, ${coll(s.set).max}, ${where});`);", "${q(s.set)}, ${coll(s.set).max + 1}, ${where});`);"),
+  m("r57-after", "R57: `start T after d` started at now", "const at = s.after ? `{ base: \"now\", off: (${expr(s.after)}) as number }` : ref(s.at!);\n          body.push(`${ind}x.start(",
+    "const at = s.after ? `{ base: \"now\", off: 0 }` : ref(s.at!);\n          body.push(`${ind}x.start("),
+  m("r60-cancel", "R60: cancel dropped", "body.push(`${ind}x.cancel(${q(s.timer)});`);", "body.push(`${ind}x.cancel(${q(s.timer)} + \"x\");`);"),
+  m("r65-service", "R65: the service written without its properties", "w(`export const service = ${js(serviceToData({ ...service, portByName: undefined as unknown as RService[\"portByName\"] }))} as const;`);",
+    "w(`export const service = ${js(serviceToData({ ...service, properties: [], portByName: undefined as unknown as RService[\"portByName\"] }))} as const;`);"),
+  m("r66-timers", "R66: the component's timers dropped", "if (component.timers.length) w(`  timers: ${js(component.timers)},`);", ""),
+];
+
+/** Writes the generator with `mu` applied into `dir`, its imports pointing at the sources; returns its path. */
+/** A copy of the package's sources with `mu` applied to its generator, for running `viz gen` with a mutated
+ *  generator in a process of its own (no loader hook, so any Node the package supports): returns the copy's cli.ts. */
+export function writeMutantSources(dir: string, mu: Mutation): string {
+  const src = fs.readFileSync(GENERATOR, "utf8");
+  const n = src.split(mu.from).length - 1;
+  if (n !== 1) throw new Error(`mutation ${mu.name}: the text to replace occurs ${n} times in src/gen/ts.ts`);
+  const root = path.join(dir, `src-${mu.name}`);
+  fs.cpSync(path.join(pkgDir, "src"), root, { recursive: true });
+  fs.writeFileSync(path.join(root, "gen", "ts.ts"), src.replace(mu.from, () => mu.to));
+  return path.join(root, "cli.ts");
+}
+
+export function writeMutant(dir: string, mu: Mutation): string {
+  const src = fs.readFileSync(GENERATOR, "utf8");
+  const n = src.split(mu.from).length - 1;
+  if (n !== 1) throw new Error(`mutation ${mu.name}: the text to replace occurs ${n} times in src/gen/ts.ts`);
+  const at = (rel: string) => pathToFileURL(path.join(pkgDir, "src", rel)).href;
+  const out = src.replace(mu.from, () => mu.to)
+    .replace(`from "../lang/ast.js"`, `from ${JSON.stringify(at("lang/ast.js"))}`)
+    .replace(`from "../lang/typecheck.js"`, `from ${JSON.stringify(at("lang/typecheck.js"))}`)
+    .replace(`from "./model.js"`, `from ${JSON.stringify(at("gen/model.js"))}`)
+    .replace(`from "../version.js"`, `from ${JSON.stringify(at("version.js"))}`);
+  const file = path.join(dir, `ts-${mu.name}.ts`);
+  fs.writeFileSync(file, out);
+  return file;
+}

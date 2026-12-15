@@ -43,4 +43,5 @@ export const CLI = {
   "file.unreadable": { rule: "spec.md#checker-output", summary: "A file that cannot be read (its path is the key `file`)." },
   "file.unwritable": { rule: "spec.md#generating-code-and-running-it", summary: "A file that cannot be written (its path is the key `file`)." },
   "gen.generated": { rule: "spec.md#generating-code-and-running-it", summary: "viz gen generated the module." },
+  "gen.validation_failed": { rule: "spec.md#generating-code-and-running-it", summary: "viz gen refused to write a module its validator rejects (PO17): a bug of viz gen, not of the component." },
 } as const satisfies Record<string, CodeInfo>;

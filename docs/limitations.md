@@ -149,6 +149,14 @@ suggests. The language reference is [spec.md](spec.md).
   - A generated module runs only in the runtime of the vizlang version that generated it (0.2, PO17): after an
     upgrade, every module must be generated again, even when its sources did not change; an older module is refused
     with `runtime.module_version`.
+  - `viz gen` validates each module before it writes it (0.2, PO17): the validator checks the text against the
+    rules of docs/design/po17-proof.md, and the lemmas (docs/design/po17-lemmas.md) are written proofs, reviewed but
+    not machine-checked, with bounded checks. The validator, its parser of the generated subset and the lemmas are
+    trusted, as are the JavaScript engine and the TypeScript toolchain that compiles the module. The validator sees
+    the text only: a change to a helper of the runtime, or to the interpreter, is outside it. The lemmas' bounded
+    checks and the conformance suite compare the interpreter with the generated code, so they find such a change only
+    where the two stop agreeing; a helper both sides share (`imod`, say) can change on both at once and leave them in
+    agreement. The helpers' own tests (test/arith.ts for the integer ones) check their results directly.
   - One message at a time per instance is enforced, not queued: a host callback that delivers to the entity whose
     step is going on (an external's adapter calling `receive`, say) gets `runtime.reentrant_delivery`, and the host
     must deliver again after the call returns. The runtime has no inbox per instance in 0.x.

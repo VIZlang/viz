@@ -1050,6 +1050,15 @@ for the same sources and the same version of vizlang.
   both operands of a date operation or a comparison of instants or timeline values, and every argument of a calendar
   function, before a none among them is refused. The runtime's `Violation` of a `runtime_error` has `where`, when
   the error has a line (the HTTP adapter's peer still sees the kind, property and code only).
+- **Validation** (0.2, PO17). Before it writes or prints a module, `viz gen` parses the text it wrote back, with a
+  parser of the subset of TypeScript it writes (no TypeScript compiler is involved), and checks that every handler is
+  the image of the component's handler under the rules of docs/design/po17-proof.md (one rule per construct, each
+  backed by a lemma of docs/design/po17-lemmas.md), and that the module's data (the service, the variables, the
+  initial values, the timers, clocks and timelines) are the component's. A module that fails is not written and not
+  printed: `viz gen` prints `{"result": "refused", "code": "gen.validation_failed", "message", "findings"}`, each
+  finding with `rule` (`R1` to `R68`, with a suffix for the form, such as `R9.plain`; `subset` for text outside the
+  parser's subset), `handler` (the handler's key, or null for the module's data), `line` (the line in the component,
+  or null) and `message`, and exits with code 4. A refusal is a bug of `viz gen`, never of the component.
 
 The runtime (`vizlang/runtime`) runs a generated module for many entities:
 

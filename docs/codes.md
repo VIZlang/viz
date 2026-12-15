@@ -357,8 +357,9 @@ In `"result": "file_error"`.
 
 ## Generated code
 
-In `"result": "generated"` of viz gen --json.
+In `"result": "generated"` of viz gen --json, and `"result": "refused"` of viz gen.
 
 | code | meaning | values | rule |
 |---|---|---|---|
 | `gen.generated` | viz gen generated the module. |  | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
+| `gen.validation_failed` | viz gen refused to write a module its validator rejects (PO17): a bug of viz gen, not of the component. |  | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |

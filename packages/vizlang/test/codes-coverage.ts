@@ -6,13 +6,14 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { CODES, type CodeInfo } from "../src/codes/index.js";
 import { check, runComponent } from "../src/check/oracle.js";
 import type { CheckOptions } from "../src/check/explore.js";
 import type { RunOptions } from "../src/run/run.js";
 import { Runtime, RuntimeError, type RuntimeOptions } from "../src/runtime/index.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
+import { MUTATIONS, writeMutantSources } from "./po17-mutants.js";
 
 const t0 = Date.now();
 let failures = 0, passes = 0;
@@ -741,6 +742,16 @@ console.log("[the command line: usage, file and gen]");
   viaCli("file.unreadable", "file_error", ["check", path.join(tmp, "missing.viz"), c]);
   viaCli("file.unwritable", "file_error", ["gen", s, c, "--json", "--out", path.join(tmp, "no-such-dir", "out.ts")]);
   viaCli("gen.generated", "generated", ["gen", s, c, "--json"]);
+  // PO17 (G5): viz gen refuses a module its validator rejects; a bug of viz gen, so the case loads a mutated generator
+  // in its place (a copy of the sources with it, test/po17-mutants.ts), as test/po17-validate.ts does
+  {
+    const cliTs = writeMutantSources(tmp, MUTATIONS.find((m) => m.name === "where-off-by-one")!);
+    const r = spawnSync(process.execPath, [tsx, cliTs, "gen", s, file("assign.viz", comp(h("x = 1"), "  var x: int[0..3] = 0"))],
+      { encoding: "utf8" });
+    let j: { result?: string; code?: unknown; values?: unknown; message?: string } = {};
+    try { j = JSON.parse(r.stdout); } catch { j = { result: `not JSON: ${r.stdout.slice(0, 80)}` }; }
+    expect("gen.validation_failed", "viz gen with a mutated generator (refused)", j.result === "refused" && r.status === 4 ? j : { code: `${j.result}/${String(j.code)}/exit ${r.status}` }, j.message ?? "");
+  }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
