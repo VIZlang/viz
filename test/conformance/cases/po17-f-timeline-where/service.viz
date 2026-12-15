@@ -1,0 +1,5 @@
+// PO17, divergence F: a timeline value that is none, compared with '>=', is runtime.timeline_none at the line
+// of the comparison (its 'where'), in the generated code as in the interpreter.
+type H = timeline
+contract F { message Go(n: int[0..3])  message Ok  queue 1  protocol { initial I  I ? Go -> W  W ! Ok -> I } }
+service S { provides cli: F }

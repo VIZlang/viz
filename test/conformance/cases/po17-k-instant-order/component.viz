@@ -1,0 +1,10 @@
+component C for S {
+  var t: time
+  var m: map int[0..3] -> { b: time } max 4
+  var r: int[0..1] = 0
+  on cli?Go(n) {
+    if n == 1 { t = now  m[n] = { b: now } }
+    if t < m[n].b { r = 1 }
+    send cli!Ok
+  }
+}

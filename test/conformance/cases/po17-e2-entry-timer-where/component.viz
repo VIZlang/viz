@@ -1,0 +1,11 @@
+component C for S {
+  var u: time
+  var m: map int[0..3] -> { a: int[0..1], t: timer } max 4
+  on cli?Go(n) {
+    if n == 1 { u = now }
+    m[n] = { a: 0 }
+    start m[n].t at u
+    send cli!Ok
+  }
+  on m[k].t { }
+}

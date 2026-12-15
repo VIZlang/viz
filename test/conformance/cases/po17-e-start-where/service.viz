@@ -1,0 +1,4 @@
+// PO17, divergence E: 'start T at t' with t none is runtime.instant_none at the line of the statement (its
+// 'where'), in the generated code as in the interpreter.
+contract F { message Go(n: int[0..3])  message Ok  queue 1  protocol { initial I  I ? Go -> W  W ! Ok -> I } }
+service S { provides cli: F  time { timer lag 1ms } }

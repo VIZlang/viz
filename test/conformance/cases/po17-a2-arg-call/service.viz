@@ -1,0 +1,4 @@
+// PO17, divergence A': an external's argument beyond 2^53 is refused before a later argument calls another
+// external: g is not called (the runtime must not call the host's adapter of g).
+contract F { message Go(n: int[0..3])  message Ok  queue 1  protocol { initial I  I ? Go -> W  W ! Ok -> I } }
+service S { provides cli: F  external f(a: int[0..9007199254740991], b: bool): bool  external g(a: int[0..3]): bool }

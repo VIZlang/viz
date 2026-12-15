@@ -19,4 +19,6 @@ export const RUNTIME = {
   "runtime.no_adapter": { rule: "spec.md#generating-code-and-running-it", summary: "The runtime has no implementation of an external predicate the handler calls.", values: ["external"] },
   "runtime.adapter_not_boolean": { rule: "spec.md#generating-code-and-running-it", summary: "An external predicate's implementation returned something other than a boolean.", values: ["external"] },
   "runtime.impure_answer": { rule: "spec.md#generating-code-and-running-it", summary: "A pure external answered two ways for the same arguments (checkPure).", values: ["external"] },
+  // not a step's error: the runtime's constructor throws it (a RuntimeError with this code), and no handler runs
+  "runtime.module_version": { rule: "spec.md#generating-code-and-running-it", summary: "The runtime was given a module that another version of vizlang generated (or one without its version).", values: ["module", "runtime"] },
 } as const satisfies Record<string, CodeInfo>;

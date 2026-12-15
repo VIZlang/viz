@@ -1343,17 +1343,21 @@ export class Semantics {
         if (hit !== undefined) { calls.push({ name, args: [...args], result: hit, memo: true }); callAt.push(at ?? 0); return hit; }
         if (typeof externals === "function") {
           // `viz run` and the runtime: the call is answered where it is made, with no bound (PO9, Q2)
-          const r = externals(name, [...args]);
+          // a host's answer of -0 is 0 before it is returned, recorded or memoized, as in a message (`zeroed`, PO17 V6)
+          const r0 = externals(name, [...args]);
+          const r = ((r0 as unknown) === 0 ? 0 : r0) as boolean;
           calls.push({ name, args: [...args], result: r });
           callAt.push(at ?? 0);
           if (pure) remember(name, args, r);
           return r;
         }
         if (idx < externals.length) {
-          calls.push({ name, args: [...args], result: externals[idx] });
+          const r0 = externals[idx++];
+          const r = ((r0 as unknown) === 0 ? 0 : r0) as boolean;
+          calls.push({ name, args: [...args], result: r });
           callAt.push(at ?? 0);
-          if (pure) remember(name, args, externals[idx]);
-          return externals[idx++];
+          if (pure) remember(name, args, r);
+          return r;
         }
         need = { name, args };
         // D6 (PO9): a search lists at most 12 results of one run; the run that needs a 13th is cut

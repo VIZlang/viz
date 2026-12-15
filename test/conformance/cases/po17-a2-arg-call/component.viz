@@ -1,0 +1,4 @@
+component C for S {
+  var k: int[0..9007199254740991] = 9007199254740991
+  on cli?Go(n) { if f(n * k + k, g(n)) { send cli!Ok } else { send cli!Ok } }
+}

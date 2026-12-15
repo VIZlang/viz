@@ -6,7 +6,7 @@ import http from "node:http";
 import { RService, Value } from "../../packages/vizlang/src/lang/typecheck.js";
 import { Generated, Outbound } from "../../packages/vizlang/src/runtime/index.js";
 import { serveHttp } from "../../packages/vizlang/src/runtime/http.js";
-import { MODEL_OPTIONS, Transport, VirtualTime, dateBase, eventName, observed, scriptedExternals } from "./harness.js";
+import { MODEL_OPTIONS, Transport, VirtualTime, dateBase, eventName, observed, scriptedExternals, watchSends } from "./harness.js";
 
 /** One runtime and one peer server for a pair; `session(entity)` gives the transport of one trace, on its own entity. */
 export async function overHttp(generated: Generated, service: RService): Promise<{ session(entity: string): Transport; close(): Promise<void> }> {
@@ -30,10 +30,13 @@ export async function overHttp(generated: Generated, service: RService): Promise
   const peerUrl = `http://127.0.0.1:${(peer.address() as { port: number }).port}`;
 
   // ---- the runtime behind its adapter
-  const ext = scriptedExternals(service);
+  // G6: the runtime runs in this process, so the host sees each call, and the watched handlers its position among
+  // the sends
+  const w = watchSends(generated);
+  const ext = scriptedExternals(service, w.sends);
   // timers fire inside the runtime's process: the harness drives its clock and fires them there
   const vt = new VirtualTime();
-  const rt = await serveHttp(generated, { externals: ext.externals, ...MODEL_OPTIONS, ...vt.options, counters: vt.counters(generated) }, {
+  const rt = await serveHttp(w.generated, { externals: ext.externals, ...MODEL_OPTIONS, ...vt.options, counters: vt.counters(generated) }, {
     peers: Object.fromEntries(service.ports.map((p) => [p.name, peerUrl])),
     attempts: 1,
   });
@@ -48,6 +51,7 @@ export async function overHttp(generated: Generated, service: RService): Promise
   vt.line.clear();
   // F7: each trace has its own memo of the pure externals
   ext.reset();
+  ext.calls.splice(0);
   const local = (externals: boolean[], f: () => import("../../packages/vizlang/src/runtime/index.js").Delivery) => {
     ext.answers.splice(0, ext.answers.length, ...externals);
     const d = f();
@@ -69,13 +73,14 @@ export async function overHttp(generated: Generated, service: RService): Promise
         headers: { "content-type": "application/json", "message-id": id, ...(typeof key === "string" ? { "conversation-key": key } : {}) },
         body: JSON.stringify(Object.fromEntries(fields.map((f, k) => [f.name, values[k]]))),
       });
-      const body = (await res.json()) as { outcome: string; events?: { port: string; dir: string; msg: string; key?: Value }[]; sent?: string[]; violation?: { kind: string; property?: string }; error?: string };
+      const body = (await res.json()) as { outcome: string; events?: { port: string; dir: string; msg: string; key?: Value }[]; sent?: string[]; violation?: { kind: string; property?: string; code?: string }; error?: string };
       if (ext.answers.length) throw new Error("the runtime made fewer external calls than the trace");
       if (res.status >= 400 && res.status !== 409 && res.status !== 429 && res.status !== 500) throw new Error(`HTTP ${res.status}: ${body.error ?? JSON.stringify(body)}`);
       if (body.outcome === "error") throw new Error(`runtime error: ${body.error}`);
       sent = body.sent ?? [];
       const v = body.violation;
-      return { outcome: body.outcome, events: (body.events ?? []).map(eventName), ...(v ? { violation: `${v.kind}${v.property ? " " + v.property : ""}` } : {}) };
+      // G6: the peer sees the code of a runtime_error only (its message and values can hold the state)
+      return { outcome: body.outcome, events: (body.events ?? []).map(eventName), ...(v ? { violation: `${v.kind}${v.property ? " " + v.property : ""}`, ...(v.kind === "runtime_error" ? { detail: { code: v.code } } : {}) } : {}) };
     },
     async settle(port, id, how) {
       const a = arrived.get(id);
@@ -85,6 +90,7 @@ export async function overHttp(generated: Generated, service: RService): Promise
       await rt.settled(id);
     },
     async snapshot() { return rt.runtime.snapshot(entity); },
+    async calls() { return ext.calls.splice(0); },
     async drain() {
       // every message of the last delivery must reach the peer server; they come in the runtime's order
       const deadline = Date.now() + 10_000;

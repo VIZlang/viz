@@ -1,0 +1,10 @@
+component C for S {
+  var t: time
+  timer T
+  on cli?Go(n) {
+    if n == 1 { t = now }
+    start T at t
+    send cli!Ok
+  }
+  on T { }
+}

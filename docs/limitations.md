@@ -125,6 +125,12 @@ suggests. The language reference is [spec.md](spec.md).
     answers from its memo do not count); a run that needs more is cut, and the check ends `inconclusive` unless it
     finds a violation elsewhere (0.2, D6). `viz run` and the runtime answer every call, and `viz check` reports the
     most calls each handler can make (`external_call_bound`).
+  - A generated module runs only in the runtime of the vizlang version that generated it (0.2, PO17): after an
+    upgrade, every module must be generated again, even when its sources did not change; an older module is refused
+    with `runtime.module_version`.
+  - The generated code runs a `for` in the collection's order only. That order is one the checker explores, so every
+    run of the code is a run of the model; but a trace of `viz run` that gives another `order` for a loop whose body
+    does not commute cannot be reproduced by the runtime.
 - **Engine E4 (0.1).** `--engine bdd` takes the forms of 0.x without opaque values and properties that bind no
   integer field; a state has at most 64 integer places, and the search stops as `inconclusive` beyond 4,000,000
   BDD nodes.

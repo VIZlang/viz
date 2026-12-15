@@ -46,6 +46,7 @@ import { datesOf, parseUnit } from "../lang/dates.js";
 import { Action, AnswerStop, Conv, Event, Msg, Semantics, State, StepResult, entryTimersOf, opaqueIn } from "../run/step.js";
 import { Renderer } from "../run/render.js";
 import { serviceFromData } from "../gen/model.js";
+import { VERSION } from "../version.js";
 
 export type { RType, Value } from "../lang/typecheck.js";
 export type { Event } from "../run/step.js";
@@ -55,7 +56,7 @@ export { checkField, checkKey, collHas, collKeys, collRemove, collSize, entryIf,
 // exact integers (F4)
 export { iabs, iadd, idiv, imax, imin, imod, imul, ineg, isub, roundDiv } from "../check/impl.js";
 // dates (F5b)
-export { calendar, dateArg } from "../check/impl.js";
+export { calendar, dateArg, dateBin } from "../check/impl.js";
 // ordered values (F6)
 export { ordLess } from "../check/impl.js";
 import type { DateSpec } from "../lang/dates.js";
@@ -65,6 +66,9 @@ export interface HandlerContext {
   /** calls an external predicate. An argument may be an exact integer beyond 2^53 (a bigint, F4): the call is
    *  then the runtime error `runtime.beyond_exact`, as in the checker, and the external is not called. */
   call(name: string, args: readonly (Value | bigint)[]): boolean;
+  /** an argument of an external predicate, as it is evaluated: an exact integer beyond 2^53 (a bigint, F4) is the
+   *  runtime error `runtime.beyond_exact` at once, before the next argument is evaluated, as in the checker (PO17) */
+  arg(name: string, v: Value | bigint): Value;
   /** sends a message; `key`: the conversation's key, on a keyed port */
   send(port: string, msg: string, args: Value[], key?: Value): void;
   /** a fresh value of an opaque type (`new`) */
@@ -73,26 +77,28 @@ export interface HandlerContext {
   key: Value;
   /** the instance key of a `per` component */
   inst: Value;
-  /** with time (F5): a stored instant as a reference (throws `what` if it is none) */
-  /** `kind` (item 10): what the value is, so that its none has its code (runtime.instant_none or
-   *  runtime.timeline_none); a module generated before passes none, and its error then has no code */
-  ref(h: Value, what: string, kind?: "instant" | "line"): TimeRef;
-  /** an instant plus a duration in ms */
-  shift(r: TimeRef, off: number): TimeRef;
-  /** compares two instants */
-  test(a: TimeRef, op: string, b: TimeRef): boolean;
+  /** with time (F5): a stored instant, or a stored timeline value (F6b), as a reference; null when it is none. As in
+   *  the interpreter, a none is refused only where the reference is used (`test`, `lineTest`, `start`, `arm`), once
+   *  every operand is evaluated (PO17) */
+  ref(h: Value): TimeRef | null;
+  /** an instant plus a duration in ms (a timeline value plus an integer); none stays none */
+  shift(r: TimeRef | null, off: number): TimeRef | null;
+  /** compares two instants; a none is the runtime error `runtime.instant_none` */
+  test(a: TimeRef | null, op: string, b: TimeRef | null): boolean;
   /** the instant to store for `now ± D` (or a stored one) */
-  store(r: TimeRef): Value;
-  /** F6b: compares two values of timeline `line` (now(H) or a stored integer, plus an offset), exactly */
-  lineTest(line: string, a: TimeRef, op: string, b: TimeRef, where: string): boolean;
+  store(r: TimeRef | null): Value;
+  /** F6b: compares two values of timeline `line` (now(H) or a stored integer, plus an offset), exactly; a none is
+   *  the runtime error `runtime.timeline_none` at `where` */
+  lineTest(line: string, a: TimeRef | null, op: string, b: TimeRef | null, where: string): boolean;
   /** F6b: the integer to store for now(H) ± n (or a stored one) */
-  lineStore(line: string, r: TimeRef): Value;
-  /** `start T after D` or `start T at E` */
-  start(timer: string, at: TimeRef, where: string): void;
+  lineStore(line: string, r: TimeRef | null): Value;
+  /** `start T after D` or `start T at E`; an instant that is none is the runtime error `runtime.instant_none` at `where` */
+  start(timer: string, at: TimeRef | null, where: string): void;
   /** `cancel T` */
   cancel(timer: string): void;
-  /** the deadline of the timer of a map entry (F3) started at `at` */
-  arm(at: TimeRef): number;
+  /** the deadline of the timer of a map entry (F3) started at `at`; none is the runtime error `runtime.instant_none`,
+   *  with the message `what`, at `where` */
+  arm(at: TimeRef | null, what: string, where: string): number;
   /** with a date clock (F5b): now(D), the unit of the step's instant in date type `type` */
   today(type: string): number;
   /** `start T at d`, d a date of type `spec` */
@@ -102,6 +108,8 @@ export type Handler = (v: Record<string, Value>, a: Value[], x: HandlerContext) 
 
 /** The module that `viz gen` writes. */
 export interface Generated {
+  /** PO17, Q6: the version of vizlang that generated the module; the runtime takes only a module of its own version */
+  version?: string;
   service: unknown;
   component: {
     name: string;
@@ -136,8 +144,22 @@ export function checkSend(t: RType, v: unknown, what: string, where: string): Va
   }
 }
 
+/** The version of vizlang this runtime is (PO17, Q6). */
+export const RUNTIME_VERSION = VERSION;
+
+/** PO17, Q6: a module runs only in the runtime of the version that generated it, since the code it calls (the
+ *  runtime's helpers and the handler context) is what that version's generator was written against. Another version,
+ *  or a module without one (generated before this check), is the error `runtime.module_version`. */
+export function checkModuleVersion(g: Generated): void {
+  const v = (g as { version?: unknown }).version;
+  if (v === VERSION) return;
+  const shown = typeof v === "string" ? v : "none";
+  throw new RuntimeErr(`the module was generated by ${typeof v === "string" ? `vizlang ${v}` : "a vizlang that records no version"}, and this runtime is vizlang ${VERSION}: generate it again with this version (viz gen)`, undefined, { code: "runtime.module_version", values: { module: shown, runtime: VERSION } });
+}
+
 /** The generated component as the step function sees it. */
 export function componentImpl(g: Generated): Pick<ComponentImpl, "init" | "hasHandler" | "run"> {
+  checkModuleVersion(g);
   const hs = g.component.handlers;
   const isMap = new Set(g.component.variables.filter((x) => x.type.k === "map").map((x) => x.name));
   return {
@@ -169,6 +191,10 @@ export function componentImpl(g: Generated): Pick<ComponentImpl, "init" | "hasHa
           for (const x of a) if (typeof x === "bigint") throw new RuntimeErr(`argument of '${name}' = ${x} is beyond the exact integers`, undefined, { code: "runtime.beyond_exact" });
           return choose(name, a as Value[], sends.length);
         },
+        arg: (name, x) => {
+          if (typeof x === "bigint") throw new RuntimeErr(`argument of '${name}' = ${x} is beyond the exact integers`, undefined, { code: "runtime.beyond_exact" });
+          return x;
+        },
         send: (p, m, a, key) => { sends.push(key === undefined ? { port: p, msg: m, args: a } : { port: p, msg: m, args: a, key }); },
         fresh: (type) => {
           if (!ctx.fresh) throw new Error("internal error: 'new' without a source of fresh values");
@@ -176,18 +202,29 @@ export function componentImpl(g: Generated): Pick<ComponentImpl, "init" | "hasHa
         },
         key: ctx.key ?? null,
         inst: ctx.inst ?? null,
-        ref: (h, what, kind) => {
-          if (h === null || h === undefined) throw new RuntimeErr(what, undefined, kind === undefined ? undefined : { code: kind === "line" ? "runtime.timeline_none" : "runtime.instant_none" });
-          return { base: h as number, off: 0 };
+        // as the interpreter (impl.ts: timeOf, lineOf and their users): a none is a null reference, refused where it is
+        // used, once every operand is evaluated, with the interpreter's message, code and `where`
+        ref: (h) => (h === null || h === undefined ? null : { base: h as number, off: 0 }),
+        shift: (r, off) => r && { base: r.base, off: r.off + off },
+        test: (a, op, b) => {
+          if (!a || !b) throw new RuntimeErr(`an instant compared with '${op}' is none; test it with '== none' first`, undefined, { code: "runtime.instant_none" });
+          return clock().test(a, op, b);
         },
-        shift: (r, off) => ({ base: r.base, off: r.off + off }),
-        test: (a, op, b) => clock().test(a, op, b),
-        store: (r) => (r.base === "now" ? clock().make(r.off) : r.base),
-        start: (timer, at) => { timers.push({ timer, at }); },
+        store: (r) => (r === null ? null : r.base === "now" ? clock().make(r.off) : r.base),
+        start: (timer, at, where) => {
+          if (!at) throw new RuntimeErr(`'start ${timer} at': the instant is none`, where, { code: "runtime.instant_none" });
+          timers.push({ timer, at });
+        },
         cancel: (timer) => { timers.push({ timer, cancel: true }); },
-        arm: (at) => armAt(clock(), at),
-        lineTest: (name, a, op, b) => line(name).test(a, op, b),
-        lineStore: (name, r) => (r.base === "now" ? line(name).make(r.off) : r.base),
+        arm: (at, what, where) => {
+          if (!at) throw new RuntimeErr(what, where, { code: "runtime.instant_none" });
+          return armAt(clock(), at);
+        },
+        lineTest: (name, a, op, b, where) => {
+          if (!a || !b) throw new RuntimeErr(`a timeline value compared with '${op}' is none; test it with '== none' first`, where, { code: "runtime.timeline_none" });
+          return line(name).test(a, op, b);
+        },
+        lineStore: (name, r) => (r === null ? null : r.base === "now" ? line(name).make(r.off) : r.base),
         today: (type) => {
           const t = ctx.today?.[type];
           if (t === undefined) throw new Error(`internal error: now(${type}) without its date clock`);
@@ -206,8 +243,9 @@ export function componentImpl(g: Generated): Pick<ComponentImpl, "init" | "hasHa
  *  component, the instance key. */
 export interface Outbound { entity: string; port: string; msg: string; values: Value[]; id: string; key?: Value }
 
-/** `code` and `values` (item 10): for a runtime_error, its code and the values of its message */
-export interface Violation { kind: string; property?: string; message?: string; code?: RuntimeCode; values?: Record<string, unknown> }
+/** `code` and `values` (item 10): for a runtime_error, its code and the values of its message; `where` (PO17): for a
+ *  runtime_error, where in the component it happened ("line N"), when known, as viz check and viz run report it */
+export interface Violation { kind: string; property?: string; message?: string; where?: string; code?: RuntimeCode; values?: Record<string, unknown> }
 
 /** What happened to one incoming message. */
 export interface Delivery {
@@ -309,6 +347,13 @@ interface Instance {
   inflight: Map<string, string[]>;
   /** per port, the ids received (requires ports, to tell copies; `dedup` ports, to tell copies and number them) */
   seen: Map<string, number>[];
+  /** per port, the ids in `seen` that no committed step holds: recorded by an attempt that was refused or threw
+   *  before it committed, when they could not be forgotten (see `receiveIn`). Each keeps its number; its next
+   *  arrival is delivered as the message, not as a copy */
+  unowned: Set<string>[];
+  /** per port, the ids of the attempts going on that recorded them; `held`: a delivery nested in the attempt, with
+   *  the same id, committed with its number (a `dedup` port) */
+  open: Map<string, { held: boolean }>[];
   /** per port, the exchange id of the open conversation of a requires port with `key exchange` */
   exch: (string | null)[];
   /** with time: the generation of each timer, and of each timeout (by "port|key|msg") */
@@ -377,7 +422,7 @@ export class Runtime {
     if (!inst) {
       const s = this.sem.initial(this.sem.opts.per ? { key: (this.opts.instanceKey ?? Runtime.instanceKey)(entity) } : {});
       if (s.k !== "ok") throw new RuntimeErr(`error creating the initial state of '${entity}'`);
-      inst = { state: s.state, inflight: new Map(), seen: this.sem.ports.map(() => new Map()), exch: this.sem.ports.map(() => null), gen: new Map(), due: new Map(), late: new Set(), lagged: new Set() };
+      inst = { state: s.state, inflight: new Map(), seen: this.sem.ports.map(() => new Map()), unowned: this.sem.ports.map(() => new Set()), open: this.sem.ports.map(() => new Map()), exch: this.sem.ports.map(() => null), gen: new Map(), due: new Map(), late: new Set(), lagged: new Set() };
       if (this.sem.timed) inst.state.now = this.now();
       this.instances.set(entity, inst);
     }
@@ -485,29 +530,45 @@ export class Runtime {
     // -0 is 0 in the message, as in every message a step makes (`zeroed`): the message is shared by later states
     const m: Msg = { m: msg, a: fields.map((f, k) => (f.type.k === "time" || f.type.k === "timeline" ? null : vals[k] === 0 ? 0 : vals[k])) };
     // the id this attempt records, if any, and its number: a step refused (a violation) or that throws before it
-    // commits leaves nothing, so its id is forgotten again, and a retry of the message is delivered as the message,
-    // not discarded as a copy
+    // commits leaves nothing, so its id is released again (`forget`), and a retry of the message is delivered as
+    // the message, not discarded as a copy. An id new to the port gets the next number (`seen.size + 1`, never
+    // reused while an id holds it); an unowned id (released, see below) is delivered as new with the number it has.
     let recorded: string | undefined, num = 0;
+    // `own`: this attempt's entry in `open`; `copyOf`: on a copy, the entry of the attempt going on with its id
+    let own: { held: boolean } | undefined, copyOf: { held: boolean } | undefined;
     if (opts.id !== undefined && (!p.provided || p.dedup)) {
       const seen = inst.seen[i];
-      if (seen.has(opts.id)) m.d = 1;
-      else { num = seen.size + 1; seen.set(opts.id, num); recorded = opts.id; }
+      if (!seen.has(opts.id)) { num = seen.size + 1; seen.set(opts.id, num); recorded = opts.id; }
+      else if (inst.unowned[i].delete(opts.id)) { num = seen.get(opts.id)!; recorded = opts.id; }
+      else { m.d = 1; copyOf = inst.open[i].get(opts.id); }
+      if (recorded !== undefined) { own = { held: false }; inst.open[i].set(recorded, own); }
       if (p.dedup) m.id = seen.get(opts.id)!;
     }
-    // Forgets the id, once, and only while nothing has committed on the instance since the attempt began and the id
-    // is still the last one recorded with its number: then the next new id takes that number again, and no committed
-    // record holds it. Every commit replaces `inst.state`, so a delivery nested in this attempt (from an adapter's
-    // answer, or from a callback) that committed, perhaps with this id and number, keeps it. `apply` calls it before
-    // it tells `onViolation` of a refusal, so a delivery the callback makes is numbered after the id is gone. An id
-    // that is kept makes a retry a copy, discarded, as before this rule.
-    const startState = inst.state;
+    // Releases the id, once, unless committed work holds it: a delivery nested in this attempt (from an adapter's
+    // answer, or from a callback) with the same id that committed on a `dedup` port, whose message and record hold
+    // its number (`held`). Then a retry is a copy, and is replayed from that record. Otherwise no committed state
+    // holds the id or its number: only a delivery with the id puts its number in a message, and a requires port
+    // puts none. The id is forgotten when it is still the last one numbered, so the next new id takes its number
+    // again; else (a nested delivery, say, numbered a newer id) it stays in `seen` with its number, marked unowned,
+    // so that no new id is ever given a number a committed record may hold, and its next arrival is delivered as
+    // the message. A commit nested in the attempt with another id does not hold this one. `apply` calls it before
+    // it tells `onViolation` of a refusal, so a delivery the callback makes finds the id released.
     const forget = () => {
       if (recorded === undefined) return;
       const seen = inst.seen[i];
-      if (inst.state === startState && seen.get(recorded) === num && seen.size === num) seen.delete(recorded);
+      if (inst.open[i].get(recorded) === own) inst.open[i].delete(recorded);
+      if (!own!.held) {
+        if (seen.get(recorded) === num && seen.size === num) seen.delete(recorded);
+        else inst.unowned[i].add(recorded);
+      }
       recorded = undefined;
     };
     const att = { committed: false, refused: forget };
+    const done = () => {
+      // a copy of an attempt going on that committed holds the id with its number on a `dedup` port
+      if (copyOf && att.committed && p.dedup) copyOf.held = true;
+      if (att.committed && recorded !== undefined && inst.open[i].get(recorded) === own) inst.open[i].delete(recorded);
+    };
     // the message arrives: in its conversation's queue, which it opens if there is none
     const s: State = JSON.parse(JSON.stringify(inst.state));
     if (kind === "plain") s.ci[i].push(m);
@@ -523,9 +584,11 @@ export class Runtime {
       d = this.apply(entity, inst, s, act, now, { port, msg, values: vals, key: kind === "keyed" ? key : undefined }, before, fresh, att);
     } catch (e) {
       // a throw after the step committed (a host's schedule or output callback) keeps the id: the state holds the step
+      done();
       if (!att.committed) forget();
       throw e;
     }
+    done();
     return d;
   }
 
@@ -774,7 +837,7 @@ export class Runtime {
     if (r.k === "need_external" || r.k === "cut") throw new Error("internal error: an external call not answered in the runtime");
     if (r.k === "disabled") throw new Error(`the host fired ${act.type === "timer" ? `timer '${act.timer}'` : "a timeout"} before it was due (${r.why})`);
     if (r.k === "violation") {
-      const v: Violation = { kind: r.kind, ...(r.property !== undefined ? { property: r.property } : {}), ...(r.message !== undefined ? { message: r.message } : {}), ...errorCode(r) };
+      const v: Violation = { kind: r.kind, ...(r.property !== undefined ? { property: r.property } : {}), ...(r.message !== undefined ? { message: r.message } : {}), ...(r.where !== undefined ? { where: r.where } : {}), ...errorCode(r) };
       const d: Delivery = withBreach({ outcome: "violation", events: r.events, sent: [], violation: v });
       att?.refused();
       this.opts.onViolation?.(entity, v, d);
