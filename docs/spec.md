@@ -1145,7 +1145,9 @@ The HTTP adapter (`vizlang/runtime/http`, `serveHttp`) carries every message, in
   delivered again (a delivery to the same entity during the step is refused, see "Routing", so the id is still
   the last one recorded, and is forgotten); a step that throws after it committed (a host's `schedule` or `output` callback) keeps it. The
   `Idempotency-Key` of a `provides` port is not affected: the 500 of a refused step is its first response, and a
-  retry with the same key gets it replayed.
+  retry with the same key gets it replayed, except a step refused with `runtime.reentrant_delivery` (an adapter let
+  the refusal of its own delivery to the entity out): that says nothing of the message, as a thrown step does, so it
+  is not kept, and the retry is delivered.
 - On a keyed port, `Conversation-Key`: the conversation's key (required). On a `requires` port with
   `key exchange`, it carries the exchange id the runtime sent.
 - Responses: 200 (`received`, `discarded` or `replayed`, with the `events` and the ids `sent`), 409
@@ -1163,7 +1165,8 @@ The HTTP adapter (`vizlang/runtime/http`, `serveHttp`) carries every message, in
   with no peer URL is settled at once, before the call that sent it returns. `onLost` is called in a microtask after
   that call, so it may deliver a fallback to the same entity; the fallback is checked against the instance as it is
   then (a delivery the host made in between may have moved it on). Neither `idle` nor `settled` waits for `onLost`,
-  and its error is written to stderr.
+  and its error is written to stderr. After `close`, no timer is armed: a step run then (an `onLost` queued before
+  `close`, an in-process delivery) leaves its timers to the host.
 
 The conformance suite (`npm run test:conformance`) checks the generated code in the runtime against
 `viz run`, in process and over HTTP, on traces that cover every protocol transition and every handler

@@ -128,9 +128,13 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
   // armed is cleared. setTimeout waits at most 2^31 - 1 ms, so a longer wait is taken in steps.
   const MAX_WAIT = 2 ** 31 - 1;
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  let closed = false;
   const clock = rt.clock ?? Date.now;
   const nameOf = scheduledName;
   const arm = (t: Scheduled) => {
+    // after close, no timer is armed: a step run then (an onLost queued before close, an in-process delivery) leaves
+    // its timers to the host
+    if (closed) return;
     const name = nameOf(t);
     const old = timers.get(name);
     if (old) clearTimeout(old);
@@ -254,7 +258,9 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         ...(d.breach ? { breach: d.breach } : {}),
       };
       const text = reply(status, body);
-      if (slot) replies.set(slot, { status, body: text });
+      // a step refused because an adapter's delivery to the same entity was refused (runtime.reentrant_delivery) is
+      // not kept for the key: like a thrown step, it says nothing of the message, and the sender's retry is delivered
+      if (slot && d.violation?.code !== "runtime.reentrant_delivery") replies.set(slot, { status, body: text });
     });
   });
 
@@ -266,7 +272,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     url: `http://${opts.host ?? "127.0.0.1"}:${addr.port}`,
     async idle() { while (pending.size) await Promise.allSettled([...pending.values()]); },
     async settled(id) { await pending.get(id); },
-    close: () => new Promise((resolve) => { for (const h of timers.values()) clearTimeout(h); timers.clear(); server.closeAllConnections(); server.close(() => resolve()); }),
+    close: () => new Promise((resolve) => { closed = true; for (const h of timers.values()) clearTimeout(h); timers.clear(); server.closeAllConnections(); server.close(() => resolve()); }),
   };
 }
 

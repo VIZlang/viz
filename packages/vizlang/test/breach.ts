@@ -934,6 +934,39 @@ component C for S {
       `serveHttp: a request while a step of its entity runs gets 500, changes nothing, and its retry is delivered (${b1.status} ${b1.body.error}, ${c1.status}, ${b2.status} ${b2.body.outcome}, ${c2.status} ${c2.body.outcome})`);
     await srv.close();
   }
+  {
+    // serveHttp: an adapter that lets the refusal of its nested delivery out refuses its step (a returned violation,
+    // with the code); that 500 is not kept for the Idempotency-Key, so the sender's retry is delivered, not replayed
+    const h = { nest: true };
+    const srv: Awaited<ReturnType<typeof serveHttp>> = await serveHttp(g, { clock: () => 0, externals: { ok: () => {
+      if (h.nest) { h.nest = false; srv.runtime.receive("e", "cli", "Open", []); }
+      return true;
+    } } }, { peers: {}, onLost: () => {} });
+    const post = async (headers: Record<string, string>) => {
+      const res = await fetch(`${srv.url}/v0/e/cli/Go`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify({ x: 4 }) });
+      return { status: res.status, replayed: res.headers.get("idempotent-replayed"), body: await res.json() as { outcome?: string; violation?: { code?: string } } };
+    };
+    const r1 = await post({ "idempotency-key": "k" });
+    const r2 = await post({ "idempotency-key": "k" });
+    const r3 = await post({ "idempotency-key": "k" });
+    await srv.close();
+    line(r1.status === 500 && r1.body.violation?.code === "runtime.reentrant_delivery" && r2.status === 200 && r2.body.outcome === "received" && !r2.replayed
+      && r3.replayed === "true" && srv.runtime.snapshot("e").variables.n === 4,
+      `serveHttp: a step refused with runtime.reentrant_delivery is not kept for its Idempotency-Key: the retry is delivered, then replayed (${r1.status} ${r1.body.violation?.code}, ${r2.status} ${r2.body.outcome} ${r2.replayed}, ${r3.replayed})`);
+  }
+  {
+    // serveHttp: close, then an onLost queued before it delivers a fallback that starts a timer: no timer is armed
+    // after close (the timer of 100 ms does not fire)
+    let fallback = "";
+    const srv: Awaited<ReturnType<typeof serveHttp>> = await serveHttp(g, { externals: { ok: () => true } }, { peers: {}, onLost: () => {
+      fallback = entryOf(() => srv.runtime.receive("e", "cli", "Go", [1]));
+    } });
+    srv.runtime.receive("e", "cli", "Open", []);
+    await srv.close();
+    await new Promise((r) => setTimeout(r, 200));
+    line(fallback === "taken" && srv.runtime.snapshot("e").variables.n === 1,
+      `serveHttp: an onLost queued before close still runs, and the timer its fallback starts is not armed after close (${fallback}, n = ${srv.runtime.snapshot("e").variables.n})`);
+  }
 }
 {
   // a timer the adapter fires, whose step is refused (k + 1 out of range): without onViolation, to onError as a
