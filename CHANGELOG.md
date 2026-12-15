@@ -10,6 +10,16 @@ breaking changes.
 
 ### Added
 
+- **The gates of PO17 in `npm run check` (milestone M5, docs/design/po17-proof.md section 5).** A new test,
+  `packages/vizlang/test/po17-gates.ts`, part of `npm test`: G1 validates 1,858 programs with no finding (the
+  corpus, the gate's own programs and seeds 1 to 300 of each of the six differential generators; none skipped); G2
+  rejects each of 88 mutations of the generator (the prototype's 22, the fixes of M2 reverted, and at least one per
+  rule R1 to R68, the bounds R30 to R33 included), printing the rules each targets and the program that rejects it;
+  G3 runs the lemma checks on copies of the sources with each of #43's three fixes reverted, each of which must fail
+  its check, and checks that the helpers a module may import are the interpreter's own functions; G4 fails unless
+  every rule and every branch of a side condition or a bound that the validator counts is used by a program (131 in
+  all). Two programs were added for coverage (`own/bound-edges`, `own/none-and-now`), and the lemma check
+  `call.helper`. The validator now counts the branches it takes (no verdict changes). The gate takes about 9 s.
 - **`viz gen` validates the module it writes (PO17, milestone M4, decisions Q5 and Q8).** Before it writes or prints
   a module, `viz gen` parses the text back with its own parser of the generated subset of TypeScript (no TypeScript
   at run time; the package still has no runtime dependency) and checks it against the component, rule by rule (R1 to

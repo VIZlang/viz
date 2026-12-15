@@ -768,7 +768,7 @@ the typechecker's.
 | R19 | §3 R19 | `int.* <`, `<=`, `>`, `>=` (620) |
 | R20 | §3 R20 | `int.* ==`, `!=`, `ordered ==`, `ordered !=`, `eq.kinds` (358) |
 | R21–R23 | §3 R21–R23 | `bool` (4) |
-| R24, R42 | §3 R24, R42 | `call.order`, `call.beyond`, `call.thrown`, `bool`, `finding F1: … argument` (25) |
+| R24, R42 | §3 R24, R42 | `call.order`, `call.beyond`, `call.helper`, `call.thrown`, `bool`, `finding F1: … argument` (29) |
 | R25–R27 | §3 R25–R27 | `coll.read`, `bounds.size, count and sum` (36–45) |
 | R28, R29 | §3 R28–R29 | `coll.aggregates`, `bounds.size, count and sum` (27) |
 | R30–R33 | §2 V7 | `bounds.*` ×9 and the F1 checks (30, 9, 18, 130) |
@@ -807,11 +807,16 @@ the typechecker's.
   helpers`, since `dateBin` does not exist there). So the checks see each divergence of po17-proof.md section 2.
 - **The three fixes of #43 reverted** one at a time in a copy of the M2 sources (G3's requirement): `checkAssign`
   without ordered fails `assign.ordered`; the bigint refusal removed from `x.arg` fails `call.order`; the
-  interpreter's own-property test replaced by `in` fails all eight `id.enum.*`.
+  interpreter's own-property test replaced by `in` fails all eight `id.enum.*`. Since M5 these reverts are run by the
+  gate G3 (`test/po17-gates.ts`), on copies of the sources. #43's fix in `call` itself, reverted alone, failed no check:
+  `x.arg` refuses every argument that may be beyond 2^53 first, and the validator refuses a module that passes one
+  bare (R24), so no validated module reaches `call`'s own check. M5 added `call.helper`, which runs the module of
+  `call.beyond` with `x.arg` taken out, so that this revert fails a check too.
 
 The script is part of `npm test` (and so of `npm run check`) since M2 (#51) and the F1 fix (#54) are on the release:
-all 156 checks pass there, in about a second. Before them it failed by design (7 checks, the F1 probes, on the M2
-code; 29 on the release before M2). `npm run test:po17-lemmas -w vizlang` runs it alone.
+all 156 checks pass there, in about a second (157 since M5 added `call.helper`). Before them it failed by design (7
+checks, the F1 probes, on the M2 code; 29 on the release before M2). `npm run test:po17-lemmas -w vizlang` runs it
+alone.
 
 ## 9. Findings
 
