@@ -255,16 +255,26 @@ const sameTree = (a: unknown, b: unknown): boolean => {
 }
 {
   // text outside the subset is refused, never read as something else
-  const outside = ["a == b", "a != b", "a / b", "a % b", "a ? b : c", "a?.b", "new A()", "typeof a", "a, b", "'a'", "0x10", "1_000", ".5", "01", "a++", "x => x", "function () {}", "async () => a", "`a\\n`", "a += 1", "a = b", "delete a.b", "void a", "a in b", "a instanceof b", "eval(a)", "undefined", "this", "\"\\x41\"", "\"a\nb\"", "\"\u2028\"", "{ ...a }", "[...a]", "a!", "<T>a", "a satisfies b", "/a/", "{ get a() { return 1; } }", "{ [a]: 1 }", "{ a() {} }", "(a, a) => a"];
+  const outside = ["a == b", "a != b", "a / b", "a % b", "a ? b : c", "a?.b", "new A()", "typeof a", "a, b", "'a'", "0x10", "1_000", ".5", "01", "a++", "x => x", "function () {}", "async () => a", "`a\\n`", "a += 1", "a = b", "delete a.b", "void a", "a in b", "a instanceof b", "eval(a)", "undefined", "this", "\"\\x41\"", "\"a\nb\"", "\"\u2028\"", "{ ...a }", "[...a]", "a!", "<T>a", "a satisfies b", "/a/", "{ get a() { return 1; } }", "{ [a]: 1 }", "{ a() {} }", "(a, a) => a", "(a)\n=> a"];
   for (const s of outside) {
     let refused = false;
     try { parseExpr(s); } catch (e) { refused = e instanceof SubsetError; }
     line(refused, `refused: ${JSON.stringify(s)}`);
   }
-  for (const s of ["var a = 1;", "while (a) {}", "for (let x of a) {}", "for (const x in a) {}", "a = b, c;", "try {} catch {}", "throw a;", "label: a;", "if (a) b", "return;", "debugger;", "let a;"]) {
+  for (const s of ["var a = 1;", "while (a) {}", "for (let x of a) {}", "for (const x in a) {}", "a = b, c;", "try {} catch {}", "throw a;", "label: a;", "if (a) b", "return;", "debugger;", "let a;", "return\na;", "n\n++;"]) {
     let refused = false;
     try { parseStmt(s); } catch (e) { refused = e instanceof SubsetError; }
     line(refused, `refused: ${JSON.stringify(s)}`);
+  }
+  // a restricted production in a whole module: a line end after `return` makes JavaScript return nothing, so a
+  // generator that wrote it would be refused, not matched as the aggregate's value (R28/R29)
+  {
+    const p = corpus.find((x) => x.name === "cases/collections")!;
+    const code = generateTs(p.service, p.component);
+    const broken = code.replace(/return (sumOf\(terms\)|any|every|n);/, (_m, v: string) => `return\n${v};`);
+    const v = validateModule(p.service, p.component, broken);
+    line(broken !== code && v.findings.some((f) => f.rule === "subset" && /after 'return'/.test(f.message)),
+      `a line end after 'return' in a module is refused (${v.findings.length ? findingsText(v.findings).split("\n")[0] : "accepted"})`);
   }
   for (const s of ["export default 1;", "import x from \"m\";", "import * as m from \"m\";", "import { a as b } from \"m\";", "export { a };", "function f() {}", "class A {}", "a();", "export const a = 1", "/* open"]) {
     let refused = false;

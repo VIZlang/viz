@@ -299,6 +299,7 @@ class Parser {
         const params: string[] = [];
         while (!this.is(")")) { params.push(this.name()); if (this.is(",")) this.p++; }
         this.p++;
+        if (this.is("=>") && this.toks[this.p].ln !== this.toks[this.p - 1].ln) throw new SubsetError("a line end before '=>'", this.toks[this.p].ln);
         this.eat("=>");
         if (new Set(params).size !== params.length) throw new SubsetError("a parameter named twice", t.ln);
         return { t: "arrow", params, body: this.is("{") ? this.block().body : this.expr(), ln: t.ln };
@@ -374,10 +375,18 @@ class Parser {
       return { t: "decl", kind: t.v as "const" | "let", decls, ln: t.ln };
     }
     if (this.isWord("continue")) { this.p++; this.eat(";"); return { t: "continue", ln: t.ln }; }
-    if (this.isWord("return")) { this.p++; const e = this.expr(); this.eat(";"); return { t: "return", e, ln: t.ln }; }
+    if (this.isWord("return")) {
+      this.p++;
+      // a line end right after `return` ends the statement in JavaScript (a restricted production): `return` then
+      // a value on the next line returns nothing, so the subset refuses it rather than read it as one statement
+      if (this.toks[this.p].ln !== t.ln) throw new SubsetError("a line end after 'return' (it would return nothing)", t.ln);
+      const e = this.expr(); this.eat(";"); return { t: "return", e, ln: t.ln };
+    }
     const e = this.expr();
     const target = e.t === "id" || e.t === "idx" || e.t === "mem";
     if (this.is("=") && target) { this.p++; const r = this.expr(); this.eat(";"); return { t: "set", target: e, e: r, ln: t.ln }; }
+    // a postfix `++` must be on the line of its operand (a restricted production, as `return`)
+    if (this.is("++") && e.t === "id" && this.toks[this.p].ln !== this.toks[this.p - 1].ln) throw new SubsetError("a line end before a postfix '++'", this.toks[this.p].ln);
     if (this.is("++") && e.t === "id") { this.p++; this.eat(";"); return { t: "incr", target: e, ln: t.ln }; }
     this.eat(";");
     return { t: "expr", e, ln: t.ln };
