@@ -24,6 +24,9 @@ ASCII, such as `é`, is not part of a name. A keyword is not a name: `type`, `in
 A component variable, an enum value and a field of a map entry may not be named `__proto__` (`type.reserved_name`,
 `type.reserved_field_name`): in the checker and the generated code each is a key of a plain object, where that name
 sets the object's prototype instead of a value.
+A port may not be named `loc`, `portByName` or `__proto__` (`type.reserved_name`): the service's data keys records by
+port name (the broker's freedoms), and there `loc` is a source position, `portByName` the index of the ports, and
+`__proto__` a prototype.
 
 ## Types (only three forms of data)
 
@@ -44,6 +47,9 @@ since a value name belongs to one type only. Integers of any range can be compar
 each other; a value outside the target's range is a runtime error.
 External predicates (the third form) are declared in the service and return `bool`;
 the checker explores both results.
+
+An integer written with a minus sign is the integer: `-0` is 0, wherever an integer is written (a range
+`int[-0..3]`, a window, `at_most`, a `bound`, a fault budget), and so is the zone offset `-00:00`.
 
 ## Contract: messages, queue and protocol
 
@@ -733,7 +739,9 @@ on cli?Beat { if expiry != none and now(Height) >= expiry - delta { send up!Clos
 - **Values** are integers on the counter, or `none`. They come from `now(H)`, `now(H) + n`, `now(H) - n`, copies,
   and message fields `H[A..B]`, which take a value from `now(H) + A` to `now(H) + B` when the message arrives.
 - **Comparisons.** Each side is `now(H)` or a value, plus or minus one offset: an integer literal, or an `int`
-  variable, parameter or field. `now(H) >= expiry - delta` and `a >= b + d` are both allowed. A stored value is
+  variable, parameter or field, written as it is: `now(H) + -3` and `now(H) - -n` are refused
+  (`type.timeline_offset_form`); write `now(H) - 3` and `now(H) + n`. `now(H) >= expiry - delta` and `a >= b + d` are
+  both allowed. A stored value is
   compared with `none` by `==` and `!=`; any other comparison with none is a runtime error.
 - **Rules** (docs/design/f6b-proof.md, T1 to T4):
   - no timeline literals, and no arithmetic but one offset in a comparison or in `now(H) ± n`;

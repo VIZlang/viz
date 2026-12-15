@@ -147,7 +147,7 @@ class Parser {
     if (this.accept("-")) neg = true;
     if (this.t.kind !== "int") this.err("syntax.expected_integer", `expected an integer, found '${this.t.v}'`, undefined, { values: { found: this.t.v } });
     const v = this.safeInt(this.toks[this.p++].v);
-    return neg ? -v : v;
+    return neg ? 0 - v : v; // `0 - v`, not `-v`: `-0` reads as 0 (F2)
   }
   /** An integer literal: exact, so at most 2^53 - 1 (F4) */
   private safeInt(text: string): number {
@@ -273,7 +273,7 @@ class Parser {
       this.expect(":");
       const mm = two();
       if (hh > 14 || mm > 59) this.err("syntax.offset_out_of_range", `the offset ${sign > 0 ? "+" : "-"}${hh}:${mm} is not an offset from UTC`, loc);
-      return { k: "date", name: nameHint ?? this.anonName("date"), g, a, b, off: sign * (hh * 60 + mm), loc };
+      return { k: "date", name: nameHint ?? this.anonName("date"), g, a, b, off: 0 + sign * (hh * 60 + mm), loc }; // `0 + …`: `-00:00` is 0, never -0 (F2)
     }
     // contextual: `time[A..B]`, an instant in a window after arrival (a bare `time` is resolved by the typechecker)
     if (this.is("time") && this.ahead(1).v === "[") {

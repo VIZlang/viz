@@ -87,14 +87,26 @@ function orderedEq(a: unknown, b: unknown): boolean {
   const ka = Object.keys(a), kb = Object.keys(b);
   return ka.length === kb.length && ka.every((k, i) => k === kb[i] && orderedEq((a as never)[k], (b as never)[k]));
 }
-/** The service as the typechecker gives it, without positions, `undefined` keys and the derived index (PO17-D). */
-const plain = (x: unknown): unknown => {
+/** A source position, `{ line, col }`: the value of a record's `loc` that the data leaves out. */
+const isPos = (v: unknown): boolean => {
+  if (v === null || typeof v !== "object" || Array.isArray(v) || v instanceof Map || v instanceof Set) return false;
+  const ks = Object.keys(v);
+  return ks.length === 2 && typeof (v as { line?: unknown }).line === "number" && typeof (v as { col?: unknown }).col === "number";
+};
+/** The service as the typechecker gives it, without `undefined` keys, the source positions (a `loc` key whose value is
+ *  a position) and, on the service record itself, the derived index `portByName` (the generator omits it and
+ *  serviceFromData rebuilds it from `ports`, which R65 compares). Every other own key is kept, a `__proto__` key as
+ *  data, not as a prototype, so that a record keyed by port names that lost an entry differs (F4 of po17-o7.md). */
+const plain = (x: unknown, top = false): unknown => {
   if (x instanceof Map) return new Map([...x].map(([k, v]) => [plain(k), plain(v)]));
-  if (x instanceof Set) return new Set([...x].map(plain));
-  if (Array.isArray(x)) return x.map(plain);
+  if (x instanceof Set) return new Set([...x].map((v) => plain(v)));
+  if (Array.isArray(x)) return x.map((v) => plain(v));
   if (x && typeof x === "object") {
     const o: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(x)) if (v !== undefined && k !== "loc" && k !== "portByName") o[k] = plain(v);
+    for (const [k, v] of Object.entries(x)) {
+      if (v === undefined || (k === "loc" && isPos(v)) || (top && k === "portByName" && v instanceof Map)) continue;
+      Object.defineProperty(o, k, { value: plain(v), enumerable: true, writable: true, configurable: true });
+    }
     return o;
   }
   return x;
@@ -200,7 +212,7 @@ export function validateModule(service: RService, component: RComponent, code: s
   if (order.filter((n) => want4.includes(n)).join() !== want4.join()) fail("R63", null, null, "service, component, version and generated are not each declared once, in that order");
   // the service, as the runtime rebuilds it (serviceFromData), is the typechecker's (R65, V3)
   const svc = dataOf(consts.get("service")?.init);
-  const sameService = (v: unknown) => { try { return eqData(fromData(v), plain(service)); } catch { return false; } };
+  const sameService = (v: unknown) => { try { return eqData(fromData(v), plain(service, true)); } catch { return false; } };
   if (!svc.ok || !sameService(svc.v)) fail("R65", null, null, "the service data differs from the source's service");
   else use("R65");
   const version = consts.get("version")?.init;

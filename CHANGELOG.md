@@ -20,7 +20,8 @@ breaking changes.
   `dead_letter` in the module's service data without a refusal. A new test, `packages/vizlang/test/po17-o7.ts`, part
   of `npm test` (about 2 s), runs the proof's bounded checks: every string, number and name the generator prints read
   back by the validator's parser, about 8,000 integer expressions at the edges of 2^53, every form of the instant,
-  timeline and date cases, names that collide with the generated code's, and the three findings, pinned.
+  timeline and date cases, names that collide with the generated code's, and the three findings (fixed since: see
+  Changed and Fixed below).
 - **The gates of PO17 in `npm run check` (milestone M5, docs/design/po17-proof.md section 5).** A new test,
   `packages/vizlang/test/po17-gates.ts`, part of `npm test`: G1 validates 1,858 programs with no finding (the
   corpus, the gate's own programs and seeds 1 to 300 of each of the six differential generators; none skipped); G2
@@ -99,6 +100,15 @@ breaking changes.
 
 ### Changed
 
+- **Breaking, the language: a negated timeline offset and three port names are refused (PO17, findings F3 and F4 of
+  docs/design/po17-o7.md).** The offset of a timeline value is written as it is: `now(H) + -3` and `now(H) - -n` are
+  refused with `type.timeline_offset_form` (write `now(H) - 3` and `now(H) + n`); `viz gen` refused them before, after
+  the check. A port may not be named `loc`, `portByName` or `__proto__` (`type.reserved_name`): with a broker on such
+  a port, the module's service data lost the port's `redeliver` and `dead_letter`, or `viz gen` refused it. No example
+  or conformance case uses either form. `viz gen`'s check of the module's service data (R65) now compares every key
+  of the service as the typechecker built it: it leaves out only source positions and the derived index of the
+  ports, and reads a `__proto__` key as data, so a module whose service lost a broker entry is refused; the
+  service data `viz gen` writes and the runtime reads keep such keys the same way.
 - **Breaking, the runtime: a delivery to an instance while a step of that instance is going on is refused
   (`runtime.reentrant_delivery`).** docs/spec.md ("Routing") promises one message at a time per instance, but a
   host callback the runtime calls during a step (an external's adapter, `schedule`, `output`, …) could call
@@ -207,6 +217,9 @@ breaking changes.
 
 ### Fixed
 
+- The parser reads `-0` as 0 (PO17, finding F2 of docs/design/po17-o7.md): in an integer range (`int[-0..3]`), a
+  window, `at_most`, a `bound` or a fault budget, and the zone `-00:00`. It gave `-0`, so a variable of `int[-0..3]`
+  started at `-0` in `viz check` and `viz run` but at 0 in the generated module, and `viz gen` refused these programs.
 - The runtime: a host's source of `new` values (`fresh`, a function) that delivered to another entity left the step
   that called it with the other step's list of values made, so the step's next `new` could give a value the other
   step had already used. The step's own list is now restored after each call, as after an adapter's answer. With the

@@ -207,6 +207,8 @@ err("type.time_arithmetic", svc(TIME), comp(h("if 5s * 2 == 5s { }")));
 err("type.timeline_offset", svc("", HLINE), comp(h("if 1 + a == a { }"), "  var a: H"));
 err("type.timeline_one_offset", svc("", HLINE), comp(h("if a + 1 + 1 == a { }"), "  var a: H"));
 err("type.timeline_offset_form", svc("", HLINE), comp(h("if a + (1 + 1) == a { }"), "  var a: H"));
+err("type.timeline_offset_form", svc("", HLINE), comp(h("if a + -1 == a { }"), "  var a: H"));
+err("type.timeline_offset_form", svc("", HLINE), comp(h("a = now(H) - -n"), "  var a: H"));
 err("type.instant_offset", svc(TIME), comp(h("if t + 1 == t { }"), "  var t: time"));
 err("type.instant_one_offset", svc(TIME), comp(h("if t + 5s + 5s == t { }"), "  var t: time"));
 err("type.duration_needs_instant", svc(TIME), comp(h("if 5s + 1 == 1 { }")));
@@ -335,6 +337,9 @@ err("type.collection_key_type", svc(), comp(HANDLER, "  var s: set bool max 2"))
 err("type.reserved_field_name", svc(), comp(HANDLER, "  var m: map int[0..3] -> { __proto__: bool } max 2"));
 err("type.reserved_name", svc(), comp(HANDLER, "  var __proto__: bool"));
 err("type.reserved_name", svc("", "type E = enum { a, __proto__ }"), comp());
+err("type.reserved_name", broker("", "  provides loc: Deliver max 1"), BCOMP.replaceAll("jobs", "loc"));
+err("type.reserved_name", broker("", "  provides portByName: Deliver max 1"), BCOMP.replaceAll("jobs", "portByName"));
+err("type.reserved_name", svc("", "", echo(), "  provides __proto__: Echo"), comp("on __proto__?Ping(n) { send __proto__!Pong(n) }"));
 err("type.map_field_timeline", svc("", HLINE), comp(HANDLER, "  var m: map int[0..3] -> { a: H } max 2"));
 err("type.time_window_not_field", svc(TIME), comp(HANDLER, "  var t: time[0ms..5s]"));
 err("type.duplicate_name", svc(TIME), comp(`${HANDLER}\n  on T { }`, "  timer T\n  timer T"));

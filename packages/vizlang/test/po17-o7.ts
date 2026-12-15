@@ -9,9 +9,9 @@
 //       of depth two over 8), as an assignment, an argument of an external and inside a loop: the generator's choice
 //       of plain or exact arithmetic, and of a bare or refused argument, is always one the validator accepts;
 //   F   every form of the instant, timeline, date, ordered and collection cases, and every statement form;
-//   K   the known findings of po17-o7.md section 9 (F2, F3, F4), pinned: the programs that show them still show them,
-//       so that this check fails, and the document is updated, when one is fixed.
-// Every program that typechecks is generated and validated; one with a finding fails the check (but K's). A program the
+//   K   the findings of po17-o7.md section 9 (F2, F3, F4), fixed: their programs are validated with no -0 (F2) or
+//       refused by the typechecker (F3, F4), and R65 refuses a module whose service lost a broker entry.
+// Every program that typechecks is generated and validated; one with a finding fails the check. A program the
 // typechecker refuses is outside O7 and is counted, not checked (O7_DEBUG=1 prints why each was refused).
 //   tsx test/po17-o7.ts
 import { parse } from "../src/lang/parser.js";
@@ -242,33 +242,62 @@ console.log("[F: the forms of the instant, timeline, date, ordered and collectio
   }
 }
 
-// ---- K: the known findings, pinned
-console.log("[K: the known findings of po17-o7.md section 9, pinned]");
+// ---- K: the findings of po17-o7.md section 9, fixed: their programs are now validated (F2) or refused by the
+// typechecker (F3, F4), and R65 compares every own key of the service, so a lost broker entry is refused
+console.log("[K: the findings of po17-o7.md section 9, fixed]");
 {
   const F = (f: string, extra = "") => `contract F { message Go(n: ${f})  message Ok  queue 1  protocol { initial I  I ? Go -> W  W ! Ok -> I } } service S { provides cli: F${extra} }`;
-  const refused = (what: string, svc: string, comp: string, rule: string) => {
+  /** whether `x` holds a -0 anywhere (in a record, an array, a map or a set) */
+  const negZero = (x: unknown): boolean =>
+    x instanceof Map ? [...x].some(([k, v]) => negZero(k) || negZero(v)) : x instanceof Set ? [...x].some(negZero)
+      : Array.isArray(x) ? x.some(negZero) : x !== null && typeof x === "object" ? Object.values(x).some(negZero) : Object.is(x, -0);
+  const validated = (what: string, svc: string, comp: string, more?: (p: { service: RService; component: RComponent }) => boolean) => {
     const p = load(svc, comp);
     const f = p ? gv(p) : "(does not typecheck)";
-    line(!!p && f.startsWith(rule), `${what}: well-typed, refused by ${rule} (${f.split("\n")[0]})`);
+    line(!!p && f === "" && !negZero(p.service) && !negZero(p.component.vars) && (!more || more(p)), `${what}: well-typed, no -0 in the service or the variables, validated (${f.split("\n")[0]})`);
   };
-  refused("F2 a variable of int[-0..3] (its initial value -0)", F("int[0..3]"), `component C for S { var x: int[-0..3]  on cli?Go(n) { x = n  send cli!Ok } }`, "R67");
-  refused("F2 a message field of int[-0..3]", F("int[-0..3]"), `component C for S { var x: int[0..3] = 0  on cli?Go(n) { x = n  send cli!Ok } }`, "R65");
-  refused("F2 a date type at zone -00:00 in the service", `type D = date 1d in @2026-01-01 .. @2026-12-31 zone -00:00 ${F("D")}`, `component C for S { var x: D  on cli?Go(n) { x = n  send cli!Ok } }`, "R65");
-  refused("F2 at_most -0", F("int[0..3]", "  property p: at_most -0 cli!Ok"), `component C for S { on cli?Go(n) { send cli!Ok } }`, "R65");
-  refused("F3 a timeline offset negated (comparison)", `type H = timeline ${F("int[0..3]")}`, `component C for S { var h: H  var b: bool = false  on cli?Go(n) { b = h >= now(H) + -n  send cli!Ok } }`, "R41");
-  refused("F3 a timeline offset negated (store)", `type H = timeline ${F("int[0..3]")}`, `component C for S { var h: H  on cli?Go(n) { h = now(H) - -1  send cli!Ok } }`, "R41");
+  validated("F2 a variable of int[-0..3] (its initial value 0)", F("int[0..3]"), `component C for S { var x: int[-0..3]  on cli?Go(n) { x = n  send cli!Ok } }`,
+    (p) => Object.is(p.component.vars[0].init, 0) && Object.is((p.component.vars[0].type as { lo: number }).lo, 0));
+  validated("F2 a message field of int[-0..3]", F("int[-0..3]"), `component C for S { var x: int[0..3] = 0  on cli?Go(n) { x = n  send cli!Ok } }`);
+  validated("F2 a date type at zone -00:00 in the service", `type D = date 1d in @2026-01-01 .. @2026-12-31 zone -00:00 ${F("D")}`, `component C for S { var x: D  on cli?Go(n) { x = n  send cli!Ok } }`);
+  validated("F2 at_most -0", F("int[0..3]", "  property p: at_most -0 cli!Ok"), `component C for S { on cli?Go(n) { send cli!Ok } }`);
+  /** refused by the typechecker with `code` */
+  const typeRefused = (what: string, svc: string, comp: string, code: string) => {
+    let got = "(accepted)";
+    try { buildModel(parse(svc, "service"), parse(comp, "component")); } catch (e) { got = (e as { coded?: { code: string } }).coded?.code ?? (e as Error).message; }
+    line(got === code, `${what}: refused by the typechecker with ${code} (${got})`);
+  };
+  typeRefused("F3 a timeline offset negated (comparison)", `type H = timeline ${F("int[0..3]")}`, `component C for S { var h: H  var b: bool = false  on cli?Go(n) { b = h >= now(H) + -n  send cli!Ok } }`, "type.timeline_offset_form");
+  typeRefused("F3 a timeline offset negated (store)", `type H = timeline ${F("int[0..3]")}`, `component C for S { var h: H  on cli?Go(n) { h = now(H) - -1  send cli!Ok } }`, "type.timeline_offset_form");
+  validated("F3 the offset written without the negation", `type H = timeline ${F("int[0..3]")}`, `component C for S { var h: H  var b: bool = false  on cli?Go(n) { h = now(H) + 1  b = h >= now(H) - n  send cli!Ok } }`);
   const broker = (port: string) => [
     `type K = opaque  type B = opaque  contract D { key m: K  message Job(b: B)  message Ack  message Nack  queue 1  protocol { initial R  R ? Job -> W  W ! Ack -> X  W ! Nack -> R } }
      service S { provides ${port}: D max 1  faults { redeliver on ${port}, dead_letter 3 on ${port} } }`,
     `component C for S { on ${port}[m]?Job(b) { send ${port}[m]!Ack } }`] as const;
-  for (const port of ["__proto__", "loc"]) {
-    const p = load(...broker(port))!;
-    const code = generateTs(p.service, p.component);
-    const data = /export const service = (.*) as const;/.exec(code)![1];
-    const lost = Object.hasOwn(p.service.broker ?? {}, port) && !Object.hasOwn((JSON.parse(data) as { broker: object }).broker, port);
-    line(lost && gv(p) === "", `F4 a broker on a port named ${port}: validated with no finding, and the module's service has lost the port's broker freedoms`);
+  for (const port of ["__proto__", "loc", "portByName"]) typeRefused(`F4 a port named ${port}`, ...broker(port), "type.reserved_name");
+  validated("F4 a broker on a port named jobs", ...broker("jobs"));
+  // R65 against a module whose service lost a broker entry. The typechecker no longer builds a broker keyed `loc` or
+  // `__proto__`, so the service is set by hand here: the generator writes the entry, the module validates, and the
+  // same module with the entry removed is refused by R65 (the old `plain` dropped every `loc` key and set `__proto__`
+  // as a prototype, so it compared two services without the entry and accepted).
+  {
+    const p = load(...broker("jobs"))!;
+    const entry = p.service.broker!.jobs;
+    for (const key of ["jobs", "loc", "__proto__", "portByName"]) {
+      const b = Object.create(null) as NonNullable<RService["broker"]>;
+      Object.defineProperty(b, key, { value: entry, enumerable: true, writable: true, configurable: true });
+      const service = { ...p.service, broker: b };
+      const code = generateTs(service, p.component);
+      const data = /export const service = (.*) as const;/.exec(code)![1];
+      const kept = data.includes(`"broker":{${JSON.stringify(key)}:{`);
+      const ok = findingsText(validateModule(service, p.component, code).findings);
+      const lost = code.replace(/"broker":\{.*?\}\}/, `"broker":{}`);
+      const f = findingsText(validateModule(service, p.component, lost).findings);
+      // a `__proto__` key is written, and the validator reads no record with that key as data (V3): R65 refuses both
+      const wantOk = key === "__proto__" ? ok.startsWith("R65") : ok === "";
+      line(kept && lost !== code && wantOk && f.startsWith("R65"), `F4 a broker entry keyed ${key}: written in the module (${kept}), the module ${key === "__proto__" ? "refused by R65" : "validated"} (${ok.split("\n")[0] || "no finding"}), and with the entry removed refused by R65 (${f.split("\n")[0]})`);
+    }
   }
-  refused("F4 a broker on a port named portByName", ...broker("portByName"), "R65");
 }
 
 console.log(`  rules and branches the programs reached: ${rules.size}`);

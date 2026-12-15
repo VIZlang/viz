@@ -4,6 +4,13 @@ import { RService } from "../lang/typecheck.js";
 
 type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
 
+/** A source position `{ line, col }`, the value of a record's `loc`: left out of the data. */
+const isPos = (v: unknown): boolean =>
+  v !== null && typeof v === "object" && !Array.isArray(v) && Object.keys(v).length === 2
+  && typeof (v as { line?: unknown }).line === "number" && typeof (v as { col?: unknown }).col === "number";
+/** Sets the own key `k`, a `__proto__` key as data rather than as the prototype. */
+const put = (o: object, k: string, v: unknown) => { Object.defineProperty(o, k, { value: v, enumerable: true, writable: true, configurable: true }); };
+
 /** Writes `x` as JSON data: a Map becomes {"$map": [[key, value]…]}, a Set {"$set": […]}. */
 export function toData(x: unknown): Json {
   if (x instanceof Map) return { $map: [...x].map(([k, v]) => [toData(k), toData(v)]) };
@@ -11,7 +18,7 @@ export function toData(x: unknown): Json {
   if (Array.isArray(x)) return x.map(toData);
   if (x && typeof x === "object") {
     const o: { [k: string]: Json } = {};
-    for (const [k, v] of Object.entries(x)) if (v !== undefined && k !== "loc") o[k] = toData(v);
+    for (const [k, v] of Object.entries(x)) if (v !== undefined && !(k === "loc" && isPos(v))) put(o, k, toData(v));
     return o;
   }
   return x as Json;
@@ -25,7 +32,7 @@ export function fromData(x: unknown): unknown {
     if (Array.isArray(o.$map)) return new Map((o.$map as unknown[][]).map(([k, v]) => [fromData(k), fromData(v)]));
     if (Array.isArray(o.$set)) return new Set((o.$set as unknown[]).map(fromData));
     const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(o)) out[k] = fromData(v);
+    for (const [k, v] of Object.entries(o)) put(out, k, fromData(v));
     return out;
   }
   return x;

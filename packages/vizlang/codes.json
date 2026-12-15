@@ -1904,7 +1904,7 @@
       "code": "type.reserved_name",
       "area": "type",
       "rule": "spec.md#names",
-      "summary": "A component variable or an enum value named '__proto__'.",
+      "summary": "A component variable or an enum value named '__proto__', or a port named 'loc', 'portByName' or '__proto__'.",
       "values": [
         "name"
       ]
@@ -2029,7 +2029,7 @@
       "code": "type.timeline_offset_form",
       "area": "type",
       "rule": "spec.md#timelines-01",
-      "summary": "An offset of a timeline value that is not an integer literal or an int variable, parameter or field."
+      "summary": "An offset of a timeline value that is not an integer literal or an int variable, parameter or field, or that is negated (write now(H) - 3, not now(H) + -3)."
     },
     {
       "code": "type.timeline_on_sent_field",
