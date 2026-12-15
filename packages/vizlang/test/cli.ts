@@ -11,6 +11,7 @@ const pkg = JSON.parse(fs.readFileSync(path.join(pkgDir, "package.json"), "utf8"
 // tsx through node, not node_modules/.bin/tsx: on Windows that is a .cmd shim, which spawnSync cannot run.
 const tsx = path.resolve(pkgDir, "..", "..", "node_modules", "tsx", "dist", "cli.mjs");
 const dist = path.join(pkgDir, "dist", "cli.js");
+const cases = path.resolve(pkgDir, "..", "..", "test", "conformance", "cases");
 
 let failures = 0, passes = 0;
 const line = (ok: boolean, msg: string) => {
@@ -60,7 +61,7 @@ const outputs: Record<string, string[]> = {};
 for (const [name, run] of runners) {
   console.log(`[${name}]`);
   const help = run(["--help"]);
-  line(help.status === 0 && help.stdout.startsWith("Usage: viz check [--max-states N] [--timing] [--engine bdd] [--text] <service.viz> <component.viz>"), "--help prints the usage on stdout and exits 0");
+  line(help.status === 0 && help.stdout.startsWith("Usage: viz check [--max-states N] [--timing] [--engine bdd] [--workers N] [--text] <service.viz> <component.viz>"), "--help prints the usage on stdout and exits 0");
   const ver = run(["--version"]);
   line(ver.status === 0 && ver.stdout.trim() === pkg.version, `--version prints ${pkg.version}`);
   const none = run([]);
@@ -92,6 +93,23 @@ for (const [name, run] of runners) {
   for (const bad of [["--max-states"], ["--max-states", "0"], ["--max-states", "-5"], ["--max-states", "1e6"], ["--max-states", "abc"], ["--frobnicate"]]) {
     const r = run(["check", service, good, ...bad]);
     line(r.status === 2 && usageError(r.stdout) && r.stderr.includes("Usage: viz check"), `'${bad.join(" ")}': usage error, exit 2`);
+  }
+  // --workers N (PO16): the same output, byte for byte, and the same exit code, on a program proved and on one with a
+  // violation, both of the search without time; 1 is the serial search
+  for (const [c, want] of [["faults", 0], ["keyed-max", 1]] as const) {
+    const files = ["service.viz", "component.viz"].map((f) => path.join(cases, c, f));
+    const serial = run(["check", ...files]);
+    line(serial.status === want, `${c}: exit ${want} serially (${(JSON.parse(serial.stdout) as { result?: string }).result})`);
+    for (const w of [["--workers", "1"], ["--workers", "4"], ["--workers=2"]]) {
+      const r = run(["check", ...w, ...files]);
+      line(r.status === serial.status && r.stdout === serial.stdout && r.stderr === serial.stderr, `${c}, ${w.join(" ")}: the serial output, byte for byte, exit ${r.status}`);
+    }
+  }
+  for (const bad of [["--workers"], ["--workers", "0"], ["--workers", "-2"], ["--workers", "1.5"], ["--workers", "65"], ["--workers", "abc"], ["--workers="]]) {
+    const r = run(["check", service, good, ...bad]);
+    const j = (() => { try { return JSON.parse(r.stdout) as { code?: string }; } catch { return {}; } })();
+    line(r.status === 2 && usageError(r.stdout) && j.code === "usage.bad_value" && r.stderr.includes("viz: --workers needs a whole number from 1 to 64") && r.stderr.includes("Usage: viz check"),
+      `'${bad.join(" ")}': usage error usage.bad_value, exit 2`);
   }
   const missing = run(["check", service, path.join(tmp, "nope.viz")]);
   const missingJson = JSON.parse(missing.stdout) as { result?: string; code?: string; file?: string; version?: string };

@@ -39,8 +39,9 @@ import type { State } from "../run/step.js";
 /** For tests only. With `constantHash`, every record has the same hash, in every table, so that every look-up
  *  compares bytes with every stored record of its table (section 5, "the table under collisions"); read when a store
  *  is made. `observe` receives each successor the search without time stores or finds again, with the collections and
- *  the width of the ordered values its encoder takes (test/encode.ts); read when a search starts. */
-export const encodingHooks: { constantHash: boolean; observe?: (s: State, colls: ReadonlySet<string>, ow: number) => void } = { constantHash: false };
+ *  the width of the ordered values its encoder takes (test/encode.ts); read when a search starts. With `keepStore`,
+ *  `lastStore` is the store of the last search without time (test/parallel.ts compares two stores). */
+export const encodingHooks: { constantHash: boolean; observe?: (s: State, colls: ReadonlySet<string>, ow: number) => void; keepStore?: boolean; lastStore?: StateStore } = { constantHash: false };
 
 /** The largest chunk of an arena: a table's chunks start at 4 KiB and double up to this (a record longer than a
  *  chunk gets a chunk of its own). */
@@ -93,6 +94,15 @@ class SmallCol<A extends Uint8Array | Uint16Array> {
   escapes(): number { return this.big.size; }
 }
 
+/** The hash of the bytes b[a .. e) that the tables use: FNV-1a, then a final mix. Any function is exact (it only
+ *  skips comparisons), as long as every look-up in one table uses the same one. */
+export function recordHash(b: Uint8Array, a: number, e: number): number {
+  let h = 0x811c9dc5 | 0;
+  for (let i = a; i < e; i++) h = Math.imul(h ^ b[i], 0x01000193);
+  h ^= h >>> 15; h = Math.imul(h, 0x2c1b3c6d); h ^= h >>> 12;
+  return h >>> 0;
+}
+
 /** An exact table of byte strings (the sharing note, 3.2): `intern` gives the id of a string, the same id as an
  *  equal string stored before, found by comparing every byte, or else the next id. An id names one string for the
  *  life of the table: no string is changed, moved or removed, and no id is reused. The bytes are kept in an arena of
@@ -115,12 +125,43 @@ export class ExactTable {
   constructor(private readonly constHash: boolean) {}
 
   private hash(b: Uint8Array, a: number, e: number): number {
-    if (this.constHash) return 7;
-    // FNV-1a, then a final mix: any function is exact
-    let h = 0x811c9dc5 | 0;
-    for (let i = a; i < e; i++) h = Math.imul(h ^ b[i], 0x01000193);
-    h ^= h >>> 15; h = Math.imul(h, 0x2c1b3c6d); h ^= h >>> 12;
-    return h >>> 0;
+    return this.constHash ? 7 : recordHash(b, a, e);
+  }
+  /** The stored string `id`, without a copy (valid while the table lives). */
+  record(id: number): Uint8Array { const c = this.chunk(id), o = this.start(id); return c.subarray(o, o + this.length(id)); }
+  /** A copy of the strings `from` to `to - 1`, one after the other, with their lengths. */
+  range(from: number, to: number): { bytes: Uint8Array; lens: Uint32Array } {
+    const lens = new Uint32Array(to - from);
+    let n = 0;
+    for (let id = from; id < to; id++) n += lens[id - from] = this.length(id);
+    const bytes = new Uint8Array(n);
+    for (let id = from, o = 0; id < to; id++) { bytes.set(this.record(id), o); o += lens[id - from]; }
+    return { bytes, lens };
+  }
+
+  // ---- a replica's tentative strings (the parallel search, docs/design/item11-parallel.md): a worker's copy of a
+  // table interns past a checkpoint, then takes those strings back, the last one first
+
+  private cp = { size: 0, chunks: 0, used: 0 };
+  /** Marks the strings stored now as kept by `rollback`. */
+  checkpoint(): void { this.cp = { size: this.size, chunks: this.chunks.length, used: this.used }; }
+  /** The size at the last checkpoint (0 before any). */
+  kept(): number { return this.cp.size; }
+  /** Takes back every string interned since the checkpoint. Each is taken out of the table of ids in the reverse order
+   *  of its insertion: with linear probing and no deletion, a string's probe path holds only strings inserted before
+   *  it (a rebuild inserts again in id order), so the slot of the last one is on no other string's path and emptying
+   *  it loses no look-up. */
+  rollback(): void {
+    const t = this.table, mask = t.length - 1;
+    for (let id = this.size - 1; id >= this.cp.size; id--) {
+      let i = this.hashOf.get(id) & mask;
+      while (t[i] !== id + 1) i = (i + 1) & mask;
+      t[i] = 0;
+    }
+    this.size = this.cp.size;
+    this.chunks.length = this.cp.chunks;
+    this.cur = this.chunks.length ? this.chunks[this.chunks.length - 1] : new Uint8Array(0);
+    this.used = this.cp.used;
   }
   /** Whether string `id` equals b[a .. e), byte for byte. */
   equals(id: number, b: Uint8Array, a: number, e: number): boolean {
@@ -131,9 +172,10 @@ export class ExactTable {
     for (let j = 0; j < L; j++) if (c[o + j] !== b[a + j]) return false;
     return true;
   }
-  /** The id of the string b[a .. e): the stored string with the same bytes, or a new one (then `added`). */
-  intern(b: Uint8Array, a: number, e: number): number {
-    const h = this.hash(b, a, e), L = e - a;
+  /** The id of the string b[a .. e): the stored string with the same bytes, or a new one (then `added`). `hh`, when
+   *  given, is `recordHash` of those bytes, computed elsewhere (by a worker of the parallel search). */
+  intern(b: Uint8Array, a: number, e: number, hh = -1): number {
+    const h = this.constHash ? 7 : hh >= 0 ? hh : this.hash(b, a, e), L = e - a;
     const t = this.table, mask = t.length - 1;
     let i = h & mask;
     for (;;) {
@@ -209,6 +251,25 @@ export function sameJson(a: unknown, b: unknown): boolean {
   return true;
 }
 
+/** The sizes of the tables a record names: strings, shapes, and each sub-table (0 for one not made). */
+export interface TableSizes { strs: number; shapes: number; subs: number[] }
+/** Entries of the tables a record names, in id order: strings, shapes (their keys), and per sub-table its records
+ *  one after the other with their lengths (null for none). */
+export interface TableDelta { strs: string[]; shapes: string[][]; subs: ({ bytes: Uint8Array; lens: Uint32Array } | null)[] }
+/** What `transcode` needs of a worker's chunk: the main tables' sizes when it was sent (`sb`, `hb`, `base`), and the
+ *  worker's tentative entries past them (`ts`, `th`, `subs`); `memo` and `offs` are filled as the chunk is merged. */
+export interface Tentative {
+  sb: number; ts: string[]; hb: number; th: string[][]; base: number[];
+  subs: ({ bytes: Uint8Array; lens: Uint32Array } | null)[];
+  memo: (Int32Array | undefined)[]; offs: (Uint32Array | undefined)[];
+}
+/** Where each record starts, and the end, from the lengths. */
+const offsets = (lens: Uint32Array): Uint32Array => {
+  const o = new Uint32Array(lens.length + 1);
+  for (let k = 0; k < lens.length; k++) o[k + 1] = o[k] + lens[k];
+  return o;
+};
+
 export class StateStore {
   // the intern tables
   private readonly strs: string[] = [];
@@ -264,6 +325,10 @@ export class StateStore {
   str(s: string): void {
     let id = this.strIds.get(s);
     if (id === undefined) { id = this.strs.length; this.strs.push(s); this.strIds.set(s, id); }
+    this.strTok(id);
+  }
+  /** The token of the string of id `id`. */
+  private strTok(id: number): void {
     if (id < 128) this.byte(96 + id);
     else { this.byte(5); this.varint(id); }
   }
@@ -349,7 +414,7 @@ export class StateStore {
   mark(): number { return this.p; }
   /** The value written since `mark` is the field of key `fields()[t]` of the state: it is stored once in sub-table
    *  `t` and replaced here by its id, always (the record of a state is its head and the ids of its fields). */
-  field(t: number, a: number): void {
+  field(t: number, a: number): number {
     if (!(t >= 0 && t < SUBTABLES)) throw new Error(`internal error: sub-table ${t} is not one of the ${SUBTABLES}`);
     let sub = this.subs[t];
     if (!sub) sub = this.subs[t] = new ExactTable(this.constHash);
@@ -359,20 +424,26 @@ export class StateStore {
     const id = h >= 0 && sub.equals(h, this.buf, a, this.p) ? h : sub.intern(this.buf, a, this.p);
     this.p = a;
     this.varint(id);
+    return id;
   }
   /** The value written since `mark` (one complete value, in stored form) is a sub-record of sub-table `t`: if its
-   *  bytes are more than 2, they are stored once in that sub-table and replaced here by a reference to them. */
-  share(t: number, a: number): void {
+   *  bytes are more than 2, they are stored once in that sub-table and replaced here by a reference to them: its id,
+   *  or -1 when the value stays as it is (`inlined` counts those). */
+  share(t: number, a: number): number {
     // REF + t must stay one byte of the reference range: a larger t would wrap into another token
     if (!(t >= 0 && t < SUBTABLES)) throw new Error(`internal error: sub-table ${t} is not one of the ${SUBTABLES}`);
-    if (this.p - a <= 2) return;
+    if (this.p - a <= 2) { this.inlined++; return -1; }
     let sub = this.subs[t];
     if (!sub) sub = this.subs[t] = new ExactTable(this.constHash);
     const id = sub.intern(this.buf, a, this.p);
     this.p = a;
     this.byte(REF + t);
     this.varint(id);
+    return id;
   }
+  /** How many times `share` left a value as it is (the parallel search: such a decision depends on the ids, so a
+   *  worker leaves the state to the main thread). */
+  inlined = 0;
 
   /** The record written since `begin`, as a copy (for tests). */
   written(): Uint8Array { return this.buf.slice(0, this.p); }
@@ -564,6 +635,161 @@ export class StateStore {
       if (this.rp !== a + L) throw new Error("internal error: bytes left after a record");
     }
     return Uint8Array.from(out);
+  }
+
+  // ---- the parallel search (docs/design/item11-parallel.md): a worker keeps a replica of the tables a record names
+  // (strings, shapes, sub-tables), as the main store's were when its chunk was sent; what it interns past them is
+  // tentative, sent back, and taken back before its next chunk. The main thread rewrites (`transcode`) a record that
+  // names a tentative id, making the get-or-create calls the serial encoder makes, in its order.
+
+  /** Bumped when interned entries are taken back (`rollback`): a cache of shape ids made before is stale. */
+  epoch = 0;
+  /** The sizes of the tables a record names. */
+  sizes(): TableSizes {
+    const subs = new Array<number>(SUBTABLES).fill(0);
+    this.subs.forEach((s, t) => { if (s) subs[t] = s.size; });
+    return { strs: this.strs.length, shapes: this.shapes.length, subs };
+  }
+  /** What the tables gained since `from` (sizes of this store's own tables, earlier), in id order. */
+  delta(from: TableSizes): TableDelta {
+    return {
+      strs: this.strs.slice(from.strs),
+      shapes: this.shapes.slice(from.shapes),
+      subs: Array.from({ length: SUBTABLES }, (_x, t) => { const s = this.subs[t]; return s && s.size > from.subs[t] ? s.range(from.subs[t], s.size) : null; }),
+    };
+  }
+  /** A replica: appends the main store's new entries (`delta` of its tables since the replica's sizes), in its order,
+   *  so that each gets the id it has there. */
+  adopt(d: TableDelta): void {
+    for (const s of d.strs) { this.strIds.set(s, this.strs.length); this.strs.push(s); }
+    for (const keys of d.shapes) {
+      this.shapeStart();
+      for (const k of keys) this.key(k);
+      const nd = this.node;
+      if (nd.id >= 0) throw new Error("internal error: a shape adopted twice");
+      nd.id = this.shapes.length;
+      this.shapes.push(keys);
+    }
+    d.subs.forEach((r, t) => {
+      if (!r) return;
+      const sub = (this.subs[t] ??= new ExactTable(this.constHash));
+      for (let k = 0, o = 0; k < r.lens.length; o += r.lens[k], k++) {
+        const want = sub.size, id = sub.intern(r.bytes, o, o + r.lens[k]);
+        if (id !== want || !sub.added) throw new Error(`internal error: the replica of sub-table ${t} differs from the main one`);
+      }
+    });
+  }
+  private cp: TableSizes = { strs: 0, shapes: 0, subs: new Array<number>(SUBTABLES).fill(0) };
+  /** A replica: what is interned from now on is tentative. */
+  checkpoint(): void {
+    this.cp = this.sizes();
+    for (const s of this.subs) s?.checkpoint();
+  }
+  /** A replica: takes back every entry interned since the checkpoint. */
+  rollback(): void {
+    for (let i = this.cp.strs; i < this.strs.length; i++) this.strIds.delete(this.strs[i]);
+    this.strs.length = this.cp.strs;
+    if (this.shapes.length > this.cp.shapes) {
+      for (let i = this.cp.shapes; i < this.shapes.length; i++) {
+        this.shapeStart();
+        for (const k of this.shapes[i]) this.key(k);
+        this.node.id = -1;
+      }
+      this.shapes.length = this.cp.shapes;
+      // a shape id may name another shape after the next `adopt`: the encoder's cache and the tables by shape are stale
+      this.tablesByShape.length = Math.min(this.tablesByShape.length, this.cp.shapes);
+      this.epoch++;
+    }
+    // a sub-table made since the checkpoint has its own checkpoint at 0: it is emptied
+    for (const s of this.subs) s?.rollback();
+    this.hint.fill(-1);
+  }
+  /** A replica: the entries interned since the checkpoint (sub-table `t`'s are its ids from the checkpoint on). */
+  tentatives(): TableDelta { return this.delta(this.cp); }
+  /** A replica: whether the record written names only ids below the checkpoint: its shape, and each field's id (a
+   *  field's record below the checkpoint was adopted, and names only entries adopted before it). */
+  writtenClean(): boolean {
+    this.rb = this.buf; this.rp = 0;
+    this.head();
+    if (this.hk !== Tok.Obj) throw new Error("internal error: the parallel search met a record that is not an object");
+    if (this.hv >= this.cp.shapes) return false;
+    for (const t of this.tablesOf(this.hv)) if (this.rvarint() >= this.cp.subs[t]) return false;
+    return true;
+  }
+  /** The bytes written since `begin`, without a copy (valid until the next write). */
+  writtenView(): Uint8Array { return this.buf.subarray(0, this.p); }
+  /** The stored record of state `id`, without a copy. */
+  record(id: number): Uint8Array { return this.states.record(id); }
+  /** As `intern`, for the record src[a .. e) as it is (its hash `h` given, or -1), instead of the record written. */
+  internFrom(src: Uint8Array, a: number, e: number, h: number, n: number, parent: number, how: number): number {
+    const id = this.states.intern(src, a, e, h);
+    this.added = this.states.added;
+    if (!this.added) return id;
+    this.nOf.set(id, n);
+    this.parentOf.set(id, parent);
+    this.howOf.set(id, how);
+    this.size = id + 1;
+    return id;
+  }
+  /** Writes (as the record written, for `intern`) the stored form the serial encoder writes for the state whose
+   *  record a worker wrote as src[a .. e): ids below the tables' sizes at the chunk's dispatch (`x`) are this store's;
+   *  each id above names a tentative entry of the worker (`x`), and is replaced by the id that the get-or-create call
+   *  of the serial encoder at that token gives: `str` for a string, `shape` for a shape, the worker's sub-record
+   *  written out (rewritten the same way, its inner references first) then `field` or `share` for a sub-record. The
+   *  calls come in the order of the tokens, which is the encoder's order (heads before their elements, a sub-record
+   *  interned where it ends). A sub-record already rewritten in this chunk gets its id again from `x.memo`: the call
+   *  would find it. */
+  transcode(src: Uint8Array, a: number, e: number, x: Tentative): void {
+    this.p = 0;
+    this.rb = src; this.rp = a;
+    this.head();
+    if (this.hk !== Tok.Obj) throw new Error("internal error: the parallel search met a record that is not an object");
+    const sid = this.hv < x.hb ? this.hv : this.shape(x.th[this.hv - x.hb]);
+    this.obj(sid);
+    for (const t of this.tablesOf(sid)) {
+      const id = this.rvarint();
+      if (id < x.base[t]) { this.varint(id); continue; }
+      const k = id - x.base[t], memo = (x.memo[t] ??= new Int32Array(x.subs[t]!.lens.length).fill(-1));
+      if (memo[k] >= 0) { this.varint(memo[k]); continue; }
+      const back = this.rp, at = this.mark();
+      this.tcRecord(x, t, k);
+      memo[k] = this.field(t, at);
+      this.rb = src; this.rp = back;
+    }
+    if (this.rp !== e) throw new Error("internal error: bytes left after a record");
+  }
+  /** Writes the worker's tentative record `k` of sub-table `t`, rewritten. */
+  private tcRecord(x: Tentative, t: number, k: number): void {
+    const r = x.subs[t]!, offs = (x.offs[t] ??= offsets(r.lens));
+    const src = r.bytes, e = offs[k + 1];
+    this.rb = src; this.rp = offs[k];
+    while (this.rp < e) {
+      const i = this.rp;
+      this.head();
+      switch (this.hk) {
+        case Tok.Str: if (this.hv < x.sb) this.strTok(this.hv); else this.str(x.ts[this.hv - x.sb]); break;
+        case Tok.Obj: this.obj(this.hv < x.hb ? this.hv : this.shape(x.th[this.hv - x.hb])); break;
+        case Tok.Ref: {
+          const u = this.hv, id = this.hid;
+          if (id < x.base[u]) { this.byte(REF + u); this.varint(id); break; }
+          const k2 = id - x.base[u], memo = (x.memo[u] ??= new Int32Array(x.subs[u]!.lens.length).fill(-1));
+          if (memo[k2] >= 0) { this.byte(REF + u); this.varint(memo[k2]); break; }
+          const back = this.rp, at = this.mark();
+          this.tcRecord(x, u, k2);
+          const got = this.share(u, at);
+          if (got >= 0) memo[k2] = got;
+          this.rb = src; this.rp = back;
+          break;
+        }
+        // any other token names no id: its bytes as they are
+        default: for (let j = i; j < this.rp; j++) this.byte(src[j]);
+      }
+    }
+  }
+
+  /** For tests: the whole store, every table in id order (the parallel search's test compares two stores). */
+  dump(): { strs: readonly string[]; shapes: readonly (readonly string[])[]; states: ExactTable; subs: readonly (ExactTable | undefined)[]; n: (id: number) => number; parent: (id: number) => number; how: (id: number) => number } {
+    return { strs: this.strs, shapes: this.shapes, states: this.states, subs: this.subs, n: (i) => this.count(i), parent: (i) => this.parent(i), how: (i) => this.how(i) };
   }
 
   /** Bytes held by the store (the table of states with its arena, the per-state arrays, the sub-tables), for

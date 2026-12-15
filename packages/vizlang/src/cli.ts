@@ -1,16 +1,17 @@
 #!/usr/bin/env node
-// viz check [--max-states N] [--timing] [--engine bdd] <service.viz> <component.viz>   -> JSON result on stdout
+// viz check [--max-states N] [--timing] [--engine bdd] [--workers N] <service.viz> <component.viz>   -> JSON result on stdout
 // viz run [--trace FILE] [--seed S] [--steps N] <service.viz> <component.viz>   -> JSON run on stdout
 // viz gen [--out FILE] [--runtime MODULE] <service.viz> <component.viz>   -> TypeScript module
 // Exit codes: 0 proved (check) or stopped (run), 1 violation, 2 error (syntax or type error, unreadable file, bad
 // trace, usage), 3 state budget exhausted, 4 internal error (a bug in the checker).
 import fs from "node:fs";
 import { DEFAULT_MAX_STATES } from "./check/explore.js";
+import { MAX_WORKERS } from "./check/par.js";
 import { check, generate, runComponent } from "./check/oracle.js";
 import { renderText, safe } from "./text.js";
 import { VERSION } from "./version.js";
 
-const USAGE = `Usage: viz check [--max-states N] [--timing] [--engine bdd] [--text] <service.viz> <component.viz>
+const USAGE = `Usage: viz check [--max-states N] [--timing] [--engine bdd] [--workers N] [--text] <service.viz> <component.viz>
        viz run [--trace FILE] [--seed S] [--steps N] [--text] <service.viz> <component.viz>
        viz gen [--out FILE] [--runtime MODULE] [--json | --text] <service.viz> <component.viz>
        viz --help
@@ -33,6 +34,12 @@ Options:
                    0.x without opaque values, and refuses other programs. Its
                    --max-states counts states without their integers (same
                    default); beyond 4,000,000 BDD nodes it ends "inconclusive".
+  --workers N      expand the states on N worker threads (a whole number from 1
+                   to ${MAX_WORKERS}; 1, the default, is the serial search). The output is
+                   the same, byte for byte, as without it: only the time and the
+                   memory change (except where an expansion is at the edge of the
+                   stack: docs/limitations.md). It applies to the search without time; other
+                   checks (with time, the forms of 0.x, --engine bdd) are serial.
 
 viz run runs the component, one step at a time, and prints the run in the same
 format as a counterexample. It replays the steps of FILE (a counterexample of viz
@@ -102,9 +109,9 @@ function usage(problem: string | undefined, code: "usage.unknown_option" | "usag
 }
 
 /** `check` arguments: options may come before, between or after the two files. */
-function checkArgs(args: string[]): { files: string[]; maxStates?: number; timing: boolean; engine?: "bdd" } {
+function checkArgs(args: string[]): { files: string[]; maxStates?: number; timing: boolean; engine?: "bdd"; workers?: number } {
   const files: string[] = [];
-  let maxStates: number | undefined;
+  let maxStates: number | undefined, workers: number | undefined;
   let timing = false;
   let engine: "bdd" | undefined;
   for (let i = 0; i < args.length; i++) {
@@ -122,11 +129,18 @@ function checkArgs(args: string[]): { files: string[]; maxStates?: number; timin
         usage(`--max-states needs a positive whole number, got ${v === undefined ? "nothing" : `'${v}'`}`, "usage.bad_value");
       }
       maxStates = Number(v);
+    } else if (a === "--workers" || a.startsWith("--workers=")) {
+      const v = a.includes("=") ? a.slice(a.indexOf("=") + 1) : args[++i];
+      if (v === undefined || !/^[1-9][0-9]*$/.test(v) || Number(v) > MAX_WORKERS) {
+        usage(`--workers needs a whole number from 1 to ${MAX_WORKERS}, got ${v === undefined ? "nothing" : `'${v}'`}`, "usage.bad_value");
+      }
+      workers = Number(v);
     } else if (a.startsWith("--")) usage(`unknown option '${a}'`, "usage.unknown_option", { option: a });
     else files.push(a);
   }
   if (files.length !== 2) usage(undefined, "usage.arguments");
-  return { files, maxStates, timing, ...(engine ? { engine } : {}) };
+  // one thread is the serial search: the option is given only for two or more
+  return { files, maxStates, timing, ...(engine ? { engine } : {}), ...(workers !== undefined && workers > 1 ? { workers } : {}) };
 }
 
 /** The exit code of each result. */
@@ -180,7 +194,7 @@ function traceSteps(file: string): unknown[] {
 }
 
 /** The options that take their value as the next argument (`--out FILE`): that value is never a flag. */
-const TAKES_VALUE = new Set(["--max-states", "--engine", "--trace", "--seed", "--steps", "--out", "--runtime"]);
+const TAKES_VALUE = new Set(["--max-states", "--engine", "--workers", "--trace", "--seed", "--steps", "--out", "--runtime"]);
 
 /** `--text` anywhere among the options, found before any of them is read, so that an error about an earlier
  *  argument is printed in the mode asked for; with `--json` too (viz gen), the mode stays JSON. */
@@ -197,8 +211,9 @@ function textAsked(args: string[]): boolean {
 function main(cmd: string | undefined, args: string[]): number {
   if (cmd === "check" || cmd === "run" || cmd === "gen") textMode = textAsked(args);
   if (cmd === "check") {
-    const { files: [svc, comp], maxStates, timing, engine } = checkArgs(args);
-    const r = check(read(svc), read(comp), { maxStates, timing, ...(engine ? { engine } : {}) });
+    const { files: [svc, comp], maxStates, timing, engine, workers } = checkArgs(args);
+    // with --workers, `check` gives the workers the two texts read here
+    const r = check(read(svc), read(comp), { maxStates, timing, ...(engine ? { engine } : {}), ...(workers ? { workers } : {}) });
     emit(r);
     return EXIT[r.result];
   }
