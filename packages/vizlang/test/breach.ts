@@ -822,7 +822,7 @@ contract Front {
   message Go
   message Ack
   message Fallback
-  queue 3
+  queue 1
   protocol { initial I  I ? Go -> I  I ! Ack -> I  I ? Fallback -> I }
 }
 service S { provides cli: Front }
@@ -839,19 +839,27 @@ component C for S {
     const errs: string[] = [];
     const origErr = console.error;
     console.error = (...a: unknown[]) => { errs.push(a.join(" ")); };
-    let fallback = "";
-    const srv: Awaited<ReturnType<typeof serveHttp>> = await serveHttp(gLost, {}, { peers: {}, onLost: () => {
-      fallback = codeOf(() => srv.runtime.receive("e", "cli", "Fallback", []));
-      if (srv.runtime.snapshot("e").variables.n === 1) throw new Error("onLost failed");
+    const fallbacks: string[] = [];
+    let waited = "";
+    const srv: Awaited<ReturnType<typeof serveHttp>> = await serveHttp(gLost, {}, { peers: {}, onLost: (o) => {
+      fallbacks.push(codeOf(() => srv.runtime.receive("e", "cli", "Fallback", [])));
+      const n = srv.runtime.snapshot("e").variables.n;
+      if (n === 1) throw new Error("onLost failed");
+      // an error whose message cannot be read, and an onLost that waits for its own message and for idle
+      if (n === 2) { const e = new Error("x"); Object.defineProperty(e, "message", { get() { throw new Error("getter"); } }); throw e; }
+      return (async () => { await srv.settled(o.id); await srv.idle(); waited = "done"; })();
     } });
-    const go = srv.runtime.receive("e", "cli", "Go", []);
-    await srv.idle();
+    // queue 1: the message with no peer is settled before the call returns, so a second Go has its slot
+    const go = [srv.runtime.receive("e", "cli", "Go", []).outcome, srv.runtime.receive("e", "cli", "Go", []).outcome];
+    await new Promise((r) => setTimeout(r, 20));
+    const third = srv.runtime.receive("e", "cli", "Go", []).outcome;
+    const idle = await Promise.race([srv.idle().then(() => "idle"), new Promise((r) => setTimeout(() => r("stuck"), 2000))]);
     await new Promise((r) => setTimeout(r, 20));
     console.error = origErr;
     process.off("unhandledRejection", onUnhandled);
     await srv.close();
-    line(go.outcome === "received" && fallback === "taken" && srv.runtime.snapshot("e").variables.n === 1 && unhandled.length === 0 && errs.length === 1 && /onLost threw/.test(errs[0]),
-      `serveHttp, no peer URL: onLost delivers its fallback to the same entity after the hand-off, and its own error goes to stderr, not an unhandled rejection (${fallback}, ${unhandled.length} unhandled, ${errs.join(" | ")})`);
+    line(go.join() === "received,received" && third === "received" && fallbacks.join() === "taken,taken,taken" && srv.runtime.snapshot("e").variables.n === 3 && idle === "idle" && waited === "done" && unhandled.length === 0 && errs.length === 2 && /onLost threw/.test(errs[0]) && /onLost threw/.test(errs[1]),
+      `serveHttp, no peer URL: settled before the call returns (a queue of one takes the next send), onLost delivers its fallback to the same entity after it, an onLost waiting for its own message and idle does not wait for itself, and its errors go to stderr (${go.join()} ${third}; ${fallbacks.join()}; ${idle} ${waited}; ${unhandled.length} unhandled; ${errs.join(" | ")})`);
   }
   {
     // a tick taken from output, whose onBreach delivers to the same entity: the enclosing hand-off is still going on,

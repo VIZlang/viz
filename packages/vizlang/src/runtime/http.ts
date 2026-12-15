@@ -48,7 +48,9 @@ export interface HttpOptions {
   retryDelay?: number;
   /** ms before a try is given up (default 10,000) */
   timeout?: number;
-  /** a message sent that was lost after every try */
+  /** a message sent that was lost after every try (or at once, with no peer URL for its port): called once it is
+   *  settled, in a microtask after the call that sent it returns, so it may deliver to the same entity; nothing waits
+   *  for it, and its error goes to stderr */
   onLost?: (m: Outbound, why: string) => void;
   /** an error of a timer or timeout that the adapter fired (default: written to stderr); the process goes on. Also,
    *  when the runtime has no `onBreach`, the breaches such a timer found, as a `StepError` without a `cause` (PO11),
@@ -80,9 +82,6 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     const fields = runtime.service.portByName.get(o.port)!.contract.messages.get(o.msg)!.fields;
     const body = JSON.stringify(Object.fromEntries(fields.map((f, k) => [f.name, o.values[k]])));
     let why = base ? "" : `no peer URL for port '${o.port}'`;
-    // the loss is reported after the hand-off: `send` starts inside the runtime's `output`, where a delivery to the
-    // same entity (from onLost, say) is refused (runtime.reentrant_delivery)
-    await null;
     for (let k = 0; base && k < attempts; k++) {
       if (k) await new Promise((r) => setTimeout(r, retryDelay));
       try {
@@ -99,14 +98,28 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         why = (e as Error).message;
       }
     }
+    // settled at once (with no peer URL, inside the runtime's `output`, where `settle` is taken: the slot of the queue
+    // is free when the step's call returns); the loss is reported after, on its own (`lost`)
     runtime.settle(o.entity, o.port, o.id);
-    // onLost's own failure leaves no rejection behind (nothing awaits `send` but `idle`): it goes to stderr
-    try {
-      const r: unknown = opts.onLost?.(o, why);
-      if (r !== null && (typeof r === "object" || typeof r === "function") && typeof (r as PromiseLike<unknown>).then === "function") {
-        await (r as PromiseLike<unknown>).then(undefined, (h: unknown) => { console.error(`viz runtime: onLost rejected with ${describeThrown(h)} for message '${o.id}'`); });
-      }
-    } catch (h) { console.error(`viz runtime: onLost threw ${describeThrown(h)} for message '${o.id}'`); }
+    lost(o, why);
+  };
+  // onLost is called in a microtask of its own: after the call whose step sent the message has returned (with no peer
+  // URL, `send` runs inside the runtime's `output`, where a delivery to the same entity is refused), and outside
+  // `send`, so neither `settled` nor `idle` waits for it (an onLost that awaits them does not wait for itself). A
+  // throw, or a promise it returns that rejects, goes to stderr and leaves no rejection behind. A fallback onLost
+  // delivers is checked against the instance as it is then (its protocol, and the conversation on a keyed port), which
+  // a delivery the host made in between may have moved on.
+  const lost = (o: Outbound, why: string) => {
+    if (!opts.onLost) return;
+    const say = (x: unknown): string => { try { return String(describeThrown(x)); } catch { return "a value whose description throws"; } };
+    queueMicrotask(() => {
+      try {
+        const r: unknown = opts.onLost!(o, why);
+        if (r !== null && (typeof r === "object" || typeof r === "function") && typeof (r as PromiseLike<unknown>).then === "function") {
+          (r as PromiseLike<unknown>).then(undefined, (h: unknown) => { console.error(`viz runtime: onLost rejected with ${say(h)} for message '${o.id}'`); });
+        }
+      } catch (h) { console.error(`viz runtime: onLost threw ${say(h)} for message '${o.id}'`); }
+    });
   };
 
   // with time (F5), unless the caller schedules them: each timer and timeout fires when the runtime's clock reaches

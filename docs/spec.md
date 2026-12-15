@@ -1159,7 +1159,11 @@ The HTTP adapter (`vizlang/runtime/http`, `serveHttp`) carries every message, in
   request after it; the refusal comes from a host callback that calls the runtime itself.)
 - Outgoing: each message the component sends is POSTed to the peer of its port with `Message-Id` and
   `Idempotency-Key` set to its id, and `Conversation-Key` on a keyed port. A 2xx or 4xx answer settles it; a network error, a timeout or a 5xx is
-  retried (3 tries by default), and then the message is lost: settled, and passed to `onLost`.
+  retried (3 tries by default), and then the message is lost: settled, and passed to `onLost`. A message on a port
+  with no peer URL is settled at once, before the call that sent it returns. `onLost` is called in a microtask after
+  that call, so it may deliver a fallback to the same entity; the fallback is checked against the instance as it is
+  then (a delivery the host made in between may have moved it on). Neither `idle` nor `settled` waits for `onLost`,
+  and its error is written to stderr.
 
 The conformance suite (`npm run test:conformance`) checks the generated code in the runtime against
 `viz run`, in process and over HTTP, on traces that cover every protocol transition and every handler
