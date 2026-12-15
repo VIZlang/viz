@@ -3,7 +3,8 @@
 The proof gate of item 1 of the 0.2 design (docs/design/0.2-design.md, "1. The durable runtime", obligations PO1 and
 PO2, decision O1). It states the store interface the runtime rests on, the runtime's algorithm over it, the
 reduction theorem (PO1) and the monitor theorem (PO2), designs VIZ's own storage engine against the interface, and
-plans how item 2 (fault injection PO3, trace checking PO4, measurement) attaches to it. **Status: draft for review.**
+plans how item 2 (fault injection PO3, trace checking PO4, measurement) attaches to it. **Status: reviewed; the
+owner took every recommendation of section 11 (2026-12-15). OP-0 and OP-5 are still open.**
 Nothing of item 1 is built before this document is reviewed, and a proof that does not close stops its item (the
 design's "How 0.2 is built", point 4). Section 10 lists what does not close.
 
@@ -973,6 +974,9 @@ M2 and M3 are independent. M4 needs both. M5 needs M3 only (the reference model)
   record, so nothing of the adapter needs storing.
 
 ## 11. Decisions for the owner
+
+**Decided (owner, 2026-12-15): every recommendation below, Q1 to Q20.** Item 1's code still waits for OP-0 (L0,
+milestone M2) and OP-5 (P5, milestone M3, with Q20's fallback).
 
 - **Q1. OP-1: copies of several messages of one commit on one queue.** (a) A unit hand-off per commit and queue;
   (b) a static restriction with a warning; (c) a semantics in which copies may arrive late. **Recommended: (a)**: it
