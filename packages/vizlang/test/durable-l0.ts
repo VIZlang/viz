@@ -13,7 +13,8 @@
 // The renamings of durable-l0.md (lemma R) are fixed to the identity here: the runtime's `new` gives the values the
 // model's gives, the instance key is the model's, the instants and counters start where the model's do, and the
 // `dedup` ids are matched by the delivery that numbered them. An external predicate answers both sides from one
-// script, a pure one alike for alike arguments (the condition C-pure of durable-l0.md).
+// script: each call of the runtime must be the model's call of the same step, in order, with the same external and
+// arguments; a pure one is answered alike for alike arguments (the condition C2 of durable-l0.md).
 //
 // With `--findings`, it runs instead the reproductions of the findings of durable-l0.md (section 7), the divergences
 // of the runtime from the model that the runs above cannot show (they come from an environment that only the runtime
@@ -53,31 +54,41 @@ interface Flying { m: string; a: Value[]; id: string; d?: 1; key?: Value; env?: 
 const msgOf = (m: Msg) => ({ m: m.m, a: m.a });
 
 /** Plays one trace; returns the first difference, or null; counts the comparisons made. */
-async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace, mk: (o: ConstructorParameters<typeof Runtime>[1]) => Runtime, entity: string, stats: { compared: number }): Promise<string | null> {
+async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace, mk: (o: ConstructorParameters<typeof Runtime>[1]) => Runtime, entity: string, stats: { compared: number; calls: number }): Promise<string | null> {
   const ports = sem.ports;
   const vt = new VirtualTime();
   const base = dateBase(pair.component.clocks);
   vt.now = base;
   const pure = new Set(pair.service.pure ?? []);
-  // one script of external results for both sides: the model's calls take them in order; the runtime gets, for an
-  // impure call, the result the model's same call got, and for a pure one the result first given for its arguments
+  // one script of external results for both sides: the model's calls take them in order; the runtime's impure calls
+  // must be the model's same calls, in the same order, with the same external and arguments, and get the model's
+  // results; a pure one gets the result first given for its arguments
   const known = new Map<string, boolean>();
-  let script: boolean[] = [], given: boolean[] = [];
+  let script: boolean[] = [], given: { name: string; args: string; result: boolean }[] = [];
+  // the first call of the runtime that is not the model's, in the step being played
+  let callDiff: string | null = null;
   const modelAnswer = (name: string, args: Value[]): boolean => {
     const k = JSON.stringify([name, args]);
     if (pure.has(name) && known.has(k)) return known.get(k)!;
     if (!script.length) throw new Error(`the model called '${name}' beyond the trace's results`);
     const v = script.shift()!;
-    if (pure.has(name)) known.set(k, v); else given.push(v);
+    if (pure.has(name)) known.set(k, v); else given.push({ name, args: strictText(args), result: v });
     return v;
   };
   const externals: Record<string, (...a: Value[]) => boolean> = {};
   for (const name of pair.service.externals.keys()) {
     externals[name] = (...a: Value[]) => {
       const k = JSON.stringify([name, a]);
-      if (pure.has(name)) { if (!known.has(k)) throw new Error(`the runtime called the pure '${name}' with arguments the model never answered`); return known.get(k)!; }
-      if (!given.length) throw new Error(`the runtime called '${name}' more often than the model`);
-      return given.shift()!;
+      if (pure.has(name)) {
+        if (!known.has(k)) { callDiff ??= `the runtime called the pure '${name}' with ${strictText(a)}, which the model never answered`; return false; }
+        stats.calls++;
+        return known.get(k)!;
+      }
+      const c = given.shift();
+      stats.calls++;
+      if (!c) { callDiff ??= `the runtime called '${name}' with ${strictText(a)}, more often than the model`; return false; }
+      if (c.name !== name || c.args !== strictText(a)) callDiff ??= `the runtime called '${name}' with ${strictText(a)} where the model called '${c.name}' with ${c.args}`;
+      return c.result;
     };
   }
   // the runtime's `new`: the values the model's `new` gave in the same step, in order (lemma R)
@@ -190,7 +201,7 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace, mk: (o
     const i = act.port !== undefined ? ports.findIndex((p) => p.name === act.port) : -1;
     const sl = slot(i, act.key);
     // the model's step, with the script of results and its `new` values recorded
-    script = [...ext]; given = []; made.length = 0;
+    script = [...ext]; given = []; callDiff = null; made.length = 0;
     const before = s;
     const head = act.type === "deliver" ? (sem.kind[i] === "plain" ? s.ci[i] : s.cv![i][sem.convIndex(s, i, sem.kind[i] === "inst" ? s.ik : act.key)]?.ci ?? [])[act.index ?? 0] : undefined;
     const r: StepResult = sem.step(s, act, modelAnswer);
@@ -257,6 +268,7 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace, mk: (o
       }
     } catch (e) { return `${where}: the runtime threw ${(e as Error).message}`; }
     if (act.type === "deliver" || act.type === "timer" || act.type === "timeout") read = linesRead = true;
+    if (callDiff) return `${where}: ${callDiff}`;
     if (given.length || fresh.length) return `${where}: the runtime took fewer external results or new values than the model`;
     if (got && "outcome" in got) {
       take();
@@ -341,6 +353,38 @@ async function findings(tmp: string): Promise<{ id: string; present: boolean; sa
     const r = m.st({ type: "deliver", port: "jobs", key: "#k1" }, [false]);
     out.push({ id: "L0-F1", present: d2.outcome === "violation" && d2.violation?.kind === "queue_full" && r.outcome === "received",
       saw: `runtime: ${d1.outcome} [${evText(d1.events)}], then the redelivery before the Nack settles: ${d2.outcome} ${d2.violation?.kind ?? ""}; model: redeliver with the Nack in flight ${early ? "enabled" : "not enabled"}, after env_receive ${r.outcome} [${evText(r.events)}]` });
+  }
+  // L0-F1, out of order: the peer takes A then B, in order, but B's settlement is processed before A's. The runtime
+  // still holds A, the model (which took A's env_receive as a lazy receipt) does not: the next Go is queue_full.
+  {
+    const pair = load(`
+contract Api {
+  message Go
+  message A
+  message B
+  queue 2
+  protocol { initial I  I ? Go -> W1  W1 ! A -> W2  W2 ! B -> I }
+}
+service S { provides api: Api }
+`, "component X for S { on api?Go { send api!A  send api!B } }");
+    const g = await loadGenerated(pair, tmp, "f1b");
+    const sent: Outbound[] = [];
+    const rt = new Runtime(g, { output: (o) => { sent.push(o); } });
+    rt.receive("e", "api", "Go", [], { id: "g1" });
+    const [, b] = sent.splice(0);
+    rt.settle("e", "api", b.id);
+    const held = instOf(rt, "e")!.inflight.get("0|")?.length ?? 0;
+    const d = rt.receive("e", "api", "Go", [], { id: "g2" });
+    const m = modelOf(pair);
+    m.st({ type: "env_send", port: "api", msg: "Go", values: [] });
+    m.st({ type: "deliver", port: "api" });
+    const bFirst = m.enabled({ type: "env_receive", port: "api", index: 1 });
+    m.st({ type: "env_receive", port: "api" });
+    m.st({ type: "env_receive", port: "api" });
+    m.st({ type: "env_send", port: "api", msg: "Go", values: [] });
+    const r = m.st({ type: "deliver", port: "api" });
+    out.push({ id: "L0-F1 (out of order)", present: held === 1 && !bFirst && d.outcome === "violation" && d.violation?.kind === "queue_full" && r.outcome === "received",
+      saw: `B settled before A: the runtime holds ${held} message(s), then Go: ${d.outcome} ${d.violation?.kind ?? ""}; model: B taken before A ${bFirst ? "enabled" : "not enabled"}, A then B taken, then Go: ${r.outcome} [${evText(r.events)}]` });
   }
   // L0-F2: the HTTP adapter's sends of one queue are concurrent and retried apart: the peer takes them out of order.
   {
@@ -432,6 +476,40 @@ service S { provides p: C max 70 dedup  faults { dup 1 on p } }
     const r = m.st({ type: "deliver", port: "p", key: "#k1" });
     out.push({ id: "L0-F4", present: d.outcome === "received" && r.outcome === "replayed", saw: `65 conversations, then the client's copy on #k1: runtime ${d.outcome} [${evText(d.events)}] n = ${rt.snapshot("e").variables.n}; model ${r.outcome} [${evText(r.events)}] n = ${m.s.v.n}` });
   }
+  // L0-F4, two keys: 64 live records is not enough. One request on #a, then 64 on #b: the model keeps two records
+  // (#a's and #b's last), the runtime its port's 64 newest, which leave #a's out; #a's copy runs the handler again.
+  {
+    const pair = load(`
+type K = opaque
+contract C {
+  key k: K
+  message Req
+  message Ok
+  queue 1
+  protocol { initial I  I ? Req -> W  W ! Ok -> I }
+}
+service S { provides p: C max 2 dedup  faults { dup 1 on p } }
+`, "component X for S { var n: int[0..100] = 0  on p[k]?Req { if n < 100 { n = n + 1 }  send p[k]!Ok } }");
+    const g = await loadGenerated(pair, tmp, "f4b");
+    const sent: Outbound[] = [];
+    const rt = new Runtime(g, { output: (o) => { sent.push(o); } });
+    const m = modelOf(pair);
+    const one = (key: string, id: string) => {
+      rt.receive("e", "p", "Req", [], { key, id });
+      for (const o of sent.splice(0)) rt.settle("e", o.port, o.id);
+      m.st({ type: "env_send", port: "p", key, msg: "Req", values: [] });
+      m.st({ type: "deliver", port: "p", key });
+      m.st({ type: "env_receive", port: "p", key });
+    };
+    one("#a", "a1");
+    for (let k = 1; k <= 64; k++) one("#b", `b${k}`);
+    const kept = m.s.dd?.length ?? 0;
+    const d = rt.receive("e", "p", "Req", [], { key: "#a", id: "a1" });
+    m.st({ type: "resend", port: "p", key: "#a" });
+    const r = m.st({ type: "deliver", port: "p", key: "#a" });
+    out.push({ id: "L0-F4 (two keys)", present: kept <= 64 && d.outcome === "received" && r.outcome === "replayed",
+      saw: `the model keeps ${kept} record(s); #a's copy: runtime ${d.outcome} [${evText(d.events)}] n = ${rt.snapshot("e").variables.n}; model ${r.outcome} [${evText(r.events)}] n = ${m.s.v.n}` });
+  }
   // L0-F5: the memo of a pure external is kept by the component's part of the state only.
   {
     const pair = load(`
@@ -475,6 +553,25 @@ service S { provides p: C  external pure ok(v: V): bool }
     out.push({ id: "L0-F6", present: w.outcome === "rejected" && w.events.length > 0 && p.events.length === 0,
       saw: `outside the window: ${w.outcome} (${w.reason}) events [${evText(w.events)}]; outside the protocol: ${p.outcome} (${p.reason}) events [${evText(p.events)}]` });
   }
+  // L0-F7: the runtime checks each counter reading, not its distance from the instance's first reading (eta): two
+  // safe readings whose difference is beyond 2^53 are no breach, while the model cannot move its counter that far.
+  {
+    const dir = path.join(ROOT, "test", "conformance", "cases", "timeline");
+    const pair = load(fs.readFileSync(path.join(dir, "service.viz"), "utf8"), fs.readFileSync(path.join(dir, "component.viz"), "utf8"));
+    const g = await loadGenerated(pair, tmp, "f7");
+    let h = -Number.MAX_SAFE_INTEGER;
+    const breaches: string[] = [];
+    const rt = new Runtime(g, { output: () => {}, counters: { Height: () => h }, onBreach: (_e, b) => { breaches.push(...b); } });
+    const o = rt.receive("e", "cli", "Offer", [h + 3, 1], { id: "o1" });
+    h = Number.MAX_SAFE_INTEGER;
+    const b = rt.receive("e", "cli", "Beat", [], { id: "b1" });
+    const m = modelOf(pair);
+    m.st({ type: "env_send", port: "cli", msg: "Offer", values: [0, 1] });
+    m.st({ type: "deliver", port: "cli", lines: [3] } as Action);
+    const move = m.enabled({ type: "move", line: "Height", delta: 2 * Number.MAX_SAFE_INTEGER });
+    out.push({ id: "L0-F7", present: b.outcome === "received" && !breaches.length && !move,
+      saw: `readings -(2^53 - 1) then 2^53 - 1: Offer ${o.outcome}, Beat ${b.outcome} [${evText(b.events)}], breaches ${breaches.length}; model: a move of the counter by ${2 * Number.MAX_SAFE_INTEGER} ${move ? "enabled" : "not enabled"}` });
+  }
   return out;
 }
 
@@ -489,7 +586,7 @@ if (argv.includes("--findings")) {
 }
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-durable-l0-"));
-let failures = 0, passes = 0, runs = 0, compared = 0;
+let failures = 0, passes = 0, runs = 0, compared = 0, calls = 0;
 try {
   for (const e of pairs()) {
     if (filter && !e.name.includes(filter)) continue;
@@ -502,7 +599,7 @@ try {
     watched.run = (vars, port, msg, args, choose, ctx) => impl.run(vars, port, msg, args, choose, ctx?.fresh ? { ...ctx, fresh: (t: string) => { const v = ctx.fresh!(t); made.push(v); return v; } } : ctx);
     const sem = VIZ_RUN ? new Semantics(pair.service, watched, { ...semantics(pair, watched).opts, keepMemo: true }) : semantics(pair, watched);
     const t = traces(pair, MAX_STATES);
-    const stats = { compared: 0 };
+    const stats = { compared: 0, calls: 0 };
     let bad = 0, first = "";
     let n = 0;
     for (const tr of t.traces) {
@@ -511,13 +608,14 @@ try {
     }
     runs += t.traces.length;
     compared += stats.compared;
+    calls += stats.calls;
     const ok = bad === 0;
     if (ok) passes++; else failures++;
-    console.log(`  ${ok ? "ok  " : "FAIL"} ${e.name}: ${t.traces.length} runs (${t.states} states${t.complete ? "" : ", budget reached"}), alpha compared ${stats.compared} times${bad ? `; ${bad} differ, first ${first}` : ""}`);
+    console.log(`  ${ok ? "ok  " : "FAIL"} ${e.name}: ${t.traces.length} runs (${t.states} states${t.complete ? "" : ", budget reached"}), alpha compared ${stats.compared} times${stats.calls ? `, ${stats.calls} external calls matched` : ""}${bad ? `; ${bad} differ, first ${first}` : ""}`);
   }
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
 }
-console.log(failures ? `\n${failures} FAILED, ${passes} passed` : `\nall ${passes} pairs agree: ${runs} runs, alpha compared ${compared} times`);
+console.log(failures ? `\n${failures} FAILED, ${passes} passed` : `\nall ${passes} pairs agree: ${runs} runs, alpha compared ${compared} times, ${calls} external calls matched by name and arguments`);
 process.exit(failures ? 1 : 0);
 
