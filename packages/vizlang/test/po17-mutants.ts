@@ -1,7 +1,7 @@
 // PO17 (po17-proof.md, G2 and V15): mutations of the generator, each a small change to a copy of src/gen/ts.ts that
 // makes it write code the interpreter does not compute. The validator must reject each one on the gate's programs.
 // Used by test/po17-validate.ts (every mutation rejected), test/codes-coverage.ts and the refusal of `viz gen`
-// (a mutant loaded in place of the generator by test/gen-swap.mjs).
+// (a mutant written in place of the generator, in a copy of the sources: writeMutantSources).
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -95,6 +95,18 @@ export const MUTATIONS: Mutation[] = [
 ];
 
 /** Writes the generator with `mu` applied into `dir`, its imports pointing at the sources; returns its path. */
+/** A copy of the package's sources with `mu` applied to its generator, for running `viz gen` with a mutated
+ *  generator in a process of its own (no loader hook, so any Node the package supports): returns the copy's cli.ts. */
+export function writeMutantSources(dir: string, mu: Mutation): string {
+  const src = fs.readFileSync(GENERATOR, "utf8");
+  const n = src.split(mu.from).length - 1;
+  if (n !== 1) throw new Error(`mutation ${mu.name}: the text to replace occurs ${n} times in src/gen/ts.ts`);
+  const root = path.join(dir, `src-${mu.name}`);
+  fs.cpSync(path.join(pkgDir, "src"), root, { recursive: true });
+  fs.writeFileSync(path.join(root, "gen", "ts.ts"), src.replace(mu.from, () => mu.to));
+  return path.join(root, "cli.ts");
+}
+
 export function writeMutant(dir: string, mu: Mutation): string {
   const src = fs.readFileSync(GENERATOR, "utf8");
   const n = src.split(mu.from).length - 1;

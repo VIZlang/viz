@@ -5,7 +5,7 @@
 //     mutations of the written text itself;
 //   - the parser of the subset against TypeScript's (Q8): the same tree, after erasure, on every module; and text
 //     outside the subset refused;
-//   - `viz gen` with a mutated generator (test/gen-swap.mjs): refused, exit 4, `gen.validation_failed`, no file.
+//   - `viz gen` with a mutated generator (run from a copy of the sources): refused, exit 4, `gen.validation_failed`, no file.
 //   tsx test/po17-validate.ts [--seeds N]
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -19,7 +19,7 @@ import { generateTs } from "../src/gen/ts.js";
 import { generate as genCommand } from "../src/check/oracle.js";
 import { validateModule, findingsText } from "../src/gen/validate/index.js";
 import { parseExpr, parseModule, parseStmt, SubsetError, type Node, type Stmt, type Top } from "../src/gen/validate/parse.js";
-import { MUTATIONS, writeMutant } from "./po17-mutants.js";
+import { MUTATIONS, writeMutant, writeMutantSources } from "./po17-mutants.js";
 import { generate } from "./differential/generate.js";
 import { generateCollections } from "./differential/generate-collections.js";
 import { generateInts } from "./differential/generate-ints.js";
@@ -282,11 +282,11 @@ console.log("[G5: viz gen refuses a module the validator rejects]");
   const svcFile = path.join(tmp, "service.viz"), compFile = path.join(tmp, "component.viz"), out = path.join(tmp, "out.ts");
   fs.writeFileSync(svcFile, p.svc);
   fs.writeFileSync(compFile, p.comp);
-  const tsxLoader = pathToFileURL(path.join(root, "node_modules", "tsx", "dist", "loader.mjs")).href;
-  const swap = pathToFileURL(path.join(pkgDir, "test", "gen-swap.mjs")).href;
-  const cli = (mutant: string | undefined, extra: string[]) => spawnSync(process.execPath, ["--import", tsxLoader, "--import", swap, path.join(pkgDir, "src", "cli.ts"), "gen", ...extra, svcFile, compFile],
-    { encoding: "utf8", env: { ...process.env, VIZ_TEST_GENERATOR: mutant ?? "" } });
-  const mutant = writeMutant(mutDir, MUTATIONS.find((x) => x.name === "where-off-by-one")!);
+  // tsx through node (on Windows .bin/tsx is a .cmd shim); a mutant runs from a copy of the sources
+  const tsx = path.join(root, "node_modules", "tsx", "dist", "cli.mjs");
+  const cli = (mutant: string | undefined, extra: string[]) => spawnSync(process.execPath, [tsx, mutant ?? path.join(pkgDir, "src", "cli.ts"), "gen", ...extra, svcFile, compFile],
+    { encoding: "utf8" });
+  const mutant = writeMutantSources(mutDir, MUTATIONS.find((x) => x.name === "where-off-by-one")!);
   const good = cli(undefined, ["--out", out]);
   line(good.status === 0 && fs.existsSync(out), `without a mutant, viz gen writes the module (exit ${good.status}${good.stderr ? `, ${good.stderr.slice(0, 200)}` : ""})`);
   fs.rmSync(out, { force: true });
