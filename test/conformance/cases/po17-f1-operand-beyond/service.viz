@@ -1,0 +1,14 @@
+// PO17, finding F1 (the lemma document, M3): plain arithmetic needs safe operands, not only a safe result. `a + b`
+// can be 2^53, beyond the exact numbers, so it is a bigint; `a + b - 1` is safe again, and the generated code took
+// it as plain numbers, which a bigint cannot be mixed with. Each Go checks every branch: a + b - 1, a difference of
+// two values beyond 2^53, a comparison of it, and an external given it.
+contract F {
+  message Go(a: int[9007199254740990..9007199254740991], b: int[0..1])
+  message Ok(m: int[0..9007199254740991])
+  queue 1
+  protocol { initial I  I ? Go -> W  W ! Ok -> I }
+}
+service S {
+  provides cli: F
+  external f(n: int[0..1]): bool
+}
