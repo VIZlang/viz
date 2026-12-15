@@ -809,10 +809,9 @@ the typechecker's.
   without ordered fails `assign.ordered`; the bigint refusal removed from `x.arg` fails `call.order`; the
   interpreter's own-property test replaced by `in` fails all eight `id.enum.*`.
 
-The script is not part of `npm test`: it runs well under a minute, but it fails today by design (F1 on the M2 code,
-and 29 checks on the release, which does not have M2 yet). It is a separate script, `test:po17-lemmas`; adding it to
-`test` is one line once F1 is decided and M2 is merged. Gate G3 of po17-proof.md (milestone M5) is where it joins
-`npm run check`.
+The script is part of `npm test` (and so of `npm run check`) since M2 (#51) and the F1 fix (#54) are on the release:
+all 156 checks pass there, in about a second. Before them it failed by design (7 checks, the F1 probes, on the M2
+code; 29 on the release before M2). `npm run test:po17-lemmas -w vizlang` runs it alone.
 
 ## 9. Findings
 
@@ -896,8 +895,8 @@ checks SC-F1.
 - **V2's check explores three levels of one program**, not the corpus.
 - **The M2 code was read and run from a scratch copy of `origin/fix/po17-m2` (142ec74)**, not from the release; if
   M2 changes before it merges, the lemmas R24, R35 to R45, R58, R61 must be read again against it.
-- `npm run check` was not run for this change (a document and a test script, outside `npm test`); `npx tsc --noEmit`
-  passes.
+- On the release with M2 and F1 merged into this branch: `npx tsx test/po17-lemmas.ts`, 156 checks, 4,288 cases,
+  0 failed, rules covered 72 of 72; `npx tsc --noEmit` passes. CI runs it with `npm run check`.
 
 ## 11. For the reviewer
 
