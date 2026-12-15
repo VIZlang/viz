@@ -32,6 +32,7 @@ import { Atom, ClockOp, TraceStep, ZoneClock, alarmAllowed, elapse, normalize, s
 import { CheckOptions, CheckResult, DEFAULT_MAX_STATES, Step, cutResult } from "./explore.js";
 import { ComponentImpl, isOwnComponent } from "./impl.js";
 import { StateStore, encodingHooks, omitted, sameJson } from "./encode.js";
+import { ParMerged, ParWorkerApi, parallelSearch, programKey } from "./par.js";
 import { Choices, LineOp, LineZoneClock, PathStep, canonical as lineCanonical, emptyZones, lineConstants, solveLines, storeZone, zoneOf } from "./lines.js";
 
 type Kind = Extract<CheckResult, { result: "violation" }>["kind"];
@@ -134,8 +135,10 @@ export function stateEncoder(w: StateStore, colls: ReadonlySet<string>, ow: numb
   const CONV = ["k", "o", "mv", "ev", "ci", "co", "last", "te", "rd", "nk"];
   const DED = ["p", "k", "id", "r"];
   const cache = (names: string[]) => {
-    const ids = new Map<number, number>();
+    let ids = new Map<number, number>(), ep = w.epoch;
     return (bits: number): number => {
+      // a worker of the parallel search takes back its tentative shapes between chunks: the ids cached are stale
+      if (w.epoch !== ep) { ids = new Map(); ep = w.epoch; }
       let id = ids.get(bits);
       if (id === undefined) { id = w.shape(names.filter((_n, i) => bits & (1 << i))); ids.set(bits, id); }
       return id;
@@ -353,7 +356,9 @@ interface Failure {
 /** A successor: the state, the action and choices that make it, and with time its zone and clock operations. */
 interface Succ { n: State; a: Action; ext: boolean[]; r: Extract<StepResult, { k: "ok" }>; zone?: Zone; ops?: ClockOp[]; atoms?: Atom[]; lp?: PathStep }
 
-export function exploreKeyed(service: RService, impl: ComponentImpl, opts: CheckOptions = {}): CheckResult {
+/** The search. `worker`: internal, for a worker of the parallel search (par-worker.ts): the search is not run, and
+ *  `worker` receives the store and the expansion of one state instead. */
+export function exploreKeyed(service: RService, impl: ComponentImpl, opts: CheckOptions = {}, worker?: (api: ParWorkerApi) => void): CheckResult {
   const maxStates = opts.maxStates ?? DEFAULT_MAX_STATES;
   const t0 = Date.now();
   const ms = (): { ms?: number } => (opts.timing ? { ms: Date.now() - t0 } : {});
@@ -604,6 +609,8 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   const parent: number[] = [];
   const how: number[] = [];
   const store = timed ? null : new StateStore();
+  // for the tests of the parallel search: the store of the last search
+  if (store && !worker && encodingHooks.keepStore) encodingHooks.lastStore = store;
   // a host's own component (any ComponentImpl the interpreter did not construct itself: a subclass, an object with
   // DslComponent.prototype, an instance whose init or run was replaced) may put in its
   // variables a value JSON writes another way (a Date, a toJSON, a class, a Proxy): for its states the store keeps
@@ -687,8 +694,6 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     parent.push(from);
     how.push(h);
   };
-  if (store) addEncoded(init, -1, 0);
-  else add(keyOf(init, new Zone()), -1, 0);
   let transitions = 0;
   const goalReached = service.goals.map(() => false);
 
@@ -903,7 +908,64 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     return { result: "violation", kind: g.kind, detail: g.detail, ...(g.property !== undefined ? { property: g.property } : {}), steps: r.steps, states: count, ...ms(), ...stepCode(g) };
   };
 
-  for (let id = 0; id < count(); id++) {
+  /** F6: a peer message takes every combination of the candidates of its ordered fields, which grow with the values
+   *  present; more combinations than the state budget are not listed: the reason, or null. */
+  const orderedLimit = (s: State): string | null => {
+    if (!owidth) return null;
+    const ord = orderedIn(s);
+    const cands = ord.length + (ord.length + 1) * owidth;
+    for (const [p, m, n] of ordMsgs) {
+      const combos = cands ** n;
+      if (combos > maxStates) {
+        return `${p}.${m} takes every order of its ${n} ordered fields against the ${ord.length} values present, ${combos} combinations, more than the state budget of ${maxStates} states; ` +
+          `this is a resource limit, not a verdict: raise it with --max-states <N> (command line) or the maxStates option (API)`;
+      }
+    }
+    return null;
+  };
+  const orderedResult = (reason: string): CheckResult => ({
+    result: "inconclusive", reason, states: count(), max_states: maxStates, code: "limit.ordered_combinations" as const, ...ms(),
+  });
+  const budgetResult = (): CheckResult => ({
+    result: "inconclusive",
+    reason: `state budget of ${maxStates} states exhausted before the search ended; this is a resource limit, not a verdict: ` +
+      `raise it with --max-states <N> (command line) or the maxStates option (API)`,
+    states: count(),
+    max_states: maxStates, code: "limit.state_budget" as const,
+    ...ms(),
+  });
+
+  // a worker of the parallel search (par.ts): it expands states of the main store as `stepSerial` does, and writes
+  // the stored forms of their successors with its own encoder, into its replica of the main store's tables
+  if (worker) {
+    if (!store || host) throw new Error("internal error: a worker of the parallel search for a search with time or a host's component");
+    const enc = encode!;
+    worker({
+      store,
+      initKey: canonical(init, colls, owidth).key,
+      programKey: programKey(service, impl.declaration()),
+      expandOne: (s, nv, emit) => {
+        const goals: number[] = [];
+        service.goals.forEach((g, i) => { if (s.goal[i] >= g.seq.length) goals.push(i); });
+        const lim = orderedLimit(s);
+        if (lim) return { goals, limit: lim, failure: null, cut: null, redo: false };
+        const present = Array.from({ length: nv }, (_x, i) => `#${i + 1}`);
+        const inl = store.inlined;
+        const f = expand(s, null, valuesOf(s, fresh(nv), present), (x) => { store.begin(); emit(enc(x.n)); });
+        return {
+          goals, limit: null, cut: cutHere, redo: store.inlined !== inl,
+          failure: f ? { kind: f.kind, ...(f.property !== undefined ? { property: f.property } : {}) } : null,
+        };
+      },
+    });
+    return { result: "inconclusive", reason: "a worker of the parallel search", states: 0, max_states: maxStates };
+  }
+
+  if (store) addEncoded(init, -1, 0);
+  else add(keyOf(init, new Zone()), -1, 0);
+
+  /** One step of the search: expands state `id`, adding its successors; a result ends the search. */
+  const stepSerial = (id: number): CheckResult | null => {
     const s = store ? stored(id) : bodies[id];
     const keepCut: string | null = firstCut;
     service.goals.forEach((g, i) => { if (s.goal[i] >= g.seq.length) goalReached[i] = true; });
@@ -915,23 +977,8 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     if (selfCheck && (host ? store.decode(id) !== selfKeys[id] : !sameJson(s, JSON.parse(selfKeys[id])))) selfFail("decoded text at expansion", id);
     // F6: a peer message takes every combination of the candidates of its ordered fields, which grow with the values
     // present; more combinations than the state budget are not listed
-    if (owidth) {
-      const ord = orderedIn(s);
-      const cands = ord.length + (ord.length + 1) * owidth;
-      for (const [p, m, n] of ordMsgs) {
-        const combos = cands ** n;
-        if (combos > maxStates) {
-          return {
-            result: "inconclusive",
-            reason: `${p}.${m} takes every order of its ${n} ordered fields against the ${ord.length} values present, ${combos} combinations, more than the state budget of ${maxStates} states; ` +
-              `this is a resource limit, not a verdict: raise it with --max-states <N> (command line) or the maxStates option (API)`,
-            states: count(),
-            max_states: maxStates, code: "limit.ordered_combinations" as const,
-            ...ms(),
-          };
-        }
-      }
-    }
+    const lim = orderedLimit(s);
+    if (lim) return orderedResult(lim);
     let k = 0, over = false;
     const f = expand(s, store ? null : zones[id], valuesOf(s, fresh(present.length), present), (x) => {
       transitions++;
@@ -942,15 +989,47 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     }, undefined, () => over);
     firstCut = keepCut ?? cutHere;
     if (f) return violation(id, f, before);
-    if (over) {
-      return {
-        result: "inconclusive",
-        reason: `state budget of ${maxStates} states exhausted before the search ended; this is a resource limit, not a verdict: ` +
-          `raise it with --max-states <N> (command line) or the maxStates option (API)`,
-        states: count(),
-        max_states: maxStates, code: "limit.state_budget" as const,
-        ...ms(),
-      };
+    if (over) return budgetResult();
+    return null;
+  };
+
+  // the parallel search (docs/design/item11-parallel.md): off with time, with a host's own component, with the
+  // self-check and with the encoder's observer; it gives what the loop below gives, byte for byte
+  const par = store && !host && !selfCheck && !observe && opts.workers !== undefined && opts.workers >= 1 && opts.sources
+    ? parallelSearch(opts.workers, opts.sources, opts) : null;
+  if (par) {
+    const r = par.run({
+      store: store!,
+      initKey: canonical(init, colls, owidth).key,
+      programKey: programKey(service, impl.declaration()),
+      maxStates,
+      stepSerial,
+      count,
+      /** what `stepSerial(id)` does with the outcome of a worker's expansion of state `id` */
+      merge: (id: number, o: ParMerged): CheckResult | null => {
+        for (const g of o.goals) goalReached[g] = true;
+        if (o.limit) return orderedResult(o.limit);
+        const before = count();
+        let over = false;
+        for (let k = 0; k < o.nSucc; k++) {
+          transitions++;
+          if (over) continue;
+          o.add(k, id);
+          if (count() > maxStates) over = true;
+        }
+        const keepCut = firstCut;
+        cutHere = o.cut;
+        firstCut = keepCut ?? cutHere;
+        if (o.failure) return violation(id, { kind: o.failure.kind as Kind, ...(o.failure.property !== undefined ? { property: o.failure.property } : {}), detail: "", step: null }, before);
+        if (over) return budgetResult();
+        return null;
+      },
+    });
+    if (r) return r;
+  } else {
+    for (let id = 0; id < count(); id++) {
+      const r = stepSerial(id);
+      if (r) return r;
     }
   }
 

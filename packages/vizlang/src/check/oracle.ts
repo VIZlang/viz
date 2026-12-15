@@ -12,6 +12,12 @@ import { GenOptions, generateTs } from "../gen/ts.js";
  *  that call an external predicate; a bound above 2^53 - 1 is a decimal string. */
 export type OracleResult = (CheckResult & { external_call_bound?: Record<string, number | string> }) | { result: "error"; errors: ReturnType<LangError["toJSON"]>[] };
 
+/** Ends the idle threads of the parallel search (the option `workers`): `check` keeps one pool of workers, for the
+ *  last number of workers used, so that the next check with that number does not start them again. The pool does
+ *  not keep the process alive; this frees its threads and memory. Synchronous: it returns once the pool's threads (and
+ *  those of any pool ended before) have exited, or after ten seconds. A later check makes a new pool. */
+export { disposePools as disposeWorkers } from "./par.js";
+
 /** Parses and typechecks a service file alone. Throws LangError. */
 export function loadService(serviceSrc: string): RService {
   return buildModel(parse(serviceSrc, "service"), null).service;
@@ -23,7 +29,10 @@ export function check(serviceSrc: string, componentSrc: string, opts: CheckOptio
     const spec = parse(serviceSrc, "service");
     const comp = parse(componentSrc, "component");
     const model = buildModel(spec, comp);
-    const r = explore(model.service, new DslComponent(model.component!, model.service), opts);
+    // the parallel search's workers build the program again from its texts: always the two texts checked here (a
+    // caller's `sources` are not taken, so they cannot name another program)
+    const o = opts.workers !== undefined ? { ...opts, sources: { service: serviceSrc, component: componentSrc } } : opts;
+    const r = explore(model.service, new DslComponent(model.component!, model.service), o);
     // PO9, Q2: the most external calls one run of each handler can make (an additive key, only when some handler
     // calls an external predicate)
     const bound = externalCallBound(model.component!);
