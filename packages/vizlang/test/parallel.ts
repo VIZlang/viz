@@ -23,7 +23,7 @@ import { buildModel, newForms } from "../src/lang/typecheck.js";
 import { DslComponent } from "../src/check/impl.js";
 import { exploreKeyed } from "../src/check/keyed.js";
 import { encodingHooks } from "../src/check/encode.js";
-import { MAX_WORKERS, disposePools, parStats, parallelHooks, programKey, sigLayout } from "../src/check/par.js";
+import { MAX_WORKERS, disposePools, parStats, parallelHooks, programKey, sigLayout, stackDepth, workerStackMb } from "../src/check/par.js";
 import type { CheckOptions } from "../src/check/explore.js";
 
 let failed = 0, passed = 0;
@@ -90,6 +90,26 @@ for (const d of dirs) {
   for (let i = 0; i < MAX_WORKERS; i++) { take(sigLayout.answers + i, `answers ${i}`); take(sigLayout.dead + i, `dead ${i}`); take(sigLayout.beat + i, `beat ${i}`); }
   take(sigLayout.gone, "gone"); take(sigLayout.ready, "ready");
   line(!clash && Math.max(...used.keys()) < sigLayout.slots, `the shared slots of ${MAX_WORKERS} workers are distinct and inside the array${clash ? ` (${clash})` : ""}`);
+}
+{
+  // the workers' stack: smaller than main's, so that an expansion too deep for main overflows a worker first and main
+  // redoes it (as the serial search would fail). Main's depth here, and the depths main has with --stack-size=500 and
+  // 2000 (a worker's own does not follow that flag)
+  const { Worker } = await import("node:worker_threads");
+  const probe = (mb: number) => new Promise<number>((res, rej) => {
+    const w = new Worker(`const { parentPort } = require("node:worker_threads"); let n = 0; const d = () => { n++; d(); }; try { d(); } catch {} parentPort.postMessage(n);`, { eval: true, resourceLimits: { stackSizeMb: mb } });
+    w.once("message", (m: number) => { void w.terminate(); res(m); });
+    w.once("error", rej);
+  });
+  const main = stackDepth();
+  const got: string[] = [];
+  let ok = true;
+  for (const depth of [main, 5256, 21256]) {
+    const w = await probe(workerStackMb(depth));
+    got.push(`${depth} -> ${w}`);
+    ok &&= w < depth * 0.75 && w > depth * 0.25;
+  }
+  line(ok, `a worker's stack is about half main's depth (main -> worker: ${got.join(", ")})`);
 }
 line(corpus.length >= 20, `the corpus has ${corpus.length} programs of the 0.1 search`);
 const budgets: CheckOptions[] = [{}, { maxStates: 500 }];

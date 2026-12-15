@@ -119,6 +119,22 @@ interface Reply {
 /** A worker that exited, crashed, or could not build the program: main goes on serially. */
 class WorkerLost extends Error {}
 
+/** How deep a plain recursion goes from here on this thread (each frame about 96 bytes). */
+export function stackDepth(): number {
+  let n = 0;
+  const d = (): void => { n++; d(); };
+  try { d(); } catch { /* the stack is out */ }
+  return n;
+}
+/** The stack of a worker, in MiB: half the depth main has left where the pool is made, so that an expansion too deep
+ *  for main overflows a worker first, and main redoes it (and fails as the serial search does). Node gives a worker
+ *  4 MiB by default, four times main's, whatever `--stack-size` main runs with; it keeps 192 KiB of a worker's stack
+ *  for itself. Frames differ in size between the tiers of the JIT, so this narrows the gap without closing it
+ *  (section 7.3 of the design note). A caller's `resourceLimits.stackSizeMb` wins. */
+export function workerStackMb(depth = stackDepth()): number {
+  return Math.max(0.375, (depth * 0.5 * 96 + 192 * 1024) / (1 << 20));
+}
+
 /** The worker threads are made by the monitor, whose event loop is free while main waits: it receives a worker's
  *  'exit' or 'error' event and marks the worker dead in `sig`, waking main. It also makes each worker's channel to
  *  main, and sends main its ends over `ctl`, so that every port crosses threads once (a port passed on through a
@@ -181,7 +197,7 @@ class Pool {
     try {
       if (parallelHooks.failPool) throw new Error("worker threads denied (injected by a test)");
       this.monitor = new Worker(MONITOR, {
-        eval: true, workerData: { url, n, ctl: ch.port2, sig: this.sig, dead: DEAD, beat: BEAT, ready: READY, gone: GONE, limits: parallelHooks.resourceLimits }, transferList: [ch.port2],
+        eval: true, workerData: { url, n, ctl: ch.port2, sig: this.sig, dead: DEAD, beat: BEAT, ready: READY, gone: GONE, limits: { stackSizeMb: workerStackMb(), ...parallelHooks.resourceLimits } }, transferList: [ch.port2],
       });
     } catch (e) {
       ch.port1.close(); ch.port2.close();

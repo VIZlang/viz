@@ -96,7 +96,10 @@ suggests. The language reference is [spec.md](spec.md).
   pool starts only after the threads of the pools ended before it have exited (the same bound).
 - **Very deep nesting.** The parser is recursive: an expression nested tens of thousands of levels deep (for
   example 100,000 parentheses) exhausts its stack. `viz check` then reports an internal error (exit code 4),
-  not a verdict.
+  not a verdict. The parallel search gives its workers about half the stack depth main has left, so that a state
+  too deep for main overflows a worker first and main redoes it; frames differ in size between the tiers of the JIT,
+  so an expansion within a few percent of main's limit may still finish on a worker and give a verdict where the
+  serial search ends with exit code 4 (docs/design/item11-parallel.md, section 7.3).
 - **Time (0.1).**
   - Comparing two stored instants (D2) splits zones: a program with many such constants, or a `duration` type with
     many values in them, has finer zones and more states. Its exactness argument is docs/design/at14-proof.md

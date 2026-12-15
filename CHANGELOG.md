@@ -58,6 +58,8 @@ breaking changes.
   `disposeWorkers()`) is waited for until its threads have exited before another starts, and `disposeWorkers()` returns
   then (synchronously, at most ten seconds). A worker is given the program only with its first chunk of a check, so
   no program waits in the queue of a worker that a later chunk would wait behind.
+  The workers get about half the stack depth the main thread has left (not Node's default 4 MiB), so that a state too
+  deep for the main thread overflows a worker first and is redone there, as the serial search would fail.
 - `npm run check:parallel` (`scripts/test-parallel.ts`): the build, typecheck and every test of `npm run check` on every
   core. A differential test runs as parts of its seeds, every k-th seed each, and a merge that makes the test's checks
   over the summed counts (`test/differential/shard.ts`, `--shard i/k` and `--merge`): the same checks on the same totals

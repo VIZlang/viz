@@ -344,16 +344,18 @@ serial loop loops for ever in the same expansion, and so does main after the fal
   fields are in the replica), so main's work per successor is a look-up in the table of states.
 - **Memory.** Each worker keeps a replica of the sub-tables, strings and shapes (not of the table of states), and
   its program; see section 6.
-- **The stack.** A worker thread's stack is larger than the main thread's by default (Node gives a worker 4 MiB; on
-  the machine of section 6 a plain recursion goes about 55,000 calls deep in a worker against 14,000 on the main
+- **The stack.** Node gives a worker thread 4 MiB of stack by default, whatever `--stack-size` main runs with (on
+  the machine of section 6 a plain recursion goes about 41,500 calls deep in such a worker against 10,400 on the main
   thread). An expansion that overflows the main thread's stack throws there, and the serial check ends with an
-  internal error (exit 4); a worker may finish the same expansion and the parallel check give a verdict. The other
-  way is exact: a worker whose expansion throws leaves the state to main (section 4, step 6). No program of the
-  corpus comes near (the parser, also recursive and run first on main, overflows on a far shallower nesting), but
-  (D) as stated does not cover it. A fix to weigh: give the workers a smaller stack than main's
-  (`resourceLimits.stackSizeMb`, about 0.75 MiB reaches about 8,000 calls), so that a worker overflows first and main
-  redoes the state; it is not exact for any `--stack-size` the caller gives Node, and frames differ in size between
-  the tiers of the JIT, so it narrows the gap without closing it.
+  internal error (exit 4); with that default a worker could finish the same expansion and the parallel check give a
+  verdict. So each pool is made with a smaller worker stack (`resourceLimits.stackSizeMb`, `workerStackMb` in
+  `par.ts`): main measures how deep a plain recursion still goes where the pool is made, and the workers get about
+  half that depth (with Node's 192 KiB kept back; at least 0.375 MiB). An expansion too deep for main then
+  overflows a worker first, the worker leaves the state to main (section 4, step 6), and main fails as the serial
+  search does. The other way is exact already. This narrows the gap without closing it: frames differ in size
+  between the tiers of the JIT, and main may call the search from deeper than where the pool was made (a kept pool
+  keeps its stack). A caller's own `resourceLimits.stackSizeMb` wins. No program of the corpus comes near (the
+  parser, also recursive and run first on main, overflows on a far shallower nesting).
 
 ### 7.4 The pool's life
 
