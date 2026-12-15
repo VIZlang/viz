@@ -4,8 +4,9 @@ The proof gate of item 1 of the 0.2 design (docs/design/0.2-design.md, "1. The d
 PO2, decision O1). It states the store interface the runtime rests on, the runtime's algorithm over it, the
 reduction theorem (PO1) and the monitor theorem (PO2), designs VIZ's own storage engine against the interface, and
 plans how item 2 (fault injection PO3, trace checking PO4, measurement) attaches to it. **Status: reviewed; the
-owner took every recommendation of section 11 (2026-12-15); four were amended after review, for the owner to
-confirm. OP-0 and OP-5 are still open, and the review added OP-6 and OP-7.**
+owner took every recommendation of section 11 (2026-12-15) and confirmed the four amended after review; item 1 is
+blocked until OP-5 closes, with no fallback (Q20). OP-0 and OP-5 are still open, and the review added OP-6 and
+OP-7.**
 Nothing of item 1 is built before this document is reviewed, and a proof that does not close stops its item (the
 design's "How 0.2 is built", point 4). Section 10 lists what does not close.
 
@@ -1145,8 +1146,8 @@ M2 and M3 are independent. M4 needs both. M5 needs M3 only (the reference model)
   is not proved for any number of faults. With one executor (Q6) every attempt is checked at once inside its
   window, so the case needs a store that applies a commit after it answered, or a second executor. VIZ's engine
   applies a commit before it answers (6.4), so on it the case needs a second executor or a fault that EO's gates
-  exclude. G2 includes pairs of faults. Recommended: prove P5 in M3, or restate PO2 for one fault between checks
-  (decision Q20).
+  exclude. G2 includes pairs of faults. Decided (Q20): P5 must be proved; item 1 stays blocked until it
+  is, and PO2 is not restated for one fault.
 - **OP-6, naming the effects when two executors act on one record at once** (P4, section 5.5). P4 is proved with one
   executor, and with a second one as long as each effect's record is acted on by its own executor only (the
   `acknowledged` mark of 3.4 closes the case of a second executor deleting the record of an ack it did not give). It
@@ -1190,9 +1191,9 @@ M2 and M3 are independent. M4 needs both. M5 needs M3 only (the reference model)
 ## 11. Decisions for the owner
 
 **Decided (owner, 2026-12-15): every recommendation below, Q1 to Q20.** Item 1's code still waits for OP-0 (L0,
-milestone M2) and OP-5 (P5, milestone M3, with Q20's fallback).
+milestone M2) and OP-5 (P5, milestone M3). Q20 is decided without its fallback: see Q20.
 
-**Amended after review (2026-12-15), for the owner to confirm:** Q1, Q6, Q8 and Q10 below were changed to match
+**Amended after review, and confirmed by the owner (2026-12-15):** Q1, Q6, Q8 and Q10 below were changed to match
 fixes of the design that the review called for: a unit receipt in one commit (Q1, EA5), lock files by generation
 instead of a take-over by rename (Q6), and a response horizon for acknowledged inputs (Q8, Q10). Each amendment is
 marked in its item. The review also added OP-6 and OP-7 (section 10.1), which need no decision now.
@@ -1256,8 +1257,10 @@ marked in its item. The review also added OP-6 and OP-7 (section 10.1), which ne
 - **Q19. NU.** Accept "two runs draw different 128-bit nonces" as a named assumption with its bound. **Recommended:
   yes.**
 - **Q20. OP-5.** (a) Prove P5 (any number of faults between two checks) before M3's code; (b) state PO2 for one fault
-  between two checks, which is what one executor on VIZ's engine can meet. **Recommended: (a)**, with (b) as the
-  fallback if P5 does not close in M3: the design's PO2 sentence does not limit the number of faults.
+  between two checks, which is what one executor on VIZ's engine can meet. **Decided (owner, 2026-12-15): (a), with
+  no fallback.** The design's PO2 sentence does not limit the number of faults, and its rule is that an item is not
+  released weakened, so item 1 stays blocked until P5 closes; if it does not close, the question returns to the
+  owner.
 
 ## 12. For the reviewer
 
