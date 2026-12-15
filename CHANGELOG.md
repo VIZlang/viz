@@ -10,6 +10,17 @@ breaking changes.
 
 ### Added
 
+- **The proof that `viz gen` always writes a module its validator accepts (PO17, milestone M6, V16; a draft for
+  review).** docs/design/po17-o7.md proves, case by case over the generator, that every well-typed program's module is
+  an image under the rules R1 to R68 with their side conditions met. The generator's bounds agree with the
+  validator's wherever it writes plain arithmetic, and the exact forms it writes elsewhere are always accepted. The
+  proof found three programs that `viz gen` handles wrongly, left open for a decision: a `-0` written in an integer
+  range, a count or a zone (`int[-0..3]`, `zone -00:00`) makes `viz gen` refuse the program; a negated timeline offset
+  (`now(H) + -3`) is refused too; and a broker on a port named `loc` or `__proto__` loses its `redeliver` and
+  `dead_letter` in the module's service data without a refusal. A new test, `packages/vizlang/test/po17-o7.ts`, part
+  of `npm test` (about 2 s), runs the proof's bounded checks: every string, number and name the generator prints read
+  back by the validator's parser, about 8,000 integer expressions at the edges of 2^53, every form of the instant,
+  timeline and date cases, names that collide with the generated code's, and the three findings, pinned.
 - **The gates of PO17 in `npm run check` (milestone M5, docs/design/po17-proof.md section 5).** A new test,
   `packages/vizlang/test/po17-gates.ts`, part of `npm test`: G1 validates 1,858 programs with no finding (the
   corpus, the gate's own programs and seeds 1 to 300 of each of the six differential generators; none skipped); G2
