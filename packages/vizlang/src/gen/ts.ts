@@ -292,9 +292,10 @@ export function generateTs(service: RService, component: RComponent, opts: GenOp
             case "==": return `((${l}) === (${r}))`;
             case "!=": return `((${l}) !== (${r}))`;
             case "+": case "-": case "*":
-              // within the safe integers, plain numbers are exact; else the exact helpers (F4)
-              // a product that may be -0 goes through imul, which never makes it (Q1)
-              if (safe(e) && !(e.op === "*" && negZero(e))) return `(((${l}) as number) ${e.op} ((${r}) as number))`;
+              // within the safe integers, plain numbers are exact; else the exact helpers (F4). Both operands must be
+              // safe too, not only the result: an operand beyond 2^53 is a bigint, which plain arithmetic does not take
+              // (PO17, finding F1: `a + b - 1`). A product that may be -0 goes through imul, which never makes it (Q1)
+              if (safe(e) && safe(e.l) && safe(e.r) && !(e.op === "*" && negZero(e))) return `(((${l}) as number) ${e.op} ((${r}) as number))`;
               return helper({ "+": "iadd", "-": "isub", "*": "imul" }[e.op as "+" | "-" | "*"], l, r);
             case "/": return `${helper("idiv", l, r)}`.replace(/\)$/, `, ${q(`line ${e.loc.line}`)})`);
             case "%": return `${helper("imod", l, r)}`.replace(/\)$/, `, ${q(`line ${e.loc.line}`)})`);
