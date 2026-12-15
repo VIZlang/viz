@@ -10,6 +10,21 @@ breaking changes.
 
 ### Added
 
+- **The research document for 0.4's composition (N8), for review.** docs/design/n8-composition.md states what an
+  end-to-end property is, on the product of components joined by links with their declared faults, and why the
+  per-instance cutoff does not cover it. It proposes a minimal `system` declaration (instances, links, link faults,
+  properties that name events of several components) and states five results with their status: the projection of a
+  system's runs onto each component's own check (Theorem 1; closes under side conditions, with one lemma on copies
+  left to write and one discrepancy found in rule 2 for copies of replies); the per-message-key cutoff for
+  key-preserving pipelines of `per` components, one key for a per-key property and r keys for r distinct keys
+  (Theorem 2; closes); key views for services that couple keys, such as a queue with a capacity (Theorem 3; a sketch
+  that closes for safety and for `respond` as judged today); a circular assume-guarantee rule for safety (Theorem 4;
+  closes); and liveness along an acyclic wait-for graph (Theorem 5; a sketch, the cyclic case open). The worked target
+  is the queue-worker example with a producer, the queue as a component and a deduplicating ledger: "every confirmed
+  job is processed with effect exactly once" is false as stated when the job's external can fail forever, so the
+  document proposes "applied or parked exactly once, never both, never dead-lettered", sketches its proof by Theorems 2
+  and 3, and lists what the language lacks to state it. Gates, milestones, risks and twelve decisions for the owner
+  close it. Nothing is implemented and no verdict changes.
 - **The proof that `viz gen` always writes a module its validator accepts (PO17, milestone M6, V16; a draft for
   review).** docs/design/po17-o7.md proves, case by case over the generator, that every well-typed program's module is
   an image under the rules R1 to R68 with their side conditions met. The generator's bounds agree with the
