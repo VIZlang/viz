@@ -205,10 +205,13 @@ rebuild it (lemma L2):
 - the ledgers of PO11 (`lagged`, `outside`, `late`, `read`), and the breaches found by the step and not yet reported
   (section 10.2, F3);
 - `lastId`: per provides queue, the id of the client's last message (for rule 8, section 4.7);
-- `responses`: per port and conversation (the key the model's `dedup` matches on with the id,
-  `Semantics.deliver`), the ids of the last `R` inputs taken there, each with the key of its commit record (the
-  response index; `R` is the response horizon, configurable, default 64, decision Q10). It is what lets a retry be
-  answered from its commit record (3.7) across a restart, and what the deletion rule (3.4) reads.
+- `responses`: per port, the last `R` commits that took inputs on it, across all its conversations, in order; each
+  entry holds the commit's conversation, every input id it took (one, or all the ids of a unit, 3.7), and the key of
+  its commit record (the response index; `R` is the response horizon, configurable, default 64, decision Q10). An id
+  is matched with its conversation (the key the model's `dedup` matches on with the id, `Semantics.deliver`). The
+  index counts commits, not inputs or conversations: a unit is one entry whatever its size, and the retention is at
+  most `R` commit records per port however many conversations there are. It is what lets a retry be answered from
+  its commit record (3.7) across a restart, and what the deletion rule (3.4) reads.
 
 The executor also keeps, in memory only, per instance, `acked(x)`: the keys of the commit records whose input it
 acknowledged (first or again) since its last commit on `x`. It is lost at a crash; the restart stands in for it (3.4).
@@ -268,8 +271,8 @@ effects (section 5.5). After a store breach the instance is quarantined: the run
   after the hand-off and after the transport settled it;
 - a commit record without an input (a timer, a settlement, an observation commit): it answers no one, and the new
   commit's own record takes its place for K4;
-- a commit record with an input that is marked `acknowledged` and whose input has left the response index (more than
-  `R` later inputs on its port and conversation). It is marked by the first commit, after the acknowledgement, of the executor that
+- a commit record with an input that is marked `acknowledged` and whose entry has left the response index (`R` later
+  commits took inputs on its port, in any conversation). It is marked by the first commit, after the acknowledgement, of the executor that
   gave it (`acked(x)`, 3.3); a record of an earlier run is marked by the first commit on `x` after a restart, whose
   check passed after that run stopped (section 7 is what makes "stopped" hold; OP-6 says what follows when it does
   not).
@@ -331,9 +334,12 @@ instance that only a partial first commit created: `list` returns it by the reco
   of a timeline (`observeLines` keeps them at once, even for a refused step), the ledgers. It has no input and no
   outbox entries (decision Q17).
 - **A retry of an acknowledged input** (the HTTP adapter, Q8: a request whose `Idempotency-Key`, the message id, is
-  in the response index of its port and conversation). Inside the exclusive window: read, check, answer with the response of the
+  in an entry of the response index of its port, with its conversation). Inside the exclusive window: read, check,
+  answer with the response of the
   commit record the index names, add that record to `acked(x)`, check (the answer is an effect: 5.4). No step runs
-  and nothing is committed. A request whose id is in `seen` but no longer in the index (it left the horizon `R`) is
+  and nothing is committed. A retry of any input of a committed unit finds the unit's
+  entry, which holds all its ids, and gets the unit's recorded response, for every unit size and every `R`. A
+  request whose id is in `seen` but no longer in the index (its commit left the horizon `R`) is
   not run either: it is reported as a breach of the retention (Q10) and answered with an error that says so.
 - **A unit receipt** (decision Q1, EA5). A request that carries a unit of several messages of one queue (the sending
   publisher's unit, 3.5) is taken as one STEP: the deliveries run in order inside one exclusive window, each through
@@ -890,10 +896,12 @@ process). SA1 and SA2 hold in the process by this structure; across a crash they
      the next was written, and may have been acknowledged;
    - otherwise it is the log's **last frame**, and the log alone cannot say whether its commit was acknowledged. Under
      SA3 it was not (the argument below). Without SA3, a disk that damaged the last acknowledged frame after its
-     `fsync` can leave bytes that look the same. Recovery copies the bytes from that frame on to a side file
-     (`tail-NNNNNN.viz`), `fsync`s that file and the directory, and only then truncates the segment there and
+     `fsync` can leave bytes that look the same. Recovery copies the bytes from that frame on to a temporary file,
+     checks the copy against the bytes still in the segment, `fsync`s it, renames it to the side file
+     (`tail-NNNNNN.viz`) and `fsync`s the directory, and only then truncates the segment there and
      `fsync`s it, so that a crash at any point of this leaves the bytes either still in the segment or durable in the
-     side file. A side file that recovery finds with no classification note (a crash after the truncation) is
+     side file. A side file exists only whole (a partial copy is a temporary file, which step 1 deletes, and the
+     bytes are still in the segment). A side file that recovery finds with no classification note (a crash after the truncation) is
      classified first, before anything else is recovered, by the same rules. It classifies them:
      - **a torn append**: the bytes are fewer than a header, or all zero, or the header is valid and the file ends
        before the length it declares. `fdatasync` makes a frame's size durable with its data, so an acknowledged frame
@@ -1239,8 +1247,9 @@ executor, and item 1's code waits for OP-6 too.
 - **Q10. Retention, and a copy without a record.** Keep the `dedup` records and the seen ids up to a horizon (a count
   per port, configurable, default 64 records and 4,096 ids), and report a copy whose id is seen but has no record as
   a breach instead of running its handler (0.1 runs it). **Recommended: yes**: the change of behavior turns an unseen
-  divergence from the model into a reported one. *Amended:* a third horizon, `R` responses per port (default 64),
-  keeps the commit records that answer retries (3.2, 3.4).
+  divergence from the model into a reported one. *Amended:* a third horizon, the last `R` commits that took inputs on
+  a port (default 64; a unit counts once, all conversations together), keeps the commit records that answer retries
+  (3.2, 3.4).
 - **Q11. PO11 across a crash** (OP-3): exactly once within a run, at least once across a crash, stable ids.
   **Recommended: yes**, with po11-proof.md amended.
 - **Q12. After a store breach.** (a) Quarantine the instance: no further step or send until an operator acts; (b) go on
