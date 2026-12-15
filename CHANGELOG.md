@@ -37,6 +37,28 @@ breaking changes.
     version): regenerate it.
   - A `--trace` file that is not JSON: the result on stdout says so (`trace.invalid`) without the parser's
     message, which may quote the file; the message stays on stderr.
+- **The parallel search (PO16, docs/design/item11-parallel.md): `viz check --workers N` and the option `workers` of
+  `check`.** Off by default. The search without time expands states on N worker threads and merges them in the
+  serial order, so the result, the counts, the counterexample and the whole store are the serial ones, byte for byte
+  (tested on every program of the corpus with 1 to 8 workers, and with workers lost or hung, which make the search go
+  on serially). `check` stays synchronous and blocks its caller, as the serial search does; an asynchronous entry point
+  may be added later without changing it. With time, with the forms of 0.x and with `--engine bdd` the search stays
+  serial. Measured on one desktop machine (AMD Ryzen 7 3800X, 8 cores and 16 threads, Windows 10, Node 20.14, other
+  programs running), the search alone: 905,237 states, 38.2 s serially, 21.4 s with 2 workers, 12.1 s with 4, 8.4 to
+  10.3 s with 8 when the machine was not loaded; 113,959 states, 4.0 s serially, 1.6 to 1.8 s with 4 or 8 workers.
+  The whole `viz check` command on the 905,237 states: 37.6 s serially, 11.9 s with `--workers 4`. The pool's start
+  costs about 0.5 s, and each worker about 40 to 70 MiB of memory. One pool of workers is kept idle after a check, for
+  the next check with the same number of workers; `disposeWorkers()`, beside `check`, ends it. Where worker threads
+  are denied (Node's permission model), or the workers are lost or hung, the check goes on serially with the same
+  result; a worker refuses texts that build another program than the one checked. A worker's answer for a chunk is
+  bounded (16 MiB, and the successors the remaining state budget can take plus 4,096): a wide action no longer makes
+  a worker keep every successor of its chunk; past the bound, the main thread expands the rest of that chunk itself,
+  with the same result, and the parallel search goes on. A pool ended (another number of workers, a lost worker,
+  `disposeWorkers()`) is waited for until its threads have exited before another starts, and `disposeWorkers()` returns
+  then (synchronously, at most ten seconds). A worker is given the program only with its first chunk of a check, so
+  no program waits in the queue of a worker that a later chunk would wait behind.
+  The workers get about half the stack depth the main thread has left (not Node's default 4 MiB), so that a state too
+  deep for the main thread overflows a worker first and is redone there, as the serial search would fail.
 - `npm run check:parallel` (`scripts/test-parallel.ts`): the build, typecheck and every test of `npm run check` on every
   core. A differential test runs as parts of its seeds, every k-th seed each, and a merge that makes the test's checks
   over the summed counts (`test/differential/shard.ts`, `--shard i/k` and `--merge`): the same checks on the same totals

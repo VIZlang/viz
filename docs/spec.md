@@ -858,6 +858,15 @@ These apply to every reachable state, after its successors are computed.
   successors of one state; the search then keeps no more states, but still checks that state, and a
   violation it shows is the result, the same one a larger budget gives. There is no time limit, and no result
   depends on the machine.
+- **Parallel search.** `viz check --workers N` (`workers: N` in the library, off by default) expands the states of the
+  search without time on N worker threads, and merges what they find in the order of the serial search: the result,
+  the counts, the counterexample and the output are the serial ones, byte for byte; only the time and the memory
+  change. One exception: a state whose expansion is at the edge of the main thread's stack may finish on a worker
+  (whose stack is about half main's depth, so this is rare) and give a verdict where the serial search ends with an
+  internal error (docs/limitations.md). N is a whole number from 1 to 64; on the command line 1 is the serial search (in the library, `workers: 1` is
+  one worker thread). The search with time, the
+  forms of 0.x and `--engine bdd` stay serial. The call still blocks until the check ends, as the serial one does.
+  The design and its proof are in docs/design/item11-parallel.md.
 - **Entities.** One component instance stands for one entity. The runtime routes by identifier; there are no ids
   in the model.
 
@@ -906,7 +915,7 @@ diagrams (BDDs, built in, with no dependency), instead of listing them value by 
 
 ## Checker output
 
-`viz check [--max-states N] [--timing] [--engine bdd] <service> <component>` prints one JSON object on stdout. The exit
+`viz check [--max-states N] [--timing] [--engine bdd] [--workers N] <service> <component>` prints one JSON object on stdout. The exit
 code is 0 for `proved`, 1 for a violation, 2 for an error (a syntax or type error, an unreadable file, a
 usage error), 3 for `inconclusive` (the state budget was exhausted, or a handler run was cut) and 4 for an internal error (a bug in
 the checker, never a verdict on the component). The output is the same, byte for
