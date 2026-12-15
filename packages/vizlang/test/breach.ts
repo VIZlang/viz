@@ -790,6 +790,31 @@ service S { provides cli: Front }
     ]), `schedule refuses a delivery to the same entity; output refuses one, and takes settle and tick (${log.join(" | ")})`);
   }
   {
+    // a stale firing inside the window (a scheduler that runs the replaced timer's callback from schedule): it changes
+    // nothing, so it is discarded as at any other time, not refused; a current one is still refused
+    let now = 0;
+    const due: Scheduled[] = [];
+    const log: string[] = [];
+    const rt: Runtime = new Runtime(gTimed, {
+      clock: () => now,
+      schedule: (t) => {
+        const old = due.find((x) => "timer" in x && x.timer === "T");
+        if (old) {
+          log.push(`stale: ${entryOf(() => { const r = rt.fire("e", "T", old.generation); if (r.outcome !== "discarded") throw new Error(r.outcome); })}`);
+          log.push(`current: ${entryOf(() => rt.fire("e", "T", t.generation))}`);
+        }
+        due.push(t);
+      },
+    });
+    rt.receive("e", "cli", "Go", []);
+    now = 50;
+    const d = rt.receive("e", "cli", "Go", []);
+    line(d.outcome === "received" && JSON.stringify(log) === JSON.stringify([
+      "stale: taken",
+      'current: runtime.reentrant_delivery {"entity":"e","entry":"fire"}',
+    ]), `from schedule, a stale firing is discarded and a current one refused (${log.join(" | ")})`);
+  }
+  {
     // a tick taken from output, whose onBreach delivers to the same entity: the enclosing hand-off is still going on,
     // so the delivery is refused (its messages would reach the transport before the rest of the step's)
     const gAck = await gen(`

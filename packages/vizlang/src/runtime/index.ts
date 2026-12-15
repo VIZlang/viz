@@ -770,26 +770,41 @@ export class Runtime {
 
   /** Timer `timer` of `entity` fires (the host calls it once it is due); one of an older generation is discarded. */
   fire(entity: string, timer: string, generation: number, key?: Value): Delivery {
+    // a stale firing changes nothing, so it is discarded even while a step of the instance goes on (a scheduler that
+    // runs a due callback from `unschedule`, say): its generation is checked before the entry is refused
+    if (this.holds.has(entity) && this.timerGen(this.instance(entity), timer, key) !== generation) return { outcome: "discarded", events: [], sent: [] };
     return this.exclusive(entity, "fire", (hold) => this.attempt(entity, hold, (fresh) => this.fireIn(entity, timer, generation, key, fresh, hold)));
   }
   private fireIn(entity: string, timer: string, generation: number, key: Value | undefined, fresh: string[], hold: Hold): Delivery {
     const inst = this.instance(entity);
     const entry = key !== undefined && timer.includes(".");
-    if (inst.gen.get(entry ? `${timer}|${JSON.stringify(key)}` : timer) !== generation) return { outcome: "discarded", events: [], sent: [] };
+    if (this.timerGen(inst, timer, key) !== generation) return { outcome: "discarded", events: [], sent: [] };
     // F6b: a stale firing is no step: the counters are read only for a current one
     this.observeLines(inst, this.readLines(), fresh);
     const s: State = JSON.parse(JSON.stringify(inst.state));
     return this.apply(entity, inst, s, { type: "timer", timer, ...(entry ? { key } : {}) }, this.now(), null, undefined, fresh, hold);
   }
 
+  /** the generation of timer `timer` (of conversation `key`, for an entry timer) the instance holds */
+  private timerGen(inst: Instance, timer: string, key: Value | undefined): number | undefined {
+    return inst.gen.get(key !== undefined && timer.includes(".") ? `${timer}|${JSON.stringify(key)}` : timer);
+  }
+  /** the generation of the contract timeout `msg` on `port` (conversation `key`, on a keyed port) */
+  private timeoutGen(inst: Instance, port: string, msg: string, key: Value | undefined): number | undefined {
+    const i = this.port(port);
+    return inst.gen.get(`${i}|${JSON.stringify(this.sem.kind[i] === "keyed" ? key : null)}|${msg}`);
+  }
+
   /** A contract timeout of `entity` fires: on `port` (conversation `key`, on a keyed port), it delivers `msg`. */
   timeout(entity: string, port: string, msg: string, generation: number, key?: Value): Delivery {
+    // stale: discarded at any time, as in `fire`
+    if (this.holds.has(entity) && this.timeoutGen(this.instance(entity), port, msg, key) !== generation) return { outcome: "discarded", events: [], sent: [] };
     return this.exclusive(entity, "timeout", (hold) => this.attempt(entity, hold, (fresh) => this.timeoutIn(entity, port, msg, generation, key, fresh, hold)));
   }
   private timeoutIn(entity: string, port: string, msg: string, generation: number, key: Value | undefined, fresh: string[], hold: Hold): Delivery {
     const inst = this.instance(entity);
     const i = this.port(port);
-    if (inst.gen.get(`${i}|${JSON.stringify(this.sem.kind[i] === "keyed" ? key : null)}|${msg}`) !== generation) return { outcome: "discarded", events: [], sent: [] };
+    if (this.timeoutGen(inst, port, msg, key) !== generation) return { outcome: "discarded", events: [], sent: [] };
     this.observeLines(inst, this.readLines(), fresh);
     const s: State = JSON.parse(JSON.stringify(inst.state));
     return this.apply(entity, inst, s, { type: "timeout", port, msg, ...(this.sem.kind[i] === "keyed" ? { key } : {}) }, this.now(), null, undefined, fresh, hold);
