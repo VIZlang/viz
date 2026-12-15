@@ -388,8 +388,10 @@ after M2 the none check after both arguments.
 **Instants (F5).** R38 compared with none: `[[t]] === null` for `==`, `[[t]] !== null` for `!=` (side condition: t a
 stored instant, a name or a field).
 R39 compared: `x.test(ref(l), op, ref(r))`, `ref` being `{ base: "now", off: 0 }` for `now`, `x.shift(ref(l), ±[[d]])`
-for an offset, `x.ref([[t]])` for a stored one (one argument since M2, which moved the message, code and
-`where` to the users of the reference: `x.test`, `x.lineTest`, `x.start`, `x.arm`). After M2 `x.ref` never throws: a none is a null reference (`x.shift`
+for an offset, `x.ref([[t]])` for a stored one (one argument since M2, which moved the message and code to
+the users of the reference: `x.test`, `x.lineTest`, `x.start`, `x.arm`; `where` goes with `x.lineTest`, `x.start` and
+`x.arm` only: `x.test` has none, as the interpreter's comparison of two instants raises `runtime.instant_none` without
+one, and the step keeps it absent). After M2 `x.ref` never throws: a none is a null reference (`x.shift`
 keeps it null), so both operands are evaluated first and `x.test` refuses a null one (`runtime.instant_none`), the
 interpreter's order (K: `t == now + m[k].d`, `t` none, `k` absent, is `runtime.missing_entry` on both sides).
 `start T at` and the timer of an entry refuse it in `x.start` and `x.arm`, with `where` (E).
