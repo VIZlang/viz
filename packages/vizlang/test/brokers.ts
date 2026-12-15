@@ -186,7 +186,8 @@ service S {
 }
 `, `component C for S { on jobs[m]?Job(b) { send jobs[m]!Ack }  on reorder[m]?Job(b) { send reorder[m]!Ack } }`);
   line(reorderPort.result !== "error", `a port named reorder in 'redeliver on jobs, reorder, reorder 1 on jobs': ${show(reorderPort)}`);
-  // a port named __proto__ or constructor gets its own settings, and leaves no trace for the next program
+  // a port named constructor gets its own settings (one named __proto__ is refused), and neither leaves a trace for the
+  // next program
   for (const nm of ["__proto__", "constructor"]) {
     const odd = check(svc(`redeliver on ${nm}`, "", `  provides ${nm}: Deliver max 1\n`), `
 component W for Worker {
@@ -195,7 +196,9 @@ component W for Worker {
 }
 `);
     const after = check(svc("redeliver on jobs", ""), comp("send jobs[m]!Ack"));
-    line(odd.result === "proved" && after.result === "proved", `a port named ${nm}: ${show(odd)}; then an ordinary program: ${show(after)}`);
+    // `__proto__` is a reserved port name since PO17's F4 (docs/design/po17-o7.md): refused, with type.reserved_name
+    const want = nm === "__proto__" ? odd.result === "error" && (odd.errors[0] as { code?: string }).code === "type.reserved_name" : odd.result === "proved";
+    line(want && after.result === "proved", `a port named ${nm}: ${show(odd)}; then an ordinary program: ${show(after)}`);
   }
   // a `per` component: the events of the instance's port carry no key, and its Ack and Nack still count
   const perSvc = `${STD}

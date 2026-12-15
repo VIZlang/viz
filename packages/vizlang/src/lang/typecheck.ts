@@ -287,6 +287,10 @@ function dateOp(e: Extract<Expr, { k: "bin" }>, l: ET, r: ET, cx: Ctx): ET {
   cx.err("type.date_operator", `dates take no '${e.op}'`, e.loc, { values: { op: e.op } });
 }
 
+/** Names a port cannot take: the service's data keys records by port name, where `loc` is a source position,
+ *  `portByName` the derived map, and '__proto__' a prototype (F4 of docs/design/po17-o7.md) */
+const RESERVED_PORT_NAMES: ReadonlySet<string> = new Set(["loc", "portByName", "__proto__"]);
+
 export function buildModel(specProgram: Program, componentProgram: Program | null, componentFile = "component"): Model {
   // ---- types (shared namespace) ----
   const types = new Map<string, RType>();
@@ -410,6 +414,9 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
     const c = contracts.get(p.contract);
     if (!c) err("type.unknown_contract", `unknown contract '${p.contract}'`, p.loc, undefined, { values: { contract: p.contract } });
     if (portByName.has(p.name)) err("type.duplicate_port", `port '${p.name}' declared twice`, p.loc, undefined, { values: { port: p.name } });
+    // a port name keys the service's records (the broker's freedoms); in the data `loc` is a source position, and
+    // `portByName` the derived map, and '__proto__' would set a prototype instead of a key (F4 of po17-o7.md)
+    if (RESERVED_PORT_NAMES.has(p.name)) err("type.reserved_name", `'${p.name}' cannot name a port: the service's data reserves it; use another name`, p.loc, undefined, { values: { name: p.name } });
     if (p.provided && c.idempotent.size) {
       // On a provided port the component is the provider, and in the model a network copy and a client
       // resend are the same message: keeping the promise there is a separate decision (component-side dedup).
@@ -1349,7 +1356,9 @@ function exprType(e: Expr, cx: Ctx): ET {
           // F6b: a timeline value plus or minus an offset: an integer literal, or an int variable, parameter or field
           if (l.k !== "line" || r.k !== "int") cx.err("type.timeline_offset", `'${e.op}' on a timeline value takes it on the left and an integer offset on the right, such as now(H) + 6; two timeline values cannot be ${e.op === "-" ? "subtracted" : "added"} (compare them instead: a - b >= d is written a >= b + d)`, e.loc, { values: { op: e.op } });
           if (l.off) cx.err("type.timeline_one_offset", `add one offset to a timeline value: 'now(H) + 6', not 'now(H) + 6 + 1'`, e.loc);
-          const o = e.r.k === "un" && e.r.op === "-" ? e.r.e : e.r;
+          // the offset itself, not negated: `now(H) + -3` is written `now(H) - 3` (F3 of po17-o7.md)
+          const o = e.r;
+          if (o.k === "un" && o.op === "-") cx.err("type.timeline_offset_form", `the offset of a timeline value is not negated: write ${e.op === "+" ? "'now(H) - 3' for 'now(H) + -3'" : "'now(H) + 3' for 'now(H) - -3'"}`, e.r.loc);
           if (o.k !== "int" && o.k !== "id" && o.k !== "field") cx.err("type.timeline_offset_form", `the offset of a timeline value is an integer literal or an int variable, parameter or field, whose values the checker lists`, e.r.loc);
           return { k: "line", name: l.name, now: l.now, off: true };
         }

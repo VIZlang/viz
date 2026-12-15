@@ -217,7 +217,7 @@ In `"result": "error"`, an error with `"phase": "type"`.
 | `type.refused_needs_max` | A '~Refused' event on a port without 'max'. | `port` | [keys-conversations-and-instances-01](spec.md#keys-conversations-and-instances-01) |
 | `type.reorder_on_order_none` | 'reorder' on a port whose contract has 'order none'. | `port`, `contract` | [faults](spec.md#faults) |
 | `type.reserved_field_name` | A map field named '__proto__'. |  | [maps-sets-and-loops-01](spec.md#maps-sets-and-loops-01) |
-| `type.reserved_name` | A component variable or an enum value named '__proto__'. | `name` | [names](spec.md#names) |
+| `type.reserved_name` | A component variable or an enum value named '__proto__', or a port named 'loc', 'portByName' or '__proto__'. | `name` | [names](spec.md#names) |
 | `type.reserved_type_name` | A type named 'ordered' or 'timeline', which are types of their own. | `type` | [types-only-three-forms-of-data](spec.md#types-only-three-forms-of-data) |
 | `type.round_div_mode` | 'round_div' whose third argument is not a rounding mode. |  | [arithmetic-01](spec.md#arithmetic-01) |
 | `type.send_arg_count` | A send that passes a different number of values than the message has fields. | `message`, `expected`, `found` | [component](spec.md#component) |
@@ -231,7 +231,7 @@ In `"result": "error"`, an error with `"phase": "type"`.
 | `type.time_window_not_field` | 'time[…]' used outside a message field. |  | [time-01](spec.md#time-01) |
 | `type.timeline_field_needs_window` | A message field that is a timeline value without its window. | `field`, `message` | [timelines-01](spec.md#timelines-01) |
 | `type.timeline_offset` | '+' or '-' on a timeline value without the value on the left and an integer on the right. | `op` | [timelines-01](spec.md#timelines-01) |
-| `type.timeline_offset_form` | An offset of a timeline value that is not an integer literal or an int variable, parameter or field. |  | [timelines-01](spec.md#timelines-01) |
+| `type.timeline_offset_form` | An offset of a timeline value that is not an integer literal or an int variable, parameter or field, or that is negated (write now(H) - 3, not now(H) + -3). |  | [timelines-01](spec.md#timelines-01) |
 | `type.timeline_on_sent_field` | A timeline field in a message the component sends. | `field`, `message`, `port` | [timelines-01](spec.md#timelines-01) |
 | `type.timeline_one_offset` | Two offsets added to one timeline value. |  | [timelines-01](spec.md#timelines-01) |
 | `type.timeline_value_form` | A timeline value stored that is not now(H), now(H) ± n or a copy. | `timeline` | [timelines-01](spec.md#timelines-01) |
