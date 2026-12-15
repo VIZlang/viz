@@ -286,6 +286,7 @@ In `"result": "violation"` with `"kind": "runtime_error"`, in viz check, viz run
 | `runtime.not_opaque` | A value that should be an opaque value received in a message is not. |  | [values](spec.md#values) |
 | `runtime.ordered_none` | An operation on an ordered value that is none. |  | [ordered-values-01](spec.md#ordered-values-01) |
 | `runtime.out_of_range` | An integer assigned, stored or sent outside the range of its type. |  | [values](spec.md#values) |
+| `runtime.reentrant_delivery` | A delivery (or another entry that runs a step or changes the state) to an instance while a step of that instance is going on, from a host callback; refused, nothing changes. | `entity`, `entry` | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `runtime.timeline_none` | A timeline value that is none, compared. |  | [timelines-01](spec.md#timelines-01) |
 
 ## Limits
