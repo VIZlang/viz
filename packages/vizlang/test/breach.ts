@@ -4,6 +4,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import http from "node:http";
 import { Runtime, RuntimeError, Scheduled, StepError, describeThrown as describe } from "../src/runtime/index.js";
 import { RefusedStep, serveHttp } from "../src/runtime/http.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
@@ -966,6 +967,31 @@ component C for S {
     await new Promise((r) => setTimeout(r, 200));
     line(fallback === "taken" && srv.runtime.snapshot("e").variables.n === 1,
       `serveHttp: an onLost queued before close still runs, and the timer its fallback starts is not armed after close (${fallback}, n = ${srv.runtime.snapshot("e").variables.n})`);
+  }
+  {
+    // serveHttp: a clock that closes the adapter while a step schedules its timer: the timer is not armed
+    let closing = false, now = 0;
+    const srv: Awaited<ReturnType<typeof serveHttp>> = await serveHttp(g, { externals: { ok: () => { closing = true; return true; } },
+      clock: () => { if (closing) { closing = false; void srv.close(); } return now; } }, { peers: {}, onLost: () => {} });
+    srv.runtime.receive("e", "cli", "Go", [2]);
+    now = 1000;
+    await new Promise((r) => setTimeout(r, 200));
+    line(srv.runtime.snapshot("e").variables.n === 2, `serveHttp: a clock that closes the adapter during a step: its timer is not armed (n = ${srv.runtime.snapshot("e").variables.n})`);
+  }
+  {
+    // serveHttp: after close, a message sent (in process, to a port with a peer) starts no request: it is lost
+    let requests = 0;
+    const peer = http.createServer((req, res) => { requests++; req.resume(); req.on("end", () => { res.writeHead(200); res.end("{}"); }); });
+    await new Promise<void>((r) => peer.listen(0, "127.0.0.1", r));
+    const lostWhy: string[] = [];
+    const srv = await serveHttp(g, { externals: { ok: () => true } }, { peers: { bank: `http://127.0.0.1:${(peer.address() as { port: number }).port}` }, onLost: (_o, why) => { lostWhy.push(why); } });
+    await srv.close();
+    const d = srv.runtime.receive("e", "cli", "Open", []);
+    await srv.idle();
+    await new Promise((r) => setTimeout(r, 20));
+    await new Promise<void>((r) => peer.close(() => r()));
+    line(d.outcome === "received" && requests === 0 && lostWhy.join() === "the HTTP adapter is closed" && srv.runtime.snapshot("e").in_flight.bank.length === 0,
+      `serveHttp: after close, a message sent starts no request; it is settled and reported lost (${requests} requests, ${lostWhy.join()})`);
   }
 }
 {

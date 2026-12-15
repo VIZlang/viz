@@ -1174,8 +1174,9 @@ The HTTP adapter (`vizlang/runtime/http`, `serveHttp`) carries every message, in
   with no peer URL is settled at once, before the call that sent it returns. `onLost` is called in a microtask after
   that call, so it may deliver a fallback to the same entity; the fallback is checked against the instance as it is
   then (a delivery the host made in between may have moved it on). Neither `idle` nor `settled` waits for `onLost`,
-  and its error is written to stderr. After `close`, no timer is armed: a step run then (an `onLost` queued before
-  `close`, an in-process delivery) leaves its timers to the host.
+  and its error is written to stderr. After `close`, no timer is armed and no request is started: a step run then (an
+  `onLost` queued before `close`, an in-process delivery) leaves its timers to the host, and a message it sends is
+  lost (settled, and passed to `onLost`).
 
 The conformance suite (`npm run test:conformance`) checks the generated code in the runtime against
 `viz run`, in process and over HTTP, on traces that cover every protocol transition and every handler

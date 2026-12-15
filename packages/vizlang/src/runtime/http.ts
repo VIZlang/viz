@@ -82,8 +82,10 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     const fields = runtime.service.portByName.get(o.port)!.contract.messages.get(o.msg)!.fields;
     const body = JSON.stringify(Object.fromEntries(fields.map((f, k) => [f.name, o.values[k]])));
     let why = base ? "" : `no peer URL for port '${o.port}'`;
+    // after close, no request is started (a first try or a retry): the message is lost, settled and reported
     for (let k = 0; base && k < attempts; k++) {
       if (k) await new Promise((r) => setTimeout(r, retryDelay));
+      if (closed) { why = "the HTTP adapter is closed"; break; }
       try {
         const res = await fetch(`${base.replace(/\/$/, "")}/v0/${encodeURIComponent(o.entity)}/${encodeURIComponent(o.port)}/${encodeURIComponent(o.msg)}`, {
           method: "POST",
@@ -138,9 +140,14 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     const name = nameOf(t);
     const old = timers.get(name);
     if (old) clearTimeout(old);
+    // the host's clock may close the adapter: the wait is read first, and closed checked again after it
+    const wait = Math.min(MAX_WAIT, Math.max(0, t.at - clock()));
+    if (closed) return;
     const h = setTimeout(() => {
       timers.delete(name);
-      if (t.at - clock() > 0) { arm(t); return; }
+      const now = clock();
+      if (closed) return;
+      if (t.at - now > 0) { arm(t); return; }
       // PO11: this timer's own report goes to the host: its breaches to the runtime's onBreach (which the runtime
       // already called) or else to onError or stderr; its error, in every case, to onError or stderr
       // a report never throws, and leaves no rejection behind: an onError that throws, or returns a promise that
@@ -171,7 +178,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
           if (e.hookFailed) report(e.hookError instanceof Error ? e.hookError : new Error(`onBreach threw ${describeThrown(e.hookError)}`));
         } else report(e);
       }
-    }, Math.min(MAX_WAIT, Math.max(0, t.at - clock())));
+    }, wait);
     timers.set(name, h);
   };
   const schedule = rt.schedule ?? arm;

@@ -181,7 +181,7 @@ breaking changes.
 - `serveHttp`: `onLost` is called in a microtask after the call that sent the message returns (a message with no
   peer URL is still settled at once, before it returns), so it may deliver a fallback to the same entity; `idle` and
   `settled` no longer wait for it, and its error goes to stderr instead of an unhandled rejection. After `close`, the
-  adapter arms no timer. A step refused with `runtime.reentrant_delivery` is not kept for its `Idempotency-Key`, so
+  adapter arms no timer and starts no request (a message sent then is lost). A step refused with `runtime.reentrant_delivery` is not kept for its `Idempotency-Key`, so
   the sender's retry is delivered.
 - **The generated code mixed an exact value beyond 2^53 with plain numbers (PO17, finding F1 of the lemma
   document).** `viz gen` wrote `+`, `-` and `*` as plain JavaScript arithmetic when the result's bounds were safe,
