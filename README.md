@@ -170,7 +170,8 @@ without asking the acquirer.
   a conformance suite.
 - **Wide integer ranges:** `viz check --engine bdd`, which keeps integers as sets instead of listing them.
 - **Parallel search:** `viz check --workers N` spreads the search without time over N threads, with the same output,
-  byte for byte.
+  byte for byte, except where an expansion is at the edge of the main thread's stack
+  ([docs/limitations.md](docs/limitations.md)).
 
 The [language reference](docs/spec.md) defines each of them, and [docs/limitations.md](docs/limitations.md) lists
 what 0.1 does not cover.

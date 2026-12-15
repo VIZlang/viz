@@ -861,7 +861,9 @@ These apply to every reachable state, after its successors are computed.
 - **Parallel search.** `viz check --workers N` (`workers: N` in the library, off by default) expands the states of the
   search without time on N worker threads, and merges what they find in the order of the serial search: the result,
   the counts, the counterexample and the output are the serial ones, byte for byte; only the time and the memory
-  change. N is a whole number from 1 to 64; on the command line 1 is the serial search (in the library, `workers: 1` is
+  change. One exception: a state whose expansion is at the edge of the main thread's stack may finish on a worker
+  (whose stack is about half main's depth, so this is rare) and give a verdict where the serial search ends with an
+  internal error (docs/limitations.md). N is a whole number from 1 to 64; on the command line 1 is the serial search (in the library, `workers: 1` is
   one worker thread). The search with time, the
   forms of 0.x and `--engine bdd` stay serial. The call still blocks until the check ends, as the serial one does.
   The design and its proof are in docs/design/item11-parallel.md.

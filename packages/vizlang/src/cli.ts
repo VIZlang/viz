@@ -36,7 +36,8 @@ Options:
   --workers N      expand the states on N worker threads (a whole number from 1
                    to ${MAX_WORKERS}; 1, the default, is the serial search). The output is
                    the same, byte for byte, as without it: only the time and the
-                   memory change. It applies to the search without time; other
+                   memory change (except where an expansion is at the edge of the
+                   stack: docs/limitations.md). It applies to the search without time; other
                    checks (with time, the forms of 0.x, --engine bdd) are serial.
 
 viz run runs the component, one step at a time, and prints the run in the same
