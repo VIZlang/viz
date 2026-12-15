@@ -21,4 +21,7 @@ export const RUNTIME = {
   "runtime.impure_answer": { rule: "spec.md#generating-code-and-running-it", summary: "A pure external answered two ways for the same arguments (checkPure).", values: ["external"] },
   // not a step's error: the runtime's constructor throws it (a RuntimeError with this code), and no handler runs
   "runtime.module_version": { rule: "spec.md#generating-code-and-running-it", summary: "The runtime was given a module that another version of vizlang generated (or one without its version).", values: ["module", "runtime"] },
+  // not a step's error either: the entry (receive, fire, timeout, tick or settle) throws it before it changes
+  // anything; an adapter's answer that throws it refuses that adapter's step as any adapter's error does
+  "runtime.reentrant_delivery": { rule: "spec.md#generating-code-and-running-it", summary: "A delivery (or another entry that runs a step or changes the state) to an instance while a step of that instance is going on, from a host callback; refused, nothing changes.", values: ["entity", "entry"] },
 } as const satisfies Record<string, CodeInfo>;

@@ -498,6 +498,19 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
     expect("runtime.module_version", "new Runtime of a module of another version", made({ ...g, version: "0.0.1" }));
     expect("runtime.module_version", "new Runtime of a module without a version", made({ service: g.service, component: g.component }));
   }
+  // one message at a time per instance: an adapter that delivers to the entity whose step runs is refused; an
+  // adapter that lets the error out refuses its own step with the same code
+  {
+    const g = await loadGenerated(load(ext, calls), dir, `case${++k}`);
+    let inner: unknown;
+    const rt: Runtime = new Runtime(g, { externals: { ok: () => {
+      try { rt.receive("e", "cli", "Ping", [1]); } catch (e) { inner = e; throw e; }
+      return true;
+    } } });
+    const d = rt.receive("e", "cli", "Ping", [1]);
+    expect("runtime.reentrant_delivery", "Runtime.receive from an adapter, to the entity whose step runs", inner instanceof RuntimeError ? { code: inner.code, values: inner.coded?.values } : { code: String(inner) });
+    expect("runtime.reentrant_delivery", "Runtime.receive whose adapter lets it out", d.outcome === "violation" && d.violation?.kind === "runtime_error" ? d.violation : { code: d.outcome });
+  }
   // a host error whose `coded` getter throws, from an adapter and from the fresh-value provider: still a violation,
   // with no code, and onViolation is told
   const hostile = () => { const e = new RuntimeError("metadata unavailable"); Object.defineProperty(e, "coded", { get() { throw new Error("no"); } }); return e; };

@@ -37,7 +37,7 @@ breaking changes.
   - A `runtime_error` has `code` and `values`, in viz check, viz run and the runtime (`Violation.code`); an
     `inconclusive` result has `code` (`limit.*`); the warnings of a durable service have `warning_codes`; every
     `stopped` result and trace error of viz run has `code`.
-  - The registry: docs/codes.md (280 codes) and `vizlang/codes.json`, shipped with the package. Codes are only
+  - The registry: docs/codes.md (281 codes) and `vizlang/codes.json`, shipped with the package. Codes are only
     added; a test checks that none is removed and that every rule names a heading of the spec, and another
     raises every code with a program (guards no program reaches have no code).
   - The command line prints `version` as the last key of every object, a usage error as `"result": "usage_error"`
@@ -77,6 +77,26 @@ breaking changes.
   as one run. On 16 cores: 265 s instead of about 43 minutes. `npm run check` is unchanged.
 
 ### Changed
+
+- **Breaking, the runtime: a delivery to an instance while a step of that instance is going on is refused
+  (`runtime.reentrant_delivery`).** docs/spec.md ("Routing") promises one message at a time per instance, but a
+  host callback the runtime calls during a step (an external's adapter, `schedule`, `output`, …) could call
+  `receive`, `fire` or `timeout` on the same entity. That nested step committed, and then the outer step committed
+  the state it had computed from its own earlier snapshot, erasing the nested update: a lost update the model does
+  not have. Now such a call, and `tick` or `settle` while the step's state is not final, throws a `RuntimeError` of
+  the new code `runtime.reentrant_delivery` (`values`: `entity`, `entry`) before it reads or records anything: the
+  instance, its seen ids and its timers are unchanged, and the outer step goes on (an adapter that lets the error
+  out refuses its own step with that code). The window runs from the start of the call until the instance's state is
+  final (committed, with its timers passed to `schedule`, or refused); while a committed step hands its messages to
+  `output`, `receive`, `fire` and `timeout` are still refused (their messages would reach the transport out of the
+  queue's order) and `settle` and `tick` are taken; `onViolation` for a refused step and `onBreach` come after it,
+  and may deliver. A delivery to another entity is taken at any time, as before. A host that delivered to the same
+  entity from an adapter or a callback must defer it until the call returns. `serveHttp` answers such a refused
+  delivery with the 500 of a step that threw, records neither its `Message-Id` nor its `Idempotency-Key`, and the
+  sender's retry is delivered. With nested deliveries to the same instance gone, the bookkeeping that #53 added for
+  them (ids kept as unowned, attempts going on and the ids they hold) is removed: a refused step's id is always the
+  last one recorded, and is forgotten. `test/breach.ts`: the four cases of a nested delivery to the same entity now
+  check the refusal, and new cases cover each entry, the callbacks after a commit, another entity and `serveHttp`.
 
 - **A generated module runs only in the runtime of its own version (PO17, decision Q6).** `viz gen` writes the
   version of vizlang into the module (`export const version`, also `generated.version` and the first line), and
@@ -166,6 +186,15 @@ breaking changes.
 
 ### Fixed
 
+- The runtime: a host's source of `new` values (`fresh`, a function) that delivered to another entity left the step
+  that called it with the other step's list of values made, so the step's next `new` could give a value the other
+  step had already used. The step's own list is now restored after each call, as after an adapter's answer. With the
+  model's rule (`fresh: { avoid }`), the values made and the state are the step's own, read before `avoid` runs.
+- `serveHttp`: `onLost` is called in a microtask after the call that sent the message returns (a message with no
+  peer URL is still settled at once, before it returns), so it may deliver a fallback to the same entity; `idle` and
+  `settled` no longer wait for it, and its error goes to stderr instead of an unhandled rejection. After `close`, the
+  adapter arms no timer and starts no request (a message sent then is lost). A step refused with `runtime.reentrant_delivery` is not kept for its `Idempotency-Key`, so
+  the sender's retry is delivered.
 - **The generated code mixed an exact value beyond 2^53 with plain numbers (PO17, finding F1 of the lemma
   document).** `viz gen` wrote `+`, `-` and `*` as plain JavaScript arithmetic when the result's bounds were safe,
   without checking the operands'. An operand beyond 2^53 is held exactly as a bigint, so `a + b - 1`, with `a + b`
@@ -179,7 +208,8 @@ breaking changes.
   numbered on its port, else kept with its number and marked unowned, so its next arrival is delivered as the
   message and a new id never takes a number a committed record may hold. It is kept only when a delivery nested in
   the step, with the same id, committed on a `dedup` port (its record holds the id's number). On a `dedup` port the
-  retry already ran the handler (no record matched it), and still does.
+  retry already ran the handler (no record matched it), and still does. (Superseded before release: such a nested
+  delivery is now refused, `runtime.reentrant_delivery`, see "Changed".)
 
 - **The generated code now agrees with `viz check` and `viz run` in ten more places (PO17, milestone M2).** Each was
   found by running a handler through both at the same inputs, and each is now a conformance case that fails on the

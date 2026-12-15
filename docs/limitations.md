@@ -155,6 +155,9 @@ suggests. The language reference is [spec.md](spec.md).
     trusted, as are the JavaScript engine and the TypeScript toolchain that compiles the module; a change to a helper
     of the runtime or to the interpreter that the text does not show is caught by the lemmas' bounded checks and the
     conformance suite, not by the validator.
+  - One message at a time per instance is enforced, not queued: a host callback that delivers to the entity whose
+    step is going on (an external's adapter calling `receive`, say) gets `runtime.reentrant_delivery`, and the host
+    must deliver again after the call returns. The runtime has no inbox per instance in 0.x.
   - The generated code runs a `for` in the collection's order only. That order is one the checker explores, so every
     run of the code is a run of the model; but a trace of `viz run` that gives another `order` for a loop whose body
     does not commute cannot be reproduced by the runtime.

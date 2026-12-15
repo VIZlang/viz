@@ -282,3 +282,4 @@ warning.durable_no_dup
 warning.durable_no_idempotent
 type.reserved_name
 runtime.module_version
+runtime.reentrant_delivery

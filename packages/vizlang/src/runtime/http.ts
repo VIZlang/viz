@@ -20,7 +20,11 @@
 // error and was refused, nothing changed (the id of the message is not recorded either: a retry is delivered again).
 // The sender gets the violation's `kind`, `property` and `code` only: its message and values, which can come from
 // the component's state, go to the runtime's `onViolation`; 400 for a message the port does not have, a value outside its type or a
-// keyed port without Conversation-Key; 404 and 405 for other paths and methods.
+// keyed port without Conversation-Key; 404 and 405 for other paths and methods; 500 {"outcome": "error", "error"} for
+// a step that threw, and for a delivery the runtime refused because a step of the same entity was going on (a host
+// callback that delivered to it, `runtime.reentrant_delivery`): nothing changed and its Message-Id is not recorded,
+// so a sender's retry (a 5xx is retried) is delivered once the step is done. Requests themselves never nest: a
+// step runs synchronously, and the server takes the next request after it.
 //
 // Outgoing. Each message the component sends is POSTed to the peer of its port, `peers[port]`, with Message-Id and
 // Idempotency-Key set to the message's id, so that the peer can drop the copies that retries make, and
@@ -44,7 +48,9 @@ export interface HttpOptions {
   retryDelay?: number;
   /** ms before a try is given up (default 10,000) */
   timeout?: number;
-  /** a message sent that was lost after every try */
+  /** a message sent that was lost after every try (or at once, with no peer URL for its port): called once it is
+   *  settled, in a microtask after the call that sent it returns, so it may deliver to the same entity; nothing waits
+   *  for it, and its error goes to stderr */
   onLost?: (m: Outbound, why: string) => void;
   /** an error of a timer or timeout that the adapter fired (default: written to stderr); the process goes on. Also,
    *  when the runtime has no `onBreach`, the breaches such a timer found, as a `StepError` without a `cause` (PO11),
@@ -76,8 +82,10 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     const fields = runtime.service.portByName.get(o.port)!.contract.messages.get(o.msg)!.fields;
     const body = JSON.stringify(Object.fromEntries(fields.map((f, k) => [f.name, o.values[k]])));
     let why = base ? "" : `no peer URL for port '${o.port}'`;
+    // after close, no request is started (a first try or a retry): the message is lost, settled and reported
     for (let k = 0; base && k < attempts; k++) {
       if (k) await new Promise((r) => setTimeout(r, retryDelay));
+      if (closed) { why = "the HTTP adapter is closed"; break; }
       try {
         const res = await fetch(`${base.replace(/\/$/, "")}/v0/${encodeURIComponent(o.entity)}/${encodeURIComponent(o.port)}/${encodeURIComponent(o.msg)}`, {
           method: "POST",
@@ -92,8 +100,28 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         why = (e as Error).message;
       }
     }
+    // settled at once (with no peer URL, inside the runtime's `output`, where `settle` is taken: the slot of the queue
+    // is free when the step's call returns); the loss is reported after, on its own (`lost`)
     runtime.settle(o.entity, o.port, o.id);
-    opts.onLost?.(o, why);
+    lost(o, why);
+  };
+  // onLost is called in a microtask of its own: after the call whose step sent the message has returned (with no peer
+  // URL, `send` runs inside the runtime's `output`, where a delivery to the same entity is refused), and outside
+  // `send`, so neither `settled` nor `idle` waits for it (an onLost that awaits them does not wait for itself). A
+  // throw, or a promise it returns that rejects, goes to stderr and leaves no rejection behind. A fallback onLost
+  // delivers is checked against the instance as it is then (its protocol, and the conversation on a keyed port), which
+  // a delivery the host made in between may have moved on.
+  const lost = (o: Outbound, why: string) => {
+    if (!opts.onLost) return;
+    const say = (x: unknown): string => { try { return String(describeThrown(x)); } catch { return "a value whose description throws"; } };
+    queueMicrotask(() => {
+      try {
+        const r: unknown = opts.onLost!(o, why);
+        if (r !== null && (typeof r === "object" || typeof r === "function") && typeof (r as PromiseLike<unknown>).then === "function") {
+          (r as PromiseLike<unknown>).then(undefined, (h: unknown) => { console.error(`viz runtime: onLost rejected with ${say(h)} for message '${o.id}'`); });
+        }
+      } catch (h) { console.error(`viz runtime: onLost threw ${say(h)} for message '${o.id}'`); }
+    });
   };
 
   // with time (F5), unless the caller schedules them: each timer and timeout fires when the runtime's clock reaches
@@ -102,15 +130,24 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
   // armed is cleared. setTimeout waits at most 2^31 - 1 ms, so a longer wait is taken in steps.
   const MAX_WAIT = 2 ** 31 - 1;
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  let closed = false;
   const clock = rt.clock ?? Date.now;
   const nameOf = scheduledName;
   const arm = (t: Scheduled) => {
+    // after close, no timer is armed: a step run then (an onLost queued before close, an in-process delivery) leaves
+    // its timers to the host
+    if (closed) return;
     const name = nameOf(t);
     const old = timers.get(name);
     if (old) clearTimeout(old);
+    // the host's clock may close the adapter: the wait is read first, and closed checked again after it
+    const wait = Math.min(MAX_WAIT, Math.max(0, t.at - clock()));
+    if (closed) return;
     const h = setTimeout(() => {
       timers.delete(name);
-      if (t.at - clock() > 0) { arm(t); return; }
+      const now = clock();
+      if (closed) return;
+      if (t.at - now > 0) { arm(t); return; }
       // PO11: this timer's own report goes to the host: its breaches to the runtime's onBreach (which the runtime
       // already called) or else to onError or stderr; its error, in every case, to onError or stderr
       // a report never throws, and leaves no rejection behind: an onError that throws, or returns a promise that
@@ -141,7 +178,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
           if (e.hookFailed) report(e.hookError instanceof Error ? e.hookError : new Error(`onBreach threw ${describeThrown(e.hookError)}`));
         } else report(e);
       }
-    }, Math.min(MAX_WAIT, Math.max(0, t.at - clock())));
+    }, wait);
     timers.set(name, h);
   };
   const schedule = rt.schedule ?? arm;
@@ -228,7 +265,9 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         ...(d.breach ? { breach: d.breach } : {}),
       };
       const text = reply(status, body);
-      if (slot) replies.set(slot, { status, body: text });
+      // a step refused because an adapter's delivery to the same entity was refused (runtime.reentrant_delivery) is
+      // not kept for the key: like a thrown step, it says nothing of the message, and the sender's retry is delivered
+      if (slot && d.violation?.code !== "runtime.reentrant_delivery") replies.set(slot, { status, body: text });
     });
   });
 
@@ -240,7 +279,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     url: `http://${opts.host ?? "127.0.0.1"}:${addr.port}`,
     async idle() { while (pending.size) await Promise.allSettled([...pending.values()]); },
     async settled(id) { await pending.get(id); },
-    close: () => new Promise((resolve) => { for (const h of timers.values()) clearTimeout(h); timers.clear(); server.closeAllConnections(); server.close(() => resolve()); }),
+    close: () => new Promise((resolve) => { closed = true; for (const h of timers.values()) clearTimeout(h); timers.clear(); server.closeAllConnections(); server.close(() => resolve()); }),
   };
 }
 
