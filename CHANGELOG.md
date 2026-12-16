@@ -32,7 +32,9 @@ breaking changes.
   its bounded check `test:durable-l0`, and seven findings.** docs/design/durable-l0.md proves that every execution of
   the 0.1 runtime on one entity is a run of the checked model, in an environment that satisfies E1 to E5; its first
   statement had the conditions C1 to C5, which the fixes of its findings remove but for one residue, C4f (see Changed
-  and Fixed below), and docs/design/durable-proof.md now rests on it (OP-0 closed). A new test,
+  and Fixed below). Two points found in review are open, each with a counterexample: C4r (without a bound on a
+  peer's messages in flight the theorem fails for the runtime, CX1; the closures await the owner) and L0-G (the
+  proof's choice of the model's run, CX2), so L0 is proved under C4f, C4r and L0-G only. A new test,
   `packages/vizlang/test/durable-l0.ts` (`npm run test:durable-l0 --workspace vizlang`, about 40 s; `npm test` runs it
   reduced), plays the reference explorer's runs of every example and conformance case on the model and on the
   runtime side by side and compares the abstraction strictly after every action, every external call matched with
@@ -134,7 +136,8 @@ breaking changes.
   conversations, not taken: retry it later), answered over HTTP as 503 with `Retry-After: 1`. `settle(entity, port,
   id, how)` takes `how`, `"taken"` (the default) or `"lost"`: a transport that reports a lost message as lost keeps
   the runtime's view of the peer exact. docs/design/durable-l0.md restates Theorem L0 without its conditions C1 to
-  C5, but a residue on ports with `loss` or `dup` budgets or a reordered queue (C4f), and `test/durable-l0.ts` is in
+  C5, but a residue on ports with `loss` or `dup` budgets or a reordered queue (C4f) and the open points C4r and
+  L0-G, and `test/durable-l0.ts` is in
   `npm test` (a reduced run, `--late-settle`, and `--findings`, which now fails if a finding is present again).
 - **Breaking, the language: a negated timeline offset and three port names are refused (PO17, findings F3 and F4 of
   docs/design/po17-o7.md).** The offset of a timeline value is written as it is: `now(H) + -3` and `now(H) - -n` are

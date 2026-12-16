@@ -4,12 +4,13 @@ The proof gate of item 1 of the 0.2 design (docs/design/0.2-design.md, "1. The d
 PO2, decision O1). It states the store interface the runtime rests on, the runtime's algorithm over it, the
 reduction theorem (PO1) and the monitor theorem (PO2), designs VIZ's own storage engine against the interface, and
 plans how item 2 (fault injection PO3, trace checking PO4, measurement) attaches to it. **Status: reviewed; the
-owner took every recommendation of section 11 (2026-12-15) and confirmed the four amended after review. OP-0 is
-closed: L0 is proved in durable-l0.md under its environment E1 to E5, with findings L0-F1 to L0-F7, all fixed in the
-runtime with the owner's approval (L0-F1 to L0-F6 on 2026-12-15, L0-F7, which came from the review of durable-l0.md,
-on 2026-12-16); the fixes removed the conditions C1 to C5 the proof first had, but for one residue of C4 on ports whose
-network faults the runtime cannot see (C4f). Item 1 is blocked until OP-5 and OP-6 close, with no fallback (Q20,
-section 11). OP-7 is open too.**
+owner took every recommendation of section 11 (2026-12-15) and confirmed the four amended after review. OP-0 was
+closed and is open again (review of pull request #67): L0 is proved in durable-l0.md under its environment E1 to E5 and
+the two open points C4r and L0-G, each with a counterexample (its section 5.2), with findings L0-F1 to L0-F7, all fixed
+in the runtime with the owner's approval (L0-F1 to L0-F6 on 2026-12-15, L0-F7, which came from the review of
+durable-l0.md, on 2026-12-16); the fixes removed the conditions C1 to C5 the proof first had, but for one residue of C4
+on ports whose network faults the runtime cannot see (C4f). Item 1 is blocked until OP-5 and OP-6 close, with no
+fallback (Q20, section 11). OP-7 is open too.**
 Nothing of item 1 is built before this document is reviewed, and a proof that does not close stops its item (the
 design's "How 0.2 is built", point 4). Section 10 lists what does not close.
 
@@ -38,14 +39,15 @@ design's "How 0.2 is built", point 4). Section 10 lists what does not close.
   can deliver a copy at a place in its queue where the model's rule 7 cannot put it (OP-1). Closure: a batch
   hand-off (decision Q1), and a unit receipt in one commit on VIZ receivers (section 3.7); EA5 is named for peers
   outside VIZ.
-- **Closed: L0, the thin runtime of 0.1 refines the model** without crashes (routing, the protocol gate, copies,
-  `dedup`, the parts of the state that belong to the environment). PO17 proves the step; 0.1 tested the rest with the
-  conformance suite and did not prove it. durable-l0.md proves it (Theorem L0, milestone M2) in an environment that
-  satisfies E1 to E5, with a bounded check (G7, section 9) and seven findings, L0-F1 to L0-F7 (section 10.2), all
-  fixed in the runtime with the owner's approval. The fixes removed the conditions C1 to C5 of the first statement;
-  one residue of C4 is left on the ports whose network faults the runtime cannot see (C4f: `loss` or `dup` budgets,
-  a reordered queue to the component). Section 4.5 states L0 as proved there, and section 4.4's `α` and EA1 of 4.2
-  follow its proof.
+- **Open again (C4r, L0-G): L0, the thin runtime of 0.1 refines the model** without crashes (routing, the protocol gate,
+  copies, `dedup`, the parts of the state that belong to the environment). PO17 proves the step; 0.1 tested the rest
+  with the conformance suite and did not prove it. durable-l0.md proves it (Theorem L0, milestone M2) in an environment
+  that satisfies E1 to E5, under two points open since the review of pull request #67 (C4r and L0-G, its section 5.2),
+  with a bounded check (G7, section 9) and seven findings, L0-F1 to L0-F7 (section 10.2), all fixed in the runtime with
+  the owner's approval. The fixes removed the conditions C1 to C5 of the first statement; one residue of C4 is left on
+  the ports whose network faults the runtime cannot see (C4f: `loss` or `dup` budgets, a reordered queue to the
+  component). Section 4.5 states L0 as proved there under those points, and section 4.4's `α` and EA1 of 4.2 follow
+  its proof.
 - **Findings on the current runtime** that the proof depends on (section 10.2): a `dedup` replay re-sends the
   recorded replies under new message ids, so the receiver cannot tell them for copies (F1); every per-instance table
   of the runtime is in memory (F2); breaches cannot be reported exactly once across a crash (F3, PO11 must be
@@ -529,7 +531,9 @@ crash. That is the whole reason a crash is a delay.
   (`tidy`: on a state whose queues to the component are empty, it keeps a conversation if and only if its `o` is 1 or
   its `co` is not empty, the same function on the runtime's state and on `α`). Its bounded check is G7 (section 9).
   Each condition was removed by the fix of its finding (C1 by L0-F4's, C2 by L0-F4's as L0-F5 says, C3 by L0-F3's,
-  C4 by L0-F1's but for C4f and the open C4r, C5 by L0-F7's), and L0-F2's fix makes the HTTP adapter meet E2 (10.1, OP-0). In the
+  C4 by L0-F1's but for C4f and the open C4r, C5 by L0-F7's), and L0-F2's fix makes the HTTP adapter meet E2 (10.1,
+  OP-0). L0 is not proved yet: C4r fails without a bound on the peer's messages in flight (CX1 of durable-l0.md 5.2),
+  and L0-G is open (CX2: the proof's choice of `ρ`, with `G` empty, is not always possible). In the
   durable runtime the sequential publisher (3.5) keeps each queue's order (L0-F2), its wait for a settlement commit
   makes the lazy receipt's window longer (L0-F1), and each instance keeps its peers' sides (I6) and its counters'
   origin (L0-F7) with its state.
@@ -650,10 +654,11 @@ For each transition `t` of `E`, with `K` before and `K'` after:
 Every case keeps the invariant, and no case adds a fault action other than the network's (cases 3, 4 and 7). So the
 observation of `E` is that of `ρ`, a run of `M(P)`. ∎
 
-Theorem 1 holds given L0, which durable-l0.md proves in an environment that satisfies E1 to E5, with the residue C4f
+Theorem 1 holds given L0, which durable-l0.md proves in an environment that satisfies E1 to E5, under its open points
+C4r and L0-G, with the residue C4f
 on the ports whose network faults the runtime cannot see (4.5); L1 to L9 are proved above (L4 (c) after the fix of
 F1, L9 as a condition). The conditions C1 to C5 of L0's first statement were removed by the fixes of L0-F1, L0-F3 to
-L0-F5 and L0-F7 (10.1, OP-0), so Theorem 1 carries C4f only.
+L0-F5 and L0-F7 (10.1, OP-0), so Theorem 1 carries C4f, and the open points C4r and L0-G until they close.
 
 **Concurrent executors.** With two executors on one instance (the lock of section 7 failed) and a store that
 satisfies SA1 to SA4, every `ok` commit expected the version it read (SA2), so L7 still holds: the chain is one, and a
@@ -1201,12 +1206,15 @@ M2 and M3 are independent. M4 needs both. M5 needs M3 only (the reference model)
 
 ### 10.1 Open problems
 
-- **OP-0 = L0, the thin runtime refines the model** (4.5). **Closed.** Not proved by 0.1; PO1 needs it.
-  durable-l0.md proves it (Theorem L0, milestone M2) in an environment that satisfies E1 to E5, with its bounded check
-  G7. Writing the proof found six places where the runtime did not do what the model does, L0-F1 to L0-F6, and its
-  review a seventh, L0-F7 (10.2). The owner approved their fixes (L0-F1 to L0-F6 on 2026-12-15, L0-F7 on 2026-12-16), and
-  they are made: each removed the condition that named its finding (C1 to C5). Theorems 1 and 1' hold with C4f, the
-  residue of C4 on the ports whose network faults the runtime cannot see, which is named (the design's point 4).
+- **OP-0 = L0, the thin runtime refines the model** (4.5). **Open again** (C4r and L0-G of durable-l0.md 5.2, found
+  in the review of pull request #67: CX1 shows the theorem false for the runtime without a bound on a peer's messages
+  in flight, with closures awaiting the owner; CX2 a gap in the choice of the model's run). Not proved by 0.1; PO1
+  needs it. durable-l0.md proves it (Theorem L0, milestone M2) in an environment that satisfies E1 to E5, with its
+  bounded check G7. Writing the proof found six places where the runtime did not do what the model does, L0-F1 to L0-F6,
+  and its review a seventh, L0-F7 (10.2). The owner approved their fixes (L0-F1 to L0-F6 on 2026-12-15, L0-F7 on
+  2026-12-16), and they are made: each removed the condition that named its finding (C1 to C5). Theorems 1 and 1' hold
+  with C4f (and with C4r and L0-G until they close), the residue of C4 on the ports whose network faults the runtime
+  cannot see, which is named (the design's point 4).
 - **OP-1, copies out of place (Theorem 1' only).** A commit that puts two or more messages on one queue, handed one by
   one, then a crash after the peer took some of them: the copies reach the peer where no run of the model puts them
   (L5). The same happens when the unit is handed at once but the receiver takes its messages in separate steps and
@@ -1325,11 +1333,11 @@ check of its fix). The owner approved the fixes (L0-F1 to L0-F6 on 2026-12-15, L
 
 ## 11. Decisions for the owner
 
-**Decided (owner, 2026-12-15): every recommendation below, Q1 to Q20.** OP-0 (L0, milestone M2) is closed with
-conditions, which are removed since: L0 is proved in durable-l0.md under E1 to E5, and the owner approved the fixes
-of its findings L0-F1 to L0-F6 (2026-12-15) and, after the review of durable-l0.md, L0-F7, which removed C1 to C5
-but for C4f (10.1). Item 1's code still waits for OP-5 (P5, milestone M3) and OP-6 (see
-below). Q20 is decided without its fallback: see Q20.
+**Decided (owner, 2026-12-15): every recommendation below, Q1 to Q20.** OP-0 (L0, milestone M2) was closed with
+conditions, which were removed (it is open again on C4r and L0-G, durable-l0.md 5.2): L0 is proved in durable-l0.md
+under E1 to E5, and the owner approved the fixes of its findings L0-F1 to L0-F6 (2026-12-15) and, after the review of
+durable-l0.md, L0-F7, which removed C1 to C5 but for C4f (10.1). Item 1's code still waits for OP-5 (P5, milestone M3)
+and OP-6 (see below). Q20 is decided without its fallback: see Q20.
 
 **Amended after review, and confirmed by the owner (2026-12-15):** Q1, Q6, Q8 and Q10 below were changed to match
 fixes of the design that the review called for: a unit receipt in one commit (Q1, EA5), lock files by generation
@@ -1406,10 +1414,10 @@ executor, and item 1's code waits for OP-6 too.
 
 ## 12. For the reviewer
 
-1. L0 is proved in durable-l0.md, which has its own list for the reviewer (its section 10: lemma P's reads against
-   `step.ts`, the runtime's invariants, the late send's enabledness, lemmas R and D). Here, check that EA1 (4.2), `α`
-   (4.4), L0 and its conditions (4.5) and cases 2 to 8 of 4.6 use its late send and lazy receipt as its section 9
-   asks.
+1. L0 is proved in durable-l0.md under the open points C4r and L0-G (its section 5.2), which has its own list for the
+   reviewer (its section 10: lemma P's reads against `step.ts`, the runtime's invariants, the late send's enabledness,
+   lemmas R and D). Here, check that EA1 (4.2), `α` (4.4), L0 and its conditions (4.5) and cases 2 to 8 of 4.6 use its
+   late send and lazy receipt as its section 9 asks.
 2. Check L2 against every reader of `Instance` in `runtime/index.ts`.
 3. Check P2's case analysis, in particular the lost update whose writer read a version the store never had.
 4. Check F1 against `apply` (the `replayed` branch and `emit`) and `Semantics.deliver`.
