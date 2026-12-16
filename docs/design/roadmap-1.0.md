@@ -1,4 +1,4 @@
-# VIZ 1.0: scope, proof obligations and roadmap (draft for review)
+# VIZ 1.0: scope, proof obligations and roadmap (its decisions taken)
 
 ## What this document is
 
@@ -1062,7 +1062,7 @@ The 0.4 design document (M0) adds to N1 to N9:
 | W4, privacy | D-PRV-1 to D-PRV-7 | retention and erasure proved over the deletion rule; erasure under fault injection; audit chain still verifies |
 | W5, closure | every remaining P0; D-SYS-6, D-SYS-11; D-TX-3 and D-TX-7 if PostgreSQL ships; every P1 and P2 done or moved to section 2 by the owner | the ledger generated from one source, every obligation proved, monitored, named or out of scope |
 
-## 5. Decisions for the owner
+## 5. Decisions
 
 | Id | Question | Recommendation | Alternatives |
 |---|---|---|---|
@@ -1081,7 +1081,12 @@ The 0.4 design document (M0) adds to N1 to N9:
 
 **Owner decisions (2026-12-16).** Q1: accepted as recommended (one replication scheme, a single leader per group
 over a consensus-ordered log with epoch fencing, durability class D3, proved in 0.5; other schemes as checked library
-models only). Q12: the out-of-scope list of section 2 is approved as written. Q2 to Q11 are open.
+models only). Q2 to Q11: accepted as recommended (OP-6 closed by fencing; an unknown outcome retried under the
+same id and reported "unknown", never "lost"; a store of another program refused in 0.2 and proven migrations in 1.0;
+externals as fast predicates with a monitored latency bound; the retry and `dedup` horizon in time and count; a
+monotonic clock for durations in item 1; invariants across keys in scope; a multi-instance commit for the colocated
+transaction; retention P0 and erasure P1 with the fields reserved in 0.2; a fixed voter set). Q12: the out-of-scope
+list of section 2 is approved as written.
 
 ## 6. Risks
 

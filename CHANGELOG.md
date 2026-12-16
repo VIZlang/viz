@@ -10,7 +10,7 @@ breaking changes.
 
 ### Added
 
-- **The scope of VIZ 1.0 as proof obligations (a draft for review).** docs/design/roadmap-1.0.md turns the owner's
+- **The scope of VIZ 1.0 as proof obligations (its decisions taken).** docs/design/roadmap-1.0.md turns the owner's
   goal for 1.0, that VIZ covers every core concept of data systems that must stay correct under faults, grow with
   their load and be changed safely, each proved or declared out of scope with a reason, into a scope. It states what
   "1.0 proves" means and the system model every verdict must carry (processes, storage, network, time, peers,
