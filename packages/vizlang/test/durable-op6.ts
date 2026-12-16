@@ -1,0 +1,452 @@
+// Item 1, OP-6 (docs/design/durable-op6.md): the exhaustive small-scope model of fencing by generation. It extends the
+// model of test/durable-p5.ts (the store, the commits, the check K0 to K5 of docs/design/durable-proof.md, the
+// deletion rule with D1, a faulty store, crashes) with what durable-op6.md adds:
+//   - a generation per run, taken when the run starts, and the store's fence F: `fence(g)` raises F to g (R1);
+//   - a commit applies only if its version is `expect` and its generation is F, in one atomic step (R1);
+//   - K6: a check whose executor's generation is below F is fenced: the executor stops, no breach (R2);
+//   - the receivers VIZ controls: the peer that takes hand-offs and the client that takes acknowledgements keep the
+//     highest generation they took from the instance's store and refuse a lower one (R3); the client's requests carry
+//     that generation back (its echo);
+//   - holds: the first commit of a run holds every record a run of a lower generation may still act on (an
+//     unsettled outbox entry; a commit record with an input that is not released); a held record is not released
+//     until its receiver has shown it refuses the lower generations: the settlement of a hand-off the run made itself,
+//     or a request of the client whose echo is at least the hold's generation (R4);
+//   - the fence first: a run fences the store before its restart's read (R5).
+// Executors act at once, and every action of one may be delayed by any number of actions of the others: a pause of
+// any length at any point. The publisher's check and its hand-off are two actions, and so are a retry's check and its
+// answer (durable-p5.ts made each one action), so that a pause between them is explored too.
+//
+// It checks, at every check of the instance:
+//   S1 to S3  P5 (a) to (c), as in durable-p5.ts, at a check that passes;
+//   N         at a check that fails (a breach, or a fenced check), every effect taken by its receiver since the last
+//             check that passed is named: its record is in the read, or its key is in the live set (P4); a miss whose
+//             every effect lies in the external-response window W (an answer to a client outside VIZ, sent by a run
+//             whose last check passed before a higher fence and that is sent after it) is reported as N-W;
+//   B         a check that fails as a breach (not fenced) on a run with no faulty commit: with fencing, a pause and a
+//             takeover are a delay, never a breach.
+//   tsx test/durable-op6.ts [--full]          the matrix of durable-op6.md section 8, mutations included
+//   tsx test/durable-op6.ts --run --execs 2 --attempts 4 --faults 0 --crashes 1 [--R 1 --retries 1] [--external]
+//                            [--no R1,R2,R3,R4,R5] [--kinds input,timer+out]
+// The exit code is 1 when a result differs from what durable-op6.md states.
+
+type Key = string; // "C<id>": the commit record of commit <id>; "O<id>": its outbox entry (at most one per commit)
+type Status = "none" | "pend" | "ack" | "uns" | "set";
+type Live = [Key, Status][]; // sorted by key
+type Held = [Key, number][]; // a held key, with the generation of the run that holds it; sorted by key
+
+interface Attempt {
+  id: number; parent: number; v: number; gen: number;
+  input: boolean; settles: Key | null; live: Live; idx: number[]; held: Held; K: Key[]; ins: Key[]; sig: string;
+}
+type Phase = "fence" | "restart" | "idle" | "commit" | "post" | "ack" | "send" | "posteff" | "stopped";
+type Res = "ok" | "conflict" | "fenced";
+interface Send { kind: "hand" | "retry"; key: Key }
+interface Exec {
+  phase: Phase; gen: number; exp: number; acked: Key[]; handed: Key | null; marked: boolean; cur: number; res: Res;
+  run: number; intent: Intent | null; send: Send | null;
+  preF: number; // the fence F that the executor's last passing check read
+}
+interface Intent { r: number; name: string; input: boolean; out: boolean; settles: Key | null; echo: number }
+interface Effect { key: Key; commit: number; since: boolean; w: boolean }
+interface State {
+  reg: number; recs: Key[]; pend: string[]; F: number; G: number; gy: number; gc: number;
+  at: Attempt[]; ex: Exec[]; eff: Effect[];
+  faults: number; crashes: number; retries: number; lastPass: number;
+}
+type Rule = "R1" | "R2" | "R3" | "R4" | "R5";
+interface Cfg {
+  kinds: string[]; execs: number; A: number; N: number; C: number; R: number; retries: number; external: boolean;
+  off: Rule[];
+  anyGen: boolean; // the faulty store may apply an operation of a commit of generation g while F > g (SA2g broken)
+}
+const on = (cfg: Cfg, r: Rule) => !cfg.off.includes(r);
+
+const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+const liveOf = (s: State, r: number): Live => (r === 0 ? [] : s.at[r - 1].live);
+const idxOf = (s: State, r: number): number[] => (r === 0 ? [] : s.at[r - 1].idx);
+const heldOf = (s: State, r: number): Held => (r === 0 ? [] : s.at[r - 1].held);
+const verOf = (s: State, r: number): number => (r === 0 ? 0 : s.at[r - 1].v);
+const idOfKey = (k: Key) => Number(k.slice(1));
+const below = (s: State, a: number, d: number): boolean => {
+  for (let r = d; ; r = s.at[r - 1].parent) { if (r === a) return true; if (r === 0) return false; }
+};
+const honest = (s: State, r: number): string => {
+  const chain: Attempt[] = [];
+  for (let c = r; c !== 0; c = s.at[c - 1].parent) chain.unshift(s.at[c - 1]);
+  const recs = new Set<Key>();
+  for (const a of chain) { for (const k of a.K) recs.delete(k); for (const k of a.ins) recs.add(k); }
+  return [...recs].sort(cmp).join();
+};
+const clone = (s: State): State => ({ ...s, ex: s.ex.map((e) => ({ ...e })), eff: s.eff.map((e) => ({ ...e })) });
+const fresh = (cfg: Cfg, run: number): Exec => ({
+  phase: on(cfg, "R5") ? "fence" : "restart", gen: 0, exp: -1, acked: [], handed: null, marked: false, cur: 0,
+  res: "ok", run, intent: null, send: null, preF: 0,
+});
+
+/** K0 to K5 (section 3.4 of durable-proof.md) */
+const passes = (s: State, e: Exec): boolean => {
+  if (e.exp >= 0 && s.reg !== e.exp) return false; // K0
+  if (s.reg === 0) return s.recs.length === 0; // K1
+  const live = liveOf(s, s.reg);
+  if (!live.some(([k]) => k === `C${s.reg}`)) return false; // K4
+  if (live.length !== s.recs.length) return false; // K2
+  return live.every(([k], i) => k === s.recs[i]);
+};
+
+type Verdict = { kind: "S1" | "S2" | "S3" | "N" | "N-W" | "B"; what: string } | null;
+interface Out { s: State; label: () => string; end?: boolean; bad?: Verdict }
+
+/** a check by executor i, in place */
+const check = (cfg: Cfg, s: State, i: number): { pass: boolean; fenced: boolean; bad: Verdict } => {
+  const e = s.ex[i];
+  const fenced = on(cfg, "R2") && e.gen > 0 && e.gen < s.F; // K6 (before its fence, under R5 removed, it is skipped)
+  if (fenced || !passes(s, e)) {
+    const named = new Set<Key>([...s.recs, ...liveOf(s, s.reg).map(([k]) => k)]);
+    const miss = s.eff.filter((f) => f.since && !named.has(f.key));
+    if (miss.length)
+      return { pass: false, fenced, bad: { kind: miss.every((f) => f.w) ? "N-W" : "N", what: `the ${fenced ? "fenced check" : "breach"} does not name ${miss.map((f) => f.key).join(", ")}` } };
+    if (!fenced && s.faults === 0) return { pass: false, fenced, bad: { kind: "B", what: `a breach with no faulty commit (register ${s.reg}, records [${s.recs}])` } };
+    return { pass: false, fenced, bad: null };
+  }
+  const orphan = s.eff.filter((f) => !below(s, f.commit, s.reg));
+  if (orphan.length) return { pass: true, fenced, bad: { kind: "S3", what: `effect on ${orphan.map((f) => f.key).join(", ")} from a commit off the chain of register ${s.reg}` } };
+  if (s.lastPass >= 0 && !below(s, s.lastPass, s.reg)) return { pass: true, fenced, bad: { kind: "S2", what: `rollback to register ${s.reg} from ${s.lastPass}` } };
+  const h = honest(s, s.reg);
+  if (h !== s.recs.join()) return { pass: true, fenced, bad: { kind: "S1", what: `records [${s.recs}], the chain gives [${h}]` } };
+  for (const f of s.eff) f.since = false;
+  s.lastPass = s.reg;
+  e.exp = s.reg; e.preF = s.F;
+  return { pass: true, fenced, bad: null };
+};
+
+/** whether the live set of state record r releases key k with status st: the deletion rule with D1, and R4's holds */
+const releasedBy = (cfg: Cfg, s: State, r: number, k: Key, st: Status): boolean =>
+  !(on(cfg, "R4") && heldOf(s, r).some(([h]) => h === k)) &&
+  (st === "set" || (st === "none" && k !== `C${r}`) || (st === "ack" && !idxOf(s, r).includes(idOfKey(k))));
+
+/** the transaction of a step by executor e on the register it read (STEP line 6, the deletion rule, R4) */
+const build = (cfg: Cfg, s: State, e: Exec, { r, input, out, settles, echo }: Intent): Attempt => {
+  const Lr = liveOf(s, r), idx = idxOf(s, r);
+  const id = s.at.length + 1;
+  const K = Lr.filter(([k, st]) => releasedBy(cfg, s, r, k, st)).map(([k]) => k);
+  const m = new Map<Key, Status>(Lr);
+  const held = new Map<Key, number>(heldOf(s, r));
+  if (!e.marked && on(cfg, "R4")) // the first commit of a run holds what a lower generation may still act on
+    for (const [k, st] of Lr) {
+      const client = (st === "pend" || st === "ack") && !releasedBy(cfg, s, r, k, st);
+      if ((client && !cfg.external) || st === "uns") held.set(k, Math.max(held.get(k) ?? 0, e.gen));
+    }
+  for (const [k, st] of Lr) if (st === "pend" && (e.acked.includes(k) || !e.marked)) m.set(k, "ack"); // acked(x); restart
+  if (settles) {
+    m.set(settles, "set");
+    if ((held.get(settles) ?? Infinity) <= e.gen) held.delete(settles); // its own accepted hand-off fenced the peer
+  }
+  if (input && !cfg.external) // the client's request echoes the generation it holds
+    for (const [k, g] of [...held]) if (k[0] === "C" && g <= echo) held.delete(k);
+  for (const k of K) { m.delete(k); held.delete(k); }
+  const ins: Key[] = [`C${id}`];
+  m.set(`C${id}`, input ? "pend" : "none");
+  if (out) { m.set(`O${id}`, "uns"); ins.push(`O${id}`); }
+  const live = [...m.entries()].sort((a, b) => cmp(a[0], b[0]));
+  const hl = [...held.entries()].sort((a, b) => cmp(a[0], b[0]));
+  const nidx = input ? (cfg.R === 0 ? [] : [...idx, id].slice(-cfg.R)) : idx;
+  return { id, parent: r, v: verOf(s, r) + 1, gen: e.gen, input, settles, live, idx: nidx, held: hl, K, ins,
+    sig: `${r}/${e.gen}/${live.map(([k, st]) => k + st).join(",")}/${nidx}/${hl.map(([k, g]) => k + g).join(",")}` };
+};
+
+const land = (s: State, op: string) => {
+  const [id, kind, key] = op.split(":");
+  if (kind === "W") s.reg = Number(id);
+  else if (kind === "I") { if (!s.recs.includes(key)) s.recs = [...s.recs, key].sort(cmp); }
+  else s.recs = s.recs.filter((k) => k !== key);
+};
+
+/** whether the executor's next action reads or writes the store (the store's own steps are explored before those) */
+const observes = (e: Exec) => e.phase !== "ack" && e.phase !== "send" && e.phase !== "stopped";
+
+/** a receiver takes an effect of generation g, or refuses it (R3); the client outside VIZ takes every answer */
+const take = (cfg: Cfg, s: State, to: "peer" | "client", g: number): boolean => {
+  if (to === "client" && cfg.external) return true;
+  const have = to === "peer" ? s.gy : s.gc;
+  if (on(cfg, "R3") && g < have) return false;
+  if (to === "peer") s.gy = Math.max(s.gy, g); else s.gc = Math.max(s.gc, g);
+  return true;
+};
+
+const STEP_KINDS: [string, boolean, boolean][] = [["input", true, false], ["input+out", true, true], ["timer", false, false], ["timer+out", false, true]];
+
+const successors = (cfg: Cfg, s0: State): Out[] => {
+  const outs: Out[] = [];
+  if (s0.pend.length && s0.ex.some(observes))
+    for (const op of new Set(s0.pend)) {
+      const s = clone(s0);
+      s.pend = s.pend.filter((x, j) => j !== s.pend.indexOf(op));
+      land(s, op);
+      outs.push({ s, label: () => `the store applies ${op}` });
+    }
+  for (let i = 0; i < s0.ex.length; i++) {
+    const e0 = s0.ex[i];
+    const E = `E${i + 1} (run ${e0.run}, generation ${e0.gen || "-"})`;
+    if (s0.crashes < cfg.C && e0.phase !== "fence" && e0.phase !== "restart" && e0.phase !== "commit") {
+      const s = clone(s0); s.ex[i] = fresh(cfg, e0.run + 1); s.crashes++;
+      outs.push({ s, label: () => `${E} ${e0.phase === "stopped" ? "is started again" : "crashes"}` });
+    }
+    const readCheck = (label: string, then: (s: State, e: Exec) => Out | Out[] | null) => {
+      const s = clone(s0);
+      const r = check(cfg, s, i);
+      if (!r.pass || r.bad) {
+        if (r.pass || !r.fenced || r.bad) {
+          outs.push({ s, label: () => `${E} ${label}: the check ${r.pass ? "passes" : r.fenced ? "is fenced" : "fails"} (register ${s.reg}, records [${s.recs}], F ${s.F})`, end: true, bad: r.bad });
+          return;
+        }
+        s.ex[i] = { ...s.ex[i], phase: "stopped", intent: null, send: null, handed: null };
+        outs.push({ s, label: () => `${E} ${label}: the check is fenced (F ${s.F}); the executor stops` });
+        return;
+      }
+      const o = then(s, s.ex[i]);
+      if (o) for (const x of Array.isArray(o) ? o : [o]) outs.push(x);
+    };
+    switch (e0.phase) {
+      case "fence": {
+        const s = clone(s0); const e = s.ex[i];
+        e.gen = ++s.G; s.F = Math.max(s.F, e.gen); // LOCK-g gives a unique generation; the fence raises F
+        // SA2g: no operation of a commit of a lower generation lands after the fence (they are void, as frames
+        // beyond a seal are in VIZ's engine)
+        if (!cfg.anyGen) s.pend = s.pend.filter((op) => s.at[Number(op.split(":")[0]) - 1].gen >= s.F);
+        e.phase = on(cfg, "R5") ? "restart" : "idle";
+        outs.push({ s, label: () => `${E} takes generation ${e.gen} and fences the store (F ${s.F})` });
+        break;
+      }
+      case "restart":
+        readCheck("restarts", (s, e) => {
+          e.phase = on(cfg, "R5") ? "idle" : "fence";
+          return { s, label: () => `${E} restarts: the check passes on register ${s.reg}` };
+        });
+        break;
+      case "idle": {
+        if (s0.at.length < cfg.A) {
+          for (const [name, input, out] of STEP_KINDS.filter(([n]) => cfg.kinds.includes(n)))
+            readCheck("reads for a step", (s, e) => {
+              e.intent = { r: s.reg, name, input, out, settles: null, echo: input && !cfg.external ? s.gc : 0 };
+              e.phase = "commit";
+              return { s, label: () => `${E} reads register ${s.reg}, the check passes; computes a step (${name}${input && !cfg.external ? `, the client's echo ${s.gc}` : ""})` };
+            });
+          if (e0.handed)
+            readCheck("reads for a settlement", (s, e) => {
+              if (!liveOf(s, s.reg).some(([k, st]) => k === e.handed && st === "uns")) return null;
+              const u = e.handed!;
+              e.intent = { r: s.reg, name: `settles ${u}`, input: false, out: false, settles: u, echo: 0 }; e.phase = "commit";
+              return { s, label: () => `${E} reads register ${s.reg}, the check passes; computes the settlement of ${u}` };
+            });
+        }
+        if (!e0.handed)
+          readCheck("reads to publish", (s, e) => {
+            const u = liveOf(s, s.reg).filter(([, st]) => st === "uns").map(([k]) => k)
+              .sort((a, b) => verOf(s, idOfKey(a)) - verOf(s, idOfKey(b)))[0];
+            if (!u) return null;
+            e.send = { kind: "hand", key: u }; e.phase = "send";
+            return { s, label: () => `${E} reads register ${s.reg}, the check passes; will hand ${u}` };
+          });
+        if (s0.retries < cfg.retries)
+          readCheck("reads for a retry", (s) => {
+            const res: Out[] = [];
+            for (const [k, st] of liveOf(s, s.reg)) {
+              if (!(st === "pend" || st === "ack") || !idxOf(s, s.reg).includes(idOfKey(k))) continue;
+              const t = clone(s); const te = t.ex[i];
+              te.send = { kind: "retry", key: k }; te.phase = "send"; t.retries++;
+              res.push({ s: t, label: () => `${E} reads register ${s.reg}, the check passes; will answer a retry from ${k}` });
+            }
+            return res;
+          });
+        readCheck("reads", (s) => ({ s, label: () => `${E} reads register ${s.reg}, the check passes; commits nothing` }));
+        break;
+      }
+      case "commit": {
+        const a = build(cfg, s0, e0, e0.intent!);
+        const what = `commit ${a.id} (${e0.intent!.name}, generation ${e0.gen}, from register ${a.parent}, deletes [${a.K}]${a.held.length ? `, holds [${a.held.map(([k, g]) => `${k}@${g}`)}]` : ""})`;
+        {
+          const s = clone(s0); const e = s.ex[i];
+          s.at = [...s.at, a]; e.cur = a.id; e.intent = null;
+          if (on(cfg, "R1") && e.gen < s.F) e.res = "fenced";
+          else if (verOf(s, s.reg) === a.v - 1) {
+            s.reg = a.id; s.recs = [...new Set([...s.recs.filter((k) => !a.K.includes(k)), ...a.ins])].sort(cmp);
+            e.res = "ok"; e.exp = a.id;
+          } else e.res = "conflict";
+          e.phase = "post";
+          outs.push({ s, label: () => `${E} commits ${what}: the store is honest and answers ${e.res}` });
+        }
+        if (s0.faults < cfg.N)
+          for (const ok of [true, false]) {
+            const s = clone(s0); const e = s.ex[i];
+            s.at = [...s.at, a]; e.cur = a.id; e.intent = null; s.faults++;
+            if (cfg.anyGen || e.gen >= s.F) // under SA2g, nothing of a commit of a fenced generation ever lands
+              s.pend = [...s.pend, `${a.id}:W`, ...a.ins.map((k) => `${a.id}:I:${k}`), ...a.K.map((k) => `${a.id}:D:${k}`)].sort(cmp);
+            e.res = ok ? "ok" : "conflict"; if (ok) e.exp = a.id; e.phase = "post";
+            outs.push({ s, label: () => `${E} commits ${what}: the store answers ${ok ? "ok" : "conflict"} and applies nothing yet (FAULTY)` });
+          }
+        break;
+      }
+      case "post":
+        readCheck("checks after its commit", (s, e) => {
+          if (e.res === "fenced") {
+            s.ex[i] = { ...e, phase: "stopped", handed: null };
+            return { s, label: () => `${E} checks after its commit: the store answered fenced; the executor stops` };
+          }
+          if (e.res === "conflict")
+            return { s, label: () => `${E} checks after its commit: passes; reports the conflict`, end: true, bad: s.faults === 0 ? { kind: "B", what: "a conflict reported with no faulty commit" } : null };
+          e.acked = []; e.marked = true;
+          const a = s.at[e.cur - 1];
+          if (a.settles && a.settles === e.handed) e.handed = null;
+          e.phase = a.input ? "ack" : "idle"; if (!a.input) e.cur = 0;
+          return { s, label: () => `${E} checks after its commit: passes on register ${s.reg}` };
+        });
+        break;
+      case "ack": {
+        const s = clone(s0); const e = s.ex[i];
+        const k = `C${e.cur}`, c = e.cur;
+        const w = cfg.external && e.gen < s.F && e.preF === e.gen;
+        const took = take(cfg, s, "client", e.gen);
+        e.acked = [...new Set([...e.acked, k])].sort(cmp); e.phase = "posteff"; e.cur = 0;
+        if (took) s.eff = [...s.eff, { key: k, commit: c, since: true, w }];
+        outs.push({ s, label: () => `${E} acknowledges the input of commit ${c} (generation ${e.gen}): ${took ? "the client takes it (effect)" : "the client refuses it"}` });
+        break;
+      }
+      case "send": {
+        const s = clone(s0); const e = s.ex[i];
+        const { kind, key } = e.send!;
+        e.send = null; e.phase = "posteff";
+        if (kind === "hand") {
+          const took = take(cfg, s, "peer", e.gen);
+          if (took) { e.handed = key; s.eff = [...s.eff, { key, commit: idOfKey(key), since: true, w: false }]; }
+          outs.push({ s, label: () => `${E} hands ${key} (generation ${e.gen}): ${took ? "the peer takes it (effect)" : "the peer refuses it"}` });
+        } else {
+          const w = cfg.external && e.gen < s.F && e.preF === e.gen;
+          const took = take(cfg, s, "client", e.gen);
+          if (took) { e.acked = [...new Set([...e.acked, key])].sort(cmp); s.eff = [...s.eff, { key, commit: idOfKey(key), since: true, w }]; }
+          outs.push({ s, label: () => `${E} answers a retry from ${key} (generation ${e.gen}): ${took ? "the client takes it (effect)" : "the client refuses it"}` });
+        }
+        break;
+      }
+      case "posteff":
+        readCheck("checks after the effect", (s, e) => { e.phase = "idle"; return { s, label: () => `${E} checks after the effect: passes on register ${s.reg}` }; });
+        break;
+      case "stopped":
+        break;
+    }
+  }
+  return outs;
+};
+
+const keyOf = (s: State) =>
+  `${s.reg}|${s.recs}|${s.pend}|${s.F},${s.G},${s.gy},${s.gc}|${s.at.map((a) => a.sig).join(";")}|` +
+  s.ex.map((e) => `${e.phase},${e.gen},${e.exp},${e.acked},${e.handed},${e.marked},${e.cur},${e.res},${e.preF},${e.intent ? `${e.intent.r}${e.intent.name}${e.intent.echo}` : ""},${e.send ? e.send.kind + e.send.key : ""}`).join(";") +
+  `|${s.eff.map((f) => f.key + (f.since ? "+" : "-") + (f.w ? "w" : "")).join(",")}|${s.faults},${s.crashes},${s.retries},${s.lastPass}`;
+
+/** a set of 64-bit fingerprints (two 32-bit FNV-1a variants), open addressing, as in durable-p5.ts */
+class Seen {
+  private a = new Uint32Array(1 << 20); private b = new Uint32Array(1 << 20);
+  size = 0;
+  add(str: string): boolean {
+    let h1 = 0x811c9dc5, h2 = 0x9747b28c;
+    for (let i = 0; i < str.length; i++) { const c = str.charCodeAt(i); h1 = Math.imul(h1 ^ c, 16777619); h2 = Math.imul(h2 ^ c, 2246822519) ^ (h2 >>> 15); }
+    h1 = (h1 | 1) >>> 0; h2 = h2 >>> 0;
+    if (this.size * 10 > this.a.length * 6) this.grow();
+    const mask = this.a.length - 1;
+    for (let j = (h1 ^ h2) & mask; ; j = (j + 1) & mask) {
+      if (this.a[j] === 0) { this.a[j] = h1; this.b[j] = h2; this.size++; return true; }
+      if (this.a[j] === h1 && this.b[j] === h2) return false;
+    }
+  }
+  private grow() {
+    const { a, b } = this;
+    this.a = new Uint32Array(a.length * 2); this.b = new Uint32Array(a.length * 2);
+    const mask = this.a.length - 1;
+    for (let i = 0; i < a.length; i++) if (a[i] !== 0)
+      for (let j = (a[i] ^ b[i]) & mask; ; j = (j + 1) & mask) if (this.a[j] === 0) { this.a[j] = a[i]; this.b[j] = b[i]; break; }
+  }
+}
+
+interface Result { states: number; ends: number; first: Map<string, string[]>; counts: Map<string, number>; ms: number }
+
+const explore = (cfg: Cfg): Result => {
+  const t0 = performance.now();
+  const init: State = { reg: 0, recs: [], pend: [], F: 0, G: 0, gy: 0, gc: 0, at: [], ex: Array.from({ length: cfg.execs }, () => fresh(cfg, 1)), eff: [],
+    faults: 0, crashes: 0, retries: 0, lastPass: -1 };
+  const seen = new Seen();
+  seen.add(keyOf(init));
+  const first = new Map<string, string[]>(), counts = new Map<string, number>();
+  let ends = 0;
+  const trace: (() => string)[] = [];
+  const go = (s: State) => {
+    for (const o of successors(cfg, s)) {
+      trace.push(o.label);
+      if (o.bad) {
+        counts.set(o.bad.kind, (counts.get(o.bad.kind) ?? 0) + 1);
+        const f = first.get(o.bad.kind);
+        if (!f || f.length > trace.length + 1) first.set(o.bad.kind, [...trace.map((l) => l()), `VIOLATION ${o.bad.kind}: ${o.bad.what}`]);
+      }
+      if (o.end || o.bad) ends++;
+      else if (seen.add(keyOf(o.s))) go(o.s);
+      trace.pop();
+    }
+  };
+  go(init);
+  return { states: seen.size, ends, first, counts, ms: performance.now() - t0 };
+};
+
+const arg = (name: string, d: string) => { const i = process.argv.indexOf(`--${name}`); return i >= 0 ? process.argv[i + 1] : d; };
+const show = (name: string, r: Result) => {
+  console.log(`${name}\n  ${r.states} states, ${r.ends} ends of a run, ${(r.ms / 1000).toFixed(1)} s`);
+  for (const [k, n] of [...r.counts].sort()) console.log(`  violations ${k}: ${n}`);
+};
+const print = (title: string, tr: string[]) => { console.log(`  ${title} (${tr.length - 1} actions):`); tr.forEach((l, j) => console.log(`    ${j + 1}. ${l}`)); };
+
+let failed = 0;
+const expect = (ok: boolean, what: string) => { if (!ok) failed++; console.log(`  ${ok ? "ok  " : "FAIL"} ${what}`); };
+const two = ["input", "timer+out"]; // an acknowledged input, and a message handed and settled
+const base: Cfg = { kinds: two, execs: 2, A: 4, N: 0, C: 1, R: 0, retries: 0, external: false, off: [], anyGen: false };
+if (process.argv.includes("--run")) {
+  const cfg: Cfg = { kinds: arg("kinds", two.join(",")).split(","), execs: Number(arg("execs", "2")), A: Number(arg("attempts", "4")),
+    N: Number(arg("faults", "0")), C: Number(arg("crashes", "1")), R: Number(arg("R", "0")), retries: Number(arg("retries", "0")),
+    external: process.argv.includes("--external"), anyGen: process.argv.includes("--any-gen"), off: (arg("no", "") ? arg("no", "").split(",") : []) as Rule[] };
+  const r = explore(cfg);
+  show(JSON.stringify(cfg), r);
+  for (const [k, tr] of r.first) print(`a counterexample to ${k}`, tr);
+} else {
+  const has = (r: Result, k: string) => r.counts.has(k);
+  const S = (r: Result) => ["S1", "S2", "S3"].some((k) => has(r, k));
+  const holds = (r: Result) => {
+    expect(!S(r), "S1, S2, S3 hold (P5)"); expect(!has(r, "N") && !has(r, "N-W"), "N holds (P4 with fencing)");
+    expect(!has(r, "B"), "no breach without a faulty commit (a pause is a delay)");
+  };
+  const fails = (k: string) => (r: Result) => { expect(!S(r), "S1, S2, S3 hold (P5)"); expect(has(r, k), `${k} fails without the rule`); };
+  const runs: [string, Cfg, (r: Result) => void][] = [
+    ["fencing, two executors at once, a restart", base, holds],
+    ["fencing, two executors, one faulty commit", { ...base, A: 3, N: 1 }, holds],
+    ["fencing, R = 1 and a retry", { ...base, A: 3, R: 1, retries: 1 }, holds],
+    ["fencing, a client outside VIZ (the window W)", { ...base, external: true },
+      (r) => { expect(!S(r), "S1, S2, S3 hold (P5)"); expect(!has(r, "N"), "N holds outside W"); expect(has(r, "N-W"), "a miss inside W exists"); expect(!has(r, "B"), "no breach without a faulty commit"); }],
+    ["fencing, a faulty store that applies a commit of a fenced generation (SA2g broken)", { ...base, A: 3, N: 1, anyGen: true }, fails("N")],
+    ["no fencing (OP-6 as it stood)", { ...base, A: 3, off: ["R1", "R2", "R3", "R4", "R5"] }, fails("N")],
+    ["without R4 (no holds)", { ...base, A: 3, off: ["R4"] }, fails("N")],
+    ["without R3 (receivers take a lower generation)", { ...base, A: 3, off: ["R3"] }, fails("N")],
+    ["without R1 (the commit does not compare the generation)", { ...base, A: 3, off: ["R1"] }, fails("B")],
+    ["without R2 (no K6: a check does not read the fence)", { ...base, A: 3, off: ["R2"] }, fails("B")],
+    ["without R5 (the restart reads before it fences)", { ...base, A: 3, off: ["R5"] }, fails("B")],
+  ];
+  if (process.argv.includes("--full"))
+    runs.push(
+      ["fencing, two executors, every commit faulty", { ...base, A: 3, N: 3 }, holds],
+      ["fencing, two executors, two restarts", { ...base, A: 3, C: 2 }, holds],
+      ["fencing, three executors at once", { ...base, execs: 3, A: 3, C: 0 }, holds],
+      ["fencing, every step kind", { ...base, kinds: STEP_KINDS.map(([n]) => n), A: 3 }, holds],
+    );
+  for (const [name, cfg, judge] of runs) {
+    const r = explore(cfg);
+    show(`${name} ${JSON.stringify(cfg)}`, r);
+    judge(r);
+    for (const [k, tr] of r.first) if (process.argv.includes("--traces") || k !== "B") print(`a run that breaks ${k}`, tr);
+  }
+  console.log(failed ? `durable-op6: ${failed} FAILED` : "durable-op6: every result as durable-op6.md states it");
+  process.exit(failed ? 1 : 0);
+}
