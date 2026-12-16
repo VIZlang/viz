@@ -14,6 +14,27 @@ breaking changes.
   docs/design/durable-proof.md states the store interface, the runtime's algorithm with its crash points, the
   reduction theorem and the manifest chain's detection theorem, VIZ's own log-structured storage engine, how fault
   injection and trace checking attach to it, the open problems it found, and the decisions left to the owner.
+- **L0: the proof that the thin runtime refines the model (item 1 of 0.2, OP-0, milestone M2; a draft for review),
+  its bounded check `test:durable-l0`, and six findings.** docs/design/durable-l0.md proves that every execution of
+  the 0.1 runtime on one entity is a run of the checked model, in an environment that satisfies E1 to E5 and under
+  the conditions C1 to C4, and docs/design/durable-proof.md now rests on it (OP-0 closed with conditions). A new test,
+  `packages/vizlang/test/durable-l0.ts` (`npm run test:durable-l0 --workspace vizlang`, not part of `npm test`, about
+  40 s), plays the reference explorer's runs of every example and conformance case on the model and on the runtime
+  side by side and compares the abstraction strictly after every action: 48 programs, 29,372 runs, 78,968
+  comparisons, no difference. Its `--findings` mode reproduces the six places, L0-F1 to L0-F6, where the runtime does
+  not do what the model does (among them a `queue_full` refusal while a settlement is pending, and the HTTP adapter's
+  sends of one queue out of order); their fixes are a separate change.
+- **P5: any number of faulty commits between two checks (item 1 of 0.2, OP-5, milestone M3), the change D1 to the
+  deletion rule, and its bounded check `test:durable-p5`.** docs/design/durable-p5.md shows that P5 is false for the
+  design as first written (two faulty commits and two crashes of one executor leave a store the restart's check
+  passes while a message sent from a lost commit is out), and proves it, for any number of faulty commits, crashes
+  and executors, with D1: a commit never deletes the commit record of the state record it read. It also proves P4
+  for any number of faults with one executor, and narrows OP-6 (an effect a breach can miss is never an orphan). The
+  owner approved D1, and docs/design/durable-proof.md now rests on it (OP-5 closed; item 1 stays blocked by OP-6 and
+  by the fixes of L0's findings). A new test, `packages/vizlang/test/durable-p5.ts` (`npm run test:durable-p5
+  --workspace vizlang`, not part of `npm test`, about four minutes; `--full` about 25), explores every interleaving of
+  a small-scope model of the store, the commits, the check and the crashes with a faulty store: it finds the
+  counterexample without D1 (21 actions) and none with it, up to every commit faulty.
 - **The proof that `viz gen` always writes a module its validator accepts (PO17, milestone M6, V16; a draft for
   review).** docs/design/po17-o7.md proves, case by case over the generator, that every well-typed program's module is
   an image under the rules R1 to R68 with their side conditions met. The generator's bounds agree with the

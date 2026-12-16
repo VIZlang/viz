@@ -4,9 +4,13 @@ The proof gate of item 1 of the 0.2 design (docs/design/0.2-design.md, "1. The d
 PO2, decision O1). It states the store interface the runtime rests on, the runtime's algorithm over it, the
 reduction theorem (PO1) and the monitor theorem (PO2), designs VIZ's own storage engine against the interface, and
 plans how item 2 (fault injection PO3, trace checking PO4, measurement) attaches to it. **Status: reviewed; the
-owner took every recommendation of section 11 (2026-12-15) and confirmed the four amended after review; item 1 is
-blocked until OP-5 closes, with no fallback (Q20). OP-0 and OP-5 are still open, and the review added OP-6 and
-OP-7.**
+owner took every recommendation of section 11 (2026-12-15) and confirmed the four amended after review. OP-0 is
+closed with conditions: L0 is proved in durable-l0.md under its environment E1 to E5 and conditions C1 to C5, with
+findings L0-F1 to L0-F7; the owner approved the fixes of L0-F1 to L0-F6 (2026-12-15) and a separate code change is
+making them; L0-F7 and condition C5 came from the review of durable-l0.md and are not decided yet; item 1's gate
+needs those fixes merged, or the conditions they remove named. OP-5 is closed by the change D1 to the deletion rule
+(docs/design/durable-p5.md), which the owner approved (2026-12-16). Item 1 is blocked until OP-6 closes, with no
+fallback (section 11), and until the fixes of L0's findings are merged. OP-7 is open too.**
 Nothing of item 1 is built before this document is reviewed, and a proof that does not close stops its item (the
 design's "How 0.2 is built", point 4). Section 10 lists what does not close.
 
@@ -19,30 +23,38 @@ design's "How 0.2 is built", point 4). Section 10 lists what does not close.
   that two runs of the runtime draw different 128-bit nonces (section 5.6). Two small changes to the design's check
   schedule are needed: a check after every acknowledgement of an input, which is an effect too, and a rule for when
   a record may be deleted, under which the record of an acknowledged input is kept until its acknowledging executor
-  has passed a later check and the record has left a response horizon (sections 3.4 and 5.5). The theorem is proved
-  for one faulty commit between two checks; several faults between two checks can cancel each other's traces, and
-  the statement that this is then harmless is open (OP-5; with one executor it needs a store that applies a commit
-  after answering). Naming every effect is proved with one executor, and with two unless both act on one record
-(OP-6).
-- **PO1 closes in a stronger form than F10's for the durable profile** (Theorem 1, section 4), given one lemma that
-  is open (L0 below): when every receiver ignores a message whose id it has already taken (`dedup` on the component's
-  `provides` ports, rule 3 on its `requires` ports, and the peers' own discard by `Message-Id`), a crash at any
-  point is a delay only. The runtime's behavior is then a behavior of the checked model with no fault spent on any
-  crash, at any number of crashes.
+  has passed a later check and the record has left a response horizon (sections 3.4 and 5.5). The theorem holds for
+  any number of faulty commits between two checks, of any kind and in any combination, with one executor or several
+  (P5, docs/design/durable-p5.md), given one clause added to the deletion rule (D1, approved by the owner): a commit
+  never deletes the commit record of the state record it read. Without D1 it is false: two faulty commits and two
+  crashes of one executor leave a store the restart's check passes while a message sent from a lost commit is out.
+  Naming every effect is proved with one executor, for any number of faults, and with two unless both act on one
+  record (OP-6, narrowed: such an effect is never an orphan).
+- **PO1 closes in a stronger form than F10's for the durable profile** (Theorem 1, section 4), given L0 (below),
+  which is proved with conditions: when every receiver ignores a message whose id it has already taken (`dedup` on
+  the component's `provides` ports, rule 3 on its `requires` ports, and the peers' own discard by `Message-Id`), a
+  crash at any point is a delay only. The runtime's behavior is then a behavior of the checked model with no fault
+  spent on any crash, at any number of crashes.
 - **PO1 in F10's own form** (Theorem 1', section 4.7: crash copies spent as `dup` on outputs, when a receiver may act
   on a copy) closes only if each commit hands the messages it puts on one queue to the transport as one unit, or puts
   at most one there, and each receiver that acts on copies takes a unit whole or not at all (EA5). Otherwise a crash
   can deliver a copy at a place in its queue where the model's rule 7 cannot put it (OP-1). Closure: a batch
   hand-off (decision Q1), and a unit receipt in one commit on VIZ receivers (section 3.7); EA5 is named for peers
   outside VIZ.
-- **Open: L0, the thin runtime of 0.1 refines the model** without crashes (routing, the protocol gate, copies,
-  `dedup`, the parts of the state that belong to the environment). PO17 proves the step; 0.1 tested the rest with
-  the conformance suite and did not prove it (0.1-language.md, "Thin runtime ... conformance suite; not proved").
-  PO1 needs it. Section 4.5 states it and gives its proof plan; it is milestone M2.
+- **Closed with conditions: L0, the thin runtime of 0.1 refines the model** without crashes (routing, the protocol
+  gate, copies, `dedup`, the parts of the state that belong to the environment). PO17 proves the step; 0.1 tested the
+  rest with the conformance suite and did not prove it. durable-l0.md proves it (Theorem L0, milestone M2) in an
+  environment that satisfies E1 to E5 and under the conditions C1 to C5, with a bounded check (G7, section 9) and
+  seven findings, L0-F1 to L0-F7 (section 10.2). The owner approved the fixes of L0-F1 to L0-F6 (2026-12-15); they are
+  being made in a separate code change (branch fix/runtime-l0), which removes each condition whose finding it fixes.
+  L0-F7 (with C5) came from the review of durable-l0.md, and its fix is not decided yet. Item 1's gate needs those
+  fixes merged, or the conditions that remain named. Section 4.5 states L0 as proved there, and section 4.4's `α` and
+  EA1 of 4.2 follow its proof.
 - **Findings on the current runtime** that the proof depends on (section 10.2): a `dedup` replay re-sends the
   recorded replies under new message ids, so the receiver cannot tell them for copies (F1); every per-instance table
   of the runtime is in memory (F2); breaches cannot be reported exactly once across a crash (F3, PO11 must be
-  restated); and the HTTP adapter's `Idempotency-Key` cache is in memory (F4).
+  restated); the HTTP adapter's `Idempotency-Key` cache is in memory (F4); and the seven places where L0's proof and
+  its review found that the runtime does not do what the model does (L0-F1 to L0-F7).
 - **The storage engine** (section 6) is log-structured, one framed commit per log record, recovery by scan and
   truncation of a torn tail; a last frame that may be a damaged acknowledged commit is reported and its instance
   quarantined, never dropped in silence (OP-7 states what cannot be told apart). Its crash refinement against the
@@ -81,7 +93,8 @@ The rows item 1 adds to the assumption ledger (the design's "The closed loop"):
 
 | Item | Side | Monitor or reason |
 |---|---|---|
-| a step of the durable runtime is a step of the model | proven | PO17 (the step) and L0 (the thin runtime around it; open, section 4.5) |
+| a step of the durable runtime is a step of the model | proven, under L0's conditions C1 to C5 | PO17 (the step) and L0 (the thin runtime around it; proved in durable-l0.md under E1 to E5 and C1 to C5, section 4.5); each condition is removed by the fix of its finding (L0-F1, L0-F3 to L0-F5: fixes approved, not yet merged; L0-F7: fix not decided) |
+| EA1, peers follow their contracts | assumed, named | E1 of durable-l0.md (section 4.2); a peer that does not is rejected or taken as one that took what it had not (harmless, L0-F3) |
 | a crash, at any point and any number of times, is a delay (with absorbed copies) | proven | Theorem 1 (section 4.6) |
 | copies a receiver acts on are the model's `dup` | proven, given Q1 and EA5 | Theorem 1' (section 4.7); OP-1 otherwise |
 | SA1, a commit lands whole or not at all | monitored | PO2: the check (section 3.4) |
@@ -206,9 +219,13 @@ rebuild it (lemma L2):
 - the ledgers of PO11 (`lagged`, `outside`, `late`, `read`), and the breaches found by the step and not yet reported
   (section 10.2, F3);
 - `lastId`: per provides queue, the id of the client's last message (for rule 8, section 4.7);
-- `responses`: per port, the ids of the last `R` inputs taken on it, each with the key of its commit record (the
-  response index; `R` is the response horizon, configurable, default 64, decision Q10). It is what lets a retry be
-  answered from its commit record (3.7) across a restart, and what the deletion rule (3.4) reads.
+- `responses`: per port, the last `R` commits that took inputs on it, across all its conversations, in order; each
+  entry holds the commit's conversation, every input id it took (one, or all the ids of a unit, 3.7), and the key of
+  its commit record (the response index; `R` is the response horizon, configurable, default 64, decision Q10). An id
+  is matched with its conversation (the key the model's `dedup` matches on with the id, `Semantics.deliver`). The
+  index counts commits, not inputs or conversations: a unit is one entry whatever its size, and the retention is at
+  most `R` commit records per port however many conversations there are. It is what lets a retry be answered from
+  its commit record (3.7) across a restart, and what the deletion rule (3.4) reads.
 
 The executor also keeps, in memory only, per instance, `acked(x)`: the keys of the commit records whose input it
 acknowledged (first or again) since its last commit on `x`. It is lost at a crash; the restart stands in for it (3.4).
@@ -241,7 +258,7 @@ STEP(x, a)                                   a: a delivery (port, message, value
 Lines 1 to 11 run inside the instance's exclusive window; 12 and 13 run as 0.1 runs them (`reschedule`, `attempt`).
 A step that replays a `dedup` copy is a step like any other: the replay appends copies of the recorded replies to
 the queue (`Semantics.deliver`, `outcome: "replayed"`), and they become outbox entries. The step adds `a`'s id to
-the response index of `P'` (3.2). Every commit of the executor on `x` (a step, a settlement, an observation commit)
+the response index of `P'` and `a`'s conversation (3.2). Every commit of the executor on `x` (a step, a settlement, an observation commit)
 carries the marks of `acked(x)` as line 6 does, and empties `acked(x)` when it returns `ok`; the marks cost no write
 of their own.
 
@@ -266,10 +283,13 @@ effects (section 5.5). After a store breach the instance is quarantined: the run
 (line 6), and of those only the ones the live set **releases**:
 - an outbox entry marked `settled`. It is marked by the settlement commit of the publisher that handed it (3.5),
   after the hand-off and after the transport settled it;
-- a commit record without an input (a timer, a settlement, an observation commit): it answers no one, and the new
-  commit's own record takes its place for K4;
-- a commit record with an input that is marked `acknowledged` and whose input has left the response index (more than
-  `R` later inputs on its port). It is marked by the first commit, after the acknowledgement, of the executor that
+- a commit record without an input (a timer, a settlement, an observation commit), other than the commit record of the
+  state record the commit read (D1): it answers no one. The commit record of the state record a commit reads is never
+  in that commit's `K`; it is released by the next commit. It is the one record that only a commit computed from a
+  later state record can delete, and it is what keeps two faulty commits from cancelling each other's witnesses
+  (P5, docs/design/durable-p5.md, which shows the cancellation without it);
+- a commit record with an input that is marked `acknowledged` and whose entry has left the response index (`R` later
+  commits took inputs on its port, in any conversation). It is marked by the first commit, after the acknowledgement, of the executor that
   gave it (`acked(x)`, 3.3); a record of an earlier run is marked by the first commit on `x` after a restart, whose
   check passed after that run stopped (section 7 is what makes "stopped" hold; OP-6 says what follows when it does
   not).
@@ -280,7 +300,8 @@ this. The response of an acknowledged input is kept through the horizon, across 
 store, the index in the payload), so a retry can be answered from it (3.7, Q8): this closes a gap of the first draft,
 in which the next commit (a timer, a settlement) deleted the record of a step whose acknowledgement was lost, and
 the retry could not be answered as the step had answered. The cost: up to `R` commit records per port stay live,
-and their keys are in every manifest (`live`), which grows with `R` and the number of ports.
+and the commit record of the previous state record (D1), and their keys are in every manifest (`live`), which grows
+with `R` and the number of ports.
 
 ### 3.5 The publisher
 
@@ -331,9 +352,12 @@ instance that only a partial first commit created: `list` returns it by the reco
   of a timeline (`observeLines` keeps them at once, even for a refused step), the ledgers. It has no input and no
   outbox entries (decision Q17).
 - **A retry of an acknowledged input** (the HTTP adapter, Q8: a request whose `Idempotency-Key`, the message id, is
-  in the response index of its port). Inside the exclusive window: read, check, answer with the response of the
+  in an entry of the response index of its port, with its conversation). Inside the exclusive window: read, check,
+  answer with the response of the
   commit record the index names, add that record to `acked(x)`, check (the answer is an effect: 5.4). No step runs
-  and nothing is committed. A request whose id is in `seen` but no longer in the index (it left the horizon `R`) is
+  and nothing is committed. A retry of any input of a committed unit finds the unit's
+  entry, which holds all its ids, and gets the unit's recorded response, for every unit size and every `R`. A
+  request whose id is in `seen` but no longer in the index (its commit left the horizon `R`) is
   not run either: it is reported as a breach of the retention (Q10) and answered with an error that says so.
 - **A unit receipt** (decision Q1, EA5). A request that carries a unit of several messages of one queue (the sending
   publisher's unit, 3.5) is taken as one STEP: the deliveries run in order inside one exclusive window, each through
@@ -394,7 +418,14 @@ violated in the model run with the same observation.
 ### 4.2 The environment
 
 The runtime runs with real peers and a real network. The theorems hold for every environment that satisfies:
-- **EA1, the contracts.** Nothing: a peer that sends outside its protocol is rejected (rule 4), which is not visible.
+- **EA1, the contracts.** A peer follows its contract: every message it sends is one its contract allows in the
+  peer's protocol state, given the messages the peer has taken (E1 of durable-l0.md). The first draft had "nothing: a
+  peer that sends outside its protocol is rejected (rule 4)", which is not what the runtime does: its gate reads the
+  component's side of the protocol (`mv`), not the peer's (`ev`). With the late sends and lazy receipts of 4.4, a
+  message the gate accepts is one the peer's protocol allows after taking the component's messages before it (the two
+  sides of a contract move together once both queues are drained), so the theorems need EA1. A peer that does not
+  follow its contract is then either rejected (no action of the model, a stutter: case 5 of 4.6) or taken as one that
+  took what it had not (a premature lazy receipt, harmless as in L0-F3).
 - **EA2, the network** (0.1's "network beyond the declared faults"): each queue is delivered in the order it was
   sent, unless the contract is `order none` or has a `reorder` budget; losses stay within the `loss` budgets.
 - **EA3, stop and wait.** A sender does not send the next message of a queue before the previous one is
@@ -417,7 +448,8 @@ The runtime runs with real peers and a real network. The theorems hold for every
 
 **Theorem 1 (PO1, absorbed copies).** Let `P` be a program and `g = viz gen(P)`. Take any execution `E` of the durable
 runtime on `g` over a store that satisfies SA1 to SA4, with crashes at any of the points of 3.8, any number of times,
-in an environment that satisfies EA1 to EA4, where every `provides` port that receives a copy has `dedup`. Then, up to
+in an environment that satisfies EA1 to EA4 and L0's environment, under L0's conditions (4.5), where every `provides`
+port that receives a copy has `dedup`. Then, up to
 the first breach of a monitored assumption on an instance, the observation of `E` on that instance is the observation
 of a run of `M(P)` in which no fault action stands for a crash: the run's fault actions are exactly the network's,
 its losses and its out-of-order deliveries where the contract allows them. In particular, if `viz check` proved a
@@ -440,37 +472,75 @@ no budget. Theorem 1' is F10's own form, with the conditions of Q1 and EA5 that 
 For a configuration `K` of the execution (the store `D`, the executors' memory, the transport, the network and the
 peers), define the model state `α(K)`:
 - **its component part** is the component part of the `State` in the payload of `S(x)` in `D`, except that the queues
-  from the component hold only the originals that the peer has not taken and the network has not lost (an entry is in the
-  payload's queue until its settlement commit; the environment knows whether it was taken);
-- **its environment part**: the queues to the component hold the messages that peers have sent, by their first send,
-  that no committed step has taken, in send order per queue; the peers' protocol states are the peers' own; each
-  client's last message is its last first send; the budgets are the declared ones minus the network's faults (and,
-  for Theorem 1', minus the copies counted in 4.7).
+  from the component hold the originals of the payload's queues (an entry is there until its settlement commit, 3.5)
+  less the lazy receipts `G` (below), and a conversation that is then neither open nor holds anything from the
+  component is left out, as `tidy` leaves it out; with the other differences of durable-l0.md 4.1 (the `dedup`
+  records the model keeps, the memo along `ρ`, a timer at a date written the model's way), up to its renamings
+  (lemma R);
+- **its environment part**: the queues to the component are empty (late send, below); the peers' protocol states, the
+  clients' last messages and the budgets are those the run `ρ` of 4.6 left (the declared budgets minus the network's
+  faults and, for Theorem 1', minus the copies counted in 4.7).
 
-The point of `α`: **it reads only the store and the environment, never the executors' memory.** A crash changes
-neither (the store keeps what it accepted, SA3; a commit in progress is all or nothing, SA1), so `α` is the same
-before and after a crash. That is the whole reason a crash is a delay.
+**Late send, lazy receipt** (durable-l0.md, section 3). The run `ρ` is built along the execution by two rules, each a
+choice among the runs of the model (no rule must be taken, 4.1), neither adding a behavior:
+- **late send**: a message a peer sends enters `ρ` when a committed step takes it, as its `env_send` right before the
+  step's `deliver`; until then it is the network's and not in `α`. A message no committed step takes never enters `ρ`;
+- **lazy receipt**: a message the component sent leaves `ρ`'s queue by `env_receive` (or `lose`) at its settlement
+  commit at the latest, and earlier in two cases: (a) when the runtime takes a message that the peer could send only
+  after taking it, `ρ` takes `env_receive` of as few of the first messages of that queue as make the peer's send
+  enabled, right before the `env_send`; (b) when a message is settled while earlier messages of its queue, which the
+  peer took or the network lost before it, are not (on a queue that keeps its order, by EA2, every earlier unsettled
+  one), `ρ` takes their `env_receive` or `lose`, in the queue's order, right before the settled message's own. `G` is
+  the set of the messages so received or lost and not yet settled.
+
+The first draft's `α` (the queues to the component holding the messages peers have sent and no committed step has
+taken; the queues from the component holding the originals the peer has not taken) does not give L0: a peer's send
+may not be enabled in the model at the moment the peer makes it, and a rejected message would have to be the model's
+rule 4, which needs that send. The difference in the queues from the component is exactly L0-F1 (10.2).
+
+The point of `α`: **it reads only the store and the environment, never the executors' memory** (`G` and the parts
+that `ρ` left are the proof's, built from the committed steps and the environment). A crash changes neither (the store
+keeps what it accepted, SA3; a commit in progress is all or nothing, SA1), so `α` is the same before and after a
+crash. That is the whole reason a crash is a delay.
 
 ### 4.5 The lemmas
 
-- **L0 (the thin runtime refines the model; open).** Without crashes and with the store replaced by memory (the 0.1
-  runtime), for every state `K` and every committed step of the runtime on `K`: the step is the model's `deliver`,
-  `timer` or `timeout` (preceded by `advance` to the step's `now`) from `α(K)`, with the same observation, and `α`
-  of the result is the model's successor; every step that the runtime refuses or discards is invisible or is a model
-  violation from `α(K)`. The runtime builds the `State` it passes to `Semantics.step` itself (`receiveIn` pushes the
-  message onto the queue, a conversation is created with the initial protocol states, the peers' states `ev` never
-  move, `last` is never set, `ci` is empty between steps), so the statement needs the **projection lemma**: the
-  component part of the result of `Semantics.step` for `deliver`, `timer` and `timeout` depends only on the component
-  part of its input and on the message taken, and `tidy` forgets a conversation in the runtime exactly when the model
-  forgets it or keeps it with nothing of the component in it (`o = 0`, `mv` initial, nothing from the component in
-  flight), which no later step can tell apart. Reading `step.ts` suggests it holds (`deliver` reads the queue's
-  head, the component's `mv`, the records; `ev`, `last` and `fb` are read by the environment's rules and by
-  `checkState`, which the runtime never calls), and the 0.1 conformance suite tests it on traces. It is not proved,
-  and PO1 does not close without it. **Plan (M2):** a written proof over `receiveIn`, `apply`, `settleIn`, `prune`,
-  `fireIn`, `timeoutIn` and the cases of `Semantics.step` and `tidy`, in the style of po17-lemmas.md, with a bounded
-  check: the runtime driven by the reference explorer's runs, compared with `α` at every step (strict, as PO17's G6).
+- **L0 (the thin runtime refines the model; proved with conditions).** Without crashes and with the store replaced by
+  memory (the 0.1 runtime), L0 is Theorem L0 of durable-l0.md (its section 5.3), proved there. Its environment:
+  **E1**, peers follow their contracts (EA1); **E2**, the network keeps each queue's order unless the contract allows
+  otherwise and loses within the `loss` budgets (EA2), and a message the transport reports lost was not taken; **E3**,
+  every message carries an id, the same for the original and its copies, and on a keyed port its conversation's key;
+  **E4**, a copy that reaches the runtime on a `provides` port without `dedup` is a copy of the client's last message
+  on its queue within the `dup` budget, and a peer ignores the runtime's copies or acts on them within that budget;
+  **E5**, the host fires a timer or timeout with its generation, not early and within the lag, its clock does not go
+  back, and each external is a predicate. Its conditions: **C1**, every `dedup` record the model keeps is among its
+  port's 64 newest records in the runtime (a bound on the number the model keeps is not enough: L0-F4, "two keys");
+  **C2**, a `pure` external answers alike for alike arguments across the steps of an instance (L0-F5); **C3**, no
+  opening of a conversation reaches the runtime while its port has `max + 1` conversation entries in `α` (L0-F3);
+  **C4**, `G` is empty at every step that sends on a queue: the transport settles a message before the runtime takes
+  any message that the peer sent after taking it, and settles the messages of a queue in the order the peer took them
+  (L0-F1, also "out of order"; the HTTP adapter meets neither C4 nor E2, L0-F2); **C5**, each reading of a timeline's
+  counter and each value of it that a message brings, a handler makes or the state holds differs from the instance's
+  first reading by at most 2^53 − 1, since the runtime checks its values for range before the translation η of lemma R
+  and the model after it (L0-F7). The statement: there is a run `ρ` of `M(P)` such that, up to the first breach of a
+  monitored assumption and the first violation reported, after every transition of the runtime, `α` is the component
+  part of `ρ`'s last state (up to the renamings of lemma R); every committed step is, in `ρ`, an `advance` and the
+  counters' moves, then a `deliver` (after its late send and the lazy receipts it needs), `timer` or `timeout` with
+  the same outcome, events and calls; every step refused with a violation that the step function gave is that
+  violation of the model from `α`; and every other transition is no action of `ρ` or one of `advance`, `move`,
+  `env_receive`, `lose`. The first draft's projection lemma is replaced by durable-l0.md's **lemma P** (projection:
+  for `deliver`, `timer` and `timeout`, two states with the same component part, the same head taken and empty queues
+  to the component elsewhere give the same kind of result, component part, events, outcome and calls) and **lemma T**
+  (`tidy`: on a state whose queues to the component are empty, it keeps a conversation if and only if its `o` is 1 or
+  its `co` is not empty, the same function on the runtime's state and on `α`). Its bounded check is G7 (section 9).
+  Each condition is removed by the fix of its finding (C1 by L0-F4's, C2 by L0-F4's as L0-F5 says, C3 by L0-F3's, C4
+  by L0-F1's, C5 by L0-F7's), and L0-F2's fix makes the HTTP adapter meet E2; the owner approved the fixes of L0-F1 to
+  L0-F6 (2026-12-15), and a separate code change is making them (10.1, OP-0); L0-F7's is not decided yet. In the
+  durable runtime the sequential publisher (3.5) keeps each queue's order (L0-F2), and its wait for a settlement
+  commit makes C4's window longer (L0-F1).
 - **L1 (the step).** The successor the runtime commits is `Semantics.step`'s, for the generated component: PO17 (the
-  generated handlers compute the interpreter's observation; po17-proof.md, 1.6) and `apply`, which commits `r.state`.
+  generated handlers compute the interpreter's observation; po17-proof.md, 1.6) and `apply`, which commits `r.state`
+  (case T12 of durable-l0.md, section 2.3).
 - **L2 (the payload is complete).** Every field of `Instance` that a later entry reads is in the payload (3.2), or is
   a function of it: `due` is what `reschedule` computes from `state` and `gen`. Proof: by inspection of `Instance`
   and its readers in `index.ts` (`receiveIn`, `apply`, `reschedule`, `prune`, `settleIn`, `fire`, `timeout`, `tick`,
@@ -484,7 +554,8 @@ before and after a crash. That is the whole reason a crash is a delay.
 - **L4 (copies are invisible).** Under EA4 and `dedup` on the provides ports that receive copies: (a) the delivery of
   a copy on a `requires` port is a discard (`Semantics.deliver`, rule 3: `head.d && !p.provided`), on a `dedup` port a
   replay (the record is found by port, conversation and id); neither is visible, and neither changes the component
-  part (a replay appends copies only, which do not count toward `queue` and which `α` leaves out); (b) a copy handed
+  part (a replay appends copies only, which do not count toward `queue` and which `α` leaves out); (a) is lemma D of
+  durable-l0.md (under C1) and the copy cases of its section 6.5; (b) a copy handed
   to a peer is ignored by the peer (EA4), so it changes nothing of the environment part `α` reads; (c) the copies a
   replay appends are handed with the ids of the replies they copy, so EA4 applies to them too. Part (c) is false of
   the current runtime (finding F1) and holds after its fix. A copy that finds no record (beyond the retention, or in
@@ -529,47 +600,65 @@ For each transition `t` of `E`, with `K` before and `K'` after:
    the environment: `α(K') = α(K)`, and `ρ` is kept.
 2. **A crash, at any point of 3.8**, and **a restart**. The memory is lost; the store is unchanged (SA3) and a commit
    in progress is whole or absent (SA1). The environment is unchanged. `α(K') = α(K)`. In particular:
-   - at χ0 to χ2, the input was never taken by a committed step, so it is still in the queue to the component in
-     `α`: the model delays it. Its sender sends it again with the same id, or not; either way no new message enters
-     `α` (a resend of a message no step has taken is not a copy: it is the same first send, EA4 and the receipt rule
+   - at χ0 to χ2, the input was never taken by a committed step, so it has not entered `ρ` (late send, 4.4): the
+     model delays it. Its sender sends it again with the same id, or not; either way no new message enters `α` (a
+     resend of a message no step has taken is not a copy: it is the same first send, EA4 and the receipt rule
      of 0.1: "a copy that arrives before its original is the message", spec "Semantics"). The externals called by
      the lost attempt are predicates with no effect (named in 1.3);
    - at χ3 to χ7, the step is committed: `α` already contains it (case 4 took place). What is lost is an ack, a
      check, an arming or a report: the ack is not in the model; a lost check is run by the restart (PO2); the arming
      is redone (L6, L8); the report is F3;
-   - at π1 to π3, the unit is unsettled in the store (π1, π2) or settled (π3). If the peer took it before the crash,
-     `α` already left it out of the queue (the environment knows), and the unit handed again after the restart is a
-     copy (case 6). If not, it is still in `α`'s queue, and the hand-off after the restart is its first arrival.
-3. **The environment's own transitions**: a peer's first send of a message is `env_send` (rule 1); a peer taking a
-   unit is `env_receive` for each of its messages (rule 2); the network losing a message is `lose` (rule 6), within
-   the budget by EA2. Each changes `α` as the rule changes the state, and nothing else does. A peer's resend of a
-   message no step has taken is not a transition of `α` (case 2).
+   - at π1 to π3, the unit is unsettled in the store (π1, π2) or settled (π3). While it is unsettled it is in `α`'s
+     queue (unless lazy receipts took it, `G`), whether or not the peer took it before the crash: `ρ` takes its
+     `env_receive` or `lose` at its settlement commit (case 7). If the peer took it, the unit handed again after the
+     restart is a copy (case 6); if not, the hand-off after the restart is its first arrival.
+3. **The environment's own transitions** change nothing of `α`; `ρ` takes the model's actions for them later (4.4).
+   A peer's first send of a message is `env_send` (rule 1) when the runtime takes the message in a committed step,
+   right before that step (case 4), not when the peer sends it (late send); a message no committed step takes never
+   enters `ρ`. A peer taking a message is `env_receive` (rule 2), and the network losing one is `lose` (rule 6, within
+   the budget by EA2), taken at the message's settlement commit (case 7), or earlier as a lazy receipt: right before
+   the late send of a message that the peer could send only after taking it, or right before the settlement of a
+   later message of its queue that the peer took after it. A peer's resend of a message no step has
+   taken is not a transition of `α` (case 2).
 4. **A commit of a visible step** of `deliver` (rules 5), `timer` or `timeout`. By EA2 and EA3, the message the step
-   takes is the head of its queue in `α` (or the index the contract's `order none` or `reorder` budget allows, with
-   the budget spent as the model spends it). A unit receipt (3.7) is `m` such steps in a row in one commit: extend `ρ`
-   with all of them (a crash before its commit took none of them: case 2). By L7 the step starts from the state of
-   `S(x)`, by L0 and L1 its result is the model's successor of `α(K)` (after `advance` to the step's `now`; a step
-   whose `now` is past a deadline plus its lag is a breach of A1, which ends the prefix, L6), and its observation is
-   the model step's. Its outbox entries are the messages the model appends (L3). Extend `ρ` with `advance` and the
-   step.
-5. **A commit of an invisible step**: a discard, a rejection, a replay. For an original (rejected), the model takes
-   rule 4: extend `ρ` with that `deliver`. For a copy (discarded, replayed), L4: `α(K') = α(K)` and `ρ` is kept.
+   takes is the next of its queue in send order (or the one the contract's `order none` or `reorder` budget allows,
+   with the budget spent as the model spends it), and its late send (case 3) puts it in the queue to the component in
+   `ρ`, otherwise empty. A unit receipt (3.7) is `m` such steps in a row in one commit: extend `ρ` with all of them
+   (a crash before its commit took none of them: case 2). By L7 the step starts from the state of `S(x)`, by L0 and
+   L1 its result is the model's successor of `α(K)` (after `advance` to the step's `now`; a step whose `now` is past a
+   deadline plus its lag is a breach of A1, which ends the prefix, L6), and its observation is the model step's. Its
+   outbox entries are the messages the model appends (L3). Extend `ρ` with the lazy receipts and the late send the
+   step needs (case 3), `advance` and the step.
+5. **A commit of an invisible step**: a discard, a rejection, a replay. A rejected original is no action of `ρ`: the
+   message is not sent in `ρ` (late send), and the step is a stutter, not rule 4, which would need the message's
+   `env_send`, not enabled for a message outside the peer's protocol. For a copy (discarded, replayed), L4. In both,
+   `α(K')` is `α(K)` but for `now`, and `ρ` takes only the `advance` to the step's `now`.
 6. **A hand-off.** A first hand-off changes nothing of `α` (the unit is in its queue since its commit). A hand-off of
    a copy (after a restart, or the transport's own retry) changes nothing of `α` by L4 (b) and (c).
-7. **A settlement commit** records what case 3 already did: `α(K') = α(K)`.
+7. **A settlement commit.** For each message of the unit in `G`, `ρ` took its `env_receive` or `lose` already (a
+   lazy receipt): it leaves `G`, and `α` is unchanged. For each of the others, `ρ` first takes the lazy receipts (b)
+   of 4.4: the `env_receive` or `lose` of each earlier unsettled message of the queue, not in `G`, that the peer took
+   or the network lost before it, in the queue's order; each joins `G`, and `α` is unchanged. Then `ρ` takes
+   `env_receive` (taken) or `lose` (lost) of the message itself, first in its queue unless the contract allows
+   otherwise (EA2), and `α` changes as the rule changes the state (durable-l0.md, case T13).
 8. **A step refused as a violation.** It commits nothing (or an observation commit, which changes no component part).
-   By L0 the model's step from `α(K)` is the same violation, so `ρ` followed by that step ends in the violation; the
-   observation of `E` records the refusal at that point, as `viz run` records the violation. If `P` was proved, no
-   such step exists. In a unit receipt, a delivery refused as a violation refuses the whole unit and commits none of
-   it: the observation of `E` ends just before the unit, with the violation reported as the unit's, and the model's
-   run from `α(K)` that takes the unit's earlier deliveries reaches the same violation. A delivery that throws (a
-   runtime error) leaves nothing of the unit committed: case 2 at χ1 for each of its messages.
+   For a violation that the step function gave (T11 of durable-l0.md), by L0 the model's step from `α(K)` is the same
+   violation, so `ρ` followed by that step ends in the violation; the observation of `E` records the refusal at that
+   point, as `viz run` records the violation. If `P` was proved, no such step exists. A refusal for the host's error
+   (`runtime.no_adapter`, `runtime.adapter_not_boolean`, `runtime.impure_answer`, a reentrant delivery: T10), a
+   thrown step (T9) and a refusal outside the date ranges (T3, a breach) are not model violations: they change nothing
+   of `α` and are no action of `ρ`. In a unit receipt, a delivery refused as a violation refuses the whole unit and
+   commits none of it: the observation of `E` ends just before the unit, with the violation reported as the unit's,
+   and the model's run from `α(K)` that takes the unit's earlier deliveries reaches the same violation. A delivery
+   that throws (a runtime error) leaves nothing of the unit committed: case 2 at χ1 for each of its messages.
 
-Every case keeps the invariant, and no case adds a fault action other than the network's (cases 3 and 4). So the
+Every case keeps the invariant, and no case adds a fault action other than the network's (cases 3, 4 and 7). So the
 observation of `E` is that of `ρ`, a run of `M(P)`. ∎
 
-Theorem 1 holds given L0; L1 to L9 are proved above (L4 (c) after the fix of F1, L9 as a condition). Until L0 is
-proved, Theorem 1 is conditional on it.
+Theorem 1 holds given L0, which durable-l0.md proves in an environment that satisfies E1 to E5 and under the
+conditions C1 to C5 (4.5); L1 to L9 are proved above (L4 (c) after the fix of F1, L9 as a condition). Theorem 1
+therefore carries C1 to C5 until the fixes of their findings (L0-F1, L0-F3 to L0-F5, L0-F7) are merged; the owner
+approved those of L0-F1 to L0-F5 (2026-12-15), which are not merged yet, and L0-F7's is not decided (10.1, OP-0).
 
 **Concurrent executors.** With two executors on one instance (the lock of section 7 failed) and a store that
 satisfies SA1 to SA4, every `ok` commit expected the version it read (SA2), so L7 still holds: the chain is one, and a
@@ -607,7 +696,7 @@ model action:
   (copy insensitivity) is the way to remove the budget.
 
 The proof is the proof of 4.6 with case 6 replaced: a copy's hand-off is the `dup` already in `ρ`, and its delivery to
-the peer is `env_receive`. ∎ (given L0, L5 with Q1 and EA5, and the counting).
+the peer is `env_receive`. ∎ (given L0 with its conditions, L5 with Q1 and EA5, and the counting).
 
 ### 4.8 What the theorems do not say
 
@@ -692,14 +781,16 @@ read after `f` that passed (that check would have failed on it), so no correct c
 does not either. A missing key stays missing: a correct commit inserts only keys with its own new commit id. A K0
 witness stays as long as `E` holds its expectation, which it does until its next check. ∎
 
-**Two faults between two checks** can cancel each other's record witnesses. Example: `E1` and `E2` both read `Sw`;
-`E1`'s commit lands in part (the register takes `S1`, nothing else, and `Cw` is deleted); then `E2`'s commit, a lost
-update, lands whole on `S1` with `K = {Cw}`. The records are now exactly `live(S2)`, a correct successor of `Sw`. `E1`'s
-K0 still reports at its next check; if `E1` stopped before it, nothing of `E1`'s step was sent and the store holds a
-correct chain. That the same holds for any number of faults between two checks (a check either reports, or the store
-holds the records of correct commits and no effect was sent from any other) is stated as **P5** and is open (OP-5).
-With one executor, every attempt is followed at once by its own check inside the exclusive window, so two faults
-between two checks need a store that applies a commit later than it answers, or a second executor.
+**Several faults between two checks** (P5, proved in docs/design/durable-p5.md). As the deletion rule was first
+written, two faulty commits can cancel each other's record witnesses: a partial commit that applies only its
+deletions can delete the whole live set of the current chain, the commit record of the state record it read
+included, and a lost update of an older commit then finds exactly its own live set (durable-p5.md, section 3: one
+executor, two crashes, a message handed from a commit the restart's check no longer sees). With D1 (3.4), the
+commit record of the state record of every check that passed stays until a commit computed from a later state
+record, after a later pass, deletes it. Hence **P5**: for any number of faulty commits, every check that passes sees
+the records of correct commits of one chain, that chain extends the chain of every earlier check that passed (no
+rollback), and every effect sent before it belongs to a commit of that chain. The proof counts neither faults nor
+executors.
 
 ### 5.4 The schedule, and the theorem
 
@@ -715,16 +806,18 @@ whose last act was an ack would go idle with no check after a fault that fell be
 ack.
 
 **Theorem 2 (PO2).** Under SA3, SA4 and NU, let a faulty commit `f` on `x` happen at time `t`, attempted by executor
-`E`, with no other faulty commit on `x` before the next check of `x` (the general case is P5, OP-5). Then:
+`E`, and any number of other faulty commits on `x`, before or after it (P5). Then:
 (a) the first check of `x` after `t` reports a breach if `P2`'s witness is a record; if it is K0, `E`'s next check
 reports it, and if `E` stops before that check, no effect of `f` was sent and the store holds the records of correct
-commits; (b) if any effect is sent on `x` after `t`, or `E` keeps running, or the process restarts, a check of `x`
+commits; with several faulty commits, a check that passes certifies P5 (a) to (c) (durable-p5.md, Theorem 2');
+(b) if any effect is sent on `x` after `t`, or `E` keeps running, or the process restarts, a check of `x`
 follows `t`, and if none of these happens no effect on `x` follows `t`; (c) the breach names every effect sent on `x`
 since the last check of `x` that passed (section 5.5), under P4's conditions (always with one executor; OP-6
 otherwise).
 
-Proof. (a) By P2 a witness exists right after `f`; by P3 it is still there at the next check, which reads a snapshot
-(SA4). A record witness fails K2; a K0 witness fails K0 at `E`'s next check; the last sentence is P2's closing remark.
+Proof. (a) By P2 a witness exists right after `f`; by P3 it is still there at the next check when no other fault
+intervenes (otherwise P5 gives (a)), and that check reads a snapshot (SA4). A record witness fails K2; a K0 witness
+fails K0 at `E`'s next check; the last sentence is P2's closing remark.
 (b) Every effect is followed by a check (point 3), every attempt by one (point 2, inside `E`'s window), and a restart
 checks every instance that `list` returns (SA3: `x` has records). (c) Section 5.5. ∎
 
@@ -776,6 +869,11 @@ choice of `π`.
   stops the commit) after the effect.
 
 In both cases the record is present at `κ`, and the breach names it. ∎
+
+P4 also holds for any number of faults (durable-p5.md, lemma P4'): an effect's record is present and unreleased at
+the pass before it; a deletion of it needs a passing read that sees it released; with one executor no pass falls
+between an effect's check and the effect, so that read precedes the check, and P5 with the monotonicity of the
+statuses contradicts the release.
 
 Case (b) is what the first draft's P4 lacked. It argued that the next commit's check comes after the ack "inside the
 exclusive window", which holds of one executor only. With a second executor, a commit whose check passed after `A`'s
@@ -890,8 +988,13 @@ process). SA1 and SA2 hold in the process by this structure; across a crash they
      the next was written, and may have been acknowledged;
    - otherwise it is the log's **last frame**, and the log alone cannot say whether its commit was acknowledged. Under
      SA3 it was not (the argument below). Without SA3, a disk that damaged the last acknowledged frame after its
-     `fsync` can leave bytes that look the same. Recovery copies the bytes from that frame on to a side file
-     (`tail-NNNNNN.viz`), truncates the segment there, `fsync`s it, and classifies them:
+     `fsync` can leave bytes that look the same. Recovery copies the bytes from that frame on to a temporary file,
+     checks the copy against the bytes still in the segment, `fsync`s it, renames it to the side file
+     (`tail-NNNNNN.viz`) and `fsync`s the directory, and only then truncates the segment there and
+     `fsync`s it, so that a crash at any point of this leaves the bytes either still in the segment or durable in the
+     side file. A side file exists only whole (a partial copy is a temporary file, which step 1 deletes, and the
+     bytes are still in the segment). A side file that recovery finds with no classification note (a crash after the truncation) is
+     classified first, before anything else is recovered, by the same rules. It classifies them:
      - **a torn append**: the bytes are fewer than a header, or all zero, or the header is valid and the file ends
        before the length it declares. `fdatasync` makes a frame's size durable with its data, so an acknowledged frame
        lies whole within the file; one cut short was never acknowledged unless the disk lost bytes it had confirmed.
@@ -1057,7 +1160,10 @@ returns `ok` and applies nothing; applies a commit later. For each, the next che
 name every effect sent since the last passing check (known to the test, which records the hand-offs and acks),
 with the process also crashed before the check (the breach then found by the restart). A second executor that
 commits between another's commit and its ack, in whole or in part, must leave the ack's record named. And
-the converse: across all of 8.1's runs on the honest store, no breach (no false alarm).
+the converse: across all of 8.1's runs on the honest store, no breach (no false alarm). It also applies the
+operations of several commits, of one run and of successive runs, interleaved in any order and after their answers,
+with crashes between them; the run of durable-p5.md section 3.1 is one of its cases, and must be reported with D1
+(and is not without it).
 
 ### 8.3 PO4: the log is the commit records
 
@@ -1093,15 +1199,15 @@ amplification. Reported, not promised (the design's step 9).
 | G3 | the engine against the reference model on random operation sequences, and after recovery | EO |
 | G4 | every crash point of the engine on an emulated file system (every prefix of its operations, every subset of unsynced writes up to a bound, torn at 512 bytes, directory entries not synced lost), recovery equal to a reference prefix with every acknowledged commit; damage to the last acknowledged frame quarantines its instance (6.5) | EO |
 | G5 | `kill -9` of a real process at random points, on Linux and Windows, with the same assertion | EO, smoke |
-| G6 | mutations that must fail a gate: no post-ack check; no version check in the engine; the deletion rule removed, or without the `acknowledged` mark or the response horizon; replay with new ids (F1 unfixed); the restart acting before checking every instance; the publisher not sequential (with Q1, units split); a unit receipt in one commit per message; no directory `fsync` after a new segment; the lock taken over by rename | all |
+| G6 | mutations that must fail a gate: no post-ack check; no version check in the engine; the deletion rule removed, or without the `acknowledged` mark or the response horizon; replay with new ids (F1 unfixed); the restart acting before checking every instance; the publisher not sequential (with Q1, units split); a unit receipt in one commit per message; no directory `fsync` after a new segment; the lock taken over by rename; D1 removed (a commit deletes the commit record of the state record it read), which G2 must catch by the run of durable-p5.md section 3.1 | all |
 | G8 | the lock: many starters racing on a stale `LOCK-g`, with every interleaving of their file operations up to a bound (on an emulated directory) and real processes on Linux and Windows: at most one owns | section 7 |
-| G7 | L0's bounded check: the runtime driven by the reference explorer's runs, compared with `α` at every step (4.5) | L0 |
+| G7 | L0's bounded check (`packages/vizlang/test/durable-l0.ts`, `npm run test:durable-l0 --workspace vizlang`, not in `npm test`): the reference explorer's runs on every example and conformance case, played on the model and on the runtime side by side (late sends, settlements, the virtual clock and counters, the firings), `α` compared strictly after every action the runtime sees, and every external call matched with the model's by external and arguments, also with `viz run`'s step function; with `--findings`, the reproductions of L0-F1 to L0-F7 (durable-l0.md, section 8) | L0 |
 
 | | Milestone | Size |
 |---|---|---|
 | M1 | This document reviewed; decisions Q1 to Q20 taken; OP-1 settled | — |
-| M2 | L0 proved (written, with G7); F1 fixed (a replay keeps the replies' ids) | a lemma document of about 400 lines; a small change in `apply` |
-| M3 | The store interface, the reference model, CHECK, the fault-injecting store; P5 (OP-5); G2 | about 500 lines and tests |
+| M2 | L0 proved (written, with G7: durable-l0.md, proved with conditions); F1 fixed (a replay keeps the replies' ids); the fixes of L0-F1, L0-F2 and L0-F3 (or C3 and C4 named), C1 and C2 named until L0-F4 is fixed, and C5 until L0-F7 is | the lemma document and its check (written); a small change in `apply`; the fixes of L0-F1 to L0-F6 in the runtime and the HTTP adapter (approved, in a separate code change) |
+| M3 | The store interface, the reference model, CHECK, the fault-injecting store; D1 in the deletion rule; `test:durable-p5` (the bounded check of P5); G2 | about 500 lines and tests |
 | M4 | The durable runtime on the reference store: payload, STEP, PUBLISH, RESTART, observation commits, the response index and the `acknowledged` marks, the unit receipt, the monitors of 4.7 and Q10, PO11 restated (F3), the HTTP adapter's durable mode (F4, Q8); G1, G6 | the largest part: about 1,200 lines and tests |
 | M5 | The engine: framing, commit path, recovery, compaction, lock; the written argument of EO completed; G3, G4, G5, G8 | about 900 lines and tests |
 | M6 | Item 2's proof document (PO3, PO4, the log export), then its code; measurement | separate |
@@ -1112,8 +1218,14 @@ M2 and M3 are independent. M4 needs both. M5 needs M3 only (the reference model)
 
 ### 10.1 Open problems
 
-- **OP-0 = L0, the thin runtime refines the model** (4.5). Not proved by 0.1; PO1 needs it. Plan: M2. Until it is
-  proved, Theorems 1 and 1' are conditional on it, and item 1's code does not land (the design's point 4).
+- **OP-0 = L0, the thin runtime refines the model** (4.5). **Closed with conditions.** Not proved by 0.1; PO1 needs
+  it. durable-l0.md proves it (Theorem L0, milestone M2) in an environment that satisfies E1 to E5 and under the
+  conditions C1 to C5, with its bounded check G7. Writing the proof found six places where the runtime does not do
+  what the model does, L0-F1 to L0-F6, and its review a seventh, L0-F7 (10.2). The owner approved the fixes of L0-F1
+  to L0-F6 (2026-12-15); they are being made in a separate code change (branch fix/runtime-l0), which removes each
+  condition whose finding it fixes. L0-F7's fix (and with it C5) is not decided yet. Until those
+  fixes are merged, Theorems 1 and 1' hold under the conditions that remain, and item 1's gate needs the fixes merged
+  or the remaining conditions named (the design's point 4).
 - **OP-1, copies out of place (Theorem 1' only).** A commit that puts two or more messages on one queue, handed one by
   one, then a crash after the peer took some of them: the copies reach the peer where no run of the model puts them
   (L5). The same happens when the unit is handed at once but the receiver takes its messages in separate steps and
@@ -1140,14 +1252,11 @@ M2 and M3 are independent. M4 needs both. M5 needs M3 only (the reference model)
   (its id is in `seen`) and reports a breach instead of running the handler (Q10), and answers a retry from its
   commit record while the input is within the response horizon `R` (3.4); beyond them, the assumption is named.
   0.4's M2 ties the retention to the redelivery horizon (roadmap).
-- **OP-5, several faults between two checks** (P5, section 5.3). Theorem 2 is proved when at most one faulty commit
-  falls between two checks of an instance. Two can cancel each other's record witnesses (the example of 5.3), and the
-  claim that a check then either reports or finds the records of correct commits with no effect sent from any other
-  is not proved for any number of faults. With one executor (Q6) every attempt is checked at once inside its
-  window, so the case needs a store that applies a commit after it answered, or a second executor. VIZ's engine
-  applies a commit before it answers (6.4), so on it the case needs a second executor or a fault that EO's gates
-  exclude. G2 includes pairs of faults. Decided (Q20): P5 must be proved; item 1 stays blocked until it
-  is, and PO2 is not restated for one fault.
+- **OP-5, several faults between two checks: closed** (docs/design/durable-p5.md). As first written, the deletion rule
+  let two faulty commits cancel each other's witnesses (a counterexample with one executor and two crashes). With D1
+  (3.4), P5 is proved for any number of faulty commits, crashes and executors, and P4 for any number of faults with
+  one executor; a bounded check (`npm run test:durable-p5`) finds the counterexample without D1 and none with it. The
+  owner approved D1 (2026-12-16).
 - **OP-6, naming the effects when two executors act on one record at once** (P4, section 5.5). P4 is proved with one
   executor, and with a second one as long as each effect's record is acted on by its own executor only (the
   `acknowledged` mark of 3.4 closes the case of a second executor deleting the record of an ack it did not give). It
@@ -1157,7 +1266,11 @@ M2 and M3 are independent. M4 needs both. M5 needs M3 only (the reference model)
   once, which section 7 prevents as well as Node.js allows and K0, the log length check and recovery report: the
   second executor is detected, but the breach is not proved to name every effect. A closure would make every release
   name its executor's run and let only that run release (with the restart's release reserved to a run the lock proves
-  dead), which needs a lock that can prove death; not in 0.2.
+  dead), which needs a lock that can prove death; not in 0.2. Until it closes, item 1 is blocked (section 11).
+  P5 holds with several executors, so the effect a breach can miss is never an orphan: it comes from a commit on the
+  chain, and is a second act of another executor on the same record (a unit handed twice, an input answered twice, a
+  record marked by a restart while its run still runs). Lemma P4' of durable-p5.md states the exact condition: no pass
+  of another executor that sees the effect's record released falls between the effect's check and the effect.
 - **OP-7, the last frame of the log** (section 6.5). When the last frame fails its hash, the log cannot say whether
   its commit was acknowledged. Recovery takes a cut or zeroed frame as a torn append, and quarantines the instance of
   a whole frame that fails. Damage that destroys an acknowledged frame and also makes it look cut short or zeroed is
@@ -1188,15 +1301,64 @@ M2 and M3 are independent. M4 needs both. M5 needs M3 only (the reference model)
   F1: "Idempotency-Key header to message identity"), and the response of a repeated request is rebuilt from the commit
   record, which the deletion rule keeps through the response horizon (3.4), so nothing of the adapter needs storing.
 
+The proof of L0 found six more, and its review a seventh (durable-l0.md, section 7, each with a proposed fix and a
+reproduction run against the code by G7's `--findings` mode, `tsx test/durable-l0.ts --findings`). The owner
+approved the fixes of L0-F1 to L0-F6 (2026-12-15); a separate code change is making them, and none is merged yet.
+L0-F7's fix is not decided yet.
+- **L0-F1. A message counts toward `queue` until its settlement is processed.** The runtime frees a queue's slot when
+  the transport settles the message; the model frees it when the peer takes it. A peer that takes a message and
+  answers before the settlement reaches the runtime makes the runtime refuse, as `queue_full`, a step the model takes
+  (over HTTP without any host choice). The review found the same from settlements processed out of the order the peer
+  took the messages: the runtime still holds the earlier message, which the model's peer has taken. Condition C4
+  until fixed; fix: settle as taken the messages the peer must have taken before the runtime takes its answer, and,
+  on a queue that keeps its order, settle with a message every earlier unsettled message of its queue (the lazy
+  receipt, made operational), also in the durable runtime, whose wait for a settlement commit makes the window
+  longer.
+- **L0-F2. The HTTP adapter does not keep the order of a queue.** `output` hands every message to `send` at once, and
+  each is retried on its own, so two messages of one queue can reach the peer in either order where the model's peer
+  takes them in order. EA2 (E2) fails for the adapter; fix: one send at a time per queue, as the sequential publisher
+  of 3.5 already does for item 1.
+- **L0-F3. The model bounds the peers' openings; the runtime refuses beyond the bound.** The model lets a peer open a
+  conversation only while the port has fewer than `max + 1` entries, counting closed conversations with something in
+  flight; real clients are independent, and the runtime takes the opening and refuses it (`p~Refused`) in a state
+  from which the model cannot send it. Condition C3 until fixed; fix: the runtime does not take an opening while the
+  port has `max + 1` entries (answered as not taken, a delay in the model).
+- **L0-F4. At most 64 `dedup` records per port** (known, docs/limitations.md). With more than 64 conversations alive,
+  a copy of an old conversation's last message runs its handler again where the model replays it. The review found
+  that two conversations are enough: one message on `#a`, then 64 on `#b`, and `#a`'s record falls out while the
+  model keeps it; so C1 bounds each record's age, not their number. Condition C1 until fixed; fix: never prune a
+  record the model keeps (a larger limit does not remove C1); in durable mode Q10's horizon and its breach report
+  (3.4).
+- **L0-F5. The memo of a pure external is kept by the component's part of the state only.** The runtime's state has
+  no `last`, so it drops a memo entry the model keeps and asks the host again. Condition C2 (the promise of `pure`);
+  with L0-F4's fix the runtime can count the last taken messages' values as present, and C2 is no longer needed.
+- **L0-F6. A timeline value outside its window is rejected before the step with a receive event**, and a refusal
+  outside the date ranges reports one too, where the model's rejections have no events. L0 holds (the message is not
+  in `ρ`); the report differs. Fix: report them with no events, or document the difference.
+- **L0-F7. Timeline values are checked for range before the translation η, not after** (found in review). The
+  runtime checks that each reading of a counter and each timeline value is an exact integer; the model, whose counter
+  starts at 0, checks the same of each value less the first reading. Readings −(2^53 − 1) and then 2^53 − 1 are both
+  exact, and the runtime commits a step there with no breach, while the model cannot move its counter by 2^54 − 2.
+  Condition C5 until fixed; fix (proposed, not decided): keep each instance's timeline values relative to its first
+  reading and translate at the boundary, as dates are, so that the step function's checks are the model's.
+
 ## 11. Decisions for the owner
 
-**Decided (owner, 2026-12-15): every recommendation below, Q1 to Q20.** Item 1's code still waits for OP-0 (L0,
-milestone M2) and OP-5 (P5, milestone M3). Q20 is decided without its fallback: see Q20.
+**Decided (owner, 2026-12-15): every recommendation below, Q1 to Q20.** OP-0 (L0, milestone M2) is closed with
+conditions: L0 is proved in durable-l0.md under E1 to E5 and C1 to C5, and the owner approved the fixes of its
+findings L0-F1 to L0-F6 (2026-12-15), which a separate code change is making (L0-F7 and C5, from the review of
+durable-l0.md, are not decided yet); item 1's gate needs those fixes merged,
+or the conditions they remove named (10.1). OP-5 (P5, milestone M3) is closed by the change D1 to the deletion rule,
+which the owner approved (2026-12-16; durable-p5.md). Item 1's code still waits for OP-6 (see below) and for the
+fixes of L0's findings. Q20 is decided without its fallback: see Q20.
 
 **Amended after review, and confirmed by the owner (2026-12-15):** Q1, Q6, Q8 and Q10 below were changed to match
 fixes of the design that the review called for: a unit receipt in one commit (Q1, EA5), lock files by generation
 instead of a take-over by rename (Q6), and a response horizon for acknowledged inputs (Q8, Q10). Each amendment is
-marked in its item. The review also added OP-6 and OP-7 (section 10.1), which need no decision now.
+marked in its item. The review also added OP-6 and OP-7 (section 10.1). **OP-6 blocks item 1 as OP-5 did:**
+the design's PO2 promises that a breach names every effect sent since the last passing check, with no condition on
+the number of executors, and an item is not released weakened (as decided for Q20); so PO2 is not restated for one
+executor, and item 1's code waits for OP-6 too.
 
 - **Q1. OP-1: copies of several messages of one commit on one queue.** (a) A unit hand-off per commit and queue;
   (b) a static restriction with a warning; (c) a semantics in which copies may arrive late. **Recommended: (a)**: it
@@ -1233,8 +1395,9 @@ marked in its item. The review also added OP-6 and OP-7 (section 10.1), which ne
 - **Q10. Retention, and a copy without a record.** Keep the `dedup` records and the seen ids up to a horizon (a count
   per port, configurable, default 64 records and 4,096 ids), and report a copy whose id is seen but has no record as
   a breach instead of running its handler (0.1 runs it). **Recommended: yes**: the change of behavior turns an unseen
-  divergence from the model into a reported one. *Amended:* a third horizon, `R` responses per port (default 64),
-  keeps the commit records that answer retries (3.2, 3.4).
+  divergence from the model into a reported one. *Amended:* a third horizon, the last `R` commits that took inputs on
+  a port (default 64; a unit counts once, all conversations together), keeps the commit records that answer retries
+  (3.2, 3.4).
 - **Q11. PO11 across a crash** (OP-3): exactly once within a run, at least once across a crash, stable ids.
   **Recommended: yes**, with po11-proof.md amended.
 - **Q12. After a store breach.** (a) Quarantine the instance: no further step or send until an operator acts; (b) go on
@@ -1260,12 +1423,15 @@ marked in its item. The review also added OP-6 and OP-7 (section 10.1), which ne
   between two checks, which is what one executor on VIZ's engine can meet. **Decided (owner, 2026-12-15): (a), with
   no fallback.** The design's PO2 sentence does not limit the number of faults, and its rule is that an item is not
   released weakened, so item 1 stays blocked until P5 closes; if it does not close, the question returns to the
-  owner.
+  owner. *Closed (durable-p5.md):* P5 holds with D1, a one-clause change of the deletion rule, which the owner
+  approved (2026-12-16); PO2 is stated for any number of faults, as decided.
 
 ## 12. For the reviewer
 
-1. Check the projection lemma of L0 against `Semantics.step`, `deliver`, `handle` and `tidy` (`step.ts`): which fields
-   of the input state each reads, for `deliver`, `timer` and `timeout`.
+1. L0 is proved in durable-l0.md, which has its own list for the reviewer (its section 10: lemma P's reads against
+   `step.ts`, the runtime's invariants, the late send's enabledness, lemmas R and D). Here, check that EA1 (4.2), `α`
+   (4.4), L0 and its conditions (4.5) and cases 2 to 8 of 4.6 use its late send and lazy receipt as its section 9
+   asks.
 2. Check L2 against every reader of `Instance` in `runtime/index.ts`.
 3. Check P2's case analysis, in particular the lost update whose writer read a version the store never had.
 4. Check F1 against `apply` (the `replayed` branch and `emit`) and `Semantics.deliver`.

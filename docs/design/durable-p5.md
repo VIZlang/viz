@@ -5,8 +5,8 @@ proved, with no fallback (Q20). This document states the fault model and P5 exac
 design as written**, gives the smallest change that makes it true (D1, one clause of the deletion rule), proves P5 for
 the changed design for any number of faulty commits and any number of executors, proves P4 again under any number of
 faults, and reports the bounded check, `packages/vizlang/test/durable-p5.ts` (`npm run test:durable-p5`, not part of
-`npm test`). Section and lemma numbers without a document name are durable-proof.md's. **Status: draft for review;
-durable-proof.md is not edited here (section 8 gives the text to put into it).**
+`npm test`). Section and lemma numbers without a document name are durable-proof.md's. **Status: D1 approved by the
+owner (2026-12-16); durable-proof.md rests on it (section 8 gives the text put into it), and OP-5 is closed.**
 
 **Result.**
 - **P5 is false as designed.** Two faulty commits of one executor, with two crashes, leave a store that the restart's
@@ -370,15 +370,21 @@ OP-6 is P4 with two executors acting on one record at once. P5 does not close it
   is the one OP-6 names (a release only by the run that made the effect, with the restart's release reserved to a run
   the lock proves dead), not part of P5.
 
-## 8. Text for durable-proof.md
+## 8. The text put into durable-proof.md
 
-Exact text for the integration (durable-proof.md is not edited by this change). Each item names where it goes.
+The owner approved D1 (2026-12-16), and the text below was applied to durable-proof.md, adapted to it after L0's
+integration (OP-0 closed with conditions, docs/design/durable-l0.md), with the owner's approval named where OP-5 is
+closed (section 0, OP-5, Q20) and the sentences of Theorem 2 and its proof joined to the text around them. Each item
+names where it went.
 
-**Header, status sentence.** Replace "item 1 is blocked until OP-5 closes, with no fallback (Q20). OP-0 and OP-5 are
-still open" by:
+**Header, status sentence; section 11, its opening paragraph.** "Item 1 is blocked until OP-5 and OP-6 close" became:
 
-> item 1 is blocked until OP-0 closes. OP-5 is closed by the change D1 to the deletion rule (docs/design/durable-p5.md);
-> OP-0 is still open
+> OP-5 is closed by the change D1 to the deletion rule (docs/design/durable-p5.md), which the owner approved
+> (2026-12-16). Item 1 is blocked until OP-6 closes, with no fallback (section 11), and until the fixes of L0's
+> findings are merged
+
+and section 11 says the same: item 1's code still waits for OP-6 and for the fixes of L0's findings (L0-F1 to L0-F6
+approved, L0-F7 not decided yet).
 
 **Section 0, first bullet.** Replace from "The theorem is proved for one faulty commit between two checks" to the end of
 the bullet by:
