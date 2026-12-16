@@ -353,11 +353,12 @@ const DEDUP_KEEP = 64;
 
 /** L0-F1: what the runtime knows of the peer's protocol state on one queue from the component (a port, or a
  *  conversation of it), as sets of the contract's states, over every explanation of what it saw (the network's
- *  faults it cannot see included): `c`, the states the peer may be in now; `p`, every state it may have been in since
- *  it sent the last message the runtime took on the queue (where it may have sent the next one: the queue to the
- *  component is in order, and a peer may send before it takes what is on its way to it); `h`, the messages the peer
- *  took since that message (settled), which a peer that sent its next one earlier took after it. */
-interface PeerSide { c: string[]; p: string[]; h: string[] }
+ *  faults it cannot see included): `c`, the states the peer may be in now; `q`, for each message `M` the peer may send,
+ *  the states it may be in now had it sent `M` at a point since it sent the last message the runtime took on the queue
+ *  (the queue to the component is in order, and a peer may send before it takes what is on its way to it): the state
+ *  after `M` from a state it was in then, moved by each settlement that came after that point, in order. A settlement
+ *  that came before that point is not taken again. */
+interface PeerSide { c: string[]; q: Map<string, string[]> }
 
 /** The entries of the runtime that run a step or change an instance's state. */
 type Entry = "receive" | "fire" | "timeout" | "tick" | "settle";
@@ -1106,12 +1107,24 @@ export class Runtime {
     }
     return [...out];
   }
+  /** L0-F1: `q` (a `PeerSide`'s), with the peer's sends from the states `es`: the state after each, by message. */
+  private withSends(i: number, q: Map<string, string[]>, es: Iterable<string>): Map<string, string[]> {
+    const dir = Semantics.peerSendDir(this.sem.ports[i]), out = new Map(q);
+    for (const e of es) {
+      for (const [dm] of this.sem.ports[i].contract.trans.get(e) ?? []) {
+        if (dm[0] !== dir) continue;
+        const m = dm.slice(1), t = this.peerMove(i, e, dir, m)!, got = out.get(m) ?? [];
+        if (!got.includes(t)) out.set(m, [...got, t]);
+      }
+    }
+    return out;
+  }
   /** L0-F1: the peer's side of queue `qk` (port `i`). */
   private peerOf(inst: Instance, qk: string, i: number): PeerSide {
     const got = inst.peer.get(qk);
     if (got) return got;
     const init = this.unseen(i, [this.sem.ports[i].contract.initial]);
-    return { c: init, p: init, h: [] };
+    return { c: init, q: this.withSends(i, new Map(), init) };
   }
 
   /** L0-F1, the lazy receipt of docs/design/durable-l0.md (section 3), made operational: a message `head` of the peer
@@ -1139,16 +1152,11 @@ export class Runtime {
     // copy of one whose record is gone (a `dedup` port): the peer may have sent nothing new
     const copy = (p.provided && !p.dedup && this.hasFault(i, "dup")) || (p.dedup && head.d === 1);
     let j = 0, after: string[];
-    const now = sends(was.p);
+    const now = was.q.get(head.m) ?? [];
     if (now.length || copy) {
-      // sent without a receipt, at a point since the peer's last message; it took what settled since after it
-      const out = new Set([...now, ...(copy ? was.c : [])]);
-      const todo = [...out];
-      while (todo.length) {
-        const e = todo.pop()!;
-        for (const x of was.h) { const t = this.peerTakes(i, e, x); if (!out.has(t)) { out.add(t); todo.push(t); } }
-      }
-      after = [...out];
+      // sent without a receipt, at a point since the peer's last message; it took what settled after that point, in
+      // order (`q`), and not what settled before it
+      after = [...new Set([...now, ...(copy ? was.c : [])])];
     } else {
       // F9: a broker's redelivery of the unacknowledged message comes once the peer took everything in flight, and
       // moves its side as a send would, if it can
@@ -1169,7 +1177,7 @@ export class Runtime {
     const c = this.unseen(i, after);
     // on a queue to the component that may be reordered, the peer's next message may have been sent before this one
     const reorder = !!ct.orderNone || this.hasFault(i, "reorder");
-    const side: PeerSide = reorder ? { c, p: [...new Set([...was.p, ...c])], h: was.h } : { c, p: c, h: [] };
+    const side: PeerSide = { c, q: this.withSends(i, reorder ? was.q : new Map(), c) };
     const cut = u.slice(0, j);
     for (const k of [...cut].reverse()) co.splice(k, 1);
     // L0-F4, L0-F5: the client's last message, as the model keeps it (`last`): its `dedup` record and the memo
@@ -1232,12 +1240,17 @@ export class Runtime {
       const s: State = JSON.parse(JSON.stringify(inst.state));
       const conv = this.sem.kind[j] === "keyed" ? JSON.parse(qk.slice(qk.indexOf("|") + 1)) as Value : this.sem.kind[j] === "inst" ? s.ik : null;
       const q = this.outQueue(s, j, conv);
-      // L0-F1: the peer took it (the model's `env_receive`); a copy of a replay it may also ignore
+      // L0-F1: the peer took it (the model's `env_receive`); a copy of a replay it may also ignore. It moves the
+      // peer's states now, and those after each message it may have sent earlier (`q`); the new states may send next
       const took = (m: { m: string; d?: number }, maybe: boolean) => {
         const was = this.peerOf(inst, qk, j);
-        const c = this.unseen(j, was.c.map((e) => this.peerTakes(j, e, m.m)));
-        const now = maybe ? [...new Set([...was.c, ...c])] : c;
-        inst.peer.set(qk, { c: now, p: [...new Set([...was.p, ...now])], h: was.h.includes(m.m) ? was.h : [...was.h, m.m] });
+        const move = (es: string[]) => {
+          const t = this.unseen(j, es.map((e) => this.peerTakes(j, e, m.m)));
+          return maybe ? [...new Set([...es, ...t])] : t;
+        };
+        const c = move(was.c);
+        const sent = new Map([...was.q].map(([k, es]) => [k, move(es)] as const));
+        inst.peer.set(qk, { c, q: this.withSends(j, sent, c) });
       };
       // on a queue from the component that the network keeps in order, the peer took every earlier original before
       // this one (the model's `env_receive` takes the head): they settle first, in order. With a `loss` budget an

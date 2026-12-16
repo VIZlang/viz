@@ -98,6 +98,13 @@ export async function overHttp(generated: Generated, service: RService): Promise
       while (!arrived.has(id) && Date.now() <= deadline) await new Promise<void>((r) => { wake = r; setTimeout(r, 50); });
       const a = arrived.get(id);
       if (!a) throw new Error(`the message ${id} on '${port}' never reached the peer`);
+      // what the peer parsed off the wire is what the runtime handed to its adapter (and `drain` gave the comparison
+      // with viz run)
+      const h = handed.get(id);
+      // (the conversation key crosses as a header, a string)
+      const wire = (o: Outbound) => JSON.stringify({ entity: o.entity, port: o.port, msg: o.msg, values: o.values, id: o.id, key: o.key === undefined || o.key === null ? null : String(o.key) });
+      if (!h) throw new Error(`the message ${id} on '${port}' reached the peer but was never handed to the adapter`);
+      if (wire(a.o) !== wire(h)) throw new Error(`the message ${id} on '${port}' reached the peer as ${wire(a.o)}, not as handed to the adapter ${wire(h)}`);
       handed.delete(id);
       arrived.delete(id);
       a.res.writeHead(how === "taken" ? 200 : 503).end();

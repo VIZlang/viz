@@ -351,6 +351,28 @@ service S { provides cli: Cli  requires be: Back }
   line([r1, r2, r3].every((r) => r.outcome === "received") && rt.snapshot("e").variables.n === 2 && left === 0 && r4.outcome === "rejected",
     `each Resp settles the Req it answers: ${[r1, r2, r3].map((r) => r.outcome).join(", ")}, n = ${rt.snapshot("e").variables.n}, ${left} in flight; a Resp with no Req behind it is outside the protocol (${r4.outcome})`);
 }
+{
+  // a settlement that came before the reply it enabled: the peer took A1 before it sent M1, so after M1 it is back in
+  // I and must take A2 before it can send M2. A1 is not taken again after M1 (the peer's side keeps the order of what
+  // settled): M2 implies A2, and its handler's A3 fits the queue of 1
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "viz-lazy-order-"));
+  const s = `
+contract Cli { message Go  protocol { initial I  I ? Go -> I } }
+contract Back { message A  message M  queue 1  protocol { initial I  I ? A -> J  J ! M -> I } }
+service S { provides cli: Cli  requires be: Back }
+`;
+  const c = "component C for S { var n: int[0..3] = 0  on cli?Go { send be!A }  on be?M { if n < 3 { n = n + 1  send be!A } } }";
+  const g = await loadGenerated(load(s, c), dir, "lazyorder");
+  const out: { port: string; id: string }[] = [];
+  const rt = new Runtime(g, { output: (o) => { out.push(o); } });
+  rt.receive("e", "cli", "Go", [], { id: "g" });
+  rt.settle("e", "be", out[0].id);
+  const m1 = rt.receive("e", "be", "M", [], { id: "m1" });
+  const m2 = rt.receive("e", "be", "M", [], { id: "m2" });
+  const flight = rt.snapshot("e").in_flight.be;
+  line(m1.outcome === "received" && m2.outcome === "received" && rt.snapshot("e").variables.n === 2 && flight.length === 1 && flight[0] === out[2]?.id,
+    `M1 after A1's settlement, then M2 before A2's: ${m1.outcome}, ${m2.outcome} ${m2.violation?.kind ?? ""}; n = ${rt.snapshot("e").variables.n}; only A3 in flight`);
+}
 
 {
   // a queue kept in order: the peer took A before B, so the settlement of B, reported first, settles A too

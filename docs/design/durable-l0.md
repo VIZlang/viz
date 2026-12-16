@@ -141,17 +141,20 @@ returns (or throws), by induction over the entries of section 2.3.
   non-empty, and `ci` is empty (I1).
 - **I6 (the peer's side, L0-F1).** For each queue from the component (`qkey`), `peer` holds a `PeerSide` while its
   conversation lives (`prune` drops it with the conversation; none stands for the initial state closed as below):
-  `c`, every protocol state the peer may be in now; `p`, every state it may have been in since it sent the last
-  message the runtime took on the queue; `h`, the messages it took since. "May": in some explanation of what the
+  `c`, every protocol state the peer may be in now; `q`, for each message `M` the peer may send, every state it may
+  be in now had it sent `M` at a point since it sent the last message the runtime took on the queue: the state after
+  `M` from a state it was in at that point, moved by the settlements that came after that point, in their order (one
+  that came before it is not taken again). "May": in some explanation of what the
   runtime saw, a run of the model's environment that, with the runtime's committed steps, gives the runtime's
   observations (its deliveries, in order, and its settlements, taken or lost), the network's unseen faults counted
   without their budget: on a port with a `loss` budget the peer may have sent a message the network lost, with a
   `dup` budget it may have taken a network copy of a message the component sent (`unseen` closes each set under
   both). Every explanation's state is in the sets: a settlement taken moves `c` by the peer's receive (`peerTakes`,
   as `env_receive`: a message outside its protocol is ignored; a final state of a conversation goes back to the
-  initial one, as `tidy`), keeps a replay's copy's explanation that ignored it, and adds to `p` and `h`; a lost one
-  changes nothing; a delivery the step takes moves them as `lazyReceipt` says (section 3). Base: no entry. The sets
-  are subsets of the contract's states, and `h` of its messages: bounded.
+  initial one, as `tidy`), keeps a replay's copy's explanation that ignored it, moves each set of `q` the same way,
+  and adds to `q` the sends from the new `c` (`withSends`); a lost one changes nothing; a delivery the step takes
+  moves them as `lazyReceipt` says (section 3). Base: no entry (`c` the initial state closed as above, `q` its
+  sends). The sets are subsets of the contract's states, one per message of the contract: bounded.
 
 ### 2.3 The runtime's transitions
 
@@ -215,19 +218,20 @@ passed: the message is not a copy that rule 3 discards or a record replays, not 
 protocol gate lets it in), it reads the queue's `PeerSide` (I6) and the queue's originals in flight `u1 … un` (a
 replay's copies are not the model's):
 
-1. if some state of `p` lets the peer send `M` (the peer may have sent it before it took what settled since its last
-   message, a race the model has), or `M` may be a copy the runtime cannot tell (a `provides` port without `dedup`
-   with a `dup` budget, or on a `dedup` port a copy whose record is gone), `M` implies no receipt: `j = 0`, and the
-   peer's states after it are the sends from `p`, closed under taking the messages of `h` (a peer that sent `M`
-   earlier took them after it), and with the copy's explanation the states of `c` as they are;
+1. if `q` holds a state for `M` (the peer may have sent it before it took what settled since its last message, a
+   race the model has), or `M` may be a copy the runtime cannot tell (a `provides` port without `dedup` with a `dup`
+   budget, or on a `dedup` port a copy whose record is gone), `M` implies no receipt: `j = 0`, and the peer's states
+   after it are those of `q` for `M` (a peer that sent `M` at a point took what settled after that point, in order,
+   and not what settled before it, which it had taken already), and with the copy's explanation the states of `c` as
+   they are;
 2. otherwise `j` is the least number such that, from a state of `c`, taking `u1 … uj` (each followed by the unseen
    moves) lets the peer send `M`; a broker's redelivery of the unacknowledged message also comes once the peer took
    all of `u1 … un` (the model's `redeliver` needs an empty queue) and moves the peer as a send if it can; if no `j`
    does, the peer broke its contract (E1) and nothing is implied;
 3. `u1 … uj` are taken off the step's copy of the queue (`apply` drops their ids once the step commits), the
    client's message becomes `last` on a `provides` port, and the queue's `PeerSide` becomes `c` (the states after `M`,
-   closed under the unseen moves), `p = c` (on a queue to the component that the network may reorder, `p` keeps its
-   old states too) and `h` empty.
+   closed under the unseen moves) and `q` the sends from `c` (on a queue to the component that the network may
+   reorder, `q` keeps its old states too).
 
 `j` is the least over every explanation, so every explanation takes at least `u1 … uj` before `M`: the runtime settles
 nothing the peer may not have taken. `ρ` is one of the explanations that takes exactly `u1 … uj`: with E1 and E3 the
@@ -893,7 +897,7 @@ These are the places of durable-proof.md that L0's proof changes; the document i
 3. Check that with late sends the model's `env_send` before each committed delivery is enabled: E1 for the protocol,
    I1 for the queue bound, T4' for a new conversation.
 3'. Check `lazyReceipt` against section 3: that every receipt it settles is implied by every explanation (in
-   particular the `p` and copy cases that give `j = 0`), and I6 against `settleIn`, `peerTakes` and `unseen`.
+   particular the `q` and copy cases that give `j = 0`), and I6 against `settleIn`, `peerTakes`, `unseen` and `withSends`.
 4. Check lemma R's claim that opaque values are read only by `===` and "absent from the state", including the memos,
    the `for each` monitors and the collections' order.
 5. Check lemma D's claim that with empty queues to the component the model keeps at most the records of each

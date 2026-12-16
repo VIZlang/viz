@@ -35,7 +35,8 @@ suggests. The language reference is [spec.md](spec.md).
   The runtime holds each counter and timeline value relative to the instance's first reading, as the model starts
   each counter at 0 (docs/design/durable-l0.md, L0-F7): a reading more than 2^53 - 1 away from the first one, which
   the model's counter cannot reach, and a step that would store a timeline value beyond 2^53 - 1 as an absolute
-  number, are refused (the step throws, nothing changes; over HTTP a 500).
+  number, are refused (the step throws; over HTTP a 500). The first changes nothing; the second changes nothing but
+  the counters, which keep their reading, as after any refused step (it is what the world did).
 - **Dates take a fixed offset.** A date type counts in a fixed offset from UTC; zones with daylight saving cannot
   be declared.
 
