@@ -23,10 +23,10 @@ breaking changes.
   that takes the request (Theorem 5; a sketch, a provider that waits for another input left open). The worked target
   is the queue-worker example with a producer, the queue as a component and a deduplicating ledger: "every confirmed
   job is processed with effect exactly once" is false as stated when the job's external can fail forever, so the owner
-  accepted in its place "applied or parked exactly once, never both, never dead-lettered" (S1 to S3 and L, now the
-  roadmap's N8 gate); the document sketches its proof by Theorems 2 and 3 and lists what the language lacks to state
-  it. Gates, milestones and risks follow, and the owner's twelve decisions, each accepted as recommended. Nothing is
-  implemented and no verdict changes.
+  accepted in its place "applied or parked exactly once, never both, never dead-lettered", on runs that reach a quiet
+  state after the confirmation (S1 to S3 and L, now the roadmap's N8 gate); the document sketches its proof by
+  Theorems 2 and 3 and lists what the language lacks to state it. Gates, milestones and risks follow, and the
+  owner's twelve decisions, each accepted as recommended. Nothing is implemented and no verdict changes.
 - **The design of 0.3's milestone M0, solver foundations (its decisions taken).** docs/design/0.3-m0-solver.md
   designs what the roadmap's M0 contains, with no VIZ semantics: a CDCL solver in TypeScript with assumptions,
   failed-assumption cores and clauses added between calls, which writes LRAT proofs directly; the AIG with structural

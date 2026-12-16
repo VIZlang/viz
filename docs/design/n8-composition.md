@@ -258,12 +258,14 @@ slices made are fresh to it, and by Lemma B rename k to `#1`. The result is a ru
 the slice in the same order; φ sees only those (P6), so it is violated at the same event. ∎
 
 **Liveness per key.** VIZ judges `respond` (`obligation`) and deadlock on states where nothing else can happen
-(docs/spec.md, "Checks on a state"). In `Sys` that test must be **per key**, as the cutoff already does it per
-instance: the slice of k is *quiet* when no action of the slice is enabled other than a fault or a new message of a
-boundary client. In `Sys_n` other slices may move forever, so a global test would be weaker; by Lemma A, the actions
-enabled in the slice of k depend only on the slice (and the budgets and clock, which only add faults or elapses), so
-the slice of k is quiet in `Sys_n` iff its image is quiet in `Sys_1`. The `respond` and deadlock checks per key
-therefore agree, with the same argument as the cutoff's last bullet.
+(docs/spec.md, "Checks on a state"). In `Sys` those tests must be **per key**, as the cutoff already does them per
+instance, and each keeps its meaning in a single check: the slice of k is *quiet for `respond`* when no action of the
+slice is enabled other than a fault or a new message of a boundary client, and *quiet for deadlock* when no action of
+the slice is enabled other than a fault (a boundary client's enabled send counts as progress, as in docs/spec.md).
+In `Sys_n` other slices may move forever, so a global test would be weaker; by Lemma A, the actions enabled in the
+slice of k depend only on the slice (and the budgets and clock, which only add faults or elapses), so the slice of k
+is quiet in `Sys_n`, in either sense, iff its image is quiet in `Sys_1` in the same sense. The `respond` and deadlock
+checks per key therefore agree, with the same argument as the cutoff's last bullet.
 
 **Theorem 2' (several keys).** For a property over r distinct keys, `for each m1, …, mr distinct: φ`, of a
 key-preserving pipeline, `Sys_r` (r keys) is exact. Proof: the same projection keeps the r slices of the violating
@@ -298,14 +300,19 @@ w (the variables of `V_Q`'s instance w, and its conversations of key w):
   other keys), then `V_Q` moves v → v' with the same events on key w, and s' R v'; if Q's step has no event and no
   queue change on key w, s' R v. The free peers on key w move alike on both sides.
 - **K3, progress.** If s R v and `V_Q`'s instance w has an enabled action at v that is not a peer's (a send, a
-  redelivery, a dead letter, a timer), then Q has some enabled action at s, on any key.
+  redelivery, a dead letter, a timer), then Q has an enabled action of its own at s, on any key: one of its
+  handlers can take the head of one of its incoming queues, or one of its timers can fire. A free peer's send or
+  take, and a fault, do not count.
 - **K4, deterministic view.** `V_Q`'s state for w is a function of the events on key w (its free choices appear as
   distinct events: `Accepted` or `Rejected`).
 
 With K4, K1 and K2 become a safety property of Q's single check: a monitor that watches one key, as `for each` does
 (it guesses the key when the key enters the state; docs/spec.md, "What the checker explores with keys"), runs `V_Q`
 on that key's events and fails when Q makes an event `V_Q` cannot make. K3 is a check on each state of the same
-search: when the monitor's `V_Q` state has an enabled own action, the state is not quiet. So the premises are
+search: when the monitor's `V_Q` state has an enabled own action, Q has an enabled action of its own. The check is
+not "the state is not quiet": the single check's quiet test counts a free provider's reply as progress (docs/spec.md,
+"Checks on a state"), so Q's state is not quiet while Q waits for a reply, but in `Sys` the linked provider may stay
+silent, and then Q has no corresponding action. So the premises are
 decided by one exhaustive single check of Q, with the existing machinery and a new monitor.
 
 **Theorem 3.** Let `Sys` be a pipeline that satisfies P1 to P6 except that one or more components Q are key-indexed
@@ -314,8 +321,9 @@ established. Then:
 
 1. (safety) if `Sys'_1` satisfies `φ(#1)`, then `Sys` satisfies `for each m: φ(m)` for any number of keys;
 2. (`respond` and deadlock, global quiet test) if `Sys'_1` has no `obligation` or deadlock, neither has `Sys` when
-   its quiet test is global (a state is quiet when no action of any instance is enabled other than a fault or a new
-   message of a boundary client); with the per-key quiet test of section 4.2 this item is open (proof, 2);
+   its quiet tests are global (a state is quiet for `respond` when no action of any instance is enabled other than a
+   fault or a new message of a boundary client, and quiet for deadlock when no action other than a fault is); with
+   the per-key quiet tests of section 4.2 this item is open (proof, 2);
 3. a violation of `Sys'_1` is **not** a violation of `Sys`: `V_Q` may make a choice (a `Rejected`, a delay) that Q
    makes only with other keys present.
 
@@ -328,7 +336,9 @@ established. Then:
 2. Take a state s of `Sys` where the slice of w is quiet (in particular, any globally quiet state) and an
    obligation of key w is pending. Its image in `Sys'` has the same pending obligation (the monitors see the same
    events). Every instance of the slice other than `V_Q`'s has no enabled action (the same state as in s). If
-   `V_Q`'s instance w had an enabled own action, K3 would give Q an enabled action in s, on some key. This is where
+   `V_Q`'s instance w had an enabled own action, K3 would give Q an enabled action of its own, on some key, in Q's
+   state in s; it is enabled in s as well, since it depends only on Q's variables, queue heads, timers and clock, the
+   same in s and in its projection on Q's single check (Theorem 1). This is where
    the step is stuck in general: an action of Q on another key does not make the slice of w move, so s can be quiet
    for w while Q works on other keys. It closes for VIZ's present definition, in which `respond` is judged where
    nothing at all can happen except faults and boundary clients' messages: then Q has no action in s, so `V_Q`'s
@@ -674,8 +684,13 @@ accepted as recommended):
   `Submit` from the producer's clients; network faults do not count as progress; the queue's redeliveries and timers
   are the queue's own actions, and do).
 
-S1 and L together say: every confirmed job is applied or parked exactly once, and never both. "Applied exactly once"
-alone is S1 and L under the assumption that `run` eventually succeeds, which is not stated in VIZ (decision Q2).
+S1 and L together say: in every run that reaches a quiet state after the confirmation, every confirmed job is
+applied or parked exactly once, and never both. L judges only quiet states, so a run that stays busy forever (other
+keys keep an action enabled, or a livelock, section 5.4) is under no obligation; that is VIZ's present meaning of
+`respond`. "Applied exactly once" alone is S1 and L under the further assumption that `run` returns `true` within the
+worker's three attempts (two `Nack`s, then the park): "`run` eventually succeeds" is not enough, since the worker
+parks after its third failure even if a later call would succeed. That assumption is not stated in VIZ (decision
+Q2).
 
 **Why the effect is a message.** An external call is not exactly-once in any runtime: a crash after `run` returns and
 before the handler's transaction commits makes the durable runtime run the handler again (the durable profile:
@@ -831,6 +846,13 @@ links leave of a component's budget) makes explicit how Q7's cover counts a budg
 ports; Theorem 5's W makes explicit which liveness Q4 reports as not covered (a linked provider that waits for another
 input before it answers, in an acyclic graph as in a cycle); and P3's rule on boundary `requires` ports and Theorem
 4's G5 (assumptions on linked ports only) narrow where Q1's Theorem 2 and Q5's Theorem 4 apply.
+
+Three clarifications came from a later review. They narrow claims and change no decision: Q4's quiet tests, global
+or per key, keep the two meanings of a single check (a boundary client's enabled send is progress for deadlock, not
+for `respond`); K3 asks for an enabled action of Q's own, not for a state that is not quiet, since a free provider's
+reply in Q's single check has no counterpart in `Sys` when the linked provider is silent; and Q2's target holds on
+runs that reach a quiet state after the confirmation, while "applied exactly once" alone would need `run` to succeed
+within the worker's three attempts, which is more than a fairness assumption on externals.
 
 ## 12. For the reviewer
 
