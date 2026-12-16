@@ -233,12 +233,18 @@ hence the warning); a message that one of its clocks makes `late` is `late`. Wit
   `early` by the rule above (every date outside its window is above it, and their common window with the dates inside
   theirs starts after today) is not deliverable (no rejected branch); the boundary steps of the date's clock make it
   deliverable. A head whose dates make it `late` (one below its window, or no common window) keeps the rejected
-  branch, under the policy of `late`. The values are concrete in the state, so this is exact. (A message that also
-  has an instant is delivered, once its dates are inside their windows, as today: with `times` inside the window or
-  the `late: true` branch; a runtime that rejects it earlier, because the instant can no longer meet the dates, does
-  no action of the run, T4.) The model under `wait` has a subset of today's transitions (the
-  early rejections go), so a proof stays a proof; a violation that needed an early rejection goes; a `deadlock` or an
-  `obligation` may appear where the only enabled action was that rejection (a head waiting for a unit past the
+  branch, under the policy of `late`. The values are concrete in the state, so this is exact. A message that also has
+  an instant keeps the `late: true` branch at every point, also while its dates hold it, under the policy of `late`
+  (with `park`, its `p~Parked` at that point): the model does not hold the instant's value (R2), and the branch covers
+  every point at which the runtime finds the common window of all the fields, the instant's included, empty or past,
+  which the rule above makes `late` at once. For example, a date valid tomorrow and an instant whose window ends
+  today: the runtime parks the message today under `late park`, and the model has `p~Parked` today. Otherwise the
+  held message is delivered once its dates are inside their windows, with `times` inside the window. The model and
+  the runtime classify a message by one check, `Semantics.outOfWindow` with the side and the message's rule above
+  (shared code; the runtime on the concrete instant). The model under `wait` has a subset of today's transitions (the
+  early rejections go; the `late: true` branch of a held head is today's rejected branch for its dates, with the
+  event of `late`'s policy), so a proof stays a proof; a violation that needed an early rejection goes; a `deadlock`
+  or an `obligation` may appear where the only enabled action was that rejection (a head waiting for a unit past the
   horizon: the horizon's rule already says that no deadlock is reported because of the stop).
 - *Capacity:* the refused branch of `Semantics.deliver` becomes "not enabled": an opening beyond `max` waits in its
   conversation's queue (it is already in the state: `cap` keeps `max + 1` entries), with no `~Refused` event, until
@@ -291,7 +297,8 @@ deferred `early` message is taken only if the sender's retry arrives while it is
 retry's time is the sender's and the network's, not the runtime's: with `time[2ms..4ms]` the window is 2 ms wide,
 and a retry that comes later finds the message `late`, which takes the policy of `late` (409 under `reject`,
 `~Parked` under `park`): the message is not handled. This is a condition, not a refinement gap: the model has the
-same run (for an instant the `late: true` branch of `deliver`, enabled for every message with an instant, R2; for a
+same run (for an instant the `late: true` branch of `deliver`, enabled for every message with an instant, R2, also
+while its dates hold it, so a date and an instant with no common window are parked at the runtime's point; for a
 date, delivery is not urgent, so a head inside its window may wait past a boundary and be rejected as `late`; for a
 timeline the rejection is no action, T4, and `park` is excluded, 4.3), so every verdict covers it, and a property on
 `~Parked` counts it. What `wait` guarantees is that no message is refused because it came early; that it is then
@@ -430,17 +437,22 @@ warning, it may become an error (Q3).
 - **Lemma W (a deferral is a delay).** A delivery that the runtime defers changes nothing: no state, no id in `seen`,
   no `dedup` record, no cached response, no event. So it is no action of the model's run `ρ`, as a rejection outside
   the date ranges is (T3) and a refused step is (T9). The later take is, by L0's late send, the message's `env_send`
-  and `deliver` at that moment, which are enabled: for instants and timelines because the value is then inside its
-  window, for dates because the new enabling condition is the runtime's own check (`Semantics.outOfWindow` with the
-  side and the message's rule of 4.2, shared code), for `capacity` because an entry is free. A retry that comes after
-  the window is a `late` delivery, also a run of the model (4.2, "What `wait` does not promise"). EW (section 4.2) is
-  the assumption that the take happens; without it the message is lost, which the model has only with a `loss` budget.
+  and `deliver` at that moment, which are enabled: for instants because the value is then inside its window, for
+  timelines because the value is then inside its window, which needs its counter to have moved forward, for dates
+  because the new enabling condition is the runtime's own check (`Semantics.outOfWindow` with the side and the
+  message's rule of 4.2, shared code), for `capacity` because an entry is free. A retry that comes after the window
+  is a `late` delivery, also a run of the model (4.2, "What `wait` does not promise"), and so is a message that the
+  runtime finds `late` while its dates would hold it (an instant that leaves no common window): the `late: true`
+  branch at that moment (4.2, Model). EW (section 4.2) is the assumption that the sender honors a deferral; without it
+  the message is lost, which the model has only with a `loss` budget. The take also needs the message inside its
+  window. For an early timeline that happens only when its counter moves forward, which nothing promises (4.2,
+  `warning.refusal_wait_unbounded`).
 - **Lemma K (park).** A parked delivery is rule 4 (or the refused branch) with the event `p~Parked`; the runtime
   commits the same state and event. It is the case of section 6.5 of durable-l0.md for rule 4, with one event.
 - **The model's changes are local:** the enabling condition of `deliver` for a date above its window and for an
-  opening beyond `max` under `wait`, and the event under `park`. The reference explorer is the step function, so the
-  differential tests (`test/differential/run-keyed.ts`, `run-timed.ts`) check the checker against it with the
-  policies drawn at random.
+  opening beyond `max` under `wait` (a held head with an instant keeps its `late: true` branch), and the event under
+  `park`. The reference explorer is the step function, so the differential tests (`test/differential/run-keyed.ts`,
+  `run-timed.ts`) check the checker against it with the policies drawn at random.
 - **The bounded check G7** (`test/durable-l0.ts`) plays the runs of programs with each policy on the model and the
   runtime side by side; a deferral is checked to leave `α` as it was.
 - **0.3's symbolic backend** encodes the new enabling condition and the event like every other rule (its obligation
@@ -492,6 +504,12 @@ policy of `late`. The model has that run, so verdicts cover it; that the message
 retry arrives inside the window), helped by `retry_in` (ms) in the 503 body (4.2). (7) A copy of a parked message is
 answered `parked` (`replayed`) only on a `dedup` port; on a `requires` port it is `discarded`; on a `provides` port
 without `dedup` it is checked again, parked again or handled once its refusal has lifted, as in the model (4.3).
+(8) A message with dates and an instant is classified by the common window of all its fields, the instant's included,
+by one check shared by the model and the runtime: when that window is empty or past it is `late` at once, and the
+model keeps the `late: true` branch while its dates hold it, so under `late park` its `p~Parked` comes at the
+runtime's point, not later (4.2, lemma W). (9) Lemma W names its premises apart: EW is only that the sender honors a
+deferral; the take also needs the message inside its window, which for an early timeline needs its counter to move
+forward, which nothing promises (`warning.refusal_wait_unbounded`).
 
 ## 8. Milestones and gates
 
