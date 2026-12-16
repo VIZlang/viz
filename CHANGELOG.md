@@ -18,10 +18,12 @@ breaking changes.
   body does not say why a message was rejected, that `late` is reported for an instant on either side of its window,
   and that the `Idempotency-Key` keeps the 409 of a value that was only early, so the same request is still refused
   once the value is inside its window. It proposes three policies, `reject`, `wait` (the message stays at the head of
-  its queue, for a value above its window or an opening beyond `max`) and `park` (set aside, with the event
-  `p~Parked`), declared in a `refusals { … }` block of the service and flagged by a warning when undeclared, with the
-  new codes, reports and HTTP answers, the argument that keeps them proved (a deferral is a delay the model already
-  has), milestones, risks, and the owner's decisions Q1 to Q13, each accepted as recommended. No code changes.
+  its queue, for values above their windows that time can bring inside them at once, or an opening beyond `max`) and
+  `park` (set aside, with the event `p~Parked`), declared in a `refusals { … }` block of the service and flagged by a
+  warning when undeclared, with the new codes, reports and HTTP answers (and L0-F3's 503 deferral of an opening while
+  the port has `max + 1` entries, under every policy), the argument that keeps them proved (a deferral is a delay the
+  model already has), milestones, risks, and the owner's decisions Q1 to Q13, each accepted as recommended, with
+  their refinements after review. No code changes.
 - **The design of 0.3's milestone M0, solver foundations (its decisions taken).** docs/design/0.3-m0-solver.md
   designs what the roadmap's M0 contains, with no VIZ semantics: a CDCL solver in TypeScript with assumptions,
   failed-assumption cores and clauses added between calls, which writes LRAT proofs directly; the AIG with structural

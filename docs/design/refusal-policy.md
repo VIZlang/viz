@@ -19,7 +19,9 @@ of section 3 were run against that code.
   delivered. In the runtime there is no queue to the component at all (L0's late send: a message enters the model when
   the runtime takes it); a refused message is answered once (409 or 429 over HTTP), and a VIZ sender settles any 4xx
   as taken and sends the next. Nothing ever waits on purpose. What looks like waiting (a 5xx that the sender retries
-  three times and then loses) is an accident of the adapter, not a policy.
+  three times and then loses) is an accident of the adapter, not a policy. (L0-F3's fix, item 1 M2, adds the first
+  deliberate wait: an opening while the port has `max + 1` conversation entries is answered 503 `deferred`, whatever
+  the policy; section 4.2.)
 - **A refusal is almost invisible.** Only the opening beyond `max` has an event (`p~Refused`). Rule 4 and the window
   rejections have none, so no property can count or forbid them, no verdict says that one is reachable, and the
   model's peer is never told: its protocol state stays ahead of the component's.
@@ -33,8 +35,8 @@ of section 3 were run against that code.
   queue until it can be taken; only where time or load can lift the refusal: a value above its window, an opening
   beyond `max`), and `park` (taken off the queue, set aside for the host, and visible as the event `p~Parked`).
 - **Flagged.** A `refusals { … }` block in the service, written like `faults`: `early wait on cli, late park on cli,
-  capacity wait on cli`. Without it every cause is `reject`, as today, and `viz check` warns
-  (`warning.refusal_undeclared`) for each window field and each `max` port that has no declared policy. The result
+  capacity wait on cli`. Without it every cause is `reject`, as today (but for L0-F3's deferral), and `viz check`
+  warns (`warning.refusal_undeclared`) for each window field and each `max` port that has no declared policy. The result
   gains `refusals`, which causes the search reached on which port and what the policy did with them; the runtime and
   the HTTP adapter report `cause` and the new outcomes `deferred` (503, `Retry-After`) and `parked`.
 - **Proof.** `wait` is a delay, which the model already has: a deferred delivery records nothing and is no action of
@@ -60,7 +62,9 @@ of section 3 were run against that code.
   sender. So in the runtime "continue" means the sender is told the message is done (a final answer, which settles
   it), and "wait" means the sender is told to send it again later and keeps it at the head of its own queue.
 - **The causes**, as this document names them: `protocol` (rule 4), `late` (a value below its window: it can never be
-  taken), `early` (a value above its window: time may cure it), `capacity` (an opening beyond `max`).
+  taken), `early` (a value above its window: time may cure it), `capacity` (an opening beyond `max`). With several
+  window fields the cause is the message's, not a field's (section 4.2): `early` only if time can bring every field
+  inside its window at once, `late` otherwise.
 
 ## 2. Inventory
 
@@ -76,7 +80,7 @@ the message; a 5xx or a network error is retried, `attempts` times, then the mes
 | R2 | instant outside `time[A..B]` | `deliver` with `late: true` (`Semantics.delivers`, for every message with an instant except a copy on a `requires` port), `rejected`, no event | `receiveIn` computes `late` for an offset below A **or above B**; the step returns `rejected`; `reason: "late"`; 409 | settles | continue | a `dedup` copy is replayed before the check, late or not |
 | R3 | date outside `D[lo..hi]` | the checker sends every unit; `Semantics.outOfWindow` in `deliver`, `rejected`, no event | the same step; `apply` sets `reason: "window"`; 409 with no `reason`, `state` or `error` in the body (RP-F3) | settles | continue | a `dedup` copy is replayed before the check |
 | R4 | timeline value outside `H[A..B]` | never: the environment chooses an offset inside the window (`Disabled` outside) | `receiveIn` rejects before the step and before the record lookup, with a `?` event (L0-F6), `reason: "window"`, nothing recorded; 409, kept for the `Idempotency-Key` (RP-F5) | settles | continue | a copy is rejected, not replayed (spec, "dedup") |
-| R5 | opening beyond `max` | rule 5's refused branch: event `p~Refused` (properties see it), outcome `refused`; the entry goes at `tidy` | `refused`, committed; 429. L0-F3: the runtime also refuses openings the model cannot send | settles | continue | the copy of a refused opening is a new opening |
+| R5 | opening beyond `max` | rule 5's refused branch: event `p~Refused` (properties see it), outcome `refused`; the entry goes at `tidy` | `refused`, committed; 429. L0-F3: the runtime also refuses openings the model cannot send (its fix defers them: 503, section 4.2) | settles | continue | the copy of a refused opening is a new opening |
 | R6 | stale reply of a closed `key exchange` | discarded (a closed exchange) | `discarded` before anything, 200 | settles | continue | |
 | R7 | network copy on a `requires` port | rule 3, `discarded` | `discarded` by `seen`, 200 | settles | continue | |
 | R8 | bad message (unknown message, missing field, value outside its type, no `Conversation-Key`) | never (E1: a peer follows its contract) | `BadMessage`, 400, nothing recorded | settles | continue | |
@@ -201,20 +205,38 @@ and does so in every run:
 | `protocol` | only by the component's own sends on that port, from a timer or another port's handler; a copy or a reordered message never is | not allowed: a copy at the head would block the queue for ever |
 | `late` (instant, date) | never: time only moves forward | not allowed |
 | `late` (timeline with `back`) | only if the counter moves back, which nothing promises | not allowed |
-| `early` (instant, date) | always: the value enters its window at a known instant (`t - B` for an instant, the first instant of unit `d - hi` for a date), unless that is after the last unit of the date range | allowed; `Retry-After` is known |
+| `early` (instant, date) | always: the message enters its window at a known instant (for one field, `t - B` for an instant, the first instant of unit `d - hi` for a date; for several, the start of their common window, below), unless that is after the last unit of the date range | allowed; `Retry-After` is known |
 | `early` (timeline) | only if the counter moves forward, which nothing promises | allowed, with `warning.refusal_wait_unbounded` |
 | `capacity` | when one of the `max` open conversations closes | allowed: it is L0-F3's fix (a), extended from the over-bound case to every opening beyond `max` |
 
+**A message with several window fields.** It can be taken only when every field is inside its window at once, so the
+cause is decided for the message, not per field. A field with an instant or a date is inside its window over an
+interval of the clock (an instant `t` in `time[A..B]` from `t - B` to `t - A`; a date `d` in `D[lo..hi]` over the
+units `d - hi` to `d - lo`), and the message over the intersection of these intervals, its common window. The message
+is `early`, and deferred under `early wait`, only when every field outside its window can still enter it at a common
+time: no field is below its window, and the common window of the fields above their windows and of those inside them
+now is not empty and starts after now. Otherwise the message is `late` and takes the policy of `late` (`reject` by
+default). For example, with two fields `D[0..0]`, one dated tomorrow and one today, the first is above its window, but
+the second leaves its window when the unit advances: the common window is empty, no time makes the message takeable,
+and `wait` would hold the head for ever, so the message is `late`. Timeline fields follow the same rule per timeline,
+on its counter (the counters move independently of time and of each other, and nothing promises that they move:
+hence the warning); a message that one of its clocks makes `late` is `late`. With one field the rule is the table's.
+
 **Model.**
-- *Instants:* no change. Under `wait` the runtime never rejects an early instant; it defers it, and the later delivery,
-  when the instant is inside its window, is the model's `deliver` with `times` inside the window after the `advance`s
-  between. "Delivery takes any time" (spec, "Time") already gives every such run. The `late: true` branch stays: a
-  value below its window is still possible, and the model does not say which side (RP-F2). So the search, the states
-  and the verdicts are the ones of today.
+- *Instants:* no change. Under `wait` the runtime never rejects a message that is `early`; it defers it, and the later
+  delivery, when every instant is inside its window, is the model's `deliver` with `times` inside the window after
+  the `advance`s between. "Delivery takes any time" (spec, "Time") already gives every such run. The `late: true`
+  branch stays: a value below its window is still possible, and the model does not say which side (RP-F2). So the
+  search, the states and the verdicts are the ones of today.
 - *Timelines:* no change, for the same reason: the model never sends a value outside its window (R4).
-- *Dates:* one change in `Semantics.delivers` and `Semantics.deliver`: under `wait`, a head whose date is above its
-  window is not deliverable (no rejected branch); the boundary steps of the date's clock make it deliverable. The
-  value is concrete in the state, so this is exact. The model under `wait` has a subset of today's transitions (the
+- *Dates:* one change in `Semantics.delivers` and `Semantics.deliver`: under `early wait`, a head whose dates make it
+  `early` by the rule above (every date outside its window is above it, and their common window with the dates inside
+  theirs starts after today) is not deliverable (no rejected branch); the boundary steps of the date's clock make it
+  deliverable. A head whose dates make it `late` (one below its window, or no common window) keeps the rejected
+  branch, under the policy of `late`. The values are concrete in the state, so this is exact. (A message that also
+  has an instant is delivered, once its dates are inside their windows, as today: with `times` inside the window or
+  the `late: true` branch; a runtime that rejects it earlier, because the instant can no longer meet the dates, does
+  no action of the run, T4.) The model under `wait` has a subset of today's transitions (the
   early rejections go), so a proof stays a proof; a violation that needed an early rejection goes; a `deadlock` or an
   `obligation` may appear where the only enabled action was that rejection (a head waiting for a unit past the
   horizon: the horizon's rule already says that no deadlock is reported because of the stop).
@@ -229,9 +251,12 @@ it (section 8).
 **Liveness and `respond`.** A waiting message has produced no event, so it arms no `respond`. The obligation check
 ("no action other than a fault or a client's new message is possible") counts a waiting head as nothing enabled. A new
 check is proposed (Q9): **`wait_forever`**, a state where some queue's head waits under `wait`, and no action other
-than faults, a peer's new message and `advance` can make it takeable. For instants and dates it cannot happen before
-the horizon; for `capacity` it is the case "every open conversation waits for its client, and the next client waits
-for a slot"; for timelines it is the counter never moving, which the model allows and the warning names.
+than faults, a peer's new message and `advance` can make it takeable. It inspects the heads the model holds, so it
+covers dates and `capacity` only: for dates it cannot happen before the horizon; for `capacity` it is the case "every
+open conversation waits for its client, and the next client waits for a slot". Instants and timelines are outside
+it: the model, unchanged for them, delivers their values inside the window and never holds one at a head, so no state
+of the search shows them waiting. For instants that loses nothing (time always brings an `early` message into its
+window); for timelines, whose counter may never move, `warning.refusal_wait_unbounded` alone names the risk.
 
 **Order.** `wait` is head-of-line blocking per queue: one port, or one conversation of a keyed port. Other queues go
 on. In the runtime the queue is the sender's, so `wait` needs the sender to send the messages of one queue one at a
@@ -257,7 +282,23 @@ today.
 **What the sender must do.** A VIZ sender's `send` treats a 503 whose body is `{"outcome": "deferred"}` as "not yet":
 it retries the same message at `Retry-After`, without counting it against `attempts`, until the adapter closes; the
 next message of the queue waits behind it. A foreign sender that gives up turns `wait` into a loss: that is a named
-assumption, **EW** (a sender honors a deferral), on the same footing as E1 to E5 of L0.
+assumption, **EW** (a sender honors a deferral), on the same footing as E1 to E5 of L0. A plain 503 (any other body,
+for instance a proxy's) stays a 5xx: retried after `retryDelay`, counted against `attempts`, then lost (`onLost`).
+
+**L0-F3's deferral, under every policy.** L0-F3's fix (a) (durable-l0.md, T4') already defers one case, whatever the
+policy of `capacity`: an opening on a keyed port while the port has `max + 1` conversation entries (`Semantics.cap`:
+open conversations, and closed ones a message of which the component sent is still in flight), which the model's
+peer cannot send. With `max` conversations open and no closed one in flight, an opening beyond `max` is taken and
+refused as before (under `reject`, 429 and `p~Refused`); with `max + 1` entries it is deferred, and so is an opening
+that `max` alone would admit while closed conversations fill the entries. The runtime's outcome is `deferred`, with
+no event, and nothing is recorded (no id in `seen`, no `dedup` record). Over HTTP the answer is 503 with
+`Retry-After: 1` (seconds; when a slot frees is not known) and the body `{"outcome": "deferred", "events": [],
+"sent": [], "error": "…"}`, to which RP-M1 adds `"cause": "capacity"`. It is not kept under the `Idempotency-Key`:
+the adapter keeps only the responses of steps the runtime took (durable-l0.md, "Incoming"), so a retry with the same
+key is delivered again. Under `capacity wait` every opening beyond `max` gets this answer; under `park` the
+`max + 1` case is still deferred, not parked. A VIZ sender, until RP-M3, treats this 503 as any 5xx (retried after
+`retryDelay`, ignoring `Retry-After`, within `attempts`, then lost), so a deferral that outlasts the attempts is a
+loss; from RP-M3 it is a `deferred` 503 and is retried as above.
 
 ### 4.3 `park`: set aside, flag, read the next
 
@@ -311,7 +352,8 @@ service Market {
 
 - **Causes:** `protocol`, `late`, `early`, `capacity`. **Policies:** `reject`, `wait`, `park`.
 - Without `on`, a line covers every port where the cause can happen. Each port has at most one policy per cause.
-- No block: every cause is `reject`, which is exactly today's behavior.
+- No block: every cause is `reject`, which is today's behavior, except the opening that L0-F3's fix defers while the
+  port has `max + 1` entries (503, section 4.2), whatever the policy.
 
 ### 5.2 Type rules and codes
 
@@ -340,10 +382,13 @@ warning, it may become an error (Q3).
 ### 5.4 What the reports say
 
 - **`viz check`:** every result except an error gains `refusals`, one entry per port and cause the program can have:
-  `{"port": "cli", "cause": "early", "policy": "wait", "declared": true, "reached": true}`. `reached` says whether the
-  search took that branch: `true` or `false` for `protocol`, dates and `capacity`; for instants, `late` and `early`
-  are one branch and both report it; for timelines it is `"not_explored"` (R4). It is the same on every run.
-- **Violations:** the kind `wait_forever` (Q9), with the waiting queue in `detail`.
+  `{"port": "cli", "cause": "early", "policy": "wait", "declared": true, "reached": true}`. A cause is `reached` when
+  the search reaches a state in which a message at the head of a queue of that port is refused or held for that
+  cause, whatever the policy (`reject`, `park`, or `wait`, where the head is held and not refused): `true` or `false`
+  for `protocol`, dates and `capacity`; for instants, `late` and `early` are one branch (`late: true`) and both report
+  it, under every policy (the model holds no instant); for timelines it is `"not_explored"` (R4). It is the same on
+  every run.
+- **Violations:** the kind `wait_forever` (Q9), with the waiting queue in `detail`; dates and `capacity` only (4.2).
 - **Traces:** `p~Parked` is an event of the step; a deferral is no step. `act` is unchanged (a date that waits is a
   `deliver` not yet enabled).
 - **Runtime:** `Delivery.outcome` gains `deferred` and `parked`; `Delivery.cause` (the four causes) and, for
@@ -351,7 +396,8 @@ warning, it may become an error (Q3).
   for an instant above its window (Q5). `onRefusal(entity, port, cause, policy, delivery)` is called for every
   refusal, and `Runtime.refusals()` returns counters per port, cause and policy.
 - **HTTP:** 409 bodies carry `reason` and `cause` (RP-F3); `deferred` is 503 with `Retry-After` and is not kept for
-  the `Idempotency-Key`; `parked` is 202; `capacity` under `reject` stays 429.
+  the `Idempotency-Key`; `parked` is 202; `capacity` under `reject` stays 429, except L0-F3's deferral of an opening
+  while the port has `max + 1` entries, a 503 `deferred` under every policy (4.2).
 
 ## 6. Keeping it proved
 
@@ -360,8 +406,8 @@ warning, it may become an error (Q3).
   the date ranges is (T3) and a refused step is (T9). The later take is, by L0's late send, the message's `env_send`
   and `deliver` at that moment, which are enabled: for instants and timelines because the value is then inside its
   window, for dates because the new enabling condition is the runtime's own check (`Semantics.outOfWindow` with the
-  side, shared code), for `capacity` because an entry is free. EW (section 4.2) is the assumption that the take
-  happens; without it the message is lost, which the model has only with a `loss` budget.
+  side and the message's rule of 4.2, shared code), for `capacity` because an entry is free. EW (section 4.2) is the
+  assumption that the take happens; without it the message is lost, which the model has only with a `loss` budget.
 - **Lemma K (park).** A parked delivery is rule 4 (or the refused branch) with the event `p~Parked`; the runtime
   commits the same state and event. It is the case of section 6.5 of durable-l0.md for rule 4, with one event.
 - **The model's changes are local:** the enabling condition of `deliver` for a date above its window and for an
@@ -386,7 +432,7 @@ The owner accepted each recommendation of the table on 2026-12-16.
 | Q5 | Reporting the side of a window | add `reason: "early"` and a `cause` field; `late` keeps meaning "below" from 0.2 on | keep `late` for both sides and add `side`; no change |
 | Q6 | Events for refusals | `p~Parked` only, so programs without `park` keep their traces byte for byte | `p~Rejected(cause)` for every refusal, so any property can bound any refusal (changes every counterexample that has a rejection); no event |
 | Q7 | HTTP statuses | 409 with `reason`/`cause`; 503 with `Retry-After` for `deferred`, not cached; 202 for `parked`; 429 unchanged | 425 Too Early for `early`; 200 for `parked` |
-| Q8 | `capacity` default | `reject` (`~Refused`, 429) as today; L0-F3's fix (a) is applied whatever the policy, since L0 needs it | `wait` as the default for `capacity` (removes `~Refused` from runs) |
+| Q8 | `capacity` default | `reject` (`~Refused`, 429) as today; L0-F3's fix (a) is applied whatever the policy, since L0 needs it (so an opening while the port has `max + 1` entries is a 503 deferral even under `reject`) | `wait` as the default for `capacity` (removes `~Refused` from runs) |
 | Q9 | A check for a head that waits for ever | the violation kind `wait_forever`, only for programs that declare `wait` | a warning in the result; no check |
 | Q10 | Broker ports | `warning.refusal_broker_reject` for `reject` on causes that never lift with `redeliver`; `park` allowed on HTTP push ports, and with `Ack`-protocol brokers after 0.4's `Reject` | count a rejection as a `Nack` toward `dead_letter N` (a model change in F9) |
 | Q11 | How long a VIZ sender honors a deferral | until the adapter closes, at `Retry-After` or with backoff, outside `attempts` | a bound (`deferLimit`), after which the message is lost and needs a `loss` budget |
@@ -401,6 +447,17 @@ Q8 `capacity` defaults to `reject`, with L0-F3's fix applied whatever the policy
 `wait_forever` for programs that declare `wait`; Q10 `warning.refusal_broker_reject`, `park` on HTTP push ports and on
 `Ack`-protocol brokers after 0.4's `Reject`; Q11 a VIZ sender honors a deferral until the adapter closes; Q12 no bound
 on waiting in 0.2; Q13 the placement of section 10.
+
+**Refinements after review** (clarifications and narrowings; no decision changes). (1) With several window fields the
+cause is the message's: it is `early` only if every field outside its window can still enter it at a time common to
+all fields, and `late` otherwise, taking the policy of `late` (4.2; the date enabling condition and lemma W follow
+it). (2) `wait_forever` (Q9) covers dates and `capacity` only: the model never holds an instant or a timeline value
+at a head, so the check cannot see them; timelines are covered by `warning.refusal_wait_unbounded` alone. (3) A cause
+is `reached` when the search reaches a head refused or held for it, whatever the policy (5.4). (4) "429 unchanged"
+(Q7) and "as today" (Q8, and the default of 5.1) hold except for L0-F3's deferral, which Q8 already applies under
+every policy: an opening while the port has `max + 1` entries is answered 503 `deferred` with `Retry-After: 1`,
+records nothing and is not kept under the `Idempotency-Key`; a VIZ sender retries it as any 5xx until RP-M3, and as a
+deferral after (4.2).
 
 ## 8. Milestones and gates
 
@@ -424,8 +481,9 @@ on waiting in 0.2; Q13 the placement of section 10.
   intended effect, but it surprises; the guide should show one.
 - **Foreign senders** that ignore 503 or `Retry-After` turn `wait` into a loss or a retry storm (EW is assumed, not
   monitored, at the receiver).
-- **API changes** in 0.x: `reason: "late"` no longer covers "above"; HTTP bodies gain keys. Within the 0.x rule that
-  minor versions may break, and listed in the changelog.
+- **API changes** in 0.x: `reason: "late"` no longer covers "above"; HTTP bodies gain keys; an opening while the port
+  has `max + 1` entries is a 503 instead of a 429 under the default (L0-F3). Within the 0.x rule that minor versions
+  may break, and listed in the changelog.
 - **Warning noise** on every program with a window or `max` until it declares its policies.
 
 ## 10. Placement and dependencies
