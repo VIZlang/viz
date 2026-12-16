@@ -1,5 +1,5 @@
 // G7 of docs/design/durable-proof.md, the bounded check of lemma L0 (docs/design/durable-l0.md): the thin runtime
-// refines the model. For each example and each conformance case, the reference explorer's runs (the shortest run to
+// refines the model. For each example, each conformance case and the pairs written for it (`INLINE`), the reference explorer's runs (the shortest run to
 // each coverage target, test/conformance/harness.ts `traces`, over the step function with the checker's options) are
 // played on the model and on the runtime with the module `viz gen` writes, side by side. The runtime sees only what
 // it sees in production: a delivery when the model delivers (the late send of durable-l0.md, section 3), the
@@ -331,18 +331,43 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace, mk: (o
   return null;
 }
 
-/** The pairs: each component of each example, and each conformance case. */
+/** Pairs written for this check, with shapes the examples and the cases do not have: a contract whose peer may send
+ *  messages before it takes one the component sent, and the component's side and the peer's then part (L0-F1: the
+ *  peer's side must keep the state of a peer that took A after it sent M and N, which A's settlement before M's
+ *  arrival does not show). */
+const INLINE: { name: string; svc: string; comp: string }[] = [
+  {
+    name: "inline/peer-race",
+    svc: `
+contract Cli { message Go  protocol { initial I  I ? Go -> I } }
+contract Back {
+  message A  message B  message M  message N  message P
+  queue 2
+  protocol {
+    initial I
+    I ! M -> J  J ! N -> K  K ? A -> L  L ! P -> Z
+    I ? A -> IA  IA ! M -> JA  JA ! N -> L2  L2 ? B -> L2B  L2B ! P -> Z
+  }
+}
+service S { provides cli: Cli  requires be: Back }
+`,
+    comp: "component C for S { on cli?Go { send be!A }  on be?M { }  on be?N { send be!B }  on be?P { } }",
+  },
+];
+
+/** The pairs, as source texts: each component of each example, each conformance case, and `INLINE`. */
 function pairs(): { name: string; svc: string; comp: string }[] {
   const out: { name: string; svc: string; comp: string }[] = [];
+  const read = (f: string) => fs.readFileSync(f, "utf8");
   const ex = path.join(ROOT, "examples");
   for (const d of fs.readdirSync(ex).sort()) {
     const dir = path.join(ex, d);
     if (!fs.existsSync(path.join(dir, "service.viz"))) continue;
-    for (const f of fs.readdirSync(dir).sort()) if (f.endsWith(".viz") && f !== "service.viz") out.push({ name: `examples/${d}/${f}`, svc: path.join(dir, "service.viz"), comp: path.join(dir, f) });
+    for (const f of fs.readdirSync(dir).sort()) if (f.endsWith(".viz") && f !== "service.viz") out.push({ name: `examples/${d}/${f}`, svc: read(path.join(dir, "service.viz")), comp: read(path.join(dir, f)) });
   }
   const cases = path.join(ROOT, "test", "conformance", "cases");
-  for (const d of fs.readdirSync(cases).sort()) out.push({ name: `test/conformance/cases/${d}`, svc: path.join(cases, d, "service.viz"), comp: path.join(cases, d, "component.viz") });
-  return out;
+  for (const d of fs.readdirSync(cases).sort()) out.push({ name: `test/conformance/cases/${d}`, svc: read(path.join(cases, d, "service.viz")), comp: read(path.join(cases, d, "component.viz")) });
+  return [...out, ...INLINE];
 }
 
 /** The model of a pair, stepped by hand: the step function with the checker's options. */
@@ -679,7 +704,7 @@ let failures = 0, passes = 0, runs = 0, compared = 0, calls = 0;
 try {
   for (const e of pairs()) {
     if (filter && !e.name.includes(filter)) continue;
-    const pair = load(fs.readFileSync(e.svc, "utf8"), fs.readFileSync(e.comp, "utf8"));
+    const pair = load(e.svc, e.comp);
     const generated = await loadGenerated(pair, tmp, e.name);
     // the model: the step function with the checker's options; its `new` values recorded for the runtime
     const impl = new DslComponent(pair.component, pair.service);

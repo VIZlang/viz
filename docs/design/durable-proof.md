@@ -529,7 +529,7 @@ crash. That is the whole reason a crash is a delay.
   (`tidy`: on a state whose queues to the component are empty, it keeps a conversation if and only if its `o` is 1 or
   its `co` is not empty, the same function on the runtime's state and on `α`). Its bounded check is G7 (section 9).
   Each condition was removed by the fix of its finding (C1 by L0-F4's, C2 by L0-F4's as L0-F5 says, C3 by L0-F3's,
-  C4 by L0-F1's but for C4f, C5 by L0-F7's), and L0-F2's fix makes the HTTP adapter meet E2 (10.1, OP-0). In the
+  C4 by L0-F1's but for C4f and the open C4r, C5 by L0-F7's), and L0-F2's fix makes the HTTP adapter meet E2 (10.1, OP-0). In the
   durable runtime the sequential publisher (3.5) keeps each queue's order (L0-F2), its wait for a settlement commit
   makes the lazy receipt's window longer (L0-F1), and each instance keeps its peers' sides (I6) and its counters'
   origin (L0-F7) with its state.

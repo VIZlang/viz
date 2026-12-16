@@ -1116,9 +1116,12 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   queue's place when the peer takes the message, so a peer that answers before its acknowledgement arrives is
   not refused as `queue_full`. A later `settle` of such a message changes nothing. On a queue the network keeps in
   order (no `order none`, no `reorder` budget), a message settled as taken settles every earlier one of its queue
-  first: the peer took them before it. On a port with a `loss` or `dup`
-  budget, or whose queue to the component may be reordered, the runtime settles only what every explanation of
-  what it saw implies (docs/design/durable-l0.md, C4f): settle a message as soon as the peer takes it there.
+  first: the peer took them before it. The runtime settles only what every explanation of what it saw implies: a
+  settlement says that the peer took a message, not when relative to the peer's messages still on their way, so it
+  keeps, per queue, what the component sent and the points every explanation may have reached
+  (docs/design/durable-l0.md, I6). On a port with a `loss` or `dup` budget, or whose queue to the component may be
+  reordered, the explanations include the network's faults it cannot see (C4f): settle a message as soon as the
+  peer takes it there.
 - **Keys.** On a keyed port, `receive(entity, port, msg, values, { key })` names the conversation, and each
   outbound message has `key`. A `per` component's instance key is the entity with `#` in front
   (`instanceKey` changes it). The runtime keeps a conversation per key, counts them against `max` and

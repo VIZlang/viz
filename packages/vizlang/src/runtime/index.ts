@@ -351,14 +351,35 @@ export class StepError extends Error {
 /** The records of a `dedup` port that the runtime keeps besides those the model keeps: the last ones. */
 const DEDUP_KEEP = 64;
 
+/** L0-F1: the settled messages a peer's side keeps that some explanation has not taken yet, at most (on a queue kept
+ *  in order; on one that may be reordered, the side keeps at most `PEER_KEEP_ANY` messages, settled or not). Beyond,
+ *  the oldest goes, and an explanation that had not taken it may take its message at any point from then on (`f`). */
+const PEER_KEEP = 64;
+const PEER_KEEP_ANY = 8;
+
+/** L0-F1: one of the component's originals on a queue from it, as the peer's side keeps it: its number on the queue
+ *  (`n`), its message, its id while it is in flight (none once it settled taken, the lazy receipts included), and
+ *  whether an explanation may pass it without the peer taking it (`skip`: the network may have lost it, on a port with
+ *  a `loss` budget, unless it settled taken itself). A message that settled lost is not kept: no explanation takes it. */
+interface Sent { n: number; m: string; id?: string; skip: boolean }
+/** L0-F1: a configuration of a peer's side: a point of an explanation after the last message of the peer that the
+ *  runtime took on the queue (or its start), at which the peer is in state `e`, has passed (taken, or the network lost)
+ *  exactly the messages of the side's `log` numbered in `p` (and every message the log no longer holds that it had not
+ *  put in `f`), and may take a message of `f` at any later point (an over-approximation: a message the log dropped,
+ *  `PEER_KEEP`). `u`, on a queue to the component that may be reordered: the messages the peer may have sent before
+ *  that point that the runtime has not taken yet. From the point on, the explanation has so far only passed messages of
+ *  the log it had not passed (in queue order, on a queue kept in order), sent messages the runtime has not taken, and
+ *  made the moves the runtime cannot see (`peerClosure`). */
+interface PeerConf { e: string; p: number[]; f: string[]; u: string[] }
 /** L0-F1: what the runtime knows of the peer's protocol state on one queue from the component (a port, or a
- *  conversation of it), as sets of the contract's states, over every explanation of what it saw (the network's
- *  faults it cannot see included): `c`, the states the peer may be in now; `q`, for each message `M` the peer may send,
- *  the states it may be in now had it sent `M` at a point since it sent the last message the runtime took on the queue
- *  (the queue to the component is in order, and a peer may send before it takes what is on its way to it): the state
- *  after `M` from a state it was in then, moved by each settlement that came after that point, in order. A settlement
- *  that came before that point is not taken again. */
-interface PeerSide { c: string[]; q: Map<string, string[]> }
+ *  conversation of it), over every explanation of what it saw (the network's faults it cannot see included): `log`,
+ *  the component's originals on the queue from the first one some configuration has not passed, in queue order (`n`
+ *  numbers them); `cfg`, configurations such that every explanation reaches one of them (I6). The peer's state now is
+ *  one reached from a configuration by taking the rest of the log that settled taken, interleaved, in an order the
+ *  runtime does not know, with its sends not yet taken: a settlement does not say when, relative to those sends, the
+ *  peer took the message, and the sends say it when they arrive (`lazyReceipt`). */
+interface PeerSide { log: Sent[]; n: number; cfg: PeerConf[] }
+const confKey = (c: PeerConf) => `${c.e}\u0001${c.p.join(",")}\u0001${c.f.join(",")}\u0001${c.u.join(",")}`;
 
 /** The entries of the runtime that run a step or change an instance's state. */
 type Entry = "receive" | "fire" | "timeout" | "tick" | "settle";
@@ -993,6 +1014,8 @@ export class Runtime {
       const values = datesOf(this.sem.ports[j].contract.messages.get(om.m)!.fields, om.a, "out") as Value[];
       const o: Outbound = { entity, port: this.sem.ports[j].name, msg: om.m, values, id: `${entity}:${this.run}:${++this.seq}`, ...(okey !== undefined ? { key: okey } : {}) };
       inst.inflight.set(qk, [...ids.slice(0, at), o.id]);
+      // L0-F1: an original goes into the log of the peer's side (a replay's copies are not the model's)
+      if (!om.d) inst.peer.set(qk, this.peerSent(inst, qk, j, om.m, o.id));
       sent.push(o);
     };
     // a timeout closed its conversation: what the component sent on it is no longer in flight (the model drops it)
@@ -1076,6 +1099,10 @@ export class Runtime {
   private hasFault(i: number, kind: "loss" | "dup" | "reorder"): boolean {
     return this.sem.faults.some((f) => f.kind === kind && f.ports.includes(i) && f.n !== 0);
   }
+  /** L0-F1: whether the network keeps port `i`'s queues in order (no `order none`, no `reorder` budget). */
+  private inOrder(i: number): boolean {
+    return !this.sem.ports[i].contract.orderNone && !this.hasFault(i, "reorder");
+  }
   /** L0-F1: the peer of port `i` in state `e` sends (dir: the peer's sending direction) or takes message `msg`: its
    *  next state, back to the initial one once final on a conversation (the model's `tidy`), or undefined. */
   private peerMove(i: number, e: string, dir: string, msg: string): string | undefined {
@@ -1088,52 +1115,71 @@ export class Runtime {
   private peerTakes(i: number, e: string, msg: string): string {
     return this.peerMove(i, e, Semantics.peerRecvDir(this.sem.ports[i]), msg) ?? e;
   }
-  /** L0-F1: `states`, with every state the peer may reach by what the runtime does not see: on a port with a `loss`
-   *  budget, a message it sent that the network lost; with a `dup` budget, a copy the network made of a message the
-   *  component sent, which the peer took. */
-  private unseen(i: number, states: Iterable<string>): string[] {
-    const p = this.sem.ports[i];
-    const out = new Set(states);
-    const send = this.hasFault(i, "loss") ? Semantics.peerSendDir(p) : null, take = this.hasFault(i, "dup") ? Semantics.peerRecvDir(p) : null;
-    if (!send && !take) return [...out];
-    const todo = [...out];
-    while (todo.length) {
-      const e = todo.pop()!;
-      for (const [dm] of p.contract.trans.get(e) ?? []) {
-        if (dm[0] !== send && dm[0] !== take) continue;
-        const to = this.peerMove(i, e, dm[0], dm.slice(1))!;
-        if (!out.has(to)) { out.add(to); todo.push(to); }
-      }
-    }
-    return [...out];
-  }
-  /** L0-F1: `q` (a `PeerSide`'s), with the peer's sends from the states `es`: the state after each, by message. */
-  private withSends(i: number, q: Map<string, string[]>, es: Iterable<string>): Map<string, string[]> {
-    const dir = Semantics.peerSendDir(this.sem.ports[i]), out = new Map(q);
-    for (const e of es) {
-      for (const [dm] of this.sem.ports[i].contract.trans.get(e) ?? []) {
-        if (dm[0] !== dir) continue;
-        const m = dm.slice(1), t = this.peerMove(i, e, dir, m)!, got = out.get(m) ?? [];
-        if (!got.includes(t)) out.set(m, [...got, t]);
-      }
-    }
-    return out;
-  }
-  /** L0-F1: the peer's side of queue `qk` (port `i`). */
+  /** L0-F1: the peer's side of queue `qk` (port `i`): none kept is the start, the contract's initial state. */
   private peerOf(inst: Instance, qk: string, i: number): PeerSide {
-    const got = inst.peer.get(qk);
-    if (got) return got;
-    const init = this.unseen(i, [this.sem.ports[i].contract.initial]);
-    return { c: init, q: this.withSends(i, new Map(), init) };
+    return inst.peer.get(qk) ?? { log: [], n: 0, cfg: [{ e: this.sem.ports[i].contract.initial, p: [], f: [], u: [] }] };
+  }
+  /** L0-F1: the peer's side of queue `qk` (port `i`) once the component sent the original `m` with id `id` on it. */
+  private peerSent(inst: Instance, qk: string, i: number, m: string, id: string): PeerSide {
+    const side = this.peerOf(inst, qk, i);
+    return this.peerNorm(i, { ...side, log: [...side.log, { n: side.n + 1, m, id, skip: this.hasFault(i, "loss") }], n: side.n + 1 }, side.cfg);
+  }
+  /** L0-F1: every configuration an explanation reaches from one of `from` by what it may do before its next message
+   *  the runtime takes: pass the next message of the log it has not passed (on a queue that may be reordered, any of
+   *  them): take it (`peerTakes`), or with `skip` let the network lose it; and the moves the runtime does not see: on a
+   *  port with a `loss` budget, a send the network lost; on a queue to the component that may be reordered, a send not
+   *  taken yet (kept in `u`); with a `dup` budget, the take of a network copy of a message the component sent; a take
+   *  of a message of `f`. Finite: the states, the subsets of the log and of the contract's messages are. */
+  private peerClosure(i: number, side: PeerSide, from: PeerConf[]): PeerConf[] {
+    const port = this.sem.ports[i], ct = port.contract;
+    const ordered = this.inOrder(i), sends = this.hasFault(i, "loss") || !ordered, dup = this.hasFault(i, "dup");
+    const sendDir = Semantics.peerSendDir(port), takeDir = Semantics.peerRecvDir(port);
+    const seen = new Map<string, PeerConf>(), todo: PeerConf[] = [];
+    const add = (c: PeerConf) => { const k = confKey(c); if (!seen.has(k)) { seen.set(k, c); todo.push(c); } };
+    from.forEach(add);
+    while (todo.length) {
+      const c = todo.pop()!;
+      const rest = side.log.filter((x) => !c.p.includes(x.n));
+      for (const x of ordered ? rest.slice(0, 1) : rest) {
+        const p = [...c.p, x.n].sort((a, b) => a - b);
+        add({ ...c, e: this.peerTakes(i, c.e, x.m), p });
+        if (x.skip) add({ ...c, p });
+      }
+      for (const [dm] of ct.trans.get(c.e) ?? []) {
+        const d = dm[0], m = dm.slice(1);
+        if (d === sendDir && sends) add({ ...c, e: this.peerMove(i, c.e, d, m)!, u: ordered || c.u.includes(m) ? c.u : [...c.u, m].sort() });
+        if (d === takeDir && (dup || c.f.includes(m))) add({ ...c, e: this.peerMove(i, c.e, d, m)! });
+      }
+    }
+    return [...seen.values()];
+  }
+  /** L0-F1: the side with configurations `cfg`, normalized: one of each; a message of the log that every
+   *  configuration passed is behind every explanation's point, and goes; beyond `PEER_KEEP` settled messages (or
+   *  `PEER_KEEP_ANY` messages on a queue that may be reordered), the oldest goes, and each configuration that had not
+   *  passed it may take its message at any later point (`f`). */
+  private peerNorm(i: number, side: PeerSide, cfg: PeerConf[]): PeerSide {
+    let log = side.log, cs = cfg;
+    const drop = (x: Sent, free: boolean) => {
+      log = log.filter((y) => y.n !== x.n);
+      cs = cs.map((c) => (c.p.includes(x.n) ? { ...c, p: c.p.filter((n) => n !== x.n) } : free && !c.f.includes(x.m) ? { ...c, f: [...c.f, x.m].sort() } : c));
+    };
+    for (const x of log) if (cs.every((c) => c.p.includes(x.n))) drop(x, false);
+    const ordered = this.inOrder(i);
+    for (;;) {
+      const kept = ordered ? log.filter((x) => x.id === undefined) : log;
+      if (kept.length <= (ordered ? PEER_KEEP : PEER_KEEP_ANY)) break;
+      drop(kept.find((x) => x.id === undefined) ?? kept[0], true);
+    }
+    return { log, n: side.n, cfg: [...new Map(cs.map((c) => [confKey(c), c])).values()] };
   }
 
   /** L0-F1, the lazy receipt of docs/design/durable-l0.md (section 3), made operational: a message `head` of the peer
    *  of port `i` (conversation `key`) that the step will take (the protocol gate lets it in, it is not a copy the
-   *  step discards or replays) and that the peer could send only after it took the first messages still in flight on
-   *  the same queue from the component: those messages are taken off `s`'s queue (the peer took them, as the model's
-   *  `env_receive` before its `env_send`), and returned with the peer's side after the message, for `apply` to commit
-   *  with the step. "Could send only after": in every explanation of what the runtime saw (`PeerSide`); a message some
-   *  explanation lets the peer send without taking anything implies no receipt. Null when the step does not take it. */
+   *  step discards or replays): the messages still in flight on the same queue from the component that the peer took
+   *  (or the network lost) before it sent `head`, in every explanation of what the runtime saw (`PeerSide`), are taken
+   *  off `s`'s queue (as the model's `env_receive` before its `env_send`), and returned with the peer's side after the
+   *  message, for `apply` to commit with the step. A message some explanation lets the peer send without passing a
+   *  message in flight implies no receipt of it. Null when the step does not take it. */
   private lazyReceipt(inst: Instance, s: State, i: number, key: Value | undefined, head: Msg): { qk: string; cut: number[]; side: PeerSide } | null {
     const p = this.sem.ports[i], kind = this.sem.kind[i], ct = p.contract;
     const conv = kind === "plain" ? null : s.cv![i][this.sem.convIndex(s, i, kind === "inst" ? s.ik : key)];
@@ -1145,40 +1191,26 @@ export class Runtime {
     const qk = this.qkey(i, key);
     const was = this.peerOf(inst, qk, i);
     const co = conv ? conv.co : s.co[i];
-    // the originals in flight on the queue, in order (a replay's copies are not the model's)
-    const u = co.flatMap((m, k) => (m.d ? [] : [k]));
-    const sends = (es: Iterable<string>) => [...es].flatMap((e) => { const t = this.peerMove(i, e, Semantics.peerSendDir(p), head.m); return t === undefined ? [] : [t]; });
+    // F9: a broker's redelivery of the unacknowledged message comes once the peer passed everything the component
+    // sent (the model's `redeliver` needs an empty queue), and moves its side as a send would, if it can
+    const rd = !!this.service.broker && Object.hasOwn(this.service.broker, p.name) && !!this.service.broker[p.name].redeliver
+      && !!conv?.rd && conv.rd.m === head.m && JSON.stringify(conv.rd.a) === JSON.stringify(head.a);
+    const all = this.peerClosure(i, was, was.cfg);
+    const after: PeerConf[] = [];
+    for (const c of all) {
+      const t = this.peerMove(i, c.e, Semantics.peerSendDir(p), head.m);
+      if (t !== undefined) after.push({ ...c, e: t });
+      else if (rd && was.log.every((x) => c.p.includes(x.n))) after.push(c);
+      // on a queue to the component that may be reordered, the peer may have sent it before
+      if (c.u.includes(head.m)) after.push(c);
+    }
     // a message the runtime cannot tell from a copy (a provides port without `dedup` and with a `dup` budget), or a
     // copy of one whose record is gone (a `dedup` port): the peer may have sent nothing new
-    const copy = (p.provided && !p.dedup && this.hasFault(i, "dup")) || (p.dedup && head.d === 1);
-    let j = 0, after: string[];
-    const now = was.q.get(head.m) ?? [];
-    if (now.length || copy) {
-      // sent without a receipt, at a point since the peer's last message; it took what settled after that point, in
-      // order (`q`), and not what settled before it
-      after = [...new Set([...now, ...(copy ? was.c : [])])];
-    } else {
-      // F9: a broker's redelivery of the unacknowledged message comes once the peer took everything in flight, and
-      // moves its side as a send would, if it can
-      const rd = !!this.service.broker && Object.hasOwn(this.service.broker, p.name) && !!this.service.broker[p.name].redeliver
-        && !!conv?.rd && conv.rd.m === head.m && JSON.stringify(conv.rd.a) === JSON.stringify(head.a);
-      let cur = was.c;
-      after = was.c; // no explanation: the peer broke its contract (E1); nothing is implied
-      for (let n = 1; n <= u.length; n++) {
-        cur = this.unseen(i, cur.map((e) => this.peerTakes(i, e, co[u[n - 1]].m)));
-        const sent = sends(cur);
-        if (sent.length || (rd && n === u.length)) {
-          j = n;
-          after = rd && n === u.length ? cur.map((e) => sends([e])[0] ?? e) : sent;
-          break;
-        }
-      }
-    }
-    const c = this.unseen(i, after);
-    // on a queue to the component that may be reordered, the peer's next message may have been sent before this one
-    const reorder = !!ct.orderNone || this.hasFault(i, "reorder");
-    const side: PeerSide = { c, q: this.withSends(i, reorder ? was.q : new Map(), c) };
-    const cut = u.slice(0, j);
+    if ((p.provided && !p.dedup && this.hasFault(i, "dup")) || (p.dedup && head.d === 1)) after.push(...was.cfg);
+    // no explanation: the peer broke its contract (E1); nothing is implied
+    const ids = inst.inflight.get(qk) ?? [];
+    const cut = after.length ? was.log.filter((x) => x.id !== undefined && after.every((c) => c.p.includes(x.n))).map((x) => ids.indexOf(x.id!)).filter((k) => k >= 0).sort((a, b) => a - b) : [];
+    const side = after.length ? this.peerNorm(i, was, after) : was;
     for (const k of [...cut].reverse()) co.splice(k, 1);
     // L0-F4, L0-F5: the client's last message, as the model keeps it (`last`): its `dedup` record and the memo
     // entries of its values stay while it does
@@ -1240,29 +1272,24 @@ export class Runtime {
       const s: State = JSON.parse(JSON.stringify(inst.state));
       const conv = this.sem.kind[j] === "keyed" ? JSON.parse(qk.slice(qk.indexOf("|") + 1)) as Value : this.sem.kind[j] === "inst" ? s.ik : null;
       const q = this.outQueue(s, j, conv);
-      // L0-F1: the peer took it (the model's `env_receive`); a copy of a replay it may also ignore. It moves the
-      // peer's states now, and those after each message it may have sent earlier (`q`); the new states may send next
-      const took = (m: { m: string; d?: number }, maybe: boolean) => {
-        const was = this.peerOf(inst, qk, j);
-        const move = (es: string[]) => {
-          const t = this.unseen(j, es.map((e) => this.peerTakes(j, e, m.m)));
-          return maybe ? [...new Set([...es, ...t])] : t;
-        };
-        const c = move(was.c);
-        const sent = new Map([...was.q].map(([k, es]) => [k, move(es)] as const));
-        inst.peer.set(qk, { c, q: this.withSends(j, sent, c) });
-      };
       // on a queue from the component that the network keeps in order, the peer took every earlier original before
       // this one (the model's `env_receive` takes the head): they settle first, in order. With a `loss` budget an
-      // earlier one may have been lost instead, so the peer's side keeps both explanations
-      const ct = this.sem.ports[j].contract;
-      const ordered = !ct.orderNone && !this.hasFault(j, "reorder");
-      const earlier = how === "taken" && !q[k]?.d && ordered ? [...Array(k).keys()].filter((x) => !q[x].d) : [];
-      const lossy = this.hasFault(j, "loss");
-      for (const x of earlier) took(q[x], lossy);
-      const m = q[k];
+      // earlier one may have been lost instead
+      const earlier = how === "taken" && !q[k]?.d && this.inOrder(j) ? [...Array(k).keys()].filter((x) => !q[x].d) : [];
+      // L0-F1: the peer's side. A message settled taken is one every explanation takes (or, an earlier one with a
+      // `loss` budget, takes or lets the network lose), at a point the runtime does not know: the log keeps it, without
+      // its id, for the configurations that have not passed it (`PeerSide`). One settled lost no explanation takes: it
+      // leaves the log. A replay's copy is not the model's (E4: the peer ignores it, or takes it as a network copy, a
+      // move `peerClosure` counts with a `dup` budget)
+      if (!q[k]?.d) {
+        const was = this.peerOf(inst, qk, j);
+        const skip = new Map<string, boolean>(earlier.map((x) => [ids[x], this.hasFault(j, "loss")] as const));
+        skip.set(id, false);
+        const gone = how === "lost" ? was.log.find((x) => x.id === id)?.n : undefined;
+        const log = was.log.flatMap((x) => (x.n === gone ? [] : x.id !== undefined && skip.has(x.id) ? [{ n: x.n, m: x.m, skip: skip.get(x.id)! }] : [x]));
+        inst.peer.set(qk, this.peerNorm(j, { ...was, log }, was.cfg.map((c) => (gone !== undefined && c.p.includes(gone) ? { ...c, p: c.p.filter((n) => n !== gone) } : c))));
+      }
       for (const x of [k, ...earlier].sort((a, b) => b - a)) { q.splice(x, 1); ids.splice(x, 1); }
-      if (how === "taken" && m) took(m, !!m.d);
       this.sem.tidy(s);
       inst.state = s;
       this.prune(inst);

@@ -10,7 +10,8 @@ model that the runtime did not enforce (L0-F3), two were known limits that L0 na
 was a report that differed from the model's (L0-F6), and one was a range check that the runtime made on its own values
 where the model makes it on the translated ones (L0-F7). The owner approved fixing all seven in the runtime, so that it
 follows the model; they are fixed (section 7 says how), and the conditions C1 to C5 that named them are gone, but for
-one residue of C4 on ports whose faults the runtime cannot see (section 5.2, C4f). The first version of this
+one residue of C4 on ports whose faults the runtime cannot see (section 5.2, C4f), and one open condition on the
+races of the lazy receipt (C4r). The first version of this
 document, before the fixes, is commit 79cb4ce; the reviewed one, which added L0-F7 and C5, is that of pull request #64.
 
 The proof is written by inspection and induction, in the style of po17-lemmas.md, and cites functions by name. It is
@@ -24,7 +25,8 @@ about everything around it.
 ## 0. The results in brief
 
 - **The statement** (Theorem L0, section 5). For every execution of the 0.1 runtime on one entity, in an environment
-  that satisfies E1 to E5 (and, on a port with a `loss` or `dup` budget or a reordered queue to the component, C4f),
+  that satisfies E1 to E5 (and, on a port with a `loss` or `dup` budget or a reordered queue to the component, C4f;
+  and C4r, open),
   there is a run of the model `M(P)` such that, after every
   transition of the runtime, the abstraction `α` of the runtime's instance (section 4) is the component part of the
   run's last state, every step the runtime commits is a `deliver`, `timer` or `timeout` of the run (after an
@@ -49,8 +51,9 @@ about everything around it.
   of the pure externals, key exchange, timers and timeouts with their generations, the clock, the counters (held
   relative to the instance's first reading, as the model's, since the fix of L0-F7), the monitors, the refusals, and
   the queues from the component, also over HTTP, on every port whose faults the runtime sees (C4f names the others).
-- **The bounded check** (G7, section 8): the reference explorer's runs on every example and every conformance case
-  (48 programs, 29,372 runs), played on the model and on the runtime side by side, `α` compared strictly 78,968 times:
+- **The bounded check** (G7, section 8): the reference explorer's runs on every example, every conformance case and
+  one pair written for it (49 programs, 29,401 runs), played on the model and on the runtime side by side, `α`
+  compared strictly 79,039 times:
   no difference, with the checker's step function and with `viz run`'s; every external call of the runtime matched
   the model's by external and arguments (2,752 calls); and again with every acknowledgement arriving after the
   runtime's next step (`--late-settle`, where the runtime must infer the receipts itself). A third mode checks the fix
@@ -124,7 +127,7 @@ returns (or throws), by induction over the entries of section 2.3.
   which creates a conversation with `ev: p.contract.initial` and `last: null`. Step: only the environment's rules
   (`env_send`, `env_receive`, `lose`, `dup`, `resend`, `redeliver`), `take` with an index above 0 and `lazyReceipt`
   write them; the runtime takes none of those actions and never gives an index. `tidy` sets an `ev` to the initial
-  state only when it is final. The peer's protocol state is kept outside `state`, in `peer` (I6), as sets.
+  state only when it is final. The peer's protocol state is kept outside `state`, in `peer` (I6), as configurations of the explanations.
 - **I3 (in flight is the queue).** For every queue from the component, `inflight.get(qkey)` lists one id per message
   of the queue in `state`, in the same order. Base: both empty. Step: `apply`'s `emit` appends one id per message the
   step appended to the end of the queue (the `!` events give the sends in order, `sendPlain` and `sendConv` push at
@@ -140,21 +143,39 @@ returns (or throws), by induction over the entries of section 2.3.
   `Semantics.step` after every `ok` step and by `settleIn`) keeps exactly those with `o = 1` or `ci` or `co`
   non-empty, and `ci` is empty (I1).
 - **I6 (the peer's side, L0-F1).** For each queue from the component (`qkey`), `peer` holds a `PeerSide` while its
-  conversation lives (`prune` drops it with the conversation; none stands for the initial state closed as below):
-  `c`, every protocol state the peer may be in now; `q`, for each message `M` the peer may send, every state it may
-  be in now had it sent `M` at a point since it sent the last message the runtime took on the queue: the state after
-  `M` from a state it was in at that point, moved by the settlements that came after that point, in their order (one
-  that came before it is not taken again). "May": in some explanation of what the
-  runtime saw, a run of the model's environment that, with the runtime's committed steps, gives the runtime's
-  observations (its deliveries, in order, and its settlements, taken or lost), the network's unseen faults counted
-  without their budget: on a port with a `loss` budget the peer may have sent a message the network lost, with a
-  `dup` budget it may have taken a network copy of a message the component sent (`unseen` closes each set under
-  both). Every explanation's state is in the sets: a settlement taken moves `c` by the peer's receive (`peerTakes`,
-  as `env_receive`: a message outside its protocol is ignored; a final state of a conversation goes back to the
-  initial one, as `tidy`), keeps a replay's copy's explanation that ignored it, moves each set of `q` the same way,
-  and adds to `q` the sends from the new `c` (`withSends`); a lost one changes nothing; a delivery the step takes
-  moves them as `lazyReceipt` says (section 3). Base: no entry (`c` the initial state closed as above, `q` its
-  sends). The sets are subsets of the contract's states, one per message of the contract: bounded.
+  conversation lives (`prune` drops it with the conversation; none stands for the start: an empty log and the one
+  configuration of the contract's initial state). An *explanation* is a run of the peer and the network that, with
+  the runtime's committed steps, gives the runtime's observations (its deliveries, in order, and its settlements,
+  taken or lost), the network's unseen faults counted without their budget: on a port with a `loss` budget the peer
+  may have sent a message the network lost, and the network may have lost a message the component sent; on a queue to
+  the component that may be reordered (`order none`, a `reorder` budget) a message may arrive after messages sent
+  after it; with a `dup` budget the peer may have taken a network copy of a message the component sent. The peer's
+  side of an explanation is a word of sends and takes: the messages the runtime took fix its sends that arrived, in
+  order (but not the sends still on their way), and the settlements say which takes happened, but not when relative
+  to those sends. `PeerSide` holds `log`, the component's originals on the queue in queue order from the first one
+  some configuration has not passed, each with its id while in flight and `skip` (the network may have lost it), a
+  message settled lost left out; and `cfg`, a set of configurations `(e, p, f, u)`. I6: *every explanation has a point
+  after its last send the runtime took on the queue (or its start) at which it reaches a configuration of `cfg`*: the
+  peer is in `e`, has passed (taken, or with `skip` the network lost) exactly the messages of `log` in `p` (and those
+  the log dropped, except into `f`), and every action of the explanation after that point, so far, is the passing of
+  a message of `log` not in `p` (in queue order, on a queue kept in order; a message settled taken is passed by
+  taking it; a take is the peer's receive, `peerTakes`, as `env_receive`: a message outside its protocol is ignored,
+  and a final state of a conversation goes back to the initial one, as `tidy`), a send the runtime has not taken, an unseen move, or the take of a message of `f`; `u` holds, on a queue
+  to the component that may be reordered, the messages it may have sent before that point that the runtime has not
+  taken. Every explanation's state now is so reached from a configuration (`peerClosure` computes them, with the
+  sends not taken). The steps: the component's send of an original appends it to `log` (`emit`, `peerSent`); a
+  settlement taken clears its id (and, on a queue kept in order, the earlier originals', with `skip` under a `loss`
+  budget: section 3 (b)) and moves no configuration, since the take may come after sends not yet arrived; a
+  settlement lost removes it from `log` and from each `p`; a replay's copy is no message of the log (E4: the peer
+  ignores it, or takes it as a network copy, an unseen move with a `dup` budget); a delivery the step takes replaces
+  `cfg` as `lazyReceipt` says (section 3). Each keeps I6: a point reached before the settlement is still one, and the
+  configurations after a delivery are the points right after it of every explanation. `peerNorm` drops a message
+  every configuration passed (no explanation's point is before it), and keeps the set finite: `log` holds the
+  originals in flight (at most the queue's bound) and at most `PEER_KEEP` = 64 settled messages (on a queue that may be
+  reordered, at most 8 messages in all); beyond, it drops the oldest, and each configuration that had not passed it
+  gets its message in `f`, which may then be taken at any later point: an over-approximation (it adds explanations,
+  never removes one). The configurations are then tuples of a state, a subset of `log`, and two sets of the contract's
+  messages: finitely many.
 
 ### 2.3 The runtime's transitions
 
@@ -194,7 +215,9 @@ proved with a run `ρ` of the model built along the runtime's execution by two r
 
 - **Late send.** A message a peer sends enters `ρ` when the runtime takes it in a committed step: T12 for a delivery
   is `ρ`'s `env_send` of the message followed at once by its `deliver`. Until then it is the network's, and not in
-  the model. A message the runtime never commits a step for (T1 to T4, T6, T9 to T11) never enters `ρ`.
+  the model. A message the runtime never commits a step for (T1 to T4, T6, T9 to T11) never enters `ρ`. One
+  exception, the races of the lazy receipt below: a send that the explanation `ρ` follows puts before a take the
+  runtime settled earlier enters `ρ` right before that take (C4r).
 - **Lazy receipt.** A message the component sent leaves `ρ`'s queue by `env_receive` (or `lose`) at the latest when
   the transport settles it (T13), and earlier in two cases. (a) The runtime takes a message that the peer could send
   only after taking it: then `ρ` takes `env_receive` of the first messages of that queue, as few as make the peer's
@@ -215,29 +238,40 @@ runtime takes it; `G` was where the runtime and the model could part (L0-F1).
 **The lazy receipt in the runtime (the fix of L0-F1).** The runtime now takes the lazy receipts itself, so `G` is
 always empty: before a step that will take a peer's message `M` (`lazyReceipt`, called by `apply` once the clock has
 passed: the message is not a copy that rule 3 discards or a record replays, not late, not outside a window, and the
-protocol gate lets it in), it reads the queue's `PeerSide` (I6) and the queue's originals in flight `u1 … un` (a
-replay's copies are not the model's):
+protocol gate lets it in), it reads the queue's `PeerSide` (I6):
 
-1. if `q` holds a state for `M` (the peer may have sent it before it took what settled since its last message, a
-   race the model has), or `M` may be a copy the runtime cannot tell (a `provides` port without `dedup` with a `dup`
-   budget, or on a `dedup` port a copy whose record is gone), `M` implies no receipt: `j = 0`, and the peer's states
-   after it are those of `q` for `M` (a peer that sent `M` at a point took what settled after that point, in order,
-   and not what settled before it, which it had taken already), and with the copy's explanation the states of `c` as
-   they are;
-2. otherwise `j` is the least number such that, from a state of `c`, taking `u1 … uj` (each followed by the unseen
-   moves) lets the peer send `M`; a broker's redelivery of the unacknowledged message also comes once the peer took
-   all of `u1 … un` (the model's `redeliver` needs an empty queue) and moves the peer as a send if it can; if no `j`
-   does, the peer broke its contract (E1) and nothing is implied;
-3. `u1 … uj` are taken off the step's copy of the queue (`apply` drops their ids once the step commits), the
-   client's message becomes `last` on a `provides` port, and the queue's `PeerSide` becomes `c` (the states after `M`,
-   closed under the unseen moves) and `q` the sends from `c` (on a queue to the component that the network may
-   reorder, `q` keeps its old states too).
+1. the configurations every explanation may reach before it sends `M` (`peerClosure`): from a configuration of `cfg`,
+   passing the messages of `log` it has not passed (in queue order on a queue kept in order: taking each, or with
+   `skip` letting the network lose it; a message settled taken is passed by taking it, at whatever point among the
+   peer's sends), and the unseen moves of I6;
+2. the configurations after `M`: each of those from whose state the peer can send `M`, moved by the send; a broker's
+   redelivery of the unacknowledged message also comes from one that passed all of `log` (the model's `redeliver`
+   needs an empty queue), moved as a send if it can; on a queue to the component that may be reordered, one that
+   holds `M` in `u` (sent before) is also kept; if `M` may be a copy the runtime cannot tell (a `provides` port
+   without `dedup` with a `dup` budget, or on a `dedup` port a copy whose record is gone), the configurations of `cfg`
+   as they are (the peer sent nothing new). If there is none, the peer broke its contract (E1) and nothing is implied;
+3. the messages in flight that every configuration after `M` passed are taken off the step's copy of the queue
+   (`apply` drops their ids once the step commits): on a queue kept in order, the first `j` originals in flight, `j`
+   the least number of them an explanation passes before `M`; the client's message becomes `last` on a `provides`
+   port, and `cfg` becomes the configurations after `M` (`peerNorm` drops the messages all of them passed).
 
-`j` is the least over every explanation, so every explanation takes at least `u1 … uj` before `M`: the runtime settles
-nothing the peer may not have taken. `ρ` is one of the explanations that takes exactly `u1 … uj`: with E1 and E3 the
-peer's real run is an explanation, and on a port without `loss` and `dup` budgets and with an ordered queue to the
-component the explanations differ only by races, each a run of the model; C4f (section 5.2) is the rest. The
-transport's later settlement of `u1 … uj` finds nothing in flight and changes nothing (T13). Over HTTP this is what a
+Every explanation reaches, before `M`, a configuration of step 1 (I6, and its actions since are of those kinds), so
+the points right after `M` of all explanations are among those of step 2: I6 holds after the step. A message in flight
+is taken off only if every configuration after `M` passed it, so every explanation passed it before `M`: the runtime
+settles nothing the peer may not have taken (or the network lost). The review of the previous version found where this
+needs the log: a peer that sent `M` and `N` before it took `A`, `A` settled before `M` arrived; a side that applies the
+settlement to the states it has at once loses the state the peer reaches by taking `A` after `N`, and a later message
+that only that state sends without a receipt then implied one (test/brokers.ts, and the pair `inline/peer-race` of
+section 8).
+
+`ρ` follows one of the explanations that pass exactly the messages taken off: with E1 and E3 the peer's real run is an
+explanation, and on a port without `loss` and `dup` budgets and with an ordered queue to the component the
+explanations differ only by the order of the peer's sends and takes, each a run of the model; C4f (section 5.2) is the
+rest. Where the explanation `ρ` follows has the peer take a message after a send that the runtime took after that
+message settled (the peer sent `M`, then took `A`, and `A`'s settlement came first), `ρ` cannot take that send late:
+its `env_receive` of `A` is at the settlement (T13), so `ρ` takes the `env_send` of `M` earlier, right before it,
+and `M` waits in `ρ`'s queue to the component until its `deliver`. That needs C4r (section 5.2). The transport's
+later settlement of a message taken off finds nothing in flight and changes nothing (T13). Over HTTP this is what a
 broker that POSTs a redelivery before it answers the POST of the Nack needs: the redelivery implies the Nack, and is
 taken as the model takes it.
 
@@ -262,8 +296,8 @@ For a configuration `K` (the instance `I` of `x`, the set `G`, the run `ρ` so f
     same results, and may hold more);
   - with date clocks, a timer waiting for a date is written the model's way (`tm[k] = null`, `dk.ta[k] = {c, d}`)
     where the runtime arms it at the first instant of its unit (`epoch`, `handle`);
-- **the environment part**: `ci` empty; `last` that of `I.state` (I2); `ev`, `fb` as `ρ` left them (`ev` one state of
-  each queue's `PeerSide`, I6).
+- **the environment part**: `ci` empty (but for C4r's early sends); `last` that of `I.state` (I2); `ev`, `fb` as `ρ`
+  left them (`ev` the state of the explanation `ρ` follows, which I6's configurations reach).
 
 Before the instance exists, `α(K)` is `Semantics.initial` (the runtime's `instance` creates exactly that, with the
 instance key and the clock: lemma R).
@@ -360,7 +394,8 @@ The first version of L0 had four conditions, and its review added a fifth; the f
   (lemma R, η). The step function's exactness checks are then made on the model's values by construction; a reading,
   or a value on the wire, that is beyond the exact integers once translated is a step the runtime refuses (T9).
 
-One residue of C4 is left, on the ports whose network the runtime cannot see entirely:
+One residue of C4 is left, on the ports whose network the runtime cannot see entirely, and one condition on the
+races of the lazy receipt, open:
 
 - **C4f (unseen faults).** On a port with a `loss` or `dup` budget, or whose queue to the component may be reordered
   (`order none`, a `reorder` budget), the explanations of I6 count the network's unseen faults (a lost message of the
@@ -370,11 +405,23 @@ One residue of C4 is left, on the ports whose network the runtime cannot see ent
   settles fewer messages than the peer took, as before the fix, and a step that overflows the queue is refused as
   `queue_full` where the model takes it. In-process, the host meets C4f by settling a message as soon as the peer
   takes it; G7's runs meet it, also with every settlement late (section 8).
+- **C4r (races).** Where the explanation `ρ` follows has the peer take a message the runtime settled before a send of
+  the peer arrived, and make that send before the take (section 3), `ρ` takes the send's `env_send` at the
+  settlement, earlier than the late send, and the message waits in `ρ`'s queue to the component until its `deliver`.
+  C4r: at each such early `env_send` the queue to the component has room (`used < queue`: the peer has at most `queue`
+  messages on their way to the component, a bound E1 does not state), and the rules that read the queues to the
+  component (`tidy`'s entry rule, the `dedup` records' rule, `forget`'s presence test, `freshValue`) read the same in
+  `α` with the waiting messages as without them, as I1 gives in the other runs. **Open:** this is not proved here. It
+  is not new with the log of I6: the previous version's race case (a message sent before the peer took what settled
+  since its last message, which implied no receipt) needed the same early `env_send`; the log makes the runtime infer
+  fewer receipts, never more. The alternative, a runtime that infers the receipts of an explanation without early
+  sends (late sends only), would settle messages the peer may not have taken (section 7, L0-F1, review). G7's runs
+  are the model's, in which the sends are early by construction, and agree (section 8).
 
 ### 5.3 Theorem L0
 
 *Let `P` be a program, `g = viz gen(P)`, and `E` an execution of `new Runtime(g, opts)` on entity `x` in an
-environment that satisfies E1 to E5, and C4f on the ports it names. Then there is a run `ρ` of `M(P)` such that, up
+environment that satisfies E1 to E5, C4f on the ports it names, and C4r. Then there is a run `ρ` of `M(P)` such that, up
 to the first breach of a monitored assumption reported on `x` (A1 to A3 of PO11, the clock going back) and up to the first
 violation reported on `x`, after every transition of `E`:*
 
@@ -504,9 +551,10 @@ is `α`'s initial state under π and τ. Assume the theorem after a prefix, with
   fields their offsets (`lines`); the step function computes the same instants and values from them
   (`ConcreteClock.window`, `deliver`). `apply` then runs `passTime` (`now`, `dk`) and `Semantics.step(s, deliver)`.
   - **The message is an original** (`d` absent). `ρ` takes the lazy receipts `lazyReceipt` settled (section 3: the
-    peer took them in every explanation; they are the first originals of the queue from the component, by I3 and
-    E2), `env_send` (enabled: the peer's state, in the explanation `ρ` follows, allows it, by E1 and I6; the queue to
-    the component is empty, so `used(ci) < queue`; a new conversation has fewer than `max + 1` entries, or T4' would
+    peer took them in every explanation; on a queue kept in order they are the first originals of the queue from the
+    component, by I3 and E2), `env_send` (enabled: the peer's state, in the explanation `ρ` follows, allows it, by E1
+    and I6; the queue to the component is empty, so `used(ci) < queue`, unless C4r's early sends wait there, and then
+    by C4r; or `env_send` was taken early, C4r; a new conversation has fewer than `max + 1` entries, or T4' would
     have deferred it; the budgets are not read but in C4f's unseen faults), then `deliver`. By lemma P with `s1 = s`
     and `s2` the state of `ρ` after `env_send`, whose component part is `α`'s by the induction hypothesis and whose
     queue holds the same message (the model's message has the model's id, σ), the results agree (with R for `new` and
@@ -547,11 +595,11 @@ is `α`'s initial state under π and τ. Assume the theorem after a prefix, with
 - **T13, `settle`.** `settleIn` removes the message at index `k` of its queue (I3: the index of the id in `inflight`)
   and runs `tidy` and `prune`. A message `lazyReceipt` settled already is not in flight: the settlement finds nothing
   and changes nothing (`ρ` took its `env_receive` before the message that implied it). Otherwise `ρ` takes
-  `env_receive` (`settle(…, "taken")`, the default) or `lose` (`settle(…, "lost")`) of index `k`, and I6 moves with it:
-  index 0 unless an earlier message of the queue is still unsettled. On a queue the network keeps in order (no
+  `env_receive` (`settle(…, "taken")`, the default) or `lose` (`settle(…, "lost")`) of index `k`, and I6's log records it
+  (I6: a message taken loses its id, one lost leaves the log): index 0 unless an earlier message of the queue is still unsettled. On a queue the network keeps in order (no
   `order none`, no `reorder` budget) the peer took every earlier original before this one (E2), so `settleIn`
   settles them first, in order, as lazy receipts (`ρ` takes their `env_receive`, or with a `loss` budget their
-  `env_receive` or `lose`, and I6 keeps both explanations), and the message is then the head: index 0. Only with
+  `env_receive` or `lose`, and I6's log lets an explanation pass each either way, `skip`), and the message is then the head: index 0. Only with
   `order none` or a `reorder` budget is the index above 0. A replay's copy settling is no model action (`α` leaves copies out). `tidy` then forgets
   the conversation if it is closed and empty, as the model's `tidy` after `env_receive` does (lemma T).
 
@@ -630,10 +678,10 @@ not say which): section 3 (b), made operational. (b) Without a code change, C4 a
 which the HTTP adapter does not meet. Recommended: (a), in 0.2, also for the durable runtime, whose publisher
 (durable-proof.md 3.5) waits for a settlement commit and so makes the window longer.
 
-**Fixed** ((a), section 3). The runtime keeps, per queue from the component, the peer's possible protocol states
-(`PeerSide`, I6), moved by its settlements (`settle(…, "taken" | "lost")`) and by the messages it takes, and
-`lazyReceipt` settles, before the step of a message, the first messages in flight that every explanation says the
-peer took before it sent the message. The reproduction now gives `received [#k1?Job #k1!Nack]` for the redelivery,
+**Fixed** ((a), section 3). The runtime keeps, per queue from the component, the peer's side (`PeerSide`, I6: the
+log of what the component sent and configurations of every explanation), updated by its settlements (`settle(…,
+"taken" | "lost")`) and by the messages it takes, and `lazyReceipt` settles, before the step of a message, the
+messages in flight that every explanation says the peer took before it sent the message. The reproduction now gives `received [#k1?Job #k1!Nack]` for the redelivery,
 with one Nack in flight, as the model; over HTTP the broker's redelivery POSTed before it answers the Nack gets `200
 received`, and both Nacks reach it. G7's `--late-settle` mode runs every trace with each settlement after the
 runtime's next step: with the fix, no difference; without it, 22 of the 48 programs differ (`queue_full`). The review
@@ -641,6 +689,16 @@ added a second reproduction: a transport that processes B's settlement before A'
 peer took A, then B). `settleIn` now settles the earlier originals of the queue first, so the next `Go` is
 `received [?Go !A !B]`, as the model's. C4 is gone; C4f is its residue on the ports whose faults the runtime cannot
 see.
+
+A later review (on pull request #67) found the peer's side incomplete: it kept the states the peer may be in now and,
+per message, the states had the peer sent it since its last message the runtime took, and it applied each settlement
+to those sets at once. A peer that sent `M` and `N` and then took `A`, with `A`'s settlement processed before `M`
+arrived, reaches a state those sets lose (`A` applied after `M` only, never after `N`); a later message that only
+that state sends without taking a message in flight then made the runtime settle the message in flight, which the
+peer had not taken. The side is now the log and configurations of I6: a settlement moves no state, and the takes are
+placed among the peer's sends when those arrive (section 3). test/brokers.ts replays the review's sequence (`P` is
+received and `B` stays in flight; the previous version settled `B`), and G7 has the contract as the pair
+`inline/peer-race` (the previous version: 4 of its 29 runs differ, `B` gone from the runtime's queue).
 
 ### L0-F2. The HTTP adapter does not keep the order of a queue
 
@@ -842,8 +900,10 @@ with η undone: plus the model's counters at the instance's first step (the expl
 closed conversation the model forgets and the runtime keeps); with an argument added to the model's calls as the test
 records them, it fails on test/conformance/cases/externals.
 
-**Results with the fixes of section 7**: the same 48 programs, 29,372 runs, 78,968 comparisons, 2,752 external calls
-matched by external and arguments, no difference, with either step function. `--late-settle` plays every run with the
+**Results with the fixes of section 7**: the same 48 programs and the pair `inline/peer-race` (test/durable-l0.ts
+`INLINE`: the contract of the review of L0-F1 on pull request #67, whose peer may send before it takes what the
+component sent; the previous peer's side gave 4 differences in its 29 runs), 29,401 runs, 79,039 comparisons, 2,752
+external calls matched by external and arguments, no difference, with either step function. `--late-settle` plays every run with the
 runtime's `settle` of each message the peer takes held back until after the runtime's next delivery, firing or tick
 (the runtime must infer the receipts, section 3; `α` is compared once nothing is held back): no difference. Not
 vacuous: with `lazyReceipt` settling nothing, 22 of the 48 programs differ in that mode (`queue_full` where the model
@@ -897,7 +957,10 @@ These are the places of durable-proof.md that L0's proof changes; the document i
 3. Check that with late sends the model's `env_send` before each committed delivery is enabled: E1 for the protocol,
    I1 for the queue bound, T4' for a new conversation.
 3'. Check `lazyReceipt` against section 3: that every receipt it settles is implied by every explanation (in
-   particular the `q` and copy cases that give `j = 0`), and I6 against `settleIn`, `peerTakes`, `unseen` and `withSends`.
+   particular the copy, redelivery and reordered cases of step 2), and I6 against `emit` (`peerSent`), `settleIn`,
+   `peerClosure`, `peerNorm` and `prune`: that each keeps a point of every explanation in `cfg`, and that `peerNorm`'s
+   bound only adds explanations (`f`). Check C4r, open: whether the early `env_send` of section 3's races is enabled
+   in `ρ` and leaves `α` as I1 does.
 4. Check lemma R's claim that opaque values are read only by `===` and "absent from the state", including the memos,
    the `for each` monitors and the collections' order.
 5. Check lemma D's claim that with empty queues to the component the model keeps at most the records of each

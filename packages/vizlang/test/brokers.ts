@@ -373,6 +373,39 @@ service S { provides cli: Cli  requires be: Back }
   line(m1.outcome === "received" && m2.outcome === "received" && rt.snapshot("e").variables.n === 2 && flight.length === 1 && flight[0] === out[2]?.id,
     `M1 after A1's settlement, then M2 before A2's: ${m1.outcome}, ${m2.outcome} ${m2.violation?.kind ?? ""}; n = ${rt.snapshot("e").variables.n}; only A3 in flight`);
 }
+{
+  // a settlement that came before messages the peer sent earlier: the peer sent M, then N, then took A (state L), and
+  // A's settlement reaches the runtime before M does. The runtime's own side went I !A IA ?M JA ?N L2 and sent B. P,
+  // which L sends without taking anything and L2 only after taking B, is received, and B stays in flight: the peer
+  // need not have taken it
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "viz-lazy-race-"));
+  const s = `
+contract Cli { message Go  protocol { initial I  I ? Go -> I } }
+contract Back {
+  message A  message B  message M  message N  message P
+  queue 2
+  protocol {
+    initial I
+    I ! M -> J  J ! N -> K  K ? A -> L  L ! P -> Z
+    I ? A -> IA  IA ! M -> JA  JA ! N -> L2  L2 ? B -> L2B  L2B ! P -> Z
+  }
+}
+service S { provides cli: Cli  requires be: Back }
+`;
+  const c = "component C for S { on cli?Go { send be!A }  on be?M { }  on be?N { send be!B }  on be?P { } }";
+  const g = await loadGenerated(load(s, c), dir, "lazyrace");
+  const out: { port: string; id: string }[] = [];
+  const rt = new Runtime(g, { output: (o) => { out.push(o); } });
+  rt.receive("e", "cli", "Go", [], { id: "g" });
+  rt.settle("e", "be", out[0].id);
+  const got = ["M", "N", "P"].map((m) => rt.receive("e", "be", m, [], { id: m.toLowerCase() }));
+  const flight = rt.snapshot("e").in_flight.be;
+  line(got.every((d) => d.outcome === "received") && flight.length === 1 && flight[0] === out[1]?.id,
+    `M, N, P after A's settlement: ${got.map((d) => `${d.outcome}${d.violation ? " " + d.violation.kind : ""}`).join(", ")}; in flight ${flight.length === 1 && flight[0] === out[1]?.id ? "B, not settled by P" : JSON.stringify(flight)}`);
+  // the runtime knows only when B settles: then it is not in flight any more
+  rt.settle("e", "be", out[1].id);
+  line(rt.snapshot("e").in_flight.be.length === 0, "B's settlement takes it off the queue");
+}
 
 {
   // a queue kept in order: the peer took A before B, so the settlement of B, reported first, settles A too

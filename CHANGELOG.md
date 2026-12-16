@@ -261,7 +261,10 @@ breaking changes.
     the step of a peer's message, the messages in flight that the message implies the peer took (a lazy receipt); a
     later `settle` of them changes nothing. Over HTTP the broker's redelivery gets the model's 200. On a queue kept
     in order, a message settled as taken settles the earlier ones of its queue first (a transport that processed B's
-    settlement before A's left A counting toward `queue`).
+    settlement before A's left A counting toward `queue`). The peer's side is a log of what the component sent and the
+    points every explanation may have reached, not sets of states moved at each settlement: a peer that sent M and N
+    and then took A, whose settlement arrived before M, made the runtime settle a later message in flight that the
+    peer had not taken (found in review).
   - L0-F2: the HTTP adapter POSTed every message at once and retried each on its own, so two messages of one queue
     could reach the peer out of order. It now sends one queue (entity, port, conversation) one message at a
     time, in order, across retries; after `close` it still starts no request and arms no timer.
