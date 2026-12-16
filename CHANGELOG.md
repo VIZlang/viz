@@ -38,6 +38,17 @@ breaking changes.
   comparisons, no difference. Its `--findings` mode reproduces the six places, L0-F1 to L0-F6, where the runtime does
   not do what the model does (among them a `queue_full` refusal while a settlement is pending, and the HTTP adapter's
   sends of one queue out of order); their fixes are a separate change.
+- **P5: any number of faulty commits between two checks (item 1 of 0.2, OP-5, milestone M3), the change D1 to the
+  deletion rule, and its bounded check `test:durable-p5`.** docs/design/durable-p5.md shows that P5 is false for the
+  design as first written (two faulty commits and two crashes of one executor leave a store the restart's check
+  passes while a message sent from a lost commit is out), and proves it, for any number of faulty commits, crashes
+  and executors, with D1: a commit never deletes the commit record of the state record it read. It also proves P4
+  for any number of faults with one executor, and narrows OP-6 (an effect a breach can miss is never an orphan). The
+  owner approved D1, and docs/design/durable-proof.md now rests on it (OP-5 closed; item 1 stays blocked by OP-6 and
+  by the fixes of L0's findings). A new test, `packages/vizlang/test/durable-p5.ts` (`npm run test:durable-p5
+  --workspace vizlang`, not part of `npm test`, about four minutes; `--full` about 25), explores every interleaving of
+  a small-scope model of the store, the commits, the check and the crashes with a faulty store: it finds the
+  counterexample without D1 (21 actions) and none with it, up to every commit faulty.
 - **The proof that `viz gen` always writes a module its validator accepts (PO17, milestone M6, V16; a draft for
   review).** docs/design/po17-o7.md proves, case by case over the generator, that every well-typed program's module is
   an image under the rules R1 to R68 with their side conditions met. The generator's bounds agree with the
