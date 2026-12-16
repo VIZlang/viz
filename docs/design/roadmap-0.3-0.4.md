@@ -323,7 +323,7 @@ across the components that use them (N8), given the named disk assumptions and t
 | M4, cache | `evict`, the cache component (C1 to C5), a guide on the Redis uses that become instance state | C1 to C5 proved; the cache-aside race found by the checker without a version, excluded with one |
 | M5, performance | batching (N3), the binary transport (N6), the storage engine's full crash-refinement proof (N4) | LazyFS and crash-point runs at 0 acknowledged-then-lost; benchmark targets reported |
 | M6, wire compatibility | the Kafka, AMQP and RESP adapters on their declared subsets (N9) | each protocol's own client test suites pass on the subset; refusals checked outside it |
-| N8, composition | starts at M0, in parallel; required for the release | an end-to-end property proved, such as "every confirmed job is processed with effect exactly once" for the queue-worker example and its producer |
+| N8, composition | starts at M0, in parallel; required for the release | an end-to-end property proved for the queue-worker example and its producer: S1 to S3 and L of docs/design/n8-composition.md, section 7.2 (every confirmed job applied or parked exactly once, never both, never dead-lettered), in place of "every confirmed job is processed with effect exactly once", which is false when the job's external can fail forever (owner decision Q2 of that document) |
 
 0.4 is released only when N8 closes (owner: end-to-end properties ship in 0.4). If it does not close in time, the
 release waits. It does not ship with N8 as an assumption.

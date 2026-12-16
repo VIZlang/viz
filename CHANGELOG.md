@@ -10,6 +10,23 @@ breaking changes.
 
 ### Added
 
+- **The research document for 0.4's composition (N8), its decisions taken.** docs/design/n8-composition.md states what
+  an end-to-end property is, on the product of components joined by links with their declared faults, and why the
+  per-instance cutoff does not cover it. It proposes a minimal `system` declaration (instances, links, link faults,
+  properties that name events of several components) and states five results with their status: the projection of a
+  system's runs onto each component's own check (Theorem 1; closes under side conditions, with one lemma on copies
+  left to write and one discrepancy found in rule 2 for copies of replies); the per-message-key cutoff for
+  key-preserving pipelines of `per` components, one key for a per-key property and r keys for r distinct keys (Theorem
+  2; closes); key views for services that couple keys, such as a queue with a capacity (Theorem 3; a sketch that
+  closes for safety and for `respond` with the global quiet test); a circular assume-guarantee rule for safety, with
+  assumptions on linked ports only (Theorem 4; closes); and liveness when every linked provider answers in the handler
+  that takes the request (Theorem 5; a sketch, a provider that waits for another input left open). The worked target
+  is the queue-worker example with a producer, the queue as a component and a deduplicating ledger: "every confirmed
+  job is processed with effect exactly once" is false as stated when the job's external can fail forever, so the owner
+  accepted in its place "applied or parked exactly once, never both, never dead-lettered", on runs that reach a quiet
+  state after the confirmation (S1 to S3 and L, now the roadmap's N8 gate); the document sketches its proof by
+  Theorems 2 and 3 and lists what the language lacks to state it. Gates, milestones and risks follow, and the
+  owner's twelve decisions, each accepted as recommended. Nothing is implemented and no verdict changes.
 - **The design of 0.3's milestone M0, solver foundations (its decisions taken).** docs/design/0.3-m0-solver.md
   designs what the roadmap's M0 contains, with no VIZ semantics: a CDCL solver in TypeScript with assumptions,
   failed-assumption cores and clauses added between calls, which writes LRAT proofs directly; the AIG with structural
