@@ -1255,7 +1255,7 @@ M2 and M3 are independent. M4 needs both. M5 needs M3 only (the reference model)
 - **OP-5, several faults between two checks: closed** (docs/design/durable-p5.md). As first written, the deletion rule
   let two faulty commits cancel each other's witnesses (a counterexample with one executor and two crashes). With D1
   (3.4), P5 is proved for any number of faulty commits, crashes and executors, and P4 for any number of faults with
-  one executor; a bounded check (`npm run test:durable-p5`) finds the counterexample without D1 and none with it. The
+  one executor; a bounded check (`npm run test:durable-p5 --workspace vizlang`) finds the counterexample without D1 and none with it. The
   owner approved D1 (2026-12-16).
 - **OP-6, naming the effects when two executors act on one record at once** (P4, section 5.5). P4 is proved with one
   executor, and with a second one as long as each effect's record is acted on by its own executor only (the

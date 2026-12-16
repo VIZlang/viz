@@ -4,7 +4,7 @@ Open problem OP-5 of docs/design/durable-proof.md (section 10.1; P5 in section 5
 proved, with no fallback (Q20). This document states the fault model and P5 exactly, shows that P5 is **false for the
 design as written**, gives the smallest change that makes it true (D1, one clause of the deletion rule), proves P5 for
 the changed design for any number of faulty commits and any number of executors, proves P4 again under any number of
-faults, and reports the bounded check, `packages/vizlang/test/durable-p5.ts` (`npm run test:durable-p5`, not part of
+faults, and reports the bounded check, `packages/vizlang/test/durable-p5.ts` (`npm run test:durable-p5 --workspace vizlang`, not part of
 `npm test`). Section and lemma numbers without a document name are durable-proof.md's. **Status: D1 approved by the
 owner (2026-12-16); durable-proof.md rests on it (section 8 gives the text put into it), and OP-5 is closed.**
 
@@ -302,7 +302,7 @@ SA2 (monitored, broken at will), K3 and K5 (they monitor record integrity beyond
 
 ## 6. The bounded check
 
-`packages/vizlang/test/durable-p5.ts` (`npm run test:durable-p5`; not part of `npm test`) is an executable model of
+`packages/vizlang/test/durable-p5.ts` (`npm run test:durable-p5 --workspace vizlang`; not part of `npm test`) is an executable model of
 sections 2 and 3 of durable-proof.md for one instance: the store (register and records), the deletion rule (as designed
 or with D1), the manifest's statuses and marks (`acked(x)`, the restart's marks, settlement), the response index of
 horizon `R`, STEP, PUBLISH and the retry as state machines with a check before every action, after every commit
@@ -322,7 +322,7 @@ fingerprint would make the search skip one of them, with probability about `n²/
 every effect it misses meets the negation of (H) of P4' (another executor's pass saw its record released between the
 effect's check and the effect), and `N` otherwise.
 
-Results (`npm run test:durable-p5`, about four minutes on one core; the step kinds are an input step and a timer step
+Results (`npm run test:durable-p5 --workspace vizlang`, about four minutes on one core; the step kinds are an input step and a timer step
 that sends one message, so every run has acknowledgements, hand-offs and settlements; `--full` adds the second
 table):
 
@@ -449,7 +449,7 @@ G2".
 > - **OP-5, several faults between two checks: closed** (docs/design/durable-p5.md). As first written, the deletion rule
 >   let two faulty commits cancel each other's witnesses (a counterexample with one executor and two crashes). With D1
 >   (3.4), P5 is proved for any number of faulty commits, crashes and executors, and P4 for any number of faults with
->   one executor; a bounded check (`npm run test:durable-p5`) finds the counterexample without D1 and none with it.
+>   one executor; a bounded check (`npm run test:durable-p5 --workspace vizlang`) finds the counterexample without D1 and none with it.
 
 **Section 10.1, OP-6.** Append:
 
