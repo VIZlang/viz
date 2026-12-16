@@ -14,6 +14,18 @@ breaking changes.
   docs/design/durable-proof.md states the store interface, the runtime's algorithm with its crash points, the
   reduction theorem and the manifest chain's detection theorem, VIZ's own log-structured storage engine, how fault
   injection and trace checking attach to it, the open problems it found, and the decisions left to the owner.
+- **L0: the proof that the thin runtime refines the model (item 1 of 0.2, OP-0, milestone M2; a draft for review),
+  its bounded check `test:durable-l0`, and seven findings.** docs/design/durable-l0.md proves that every execution of
+  the 0.1 runtime on one entity is a run of the checked model, in an environment that satisfies E1 to E5; its first
+  statement had the conditions C1 to C5, which the fixes of its findings remove but for one residue, C4f (see Changed
+  and Fixed below), and docs/design/durable-proof.md now rests on it (OP-0 closed). A new test,
+  `packages/vizlang/test/durable-l0.ts` (`npm run test:durable-l0 --workspace vizlang`, about 40 s; `npm test` runs it
+  reduced), plays the reference explorer's runs of every example and conformance case on the model and on the
+  runtime side by side and compares the abstraction strictly after every action, every external call matched with
+  the model's by name and arguments: 48 programs, 29,372 runs, 78,968 comparisons, no difference. Its `--findings`
+  mode runs the reproductions of the seven places, L0-F1 to L0-F7, where the runtime did not do what the model does
+  (among them a `queue_full` refusal while a settlement is pending, the HTTP adapter's sends of one queue out of
+  order, and a timeline's range checked in the runtime's origin), each now a check of its fix.
 - **The proof that `viz gen` always writes a module its validator accepts (PO17, milestone M6, V16; a draft for
   review).** docs/design/po17-o7.md proves, case by case over the generator, that every well-typed program's module is
   an image under the rules R1 to R68 with their side conditions met. The generator's bounds agree with the
@@ -108,7 +120,7 @@ breaking changes.
   conversations, not taken: retry it later), answered over HTTP as 503 with `Retry-After: 1`. `settle(entity, port,
   id, how)` takes `how`, `"taken"` (the default) or `"lost"`: a transport that reports a lost message as lost keeps
   the runtime's view of the peer exact. docs/design/durable-l0.md restates Theorem L0 without its conditions C1 to
-  C4, but a residue on ports with `loss` or `dup` budgets or a reordered queue (C4f), and `test/durable-l0.ts` is in
+  C5, but a residue on ports with `loss` or `dup` budgets or a reordered queue (C4f), and `test/durable-l0.ts` is in
   `npm test` (a reduced run, `--late-settle`, and `--findings`, which now fails if a finding is present again).
 - **Breaking, the language: a negated timeline offset and three port names are refused (PO17, findings F3 and F4 of
   docs/design/po17-o7.md).** The offset of a timeline value is written as it is: `now(H) + -3` and `now(H) - -n` are
@@ -227,7 +239,7 @@ breaking changes.
 
 ### Fixed
 
-- **The runtime follows the model where the proof of L0 found it does not (findings L0-F1 to L0-F6 of
+- **The runtime follows the model where the proof of L0 found it does not (findings L0-F1 to L0-F7 of
   docs/design/durable-l0.md).**
   - L0-F1: a message sent by the component counted toward `queue` until the transport's settlement was processed,
     so a peer that answered before its acknowledgement arrived (a broker that redelivers before the Nack's POST is
@@ -248,6 +260,14 @@ breaking changes.
     the model keeps. The runtime now keeps each queue's last taken message, and its memo every entry the model's has.
   - L0-F6: a rejection for a timeline value outside its window reported a receive event; it now has `events: []`,
     as every rejection.
+  - L0-F7: the runtime kept a timeline's counter and values as the counter gives them and checked each for range,
+    where the model, whose counter starts at 0, checks them less the instance's first reading: with the readings
+    -(2^53 - 1) and then 2^53 - 1, both exact, the runtime took a step the model cannot take. An instance now holds
+    its counters and timeline values less its first reading, as the model, and translates at the boundary (readings
+    and message values arrive absolute; the events and `snapshot` give absolute values), so the step function's
+    checks are the model's. A reading more than 2^53 - 1 from the first one, and a step that would store a timeline
+    value beyond 2^53 - 1 as an absolute number, are refused (the step throws; over HTTP a 500). The wire format and
+    `viz gen`'s output do not change.
 - The HTTP adapter kept the 500 of a refused step under its `Idempotency-Key`, so a retry with the same key got the
   500 again without delivery, although the step changed nothing and the message id was forgotten. Only the
   responses of steps the runtime took are kept now; the retry is delivered.

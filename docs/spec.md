@@ -1164,8 +1164,13 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   on a timeline without `back`, is an assumption breach, returned in `breach` (the step still runs on the new
   reading). A timeline value in a message is the counter's absolute whole number, checked against its window
   H[A..B] from the step's reading (outcome `rejected`, `reason: "window"`, outside it, with no event, as every
-  rejection). The generated code compares
-  timeline values as whole numbers, exactly.
+  rejection). Inside, an instance holds its counter and every timeline value less its first reading, as the
+  semantics starts each counter at 0, so that a value is checked to be exact where the semantics checks it; it
+  translates at the boundary: a reading and a value of a message arrive absolute, and the events and `snapshot`
+  give absolute values. A reading more than 2^53 - 1 away from the instance's first one, which no `move` of the
+  semantics reaches, and a step that would store a timeline value beyond 2^53 - 1 as an absolute number, are refused
+  (the step throws and changes nothing; over HTTP a 500). The generated code compares timeline values as whole
+  numbers, exactly.
 - **Pure externals** (0.1, F7). An instance keeps the result of each call to a pure external, as the memo of the
   semantics, and answers a later call with the same arguments from it, without calling the adapter. An entry leaves
   when its opaque or ordered argument is no longer in the instance's state, which holds, as the semantics' does,

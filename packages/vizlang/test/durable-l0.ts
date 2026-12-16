@@ -12,8 +12,10 @@
 //
 // The renamings of durable-l0.md (lemma R) are fixed to the identity here: the runtime's `new` gives the values the
 // model's gives, the instance key is the model's, the instants and counters start where the model's do, and the
-// `dedup` ids are matched by the delivery that numbered them. An external predicate answers both sides from one
-// script, a pure one alike for alike arguments (the condition C-pure of durable-l0.md).
+// `dedup` ids are matched by the delivery that numbered them; the runtime holds each counter and timeline value less
+// its first reading (η, the fix of L0-F7), which the comparison adds back. An external predicate answers both sides from one
+// script: each call of the runtime must be the model's call of the same step, in order, with the same external and
+// arguments; a pure one is answered alike for alike arguments (the condition C2 of durable-l0.md).
 //
 // With `--late-settle`, the transport settles each message the peer takes only after the runtime's next step: the
 // peer's answer arrives before the acknowledgement of what it took, and the runtime must infer the receipts the answer
@@ -61,31 +63,41 @@ interface Flying { m: string; a: Value[]; id: string; d?: 1; key?: Value; env?: 
 const msgOf = (m: Msg) => ({ m: m.m, a: m.a });
 
 /** Plays one trace; returns the first difference, or null; counts the comparisons made. */
-async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace, mk: (o: ConstructorParameters<typeof Runtime>[1]) => Runtime, entity: string, stats: { compared: number }): Promise<string | null> {
+async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace, mk: (o: ConstructorParameters<typeof Runtime>[1]) => Runtime, entity: string, stats: { compared: number; calls: number }): Promise<string | null> {
   const ports = sem.ports;
   const vt = new VirtualTime();
   const base = dateBase(pair.component.clocks);
   vt.now = base;
   const pure = new Set(pair.service.pure ?? []);
-  // one script of external results for both sides: the model's calls take them in order; the runtime gets, for an
-  // impure call, the result the model's same call got, and for a pure one the result first given for its arguments
+  // one script of external results for both sides: the model's calls take them in order; the runtime's impure calls
+  // must be the model's same calls, in the same order, with the same external and arguments, and get the model's
+  // results; a pure one gets the result first given for its arguments
   const known = new Map<string, boolean>();
-  let script: boolean[] = [], given: boolean[] = [];
+  let script: boolean[] = [], given: { name: string; args: string; result: boolean }[] = [];
+  // the first call of the runtime that is not the model's, in the step being played
+  let callDiff: string | null = null;
   const modelAnswer = (name: string, args: Value[]): boolean => {
     const k = JSON.stringify([name, args]);
     if (pure.has(name) && known.has(k)) return known.get(k)!;
     if (!script.length) throw new Error(`the model called '${name}' beyond the trace's results`);
     const v = script.shift()!;
-    if (pure.has(name)) known.set(k, v); else given.push(v);
+    if (pure.has(name)) known.set(k, v); else given.push({ name, args: strictText(args), result: v });
     return v;
   };
   const externals: Record<string, (...a: Value[]) => boolean> = {};
   for (const name of pair.service.externals.keys()) {
     externals[name] = (...a: Value[]) => {
       const k = JSON.stringify([name, a]);
-      if (pure.has(name)) { if (!known.has(k)) throw new Error(`the runtime called the pure '${name}' with arguments the model never answered`); return known.get(k)!; }
-      if (!given.length) throw new Error(`the runtime called '${name}' more often than the model`);
-      return given.shift()!;
+      if (pure.has(name)) {
+        if (!known.has(k)) { callDiff ??= `the runtime called the pure '${name}' with ${strictText(a)}, which the model never answered`; return false; }
+        stats.calls++;
+        return known.get(k)!;
+      }
+      const c = given.shift();
+      stats.calls++;
+      if (!c) { callDiff ??= `the runtime called '${name}' with ${strictText(a)}, more often than the model`; return false; }
+      if (c.name !== name || c.args !== strictText(a)) callDiff ??= `the runtime called '${name}' with ${strictText(a)} where the model called '${c.name}' with ${c.args}`;
+      return c.result;
     };
   }
   // the runtime's `new`: the values the model's `new` gave in the same step, in order (lemma R)
@@ -108,6 +120,10 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace, mk: (o
   let linesRead = true;
   const preBack = new Map<string, number>();
   const counter = new Map<string, number>();
+  // lemma R's η: the runtime holds each counter and timeline value less its first reading (its origin, L0-F7); the
+  // model's run here starts its counters at 0 and may move them before the instance's first step, so the model's
+  // values are the runtime's plus the counters' values at that step
+  let origin: number[] = sem.lines.map(() => 0);
   const take = () => {
     for (const o of sent.splice(0)) {
       const i = ports.findIndex((p) => p.name === o.port);
@@ -135,8 +151,10 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace, mk: (o
     const diff = (what: string, a: unknown, b: unknown) => (strictEqual(a, b) ? null : `${what}: runtime ${strictText(a)}, model ${strictText(b)}`);
     // the variables (an instant held in one, or in a map entry, is the runtime's clock: from the trace's start)
     const timeVars = new Set(pair.component.vars.filter((v) => v.type.k === "time").map((v) => v.name));
+    const lineVars = new Map(pair.component.vars.flatMap((v) => (v.type.k === "timeline" ? [[v.name, sem.lines.findIndex((l) => l.name === (v.type as { name: string }).name)] as const] : [])));
     const entryTimes = new Map(pair.component.vars.flatMap((v) => (v.type.k === "map" ? [[v.name, [...v.type.fields.filter((f) => f.type.k === "time").map((f) => f.name), ...(v.type.timers ?? [])]] as const] : [])));
     const vars = Object.fromEntries(Object.entries(r.v).map(([n, x]) => [n, timeVars.has(n) && typeof x === "number" ? shift(x)
+      : lineVars.has(n) && typeof x === "number" ? x + origin[lineVars.get(n)!]
       : entryTimes.has(n) ? (x as unknown as [Value, Record<string, Value>][]).map(([k, rec]) => [k, Object.fromEntries(Object.entries(rec).map(([f, y]) => [f, entryTimes.get(n)!.includes(f) && typeof y === "number" ? shift(y) : y]))])
       : x]));
     let d = diff("variables", vars, s.v) ?? diff("monitors", r.mon, s.mon) ?? diff("goals", r.goal, s.goal) ?? diff("instance key", r.ik, s.ik);
@@ -187,7 +205,7 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace, mk: (o
         ?? (s.dk ? diff("date clocks", { t: r.dk!.t, h: r.dk!.h.map(shift) }, { t: s.dk.t, h: s.dk.h }) : null);
       if (d) return d;
     }
-    if (s.tl && linesRead) { d = diff("timelines", { h: r.tl!.h, r: r.tl!.r }, { h: s.tl.h, r: s.tl.r.map((x, k) => x + (preBack.get(sem.lines[k].name) ?? 0)) }); if (d) return d; }
+    if (s.tl && linesRead) { d = diff("timelines", { h: r.tl!.h.map((h, k) => h + origin[k]), r: r.tl!.r }, { h: s.tl.h, r: s.tl.r.map((x, k) => x + (preBack.get(sem.lines[k].name) ?? 0)) }); if (d) return d; }
     return null;
   };
   const show = (a: Action) => JSON.stringify(a);
@@ -200,7 +218,7 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace, mk: (o
     const i = act.port !== undefined ? ports.findIndex((p) => p.name === act.port) : -1;
     const sl = slot(i, act.key);
     // the model's step, with the script of results and its `new` values recorded
-    script = [...ext]; given = []; made.length = 0;
+    script = [...ext]; given = []; callDiff = null; made.length = 0;
     const before = s;
     const head = act.type === "deliver" ? (sem.kind[i] === "plain" ? s.ci[i] : s.cv![i][sem.convIndex(s, i, sem.kind[i] === "inst" ? s.ik : act.key)]?.ci ?? [])[act.index ?? 0] : undefined;
     const r: StepResult = sem.step(s, act, modelAnswer);
@@ -266,7 +284,12 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace, mk: (o
         case "begin": case "tick": break;
       }
     } catch (e) { return `${where}: the runtime threw ${(e as Error).message}`; }
-    if (act.type === "deliver" || act.type === "timer" || act.type === "timeout") read = linesRead = true;
+    if (act.type === "deliver" || act.type === "timer" || act.type === "timeout") {
+      // the runtime's first reading, its origin: the counters as the model has them at this step
+      if (!read) origin = sem.lines.map((l) => counter.get(l.name) ?? 0);
+      read = linesRead = true;
+    }
+    if (callDiff) return `${where}: ${callDiff}`;
     // with --late-settle, the acknowledgements arrive after the runtime's step (one the runtime settled already, as a
     // lazy receipt, changes nothing)
     if (LATE && (act.type === "deliver" || act.type === "timer" || act.type === "timeout" || act.type === "advance")) {
@@ -601,6 +624,41 @@ service S { provides p: C  external pure ok(v: V): bool }
     out.push({ id: "L0-F6", fixed: w.outcome === "rejected" && w.reason === "window" && w.events.length === 0 && p.events.length === 0,
       saw: `outside the window: ${w.outcome} (${w.reason}) events [${evText(w.events)}]; outside the protocol: ${p.outcome} (${p.reason}) events [${evText(p.events)}]` });
   }
+  // L0-F7: the runtime holds the counter and each timeline value less the instance's first reading (its origin), as
+  // the model starts each counter at 0 (eta), so the exactness checks are the model's: two exact readings whose
+  // difference is beyond 2^53 are a step the runtime refuses (thrown, nothing changed), as the model cannot move its
+  // counter that far; a later reading the model can reach is taken as the model takes it, and the values leave
+  // absolute (events, snapshot).
+  {
+    const dir = path.join(ROOT, "test", "conformance", "cases", "timeline");
+    const pair = load(fs.readFileSync(path.join(dir, "service.viz"), "utf8"), fs.readFileSync(path.join(dir, "component.viz"), "utf8"));
+    const g = await loadGenerated(pair, tmp, "f7");
+    const first = -Number.MAX_SAFE_INTEGER;
+    let h = first;
+    const breaches: string[] = [];
+    const rt = new Runtime(g, { output: () => {}, counters: { Height: () => h }, onBreach: (_e, b) => { breaches.push(...b); } });
+    const o = rt.receive("e", "cli", "Offer", [h + 3, 1], { id: "o1" });
+    const before = JSON.stringify(instOf(rt, "e")!.state);
+    h = Number.MAX_SAFE_INTEGER;
+    let thrown = "";
+    try { rt.receive("e", "cli", "Beat", [], { id: "b1" }); } catch (e) { thrown = (e as Error).message; }
+    const unchanged = JSON.stringify(instOf(rt, "e")!.state) === before;
+    const m = modelOf(pair);
+    m.st({ type: "env_send", port: "cli", msg: "Offer", values: [0, 1] });
+    m.st({ type: "deliver", port: "cli", lines: [3] } as Action);
+    const move = m.enabled({ type: "move", line: "Height", delta: 2 * Number.MAX_SAFE_INTEGER });
+    // then a reading the model reaches: 2 above the first; the Beat closes (2 >= 3 - 1), in both
+    h = first + 2;
+    const b = rt.receive("e", "cli", "Beat", [], { id: "b2" });
+    m.st({ type: "move", line: "Height", delta: 2 });
+    m.st({ type: "env_send", port: "cli", msg: "Beat", values: [] });
+    const r = m.st({ type: "deliver", port: "cli" });
+    const snap = rt.snapshot("e").variables;
+    const inner = instOf(rt, "e")!.state;
+    out.push({ id: "L0-F7", fixed: o.outcome === "received" && o.events[0]?.values[0] === first + 3 && thrown !== "" && unchanged && !breaches.length && !move
+      && b.outcome === r.outcome && evText(b.events) === evText(r.events) && inner.tl!.h[0] === m.s.tl!.h[0] && inner.v.expiry === m.s.v.expiry && snap.expiry === first + 3,
+      saw: `readings -(2^53 - 1) then 2^53 - 1: Offer ${o.outcome} (expiry ${o.events[0]?.values[0]} on the wire, ${inner.v.expiry} in the state), Beat ${thrown ? `refused (thrown: ${thrown})` : "taken"}${unchanged ? ", state unchanged" : ", STATE CHANGED"}, breaches ${breaches.length}; model: a move of the counter by ${2 * Number.MAX_SAFE_INTEGER} ${move ? "enabled" : "not enabled"}; then the reading -(2^53 - 1) + 2: runtime ${b.outcome} [${evText(b.events)}] counter ${inner.tl!.h[0]}, model ${r.outcome} [${evText(r.events)}] counter ${m.s.tl!.h[0]}; snapshot expiry ${snap.expiry}` });
+  }
   return out;
 }
 
@@ -617,7 +675,7 @@ if (argv.includes("--findings")) {
 }
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-durable-l0-"));
-let failures = 0, passes = 0, runs = 0, compared = 0;
+let failures = 0, passes = 0, runs = 0, compared = 0, calls = 0;
 try {
   for (const e of pairs()) {
     if (filter && !e.name.includes(filter)) continue;
@@ -630,7 +688,7 @@ try {
     watched.run = (vars, port, msg, args, choose, ctx) => impl.run(vars, port, msg, args, choose, ctx?.fresh ? { ...ctx, fresh: (t: string) => { const v = ctx.fresh!(t); made.push(v); return v; } } : ctx);
     const sem = VIZ_RUN ? new Semantics(pair.service, watched, { ...semantics(pair, watched).opts, keepMemo: true }) : semantics(pair, watched);
     const t = traces(pair, MAX_STATES);
-    const stats = { compared: 0 };
+    const stats = { compared: 0, calls: 0 };
     let bad = 0, first = "";
     let n = 0;
     for (const tr of t.traces) {
@@ -639,13 +697,14 @@ try {
     }
     runs += t.traces.length;
     compared += stats.compared;
+    calls += stats.calls;
     const ok = bad === 0;
     if (ok) passes++; else failures++;
-    console.log(`  ${ok ? "ok  " : "FAIL"} ${e.name}: ${t.traces.length} runs (${t.states} states${t.complete ? "" : ", budget reached"}), alpha compared ${stats.compared} times${bad ? `; ${bad} differ, first ${first}` : ""}`);
+    console.log(`  ${ok ? "ok  " : "FAIL"} ${e.name}: ${t.traces.length} runs (${t.states} states${t.complete ? "" : ", budget reached"}), alpha compared ${stats.compared} times${stats.calls ? `, ${stats.calls} external calls matched` : ""}${bad ? `; ${bad} differ, first ${first}` : ""}`);
   }
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
 }
-console.log(failures ? `\n${failures} FAILED, ${passes} passed` : `\nall ${passes} pairs agree: ${runs} runs, alpha compared ${compared} times`);
+console.log(failures ? `\n${failures} FAILED, ${passes} passed` : `\nall ${passes} pairs agree: ${runs} runs, alpha compared ${compared} times, ${calls} external calls matched by name and arguments`);
 process.exit(failures ? 1 : 0);
 

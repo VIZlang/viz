@@ -274,6 +274,34 @@ component C for S {
   let none = "";
   try { new Runtime(gen).receive("z", "cli", "Beat", []); } catch (e) { none = (e as Error).message; }
   line(/no counter for timeline Height/.test(none), `a runtime without the counter: ${none}`);
+  // L0-F7 (docs/design/durable-l0.md): the instance holds the counter and each timeline value less its first reading,
+  // as the model starts each counter at 0, so the range checks are the model's. Readings -(2^53 - 1), then 2^53 - 1:
+  // both exact, their difference not; the model cannot move its counter that far, and the runtime refuses the step
+  // (thrown, nothing changed, no breach). Values cross the boundary absolute: the wire, the events, the snapshot
+  const MAX = Number.MAX_SAFE_INTEGER;
+  const breaches: string[] = [];
+  const f7 = new Runtime(gen, { counters: { Height: () => h }, onBreach: (_e, b) => { breaches.push(...b); } });
+  const inner = () => (f7 as unknown as { instances: Map<string, { state: { v: Record<string, unknown>; tl: { h: number[] } } }> }).instances.get("q")!.state;
+  h = -MAX;
+  const o7 = f7.receive("q", "cli", "Offer", [h + 40, 20]);
+  const kept = JSON.stringify(inner());
+  line(o7.outcome === "received" && o7.events[0].values[0] === -MAX + 40 && f7.snapshot("q").variables.expiry === -MAX + 40 && inner().v.expiry === 40 && inner().tl.h[0] === 0,
+    `L0-F7: the first reading -(2^53 - 1) is the origin: expiry ${o7.events[0].values[0]} on the wire and in the snapshot, ${inner().v.expiry} in the state, counter ${inner().tl.h[0]}`);
+  h = MAX;
+  let far7 = "";
+  try { f7.receive("q", "cli", "Beat", []); } catch (e) { far7 = (e as Error).message; }
+  line(/more than 2\^53 - 1 away from the instance's first reading/.test(far7) && JSON.stringify(inner()) === kept && !breaches.length,
+    `L0-F7: a reading 2^54 - 2 past it is refused, the state unchanged, no breach: ${far7}`);
+  h = -MAX + 20;
+  const close7 = f7.receive("q", "cli", "Beat", []);
+  line(close7.sent.map((x) => x.msg).join() === "Close" && inner().tl.h[0] === 20, `L0-F7: then a reading 20 past it closes (expiry - delta), as in the model: ${close7.sent.map((x) => x.msg).join()}, counter ${inner().tl.h[0]}`);
+  // the converse: a value exact relative to the origin and not as an absolute number, refused as before
+  const gs = await loadGenerated(load(svc(), htlc("seen = now(Height) + 1", "  var seen: Height\n")), dir, "seen");
+  const s7 = new Runtime(gs, { counters: { Height: () => h } });
+  h = MAX;
+  let top7 = "";
+  try { s7.receive("r", "cli", "Beat", []); } catch (e) { top7 = (e as Error).message; }
+  line(/beyond the exact integers/.test(top7) && s7.snapshot("r").variables.seen === null, `L0-F7: now(Height) + 1 at the first reading 2^53 - 1 is refused, nothing kept: ${top7}`);
   fs.rmSync(dir, { recursive: true, force: true });
 }
 

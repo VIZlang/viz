@@ -39,7 +39,8 @@
 // each step: that reading is now(H) for the whole step. A move back beyond `back R max N` (by more than R, or more
 // than N times, or at all without `back`) is an assumption breach, reported with the step, never a verdict. A
 // timeline value in a message is an absolute integer, checked against its window H[A..B] from the step's reading;
-// outside it, the message is rejected.
+// outside it, the message is rejected. Inside, an instance holds each counter and timeline value relative to its
+// first reading, as the model starts each counter at 0 (L0-F7), and translates at the boundary.
 //
 // The checks on a state (obligation, deadlock) and the goals are about whole runs; the runtime does not check them.
 import { codedOf, errorCode, type RuntimeCode } from "../codes/index.js";
@@ -382,8 +383,12 @@ interface Instance {
   due: Map<string, Scheduled>;
   /** the owed timed responses already reported late, by property */
   late: Set<string>;
-  /** F6b: whether a step has read the counters yet (the first reading is the instance's start, not a move) */
-  read?: true;
+  /** F6b, L0-F7: each timeline's first reading (in the order of `Semantics.lines`), once a step has read the
+   *  counters: the instance's origin. The state holds each counter, and each timeline value, less its origin, as the
+   *  model starts each counter at 0 (durable-l0.md, lemma R's η), so that the step function's exactness checks are
+   *  made on the model's values; a value crosses the boundary absolute (a reading or a message on the way in, the
+   *  events and `snapshot` on the way out) */
+  origin?: number[];
   /** PO11, the ledger of A1: the deadlines already reported past their lag, as "deadline@handle", while armed */
   lagged: Set<string>;
   /** PO11, the ledger of A3: an episode outside the ranges of the date clocks, already reported, is going on */
@@ -724,23 +729,67 @@ export class Runtime {
 
   /** F6b: before a step, each counter of the instance moves to its reading, kept in the instance at once, so that a
    *  refused step does not forget it; a move back beyond its budget is a breach (the counter still takes the
-   *  reading: it is what the world did). Each breach goes to `breach` in the same motion (PO11, A2). */
+   *  reading: it is what the world did). Each breach goes to `breach` in the same motion (PO11, A2). L0-F7: the
+   *  state holds the reading less the instance's origin, its first reading; a reading more than 2^53 - 1 away from
+   *  it is one the model's counter cannot reach, and the step is refused (thrown) with nothing changed. */
   private observeLines(inst: Instance, reading: number[] | null, breach: string[]) {
     const s = inst.state;
     if (!reading || !s.tl) return;
     // the first step of an instance starts at the reading: no move (tick and snapshot do not read the counters)
-    if (!inst.read) { inst.read = true; s.tl.h = [...reading]; return; }
+    if (!inst.origin) { inst.origin = [...reading]; s.tl.h = reading.map(() => 0); return; }
+    const o = inst.origin;
+    const rel = this.sem.lines.map((l, i) => {
+      const x = BigInt(reading[i]) - BigInt(o[i]);
+      if (x > BigInt(Number.MAX_SAFE_INTEGER) || x < BigInt(Number.MIN_SAFE_INTEGER)) {
+        throw new Error(`the counter of timeline ${l.name} gave ${reading[i]}, more than 2^53 - 1 away from the instance's first reading ${o[i]}: beyond the exact integers of the model's counter, which starts at 0 there`);
+      }
+      return Number(x);
+    });
     this.sem.lines.forEach((l, i) => {
-      const back = s.tl!.h[i] - reading[i];
+      const back = s.tl!.h[i] - rel[i];
+      const from = s.tl!.h[i] + o[i];
       if (back > 0) {
-        if (l.N === 0) breach.push(`${l.name} moved back by ${back}, from ${s.tl!.h[i]} to ${reading[i]}; the timeline has no moves back`);
-        else if (back > l.R) breach.push(`${l.name} moved back by ${back}, from ${s.tl!.h[i]} to ${reading[i]}, more than the ${l.R} of 'back ${l.R} max ${l.N}'`);
-        else if (s.tl!.r[i] <= 0) breach.push(`${l.name} moved back from ${s.tl!.h[i]} to ${reading[i]}, more than the ${l.N} time(s) of 'back ${l.R} max ${l.N}'`);
+        if (l.N === 0) breach.push(`${l.name} moved back by ${back}, from ${from} to ${reading[i]}; the timeline has no moves back`);
+        else if (back > l.R) breach.push(`${l.name} moved back by ${back}, from ${from} to ${reading[i]}, more than the ${l.R} of 'back ${l.R} max ${l.N}'`);
+        else if (s.tl!.r[i] <= 0) breach.push(`${l.name} moved back from ${from} to ${reading[i]}, more than the ${l.N} time(s) of 'back ${l.R} max ${l.N}'`);
         if (s.tl!.r[i] > 0) s.tl!.r[i]--;
       }
-      s.tl!.h[i] = reading[i];
+      s.tl!.h[i] = rel[i];
     });
-    return;
+  }
+
+  /** L0-F7: a timeline value of the state as the world sees it, its origin added back (a value of the model's, exact
+   *  relative to the origin, may be beyond the exact integers as an absolute number: `absoluteLines` refuses the
+   *  step that makes one) */
+  private absLine(inst: Instance, line: string, v: Value): Value {
+    if (typeof v !== "number" || !inst.origin) return v;
+    return v + inst.origin[this.sem.lines.findIndex((l) => l.name === line)];
+  }
+  /** L0-F7: the events of a step as the world sees them: each timeline value of a message absolute (only a message
+   *  the component receives has one; it sends none in 0.1) */
+  private absEvents(inst: Instance, evs: Event[]): Event[] {
+    if (!inst.origin) return evs;
+    return evs.map((ev) => {
+      const fs = this.sem.ports.find((p) => p.name === ev.port)?.contract.messages.get(ev.msg)?.fields;
+      if (!fs || !fs.some((f) => f.type.k === "timeline")) return ev;
+      return { ...ev, values: ev.values.map((x, k) => (fs[k]?.type.k === "timeline" ? this.absLine(inst, (fs[k].type as { name: string }).name, x) : x)) };
+    });
+  }
+  /** L0-F7: before a step commits, every timeline value its state holds must be exact as an absolute number too, for
+   *  the world reads it so (`snapshot`); one that is not is a step the runtime refuses (thrown, nothing committed),
+   *  which L0 allows */
+  private absoluteLines(inst: Instance, s: State) {
+    if (!inst.origin) return;
+    for (const x of this.variables) {
+      if (x.type.k !== "timeline") continue;
+      const v = s.v[x.name];
+      if (typeof v !== "number") continue;
+      const o = inst.origin[this.sem.lines.findIndex((l) => l.name === (x.type as { name: string }).name)];
+      const a = BigInt(v) + BigInt(o);
+      if (a > BigInt(Number.MAX_SAFE_INTEGER) || a < BigInt(Number.MIN_SAFE_INTEGER)) {
+        throw new Error(`variable '${x.name}' would hold ${a} on the counter of timeline ${(x.type as { name: string }).name}, beyond the exact integers (2^53 - 1 in size)`);
+      }
+    }
   }
 
   /** The clock, in whole ms. */
@@ -914,16 +963,19 @@ export class Runtime {
     }
     if (r.k === "need_watch") throw new Error("internal error: a choice of a 'for each' monitor in the runtime");
     if (r.k === "need_external" || r.k === "cut") throw new Error("internal error: an external call not answered in the runtime");
-    if (r.k === "disabled") throw new Error(`the host fired ${act.type === "timer" ? `timer '${act.timer}'` : "a timeout"} before it was due (${r.why})`);
+    // a delivery the model cannot take (L0-F7: a timeline value beyond the exact integers once relative to the
+    // instance's origin) is refused, thrown, with nothing committed (T9 of durable-l0.md)
+    if (r.k === "disabled") throw new Error(act.type === "deliver" ? `the message is not one the model can take here (${r.why})` : `the host fired ${act.type === "timer" ? `timer '${act.timer}'` : "a timeout"} before it was due (${r.why})`);
     if (r.k === "violation") {
       const v: Violation = { kind: r.kind, ...(r.property !== undefined ? { property: r.property } : {}), ...(r.message !== undefined ? { message: r.message } : {}), ...(r.where !== undefined ? { where: r.where } : {}), ...errorCode(r) };
-      const d: Delivery = withBreach({ outcome: "violation", events: r.events, sent: [], violation: v });
+      const d: Delivery = withBreach({ outcome: "violation", events: this.absEvents(inst, r.events), sent: [], violation: v });
       att?.refused();
       hold.p = null;
       this.opts.onViolation?.(entity, v, d);
       return d;
     }
     if (r.k !== "ok") throw new Error(`internal error: the step gave ${r.k}`);
+    this.absoluteLines(inst, r.state);
     // the step is accepted: keep its state, and hand each new message to the transport. The `!` events give the
     // sends in order; in each queue they are the new messages at its end. A replay sends the recorded replies.
     const sent: Outbound[] = [];
@@ -966,7 +1018,7 @@ export class Runtime {
     // handed to the transport, in order (`exclusive`)
     hold.p = "out";
     const outcome = (r.outcome ?? "received") as Delivery["outcome"];
-    const d: Delivery = withBreach({ outcome, events: r.events, sent });
+    const d: Delivery = withBreach({ outcome, events: this.absEvents(inst, r.events), sent });
     if (r.outcome === "rejected") {
       d.reason = act.type === "deliver" && act.late ? "late" : act.type === "deliver" && win ? "window" : "protocol";
       if (d.reason === "protocol") d.state = before;
@@ -1211,7 +1263,8 @@ export class Runtime {
   snapshot(entity: string): { variables: Vars; protocol: Record<string, string>; in_flight: Record<string, string[]>; now?: number; timers?: Record<string, number> } {
     const inst = this.instance(entity);
     const variables: Vars = {};
-    for (const v of this.variables) variables[v.name] = inst.state.v[v.name];
+    // L0-F7: a timeline value as the world sees it, absolute
+    for (const v of this.variables) variables[v.name] = v.type.k === "timeline" ? this.absLine(inst, v.type.name, inst.state.v[v.name] as Value) : inst.state.v[v.name];
     const time: { now?: number; timers?: Record<string, number> } = {};
     if (this.sem.timed) {
       time.now = inst.state.now;
