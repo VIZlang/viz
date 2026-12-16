@@ -3,13 +3,15 @@
 The research document for 0.4's composition (N8 in docs/design/roadmap-0.3-0.4.md, section "Proof obligations of
 'proven end to end'"). The roadmap gives N8 three parts: a `system` declaration, a per-message-key cutoff for
 pipelines of `per key` components, and assume-guarantee for the rest. Its gate is an end-to-end property proved, such
-as "every confirmed job is processed with effect exactly once" for the queue-worker example and its producer. N8 is on
-0.4's critical path: 0.4 is released only when it closes. **Status: research, for review.** Nothing here is
-implemented, and nothing changes a verdict. Each theorem below says whether its proof closes here, closes as a sketch
-that a proof document must complete, or is open. Where a proof is stuck, the text says where. The literature is cited
-by name; the papers marked "(title checked)" in section 12 were checked for their title, venue and claim only, and
-are read in full before a proof document relies on them (the roadmap's risk "some literature was checked only by
-title").
+as "every confirmed job is processed with effect exactly once" for the queue-worker example and its producer (a target
+the owner replaced by S1 to S3 and L of section 7.2, decision Q2). N8 is on 0.4's critical path: 0.4 is released only
+when it closes. **Status: research; reviewed; the owner's decisions are taken.** The owner accepted the target S1, S2,
+S3 and L of section 7.2 in place of the roadmap's, and the recommendation of each of Q1 to Q12 as written (section 11,
+"Owner decisions"). Nothing here is implemented, and nothing changes a verdict. Each theorem below says whether its
+proof closes here, closes as a sketch that a proof document must complete, or is open. Where a proof is stuck, the
+text says where. The literature is cited by name; the papers marked "(title checked)" in section 12 were checked for
+their title, venue and claim only, and are read in full before a proof document relies on them (the roadmap's risk
+"some literature was checked only by title").
 
 ## 1. The problem
 
@@ -39,8 +41,8 @@ The **product** `Sys` is the transition system whose state is:
   queues of messages in flight between them;
 - for each boundary port, what the single check keeps for it: the peer's protocol state, the two queues, the
   client's last message;
-- the fault budgets of the links (declared by the system, section 6) and of the boundary ports (declared by the
-  components);
+- the fault budgets of the links (declared by the system, section 6) and of the boundary ports (what remains of the
+  components' declared budgets once the links take their share, L2);
 - the monitors of the system's properties, and of each component's own properties;
 - the clock, the timers of each instance, and any timeline.
 
@@ -82,8 +84,8 @@ research". This document is that research, for the case 0.4 needs.
 | Theorem 2' (several keys) | a property over m distinct keys of such a pipeline: m keys suffice | closes, as a corollary |
 | Theorem 3 (A2, key views) | a component that couples keys (a queue with a capacity) may be replaced by a per-key **key view** it refines; proofs carry over, violations must be replayed | closes as a sketch, for safety and for `respond` as VIZ defines it |
 | Conjecture C1 | a capacity of N gives a cutoff of N + 1 keys without key views | open; not used |
-| Theorem 4 (B, circular assume-guarantee, safety) | guarantees proved under assumptions that the other components' guarantees discharge hold in `Sys` | closes (section 5.2), for safety assumptions on peer outputs only |
-| Theorem 5 (B, liveness) | `respond` obligations compose along an acyclic wait-for graph | sketch; a cyclic graph is open |
+| Theorem 4 (B, circular assume-guarantee, safety) | guarantees proved under assumptions that the other components' guarantees discharge hold in `Sys` | closes (section 5.2), for safety assumptions on peer outputs, on linked ports only (G5) |
+| Theorem 5 (B, liveness) | `respond` obligations compose when every linked provider answers in the handler that takes the request (W) | sketch; a provider that waits for another input, acyclic graph or cycle, is open |
 | Target | "every confirmed job is applied or parked exactly once" for producer, queue, worker and ledger | reduces to Theorems 2 and 3 and one finite check; blocked on the language gaps of section 7.5 |
 
 ## 2. Definitions
@@ -103,8 +105,9 @@ research". This document is that research, for the case 0.4 needs.
   send of the requiring instance with key k on that link is on the conversation k (`send out[k]!…`, checked
   syntactically: the key expression is the instance key). The providing instance of key k then receives only on
   conversation k, which R2 already routes to it.
-- **Slice of key k.** In a system whose links are all key-preserving: the instances of key k of every component,
-  the conversations with key k of every link and boundary port, and nothing else.
+- **Slice of key k.** In a system whose links are all key-preserving and whose boundary ports follow P3 (section
+  4.1): the instances of key k of every component, their conversations on every link and boundary port (each of key
+  k, or the one conversation of an unkeyed boundary port), and nothing else.
 
 ## 3. Theorem 1: projection
 
@@ -117,19 +120,26 @@ exactly what a link must satisfy for that.
   declaration, or a structurally equal one: same key, messages, fields, queue, order, protocol).
 - **L2, fault cover.** Each fault budget of a link (loss, dup, reorder; section 6) is covered on both ends: for each
   budget `b` of instance i that covers a set of ports P, the sum of the link budgets of that kind on links touching
-  P is at most `b` (any budget is covered by `any`). A link with no declared fault has none.
+  P is at most `b` (any budget is covered by `any`), and the boundary ports of P keep only the remainder, `b` minus
+  that sum, as one budget shared among them (`any` minus a finite sum is `any`). So the faults `Sys` allows on the
+  ports of P, linked or not, are together at most `b`, as in i's single check: with `loss 1 on p, q`, p linked and q
+  at the boundary, a link budget `loss 1` on p leaves q no loss. A link with no declared fault has none.
+  (Alternatives: forbid a budget that covers both linked and boundary ports, simpler but it refuses `loss 1 on p, q`
+  outright; or keep each component budget as one pool that link and boundary faults both spend, a link fault
+  spending the pools of both ends.)
 - **L3, idempotent needs dedup.** If the contract declares `idempotent M`, the providing port is `dedup` (the
   single check of the requirer assumes that the provider discards copies of M; in `Sys` the provider must do it).
 - **L4, no refusal on a link.** A linked `provides` port has no reachable refusal: it is keyed by its instance's key
   (one conversation), or the sum of the requirers' `max` on the link is at most its `max`. A refusal in `Sys` moves
   the requirer's protocol state and not the provider's, which no run of the provider's single check matches; the
-  lemma that would allow it is not written (decision Q8).
+  lemma that would allow it is not written (decision Q8, accepted as recommended).
 - **L5, broker freedoms.** On a linked port that declares `redeliver` or `dead_letter`, the other end is a component
   that performs them (a form 0.4 adds, section 7.5), within the declared freedom: a redelivery only when nothing
   waits in the queue and the replies were taken, a dead letter exactly at the N-th `Nack`. This is the model-level
   part of N5 (contract refinement), and N8 takes it from N5.
 - **L6, separate externals and timelines.** Each component keeps its own externals (two components that call an
-  external of the same name call two functions) and its own timelines, unless a later decision binds them (Q10).
+  external of the same name call two functions) and its own timelines, until a later decision binds them (decision
+  Q10, accepted as recommended: separate in 0.4).
 - **L7, global freshness.** `new` in `Sys` gives a value absent from the whole state of `Sys`, which the runtime's
   UUIDs give.
 - **L8, copy alignment** (to prove, not a typing rule; see F1 below).
@@ -142,8 +152,8 @@ single check proves holds on every run of `Sys`, and no instance of `Sys` reache
 **Proof (structure).** By induction on the length of ρ, define a map `α_i` from the states of `Sys` to those of
 `M(C_i)`: the variables of i; on each linked port of i, i's protocol state as the component's state, the other end's
 protocol state as the peer's state, and the link queues as the port's queues (minus the copies of L8); i's budgets
-minus the faults spent on i's links; i's monitors. Then each step of `Sys` is either invisible to i (α_i unchanged)
-or a step of `M(C_i)` from `α_i(s)` to `α_i(s')`, by cases:
+minus the faults spent on i's links and on i's boundary ports; i's monitors. Then each step of `Sys` is either
+invisible to i (α_i unchanged) or a step of `M(C_i)` from `α_i(s)` to `α_i(s')`, by cases:
 
 1. **A step of i** (rule 5, or a timer, or time): the same rule of `M(C_i)`, since the step reads only i's
    variables and the head of i's queue, and the sends append to the link queues, which α_i maps to i's queues. The
@@ -156,7 +166,8 @@ or a step of `M(C_i)` from `α_i(s)` to `α_i(s')`, by cases:
 3. **The other end j takes from the link** (j's rules 3 to 5): rule 2 of `M(C_i)`, the peer receives; if j's
    protocol state does not allow the message, j rejects it (rule 4) and the free peer ignores it (rule 2): both leave
    the peer state unchanged.
-4. **A fault on a link queue of i**: the same fault in `M(C_i)`, whose budget covers it (L2).
+4. **A fault on a link queue or a boundary queue of i**: the same fault in `M(C_i)`, whose budget covers it (L2:
+   link and boundary faults on the ports of one budget are together within it).
 5. **Any other step** (another instance, another link, a boundary port of another instance) leaves α_i unchanged.
 
 The violations of i are judged on i's events and state, which α_i keeps, so they agree. Protocol conformance looks
@@ -180,7 +191,8 @@ the safety case of Abadi and Lamport's composition theorem (section 5.5). ∎ (s
   discarded at the requirer, while the requirer's single check, under `idempotent`, has the provider discard the
   request copy and send nothing. α drops the copies on requires-side queues, which rule 3 always discards at the head;
   under `order none` and `reorder` a copy may be taken out of order and become the message (docs/spec.md, "With the
-  0.1 faults"), and that case is the one to write out. Decision Q9.
+  0.1 faults"), and that case is the one to write out. Decision Q9 (accepted as recommended): measure first, then
+  the map with a typing rule or a simulation.
 - **Deadlock and obligation** are not covered: they are judged on states where "nothing else can happen", and in
   `Sys` that depends on the other components (section 5.4).
 
@@ -193,8 +205,14 @@ A **key-preserving pipeline** over an opaque type `K` is a system in which:
 - **P1.** Every component is `per k: K` for the same `K`, and passes the type rules of the cutoff (R1 to R4).
 - **P2.** Every link is key-preserving (section 2). Every linked contract is keyed by `K`; `key exchange` and
   unkeyed contracts are not linked.
-- **P3.** Every boundary port follows R2 and R3: a boundary `provides` port is keyed by the instance key; a boundary
-  `requires` conversation belongs to the instance that opened it.
+- **P3.** Every boundary port is unkeyed or keyed by the instance key: a boundary `provides` port is keyed by the
+  instance key (R2); a boundary `requires` port is unkeyed (one conversation per instance), or keyed by `K` with
+  every send of an instance on the conversation of its own key (`send out[k]!…`, checked syntactically as in P2), and
+  not `key exchange`. R3 alone is not enough: it lets an instance open a conversation keyed by any value it holds, so
+  instances a and b that both received the key a could each send one `Req` on `out[a]`, and
+  `for each m: at_most 1 C.out[m]!Req` would fail with two keys and hold with one. (Alternatives: keep R3 and name a
+  boundary event by its instance's key as well as its conversation's, with P6 ranging over the instance key; or
+  keep such ports out of the property's events. Both change P6 and the events of section 6.)
 - **P4.** Data independence in `K`: values of `K` are only compared for equality, assigned, stored and sent (already
   a type rule: keys are opaque).
 - **P5.** The fault budgets of links and boundary ports are shared by all keys (as in the cutoff, the shared budget
@@ -215,11 +233,12 @@ Let `Sys_n` be `Sys` where the environment uses at most n distinct keys, and `Sy
 **Proof.** The proof is the cutoff's proof with the slice of a key in the place of an instance.
 
 - **Lemma A (locality of slices).** Every step of `Sys` reads and writes one slice only, apart from fault budgets,
-  the clock and timelines. A step of an instance of key k reads its own variables (R1) and the head of a queue of a
-  conversation of key k (P2, P3: every conversation an instance of key k takes from has key k, or is a boundary
-  `requires` conversation it opened, R3), and appends to queues of conversations of key k (P2 on links, R2 and R3 on
-  the boundary). A boundary peer's action and a fault act on one queue, hence one slice. A conversation of key k on
-  a link is created only by a send of the slice's own requirer (P2), so the slices are disjoint and every state of
+  the clock and timelines. A step of an instance of key k reads its own variables (R1) and the head of a queue of
+  one of its conversations (P2, P3: every conversation an instance of key k takes from has key k, or is its own
+  conversation of an unkeyed boundary port), and appends to queues of such conversations (P2 on links, P3 on the
+  boundary). A boundary peer's action and a fault act on one queue, hence one slice. A conversation of key k on a
+  link or a boundary `requires` port is created only by a send of the slice's own instance (P2, P3), and one on a
+  boundary `provides` port is routed to the instance of key k (R2), so the slices are disjoint and every state of
   `Sys` is the union of its slices, the budgets, the clock and the timelines.
 - **Lemma B (renaming).** As the cutoff's Lemma 2, for the product: every component's handlers treat opaque values
   by equality only (P4), so a bijection on opaque values maps runs of `Sys` to runs of `Sys`.
@@ -294,7 +313,9 @@ decided by one exhaustive single check of Q, with the existing machinery and a n
 established. Then:
 
 1. (safety) if `Sys'_1` satisfies `φ(#1)`, then `Sys` satisfies `for each m: φ(m)` for any number of keys;
-2. (`respond` and deadlock per key) if `Sys'_1` has no `obligation` or deadlock, neither has `Sys`, per key;
+2. (`respond` and deadlock, global quiet test) if `Sys'_1` has no `obligation` or deadlock, neither has `Sys` when
+   its quiet test is global (a state is quiet when no action of any instance is enabled other than a fault or a new
+   message of a boundary client); with the per-key quiet test of section 4.2 this item is open (proof, 2);
 3. a violation of `Sys'_1` is **not** a violation of `Sys`: `V_Q` may make a choice (a `Rejected`, a delay) that Q
    makes only with other keys present.
 
@@ -304,24 +325,25 @@ established. Then:
    `V_Q`'s state for w given by K4 (the other keys of `V_Q` are mapped from their own events in the same way). By K2
    each step of ρ is a step of `Sys'` or leaves the slice of w unchanged, with the same events on key w; K1 starts
    it. So the slice of w in ρ is the slice of w in a run of `Sys'`, and Theorem 2 maps that to `Sys'_1`.
-2. Take a state s of `Sys` where the slice of w is quiet and an obligation of key w is pending. Its image in `Sys'`
-   has the same pending obligation (the monitors see the same events). Every instance of the slice other than `V_Q`'s
-   has no enabled action (the same state as in s). If `V_Q`'s instance w had an enabled own action, K3 would give Q
-   an enabled action in s, on some key. This is where the step is stuck in general: an action of Q on another key does
-   not make the slice of w move, so s can be quiet for w while Q works on other keys. It closes for VIZ's present
-   definition, in which `respond` is judged where nothing at all can happen except faults and boundary clients'
-   messages: then Q has no action in s, so `V_Q`'s instance w has none, the image is quiet, and `Sys'_1` has the
-   obligation. With the per-key quiet test of section 4.2, K3 must say "Q has an enabled action on key w", which a
-   FIFO queue does not satisfy (a message waits behind others). So the per-key test and Theorem 3 do not combine:
-   decision Q4.
+2. Take a state s of `Sys` where the slice of w is quiet (in particular, any globally quiet state) and an
+   obligation of key w is pending. Its image in `Sys'` has the same pending obligation (the monitors see the same
+   events). Every instance of the slice other than `V_Q`'s has no enabled action (the same state as in s). If
+   `V_Q`'s instance w had an enabled own action, K3 would give Q an enabled action in s, on some key. This is where
+   the step is stuck in general: an action of Q on another key does not make the slice of w move, so s can be quiet
+   for w while Q works on other keys. It closes for VIZ's present definition, in which `respond` is judged where
+   nothing at all can happen except faults and boundary clients' messages: then Q has no action in s, so `V_Q`'s
+   instance w has none, the image is quiet, and `Sys'_1` has the obligation. With the per-key quiet test of section
+   4.2, K3 must say "Q has an enabled action on key w", which a FIFO queue does not satisfy (a message waits behind
+   others). So the per-key test and Theorem 3 do not combine: decision Q4 (accepted as recommended: the global test
+   where a key view is used).
 3. Immediate: `V_Q` has more behaviors.
 
 **Violations under a key view.** By principle 2 of 0.1 a violation is never spurious. A violation of `Sys'_1` is
 therefore replayed in the concrete `Sys` with Q, with a bounded number of keys (at most Q's capacity plus the keys of
 the property), by explicit search guided by the abstract trace. If the replay finds it, it is a violation, exact,
 with its concrete trace. Otherwise the result is `inconclusive`, with the abstract trace and the reason (decision
-Q9). This is the refinement step of CEGAR without the refinement: the key view is fixed, written once per library
-component.
+Q11, accepted as recommended). This is the refinement step of CEGAR without the refinement: the key view is fixed,
+written once per library component.
 
 **Status.** Safety (1) closes as a sketch; liveness (2) closes for the global quiet test only. A proof document must
 define R for the queue of 0.4 and prove K1 to K4 for it, which is N1's work done again as a refinement.
@@ -390,8 +412,9 @@ component's property holds only because the peer does more than its protocol say
 rests on and which a free broker does not give. 0.1 states such things as broker freedoms with a fixed meaning; a
 general rule lets a port state its own assumption.
 
-**A proposed form** (decision Q5): `assume` on a port, a safety property over the events of that port written from
-the peer's side, restricting the free peer:
+**A proposed form** (decision Q5, accepted as recommended: added when an example outside key-preserving pipelines
+needs it): `assume` on a port, a safety property over the events of that port written from the peer's side,
+restricting the free peer:
 
 ```
 service Worker {
@@ -418,19 +441,26 @@ The single check then explores only peer moves that keep every `assume` monitor 
   q), by the link's channel (its queue, order and declared faults) and by j's protocol, is allowed by `A_{i,p}`. This
   is a finite check: the product of `G_j`'s monitor, the channel and `A_{i,p}`'s monitor, over the link's events
   alone, explored exhaustively (a per-key link is checked on one key by Theorem 2).
+- **G5, assumptions on links only.** Every `assume` is on a linked port. A boundary port keeps its free peer in `Sys`,
+  which no guarantee constrains, so G4 cannot discharge an assumption there: a component that assumes its boundary
+  client never sends X proves `never Bad`, and in `Sys` the free client sends X. A component with an `assume` on a
+  boundary port gives no guarantee to the system: the system properties that would rest on it are refused with a
+  code (section 6). Theorem 1 alone never transfers a verdict proved under an `assume`; Theorem 4 does, under G5.
+  (Alternative: lift a boundary assumption to an assumption of the system on its environment, stated with the
+  verdict, which then holds only under it; a conditional verdict is a larger change.)
 
 **Theorem 4.** If every component's single check proves `G_i` under its assumptions (`M(C_i)` restricted to
-`A_{i,p}` on every port p proves `G_i`), and G1 to G4 and L1 to L8 hold, then every run of `Sys` satisfies every
+`A_{i,p}` on every port p proves `G_i`), and G1 to G5 and L1 to L8 hold, then every run of `Sys` satisfies every
 `G_i`, and every `A_{i,p}`.
 
 **Proof.** Suppose not, and take a shortest run ρ of `Sys` whose trace violates some `G_i` or some `A_{i,p}`. A
 violation of a safety property is seen at its last step (G1), and that step is controlled by one party (G2).
 
-- If the last step violates `A_{i,p}`, it is a step of the peer j or of the link's channel. If it is a step of j
-  that also violates `G_j`, the next case applies to j. Otherwise every guarantee holds on all of ρ (the prefix by
-  minimality, the last step by assumption), and j conforms to its protocol (Theorem 1), so the link's trace up to and
-  including the step is allowed by `G_j`, by the channel and by j's protocol. By G4 it is allowed by `A_{i,p}`:
-  contradiction.
+- If the last step violates `A_{i,p}`, p is linked (G5), and the step is a step of the peer j or of the link's
+  channel. If it is a step of j that also violates `G_j`, the next case applies to j. Otherwise every guarantee holds
+  on all of ρ (the prefix by minimality, the last step by assumption), and j conforms to its protocol (Theorem 1), so
+  the link's trace up to and including the step is allowed by `G_j`, by the channel and by j's protocol. By G4 it is
+  allowed by `A_{i,p}`: contradiction.
 - If the last step violates `G_i`, it is a step of i. The prefix before it satisfies every assumption (ρ is
   shortest), so by Theorem 1 its projection on i is a run of `M(C_i)` that stays within the assumptions; the last step
   is enabled there too (G3: i's step does not depend on the peers' cooperation). So `M(C_i)` restricted to its
@@ -441,13 +471,13 @@ party can violate the other side's assumption at the same step at which its own 
 Abadi and Lamport's composition principle (in their terms, the guarantee holds one step longer than the
 assumption, their "while-plus") and Misra and Chandy's proof rule for networks of processes, both for safety.
 
-**Status.** Closes, given Theorem 1. What is new for VIZ is the `assume` form, the restricted single check, and the
-link entailment check G4. The restricted check needs care for the `respond` and deadlock checks: an assumption that
-prunes peer moves changes which states are quiet, so a liveness verdict under an assumption is not sound by Theorem
-4. Under an `assume`, `respond` and deadlock are judged as today, on the unrestricted moves of the free peer
-restricted only where the assumption forbids a send (it may not forbid the peer from staying silent; G2 already
-makes silence always allowed). This is to be proved, and until it is, a component with an `assume` reports its
-`respond` and deadlock verdicts as not covered.
+**Status.** Closes, given Theorem 1. What is new for VIZ is the `assume` form, the restricted single check, the
+link entailment check G4 and the rule G5. The restricted check needs care for the `respond` and deadlock checks: an
+assumption that prunes peer moves changes which states are quiet, so a liveness verdict under an assumption is not
+sound by Theorem 4. Under an `assume`, `respond` and deadlock are judged as today, on the unrestricted moves of the
+free peer restricted only where the assumption forbids a send (it may not forbid the peer from staying silent; G2
+already makes silence always allowed). This is to be proved, and until it is, a component with an `assume` reports
+its `respond` and deadlock verdicts as not covered.
 
 ### 5.3 What a component's contract must state
 
@@ -477,18 +507,34 @@ quiet states, which makes them properties of the reachable states, not of infini
 
 **The wait-for graph.** Draw an edge from i to j when i's `respond` or deadlock verdict assumes j answers (i requires
 a port that j provides: the single check lets the free provider answer, so a state where i waits for a reply is not
-quiet). **Theorem 5 (sketch).** If the wait-for graph of `Sys` restricted to the links is acyclic, and each component
-has no `obligation` or deadlock in its single check, then `Sys` has none. Sketch: take a quiet state s of `Sys` with a
-pending obligation of i. In i's single check, `α_i(s)` is quiet unless a provider j of i may still answer; in `Sys`
-j has no enabled action (s is quiet), so j's own state is quiet with j owing an answer to i, which is a deadlock or an
-obligation of j in j's single check, if j's contract makes the answer owed (a protocol state with only sends is a
-deadlock). Induction down the acyclic graph ends at a component with no provider: its single check reports the
-violation. The step "j owes the answer" holds when the protocol state of j after the request has only sends; a
-protocol where j may stay silent (a state with a `?` out of it as well) breaks the step, and that case is open.
+quiet). An acyclic graph is not enough: a provider j may owe i its answer while it waits for another input (a next
+message of a linked client, or a reply of its own provider). In each single check a free peer supplies that input,
+so neither reports anything, while `Sys` can be quiet with i's obligation pending; the graph has only the edge
+i → j and does not see the wait. Theorem 5 therefore restricts the providers:
 
-**A cycle** (i waits for j, which waits for i) is a distributed deadlock no single check can see. N8 does not propose
-a circular liveness rule for 0.4. A system with a cyclic wait-for graph is checked by Part A (if key-preserving, the
-one-key product sees the cycle) or its liveness verdict is reported as not covered (decision Q4).
+- **W, answer in the handler.** For every linked `provides` port of a component j, no reachable state of j's single
+  check has a conversation of that port in a protocol state with a send (`!`) out of it: every send a request calls
+  for is made by the handler that takes the request, and j never owes an answer between steps. A state check of j's
+  own single check.
+
+**Theorem 5 (sketch).** If every component satisfies W, and each component has no `obligation` in its single check,
+then `Sys` has none, whatever the shape of the wait-for graph; and `Sys` has no deadlock on a linked `provides` port
+(W excludes the state). Sketch: take a quiet state s of `Sys` with a pending obligation of i. In i's single check,
+`α_i(s)` has the same actions of i (the same variables, queue heads, timers and clock); the free clients of i's
+`provides` ports do not count, in both (the obligation test excludes their messages); the boundary peers are those of
+`Sys`, where none moves; the queues toward linked peers are empty (the peer's take would be enabled in `Sys`); and
+the free provider j of a linked `requires` port of i sends only if j's protocol state allows a send, which W excludes
+(s projects to a reachable state of j's single check, Theorem 1). So `α_i(s)` is quiet with the same pending
+obligation, and i's single check reports it. Under W no provider waits, so no cycle of waits can form.
+
+**Outside W** (a provider that waits for another input before it answers, or a protocol where it may stay silent):
+open, for an acyclic graph as for a cycle (i waits for j, which waits for i, a distributed deadlock no single check
+can see). So is a deadlock on a boundary `provides` port of a component that has a linked `provides` port: it may
+wait for a linked client that never sends, which its free client would send. The route to close it, an induction
+down a wait-for graph whose edges cover every input a provider may wait on, needs j's single check to report the
+wait as a deadlock or an obligation, which j's free peers prevent. N8 does not propose a liveness rule for such
+systems in 0.4: a system outside W is checked by Part A (if key-preserving, the one-key product sees the wait) or
+its liveness verdict is reported as not covered (decision Q4, accepted as recommended).
 
 **Livelock.** Because `respond` is judged on quiet states, a run that cycles forever (a message lost and redelivered
 forever under `loss any`) never reaches a quiet state and violates nothing. This is VIZ's present semantics, and it
@@ -547,7 +593,7 @@ system Jobs {
 - `link a.p -> b.q`: `p` is a `requires` port of a, `q` a `provides` port of b, with the same contract (L1); each port
   is linked at most once; a ≠ b. The idempotent, refusal and broker-freedom rules L3 to L5 are checked here.
 - `faults` names links by their requiring end. Each budget is covered by both ends' declared budgets (L2). Faults on
-  boundary ports stay those the components declare.
+  boundary ports are what remains of the components' declared budgets after the links of the same budget (L2).
 - **Events** in system properties are written `instance.port[key]?Msg` (and `!`, `~`), from that instance's point of
   view. On a port keyed by the instance key, the key is written too (`prod.cli[m]`), so that `for each m` can range
   over the keys of `per` instances, which is not allowed inside a `per` component today.
@@ -555,11 +601,13 @@ system Jobs {
   or P1 to P3 with key-indexed components that have a key view (Theorem 3). Otherwise the system is checked by Part B
   (Theorem 4) for the properties it can decompose, and the others are refused with a code that names what is missing:
   N8 never checks a system property it cannot prove exactly.
-- The components' own properties stay theirs and keep their single-check verdicts (Theorem 1 transfers them).
+- The components' own properties stay theirs and keep their single-check verdicts (Theorem 1 transfers them; a
+  verdict proved under an `assume` transfers by Theorem 4 only, under G5).
 
-**Semantics.** The product of section 1.2, with the per-key quiet test of section 4.2 (or the global one, decision
-Q4). `viz check` on a system reports one verdict per system property and lists which theorem justified it, the side
-conditions it checked, and, for Theorem 3, the key views it relied on.
+**Semantics.** The product of section 1.2, with the quiet test of decision Q4 (accepted as recommended): the global
+one when a key view is used, the per-key one of section 4.2 otherwise. `viz check` on a system reports one verdict
+per system property and lists which theorem justified it, the side conditions it checked, and, for Theorem 3, the
+key views it relied on.
 
 ## 7. The worked target
 
@@ -615,7 +663,8 @@ For each message key m, write, in the system's trace:
 "Every confirmed job is processed with effect exactly once" is, for the example as it is, **false**: `run` is a
 non-pure external that may return `false` at every call, so a job can fail forever, and the worker parks it after
 three attempts (or, in `component-always-nack.viz`, sends it to the dead-letter queue). No program can apply a job
-whose processing always fails, and VIZ has no fairness on externals. The property proposed instead (decision Q2):
+whose processing always fails, and VIZ has no fairness on externals. The property that replaces it (decision Q2,
+accepted as recommended):
 
 - **S1 (at most once):** `for each m: at_most 1 eff(m) or park(m)`.
 - **S2 (no phantom):** `for each m: put(m) precedes eff(m) or park(m)`.
@@ -633,7 +682,7 @@ before the handler's transaction commits makes the durable runtime run the handl
 "a crash is a delay plus a duplicate", docs/spec.md), and `run` is called twice, while the model, in which a handler
 is atomic, calls it once. Effects that can be exactly once are those inside the transaction: the instance's own
 state, and messages in its outbox to a receiver that deduplicates. The target therefore puts the effect in a message
-to a `dedup` receiver (decision Q3).
+to a `dedup` receiver (decision Q3, accepted as recommended).
 
 ### 7.3 Its proof, via A and B
 
@@ -700,7 +749,7 @@ a wrong proof, or code that does not match it, visible.
 | G2 (Theorem 1) | for random pairs and chains of linked components: every reachable state of the bounded product maps by α_i to a reachable state of `M(C_i)`, and every property a single check proves holds on the product | translation validation on every reachable state, bounded |
 | G3 (Theorem 3) | the key-view monitor on the queue component (K1 to K4, exhaustive); and the concrete system with the queue and up to capacity + 2 keys against `Sys'_1`: every concrete violation appears in `Sys'_1`; every `Sys'_1` violation is replayed or reported `inconclusive` | exhaustive check of the premises; bounded differential |
 | G4 (Theorem 4) | the link entailment checks (exhaustive, part of the proof); a bounded product check of the same system with 0.3's engine once it exists, reported as bounded | proof check; bounded evidence |
-| G5 (typing) | each side condition L1 to L5 and P1 to P3 broken on purpose by a mutated system: refused with its code | mutation |
+| G5 (typing) | each side condition L1 to L5, P1 to P3 and the condition G5 of section 5.2 (an `assume` on a boundary port) broken on purpose by a mutated system: refused with its code | mutation |
 | G6 (target) | section 7: the system proved; each mutant of 7.3 gives its violation, replayed in the concrete system by `viz run` | regression |
 
 The reference explorer comes first, as for every 0.1 form ("Reference explorer extensions (always before the
@@ -713,31 +762,33 @@ dependency). Its code waits for the forms of M1 where it needs them.
 
 | Milestone | Content | Gate |
 |---|---|---|
-| N8.0, research | this document; the owner's decisions of section 11 | owner review |
+| N8.0, research | this document; the owner's decisions of section 11 (taken) | owner review (done) |
 | N8.1, product and projection | the `system` declaration in docs/spec.md (syntax, typing, the product's rules); the reference product explorer; the proof document of Theorem 1 with the copy-alignment lemma and F1 decided | G2, G5 for L1 to L4 |
 | N8.2, per-key cutoff | the proof document of Theorem 2 against the product's rules; the slice checker; per-key `respond` and deadlock | G1 |
 | N8.3, key views | needs 0.4's M1 (the queue component and its forms); the key view of the queue, the refinement monitor, the proof of K1 to K4 for it; replay of abstract violations | G3 |
 | N8.4, the target | section 7 checked: S1 to S3 and L proved; the mutants | G6 |
-| N8.5, assume-guarantee | if the owner takes it for 0.4 (Q5): `assume`, the restricted single check, the link entailment check, the proof document of Theorem 4; Theorem 5 for acyclic wait-for graphs | G4 |
+| N8.5, assume-guarantee | when an example outside key-preserving pipelines needs it (decision Q5): `assume`, the restricted single check, the link entailment check, the proof document of Theorem 4; Theorem 5 under W | G4 |
 
 0.4's gate for N8 ("an end-to-end property proved") is reached at N8.4. N8.5 widens what can be proved, and is not
-needed for the gate if the owner agrees (Q5).
+needed for the gate (decision Q5, accepted as recommended).
 
 ## 10. Risks
 
 | Risk | Mitigation |
 |---|---|
-| Theorem 1's copy alignment does not close without changing rule 2 (F1), and a change moves verdicts | the change only affects protocols where a reply copy is allowed again; measure it on the corpus before deciding (Q9); a simulation proof is the fallback |
+| Theorem 1's copy alignment does not close without changing rule 2 (F1), and a change moves verdicts | the change only affects protocols where a reply copy is allowed again; measure it on the corpus first (decision Q9); a simulation proof is the fallback |
 | the key view of the queue is too coarse, and the target's L fails on `Sys'_1` with a choice only a full queue makes | the replay gives `inconclusive`, never a wrong verdict; then refine the view (a `Rejected` only while the producer has more than one job in flight) or check the concrete system with bounded keys as evidence while the view is refined |
 | per-key liveness and key views do not combine (section 4.3, 2) | keep the global quiet test for systems with key views (Q4), which is VIZ's present meaning of `respond` |
 | real pipelines are not key-preserving (fan-in, aggregation, a key changed at a stage, consumer groups) | Part B for them, with Theorem 4; what neither part covers is refused with a code, never checked weakly |
-| the target as stated in the roadmap is false (section 7.2) | the owner states the target precisely (Q2) before N8.4 |
-| circular liveness is needed for a real system | out of 0.4; such a system's liveness verdict is reported as not covered |
+| the target as stated in the roadmap is false (section 7.2) | the owner replaced it by S1, S2, S3 and L (decision Q2); the roadmap's N8 gate cites section 7.2 |
+| liveness across a provider that waits for another input (outside Theorem 5's W), or circular liveness, is needed for a real system | out of 0.4; such a system's liveness verdict is reported as not covered, unless Part A applies |
 | the product of many components per key grows | a slice has one instance per component; at most a few thousand states for the target; 0.3's engine for larger slices |
 | the literature cited by title only is misread | each paper read in full before its proof document cites it (section 12) |
 | 0.4's queue forms (M1) slip, and N8.3 with them | N8.1 and N8.2 do not depend on M1; the target can be checked first with a hand-written per-key queue model, reported as a model, while the queue component is built |
 
-## 11. Decisions for the owner
+## 11. Decisions
+
+The questions put to the owner, with the recommendation of this document. The owner's decisions follow the table.
 
 | Id | Question | Recommendation |
 |---|---|---|
@@ -754,6 +805,33 @@ needed for the gate if the owner agrees (Q5).
 | Q11 | A violation found under a key view | replayed in the concrete system with bounded keys; reported only if replayed, otherwise `inconclusive` with the abstract trace (principle 2 of 0.1) |
 | Q12 | Where `system` lives | in the same files as the services and components, one `system` per check; `viz check` on a file with a `system` checks the system |
 
+**Owner decisions.** The owner accepted the recommendation of each question as written:
+
+- **Q1:** per-key properties of key-preserving pipelines, with key views for the native services; properties across
+  keys stay out, except r distinct keys of an independent pipeline.
+- **Q2:** the target is S1, S2, S3 and L of section 7.2, in place of the roadmap's "processed with effect exactly
+  once"; "applied exactly once" alone is not claimed.
+- **Q3:** an effect is a message to a `dedup` receiver or the state of a `per` instance in the colocated store; an
+  external call is never exactly-once.
+- **Q4:** the global quiet test when a key view is used, the per-key one otherwise; liveness Theorem 5 does not cover
+  is reported as not covered.
+- **Q5:** Theorem 4 is proved now; the `assume` form comes when an example outside key-preserving pipelines needs it,
+  and N8's gate does not wait for it.
+- **Q6:** key views written by hand in the standard library, checked by the refinement monitor; derived views later.
+- **Q7:** link faults declared in the `system`, each covered by both ends' budgets.
+- **Q8:** no refusal on a linked `provides` port until a refusal lemma is proved.
+- **Q9:** F1 is measured on the corpus first; then the map with a typing rule, or a simulation with rule 2 unchanged.
+- **Q10:** externals and timelines separate per component in 0.4.
+- **Q11:** a violation under a key view is reported only if replayed in the concrete system, otherwise
+  `inconclusive` with the abstract trace.
+- **Q12:** `system` lives in the same files as the services and components, one per check.
+
+Four rules came from review after these decisions. They add no option: L2's remainder (boundary ports keep what the
+links leave of a component's budget) makes explicit how Q7's cover counts a budget that spans linked and boundary
+ports; Theorem 5's W makes explicit which liveness Q4 reports as not covered (a linked provider that waits for another
+input before it answers, in an acyclic graph as in a cycle); and P3's rule on boundary `requires` ports and Theorem
+4's G5 (assumptions on linked ports only) narrow where Q1's Theorem 2 and Q5's Theorem 4 apply.
+
 ## 12. For the reviewer
 
 1. Theorem 2 is the cutoff's proof with slices for instances. Check that Lemma A holds for every rule of the
@@ -761,7 +839,7 @@ needed for the gate if the owner agrees (Q5).
    conversation, hence per slice) and `for each` monitors of the components (per instance).
 2. Check Theorem 1's case 2: that the free peer of the single check offers every value a linked component can send,
    for every kind of value (integers, opaque, ordered, dates, timelines, instants).
-3. F1 and the copy-alignment lemma are the open points of Theorem 1. Decide Q9.
+3. F1 and the copy-alignment lemma are the open points of Theorem 1; decision Q9 says how to close them.
 4. Theorem 3, item 2: the argument closes only with the global quiet test. Check that no per-key formulation of K3
    holds for a FIFO queue.
 5. Theorem 4's proof uses G3 (receptiveness). Check that `max` refusals (excluded by L4) and the cap of 12 external
