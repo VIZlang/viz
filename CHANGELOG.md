@@ -10,6 +10,20 @@ breaking changes.
 
 ### Added
 
+- **The design of 0.3's milestone M0, solver foundations (its decisions taken).** docs/design/0.3-m0-solver.md
+  designs what the roadmap's M0 contains, with no VIZ semantics: a CDCL solver in TypeScript with assumptions,
+  failed-assumption cores and clauses added between calls, which writes LRAT proofs directly; the AIG with structural
+  hashing, AIGER read and write, and two Tseitin encoders; and the trusted base, an LRAT checker of about 250 lines
+  with no imports, a reference encoder, and a certificate checker that builds its own query CNFs from the model and
+  the candidate invariant, with no untrusted AIG operation. It states the checker's algorithm and format, and sketches
+  the proof of K1 (the checker accepts only refutations of unsatisfiable formulas, through RUP and RAT lemmas), leaving
+  the correspondence with the code (Lemma 3) to the proof document of M0.1; it proves K3 (the reference encoding is
+  satisfiable exactly when the AIG's constraint is) and K4 (the same for the polarity-aware encoder). The gates:
+  random formulas against enumeration, formulas mutated to satisfiable and mutated proofs rejected, and, in
+  development only, SAT competition and HWMCC subsets fetched by pinned SHA-256 and cross-checked against a C solver
+  in a separate CI workflow, with a speed baseline that is reported, not promised. It splits M0 into M0.1 to M0.9,
+  each gated only on what its dependencies provide, and records the owner's twelve decisions, each accepted as
+  recommended. No code and no verdict changes.
 - **The proof document for the durable runtime (item 1 of 0.2: PO1 and PO2; a draft for review).**
   docs/design/durable-proof.md states the store interface, the runtime's algorithm with its crash points, the
   reduction theorem and the manifest chain's detection theorem, VIZ's own log-structured storage engine, how fault
