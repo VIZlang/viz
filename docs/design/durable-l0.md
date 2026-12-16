@@ -188,11 +188,20 @@ returns (or throws), by induction over the entries of section 2.3.
   reordered, at most 8 messages in all); beyond, it drops the oldest, and each configuration that had not passed it
   gets its message in `f`, which may then be taken at any later point: an over-approximation (it adds explanations,
   never removes one). The configurations are then tuples of a state, a subset of `log`, and two sets of the contract's
-  messages: finitely many. On an exact port (section 3, step 4) `PeerSide` also holds `fol`, the followed configurations
-  of lemma F, kept by the same steps and by `peerRestart`; `peerNorm` drops a message only when every configuration of
-  both sets passed it, and beyond its bound a followed configuration that has not passed the dropped message takes it
-  (no `f`). Each settled message of `log` holds `a`, the number of the peer's messages the runtime took on the queue
-  since its settlement, and `v`, whether one of them had a value of an opaque or ordered type (or the port has `dedup`).
+  messages: finitely many. `u` alone may still have exponentially many values (a peer that may send any of N
+  messages in any order: 2^N subsets), so `peerClosure` bounds them: on a queue to the component that may be
+  reordered, once it has more than `PEER_CONF_MAX` = 256 configurations it starts again from `cfg` with every
+  non-empty `u` widened to `U_ANY`, the set of every message (and each send widens `u` so), and `u` then takes two
+  values. The widening is sound for the same reason: `U_ANY` contains every `u`, so a widened configuration stands
+  for more explanations, never fewer; I6 holds, and `lazyReceipt` (section 3), which infers a receipt only when every
+  configuration after `M` passed the message, infers fewer, never one an explanation does not imply. Precision is
+  lost only on such queues, which are under C4f already (section 5.2). On an exact port (section 3, step 4)
+  `PeerSide` also holds `fol`, the followed configurations of lemma F, kept by the same steps and by `peerRestart`
+  (its queues are kept in order, so its `u` is always empty and never widened); `peerNorm` drops a message only when
+  every configuration of both sets passed it, and beyond its bound a followed configuration that has not passed the
+  dropped message takes it (no `f`). Each settled message of `log` holds `a`, the number of the peer's messages the
+  runtime took on the queue since its settlement, and `v`, whether one of them had a value of an opaque or ordered
+  type (or the port has `dedup`).
 
 ### 2.3 The runtime's transitions
 
@@ -262,11 +271,11 @@ replays, not late, not outside a window, and the protocol gate lets it in), it r
 1. the configurations every explanation may reach before it sends `M` (`peerClosure`): from a configuration of `cfg`,
    passing the messages of `log` it has not passed (in queue order on a queue kept in order: taking each, or with
    `skip` letting the network lose it; a message settled taken is passed by taking it, at whatever point among the
-   peer's sends), and the unseen moves of I6;
+   peer's sends), and the unseen moves of I6 (past a bound, with `u` widened to every message: I6);
 2. the configurations after `M`: each of those from whose state the peer can send `M`, moved by the send; a broker's
    redelivery of the unacknowledged message also comes from one that passed all of `log` (the model's `redeliver`
    needs an empty queue), moved as a send if it can; on a queue to the component that may be reordered, one that
-   holds `M` in `u` (sent before) is also kept; if `M` may be a copy the runtime cannot tell (a `provides` port
+   holds `M` in `u` (sent before; a widened `u` holds every message) is also kept; if `M` may be a copy the runtime cannot tell (a `provides` port
    without `dedup` with a `dup` budget, or on a `dedup` port a copy whose record is gone), the configurations of `cfg`
    as they are (the peer sent nothing new). If there is none, the peer broke its contract (E1) and nothing is implied;
 3. the messages in flight that every configuration after `M` passed are taken off the step's copy of the queue
