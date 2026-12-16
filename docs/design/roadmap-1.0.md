@@ -1079,6 +1079,10 @@ The 0.4 design document (M0) adds to N1 to N9:
 | Q11 | Online change of the voter set in 1.0 | out of scope for 1.0: a fixed voter set, changed by a stop and restart, which is covered | prove joint configurations in 1.0 (D-CON-11) |
 | Q12 | The out-of-scope list of section 2 | approve it as written | strike or add items |
 
+**Owner decisions (2026-12-16).** Q1: accepted as recommended (one replication scheme, a single leader per group
+over a consensus-ordered log with epoch fencing, durability class D3, proved in 0.5; other schemes as checked library
+models only). Q12: the out-of-scope list of section 2 is approved as written. Q2 to Q11 are open.
+
 ## 6. Risks
 
 | Risk | Mitigation |
