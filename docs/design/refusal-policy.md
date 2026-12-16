@@ -280,10 +280,25 @@ readings that the deferral observed still update the breach ledgers, and go in a
 today.
 
 **What the sender must do.** A VIZ sender's `send` treats a 503 whose body is `{"outcome": "deferred"}` as "not yet":
-it retries the same message at `Retry-After`, without counting it against `attempts`, until the adapter closes; the
-next message of the queue waits behind it. A foreign sender that gives up turns `wait` into a loss: that is a named
-assumption, **EW** (a sender honors a deferral), on the same footing as E1 to E5 of L0. A plain 503 (any other body,
-for instance a proxy's) stays a 5xx: retried after `retryDelay`, counted against `attempts`, then lost (`onLost`).
+it retries the same message at the body's `retry_in` (else `Retry-After`), without counting it against `attempts`,
+until the adapter closes; the next message of the queue waits behind it. A foreign sender that gives up turns `wait`
+into a loss: that is a named assumption, **EW** (a sender honors a deferral), on the same footing as E1 to E5 of
+L0. A plain 503 (any other body, for instance a proxy's) stays a 5xx: retried after `retryDelay`, counted against
+`attempts`, then lost (`onLost`).
+
+**What `wait` does not promise: hitting the window.** The runtime does not hold the message (Timers, above), so a
+deferred `early` message is taken only if the sender's retry arrives while it is inside its common window. The
+retry's time is the sender's and the network's, not the runtime's: with `time[2ms..4ms]` the window is 2 ms wide,
+and a retry that comes later finds the message `late`, which takes the policy of `late` (409 under `reject`,
+`~Parked` under `park`): the message is not handled. This is a condition, not a refinement gap: the model has the
+same run (for an instant the `late: true` branch of `deliver`, enabled for every message with an instant, R2; for a
+date, delivery is not urgent, so a head inside its window may wait past a boundary and be rejected as `late`; for a
+timeline the rejection is no action, T4, and `park` is excluded, 4.3), so every verdict covers it, and a property on
+`~Parked` counts it. What `wait` guarantees is that no message is refused because it came early; that it is then
+handled needs EW with timing: the retry arrives inside the window. To keep the sender from missing it by rounding,
+the 503 body carries `"retry_in"` (ms, when known) and a VIZ sender retries at it; `Retry-After` carries it in whole
+seconds, rounded down, as HTTP requires (a retry that comes early is deferred again). A window narrower than a round
+trip can still be missed; holding the message at the receiver, which would remove the condition, is 0.4 (Timers).
 
 **L0-F3's deferral, under every policy.** L0-F3's fix (a) (durable-l0.md, T4') already defers one case, whatever the
 policy of `capacity`: an opening on a keyed port while the port has `max + 1` conversation entries (`Semantics.cap`:
@@ -304,19 +319,28 @@ loss; from RP-M3 it is a `deferred` 503 and is retried as above.
 
 - **Model:** rule 4 (or the refused branch for `capacity`) plus an event, `p~Parked(fields)` (with a key on a keyed
   port), like `p~DeadLetter`: properties see it, handlers do not. `property no_parked: never cli~Parked` or
-  `at_most 3 cli~Parked` bound it. The protocol states do not move (as rule 4).
+  `at_most 3 cli~Parked` bound it. The protocol states do not move (as rule 4). Not for timeline windows: the model
+  never sends a timeline value outside its window (R4, RP-F8), so it could not show the `~Parked` that the runtime
+  would emit, and a property such as `never cli~Parked` would be proved while the runtime breaks it. `park` for
+  `early` or `late` on a port where a message the component receives has a timeline field with a window is therefore
+  a type error (`type.refusal_park_timeline`, 5.2); `reject` and `wait` stay, since they emit no event.
 - **Runtime:** outcome `parked`; the host gets the message through `onParked(entity, port, message, cause)`; HTTP
   answers 202 (`{"outcome": "parked", "cause"}`), which a sender settles and a push broker takes as acknowledged.
-- **Dedup and copies:** a parked message is recorded like a handled one, with no replies: a copy is answered `parked`
-  again (outcome `replayed`, nothing sent) and never handled later. On a `requires` port the id stays in `seen`, as
-  for `reject`.
+- **Dedup and copies:** a parked message is recorded like a handled one, with no replies, so what a copy gets depends
+  on what the port records (rows R1 to R3). On a `dedup` port a copy is answered `parked` again (outcome `replayed`,
+  nothing sent) and never handled later. On a `requires` port the id stays in `seen`, as for `reject`, and a copy is
+  `discarded` (200, RP-F4). On a `provides` port without `dedup` no id is kept: a copy is checked again, as in the
+  model, and is parked again (a second `p~Parked`, which `never` and `at_most` count) or, if its refusal has lifted
+  (an `early` value now inside its window, a free conversation), handled. Over HTTP a retry with the same
+  `Idempotency-Key` gets the kept 202, as for any step the runtime took.
 - **Redelivery:** on a broker port, `park` is the policy that ends RP-F7's loop: the broker is answered 2xx (HTTP
   push) and the model's conversation ends with `~Parked`. With a broker whose acknowledgement is the protocol's `Ack`,
   `park` needs the native broker's `Reject` (dead-letter at once, roadmap 0.4); until then it is allowed only on an
   HTTP push port.
 - **Durable runtime:** a commit that holds the parked message in a dead-letter record of the store, kept until the
   host takes it, and the response in the response index (durable-proof.md 3.2), so a copy after a restart is answered
-  `parked`. This needs item 1's store; without it `park` keeps the message in memory and hands it to `onParked` at once.
+  as before it (on a `dedup` port, `parked`). This needs item 1's store; without it `park` keeps the message in memory
+  and hands it to `onParked` at once.
 - **Liveness:** as `reject`.
 
 ### 4.4 Alternatives considered
@@ -367,6 +391,7 @@ New codes, in the style of docs/codes.md (only added, never renamed):
 | `type.refusal_cause_impossible` | A policy for a cause the port cannot have: 'capacity' without 'max', 'early' or 'late' on a port with no window or instant in a message the component receives. | `port`, `cause` |
 | `type.refusal_twice` | Two policies for one cause on one port. | `port`, `cause` |
 | `type.refusal_park_broker` | 'park' on a broker port whose acknowledgement is the protocol's 'Ack' (until 0.4's 'Reject'). | `port` |
+| `type.refusal_park_timeline` | 'park' for 'early' or 'late' on a port where a message the component receives has a timeline field with a window: the model never sends such a value outside its window, so it cannot show the event. | `port`, `cause` |
 | `warning.refusal_undeclared` | A port can refuse a message for 'late', 'early' or 'capacity', and the service declares no policy for it: 'reject' applies. | `port`, `cause` |
 | `warning.refusal_wait_unbounded` | 'wait' on a cause nothing promises to lift: 'early' on a timeline window. | `port`, `cause` |
 | `warning.refusal_broker_reject` | 'reject' (declared or by default) for a cause that never lifts, on a port with 'redeliver': a real broker delivers it again without end (RP-F7). | `port`, `cause` |
@@ -395,9 +420,10 @@ warning, it may become an error (Q3).
   `deferred`, `retry_at` (ms of the runtime's clock) when it is known. `reason` keeps its values and gains `early`
   for an instant above its window (Q5). `onRefusal(entity, port, cause, policy, delivery)` is called for every
   refusal, and `Runtime.refusals()` returns counters per port, cause and policy.
-- **HTTP:** 409 bodies carry `reason` and `cause` (RP-F3); `deferred` is 503 with `Retry-After` and is not kept for
-  the `Idempotency-Key`; `parked` is 202; `capacity` under `reject` stays 429, except L0-F3's deferral of an opening
-  while the port has `max + 1` entries, a 503 `deferred` under every policy (4.2).
+- **HTTP:** 409 bodies carry `reason` and `cause` (RP-F3); `deferred` is 503 with `Retry-After` (and `retry_in`, ms,
+  in the body when known) and is not kept for the `Idempotency-Key`; `parked` is 202; `capacity` under `reject` stays
+  429, except L0-F3's deferral of an opening while the port has `max + 1` entries, a 503 `deferred` under every
+  policy (4.2).
 
 ## 6. Keeping it proved
 
@@ -406,8 +432,9 @@ warning, it may become an error (Q3).
   the date ranges is (T3) and a refused step is (T9). The later take is, by L0's late send, the message's `env_send`
   and `deliver` at that moment, which are enabled: for instants and timelines because the value is then inside its
   window, for dates because the new enabling condition is the runtime's own check (`Semantics.outOfWindow` with the
-  side and the message's rule of 4.2, shared code), for `capacity` because an entry is free. EW (section 4.2) is the
-  assumption that the take happens; without it the message is lost, which the model has only with a `loss` budget.
+  side and the message's rule of 4.2, shared code), for `capacity` because an entry is free. A retry that comes after
+  the window is a `late` delivery, also a run of the model (4.2, "What `wait` does not promise"). EW (section 4.2) is
+  the assumption that the take happens; without it the message is lost, which the model has only with a `loss` budget.
 - **Lemma K (park).** A parked delivery is rule 4 (or the refused branch) with the event `p~Parked`; the runtime
   commits the same state and event. It is the case of section 6.5 of durable-l0.md for rule 4, with one event.
 - **The model's changes are local:** the enabling condition of `deliver` for a date above its window and for an
@@ -457,7 +484,14 @@ is `reached` when the search reaches a head refused or held for it, whatever the
 (Q7) and "as today" (Q8, and the default of 5.1) hold except for L0-F3's deferral, which Q8 already applies under
 every policy: an opening while the port has `max + 1` entries is answered 503 `deferred` with `Retry-After: 1`,
 records nothing and is not kept under the `Idempotency-Key`; a VIZ sender retries it as any 5xx until RP-M3, and as a
-deferral after (4.2).
+deferral after (4.2). (5) `park` is not allowed for `early` or `late` on a port whose messages have a timeline window
+(`type.refusal_park_timeline`, 4.3): the model never sends such a value outside its window, so it could not show the
+`~Parked` the runtime would emit. (6) `wait` promises that no message is refused for coming early, not that it is
+handled: the runtime holds nothing, and a retry that arrives after the window finds the message `late`, under the
+policy of `late`. The model has that run, so verdicts cover it; that the message is handled is EW with timing (the
+retry arrives inside the window), helped by `retry_in` (ms) in the 503 body (4.2). (7) A copy of a parked message is
+answered `parked` (`replayed`) only on a `dedup` port; on a `requires` port it is `discarded`; on a `provides` port
+without `dedup` it is checked again, parked again or handled once its refusal has lifted, as in the model (4.3).
 
 ## 8. Milestones and gates
 
