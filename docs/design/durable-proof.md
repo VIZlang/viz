@@ -8,8 +8,9 @@ owner took every recommendation of section 11 (2026-12-15) and confirmed the fou
 closed with conditions: L0 is proved in durable-l0.md under its environment E1 to E5 and conditions C1 to C5, with
 findings L0-F1 to L0-F7; the owner approved the fixes of L0-F1 to L0-F6 (2026-12-15) and a separate code change is
 making them; L0-F7 and condition C5 came from the review of durable-l0.md and are not decided yet; item 1's gate
-needs those fixes merged, or the conditions they remove named. Item 1 is blocked until OP-5 and OP-6 close, with
-no fallback (Q20, section 11). OP-7 is open too.**
+needs those fixes merged, or the conditions they remove named. OP-5 is closed by the change D1 to the deletion rule
+(docs/design/durable-p5.md), which the owner approved (2026-12-16). Item 1 is blocked until OP-6 closes, with no
+fallback (section 11), and until the fixes of L0's findings are merged. OP-7 is open too.**
 Nothing of item 1 is built before this document is reviewed, and a proof that does not close stops its item (the
 design's "How 0.2 is built", point 4). Section 10 lists what does not close.
 
@@ -22,11 +23,13 @@ design's "How 0.2 is built", point 4). Section 10 lists what does not close.
   that two runs of the runtime draw different 128-bit nonces (section 5.6). Two small changes to the design's check
   schedule are needed: a check after every acknowledgement of an input, which is an effect too, and a rule for when
   a record may be deleted, under which the record of an acknowledged input is kept until its acknowledging executor
-  has passed a later check and the record has left a response horizon (sections 3.4 and 5.5). The theorem is proved
-  for one faulty commit between two checks; several faults between two checks can cancel each other's traces, and
-  the statement that this is then harmless is open (OP-5; with one executor it needs a store that applies a commit
-  after answering). Naming every effect is proved with one executor, and with two unless both act on one record
-(OP-6).
+  has passed a later check and the record has left a response horizon (sections 3.4 and 5.5). The theorem holds for
+  any number of faulty commits between two checks, of any kind and in any combination, with one executor or several
+  (P5, docs/design/durable-p5.md), given one clause added to the deletion rule (D1, approved by the owner): a commit
+  never deletes the commit record of the state record it read. Without D1 it is false: two faulty commits and two
+  crashes of one executor leave a store the restart's check passes while a message sent from a lost commit is out.
+  Naming every effect is proved with one executor, for any number of faults, and with two unless both act on one
+  record (OP-6, narrowed: such an effect is never an orphan).
 - **PO1 closes in a stronger form than F10's for the durable profile** (Theorem 1, section 4), given L0 (below),
   which is proved with conditions: when every receiver ignores a message whose id it has already taken (`dedup` on
   the component's `provides` ports, rule 3 on its `requires` ports, and the peers' own discard by `Message-Id`), a
@@ -280,8 +283,11 @@ effects (section 5.5). After a store breach the instance is quarantined: the run
 (line 6), and of those only the ones the live set **releases**:
 - an outbox entry marked `settled`. It is marked by the settlement commit of the publisher that handed it (3.5),
   after the hand-off and after the transport settled it;
-- a commit record without an input (a timer, a settlement, an observation commit): it answers no one, and the new
-  commit's own record takes its place for K4;
+- a commit record without an input (a timer, a settlement, an observation commit), other than the commit record of the
+  state record the commit read (D1): it answers no one. The commit record of the state record a commit reads is never
+  in that commit's `K`; it is released by the next commit. It is the one record that only a commit computed from a
+  later state record can delete, and it is what keeps two faulty commits from cancelling each other's witnesses
+  (P5, docs/design/durable-p5.md, which shows the cancellation without it);
 - a commit record with an input that is marked `acknowledged` and whose entry has left the response index (`R` later
   commits took inputs on its port, in any conversation). It is marked by the first commit, after the acknowledgement, of the executor that
   gave it (`acked(x)`, 3.3); a record of an earlier run is marked by the first commit on `x` after a restart, whose
@@ -294,7 +300,8 @@ this. The response of an acknowledged input is kept through the horizon, across 
 store, the index in the payload), so a retry can be answered from it (3.7, Q8): this closes a gap of the first draft,
 in which the next commit (a timer, a settlement) deleted the record of a step whose acknowledgement was lost, and
 the retry could not be answered as the step had answered. The cost: up to `R` commit records per port stay live,
-and their keys are in every manifest (`live`), which grows with `R` and the number of ports.
+and the commit record of the previous state record (D1), and their keys are in every manifest (`live`), which grows
+with `R` and the number of ports.
 
 ### 3.5 The publisher
 
@@ -774,14 +781,16 @@ read after `f` that passed (that check would have failed on it), so no correct c
 does not either. A missing key stays missing: a correct commit inserts only keys with its own new commit id. A K0
 witness stays as long as `E` holds its expectation, which it does until its next check. ∎
 
-**Two faults between two checks** can cancel each other's record witnesses. Example: `E1` and `E2` both read `Sw`;
-`E1`'s commit lands in part (the register takes `S1`, nothing else, and `Cw` is deleted); then `E2`'s commit, a lost
-update, lands whole on `S1` with `K = {Cw}`. The records are now exactly `live(S2)`, a correct successor of `Sw`. `E1`'s
-K0 still reports at its next check; if `E1` stopped before it, nothing of `E1`'s step was sent and the store holds a
-correct chain. That the same holds for any number of faults between two checks (a check either reports, or the store
-holds the records of correct commits and no effect was sent from any other) is stated as **P5** and is open (OP-5).
-With one executor, every attempt is followed at once by its own check inside the exclusive window, so two faults
-between two checks need a store that applies a commit later than it answers, or a second executor.
+**Several faults between two checks** (P5, proved in docs/design/durable-p5.md). As the deletion rule was first
+written, two faulty commits can cancel each other's record witnesses: a partial commit that applies only its
+deletions can delete the whole live set of the current chain, the commit record of the state record it read
+included, and a lost update of an older commit then finds exactly its own live set (durable-p5.md, section 3: one
+executor, two crashes, a message handed from a commit the restart's check no longer sees). With D1 (3.4), the
+commit record of the state record of every check that passed stays until a commit computed from a later state
+record, after a later pass, deletes it. Hence **P5**: for any number of faulty commits, every check that passes sees
+the records of correct commits of one chain, that chain extends the chain of every earlier check that passed (no
+rollback), and every effect sent before it belongs to a commit of that chain. The proof counts neither faults nor
+executors.
 
 ### 5.4 The schedule, and the theorem
 
@@ -797,16 +806,18 @@ whose last act was an ack would go idle with no check after a fault that fell be
 ack.
 
 **Theorem 2 (PO2).** Under SA3, SA4 and NU, let a faulty commit `f` on `x` happen at time `t`, attempted by executor
-`E`, with no other faulty commit on `x` before the next check of `x` (the general case is P5, OP-5). Then:
+`E`, and any number of other faulty commits on `x`, before or after it (P5). Then:
 (a) the first check of `x` after `t` reports a breach if `P2`'s witness is a record; if it is K0, `E`'s next check
 reports it, and if `E` stops before that check, no effect of `f` was sent and the store holds the records of correct
-commits; (b) if any effect is sent on `x` after `t`, or `E` keeps running, or the process restarts, a check of `x`
+commits; with several faulty commits, a check that passes certifies P5 (a) to (c) (durable-p5.md, Theorem 2');
+(b) if any effect is sent on `x` after `t`, or `E` keeps running, or the process restarts, a check of `x`
 follows `t`, and if none of these happens no effect on `x` follows `t`; (c) the breach names every effect sent on `x`
 since the last check of `x` that passed (section 5.5), under P4's conditions (always with one executor; OP-6
 otherwise).
 
-Proof. (a) By P2 a witness exists right after `f`; by P3 it is still there at the next check, which reads a snapshot
-(SA4). A record witness fails K2; a K0 witness fails K0 at `E`'s next check; the last sentence is P2's closing remark.
+Proof. (a) By P2 a witness exists right after `f`; by P3 it is still there at the next check when no other fault
+intervenes (otherwise P5 gives (a)), and that check reads a snapshot (SA4). A record witness fails K2; a K0 witness
+fails K0 at `E`'s next check; the last sentence is P2's closing remark.
 (b) Every effect is followed by a check (point 3), every attempt by one (point 2, inside `E`'s window), and a restart
 checks every instance that `list` returns (SA3: `x` has records). (c) Section 5.5. ∎
 
@@ -858,6 +869,11 @@ choice of `π`.
   stops the commit) after the effect.
 
 In both cases the record is present at `κ`, and the breach names it. ∎
+
+P4 also holds for any number of faults (durable-p5.md, lemma P4'): an effect's record is present and unreleased at
+the pass before it; a deletion of it needs a passing read that sees it released; with one executor no pass falls
+between an effect's check and the effect, so that read precedes the check, and P5 with the monotonicity of the
+statuses contradicts the release.
 
 Case (b) is what the first draft's P4 lacked. It argued that the next commit's check comes after the ack "inside the
 exclusive window", which holds of one executor only. With a second executor, a commit whose check passed after `A`'s
@@ -1144,7 +1160,10 @@ returns `ok` and applies nothing; applies a commit later. For each, the next che
 name every effect sent since the last passing check (known to the test, which records the hand-offs and acks),
 with the process also crashed before the check (the breach then found by the restart). A second executor that
 commits between another's commit and its ack, in whole or in part, must leave the ack's record named. And
-the converse: across all of 8.1's runs on the honest store, no breach (no false alarm).
+the converse: across all of 8.1's runs on the honest store, no breach (no false alarm). It also applies the
+operations of several commits, of one run and of successive runs, interleaved in any order and after their answers,
+with crashes between them; the run of durable-p5.md section 3.1 is one of its cases, and must be reported with D1
+(and is not without it).
 
 ### 8.3 PO4: the log is the commit records
 
@@ -1180,7 +1199,7 @@ amplification. Reported, not promised (the design's step 9).
 | G3 | the engine against the reference model on random operation sequences, and after recovery | EO |
 | G4 | every crash point of the engine on an emulated file system (every prefix of its operations, every subset of unsynced writes up to a bound, torn at 512 bytes, directory entries not synced lost), recovery equal to a reference prefix with every acknowledged commit; damage to the last acknowledged frame quarantines its instance (6.5) | EO |
 | G5 | `kill -9` of a real process at random points, on Linux and Windows, with the same assertion | EO, smoke |
-| G6 | mutations that must fail a gate: no post-ack check; no version check in the engine; the deletion rule removed, or without the `acknowledged` mark or the response horizon; replay with new ids (F1 unfixed); the restart acting before checking every instance; the publisher not sequential (with Q1, units split); a unit receipt in one commit per message; no directory `fsync` after a new segment; the lock taken over by rename | all |
+| G6 | mutations that must fail a gate: no post-ack check; no version check in the engine; the deletion rule removed, or without the `acknowledged` mark or the response horizon; replay with new ids (F1 unfixed); the restart acting before checking every instance; the publisher not sequential (with Q1, units split); a unit receipt in one commit per message; no directory `fsync` after a new segment; the lock taken over by rename; D1 removed (a commit deletes the commit record of the state record it read), which G2 must catch by the run of durable-p5.md section 3.1 | all |
 | G8 | the lock: many starters racing on a stale `LOCK-g`, with every interleaving of their file operations up to a bound (on an emulated directory) and real processes on Linux and Windows: at most one owns | section 7 |
 | G7 | L0's bounded check (`packages/vizlang/test/durable-l0.ts`, `npm run test:durable-l0 --workspace vizlang`, not in `npm test`): the reference explorer's runs on every example and conformance case, played on the model and on the runtime side by side (late sends, settlements, the virtual clock and counters, the firings), `α` compared strictly after every action the runtime sees, and every external call matched with the model's by external and arguments, also with `viz run`'s step function; with `--findings`, the reproductions of L0-F1 to L0-F7 (durable-l0.md, section 8) | L0 |
 
@@ -1188,7 +1207,7 @@ amplification. Reported, not promised (the design's step 9).
 |---|---|---|
 | M1 | This document reviewed; decisions Q1 to Q20 taken; OP-1 settled | — |
 | M2 | L0 proved (written, with G7: durable-l0.md, proved with conditions); F1 fixed (a replay keeps the replies' ids); the fixes of L0-F1, L0-F2 and L0-F3 (or C3 and C4 named), C1 and C2 named until L0-F4 is fixed, and C5 until L0-F7 is | the lemma document and its check (written); a small change in `apply`; the fixes of L0-F1 to L0-F6 in the runtime and the HTTP adapter (approved, in a separate code change) |
-| M3 | The store interface, the reference model, CHECK, the fault-injecting store; P5 (OP-5); G2 | about 500 lines and tests |
+| M3 | The store interface, the reference model, CHECK, the fault-injecting store; D1 in the deletion rule; `test:durable-p5` (the bounded check of P5); G2 | about 500 lines and tests |
 | M4 | The durable runtime on the reference store: payload, STEP, PUBLISH, RESTART, observation commits, the response index and the `acknowledged` marks, the unit receipt, the monitors of 4.7 and Q10, PO11 restated (F3), the HTTP adapter's durable mode (F4, Q8); G1, G6 | the largest part: about 1,200 lines and tests |
 | M5 | The engine: framing, commit path, recovery, compaction, lock; the written argument of EO completed; G3, G4, G5, G8 | about 900 lines and tests |
 | M6 | Item 2's proof document (PO3, PO4, the log export), then its code; measurement | separate |
@@ -1233,14 +1252,11 @@ M2 and M3 are independent. M4 needs both. M5 needs M3 only (the reference model)
   (its id is in `seen`) and reports a breach instead of running the handler (Q10), and answers a retry from its
   commit record while the input is within the response horizon `R` (3.4); beyond them, the assumption is named.
   0.4's M2 ties the retention to the redelivery horizon (roadmap).
-- **OP-5, several faults between two checks** (P5, section 5.3). Theorem 2 is proved when at most one faulty commit
-  falls between two checks of an instance. Two can cancel each other's record witnesses (the example of 5.3), and the
-  claim that a check then either reports or finds the records of correct commits with no effect sent from any other
-  is not proved for any number of faults. With one executor (Q6) every attempt is checked at once inside its
-  window, so the case needs a store that applies a commit after it answered, or a second executor. VIZ's engine
-  applies a commit before it answers (6.4), so on it the case needs a second executor or a fault that EO's gates
-  exclude. G2 includes pairs of faults. Decided (Q20): P5 must be proved; item 1 stays blocked until it
-  is, and PO2 is not restated for one fault.
+- **OP-5, several faults between two checks: closed** (docs/design/durable-p5.md). As first written, the deletion rule
+  let two faulty commits cancel each other's witnesses (a counterexample with one executor and two crashes). With D1
+  (3.4), P5 is proved for any number of faulty commits, crashes and executors, and P4 for any number of faults with
+  one executor; a bounded check (`npm run test:durable-p5 --workspace vizlang`) finds the counterexample without D1 and none with it. The
+  owner approved D1 (2026-12-16).
 - **OP-6, naming the effects when two executors act on one record at once** (P4, section 5.5). P4 is proved with one
   executor, and with a second one as long as each effect's record is acted on by its own executor only (the
   `acknowledged` mark of 3.4 closes the case of a second executor deleting the record of an ack it did not give). It
@@ -1251,6 +1267,11 @@ M2 and M3 are independent. M4 needs both. M5 needs M3 only (the reference model)
   second executor is detected, but the breach is not proved to name every effect. A closure would make every release
   name its executor's run and let only that run release (with the restart's release reserved to a run the lock proves
   dead), which needs a lock that can prove death; not in 0.2. Until it closes, item 1 is blocked (section 11).
+  P5 holds with several executors, so the effect a breach can miss is never an orphan: it comes from a commit on the
+  chain, and either repeats an act of another executor on the same record (a unit handed twice, an input answered
+  twice) or is the first act of a run on a record that a restart of another executor marked while that run still runs
+  (the first acknowledgement of an input whose record was marked `acknowledged` or `settled` before the send). Lemma P4' of durable-p5.md states the exact condition: no pass
+  of another executor that sees the effect's record released falls between the effect's check and the effect.
 - **OP-7, the last frame of the log** (section 6.5). When the last frame fails its hash, the log cannot say whether
   its commit was acknowledged. Recovery takes a cut or zeroed frame as a torn append, and quarantines the instance of
   a whole frame that fails. Damage that destroys an acknowledged frame and also makes it look cut short or zeroed is
@@ -1328,13 +1349,14 @@ L0-F7's fix is not decided yet.
 conditions: L0 is proved in durable-l0.md under E1 to E5 and C1 to C5, and the owner approved the fixes of its
 findings L0-F1 to L0-F6 (2026-12-15), which a separate code change is making (L0-F7 and C5, from the review of
 durable-l0.md, are not decided yet); item 1's gate needs those fixes merged,
-or the conditions they remove named (10.1). Item 1's code still waits for OP-5 (P5, milestone M3) and OP-6 (see
-below). Q20 is decided without its fallback: see Q20.
+or the conditions they remove named (10.1). OP-5 (P5, milestone M3) is closed by the change D1 to the deletion rule,
+which the owner approved (2026-12-16; durable-p5.md). Item 1's code still waits for OP-6 (see below) and for the
+fixes of L0's findings. Q20 is decided without its fallback: see Q20.
 
 **Amended after review, and confirmed by the owner (2026-12-15):** Q1, Q6, Q8 and Q10 below were changed to match
 fixes of the design that the review called for: a unit receipt in one commit (Q1, EA5), lock files by generation
 instead of a take-over by rename (Q6), and a response horizon for acknowledged inputs (Q8, Q10). Each amendment is
-marked in its item. The review also added OP-6 and OP-7 (section 10.1). **OP-6 blocks item 1 as OP-5 does:**
+marked in its item. The review also added OP-6 and OP-7 (section 10.1). **OP-6 blocks item 1 as OP-5 did:**
 the design's PO2 promises that a breach names every effect sent since the last passing check, with no condition on
 the number of executors, and an item is not released weakened (as decided for Q20); so PO2 is not restated for one
 executor, and item 1's code waits for OP-6 too.
@@ -1402,7 +1424,8 @@ executor, and item 1's code waits for OP-6 too.
   between two checks, which is what one executor on VIZ's engine can meet. **Decided (owner, 2026-12-15): (a), with
   no fallback.** The design's PO2 sentence does not limit the number of faults, and its rule is that an item is not
   released weakened, so item 1 stays blocked until P5 closes; if it does not close, the question returns to the
-  owner.
+  owner. *Closed (durable-p5.md):* P5 holds with D1, a one-clause change of the deletion rule, which the owner
+  approved (2026-12-16); PO2 is stated for any number of faults, as decided.
 
 ## 12. For the reviewer
 

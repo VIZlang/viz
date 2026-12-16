@@ -28,6 +28,23 @@ breaking changes.
   transaction does not fit the per-instance store interface; and the response horizon counts commits, not time. It
   places the work in 0.2's remaining items, 0.3, 0.4, 0.5 and 1.0 as milestones with gates, and lists twelve
   decisions for the owner. No code and no verdict changes.
+- **The research document for 0.4's composition (N8), its decisions taken.** docs/design/n8-composition.md states what
+  an end-to-end property is, on the product of components joined by links with their declared faults, and why the
+  per-instance cutoff does not cover it. It proposes a minimal `system` declaration (instances, links, link faults,
+  properties that name events of several components) and states five results with their status: the projection of a
+  system's runs onto each component's own check (Theorem 1; closes under side conditions, with one lemma on copies
+  left to write and one discrepancy found in rule 2 for copies of replies); the per-message-key cutoff for
+  key-preserving pipelines of `per` components, one key for a per-key property and r keys for r distinct keys (Theorem
+  2; closes); key views for services that couple keys, such as a queue with a capacity (Theorem 3; a sketch that
+  closes for safety and for `respond` with the global quiet test); a circular assume-guarantee rule for safety, with
+  assumptions on linked ports only (Theorem 4; closes); and liveness when every linked provider answers in the handler
+  that takes the request (Theorem 5; a sketch, a provider that waits for another input left open). The worked target
+  is the queue-worker example with a producer, the queue as a component and a deduplicating ledger: "every confirmed
+  job is processed with effect exactly once" is false as stated when the job's external can fail forever, so the owner
+  accepted in its place "applied or parked exactly once, never both, never dead-lettered", on runs that reach a quiet
+  state after the confirmation (S1 to S3 and L, now the roadmap's N8 gate); the document sketches its proof by
+  Theorems 2 and 3 and lists what the language lacks to state it. Gates, milestones and risks follow, and the
+  owner's twelve decisions, each accepted as recommended. Nothing is implemented and no verdict changes.
 - **The design of 0.3's milestone M0, solver foundations (its decisions taken).** docs/design/0.3-m0-solver.md
   designs what the roadmap's M0 contains, with no VIZ semantics: a CDCL solver in TypeScript with assumptions,
   failed-assumption cores and clauses added between calls, which writes LRAT proofs directly; the AIG with structural
@@ -56,6 +73,17 @@ breaking changes.
   comparisons, no difference. Its `--findings` mode reproduces the six places, L0-F1 to L0-F6, where the runtime does
   not do what the model does (among them a `queue_full` refusal while a settlement is pending, and the HTTP adapter's
   sends of one queue out of order); their fixes are a separate change.
+- **P5: any number of faulty commits between two checks (item 1 of 0.2, OP-5, milestone M3), the change D1 to the
+  deletion rule, and its bounded check `test:durable-p5`.** docs/design/durable-p5.md shows that P5 is false for the
+  design as first written (two faulty commits and two crashes of one executor leave a store the restart's check
+  passes while a message sent from a lost commit is out), and proves it, for any number of faulty commits, crashes
+  and executors, with D1: a commit never deletes the commit record of the state record it read. It also proves P4
+  for any number of faults with one executor, and narrows OP-6 (an effect a breach can miss is never an orphan). The
+  owner approved D1, and docs/design/durable-proof.md now rests on it (OP-5 closed; item 1 stays blocked by OP-6 and
+  by the fixes of L0's findings). A new test, `packages/vizlang/test/durable-p5.ts` (`npm run test:durable-p5
+  --workspace vizlang`, not part of `npm test`, about four minutes; `--full` about 25), explores every interleaving of
+  a small-scope model of the store, the commits, the check and the crashes with a faulty store: it finds the
+  counterexample without D1 (21 actions) and none with it, up to every commit faulty.
 - **The proof that `viz gen` always writes a module its validator accepts (PO17, milestone M6, V16; a draft for
   review).** docs/design/po17-o7.md proves, case by case over the generator, that every well-typed program's module is
   an image under the rules R1 to R68 with their side conditions met. The generator's bounds agree with the
