@@ -10,7 +10,7 @@ breaking changes.
 
 ### Added
 
-- **OP-6 closed by fencing by generation (item 1 of 0.2; a draft for review), and its bounded check
+- **OP-6 closed by fencing by generation (item 1 of 0.2; its decisions taken), and its bounded check
   `test:durable-op6`.** docs/design/durable-op6.md implements the owner's decision Q2 of roadmap-1.0.md (2026-12-16):
   instead of a lock that proves an owner dead, which no lock can, every run takes a unique generation (`LOCK-g`) and
   fences the store with it before it reads; a commit compares the generation with the version in one atomic step; a

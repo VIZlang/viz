@@ -623,7 +623,7 @@ proof of section 5 has no bound; the model checks its steps.
 - **10.1, OP-6:** closed by fencing, with W-ext and W-peer named.
 - **11:** Q6 and Q18 amended; the blocking sentence.
 
-## 10. Decisions for the owner, and for the reviewer
+## 10. Decisions, and notes for the reviewer
 
 The owner's decision Q2 fixes the approach. Four points of detail it does not settle, each with a recommendation:
 - **O1. The receivers' fence is keyed by the sending store** (2.2), not the sending instance as D-FEN-2 says. Same
@@ -638,6 +638,10 @@ The owner's decision Q2 fixes the approach. Four points of detail it does not se
 - **O4. The engine's file layout changes** (section 4: one writer per segment, `SEG` and `SEAL` frames, `BASE-M` by
   exclusive link in place of `CURRENT`, no truncation of a torn tail, compaction that rolls first): part of EO, gated
   in 0.2 and proved in 0.4. **Recommended: yes.** It is a change of the 0.2 format, which has not shipped.
+
+**Owner decisions (2026-12-16).** O1 to O4 are accepted as recommended: the receivers' fence keyed by the sending
+store; held records kept and counted, with the operator's logged lift command; a held unit never settled `lost`; and
+the engine's new file layout, gated in 0.2 and proved in 0.4.
 
 For the reviewer: (1) check G2' against FM2 restricted by SA2g, and that nothing else lets a commit of a lower
 generation follow `π_ε` on the chain; (2) check G5 for a sender that takes an answer and crashes before its
