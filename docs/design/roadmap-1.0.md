@@ -21,7 +21,8 @@ not close waits, verdicts change only on purpose (O5), no runtime dependencies, 
 reference.
 
 Documents on unmerged branches are cited with their branch: refusal-policy.md (branch `docs/refusal-policy`),
-n8-composition.md (branch `docs/04-n8-composition`), durable-p5.md (branch `docs/durable-p5`). Code is cited on
+n8-composition.md (branch `docs/04-n8-composition`), durable-p5.md (branch `docs/durable-p5`), durable-op6.md (branch
+`docs/op6-fencing`). Code is cited on
 `release/0.2` (`packages/vizlang/src/runtime/index.ts` as index.ts, `packages/vizlang/src/runtime/http.ts` as
 http.ts); the findings of section 3 were checked on branch `fix/runtime-l0` too, where they still hold.
 
