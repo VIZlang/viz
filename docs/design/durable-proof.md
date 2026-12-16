@@ -1268,8 +1268,9 @@ M2 and M3 are independent. M4 needs both. M5 needs M3 only (the reference model)
   name its executor's run and let only that run release (with the restart's release reserved to a run the lock proves
   dead), which needs a lock that can prove death; not in 0.2. Until it closes, item 1 is blocked (section 11).
   P5 holds with several executors, so the effect a breach can miss is never an orphan: it comes from a commit on the
-  chain, and is a second act of another executor on the same record (a unit handed twice, an input answered twice, a
-  record marked by a restart while its run still runs). Lemma P4' of durable-p5.md states the exact condition: no pass
+  chain, and either repeats an act of another executor on the same record (a unit handed twice, an input answered
+  twice) or is the first act of a run on a record that a restart of another executor marked while that run still runs
+  (the first acknowledgement of an input whose record was marked `acknowledged` or `settled` before the send). Lemma P4' of durable-p5.md states the exact condition: no pass
   of another executor that sees the effect's record released falls between the effect's check and the effect.
 - **OP-7, the last frame of the log** (section 6.5). When the last frame fails its hash, the log cannot say whether
   its commit was acknowledged. Recovery takes a cut or zeroed frame as a torn append, and quarantines the instance of

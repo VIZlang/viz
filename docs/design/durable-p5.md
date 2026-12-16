@@ -366,7 +366,9 @@ OP-6 is P4 with two executors acting on one record at once. P5 does not close it
   and computes a commit that deletes it; E1 acknowledges the input; E2's commit lands; E1's post-effect check fails on
   K0 and does not name the acknowledgement.
 - So OP-6 narrows to: with two executors at once (detected by K0, the log length check and recovery), a breach may
-  omit an effect that is a copy of something on the chain (a unit handed twice, an input answered twice). Its closure
+  omit an effect that is a copy of something on the chain (a unit handed twice, an input answered twice), or the first
+  acknowledgement of an input whose record another executor marked `acknowledged` (or `settled`) before the send, which
+  is no copy. Its closure
   is the one OP-6 names (a release only by the run that made the effect, with the restart's release reserved to a run
   the lock proves dead), not part of P5.
 
@@ -454,8 +456,9 @@ G2".
 **Section 10.1, OP-6.** Append:
 
 > P5 holds with several executors, so the effect a breach can miss is never an orphan: it comes from a commit on the
-> chain, and is a second act of another executor on the same record (a unit handed twice, an input answered twice, a
-> record marked by a restart while its run still runs). Lemma P4' of durable-p5.md states the exact condition: no pass
+> chain, and either repeats an act of another executor on the same record (a unit handed twice, an input answered
+> twice) or is the first act of a run on a record that a restart of another executor marked while that run still runs
+> (the first acknowledgement of an input whose record was marked `acknowledged` or `settled` before the send). Lemma P4' of durable-p5.md states the exact condition: no pass
 > of another executor that sees the effect's record released falls between the effect's check and the effect.
 
 **Section 11, Q20.** Append: "*Closed (durable-p5.md):* P5 holds with D1, a one-clause change of the deletion rule;
