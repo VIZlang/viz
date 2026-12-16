@@ -16,8 +16,11 @@
 // For a `per` component, {entity} is the instance key ("#" is added in front unless it is there).
 // Responses: 200 {"outcome": "received" | "discarded" | "replayed", "events", "sent"}; 409 {"outcome": "rejected",
 // "state"}: the message is outside the component's protocol in its state; 429 {"outcome": "refused"}: an opening
-// beyond the port's `max`; 500 {"outcome": "violation", "violation"}: the step broke a property or hit a runtime
-// error and was refused, nothing changed (the id of the message is not recorded either: a retry is delivered again).
+// beyond the port's `max`; 503 {"outcome": "deferred"} with Retry-After: an opening while the port has `max + 1`
+// conversation entries (closed ones whose replies are still in flight), not taken, nothing recorded: the sender
+// retries; 500 {"outcome": "violation", "violation"}: the step broke a property or hit a runtime error and was
+// refused, nothing changed (the id of the message is not recorded either, nor is the response kept for its
+// Idempotency-Key: a retry is delivered again).
 // The sender gets the violation's `kind`, `property` and `code` only: its message and values, which can come from
 // the component's state, go to the runtime's `onViolation`; 400 for a message the port does not have, a value outside its type or a
 // keyed port without Conversation-Key; 404 and 405 for other paths and methods; 500 {"outcome": "error", "error"} for
@@ -30,8 +33,12 @@
 // Idempotency-Key set to the message's id, so that the peer can drop the copies that retries make, and
 // Conversation-Key set to its conversation's key (or exchange id) on a keyed port. A 2xx or 4xx
 // answer settles it (the peer took it, or refused it); a network error, a timeout or a 5xx is retried, up to
-// `attempts`, and then the message is lost: it is settled and reported to `onLost`. Until it settles, the message is
-// in flight and counts toward the contract's `queue`.
+// `attempts`, and then the message is lost: it is settled as lost and reported to `onLost`. Until it settles, the
+// message is in flight and counts toward the contract's `queue` (unless the peer sends a message that it could send
+// only after taking it: the runtime then settles it first, L0-F1). The messages of one queue (a port, or a
+// conversation on a keyed or key exchange port) are POSTed one at a time, in the order the component sent them:
+// the next one starts once the previous one settled (taken, refused, or given up), so retries never reorder a queue
+// (L0-F2).
 import http from "node:http";
 import { Value } from "../lang/typecheck.js";
 import { BadMessage, Delivery, Generated, Outbound, Runtime, RuntimeOptions, Scheduled, StepError, Violation, describeThrown } from "./index.js";
@@ -75,13 +82,25 @@ const PATH = /^\/v0\/([^/]+)\/([^/]+)\/([^/]+)$/;
 export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "output">, opts: HttpOptions): Promise<HttpRuntime> {
   const attempts = opts.attempts ?? 3, retryDelay = opts.retryDelay ?? 200, timeout = opts.timeout ?? 10_000;
   const pending = new Map<string, Promise<void>>();
+  /** L0-F2: per queue (entity, port, conversation key on a keyed or key exchange port) whose message is being sent, the starts of
+   *  the messages waiting after it, in order */
+  const queues = new Map<string, (() => void)[]>();
+  /** the queue `q` is done with its message: the next one starts, or the queue is idle */
+  const advance = (q: string) => {
+    const w = queues.get(q);
+    const next = w?.shift();
+    if (next) next(); else queues.delete(q);
+  };
   let runtime: Runtime;
 
-  const send = async (o: Outbound) => {
+  /** sends `o`, settles it, and calls `done` right after (so that, with no peer URL, the next message of its queue
+   *  starts inside the same call) */
+  const send = async (o: Outbound, done: () => void) => {
     const base = opts.peers[o.port];
     const fields = runtime.service.portByName.get(o.port)!.contract.messages.get(o.msg)!.fields;
     const body = JSON.stringify(Object.fromEntries(fields.map((f, k) => [f.name, o.values[k]])));
     let why = base ? "" : `no peer URL for port '${o.port}'`;
+    let taken = false;
     // after close, no request is started (a first try or a retry): the message is lost, settled and reported
     for (let k = 0; base && k < attempts; k++) {
       if (k) await new Promise((r) => setTimeout(r, retryDelay));
@@ -94,15 +113,19 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
           signal: AbortSignal.timeout(timeout),
         });
         await res.arrayBuffer();
-        if (res.status < 500) { runtime.settle(o.entity, o.port, o.id); return; }
+        if (res.status < 500) { taken = true; break; }
         why = `HTTP ${res.status}`;
       } catch (e) {
         why = (e as Error).message;
       }
     }
+    if (taken) {
+      try { runtime.settle(o.entity, o.port, o.id); } finally { done(); }
+      return;
+    }
     // settled at once (with no peer URL, inside the runtime's `output`, where `settle` is taken: the slot of the queue
     // is free when the step's call returns); the loss is reported after, on its own (`lost`)
-    runtime.settle(o.entity, o.port, o.id);
+    try { runtime.settle(o.entity, o.port, o.id, "lost"); } finally { done(); }
     lost(o, why);
   };
   // onLost is called in a microtask of its own: after the call whose step sent the message has returned (with no peer
@@ -191,7 +214,22 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     schedule,
     ...(unschedule ? { unschedule } : {}),
     output: (o) => {
-      pending.set(o.id, send(o).finally(() => pending.delete(o.id)));
+      // L0-F2: one message at a time per queue. A message whose queue is idle starts at once (with no peer URL it
+      // settles inside this call, as before); a later one starts once the earlier one has settled. A queue is the
+      // model's: an entity's port, and on a port with conversations (keyed, key exchange) one conversation
+      const q = JSON.stringify([o.entity, o.port, o.key ?? null]);
+      const waiting = queues.get(q);
+      let run: Promise<void>;
+      if (!waiting) {
+        queues.set(q, []);
+        run = send(o, () => advance(q));
+      } else {
+        let start!: () => void;
+        const turn = new Promise<void>((r) => { start = r; });
+        waiting.push(start);
+        run = turn.then(() => send(o, () => advance(q)));
+      }
+      pending.set(o.id, run.finally(() => pending.delete(o.id)));
     },
   });
 
@@ -253,21 +291,23 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         reply(500, { outcome: "error", error: cause instanceof Error ? cause.message : `the step threw ${describeThrown(cause)}`, ...breach });
         return;
       }
-      const status = d.outcome === "rejected" ? 409 : d.outcome === "refused" ? 429 : d.outcome === "violation" ? 500 : 200;
+      const status = d.outcome === "rejected" ? 409 : d.outcome === "refused" ? 429 : d.outcome === "violation" ? 500 : d.outcome === "deferred" ? 503 : 200;
       const body = {
         outcome: d.outcome,
         events: d.events,
         sent: d.sent.map((o) => o.id),
         ...(d.state !== undefined ? { state: d.state, error: `${port}?${msg} is outside the protocol in state '${d.state}'` } : {}),
         ...(d.reason === "late" ? { error: `${port}?${msg}: an instant of the message is outside its window after arrival` } : {}),
+        ...(d.outcome === "deferred" ? { error: `${port}?${msg}: '${port}' has as many conversations as it can hold, closed ones whose replies are still in flight included; retry later` } : {}),
         // what the sender learns of a refused step: its kind, property and code (see the header)
         ...(d.violation ? { violation: peerViolation(d.violation) } : {}),
         ...(d.breach ? { breach: d.breach } : {}),
       };
-      const text = reply(status, body);
-      // a step refused because an adapter's delivery to the same entity was refused (runtime.reentrant_delivery) is
-      // not kept for the key: like a thrown step, it says nothing of the message, and the sender's retry is delivered
-      if (slot && d.violation?.code !== "runtime.reentrant_delivery") replies.set(slot, { status, body: text });
+      const text = reply(status, body, d.outcome === "deferred" ? { "retry-after": "1" } : {});
+      // only a step the runtime took is kept for the key. A refused step (a violation, runtime.reentrant_delivery
+      // included) and a deferred opening changed nothing and recorded nothing, not even the message's id: like a
+      // thrown step, they are not kept, and the sender's retry is delivered again
+      if (slot && d.outcome !== "violation" && d.outcome !== "deferred") replies.set(slot, { status, body: text });
     });
   });
 

@@ -9,7 +9,8 @@
 //     conversation's key, and the runtime keeps a conversation per key: its own protocol state and queue. A
 //     conversation closes once the component's side is in a final state with nothing in flight, and is forgotten;
 //   - `max N`: an opening beyond N open conversations of the port is refused (outcome "refused"), and the handler
-//     does not run;
+//     does not run; an opening while the port has N + 1 conversation entries (closed ones whose messages are still
+//     in flight) is not taken (outcome "deferred"): the model's peer cannot send it then, and the sender retries;
 //   - `dedup`: on a provides port with `dedup`, a message whose id was handled already is not delivered again: the
 //     replies recorded for it are sent again (outcome "replayed");
 //   - `key exchange`: each conversation the component opens on a requires port gets an exchange id, which its
@@ -23,7 +24,9 @@
 //     protocol, overflows a queue, or hits a runtime error is refused as a whole: the instance keeps its state and
 //     nothing is sent. The violation is reported.
 // The runtime holds each message it sends as in flight until the transport settles it (the peer took it, or it was
-// lost); the contract's `queue` bounds the messages in flight on a port, as in the model.
+// lost); the contract's `queue` bounds the messages in flight on a port, as in the model. It also keeps what it knows
+// of each peer's protocol state (`PeerSide`), so that a message the peer could send only after taking messages still
+// in flight settles those first, as the model's peer takes them before it sends (docs/design/durable-l0.md, L0-F1).
 //
 // With time (F5), the runtime has one source of time, its clock (`RuntimeOptions.clock`), read once at the start of
 // each step: that instant is `now` for the whole step. It schedules each armed timer and contract timeout through
@@ -36,7 +39,8 @@
 // each step: that reading is now(H) for the whole step. A move back beyond `back R max N` (by more than R, or more
 // than N times, or at all without `back`) is an assumption breach, reported with the step, never a verdict. A
 // timeline value in a message is an absolute integer, checked against its window H[A..B] from the step's reading;
-// outside it, the message is rejected.
+// outside it, the message is rejected. Inside, an instance holds each counter and timeline value relative to its
+// first reading, as the model starts each counter at 0 (L0-F7), and translates at the boundary.
 //
 // The checks on a state (obligation, deadlock) and the goals are about whole runs; the runtime does not check them.
 import { codedOf, errorCode, type RuntimeCode } from "../codes/index.js";
@@ -45,7 +49,8 @@ import { RType, Value, typeName } from "../lang/typecheck.js";
 import { ordOf, shownValue } from "../lang/ordered.js";
 import { CollRun, ComponentImpl, RuntimeErr, TimeRef, TimerOp, Vars, armAt, checkValue, collFromRun, collToRun, dateTimer } from "../check/impl.js";
 import { datesOf, parseUnit } from "../lang/dates.js";
-import { Action, AnswerStop, Conv, Event, Msg, Semantics, State, StepResult, entryTimersOf, opaqueIn } from "../run/step.js";
+import { Action, AnswerStop, Conv, Ded, Event, Msg, Semantics, State, StepResult, entryTimersOf, opaqueIn } from "../run/step.js";
+import { isFinal } from "../lang/typecheck.js";
 import { Renderer } from "../run/render.js";
 import { serviceFromData } from "../gen/model.js";
 import { VERSION } from "../version.js";
@@ -254,8 +259,10 @@ export interface Delivery {
   /** received: the handler ran; discarded: a copy on a requires port, or a stale reply of a closed exchange;
    *  rejected: outside the protocol (the sender gets an explicit error); refused: an opening beyond the port's
    *  `max`; replayed: a copy on a `dedup` port, answered with the replies recorded for it; violation: the step was
-   *  refused (see `violation`) */
-  outcome: "received" | "discarded" | "rejected" | "refused" | "replayed" | "violation";
+   *  refused (see `violation`); deferred: an opening on a keyed port that has `max + 1` conversation entries (closed
+   *  ones whose messages are still in flight count until they settle), which the model's peer cannot send then:
+   *  nothing is recorded, not even its id, and the sender delivers it again later (HTTP 503 with Retry-After) */
+  outcome: "received" | "discarded" | "rejected" | "refused" | "replayed" | "violation" | "deferred";
   /** the events of the step: the message received, then each message sent */
   events: Event[];
   /** the messages sent, in order */
@@ -285,7 +292,8 @@ export interface RuntimeOptions {
   /** F7: calls a `pure` external twice with the same arguments, and refuses the step (runtime_error) when the two
    *  results differ: a test of the promise that `pure` makes (the conformance suite turns it on) */
   checkPure?: boolean;
-  /** hands a sent message to the transport, which calls `settle` once the peer took it or it was lost */
+  /** hands a sent message to the transport, which calls `settle` once the peer took it, or `settle(…, "lost")` once
+   *  it was lost */
   output?: (m: Outbound) => void;
   /** called for every refused step, besides the returned Delivery */
   onViolation?: (entity: string, v: Violation, d: Delivery) => void;
@@ -340,8 +348,45 @@ export class StepError extends Error {
   }
 }
 
-/** The records of a plain `dedup` port that the runtime keeps: the last ones. */
+/** The records of a `dedup` port that the runtime keeps besides those the model keeps: the last ones. */
 const DEDUP_KEEP = 64;
+
+/** L0-F1: the settled messages a peer's side keeps that some explanation has not taken yet, at most (on a queue kept
+ *  in order; on one that may be reordered, the side keeps at most `PEER_KEEP_ANY` messages, settled or not). Beyond,
+ *  the oldest goes, and an explanation that had not taken it may take its message at any point from then on (`f`). */
+const PEER_KEEP = 64;
+const PEER_KEEP_ANY = 8;
+
+/** L0-F1: one of the component's originals on a queue from it, as the peer's side keeps it: its number on the queue
+ *  (`n`), its message, its id while it is in flight (none once it settled taken, the lazy receipts included), and
+ *  whether an explanation may pass it without the peer taking it (`skip`: the network may have lost it, on a port with
+ *  a `loss` budget, unless it settled taken itself). A message that settled lost is not kept: no explanation takes it. */
+interface Sent { n: number; m: string; id?: string; skip: boolean }
+/** L0-F1: a configuration of a peer's side: a point of an explanation after the last message of the peer that the
+ *  runtime took on the queue (or its start), at which the peer is in state `e`, has passed (taken, or the network lost)
+ *  exactly the messages of the side's `log` numbered in `p` (and every message the log no longer holds that it had not
+ *  put in `f`), and may take a message of `f` at any later point (an over-approximation: a message the log dropped,
+ *  `PEER_KEEP`). `u`, on a queue to the component that may be reordered: the messages the peer may have sent before
+ *  that point that the runtime has not taken yet. From the point on, the explanation has so far only passed messages of
+ *  the log it had not passed (in queue order, on a queue kept in order), sent messages the runtime has not taken, and
+ *  made the moves the runtime cannot see (`peerClosure`). */
+interface PeerConf { e: string; p: number[]; f: string[]; u: string[] }
+/** L0-F1: what the runtime knows of the peer's protocol state on one queue from the component (a port, or a
+ *  conversation of it), over every explanation of what it saw (the network's faults it cannot see included): `log`,
+ *  the component's originals on the queue from the first one some configuration has not passed, in queue order (`n`
+ *  numbers them); `cfg`, configurations such that every explanation reaches one of them (I6). The peer's state now is
+ *  one reached from a configuration by taking the rest of the log that settled taken, interleaved, in an order the
+ *  runtime does not know, with its sends not yet taken: a settlement does not say when, relative to those sends, the
+ *  peer took the message, and the sends say it when they arrive (`lazyReceipt`). */
+interface PeerSide { log: Sent[]; n: number; cfg: PeerConf[] }
+/** L0-F1: `u` widened, the set of every message (`[U_ANY]`): the peer may have sent any message before the point. It
+ *  over-approximates any `u` (it adds explanations, never removes one), and `peerClosure` widens to it once a queue
+ *  that may be reordered has more than `PEER_CONF_MAX` configurations, so that the subsets of `u` are not enumerated
+ *  (with N messages the peer may send in any order, 2^N of them). */
+const U_ANY = "\u0002";
+const PEER_CONF_MAX = 256;
+const mayHaveSent = (c: PeerConf, m: string) => c.u[0] === U_ANY || c.u.includes(m);
+const confKey = (c: PeerConf) => `${c.e}\u0001${c.p.join(",")}\u0001${c.f.join(",")}\u0001${c.u.join(",")}`;
 
 /** The entries of the runtime that run a step or change an instance's state. */
 type Entry = "receive" | "fire" | "timeout" | "tick" | "settle";
@@ -367,12 +412,19 @@ interface Instance {
   due: Map<string, Scheduled>;
   /** the owed timed responses already reported late, by property */
   late: Set<string>;
-  /** F6b: whether a step has read the counters yet (the first reading is the instance's start, not a move) */
-  read?: true;
+  /** F6b, L0-F7: each timeline's first reading (in the order of `Semantics.lines`), once a step has read the
+   *  counters: the instance's origin. The state holds each counter, and each timeline value, less its origin, as the
+   *  model starts each counter at 0 (durable-l0.md, lemma R's η), so that the step function's exactness checks are
+   *  made on the model's values; a value crosses the boundary absolute (a reading or a message on the way in, the
+   *  events and `snapshot` on the way out) */
+  origin?: number[];
   /** PO11, the ledger of A1: the deadlines already reported past their lag, as "deadline@handle", while armed */
   lagged: Set<string>;
   /** PO11, the ledger of A3: an episode outside the ranges of the date clocks, already reported, is going on */
   outside?: true;
+  /** L0-F1: the peer's side of each queue from the component, by `qkey`, while its conversation lives (none: the
+   *  contract's initial state) */
+  peer: Map<string, PeerSide>;
 }
 
 export class Runtime {
@@ -437,7 +489,7 @@ export class Runtime {
     if (!inst) {
       const s = this.sem.initial(this.sem.opts.per ? { key: (this.opts.instanceKey ?? Runtime.instanceKey)(entity) } : {});
       if (s.k !== "ok") throw new RuntimeErr(`error creating the initial state of '${entity}'`);
-      inst = { state: s.state, inflight: new Map(), seen: this.sem.ports.map(() => new Map()), exch: this.sem.ports.map(() => null), gen: new Map(), due: new Map(), late: new Set(), lagged: new Set() };
+      inst = { state: s.state, inflight: new Map(), seen: this.sem.ports.map(() => new Map()), exch: this.sem.ports.map(() => null), gen: new Map(), due: new Map(), late: new Set(), lagged: new Set(), peer: new Map() };
       if (this.sem.timed) inst.state.now = this.now();
       this.instances.set(entity, inst);
     }
@@ -559,6 +611,16 @@ export class Runtime {
       this.opts.onViolation?.(entity, out, d);
       return d;
     }
+    // L0-F3: the model's peers open a conversation only while the port has fewer than max + 1 entries (`cap`); an
+    // entry of a closed conversation stays while a message the component sent on it is in flight (a copy of a replay
+    // aside, which the model does not have). An opening beyond that is not taken, and nothing is recorded: a delay
+    // of its sender's send, which the model has; the sender delivers it again once a reply has settled
+    if (kind === "keyed") {
+      const cs = inst.state.cv![i];
+      const entry = (c: Conv) => c.o === 1 || c.co.some((x) => !x.d);
+      const c = cs[this.sem.convIndex(inst.state, i, key)];
+      if ((!c || !entry(c)) && cs.filter(entry).length >= this.sem.cap(i)) return { outcome: "deferred", events: [], sent: [] };
+    }
     let times: { times?: number[]; late?: true } = {};
     if (this.sem.timed && fields.some((f) => f.type.k === "time")) {
       const offs = fields.flatMap((f, k) => (f.type.k === "time" ? [(vals[k] as number) - now] : []));
@@ -573,9 +635,8 @@ export class Runtime {
         const t = fields[k].type;
         if (t.k !== "timeline") continue;
         const o = BigInt(vals[k] as number) - BigInt(reading[this.sem.lines.findIndex((l) => l.name === t.name)]);
-        if (!t.win || o < BigInt(t.win.lo) || o > BigInt(t.win.hi)) {
-          return { outcome: "rejected", reason: "window", events: [{ port, dir: "?", msg, values: vals, ...(kind === "keyed" ? { key: key! } : {}) }], sent: [] };
-        }
+        // L0-F6: no event, as every rejection (the message is not taken: in the model its peer could not send it)
+        if (!t.win || o < BigInt(t.win.lo) || o > BigInt(t.win.hi)) return { outcome: "rejected", reason: "window", events: [], sent: [] };
         offs.push(Number(o));
       }
       lines = { lines: offs };
@@ -697,23 +758,67 @@ export class Runtime {
 
   /** F6b: before a step, each counter of the instance moves to its reading, kept in the instance at once, so that a
    *  refused step does not forget it; a move back beyond its budget is a breach (the counter still takes the
-   *  reading: it is what the world did). Each breach goes to `breach` in the same motion (PO11, A2). */
+   *  reading: it is what the world did). Each breach goes to `breach` in the same motion (PO11, A2). L0-F7: the
+   *  state holds the reading less the instance's origin, its first reading; a reading more than 2^53 - 1 away from
+   *  it is one the model's counter cannot reach, and the step is refused (thrown) with nothing changed. */
   private observeLines(inst: Instance, reading: number[] | null, breach: string[]) {
     const s = inst.state;
     if (!reading || !s.tl) return;
     // the first step of an instance starts at the reading: no move (tick and snapshot do not read the counters)
-    if (!inst.read) { inst.read = true; s.tl.h = [...reading]; return; }
+    if (!inst.origin) { inst.origin = [...reading]; s.tl.h = reading.map(() => 0); return; }
+    const o = inst.origin;
+    const rel = this.sem.lines.map((l, i) => {
+      const x = BigInt(reading[i]) - BigInt(o[i]);
+      if (x > BigInt(Number.MAX_SAFE_INTEGER) || x < BigInt(Number.MIN_SAFE_INTEGER)) {
+        throw new Error(`the counter of timeline ${l.name} gave ${reading[i]}, more than 2^53 - 1 away from the instance's first reading ${o[i]}: beyond the exact integers of the model's counter, which starts at 0 there`);
+      }
+      return Number(x);
+    });
     this.sem.lines.forEach((l, i) => {
-      const back = s.tl!.h[i] - reading[i];
+      const back = s.tl!.h[i] - rel[i];
+      const from = s.tl!.h[i] + o[i];
       if (back > 0) {
-        if (l.N === 0) breach.push(`${l.name} moved back by ${back}, from ${s.tl!.h[i]} to ${reading[i]}; the timeline has no moves back`);
-        else if (back > l.R) breach.push(`${l.name} moved back by ${back}, from ${s.tl!.h[i]} to ${reading[i]}, more than the ${l.R} of 'back ${l.R} max ${l.N}'`);
-        else if (s.tl!.r[i] <= 0) breach.push(`${l.name} moved back from ${s.tl!.h[i]} to ${reading[i]}, more than the ${l.N} time(s) of 'back ${l.R} max ${l.N}'`);
+        if (l.N === 0) breach.push(`${l.name} moved back by ${back}, from ${from} to ${reading[i]}; the timeline has no moves back`);
+        else if (back > l.R) breach.push(`${l.name} moved back by ${back}, from ${from} to ${reading[i]}, more than the ${l.R} of 'back ${l.R} max ${l.N}'`);
+        else if (s.tl!.r[i] <= 0) breach.push(`${l.name} moved back from ${from} to ${reading[i]}, more than the ${l.N} time(s) of 'back ${l.R} max ${l.N}'`);
         if (s.tl!.r[i] > 0) s.tl!.r[i]--;
       }
-      s.tl!.h[i] = reading[i];
+      s.tl!.h[i] = rel[i];
     });
-    return;
+  }
+
+  /** L0-F7: a timeline value of the state as the world sees it, its origin added back (a value of the model's, exact
+   *  relative to the origin, may be beyond the exact integers as an absolute number: `absoluteLines` refuses the
+   *  step that makes one) */
+  private absLine(inst: Instance, line: string, v: Value): Value {
+    if (typeof v !== "number" || !inst.origin) return v;
+    return v + inst.origin[this.sem.lines.findIndex((l) => l.name === line)];
+  }
+  /** L0-F7: the events of a step as the world sees them: each timeline value of a message absolute (only a message
+   *  the component receives has one; it sends none in 0.1) */
+  private absEvents(inst: Instance, evs: Event[]): Event[] {
+    if (!inst.origin) return evs;
+    return evs.map((ev) => {
+      const fs = this.sem.ports.find((p) => p.name === ev.port)?.contract.messages.get(ev.msg)?.fields;
+      if (!fs || !fs.some((f) => f.type.k === "timeline")) return ev;
+      return { ...ev, values: ev.values.map((x, k) => (fs[k]?.type.k === "timeline" ? this.absLine(inst, (fs[k].type as { name: string }).name, x) : x)) };
+    });
+  }
+  /** L0-F7: before a step commits, every timeline value its state holds must be exact as an absolute number too, for
+   *  the world reads it so (`snapshot`); one that is not is a step the runtime refuses (thrown, nothing committed),
+   *  which L0 allows */
+  private absoluteLines(inst: Instance, s: State) {
+    if (!inst.origin) return;
+    for (const x of this.variables) {
+      if (x.type.k !== "timeline") continue;
+      const v = s.v[x.name];
+      if (typeof v !== "number") continue;
+      const o = inst.origin[this.sem.lines.findIndex((l) => l.name === (x.type as { name: string }).name)];
+      const a = BigInt(v) + BigInt(o);
+      if (a > BigInt(Number.MAX_SAFE_INTEGER) || a < BigInt(Number.MIN_SAFE_INTEGER)) {
+        throw new Error(`variable '${x.name}' would hold ${a} on the counter of timeline ${(x.type as { name: string }).name}, beyond the exact integers (2^53 - 1 in size)`);
+      }
+    }
   }
 
   /** The clock, in whole ms. */
@@ -835,10 +940,13 @@ export class Runtime {
     const key = act.key;
     // F5b: a date outside its window, checked when the message arrives
     let win: string | null = null;
+    // L0-F1: the peer's side after this message, and the messages it implies the peer took first, if it is taken
+    let peer: { qk: string; cut: number[]; side: PeerSide } | null = null;
     if (act.type === "deliver" && i >= 0) {
       const q = this.sem.kind[i] === "plain" ? s.ci[i] : (s.cv![i][this.sem.convIndex(s, i, this.sem.kind[i] === "inst" ? s.ik : key)]?.ci ?? []);
       const head = q[act.index ?? 0];
       if (head) win = this.sem.outOfWindow(s, i, head);
+      if (head && !act.late && !win) peer = this.lazyReceipt(inst, s, i, key, head);
     }
     // an adapter may deliver to another entity while this step runs (PO9: calls are answered inside the step): that
     // step has its own fresh values and state, and this step's are restored after each answer. A delivery to this
@@ -884,16 +992,19 @@ export class Runtime {
     }
     if (r.k === "need_watch") throw new Error("internal error: a choice of a 'for each' monitor in the runtime");
     if (r.k === "need_external" || r.k === "cut") throw new Error("internal error: an external call not answered in the runtime");
-    if (r.k === "disabled") throw new Error(`the host fired ${act.type === "timer" ? `timer '${act.timer}'` : "a timeout"} before it was due (${r.why})`);
+    // a delivery the model cannot take (L0-F7: a timeline value beyond the exact integers once relative to the
+    // instance's origin) is refused, thrown, with nothing committed (T9 of durable-l0.md)
+    if (r.k === "disabled") throw new Error(act.type === "deliver" ? `the message is not one the model can take here (${r.why})` : `the host fired ${act.type === "timer" ? `timer '${act.timer}'` : "a timeout"} before it was due (${r.why})`);
     if (r.k === "violation") {
       const v: Violation = { kind: r.kind, ...(r.property !== undefined ? { property: r.property } : {}), ...(r.message !== undefined ? { message: r.message } : {}), ...(r.where !== undefined ? { where: r.where } : {}), ...errorCode(r) };
-      const d: Delivery = withBreach({ outcome: "violation", events: r.events, sent: [], violation: v });
+      const d: Delivery = withBreach({ outcome: "violation", events: this.absEvents(inst, r.events), sent: [], violation: v });
       att?.refused();
       hold.p = null;
       this.opts.onViolation?.(entity, v, d);
       return d;
     }
     if (r.k !== "ok") throw new Error(`internal error: the step gave ${r.k}`);
+    this.absoluteLines(inst, r.state);
     // the step is accepted: keep its state, and hand each new message to the transport. The `!` events give the
     // sends in order; in each queue they are the new messages at its end. A replay sends the recorded replies.
     const sent: Outbound[] = [];
@@ -910,10 +1021,19 @@ export class Runtime {
       const values = datesOf(this.sem.ports[j].contract.messages.get(om.m)!.fields, om.a, "out") as Value[];
       const o: Outbound = { entity, port: this.sem.ports[j].name, msg: om.m, values, id: `${entity}:${this.run}:${++this.seq}`, ...(okey !== undefined ? { key: okey } : {}) };
       inst.inflight.set(qk, [...ids.slice(0, at), o.id]);
+      // L0-F1: an original goes into the log of the peer's side (a replay's copies are not the model's)
+      if (!om.d) inst.peer.set(qk, this.peerSent(inst, qk, j, om.m, o.id));
       sent.push(o);
     };
     // a timeout closed its conversation: what the component sent on it is no longer in flight (the model drops it)
     if (act.type === "timeout") inst.inflight.delete(this.qkey(i, key));
+    // L0-F1: the messages the peer took before it sent this one are settled (`lazyReceipt` took them off the queue
+    // the step started from), and its side moves on
+    if (peer) {
+      const ids = inst.inflight.get(peer.qk);
+      if (ids) for (const k of [...peer.cut].reverse()) ids.splice(k, 1);
+      inst.peer.set(peer.qk, peer.side);
+    }
     if (r.outcome === "replayed") {
       const fresh = this.outQueue(r.state, i, key).length - (inst.inflight.get(this.qkey(i, key))?.length ?? 0);
       for (let x = 0; x < fresh; x++) emit(i, key);
@@ -929,7 +1049,7 @@ export class Runtime {
     // handed to the transport, in order (`exclusive`)
     hold.p = "out";
     const outcome = (r.outcome ?? "received") as Delivery["outcome"];
-    const d: Delivery = withBreach({ outcome, events: r.events, sent });
+    const d: Delivery = withBreach({ outcome, events: this.absEvents(inst, r.events), sent });
     if (r.outcome === "rejected") {
       d.reason = act.type === "deliver" && act.late ? "late" : act.type === "deliver" && win ? "window" : "protocol";
       if (d.reason === "protocol") d.state = before;
@@ -982,30 +1102,188 @@ export class Runtime {
     }
   }
 
-  /** Drops what closed conversations leave: their exchange ids. A `dedup` port keeps its last records (per port,
-   *  whatever their conversation): the runtime cannot see whether a copy is still on the network, and a copy may
-   *  come after its conversation closed. */
+  /** L0-F1: whether port `i` has a budget of `kind`: a freedom of the network that the runtime does not see. */
+  private hasFault(i: number, kind: "loss" | "dup" | "reorder"): boolean {
+    return this.sem.faults.some((f) => f.kind === kind && f.ports.includes(i) && f.n !== 0);
+  }
+  /** L0-F1: whether the network keeps port `i`'s queues in order (no `order none`, no `reorder` budget). */
+  private inOrder(i: number): boolean {
+    return !this.sem.ports[i].contract.orderNone && !this.hasFault(i, "reorder");
+  }
+  /** L0-F1: the peer of port `i` in state `e` sends (dir: the peer's sending direction) or takes message `msg`: its
+   *  next state, back to the initial one once final on a conversation (the model's `tidy`), or undefined. */
+  private peerMove(i: number, e: string, dir: string, msg: string): string | undefined {
+    const c = this.sem.ports[i].contract;
+    const to = c.trans.get(e)?.get(dir + msg);
+    if (to === undefined) return undefined;
+    return this.sem.kind[i] !== "plain" && to !== c.initial && isFinal(c, to) ? c.initial : to;
+  }
+  /** L0-F1: the peer takes `msg` (the model's `env_receive`: a message outside its protocol is ignored). */
+  private peerTakes(i: number, e: string, msg: string): string {
+    return this.peerMove(i, e, Semantics.peerRecvDir(this.sem.ports[i]), msg) ?? e;
+  }
+  /** L0-F1: the peer's side of queue `qk` (port `i`): none kept is the start, the contract's initial state. */
+  private peerOf(inst: Instance, qk: string, i: number): PeerSide {
+    return inst.peer.get(qk) ?? { log: [], n: 0, cfg: [{ e: this.sem.ports[i].contract.initial, p: [], f: [], u: [] }] };
+  }
+  /** L0-F1: the peer's side of queue `qk` (port `i`) once the component sent the original `m` with id `id` on it. */
+  private peerSent(inst: Instance, qk: string, i: number, m: string, id: string): PeerSide {
+    const side = this.peerOf(inst, qk, i);
+    return this.peerNorm(i, { ...side, log: [...side.log, { n: side.n + 1, m, id, skip: this.hasFault(i, "loss") }], n: side.n + 1 }, side.cfg);
+  }
+  /** L0-F1: every configuration an explanation reaches from one of `from` by what it may do before its next message
+   *  the runtime takes: pass the next message of the log it has not passed (on a queue that may be reordered, any of
+   *  them): take it (`peerTakes`), or with `skip` let the network lose it; and the moves the runtime does not see: on a
+   *  port with a `loss` budget, a send the network lost; on a queue to the component that may be reordered, a send not
+   *  taken yet (kept in `u`); with a `dup` budget, the take of a network copy of a message the component sent; a take
+   *  of a message of `f`. Finite: the states, the subsets of the log and of the contract's messages are. Bounded: on a
+   *  queue that may be reordered, beyond `PEER_CONF_MAX` configurations it starts again with every non-empty `u`
+   *  widened to `U_ANY` (each send then widens it too), so that `u` takes two values: the configurations it computes
+   *  then reach a superset of the explanations' points (sound: `lazyReceipt` infers fewer receipts, never more). */
+  private peerClosure(i: number, side: PeerSide, from: PeerConf[]): PeerConf[] {
+    const port = this.sem.ports[i], ct = port.contract;
+    const ordered = this.inOrder(i), sends = this.hasFault(i, "loss") || !ordered, dup = this.hasFault(i, "dup");
+    const sendDir = Semantics.peerSendDir(port), takeDir = Semantics.peerRecvDir(port);
+    const seen = new Map<string, PeerConf>(), todo: PeerConf[] = [];
+    let wide = false;
+    const add = (c: PeerConf) => {
+      if (wide && c.u.length && c.u[0] !== U_ANY) c = { ...c, u: [U_ANY] };
+      const k = confKey(c);
+      if (!seen.has(k)) { seen.set(k, c); todo.push(c); }
+    };
+    from.forEach(add);
+    while (todo.length) {
+      if (!ordered && !wide && seen.size > PEER_CONF_MAX) {
+        wide = true;
+        seen.clear();
+        todo.length = 0;
+        from.forEach(add);
+        continue;
+      }
+      const c = todo.pop()!;
+      const rest = side.log.filter((x) => !c.p.includes(x.n));
+      for (const x of ordered ? rest.slice(0, 1) : rest) {
+        const p = [...c.p, x.n].sort((a, b) => a - b);
+        add({ ...c, e: this.peerTakes(i, c.e, x.m), p });
+        if (x.skip) add({ ...c, p });
+      }
+      for (const [dm] of ct.trans.get(c.e) ?? []) {
+        const d = dm[0], m = dm.slice(1);
+        if (d === sendDir && sends) add({ ...c, e: this.peerMove(i, c.e, d, m)!, u: ordered || mayHaveSent(c, m) ? c.u : [...c.u, m].sort() });
+        if (d === takeDir && (dup || c.f.includes(m))) add({ ...c, e: this.peerMove(i, c.e, d, m)! });
+      }
+    }
+    return [...seen.values()];
+  }
+  /** L0-F1: the side with configurations `cfg`, normalized: one of each; a message of the log that every
+   *  configuration passed is behind every explanation's point, and goes; beyond `PEER_KEEP` settled messages (or
+   *  `PEER_KEEP_ANY` messages on a queue that may be reordered), the oldest goes, and each configuration that had not
+   *  passed it may take its message at any later point (`f`). */
+  private peerNorm(i: number, side: PeerSide, cfg: PeerConf[]): PeerSide {
+    let log = side.log, cs = cfg;
+    const drop = (x: Sent, free: boolean) => {
+      log = log.filter((y) => y.n !== x.n);
+      cs = cs.map((c) => (c.p.includes(x.n) ? { ...c, p: c.p.filter((n) => n !== x.n) } : free && !c.f.includes(x.m) ? { ...c, f: [...c.f, x.m].sort() } : c));
+    };
+    for (const x of log) if (cs.every((c) => c.p.includes(x.n))) drop(x, false);
+    const ordered = this.inOrder(i);
+    for (;;) {
+      const kept = ordered ? log.filter((x) => x.id === undefined) : log;
+      if (kept.length <= (ordered ? PEER_KEEP : PEER_KEEP_ANY)) break;
+      drop(kept.find((x) => x.id === undefined) ?? kept[0], true);
+    }
+    return { log, n: side.n, cfg: [...new Map(cs.map((c) => [confKey(c), c])).values()] };
+  }
+
+  /** L0-F1, the lazy receipt of docs/design/durable-l0.md (section 3), made operational: a message `head` of the peer
+   *  of port `i` (conversation `key`) that the step will take (the protocol gate lets it in, it is not a copy the
+   *  step discards or replays): the messages still in flight on the same queue from the component that the peer took
+   *  (or the network lost) before it sent `head`, in every explanation of what the runtime saw (`PeerSide`), are taken
+   *  off `s`'s queue (as the model's `env_receive` before its `env_send`), and returned with the peer's side after the
+   *  message, for `apply` to commit with the step. A message some explanation lets the peer send without passing a
+   *  message in flight implies no receipt of it. Null when the step does not take it. */
+  private lazyReceipt(inst: Instance, s: State, i: number, key: Value | undefined, head: Msg): { qk: string; cut: number[]; side: PeerSide } | null {
+    const p = this.sem.ports[i], kind = this.sem.kind[i], ct = p.contract;
+    const conv = kind === "plain" ? null : s.cv![i][this.sem.convIndex(s, i, kind === "inst" ? s.ik : key)];
+    // the step does not take a copy on a requires port (rule 3), a copy answered from a record, or a message outside
+    // the component's protocol (rule 4): the model's peer does not send them (a copy, or no action of the run)
+    if (head.d && !p.provided) return null;
+    if (p.dedup && head.id !== undefined && s.dd!.some((r) => r.p === i && r.k === (conv ? conv.k : null) && r.id === head.id)) return null;
+    if (!ct.trans.get(conv ? conv.mv : s.mv[i])!.get(Semantics.peerSendDir(p) + head.m)) return null;
+    const qk = this.qkey(i, key);
+    const was = this.peerOf(inst, qk, i);
+    const co = conv ? conv.co : s.co[i];
+    // F9: a broker's redelivery of the unacknowledged message comes once the peer passed everything the component
+    // sent (the model's `redeliver` needs an empty queue), and moves its side as a send would, if it can
+    const rd = !!this.service.broker && Object.hasOwn(this.service.broker, p.name) && !!this.service.broker[p.name].redeliver
+      && !!conv?.rd && conv.rd.m === head.m && JSON.stringify(conv.rd.a) === JSON.stringify(head.a);
+    const all = this.peerClosure(i, was, was.cfg);
+    const after: PeerConf[] = [];
+    for (const c of all) {
+      const t = this.peerMove(i, c.e, Semantics.peerSendDir(p), head.m);
+      if (t !== undefined) after.push({ ...c, e: t });
+      else if (rd && was.log.every((x) => c.p.includes(x.n))) after.push(c);
+      // on a queue to the component that may be reordered, the peer may have sent it before
+      if (mayHaveSent(c, head.m)) after.push(c);
+    }
+    // a message the runtime cannot tell from a copy (a provides port without `dedup` and with a `dup` budget), or a
+    // copy of one whose record is gone (a `dedup` port): the peer may have sent nothing new
+    if ((p.provided && !p.dedup && this.hasFault(i, "dup")) || (p.dedup && head.d === 1)) after.push(...was.cfg);
+    // no explanation: the peer broke its contract (E1); nothing is implied
+    const ids = inst.inflight.get(qk) ?? [];
+    const cut = after.length ? was.log.filter((x) => x.id !== undefined && after.every((c) => c.p.includes(x.n))).map((x) => ids.indexOf(x.id!)).filter((k) => k >= 0).sort((a, b) => a - b) : [];
+    const side = after.length ? this.peerNorm(i, was, after) : was;
+    for (const k of [...cut].reverse()) co.splice(k, 1);
+    // L0-F4, L0-F5: the client's last message, as the model keeps it (`last`): its `dedup` record and the memo
+    // entries of its values stay while it does
+    if (p.provided) {
+      const last: Msg = head.id === undefined ? { m: head.m, a: [...head.a] } : { m: head.m, a: [...head.a], id: head.id };
+      if (conv) conv.last = last; else s.last[i] = last;
+    }
+    return { qk, cut, side };
+  }
+
+  /** Drops what closed conversations leave: their exchange ids, and what the runtime knows of their peer. A `dedup`
+   *  port keeps every record the model keeps (L0-F4: the record of the last message each conversation's client sent,
+   *  `last`, and of the message a broker may redeliver, `rd`, while the conversation lives), and of the others the
+   *  last 64 (per port, whatever their conversation): the runtime cannot see whether a copy is still on the network,
+   *  and a copy may come after its conversation closed. */
   private prune(inst: Instance) {
     const s = inst.state;
     // an exchange the component's side has closed: a reply with its id is stale from now on
     this.sem.ports.forEach((_p, i) => {
       if (this.sem.kind[i] === "exchange" && !s.cv![i].some((c) => c.o === 1)) inst.exch[i] = null;
     });
+    for (const qk of [...inst.peer.keys()]) {
+      const i = Number(qk.slice(0, qk.indexOf("|"))), kind = this.sem.kind[i];
+      if (kind === "plain") continue;
+      const k = kind === "keyed" ? JSON.parse(qk.slice(qk.indexOf("|") + 1)) as Value : kind === "inst" ? s.ik : null;
+      if (this.sem.convIndex(s, i, k) < 0) inst.peer.delete(qk);
+    }
     if (!s.dd) return;
+    const model = (r: Ded) => {
+      if (this.sem.kind[r.p] === "plain") return s.last[r.p]?.id === r.id;
+      const c = s.cv![r.p][this.sem.convIndex(s, r.p, r.k)];
+      return !!c && (c.last?.id === r.id || c.rd?.id === r.id);
+    };
     const kept = new Map<number, number>();
     for (let x = s.dd.length - 1; x >= 0; x--) {
       const r = s.dd[x];
+      if (model(r)) continue;
       const n = (kept.get(r.p) ?? 0) + 1;
       kept.set(r.p, n);
       if (n > DEDUP_KEEP) s.dd.splice(x, 1);
     }
   }
 
-  /** The transport is done with a sent message: the peer took it, or it was lost. It is no longer in flight. */
-  settle(entity: string, port: string, id: string): void {
-    this.exclusive(entity, "settle", () => this.settleIn(entity, port, id));
+  /** The transport is done with a sent message: the peer took it (`how`, by default), or it was lost. It is no longer
+   *  in flight. A message the runtime settled already (the peer took it before it sent a message the runtime took:
+   *  L0-F1) is not in flight: settling it again changes nothing. On a queue the network keeps in order (no `order
+   *  none`, no `reorder` budget), a message taken settles every earlier one of its queue first: the peer took them. */
+  settle(entity: string, port: string, id: string, how: "taken" | "lost" = "taken"): void {
+    this.exclusive(entity, "settle", () => this.settleIn(entity, port, id, how));
   }
-  private settleIn(entity: string, port: string, id: string): void {
+  private settleIn(entity: string, port: string, id: string, how: "taken" | "lost"): void {
     const inst = this.instances.get(entity);
     if (!inst) return;
     const j = this.port(port);
@@ -1013,10 +1291,27 @@ export class Runtime {
       if (!qk.startsWith(`${j}|`)) continue;
       const k = ids.indexOf(id);
       if (k < 0) continue;
-      ids.splice(k, 1);
       const s: State = JSON.parse(JSON.stringify(inst.state));
       const conv = this.sem.kind[j] === "keyed" ? JSON.parse(qk.slice(qk.indexOf("|") + 1)) as Value : this.sem.kind[j] === "inst" ? s.ik : null;
-      this.outQueue(s, j, conv).splice(k, 1);
+      const q = this.outQueue(s, j, conv);
+      // on a queue from the component that the network keeps in order, the peer took every earlier original before
+      // this one (the model's `env_receive` takes the head): they settle first, in order. With a `loss` budget an
+      // earlier one may have been lost instead
+      const earlier = how === "taken" && !q[k]?.d && this.inOrder(j) ? [...Array(k).keys()].filter((x) => !q[x].d) : [];
+      // L0-F1: the peer's side. A message settled taken is one every explanation takes (or, an earlier one with a
+      // `loss` budget, takes or lets the network lose), at a point the runtime does not know: the log keeps it, without
+      // its id, for the configurations that have not passed it (`PeerSide`). One settled lost no explanation takes: it
+      // leaves the log. A replay's copy is not the model's (E4: the peer ignores it, or takes it as a network copy, a
+      // move `peerClosure` counts with a `dup` budget)
+      if (!q[k]?.d) {
+        const was = this.peerOf(inst, qk, j);
+        const skip = new Map<string, boolean>(earlier.map((x) => [ids[x], this.hasFault(j, "loss")] as const));
+        skip.set(id, false);
+        const gone = how === "lost" ? was.log.find((x) => x.id === id)?.n : undefined;
+        const log = was.log.flatMap((x) => (x.n === gone ? [] : x.id !== undefined && skip.has(x.id) ? [{ n: x.n, m: x.m, skip: skip.get(x.id)! }] : [x]));
+        inst.peer.set(qk, this.peerNorm(j, { ...was, log }, was.cfg.map((c) => (gone !== undefined && c.p.includes(gone) ? { ...c, p: c.p.filter((n) => n !== gone) } : c))));
+      }
+      for (const x of [k, ...earlier].sort((a, b) => b - a)) { q.splice(x, 1); ids.splice(x, 1); }
       this.sem.tidy(s);
       inst.state = s;
       this.prune(inst);
@@ -1030,7 +1325,8 @@ export class Runtime {
   snapshot(entity: string): { variables: Vars; protocol: Record<string, string>; in_flight: Record<string, string[]>; now?: number; timers?: Record<string, number> } {
     const inst = this.instance(entity);
     const variables: Vars = {};
-    for (const v of this.variables) variables[v.name] = inst.state.v[v.name];
+    // L0-F7: a timeline value as the world sees it, absolute
+    for (const v of this.variables) variables[v.name] = v.type.k === "timeline" ? this.absLine(inst, v.type.name, inst.state.v[v.name] as Value) : inst.state.v[v.name];
     const time: { now?: number; timers?: Record<string, number> } = {};
     if (this.sem.timed) {
       time.now = inst.state.now;

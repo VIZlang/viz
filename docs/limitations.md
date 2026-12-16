@@ -32,6 +32,11 @@ suggests. The language reference is [spec.md](spec.md).
   and is inconclusive on window bounds or offsets beyond 2^47 and on more than 256 constants in the comparisons of
   two values of one timeline. The model's integers do not wrap: code that computes on unsigned 32-bit heights agrees
   with it only while every result of its arithmetic, such as `expiry - delta` or a sum, stays within 0 to 2^32 - 1.
+  The runtime holds each counter and timeline value relative to the instance's first reading, as the model starts
+  each counter at 0 (docs/design/durable-l0.md, L0-F7): a reading more than 2^53 - 1 away from the first one, which
+  the model's counter cannot reach, and a step that would store a timeline value beyond 2^53 - 1 as an absolute
+  number, are refused (the step throws; over HTTP a 500). The first changes nothing; the second changes nothing but
+  the counters, which keep their reading, as after any refused step (it is what the world did).
 - **Dates take a fixed offset.** A date type counts in a fixed offset from UTC; zones with daylight saving cannot
   be declared.
 
@@ -119,12 +124,19 @@ suggests. The language reference is [spec.md](spec.md).
   - The runtime does not monitor `for each` properties; `viz check` checks them.
   - A `dedup` record holds the replies of the copy's own handler only. A reply sent later, by another
     handler, is not sent again for a copy.
-  - The runtime replays a copy only from a record for the same port, conversation key and message id, and keeps
-    at most 64 records per port (one per message its handler handled), in memory. The checker keeps a record as
-    long as a copy can arrive. So in the runtime a copy runs its handler again, if its protocol state allows it,
-    when it arrives after 64 or more newer records on its port, in another conversation than its original, or after a
-    restart of the runtime (a durable runtime is planned after 0.1). A proof that relies on `dedup` holds in the
-    runtime only for copies that avoid these three cases.
+  - The runtime replays a copy only from a record for the same port, conversation key and message id, and keeps,
+    in memory, every record the semantics keeps (each conversation's last message from its client, a broker's
+    unacknowledged message) and at most 64 others per port. The checker keeps a record as long as a copy can
+    arrive, also after its conversation closed or a newer message replaced it. So in the runtime a copy runs its
+    handler again, if its protocol state allows it, when its record is one the semantics no longer keeps and it
+    arrives after 64 or more newer such records on its port, when it arrives in another conversation than its
+    original, or after a restart of the runtime (a durable runtime is planned after 0.1). A proof that relies on
+    `dedup` holds in the runtime only for copies that avoid these three cases.
+  - The runtime infers that a peer took a message still in flight when the peer's next message implies it (a lazy
+    receipt). On a port with a `loss` or `dup` budget, or whose queue to the component may be reordered, it infers
+    only what every explanation that counts the network's faults without their budget implies, so it may infer less
+    than the peer took and refuse as `queue_full` a step the checker takes: the transport should settle a message as
+    soon as the peer takes it there (docs/design/durable-l0.md, C4f).
   - The sender must give the original and every copy the same message id (`receive`'s `id` option, or the
     `Message-Id` header over HTTP) and the same conversation key, and each distinct message an id of its own. A
     new message whose id and conversation match a record is answered with the earlier replies, and its handler

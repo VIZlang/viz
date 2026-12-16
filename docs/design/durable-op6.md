@@ -257,7 +257,8 @@ instance at once.
 - **SA4, a read is a snapshot:** it includes `F`.
 
 No new letter is needed. For VIZ's engine, SA1, SA2 and SA4 hold by construction across processes (section 4), given
-two named properties of the local file system, FS1 and FS2 (section 4.6).
+two named properties of the local file system, FS1 and FS2, and SA3's fence part given a third, FS3, the one SA3
+already rests on for commits (section 4.6).
 
 ### 3.3 What is monitored
 
@@ -265,11 +266,13 @@ two named properties of the local file system, FS1 and FS2 (section 4.6).
   FM2, which P2 and P5 cover).
 - **SA2g** is monitored where it can be: a commit of a fenced generation that lands before the fencing run's first
   commit makes that run's next check fail on K0. It is not monitored when a further run fences the store before the
-  fencing run checks again: the stale commit then looks like any commit of the old chain. P5 and Theorem 2 do not
-  need SA2g (they hold for any faulty commits). **P4 does** (section 5.4): the bounded check finds a miss when a
-  faulty store applies a stale commit after the fence (section 8). In VIZ's engine SA2g holds by construction: a
-  frame of a fenced run beyond the seal is void (section 4). It is a row of the ledger (section 9).
-- **The fence's persistence and its place in the snapshot** (SA3, SA4) are assumed, as SA3 and SA4 are.
+  fencing run checks again: the stale commit then looks like any commit of the old chain. P5 and Theorem 2 (a), (b)
+  do not need SA2g (they hold for any faulty commits). **P4 does** (P4F, section 5.4), and so Theorem 2 (c) under
+  fencing, which is P4F (section 5.7): the bounded check finds a miss when a faulty store applies a stale commit
+  after the fence (section 8). In VIZ's engine SA2g holds by construction: a frame of a fenced run beyond the seal
+  is void (section 4). It is a row of the ledger (section 9).
+- **The fence's persistence and its place in the snapshot** (SA3, SA4) are assumed, as SA3 and SA4 are; VIZ's engine
+  makes the fence durable before it answers `ok` (4.2, FS3).
 
 ## 4. VIZ's engine
 
@@ -294,7 +297,11 @@ not below `h`, stop (`fenced`); create `log-(n+1)` with its `SEG` (generation `h
 start again from the listing. Then read `log-n` to its current end, `fdatasync` it, and append to `log-(n+1)` a `SEAL`
 frame with the length `L` of the part of `log-n` it read whole (up to the last complete frame; a torn tail beyond it
 is classified as in 6.5, OP-7, and is not truncated). If `log-n` itself has no seal yet within the valid part of a
-later segment (its creator's own fence was cut short), the run seals the segments before it the same way.
+later segment (its creator's own fence was cut short), the run seals the segments before it the same way. Only then,
+before `fence(h)` answers `ok`, the run `fsync`s `log-(n+1)` (its `SEG` and every `SEAL` it appended) and then the
+directory, so that the new segment's content and its directory entry are durable (FS3, section 4.6): that is what SA3
+asks of the fence, every read after the `ok` returning `F ≥ h`, also after a crash. A crash before the `ok` may lose
+`log-(n+1)` or its seal; that fence did not happen (the run read nothing under it, R5), and a later fence seals again.
 
 **The valid part** of a segment is its bytes up to the first `SEAL` that names it in the valid part of a later
 segment; the last segment is valid to its end, up to a torn tail. Every frame beyond a seal is **void**: recovery
@@ -334,7 +341,11 @@ fixes the seal), a commit at its append, and a check at its `stat`. Then: a comm
 valid part) if and only if it is appended before the fence of every higher generation, so SA2g holds; a check that
 passes saw `F = g(E)` (by E2's argument, no fence was linearized before its `stat`), and the records it read are the
 store's, since no other run appends to the segments before a fence and the run's index is the valid log (SA4); a
-commit that answers `ok` lies in a valid part (E2). ∎
+commit that answers `ok` lies in a valid part (E2); and a fence that answers `ok` survives a crash (SA3): its
+`log-(n+1)`, with the `SEG` and the `SEAL`, and the directory entry were `fsync`ed before the answer (4.2, FS3). ∎
+The bounded check (section 8) takes the fence as one atomic step that a crash cannot cut, and keeps `F` across a
+crash, also one between a run's fence and its first commit: that is SA3 for the fence, which the engine meets by
+those `fsync`s.
 
 ### 4.4 Recovery
 
@@ -364,6 +375,11 @@ moment fails and starts again: a delay).
 - **FS2.** `fstat` of an open file reports a link count of 0 once its last name is removed. True on POSIX file
   systems; on Windows, libuv reports `NumberOfLinks`, and whether a file deleted while open reads 0 there must be
   confirmed in M5 (with the other items of 6.8).
+- **FS3.** `fsync` of a file makes its content durable, and `fsync` of its directory makes its directory entry
+  durable, against a crash of the process or of the system and a power loss. The assumption SA3 already rests on for
+  commits (durable-proof.md 6.4, the ledger's SA3 row); here it makes the fence durable (4.2). On Windows a directory
+  cannot be `fsync`ed from Node.js, so the new segment's entry rests there on the assumption of 6.8, to be confirmed
+  in M5 like FS2.
 
 The rules of 4.1 to 4.5 are part of EO (6.7): argued here, gated in 0.2 by G4 and G8 extended with a paused writer at
 every file operation (section 9), and proved in 0.4 with N4.
@@ -503,7 +519,7 @@ which D-FEN-2 names for peers outside VIZ.
   releases by later runs. The bounded check runs with D1.
 - **Theorem 2.** (a) and (b) hold with "check" read as "check that is not fenced": a fenced check is a crash of its
   executor (R2), and P2's closing remark already covers an executor that stops before its next check (no effect of its
-  faulty commit was sent). (c) is P4F.
+  faulty commit was sent); neither needs SA2g. (c) is P4F, so under fencing it needs SA2g.
 - **Theorem 1.** The paragraph "Concurrent executors" of 4.6 holds with fencing and more: the older run's commits are
   refused (`fenced`), a case 1; its hand-offs after the fence are refused by VIZ receivers that took a higher
   generation, or are taken before, as the unit's first arrival or as a copy of it (case 6, invisible under EA4); its
@@ -545,7 +561,7 @@ receiver, and its records are held.
   stays held: at most the unreleased records of one instance at one takeover, each kept until its sender returns or an
   operator releases it (section 10, decision O2).
 - Per restart: one exclusive creation, one read and `fdatasync` of the previous segment (which recovery reads anyway),
-  one `SEAL`.
+  one `SEAL`, and the `fsync` of the new segment and of the directory (4.2).
 - Liveness: a held unit whose receiver is unreachable is never settled `lost`; its queue waits (decision O3).
 
 ## 8. The bounded check
@@ -612,7 +628,7 @@ proof of section 5 has no bound; the model checks its steps.
   decision Q2 of roadmap-1.0.md, 2026-12-16); item 1 waits only on what OP-0 leaves open.
 - **1.3, the ledger:** the row "one executor per instance" becomes the rows of fencing: SA2g (by construction in VIZ's
   engine, monitored by K0 of the fencing run, assumed for P4); the receivers' fence (proved for VIZ receivers, EF named
-  for peers outside VIZ); W-ext (named); FS1 and FS2 (named, with EO).
+  for peers outside VIZ); W-ext (named); FS1 to FS3 (named, with EO).
 - **2.3 and 2.4:** `fence`, `commit` with the generation, `F` in `read`; SA2 to SA4 extended.
 - **3.3 to 3.6:** K6, the answer `fenced`, the holds (D2), the fenced RESTART.
 - **4.6, "Concurrent executors"; 5.4, Theorem 2; 5.5, after P4:** as section 5.7.
