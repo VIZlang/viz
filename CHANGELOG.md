@@ -10,17 +10,20 @@ breaking changes.
 
 ### Added
 
-- **The design of 0.3's milestone M0, solver foundations (for review).** docs/design/0.3-m0-solver.md designs what
-  the roadmap's M0 contains, with no VIZ semantics: a CDCL solver in TypeScript with assumptions, failed-assumption
-  cores and clauses added between calls, which writes LRAT proofs directly; the AIG with structural hashing, AIGER
-  read and write, and two Tseitin encoders; and the trusted base, an LRAT checker of about 250 lines with no imports
-  and a reference encoder. It states the checker's algorithm and format, and proves K1 (the checker accepts only
-  refutations of unsatisfiable formulas, through RUP and RAT lemmas), K3 (the reference encoding is satisfiable
-  exactly when the AIG's constraint is) and K4 (the same for the polarity-aware encoder). The gates: random formulas
-  against enumeration, formulas mutated to satisfiable and mutated proofs rejected, and, in development only,
-  SAT competition and HWMCC subsets fetched by pinned SHA-256 and cross-checked against a C solver, with a speed
-  baseline that is reported, not promised. It splits M0 into M0.1 to M0.9 and lists twelve decisions for the owner.
-  No code and no verdict changes.
+- **The design of 0.3's milestone M0, solver foundations (its decisions taken).** docs/design/0.3-m0-solver.md
+  designs what the roadmap's M0 contains, with no VIZ semantics: a CDCL solver in TypeScript with assumptions,
+  failed-assumption cores and clauses added between calls, which writes LRAT proofs directly; the AIG with structural
+  hashing, AIGER read and write, and two Tseitin encoders; and the trusted base, an LRAT checker of about 250 lines
+  with no imports, a reference encoder, and a certificate checker that builds its own query CNFs from the model and
+  the candidate invariant, with no untrusted AIG operation. It states the checker's algorithm and format, and sketches
+  the proof of K1 (the checker accepts only refutations of unsatisfiable formulas, through RUP and RAT lemmas), leaving
+  the correspondence with the code (Lemma 3) to the proof document of M0.1; it proves K3 (the reference encoding is
+  satisfiable exactly when the AIG's constraint is) and K4 (the same for the polarity-aware encoder). The gates:
+  random formulas against enumeration, formulas mutated to satisfiable and mutated proofs rejected, and, in
+  development only, SAT competition and HWMCC subsets fetched by pinned SHA-256 and cross-checked against a C solver
+  in a separate CI workflow, with a speed baseline that is reported, not promised. It splits M0 into M0.1 to M0.9,
+  each gated only on what its dependencies provide, and records the owner's twelve decisions, each accepted as
+  recommended. No code and no verdict changes.
 - **The proof that `viz gen` always writes a module its validator accepts (PO17, milestone M6, V16; a draft for
   review).** docs/design/po17-o7.md proves, case by case over the generator, that every well-typed program's module is
   an image under the rules R1 to R68 with their side conditions met. The generator's bounds agree with the
