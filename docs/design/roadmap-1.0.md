@@ -245,7 +245,8 @@ the cache) are kept and cited; the ids below are new and only name what 1.0 adds
 - **D-EVO-5, contract identity on the wire.** Every request carries the contract hash, separate from the `/v0/`
   adapter version; an unknown or incompatible hash is a named refusal, distinct from a malformed body (today a 400
   from `BadMessage` in http.ts, which refusal-policy.md R8 calls "never" under E1, while during an upgrade it is the
-  normal case). Check: CT. Target 0.4 (binary transport), 1.0 (HTTP). P1. Deps: D-EVO-3. Status: gap.
+  normal case). Check: CT. Target 0.4 (binary transport), 1.0 (HTTP). P1. Deps: D-EVO-3 for 1.0 (in 0.4 every hash
+  but the receiver's own contract's is refused by name, as D-EVO-1 refuses another program's store). Status: gap.
 - **D-EVO-6, codecs round-trip and are total.** For every declared type `T` and value `v`: `decode(encode(v)) = v`,
   `encode` is injective, `decode` is total (a value of `T` or a named refusal, never a throw); for each of the three
   encodings (trace text, wire JSON, store canonical JSON), against one normative JSON profile with duplicate keys
@@ -269,7 +270,7 @@ the cache) are kept and cited; the ids below are new and only name what 1.0 adds
 - **D-EVO-11, no silent loss of unknown content.** A component or native broker that forwards a message keeps an
   opaque remainder it does not understand, proved to round-trip, or the compatibility check marks the flow lossy;
   compatibility is checked over every version still inside a log's retention window, not only adjacent ones. Check:
-  WP + CT. Target 0.4. P1. Deps: D-EVO-3. Status: gap.
+  WP + CT. Target 1.0. P1. Deps: D-EVO-3. Status: gap.
 - **D-EVO-12, wire-protocol versions are part of the subset.** Each wire adapter (N9) names the protocol versions in
   its subset and proves the version negotiation: a client asking for an unsupported version gets the protocol's own
   refusal. Check: CT. Target 0.4. P1. Deps: N9. Status: gap (N9 proposed, roadmap 0.4).
@@ -396,14 +397,23 @@ the cache) are kept and cited; the ids below are new and only name what 1.0 adds
 - **D-FT-7, partitions as a fault form.** A `partition` fault in a `system`: a set of links dropping or holding every
   message for a while, which small `loss N` budgets cannot express. Check: ES. Target 0.4. P1. Deps: N8. Status: gap.
 - **D-FT-8, a pause is a delay.** A pause of the process of any length at any point of a step (or of the publisher, or
-  of the restart) is, given fencing, equivalent to a delay in the model; the runtime records the monotonic time each
-  effect leaves, and the effect's lag is monitored. Check: WP + FI (stop and resume at every crash point of
-  durable-proof.md 3.8, with and without a takeover meanwhile). Target 0.2. P0. Deps: D-FEN-1. Status: gap (the gates
+  of the restart) is, given fencing with holds (D-FEN-1, D-FEN-2), equivalent to a delay in the model; the runtime
+  records the monotonic time each effect leaves, and the effect's lag is monitored. Check: WP + FI (stop and resume at
+  every crash point of durable-proof.md 3.8, with and without a takeover meanwhile). Target 0.2. P0. Deps: D-FEN-1,
+  D-FEN-2. Status: gap (the gates
   inject crashes, not pauses).
 - **D-FT-9, integrity on the wire.** The 0.4 binary transport carries a checksum per frame; a mismatch is a discard
   and a breach counter, never a delivery. Check: FI (bit flips) + CT. Target 0.4. P1. Deps: N6. Status: gap.
-- **D-FT-10, network budgets monitored at runtime.** Real losses (settlements reported to `onLost`) and copies are
-  counted per instance and port against the declared budgets, and a breach is reported when one is exceeded; until N7
+- **D-FT-10, network budgets monitored at runtime.** Copies and losses are counted per instance and port against the
+  declared budgets. For losses the sender keeps two counts: `L`, the requests known not taken (never written, settled
+  to `onLost`), and `U`, the unknown outcomes it gave up on (D-FT-1) that nothing has resolved since; a later answer
+  to the same id (taken, a copy, or a refusal) removes one from `U`, and a held unit (durable-op6.md, R4) is still in
+  flight and in neither count. The monitor never assumes that the peer did not take an unknown request, and reports a
+  **breach** only when no run within the budgets explains the observations: when `L` exceeds `loss` (an unknown alone
+  never forces one, since a run in which it is taken later explains it, and the network has no delivery bound, D10).
+  When `L + U` exceeds `loss`, some run that explains the observations may need more losses than the budget allows:
+  the monitor reports the budget **unconfirmed**, and every verdict that depends on `loss` is reported as unconfirmed,
+  not "safe within budget", until enough unknowns are resolved. Until N7
   closes, every verdict that depends on a budget says so. Check: MON + CT. Target 0.2 (losses), 0.4 (N7). P1. Deps:
   D-FT-1. Status: gap for losses (http.ts reports a loss to `onLost` without comparing it to `loss`; the ledger of
   durable-proof.md 1.3 monitors copies only under Theorem 1').
@@ -416,8 +426,14 @@ the cache) are kept and cited; the ids below are new and only name what 1.0 adds
   releases records (marks them `acknowledged` or `settled`) of a run it cannot fence. OP-6 is closed as "effects are
   fenced", not "death is proved". Check: WP + ES (a model with pauses and takeovers) + FI. Target 0.2. P0. Deps: —.
   Status: gap (finding F2).
-- **D-FEN-2, fencing of effects, end to end.** Every hand-off and acknowledgement carries (instance, generation); every
-  VIZ receiver and native service keeps the highest generation seen per sending instance and rejects lower ones; for a
+- **D-FEN-2, fencing of effects, end to end.** Every hand-off and acknowledgement carries (store, generation); every
+  VIZ receiver and native service keeps the highest generation taken per sending store and rejects lower ones. That
+  check refuses a stale effect only once the receiver has taken the higher generation: a delayed effect of generation
+  1 that reaches a receiver which has not yet seen generation 2 is taken. Holds make that sufficient for P4: the run
+  of generation 2 fences the store before any read, and its first commit holds every record a lower run may still
+  act on, releasing none until its receiver has shown that it refuses the lower generations; until then a late effect
+  of the lower run and the new run's hand-off of the same record carry one id, so one of them is a copy (durable-op6.md,
+  R3 to R5, the design of this entry and of D-FEN-1). The windows left are W-ext and W-peer of that document. For a
   peer outside VIZ, the fence is a named assumption; for an HTTP response to an external client, the generation is
   checked against the store just before sending, which narrows the window and does not close it, and PO2's naming
   statement says so. Check: WP + ES + FI + MON. Target 0.2 (VIZ to VIZ over HTTP), 0.4 (binary transport, services).
@@ -444,8 +460,11 @@ models a user's component can be checked against, not infrastructure VIZ runs (D
   followers apply prefixes of the leader's log, and every 0.4 obligation (Q, L, C, N) carries over unchanged. Check:
   WP + ES + FI. Target 0.5. P0. Deps: D-CON-6, D-DER-1. Status: gap.
 - **D-REP-2, acknowledged means quorum-durable.** An input is acknowledged and an outbox effect is handed off only
-  after its commit is durable on a quorum that every future leader intersects; SA3 then becomes a theorem in D3
-  instead of an assumption. Check: WP + ES + FI (kills and partitions). Target 0.5. P0. Deps: D-CON-6. Status: gap.
+  after its commit is durable on a quorum that every future leader intersects. Quorum intersection does not make a
+  disk honor `fsync`: the theorem rests on **SA3r** (assumed, named), SA3 for each replica: each replica's store
+  returns what it accepted and honors `fsync`. Given SA3r, SA3 for the group becomes a theorem in D3, for the loss
+  of the disks of fewer than a quorum of replicas (a disk that breaks SA3r counts as lost); the loss of a quorum's
+  disks stays outside it, named. Check: WP + ES + FI (kills and partitions). Target 0.5. P0. Deps: D-CON-6. Status: gap.
 - **D-REP-3, an asynchronous backup is honest.** If the 0.4 log-shipping backup ships: after a failover to it, the
   state is a prefix of the primary's committed chain, the missing suffix's acknowledged commits and effects are
   reported, and it is never promoted without that report. Check: WP + ES (primary, shipper, backup, with crashes).
@@ -1043,7 +1062,7 @@ The 0.4 design document (M0) adds to N1 to N9:
 | U2, fencing and locks | D-FEN-2 on the binary transport and the services, D-FEN-3, D-FEN-4, D-FEN-5, D-MSG-9 | pauses with takeover at every point; the lock's zombie case found without a token and excluded with one |
 | U3, services | D-MSG-1 to D-MSG-12, D-DER-3, D-DER-5, D-CON-3, D-CON-5, D-CON-8 (one node), D-CON-12, D-FT-6, D-FT-7, D-FT-9 | as roadmap M1 to M5, plus the dual-write and pointer-race examples found and fixed |
 | U4, end to end | D-E2E-1, D-E2E-7, D-E2E-8, D-E2E-9, D-MSG-10, D-OPS-2, D-OPS-6, D-OPS-10, D-REP-3 if the backup ships, D-REP-6's classification, D-FT-5's restriction | N8's target, plus reconciliation and online audit under fault injection |
-| U5, evolution design | D-EVO-2, D-EVO-3, D-EVO-4 designed; D-EVO-5, D-EVO-9, D-EVO-11, D-EVO-12 shipped; D-PRV-3 designed with D-E2E-9 | owner approval of the evolution design |
+| U5, evolution design | D-EVO-2, D-EVO-3, D-EVO-4 designed; D-EVO-5, D-EVO-9, D-EVO-12 shipped; D-PRV-3 designed with D-E2E-9 | owner approval of the evolution design |
 
 ### 0.5
 
@@ -1056,7 +1075,7 @@ The 0.4 design document (M0) adds to N1 to N9:
 
 | Milestone | Content | Gate |
 |---|---|---|
-| W1, evolution | D-EVO-2, D-EVO-3, D-EVO-4, D-EVO-8, D-EVO-10 | an upgrade of every corpus example with a state change, migrated and checked; a rolling upgrade under fault injection |
+| W1, evolution | D-EVO-2, D-EVO-3, D-EVO-4, D-EVO-8, D-EVO-10, D-EVO-11 | an upgrade of every corpus example with a state change, migrated and checked; a rolling upgrade under fault injection |
 | W2, placement | D-PAR-1 to D-PAR-9, D-CON-9, D-CON-10, D-CON-11 (or out of scope) | multi-machine runs with moves, pauses and partitions: placement transparent, at most one owner per epoch |
 | W3, across keys | D-INT-4's theory, D-E2E-2, D-DER-4, D-PAR-8, D-DER-9 | the transfer example proved: each side once, amounts conserved |
 | W4, privacy | D-PRV-1 to D-PRV-7 | retention and erasure proved over the deletion rule; erasure under fault injection; audit chain still verifies |
@@ -1087,6 +1106,15 @@ externals as fast predicates with a monitored latency bound; the retry and `dedu
 monotonic clock for durations in item 1; invariants across keys in scope; a multi-instance commit for the colocated
 transaction; retention P0 and erasure P1 with the fields reserved in 0.2; a fixed voter set). Q12: the out-of-scope
 list of section 2 is approved as written.
+
+**Refinements after review.** These clarify the accepted decisions and change none. Q2: the fence at a VIZ receiver
+refuses a stale effect only once it has taken the higher generation; the holds of durable-op6.md (R4, with R5 fence
+first) make that sufficient, and its windows W-ext and W-peer are the ones left (D-FEN-2, D-FT-8). Q3: an unknown
+outcome is never counted as a loss; the loss monitor reports a breach only when the known losses alone exceed the
+budget, and an unconfirmed budget when known losses and unknowns together do (D-FT-10). Q1: D3's durability rests on
+SA3r, SA3 for each replica, and is a theorem for the loss of fewer than a quorum of replicas' disks (D-REP-2). Q4:
+everything that needs the compatibility check ships with it in 1.0: D-EVO-11 moves from 0.4 (U5) to 1.0 (W1), and
+D-EVO-5 in 0.4 refuses every contract hash but the receiver's own.
 
 ## 6. Risks
 
