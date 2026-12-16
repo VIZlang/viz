@@ -235,9 +235,10 @@ hence the warning); a message that one of its clocks makes `late` is `late`. Wit
   deliverable. A head whose dates make it `late` (one below its window, or no common window) keeps the rejected
   branch, under the policy of `late`. The values are concrete in the state, so this is exact. A message that also has
   an instant keeps the `late: true` branch at every point, also while its dates hold it, under the policy of `late`
-  (with `park`, its `p~Parked` at that point): the model does not hold the instant's value (R2), and the branch covers
-  every point at which the runtime finds the common window of all the fields, the instant's included, empty or past,
-  which the rule above makes `late` at once. For example, a date valid tomorrow and an instant whose window ends
+  (with `park`, its `p~Parked` at that point; the policy of `early` is `wait` here, which adds no outcome to the
+  branch, 4.3): the model does not hold the instant's value (R2), and the branch covers every point at which the
+  runtime finds the common window of all the fields, the instant's included, empty or past, which the rule above
+  makes `late` at once. For example, a date valid tomorrow and an instant whose window ends
   today: the runtime parks the message today under `late park`, and the model has `p~Parked` today. Otherwise the
   held message is delivered once its dates are inside their windows, with `times` inside the window. The model and
   the runtime classify a message by one check, `Semantics.outOfWindow` with the side and the message's rule above
@@ -326,7 +327,18 @@ loss; from RP-M3 it is a `deferred` 503 and is retried as above.
 
 - **Model:** rule 4 (or the refused branch for `capacity`) plus an event, `p~Parked(fields)` (with a key on a keyed
   port), like `p~DeadLetter`: properties see it, handlers do not. `property no_parked: never cli~Parked` or
-  `at_most 3 cli~Parked` bound it. The protocol states do not move (as rule 4). Not for timeline windows: the model
+  `at_most 3 cli~Parked` bound it. The protocol states do not move (as rule 4). For an instant the model does not
+  know on which side of its window the value falls (R2, RP-F2), so its one out-of-window branch (`late: true`) offers
+  the outcome of each policy that can apply: the policy of `late` always, and the policy of `early` unless the
+  message's dates make it `late` (a date below its window, or the common window of its dates empty or past, 4.2).
+  `reject` is rule 4, `park` is rule 4 with `p~Parked`, and `wait` adds no outcome (a deferral is no step, lemma W;
+  the later take is a `deliver`). With `early park` and `late reject` (or the reverse) the branch has two successors,
+  which differ only in `p~Parked`; with one policy for both sides, or with `early wait`, it has one, as before. The
+  runtime classifies the concrete instant by the shared check (`Semantics.outOfWindow`), and its outcome is one of
+  these successors whichever side it finds. The model offers both because it does not choose the instant: a property
+  such as `never cli~Parked` is proved only if no out-of-window instant can be parked, and each successor is a run
+  of the runtime for some instant (above the window for `early`'s outcome, below it for `late`'s), so a
+  counterexample stays concrete. Not for timeline windows: the model
   never sends a timeline value outside its window (R4, RP-F8), so it could not show the `~Parked` that the runtime
   would emit, and a property such as `never cli~Parked` would be proved while the runtime breaks it. `park` for
   `early` or `late` on a port where a message the component receives has a timeline field with a window is therefore
@@ -443,15 +455,20 @@ warning, it may become an error (Q3).
   message's rule of 4.2, shared code), for `capacity` because an entry is free. A retry that comes after the window
   is a `late` delivery, also a run of the model (4.2, "What `wait` does not promise"), and so is a message that the
   runtime finds `late` while its dates would hold it (an instant that leaves no common window): the `late: true`
-  branch at that moment (4.2, Model). EW (section 4.2) is the assumption that the sender honors a deferral; without it
-  the message is lost, which the model has only with a `loss` budget. The take also needs the message inside its
-  window. For an early timeline that happens only when its counter moves forward, which nothing promises (4.2,
-  `warning.refusal_wait_unbounded`).
+  branch at that moment, with the outcome of `late`'s policy (4.2, Model; 4.3). EW (section 4.2) is the assumption
+  that the sender honors a deferral; without it the message is lost, which the model has only with a `loss` budget.
+  The take also needs the message inside its window. For an early timeline that happens only when its counter moves
+  forward, which nothing promises (4.2, `warning.refusal_wait_unbounded`).
 - **Lemma K (park).** A parked delivery is rule 4 (or the refused branch) with the event `p~Parked`; the runtime
-  commits the same state and event. It is the case of section 6.5 of durable-l0.md for rule 4, with one event.
+  commits the same state and event. It is the case of section 6.5 of durable-l0.md for rule 4, with one event. For
+  an instant, whose side the model does not know, the `late: true` branch offers the outcome of each policy that can
+  apply (4.3: `late`'s always, `early`'s unless the dates make the message `late`), so a parked or rejected instant
+  of the runtime is one of the model's successors whichever side `Semantics.outOfWindow` finds; when the two
+  policies differ, the model has both, and every verdict covers either.
 - **The model's changes are local:** the enabling condition of `deliver` for a date above its window and for an
-  opening beyond `max` under `wait` (a held head with an instant keeps its `late: true` branch), and the event under
-  `park`. The reference explorer is the step function, so the differential tests (`test/differential/run-keyed.ts`,
+  opening beyond `max` under `wait` (a held head with an instant keeps its `late: true` branch), the event under
+  `park`, and, for an instant, the outcomes of the `late: true` branch, one per policy that can apply (4.3). The
+  reference explorer is the step function, so the differential tests (`test/differential/run-keyed.ts`,
   `run-timed.ts`) check the checker against it with the policies drawn at random.
 - **The bounded check G7** (`test/durable-l0.ts`) plays the runs of programs with each policy on the model and the
   runtime side by side; a deferral is checked to leave `α` as it was.
@@ -509,7 +526,12 @@ by one check shared by the model and the runtime: when that window is empty or p
 model keeps the `late: true` branch while its dates hold it, so under `late park` its `p~Parked` comes at the
 runtime's point, not later (4.2, lemma W). (9) Lemma W names its premises apart: EW is only that the sender honors a
 deferral; the take also needs the message inside its window, which for an early timeline needs its counter to move
-forward, which nothing promises (`warning.refusal_wait_unbounded`).
+forward, which nothing promises (`warning.refusal_wait_unbounded`). (10) The model's one out-of-window branch for an
+instant (`late: true`) does not know the side, so it offers the outcome of each policy that can apply: the policy of
+`late` always, and the policy of `early` unless the message's dates make it `late`; `wait` adds no outcome. Under
+`early park` and `late reject` the model so has both the `p~Parked` successor and the rejected one, and the runtime's
+outcome, decided by the shared `Semantics.outOfWindow` on the concrete instant, is always one of them (4.3, lemma K).
+No type rule restricts the combination: the superset is sound, and each successor is a run for some instant.
 
 ## 8. Milestones and gates
 
