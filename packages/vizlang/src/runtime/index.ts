@@ -379,6 +379,13 @@ interface PeerConf { e: string; p: number[]; f: string[]; u: string[] }
  *  runtime does not know, with its sends not yet taken: a settlement does not say when, relative to those sends, the
  *  peer took the message, and the sends say it when they arrive (`lazyReceipt`). */
 interface PeerSide { log: Sent[]; n: number; cfg: PeerConf[] }
+/** L0-F1: `u` widened, the set of every message (`[U_ANY]`): the peer may have sent any message before the point. It
+ *  over-approximates any `u` (it adds explanations, never removes one), and `peerClosure` widens to it once a queue
+ *  that may be reordered has more than `PEER_CONF_MAX` configurations, so that the subsets of `u` are not enumerated
+ *  (with N messages the peer may send in any order, 2^N of them). */
+const U_ANY = "\u0002";
+const PEER_CONF_MAX = 256;
+const mayHaveSent = (c: PeerConf, m: string) => c.u[0] === U_ANY || c.u.includes(m);
 const confKey = (c: PeerConf) => `${c.e}\u0001${c.p.join(",")}\u0001${c.f.join(",")}\u0001${c.u.join(",")}`;
 
 /** The entries of the runtime that run a step or change an instance's state. */
@@ -1129,15 +1136,30 @@ export class Runtime {
    *  them): take it (`peerTakes`), or with `skip` let the network lose it; and the moves the runtime does not see: on a
    *  port with a `loss` budget, a send the network lost; on a queue to the component that may be reordered, a send not
    *  taken yet (kept in `u`); with a `dup` budget, the take of a network copy of a message the component sent; a take
-   *  of a message of `f`. Finite: the states, the subsets of the log and of the contract's messages are. */
+   *  of a message of `f`. Finite: the states, the subsets of the log and of the contract's messages are. Bounded: on a
+   *  queue that may be reordered, beyond `PEER_CONF_MAX` configurations it starts again with every non-empty `u`
+   *  widened to `U_ANY` (each send then widens it too), so that `u` takes two values: the configurations it computes
+   *  then reach a superset of the explanations' points (sound: `lazyReceipt` infers fewer receipts, never more). */
   private peerClosure(i: number, side: PeerSide, from: PeerConf[]): PeerConf[] {
     const port = this.sem.ports[i], ct = port.contract;
     const ordered = this.inOrder(i), sends = this.hasFault(i, "loss") || !ordered, dup = this.hasFault(i, "dup");
     const sendDir = Semantics.peerSendDir(port), takeDir = Semantics.peerRecvDir(port);
     const seen = new Map<string, PeerConf>(), todo: PeerConf[] = [];
-    const add = (c: PeerConf) => { const k = confKey(c); if (!seen.has(k)) { seen.set(k, c); todo.push(c); } };
+    let wide = false;
+    const add = (c: PeerConf) => {
+      if (wide && c.u.length && c.u[0] !== U_ANY) c = { ...c, u: [U_ANY] };
+      const k = confKey(c);
+      if (!seen.has(k)) { seen.set(k, c); todo.push(c); }
+    };
     from.forEach(add);
     while (todo.length) {
+      if (!ordered && !wide && seen.size > PEER_CONF_MAX) {
+        wide = true;
+        seen.clear();
+        todo.length = 0;
+        from.forEach(add);
+        continue;
+      }
       const c = todo.pop()!;
       const rest = side.log.filter((x) => !c.p.includes(x.n));
       for (const x of ordered ? rest.slice(0, 1) : rest) {
@@ -1147,7 +1169,7 @@ export class Runtime {
       }
       for (const [dm] of ct.trans.get(c.e) ?? []) {
         const d = dm[0], m = dm.slice(1);
-        if (d === sendDir && sends) add({ ...c, e: this.peerMove(i, c.e, d, m)!, u: ordered || c.u.includes(m) ? c.u : [...c.u, m].sort() });
+        if (d === sendDir && sends) add({ ...c, e: this.peerMove(i, c.e, d, m)!, u: ordered || mayHaveSent(c, m) ? c.u : [...c.u, m].sort() });
         if (d === takeDir && (dup || c.f.includes(m))) add({ ...c, e: this.peerMove(i, c.e, d, m)! });
       }
     }
@@ -1202,7 +1224,7 @@ export class Runtime {
       if (t !== undefined) after.push({ ...c, e: t });
       else if (rd && was.log.every((x) => c.p.includes(x.n))) after.push(c);
       // on a queue to the component that may be reordered, the peer may have sent it before
-      if (c.u.includes(head.m)) after.push(c);
+      if (mayHaveSent(c, head.m)) after.push(c);
     }
     // a message the runtime cannot tell from a copy (a provides port without `dedup` and with a `dup` budget), or a
     // copy of one whose record is gone (a `dedup` port): the peer may have sent nothing new

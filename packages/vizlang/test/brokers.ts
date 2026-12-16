@@ -406,6 +406,29 @@ service S { provides cli: Cli  requires be: Back }
   rt.settle("e", "be", out[1].id);
   line(rt.snapshot("e").in_flight.be.length === 0, "B's settlement takes it off the queue");
 }
+{
+  // a queue to the component that may be reordered, and a peer that may send any of 20 messages from its one state:
+  // the messages it may have sent that have not arrived are 2^20 sets; past a bound the peer's side widens them to
+  // "any" (an over-approximation: more explanations, fewer receipts), so a receive does not enumerate them
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "viz-lazy-wide-"));
+  const ms = Array.from({ length: 20 }, (_, k) => `M${k}`);
+  const s = `
+contract Cli {
+  ${ms.map((m) => `message ${m}`).join("  ")}
+  queue 1
+  order none
+  protocol { initial I  ${ms.map((m) => `I ? ${m} -> I`).join("  ")} }
+}
+service S { provides cli: Cli }
+`;
+  const g = await loadGenerated(load(s, `component C for S { ${ms.map((m) => `on cli?${m} { }`).join("  ")} }`), dir, "lazywide");
+  const rt = new Runtime(g, { output: () => {} });
+  const t0 = performance.now();
+  const got = ["M0", "M7", "M19", "M7"].map((m, k) => rt.receive("e", "cli", m, [], { id: `x${k}` }));
+  const ms0 = performance.now() - t0;
+  line(got.every((d) => d.outcome === "received") && ms0 < 2000,
+    `20 messages the peer may send in any order: 4 receives ${got.map((d) => d.outcome).join(", ")} in ${Math.round(ms0)} ms (bound 2000; the subsets of what it sent are not enumerated)`);
+}
 
 {
   // a queue kept in order: the peer took A before B, so the settlement of B, reported first, settles A too
