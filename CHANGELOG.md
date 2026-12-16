@@ -27,6 +27,34 @@ breaking changes.
   roadmap's N8 gate); the document sketches its proof by Theorems 2 and 3 and lists what the language lacks to state
   it. Gates, milestones and risks follow, and the owner's twelve decisions, each accepted as recommended. Nothing is
   implemented and no verdict changes.
+- **The design of 0.3's milestone M0, solver foundations (its decisions taken).** docs/design/0.3-m0-solver.md
+  designs what the roadmap's M0 contains, with no VIZ semantics: a CDCL solver in TypeScript with assumptions,
+  failed-assumption cores and clauses added between calls, which writes LRAT proofs directly; the AIG with structural
+  hashing, AIGER read and write, and two Tseitin encoders; and the trusted base, an LRAT checker of about 250 lines
+  with no imports, a reference encoder, and a certificate checker that builds its own query CNFs from the model and
+  the candidate invariant, with no untrusted AIG operation. It states the checker's algorithm and format, and sketches
+  the proof of K1 (the checker accepts only refutations of unsatisfiable formulas, through RUP and RAT lemmas), leaving
+  the correspondence with the code (Lemma 3) to the proof document of M0.1; it proves K3 (the reference encoding is
+  satisfiable exactly when the AIG's constraint is) and K4 (the same for the polarity-aware encoder). The gates:
+  random formulas against enumeration, formulas mutated to satisfiable and mutated proofs rejected, and, in
+  development only, SAT competition and HWMCC subsets fetched by pinned SHA-256 and cross-checked against a C solver
+  in a separate CI workflow, with a speed baseline that is reported, not promised. It splits M0 into M0.1 to M0.9,
+  each gated only on what its dependencies provide, and records the owner's twelve decisions, each accepted as
+  recommended. No code and no verdict changes.
+- **The proof document for the durable runtime (item 1 of 0.2: PO1 and PO2; a draft for review).**
+  docs/design/durable-proof.md states the store interface, the runtime's algorithm with its crash points, the
+  reduction theorem and the manifest chain's detection theorem, VIZ's own log-structured storage engine, how fault
+  injection and trace checking attach to it, the open problems it found, and the decisions left to the owner.
+- **L0: the proof that the thin runtime refines the model (item 1 of 0.2, OP-0, milestone M2; a draft for review),
+  its bounded check `test:durable-l0`, and six findings.** docs/design/durable-l0.md proves that every execution of
+  the 0.1 runtime on one entity is a run of the checked model, in an environment that satisfies E1 to E5 and under
+  the conditions C1 to C4, and docs/design/durable-proof.md now rests on it (OP-0 closed with conditions). A new test,
+  `packages/vizlang/test/durable-l0.ts` (`npm run test:durable-l0 --workspace vizlang`, not part of `npm test`, about
+  40 s), plays the reference explorer's runs of every example and conformance case on the model and on the runtime
+  side by side and compares the abstraction strictly after every action: 48 programs, 29,372 runs, 78,968
+  comparisons, no difference. Its `--findings` mode reproduces the six places, L0-F1 to L0-F6, where the runtime does
+  not do what the model does (among them a `queue_full` refusal while a settlement is pending, and the HTTP adapter's
+  sends of one queue out of order); their fixes are a separate change.
 - **The proof that `viz gen` always writes a module its validator accepts (PO17, milestone M6, V16; a draft for
   review).** docs/design/po17-o7.md proves, case by case over the generator, that every well-typed program's module is
   an image under the rules R1 to R68 with their side conditions met. The generator's bounds agree with the
