@@ -17,7 +17,8 @@
 // Responses: 200 {"outcome": "received" | "discarded" | "replayed", "events", "sent"}; 409 {"outcome": "rejected",
 // "state"}: the message is outside the component's protocol in its state; 429 {"outcome": "refused"}: an opening
 // beyond the port's `max`; 503 {"outcome": "deferred"} with Retry-After: an opening while the port has `max + 1`
-// conversation entries (closed ones whose replies are still in flight), not taken, nothing recorded: the sender
+// conversation entries (closed ones whose replies are still in flight), or, with "reason": "receipt", a peer's
+// message that waits for the settlement of messages in flight (C4r), not taken, nothing recorded: the sender
 // retries; 500 {"outcome": "violation", "violation"}: the step broke a property or hit a runtime error and was
 // refused, nothing changed (the id of the message is not recorded either, nor is the response kept for its
 // Idempotency-Key: a retry is delivered again).
@@ -298,7 +299,15 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         sent: d.sent.map((o) => o.id),
         ...(d.state !== undefined ? { state: d.state, error: `${port}?${msg} is outside the protocol in state '${d.state}'` } : {}),
         ...(d.reason === "late" ? { error: `${port}?${msg}: an instant of the message is outside its window after arrival` } : {}),
-        ...(d.outcome === "deferred" ? { error: `${port}?${msg}: '${port}' has as many conversations as it can hold, closed ones whose replies are still in flight included; retry later` } : {}),
+        ...(d.outcome === "deferred" && d.reason === "receipt" ? {
+          reason: "receipt",
+          error: `${port}?${msg}: the message may follow a receipt of a message still in flight whose settlement `
+            + "has not arrived; retry later",
+        } : {}),
+        ...(d.outcome === "deferred" && d.reason !== "receipt" ? {
+          error: `${port}?${msg}: '${port}' has as many conversations as it can hold, closed ones whose replies are `
+            + "still in flight included; retry later",
+        } : {}),
         // what the sender learns of a refused step: its kind, property and code (see the header)
         ...(d.violation ? { violation: peerViolation(d.violation) } : {}),
         ...(d.breach ? { breach: d.breach } : {}),

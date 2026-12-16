@@ -406,6 +406,95 @@ service S { provides cli: Cli  requires be: Back }
   rt.settle("e", "be", out[1].id);
   line(rt.snapshot("e").in_flight.be.length === 0, "B's settlement takes it off the queue");
 }
+{
+  // C4r (durable-l0.md 5.2, CX1): the same race with a C sent at P, on `queue 1` and `queue 2`. With `queue 1` the
+  // peer that took A after sending M and N had two messages in flight; the explanation that took A first needs B taken
+  // before P. The runtime cannot tell: it defers P (nothing recorded, its id neither), and takes it once B settles.
+  // With `queue 2` the early sends fit, and P is received at once, B still in flight
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "viz-c4r-"));
+  const svc = (n: number, valued = false) => `
+${valued ? "type V = opaque" : ""}
+contract Cli { message Go  protocol { initial I  I ? Go -> I } }
+contract Back {
+  message A  message B  message C  message M${valued ? "(v: V)" : ""}  message N  message P
+  queue ${n}
+  protocol {
+    initial I
+    I ! M -> J  J ! N -> K  K ? A -> L  L ! P -> Q
+    I ? A -> IA  IA ! M -> JA  JA ! N -> L2  L2 ? B -> L2B  L2B ! P -> Q
+    Q ? C -> Z
+  }
+}
+service S { provides cli: Cli  requires be: Back }
+`;
+  const comp = (valued = false) => `component C for S { on cli?Go { send be!A }  on be?M${valued ? "(v)" : ""} { }
+    on be?N { send be!B }  on be?P { send be!C } }`;
+  const play = async (n: number, valued = false) => {
+    const g = await loadGenerated(load(svc(n, valued), comp(valued)), dir, `c4r${n}${valued ? "v" : ""}`);
+    const out: { port: string; id: string; msg: string }[] = [];
+    const rt = new Runtime(g, { output: (o) => { out.push(o); } });
+    rt.receive("e", "cli", "Go", [], { id: "g" });
+    rt.settle("e", "be", out[0].id);
+    const mn = [rt.receive("e", "be", "M", valued ? ["#v"] : [], { id: "m" }),
+      rt.receive("e", "be", "N", [], { id: "n" })];
+    return { rt, out, ok: mn.every((d) => d.outcome === "received") };
+  };
+  const flight = (rt: Runtime) => rt.snapshot("e").in_flight.be.length;
+  {
+    const { rt, out, ok } = await play(1);
+    const before = JSON.stringify(rt.snapshot("e"));
+    const p1 = rt.receive("e", "be", "P", [], { id: "p" });
+    const same = JSON.stringify(rt.snapshot("e")) === before;
+    const p1b = rt.receive("e", "be", "P", [], { id: "p" });
+    rt.settle("e", "be", out[1].id);
+    const p2 = rt.receive("e", "be", "P", [], { id: "p" });
+    const why = `${p1.reason ?? "no reason"}${p1.violation ? ", " + p1.violation.kind : ""}`;
+    const evs = p2.events.map((e) => e.msg);
+    line(ok && p1.outcome === "deferred" && p1.reason === "receipt" && same && p1b.outcome === "deferred"
+      && p2.outcome === "received" && evs.join() === "P,C" && flight(rt) === 1,
+      `queue 1 (CX1): P before B settles ${p1.outcome} (${why})${same ? ", nothing changed" : ", CHANGED"}, `
+      + `again ${p1b.outcome}; after B's settlement ${p2.outcome} [${evs.join(" ")}]`);
+  }
+  {
+    const { rt, ok } = await play(2);
+    const p = rt.receive("e", "be", "P", [], { id: "p" });
+    line(ok && p.outcome === "received" && flight(rt) === 2,
+      `queue 2: P ${p.outcome} at once (the early sends fit); in flight ${flight(rt)} (B, C)`);
+  }
+  {
+    // an early send with an opaque value is not one the proof's run makes (lemma F): P waits for B even on queue 2
+    const { rt, out, ok } = await play(2, true);
+    const p1 = rt.receive("e", "be", "P", [], { id: "p" });
+    rt.settle("e", "be", out[1].id);
+    const p2 = rt.receive("e", "be", "P", [], { id: "p" });
+    line(ok && p1.outcome === "deferred" && p1.reason === "receipt" && p2.outcome === "received",
+      `queue 2, M with an opaque value: P before B settles ${p1.outcome}, after ${p2.outcome}`);
+  }
+}
+{
+  // L0-G (durable-l0.md 5.2, CX2): at M the runtime keeps A in flight (an explanation sent M before taking A); N is
+  // sent only after taking A: A is taken off at N, and both are received
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "viz-l0g-"));
+  const s = `
+contract Cli { message Go  protocol { initial I  I ? Go -> I } }
+contract Back {
+  message A  message M  message N
+  queue 2
+  protocol { initial I  I ! M -> J1  J1 ? A -> K1  I ? A -> I2  I2 ! M -> J2  J2 ! N -> Z }
+}
+service S { provides cli: Cli  requires be: Back }
+`;
+  const c = "component C for S { on cli?Go { send be!A }  on be?M { }  on be?N { } }";
+  const g = await loadGenerated(load(s, c), dir, "l0g");
+  const rt = new Runtime(g, { output: () => {} });
+  rt.receive("e", "cli", "Go", [], { id: "g" });
+  const m = rt.receive("e", "be", "M", [], { id: "m" });
+  const atM = rt.snapshot("e").in_flight.be.length;
+  const n = rt.receive("e", "be", "N", [], { id: "n" });
+  const off = rt.snapshot("e").in_flight.be.length === 0;
+  line(m.outcome === "received" && atM === 1 && n.outcome === "received" && off,
+    `CX2: M ${m.outcome} (A in flight: ${atM}), N ${n.outcome} (A taken off: ${off})`);
+}
 
 {
   // a queue kept in order: the peer took A before B, so the settlement of B, reported first, settles A too

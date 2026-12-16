@@ -19,13 +19,19 @@
 //
 // With `--late-settle`, the transport settles each message the peer takes only after the runtime's next step: the
 // peer's answer arrives before the acknowledgement of what it took, and the runtime must infer the receipts the answer
-// implies (L0-F1, the lazy receipt made operational) to agree with the model all the same.
+// implies (L0-F1, the lazy receipt made operational) to agree with the model all the same. Alpha is compared also
+// while settlements are held back, up to the messages the model's peer took that the runtime still holds (G, lemma F
+// of durable-l0.md); a delivery the runtime defers for a receipt (C4r), or a step it refuses as `queue_full` while
+// the model takes it, must change nothing, and is made again once the settlements come. With `--strict-g` as well,
+// the run the proof built before lemma F (every receipt where the runtime takes the message off) is played beside
+// the trace and compared with G empty: it fails on `inline/cx2` (CX2).
 //
-// With `--findings`, it runs instead the reproductions of the findings of durable-l0.md (section 7), the divergences
+// With `--findings`, it runs instead the reproductions of the findings of durable-l0.md (section 7) and of CX1 and CX2
+// (section 5.2), the divergences
 // of the runtime from the model that the runs above cannot show (they come from an environment that only the runtime
 // sees), each now a check that the runtime does what the model does there; it fails if a finding is present again.
 //
-//   tsx test/durable-l0.ts [--max-states N] [--viz-run] [--late-settle] [filter]
+//   tsx test/durable-l0.ts [--max-states N] [--viz-run] [--late-settle [--strict-g]] [filter]
 //   tsx test/durable-l0.ts --findings
 import fs from "node:fs";
 import os from "node:os";
@@ -49,10 +55,20 @@ const VIZ_RUN = argv.includes("--viz-run");
  *  the peer's answer reaches the runtime before the acknowledgement of what it took); the runtime must infer the
  *  receipts the answer implies, and agree with the model all the same */
 const LATE = argv.includes("--late-settle");
+/** `--strict-g` (with `--late-settle`): besides the trace's run, the run the proof before the repair of L0-G built
+ *  is played: the trace with each receipt whose settlement is held back moved to where the runtime takes the message
+ *  off (as it settles it, or cuts it), so that the runtime never holds a message the model's peer took (G empty). It
+ *  must be a run of the model with alpha the runtime's state at every step; CX2 (`inline/cx2`) shows it is not. It
+ *  runs without externals (the inline pairs). Without it, alpha is compared, while settlements are held back, up to
+ *  G (durable-l0.md, 4.1): the runtime's queues from the component may hold, besides the model's, messages the
+ *  model's peer took whose settlement is held back */
+const STRICT_G = argv.includes("--strict-g");
 const filter = argv.filter((a, k) => !a.startsWith("--") && (maxAt < 0 || k !== maxAt + 1))[0];
 
 /** The runtime's instance, as `Runtime` keeps it (private there: read, never written, by this test). */
 interface Inst { state: State; inflight: Map<string, string[]>; seen: Map<string, number>[] }
+/** The statistics of a pair: comparisons of alpha, of them those with G not empty, external calls, deferrals. */
+interface Stats { compared: number; withG: number; calls: number; deferred: number; waits: number }
 const instOf = (rt: Runtime, entity: string): Inst | undefined => (rt as unknown as { instances: Map<string, Inst> }).instances.get(entity);
 
 /** A message on the network the test plays: its id, values, and whether it is a copy; from the component, `env` marks
@@ -63,7 +79,8 @@ interface Flying { m: string; a: Value[]; id: string; d?: 1; key?: Value; env?: 
 const msgOf = (m: Msg) => ({ m: m.m, a: m.a });
 
 /** Plays one trace; returns the first difference, or null; counts the comparisons made. */
-async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace, mk: (o: ConstructorParameters<typeof Runtime>[1]) => Runtime, entity: string, stats: { compared: number; calls: number }): Promise<string | null> {
+async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
+  mk: (o: ConstructorParameters<typeof Runtime>[1]) => Runtime, entity: string, stats: Stats): Promise<string | null> {
   const ports = sem.ports;
   const vt = new VirtualTime();
   const base = dateBase(pair.component.clocks);
@@ -142,10 +159,14 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace, mk: (o
     }
   };
 
-  /** alpha: the component part of the model state that the runtime's instance stands for (durable-l0.md, 4.1). */
-  const alphaDiff = (s: State): string | null => {
+  /** alpha: the component part of the model state that the runtime's instance stands for (durable-l0.md, 4.1). `g`:
+   *  the ids of the messages the model's peer took whose settlement is held back (--late-settle): those the runtime
+   *  still holds are the set G, which alpha leaves out of the queues from the component (L0-G) */
+  const alphaDiff = (s: State, g: Set<string> = new Set(), shadow = false): string | null => {
     stats.compared++;
     const inst = instOf(rt, entity);
+    const held = (sl: string) => (inst?.inflight.get(sl) ?? []).map((id) => g.has(id));
+    if (inst && [...inst.inflight.values()].some((ids) => ids.some((id) => g.has(id)))) stats.withG++;
     const r: State = inst ? inst.state : (sem.initial(sem.opts.per ? { key: "#1" } : {}) as { state: State }).state;
     const shift = (t: number | null | undefined) => (t === null || t === undefined ? t : t - base);
     const diff = (what: string, a: unknown, b: unknown) => (strictEqual(a, b) ? null : `${what}: runtime ${strictText(a)}, model ${strictText(b)}`);
@@ -160,7 +181,9 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace, mk: (o
     let d = diff("variables", vars, s.v) ?? diff("monitors", r.mon, s.mon) ?? diff("goals", r.goal, s.goal) ?? diff("instance key", r.ik, s.ik);
     if (d) return d;
     // the messages from the component, the network's copies left out
-    const coOf = (rq: Msg[], mq: Msg[], sl: string): string | null => {
+    const coOf = (rq0: Msg[], mq: Msg[], sl: string): string | null => {
+      const inG = held(sl), rq = rq0.filter((_m, k) => !inG[k]);
+      if (shadow) return diff(`messages from the component on ${sl}`, rq.map(msgOf), mq.map(msgOf));
       const fl = fromComp.get(sl) ?? [];
       if (fl.length !== mq.length) return `the test's network holds ${fl.length} message(s) from the component on ${sl}, the model ${mq.length}`;
       return diff(`messages from the component on ${sl}`, rq.map(msgOf), mq.filter((_m, k) => !fl[k].env).map(msgOf));
@@ -174,7 +197,10 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace, mk: (o
       // the conversations: the model's entries that hold something of the component (alpha drops the others), by key
       const fl = (c: Conv) => fromComp.get(slot(i, c.k)) ?? [];
       const mine = (c: Conv) => c.o === 1 || c.co.some((_m, k) => !fl(c)[k]?.env);
-      const want = s.cv![i].filter(mine), got = r.cv![i];
+      // a conversation the runtime keeps only for messages of G (closed, all of its queue taken in the model's run) is
+      // one the model forgot (L0-G: its peer starts again)
+      const onlyG = (c: Conv) => c.o === 0 && c.co.length > 0 && held(slot(i, c.k)).every((x) => x);
+      const want = s.cv![i].filter(mine), got = r.cv![i].filter((c) => !onlyG(c));
       const keyOf = (c: Conv) => JSON.stringify(c.k);
       if (diff(`conversations of ${ports[i].name}`, got.map(keyOf).sort(), want.map(keyOf).sort())) return `conversations of ${ports[i].name}: runtime ${got.map(keyOf).join(",")}, model ${want.map(keyOf).join(",")}`;
       for (const c of want) {
@@ -211,6 +237,31 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace, mk: (o
   const show = (a: Action) => JSON.stringify(a);
   // with --late-settle: the messages the peer took that the transport has not settled yet
   const owed: { port: string; id: string }[] = [];
+  // with --strict-g: the run with receipts placed where the runtime takes the messages off, and the receipts held
+  const strict = STRICT_G && LATE;
+  let sh = strict ? (sem.initial(sem.opts.per ? { key: "#1" } : {}) as { state: State }).state : undefined;
+  const shHeld: { act: Action; id: string }[] = [];
+  const shStep = (a: Action, where: string): string | null => {
+    const not = (why: string) => `${where}: the run with each receipt where the runtime takes the message off `
+      + `(G empty) is not a run of the model here (${show(a)}: ${why})`;
+    let x: StepResult;
+    try { x = sem.step(sh!, a, () => false); } catch (e) { return not((e as Error).message); }
+    if (x.k !== "ok") return not(`${x.k}${x.k === "violation" ? " " + x.kind : ""}`);
+    sh = x.state;
+    return null;
+  };
+  /** the receipts held in the strict run whose messages the runtime no longer holds, made now */
+  const shCatchUp = (where: string): string | null => {
+    const inst = instOf(rt, entity);
+    const holds = new Set([...(inst?.inflight.values() ?? [])].flat());
+    for (const h of [...shHeld]) {
+      if (holds.has(h.id)) continue;
+      shHeld.splice(shHeld.indexOf(h), 1);
+      const d = shStep(h.act, where);
+      if (d) return d;
+    }
+    return null;
+  };
 
   let s = (sem.initial(sem.opts.per ? { key: "#1" } : {}) as { state: State }).state;
   for (let k = 0; k < tr.steps.length; k++) {
@@ -245,6 +296,7 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace, mk: (o
         case "env_receive": {
           const [f] = q(fromComp, sl).splice(act.index ?? 0, 1);
           if (!f.env) { if (LATE) owed.push({ port: act.port, id: f.id }); else rt.settle(entity, act.port, f.id); }
+          if (strict && !f.env) shHeld.push({ act: { ...act, index: 0 }, id: f.id });
           break;
         }
         case "deliver": {
@@ -259,7 +311,30 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace, mk: (o
             return vt.now + off;
           });
           const key = sem.kind[i] === "keyed" ? act.key : f.key;
-          got = rt.receive(entity, act.port, f.m, datesOf(fields, values, "out") as Value[], { id: f.id, ...(typeof key === "string" ? { key } : {}) });
+          const deliver = () => rt.receive(entity, act.port, f.m, datesOf(fields, values, "out") as Value[],
+            { id: f.id, ...(typeof key === "string" ? { key } : {}) });
+          got = deliver();
+          // C4r: the runtime defers a message that needs a receipt it cannot infer; the transport's settlements held
+          // back come, and the sender delivers it again (durable-l0.md, lemma F's liveness). With none held back, the
+          // runtime waits for a settlement this run does not make: the run ends, nothing changed (lemma F)
+          if (got.outcome === "deferred" && got.reason === "receipt") {
+            const dr = alphaDiff(before, new Set(owed.map((o) => o.id)));
+            if (dr) return `${where}: after the deferral, ${dr}`;
+            if (!owed.length) { stats.waits++; return null; }
+            stats.deferred++;
+            for (const o of owed.splice(0)) rt.settle(entity, o.port, o.id);
+            got = deliver();
+          }
+          // with settlements held back, a send of the step may not fit the queue with a message the model's peer took
+          // still in it: the runtime refuses the step, as the run of an explanation that did not take it does (lemma
+          // F), and nothing changes; the settlements come, and the step is made again
+          if (got.outcome === "violation" && got.violation?.kind === "queue_full" && r.k === "ok" && owed.length) {
+            const dr = alphaDiff(before, new Set(owed.map((o) => o.id)));
+            if (dr) return `${where}: after the refusal, ${dr}`;
+            stats.deferred++;
+            for (const o of owed.splice(0)) rt.settle(entity, o.port, o.id);
+            got = deliver();
+          }
           // the runtime's number of this id, matched with the model's id of the message it took (lemma R)
           const inst = instOf(rt, entity);
           if (ports[i].dedup && head?.id !== undefined && inst?.seen[i].has(f.id)) ids[i].set(inst.seen[i].get(f.id)!, head.id);
@@ -267,7 +342,19 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace, mk: (o
           break;
         }
         case "advance": vt.now += act.ms; got = { late: rt.tick(entity).late }; break;
-        case "timer": got = rt.fire(entity, act.timer, vt.timerGen(entity, act.timer, act.key), act.key); break;
+        case "timer": {
+          const fire = () => rt.fire(entity, act.timer, vt.timerGen(entity, act.timer, act.key), act.key);
+          got = fire();
+          // as for a delivery: a send that does not fit while settlements are held back
+          if (got.outcome === "violation" && got.violation?.kind === "queue_full" && r.k === "ok" && owed.length) {
+            const dr = alphaDiff(before, new Set(owed.map((o) => o.id)));
+            if (dr) return `${where}: after the refusal, ${dr}`;
+            stats.deferred++;
+            for (const o of owed.splice(0)) rt.settle(entity, o.port, o.id);
+            got = fire();
+          }
+          break;
+        }
         case "timeout": {
           // the conversation closes on the component's side, and what is in flight on it goes (not if it is refused)
           got = rt.timeout(entity, act.port, act.msg, vt.timeoutGen(entity, act.port, act.msg, act.key), sem.kind[i] === "keyed" ? act.key : undefined);
@@ -292,9 +379,8 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace, mk: (o
     if (callDiff) return `${where}: ${callDiff}`;
     // with --late-settle, the acknowledgements arrive after the runtime's step (one the runtime settled already, as a
     // lazy receipt, changes nothing)
-    if (LATE && (act.type === "deliver" || act.type === "timer" || act.type === "timeout" || act.type === "advance")) {
-      try { for (const o of owed.splice(0)) rt.settle(entity, o.port, o.id); } catch (e) { return `${where}: the runtime threw ${(e as Error).message}`; }
-    }
+    const stepped = act.type === "deliver" || act.type === "timer" || act.type === "timeout";
+    const settleNow = LATE && (stepped || act.type === "advance");
     if (given.length || fresh.length) return `${where}: the runtime took fewer external results or new values than the model`;
     if (got && "outcome" in got) {
       take();
@@ -304,8 +390,9 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace, mk: (o
         const g = got.violation ? `${got.violation.kind}${got.violation.property ? " " + got.violation.property : ""}` : `the outcome ${got.outcome}`;
         if (g !== w) return `${where}: the model refuses the step (${w}), the runtime gives ${g}`;
         if (sent.length) return `${where}: the runtime sent messages for a refused step`;
-        // a refused step changes nothing of the instance: alpha is the model's state before the step
-        const dr = alphaDiff(before);
+        // a refused step changes nothing of the instance: alpha is the model's state before the step (up to the
+        // messages held back that the model's peer took: G)
+        const dr = alphaDiff(before, new Set(owed.map((o) => o.id)));
         return dr && `${where}: after the refusal, ${dr}`;
       }
       if (got.outcome === "violation") return `${where}: the runtime refuses the step (${got.violation?.kind}), the model takes it`;
@@ -322,14 +409,77 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace, mk: (o
     }
     if (r.k === "violation") return null; // a refusal of an environment's action ends the run in the model as well
     s = r.state;
-    // alpha is compared after every action the runtime sees; a move of a timeline is read at the next step
-    if (!owed.length && act.type !== "move" && act.type !== "begin" && act.type !== "tick" && act.type !== "env_send" && act.type !== "dup" && act.type !== "resend" && act.type !== "redeliver" && !(act.type === "lose" && act.queue === "to_component")) {
-      const d = alphaDiff(s);
-      if (d) return `${where}: ${d}`;
+    // the strict run (--strict-g): the receipts of the messages the runtime took off, then the step; at a receipt,
+    // nothing (it waits for the runtime)
+    if (strict && act.type !== "env_receive") {
+      const d = (stepped ? shCatchUp(where) : null) ?? shStep(act, where);
+      if (d) return d;
+    }
+    // alpha is compared after every action the runtime sees; a move of a timeline is read at the next step. With
+    // --late-settle, settlements held back: up to G (L0-G), then again once they come
+    const seen = !["move", "begin", "tick", "env_send", "dup", "resend", "redeliver"].includes(act.type)
+      && !(act.type === "lose" && act.queue === "to_component");
+    if (seen) {
+      const d = strict ? alphaDiff(sh!, new Set(), true) : alphaDiff(s, new Set(owed.map((o) => o.id)));
+      if (d) return `${where}: ${d}${owed.length ? ` (settlements held back${strict ? ", the strict run" : ""})` : ""}`;
+    }
+    if (settleNow && owed.length) {
+      try { for (const o of owed.splice(0)) rt.settle(entity, o.port, o.id); } catch (e) { return `${where}: the runtime threw ${(e as Error).message}`; }
+      const d = (strict ? shCatchUp(where) : null) ?? (strict ? alphaDiff(sh!, new Set(), true) : alphaDiff(s));
+      if (d) return `${where}: once the settlements came, ${d}`;
     }
   }
   return null;
 }
+
+/** The contract of C4r's counterexample CX1 (durable-l0.md 5.2), with queue bound `n`. */
+function cx1(n: number): string {
+  return `
+contract Cli { message Go  protocol { initial I  I ? Go -> I } }
+contract Back {
+  message A  message B  message C  message M  message N  message P
+  queue ${n}
+  protocol {
+    initial I
+    I ! M -> J  J ! N -> K  K ? A -> L  L ! P -> Q
+    I ? A -> IA  IA ! M -> JA  JA ! N -> L2  L2 ? B -> L2B  L2B ! P -> Q
+    Q ? C -> Z
+  }
+}
+service S { provides cli: Cli  requires be: Back }
+`;
+}
+const CX1_COMP = "component C for S { on cli?Go { send be!A }  on be?M { }  on be?N { send be!B }"
+  + "  on be?P { send be!C } }";
+/** L0-G's counterexample CX2 (durable-l0.md 5.2). */
+const CX2 = `
+contract Cli { message Go  protocol { initial I  I ? Go -> I } }
+contract Back {
+  message A  message M  message N
+  queue 2
+  protocol { initial I  I ! M -> J1  J1 ? A -> K1  I ? A -> I2  I2 ! M -> J2  J2 ! N -> Z }
+}
+service S { provides cli: Cli  requires be: Back }
+`;
+const CX2_COMP = "component C for S { on cli?Go { send be!A }  on be?M { }  on be?N { } }";
+/** CX1's race with an opaque value in M (`queue 2`): the early send is not one lemma F's runs make. */
+const CX1_VALUED = `
+type V = opaque
+contract Cli { message Go  protocol { initial I  I ? Go -> I } }
+contract Back {
+  message A  message B  message C  message M(v: V)  message N  message P
+  queue 2
+  protocol {
+    initial I
+    I ! M -> J  J ! N -> K  K ? A -> L  L ! P -> Q
+    I ? A -> IA  IA ! M -> JA  JA ! N -> L2  L2 ? B -> L2B  L2B ! P -> Q
+    Q ? C -> Z
+  }
+}
+service S { provides cli: Cli  requires be: Back }
+`;
+const CX1_VALUED_COMP = "component C for S { on cli?Go { send be!A }  on be?M(v) { }  on be?N { send be!B }"
+  + "  on be?P { send be!C } }";
 
 /** Pairs written for this check, with shapes the examples and the cases do not have: a contract whose peer may send
  *  messages before it takes one the component sent, and the component's side and the peer's then part (L0-F1: the
@@ -353,6 +503,13 @@ service S { provides cli: Cli  requires be: Back }
 `,
     comp: "component C for S { on cli?Go { send be!A }  on be?M { }  on be?N { send be!B }  on be?P { } }",
   },
+  // C4r's counterexample CX1 (durable-l0.md 5.2): the race with `queue 1`, where the peer's early sends do not fit,
+  // and with `queue 2`, where they do; P's handler sends on the queue that may hold B
+  ...[1, 2].map((n) => ({ name: `inline/cx1-queue${n}`, svc: cx1(n), comp: CX1_COMP })),
+  // L0-G's counterexample CX2: the runtime takes A off only at N, after the explanation the model's run follows took it
+  { name: "inline/cx2", svc: CX2, comp: CX2_COMP },
+  // C4r: an early send of a message with an opaque value is not one the proof's run makes (lemma F)
+  { name: "inline/cx1-valued", svc: CX1_VALUED, comp: CX1_VALUED_COMP },
 ];
 
 /** The pairs, as source texts: each component of each example, each conformance case, and `INLINE`. */
@@ -684,6 +841,108 @@ service S { provides p: C  external pure ok(v: V): bool }
       && b.outcome === r.outcome && evText(b.events) === evText(r.events) && inner.tl!.h[0] === m.s.tl!.h[0] && inner.v.expiry === m.s.v.expiry && snap.expiry === first + 3,
       saw: `readings -(2^53 - 1) then 2^53 - 1: Offer ${o.outcome} (expiry ${o.events[0]?.values[0]} on the wire, ${inner.v.expiry} in the state), Beat ${thrown ? `refused (thrown: ${thrown})` : "taken"}${unchanged ? ", state unchanged" : ", STATE CHANGED"}, breaches ${breaches.length}; model: a move of the counter by ${2 * Number.MAX_SAFE_INTEGER} ${move ? "enabled" : "not enabled"}; then the reading -(2^53 - 1) + 2: runtime ${b.outcome} [${evText(b.events)}] counter ${inner.tl!.h[0]}, model ${r.outcome} [${evText(r.events)}] counter ${m.s.tl!.h[0]}; snapshot expiry ${snap.expiry}` });
   }
+  // C4r, CX1: a peer that took A only after sending M and N, with `queue 1` (more than `queue` messages in flight).
+  // A settles before M arrives; at P the explanations disagree on B (one took it, one never will), and C does not fit
+  // a queue that may hold B. The runtime refused P (queue_full), a step no run of the model makes; it defers it now
+  // (nothing recorded, the same id delivered again later), and takes it once B's settlement comes, as the run in which
+  // the peer took A first, then B, makes it.
+  {
+    const pair = load(cx1(1), CX1_COMP);
+    const g = await loadGenerated(pair, tmp, "c4r");
+    const sent: Outbound[] = [];
+    const rt = new Runtime(g, { output: (o) => { sent.push(o); } });
+    rt.receive("e", "cli", "Go", [], { id: "g1" });
+    rt.settle("e", "be", sent[0].id);
+    const dm = rt.receive("e", "be", "M", [], { id: "m" }), dn = rt.receive("e", "be", "N", [], { id: "n" });
+    const before = JSON.stringify(instOf(rt, "e")!.state);
+    const p1 = rt.receive("e", "be", "P", [], { id: "p" });
+    const unchanged = JSON.stringify(instOf(rt, "e")!.state) === before;
+    rt.settle("e", "be", sent[1].id);
+    const p2 = rt.receive("e", "be", "P", [], { id: "p" });
+    const m = modelOf(pair);
+    m.st({ type: "env_send", port: "cli", msg: "Go", values: [] });
+    m.st({ type: "deliver", port: "cli" });
+    m.st({ type: "env_receive", port: "be" });
+    for (const x of ["M", "N"]) {
+      m.st({ type: "env_send", port: "be", msg: x, values: [] });
+      m.st({ type: "deliver", port: "be" });
+    }
+    m.st({ type: "env_receive", port: "be" });
+    m.st({ type: "env_send", port: "be", msg: "P", values: [] });
+    const r = m.st({ type: "deliver", port: "be" });
+    const inFlight = rt.snapshot("e").in_flight.be ?? [];
+    const why = `${p1.reason ? ` (${p1.reason})` : ""}${p1.violation ? ` ${p1.violation.kind}` : ""}`;
+    out.push({ id: "C4r (CX1)",
+      fixed: dm.outcome === "received" && dn.outcome === "received" && p1.outcome === "deferred"
+        && p1.reason === "receipt" && unchanged && p2.outcome === r.outcome && evText(p2.events) === evText(r.events)
+        && inFlight.length === 1 && sent[2]?.msg === "C",
+      saw: `M ${dm.outcome}, N ${dn.outcome}, P before B's settlement: ${p1.outcome}${why}`
+        + `${unchanged ? ", state unchanged" : ", STATE CHANGED"}; after it: ${p2.outcome} [${evText(p2.events)}], `
+        + `${inFlight.length} in flight; model (A, then B taken): ${r.outcome} [${evText(r.events)}]` });
+    // the same over HTTP: the peer answers A at once and holds its answer to B; P gets 503 with Retry-After (not
+    // cached under its Idempotency-Key), and once B's answer settles it, the same request gets 200
+    let release = () => {};
+    const heldB = new Promise<void>((ok) => { release = ok; });
+    let gotB = () => {};
+    const sawB = new Promise<void>((ok) => { gotB = ok; });
+    const peer = http.createServer((req, res) => {
+      req.resume();
+      req.on("end", async () => {
+        if (req.url!.endsWith("/B")) { gotB(); await heldB; }
+        res.writeHead(200).end("{}");
+      });
+    });
+    const h = await serveHttp(g, {}, { peers: { be: await listen(peer) } });
+    let saw = "", ok = false;
+    try {
+      const say = (x: { status: number; retry: string | null; body: { outcome?: string } }) =>
+        `${x.status} ${x.body.outcome}${x.retry ? ` (Retry-After ${x.retry})` : ""}`;
+      await post(`${h.url}/v0/e/cli/Go`, { "idempotency-key": "g1" });
+      await h.idle();
+      const hm = await post(`${h.url}/v0/e/be/M`, { "message-id": "m" });
+      const hn = await post(`${h.url}/v0/e/be/N`, { "message-id": "n" });
+      await sawB;
+      const hp1 = await post(`${h.url}/v0/e/be/P`, { "message-id": "p" });
+      release();
+      await h.idle();
+      const hp2 = await post(`${h.url}/v0/e/be/P`, { "message-id": "p" });
+      ok = hm.status === 200 && hn.status === 200 && hp1.status === 503 && hp1.retry === "1" && hp2.status === 200
+        && hp2.body.outcome === "received";
+      saw = `M ${say(hm)}, N ${say(hn)}, P while B is held: ${say(hp1)}, after B's answer: ${say(hp2)}`;
+    } finally { release(); await h.close(); peer.close(); }
+    out.push({ id: "C4r (CX1, HTTP)", fixed: ok, saw });
+  }
+  // L0-G, CX2: the runtime keeps A in flight at M (an explanation sent M before taking A) and takes it off at N (only
+  // the other explains N). The run chosen with hindsight follows the explanation that took A first, with G = {A}
+  // between M and N: alpha is the model's state up to G, and the model's after N.
+  {
+    const pair = load(CX2, CX2_COMP);
+    const g = await loadGenerated(pair, tmp, "l0g");
+    const sent: Outbound[] = [];
+    const rt = new Runtime(g, { output: (o) => { sent.push(o); } });
+    rt.receive("e", "cli", "Go", [], { id: "g1" });
+    const dm = rt.receive("e", "be", "M", [], { id: "m" });
+    const heldM = rt.snapshot("e").in_flight.be?.length ?? 0;
+    const protoM = rt.snapshot("e").protocol.be;
+    const dn = rt.receive("e", "be", "N", [], { id: "n" });
+    const heldN = rt.snapshot("e").in_flight.be?.length ?? 0;
+    const m = modelOf(pair);
+    m.st({ type: "env_send", port: "cli", msg: "Go", values: [] });
+    m.st({ type: "deliver", port: "cli" });
+    m.st({ type: "env_receive", port: "be" });
+    m.st({ type: "env_send", port: "be", msg: "M", values: [] });
+    const rm = m.st({ type: "deliver", port: "be" });
+    const modelM = { co: m.s.co[1].length, mv: m.s.mv[1] };
+    m.st({ type: "env_send", port: "be", msg: "N", values: [] });
+    const rn = m.st({ type: "deliver", port: "be" });
+    const protoN = rt.snapshot("e").protocol.be;
+    out.push({ id: "L0-G (CX2)",
+      fixed: dm.outcome === rm.outcome && dn.outcome === rn.outcome && heldM === 1 && modelM.co === 0
+        && protoM === modelM.mv && heldN === 0 && protoN === m.s.mv[1],
+      saw: `M ${dm.outcome} (runtime: ${heldM} in flight, protocol ${protoM}; model: ${modelM.co} in its queue, `
+        + `protocol ${modelM.mv}: G = {A}), N ${dn.outcome} (runtime: ${heldN} in flight, protocol ${protoN}; `
+        + `model ${rn.outcome}, protocol ${m.s.mv[1]})` });
+  }
   return out;
 }
 
@@ -700,7 +959,7 @@ if (argv.includes("--findings")) {
 }
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-durable-l0-"));
-let failures = 0, passes = 0, runs = 0, compared = 0, calls = 0;
+let failures = 0, passes = 0, runs = 0, compared = 0, calls = 0, withG = 0, deferred = 0, waits = 0;
 try {
   for (const e of pairs()) {
     if (filter && !e.name.includes(filter)) continue;
@@ -713,7 +972,7 @@ try {
     watched.run = (vars, port, msg, args, choose, ctx) => impl.run(vars, port, msg, args, choose, ctx?.fresh ? { ...ctx, fresh: (t: string) => { const v = ctx.fresh!(t); made.push(v); return v; } } : ctx);
     const sem = VIZ_RUN ? new Semantics(pair.service, watched, { ...semantics(pair, watched).opts, keepMemo: true }) : semantics(pair, watched);
     const t = traces(pair, MAX_STATES);
-    const stats = { compared: 0, calls: 0 };
+    const stats: Stats = { compared: 0, withG: 0, calls: 0, deferred: 0, waits: 0 };
     let bad = 0, first = "";
     let n = 0;
     for (const tr of t.traces) {
@@ -723,13 +982,26 @@ try {
     runs += t.traces.length;
     compared += stats.compared;
     calls += stats.calls;
+    withG += stats.withG;
+    deferred += stats.deferred;
+    waits += stats.waits;
     const ok = bad === 0;
     if (ok) passes++; else failures++;
-    console.log(`  ${ok ? "ok  " : "FAIL"} ${e.name}: ${t.traces.length} runs (${t.states} states${t.complete ? "" : ", budget reached"}), alpha compared ${stats.compared} times${stats.calls ? `, ${stats.calls} external calls matched` : ""}${bad ? `; ${bad} differ, first ${first}` : ""}`);
+    const more = `${stats.withG ? ` (${stats.withG} with G)` : ""}`
+      + `${stats.calls ? `, ${stats.calls} external calls matched` : ""}`
+      + `${stats.deferred ? `, ${stats.deferred} deferred or refused then taken` : ""}`
+      + `${stats.waits ? `, ${stats.waits} waiting for a settlement` : ""}`;
+    console.log(`  ${ok ? "ok  " : "FAIL"} ${e.name}: ${t.traces.length} runs (${t.states} states`
+      + `${t.complete ? "" : ", budget reached"}), alpha compared ${stats.compared} times${more}`
+      + `${bad ? `; ${bad} differ, first ${first}` : ""}`);
   }
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
 }
-console.log(failures ? `\n${failures} FAILED, ${passes} passed` : `\nall ${passes} pairs agree: ${runs} runs, alpha compared ${compared} times, ${calls} external calls matched by name and arguments`);
+console.log(failures ? `\n${failures} FAILED, ${passes} passed`
+  : `\nall ${passes} pairs agree: ${runs} runs, alpha compared ${compared} times`
+  + `${withG ? ` (${withG} with G not empty)` : ""}, ${calls} external calls matched by name and arguments`
+  + `${deferred ? `, ${deferred} steps deferred or refused then taken` : ""}`
+  + `${waits ? `, ${waits} runs ending on a deferral that waits for a settlement` : ""}`);
 process.exit(failures ? 1 : 0);
 

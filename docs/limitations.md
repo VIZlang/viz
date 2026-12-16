@@ -137,6 +137,16 @@ suggests. The language reference is [spec.md](spec.md).
     only what every explanation that counts the network's faults without their budget implies, so it may infer less
     than the peer took and refuse as `queue_full` a step the checker takes: the transport should settle a message as
     soon as the peer takes it there (docs/design/durable-l0.md, C4f).
+  - On the other ports, the runtime defers a peer's message (outcome `deferred`, reason `receipt`; HTTP 503 with
+    `Retry-After: 1`) while one explanation of what it saw needs a message still in flight taken before the peer
+    sent it and another does not: it can neither settle that message (the peer may not have taken it) nor take the
+    peer's message without it (docs/design/durable-l0.md, C4r). The sender delivers it again; it is taken at the
+    latest once the transport has settled the messages the peer took before it sent it, if the peer kept the
+    contract's `queue` and sent early (before taking a message whose settlement came first) only messages without
+    opaque or ordered values on a port without `dedup`, and in any case once nothing beyond what it implies is in
+    flight on its queue. A peer that answers before its acknowledgements arrive is so delayed until they arrive; a
+    peer whose messages are never settled waits. Otherwise a message can wait as long as the component has, at every
+    retry, a message in flight on that queue that the peer had not taken when it sent it.
   - The sender must give the original and every copy the same message id (`receive`'s `id` option, or the
     `Message-Id` header over HTTP) and the same conversation key, and each distinct message an id of its own. A
     new message whose id and conversation match a record is answered with the earlier replies, and its handler
