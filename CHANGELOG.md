@@ -10,7 +10,7 @@ breaking changes.
 
 ### Added
 
-- **The refusal policy: what a component does with a message it does not take (a draft for review).**
+- **The refusal policy: what a component does with a message it does not take (its decisions taken).**
   docs/design/refusal-policy.md inventories every way a received message is refused or not taken today, in the model
   and in the runtime (the protocol gate, an instant, date or timeline value outside its window, an opening beyond
   `max`, stale replies, copies, bad messages, refused steps): each consumes the message and reads the next, and only
@@ -21,7 +21,7 @@ breaking changes.
   its queue, for a value above its window or an opening beyond `max`) and `park` (set aside, with the event
   `p~Parked`), declared in a `refusals { … }` block of the service and flagged by a warning when undeclared, with the
   new codes, reports and HTTP answers, the argument that keeps them proved (a deferral is a delay the model already
-  has), milestones, risks and the decisions Q1 to Q13 left to the owner. No code changes.
+  has), milestones, risks, and the owner's decisions Q1 to Q13, each accepted as recommended. No code changes.
 - **The proof document for the durable runtime (item 1 of 0.2: PO1 and PO2; a draft for review).**
   docs/design/durable-proof.md states the store interface, the runtime's algorithm with its crash points, the
   reduction theorem and the manifest chain's detection theorem, VIZ's own log-structured storage engine, how fault

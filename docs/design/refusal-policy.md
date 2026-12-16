@@ -1,6 +1,7 @@
 # Refusal policy: what a component does with a message it does not take (research and design)
 
-**Status: draft for review.** No code is changed by this document. It answers the owner's request that a component
+**Status: reviewed; the owner's decisions are taken (2026-12-16): Q1 to Q13 accepted as recommended (section 7).**
+No code is changed by this document. It answers the owner's request that a component
 be able to read its messages in different ways: when a message is refused, either go on to the next one or wait until
 it can be taken, and that the choice be flagged. It inventories every way a received message is refused or not taken
 today, in the model and in the runtime (section 2), lists what does not agree (section 3), defines three policies,
@@ -372,7 +373,9 @@ warning, it may become an error (Q3).
 - **0.3's symbolic backend** encodes the new enabling condition and the event like every other rule (its obligation
   that every encoding is proven covers them).
 
-## 7. Decisions for the owner
+## 7. Decisions
+
+The owner accepted each recommendation of the table on 2026-12-16.
 
 | Q | Question | Recommendation | Alternatives |
 |---|---|---|---|
@@ -389,6 +392,15 @@ warning, it may become an error (Q3).
 | Q11 | How long a VIZ sender honors a deferral | until the adapter closes, at `Retry-After` or with backoff, outside `attempts` | a bound (`deferLimit`), after which the message is lost and needs a `loss` budget |
 | Q12 | A bound on waiting | not in 0.2; revisit with measurements | `early wait 10min` then `reject` (a clock per waiting head) |
 | Q13 | The version | flag and report fixes in 0.2 now; `wait` in 0.2 after item 1 M2; `park` durable in 0.2 with item 1's store; receiver-side hold in 0.4 | all of it in 0.4 with the native queue |
+
+**Owner decisions.** Each question is decided as its recommendation: Q1 the words `reject`, `wait`, `park`; Q2 a
+service block `refusals { … }`; Q3 default `reject` with `warning.refusal_undeclared` in 0.2, an error from the next
+minor release; Q4 `wait` only for `early` and `capacity`; Q5 `reason: "early"` and a `cause` field; Q6 the event
+`p~Parked` only; Q7 409 with `reason`/`cause`, 503 with `Retry-After` (not cached), 202 for `parked`, 429 unchanged;
+Q8 `capacity` defaults to `reject`, with L0-F3's fix applied whatever the policy; Q9 the violation kind
+`wait_forever` for programs that declare `wait`; Q10 `warning.refusal_broker_reject`, `park` on HTTP push ports and on
+`Ack`-protocol brokers after 0.4's `Reject`; Q11 a VIZ sender honors a deferral until the adapter closes; Q12 no bound
+on waiting in 0.2; Q13 the placement of section 10.
 
 ## 8. Milestones and gates
 
