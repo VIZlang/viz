@@ -397,7 +397,8 @@ returned before that read began (FS1), it does not if the append began after the
 read's end is beyond the seal. Proof. (a) By FS1, the `stat` found no `log-(n+1)` at an instant `t` after the append
 returned. Either `log-(n+1)` did not exist before `t`, so it is created after `t`, and the fencing run's read of
 `log-n`, which follows that creation, returns the frame (FS1), so the seal includes it; or it was created and deleted
-before `t`, which only compaction does, after deleting `log-n` first (deletions are in increasing order, 4.5), so
+before `t`, which only compaction or recovery's clean-up does, after deleting `log-n` first (both delete in increasing
+order, 4.5), so
 `log-n` had no name at the `fstat` after `t` and its link count was 0 (FS2): a contradiction. (b) The valid part is the
 part the seal names, which is what the read returned whole (4.2); if `log-n` was deleted, a later run's compaction
 deleted it after its snapshot of the valid log (4.5), which holds the frame in the first case only. ∎

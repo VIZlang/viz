@@ -27,9 +27,10 @@ breaking changes.
   every file operation of its commits, checks and compaction while a new run fences, seals and compacts), and, with
   `--real`, G5 and G8 on real processes (killed writers, racing lockers, a takeover that fences a live writer). The
   mutations of G6 that M5's code carries, and six beyond them, each fail a gate. durable-proof.md 6.7 gives the
-  argument of EO case by case and leaves one point open for the owner: under EO's crash model, a crash that tears the
-  last, unacknowledged frame can make recovery stop (a header cut by the crash) or quarantine its instance (a sector
-  of zeros), the false alarms OP-7 names and EO does not; no acknowledged commit is lost. Platform facts observed on
+  argument of EO case by case. Under EO's crash model, a crash that tears the last, unacknowledged frame can make
+  recovery stop (a header cut by the crash) or quarantine its instance (a sector of zeros): the false alarms OP-7
+  names; no acknowledged commit is lost. The owner decided (2026-12-17) that EO admits them, and only them; G4 counts
+  them and fails on any other stop or quarantine. Platform facts observed on
   Windows are recorded there (a file deleted while open reports no links, and its name stays listed until it is
   closed). No runtime dependency, and no verdict changes.
 - **W-ext and W-peer closed by tombstones (item 1 of 0.2, OP-6; owner decision O5, 2026-12-17).** docs/design/durable-op6.md
