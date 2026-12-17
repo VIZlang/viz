@@ -385,6 +385,8 @@ engine instead of starting one: its M1 adds what the services need, and M5 compl
   its design (M0) and the composition research (N8) do not.
 - 0.4 does not need 0.3 before M1. 0.3's engine helps 0.4 with capacities and bounded product checks, reported as
   bounded.
+- What 1.0 adds after 0.4, replication in 0.5 included, and what it asks of 0.2, 0.3 and 0.4 now, is scoped in
+  [roadmap-1.0.md](roadmap-1.0.md) (a draft for review).
 - The speed work of 0.2 (item 11: the byte encoding, sharing per field, copying only what a step changes, and next a
   fixed layout per program and a parallel search) speeds up every gate of both releases. Each of those gates runs the
   explicit engines on the corpus.
