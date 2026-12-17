@@ -26,7 +26,9 @@ breaking changes.
   G8 (two and three starters racing on a stale lock, every interleaving or a bound on preemptions; a writer paused at
   every file operation of its commits, checks and compaction while a new run fences, seals and compacts), and, with
   `--real`, G5 and G8 on real processes (killed writers, racing lockers, a takeover that fences a live writer). The
-  mutations of G6 that M5's code carries, and ten beyond them, each fail a gate. No frame header crosses a 512-byte
+  mutations of G6 that M5's code carries, and eleven beyond them, each fail a gate. Before it links a new segment, a
+  run `fsync`s the directory, so that a crash never keeps a segment's entry and loses its predecessor's (a gap that
+  would stop every recovery). No frame header crosses a 512-byte
   sector: an append whose header would cross one first fills the rest of the sector with `0xFF`, so a crash keeps a
   header whole or zero and never stops recovery (about `H²/1024` bytes per frame for a header of `H` bytes: 1.6 with
   1-byte instance ids, about 6 with 36-byte ids). The reference model (`MemoryStore`) and the engine refuse alike, by

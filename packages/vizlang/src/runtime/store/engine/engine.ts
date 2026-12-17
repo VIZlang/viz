@@ -242,6 +242,7 @@ export class Engine implements Store {
     this.fs.create(tmp, encodeFrame(FT.SEG, "", body as unknown as Json));
     let fd: number;
     try { fd = this.fs.openAppend(tmp); } catch (e) { if (codeOf(e) === "ENOENT") return -1; throw e; }
+    this.fs.syncDir(); // the barrier: the entries this run listed (log-(k-1), and its base) durable before their successor's
     try { this.fs.link(tmp, segName(k)); }
     catch (e) {
       this.fs.close(fd);

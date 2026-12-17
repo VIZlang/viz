@@ -26,7 +26,8 @@
 //            of at most 3 preemptions (1 with `--quick`); judgments of death all right or all wrong: no two hold one
 //            generation (Lemma G0), and with right judgments at most one owner (section 7, the Claim);
 //   g8fence  G8, fencing: first, two first fences on an empty directory, either paused at every file operation while
-//            the other runs (one store id, which recovery reads); then a writer of generation 1 (commits, checks, a
+//            the other runs (one store id, which recovery reads); two overlapping fences paused at every pair of their
+//            file operations, the directory crashed there (no gap in the log of any image); then a writer of generation 1 (commits, checks, a
 //            compaction) and a new run of generation 2 (lock, fence and seal, reads, commits, two compactions, so that
 //            the name of the segment after the writer's is free again), the writer paused at every file operation and the new run
 //            at every one of its own: every frame the writer appends is within a seal exactly when it was appended
@@ -104,6 +105,8 @@ const MUTATIONS: Mutation[] = [
       ["if (top(this.fs.list(), BASE_RE) >= k) { this.fs.close(fd); return -1; }", ""]] },
   { name: "header-crosses", what: "beyond G6: a frame's header may cross a sector boundary (no filler before it, 6.3)", file: "frame.ts",
     from: "if (headLen(frame) > rem) return", to: "if (false) return" },
+  { name: "no-link-barrier", what: "beyond G6: a new segment linked before the entries its run listed are durable (no directory fsync before the link)", file: "engine.ts",
+    from: "this.fs.syncDir(); // the barrier:", to: "// (the mutation) the barrier:" },
   { name: "store-id-kept", what: "beyond G6: a first fence keeps the store id it drew across its attempts", file: "engine.ts",
     from: "let G = 0, store = \"\";", to: "let G = 0;",
     more: [["for (let attempt = 0; ; attempt++) {\n      if (attempt > 64) throw new Error(\"fence: the segments kept changing\");",
@@ -641,8 +644,39 @@ function firstFences(E: Eng, f: Fails): number {
   return schedules;
 }
 
+/** two overlapping fences (a wrong judgment of death): A of generation 2 paused at every file operation, B of
+ *  generation 3 at every one of its own, and the directory crashed there (Emu.images): every image must recover the
+ *  store the first run acknowledged, never a log with a gap (a successor's entry durable, its predecessor's lost) */
+function overlappingFences(E: Eng, f: Fails): { schedules: number; images: number } {
+  const base = new Emu(), r = rng(66), model = new MemoryStore();
+  const w = new E.Engine(base, { nonce: "w", store: "S" });
+  if (w.fence(1) !== "ok") throw new Error("overlap: no store");
+  for (const x of ["a", "b"]) { const T = mkT(r, x, 1, commitId("w", x === "a" ? 1 : 2), 1, []); if (w.commit(x, 0, 1, T) !== "ok") throw new Error("overlap: no commit"); applyTo(model, x, T); }
+  const want = dump(model);
+  const fencer = (nonce: string, h: number) => (fsys: ActorFS) => new E.Engine(fsys, { nonce }).fence(h);
+  const len = (h: number) => { const hist: Rec[] = []; step(base.clone(), "x", fencer("x", h), hist, Infinity, []); return hist.length; };
+  const lenA = len(2), lenB = len(3);
+  let schedules = 0, images = 0;
+  for (let i = 0; i <= lenA; i++) for (let j = 0; j <= lenB; j++) {
+    schedules++;
+    const emu = base.clone(), ha: Rec[] = [], hb: Rec[] = [];
+    step(emu, "A", fencer("A", 2), ha, i, []);
+    step(emu, "B", fencer("B", 3), hb, j, []);
+    for (const img of emu.images({ dirBound: 3, sectorBound: 1, max: 8 })) {
+      images++;
+      try {
+        const R = new E.Engine(img.fs, { nonce: "r" });
+        if (!f.ok(R.fence(9) === "ok" && dump(R) === want, `G8, overlapping fences, A paused after ${i}, B after ${j}: a crash image recovers another store`)) return { schedules, images };
+      } catch (e) { f.ok(false, `G8, overlapping fences, A paused after ${i}, B after ${j}: a crash image does not recover: ${(e as Error).message}`); return { schedules, images }; }
+    }
+  }
+  return { schedules, images };
+}
+
 function gateG8fence(E: Eng, f: Fails): void {
   const first = firstFences(E, f);
+  if (f.list.length) return;
+  const over = overlappingFences(E, f);
   if (f.list.length) return;
   // the writer's setup, alone
   const base = new Emu(), baseLog: Entry[] = [], baseHist: Rec[] = [];
@@ -709,7 +743,7 @@ function gateG8fence(E: Eng, f: Fails): void {
     }
   }
   f.ok(fencedW > 0 && voidW > 0, `G8: the schedules reached fenced commits (${fencedW}) and void frames (${voidW})`);
-  f.notes.push(`${first} schedules of two first fences; ${schedules} schedules (the writer paused at each of ${wLen} operations${stride > 1 ? ` by ${stride}` : ""}, the new run at each of ${nLen}); ${fencedW} commits answered fenced, ${voidW} frames beyond a seal`);
+  f.notes.push(`${first} schedules of two first fences; ${over.schedules} of two overlapping fences, ${over.images} crash images of them; ${schedules} schedules (the writer paused at each of ${wLen} operations${stride > 1 ? ` by ${stride}` : ""}, the new run at each of ${nLen}); ${fencedW} commits answered fenced, ${voidW} frames beyond a seal`);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
