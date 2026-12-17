@@ -68,9 +68,10 @@ design's "How 0.2 is built", point 4). Section 10 lists what does not close.
   of the runtime is in memory (F2); breaches cannot be reported exactly once across a crash (F3, PO11 must be
   restated); the HTTP adapter's `Idempotency-Key` cache is in memory (F4); and the seven places where L0's proof and
   its review found that the runtime does not do what the model does (L0-F1 to L0-F7).
-- **The storage engine** (section 6) is log-structured, one framed commit per log record, recovery by scan and
-  truncation of a torn tail; a last frame that may be a damaged acknowledged commit is reported and its instance
-  quarantined, never dropped in silence (OP-7 states what cannot be told apart). Its crash refinement against the
+- **The storage engine** (section 6) is log-structured, one framed commit per log record, recovery by scan up to the
+  seals of the fencing runs, a torn tail left beyond the seal (durable-op6.md 4.4); a last frame that may be a damaged
+  acknowledged commit is reported and its instance quarantined, never dropped in silence (OP-7 states what cannot be
+  told apart). Its crash refinement against the
   in-memory reference model is gated by exhaustive crash points in 0.2 and proved in 0.4 (N4), as the roadmap
   decided; principle 4 asks the owner to confirm that split (decision Q15).
 
@@ -117,7 +118,7 @@ The rows item 1 adds to the assumption ledger (the design's "The closed loop"):
 | the receivers refuse a stale generation | proven for VIZ receivers (R3); EF named for peers outside VIZ | durable-op6.md 2.3, 2.6 |
 | W-ext, an HTTP response to a client outside VIZ sent by a fenced run after its last check (and W-peer, a hand-off to a peer outside VIZ without EF) | proven with R6 (decision O5); named, not covered by P4, without it | durable-op6.md 6: a tombstone outlives the record, a breach names it (Lemma T), and only the stop records of the runs that may still act on it lift it |
 | OL, an operator writes a run's stop record only after its process has ended | assumed, named | durable-op6.md 6.4 (O5 (b)), the same assertion as O2 (b) for holds; the command is logged, counted, and listed in every breach report |
-| FS1, FS2, the local file system's operations are linearizable and an unlinked open file has no links; FS3, `fsync` of a file and of its directory make its content and entry durable (the fence's, as SA3 for commits) | assumed, named | with EO (durable-op6.md 4.6); Windows to be confirmed in M5 |
+| FS1, FS2, the local file system's operations are linearizable and an unlinked open file has no links; FS3, `fsync` of a file and of its directory make its content and entry durable (the fence's, as SA3 for commits) | assumed, named | with EO (durable-op6.md 4.6); FS2 observed on Windows in M5, where a name deleted while open stays listed until it is closed (section 6.7) |
 | SA3, the store returns the records it accepted (also across a crash) | assumed, named | for VIZ's engine: `fsync` honored and the disk returns what it wrote; the engine's crash refinement gated in 0.2 (section 6.7), proved in 0.4 (N4) |
 | SA4, a read of one instance is a snapshot | assumed, named | proved for VIZ's engine by its single writer (section 6.4); a repeatable-read transaction for PostgreSQL |
 | NU, two runs draw different nonces | assumed, named | 128 random bits from `node:crypto`; probability of a clash below n²/2^129 for n runs (section 5.6) |
@@ -1130,11 +1131,11 @@ one. This is N4 of the roadmap.
 **What 0.2 claims.** PO1 and PO2 are proved against the interface (sections 4 and 5), and SA1 and SA2, the two
 assumptions EO establishes that PO2 can see, are monitored by PO2 whatever the engine does. EO itself, which also
 gives SA3 for the engine, is in 0.2:
-- **argued** in writing (6.4, 6.5, 6.6 above, to be completed case by case in M5);
+- **argued** in writing (6.4, 6.5, 6.6 above, and case by case below, milestone M5), with one point open (below);
 - **gated** by tests: differential against the reference model, and every crash point on an emulated file system
-  (G3, G4 in section 9);
-- **monitored** at run time where it can be: checksums, the log length check, recovery's version and nonce checks,
-  and PO2;
+  (G3, G4 in section 9; `packages/vizlang/test/durable-engine.ts`);
+- **monitored** at run time where it can be: checksums, the writer's length check, recovery's version and
+  generation checks, and PO2;
 - **proved** in 0.4, M5 (N4), with power-loss emulation (LazyFS), as the roadmap decided ("ShardStore-style gates
   first, with the proof following").
 
@@ -1142,11 +1143,102 @@ So in 0.2 the engine's durability (SA3) is on the assumed side, gated by tests, 
 Principle 4 ("no item ships on a test alone where a theorem is needed") is met in the sense that no theorem of 0.2
 rests on EO without its assumptions being named; the owner should confirm this split (decision Q15).
 
+**The argument (M5).** It follows the code, `packages/vizlang/src/runtime/store/engine/`, which realizes 6.2 to 6.6
+with the fencing layout of durable-op6.md section 4. The **valid log** is the snapshot of the highest `BASE-M`, then
+each segment above `M`, in order, up to its valid part (durable-op6.md 4.2); recovery folds the valid log into the
+index, which is what the engine serves. Six facts, each a property of the code:
+1. **Written once, whole.** A segment, a base, a side file and a stop record get their name by an exclusive link of a
+   temporary file of the run (`tmp-g-nonce-name`) that was written whole and `fsync`ed first; nothing is renamed; a
+   segment is appended to only by its creator, through a descriptor opened on the temporary file before the link (so
+   that it does not depend on the name, which a higher run's compaction may remove at once); no byte is written twice.
+   A base is the snapshot file itself, linked as `BASE-M`: a SNAP frame (`M`, the store's id, the generations that
+   fenced the store, the number of instances), then one BASE frame per instance.
+2. **The commit path** (6.4) checks the generation and the version against the index, and the transaction whole
+   (every key new, every record canonical JSON), before it writes a byte: a commit answered `conflict`, or one that
+   throws, wrote nothing. It appends one frame, `fdatasync`s it, then does the writer's check (durable-op6.md 4.3: `stat` of the next
+   segment's name, then `fstat`: a link count above 0 and the length this run wrote), and only then updates the index
+   and answers `ok`. One commit at a time, so every frame before it was `fdatasync`ed before it was written. An error
+   of the file system at the append, the `fdatasync` or the check stops the engine.
+3. **An acknowledged frame is durable and valid** (given FS3): its bytes and the segment's length by its `fdatasync`;
+   the segment's directory entry by the directory `fsync` that follows the creation of every new segment, by a fence
+   or a roll, before any commit in it is acknowledged; and it lies within the valid part (Lemma E2 (a), from the
+   writer's check). The segments it follows are durable too: the fence that created the run's segment `fdatasync`ed
+   every segment it sealed before it appended its seals, then its own segment, then the directory; a roll's SEG frame
+   names the exact length of the segment it seals (one writer); a base is linked only after its content is synced, and
+   the segments it covers are deleted only after its link is durable, in increasing order.
+4. **Recovery reads exactly the valid log.** It reads the highest base whole (a defect is damage: stop), then the
+   segments above it, which must be numbered without a gap (a segment is created as `n+1` only after `n` was listed;
+   only segments a base covers are deleted). The valid part of each comes from the first seal that names it in a
+   valid part of a later one (a SEAL frame, or a roll's SEG frame), and must end at the end of a whole frame (otherwise
+   damage: stop); the frames beyond it are void (a notice). Every COMMIT in a valid part must carry its segment's
+   generation, and its `expect` must be the version the fold has reached (otherwise a second writer, or damage: stop),
+   so the fold is the reference model's `commit` applied to the valid COMMIT frames in order.
+5. **Every fence seals everything below it.** The fence (durable-op6.md 4.2) creates the next segment first (R5), then
+   reads the log, and seals at the end of its whole frames every segment that has no seal in a later valid part: the
+   last writer's, and those of fences that crashed before their seals were durable. A segment whose seal is durable
+   keeps it: its creator's fence `fdatasync`ed the segment before appending the seal, so the same bytes are there.
+6. **The tail of a segment the fence seals** (6.5 step 3) is classified before its seal is written: a failing frame
+   followed by a valid one in the same segment is damage (stop; a later segment does not count, since with fencing a
+   new segment follows a crashed writer's torn tail as a rule); a torn append is a notice, and so is a whole frame of
+   another type that fails its hash (it names no instance and carries no commit); a whole COMMIT frame that fails its
+   hash is copied to a side file `tail-K-L.viz` (synced, linked, directory synced, all before the seal), and
+   every recovery classifies the side files again and quarantines their instances, so the quarantine outlives the
+   compaction that deletes the segment; a header that does not hold, over bytes not all zero, stops recovery. Nothing
+   is truncated.
+
+**The crash points**, as G4 enumerates them (before every file operation of two runs, of their fences, compactions,
+stop records, clean stop and lock, and inside recovery itself):
+- **before a commit's append**: nothing of it is in the log; the recovered store is the prefix without it;
+- **during the append, or before its `fdatasync`**: not acknowledged. The frame is absent, whole (taken: the prefix
+  with it), or torn: a torn append (dropped: the prefix without it), or a whole length with a failing hash (its
+  instance quarantined, the prefix without it: a false alarm of OP-7), or a header cut by the crash (recovery stops:
+  see the open point);
+- **after its `fdatasync`**: durable and, once its check passed, valid (fact 3); taken whether or not the answer was
+  given;
+- **inside a fence, a roll or a snapshot**: none answered yet, so no commit was acknowledged after them. A new segment
+  whose entry is lost leaves the old one the last, unsealed, and the next fence seals it at its whole frames, which are
+  the writer's (all synced); a seal frame lost or torn leaves its segment unsealed, sealed again the same way (fact 5);
+  a base whose link is lost leaves the previous base and every segment it needs (fact 3);
+- **inside recovery's own clean-up** (6.5 step 1: the segments the highest base covers, in increasing order, older
+  bases, temporary files of lower generations): it removes only what the valid log does not read;
+- **directory entries not synced**: temporary files (never read), lock files (the lock syncs the directory once it holds
+  a generation, so that a later starter takes one above every generation that fenced the store; section 7 does not
+  ask for it, and without it a lost `LOCK-h` makes the next start's fence answer `fenced` once), deletions (a covered
+  segment that comes back is ignored), a side file (its bytes are still in the unsealed segment and are classified
+  again).
+Across runs, Lemmas E1 to E3 of durable-op6.md hold for this code: the creations are exclusive, the fence creates
+before it reads, the writer checks after it appends, compaction rolls first, and both compaction and recovery's
+clean-up delete segments in increasing order (Lemma E2's proof names compaction only; the clean-up deletes in the
+same order). G8 checks them with the writer paused at every file operation and the new run at every one of its own.
+
+**Open: the availability part of EO.** EO says that recovery *gives a store*. Under its own crash model (any subset
+of the unsynced sectors kept), the classification of 6.5 does not always give one: a crash that tears the last,
+unacknowledged frame so that its header is cut (the bytes after a sector boundary zero, or a header sector lost while
+a later one or the length was kept) leaves a header that does not hold over bytes not all zero, and recovery stops;
+one that keeps its length with a sector zero quarantines its instance. No acknowledged commit is lost and no wrong
+store is given (the safety part of EO holds in every case G4 enumerates), but EO as written is not met: OP-7 names
+these false alarms, EO does not. G4 accepts a stop or a quarantine only when the crash tore an unacknowledged frame,
+and counts them (in the full run, 204 stops and 153 quarantines out of 2,462 recoveries). Closing it needs the owner's
+decision: (a) restate EO with OP-7's false alarms named (recovery gives the prefix store, or, only on a torn last frame
+of an unacknowledged commit, stops or quarantines its instance); (b) keep each frame's header within one sector (frames
+start at a sector boundary, a header bounded below 512 bytes) and take a header of zeros as a torn append, which
+removes the stops and leaves the quarantines; (c) another classification. The engine does (a)'s behavior; nothing in
+it or in G4 chooses for the owner. 6.5 also does not name a header of zeros over bytes not all zero: the engine takes
+it on the safe side, as a header that does not hold (stop).
+
+**Platform facts observed in M5** (Windows 10, NTFS, Node.js 20): a file deleted while a process holds it open
+reports a link count of 0 (FS2 holds), but its name stays listed until the last handle is closed, and `stat`, `open`
+and `read` of it answer `EPERM` and `link` to it `EEXIST`. The engine takes a name that answers anything but `ENOENT`
+as existing (the writer's check: the safe side), reads the log again when a listed segment cannot be read, and
+ignores `EPERM` when it deletes a name. Opening a directory to `fsync` it answers `EPERM` (6.8). Not confirmed in M5:
+whether libuv's rename asks for a write-through on Windows, and `F_FULLFSYNC` on macOS (no macOS machine); both stay
+named (6.8).
+
 ### 6.8 Platform notes
 
 - Node.js has no API to `fsync` a directory on Windows (opening a directory fails there). On NTFS the creation and
   rename of a file are journaled, but not necessarily durable when the call returns, and Node.js's rename is
-  understood not to ask for a write-through (to be confirmed against libuv in M5). What holds on Windows: against a
+  understood not to ask for a write-through (not confirmed in M5, section 6.7). What holds on Windows: against a
   crash of the process, everything of 6.4 to 6.6 (the journal is in the system's cache, which outlives the process);
   against a power loss or a crash of the system, the directory entry of a segment created just before, and the
   renames of a snapshot and of `CURRENT`, rest on NTFS's journal reaching the disk before the first commit in the new
@@ -1155,7 +1247,8 @@ rests on EO without its assumptions being named; the owner should confirm this s
   process kill does not test it, and no gate of 0.2 cuts power on Windows.
 - `fs.fdatasyncSync` is `fdatasync` on Linux and a flush of the file's buffers on Windows. On macOS a plain `fsync`
   does not flush the drive's cache; libuv, under Node.js, is understood to issue `F_FULLFSYNC` there. That must be
-  confirmed against the libuv that the supported Node.js versions ship (M5); until then macOS is named (decision Q5).
+  confirmed against the libuv that the supported Node.js versions ship (not done in M5: no macOS machine); until then
+  macOS is named (decision Q5).
 - `O_APPEND` makes each `write` of a frame land at the end of the file on a local POSIX file system; on Windows the
   append flag gives the same for one process, and section 7's length check catches a second.
 - Network file systems are not supported (their locking and `fsync` are unreliable); the documentation says so.
@@ -1302,7 +1395,7 @@ amplification. Reported, not promised (the design's step 9).
 | G1 | crash injection at every crash point, single and paired, on the examples and the conformance traces, logs replayed against `viz run` (8.1) | PO1 |
 | G2 | the fault-injecting store (8.2), with the converse on the honest store | PO2 |
 | G3 | the engine against the reference model on random operation sequences, and after recovery | EO |
-| G4 | every crash point of the engine on an emulated file system (every prefix of its operations, every subset of unsynced writes up to a bound, torn at 512 bytes, directory entries not synced lost), recovery equal to a reference prefix with every acknowledged commit; damage to the last acknowledged frame quarantines its instance (6.5) | EO |
+| G4 | every crash point of the engine on an emulated file system (every prefix of its operations, every subset of unsynced writes up to a bound, torn at 512 bytes, directory entries not synced lost), recovery equal to a reference prefix with every acknowledged commit (or, only when the crash tore the last frame of an unacknowledged commit, a stop or a quarantine: OP-7's false alarms, counted; the open point of 6.7); damage to the last acknowledged frame quarantines its instance (6.5) | EO |
 | G5 | `kill -9` of a real process at random points, on Linux and Windows, with the same assertion | EO, smoke |
 | G6 | mutations that must fail a gate: no post-ack check; no version check in the engine; the deletion rule removed, or without the `acknowledged` mark or the response horizon; replay with new ids (F1 unfixed); the restart acting before checking every instance; the publisher not sequential (with Q1, units split); a unit receipt in one commit per message; no directory `fsync` after a new segment; the lock taken over by rename; D1 removed (a commit deletes the commit record of the state record it read), which G2 must catch by the run of durable-p5.md section 3.1; each fencing rule of durable-op6.md removed (R1 to R5), and the writer's check of its next segment removed | all |
 | G8 | the lock: many starters racing on a stale `LOCK-g`, with every interleaving of their file operations up to a bound (on an emulated directory) and real processes on Linux and Windows: no two hold one generation (Lemma G0); with fencing, a writer paused at every file operation of the commit path, the roll and compaction while a new run fences and seals: every frame it appends is either within a seal or answered `fenced` (durable-op6.md, Lemmas E1 to E3) | section 7 |
@@ -1314,7 +1407,7 @@ amplification. Reported, not promised (the design's step 9).
 | M2 | L0 proved (written, with G7: durable-l0.md); F1 fixed (a replay keeps the replies' ids); the fixes of L0-F1 to L0-F7, which remove C1 to C5 (C4f named); C4r and L0-G closed by the deferral c2 and lemma F (durable-l0.md 5.2, 6.4a) | the lemma document and its check (written); a small change in `apply`; the fixes of L0-F1 to L0-F7 in the runtime and the HTTP adapter, and c2 (done) |
 | M3 | The store interface, the reference model, CHECK, the fault-injecting store; D1 in the deletion rule; `test:durable-p5` (the bounded check of P5); fencing at the interface (`fence`, the generation in `commit`, K6, D2's holds) and `test:durable-op6`; G2. **Built:** `packages/vizlang/src/runtime/store/`; G2 on a small runtime written in the test (its converse across 8.1's runs comes with M4's runtime), and the mutations of G6 that M3's code carries (D1 removed, the version check, R1, R2's K6, R4's holds, the deletion rule without the `acknowledged` mark or the response horizon), in `packages/vizlang/test/durable-store.ts` (`npm run test:durable-store --workspace vizlang`; `npm test` runs it reduced), which also checks the code against the models of `test:durable-p5` and `test:durable-op6` | about 600 lines and tests (done) |
 | M4 | The durable runtime on the reference store: payload, STEP, PUBLISH, RESTART, observation commits, the response index and the `acknowledged` marks, the unit receipt, the monitors of 4.7 and Q10, PO11 restated (F3), the HTTP adapter's durable mode (F4, Q8), its fencing headers and the receivers' rule (durable-op6.md R3); G1, G6 | the largest part: about 1,200 lines and tests |
-| M5 | The engine: framing, commit path, recovery, compaction, lock, with the fencing layout of durable-op6.md section 4; the written argument of EO completed; G3, G4, G5, G8 | about 900 lines and tests |
+| M5 | The engine: framing, commit path, recovery, compaction, lock, with the fencing layout of durable-op6.md section 4; the written argument of EO completed; G3, G4, G5, G8. **Built:** `packages/vizlang/src/runtime/store/engine/` (the engine on a small file-system interface, the real one and an emulated one in the tests; the lock by generation; frames); the argument of EO written case by case (6.7), with its availability part open for the owner (a crash that tears the last, unacknowledged frame can stop recovery or quarantine its instance, which EO does not name); `packages/vizlang/test/durable-engine.ts` (`npm run test:durable-engine --workspace vizlang`; `npm test` runs it reduced) holds G3, G4 and G8 on the emulated file system and G3 also on the real one, and the mutations of G6 that M5's code carries (no version check, no directory `fsync` after a new segment, the lock taken over by rename, the writer's check of its next segment removed, R1 in the commit and in recovery, R2's read of the fence, R5), with six beyond G6, each failing a gate; G5 and G8 on real processes run with `--real` (killed writers, racing lockers, a takeover that fences a live writer), on Windows in M5, not in CI | about 900 lines and tests (built; one point open) |
 | M6 | Item 2's proof document (PO3, PO4, the log export), then its code; measurement | separate |
 
 M2 and M3 are independent. M4 needs both. M5 needs M3 only (the reference model) and can run in parallel with M4.

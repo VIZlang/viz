@@ -1,0 +1,810 @@
+// Milestone M5 of docs/design/durable-proof.md (section 9): the gates of the storage engine,
+// src/runtime/store/engine/ (section 6, with the fencing layout of docs/design/durable-op6.md section 4, and the lock of
+// section 7). Each gate runs on the engine's code as it is, and on each mutation of G6 that M5's code carries (and a
+// few beyond G6); every gate must pass on the code, and every mutation must fail at least one gate.
+//
+//   g3       G3: the engine against the reference model (memory.ts) on seeded random sequences of operations (commit:
+//            ok, conflict on the version or the generation, fenced, a transaction that throws; read; list; outbox;
+//            fence; compaction; stop records; a restart of the process, with and without a clean stop, after which
+//            recovery must give the reference model's store), on the emulated file system and on the real one;
+//   g4       G4: a workload of two runs (the first dies between a commit's append and its `fdatasync`; the second
+//            recovers, commits, compacts, writes a stop record and stops cleanly), crashed before every file operation:
+//            every subset of the unsynced directory operations up to a bound, every length and every subset of the
+//            unsynced 512-byte sectors up to a bound (Emu.images); recovery must give the reference model after a
+//            prefix of the submitted commits that contains every acknowledged one. Recovery may also stop at, or
+//            quarantine the instance of, a last frame that the crash tore (the false alarms OP-7 names), only when the
+//            crash tore one. Without `--quick`, recovery is crashed too, at every operation of a sample, and
+//            recovered again. Then damage after the `fsync` (6.5 step 3, OP-7): the last acknowledged frame whole with
+//            a failing hash quarantines its instance (also after another restart and a compaction: the side file);
+//            cut short, it is dropped with a notice; a damaged frame followed by a valid one, a damaged header, and
+//            damage inside a sealed part stop recovery;
+//   g8lock   G8, the lock: starters racing on a stale LOCK-1, as a search over the states of the emulated
+//            directory: two starters with every interleaving of their file operations, three with every interleaving
+//            of at most 3 preemptions (1 with `--quick`); judgments of death all right or all wrong: no two hold one
+//            generation (Lemma G0), and with right judgments at most one owner (section 7, the Claim);
+//   g8fence  G8, fencing: a writer of generation 1 (commits, checks, a compaction) and a new run of generation 2 (lock,
+//            fence and seal, reads, commits, a compaction), the writer paused at every file operation and the new run
+//            at every one of its own: every frame the writer appends is within a seal exactly when it was appended
+//            before the new run's read that fixed the seal (Lemma E3; SA2g), every commit answered `ok` is within a
+//            seal (E2 (a)), a check that passes came before that read and one after it is fenced (K6), the new run
+//            reads exactly the frames within the seal, and a recovery gives the reference model, both when the writer
+//            is done and the new run paused after its fence (the void frames still on disk) and when both are done;
+//   g5real   G5, with `--real`: a child process committing on a real directory, killed (SIGKILL; TerminateProcess
+//            on Windows) at random moments, then recovery in this process: the reference model after a prefix that
+//            contains every commit the child acknowledged;
+//   g8real   G8, with `--real`: child processes racing to take the lock of a stale LOCK-1 on a real directory (no two
+//            hold one generation, at most one owner), and a child writing while this process takes over and fences it
+//            (its commits are answered `fenced`, every one it acknowledged is in the fencing run's read).
+//
+//   tsx test/durable-engine.ts [--quick] [--real] [--gate NAME] [--mutant NAME | --no-mutants]
+// With --quick (part of `npm test`), the gates run fewer cases and a mutation stops at the first gate it fails. The
+// real-process gates run only with --real (or when named by --gate); the mutations run against the other gates. The
+// exit code is 1 when a gate fails on the code, or a mutation passes every gate (with --gate, a mutation that
+// survives the one gate is reported, not failed). An unknown --gate or --mutant, or --mutant with --no-mutants, is an
+// error.
+import { spawn, type ChildProcess } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { canonical, MemoryStore, commitId, outboxKey, type CommitRecord, type Json, type OutboxEntry, type RecordKey, type Snapshot, type Txn } from "../src/runtime/store/index.js";
+import type * as Real from "../src/runtime/store/engine/index.js";
+import { Emu, SECTOR, step, type ActorFS, type Entry, type Rec } from "./durable-engine-fs.js";
+
+type Eng = typeof Real;
+const here = path.dirname(fileURLToPath(import.meta.url));
+const storeDir = path.join(here, "..", "src", "runtime", "store");
+const quick = process.argv.includes("--quick");
+const argOf = (n: string) => { const i = process.argv.indexOf(`--${n}`); return i >= 0 ? process.argv[i + 1] : undefined; };
+
+// ---------------------------------------------------------------------------------------------------------------
+// The mutations of G6 that M5's code carries, and a few beyond G6. Each is a text of src/runtime/store/engine/
+// replaced in a copy of src/runtime/store/.
+
+interface Mutation { name: string; what: string; file: string; from: string; to: string }
+const MUTATIONS: Mutation[] = [
+  { name: "no-version-check", what: "no version check in the engine (6.4 step 1, SA2)", file: "engine.ts",
+    from: "if (this.idx.version(x) !== expect || g !== this.F) return \"conflict\";", to: "if (g !== this.F) return \"conflict\";" },
+  { name: "no-dir-fsync", what: "no directory fsync after a new segment (6.4)", file: "engine.ts",
+    from: "private syncNewSegment(): void { this.fs.syncDir(); }", to: "private syncNewSegment(): void { }" },
+  { name: "lock-rename", what: "the lock taken over by rename (the first draft of section 7)", file: "lock.ts",
+    from: "    const g = top + 1;\n", to: "    if (top > 0) fs.rename(lockName(top), `${lockName(top)}.${o.nonce}.old`);\n    const g = Math.max(top, 1);\n" },
+  { name: "no-next-check", what: "the writer's check of its next segment removed (durable-op6.md 4.3)", file: "engine.ts",
+    from: "if (this.fs.exists(segName(this.n + 1))) return this.fenced();", to: "" },
+  { name: "no-R1-commit", what: "R1 removed from the commit: the generation is not compared", file: "engine.ts",
+    from: "if (g < this.F) return \"fenced\"; // R1: a generation below the store's\n    if (this.idx.version(x) !== expect || g !== this.F) return \"conflict\";",
+    to: "if (this.idx.version(x) !== expect) return \"conflict\";" },
+  { name: "no-R1-seal", what: "R1 removed from recovery: frames beyond a seal are taken (durable-op6.md 4.4)", file: "engine.ts",
+    from: "if (f.end > L) break; // beyond the seal: void (R1)", to: "// beyond the seal: taken (the mutation)" },
+  { name: "no-R2", what: "R2 removed from the engine: a read does not do the writer's check, so K6 cannot see a fence", file: "engine.ts",
+    from: "if (this.F === this.g) this.guard(() => this.writerCheck());", to: "" },
+  { name: "no-R5", what: "R5 removed from the fence: the log is read before the next segment is created", file: "engine.ts",
+    from: "const next = this.createNext(h); // the next segment, created exclusively\n    if (!next) return \"fenced\";\n    const log = this.readLog();",
+    to: "const log = this.readLog();\n    const next = this.createNext(h);\n    if (!next) return \"fenced\";" },
+  { name: "no-nlink", what: "beyond G6: the writer's check without the link count (FS2)", file: "engine.ts",
+    from: "if (st.nlink === 0 || st.size !== this.size) return this.fenced();", to: "if (st.size !== this.size) return this.fenced();" },
+  { name: "no-fdatasync", what: "beyond G6: no fdatasync on the commit path (6.4 step 4)", file: "engine.ts",
+    from: "this.fs.fdatasync(this.fd); // step 4", to: "// step 4 (the mutation)" },
+  { name: "no-seal-sync", what: "beyond G6: the fencing run does not make the segment it seals durable (durable-op6.md 4.2)", file: "engine.ts",
+    from: "try { this.fs.fdatasync(sfd); } finally { this.fs.close(sfd); }", to: "this.fs.close(sfd);" },
+  { name: "no-quarantine", what: "beyond G6: a whole last frame that fails its hash is dropped as torn (6.5 step 3)", file: "engine.ts",
+    from: "else this.sideFile(`tail-${s.n}-${s.bad}.viz`, tail, h);", to: "else notices.push(\"dropped\");" },
+  { name: "no-damage-stop", what: "beyond G6: damage inside the log is classified as a last frame (6.5 step 3)", file: "engine.ts",
+    from: "if (validAfter(s.buf, s.bad)) throw damage(", to: "if (false) throw damage(" },
+  { name: "no-second-listing", what: "beyond G6: the lock without its second listing (section 7)", file: "lock.ts",
+    from: "if (highest(fs.list()) > g) {", to: "if (false) {" },
+];
+
+let tmpRoot: string | null = null; // created at the first use, removed in main's finally
+const tmpDir = (name: string): string => {
+  tmpRoot ??= fs.mkdtempSync(path.join(os.tmpdir(), "viz-durable-engine-"));
+  const d = path.join(tmpRoot, `${name}-${fs.readdirSync(tmpRoot).length}`);
+  fs.mkdirSync(d, { recursive: true });
+  return d;
+};
+async function load(mu?: Mutation): Promise<Eng> {
+  if (!mu) return await import("../src/runtime/store/engine/index.js");
+  const dir = tmpDir(`mutant-${mu.name}`);
+  fs.cpSync(storeDir, dir, { recursive: true });
+  const f = path.join(dir, "engine", mu.file), src = fs.readFileSync(f, "utf8");
+  const n = src.split(mu.from).length - 1;
+  if (n !== 1) throw new Error(`mutation ${mu.name}: the text to replace occurs ${n} times in ${mu.file}`);
+  fs.writeFileSync(f, src.replace(mu.from, () => mu.to));
+  return await import(pathToFileURL(path.join(dir, "engine", "index.ts")).href);
+}
+
+/** a gate collects its failures; it stops at the first few */
+class Fails {
+  list: string[] = [];
+  notes: string[] = [];
+  ok(cond: boolean, what: string) { if (!cond && this.list.length < 5) this.list.push(what); return cond; }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// records, transactions and stores
+
+/** mulberry32 */
+const rng = (seed: number) => () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+const WORDS = ["a", "é", "日本", "x\"y", "\\", "💡", "tab\t", "nul\u0000", "long"];
+
+function randJson(r: () => number, depth: number, big: boolean): Json {
+  const k = r();
+  if (big) return { text: "v".repeat(400 + Math.floor(r() * 1400)), n: Math.floor(r() * 1e9) };
+  if (depth <= 0 || k < 0.3) return k < 0.1 ? null : k < 0.2 ? Math.floor((r() - 0.5) * Number.MAX_SAFE_INTEGER) : WORDS[Math.floor(r() * WORDS.length)];
+  if (k < 0.6) return [...Array(Math.floor(r() * 4))].map(() => randJson(r, depth - 1, false));
+  const o: Record<string, Json> = {};
+  for (let i = Math.floor(r() * 4); i > 0; i--) o[WORDS[Math.floor(r() * WORDS.length)] + i] = randJson(r, depth - 1, false);
+  return o;
+}
+
+/** a transaction of `x` at version `v` with commit id `c`, deleting `del`; its content random but well formed */
+function mkT(r: () => number, x: string, v: number, c: string, g: number, del: RecordKey[], big = r() < 0.15): Txn {
+  const commit: CommitRecord = {
+    kind: "commit", v, c, gen: g, step: r() < 0.5 ? "deliver" : "timer",
+    input: r() < 0.5 ? { ids: [`m-${x}-${v}`], port: "p", from: r() < 0.3 ? "S2" : undefined } : null,
+    response: { ok: true, n: v }, trace: [x, v], hprev: v > 1 ? `h${v - 1}` : null, hstate: `h${v}`,
+  };
+  const outbox: OutboxEntry[] = [...Array(Math.floor(r() * 3))].map((_, i) => ({ kind: "outbox", v, c, j: i + 1, queue: { port: "q", conv: r() < 0.5 ? { k: x } : undefined }, message: randJson(r, 2, false) }));
+  const live = [...outbox.map((o) => ({ key: outboxKey(v, c, o.j), hash: "0", kind: "outbox" as const, status: "unsettled" as const }))];
+  const man = { v, c, hprev: null, input: null, n: outbox.length, hout: "", live, ...(r() < 0.3 ? { tombstones: [{ key: `C:${v}:t`, gens: [1, 2] }] } : {}) };
+  return { state: { v, c, payload: randJson(r, 3, big), man } as Txn["state"], commit, outbox, del };
+}
+
+interface Readable { list(): string[]; read(x: string): Snapshot }
+/** every instance of a store, canonically: its state record and its records by key */
+function dump(s: Readable, F = false): string {
+  return s.list().map((x) => {
+    const D = s.read(x);
+    return canonical({ x, F: F ? D.F : 0, state: D.state, records: [...D.records.keys()].sort().map((k) => [k, D.records.get(k)]) } as unknown as Json);
+  }).join("\n");
+}
+/** a transaction applied to a store as the reference model applies it */
+function applyTo(m: MemoryStore, x: string, T: Txn): void {
+  m.write(x, T.state);
+  for (const rec of [T.commit, ...T.outbox]) m.insert(x, rec);
+  for (const k of T.del) m.remove(x, k);
+}
+const attempt = <T>(f: () => T): T | string => { try { return f(); } catch (e) { return `throws (${(e as Error).message})`; } };
+
+/** a recovery: a new run takes the lock (every other owner judged dead) and fences */
+function recover(E: Eng, fsys: Real.EngineFS, nonce: string, pid = 900): Real.Engine {
+  const a = E.acquire(fsys, { pid, nonce, alive: () => false });
+  if (!a.ok) throw new Error(`recovery: the lock refused (${a.why})`);
+  const e = new E.Engine(fsys, { nonce, store: "S" });
+  if (e.fence(a.g) !== "ok") throw new Error(`recovery: the fence of generation ${a.g} is fenced`);
+  return e;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// gate g3: the engine against the reference model
+
+function g3seq(E: Eng, fsys: Real.EngineFS, seed: number, len: number): string | null {
+  const r = rng(seed), xs = ["a", "b", "c", "d"], ref = new MemoryStore();
+  let run = 0, cnt = 0, eng = new E.Engine(fsys, { nonce: `r${seed}x0`, store: "S" });
+  const left: Real.Engine[] = []; // the engines of runs that ended with no clean stop, closed at the end
+  const pick = <T>(a: T[]) => a[Math.floor(r() * a.length)];
+  const fenced = new Set<number>(), stopped = new Set<number>();
+  if (eng.fence(1) !== "ok") return "the first fence is fenced";
+  ref.fence(1); fenced.add(1);
+  const all = (what: string): string | null => {
+    const a = dump(ref, true), b = dump(eng, true);
+    return a === b ? null : `${what}: the engine's store differs from the reference model's\n  ref ${a.slice(0, 300)}\n  eng ${b.slice(0, 300)}`;
+  };
+  for (let i = 0; i < len; i++) {
+    const k = r(), F = ref.generation();
+    if (k < 0.6) {
+      const x = pick(xs), D = ref.read(x), v = D.state?.v ?? 0, c = commitId(`r${seed}x${run}`, ++cnt);
+      const del = [...D.records.keys()].filter(() => r() < 0.4);
+      if (r() < 0.05) del.push("O:99:none:1");
+      let expect = v, g = F, T = mkT(r, x, v + 1, c, g, del);
+      const w = r();
+      if (w < 0.08) expect = v + (r() < 0.5 && v > 0 ? -1 : 1);
+      else if (w < 0.13) g = F + (r() < 0.6 && F > 1 ? -1 : 1);
+      else if (w < 0.16 && D.records.size) T = { ...T, outbox: [...T.outbox, { ...(D.records.values().next().value as OutboxEntry) }] } as Txn;
+      else if (w < 0.18) T = { ...T, state: { ...T.state, payload: { f: 0.5 } } };
+      const a = attempt(() => ref.commit(x, expect, g, T)), b = attempt(() => eng.commit(x, expect, g, T));
+      if ((a as string).startsWith("throws") !== (b as string).startsWith("throws") || (!(a as string).startsWith("throws") && a !== b))
+        return `op ${i}: commit(${x}, ${expect}, ${g}) answers ${b}, the reference model ${a}`;
+    } else if (k < 0.7) {
+      const x = pick(xs), one = (st: Readable) => dump({ list: () => [x], read: (y) => st.read(y) }, true);
+      if (one(ref) !== one(eng)) return `op ${i}: read(${x}) differs`;
+    } else if (k < 0.74) {
+      if (ref.list().join() !== eng.list().join()) return `op ${i}: list() is [${eng.list()}], the reference model's [${ref.list()}]`;
+      const x = pick(xs);
+      if (canonical(ref.outbox(x) as unknown as Json) !== canonical(eng.outbox(x) as unknown as Json)) return `op ${i}: outbox(${x}) differs`;
+    } else if (k < 0.79) {
+      const a = eng.compact();
+      if (a !== "ok") return `op ${i}: compact() answers ${a}`;
+    } else if (k < 0.84) {
+      const h = r() < 0.3 ? F : F + 1, a = ref.fence(h), b = eng.fence(h);
+      if (a !== b) return `op ${i}: fence(${h}) answers ${b}, the reference model ${a}`;
+      if (a === "ok") fenced.add(h);
+    } else if (k < 0.92) {
+      // a restart of the process, after a clean stop or not: recovery must give the reference model's store
+      if (r() < 0.5) eng.close(); else left.push(eng);
+      eng = new E.Engine(fsys, { nonce: `r${seed}x${++run}` });
+      const h = F + 1, a = ref.fence(h), b = eng.fence(h);
+      if (a !== b) return `op ${i}: the restart's fence(${h}) answers ${b}`;
+      fenced.add(h);
+      const d = all(`op ${i}, after recovery`);
+      if (d) return d;
+      if (eng.report.quarantined.length) return `op ${i}: recovery quarantines ${eng.report.quarantined.map((q) => q.x)}`;
+    } else if (k < 0.95) {
+      const g = 1 + Math.floor(r() * F);
+      eng.stop(g, { at: i }); stopped.add(g);
+    } else {
+      const d = all(`op ${i}`);
+      if (d) return d;
+    }
+  }
+  const d = all("at the end");
+  if (d) return d;
+  const st = eng.stops();
+  if (st.stopped.join() !== [...stopped].sort((a, b) => a - b).join()) return `stops(): stopped [${st.stopped}], written [${[...stopped]}]`;
+  if (st.fenced.join() !== [...fenced].sort((a, b) => a - b).join()) return `stops(): fenced [${st.fenced}], the fences [${[...fenced]}]`;
+  eng.close();
+  for (const e of left) e.close(); // a crashed run's files (on Windows, open files keep their directory entries)
+  return null;
+}
+
+function gateG3(E: Eng, f: Fails): void {
+  const n = quick ? 10 : 100, len = quick ? 80 : 250;
+  for (let s = 0; s < n; s++) if (!f.ok(!g3seq(E, new Emu(), 7000 + s, len), `G3, the emulated file system, sequence ${s}: ${g3seq(E, new Emu(), 7000 + s, len)}`)) return;
+  for (let s = 0; s < (quick ? 1 : 4); s++) {
+    const err = g3seq(E, new E.RealFS(tmpDir("g3")), 9000 + s, quick ? 60 : 200);
+    if (!f.ok(!err, `G3, the real file system, sequence ${s}: ${err}`)) return;
+  }
+  f.notes.push(`${n} sequences of ${len} operations on the emulated file system, ${quick ? 1 : 4} on the real one`);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// gate g4: every crash point
+
+/** what the workload has submitted and acknowledged so far */
+interface Track {
+  /** the commits in the order of their appends, with the reference model's store after each (dumps[k]: after k) */
+  appended: { c: string; x: string }[];
+  dumps: string[];
+  model: MemoryStore;
+  /** 1 + the index of the last acknowledged commit among the appended ones */
+  acked: number;
+}
+
+class ProcessDeath extends Error {}
+
+/** the workload of G4, on `emu`, with every commit tracked */
+function g4workload(E: Eng, emu: Emu, t: Track, die: { armed: boolean }): void {
+  const r = rng(4242);
+  let n = 0;
+  const cm = (e: Real.Engine, x: string, big = false, stale = false) => {
+    const D = e.read(x), v = D.state?.v ?? 0;
+    const T = mkT(r, x, v + 1, commitId(`k${e.generation()}`, ++n), e.generation(), [...D.records.keys()].filter((k) => k.startsWith("O:")), big);
+    const ans = e.commit(x, stale ? v + 1 : v, e.generation(), T);
+    if (ans === "ok") t.acked = t.appended.findIndex((a) => a.c === T.state.c) + 1;
+    return ans;
+  };
+  const a1 = E.acquire(emu, { pid: 101, nonce: "r1", alive: () => false });
+  if (!a1.ok) throw new Error("run 1: the lock refused");
+  const e1 = new E.Engine(emu, { nonce: "r1", store: "S" });
+  if (e1.fence(a1.g) !== "ok") throw new Error("run 1: fenced");
+  cm(e1, "a"); cm(e1, "b", true); cm(e1, "a");
+  if (cm(e1, "b", false, true) !== "conflict") throw new Error("run 1: a stale commit is not a conflict");
+  cm(e1, "c", true);
+  if (e1.compact() !== "ok") throw new Error("run 1: compaction fenced");
+  cm(e1, "b"); cm(e1, "a", true);
+  // run 1 dies between the append of its next commit and its fdatasync (the page cache keeps the bytes)
+  die.armed = true;
+  try { cm(e1, "c"); throw new Error("run 1 did not die"); } catch (e) { if (!(e instanceof ProcessDeath)) throw e; }
+  const a2 = E.acquire(emu, { pid: 202, nonce: "r2", alive: (p) => p === 202 });
+  if (!a2.ok) throw new Error(`run 2: the lock refused (${a2.why})`);
+  const e2 = new E.Engine(emu, { nonce: "r2" });
+  if (e2.fence(a2.g) !== "ok") throw new Error("run 2: fenced");
+  cm(e2, "b"); cm(e2, "a", true);
+  if (e2.compact() !== "ok") throw new Error("run 2: compaction fenced");
+  cm(e2, "c"); cm(e2, "d", true);
+  e2.stop(a1.g, { notice: "operator" });
+  e2.close(); E.release(emu, a2.g);
+}
+
+interface G4Stats { points: number; images: number; stops: number; quarantines: number; nested: number }
+
+/** recovery of a crash image must give a reference prefix that holds every acknowledged commit */
+function verifyImage(E: Eng, img: { fs: Emu; torn: boolean }, lo: number, t: Track, stats: G4Stats, nonce: string, nest: number): string | null {
+  stats.images++;
+  const hi = t.appended.length, allowed = t.dumps.slice(lo, hi + 1);
+  if (nest > 0) {
+    // crash the recovery itself at every operation, and recover again
+    img.fs.before = () => {
+      for (const im of img.fs.images({ dirBound: 2, sectorBound: 2, max: 2 })) {
+        stats.nested++;
+        const e = verifyImage(E, { fs: im.fs, torn: im.torn || img.torn }, lo, t, stats, `${nonce}n`, nest - 1);
+        if (e) throw new Error(`nested: ${e}`);
+      }
+    };
+  }
+  let e: Real.Engine;
+  try { e = recover(E, img.fs, nonce); }
+  catch (err) {
+    if (err instanceof E.EngineError && err.kind === "unreadable" && img.torn) { stats.stops++; return null; }
+    return `recovery fails: ${(err as Error).message}`;
+  } finally { img.fs.before = undefined; }
+  const d = dump(e);
+  if (!allowed.includes(d)) return `recovery gives a store that is no reference prefix from ${lo} to ${hi} commits (every acknowledged one)`;
+  for (const q of e.report.quarantined) {
+    const unacked = t.appended.slice(lo).map((a) => a.x);
+    if (!img.torn || !unacked.includes(q.x)) return `recovery quarantines ${q.x} (${q.file}) with no torn frame of an unacknowledged commit of it`;
+    stats.quarantines++;
+  }
+  return null;
+}
+
+function gateG4(E: Eng, f: Fails): void {
+  const stats: G4Stats = { points: 0, images: 0, stops: 0, quarantines: 0, nested: 0 };
+  const model = new MemoryStore();
+  const t: Track = { appended: [], dumps: [dump(model)], model, acked: 0 };
+  const emu = new Emu(), die = { armed: false };
+  const bounds = quick ? { dirBound: 3, sectorBound: 3, max: 6 } : { dirBound: 4, sectorBound: 4, max: 48 };
+  let failure: string | null = null;
+  emu.after = (ev) => {
+    if (ev.op !== "append" || !ev.bytes) return;
+    const a = E.at(ev.bytes, 0);
+    if (a.kind === "frame" && a.f.type === E.FT.COMMIT) {
+      const b = a.f.body as unknown as { x: string; T: Txn };
+      applyTo(t.model, b.x, b.T);
+      t.appended.push({ c: b.T.state.c, x: b.x }); t.dumps.push(dump(t.model));
+      if (die.armed) { die.armed = false; throw new ProcessDeath("run 1 dies before its fdatasync"); }
+    }
+  };
+  emu.before = () => {
+    if (failure) return;
+    const p = stats.points++, lo = t.acked;
+    const nest = !quick && p % 7 === 3 ? 1 : 0;
+    for (const [i, img] of emu.images(bounds).entries()) {
+      const e = verifyImage(E, img, lo, t, stats, `c${p}i${i}`, nest && i === 0 ? 1 : 0);
+      if (e) { failure = `crash point ${p}, image ${i}${img.torn ? " (torn)" : ""}: ${e}`; return; }
+    }
+  };
+  try { g4workload(E, emu, t, die); } catch (e) { failure ??= `the workload fails: ${(e as Error).message}`; }
+  emu.before = emu.after = undefined;
+  if (!f.ok(!failure, `G4: ${failure}`)) return;
+  f.ok(t.acked > 8 && stats.points > 100, `G4: the workload acknowledged ${t.acked} commits over ${stats.points} crash points`);
+  f.notes.push(`${stats.points} crash points, ${stats.images} images recovered (${stats.nested} of them inside a crashed recovery); false alarms of OP-7 on a torn frame: ${stats.stops} stops, ${stats.quarantines} quarantines`);
+  damageCases(E, f);
+}
+
+/** damage after the fsync (6.5 step 3, OP-7) */
+function damageCases(E: Eng, f: Fails): void {
+  // a store with two commits, both acknowledged; `before` is the reference without the last one
+  const base = () => {
+    const emu = new Emu(), r = rng(5);
+    const a = E.acquire(emu, { pid: 1, nonce: "d1", alive: () => false });
+    const e = new E.Engine(emu, { nonce: "d1", store: "S" });
+    if (!a.ok || e.fence(a.g) !== "ok") throw new Error("damage: no store");
+    const m = new MemoryStore();
+    const before = (() => { const T = mkT(r, "a", 1, commitId("d", 1), a.g, [], true); e.commit("a", 0, a.g, T); applyTo(m, "a", T); return dump(m); })();
+    const T2 = mkT(r, "b", 1, commitId("d", 2), a.g, [], true);
+    if (e.commit("b", 0, a.g, T2) !== "ok") throw new Error("damage: no commit");
+    applyTo(m, "b", T2);
+    const seg = E.segName(1), frames = E.scan(emu.bytes(seg)).frames;
+    return { emu, before, after: dump(m), seg, last: frames[frames.length - 1], first: frames[1] };
+  };
+  const edit = (b: Buffer, at: number, to?: number) => { const c = Buffer.from(b); c[at] = to ?? c[at] ^ 0xff; return c; };
+  const tryRecover = (emu: Emu, nonce: string) => { try { return recover(E, emu, nonce); } catch (e) { return e as Error; } };
+  // (1) the last frame whole, its hash failing: its instance quarantined, the side file kept across restarts and a compaction
+  {
+    const s = base(), b = s.emu.bytes(s.seg);
+    s.emu.damage(s.seg, edit(b, s.last.end - 40));
+    const e1 = tryRecover(s.emu, "q1");
+    if (!f.ok(!(e1 instanceof Error), `damage of the last frame's body: recovery fails (${(e1 as Error).message})`)) return;
+    const q = (e1 as Real.Engine).report.quarantined;
+    f.ok(q.length === 1 && q[0].x === "b" && dump(e1 as Real.Engine) === s.before, `damage of the last acknowledged frame's body quarantines its instance: [${q.map((z) => z.x)}]`);
+    (e1 as Real.Engine).compact();
+    const e2 = tryRecover(s.emu, "q2");
+    f.ok(!(e2 instanceof Error) && e2.report.quarantined.map((z) => z.x).join() === "b" && dump(e2) === s.before, "the quarantine stays after a compaction and another restart (the side file)");
+  }
+  // (2) the last sector of the last frame zeroed, its length kept: quarantined
+  {
+    const s = base(), b = Buffer.from(s.emu.bytes(s.seg));
+    b.fill(0, Math.max(s.last.start + 64, Math.floor((s.last.end - 1) / SECTOR) * SECTOR), s.last.end);
+    s.emu.damage(s.seg, b);
+    const e = tryRecover(s.emu, "z1");
+    f.ok(!(e instanceof Error) && e.report.quarantined.map((z) => z.x).join() === "b", "the last acknowledged frame with a zeroed sector quarantines its instance");
+  }
+  // (3) the last frame cut short: taken as a torn append, dropped with a notice (OP-7 names this loss)
+  {
+    const s = base();
+    s.emu.damage(s.seg, s.emu.bytes(s.seg).subarray(0, s.last.end - 100));
+    const e = tryRecover(s.emu, "t1");
+    f.ok(!(e instanceof Error) && !e.report.quarantined.length && dump(e) === s.before && e.report.notices.some((n) => n.includes("torn")), "the last frame cut short is a torn append, dropped with a notice");
+  }
+  // (4) damage followed by a valid frame: recovery stops (damage inside the log)
+  {
+    const s = base();
+    s.emu.damage(s.seg, edit(s.emu.bytes(s.seg), s.first.end - 40));
+    const e = tryRecover(s.emu, "m1");
+    f.ok(e instanceof E.EngineError && e.kind === "damage", `damage inside the log stops recovery (${e instanceof Error ? e.message : "it recovers"})`);
+  }
+  // (5) the last frame's header damaged: no instance can be named, recovery stops
+  {
+    const s = base();
+    s.emu.damage(s.seg, edit(s.emu.bytes(s.seg), s.last.start + 2));
+    const e = tryRecover(s.emu, "h1");
+    f.ok(e instanceof E.EngineError && e.kind === "unreadable", `a damaged header of the last frame stops recovery (${e instanceof Error ? e.message : "it recovers"})`);
+  }
+  // (6) damage inside a sealed part: recovery stops
+  {
+    const s = base();
+    const e0 = tryRecover(s.emu, "s0");
+    if (!f.ok(!(e0 instanceof Error) && dump(e0) === s.after, "a recovery with no damage gives the store")) return;
+    s.emu.damage(s.seg, edit(s.emu.bytes(s.seg), s.first.end - 40));
+    const e = tryRecover(s.emu, "s1");
+    f.ok(e instanceof E.EngineError && e.kind === "damage", `damage inside a sealed part stops recovery (${e instanceof Error ? e.message : "it recovers"})`);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// gate g8lock: starters racing on a stale LOCK-1
+
+const replacer = (_: string, v: unknown) => (v instanceof Uint8Array ? Buffer.from(v).toString("base64") : v);
+
+/** every interleaving of the starters' file operations with at most `preempt` preemptions (a switch away from a
+ *  starter that has not finished), as a search over states; `preempt` Infinity: every interleaving */
+function exploreLock(E: Eng, starters: number, right: boolean, preempt: number, cap: number): { states: number; bad: string | null } {
+  const init = new Emu();
+  init.create("LOCK-1", Buffer.from(JSON.stringify({ pid: 99, nonce: "old", start: 0 })));
+  init.syncDir();
+  const actor = (i: number) => (fsys: ActorFS) => E.acquire(fsys, { pid: 100 + i, nonce: `s${i}`, alive: (p) => right && p >= 100 });
+  type St = { emu: Emu; hists: Rec[][]; res: (Real.Acquired | string | null)[]; cur: number; pre: number };
+  const seen = new Set<string>();
+  let states = 0, bad: string | null = null, errors: string | null = null;
+  const stack: St[] = [{ emu: init, hists: [...Array(starters)].map(() => []), res: Array(starters).fill(null), cur: -1, pre: 0 }];
+  while (stack.length && !bad) {
+    const s = stack.pop()!;
+    const key = s.emu.fingerprint() + JSON.stringify(s.hists.map((h) => h.map((r) => [r.desc, r.code, r.val])), replacer) + JSON.stringify(s.res) + `|${s.cur}|${s.pre}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (++states > cap) return { states, bad: `more than ${cap} states` };
+    const open = s.res.map((r, i) => (r === null ? i : -1)).filter((i) => i >= 0);
+    if (!open.length) {
+      const owners = s.res.filter((r): r is { ok: true; g: number } => typeof r === "object" && r !== null && r.ok).map((r) => r.g);
+      if (new Set(owners).size !== owners.length) bad = `two starters hold one generation: ${owners.join(", ")} (G0)`;
+      else if (right && owners.length > 1) bad = `${owners.length} owners with right judgments of death (the Claim of section 7)`;
+      const err = s.res.find((r) => typeof r === "string");
+      if (err) errors ??= err as string;
+      continue;
+    }
+    for (const i of open) {
+      const pre = s.pre + (s.cur >= 0 && s.cur !== i && s.res[s.cur] === null ? 1 : 0);
+      if (pre > preempt) continue;
+      const emu = s.emu.clone(), hists = s.hists.map((h) => [...h]), res = [...s.res];
+      const o = step(emu, `s${i}`, actor(i), hists[i], 1, []);
+      if (o.status === "done") res[i] = o.value;
+      else if (o.status === "error") res[i] = `starter ${i} throws: ${(o.error as Error).message}`;
+      stack.push({ emu, hists, res, cur: i, pre });
+    }
+  }
+  return { states, bad: bad ?? errors };
+}
+
+function gateG8lock(E: Eng, f: Fails): void {
+  const P3 = quick ? 1 : 3;
+  const runs: [number, boolean, number][] = [[2, true, Infinity], [2, false, Infinity], [3, true, P3], [3, false, P3]];
+  const counts: string[] = [];
+  for (const [n, right, pre] of runs) {
+    const { states, bad } = exploreLock(E, n, right, pre, 3_000_000);
+    if (!f.ok(!bad, `G8, ${n} starters, judgments of death ${right ? "right" : "all wrong"}: ${bad}`)) return;
+    counts.push(`${n} starters, ${right ? "right" : "wrong"} judgments, ${pre === Infinity ? "every interleaving" : `at most ${pre} preemptions`}: ${states} states`);
+  }
+  f.notes.push(counts.join("; "));
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// gate g8fence: a writer paused at every file operation while a new run fences and seals
+
+interface StepRes { kind: string; x?: string; ans?: string; F?: number; T?: Txn; expect?: number; view?: string; ops: [number, number] }
+
+function writer(E: Eng, setupOnly: boolean) {
+  return (fsys: ActorFS): StepRes[] => {
+    const out: StepRes[] = [];
+    const run = (kind: string, fn: () => Omit<StepRes, "kind" | "ops">) => { const k0 = fsys.k; const v = fn(); out.push({ kind, ...v, ops: [k0, fsys.k] }); };
+    const a = E.acquire(fsys, { pid: 1, nonce: "w", alive: () => true });
+    if (!a.ok) throw new Error("the writer's lock refused");
+    const e = new E.Engine(fsys, { nonce: "w", store: "S" });
+    if (e.fence(a.g) !== "ok") throw new Error("the writer is fenced at its start");
+    const r = rng(77);
+    let n = 0;
+    const commit = (x: string) => run("commit", () => {
+      const v = e.version(x), T = mkT(r, x, v + 1, commitId("w", ++n), 1, [], n % 3 === 0);
+      return { x, T, expect: v, ans: e.commit(x, v, 1, T) };
+    });
+    const read = (x: string) => run("read", () => ({ x, F: e.read(x).F }));
+    commit("a"); commit("b");
+    run("setup", () => ({}));
+    if (setupOnly) return out;
+    commit("a"); read("a"); commit("b"); run("compact", () => ({ ans: e.compact() })); commit("a"); read("b"); commit("b"); read("a");
+    return out;
+  };
+}
+
+function newRun(E: Eng) {
+  return (fsys: ActorFS): StepRes[] => {
+    const out: StepRes[] = [];
+    const run = (kind: string, fn: () => Omit<StepRes, "kind" | "ops">) => { const k0 = fsys.k; const v = fn(); out.push({ kind, ...v, ops: [k0, fsys.k] }); };
+    const a = E.acquire(fsys, { pid: 2, nonce: "n", alive: () => false }); // the paused writer looks dead
+    if (!a.ok) throw new Error(`the new run's lock refused (${a.why})`);
+    const e = new E.Engine(fsys, { nonce: "n" });
+    run("fence", () => ({ ans: e.fence(a.g) }));
+    if (out[0].ans !== "ok") return out;
+    run("view", () => ({ view: dump(e) }));
+    const r = rng(88);
+    let n = 0;
+    const commit = (x: string) => run("commit", () => {
+      const D = e.read(x), v = D.state?.v ?? 0, T = mkT(r, x, v + 1, commitId("n", ++n), a.g, [...D.records.keys()].filter((k) => k.startsWith("O:")));
+      return { x, T, expect: v, ans: e.commit(x, v, a.g, T) };
+    });
+    commit("c"); commit("a");
+    run("compact", () => ({ ans: e.compact() }));
+    commit("c");
+    return out;
+  };
+}
+
+/** the read that fixed the seal of the writer's last segment (the fence's linearization, durable-op6.md E3): the new
+ *  run's last read of the segment below the one it created, before its first append; -1 before its fence */
+function sealRead(E: Eng, hn: Rec[]): number {
+  const firstAppend = hn.findIndex((r) => r.desc.startsWith("append"));
+  if (firstAppend < 0) return -1;
+  const made = hn.slice(0, firstAppend).filter((r) => /^link tmp-\S+ log-\d+\.viz$/.test(r.desc) && !r.code).pop();
+  const m = made ? Number(/log-(\d+)\.viz$/.exec(made.desc)![1]) : 0;
+  return hn.slice(0, firstAppend).filter((r) => r.desc === `read ${E.segName(m - 1)}` && !r.code).pop()?.at ?? -1;
+}
+
+/** a recovery on a copy of the directory, once the new run has fenced: it must give the reference model of the
+ *  COMMIT frames appended in the global order, the writer's before the seal's read and every one of the new run's */
+function midRecovery(E: Eng, emu: Emu, hn: Rec[], log: Entry[]): string | null {
+  const Lz = sealRead(E, hn);
+  if (Lz < 0) return null;
+  const model = new MemoryStore();
+  log.forEach((en, at) => {
+    if (!en.bytes || (en.actor === "W" && at > Lz)) return;
+    const a = E.at(en.bytes, 0);
+    if (a.kind === "frame" && a.f.type === E.FT.COMMIT) { const b = a.f.body as unknown as { x: string; T: Txn }; applyTo(model, b.x, b.T); }
+  });
+  try {
+    const R = recover(E, emu.clone(), "r0");
+    return dump(R) === dump(model) ? null : "the store is not the frames within the seals";
+  } catch (e) { return `it fails: ${(e as Error).message}`; }
+}
+
+function gateG8fence(E: Eng, f: Fails): void {
+  // the writer's setup, alone
+  const base = new Emu(), baseLog: Entry[] = [], baseHist: Rec[] = [];
+  const s0 = step(base, "W", writer(E, true), baseHist, Infinity, baseLog);
+  if (!f.ok(s0.status === "done", `G8: the writer's setup fails (${s0.status === "error" ? (s0.error as Error).message : s0.status})`)) return;
+  const K = baseHist.length;
+  // the lengths of the two runs alone
+  const lenOf = (actor: (fsys: ActorFS) => StepRes[], emu: Emu, hist: Rec[]) => { const h = [...hist]; step(emu, "x", actor, h, Infinity, []); return h.length; };
+  const wLen = lenOf(writer(E, false), base.clone(), baseHist) - K;
+  const nLen = (() => { const emu = base.clone(); const h: Rec[] = []; step(emu, "N", newRun(E), h, Infinity, []); return h.length; })();
+  const stride = quick ? 5 : 1;
+  let schedules = 0, fencedW = 0, voidW = 0;
+  for (let i = 0; i <= wLen; i += i + stride > wLen && i < wLen ? wLen - i : stride) {
+    for (let j = 0; j <= nLen; j += j + stride > nLen && j < nLen ? nLen - j : stride) {
+      schedules++;
+      const emu = base.clone(), log = [...baseLog], hw = [...baseHist], hn: Rec[] = [];
+      const w1 = step(emu, "W", writer(E, false), hw, i, log);
+      const n1 = step(emu, "N", newRun(E), hn, j, log);
+      const w2 = step(emu, "W", writer(E, false), hw, Infinity, log);
+      const where = `W paused after ${i} of its operations, N after ${j}`;
+      // with the writer done and the new run paused after its fence: a recovery reads the frames within the seals
+      const mid = midRecovery(E, emu, hn, log);
+      if (!f.ok(!mid, `G8, ${where}, a recovery with the new run paused: ${mid}`)) return;
+      const n2 = step(emu, "N", newRun(E), hn, Infinity, log);
+      for (const [o, who] of [[w1, "W"], [n1, "N"], [w2, "W"], [n2, "N"]] as const) if (o.status === "error") { f.ok(false, `G8, ${where}: ${who} throws: ${(o.error as Error).stack}`); return; }
+      if (w2.status !== "done" || n2.status !== "done") { f.ok(false, `G8, ${where}: a run did not finish`); return; }
+      const W = w2.value, N = n2.value;
+      const ops = (h: Rec[], s: StepRes) => h.slice(s.ops[0], s.ops[1]);
+      // the read that fixed the seal of the writer's last segment
+      const fenceStep = N.find((s) => s.kind === "fence")!;
+      if (!f.ok(fenceStep.ans === "ok", `G8, ${where}: the new run's fence answers ${fenceStep.ans}`)) return;
+      const Lz = sealRead(E, hn);
+      if (!f.ok(Lz >= 0, `G8, ${where}: no read fixed the seal`)) return;
+      // the writer's commits: applied exactly when appended before Lz (E3, SA2g); ok only then (E2 (a))
+      const model = new MemoryStore();
+      let fencedSeen = false;
+      for (const s of W) {
+        if (s.kind === "commit") {
+          const ap = ops(hw, s).find((r) => r.desc.startsWith("append"));
+          const inside = !!ap && ap.at < Lz;
+          if (inside) applyTo(model, s.x!, s.T!);
+          else if (ap) voidW++;
+          if (!f.ok(s.ans !== "ok" || inside, `G8, ${where}: the writer's commit ${s.T!.state.c} answers ok, appended ${ap ? `at ${ap.at}, after the seal's read at ${Lz}` : "never"} (E2 (a))`)) return;
+          if (!f.ok(!fencedSeen || s.ans === "fenced", `G8, ${where}: the writer's commit after a fenced answer answers ${s.ans}`)) return;
+          if (s.ans === "fenced") { fencedSeen = true; fencedW++; }
+          if (!f.ok(s.ans !== "conflict", `G8, ${where}: the writer's commit answers conflict`)) return;
+        } else if (s.kind === "read") {
+          const st = ops(hw, s).find((r) => r.desc.startsWith("exists"));
+          if (!f.ok(s.F === 1 ? !!st && st.at < Lz : true, `G8, ${where}: the writer's check passes (F = 1) after the seal's read (K6)`)) return;
+          if (!f.ok(!st || st.at < Lz || s.F! > 1, `G8, ${where}: the writer's check after the fence reads F = ${s.F} (K6)`)) return;
+          if (s.F! > 1) fencedSeen = true;
+        } else if (s.kind === "compact" && s.ans === "fenced") fencedSeen = true;
+      }
+      const view = N.find((s) => s.kind === "view")!.view;
+      if (!f.ok(view === dump(model), `G8, ${where}: the new run reads a store that is not the writer's frames within the seal`)) return;
+      for (const s of N) if (s.kind === "commit") {
+        if (!f.ok(s.ans === "ok", `G8, ${where}: the new run's commit answers ${s.ans}`)) return;
+        applyTo(model, s.x!, s.T!);
+      }
+      // a later recovery gives the same store
+      let R: Real.Engine;
+      try { R = recover(E, emu, "r3"); } catch (e) { f.ok(false, `G8, ${where}: the later recovery fails: ${(e as Error).message}`); return; }
+      if (!f.ok(dump(R) === dump(model) && !R.report.quarantined.length, `G8, ${where}: the later recovery gives a store that is not the reference model's`)) return;
+    }
+  }
+  f.ok(fencedW > 0 && voidW > 0, `G8: the schedules reached fenced commits (${fencedW}) and void frames (${voidW})`);
+  f.notes.push(`${schedules} schedules (the writer paused at each of ${wLen} operations${stride > 1 ? ` by ${stride}` : ""}, the new run at each of ${nLen}); ${fencedW} commits answered fenced, ${voidW} frames beyond a seal`);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// gates g5real and g8real: real processes
+
+const thisFile = fileURLToPath(import.meta.url);
+const XS = ["a", "b", "c"];
+/** the deterministic i-th commit of the real-process workload, on the store as it stands */
+function nthTxn(i: number, D: Snapshot): Txn {
+  const x = XS[i % XS.length], v = (D.state?.v ?? 0) + 1;
+  return mkT(rng(31 + i), x, v, commitId(`k${i}`, i), 0, [...D.records.keys()].filter((k) => k.startsWith("O:")), i % 4 === 0);
+}
+/** the reference model's store after the first k commits of that workload */
+function refAfter(k: number): string {
+  const m = new MemoryStore();
+  for (let i = 0; i < k; i++) { const x = XS[i % XS.length]; applyTo(m, x, nthTxn(i, m.read(x))); }
+  return dump(m);
+}
+const aliveReal = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch (e) { return (e as { code?: string }).code === "EPERM"; } };
+
+/** a child process: `writer DIR` commits the workload until it is killed or fenced; `locker DIR N` takes the lock */
+async function child(role: string, dir: string): Promise<void> {
+  const E = await load();
+  const fsys = new E.RealFS(dir);
+  const say = (s: string) => fs.writeSync(1, `${s}\n`);
+  if (role === "locker") {
+    say(JSON.stringify(E.acquire(fsys, { pid: process.pid, nonce: `p${process.pid}`, alive: aliveReal })));
+    await new Promise<void>((res) => { process.stdin.on("end", () => res()); process.stdin.resume(); });
+    return;
+  }
+  const a = E.acquire(fsys, { pid: process.pid, nonce: `p${process.pid}`, alive: aliveReal });
+  if (!a.ok) { say(`refused ${a.why}`); return; }
+  const e = new E.Engine(fsys, { nonce: `p${process.pid}`, store: "S" });
+  if (e.fence(a.g) !== "ok") { say("fenced"); return; }
+  say("ready");
+  for (;;) {
+    const i = XS.reduce((s, x) => s + e.version(x), 0), x = XS[i % XS.length];
+    const ans = e.commit(x, e.version(x), a.g, nthTxn(i, e.read(x)));
+    if (ans === "ok") say(`ack ${i}`);
+    else { say(ans); break; }
+  }
+  await new Promise<void>((res) => { process.stdin.on("end", () => res()); process.stdin.resume(); });
+}
+
+interface Kid { p: ChildProcess; lines: string[]; exited: Promise<void> }
+function spawnKid(args: string[]): Kid {
+  const p = spawn(process.execPath, [...process.execArgv, thisFile, "--child", ...args], { stdio: ["pipe", "pipe", "inherit"] });
+  const kid: Kid = { p, lines: [], exited: new Promise((res) => p.on("exit", () => res())) };
+  let buf = "";
+  p.stdout!.on("data", (d: Buffer) => { buf += d.toString(); const parts = buf.split("\n"); buf = parts.pop()!; kid.lines.push(...parts); });
+  return kid;
+}
+const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms));
+async function until(cond: () => boolean, ms: number): Promise<boolean> { const t = Date.now(); while (!cond()) { if (Date.now() - t > ms) return false; await sleep(5); } return true; }
+const lastAck = (k: Kid) => k.lines.filter((l) => l.startsWith("ack ")).map((l) => Number(l.slice(4))).reduce((a, b) => Math.max(a, b), -1);
+
+async function gateG5real(E: Eng, f: Fails): Promise<void> {
+  const dir = tmpDir("g5"), rounds = quick ? 3 : 8, r = rng(55);
+  let total = 0;
+  for (let round = 0; round < rounds; round++) {
+    const kid = spawnKid(["writer", dir]);
+    if (!f.ok(await until(() => kid.lines.includes("ready"), 30_000), `G5 round ${round}: the child did not start (${kid.lines.join("; ")})`)) { kid.p.kill("SIGKILL"); return; }
+    await until(() => lastAck(kid) >= 0, 10_000);
+    await sleep(20 + Math.floor(r() * 300));
+    kid.p.kill("SIGKILL");
+    await kid.exited;
+    const acked = lastAck(kid) + 1;
+    const fsys = new E.RealFS(dir), a = E.acquire(fsys, { pid: process.pid, nonce: `g5r${round}`, alive: aliveReal });
+    if (!f.ok(a.ok, `G5 round ${round}: the lock refused after the kill (${a.ok ? "" : a.why})`)) return;
+    const e = new E.Engine(fsys, { nonce: `g5r${round}` });
+    let ans: string;
+    try { ans = e.fence((a as { g: number }).g); } catch (err) { f.ok(false, `G5 round ${round}: recovery fails: ${(err as Error).message}`); return; }
+    const k = XS.reduce((s, x) => s + e.version(x), 0);
+    if (!f.ok(ans === "ok" && k >= acked && k <= acked + 1 && dump(e) === refAfter(k), `G5 round ${round}: recovery gives ${k} commits, ${acked} acknowledged, ${dump(e) === refAfter(k) ? "the reference store" : "not the reference store"}`)) return;
+    total = k;
+    e.close(); E.release(fsys, (a as { g: number }).g);
+  }
+  f.notes.push(`${rounds} kills of a writing child; ${total} commits recovered in all`);
+}
+
+async function gateG8real(E: Eng, f: Fails): Promise<void> {
+  // the lock: children racing on a stale LOCK-1
+  const dead = spawn(process.execPath, ["-e", ""]);
+  await new Promise((res) => dead.on("exit", res));
+  const rounds = quick ? 2 : 5, n = 4;
+  for (let round = 0; round < rounds; round++) {
+    const dir = tmpDir("g8lock");
+    fs.writeFileSync(path.join(dir, "LOCK-1"), JSON.stringify({ pid: dead.pid, nonce: "old", start: 0 }));
+    const kids = [...Array(n)].map(() => spawnKid(["locker", dir]));
+    const all = await until(() => kids.every((k) => k.lines.length > 0), 60_000);
+    const res = kids.map((k) => (k.lines[0] ? JSON.parse(k.lines[0]) as Real.Acquired : null));
+    for (const k of kids) k.p.stdin!.end();
+    await Promise.all(kids.map((k) => k.exited));
+    if (!f.ok(all, "G8 real: a locker did not answer")) return;
+    const owners = res.filter((x) => x?.ok).map((x) => (x as { g: number }).g);
+    if (!f.ok(new Set(owners).size === owners.length && owners.length <= 1, `G8 real round ${round}: owners of generations [${owners}] (G0, the Claim)`)) return;
+  }
+  // fencing: a child writes; this process takes over (it judges the child dead) and fences it
+  const dir = tmpDir("g8fence");
+  const kid = spawnKid(["writer", dir]);
+  if (!f.ok(await until(() => lastAck(kid) >= 20, 30_000), `G8 real: the writer did not commit (${kid.lines.slice(0, 3).join("; ")})`)) { kid.p.kill("SIGKILL"); return; }
+  const fsys = new E.RealFS(dir), a = E.acquire(fsys, { pid: process.pid, nonce: "g8n", alive: () => false });
+  const e = new E.Engine(fsys, { nonce: "g8n" });
+  const ans = a.ok ? e.fence(a.g) : "refused";
+  const seen = XS.reduce((s, x) => s + e.version(x), 0);
+  const stopped = await until(() => kid.lines.includes("fenced"), 10_000);
+  kid.p.stdin!.end();
+  if (!stopped) kid.p.kill("SIGKILL");
+  await kid.exited;
+  f.ok(ans === "ok" && stopped, `G8 real: the takeover's fence answers ${ans}; the writer ${stopped ? "was" : "was not"} answered fenced`);
+  f.ok(lastAck(kid) + 1 <= seen && dump(e) === refAfter(seen), `G8 real: the writer acknowledged ${lastAck(kid) + 1} commits, the fencing run reads ${seen}`);
+  f.notes.push(`${rounds} races of ${n} lockers; a takeover fenced a writer after ${lastAck(kid) + 1} acknowledged commits`);
+  e.close();
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+
+type Gate = (E: Eng, f: Fails) => void | Promise<void>;
+const GATES: [string, Gate][] = [["g3", gateG3], ["g8lock", gateG8lock], ["g8fence", gateG8fence], ["g4", gateG4]];
+const REAL: [string, Gate][] = [["g5real", gateG5real], ["g8real", gateG8real]];
+
+async function main(): Promise<number> {
+  const only = argOf("gate"), onlyMutant = argOf("mutant");
+  const noMutants = process.argv.includes("--no-mutants"), real = process.argv.includes("--real");
+  const every = [...GATES, ...REAL];
+  // a selection that runs nothing is an error, never an empty pass
+  if (only && !every.some(([n]) => n === only)) throw new Error(`unknown gate ${only}; the gates: ${every.map(([n]) => n).join(", ")}`);
+  if (onlyMutant && !MUTATIONS.some((m) => m.name === onlyMutant)) throw new Error(`unknown mutation ${onlyMutant}; the mutations: ${MUTATIONS.map((m) => m.name).join(", ")}`);
+  if (onlyMutant && noMutants) throw new Error("--mutant and --no-mutants exclude each other");
+  if (onlyMutant && only && REAL.some(([n]) => n === only)) throw new Error("the mutations run against the gates on the emulated file system, not the real-process ones");
+  const gates = GATES.filter(([n]) => !only || n === only);
+  const reals = REAL.filter(([n]) => (only ? n === only : real));
+  let failed = 0;
+  const t0 = performance.now();
+  const attemptGate = async (E: Eng, g: Gate) => { const f = new Fails(); try { await g(E, f); } catch (e) { f.list.push(`throws: ${(e as Error).stack ?? e}`); } return f; };
+  if (!onlyMutant) {
+    console.log("the engine's code:");
+    for (const [n, g] of [...gates, ...reals]) {
+      const t = performance.now(), f = await attemptGate(await load(), g), ms = performance.now() - t;
+      console.log(`  ${f.list.length ? "FAIL" : "ok  "} ${n} (${(ms / 1000).toFixed(1)} s)${f.list.map((x) => `\n         ${x}`).join("")}${f.list.length ? "" : f.notes.map((x) => `\n         ${x}`).join("")}`);
+      if (f.list.length) failed++;
+    }
+  }
+  if (!noMutants && gates.length) {
+    console.log("the mutations (those of G6 that M5 carries, and some beyond them); each must fail a gate:");
+    for (const mu of MUTATIONS.filter((m) => !onlyMutant || m.name === onlyMutant)) {
+      // with --quick, a mutation stops at the first gate that fails
+      const Mu = await load(mu), res: { n: string; fails: string[] }[] = [];
+      for (const [n, g] of gates) { const f = await attemptGate(Mu, g); if (f.list.length) { res.push({ n, fails: f.list }); if (quick) break; } }
+      console.log(`  ${res.length ? "ok  " : only ? "--  " : "FAIL"} ${mu.name}: ${mu.what}: ${res.length ? `fails ${res.map((r) => r.n).join(", ")}` : only ? `survives gate ${only}` : "passes every gate"}`);
+      if (res.length) console.log(`         ${res[0].n}: ${res[0].fails[0].split("\n")[0]}`);
+      else if (!only) failed++;
+    }
+  }
+  console.log(failed ? `durable-engine: ${failed} FAILED` : `durable-engine: ${only ? `gate ${only} passes` : "every gate passes, every mutation fails one"} (${((performance.now() - t0) / 1000).toFixed(1)} s)`);
+  return failed ? 1 : 0;
+}
+
+if (process.argv[2] === "--child") {
+  await child(process.argv[3], process.argv[4]);
+  process.exit(0);
+}
+let code = 1;
+try { code = await main(); } finally { if (tmpRoot) fs.rmSync(tmpRoot, { recursive: true, force: true }); }
+process.exit(code);

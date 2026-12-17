@@ -448,13 +448,13 @@ moment fails and starts again: a delay).
   effect at one instant between call and return, and a read returns every byte of every write that returned before it
   began. Named, as section 6.8 names the platform facts; network file systems stay unsupported.
 - **FS2.** `fstat` of an open file reports a link count of 0 once its last name is removed. True on POSIX file
-  systems; on Windows, libuv reports `NumberOfLinks`, and whether a file deleted while open reads 0 there must be
-  confirmed in M5 (with the other items of 6.8).
+  systems; on Windows, libuv reports `NumberOfLinks`, and a file deleted while open reads 0 there (observed in M5,
+  durable-proof.md 6.7: its name stays listed until it is closed, and the engine takes such a name as existing).
 - **FS3.** `fsync` of a file makes its content durable, and `fsync` of its directory makes its directory entry
   durable, against a crash of the process or of the system and a power loss. The assumption SA3 already rests on for
   commits (durable-proof.md 6.4, the ledger's SA3 row); here it makes the fence durable (4.2). On Windows a directory
-  cannot be `fsync`ed from Node.js, so the new segment's entry rests there on the assumption of 6.8, to be confirmed
-  in M5 like FS2.
+  cannot be `fsync`ed from Node.js (observed in M5), so the new segment's entry rests there on the assumption of
+  6.8.
 
 The rules of 4.1 to 4.5 are part of EO (6.7): argued here, gated in 0.2 by G4 and G8 extended with a paused writer at
 every file operation (section 9), and proved in 0.4 with N4.
