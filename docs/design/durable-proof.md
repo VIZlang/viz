@@ -14,7 +14,9 @@ on ports whose network faults the runtime cannot see (C4f). OP-5 is closed by th
 (docs/design/durable-p5.md), which the owner approved (2026-12-16). OP-6 is closed by fencing by generation
 (docs/design/durable-op6.md, a draft for review), as the owner decided (2026-12-16, roadmap-1.0.md decision Q2), with
 the window of an HTTP response to a client outside VIZ named. With OP-0 closed as well (above), no open point of
-OP-0 or OP-6 holds item 1: it waits for the review of this document and of durable-op6.md. OP-7 is open too.**
+OP-0 or OP-6 holds item 1: it waits for the review of this document and of durable-op6.md. OP-7 is open too.
+Milestone M3 is built (section 9): the store interface, its reference model, CHECK, the deletion rule with D1 and D2,
+fencing at the interface and the fault-injecting store; the runtime does not use them yet (M4).**
 Nothing of item 1 is built before this document is reviewed, and a proof that does not close stops its item (the
 design's "How 0.2 is built", point 4). Section 10 lists what does not close.
 
@@ -142,7 +144,8 @@ are this document's.
   outcome, events and the ids it sent), so that an acknowledgement can be given again, which is why a commit record
   with an input is kept through a response horizon (3.4); the step's trace entry, one per delivery of a unit (for
   PO4, section 8); `hprev`, the SHA-256 of the state record it replaced; `hstate`, the SHA-256 of the state record it
-  wrote.
+  wrote, taken with the hash of this commit record in its own `live` entry (2.2) left empty: that entry holds the
+  commit record's hash, which holds `hstate`, so neither hash can cover the other.
 - **The outbox entries** `O(x, v, c, j)`, `j = 1..n`: the messages the commit sent, in order: the `Outbound` of
   `index.ts` (entity, port, message, values, id, key) and the queue it belongs to (port and conversation).
 
@@ -156,7 +159,7 @@ commit of the runtime deletes one.
 `man` of a state record of version `v` written by commit `c`:
 - `v` and `c`;
 - `hprev`: the SHA-256 of the state record it replaced (as the design asks; section 5.6 says what it is used for);
-- `input`: the id of its input, or none;
+- `input`: the ids of its input (one, or a unit's messages for a unit receipt, 3.7), or none;
 - `n` and `hout`: the number of its outbox entries and the SHA-256 of their sequence;
 - `live`: the set of keys, each with the SHA-256 of its record, of every commit record and outbox entry the instance
   must hold after this commit, each outbox entry with its status, `unsettled` or `settled`, and each commit record
@@ -1294,7 +1297,7 @@ amplification. Reported, not promised (the design's step 9).
 |---|---|---|
 | M1 | This document reviewed; decisions Q1 to Q20 taken; OP-1 settled | — |
 | M2 | L0 proved (written, with G7: durable-l0.md); F1 fixed (a replay keeps the replies' ids); the fixes of L0-F1 to L0-F7, which remove C1 to C5 (C4f named); C4r and L0-G closed by the deferral c2 and lemma F (durable-l0.md 5.2, 6.4a) | the lemma document and its check (written); a small change in `apply`; the fixes of L0-F1 to L0-F7 in the runtime and the HTTP adapter, and c2 (done) |
-| M3 | The store interface, the reference model, CHECK, the fault-injecting store; D1 in the deletion rule; `test:durable-p5` (the bounded check of P5); fencing at the interface (`fence`, the generation in `commit`, K6, D2's holds) and `test:durable-op6`; G2 | about 600 lines and tests |
+| M3 | The store interface, the reference model, CHECK, the fault-injecting store; D1 in the deletion rule; `test:durable-p5` (the bounded check of P5); fencing at the interface (`fence`, the generation in `commit`, K6, D2's holds) and `test:durable-op6`; G2. **Built:** `packages/vizlang/src/runtime/store/`; G2 on a small runtime written in the test (its converse across 8.1's runs comes with M4's runtime), and the mutations of G6 that M3's code carries (D1 removed, the version check, R1, R2's K6, R4's holds, the deletion rule without the `acknowledged` mark or the response horizon), in `packages/vizlang/test/durable-store.ts` (`npm run test:durable-store --workspace vizlang`; `npm test` runs it reduced), which also checks the code against the models of `test:durable-p5` and `test:durable-op6` | about 600 lines and tests (done) |
 | M4 | The durable runtime on the reference store: payload, STEP, PUBLISH, RESTART, observation commits, the response index and the `acknowledged` marks, the unit receipt, the monitors of 4.7 and Q10, PO11 restated (F3), the HTTP adapter's durable mode (F4, Q8), its fencing headers and the receivers' rule (durable-op6.md R3); G1, G6 | the largest part: about 1,200 lines and tests |
 | M5 | The engine: framing, commit path, recovery, compaction, lock, with the fencing layout of durable-op6.md section 4; the written argument of EO completed; G3, G4, G5, G8 | about 900 lines and tests |
 | M6 | Item 2's proof document (PO3, PO4, the log export), then its code; measurement | separate |

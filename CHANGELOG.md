@@ -10,6 +10,19 @@ breaking changes.
 
 ### Added
 
+- **The store of the durable runtime (item 1 of 0.2, milestone M3), and its gates `test:durable-store`.**
+  `packages/vizlang/src/runtime/store/` implements docs/design/durable-proof.md section 2 with the fencing of
+  docs/design/durable-op6.md: the records and keys of an instance, the manifest, the store interface (`fence`,
+  `read`, `commit` with the generation, `list`, `outbox`), the in-memory reference model, the transaction of a commit
+  with the deletion rule (D1, and the holds of D2), CHECK (K0 to K6, a fenced check apart from a breach, and what a
+  breach names), and the fault-injecting store of section 8.2. `packages/vizlang/test/durable-store.ts`
+  (`npm run test:durable-store --workspace vizlang`, about two and a half minutes; `npm test` runs it reduced) holds
+  G2 on a small runtime written in the test (each fault of 8.2 on each commit of a workload, one at a time, with and
+  without a crash, and the converse on the honest store; several faults through the run of durable-p5.md section 3.1
+  and the models), the run of durable-op6.md section 1, a paused executor resumed at every point after a takeover, a
+  check of the code against the bounded models of `test:durable-p5` and `test:durable-op6` (which now export their
+  definitions), and the mutations of G6 that M3's code carries, each failing a gate. The runtime does not use the
+  store yet (M4), and no verdict changes.
 - **The refusal policy: what a component does with a message it does not take (its decisions taken).**
   docs/design/refusal-policy.md inventories every way a received message is refused or not taken today, in the model
   and in the runtime (the protocol gate, an instant, date or timeline value outside its window, an opening beyond
