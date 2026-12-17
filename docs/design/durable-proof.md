@@ -449,10 +449,10 @@ The runtime runs with real peers and a real network. The theorems hold for every
 
 ### 4.3 The statements
 
-**Theorem 1 (PO1, absorbed copies).** Let `P` be a program and `g = viz gen(P)`. Take any execution `E` of the durable
-runtime on `g` over a store that satisfies SA1 to SA4, with crashes at any of the points of 3.8, any number of times,
-in an environment that satisfies EA1 to EA4 and L0's environment, under L0's conditions (4.5), where every `provides`
-port that receives a copy has `dedup`. Then, up to
+**Theorem 1 (PO1, absorbed copies).** Let `P` be a program and `g = viz gen(P)`. Take any finite execution `E` of the
+durable runtime on `g` over a store that satisfies SA1 to SA4, with crashes at any of the points of 3.8, any number of
+times, in an environment that satisfies EA1 to EA4 and L0's environment, under L0's conditions (4.5), where every
+`provides` port that receives a copy has `dedup`. Then, up to
 the first breach of a monitored assumption on an instance, the observation of `E` on that instance is the observation
 of a run of `M(P)` in which no fault action stands for a crash: the run's fault actions are exactly the network's,
 its losses and its out-of-order deliveries where the contract allows them. In particular, if `viz check` proved a
@@ -480,21 +480,35 @@ peers), define the model state `α(K)`:
   component is left out, as `tidy` leaves it out; with the other differences of durable-l0.md 4.1 (the `dedup`
   records the model keeps, the memo along `ρ`, a timer at a date written the model's way), up to its renamings
   (lemma R);
-- **its environment part**: the queues to the component are empty (late send, below); the peers' protocol states, the
+- **its environment part**: the queues to the component are empty (late send, below) but for lemma F's early sends
+  (below); the peers' protocol states, the
   clients' last messages and the budgets are those the run `ρ` of 4.6 left (the declared budgets minus the network's
   faults and, for Theorem 1', minus the copies counted in 4.7).
 
-**Late send, lazy receipt** (durable-l0.md, section 3). The run `ρ` is built along the execution by two rules, each a
-choice among the runs of the model (no rule must be taken, 4.1), neither adding a behavior:
+**Late send, lazy receipt** (durable-l0.md, section 3). The run `ρ` is placed along the execution by two rules, each a
+choice among the runs of the model (no rule must be taken, 4.1), neither adding a behavior. It is not built step by
+step: for a finite execution `E`, it is the run that L0 (durable-l0.md 5.3, lemma F) chooses with hindsight for the
+whole of `E` (on a port whose network the runtime sees whole, the lineage of a final followed configuration), and the
+cases of 4.6 show that its part up to each transition matches `E` there. The run for a prefix of `E` is in general
+not a prefix of it (CX2 of durable-l0.md 5.2), which is why Theorem 1 is stated for finite executions; that is what a
+verdict of safety needs, a violation being a step of a finite prefix.
 - **late send**: a message a peer sends enters `ρ` when a committed step takes it, as its `env_send` right before the
-  step's `deliver`; until then it is the network's and not in `α`. A message no committed step takes never enters `ρ`;
+  step's `deliver`; until then it is the network's and not in `α`. A message no committed step takes never enters `ρ`.
+  One exception (lemma F's *early send*): a message that the explanation `ρ` follows has the peer send before taking a
+  message whose settlement came before the message arrived enters `ρ` right before that take, and waits in the queue
+  to the component until its `deliver`; it holds no value of an opaque or ordered type but its key, the port has no
+  `dedup`, and at most `queue` of them wait at once, so the rules that read the queues to the component read the same
+  in `α` with them as without (durable-l0.md, lemma F (2));
 - **lazy receipt**: a message the component sent leaves `ρ`'s queue by `env_receive` (or `lose`) at its settlement
   commit at the latest, and earlier in two cases: (a) when the runtime takes a message that the peer could send only
   after taking it, `ρ` takes `env_receive` of as few of the first messages of that queue as make the peer's send
   enabled, right before the `env_send`; (b) when a message is settled while earlier messages of its queue, which the
   peer took or the network lost before it, are not (on a queue that keeps its order, by EA2, every earlier unsettled
-  one), `ρ` takes their `env_receive` or `lose`, in the queue's order, right before the settled message's own. `G` is
-  the set of the messages so received or lost and not yet settled.
+  one), `ρ` takes their `env_receive` or `lose`, in the queue's order, right before the settled message's own; and,
+  on a port the runtime sees whole, wherever the lineage `ρ` follows takes it before the runtime can infer it (at the
+  latest right before the lineage's next send; lemma F). `G` is the set of the messages so received or lost and not
+  yet settled or taken off; the runtime's queues hold them besides `α`'s, which only makes it count more toward
+  `queue` (durable-l0.md, lemma P').
 
 The first draft's `α` (the queues to the component holding the messages peers have sent and no committed step has
 taken; the queues from the component holding the originals the peer has not taken) does not give L0: a peer's send
@@ -528,13 +542,17 @@ crash. That is the whole reason a crash is a delay.
   left is **C4f**, C4's residue: on a port with a `loss` or `dup` budget, or a queue to the component that may be
   reordered, the runtime infers only the receipts every explanation of what it saw implies, counting the network's
   unseen faults without their budget, and C4f asks that an explanation that implies fewer receipts than the peer's
-  real run be within the port's budgets (durable-l0.md, 5.2). The statement: there is a run `ρ` of `M(P)` such that, up to the first breach of a
-  monitored assumption and the first violation reported, after every transition of the runtime, `α` is the component
-  part of `ρ`'s last state (up to the renamings of lemma R); every committed step is, in `ρ`, an `advance` and the
-  counters' moves, then a `deliver` (after its late send and the lazy receipts it needs), `timer` or `timeout` with
-  the same outcome, events and calls; every step refused with a violation that the step function gave is that
-  violation of the model from `α`; and every other transition is no action of `ρ` or one of `advance`, `move`,
-  `env_receive`, `lose`. The first draft's projection lemma is replaced by durable-l0.md's **lemma P** (projection:
+  real run be within the port's budgets (durable-l0.md, 5.2); on those ports it also covers the races that lemma F
+  handles on the others. The statement: for every finite execution of the runtime there is a run `ρ` of `M(P)`,
+  chosen with hindsight for that whole execution, such that, up to the first breach of a monitored assumption and
+  the first violation reported, after every transition of the runtime, `α` is the component part of `ρ`'s state at
+  that point (up to the renamings of lemma R, and up to `G`, the messages the runtime holds that `ρ`'s peer took); every
+  committed step is, in `ρ`, an `advance` and the counters' moves, then a `deliver` (after its late send and the lazy
+  receipts it needs), `timer` or `timeout` with the same outcome, events and calls; every step refused with a violation
+  that the step function gave is that violation of the model from `α`; and every other transition is no action of `ρ` or
+  one of `advance`, `move`, `env_receive`, `lose`, `env_send` (an early send). The first draft's projection lemma is
+  replaced by durable-l0.md's **lemmas P' and F** (a step from states that differ by `G` and by a memo that holds more,
+  and the followed explanations with their early sends) and **lemma P** (projection:
   for `deliver`, `timer` and `timeout`, two states with the same component part, the same head taken and empty queues
   to the component elsewhere give the same kind of result, component part, events, outcome and calls) and **lemma T**
   (`tidy`: on a state whose queues to the component are empty, it keeps a conversation if and only if its `o` is 1 or
@@ -599,9 +617,11 @@ crash. That is the whole reason a crash is a delay.
 
 ### 4.6 The proof of Theorem 1
 
-By induction on the execution `E`, cut at the first breach of a monitored assumption. Invariant: after each
-transition of `E`, there is a run `ρ` of `M(P)` from the initial state to `α(K)`, with the same observation as the
-prefix of `E`, whose fault actions are the network's (losses, and out-of-order takes where allowed).
+Fix the finite execution `E`, cut at the first breach of a monitored assumption, and `ρ`, the run of `M(P)` that L0
+chooses for the whole of `E` (4.4; a crash and a restart are no transition of the thin runtime, case 2). By
+induction on the transitions of `E`. Invariant: after each transition, the part of `ρ` up to it goes from the initial
+state to `α(K)` (up to `G`), with the same observation as the prefix of `E`, and its fault actions are the network's
+(losses, and out-of-order takes where allowed).
 
 Initially both are the initial state (an instance with no record is in its initial state, `Runtime.instance`).
 For each transition `t` of `E`, with `K` before and `K'` after:
@@ -625,17 +645,21 @@ For each transition `t` of `E`, with `K` before and `K'` after:
 3. **The environment's own transitions** change nothing of `α`; `ρ` takes the model's actions for them later (4.4).
    A peer's first send of a message is `env_send` (rule 1) when the runtime takes the message in a committed step,
    right before that step (case 4), not when the peer sends it (late send); a message no committed step takes never
-   enters `ρ`. A peer taking a message is `env_receive` (rule 2), and the network losing one is `lose` (rule 6, within
-   the budget by EA2), taken at the message's settlement commit (case 7), or earlier as a lazy receipt: right before
-   the late send of a message that the peer could send only after taking it, or right before the settlement of a
-   later message of its queue that the peer took after it. A peer's resend of a message no step has
-   taken is not a transition of `α` (case 2).
+   enters `ρ`, but for lemma F's early send: right before a take that `ρ` places before the message arrives (that of
+   a message whose settlement commit came first, case 7), where it waits in the queue to the component, as 4.4 says.
+   A peer taking a message is `env_receive` (rule 2), and the network losing one is `lose` (rule 6, within the budget
+   by EA2), taken at the message's settlement commit (case 7), or earlier as a lazy receipt: right before the late
+   send of a message that the peer could send only after taking it, right before the settlement of a later message
+   of its queue that the peer took after it, or where `ρ`'s lineage takes it (lemma F; it joins `G`). A peer's resend
+   of a message no step has taken is not a transition of `α` (case 2).
 4. **A commit of a visible step** of `deliver` (rules 5), `timer` or `timeout`. By EA2 and EA3, the message the step
    takes is the next of its queue in send order (or the one the contract's `order none` or `reorder` budget allows,
    with the budget spent as the model spends it), and its late send (case 3) puts it in the queue to the component in
-   `ρ`, otherwise empty. A unit receipt (3.7) is `m` such steps in a row in one commit: extend `ρ` with all of them
+   `ρ`, otherwise empty but for early sends behind it (it is first: they keep their order), or its early send put it
+   there before. A unit receipt (3.7) is `m` such steps in a row in one commit: extend `ρ` with all of them
    (a crash before its commit took none of them: case 2). By L7 the step starts from the state of `S(x)`, by L0 and
-   L1 its result is the model's successor of `α(K)` (after `advance` to the step's `now`; a step whose `now` is past a
+   L1 its result is the model's successor of `α(K)` (with `G`: lemma P'; after `advance` to the step's `now`; a step
+   whose `now` is past a
    deadline plus its lag is a breach of A1, which ends the prefix, L6), and its observation is the model step's. Its
    outbox entries are the messages the model appends (L3). Extend `ρ` with the lazy receipts and the late send the
    step needs (case 3), `advance` and the step.
@@ -650,20 +674,24 @@ For each transition `t` of `E`, with `K` before and `K'` after:
    of 4.4: the `env_receive` or `lose` of each earlier unsettled message of the queue, not in `G`, that the peer took
    or the network lost before it, in the queue's order; each joins `G`, and `α` is unchanged. Then `ρ` takes
    `env_receive` (taken) or `lose` (lost) of the message itself, first in its queue unless the contract allows
-   otherwise (EA2), and `α` changes as the rule changes the state (durable-l0.md, case T13).
+   otherwise (EA2), and `α` changes as the rule changes the state (durable-l0.md, case T13); before that take, the
+   early sends of lemma F that `ρ`'s lineage made before it (messages that arrive later), each an `env_send` that
+   waits in the queue to the component and changes nothing of `α` (4.4).
 8. **A step refused as a violation.** It commits nothing (or an observation commit, which changes no component part).
    For a violation that the step function gave (T11 of durable-l0.md), by L0 the model's step from `α(K)` is the same
-   violation, so `ρ` followed by that step ends in the violation; the observation of `E` records the refusal at that
-   point, as `viz run` records the violation. If `P` was proved, no such step exists. A refusal for the host's error
-   (`runtime.no_adapter`, `runtime.adapter_not_boolean`, `runtime.impure_answer`, a reentrant delivery: T10), a
-   thrown step (T9) and a refusal outside the date ranges (T3, a breach) are not model violations: they change nothing
-   of `α` and are no action of `ρ`. In a unit receipt, a delivery refused as a violation refuses the whole unit and
-   commits none of it: the observation of `E` ends just before the unit, with the violation reported as the unit's,
-   and the model's run from `α(K)` that takes the unit's earlier deliveries reaches the same violation. A delivery
-   that throws (a runtime error) leaves nothing of the unit committed: case 2 at χ1 for each of its messages.
+   violation (`ρ` chosen, as `E` ends there, with `G` empty on the step's queues: lemma F), so `ρ` followed by that step
+   ends in the violation; the observation of `E` records the refusal at that point, as `viz run` records the violation.
+   If `P` was proved, no such step exists. A refusal for the host's error (`runtime.no_adapter`,
+   `runtime.adapter_not_boolean`, `runtime.impure_answer`, a reentrant delivery: T10), a thrown step (T9) and a refusal
+   outside the date ranges (T3, a breach) are not model violations: they change nothing of `α` and are no action of `ρ`.
+   In a unit receipt, a delivery refused as a violation refuses the whole unit and commits none of it: the observation
+   of `E` ends just before the unit, with the violation reported as the unit's, and the model's run from `α(K)` that
+   takes the unit's earlier deliveries reaches the same violation. A delivery that throws (a runtime error) leaves
+   nothing of the unit committed: case 2 at χ1 for each of its messages.
 
 Every case keeps the invariant, and no case adds a fault action other than the network's (cases 3, 4 and 7). So the
-observation of `E` is that of `ρ`, a run of `M(P)`. ∎
+observation of `E` is that of `ρ`, a run of `M(P)`. As `E` is any finite execution, every violation a step of the
+runtime would show is one of a run of `M(P)`: the claim on proved properties holds. ∎
 
 Theorem 1 holds given L0, which durable-l0.md proves in an environment that satisfies E1 to E5, with the residue C4f
 on the ports whose network faults the runtime cannot see (4.5); L1 to L9 are proved above (L4 (c) after the fix of

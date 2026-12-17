@@ -238,7 +238,8 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
   // with --late-settle: the messages the peer took that the transport has not settled yet
   const owed: { port: string; id: string }[] = [];
   // with --strict-g: the run with receipts placed where the runtime takes the messages off, and the receipts held
-  const strict = STRICT_G && LATE;
+  // (on pairs without externals: the strict run answers none)
+  const strict = STRICT_G && LATE && !pair.service.externals.size;
   let sh = strict ? (sem.initial(sem.opts.per ? { key: "#1" } : {}) as { state: State }).state : undefined;
   const shHeld: { act: Action; id: string }[] = [];
   const shStep = (a: Action, where: string): string | null => {
@@ -275,6 +276,10 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
     const r: StepResult = sem.step(s, act, modelAnswer);
     if (r.k !== "ok" && r.k !== "violation") return `step ${k + 1} (${show(act)}): the model gives ${r.k}`;
     fresh = [...made];
+    // a step the runtime refuses or defers is made again below: each attempt gets the model's external results and
+    // `new` values afresh, and its calls are checked against them as the first attempt's were
+    const given0 = [...given], fresh0 = [...fresh];
+    const replay = () => { given = [...given0]; fresh = [...fresh0]; };
     let got: Delivery | { late: string[] } | null = null;
     const where = `step ${k + 1} (${show(act)})`;
     try {
@@ -323,6 +328,7 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
             if (!owed.length) { stats.waits++; return null; }
             stats.deferred++;
             for (const o of owed.splice(0)) rt.settle(entity, o.port, o.id);
+            replay();
             got = deliver();
           }
           // with settlements held back, a send of the step may not fit the queue with a message the model's peer took
@@ -333,6 +339,7 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
             if (dr) return `${where}: after the refusal, ${dr}`;
             stats.deferred++;
             for (const o of owed.splice(0)) rt.settle(entity, o.port, o.id);
+            replay();
             got = deliver();
           }
           // the runtime's number of this id, matched with the model's id of the message it took (lemma R)
@@ -351,6 +358,7 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
             if (dr) return `${where}: after the refusal, ${dr}`;
             stats.deferred++;
             for (const o of owed.splice(0)) rt.settle(entity, o.port, o.id);
+            replay();
             got = fire();
           }
           break;
@@ -509,7 +517,20 @@ service S { provides cli: Cli  requires be: Back }
   // L0-G's counterexample CX2: the runtime takes A off only at N, after the explanation the model's run follows took it
   { name: "inline/cx2", svc: CX2, comp: CX2_COMP },
   // C4r: an early send of a message with an opaque value is not one the proof's run makes (lemma F)
-  { name: "inline/cx1-valued", svc: CX1_VALUED, comp: CX1_VALUED_COMP },
+  { name: "inline/cx1-valued", svc: CX1_VALUED, comp: CX1_VALUED_COMP },  // a step the runtime refuses while a settlement is held back (`queue_full`, A in flight on `queue 1`), after its
+  // handler called an external and made a value with `new`: it is made again once the settlement comes, with the
+  // model's results and values again (--late-settle)
+  {
+    name: "inline/refused-retry",
+    svc: `
+type T = opaque
+contract Cli { message Go  message Next  protocol { initial I  I ? Go -> I  I ? Next -> I } }
+contract Back { message A  message B(t: T)  queue 1  protocol { initial I  I ? A -> I  I ? B -> I } }
+service S { provides cli: Cli  requires be: Back  external ok(): bool }
+`,
+    comp: "component C for S { var t: T  on cli?Go { send be!A }"
+      + "  on cli?Next { if ok() { t = new  send be!B(t) } } }",
+  },
 ];
 
 /** The pairs, as source texts: each component of each example, each conformance case, and `INLINE`. */

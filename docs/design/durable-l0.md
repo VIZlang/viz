@@ -30,9 +30,10 @@ about everything around it.
 
 ## 0. The results in brief
 
-- **The statement** (Theorem L0, section 5). For every execution of the 0.1 runtime on one entity, in an environment
-  that satisfies E1 to E5 (and, on a port with a `loss` or `dup` budget or a reordered queue to the component, C4f),
-  there is a run of the model `M(P)` such that, after every transition of the runtime, the abstraction `α` of the
+- **The statement** (Theorem L0, section 5). For every finite execution of the 0.1 runtime on one entity, in an
+  environment that satisfies E1 to E5 (and, on a port with a `loss` or `dup` budget or a reordered queue to the
+  component, C4f), there is a run of the model `M(P)`, chosen with hindsight for that whole execution, such that,
+  after every transition of the runtime, the abstraction `α` of the
   runtime's instance (section 4: its state less `G`, the messages it holds that the run's peer took) is the component
   part of the run's last state, every step the runtime commits is a `deliver`, `timer` or `timeout` of the run (after an
   `advance` and the counters' moves) with the same outcome, events and calls, and every step the runtime refuses is
@@ -63,14 +64,14 @@ about everything around it.
   refusals, and the queues from the component, also over HTTP, on every port whose faults the runtime sees (C4f names
   the others).
 - **The bounded check** (G7, section 8): the reference explorer's runs on every example, every conformance case and
-  five pairs written for it (53 programs, 29,517 runs), played on the model and on the runtime side by side, `α`
-  compared strictly 79,345 times: no difference, with the checker's step function and with `viz run`'s; every
-  external call of the runtime matched the model's by external and arguments (2,752 calls); and again with every
+  six pairs written for it (54 programs, 29,542 runs), played on the model and on the runtime side by side, `α`
+  compared strictly 79,389 times: no difference, with the checker's step function and with `viz run`'s; every
+  external call of the runtime matched the model's by external and arguments (2,775 calls); and again with every
   acknowledgement arriving after the runtime's next step (`--late-settle`, where the runtime must infer the receipts
-  itself), `α` compared also while they are held back, up to `G` (88,022 comparisons, 13,127 of them with `G` not
+  itself), `α` compared also while they are held back, up to `G` (88,069 comparisons, 13,135 of them with `G` not
   empty). `--strict-g` plays the run the proof built before the repair of L0-G (every receipt where the runtime takes
-  the message off): it fails on CX2 alone. A third mode checks the fix of each of the seven findings and of CX1 and
-  CX2 (thirteen checks).
+  the message off; on the pairs without externals): it fails on CX2 alone. A third mode checks the fix of each of the
+  seven findings and of CX1 and CX2 (thirteen checks).
 - **Corrections for durable-proof.md** (section 9): EA1 is not "nothing"; case 5 of 4.6 (a rejected original) is a
   stutter, not rule 4; case 8 must exclude the refusals for the host's errors, which are not model violations; `α`'s
   queues from the component are those the transport has not settled, less the lazy receipts and `G`.
@@ -238,7 +239,8 @@ The model's environment is a peer per port that follows its contract (`ev`), a n
 within the declared faults, and queues to the component that hold what the peer sent and the component has not taken.
 The real environment has the same parts, but they are not observable at the moments the model needs: the runtime sees
 a peer's message only when it arrives, and a peer's taking of a message only when the transport settles it. L0 is
-proved with a run `ρ` of the model built along the runtime's execution by two rules.
+proved with a run `ρ` of the model placed along the runtime's execution by two rules (on an exact port, with the
+choices of lemma F, made once the whole finite execution is known).
 
 - **Late send.** A message a peer sends enters `ρ` when the runtime takes it in a committed step: T12 for a delivery
   is `ρ`'s `env_send` of the message followed at once by its `deliver`. Until then it is the network's, and not in
@@ -511,9 +513,10 @@ and `env_receive` in between), are closed by the closure c2 the owner chose and 
 
 ### 5.3 Theorem L0
 
-*Let `P` be a program, `g = viz gen(P)`, and `E` an execution of `new Runtime(g, opts)` on entity `x` in an
-environment that satisfies E1 to E5 and C4f on the ports it names. Then there is a run `ρ` of
-`M(P)` such that, up
+*Let `P` be a program, `g = viz gen(P)`, and `E` a finite execution of `new Runtime(g, opts)` on entity `x` in an
+environment that satisfies E1 to E5 and C4f on the ports it names. Then there is a run `ρ` of `M(P)`, chosen for the
+whole of `E` (lemma F: on each exact queue and each lifetime of its side, the lineage of a configuration of `fol` at
+the end of `E`), such that, up
 to the first breach of a monitored assumption reported on `x` (A1 to A3 of PO11, the clock going back) and up to the first
 violation reported on `x`, after every transition of `E`:*
 
@@ -527,8 +530,17 @@ violation reported on `x`, after every transition of `E`:*
    T4', T4'', T6, T8 to T10, T13) is either no action of `ρ` or one of `advance`, `move`, `env_receive`, `lose`, and
    changes nothing of `α` but `now`, `dk`, `tl` and the queues from the component.*
 
-*In particular, every sequence of events the runtime reports on `x` is the sequence of events of a run of `M(P)`, so a
-property that `viz check` proved of `P` is not violated by a step of the runtime.*
+*In particular, every finite sequence of events the runtime reports on `x` is the sequence of events of a run of
+`M(P)`, so a property that `viz check` proved of `P` is not violated by a step of the runtime.*
+
+`ρ` depends on the whole of `E`, not on its prefix only: in CX2 (section 5.2) the run for the prefix that ends after M
+may have the peer send M before taking A, and the run for the prefix that ends after N must have it take A first. So
+the run for a prefix of `E` is in general not a prefix of the run for `E`, and the theorem gives no single run built
+step by step along an infinite execution. It gives, for each finite execution, one run that matches it after every
+one of its transitions, which is what a verdict of safety needs: a step the runtime takes that violates a property is
+a finite prefix of its execution, so a run of the model would violate it too. L0 claims nothing of a property that
+only an infinite run violates (no claim of liveness or of quiet runs rests on it here; `respond` and the deadlock
+check are the checker's, and the runtime reports only violations at a step).
 
 The last sentence needs the first breach and violation cut: after a violation the runtime goes on (a late response is
 reported and the step still commits, `passTime`; a refused step leaves the instance as it was), where the model's run
@@ -566,12 +578,20 @@ queue to the component other than the head taken. ∎
 The model's environment rules read and write the environment part, and `env_receive`, `lose` and `dup` also the queues
 from the component; they are not steps of the runtime.
 
-*Lemma P' (`G`). Let `s1` and `s2` be as in lemma P but for the queues from the component: each queue of `s1` is that
-of `s2` with some messages more at its head (`G`). If `step(s1)` is `ok`, or a violation other than a `queue_full` of
-such a queue, then `step(s2)` is the same, with the same component part but for those queues, which differ by the same
-messages.* By the list above, the step reads a queue from the component only through `used` (compared with `queue`
-when it sends) and writes only its end; `used(s1) ≥ used(s2)`, so a send that fits in `s1` fits in `s2`, and the
-violations other than `queue_full` read no queue from the component. `tidy` is lemma T. ∎
+*Lemma P' (`G`). Let `s1` and `s2` be as in lemma P but for the queues from the component, each queue of `s1` being
+that of `s2` with some messages more at its head (`G`), and for the memo, `s1`'s holding every entry of `s2`'s with
+the same result (lemma M). If `step(s1)` is `ok`, or a violation other than a `queue_full` of such a queue, then
+`step(s2)` is the same (kind, events, outcome, calls and their results), and the component parts after it are the
+same but for those queues, which differ by the same messages, and for the memo, `s1`'s again holding every entry of
+`s2`'s with the same result.* By the list above, the step reads a queue from the component only through `used`
+(compared with `queue` when it sends) and writes only its end; `used(s1) ≥ used(s2)`, so a send that fits in `s1`
+fits in `s2`, and the violations other than `queue_full` read no queue from the component. The memo is read only by a
+pure call, which gets the same result on both sides (an entry of `s2` is one of `s1`; one of `s1` only is a result the
+model may give, lemma M), and written alike; `tidy`'s `forget` then drops an entry in `s1` only if its values are
+nowhere in `s1`, so nowhere in `s2` either (a value of `s2` is one of `s1`: the messages of `G` only add values), and
+the inclusion is kept. An entry `s1` keeps and `s2` drops (a value of a message of `G`, not stored by the handler) is
+the surplus lemma M allows. `tidy`'s other rules are lemma T. Nothing downstream needs the memos equal: `α`'s `px` is
+the model's along `ρ` (4.1), which lemma M and this inclusion are about. ∎
 
 ### 6.2 Lemma T (`tidy`)
 
@@ -617,7 +637,9 @@ gets the same result on both sides.*
 
 *Proof.* Both drop an entry when one of its opaque or ordered arguments is nowhere in their state (`forget`, called by
 `tidy`). The runtime's state is `α`'s component part with `last` (I2), plus the records of D's surplus, the copies and
-the conversations `α` leaves out; the model's adds to `α` only its `ev`s and `fb`, which hold no value. So every value
+the conversations `α` leaves out, and the messages of `G`; the model's adds to `α` only its `ev`s and `fb`, which
+hold no value, and the early sends of lemma F waiting in `ci`, whose only opaque value is a key that a conversation
+of both holds. So every value
 present in the model's state is present in the runtime's, and the runtime keeps every entry the model keeps (it may
 keep more). On a call: if both hold the entry, the same result; if only the runtime does, the model calls, and any
 result is a model result, so `ρ` takes the runtime's. (Before the fix of L0-F5 the runtime's state had no `last`, and
@@ -684,13 +706,18 @@ sends in order and its sends the runtime's takes, each enabled from its state, w
 reads the same transition); it passes every message, so it is kept by every filter of step 4, and restarts when the
 component's side closes, as the component's state does (`tidy`). ∎
 
-*The choice of `ρ` (with hindsight).* For a prefix of `E`, `ρ` takes, on each exact queue and for each lifetime of
-its side, the lineage of a configuration of `fol` at the end of that lifetime: when the prefix ends at a step the
-runtime refuses, an exact one (for a delivery, one after the message, which passes exactly what step 3 takes off);
+*The choice of `ρ` (with hindsight).* For a finite execution `E`, `ρ` takes, on each exact queue and for each
+lifetime of its side, the lineage of a configuration of `fol` at the end of that lifetime (for the lifetime still
+going on, a final configuration of `fol`, at the end of `E`): when `E` ends at a step the runtime refuses, an exact
+one (for a delivery, one after the message, which passes exactly what step 3 takes off);
 otherwise any. On the other ports it is section 3's explanation, under C4f. The lineages of different queues place
 actions of their own queue only, which no step of another queue reads (lemma P), so they combine. With the exact
 configuration at a refusal, `G` is empty on the refused step's queues and the violation is the model's from `α`
-(lemma P); at a committed step `G` only lowers the model's `used` (lemma P'). A deferral (T4'') is no action. ∎
+(lemma P); at a committed step `G` only lowers the model's `used` (lemma P'). A deferral (T4'') is no action. The one
+lineage serves every transition of `E`: each configuration of a lineage was in `fol` at its point, and items 1 and 2
+hold at every point of `ρ_λ` for the whole lineage, so the run matches `α` up to `G_λ` after each transition, not only
+at the end. It is chosen once `E` is known: a lineage chosen for a prefix may not extend (in CX2 one that sent M
+before taking A sends no N), which is why the theorem is stated for finite executions. ∎
 
 *Liveness (not part of L0).* The mirror is in `fol`, so a deferred message is taken at a retry at which nothing in
 flight on its queue is beyond what step 3 takes off (the mirror is then exact), and the gate still admits it. The
@@ -701,9 +728,12 @@ come. Section 5.2 (C4r) states the condition under which a deferral lasts foreve
 
 ### 6.5 The cases
 
-By induction on `E`. Initially there is no instance, `ρ` is empty, and `α` is `Semantics.initial`. The first entry
-that creates the instance (`Runtime.instance`) creates `initial` with the instance key and `now` from the clock, which
-is `α`'s initial state under π and τ. Assume the theorem after a prefix, with run `ρ`; for the next transition `t`:
+By induction on the transitions of the finite execution `E`, with `ρ` the run lemma F chooses for the whole of `E`
+(on the other ports, section 3's explanation): the induction shows that its part up to each transition matches the
+runtime's state after it. Initially there is no instance, `ρ`'s part is empty, and `α` is `Semantics.initial`. The first
+entry that creates the instance (`Runtime.instance`) creates `initial` with the instance key and `now` from the clock,
+which is `α`'s initial state under π and τ. Assume the theorem after a prefix of `E`, with `ρ`'s part up to it; for the
+next transition `t`:
 
 - **T1, T6, the reentrant refusal.** Nothing of `I` changes (T1 throws in `message` or before `instance`; T6 compares
   generations and returns; `exclusive` throws first). `ρ` is kept. A firing of a stale generation is no model action:
@@ -1100,23 +1130,26 @@ takes the step). `--findings` runs the reproductions of section 7 as checks of t
 over HTTP, and settlements out of order; two of L0-F4; one of each other finding), each against the model's outcome:
 all fixed.
 
-**Results with c2 and lemma F**: the 48 programs and five pairs (`inline/peer-race`; `inline/cx1-queue1` and
+**Results with c2 and lemma F**: the 48 programs and six pairs (`inline/peer-race`; `inline/cx1-queue1` and
 `inline/cx1-queue2`, CX1 with `queue 1` and `queue 2`; `inline/cx2`; `inline/cx1-valued`, CX1's race with an opaque
-value in M), 29,517 runs, 79,345 comparisons, 2,752 external calls matched, no difference. Five runs of
-`inline/cx1-valued` end on a deferral that waits for a settlement the run never makes (the run's peer sent M early,
-which lemma F does not follow for a value of an opaque type; the runtime waits for B's settlement, as section 5.2
+value in M; `inline/refused-retry`, a refused step whose handler called an external and `new` before the refusal,
+made again with the same results), 29,542 runs, 79,389 comparisons, 2,775 external calls matched, no difference. Five
+runs of `inline/cx1-valued` end on a deferral that waits for a settlement the run never makes (the run's peer sent M
+early, which lemma F does not follow for a value of an opaque type; the runtime waits for B's settlement, as section 5.2
 says): the check ends such a run after it checks that the deferral changed nothing. `--late-settle` now compares `α`
 after every action, also while settlements are held back, up to `G` (the messages the run's peer took whose
-settlement is held back): 88,022 comparisons, 13,127 with `G` not empty, no difference; a delivery the runtime defers
+settlement is held back): 88,069 comparisons, 13,135 with `G` not empty, no difference; a delivery the runtime defers
 (reason `receipt`), or a step it refuses with `queue_full` while the run takes it, is checked to change nothing, and
-made again once the settlements held back come (12 times, all in `inline/cx1-queue1`; none in the 48 programs).
+made again once the settlements held back come (15 times, in `inline/cx1-queue1` and
+`inline/refused-retry`; none in the 48 programs; each attempt gets the model's external results and `new` values
+afresh, and its calls are checked).
 `--late-settle --strict-g` plays, beside the trace, the run the proof built before lemma F (each receipt held back
-placed where the runtime takes the message off, `G` empty), and compares `α` with it: it fails on `inline/cx2` alone
-(`env_send be N` is not enabled), which the comparison up to `G` would have caught had it existed. `--findings` adds
-three checks: CX1 in process (P deferred with nothing changed, then received after B's settlement, as the model's run
-in which the peer took A, then B), CX1 over HTTP (503 with Retry-After 1, then 200 for the same request), and CX2
-(M and N received, `G = {A}` between them, as the model's run). On the code before c2 (commit 41527f3), CX1's two
-checks fail (`queue_full`, HTTP 500), as do two of test/brokers.ts's new checks.
+placed where the runtime takes the message off, `G` empty; on the pairs without externals), and compares `α` with it: it
+fails on `inline/cx2` alone (`env_send be N` is not enabled), which the comparison up to `G` would have caught had it
+existed. `--findings` adds three checks: CX1 in process (P deferred with nothing changed, then received after B's
+settlement, as the model's run in which the peer took A, then B), CX1 over HTTP (503 with Retry-After 1, then 200 for
+the same request), and CX2 (M and N received, `G = {A}` between them, as the model's run). On the code before c2 (commit
+41527f3), CX1's two checks fail (`queue_full`, HTTP 500), as do two of test/brokers.ts's new checks.
 
 What it does not cover: the runs are the model's, so the environment in them satisfies E1 to E5 and C4f by
 construction (the test settles each message when the model's peer takes it, in that order, or later with

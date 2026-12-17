@@ -178,9 +178,9 @@ breaking changes.
   (CX1 of docs/design/durable-l0.md). The runtime keeps, per queue, the configurations of the explanations a run of
   the model can follow (lemma F). docs/limitations.md states how long a message can wait. `test/durable-l0.ts`
   compares the abstraction with `--late-settle` also while settlements are held back (up to the messages the
-  model's peer took, `G`), has five written pairs (CX1 with `queue 1` and `queue 2`, CX2, and CX1 with an opaque
-  value), `--strict-g` (the proof's former choice of run, which fails on CX2), and three new `--findings` checks;
-  test/brokers.ts has four new checks.
+  model's peer took, `G`), has six written pairs (CX1 with `queue 1` and `queue 2`, CX2, CX1 with an opaque
+  value, and a refused step made again after an external call), `--strict-g` (the proof's former choice of run, which
+  fails on CX2), and three new `--findings` checks; test/brokers.ts has four new checks.
 - **Breaking, the language: a negated timeline offset and three port names are refused (PO17, findings F3 and F4 of
   docs/design/po17-o7.md).** The offset of a timeline value is written as it is: `now(H) + -3` and `now(H) - -n` are
   refused with `type.timeline_offset_form` (write `now(H) - 3` and `now(H) + n`); `viz gen` refused them before, after

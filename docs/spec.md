@@ -1125,9 +1125,12 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   message still in flight, while another explanation sent it without, is not taken until settlements tell them
   apart (outcome `deferred` with `reason` `"receipt"`, no event, nothing recorded, its id included; the sender
   delivers it again later): the runtime neither settles what the peer may not have taken nor takes the message as
-  the semantics' peer could not send it. Such a message waits at most until the transport settles the messages the
-  peer took before it sent it, and in any case until no message beyond those it implies is in flight on its queue
-  (docs/design/durable-l0.md, C4r and lemma F; docs/limitations.md).
+  the semantics' peer could not send it. Such a message is taken once no message beyond those it implies is in flight
+  on its queue. If the peer kept the contract's `queue` and sent early (before taking a message whose settlement came
+  first) only messages without opaque or ordered values, on a port without `dedup`, it is taken at the latest once
+  the transport settles the messages the peer took before it sent it; otherwise it may wait for settlements that
+  peer never causes, such as that of a message it will not take (docs/design/durable-l0.md, C4r and lemma F;
+  docs/limitations.md).
 - **Keys.** On a keyed port, `receive(entity, port, msg, values, { key })` names the conversation, and each
   outbound message has `key`. A `per` component's instance key is the entity with `#` in front
   (`instanceKey` changes it). The runtime keeps a conversation per key, counts them against `max` and
