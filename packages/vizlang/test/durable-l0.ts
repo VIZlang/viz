@@ -59,9 +59,10 @@ const LATE = argv.includes("--late-settle");
  *  is played: the trace with each receipt whose settlement is held back moved to where the runtime takes the message
  *  off (as it settles it, or cuts it), so that the runtime never holds a message the model's peer took (G empty). It
  *  must be a run of the model with alpha the runtime's state at every step; CX2 (`inline/cx2`) shows it is not. It
- *  runs without externals (the inline pairs). Without it, alpha is compared, while settlements are held back, up to
- *  G (durable-l0.md, 4.1): the runtime's queues from the component may hold, besides the model's, messages the
- *  model's peer took whose settlement is held back */
+ *  runs on the pairs without externals (it answers none); the network's copies of a message from the component are
+ *  told apart from the runtime's by provenance (`Tagged`). Without it, alpha is compared, while settlements are held
+ *  back, up to G (durable-l0.md, 4.1): the runtime's queues from the component may hold, besides the model's,
+ *  messages the model's peer took whose settlement is held back */
 const STRICT_G = argv.includes("--strict-g");
 const filter = argv.filter((a, k) => !a.startsWith("--") && (maxAt < 0 || k !== maxAt + 1))[0];
 
@@ -73,6 +74,8 @@ const instOf = (rt: Runtime, entity: string): Inst | undefined => (rt as unknown
 
 /** A message on the network the test plays: its id, values, and whether it is a copy; from the component, `env` marks
  *  a copy the network made (rule 7), which the runtime never holds. */
+/** a message of the strict run (--strict-g) with its provenance */
+type Tagged = Msg & { tid?: string; net?: true };
 interface Flying { m: string; a: Value[]; id: string; d?: 1; key?: Value; env?: true }
 
 /** One message of a queue as alpha compares it: its name and values (a copy flag and a model id are the network's). */
@@ -183,7 +186,8 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
     // the messages from the component, the network's copies left out
     const coOf = (rq0: Msg[], mq: Msg[], sl: string): string | null => {
       const inG = held(sl), rq = rq0.filter((_m, k) => !inG[k]);
-      if (shadow) return diff(`messages from the component on ${sl}`, rq.map(msgOf), mq.map(msgOf));
+      const own = (m: Msg) => !(m as Tagged).net;
+      if (shadow) return diff(`messages from the component on ${sl}`, rq.map(msgOf), mq.filter(own).map(msgOf));
       const fl = fromComp.get(sl) ?? [];
       if (fl.length !== mq.length) return `the test's network holds ${fl.length} message(s) from the component on ${sl}, the model ${mq.length}`;
       return diff(`messages from the component on ${sl}`, rq.map(msgOf), mq.filter((_m, k) => !fl[k].env).map(msgOf));
@@ -196,7 +200,8 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
       }
       // the conversations: the model's entries that hold something of the component (alpha drops the others), by key
       const fl = (c: Conv) => fromComp.get(slot(i, c.k)) ?? [];
-      const mine = (c: Conv) => c.o === 1 || c.co.some((_m, k) => !fl(c)[k]?.env);
+      const mine = (c: Conv) => c.o === 1
+        || (shadow ? c.co.some((m) => !(m as Tagged).net) : c.co.some((_m, k) => !fl(c)[k]?.env));
       // a conversation the runtime keeps only for messages of G (closed, all of its queue taken in the model's run) is
       // one the model forgot (L0-G: its peer starts again)
       const onlyG = (c: Conv) => c.o === 0 && c.co.length > 0 && held(slot(i, c.k)).every((x) => x);
@@ -242,13 +247,46 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
   const strict = STRICT_G && LATE && !pair.service.externals.size;
   let sh = strict ? (sem.initial(sem.opts.per ? { key: "#1" } : {}) as { state: State }).state : undefined;
   const shHeld: { act: Action; id: string }[] = [];
-  const shStep = (a: Action, where: string): string | null => {
+  // the strict run's messages from the component carry their provenance: `tid`, the id of the test's message they
+  // are (an original, or a copy the runtime sent itself), and `net` on a copy the network made (`dup`), which the
+  // runtime never holds; an action on such a queue is made on the message of that id, as its queue differs from the
+  // trace's (it still holds the messages whose receipts wait)
+  const tagged = new Set<string>();
+  const shQueue = (a: Action): Msg[] | undefined => {
+    const j = ports.findIndex((p) => p.name === a.port);
+    if (j < 0) return undefined;
+    if (sem.kind[j] === "plain") return sh!.co[j];
+    return sh!.cv![j][sem.convIndex(sh!, j, sem.kind[j] === "inst" ? sh!.ik : a.key)]?.co;
+  };
+  const shStep = (a0: Action, where: string, target?: { id: string; net: boolean }): string | null => {
     const not = (why: string) => `${where}: the run with each receipt where the runtime takes the message off `
-      + `(G empty) is not a run of the model here (${show(a)}: ${why})`;
+      + `(G empty) is not a run of the model here (${show(a0)}: ${why})`;
+    let a = a0;
+    if (target) {
+      const index = ((shQueue(a) ?? []) as Tagged[]).findIndex((m) => m.tid === target.id && !!m.net === target.net);
+      if (index < 0) return not(`it holds no message ${target.id}${target.net ? " (the network's copy)" : ""}`);
+      a = { ...a, index } as Action;
+    }
     let x: StepResult;
     try { x = sem.step(sh!, a, () => false); } catch (e) { return not((e as Error).message); }
     if (x.k !== "ok") return not(`${x.k}${x.k === "violation" ? " " + x.kind : ""}`);
     sh = x.state;
+    if (a.type === "dup" && a.queue === "from_component" && target) {
+      const qu = shQueue(a)!;
+      Object.assign(qu[qu.length - 1], { tid: target.id, net: true });
+    }
+    // the messages the step sent: in order, the test's messages of their slot not yet given to the strict run
+    const tag = (j: number, key: Value | undefined, qu: Msg[]) => {
+      for (const m of qu as Tagged[]) {
+        if (m.tid !== undefined) continue;
+        const f = (fromComp.get(slot(j, key)) ?? []).find((y) => !y.env && !tagged.has(y.id));
+        if (f) { m.tid = f.id; tagged.add(f.id); }
+      }
+    };
+    for (let j = 0; j < ports.length; j++) {
+      if (sem.kind[j] === "plain") tag(j, undefined, sh!.co[j]);
+      else for (const c of sh!.cv![j]) tag(j, c.k, c.co);
+    }
     return null;
   };
   /** the receipts held in the strict run whose messages the runtime no longer holds, made now */
@@ -258,7 +296,7 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
     for (const h of [...shHeld]) {
       if (holds.has(h.id)) continue;
       shHeld.splice(shHeld.indexOf(h), 1);
-      const d = shStep(h.act, where);
+      const d = shStep(h.act, where, { id: h.id, net: false });
       if (d) return d;
     }
     return null;
@@ -281,6 +319,7 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
     const given0 = [...given], fresh0 = [...fresh];
     const replay = () => { given = [...given0]; fresh = [...fresh0]; };
     let got: Delivery | { late: string[] } | null = null;
+    let shTarget: { id: string; net: boolean } | undefined;
     const where = `step ${k + 1} (${show(act)})`;
     try {
       switch (act.type) {
@@ -290,11 +329,18 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
           if (ports[i].provided) last.set(sl, f);
           break;
         }
-        case "dup": if (act.queue === "to_component") q(toComp, sl).push({ ...q(toComp, sl)[act.index], d: 1 }); else q(fromComp, sl).push({ ...q(fromComp, sl)[act.index], d: 1, env: true }); break;
+        case "dup":
+          if (act.queue === "to_component") q(toComp, sl).push({ ...q(toComp, sl)[act.index], d: 1 });
+          else {
+            shTarget = { id: q(fromComp, sl)[act.index].id, net: false };
+            q(fromComp, sl).push({ ...q(fromComp, sl)[act.index], d: 1, env: true });
+          }
+          break;
         case "resend": q(toComp, sl).push({ ...last.get(sl)!, d: 1 }); break;
         case "redeliver": q(toComp, sl).push({ ...delivered.get(sl)!, d: 1 }); break;
         case "lose": {
           const [f] = (act.queue === "to_component" ? q(toComp, sl) : q(fromComp, sl)).splice(act.index, 1);
+          if (act.queue === "from_component") shTarget = { id: f.id, net: !!f.env };
           if (act.queue === "from_component" && !f.env) rt.settle(entity, act.port, f.id, "lost");
           break;
         }
@@ -420,7 +466,7 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
     // the strict run (--strict-g): the receipts of the messages the runtime took off, then the step; at a receipt,
     // nothing (it waits for the runtime)
     if (strict && act.type !== "env_receive") {
-      const d = (stepped ? shCatchUp(where) : null) ?? shStep(act, where);
+      const d = (stepped ? shCatchUp(where) : null) ?? shStep(act, where, shTarget);
       if (d) return d;
     }
     // alpha is compared after every action the runtime sees; a move of a timeline is read at the next step. With

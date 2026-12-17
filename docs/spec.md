@@ -1130,7 +1130,9 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   first) only messages without opaque or ordered values, on a port without `dedup`, it is taken at the latest once
   the transport settles the messages the peer took before it sent it; otherwise it may wait for settlements that
   peer never causes, such as that of a message it will not take (docs/design/durable-l0.md, C4r and lemma F;
-  docs/limitations.md).
+  docs/limitations.md). "Taken" means its step is then made as any delivery's: a message with a value of type `time`
+  or a timeline value is checked against its window at each attempt, and one whose window has passed by then is
+  rejected (`late` or `window`).
 - **Keys.** On a keyed port, `receive(entity, port, msg, values, { key })` names the conversation, and each
   outbound message has `key`. A `per` component's instance key is the entity with `#` in front
   (`instanceKey` changes it). The runtime keeps a conversation per key, counts them against `max` and

@@ -70,8 +70,9 @@ about everything around it.
   acknowledgement arriving after the runtime's next step (`--late-settle`, where the runtime must infer the receipts
   itself), `α` compared also while they are held back, up to `G` (88,069 comparisons, 13,135 of them with `G` not
   empty). `--strict-g` plays the run the proof built before the repair of L0-G (every receipt where the runtime takes
-  the message off; on the pairs without externals): it fails on CX2 alone. A third mode checks the fix of each of the
-  seven findings and of CX1 and CX2 (thirteen checks).
+  the message off; on the pairs without externals): among the written pairs it fails on CX2 alone, and on the 48
+  programs only where a step of that run is not enabled (a reply of the peer whose receipt it still holds), never on
+  `α`. A third mode checks the fix of each of the seven findings and of CX1 and CX2 (thirteen checks).
 - **Corrections for durable-proof.md** (section 9): EA1 is not "nothing"; case 5 of 4.6 (a rejected original) is a
   stutter, not rule 4; case 8 must exclude the refusals for the host's errors, which are not model violations; `α`'s
   queues from the component are those the transport has not settled, less the lazy receipts and `G`.
@@ -488,16 +489,18 @@ and `env_receive` in between), are closed by the closure c2 the owner chose and 
   cut is still the intersection over `cfg`). In CX1, P is deferred until B settles, and then received as the run in
   which the peer took A first, then B, receives it; with `queue 2` (or a peer that took A first) P is received at once.
   Lemma F (section 6.4a) proves that every step the runtime then commits or refuses is the step of a run of the
-  model, with the early sends within the model's rules. Its liveness: a deferred message is taken at a retry once the
-  settlements of the messages the peer took before sending it have come, if the peer's real run is followed (it keeps
-  its contract with its `queue`, and sends early only messages without opaque or ordered values on a port without
-  `dedup`), and in any case once no message beyond those it takes off is in flight on its queue (lemma F (v)). A
-  bound-keeping peer is so delayed at most until its acknowledgements arrive; a peer that never gets them settled
-  waits. A message is deferred forever only if, at every retry, the component has a message in flight on that queue
-  that the peer did not take before sending it, while the peer's real run is not followed (it broke `queue`, or sent
-  early a message with an opaque or ordered value, or on a `dedup` port, or more than `PEER_KEEP` = 64 of the
-  component's messages settled while it was on its way); with a transport that settles every message, that needs a
-  component that keeps sending on that queue at every retry. This is the named condition of liveness, not of L0,
+  model, with the early sends within the model's rules. Its liveness: a deferred message is taken (or rejected as out of
+  its window, below) at a retry once the settlements of the messages the peer took before sending it have come, if the
+  peer's real run is followed (it keeps its contract with its `queue`, and sends early only messages without opaque or
+  ordered values on a port without `dedup`), and in any case once no message beyond those it takes off is in flight on
+  its queue (lemma F (v)). A bound-keeping peer is so delayed at most until its acknowledgements arrive; a peer that
+  never gets them settled waits. A message is deferred forever only if, at every retry, the component has a message in
+  flight on that queue that the peer did not take before sending it, while the peer's real run is not followed (it broke
+  `queue`, or sent early a message with an opaque or ordered value, or on a `dedup` port, or more than `PEER_KEEP` = 64
+  of the component's messages settled while it was on its way); with a transport that settles every message, that needs
+  a component that keeps sending on that queue at every retry. A message with a value of type `time` or a timeline value
+  is checked against its window at each attempt, as any delivery: one whose window passes while it is deferred is
+  then rejected (`late` or `window`), not taken. This is the named condition of liveness, not of L0,
   which is a statement of safety: a deferral is no action of `ρ`.
 - **L0-G (the choice of `ρ`), closed by lemma F.** The proof said that `ρ` follows an explanation that passes, before
   each message the runtime takes, exactly the messages the runtime takes off, so that `G` is empty. That is false.
@@ -582,16 +585,19 @@ from the component; they are not steps of the runtime.
 that of `s2` with some messages more at its head (`G`), and for the memo, `s1`'s holding every entry of `s2`'s with
 the same result (lemma M). If `step(s1)` is `ok`, or a violation other than a `queue_full` of such a queue, then
 `step(s2)` is the same (kind, events, outcome, calls and their results), and the component parts after it are the
-same but for those queues, which differ by the same messages, and for the memo, `s1`'s again holding every entry of
-`s2`'s with the same result.* By the list above, the step reads a queue from the component only through `used`
-(compared with `queue` when it sends) and writes only its end; `used(s1) ≥ used(s2)`, so a send that fits in `s1`
-fits in `s2`, and the violations other than `queue_full` read no queue from the component. The memo is read only by a
-pure call, which gets the same result on both sides (an entry of `s2` is one of `s1`; one of `s1` only is a result the
-model may give, lemma M), and written alike; `tidy`'s `forget` then drops an entry in `s1` only if its values are
-nowhere in `s1`, so nowhere in `s2` either (a value of `s2` is one of `s1`: the messages of `G` only add values), and
-the inclusion is kept. An entry `s1` keeps and `s2` drops (a value of a message of `G`, not stored by the handler) is
-the surplus lemma M allows. `tidy`'s other rules are lemma T. Nothing downstream needs the memos equal: `α`'s `px` is
-the model's along `ρ` (4.1), which lemma M and this inclusion are about. ∎
+same but for those queues, which differ by the same messages, but for those of a conversation the step removes (a
+`timeout`: both successors are without it, so equal on it, and `G` loses its messages there), and for the memo,
+`s1`'s again holding every entry of `s2`'s with the same result.* By the list above, the step reads a queue from the
+component only through `used` (compared with `queue` when it sends) and writes only its end, but for a `timeout`, which
+removes the conversation it closes, its queues included, from both states alike (`Semantics.timeout` splices it out; the
+runtime then no longer holds its messages of `G`, and their settlements find nothing in flight); `used(s1) ≥ used(s2)`,
+so a send that fits in `s1` fits in `s2`, and the violations other than `queue_full` read no queue from the component.
+The memo is read only by a pure call, which gets the same result on both sides (an entry of `s2` is one of `s1`; one of
+`s1` only is a result the model may give, lemma M), and written alike; `tidy`'s `forget` then drops an entry in `s1`
+only if its values are nowhere in `s1`, so nowhere in `s2` either (a value of `s2` is one of `s1`: the messages of `G`
+only add values), and the inclusion is kept. An entry `s1` keeps and `s2` drops (a value of a message of `G`, not stored
+by the handler) is the surplus lemma M allows. `tidy`'s other rules are lemma T. Nothing downstream needs the memos
+equal: `α`'s `px` is the model's along `ρ` (4.1), which lemma M and this inclusion are about. ∎
 
 ### 6.2 Lemma T (`tidy`)
 
@@ -724,7 +730,9 @@ flight on its queue is beyond what step 3 takes off (the mirror is then exact), 
 configuration of the peer's real run is in `fol` if the peer keeps `queue`, sends early only messages without opaque
 or ordered values on a port without `dedup`, and its message was not on its way while more than `PEER_KEEP` of the
 component's messages settled; it is exact once the settlements of the messages the peer took before sending it have
-come. Section 5.2 (C4r) states the condition under which a deferral lasts forever.
+come. "Taken" is the deferral's end: the step is then made as any delivery, and one whose window has passed by that
+retry is rejected as `late` or `window` (the runtime checks the window at each attempt, before the receipts). Section
+5.2 (C4r) states the condition under which a deferral lasts forever.
 
 ### 6.5 The cases
 
@@ -1146,10 +1154,13 @@ afresh, and its calls are checked).
 `--late-settle --strict-g` plays, beside the trace, the run the proof built before lemma F (each receipt held back
 placed where the runtime takes the message off, `G` empty; on the pairs without externals), and compares `α` with it: it
 fails on `inline/cx2` alone (`env_send be N` is not enabled), which the comparison up to `G` would have caught had it
-existed. `--findings` adds three checks: CX1 in process (P deferred with nothing changed, then received after B's
-settlement, as the model's run in which the peer took A, then B), CX1 over HTTP (503 with Retry-After 1, then 200 for
-the same request), and CX2 (M and N received, `G = {A}` between them, as the model's run). On the code before c2 (commit
-41527f3), CX1's two checks fail (`queue_full`, HTTP 500), as do two of test/brokers.ts's new checks.
+existed. On the 48 programs it fails in 31 (3,623 runs), each time on a step that run cannot make (a reply of the peer,
+`env_send`, while it holds the receipt of what it answers), never on `α`; it tells the network's copies (`dup`) of a
+message from the component from the runtime's by their provenance, and makes `lose`, `dup` and its held receipts on
+the message of the same id. `--findings` adds three checks: CX1 in process (P deferred with nothing changed, then
+received after B's settlement, as the model's run in which the peer took A, then B), CX1 over HTTP (503 with Retry-After
+1, then 200 for the same request), and CX2 (M and N received, `G = {A}` between them, as the model's run). On the code
+before c2 (commit 41527f3), CX1's two checks fail (`queue_full`, HTTP 500), as do two of test/brokers.ts's new checks.
 
 What it does not cover: the runs are the model's, so the environment in them satisfies E1 to E5 and C4f by
 construction (the test settles each message when the model's peer takes it, in that order, or later with

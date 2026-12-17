@@ -146,7 +146,9 @@ suggests. The language reference is [spec.md](spec.md).
     opaque or ordered values on a port without `dedup`, and in any case once nothing beyond what it implies is in
     flight on its queue. A peer that answers before its acknowledgements arrive is so delayed until they arrive; a
     peer whose messages are never settled waits. Otherwise a message can wait as long as the component has, at every
-    retry, a message in flight on that queue that the peer had not taken when it sent it.
+    retry, a message in flight on that queue that the peer had not taken when it sent it. A message with a value of
+    type `time` or a timeline value is checked against its window at each attempt: one whose window passes while it
+    is deferred is then rejected (`late` or `window`), not taken.
   - The sender must give the original and every copy the same message id (`receive`'s `id` option, or the
     `Message-Id` header over HTTP) and the same conversation key, and each distinct message an id of its own. A
     new message whose id and conversation match a record is answered with the earlier replies, and its handler
