@@ -10,6 +10,20 @@ breaking changes.
 
 ### Added
 
+- **The refusal policy: what a component does with a message it does not take (its decisions taken).**
+  docs/design/refusal-policy.md inventories every way a received message is refused or not taken today, in the model
+  and in the runtime (the protocol gate, an instant, date or timeline value outside its window, an opening beyond
+  `max`, stale replies, copies, bad messages, refused steps): each consumes the message and reads the next, and only
+  the opening beyond `max` is visible to properties. It reports eight findings, RP-F1 to RP-F8, among them that the 409
+  body does not say why a message was rejected, that `late` is reported for an instant on either side of its window,
+  and that the `Idempotency-Key` keeps the 409 of a value that was only early, so the same request is still refused
+  once the value is inside its window. It proposes three policies, `reject`, `wait` (the message stays at the head of
+  its queue, for values above their windows that time can bring inside them at once, or an opening beyond `max`) and
+  `park` (set aside, with the event `p~Parked`), declared in a `refusals { … }` block of the service and flagged by a
+  warning when undeclared, with the new codes, reports and HTTP answers (and L0-F3's 503 deferral of an opening while
+  the port has `max + 1` entries, under every policy), the argument that keeps them proved (a deferral is a delay the
+  model already has), milestones, risks, and the owner's decisions Q1 to Q13, each accepted as recommended, with
+  their refinements after review. No code changes.
 - **OP-6 closed by fencing by generation (item 1 of 0.2; its decisions taken), and its bounded check
   `test:durable-op6`.** docs/design/durable-op6.md implements the owner's decision Q2 of roadmap-1.0.md (2026-12-16):
   instead of a lock that proves an owner dead, which no lock can, every run takes a unique generation (`LOCK-g`) and
