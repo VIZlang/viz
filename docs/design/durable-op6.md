@@ -246,8 +246,9 @@ RESTART (fenced)
   this run is fenced); line 7's settlement commit lifts the unit's hold.
 - **The retry** (3.7): its check includes K6; its answer carries the two headers.
 - **Receiving** (every step that takes a message, every settlement that takes an answer): R3.
-- **With R6:** STEP line 1 and PUBLISH lines 1 and 7 list the stop records before the read, when a tombstone of the
-  instance waits on a generation whose stop record the run has not yet found; line 6 adds the tombstones of R6 on a
+- **With R6:** STEP line 1 and PUBLISH lines 1 and 7 list the stop records before the read, always before the run's
+  first read of the instance (so that a run that stopped cleanly leaves no tombstone), and later whenever a tombstone
+  of the instance waits on a generation whose stop record the run has not yet found; line 6 adds the tombstones of R6 on a
   commit computed from a lower generation's state record, and drops from every tombstone the generations whose stop
   record that listing found. Every hand-off and every answer (STEP line 10, PUBLISH line 4, the retry's answer) tests
   the run's stop flag in the same synchronous turn as it hands the bytes to the network, and is not sent if it is set.
@@ -787,7 +788,7 @@ holds.
 - **Holding the whole record** for a client outside VIZ (R4 extended to it). Its hold could be lifted only by the same
   events as a tombstone (the client sends no echo), so the guarantee is the same; but it keeps the record (its
   response and trace entry) and its key in every manifest's `live`, read and hashed by every check (K2, K3), where a
-  tombstone keeps under a hundred bytes that no check reads.
+  tombstone keeps a few identifiers (its size in section 7) that no check reads.
 - **Tombstones for every receiver, in place of holds.** Lemma T does not use R3 or R4, so R6 for every record would
   prove P4 alone. But a hold is lifted by the receiver's next answer, also after a crash, while a tombstone of a
   crashed run waits for the operator; R4 stays for the receivers that can be fenced.
@@ -818,16 +819,20 @@ honor the generation as an option.
   one `SEAL`, and the `fsync` of the new segment and of the directory (4.2).
 - Liveness: a held unit whose receiver is unreachable is never settled `lost`; its queue waits (decision O3).
 - **R6, per manifest:** a tombstone per marked key, after a takeover of a run that left no stop record, until its lift:
-  the key, the input's id or the queue, the record's hash and the generations, under a hundred bytes, read by no check.
-  Per takeover and instance, at most: the records of inputs from clients outside VIZ that are `pending` or in the
+  the key, the input's id or the queue, the record's hash (32 bytes), and the list of its unresolved generations (one
+  generation number each), read by no check. Its size is a few tens of bytes plus a few bytes per unresolved
+  generation. The list is not bounded by the count of keys below: every run that fences the store and leaves no stop
+  record adds its generation (for instance, runs that fence, read and crash before any commit), until a stop record or
+  the operator's lift removes it. Per takeover and instance, the keys marked are at most: the records of inputs from clients outside VIZ that are `pending` or in the
   response index (at most the pending ones and `R` per port), and one unit per queue to a peer outside VIZ. After a
   clean stop: none (the stop record is found first). After a pause: lifted by the next commit that lists the paused
   run's stop record, once it stops. After a crash: kept until the operator's lift (O5), counted in the monitors; they
   add up, at most that bound per takeover without a stop record, until the operator lifts them.
 - **R6, per run:** one stop record when it stops (the generation, the nonce and the notice; an exclusive creation, no
   `fsync` needed for soundness, 3.2). Per commit, while a tombstone of the instance waits on a generation whose stop
-  record the run has not found: one listing of the stop records before the read (a run may list less often; that only
-  delays lifts). Per effect: one test of the stop flag. Per breach: the tombstones named.
+  record the run has not found, and once before the run's first read of an instance: one listing of the stop records
+  before the read (a run may list more often; listing less often than the waiting tombstones need only delays lifts,
+  but the listing before the first read is what keeps a clean stop free of tombstones). Per effect: one test of the stop flag. Per breach: the tombstones named.
 
 ## 8. The bounded check
 
@@ -967,8 +972,8 @@ The owner then asked (2026-12-17) to close W-ext with no assumption on timing. S
   for the head unit of every queue to a peer outside VIZ; the record is released as before; a breach names the
   tombstone; a generation leaves it only on that run's stop record, which the run writes after it has stopped, listed
   before the lifting commit's read. P4F then holds with no window (Lemma T), W-ext and W-peer close for P4, and the
-  cost is under a hundred bytes per tombstone, at most the open input records and one unit per queue per instance and
-  takeover, none after a clean stop (section 7). (b) Also the operator's lift: a logged command that writes the stop
+  cost per tombstone is a few tens of bytes plus a few bytes per unresolved generation, with at most the open input
+  records and one unit per queue marked per instance and takeover, none after a clean stop (section 7). (b) Also the operator's lift: a logged command that writes the stop
   records of generations whose processes the operator has ended, under the named assertion OL; without it, the
   tombstones of a crashed run stay for ever (bounded per takeover, counted), and P4F rests on nothing more. The same
   command lifts O2's holds. (c) Also a supervisor's stop record, written by the parent that reaped the runtime's
