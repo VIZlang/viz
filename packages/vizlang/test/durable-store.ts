@@ -31,7 +31,8 @@
 //
 //   tsx test/durable-store.ts [--quick] [--gate NAME] [--mutant NAME | --no-mutants]
 // With --quick (part of `npm test`), the gates run fewer cases and a mutation stops at the first gate it fails.
-// The exit code is 1 when a gate fails on the code, or a mutation passes every gate.
+// The exit code is 1 when a gate fails on the code, or a mutation passes every gate (with --gate, a mutation that
+// survives the one gate is reported, not failed). An unknown --gate or --mutant, or --mutant with --no-mutants, is an error.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -72,9 +73,10 @@ const MUTATIONS: Mutation[] = [
     from: "if (D.F > o.g) return { verdict: \"fenced\"", to: "if (false) return { verdict: \"fenced\"" },
 ];
 
-const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "viz-durable-store-"));
+let tmpRoot: string | null = null; // created at the first mutation, removed in main's finally
 async function load(mu?: Mutation): Promise<M> {
   if (!mu) return await import("../src/runtime/store/index.js");
+  tmpRoot ??= fs.mkdtempSync(path.join(os.tmpdir(), "viz-durable-store-"));
   const dir = path.join(tmpRoot, mu.name);
   fs.cpSync(storeDir, dir, { recursive: true });
   const f = path.join(dir, mu.file), src = fs.readFileSync(f, "utf8");
@@ -701,8 +703,13 @@ const GATES: [string, (M: M, f: Fails) => void][] = [
   ["ref", gateRef], ["check", gateCheck], ["rule", gateRule], ["g2", gateG2], ["p5run", gateP5run], ["op6", gateOp6], ["models", gateModels],
 ];
 
-async function main() {
+async function main(): Promise<number> {
   const only = argOf("gate"), onlyMutant = argOf("mutant");
+  const noMutants = process.argv.includes("--no-mutants");
+  // a selection that runs nothing is an error, never an empty pass
+  if (only && !GATES.some(([n]) => n === only)) throw new Error(`unknown gate ${only}; the gates: ${GATES.map(([n]) => n).join(", ")}`);
+  if (onlyMutant && !MUTATIONS.some((m) => m.name === onlyMutant)) throw new Error(`unknown mutation ${onlyMutant}; the mutations: ${MUTATIONS.map((m) => m.name).join(", ")}`);
+  if (onlyMutant && noMutants) throw new Error("--mutant and --no-mutants exclude each other");
   const gates = GATES.filter(([n]) => !only || n === only);
   let failed = 0;
   const t0 = performance.now();
@@ -715,19 +722,21 @@ async function main() {
       if (fails.length) failed++;
     }
   }
-  if (!process.argv.includes("--no-mutants")) {
+  if (!noMutants) {
     console.log("the mutations (those of G6 that M3 carries, and two beyond them); each must fail a gate:");
     for (const mu of MUTATIONS.filter((m) => !onlyMutant || m.name === onlyMutant)) {
       // with --quick, a mutation stops at the first gate that fails
       const Mu = await load(mu), res: { n: string; fails: string[] }[] = [];
       for (const [n, g] of gates) { const fails = attempt(Mu, g); if (fails.length) { res.push({ n, fails }); if (quick) break; } }
-      console.log(`  ${res.length ? "ok  " : "FAIL"} ${mu.name}: ${mu.what}: ${res.length ? `fails ${res.map((r) => r.n).join(", ")}` : "passes every gate"}`);
+      console.log(`  ${res.length ? "ok  " : only ? "--  " : "FAIL"} ${mu.name}: ${mu.what}: ${res.length ? `fails ${res.map((r) => r.n).join(", ")}` : only ? `survives gate ${only}` : "passes every gate"}`);
       if (res.length) console.log(`         ${res[0].n}: ${res[0].fails[0]}`);
-      else failed++;
+      // a mutation must fail a gate of the full suite; with --gate, surviving the one gate is reported, not failed
+      else if (!only) failed++;
     }
   }
-  fs.rmSync(tmpRoot, { recursive: true, force: true });
-  console.log(failed ? `durable-store: ${failed} FAILED` : `durable-store: every gate passes, every mutation fails one (${((performance.now() - t0) / 1000).toFixed(1)} s)`);
-  process.exit(failed ? 1 : 0);
+  console.log(failed ? `durable-store: ${failed} FAILED` : `durable-store: ${only ? `gate ${only} passes` : "every gate passes, every mutation fails one"} (${((performance.now() - t0) / 1000).toFixed(1)} s)`);
+  return failed ? 1 : 0;
 }
-await main();
+let code = 1;
+try { code = await main(); } finally { if (tmpRoot) fs.rmSync(tmpRoot, { recursive: true, force: true }); }
+process.exit(code);
