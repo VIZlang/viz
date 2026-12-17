@@ -181,7 +181,11 @@ the cache) are kept and cited; the ids below are new and only name what 1.0 adds
   loss and writes torn at any byte (not only at 512-byte sectors), recovery yields the reference model after a prefix
   of the submitted commits that contains every acknowledged one; every lookup after recovery equals the fold of the
   commits in log order. Check: FI (every crash point, power-loss emulation) + CT (in-memory reference model) + WP.
-  Target 0.2 (gate), 0.4 (proof, N4). P0. Deps: —. Status: designed (durable-proof.md 6.5, 6.7; OP-2).
+  Target 0.2 (gate), 0.4 (proof, N4). P0. Deps: —. Status: built and gated at 512-byte sectors (durable-proof.md
+  milestone M5: G3, G4, `test:durable-engine`), argued in durable-proof.md 6.7 (by the owner's
+  decisions of 2026-12-17: no frame header crosses a sector, so no crash stops recovery, and EO admits only the
+  quarantine of the instance of a torn last COMMIT frame of an unacknowledged commit);
+  proof in 0.4 (OP-2).
 - **D-STO-2, durable before visible.** No acknowledgement, hand-off or state read observes a commit before it is
   durable under the configured durability class; with group commit, recovery keeps a prefix of whole groups and no
   member is acknowledged before its group's `fsync`. The class is printed in every verdict. Check: WP + FI (crash

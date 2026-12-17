@@ -12,6 +12,18 @@ export const commitId = (nonce: string, n: number): CommitId => `${nonce}.${n}`;
 /** 128 random bits (NU, decision Q19) */
 export const newNonce = (): string => crypto.randomBytes(16).toString("hex");
 
+/** The largest instance id, in bytes of UTF-8, so that a frame's header with its hash stays within one 512-byte sector
+ *  (6.3: 11 + 256 + 32 bytes). */
+export const MAX_INSTANCE_BYTES = 256;
+/** Throws unless `x` is an instance id every store carries exactly: a string with no lone surrogate (its UTF-8 bytes,
+ *  which a frame's header holds, then give it back unchanged) of at most MAX_INSTANCE_BYTES bytes. A commit checks it
+ *  before anything changes, in the reference model and in the engine alike. */
+export function checkInstance(x: string): void {
+  if (typeof x !== "string") throw new TypeError(`an instance id must be a string, not ${typeof x}`);
+  if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(x)) throw new Error(`the instance id ${JSON.stringify(x)} holds a lone surrogate: UTF-8 cannot carry it`);
+  if (Buffer.byteLength(x, "utf8") > MAX_INSTANCE_BYTES) throw new Error(`an instance id longer than ${MAX_INSTANCE_BYTES} bytes of UTF-8`);
+}
+
 /** The key of a commit record `C(x, v, c)` or of an outbox entry `O(x, v, c, j)`, within its instance. Each carries
  *  its version and its commit id, so two commits never write one key (2.1). */
 export type RecordKey = string;

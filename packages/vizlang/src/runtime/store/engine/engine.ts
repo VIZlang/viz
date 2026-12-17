@@ -1,0 +1,466 @@
+// The storage engine (docs/design/durable-proof.md section 6, with the fencing layout of docs/design/durable-op6.md
+// section 4): the store interface of types.ts on files, one writer per segment. Its obligation is EO (6.7): for every
+// sequence of operations and every crash point, recovery gives the reference model (memory.ts) after a prefix of the
+// submitted commits that contains every acknowledged one. The gates are test/durable-engine.ts (G3, G4, G5, G8).
+//
+// The directory holds (6.2, durable-op6.md 4.1):
+//   log-NNNNNN.viz      the segments, each created whole (its SEG frame) by an exclusive link, appended to only by
+//                       its creator: SEG, then COMMIT frames (and the SEAL frames of a fencing run, a CLOSE frame)
+//   BASE-M              a snapshot of the log up to the end of log-M (compaction), created by an exclusive link;
+//                       recovery starts from the highest
+//   tail-K-L.viz        a side file: the bytes of log-K from offset L, a last frame that may have been acknowledged and
+//                       fails its hash (6.5 step 3); its instance stays quarantined while the side file exists
+//   STOP-g              the stop record of run g (durable-op6.md R6)
+//   LOCK-g              the lock files (lock.ts)
+//   tmp-G-NONCE-NAME    a temporary file of run G, made whole before it is linked to NAME
+import crypto from "node:crypto";
+import { canonical, type Json } from "../canonical.js";
+import { MemoryStore } from "../memory.js";
+import { checkInstance, keyOf, outboxOf, type CommitResult, type FenceResult, type RecordKey, type Snapshot, type StateRecord, type Store, type StoredRecord, type Txn } from "../types.js";
+import { FT, classify, encodeFrame, placed, scan, validAfter, type Frame } from "./frame.js";
+import { codeOf, type EngineFS } from "./fs.js";
+
+const pad = (n: number): string => String(n).padStart(6, "0");
+export const segName = (n: number): string => `log-${pad(n)}.viz`;
+export const baseName = (m: number): string => `BASE-${pad(m)}`;
+const SEG_RE = /^log-(\d+)\.viz$/, BASE_RE = /^BASE-(\d+)$/, STOP_RE = /^STOP-(\d+)$/, TAIL_RE = /^tail-(\d+)-(\d+)\.viz$/, TMP_RE = /^tmp-(\d+)-/;
+const nums = (names: string[], re: RegExp): number[] => names.map((n) => re.exec(n)).filter((m): m is RegExpExecArray => !!m).map((m) => Number(m[1])).sort((a, b) => a - b);
+const top = (names: string[], re: RegExp): number => { const ns = nums(names, re); return ns.length ? ns[ns.length - 1] : 0; };
+
+/** recovery stops and reports (6.5): damage inside the log, a second writer, or a last frame with an unreadable header */
+export class EngineError extends Error {
+  constructor(readonly kind: "damage" | "second-writer" | "unreadable", message: string) { super(`${kind}: ${message}`); }
+}
+const damage = (m: string) => new EngineError("damage", m);
+
+export interface EngineOptions {
+  /** the run's nonce (128 random bits, NU); also names its temporary files */
+  nonce: string;
+  /** the id of a store created by this run (drawn when absent); an existing store keeps its own */
+  store?: string;
+}
+/** what the last recovery found: notices (void frames beyond a seal, torn tails, clean stops), and the instances
+ *  quarantined by a side file (decision Q12: the runtime takes no step on them until an operator acts) */
+export interface Report { notices: string[]; quarantined: { x: string; file: string }[] }
+
+interface SegBody { g: number; nonce: string; store: string; seal?: number }
+interface Seg { n: number; buf: Uint8Array; frames: Frame[]; bad: number }
+
+/** apply a transaction to the index: the register, the inserts, the deletes (2.3) */
+function apply(idx: MemoryStore, x: string, T: Txn): void {
+  idx.write(x, T.state);
+  for (const r of [T.commit, ...T.outbox]) idx.insert(x, r);
+  for (const k of T.del) idx.remove(x, k);
+}
+
+export class Engine implements Store {
+  private idx = new MemoryStore();
+  /** this run's generation (0: not open), and the store's as this run knows it */
+  private g = 0;
+  private F = 0;
+  /** the active segment, its open file and the bytes this run wrote to it */
+  private n = 0;
+  private fd = -1;
+  private size = 0;
+  private storeId = "";
+  /** the generations that fenced the store (durable-op6.md 3.1, `stops()`) */
+  private gens = new Set<number>();
+  private closed = false;
+  private broken: unknown = null;
+  report: Report = { notices: [], quarantined: [] };
+
+  constructor(private readonly fs: EngineFS, private readonly o: EngineOptions) {}
+
+  /** the generation of this run (0 before its fence) */
+  generation(): number { return this.g; }
+  /** the store's id (durable-op6.md 2.2) */
+  store(): string { return this.storeId; }
+  /** the version of `x` in the index */
+  version(x: string): number { return this.idx.version(x); }
+
+  private usable(): void {
+    if (this.broken) throw new Error("the engine stopped at an error of the file system (6.4: a panic)", { cause: this.broken });
+    if (this.closed) throw new Error("the engine is closed");
+    if (this.g === 0) throw new Error("the engine is not open: fence it first");
+  }
+  private guard<T>(f: () => T): T {
+    try { return f(); } catch (e) { this.broken ??= e; throw e; }
+  }
+  private tmp(name: string, g: number): string { return `tmp-${g}-${this.o.nonce}-${name}`; }
+  private unlinkQuiet(name: string): void {
+    try { this.fs.unlink(name); } catch (e) { if (codeOf(e) !== "ENOENT" && codeOf(e) !== "EPERM") throw e; } // EPERM: on Windows, a name already deleted while open
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // fence (durable-op6.md 4.2) and recovery (6.5, 4.4)
+
+  /** RESTART step 2 and 3: fence the store with `h` (create the next segment exclusively, then read the log and seal
+   *  every segment that has no seal), and take the index from the valid log. `fenced` when a segment of a generation
+   *  not below `h` exists. Throws an EngineError when recovery must stop. */
+  fence(h: number): FenceResult {
+    if (this.broken) this.usable();
+    if (!Number.isSafeInteger(h) || h < 1) throw new Error(`fence: a generation must be a positive integer, not ${h}`);
+    if (h <= this.F) return "fenced";
+    return this.guard(() => this.fenceAt(h));
+  }
+
+  private fenceAt(h: number): FenceResult {
+    const next = this.createNext(h); // the next segment, created exclusively
+    if (!next) return "fenced";
+    const log = this.readLog(); // R5: the log read after the next segment exists, so that the read of log-n fixes its seal (E2)
+    const created = next.n, store = next.store, fd = next.fd;
+    // a higher run fenced and compacted past the new segment, or created one above it: this fence is fenced
+    const beaten = (G: number): FenceResult => { this.fs.close(fd); this.F = Math.max(this.F, h + 1, G); return "fenced"; };
+    if (log.M >= created || log.segs.some((s) => s.n > created)) return beaten(this.highestGen(log.segs));
+    // the new segment holds what this run wrote, its SEG frame; no other run appends to it
+    if (!log.segs.length || log.segs[log.segs.length - 1].n !== created) log.segs.push({ n: created, buf: next.bytes, ...scan(next.bytes) });
+    const notices: string[] = [];
+    // the valid parts, from the last segment down: each up to the first seal naming it in the valid part of a later
+    // one; a segment with no seal is sealed now, at the end of its whole frames, after its tail is classified
+    const seals = new Map<number, { L: number; from: number }>();
+    const valid = new Map<number, number>();
+    const toSeal: Seg[] = [];
+    for (let i = log.segs.length - 1; i >= 0; i--) {
+      const s = log.segs[i];
+      let L: number;
+      const sealed = seals.get(s.n);
+      if (s.n === created) L = s.bad;
+      else if (sealed) {
+        L = sealed.L;
+        if (L > s.bad || !s.frames.some((f) => f.end === L)) throw damage(`the seal of ${segName(s.n)} at ${L} is not the end of a whole frame (its whole frames end at ${s.bad})`);
+        if (s.buf.length > L) notices.push(`${segName(s.n)}: ${s.buf.length - L} bytes beyond its seal (frames of a fenced run: void)`);
+      } else { L = s.bad; toSeal.push(s); }
+      valid.set(s.n, L);
+      for (const f of s.frames) {
+        if (f.end > L) break;
+        const b = f.body as Record<string, number>;
+        const named = f.type === FT.SEAL ? b.seg : f.type === FT.SEG && b.seal !== undefined ? s.n - 1 : 0;
+        const len = f.type === FT.SEAL ? b.len : b.seal;
+        const was = seals.get(named);
+        if (named > 0 && (!was || was.from > s.n)) seals.set(named, { L: len, from: s.n });
+      }
+    }
+    // the tails of the segments sealed now (6.5 step 3): damage inside the log stops recovery; a torn append is a
+    // notice; a whole frame that fails its hash is copied to a side file, which quarantines its instance
+    for (const s of toSeal.reverse()) {
+      if (s.bad === s.buf.length) continue;
+      if (validAfter(s.buf, s.bad)) throw damage(`${segName(s.n)} at ${s.bad}: a frame fails and a valid frame follows it`);
+      const tail = s.buf.subarray(s.bad), t = classify(tail, s.bad);
+      if (t.kind === "unreadable") throw new EngineError("unreadable", `${segName(s.n)} at ${s.bad}: the last frame's header is unreadable and its bytes are not all zero`);
+      if (t.kind === "torn") notices.push(`${segName(s.n)} at ${s.bad}: a torn append (${t.why}), ${tail.length} bytes beyond the seal`);
+      else if (t.type !== FT.COMMIT) notices.push(`${segName(s.n)} at ${s.bad}: a whole frame of type ${t.type} fails its hash; it names no instance`);
+      else this.sideFile(`tail-${s.n}-${s.bad}.viz`, tail, h);
+    }
+    // the seals: every segment it read and found unsealed is made durable first, then the seals, in the new segment
+    let size = valid.get(created)!;
+    for (const s of toSeal.filter((s) => s.n !== created).sort((a, b) => a.n - b.n)) {
+      let sfd: number;
+      try { sfd = this.fs.openAppend(segName(s.n)); }
+      catch (e) { if (codeOf(e) === "ENOENT" || codeOf(e) === "EPERM") return beaten(0); throw e; } // compacted by a higher run
+      try { this.fs.fdatasync(sfd); } finally { this.fs.close(sfd); }
+      const fr = placed(size, encodeFrame(FT.SEAL, "", { seg: s.n, len: valid.get(s.n)! }));
+      this.fs.append(fd, fr); size += fr.length;
+      this.fs.fdatasync(fd); // each seal durable before the next is appended: a crash leaves at most the last one torn
+    }
+    this.syncNewSegment();
+    // the index: the snapshot, then the valid part of each segment
+    const idx = new MemoryStore(), gens = new Set<number>(log.base?.gens ?? []);
+    let G = Math.max(0, ...gens);
+    if (log.base && log.base.store !== store) throw damage(`${baseName(log.M)} belongs to the store ${log.base.store}, not ${store}`);
+    if (log.base) for (const b of log.base.insts) { if (b.state) idx.write(b.x, b.state); for (const r of b.records) idx.insert(b.x, r); }
+    for (const s of log.segs) {
+      const L = valid.get(s.n)!;
+      if (s.frames[0]?.type !== FT.SEG || s.frames[0].end > L) throw damage(`${segName(s.n)} does not begin with a whole SEG frame`);
+      let sg = 0;
+      for (const f of s.frames) {
+        if (f.end > L) break; // beyond the seal: void (R1)
+        if (f.start === 0) {
+          if (f.type !== FT.SEG) throw damage(`${segName(s.n)} does not begin with a SEG frame`);
+          const b = f.body as unknown as SegBody;
+          if (b.g < G) throw damage(`${segName(s.n)} has generation ${b.g}, below ${G} before it (E1)`);
+          if (store && b.store !== store) throw damage(`${segName(s.n)} belongs to the store ${b.store}, not ${store}`);
+          sg = G = b.g; gens.add(sg);
+          continue;
+        }
+        if (f.type === FT.COMMIT) {
+          const b = f.body as unknown as { x: string; expect: number; g: number; T: Txn };
+          if (b.g !== sg) throw damage(`${segName(s.n)}: a COMMIT of generation ${b.g} in a segment of generation ${sg}`);
+          if (b.x !== f.x) throw damage(`${segName(s.n)}: a COMMIT names ${f.x} in its header and ${b.x} in its body`);
+          if (idx.version(b.x) !== b.expect) throw new EngineError("second-writer", `${segName(s.n)} at ${f.start}: a COMMIT of ${b.x} expects version ${b.expect}, the log has ${idx.version(b.x)}`);
+          try { apply(idx, b.x, b.T); } catch (e) { throw damage(`${segName(s.n)} at ${f.start}: ${(e as Error).message}`); }
+        } else if (f.type === FT.CLOSE) notices.push(`${segName(s.n)}: a clean stop of generation ${sg}`);
+        else if (f.type !== FT.SEAL) throw damage(`${segName(s.n)} at ${f.start}: a frame of type ${f.type} in a segment`);
+      }
+    }
+    // the side files: each, classified again, quarantines its instance
+    const quarantined: Report["quarantined"] = [];
+    for (const name of this.fs.list().filter((n) => TAIL_RE.test(n)).sort()) {
+      const t = classify(this.fs.read(name), Number(TAIL_RE.exec(name)![2]));
+      if (t.kind === "acked?" && t.type === FT.COMMIT) quarantined.push({ x: t.x, file: name });
+      else if (t.kind === "unreadable") throw new EngineError("unreadable", `${name}: its header is unreadable`);
+      else notices.push(`${name}: names no instance`);
+    }
+    // 6.5 step 1, after the seals: the segments and bases the highest base covers, and the temporary files of lower
+    // generations (a lower run that was writing one is fenced: its link fails)
+    const names = this.fs.list();
+    for (const k of nums(names, SEG_RE)) if (k <= log.M) this.unlinkQuiet(segName(k)); // in increasing order (E2)
+    for (const m of nums(names, BASE_RE)) if (m < log.M) this.unlinkQuiet(baseName(m));
+    for (const name of names) { const t = TMP_RE.exec(name); if (t && Number(t[1]) < h) this.unlinkQuiet(name); }
+    if (this.fd >= 0) this.fs.close(this.fd);
+    gens.add(h);
+    Object.assign(this, { idx, g: h, F: h, n: created, fd, size, storeId: store, gens, report: { notices, quarantined } });
+    return "ok";
+  }
+
+  /** the fence's creation (durable-op6.md 4.2): list the segments; if the highest has a generation not below `h`,
+   *  `fenced` (null); otherwise create the next one with its SEG frame by an exclusive link, again from the listing if
+   *  another run created it first (Lemma E1). The store's id is read again at every attempt: a store another run
+   *  created meanwhile has its own, which this run's id must not replace. */
+  private createNext(h: number): { n: number; store: string; bytes: Buffer; fd: number } | null {
+    for (let attempt = 0; ; attempt++) {
+      if (attempt > 64) throw new Error("fence: the segments kept changing");
+      const names = this.fs.list();
+      const M = top(names, BASE_RE), n = Math.max(top(names, SEG_RE), M);
+      let G = 0, store = "";
+      if (n > M) { const s = this.segHead(n); if (!s) continue; G = s.g; store = s.store; }
+      else if (M > 0) { const b = this.readBase(M); if (!b) continue; G = Math.max(0, ...b.gens); store = b.store; }
+      if (G >= h) { this.F = Math.max(this.F, G); return null; }
+      if (!store) store = this.storeId || (this.o.store ?? crypto.randomBytes(16).toString("hex")); // a new store
+      const body: SegBody = { g: h, nonce: this.o.nonce, store };
+      const fd = this.newSegment(n + 1, body, h);
+      if (fd >= 0) return { n: n + 1, store, bytes: encodeFrame(FT.SEG, "", body as unknown as Json), fd };
+    }
+  }
+
+  /** a new segment created whole by an exclusive link (durable-op6.md 4.1), open to append: its file is opened before
+   *  the link, so the descriptor does not depend on the name, which a higher run's compaction may remove at once. -1 if
+   *  the name exists, if this run's temporary file was removed (only a run of a higher generation removes it), or if a
+   *  base numbered at or above it exists once it is linked: its name was free only because a compaction had deleted
+   *  the segment of that number, which the log no longer reads (the new segment is left to recovery's clean-up). */
+  private newSegment(k: number, body: SegBody, g: number): number {
+    const tmp = this.tmp(segName(k), g);
+    this.fs.create(tmp, encodeFrame(FT.SEG, "", body as unknown as Json));
+    let fd: number;
+    try { fd = this.fs.openAppend(tmp); } catch (e) { if (codeOf(e) === "ENOENT") return -1; throw e; }
+    this.fs.syncDir(); // the barrier: the entries this run listed (log-(k-1), and its base) durable before their successor's
+    try { this.fs.link(tmp, segName(k)); }
+    catch (e) {
+      this.fs.close(fd);
+      this.unlinkQuiet(tmp);
+      if (codeOf(e) === "EEXIST" || codeOf(e) === "ENOENT") return -1;
+      throw e;
+    }
+    this.unlinkQuiet(tmp);
+    if (top(this.fs.list(), BASE_RE) >= k) { this.fs.close(fd); return -1; } // below a base: never a segment of the log
+    return fd;
+  }
+
+  /** a new segment's directory entry made durable before any commit in it is acknowledged (6.4) */
+  private syncNewSegment(): void { this.fs.syncDir(); }
+
+  /** a side file, whole before its name exists (6.5 step 3) */
+  private sideFile(name: string, bytes: Uint8Array, g: number): void {
+    const tmp = this.tmp(name, g);
+    this.fs.create(tmp, bytes);
+    try { this.fs.link(tmp, name); }
+    catch (e) {
+      this.unlinkQuiet(tmp);
+      if (codeOf(e) !== "EEXIST") throw e;
+      if (!Buffer.from(this.fs.read(name)).equals(Buffer.from(bytes))) throw damage(`${name} exists with other bytes`);
+      return;
+    }
+    this.unlinkQuiet(tmp);
+    this.fs.syncDir();
+  }
+
+  /** the SEG frame of a segment, or null if it has no name any more */
+  private segHead(k: number): SegBody | null {
+    let buf: Uint8Array;
+    try { buf = this.fs.read(segName(k)); } catch (e) { if (codeOf(e) === "ENOENT" || codeOf(e) === "EPERM") return null; throw e; }
+    const { frames } = scan(buf);
+    if (!frames.length || frames[0].type !== FT.SEG) throw damage(`${segName(k)} does not begin with a whole SEG frame`);
+    return frames[0].body as unknown as SegBody;
+  }
+
+  private highestGen(segs: Seg[]): number {
+    const s = segs[segs.length - 1];
+    return s?.frames[0]?.type === FT.SEG ? (s.frames[0].body as unknown as SegBody).g : 0;
+  }
+
+  /** a snapshot: SNAP (its segment, the store, the generations that fenced the store), then one BASE frame per
+   *  instance; null if it has no name any more */
+  private readBase(m: number): { store: string; gens: number[]; insts: { x: string; state: StateRecord | null; records: StoredRecord[] }[] } | null {
+    let buf: Uint8Array;
+    try { buf = this.fs.read(baseName(m)); } catch (e) { if (codeOf(e) === "ENOENT" || codeOf(e) === "EPERM") return null; throw e; }
+    const { frames, bad } = scan(buf);
+    const head = frames[0]?.body as { M: number; store: string; gens: number[]; count: number } | undefined;
+    if (bad !== buf.length || frames[0]?.type !== FT.SNAP || head!.M !== m || frames.length !== head!.count + 1 || frames.slice(1).some((f) => f.type !== FT.BASE))
+      throw damage(`${baseName(m)} is not a whole snapshot`);
+    return { store: head!.store, gens: head!.gens, insts: frames.slice(1).map((f) => ({ x: f.x, ...(f.body as unknown as { state: StateRecord | null; records: StoredRecord[] }) })) };
+  }
+
+  /** the log: the highest base and every segment above it, read whole; again if a file loses its name meanwhile (a
+   *  compaction of a lower run deleting what a higher base covers: a delay, durable-op6.md 4.5) */
+  private readLog(): { M: number; base: ReturnType<Engine["readBase"]>; segs: Seg[] } {
+    for (let attempt = 0; ; attempt++) {
+      if (attempt > 64) throw new Error("recovery: the log kept changing");
+      const names = this.fs.list();
+      const M = top(names, BASE_RE), ns = nums(names, SEG_RE).filter((k) => k > M);
+      const base = M > 0 ? this.readBase(M) : null;
+      if (M > 0 && !base) continue;
+      const segs: Seg[] = [];
+      let lost = false;
+      for (const k of ns) {
+        let buf: Uint8Array;
+        try { buf = this.fs.read(segName(k)); } catch (e) { if (codeOf(e) === "ENOENT" || codeOf(e) === "EPERM") { lost = true; break; } throw e; }
+        segs.push({ n: k, buf, ...scan(buf) });
+      }
+      if (lost) continue;
+      if (ns.some((k, i) => k !== M + 1 + i)) {
+        if (attempt < 2) continue;
+        throw damage(`the segments above ${M} are not contiguous: ${ns.join(", ")}`);
+      }
+      return { M, base, segs };
+    }
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // the operations (2.3, durable-op6.md 3.1)
+
+  /** 6.4: the version check, the frame, the append, `fdatasync`, the writer's check, the index */
+  commit(x: string, expect: number, g: number, T: Txn): CommitResult {
+    this.usable();
+    if (g < this.F) return "fenced"; // R1: a generation below the store's
+    if (this.idx.version(x) !== expect || g !== this.F) return "conflict"; // step 1: the version check (SA2), with the generation
+    // step 2: the frame, checked whole before a byte is written: an instance id the header carries exactly, every key
+    // new, every record canonical JSON
+    checkInstance(x);
+    const keys = new Set<RecordKey>();
+    for (const r of [T.commit, ...T.outbox]) {
+      const k = keyOf(r);
+      if (this.idx.has(x, k) || keys.has(k)) throw new Error(`insert of an existing key ${k} of ${x}`);
+      keys.add(k);
+    }
+    const frame = placed(this.size, encodeFrame(FT.COMMIT, x, { x, expect, g, nonce: this.o.nonce, T } as unknown as Json));
+    const ok = this.guard(() => {
+      this.fs.append(this.fd, frame); // step 3
+      this.size += frame.length;
+      this.fs.fdatasync(this.fd); // step 4
+      return this.writerCheck(); // step 5
+    });
+    if (!ok) return "fenced"; // the frame applied if and only if the fencing run's seal covers it (E2 (b))
+    apply(this.idx, x, T); // step 6
+    return "ok";
+  }
+
+  /** durable-op6.md 4.3: the name of the next segment must not exist, then the open segment must still have a name
+   *  and the size this run wrote; otherwise the run is fenced */
+  private writerCheck(): boolean {
+    if (this.fs.exists(segName(this.n + 1))) return this.fenced();
+    const st = this.fs.fstat(this.fd);
+    if (st.nlink === 0 || st.size !== this.size) return this.fenced();
+    return true;
+  }
+
+  /** the open segment still has a name and the size this run wrote (the second half of the writer's check) */
+  private stillNamed(): boolean {
+    const st = this.fs.fstat(this.fd);
+    return st.nlink > 0 && st.size === this.size;
+  }
+
+  /** the store's generation is above this run's: the highest segment's, if it can be read */
+  private fenced(): false {
+    let G = this.g + 1;
+    try {
+      const k = top(this.fs.list(), SEG_RE);
+      const s = k > 0 ? this.segHead(k) : null;
+      if (s) G = Math.max(G, s.g);
+    } catch (e) { if (!(e instanceof EngineError)) throw e; }
+    this.F = Math.max(this.F, G);
+    return false;
+  }
+
+  /** a snapshot of `x` and `F` (SA4); the writer's check gives `F` (K6, durable-op6.md 4.3) */
+  read(x: string): Snapshot {
+    this.usable();
+    if (this.F === this.g) this.guard(() => this.writerCheck());
+    const D = this.idx.read(x);
+    return { F: this.F, state: D.state, records: D.records };
+  }
+
+  list(): string[] { this.usable(); return this.idx.list(); }
+  outbox(x: string) { return outboxOf(this.read(x)); }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // compaction (6.6, durable-op6.md 4.5)
+
+  /** roll to the next segment, write the snapshot of the log up to the end of the old one, link it as BASE, delete the
+   *  segments it covers in increasing order. `fenced` if a fence came first: the writer's check fails before the roll,
+   *  the next segment exists, or the old segment lost its name by the time the new one is linked (a higher run that
+   *  freed the name of the next segment by a compaction deleted the old one before it: Lemma E2, in increasing order). */
+  compact(): "ok" | "fenced" {
+    this.usable();
+    if (this.F > this.g) return "fenced";
+    return this.guard(() => {
+      if (!this.writerCheck()) return "fenced"; // the roll's check, before it
+      const n = this.n;
+      const head = { g: this.g, nonce: this.o.nonce, store: this.storeId, seal: this.size };
+      const fd = this.newSegment(n + 1, head, this.g);
+      if (fd < 0) return this.fenced(), "fenced";
+      if (!this.stillNamed()) { this.fs.close(fd); return this.fenced(), "fenced"; } // the roll's check, after the link
+      this.syncNewSegment();
+      this.fs.close(this.fd);
+      this.fd = fd; this.n = n + 1; this.size = encodeFrame(FT.SEG, "", head).length;
+      const tmp = this.tmp(baseName(n), this.g);
+      this.fs.create(tmp, this.snapshot(n));
+      try { this.fs.link(tmp, baseName(n)); }
+      catch (e) {
+        this.unlinkQuiet(tmp);
+        if (codeOf(e) === "ENOENT") return this.fenced(), "fenced"; // a higher run removed the temporary file
+        throw e;
+      }
+      this.fs.syncDir();
+      this.unlinkQuiet(tmp);
+      const names = this.fs.list();
+      for (const k of nums(names, SEG_RE)) if (k <= n) this.unlinkQuiet(segName(k)); // in increasing order (E2)
+      for (const m of nums(names, BASE_RE)) if (m < n) this.unlinkQuiet(baseName(m));
+      return "ok";
+    });
+  }
+
+  private snapshot(m: number): Buffer {
+    const xs = this.idx.list();
+    const parts = [encodeFrame(FT.SNAP, "", { M: m, store: this.storeId, gens: [...this.gens].sort((a, b) => a - b), count: xs.length })];
+    for (const x of xs) {
+      const D = this.idx.read(x);
+      const records = [...D.records.keys()].sort().map((k) => D.records.get(k)!);
+      parts.push(encodeFrame(FT.BASE, x, { state: D.state, records } as unknown as Json));
+    }
+    return Buffer.concat(parts);
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // stop records (durable-op6.md R6, 3.1) and a clean stop
+
+  /** writes the stop record of generation `g`, once */
+  stop(g: number, notice: Json): void {
+    const name = `STOP-${g}`, tmp = this.tmp(name, this.g);
+    this.fs.create(tmp, Buffer.from(canonical({ g, nonce: this.o.nonce, notice }), "utf8"));
+    try { this.fs.link(tmp, name); } catch (e) { if (codeOf(e) !== "EEXIST") { this.unlinkQuiet(tmp); throw e; } }
+    this.unlinkQuiet(tmp);
+    this.fs.syncDir();
+  }
+
+  /** the generations whose stop record is written, and those that fenced the store */
+  stops(): { stopped: number[]; fenced: number[] } {
+    return { stopped: nums(this.fs.list(), STOP_RE), fenced: [...this.gens].sort((a, b) => a - b) };
+  }
+
+  /** a clean stop: a CLOSE frame, unless the run is fenced */
+  close(): void {
+    if (this.closed || this.g === 0) { this.closed = true; return; }
+    this.closed = true;
+    if (!this.broken && this.F === this.g) { this.fs.append(this.fd, placed(this.size, encodeFrame(FT.CLOSE, "", { g: this.g, nonce: this.o.nonce }))); this.fs.fdatasync(this.fd); }
+    this.fs.close(this.fd);
+  }
+}
