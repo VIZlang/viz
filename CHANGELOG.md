@@ -109,11 +109,11 @@ breaking changes.
   in a separate CI workflow, with a speed baseline that is reported, not promised. It splits M0 into M0.1 to M0.9,
   each gated only on what its dependencies provide, and records the owner's twelve decisions, each accepted as
   recommended. No code and no verdict changes.
-- **The proof document for the durable runtime (item 1 of 0.2: PO1 and PO2; a draft for review).**
+- **The proof document for the durable runtime (item 1 of 0.2: PO1 and PO2; accepted as reviewed by the owner, milestone M1).**
   docs/design/durable-proof.md states the store interface, the runtime's algorithm with its crash points, the
   reduction theorem and the manifest chain's detection theorem, VIZ's own log-structured storage engine, how fault
   injection and trace checking attach to it, the open problems it found, and the decisions left to the owner.
-- **L0: the proof that the thin runtime refines the model (item 1 of 0.2, OP-0, milestone M2; a draft for review),
+- **L0: the proof that the thin runtime refines the model (item 1 of 0.2, OP-0, milestone M2),
   its bounded check `test:durable-l0`, and seven findings.** docs/design/durable-l0.md proves that every execution of
   the 0.1 runtime on one entity is a run of the checked model, in an environment that satisfies E1 to E5; its first
   statement had the conditions C1 to C5, which the fixes of its findings remove but for one residue, C4f (see Changed

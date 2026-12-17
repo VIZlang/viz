@@ -14,9 +14,9 @@ This document gives the mechanism exactly (section 2), what the store interface 
 adds (section 3), how VIZ's engine realizes it on one node (section 4), the proofs (section 5), the residual window
 (section 6), the costs (section 7), and the bounded check `packages/vizlang/test/durable-op6.ts` (`npm run
 test:durable-op6 --workspace vizlang`, not part of `npm test`; section 8). Section and lemma numbers without a
-document name are durable-proof.md's; P5, P4', F1 to F3, FM1 to FM4, RD1 and RD2 are durable-p5.md's. **Status: a
-draft for review. It implements the owner's decision Q2 of roadmap-1.0.md; four points of detail that the decision
-does not settle are listed for the owner in section 10.**
+document name are durable-proof.md's; P5, P4', F1 to F3, FM1 to FM4, RD1 and RD2 are durable-p5.md's. **Status:
+accepted by the owner as reviewed (2026-12-17, durable-proof.md milestone M1). It implements the owner's decision Q2 of roadmap-1.0.md; four points of detail that the decision
+does not settle are listed in section 10, with the owner's decisions O1 to O4.**
 
 **Result.**
 - **The mechanism has five rules** (section 2). R1: a commit applies only if both its version and its generation are
@@ -650,7 +650,7 @@ proof of section 5 has no bound; the model checks its steps.
 
 ## 9. The text put into durable-proof.md
 
-- **Status (header), section 0 and section 11:** OP-6 closed by fencing (this document, a draft for review, the owner's
+- **Status (header), section 0 and section 11:** OP-6 closed by fencing (this document, the owner's
   decision Q2 of roadmap-1.0.md, 2026-12-16); item 1 no longer waits on OP-6 (OP-0 is closed as
   well: durable-l0.md, C4r and L0-G).
 - **1.3, the ledger:** the row "one executor per instance" becomes the rows of fencing: SA2g (by construction in VIZ's
