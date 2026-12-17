@@ -21,8 +21,10 @@ breaking changes.
   without a crash, and the converse on the honest store; several faults through the run of durable-p5.md section 3.1
   and the models), the run of durable-op6.md section 1, a paused executor resumed at every point after a takeover, a
   check of the code against the bounded models of `test:durable-p5` and `test:durable-op6` (which now export their
-  definitions), and the mutations of G6 that M3's code carries, each failing a gate. The runtime does not use the
-  store yet (M4), and no verdict changes.
+  definitions), and the mutations of G6 that M3's code carries, each failing a gate. A breach names every outbox
+  entry not settled in `live` `may have been handed`, unless the executor's memory says it handed it: the manifest a
+  breach reads may be stale, so durable-proof.md 5.5 no longer names an entry behind an unsettled unit `never handed`.
+  The runtime does not use the store yet (M4), and no verdict changes.
 - **The refusal policy: what a component does with a message it does not take (its decisions taken).**
   docs/design/refusal-policy.md inventories every way a received message is refused or not taken today, in the model
   and in the runtime (the protocol gate, an instant, date or timeline value outside its window, an opening beyond

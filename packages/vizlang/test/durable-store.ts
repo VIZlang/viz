@@ -113,6 +113,27 @@ function gateRef(M: M, f: Fails): void {
   const D2 = s.read(x);
   D2.records.clear(); (D2.state as { v: number }).v = 99;
   f.ok(s.read(x).records.size === 2 && s.read(x).state?.v === 1, "a read is a copy: changing it changes no record");
+  // canonical JSON: no holes, plain objects only; an undefined field is left out
+  const throws = (fn: () => unknown) => { try { fn(); return false; } catch { return true; } };
+  f.ok(throws(() => M.canonical(Array(2))) && throws(() => M.canonical([1, , 2])) && throws(() => M.canonical(new Date(0))) && throws(() => M.canonical({ a: new Map() }))
+    && M.canonical({ a: 1, b: undefined }) === '{"a":1}' && M.canonical(Object.create(null)) === "{}", "canonical JSON refuses an array with a hole and an object that is not plain, and leaves out an undefined field");
+  // a key holds its whole commit id, also one with the delimiter
+  const odd = M.commitId("a:b", 1), pk = M.parseKey(M.outboxKey(3, odd, 2));
+  f.ok(pk.kind === "O" && pk.v === 3 && pk.c === odd && pk.j === 2 && M.parseKey(M.commitKey(3, odd)).c === odd, "a key parses back to its whole commit id");
+  // a commit that throws changes nothing: a record that is not JSON, or two records under one key
+  const ob = (message: unknown) => ({ kind: "outbox", v: 2, c: T2.state.c, j: 1, queue: { port: "q" }, message }) as Real.OutboxEntry;
+  const s3 = new M.MemoryStore(); s3.fence(1); s3.commit(x, 0, 1, T1);
+  f.ok(throws(() => s3.commit(x, 1, 1, { ...T2, outbox: [ob([1, , 2])] })) && throws(() => s3.commit(x, 1, 1, { ...T2, outbox: [ob(1), ob(2)] }))
+    && s3.read(x).state?.c === T1.state.c && s3.read(x).records.size === 2, "a commit that throws (a record not JSON, a key twice in T) leaves the store as it was");
+  // the faulty store: a stale commit that throws applies nothing; an operation kept for later is a copy
+  const fz = new M.FaultyStore(); fz.fence(1); fz.plan = () => ({ kind: "stale" });
+  f.ok(throws(() => fz.commit(x, 7, 1, { ...T1, outbox: [ob([1, , 2])] })) && fz.read(x).state === null && fz.read(x).records.size === 0, "a stale commit that throws applies nothing");
+  const fl = new M.FaultyStore(); fl.fence(1); fl.plan = (c) => ({ kind: "ops", now: [], later: [...c.ops.keys()], answer: "ok" });
+  const Tl = structuredClone(T1);
+  fl.commit(x, 0, 1, Tl);
+  (Tl.state as { payload: unknown }).payload = { n: 99 }; (Tl.outbox[0] as { message: unknown }).message = "changed";
+  for (const p of [...fl.pending]) fl.land(p.id);
+  f.ok(M.check(fl.read(x), { g: 1, expect: T1.state.c }).verdict === "pass" && (fl.read(x).state?.payload as { n: number }).n === 1, "an operation kept for later applies the record as committed, not as the caller changed it since");
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -152,14 +173,24 @@ function gateCheck(M: M, f: Fails): void {
   { const E = copy(D); E.F = 2; const r = M.check(E, { g: 1, expect: T1.state.c, memory: { effects: ["k"] } });
     f.ok(r.verdict === "fenced" && r.effects.join() === "k", "K6: a check of a lower generation is fenced, not a breach, whatever else, with the notice"); }
   { const E = copy(D); E.F = 0; f.ok(breach(E) !== null, "K6: a store below the executor's generation lost the fence"); }
-  { // naming (5.5): the first unit of the queue may have been handed, the one behind it never; the pending input
+  { // naming (5.5): every unsettled entry may have been handed, the head unit of a queue and those behind it; the pending input
     const E = copy(D); E.records.delete(M.commitKey(2, T2.state.c));
     const n = breach(E, { memory: { effects: [M.commitKey(1, T1.state.c)] } });
     const st = (k: RecordKey) => n?.outbox.find((o) => o.key === k)?.status;
-    f.ok(st(M.outboxKey(1, T1.state.c, 1)) === "may have been handed" && st(M.outboxKey(2, T2.state.c, 1)) === "never handed", "a breach names the head unit of a queue and the units behind it");
+    f.ok(st(M.outboxKey(1, T1.state.c, 1)) === "may have been handed" && st(M.outboxKey(2, T2.state.c, 1)) === "may have been handed", "a breach names the head unit of a queue and the units behind it `may have been handed`");
     f.ok(n?.inputs.length === 1 && n.inputs[0]?.status === "may have been acknowledged" && n.effects.length === 1, "a breach names a pending input and the executor's effects");
     const m = breach(E, { memory: { handed: new Set([M.outboxKey(2, T2.state.c, 1)]), acked: new Set([M.commitKey(1, T1.state.c)]) } });
     f.ok(m?.outbox.find((o) => o.key === M.outboxKey(2, T2.state.c, 1))?.status === "handed" && m.inputs[0]?.status === "acknowledged", "a breach names what the executor's memory holds as handed and acknowledged");
+  }
+  { // a rollback (5.5): commit 3 settles O1, the publisher hands O2 and crashes, a repeated write restores S2, which
+    // shows O1 and O2 unsettled; the restart has no memory, and O2, behind O1 in S2's queue, was handed
+    const r = new M.MemoryStore(); r.fence(1);
+    const U1 = step(r.read(x), 1, { out: 1 }); r.commit(x, 0, 1, U1);
+    const U2 = step(r.read(x), 2, { out: 1 }); r.commit(x, 1, 1, U2);
+    const U3 = step(r.read(x), 3, { settles: [M.outboxKey(1, U1.state.c, 1)] }); r.commit(x, 2, 1, U3);
+    r.write(x, U2.state);
+    const n = breach(r.read(x));
+    f.ok(n?.outbox.find((o) => o.key === M.outboxKey(2, U2.state.c, 1))?.status === "may have been handed", "after a rollback, a unit behind an unsettled one in the stale manifest is named `may have been handed`");
   }
 }
 
@@ -423,7 +454,9 @@ function gateG2(M: M, f: Fails): void {
           const tick = () => { if (faultAt >= 0 && pts++ === faultAt + land) for (const p of [...w.store.pending]) w.store.land(p.id); };
           const play = (g: Generator<string>) => { for (let it = g.next(); !it.done; it = g.next()) tick(); };
           for (let it = g1.next(); !it.done; it = g1.next()) {
-            if (faultAt < 0 && w.store.faults > 0) { faultAt = pts; reportsAtFault = w.reports; checksAtFault = w.checks; if (crash) break; }
+            // at a crash right after the faulty commit, its point still counts: land = 0 applies the rest before the
+            // restart's check
+            if (faultAt < 0 && w.store.faults > 0) { faultAt = pts; reportsAtFault = w.reports; checksAtFault = w.checks; if (crash) { tick(); break; } }
             tick();
           }
           if (faultAt < 0) continue; // the target commit was never made (an earlier stop)
@@ -485,27 +518,33 @@ function gateOp6(M: M, f: Fails): void {
   // a paused executor resumed at every point after a takeover, the newer one paused at every point too: no breach on
   // an honest store (Lemma D), and every effect a fenced receiver takes named (P4F)
   const P = pointsOf(M);
-  const Q = (() => { const w = new World(M, 1); const e = new Run(w); drain(e.restart()); return drain(e.work(W2)); })();
+  /** E1 paused at point k, then E2 (its first commit partial or not) restarted: E2's pause points depend on both */
+  const takeover = (k: number, partial: boolean) => {
+    const w = new World(M, 1);
+    const e1 = new Run(w); drain(e1.restart());
+    const g1 = e1.work(W1); drain(g1, k);
+    const e2 = new Run(w);
+    if (partial) { // E2's first commit applies in part: each of its operations but the last
+      let first = true;
+      w.store.plan = (c) => { if (c.g !== e2.g || !first) return { kind: "honest" }; first = false; return { kind: "ops", now: [...c.ops.keys()].slice(0, -1), answer: "ok" }; };
+    }
+    drain(e2.restart());
+    return { w, g1, g2: e2.work(W2) };
+  };
   for (let k = 0; k <= P; k++)
-    for (let m = 0; m <= (quick ? Math.min(Q, 3) : Q); m++)
-      for (const partial of [false, true])
+    for (const partial of [false, true]) {
+      const Q = drain(takeover(k, partial).g2); // every pause point of E2 after this prefix of E1, under this plan
+      for (let m = 0; m <= (quick ? Math.min(Q, 3) : Q); m++)
       for (const alternate of [false, true]) {
-        const w = new World(M, 1);
-        const e1 = new Run(w); drain(e1.restart());
-        const g1 = e1.work(W1); drain(g1, k);
-        const e2 = new Run(w);
-        if (partial) { // E2's first commit applies in part: each of its operations but the last
-          let first = true;
-          w.store.plan = (c) => { if (c.g !== e2.g || !first) return { kind: "honest" }; first = false; return { kind: "ops", now: [...c.ops.keys()].slice(0, -1), answer: "ok" }; };
-        }
-        drain(e2.restart());
-        const g2 = e2.work(W2); drain(g2, m);
+        const { w, g1, g2 } = takeover(k, partial);
+        drain(g2, m);
         if (alternate) { let a = false, b = false; while (!(a && b)) { a = a || !!g1.next().done; b = b || !!g2.next().done; } }
         else { drain(g1); drain(g2); }
         drain(new Run(w).restart());
         const bad = partial ? w.bad.filter((b) => !b.startsWith("B")) : w.bad;
         f.ok(!bad.length, `E1 paused at point ${k}, E2 at ${m}${partial ? ", E2's first commit partial" : ""}${alternate ? ", then the two in turn" : ", then E1"}: ${bad[0]}`);
       }
+    }
   { // a commit that applies and whose answer follows a fence: `fenced`, and the run stops; the next run reads it
     const w = new World(M);
     const e1 = new Run(w); drain(e1.restart());

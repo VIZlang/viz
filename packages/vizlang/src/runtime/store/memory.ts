@@ -29,9 +29,17 @@ export class MemoryStore implements Store {
   commit(x: string, expect: number, g: number, T: Txn): CommitResult {
     if (g < this.F) return "fenced";
     if (this.version(x) !== expect || g !== this.F) return "conflict";
-    for (const r of [T.commit, ...T.outbox]) if (this.has(x, keyOf(r))) throw new Error(`insert of an existing key ${keyOf(r)} of ${x}`);
-    this.write(x, T.state);
-    for (const r of [T.commit, ...T.outbox]) this.insert(x, r);
+    // T applies whole or not at all: every record is encoded and every key checked (against the store and within T)
+    // before anything changes, so a commit that throws leaves the store as it was
+    const reg = canonical(T.state), recs = new Map<RecordKey, string>();
+    for (const r of [T.commit, ...T.outbox]) {
+      const k = keyOf(r);
+      if (this.has(x, k) || recs.has(k)) throw new Error(`insert of an existing key ${k} of ${x}`);
+      recs.set(k, canonical(r));
+    }
+    const i = this.inst(x);
+    i.reg = reg;
+    for (const [k, r] of recs) i.recs.set(k, r);
     for (const k of T.del) this.remove(x, k);
     return "ok";
   }

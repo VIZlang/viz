@@ -898,9 +898,11 @@ with the ack added to the sends.
 
 The breach names:
 - every outbox entry present in the failing check's read, in `live` or not, each with its status: `settled` (taken
-  or lost: it was handed), `handed` (the executor's memory says it handed it since its last passing check), `may have
-  been handed` (unsettled and at the head of its queue at a restart, or unsettled and of an extra commit), `never
-  handed` (unsettled and behind a unit that is still unsettled: the sequential publisher has not reached it);
+  or lost: it was handed), `handed` (the executor's memory says it handed it since its last passing check), or `may
+  have been handed` (every other one: unsettled in `live`, wherever it stands in its queue, or of an extra commit).
+  No entry is named as never handed: the manifest a failing check reads may be stale (a rollback restores an earlier
+  state record, which can show unsettled a unit already settled), so the order of a queue in it proves nothing of
+  where the sequential publisher stands;
 - every commit record present that has an input, with its response and its status: `acknowledged` (marked in
   `live`, or in the executor's memory, `acked(x)`, as acknowledged since its last passing check), `may have been
   acknowledged` (`pending`: its executor gave the ack or did not, and has not marked it), or `extra` (not in `live`);
@@ -958,8 +960,9 @@ record that an older run may still act on is held by the newer run until its rec
 and a receiver VIZ controls refuses it from then on; what remains is the window of a response to a client outside VIZ
 (W-ext) and of a hand-off to a peer outside VIZ that does not honor the generation (W-peer).
 
-The list is a superset: it can name entries handed before `π` and not yet deleted, each with its status. It never
-misses one made after `π`, under P4's conditions, or, with fencing, outside W-ext and W-peer.
+The list is a superset: it can name entries handed before `π` and not yet deleted, each with its status, and name
+`may have been handed` an entry no publisher reached. It never misses one made after `π`, under P4's conditions, or,
+with fencing, outside W-ext and W-peer.
 
 ### 5.6 Hashes, nonces, and what is assumed
 

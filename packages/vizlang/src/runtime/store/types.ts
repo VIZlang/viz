@@ -18,10 +18,13 @@ export type RecordKey = string;
 export const commitKey = (v: number, c: CommitId): RecordKey => `C:${v}:${c}`;
 export const outboxKey = (v: number, c: CommitId, j: number): RecordKey => `O:${v}:${c}:${j}`;
 export interface ParsedKey { kind: "C" | "O"; v: number; c: CommitId; j: number }
+/** the parts of a key; the commit id is all that lies between the version and, for an outbox entry, the last `:`, so
+ *  an id that holds a `:` (a nonce given by the caller) is read whole */
 export function parseKey(k: RecordKey): ParsedKey {
-  const [kind, v, c, j] = k.split(":");
-  if ((kind !== "C" && kind !== "O") || !c) throw new Error(`not a record key: ${k}`);
-  return { kind, v: Number(v), c, j: kind === "O" ? Number(j) : 0 };
+  const p = k.split(":"), kind = p[0], o = kind === "O";
+  const v = Number(p[1]), j = o ? Number(p[p.length - 1]) : 0, c = p.slice(2, o ? -1 : undefined).join(":");
+  if ((kind !== "C" && kind !== "O") || !c || !Number.isSafeInteger(v) || !Number.isSafeInteger(j)) throw new Error(`not a record key: ${k}`);
+  return { kind, v, c, j };
 }
 
 /** The queue an outbox entry belongs to: its port, and its conversation on a keyed port. */

@@ -1,7 +1,7 @@
 // CHECK (docs/design/durable-proof.md 3.4): the test of one instance's records, K0 to K5, and K6 of
 // docs/design/durable-op6.md R2. A check passes, reports a store breach that names the effects (5.5), or is fenced: the
 // store's generation is above the executor's, and the executor stops as if it crashed, with no breach.
-import { canonical, sha256, type Json } from "./canonical.js";
+import { sha256, type Json } from "./canonical.js";
 import { commitKey, parseKey, type CommitId, type LiveEntry, type RecordKey, type Snapshot } from "./types.js";
 
 /** What the executor remembers of `x` since its last passing check (5.5), all lost at a crash. */
@@ -23,7 +23,7 @@ export interface CheckOptions {
   memory?: Memory;
 }
 
-export type OutboxNaming = "settled" | "handed" | "may have been handed" | "never handed";
+export type OutboxNaming = "settled" | "handed" | "may have been handed";
 export type InputNaming = "acknowledged" | "may have been acknowledged" | "extra";
 /** What a breach names (5.5): every outbox entry and every commit record with an input present in the read, each with
  *  its status; every key of `live` that is missing, with what `live` holds of it; the extra keys; and the executor's
@@ -76,22 +76,13 @@ export function check(D: Snapshot, o: CheckOptions): CheckResult {
 
 function name(D: Snapshot, live: Map<RecordKey, LiveEntry>, missing: LiveEntry[], extra: RecordKey[], mem: Memory): Named {
   const present = [...D.records].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  // the head unit of each queue: the unsettled entries in live of the oldest commit that has one (3.5). 5.5 names it
-  // `may have been handed` at a restart; the check does not know whether a restart came since, so it names it so at
-  // every check, unless the executor's memory says it handed it (a superset: it never names a handed unit `never`)
-  const head = new Map<string, CommitId>(), headV = new Map<string, number>();
-  for (const [k, r] of present) {
-    const e = live.get(k);
-    if (r.kind !== "outbox" || e?.kind !== "outbox" || e.status !== "unsettled") continue;
-    const q = canonical(r.queue);
-    if (!headV.has(q) || r.v < headV.get(q)!) { headV.set(q, r.v); head.set(q, r.c); }
-  }
   const named: Named = { outbox: [], inputs: [], missing, extra, effects: [...(mem.effects ?? [])] };
   for (const [k, r] of present) {
     const e = live.get(k);
     if (r.kind === "outbox") {
-      const status: OutboxNaming = e?.kind === "outbox" && e.status === "settled" ? "settled" : mem.handed?.has(k) ? "handed"
-        : !e || head.get(canonical(r.queue)) === r.c ? "may have been handed" : "never handed";
+      // an entry not settled in live may have been handed unless the memory says it was: the manifest a breach reads
+      // may be stale (a rollback), so the order of a queue in it proves nothing of what the publisher reached (5.5)
+      const status: OutboxNaming = e?.kind === "outbox" && e.status === "settled" ? "settled" : mem.handed?.has(k) ? "handed" : "may have been handed";
       named.outbox.push({ key: k, status, extra: !e });
     } else if (r.input) {
       const status: InputNaming = !e ? "extra"

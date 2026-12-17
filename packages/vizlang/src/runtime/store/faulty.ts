@@ -11,6 +11,7 @@
 //     applies nothing, a commit applied later, and every combination over several commits.
 // The faulty store respects SA2g (no operation of a commit of generation g applies while F > g) unless `anyGen`.
 // FM3 holds by construction: it applies only operations of commits it was asked for, and changes no record.
+import { canonical } from "./canonical.js";
 import { MemoryStore } from "./memory.js";
 import { keyOf, type CommitResult, type FenceResult, type RecordKey, type Snapshot, type StateRecord, type Store, type StoredRecord, type Txn } from "./types.js";
 
@@ -65,9 +66,13 @@ export class FaultyStore implements Store {
     }
     this.faults++;
     if (!this.allowed(g)) return p.kind === "stale" ? "ok" : p.answer; // SA2g: nothing of it applies
-    if (p.kind === "stale") { for (const o of call.ops) this.apply(x, o); return "ok"; }
-    for (const i of p.now) this.apply(x, call.ops[i]);
-    for (const i of p.later ?? []) this.pending.push({ id: ++this.ids, call: call.n, x, g, op: call.ops[i] });
+    // T encoded whole before any operation applies (a T that is not JSON throws and changes nothing; once encoded, no
+    // operation throws, so `stale` applies whole), and its operations taken from that copy: a later change of the
+    // caller's T changes no operation, applied now or kept for `land`
+    const ops = opsOf(JSON.parse(canonical(T)) as Txn);
+    if (p.kind === "stale") { for (const o of ops) this.apply(x, o); return "ok"; }
+    for (const i of p.now) this.apply(x, ops[i]);
+    for (const i of p.later ?? []) this.pending.push({ id: ++this.ids, call: call.n, x, g, op: ops[i] });
     return p.answer;
   }
 
