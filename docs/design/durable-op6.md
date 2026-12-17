@@ -10,8 +10,8 @@ paused for any length of time, or running in another pid namespace, looks exactl
 recovery refusing a lower generation, the receivers VIZ controls refusing a stale generation, no release of an unfenced
 run's records, and P4 stated with the window of an HTTP response to a client outside VIZ, which cannot be fenced.
 The owner then asked (2026-12-17) to close that window too, with no assumption on timing: section 6 closes it, and the
-window of a peer outside VIZ that does not honor the generation, by **tombstones** (rule R6), pending the owner's
-decision O5.
+window of a peer outside VIZ that does not honor the generation, by **tombstones** (rule R6), which the owner
+adopted (decision O5, 2026-12-17).
 
 This document gives the mechanism exactly (section 2), what the store interface must offer and the assumptions it
 adds (section 3), how VIZ's engine realizes it on one node (section 4), the proofs (section 5), the windows W-ext and
@@ -19,8 +19,8 @@ W-peer and their closure by tombstones (section 6), the costs (section 7), and t
 `packages/vizlang/test/durable-op6.ts` (`npm run test:durable-op6 --workspace vizlang`, not part of `npm test`; section
 8). Section and lemma numbers without a document name are durable-proof.md's; P5, P4', F1 to F3, FM1 to FM4, RD1 and
 RD2 are durable-p5.md's. **Status: a draft for review. It implements the owner's decision Q2 of roadmap-1.0.md; four
-points of detail that the decision does not settle (O1 to O4) were decided by the owner, and the closure of W-ext and
-W-peer (R6) waits for the owner's decision O5 (section 10).**
+points of detail that the decision does not settle (O1 to O4) were decided by the owner, and the owner adopted the closure of W-ext and
+W-peer by R6 (decision O5, 2026-12-17; section 10).**
 
 **Result.**
 - **The mechanism has six rules** (section 2). R1: a commit applies only if both its version and its generation are
@@ -30,7 +30,7 @@ W-peer (R6) waits for the owner's decision O5 (section 10).**
   generation they have taken, and refuse a lower one; a VIZ sender echoes the generation it holds in its requests.
   R4: the first commit of a run **holds** every record a run of a lower generation may still act on, and a held
   record is not released until its receiver has shown that it refuses the lower generations. R5: a run fences before
-  it reads. R6 (section 6, proposed, decision O5): the same first commit leaves a **tombstone** in the manifest for
+  it reads. R6 (section 6, decision O5): the same first commit leaves a **tombstone** in the manifest for
   every record a lower run may still act on and whose receiver cannot be fenced (an input of a client outside VIZ, the
   head unit of a queue to a peer outside VIZ); the record is released as before, the tombstone stays, a breach names
   it, and it is lifted only by the **stop record** of every run that may still act on it, which a run writes after it
@@ -216,7 +216,7 @@ RESTART (fenced)
   6  accept inputs
 ```
 
-**R6 (tombstones and stop records; proposed, decision O5).** Section 6.2 states it with its reasons; in short:
+**R6 (tombstones and stop records; decision O5).** Section 6.2 states it with its reasons; in short:
 - **Stop.** A run that stops (a fenced check, a commit answered `fenced`, or a clean stop) first sets its stop flag,
   then writes its stop record `STOP-g` (its generation, nonce and notice). Every effect of a run is handed to the
   network only if the flag is unset, tested in the same synchronous turn as the hand-off. So every effect of run `g`
@@ -793,7 +793,7 @@ holds.
   crashed run waits for the operator; R4 stays for the receivers that can be fenced.
 - **A timeout, or the older run's commit,** as lifts: unsound (6.4).
 
-**Recommended: tombstones (R6), with lifts (a) and (b)** (decision O5), and clients that honor the generation as an
+**Recommended, and decided (owner, 2026-12-17, O5): tombstones (R6), with lifts (a) and (b)**, and clients that honor the generation as an
 option.
 
 ### 6.7 What is left
@@ -928,7 +928,7 @@ proof of section 5 has no bound; the model checks its steps.
   well: durable-l0.md, C4r and L0-G).
 - **1.3, the ledger:** the row "one executor per instance" becomes the rows of fencing: SA2g (by construction in VIZ's
   engine, monitored by K0 of the fencing run, assumed for P4); the receivers' fence (proved for VIZ receivers, EF named
-  for peers outside VIZ); W-ext (named, then closed by R6, pending decision O5); OL (named, for the operator's lift);
+  for peers outside VIZ); W-ext (named, then closed by R6, decision O5); OL (named, for the operator's lift);
   FS1 to FS3 (named, with EO).
 - **2.3 and 2.4:** `fence`, `commit` with the generation, `F` in `read`; SA2 to SA4 extended.
 - **3.3 to 3.6:** K6, the answer `fenced`, the holds (D2), the tombstones (R6), the fenced RESTART.
@@ -938,7 +938,7 @@ proof of section 5 has no bound; the model checks its steps.
 - **Section 7:** the generation is the fencing token; the lock allocates generations; the `stat` of `LOCK-(g+1)` is
   dropped; recommendation 4 ("no fencing token") is reversed by the owner's decision.
 - **9:** G2, G6, G8 extended; `test:durable-op6` in M3.
-- **10.1, OP-6:** closed by fencing, with W-ext and W-peer named, and closed by R6 (pending decision O5).
+- **10.1, OP-6:** closed by fencing, with W-ext and W-peer named, and closed by R6 (decision O5).
 - **11:** Q6 and Q18 amended; the blocking sentence.
 
 ## 10. Decisions, and notes for the reviewer
@@ -961,7 +961,7 @@ The owner's decision Q2 fixes the approach. Four points of detail it does not se
 store; held records kept and counted, with the operator's logged lift command; a held unit never settled `lost`; and
 the engine's new file layout, gated in 0.2 and proved in 0.4.
 
-The owner then asked (2026-12-17) to close W-ext with no assumption on timing. Section 6 does it; one point is open:
+The owner then asked (2026-12-17) to close W-ext with no assumption on timing. Section 6 does it, and the owner decided its one point:
 - **O5. Tombstones for receivers that cannot be fenced (R6).** (a) Adopt R6: the first commit of a run leaves a
   tombstone, in the manifest, for every input record of a client outside VIZ that a lower run may still answer and
   for the head unit of every queue to a peer outside VIZ; the record is released as before; a breach names the
@@ -976,8 +976,8 @@ The owner then asked (2026-12-17) to close W-ext with no assumption on timing. S
   W-ext only for themselves; holding the whole record gives the same guarantee at a higher cost; a timeout or the older
   run's later commit is unsound. **Recommended: (a) and (b); not (c) for now** (it adds an assumption on the platform
   for a saving the operator's lift already gives), and generated clients that honor the generation as a later option.
-  Until the owner decides, the other documents state W-ext and W-peer as closed by R6, pending O5, and as named
-  windows of R1 to R5 alone.
+  **Decided (owner, 2026-12-17): as recommended, (a) and (b), not (c).** The other documents state W-ext and W-peer as
+  closed by R6, and as named windows of R1 to R5 alone.
 
 For the reviewer: (1) check G2' against FM2 restricted by SA2g, and that nothing else lets a commit of a lower
 generation follow `π_ε` on the chain; (2) check G5 for a sender that takes an answer and crashes before its

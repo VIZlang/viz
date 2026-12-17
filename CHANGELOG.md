@@ -10,7 +10,7 @@ breaking changes.
 
 ### Added
 
-- **W-ext and W-peer closed by tombstones (item 1 of 0.2, OP-6; owner decision O5 open).** docs/design/durable-op6.md
+- **W-ext and W-peer closed by tombstones (item 1 of 0.2, OP-6; owner decision O5, 2026-12-17).** docs/design/durable-op6.md
   section 6 closes the two windows fencing left, with no assumption on timing: an HTTP answer to a client outside VIZ
   (W-ext), and a hand-off to a peer outside VIZ that does not honor the generation (W-peer), sent by a run after a
   later run fenced the store. Such an answer is true (its commit applied); what failed was naming it, once the later run
