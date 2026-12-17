@@ -1,0 +1,70 @@
+// The lock by generation (docs/design/durable-proof.md section 7, recommendation 1; docs/design/durable-op6.md 2.1).
+// It allocates the generations: the generation `g` of `LOCK-g` is the run's fencing token. What fencing needs of it is
+// uniqueness, Lemma G0: no two runs hold one generation. A lock file is made whole in a temporary file of a unique name
+// and linked to its name (`link` fails if the name exists), then the directory is listed again; it is never renamed or
+// overwritten, and the highest one is never deleted.
+import { codeOf, type EngineFS } from "./fs.js";
+
+export interface LockOptions {
+  /** what the lock file records of its owner */
+  pid: number; nonce: string; start?: number;
+  /** the judgment "the process `pid` is alive" (`process.kill(pid, 0)` on a real system). A wrong "dead" takes over a
+   *  live run, which fencing makes a delay (Lemma D); a wrong "alive" refuses the start: the safe side. */
+  alive: (pid: number) => boolean;
+}
+export type Acquired = { ok: true; g: number } | { ok: false; why: string };
+
+const LOCK = /^LOCK-(\d+)$/;
+const lockName = (g: number): string => `LOCK-${g}`;
+const genOf = (name: string): number => { const m = LOCK.exec(name); return m ? Number(m[1]) : 0; };
+const highest = (names: string[]): number => names.reduce((a, n) => Math.max(a, genOf(n)), 0);
+/** the generation a leftover file of the lock belongs to: a release mark, or a temporary file */
+const leftover = (name: string): number => { const m = /^LOCK-(\d+)(\.released|\.[0-9a-zA-Z]+\.tmp)$/.exec(name); return m ? Number(m[1]) : 0; };
+
+function unlinkQuiet(fs: EngineFS, name: string): void {
+  try { fs.unlink(name); } catch (e) { if (codeOf(e) !== "ENOENT" && codeOf(e) !== "EPERM") throw e; } // EPERM: on Windows, a name already deleted while open
+}
+
+/** Takes the next generation (section 7, recommendation 1): with no lock file, `LOCK-1`; otherwise, if the highest,
+ *  `LOCK-g`, is released or its owner is judged dead, `LOCK-(g+1)`; if its owner is alive, the start is refused. */
+export function acquire(fs: EngineFS, o: LockOptions): Acquired {
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const names = fs.list();
+    const top = highest(names);
+    if (top > 0 && !names.includes(`${lockName(top)}.released`)) {
+      let owner: { pid: number };
+      try { owner = JSON.parse(Buffer.from(fs.read(lockName(top))).toString("utf8")) as { pid: number }; }
+      catch (e) { if (codeOf(e) === "ENOENT") continue; throw e; } // deleted by the owner of a higher one: list again
+      if (o.alive(owner.pid)) return { ok: false, why: `generation ${top} is held by a live process (${owner.pid})` };
+    }
+    // a generation is never taken over: the next one is created (no rename, section 7)
+    const g = top + 1;
+    const tmp = `${lockName(g)}.${o.nonce}.tmp`;
+    fs.create(tmp, Buffer.from(JSON.stringify({ pid: o.pid, nonce: o.nonce, start: o.start ?? 0 }), "utf8"));
+    try { fs.link(tmp, lockName(g)); }
+    catch (e) {
+      unlinkQuiet(fs, tmp);
+      if (codeOf(e) === "EEXIST") return { ok: false, why: `generation ${g} was taken first` };
+      if (codeOf(e) === "ENOENT") return { ok: false, why: `generation ${g}: its temporary file was removed by a higher owner` };
+      throw e;
+    }
+    unlinkQuiet(fs, tmp);
+    // the second listing: a slow starter can find generation g free only after a faster one deleted it, and the
+    // faster one's file is then higher
+    if (highest(fs.list()) > g) { unlinkQuiet(fs, lockName(g)); return { ok: false, why: `a generation above ${g} exists` }; }
+    fs.syncDir(); // the lock file durable: a later starter takes a generation above every one that fenced the store
+    // the lock files below its own, their release marks and leftover temporary files; never its own
+    for (const n of fs.list()) {
+      const k = genOf(n) || leftover(n);
+      if (k > 0 && k < g) unlinkQuiet(fs, n);
+    }
+    return { ok: true, g };
+  }
+  return { ok: false, why: "the lock files kept changing" };
+}
+
+/** A clean stop: the release mark beside the run's lock file. */
+export function release(fs: EngineFS, g: number): void {
+  try { fs.create(`${lockName(g)}.released`, new Uint8Array(0)); } catch (e) { if (codeOf(e) !== "EEXIST") throw e; }
+  fs.syncDir();
+}

@@ -6,7 +6,7 @@
 // between a commit's application and its answer, so this store answers `fenced` only to a commit of a generation below
 // F; the fault-injecting store's `onApplied` makes the other case of durable-op6.md 3.1.
 import { canonical } from "./canonical.js";
-import { keyOf, outboxOf, type CommitResult, type FenceResult, type Json, type RecordKey, type Snapshot, type StateRecord, type StopList, type Store, type StoredRecord, type Txn } from "./types.js";
+import { checkInstance, keyOf, outboxOf, type CommitResult, type FenceResult, type Json, type RecordKey, type Snapshot, type StateRecord, type StopList, type Store, type StoredRecord, type Txn } from "./types.js";
 
 interface Inst { reg: string | null; recs: Map<RecordKey, string> }
 
@@ -42,7 +42,9 @@ export class MemoryStore implements Store {
     if (g < this.F) return "fenced";
     if (this.version(x) !== expect || g !== this.F) return "conflict";
     // T applies whole or not at all: every record is encoded and every key checked (against the store and within T)
-    // before anything changes, so a commit that throws leaves the store as it was
+    // before anything changes, so a commit that throws leaves the store as it was; so is the instance id (an id the
+    // engine's frames cannot carry exactly is refused by both stores alike)
+    checkInstance(x);
     const reg = canonical(T.state), recs = new Map<RecordKey, string>();
     for (const r of [T.commit, ...T.outbox]) {
       const k = keyOf(r);
