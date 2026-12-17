@@ -250,5 +250,90 @@ ${body}
   }
 }
 
+console.log("[the runtime: openings at max + 1 entries (L0-F3), and the records the model keeps (L0-F4)]");
+{
+  const { Runtime } = await import("../src/runtime/index.js");
+  const { load, loadGenerated } = await import("../../../test/conformance/harness.js");
+  const fs = await import("node:fs"), os = await import("node:os"), path = await import("node:path");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "viz-keyed-rt-"));
+  const ev = (d: { events: { key?: unknown; dir: string; msg: string }[] }) => d.events.map((e) => `${e.key}${e.dir}${e.msg}`).join(" ");
+  {
+    // max 1: #k1 closes with its Resp in flight (an entry still), #k2 is open: a third client's opening finds max + 1
+    // entries, which the model's peer cannot send; it is not taken, and nothing of it is recorded
+    const g = await loadGenerated(load(`
+type K = opaque
+contract C {
+  key k: K
+  message Req(now: bool)
+  message Resp
+  queue 1
+  protocol { initial I  I ? Req -> W  W ! Resp -> D }
+}
+service S { provides p: C max 1  dedup }
+`, "component X for S { on p[k]?Req(now) { if now { send p[k]!Resp } } }"), dir, "cap");
+    const out: { port: string; id: string }[] = [];
+    const rt = new Runtime(g, { output: (o) => { out.push(o); } });
+    rt.receive("e", "p", "Req", [true], { key: "#k1", id: "a" });
+    rt.receive("e", "p", "Req", [false], { key: "#k2", id: "b" });
+    const c = rt.receive("e", "p", "Req", [true], { key: "#k3", id: "c" });
+    line(c.outcome === "deferred" && c.events.length === 0 && c.sent.length === 0, `an opening at max + 1 entries is deferred, with no event (${c.outcome} [${ev(c)}])`);
+    for (const o of out.splice(0)) rt.settle("e", o.port, o.id);
+    const again = rt.receive("e", "p", "Req", [true], { key: "#k3", id: "c" });
+    line(again.outcome === "refused" && ev(again) === "#k3~Refused", `once #k1's Resp settled, the same opening with the same id is the model's refusal, not a copy (${again.outcome} [${ev(again)}])`);
+    const reopen = rt.receive("e", "p", "Req", [true], { key: "#k1", id: "d" });
+    line(reopen.outcome === "refused", `a new opening of the closed #k1 counts against max as any (${reopen.outcome})`);
+  }
+  {
+    // 70 conversations alive on a dedup port: the record of each client's last message stays (the model keeps it)
+    const g = await loadGenerated(load(`
+type K = opaque
+contract C {
+  key k: K
+  message Req
+  message Ok
+  queue 1
+  protocol { initial I  I ? Req -> W  W ! Ok -> I }
+}
+service S { provides p: C max 70 dedup  faults { dup 1 on p } }
+`, "component X for S { var n: int[0..100] = 0  on p[k]?Req { if n < 100 { n = n + 1 }  send p[k]!Ok } }"), dir, "records");
+    const out: { port: string; id: string }[] = [];
+    const rt = new Runtime(g, { output: (o) => { out.push(o); } });
+    for (let k = 1; k <= 70; k++) {
+      rt.receive("e", "p", "Req", [], { key: `#k${k}`, id: `r${k}` });
+      for (const o of out.splice(0)) rt.settle("e", o.port, o.id);
+    }
+    const copies = [1, 2, 35, 70].map((k) => rt.receive("e", "p", "Req", [], { key: `#k${k}`, id: `r${k}` }).outcome);
+    line(copies.every((o) => o === "replayed") && rt.snapshot("e").variables.n === 70, `copies of the first, middle and last of 70 conversations' last requests are replayed (${copies.join()}, n = ${rt.snapshot("e").variables.n})`);
+    // a second request on #k1 replaces its last message: the first one's record is the model's no longer, and goes
+    // once 64 newer records are kept besides those the model keeps
+    rt.receive("e", "p", "Req", [], { key: "#k1", id: "s1" });
+    for (const o of out.splice(0)) rt.settle("e", o.port, o.id);
+    const dd = (rt as unknown as { instances: Map<string, { state: { dd: unknown[] } }> }).instances.get("e")!.state.dd.length;
+    line(dd === 71, `the records: one per conversation's last request, and the one it replaced (${dd})`);
+  }
+  {
+    // two keys: one Req on #a, then 64 on #b, each Ok settled at once; #a's Req is its client's last message, whose
+    // record the model keeps however many newer records #b makes
+    const g = await loadGenerated(load(`
+type K = opaque
+contract C {
+  key k: K
+  message Req
+  message Ok
+  queue 1
+  protocol { initial I  I ? Req -> W  W ! Ok -> I }
+}
+service S { provides p: C max 2 dedup  faults { dup 1 on p } }
+`, "component X for S { var n: int[0..100] = 0  on p[k]?Req { if n < 100 { n = n + 1 }  send p[k]!Ok } }"), dir, "records2");
+    const out: { port: string; id: string }[] = [];
+    const rt = new Runtime(g, { output: (o) => { out.push(o); } });
+    const req = (k: string, id: string) => { const d = rt.receive("e", "p", "Req", [], { key: k, id }); for (const o of out.splice(0)) rt.settle("e", o.port, o.id); return d; };
+    req("#a", "a1");
+    for (let x = 1; x <= 64; x++) req("#b", `b${x}`);
+    const copy = req("#a", "a1");
+    line(copy.outcome === "replayed" && rt.snapshot("e").variables.n === 65, `after 64 requests on #b, a copy of #a's request is replayed (${copy.outcome}, n = ${rt.snapshot("e").variables.n})`);
+  }
+}
+
 console.log(failures ? `\n${failures} FAILED, ${passes} passed` : `\nall ${passes} checks passed`);
 process.exit(failures ? 1 : 0);

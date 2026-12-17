@@ -457,7 +457,7 @@ export function inProcess(generated: Generated, service: RService, entity: strin
       if (ext.answers.length) throw new Error(`the runtime made fewer external calls than the trace`);
       return observed(d);
     },
-    async settle(port, id) { rt.settle(entity, port, id); },
+    async settle(port, id, how) { rt.settle(entity, port, id, how); },
     async snapshot() { return rt.snapshot(entity); },
     async drain() { return out.splice(0); },
     async calls() { return ext.calls.splice(0); },

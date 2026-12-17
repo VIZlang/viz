@@ -188,6 +188,124 @@ console.log("[dates on the wire]");
   await p.close();
 }
 
+console.log("[one message at a time per queue (L0-F2)]");
+{
+  const pair = load(`
+contract Api {
+  message Go
+  message A
+  message B
+  queue 2
+  protocol { initial I  I ? Go -> W1  W1 ! A -> W2  W2 ! B -> I }
+}
+service S { provides api: Api }
+`, "component X for S { on api?Go { send api!A  send api!B } }");
+  const g = await loadGenerated(pair, tmp, "order");
+  // the first try of A fails: B waits for A's retry, and never reaches the peer before it
+  const p = await peer([503]);
+  const rt = await serveHttp(g, {}, { peers: { api: p.url }, retryDelay: 50 });
+  const go = await post(`${rt.url}/v0/e/api/Go`, {}, { "idempotency-key": "g1" });
+  await rt.idle();
+  const order = p.got.map((x) => x.path.slice(x.path.lastIndexOf("/") + 1)).join(",");
+  line(go.status === 200 && order === "A,A,B" && rt.runtime.snapshot("e").in_flight.api.length === 0, `A failed once, B waited for its retry: the peer got ${order}`);
+  // a queue whose first message is lost goes on with the next
+  const q = await peer([503, 503, 503]);
+  const lost: string[] = [];
+  const rt2 = await serveHttp(g, {}, { peers: { api: q.url }, retryDelay: 10, onLost: (o) => lost.push(o.msg) });
+  await post(`${rt2.url}/v0/e/api/Go`, {});
+  await rt2.idle();
+  const order2 = q.got.map((x) => x.path.slice(x.path.lastIndexOf("/") + 1)).join(",");
+  line(order2 === "A,A,A,B" && lost.join() === "A", `A lost after three tries, then B: the peer got ${order2}, lost ${lost.join()}`);
+  await rt.close(); await rt2.close(); await p.close(); await q.close();
+}
+
+console.log("[a peer's answer before its acknowledgement (L0-F1)]");
+{
+  // examples/queue-worker: the broker, on the POST of the Nack, first POSTs the redelivery and then answers the Nack.
+  // The redelivery implies the broker took the Nack: the runtime settles it first, and takes the redelivery.
+  const pair = example("queue-worker", "component.viz");
+  const g = await loadGenerated(pair, tmp, "worker");
+  let url = "";
+  const answers: { status: number; outcome: unknown }[] = [];
+  let nacks = 0;
+  const broker = http.createServer((req, res) => {
+    req.resume();
+    req.on("end", async () => {
+      if (req.url!.endsWith("/Nack") && nacks++ === 0) {
+        const r = await post(`${url}/v0/e/jobs/Job`, { b: "#b" }, { "message-id": "j1", "conversation-key": "#k" });
+        answers.push({ status: r.status, outcome: r.json.outcome });
+      }
+      res.writeHead(200).end();
+    });
+  });
+  await new Promise<void>((r) => broker.listen(0, "127.0.0.1", r));
+  const rt = await serveHttp(g, { externals: { run: () => false } }, { peers: { jobs: `http://127.0.0.1:${(broker.address() as { port: number }).port}` } });
+  url = rt.url;
+  const first = await post(`${rt.url}/v0/e/jobs/Job`, { b: "#b" }, { "message-id": "j1", "conversation-key": "#k" });
+  for (let k = 0; k < 100 && !answers.length; k++) await new Promise((r) => setTimeout(r, 20));
+  await rt.idle();
+  line(first.status === 200 && answers.length === 1 && answers[0].status === 200 && answers[0].outcome === "received" && nacks === 2 && rt.runtime.snapshot("e").in_flight["jobs[#k]"]?.length === 0,
+    `the redelivery, POSTed before the broker answers the Nack: ${answers.map((a) => `${a.status} ${a.outcome}`).join()} (the model's step, not 500 queue_full); both Nacks reach the broker (${nacks})`);
+  await rt.close();
+  await new Promise<void>((r) => { broker.closeAllConnections(); broker.close(() => r()); });
+}
+
+console.log("[an opening at max + 1 entries: 503, Retry-After (L0-F3)]");
+{
+  const pair = load(`
+type K = opaque
+contract C {
+  key k: K
+  message Req(now: bool)
+  message Resp
+  queue 1
+  protocol { initial I  I ? Req -> W  W ! Resp -> D }
+}
+service S { provides p: C max 1 }
+`, "component X for S { on p[k]?Req(now) { if now { send p[k]!Resp } } }");
+  const g = await loadGenerated(pair, tmp, "cap");
+  // a client that holds the Resp of #k1 until it is told to answer
+  let release: () => void = () => {};
+  const held = new Promise<void>((r) => { release = r; });
+  const client = http.createServer((req, res) => { req.resume(); req.on("end", async () => { await held; res.writeHead(200).end(); }); });
+  await new Promise<void>((r) => client.listen(0, "127.0.0.1", r));
+  const rt = await serveHttp(g, {}, { peers: { p: `http://127.0.0.1:${(client.address() as { port: number }).port}` } });
+  const req = (key: string, now: boolean, id: string) => post(`${rt.url}/v0/e/p/Req`, { now }, { "conversation-key": key, "message-id": id, "idempotency-key": id });
+  await req("#k1", true, "a");
+  await req("#k2", false, "b");
+  const c = await req("#k3", true, "c");
+  const res = await fetch(`${rt.url}/v0/e/p/Req`, { method: "POST", headers: { "content-type": "application/json", "conversation-key": "#k3", "message-id": "c2", "idempotency-key": "c2" }, body: '{"now":true}' });
+  const after = res.headers.get("retry-after");
+  await res.arrayBuffer();
+  line(c.status === 503 && c.json.outcome === "deferred" && JSON.stringify(c.json.events) === "[]" && after === "1",
+    `#k1 closed with its Resp in flight, #k2 open: #k3's opening gets ${c.status} ${c.json.outcome}, Retry-After ${after}`);
+  release();
+  await rt.idle();
+  const again = await req("#k3", true, "c");
+  line(again.status === 429 && again.json.outcome === "refused" && again.replayed === null,
+    `once the Resp settled, the retry with the same Idempotency-Key is delivered, not replayed: ${again.status} ${again.json.outcome}`);
+  await rt.close();
+  await new Promise<void>((r) => { client.closeAllConnections(); client.close(() => r()); });
+}
+
+console.log("[a refused step is not kept for its Idempotency-Key]");
+{
+  const pair = example("room-booking", "component.viz");
+  const g = await loadGenerated(pair, tmp, "booking-retry");
+  const p = await peer();
+  let large = false;
+  const rt = await serveHttp(g, { externals: { large_room: () => large } }, { peers: { cli: p.url, cal: p.url } });
+  const r1 = await post(`${rt.url}/v0/b/cli/Request`, { people: 5 }, { "idempotency-key": "k" });
+  large = true;
+  const r2 = await post(`${rt.url}/v0/b/cli/Request`, { people: 5 }, { "idempotency-key": "k" });
+  const r3 = await post(`${rt.url}/v0/b/cli/Request`, { people: 5 }, { "idempotency-key": "k" });
+  await rt.idle();
+  line(r1.status === 500 && r1.json.outcome === "violation" && r2.status === 200 && r2.json.outcome === "received" && r2.replayed === null && r3.replayed === "true" && r3.text === r2.text,
+    `a 500 violation, then the retry with the same key is delivered (${r2.status} ${r2.json.outcome}), and that response is the one replayed (${r3.replayed})`);
+  await rt.close();
+  await p.close();
+}
+
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(failures ? `\n${failures} FAILED, ${passes} passed` : `\nall ${passes} checks passed`);
 process.exit(failures ? 1 : 0);

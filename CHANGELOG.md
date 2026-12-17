@@ -24,6 +24,24 @@ breaking changes.
   the port has `max + 1` entries, under every policy), the argument that keeps them proved (a deferral is a delay the
   model already has), milestones, risks, and the owner's decisions Q1 to Q13, each accepted as recommended, with
   their refinements after review. No code changes.
+- **The scope of VIZ 1.0 as proof obligations (its decisions taken).** docs/design/roadmap-1.0.md turns the owner's
+  goal for 1.0, that VIZ covers every core concept of data systems that must stay correct under faults, grow with
+  their load and be changed safely, each proved or declared out of scope with a reason, into a scope. It states what
+  "1.0 proves" means and the system model every verdict must carry (processes, storage, network, time, peers,
+  externals, scope of the claim, liveness premises, identity). It catalogues 153 obligations, 81 of them P0, in a
+  cross-cutting group and 14 areas (storage and recovery; encoding and evolution; integrity and state invariants;
+  transactions; faults, time and clocks; fencing and locks; replication; partitioning; consistency and consensus;
+  messaging and logs; derived data and replay; end-to-end correctness and audit; operability and overload; privacy
+  and retention), each with a statement, a method, a target version, a priority, its dependencies and its status
+  today. It lists what is out of scope for 1.0 and why, and reports findings against the current designs, most
+  urgent first: L0's E2 ("a message the transport reports lost was not taken") is asserted by the HTTP adapter after
+  timeouts where the peer may have taken it; OP-6's closure asks for a lock that proves death, while the lock
+  generation is already a fencing token; the store records no program identity; durations run on the wall clock;
+  the `Idempotency-Key` replay does not compare the request; refused steps are answered 500 and retried; externals
+  block the process; request bodies have no size limit; N8 has one clock for the whole system; the colocated
+  transaction does not fit the per-instance store interface; and the response horizon counts commits, not time. It
+  places the work in 0.2's remaining items, 0.3, 0.4, 0.5 and 1.0 as milestones with gates, and lists twelve
+  decisions for the owner. No code and no verdict changes.
 - **The research document for 0.4's composition (N8), its decisions taken.** docs/design/n8-composition.md states what
   an end-to-end property is, on the product of components joined by links with their declared faults, and why the
   per-instance cutoff does not cover it. It proposes a minimal `system` declaration (instances, links, link faults,
@@ -60,15 +78,19 @@ breaking changes.
   reduction theorem and the manifest chain's detection theorem, VIZ's own log-structured storage engine, how fault
   injection and trace checking attach to it, the open problems it found, and the decisions left to the owner.
 - **L0: the proof that the thin runtime refines the model (item 1 of 0.2, OP-0, milestone M2; a draft for review),
-  its bounded check `test:durable-l0`, and six findings.** docs/design/durable-l0.md proves that every execution of
-  the 0.1 runtime on one entity is a run of the checked model, in an environment that satisfies E1 to E5 and under
-  the conditions C1 to C4, and docs/design/durable-proof.md now rests on it (OP-0 closed with conditions). A new test,
-  `packages/vizlang/test/durable-l0.ts` (`npm run test:durable-l0 --workspace vizlang`, not part of `npm test`, about
-  40 s), plays the reference explorer's runs of every example and conformance case on the model and on the runtime
-  side by side and compares the abstraction strictly after every action: 48 programs, 29,372 runs, 78,968
-  comparisons, no difference. Its `--findings` mode reproduces the six places, L0-F1 to L0-F6, where the runtime does
-  not do what the model does (among them a `queue_full` refusal while a settlement is pending, and the HTTP adapter's
-  sends of one queue out of order); their fixes are a separate change.
+  its bounded check `test:durable-l0`, and seven findings.** docs/design/durable-l0.md proves that every execution of
+  the 0.1 runtime on one entity is a run of the checked model, in an environment that satisfies E1 to E5; its first
+  statement had the conditions C1 to C5, which the fixes of its findings remove but for one residue, C4f (see Changed
+  and Fixed below). Two points found in review are open, each with a counterexample: C4r (without a bound on a
+  peer's messages in flight the theorem fails for the runtime, CX1; the closures await the owner) and L0-G (the
+  proof's choice of the model's run, CX2), so L0 is proved under C4f, C4r and L0-G only. A new test,
+  `packages/vizlang/test/durable-l0.ts` (`npm run test:durable-l0 --workspace vizlang`, about 40 s; `npm test` runs it
+  reduced), plays the reference explorer's runs of every example and conformance case on the model and on the
+  runtime side by side and compares the abstraction strictly after every action, every external call matched with
+  the model's by name and arguments: 48 programs, 29,372 runs, 78,968 comparisons, no difference. Its `--findings`
+  mode runs the reproductions of the seven places, L0-F1 to L0-F7, where the runtime did not do what the model does
+  (among them a `queue_full` refusal while a settlement is pending, the HTTP adapter's sends of one queue out of
+  order, and a timeline's range checked in the runtime's origin), each now a check of its fix.
 - **P5: any number of faulty commits between two checks (item 1 of 0.2, OP-5, milestone M3), the change D1 to the
   deletion rule, and its bounded check `test:durable-p5`.** docs/design/durable-p5.md shows that P5 is false for the
   design as first written (two faulty commits and two crashes of one executor leave a store the restart's check
@@ -76,7 +98,7 @@ breaking changes.
   and executors, with D1: a commit never deletes the commit record of the state record it read. It also proves P4
   for any number of faults with one executor, and narrows OP-6 (an effect a breach can miss is never an orphan). The
   owner approved D1, and docs/design/durable-proof.md now rests on it (OP-5 closed; item 1 stays blocked by OP-6 and
-  by the fixes of L0's findings). A new test, `packages/vizlang/test/durable-p5.ts` (`npm run test:durable-p5
+  by OP-0's open points). A new test, `packages/vizlang/test/durable-p5.ts` (`npm run test:durable-p5
   --workspace vizlang`, not part of `npm test`, about four minutes; `--full` about 25), explores every interleaving of
   a small-scope model of the store, the commits, the check and the crashes with a faulty store: it finds the
   counterexample without D1 (21 actions) and none with it, up to every commit faulty.
@@ -170,6 +192,13 @@ breaking changes.
 
 ### Changed
 
+- **The runtime's interface (L0-F1, L0-F3).** `Delivery.outcome` has a new value, `deferred` (an opening at `max + 1`
+  conversations, not taken: retry it later), answered over HTTP as 503 with `Retry-After: 1`. `settle(entity, port,
+  id, how)` takes `how`, `"taken"` (the default) or `"lost"`: a transport that reports a lost message as lost keeps
+  the runtime's view of the peer exact. docs/design/durable-l0.md restates Theorem L0 without its conditions C1 to
+  C5, but a residue on ports with `loss` or `dup` budgets or a reordered queue (C4f) and the open points C4r and
+  L0-G, and `test/durable-l0.ts` is in
+  `npm test` (a reduced run, `--late-settle`, and `--findings`, which now fails if a finding is present again).
 - **Breaking, the language: a negated timeline offset and three port names are refused (PO17, findings F3 and F4 of
   docs/design/po17-o7.md).** The offset of a timeline value is written as it is: `now(H) + -3` and `now(H) - -n` are
   refused with `type.timeline_offset_form` (write `now(H) - 3` and `now(H) + n`); `viz gen` refused them before, after
@@ -287,6 +316,41 @@ breaking changes.
 
 ### Fixed
 
+- **The runtime follows the model where the proof of L0 found it does not (findings L0-F1 to L0-F7 of
+  docs/design/durable-l0.md).**
+  - L0-F1: a message sent by the component counted toward `queue` until the transport's settlement was processed,
+    so a peer that answered before its acknowledgement arrived (a broker that redelivers before the Nack's POST is
+    answered) was refused as `queue_full`. The runtime now follows each peer's protocol state and settles, before
+    the step of a peer's message, the messages in flight that the message implies the peer took (a lazy receipt); a
+    later `settle` of them changes nothing. Over HTTP the broker's redelivery gets the model's 200. On a queue kept
+    in order, a message settled as taken settles the earlier ones of its queue first (a transport that processed B's
+    settlement before A's left A counting toward `queue`). The peer's side is a log of what the component sent and the
+    points every explanation may have reached, not sets of states moved at each settlement: a peer that sent M and N
+    and then took A, whose settlement arrived before M, made the runtime settle a later message in flight that the
+    peer had not taken (found in review).
+  - L0-F2: the HTTP adapter POSTed every message at once and retried each on its own, so two messages of one queue
+    could reach the peer out of order. It now sends one queue (entity, port, conversation) one message at a
+    time, in order, across retries; after `close` it still starts no request and arms no timer.
+  - L0-F3: an opening on a keyed port that found `max + 1` conversations (open, or closed with a message in flight)
+    was taken and refused, though the model's peer cannot send it then. It is now not taken (outcome `deferred`, HTTP
+    503 with `Retry-After`), and nothing of it is recorded.
+  - L0-F4: the runtime kept the last 64 `dedup` records per port, also when the model kept more, so a copy of a
+    conversation's last message could run its handler again. It now never drops a record the model keeps.
+  - L0-F5: the memo of a pure external dropped entries whose values were only in the clients' last messages, which
+    the model keeps. The runtime now keeps each queue's last taken message, and its memo every entry the model's has.
+  - L0-F6: a rejection for a timeline value outside its window reported a receive event; it now has `events: []`,
+    as every rejection.
+  - L0-F7: the runtime kept a timeline's counter and values as the counter gives them and checked each for range,
+    where the model, whose counter starts at 0, checks them less the instance's first reading: with the readings
+    -(2^53 - 1) and then 2^53 - 1, both exact, the runtime took a step the model cannot take. An instance now holds
+    its counters and timeline values less its first reading, as the model, and translates at the boundary (readings
+    and message values arrive absolute; the events and `snapshot` give absolute values), so the step function's
+    checks are the model's. A reading more than 2^53 - 1 from the first one, and a step that would store a timeline
+    value beyond 2^53 - 1 as an absolute number, are refused (the step throws; over HTTP a 500). The wire format and
+    `viz gen`'s output do not change.
+- The HTTP adapter kept the 500 of a refused step under its `Idempotency-Key`, so a retry with the same key got the
+  500 again without delivery, although the step changed nothing and the message id was forgotten. Only the
+  responses of steps the runtime took are kept now; the retry is delivered.
 - The parser reads `-0` as 0 (PO17, finding F2 of docs/design/po17-o7.md): in an integer range (`int[-0..3]`), a
   window, `at_most`, a `bound` or a fault budget, and the zone `-00:00`. It gave `-0`, so a variable of `int[-0..3]`
   started at `-0` in `viz check` and `viz run` but at 0 in the generated module, and `viz gen` refused these programs.

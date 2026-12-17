@@ -1,7 +1,8 @@
 // The conformance harness over HTTP: the runtime behind its HTTP adapter (packages/vizlang/src/runtime/http.ts), and
 // a peer server that plays every peer. Every message crosses a socket: the harness POSTs the messages it delivers,
 // and the runtime POSTs the messages it sends to the peer server, which holds each request until the trace says the
-// peer takes the message (200) or the network loses it (503, with one try, so the runtime gives it up).
+// peer takes the message (200) or the network loses it (503, with one try, so the runtime gives it up). The adapter
+// POSTs the messages of one queue one at a time (L0-F2): the next one arrives once the peer answered the previous.
 import http from "node:http";
 import { RService, Value } from "../../packages/vizlang/src/lang/typecheck.js";
 import { Generated, Outbound } from "../../packages/vizlang/src/runtime/index.js";
@@ -13,7 +14,10 @@ export async function overHttp(generated: Generated, service: RService): Promise
   // ---- the peer server: every request is a message the runtime sent
   const arrived = new Map<string, { o: Outbound; res: http.ServerResponse }>();
   let wake: (() => void) | null = null;
+  // once the harness closes, every request is answered as lost at once (a message queued behind one it held)
+  let closing = false;
   const peer = http.createServer((req, res) => {
+    if (closing) { req.resume(); req.on("end", () => res.writeHead(503).end()); return; }
     const chunks: Buffer[] = [];
     req.on("data", (c: Buffer) => chunks.push(c));
     req.on("end", () => {
@@ -40,6 +44,12 @@ export async function overHttp(generated: Generated, service: RService): Promise
     peers: Object.fromEntries(service.ports.map((p) => [p.name, peerUrl])),
     attempts: 1,
   });
+  // every message the runtime hands to its adapter, by id: a message queued behind one the peer holds has not reached
+  // the peer yet (L0-F2), and the harness reads it here
+  const handed = new Map<string, Outbound>();
+  const opts = rt.runtime.opts;
+  const output = opts.output!;
+  opts.output = (o) => { handed.set(o.id, o); output(o); };
 
   const session = (entity: string): Transport => {
   let sent: string[] = [];
@@ -83,8 +93,19 @@ export async function overHttp(generated: Generated, service: RService): Promise
       return { outcome: body.outcome, events: (body.events ?? []).map(eventName), ...(v ? { violation: `${v.kind}${v.property ? " " + v.property : ""}`, ...(v.kind === "runtime_error" ? { detail: { code: v.code } } : {}) } : {}) };
     },
     async settle(port, id, how) {
+      // a message queued behind another of its queue arrives once that one was answered (L0-F2)
+      const deadline = Date.now() + 10_000;
+      while (!arrived.has(id) && Date.now() <= deadline) await new Promise<void>((r) => { wake = r; setTimeout(r, 50); });
       const a = arrived.get(id);
       if (!a) throw new Error(`the message ${id} on '${port}' never reached the peer`);
+      // what the peer parsed off the wire is what the runtime handed to its adapter (and `drain` gave the comparison
+      // with viz run)
+      const h = handed.get(id);
+      // (the conversation key crosses as a header, a string)
+      const wire = (o: Outbound) => JSON.stringify({ entity: o.entity, port: o.port, msg: o.msg, values: o.values, id: o.id, key: o.key === undefined || o.key === null ? null : String(o.key) });
+      if (!h) throw new Error(`the message ${id} on '${port}' reached the peer but was never handed to the adapter`);
+      if (wire(a.o) !== wire(h)) throw new Error(`the message ${id} on '${port}' reached the peer as ${wire(a.o)}, not as handed to the adapter ${wire(h)}`);
+      handed.delete(id);
       arrived.delete(id);
       a.res.writeHead(how === "taken" ? 200 : 503).end();
       await rt.settled(id);
@@ -92,13 +113,11 @@ export async function overHttp(generated: Generated, service: RService): Promise
     async snapshot() { return rt.runtime.snapshot(entity); },
     async calls() { return ext.calls.splice(0); },
     async drain() {
-      // every message of the last delivery must reach the peer server; they come in the runtime's order
-      const deadline = Date.now() + 10_000;
-      while (sent.some((id) => !arrived.has(id))) {
-        if (Date.now() > deadline) throw new Error(`messages ${sent.filter((id) => !arrived.has(id)).join(", ")} never reached the peer`);
-        await new Promise<void>((r) => { wake = r; setTimeout(r, 50); });
-      }
-      const out = sent.map((id) => arrived.get(id)!.o);
+      // the messages of the last delivery, in the runtime's order, as it handed them to its adapter; each reaches the
+      // peer server once the messages before it on its queue are answered (`settle` waits for it)
+      const missing = sent.filter((id) => !handed.has(id));
+      if (missing.length) throw new Error(`messages ${missing.join(", ")} were never handed to the adapter`);
+      const out = sent.map((id) => handed.get(id)!);
       sent = [];
       return out;
     },
@@ -108,6 +127,7 @@ export async function overHttp(generated: Generated, service: RService): Promise
   return {
     session,
     async close() {
+      closing = true;
       for (const a of arrived.values()) a.res.writeHead(503).end();
       arrived.clear();
       await rt.idle();

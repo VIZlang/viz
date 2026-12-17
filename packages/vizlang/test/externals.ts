@@ -268,6 +268,32 @@ console.log("[pure externals in the runtime]");
     `checkPure catches an adapter that is not pure: ${d.outcome} ${d.violation?.kind}: ${d.violation?.message}`);
   const fine = new Runtime(g, { checkPure: true, externals: { ok: () => true, big: () => true } });
   line(fine.receive("e", "cli", "Req", ["#a"]).outcome === "received", "checkPure accepts a pure adapter");
+  // L0-F5: the memo is kept while the client's last message holds the value, as in the model: an adapter that breaks
+  // its promise across steps is not asked again for it
+  {
+    const s5 = `
+type V = opaque
+contract C {
+  message Req(v: V)
+  message Yes
+  message No
+  queue 1
+  protocol { initial I  I ? Req -> W  W ! Yes -> I  W ! No -> I }
+}
+service S { provides p: C  external pure ok(v: V): bool }
+`;
+    const g5 = await loadGenerated(load(s5, "component X for S { on p?Req(v) { if ok(v) { send p!Yes } else { send p!No } } }"), dir, "memo-last");
+    let n = 0;
+    const out: { port: string; id: string }[] = [];
+    const r5 = new Runtime(g5, { output: (o) => { out.push(o); }, externals: { ok: () => ++n <= 2 }, checkPure: true });
+    const d1 = r5.receive("e", "p", "Req", ["#a"], { id: "x1" });
+    for (const o of out.splice(0)) r5.settle("e", o.port, o.id);
+    const d2 = r5.receive("e", "p", "Req", ["#a"], { id: "x2" });
+    for (const o of out.splice(0)) r5.settle("e", o.port, o.id);
+    const d3 = r5.receive("e", "p", "Req", ["#b"], { id: "x3" });
+    line(d1.events.map((e) => e.msg).join() === "Req,Yes" && d2.events.map((e) => e.msg).join() === "Req,Yes" && d3.events.map((e) => e.msg).join() === "Req,No" && n === 4,
+      `the memo of ok("#a") outlives the Yes it settled (the client's last message holds "#a"): ${d2.events.map((e) => e.msg).join()}; a new value asks the adapter (${d3.events.map((e) => e.msg).join()}, ${n} calls in all)`);
+  }
   const gen = fs.readFileSync(path.join(dir, fs.readdirSync(dir).find((f) => f.startsWith("pure"))!), "utf8");
   line(/pure: one fixed function/.test(gen), "the generated Externals interface marks the pure ones");
 }
