@@ -145,8 +145,8 @@ suggests. The language reference is [spec.md](spec.md).
     contract's `queue` and sent early (before taking a message whose settlement came first) only messages without
     opaque or ordered values on a port without `dedup`, and its message was not on its way while more than 64
     (`PEER_KEEP`) of the component's messages settled, and in any case once nothing beyond what it implies is in
-    flight on its queue. A peer that answers before its acknowledgements arrive is so delayed until they arrive; a
-    peer whose messages are never settled waits. Otherwise a message can wait as long as the component has, at every
+    flight on its queue. A peer that answers before its acknowledgements arrive, and keeps these conditions, is
+    delayed at most until they arrive; a peer whose messages are never settled waits. Otherwise a message can wait as long as the component has, at every
     retry, a message in flight on that queue that the peer had not taken when it sent it. A message with a value of
     type `time` or a timeline value is checked against its window at each attempt: one whose window passes while it
     is deferred is then rejected (`late` or `window`), not taken.
