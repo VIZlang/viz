@@ -24,6 +24,29 @@ breaking changes.
   the port has `max + 1` entries, under every policy), the argument that keeps them proved (a deferral is a delay the
   model already has), milestones, risks, and the owner's decisions Q1 to Q13, each accepted as recommended, with
   their refinements after review. No code changes.
+- **OP-6 closed by fencing by generation (item 1 of 0.2; its decisions taken), and its bounded check
+  `test:durable-op6`.** docs/design/durable-op6.md implements the owner's decision Q2 of roadmap-1.0.md (2026-12-16):
+  instead of a lock that proves an owner dead, which no lock can, every run takes a unique generation (`LOCK-g`) and
+  fences the store with it before it reads; a commit compares the generation with the version in one atomic step; a
+  check of an older run is fenced (K6) and the run stops, with no breach; every hand-off and answer carries the store
+  and the generation, and the receivers VIZ controls refuse a lower generation; and a newer run holds every record an
+  older run may still act on until that record's receiver has shown it refuses the older generation. It proves P4 with
+  fencing (Theorem P4F) for any number of executors, pauses, crashes and faulty commits, except two named windows: an
+  HTTP response to a client outside VIZ sent by a run after a later run fenced the store (W-ext), and a hand-off to a
+  peer outside VIZ that does not honor the generation (W-peer); and that a pause with a takeover is a delay, never a
+  breach, on an honest store. It also designs how VIZ's engine realizes the fence on one node (one writer per log
+  segment, the fence as the exclusive creation of the next segment, a seal of the previous one, no truncation, base
+  pointers by exclusive link), which drops the per-commit `stat` of `LOCK-(g+1)`. docs/design/durable-proof.md is
+  updated: OP-6 closed with the windows named, the store interface (`fence`, the generation in `commit` and in a read;
+  SA2 to SA4 extended, its generation part SA2g named in the ledger), the check (K6), the deletion rule (holds, D2), the
+  restart, section 7 (the generation is the fencing token), the gates and the decisions; item 1 now waits only on what
+  OP-0 leaves open. The owner accepted the four points of detail O1 to O4 as recommended (2026-12-16, durable-op6.md
+  section 10). A new test,
+  `packages/vizlang/test/durable-op6.ts` (`npm run test:durable-op6 --workspace vizlang`, not part of `npm test`, about
+  five minutes; `--full` about eleven), explores two executors at once with every pause: with the five rules,
+  no miss, no rollback, no orphan and no breach without a fault; each rule removed brings back a miss or a breach; a
+  client outside VIZ gives misses inside W-ext only; a faulty store that applies a commit of a fenced generation gives a
+  miss. Nothing of the runtime is built and no verdict changes.
 - **The scope of VIZ 1.0 as proof obligations (its decisions taken).** docs/design/roadmap-1.0.md turns the owner's
   goal for 1.0, that VIZ covers every core concept of data systems that must stay correct under faults, grow with
   their load and be changed safely, each proved or declared out of scope with a reason, into a scope. It states what
