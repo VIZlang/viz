@@ -27,6 +27,42 @@ breaking changes.
   which misses: by time, by a later commit of the older run, and by stop records read after the check. No code of the
   runtime changes and no verdict changes; every earlier result of the check is unchanged, state counts included
   (about eight minutes; `--full` about sixteen).
+- **The durable runtime on the reference store (item 1 of 0.2, milestone M4a), and its gates `test:durable-runtime`.**
+  `packages/vizlang/src/runtime/durable/` implements docs/design/durable-proof.md section 3 over the store of M3, with
+  the fencing of docs/design/durable-op6.md but its receivers' rule R3: `DurableRuntime` keeps each instance in the
+  store (the payload: the 0.1 instance, the response index, the breaches not yet reported), runs each step as STEP
+  does (read, check, the 0.1 step, one commit, the check after it, the acknowledgement, the check after that, then the
+  timers, the reports and the publishers), publishes each queue sequentially by units (Q1, Q9; a unit the transport
+  answers `unknown` stays in flight, never settled `lost`, roadmap-1.0.md Q3), restarts by fencing first and checking
+  every instance before acting on any, answers a retry from the response index with no commit, takes a unit receipt in
+  one commit or not at all, commits what a refused step's monitors recorded (observation commits), stops a fenced run as
+  a crash, tests its stop flag at every effect, writes its stop record, leaves R6's tombstones and lifts them only on
+  stop records listed before the read, and runs model time on a monotonic clock that does not go back across restarts
+  (Q7). The payload's instance, a commit record's response and trace, and an outbox entry's message are kept as JSON
+  text: the store's canonical form sorts object keys, while a record value keeps its fields in declaration order (G1
+  found it). It is opt-in. Two changes to the 0.1 runtime come with it: `exportInstance` and `importInstance`, which
+  it serves only; and F1's fix (durable-proof.md 10.2), for the 0.1 runtime and the durable one alike: a `dedup`
+  replay now sends its copies with the message ids the recorded replies were sent with, not with new ones, so that a
+  receiver can tell them for copies, as the model does (the HTTP adapter's `settled(id)` waits for every send of the
+  id, and `idle` for all of them). The M2 row of durable-proof.md section 9 had listed F1 as
+  fixed; it is fixed in this change. Where the design is silent, M4a chooses, each choice stated at the code that
+  makes it: a copy with the id of a committed input, delivered as a retry, is answered from the response index, from
+  the last commit that holds the id; a refused unit commits nothing, not even its monitors' ledgers; the dates of a
+  date clock come from model time, as in 0.1 (D-FT-3's wall clock for dates only is not applied); a held unit that a
+  lazy receipt settles keeps its hold until R3 (M4b); G1 counts as not comparable step by step, rather than failing, a
+  run where a unit is settled part taken and part lost, settled out of order, or lost while held; and `tick` commits
+  only when a ledger changed, a restart's snapshot ticking the payload again. The store
+  gains R6 at its interface: the stop records (`stop`, `stops`), the tombstones in the manifest (computed by `prepare`
+  from the stop records listed before the read) and named by CHECK. `packages/vizlang/test/durable-runtime.ts`
+  (`npm run test:durable-runtime --workspace vizlang`, about an hour and three quarters; `npm test` runs it reduced,
+  about half a minute) holds G1 (every conformance trace of
+  every example and conformance case on the durable runtime, compared with `viz run` after every step, with a crash at
+  every crash point it reaches and with a second crash at each of the next three points (on up to 250 traces per
+  example or case, sampled evenly), the client resending by id
+  until answered, and every committed input retried at the end for the step's response), G2's converse on those runs
+  (no breach), the order of checks and effects, PUBLISH, the unit receipt, RESTART, R2, R5, R6, Q7 and F1 on a small
+  component, and the mutations of G6 that M4a's code carries, each failing a gate. M4b (the HTTP adapter's durable
+  mode, its fencing headers and R3, the monitors of 4.7 and Q10, PO11 restated) is still to come. No verdict changes.
 - **The store of the durable runtime (item 1 of 0.2, milestone M3), and its gates `test:durable-store`.**
   `packages/vizlang/src/runtime/store/` implements docs/design/durable-proof.md section 2 with the fencing of
   docs/design/durable-op6.md: the records and keys of an instance, the manifest, the store interface (`fence`,

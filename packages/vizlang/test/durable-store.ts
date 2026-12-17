@@ -10,7 +10,7 @@
 //           breach, and the breach names what 5.5 lists;
 //   rule    the deletion rule of 3.4, clause by clause (D1; settled; acknowledged and out of the response index; D2's
 //           holds and their lifts);
-//   g2      G2 (8.2), on a small runtime written here over the real store and CHECK (M4 writes the real one): for each
+//   g2      G2 (8.2), on a small runtime written here over the real store and CHECK (M4a wrote the real one): for each
 //           commit of a workload, a lost update (a second executor of the same generation, the lock failed, commits
 //           first), every strict part of the commit answered `ok` and every part answered `conflict`, each also with
 //           the rest applied later (right after the commit, after 1 to 6, 8 or 10 more points, or at the end of the

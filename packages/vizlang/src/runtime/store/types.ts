@@ -58,9 +58,18 @@ export type LiveEntry =
   | { key: RecordKey; hash: string; kind: "commit"; input: { ids: string[]; status: InputStatus } | null; held?: number }
   | { key: RecordKey; hash: string; kind: "outbox"; status: OutboxStatus; held?: number };
 
-/** `man` of a state record (2.2); `live` is sorted by key */
+/** A tombstone (durable-op6.md R6, section 6.2): a mark of a key that outlives the key's record, for a record a run of a
+ *  lower generation may still act on and whose receiver cannot be fenced: the commit record of an input of a client
+ *  outside VIZ (its input's ids), or an entry of the head unit of a queue to a peer outside VIZ (its queue). `hash` is
+ *  the record's hash in the live set that marked it; `gens`, sorted, the generations that may still act on it. It is not
+ *  a key of `live`: no check reads it (K2, K3), and it keeps no record. */
+export interface Tombstone { key: RecordKey; input?: string[]; queue?: Queue; hash: string; gens: number[] }
+
+/** `man` of a state record (2.2); `live` is sorted by key. `tomb`: the tombstones of R6, sorted by key, present only
+ *  when there is one (so a manifest without any is the manifest of M3, hash included). */
 export interface Manifest {
   v: number; c: CommitId; hprev: string | null; input: string[] | null; n: number; hout: string; live: LiveEntry[];
+  tomb?: Tombstone[];
 }
 /** `S(x)`, the register (2.1) */
 export interface StateRecord { v: number; c: CommitId; payload: Json; man: Manifest }
@@ -89,7 +98,16 @@ export interface Store {
   list(): string[];
   /** a projection of `read(x)`: the outbox entries present and their status in `S(x).man.live` */
   outbox(x: string): { key: RecordKey; entry: OutboxEntry; status: OutboxStatus }[];
+  /** R6: writes the stop record `STOP-g` of generation `g` with its notice, once (a second call changes nothing); no
+   *  fence and no version: it changes no instance (durable-op6.md 3.1) */
+  stop(g: number, notice: Json): void;
+  /** R6: the generations whose stop record is written, and the generations that fenced the store (each `fence(h)`
+   *  answered `ok`), each sorted */
+  stops(): StopList;
 }
+
+/** What `stops()` returns (durable-op6.md 3.1). */
+export interface StopList { stopped: number[]; fenced: number[] }
 
 /** `outbox(x)` computed from a snapshot */
 export function outboxOf(D: Snapshot): { key: RecordKey; entry: OutboxEntry; status: OutboxStatus }[] {

@@ -166,7 +166,9 @@ suggests. The language reference is [spec.md](spec.md).
     no adapter to a real broker in 0.1.
 - **The runtime (0.1).**
   - It keeps its instances, their state and their `dedup` records in memory: a restart loses them. A durable runtime
-    is planned for 0.2.
+    is planned for 0.2: its runtime over a store is built (opt-in, `DurableRuntime`; docs/design/durable-proof.md,
+    milestone M4a), on an in-memory reference store only; the storage engine and the HTTP adapter's durable mode are
+    still to come.
   - The checker lists at most 12 results of external predicates in one handler run (calls that a `pure` external
     answers from its memo do not count); a run that needs more is cut, and the check ends `inconclusive` unless it
     finds a violation elsewhere (0.2, D6). `viz run` and the runtime answer every call, and `viz check` reports the

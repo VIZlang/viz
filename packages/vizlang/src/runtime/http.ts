@@ -73,7 +73,8 @@ export interface HttpRuntime {
   url: string;
   /** resolves when every message sent so far has settled */
   idle(): Promise<void>;
-  /** resolves when the message `id` has settled (at once if it is not being sent) */
+  /** resolves when the message `id` has settled (at once if it is not being sent), and every copy of it a `dedup`
+   *  replay sent with the same id (F1) */
   settled(id: string): Promise<void>;
   close(): Promise<void>;
 }
@@ -82,7 +83,8 @@ const PATH = /^\/v0\/([^/]+)\/([^/]+)\/([^/]+)$/;
 
 export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "output">, opts: HttpOptions): Promise<HttpRuntime> {
   const attempts = opts.attempts ?? 3, retryDelay = opts.retryDelay ?? 200, timeout = opts.timeout ?? 10_000;
-  const pending = new Map<string, Promise<void>>();
+  /** the sends not yet settled, by message id: several when a `dedup` replay sent copies with the id (F1) */
+  const pending = new Map<string, Promise<void>[]>();
   /** L0-F2: per queue (entity, port, conversation key on a keyed or key exchange port) whose message is being sent, the starts of
    *  the messages waiting after it, in order */
   const queues = new Map<string, (() => void)[]>();
@@ -230,7 +232,13 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         waiting.push(start);
         run = turn.then(() => send(o, () => advance(q)));
       }
-      pending.set(o.id, run.finally(() => pending.delete(o.id)));
+      const sends = pending.get(o.id) ?? [];
+      const p: Promise<void> = run.finally(() => {
+        sends.splice(sends.indexOf(p), 1);
+        if (!sends.length && pending.get(o.id) === sends) pending.delete(o.id);
+      });
+      sends.push(p);
+      pending.set(o.id, sends);
     },
   });
 
@@ -326,8 +334,8 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     runtime,
     server,
     url: `http://${opts.host ?? "127.0.0.1"}:${addr.port}`,
-    async idle() { while (pending.size) await Promise.allSettled([...pending.values()]); },
-    async settled(id) { await pending.get(id); },
+    async idle() { while (pending.size) await Promise.allSettled([...pending.values()].flat()); },
+    async settled(id) { await Promise.all(pending.get(id) ?? []); },
     close: () => new Promise((resolve) => { closed = true; for (const h of timers.values()) clearTimeout(h); timers.clear(); server.closeAllConnections(); server.close(() => resolve()); }),
   };
 }

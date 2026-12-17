@@ -13,7 +13,7 @@
 // FM3 holds by construction: it applies only operations of commits it was asked for, and changes no record.
 import { canonical } from "./canonical.js";
 import { MemoryStore } from "./memory.js";
-import { keyOf, type CommitResult, type FenceResult, type RecordKey, type Snapshot, type StateRecord, type Store, type StoredRecord, type Txn } from "./types.js";
+import { keyOf, type CommitResult, type FenceResult, type Json, type RecordKey, type Snapshot, type StateRecord, type StopList, type Store, type StoredRecord, type Txn } from "./types.js";
 
 export type Op = { t: "W"; state: StateRecord } | { t: "I"; rec: StoredRecord } | { t: "D"; key: RecordKey };
 export const opLabel = (o: Op): string => (o.t === "W" ? `W(${o.state.c})` : o.t === "I" ? `I(${keyOf(o.rec)})` : `D(${o.key})`);
@@ -54,6 +54,8 @@ export class FaultyStore implements Store {
   read(x: string): Snapshot { return this.inner.read(x); }
   list(): string[] { return this.inner.list(); }
   outbox(x: string) { return this.inner.outbox(x); }
+  stop(g: number, notice: Json): void { this.inner.stop(g, notice); }
+  stops(): StopList { return this.inner.stops(); }
 
   commit(x: string, expect: number, g: number, T: Txn): CommitResult {
     const call: Call = { n: ++this.calls, x, expect, g, T, ops: opsOf(T) };

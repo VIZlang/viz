@@ -2,7 +2,7 @@
 // docs/design/durable-op6.md R2. A check passes, reports a store breach that names the effects (5.5), or is fenced: the
 // store's generation is above the executor's, and the executor stops as if it crashed, with no breach.
 import { sha256, type Json } from "./canonical.js";
-import { commitKey, parseKey, type CommitId, type LiveEntry, type RecordKey, type Snapshot } from "./types.js";
+import { commitKey, parseKey, type CommitId, type LiveEntry, type RecordKey, type Snapshot, type Tombstone } from "./types.js";
 
 /** What the executor remembers of `x` since its last passing check (5.5), all lost at a crash. */
 export interface Memory {
@@ -26,13 +26,15 @@ export interface CheckOptions {
 export type OutboxNaming = "settled" | "handed" | "may have been handed";
 export type InputNaming = "acknowledged" | "may have been acknowledged" | "extra";
 /** What a breach names (5.5): every outbox entry and every commit record with an input present in the read, each with
- *  its status; every key of `live` that is missing, with what `live` holds of it; the extra keys; and the executor's
+ *  its status; every key of `live` that is missing, with what `live` holds of it; the extra keys; every tombstone of
+ *  the manifest (durable-op6.md R6: "may have been answered, or handed, by fenced generation g"); and the executor's
  *  effects since its last passing check. */
 export interface Named {
   outbox: { key: RecordKey; status: OutboxNaming; extra: boolean }[];
   inputs: { key: RecordKey; ids: string[]; response: Json; status: InputNaming }[];
   missing: LiveEntry[];
   extra: RecordKey[];
+  tombs: Tombstone[];
   effects: RecordKey[];
 }
 
@@ -76,7 +78,7 @@ export function check(D: Snapshot, o: CheckOptions): CheckResult {
 
 function name(D: Snapshot, live: Map<RecordKey, LiveEntry>, missing: LiveEntry[], extra: RecordKey[], mem: Memory): Named {
   const present = [...D.records].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  const named: Named = { outbox: [], inputs: [], missing, extra, effects: [...(mem.effects ?? [])] };
+  const named: Named = { outbox: [], inputs: [], missing, extra, tombs: [...(D.state?.man.tomb ?? [])], effects: [...(mem.effects ?? [])] };
   for (const [k, r] of present) {
     const e = live.get(k);
     if (r.kind === "outbox") {
@@ -93,6 +95,7 @@ function name(D: Snapshot, live: Map<RecordKey, LiveEntry>, missing: LiveEntry[]
   return named;
 }
 
-/** every key a breach names: the records present that served an effect, and the missing keys of live */
+/** every key a breach names: the records present that served an effect, the missing keys of live, and the keys of the
+ *  tombstones */
 export const namedKeys = (n: Named): Set<RecordKey> =>
-  new Set([...n.outbox.map((o) => o.key), ...n.inputs.map((i) => i.key), ...n.missing.map((e) => e.key)]);
+  new Set([...n.outbox.map((o) => o.key), ...n.inputs.map((i) => i.key), ...n.missing.map((e) => e.key), ...n.tombs.map((t) => t.key)]);
