@@ -434,10 +434,13 @@ the cache) are kept and cited; the ids below are new and only name what 1.0 adds
   of generation 2 fences the store before any read, and its first commit holds every record a lower run may still
   act on, releasing none until its receiver has shown that it refuses the lower generations; until then a late effect
   of the lower run and the new run's hand-off of the same record carry one id, so one of them is a copy (durable-op6.md,
-  R3 to R5, the design of this entry and of D-FEN-1). The windows left are W-ext and W-peer of that document. For a
-  peer outside VIZ, the fence is a named assumption; for an HTTP response to an external client, the generation is
-  checked against the store just before sending, which narrows the window and does not close it, and PO2's naming
-  statement says so. Check: WP + ES + FI + MON. Target 0.2 (VIZ to VIZ over HTTP), 0.4 (binary transport, services).
+  R3 to R5, the design of this entry and of D-FEN-1). The windows these leave are W-ext and W-peer of that document:
+  a receiver outside VIZ that cannot be fenced (an HTTP client that sends no generation, a peer that does not honor
+  it, EF) may take a late effect. They are closed for naming by tombstones (durable-op6.md section 6, R6, pending its
+  decision O5): the newer run leaves a tombstone of each such record, which outlives the record, which every breach
+  names, and which only the stop records of the runs that may still act on it lift, with no bound on time. For a peer
+  outside VIZ, the fence itself stays a named assumption (EF), which Theorem 1' still needs with several executors.
+  Check: WP + ES + FI + MON. Target 0.2 (VIZ to VIZ over HTTP), 0.4 (binary transport, services).
   P0. Deps: D-FEN-1. Status: gap.
 - **D-FEN-3, a proved lock and lease component.** The standard library's lock grants a strictly increasing token per
   grant (the instance version or a grant epoch); mutual exclusion holds for valid tokens, not for holders; expiry is
@@ -894,7 +897,8 @@ recovery and checks reject a lower generation once a higher one is in the log; a
 run it cannot fence; outbox messages and acknowledgements carry (instance, `g`), and VIZ receivers reject lower
 generations. For an HTTP response to a client outside VIZ, the fence is a check of the store's generation just before
 sending, which narrows the window; P4 is then stated as naming every effect except such a response sent inside the
-window, which K0 and the log length check still detect. Putting `g` in the frames now also fixes the record format
+window, which K0 and the log length check still detect. (durable-op6.md section 6 later closes that window by
+tombstones, pending its decision O5.) Putting `g` in the frames now also fixes the record format
 that 0.5's epochs need (D-REP-5).
 
 ### F3. No program or version identity in stored state, and no upgrade story (format freezes in 0.2)
@@ -1110,7 +1114,8 @@ list of section 2 is approved as written.
 
 **Refinements after review.** These clarify the accepted decisions and change none. Q2: the fence at a VIZ receiver
 refuses a stale effect only once it has taken the higher generation; the holds of durable-op6.md (R4, with R5 fence
-first) make that sufficient, and its windows W-ext and W-peer are the ones left (D-FEN-2, D-FT-8). Q3: an unknown
+first) make that sufficient, and its windows W-ext and W-peer are the ones left (D-FEN-2, D-FT-8); its tombstones
+(R6, pending its decision O5) close both for P4, with no assumption on timing. Q3: an unknown
 outcome is never counted as a loss; the loss monitor reports a breach only when the known losses alone exceed the
 budget, and an unconfirmed budget when known losses and unknowns together do (D-FT-10). Q1: D3's durability rests on
 SA3r, SA3 for each replica, and is a theorem for the loss of fewer than a quorum of replicas' disks (D-REP-2). Q4:
@@ -1125,7 +1130,7 @@ D-EVO-5 in 0.4 refuses every contract hash but the receiver's own.
 | the consensus proof for every number of replicas is research | per-size explicit checks and IC3 certificates first, a parameterized proof after; the protocol kept to a published, proved design re-proved for VIZ |
 | migration checks need the reachable states of two programs | the symbolic engine (0.3) and certified invariants of `P'` instead of its reachable set; a migration that cannot be checked is refused |
 | the store format freezes in 0.2 without the fields 1.0 needs | F2, F3, F21: the generation, the program identity and the retention fields go in now |
-| a fence cannot reach a peer outside VIZ, or a response to an external client | the fence at VIZ receivers is proved; for the others it is a named assumption and PO2's statement says what is detected only |
+| a fence cannot reach a peer outside VIZ, or a response to an external client | the fence at VIZ receivers is proved; for the others it is a named assumption, and naming their late effects is proved by tombstones (durable-op6.md section 6, pending its decision O5) |
 | a theory across keys (D9, re-keying links) does not close | such programs are refused with a code or reported as not verified, never checked weakly (n8-composition.md 10) |
 | erasure and the audit chain conflict if designed apart | D-PRV-3 and D-E2E-9 designed together in 0.4 |
 | monotonic clocks do not survive a reboot | the persisted high-water mark; a backward wall step is a breach |

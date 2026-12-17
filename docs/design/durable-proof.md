@@ -1,20 +1,21 @@
 # Item 1: the durable runtime, PO1 and PO2 (the proof)
 
 The proof gate of item 1 of the 0.2 design (docs/design/0.2-design.md, "1. The durable runtime", obligations PO1 and
-PO2, decision O1). It states the store interface the runtime rests on, the runtime's algorithm over it, the
-reduction theorem (PO1) and the monitor theorem (PO2), designs VIZ's own storage engine against the interface, and
-plans how item 2 (fault injection PO3, trace checking PO4, measurement) attaches to it. **Status: reviewed; the
-owner took every recommendation of section 11 (2026-12-15) and confirmed the four amended after review. OP-0 is
-closed: L0 is proved in durable-l0.md under its environment E1 to E5 and the residue C4f; the two points the review of
-pull request #67 found (C4r and L0-G, each with a counterexample, its section 5.2) are closed by the deferral c2 the
-owner chose (no new assumption on the environment) and by its lemma F; with findings L0-F1 to L0-F7, all fixed
-in the runtime with the owner's approval (L0-F1 to L0-F6 on 2026-12-15, L0-F7, which came from the review of
-durable-l0.md, on 2026-12-16); the fixes removed the conditions C1 to C5 the proof first had, but for one residue of C4
-on ports whose network faults the runtime cannot see (C4f). OP-5 is closed by the change D1 to the deletion rule
-(docs/design/durable-p5.md), which the owner approved (2026-12-16). OP-6 is closed by fencing by generation
-(docs/design/durable-op6.md, a draft for review), as the owner decided (2026-12-16, roadmap-1.0.md decision Q2), with
-the window of an HTTP response to a client outside VIZ named. With OP-0 closed as well (above), no open point of
-OP-0 or OP-6 holds item 1: it waits for the review of this document and of durable-op6.md. OP-7 is open too.**
+PO2, decision O1). It states the store interface the runtime rests on, the runtime's algorithm over it, the reduction
+theorem (PO1) and the monitor theorem (PO2), designs VIZ's own storage engine against the interface, and plans how item
+2 (fault injection PO3, trace checking PO4, measurement) attaches to it. **Status: reviewed; the owner took every
+recommendation of section 11 (2026-12-15) and confirmed the four amended after review. OP-0 is closed: L0 is proved in
+durable-l0.md under its environment E1 to E5 and the residue C4f; the two points the review of pull request #67 found
+(C4r and L0-G, each with a counterexample, its section 5.2) are closed by the deferral c2 the owner chose (no new
+assumption on the environment) and by its lemma F; with findings L0-F1 to L0-F7, all fixed in the runtime with the
+owner's approval (L0-F1 to L0-F6 on 2026-12-15, L0-F7, which came from the review of durable-l0.md, on 2026-12-16); the
+fixes removed the conditions C1 to C5 the proof first had, but for one residue of C4 on ports whose network faults the
+runtime cannot see (C4f). OP-5 is closed by the change D1 to the deletion rule (docs/design/durable-p5.md), which the
+owner approved (2026-12-16). OP-6 is closed by fencing by generation (docs/design/durable-op6.md, a draft for review),
+as the owner decided (2026-12-16, roadmap-1.0.md decision Q2), with the window of an HTTP response to a client outside
+VIZ named; that window, and the one of a peer outside VIZ, are closed by tombstones (durable-op6.md section 6, rule R6),
+pending the owner's decision O5. With OP-0 closed as well (above), no open point of OP-0 or OP-6 holds item 1: it waits
+for the review of this document and of durable-op6.md. OP-7 is open too.**
 Nothing of item 1 is built before this document is reviewed, and a proof that does not close stops its item (the
 design's "How 0.2 is built", point 4). Section 10 lists what does not close.
 
@@ -33,9 +34,10 @@ design's "How 0.2 is built", point 4). Section 10 lists what does not close.
   never deletes the commit record of the state record it read. Without D1 it is false: two faulty commits and two
   crashes of one executor leave a store the restart's check passes while a message sent from a lost commit is out.
   Naming every effect is proved with one executor, for any number of faults, and, with fencing by generation
-  (docs/design/durable-op6.md, OP-6 closed), with any number of executors and pauses, except an HTTP response to a
-  client outside VIZ (or a hand-off to a peer outside VIZ that does not honor the generation) sent by a run after a
-  later run fenced the store: the window W-ext (W-peer), named.
+  (docs/design/durable-op6.md, OP-6 closed), with any number of executors and pauses. Fencing alone leaves an HTTP
+  response to a client outside VIZ (or a hand-off to a peer outside VIZ that does not honor the generation) sent by a
+  run after a later run fenced the store: the window W-ext (W-peer). Tombstones close both (durable-op6.md section 6,
+  R6, pending the owner's decision O5), with no assumption on timing.
 - **PO1 closes in a stronger form than F10's for the durable profile** (Theorem 1, section 4), given L0 (below),
   which is proved (with the residue C4f): when every receiver ignores a message whose id it has already taken (`dedup` on
   the component's `provides` ports, rule 3 on its `requires` ports, and the peers' own discard by `Message-Id`), a
@@ -109,7 +111,8 @@ The rows item 1 adds to the assumption ledger (the design's "The closed loop"):
 | SA2g, no commit of generation `g` applies once the store is fenced above `g` (SA2's generation part, durable-op6.md 3.2) | by construction in VIZ's engine (the seal, durable-op6.md 4); monitored by K0 of the fencing run until its first commit; assumed for P4 | P5 and Theorem 2 (a), (b) do not need it; P4F does, and so Theorem 2 (c) under fencing |
 | one generation per run, unique | proven | durable-op6.md Lemma G0 (exclusive link, section 7) |
 | the receivers refuse a stale generation | proven for VIZ receivers (R3); EF named for peers outside VIZ | durable-op6.md 2.3, 2.6 |
-| W-ext, an HTTP response to a client outside VIZ sent by a fenced run after its last check | named: not covered by P4 | the fenced run's notice reports it, unless it crashes first (durable-op6.md 6) |
+| W-ext, an HTTP response to a client outside VIZ sent by a fenced run after its last check (and W-peer, a hand-off to a peer outside VIZ without EF) | proven with R6 (pending decision O5); named, not covered by P4, without it | durable-op6.md 6: a tombstone outlives the record, a breach names it (Lemma T), and only the stop records of the runs that may still act on it lift it |
+| OL, an operator writes a run's stop record only after its process has ended | assumed, named | durable-op6.md 6.4 (O5 (b)), the same assertion as O2 (b) for holds; the command is logged, counted, and listed in every breach report |
 | FS1, FS2, the local file system's operations are linearizable and an unlinked open file has no links; FS3, `fsync` of a file and of its directory make its content and entry durable (the fence's, as SA3 for commits) | assumed, named | with EO (durable-op6.md 4.6); Windows to be confirmed in M5 |
 | SA3, the store returns the records it accepted (also across a crash) | assumed, named | for VIZ's engine: `fsync` honored and the disk returns what it wrote; the engine's crash refinement gated in 0.2 (section 6.7), proved in 0.4 (N4) |
 | SA4, a read of one instance is a snapshot | assumed, named | proved for VIZ's engine by its single writer (section 6.4); a repeatable-read transaction for PostgreSQL |
@@ -316,7 +319,9 @@ A key held by a later run (durable-op6.md, R4) is not released (**D2**): the fir
 unsettled outbox entry and every unreleased commit record of an input from a VIZ sender that it read from a lower
 generation's state record, and a hold is lifted only once the record's receiver has shown that it refuses the lower
 generations (the settlement of the run's own answered hand-off, or a request of the sender whose echo `Viz-Fence` is at
-least the hold's generation).
+least the hold's generation). The same commit leaves a tombstone in the manifest (durable-op6.md R6, pending decision
+O5) for a record of a client outside VIZ, or a unit for a peer outside VIZ, that a lower run may still act on; a
+tombstone keeps no record and adds no clause to this rule.
 
 So a record is released only by a commit made after the effect it served, by the executor that made the effect, and
 deleted only by a later commit still, whose check before acting passed after the release. Section 5.5 needs exactly
@@ -729,7 +734,7 @@ are refused (`fenced`, a case 1; one answered `fenced` that applied before the f
 hand-offs are refused by a VIZ receiver that took a higher generation or come before it (a first arrival or a copy in
 place), and no breach ends the prefix because of a second executor (Lemma D); so Theorem 1'
 holds too, for receivers that can be fenced and satisfy EA5, and a breach names every effect (P4F) outside the window
-W-ext (and W-peer).
+W-ext (and W-peer), and with R6 in it as well (durable-op6.md section 6).
 
 **Redelivery by a broker** (F9, `redeliver on p`). A broker's redelivery carries the message's id, so the runtime
 sees it as a copy. Under the durable profile the port has `dedup`, the copy is replayed (L4), and the crash adds
@@ -875,8 +880,9 @@ reports it, and if `E` stops before that check, no effect of `f` was sent and th
 commits; with several faulty commits, a check that passes certifies P5 (a) to (c) (durable-p5.md, Theorem 2');
 (b) if any effect is sent on `x` after `t`, or `E` keeps running, or the process restarts, a check of `x`
 follows `t`, and if none of these happens no effect on `x` follows `t`; (c) the breach names every effect sent on `x`
-since the last check of `x` that passed (section 5.5), with one executor, and with any number under fencing except in
-the windows W-ext and W-peer (durable-op6.md, Theorem P4F), which also needs SA2g (the faulty commits respect it). With
+since the last check of `x` that passed (section 5.5), with one executor, and with any number under fencing
+(durable-op6.md, Theorem P4F, which also needs SA2g: the faulty commits respect it), except in the windows W-ext and
+W-peer, which tombstones close (R6, pending decision O5). With
 fencing, "check" in (a) and (b) means a check that is not fenced: a fenced check is a crash of its executor (R2).
 
 Proof. (a) By P2 a witness exists right after `f`; by P3 it is still there at the next check when no other fault
@@ -901,6 +907,8 @@ The breach names:
   acknowledged` (`pending`: its executor gave the ack or did not, and has not marked it), or `extra` (not in `live`);
 - every key of `live` that is missing, with what `live` holds of it: for a commit record, its input's id and status
   (2.2), so a missing record still names the input whose acknowledgement it served;
+- every tombstone of the manifest (durable-op6.md R6), with its input's id or queue, its record's hash and its
+  generations: `may have been answered` (or `handed`) `by fenced generation g`;
 - the executor's list of effects since its last passing check (it is a subset of the above, kept to mark them
   `handed` or `acknowledged` rather than `may have been`).
 
@@ -950,11 +958,13 @@ by one while the other deletes the record, or a restart that marks the records o
 running (the lock failed). Then a release or a deletion can come from one executor before the other's effect, and
 the argument does not apply. This was OP-6. Fencing closes it (docs/design/durable-op6.md, Theorem P4F): a
 record that an older run may still act on is held by the newer run until its receiver refuses the older generation,
-and a receiver VIZ controls refuses it from then on; what remains is the window of a response to a client outside VIZ
-(W-ext) and of a hand-off to a peer outside VIZ that does not honor the generation (W-peer).
+and a receiver VIZ controls refuses it from then on. Fencing alone leaves the window of a response to a client outside
+VIZ (W-ext) and of a hand-off to a peer outside VIZ that does not honor the generation (W-peer); tombstones close both
+(durable-op6.md section 6, R6, pending decision O5): the newer run leaves a tombstone of such a record, which outlives
+the record and which only the stop records of the runs that may still act on it lift.
 
 The list is a superset: it can name entries handed before `π` and not yet deleted, each with its status. It never
-misses one made after `π`, under P4's conditions, or, with fencing, outside W-ext and W-peer.
+misses one made after `π`, under P4's conditions, or, with fencing, outside W-ext and W-peer, and, with R6, at all.
 
 ### 5.6 Hashes, nonces, and what is assumed
 
@@ -1359,14 +1369,20 @@ M2 and M3 are independent. M4 needs both. M5 needs M3 only (the reference model)
   stops; the receivers VIZ controls refuse a stale generation; and a newer run holds every record an older one may
   still act on until that record's receiver has shown it refuses the older generation (D2). Theorem P4F: a breach
   names every effect sent since the last passing check and taken by its receiver, for any number of executors, pauses,
-  crashes and faulty commits that respect SA2g, except in two named windows: **W-ext**, an HTTP response to a client
-  outside VIZ, sent by a run after its last check read its own generation and after a later run fenced the store (no
-  store operation lies between that check and the response, but a pause there has no bound); and **W-peer**, the same
-  for a hand-off to a peer outside VIZ that does not honor the generation (EF, named). A pause with a takeover is a
-  delay, not a breach (Lemma D). The bounded check (`npm run test:durable-op6 --workspace vizlang`) finds no miss with
-  the five rules, a miss or a breach with each removed, misses inside W-ext only for a client outside VIZ, and a miss
-  when a faulty store applies a commit of a fenced generation (SA2g). Four points of detail are listed for the owner
-  in durable-op6.md section 10 (O1 to O4).
+  crashes and faulty commits that respect SA2g. Fencing alone leaves two named windows: **W-ext**, an HTTP response to
+  a client outside VIZ, sent by a run after its last check read its own generation and after a later run fenced the
+  store (no store operation lies between that check and the response, but a pause there has no bound); and
+  **W-peer**, the same for a hand-off to a peer outside VIZ that does not honor the generation (EF, named). Tombstones
+  close both with no assumption on timing (durable-op6.md section 6, rule R6, pending the owner's decision O5): the
+  newer run's first commit leaves a tombstone of every such record a lower run may still act on, the record is
+  released as before, a breach names the tombstone (Lemma T), and only the stop record of every run that may still act
+  on it lifts it, a record each run writes after it has stopped, or the operator's logged assertion OL. A pause with a
+  takeover is a delay, not a breach (Lemma D). The bounded check (`npm run test:durable-op6 --workspace vizlang`) finds
+  no miss with the five rules, a miss or a breach with each removed, misses inside W-ext only for a client outside VIZ
+  and inside W-peer only for a peer outside VIZ without EF when R6 is removed, no miss for either with R6, a miss when
+  a tombstone is lifted by time, by a later commit of the older run or by stop records read after the check, and a
+  miss when a faulty store applies a commit of a fenced generation (SA2g). Four points of detail were decided by the
+  owner in durable-op6.md section 10 (O1 to O4); O5 (R6) is open.
 - **OP-7, the last frame of the log** (section 6.5). When the last frame fails its hash, the log cannot say whether
   its commit was acknowledged. Recovery takes a cut or zeroed frame as a torn append, and quarantines the instance of
   a whole frame that fails. Damage that destroys an acknowledged frame and also makes it look cut short or zeroed is
@@ -1459,7 +1475,8 @@ the design's PO2 promises that a breach names every effect sent since the last p
 the number of executors, and an item is not released weakened (as decided for Q20); so PO2 was not restated for one
 executor. *Closed:* the owner decided (2026-12-16, roadmap-1.0.md Q2) to close it by fencing, with P4 stated with the
 window of a response to a client outside VIZ; durable-op6.md proves it (Theorem P4F), so item 1 no longer waits for
-OP-6.
+OP-6. The owner then asked (2026-12-17) to close that window too: durable-op6.md section 6 closes it, and W-peer, by
+tombstones (R6), with no assumption on timing, pending its decision O5.
 
 - **Q1. OP-1: copies of several messages of one commit on one queue.** (a) A unit hand-off per commit and queue;
   (b) a static restriction with a warning; (c) a semantics in which copies may arrive late. **Recommended: (a)**: it
@@ -1542,6 +1559,7 @@ OP-6.
 4. Check F1 against `apply` (the `replayed` branch and `emit`) and `Semantics.deliver`.
 5. Check that the deletion rule (3.4) and the check schedule (5.4) are enough for P4: every effect is preceded by a
    read of its records, and no record is deleted before a passing check that follows its last effect; in particular
-   P4's case (b), with a second executor, and, for several at once, durable-op6.md's Lemma H and its window.
+   P4's case (b), with a second executor, and, for several at once, durable-op6.md's Lemma H, its windows and their
+   closure by tombstones (Lemma T).
 6. Check 6.5's torn-tail rule and its classification of the last frame against one commit per `fsync` (OP-7).
 7. Check the lock protocol of section 7: that two starters which both judge `LOCK-g` stale cannot both own the store.

@@ -10,6 +10,23 @@ breaking changes.
 
 ### Added
 
+- **W-ext and W-peer closed by tombstones (item 1 of 0.2, OP-6; owner decision O5 open).** docs/design/durable-op6.md
+  section 6 closes the two windows fencing left, with no assumption on timing: an HTTP answer to a client outside VIZ
+  (W-ext), and a hand-off to a peer outside VIZ that does not honor the generation (W-peer), sent by a run after a
+  later run fenced the store. Such an answer is true (its commit applied); what failed was naming it, once the later run
+  released and deleted its record. A new rule, R6: the later run's first commit leaves a tombstone in the manifest (the
+  key, the input's id or queue, the record's hash, and the generations that may still act on it) for every input record
+  of a client outside VIZ that a lower run may still answer and for the head unit of every queue to a peer outside VIZ;
+  the record is released as before; every breach names the tombstones; and a generation leaves a tombstone only on that
+  run's stop record, which a run writes after it has stopped (every hand-off tests its stop flag in the same
+  synchronous turn), listed before the lifting commit's read, or on the operator's logged assertion that the process has
+  ended (OL, named). Lemma T proves that a breach then names every effect sent since the last passing check, with no
+  window (Theorem P4F). docs/design/durable-proof.md and docs/design/roadmap-1.0.md (D-FEN-2, Q2) are updated. The
+  bounded check `test:durable-op6` gains a client and a peer outside VIZ with R6 (no miss, also with a retry and with
+  a faulty commit), the same without R6 (misses inside W-ext or W-peer only), and three mutations of the lift, each of
+  which misses: by time, by a later commit of the older run, and by stop records read after the check. No code of the
+  runtime changes and no verdict changes; every earlier result of the check is unchanged, state counts included
+  (about eight minutes; `--full` about sixteen).
 - **The refusal policy: what a component does with a message it does not take (its decisions taken).**
   docs/design/refusal-policy.md inventories every way a received message is refused or not taken today, in the model
   and in the runtime (the protocol gate, an instant, date or timeline value outside its window, an opening beyond
@@ -45,8 +62,8 @@ breaking changes.
   `packages/vizlang/test/durable-op6.ts` (`npm run test:durable-op6 --workspace vizlang`, not part of `npm test`, about
   five minutes; `--full` about eleven), explores two executors at once with every pause: with the five rules,
   no miss, no rollback, no orphan and no breach without a fault; each rule removed brings back a miss or a breach; a
-  client outside VIZ gives misses inside W-ext only; a faulty store that applies a commit of a fenced generation gives a
-  miss. Nothing of the runtime is built and no verdict changes.
+  client outside VIZ gives misses inside W-ext only (without the tombstones of R6, above); a faulty store that applies
+  a commit of a fenced generation gives a miss. Nothing of the runtime is built and no verdict changes.
 - **The scope of VIZ 1.0 as proof obligations (its decisions taken).** docs/design/roadmap-1.0.md turns the owner's
   goal for 1.0, that VIZ covers every core concept of data systems that must stay correct under faults, grow with
   their load and be changed safely, each proved or declared out of scope with a reason, into a scope. It states what
