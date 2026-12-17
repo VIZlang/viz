@@ -793,8 +793,8 @@ holds.
   crashed run waits for the operator; R4 stays for the receivers that can be fenced.
 - **A timeout, or the older run's commit,** as lifts: unsound (6.4).
 
-**Recommended, and decided (owner, 2026-12-17, O5): tombstones (R6), with lifts (a) and (b)**, and clients that honor the generation as an
-option.
+**Recommended, and decided (owner, 2026-12-17, O5): tombstones (R6), with lifts (a) and (b)**, and clients that
+honor the generation as an option.
 
 ### 6.7 What is left
 
