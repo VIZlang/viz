@@ -104,9 +104,12 @@ breaking changes.
   its bounded check `test:durable-l0`, and seven findings.** docs/design/durable-l0.md proves that every execution of
   the 0.1 runtime on one entity is a run of the checked model, in an environment that satisfies E1 to E5; its first
   statement had the conditions C1 to C5, which the fixes of its findings remove but for one residue, C4f (see Changed
-  and Fixed below). Two points found in review are open, each with a counterexample: C4r (without a bound on a
-  peer's messages in flight the theorem fails for the runtime, CX1; the closures await the owner) and L0-G (the
-  proof's choice of the model's run, CX2), so L0 is proved under C4f, C4r and L0-G only. A new test,
+  and Fixed below). Two points found in review, each with a counterexample, are closed: C4r (without a bound on a
+  peer's messages in flight the theorem failed for the runtime, CX1), by the closure the owner chose, c2 (the
+  runtime defers a peer's message while the explanations it can follow disagree on a receipt it needs; no new
+  assumption on the environment), and L0-G (the proof's choice of the model's run, CX2), by lemma F (the run chosen
+  with hindsight, the runtime allowed to hold messages the model's peer took), so L0 is proved under E1 to E5 and
+  C4f. A new test,
   `packages/vizlang/test/durable-l0.ts` (`npm run test:durable-l0 --workspace vizlang`, about 40 s; `npm test` runs it
   reduced), plays the reference explorer's runs of every example and conformance case on the model and on the
   runtime side by side and compares the abstraction strictly after every action, every external call matched with
@@ -219,9 +222,20 @@ breaking changes.
   conversations, not taken: retry it later), answered over HTTP as 503 with `Retry-After: 1`. `settle(entity, port,
   id, how)` takes `how`, `"taken"` (the default) or `"lost"`: a transport that reports a lost message as lost keeps
   the runtime's view of the peer exact. docs/design/durable-l0.md restates Theorem L0 without its conditions C1 to
-  C5, but a residue on ports with `loss` or `dup` budgets or a reordered queue (C4f) and the open points C4r and
-  L0-G, and `test/durable-l0.ts` is in
+  C5, but a residue on ports with `loss` or `dup` budgets or a reordered queue (C4f), and `test/durable-l0.ts` is in
   `npm test` (a reduced run, `--late-settle`, and `--findings`, which now fails if a finding is present again).
+- **The runtime defers a peer's message whose receipts it cannot tell (C4r, closure c2).** On a port whose queues
+  are kept in order and that has no `loss` or `dup` budget, a peer's message that one explanation of what the
+  runtime saw could send only after taking a message still in flight, and another without, is not taken until
+  settlements tell them apart: `Delivery.outcome` `deferred` with the new `reason` `"receipt"`, no event, nothing
+  recorded, its id included; over HTTP 503 with `Retry-After: 1`, `"reason": "receipt"` in the body, and not kept for
+  its `Idempotency-Key`. Before, such a step could be refused as `queue_full` where no run of the model refuses it
+  (CX1 of docs/design/durable-l0.md). The runtime keeps, per queue, the configurations of the explanations a run of
+  the model can follow (lemma F). docs/limitations.md states how long a message can wait. `test/durable-l0.ts`
+  compares the abstraction with `--late-settle` also while settlements are held back (up to the messages the
+  model's peer took, `G`), has six written pairs (CX1 with `queue 1` and `queue 2`, CX2, CX1 with an opaque
+  value, and a refused step made again after an external call), `--strict-g` (the proof's former choice of run, which
+  fails on CX2), and three new `--findings` checks; test/brokers.ts has four new checks.
 - **Breaking, the language: a negated timeline offset and three port names are refused (PO17, findings F3 and F4 of
   docs/design/po17-o7.md).** The offset of a timeline value is written as it is: `now(H) + -3` and `now(H) - -n` are
   refused with `type.timeline_offset_form` (write `now(H) - 3` and `now(H) + n`); `viz gen` refused them before, after

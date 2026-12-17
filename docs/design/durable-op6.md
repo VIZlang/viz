@@ -651,7 +651,8 @@ proof of section 5 has no bound; the model checks its steps.
 ## 9. The text put into durable-proof.md
 
 - **Status (header), section 0 and section 11:** OP-6 closed by fencing (this document, a draft for review, the owner's
-  decision Q2 of roadmap-1.0.md, 2026-12-16); item 1 waits only on what OP-0 leaves open.
+  decision Q2 of roadmap-1.0.md, 2026-12-16); item 1 no longer waits on OP-6 (OP-0 is closed as
+  well: durable-l0.md, C4r and L0-G).
 - **1.3, the ledger:** the row "one executor per instance" becomes the rows of fencing: SA2g (by construction in VIZ's
   engine, monitored by K0 of the fencing run, assumed for P4); the receivers' fence (proved for VIZ receivers, EF named
   for peers outside VIZ); W-ext (named); FS1 to FS3 (named, with EO).

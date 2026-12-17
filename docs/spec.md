@@ -1121,7 +1121,19 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   keeps, per queue, what the component sent and the points every explanation may have reached
   (docs/design/durable-l0.md, I6). On a port with a `loss` or `dup` budget, or whose queue to the component may be
   reordered, the explanations include the network's faults it cannot see (C4f): settle a message as soon as the
-  peer takes it there.
+  peer takes it there. On the other ports, a peer's message that some explanation could send only after taking a
+  message still in flight, while another explanation sent it without, is not taken until settlements tell them
+  apart (outcome `deferred` with `reason` `"receipt"`, no event, nothing recorded, its id included; the sender
+  delivers it again later): the runtime neither settles what the peer may not have taken nor takes the message as
+  the semantics' peer could not send it. Such a message is taken once no message beyond those it implies is in flight
+  on its queue. If the peer kept the contract's `queue` and sent early (before taking a message whose settlement came
+  first) only messages without opaque or ordered values, on a port without `dedup`, and its message was not on its way while
+  more than 64 of the component's messages settled, it is taken at the latest once
+  the transport settles the messages the peer took before it sent it; otherwise it may wait for settlements that
+  peer never causes, such as that of a message it will not take (docs/design/durable-l0.md, C4r and lemma F;
+  docs/limitations.md). "Taken" means its step is then made as any delivery's: a message with a value of type `time`
+  or a timeline value is checked against its window at each attempt, and one whose window has passed by then is
+  rejected (`late` or `window`).
 - **Keys.** On a keyed port, `receive(entity, port, msg, values, { key })` names the conversation, and each
   outbound message has `key`. A `per` component's instance key is the entity with `#` in front
   (`instanceKey` changes it). The runtime keeps a conversation per key, counts them against `max` and
@@ -1195,13 +1207,14 @@ The HTTP adapter (`vizlang/runtime/http`, `serveHttp`) carries every message, in
   delivered again (a delivery to the same entity during the step is refused, see "Routing", so the id is still
   the last one recorded, and is forgotten); a step that throws after it committed (a host's `schedule` or `output` callback) keeps it. The
   `Idempotency-Key` of a `provides` port keeps only the response of a step the runtime took (200, 409, 429): the
-  500 of a refused step, of any code, and the 503 of a deferred opening are not kept, as the 500 of a step that
+  500 of a refused step, of any code, and the 503 of a deferred message are not kept, as the 500 of a step that
   threw is not, so a retry with the same key is delivered again.
 - On a keyed port, `Conversation-Key`: the conversation's key (required). On a `requires` port with
   `key exchange`, it carries the exchange id the runtime sent.
 - Responses: 200 (`received`, `discarded` or `replayed`, with the `events` and the ids `sent`), 409
   (`rejected`, with the protocol `state`), 429 (`refused`: an opening beyond the port's `max`), 503 with
-  `Retry-After: 1` (`deferred`: an opening that finds `max + 1` conversations on the port; not taken, retry it), 500
+  `Retry-After: 1` (`deferred`: an opening that finds `max + 1` conversations on the port, or, with `"reason":
+  "receipt"`, a message that waits for the settlement of messages in flight; not taken, retry it), 500
   (`violation`: the step was refused; the sender gets the violation's `kind`, `property` and `code`, and its
   message and values, which can come from the component's state, go to `onViolation` only), 400 (a message the port does not have, a missing or extra field, a
   value outside its type, a keyed port without `Conversation-Key`), 404 and 405. A request the runtime refuses
