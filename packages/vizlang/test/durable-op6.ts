@@ -43,54 +43,59 @@
 // read when the commit is made, after its check, instead of before the read).
 // The exit code is 1 when a result differs from what durable-op6.md states.
 
-type Key = string; // "C<id>": the commit record of commit <id>; "O<id>": its outbox entry (at most one per commit)
-type Status = "none" | "pend" | "ack" | "uns" | "set";
-type Live = [Key, Status][]; // sorted by key
-type Held = [Key, number][]; // a held key, with the generation of the run that holds it; sorted by key
-type Tomb = [Key, number[]][]; // a tombstone: a key, with the generations that may still act on it; sorted by key
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+/** run as a script, not imported (test/durable-store.ts imports the model to check the store's code against it) */
+const main = process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
-interface Attempt {
+export type Key = string; // "C<id>": the commit record of commit <id>; "O<id>": its outbox entry (at most one per commit)
+export type Status = "none" | "pend" | "ack" | "uns" | "set";
+export type Live = [Key, Status][]; // sorted by key
+export type Held = [Key, number][]; // a held key, with the generation of the run that holds it; sorted by key
+export type Tomb = [Key, number[]][]; // a tombstone: a key, with the generations that may still act on it; sorted by key
+
+export interface Attempt {
   id: number; parent: number; v: number; gen: number;
   input: boolean; settles: Key | null; live: Live; idx: number[]; held: Held; tomb: Tomb; K: Key[]; ins: Key[]; sig: string;
 }
-type Phase = "fence" | "restart" | "idle" | "commit" | "post" | "ack" | "send" | "posteff" | "stopped";
-type Res = "ok" | "conflict" | "fenced" | "late"; // late: applied, its answer still to come (ok, or fenced)
-interface Send { kind: "hand" | "retry"; key: Key }
-interface Exec {
+export type Phase = "fence" | "restart" | "idle" | "commit" | "post" | "ack" | "send" | "posteff" | "stopped";
+export type Res = "ok" | "conflict" | "fenced" | "late"; // late: applied, its answer still to come (ok, or fenced)
+export interface Send { kind: "hand" | "retry"; key: Key }
+export interface Exec {
   phase: Phase; gen: number; exp: number; acked: Key[]; handed: Key | null; marked: boolean; cur: number; res: Res;
   run: number; intent: Intent | null; send: Send | null;
   preF: number; // the fence F that the executor's last passing check read
 }
-interface Intent {
+export interface Intent {
   r: number; name: string; input: boolean; out: boolean; settles: Key | null; echo: number;
   stops: number[]; // the stop records the read found, before its check (R6)
 }
-interface Effect { key: Key; commit: number; since: boolean; w: boolean }
-interface State {
+export interface Effect { key: Key; commit: number; since: boolean; w: boolean }
+export interface State {
   reg: number; recs: Key[]; pend: string[]; F: number; G: number; gy: number; gc: number;
   at: Attempt[]; ex: Exec[]; eff: Effect[];
   stops: number[]; // the generations whose stop record is written (R6), sorted
   faults: number; crashes: number; retries: number; lastPass: number;
 }
-type Rule = "R1" | "R2" | "R3" | "R4" | "R5" | "R6";
-type Lift = "stop" | "commit" | "time" | "late";
-interface Cfg {
+export type Rule = "R1" | "R2" | "R3" | "R4" | "R5" | "R6";
+export type Lift = "stop" | "commit" | "time" | "late";
+export interface Cfg {
   kinds: string[]; execs: number; A: number; N: number; C: number; R: number; retries: number; external: boolean;
   extPeer: boolean; // the peer is outside VIZ and does not honor EF: it takes every hand-off
   off: Rule[];
   lift: Lift; // how a tombstone is lifted: `stop` is R6; the others are mutations
   anyGen: boolean; // the faulty store may apply an operation of a commit of generation g while F > g (SA2g broken)
 }
-const on = (cfg: Cfg, r: Rule) => !cfg.off.includes(r);
+export const on = (cfg: Cfg, r: Rule) => !cfg.off.includes(r);
 /** whether tombstones and stop records are in play: R6, with a receiver outside VIZ that cannot be fenced */
 const tombs = (cfg: Cfg) => on(cfg, "R6") && (cfg.external || cfg.extPeer);
 
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-const liveOf = (s: State, r: number): Live => (r === 0 ? [] : s.at[r - 1].live);
-const idxOf = (s: State, r: number): number[] => (r === 0 ? [] : s.at[r - 1].idx);
-const heldOf = (s: State, r: number): Held => (r === 0 ? [] : s.at[r - 1].held);
-const tombOf = (s: State, r: number): Tomb => (r === 0 ? [] : s.at[r - 1].tomb);
-const verOf = (s: State, r: number): number => (r === 0 ? 0 : s.at[r - 1].v);
+export const liveOf = (s: State, r: number): Live => (r === 0 ? [] : s.at[r - 1].live);
+export const idxOf = (s: State, r: number): number[] => (r === 0 ? [] : s.at[r - 1].idx);
+export const heldOf = (s: State, r: number): Held => (r === 0 ? [] : s.at[r - 1].held);
+export const tombOf = (s: State, r: number): Tomb => (r === 0 ? [] : s.at[r - 1].tomb);
+export const verOf = (s: State, r: number): number => (r === 0 ? 0 : s.at[r - 1].v);
 const idOfKey = (k: Key) => Number(k.slice(1));
 const below = (s: State, a: number, d: number): boolean => {
   for (let r = d; ; r = s.at[r - 1].parent) { if (r === a) return true; if (r === 0) return false; }
@@ -108,13 +113,13 @@ const stopRecord = (cfg: Cfg, s: State, g: number) => { if (tombs(cfg) && g > 0 
 /** the head unit of the queue in a live set: the unsettled entry of the oldest commit (PUBLISH line 2) */
 const headOf = (s: State, live: Live): Key | undefined =>
   live.filter(([, st]) => st === "uns").map(([k]) => k).sort((a, b) => verOf(s, idOfKey(a)) - verOf(s, idOfKey(b)))[0];
-const fresh = (cfg: Cfg, run: number): Exec => ({
+export const fresh = (cfg: Cfg, run: number): Exec => ({
   phase: on(cfg, "R5") ? "fence" : "restart", gen: 0, exp: -1, acked: [], handed: null, marked: false, cur: 0,
   res: "ok", run, intent: null, send: null, preF: 0,
 });
 
 /** K0 to K5 (section 3.4 of durable-proof.md) */
-const passes = (s: State, e: Exec): boolean => {
+export const passes = (s: State, e: Exec): boolean => {
   if (e.exp >= 0 && s.reg !== e.exp) return false; // K0
   if (s.reg === 0) return s.recs.length === 0; // K1
   const live = liveOf(s, s.reg);
@@ -123,8 +128,8 @@ const passes = (s: State, e: Exec): boolean => {
   return live.every(([k], i) => k === s.recs[i]);
 };
 
-type Verdict = { kind: "S1" | "S2" | "S3" | "N" | "N-W" | "B"; what: string } | null;
-interface Out { s: State; label: () => string; end?: boolean; bad?: Verdict }
+export type Verdict = { kind: "S1" | "S2" | "S3" | "N" | "N-W" | "B"; what: string } | null;
+export interface Out { s: State; label: () => string; end?: boolean; bad?: Verdict }
 
 /** a check by executor i, in place */
 const check = (cfg: Cfg, s: State, i: number): { pass: boolean; fenced: boolean; bad: Verdict } => {
@@ -151,12 +156,12 @@ const check = (cfg: Cfg, s: State, i: number): { pass: boolean; fenced: boolean;
 };
 
 /** whether the live set of state record r releases key k with status st: the deletion rule with D1, and R4's holds */
-const releasedBy = (cfg: Cfg, s: State, r: number, k: Key, st: Status): boolean =>
+export const releasedBy = (cfg: Cfg, s: State, r: number, k: Key, st: Status): boolean =>
   !(on(cfg, "R4") && heldOf(s, r).some(([h]) => h === k)) &&
   (st === "set" || (st === "none" && k !== `C${r}`) || (st === "ack" && !idxOf(s, r).includes(idOfKey(k))));
 
 /** the transaction of a step by executor e on the register it read (STEP line 6, the deletion rule, R4) */
-const build = (cfg: Cfg, s: State, e: Exec, { r, input, out, settles, echo, stops }: Intent): Attempt => {
+export const build = (cfg: Cfg, s: State, e: Exec, { r, input, out, settles, echo, stops }: Intent): Attempt => {
   const Lr = liveOf(s, r), idx = idxOf(s, r);
   const id = s.at.length + 1;
   const K = Lr.filter(([k, st]) => releasedBy(cfg, s, r, k, st)).map(([k]) => k);
@@ -230,9 +235,9 @@ const take = (cfg: Cfg, s: State, to: "peer" | "client", g: number): boolean => 
   return true;
 };
 
-const STEP_KINDS: [string, boolean, boolean][] = [["input", true, false], ["input+out", true, true], ["timer", false, false], ["timer+out", false, true]];
+export const STEP_KINDS: [string, boolean, boolean][] = [["input", true, false], ["input+out", true, true], ["timer", false, false], ["timer+out", false, true]];
 
-const successors = (cfg: Cfg, s0: State): Out[] => {
+export const successors = (cfg: Cfg, s0: State): Out[] => {
   const outs: Out[] = [];
   if (s0.pend.length && s0.ex.some(observes))
     for (const op of new Set(s0.pend)) {
@@ -478,7 +483,9 @@ let failed = 0;
 const expect = (ok: boolean, what: string) => { if (!ok) failed++; console.log(`  ${ok ? "ok  " : "FAIL"} ${what}`); };
 const two = ["input", "timer+out"]; // an acknowledged input, and a message handed and settled
 const base: Cfg = { kinds: two, execs: 2, A: 4, N: 0, C: 1, R: 0, retries: 0, external: false, extPeer: false, off: [], anyGen: false, lift: "stop" };
-if (process.argv.includes("--run")) {
+if (!main) {
+  // imported: the definitions above only
+} else if (process.argv.includes("--run")) {
   const cfg: Cfg = { kinds: arg("kinds", two.join(",")).split(","), execs: Number(arg("execs", "2")), A: Number(arg("attempts", "4")),
     N: Number(arg("faults", "0")), C: Number(arg("crashes", "1")), R: Number(arg("R", "0")), retries: Number(arg("retries", "0")),
     external: process.argv.includes("--external"), extPeer: process.argv.includes("--external-peer"), anyGen: process.argv.includes("--any-gen"),

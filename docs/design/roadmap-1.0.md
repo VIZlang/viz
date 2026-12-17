@@ -325,7 +325,8 @@ the cache) are kept and cited; the ids below are new and only name what 1.0 adds
   effect. The docs define two terms and tie each to its theorem: step atomicity (no interleaving inside a handler:
   PO17, L0) and commit atomicity (all or nothing, durable: SA1, D-STO-1); multi-instance work is a protocol of
   messages, verified by the checker, not isolated by the store. Check: WP (PO1) + FI (G1, G2). Target 0.2. P0. Deps:
-  D-STO-1. Status: proved (durable-proof.md Theorems 1 and 2, drafts; L0 with conditions C1 to C5; OP-6 open).
+  D-STO-1. Status: proved (durable-proof.md Theorems 1 and 2, reviewed, milestone M1; L0 in durable-l0.md, with C4f named; OP-6
+  closed by fencing, durable-op6.md).
 - **D-TX-2, serializability by structure.** Theorem: the committed steps of all instances are equivalent to a serial
   order consistent with each instance's commit order and with message causality; corollary, stated anomaly by anomaly:
   no dirty read, dirty write, lost update, read skew, write skew or phantom among instance states. Premises named:

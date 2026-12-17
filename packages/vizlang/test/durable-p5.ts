@@ -21,38 +21,43 @@
 // The exit code is 1 when a result differs from what durable-p5.md states: the as-designed rule has a counterexample to
 // S3, the fixed rule has none to S1, S2 or S3 (one and two executors), and N holds with one executor.
 
-type Key = string; // "C<id>": the commit record of commit <id>; "O<id>": its outbox entry (at most one per commit)
-type Status = "none" | "pend" | "ack" | "uns" | "set";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+/** run as a script, not imported (test/durable-store.ts imports the model to check the store's code against it) */
+const main = process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+export type Key = string; // "C<id>": the commit record of commit <id>; "O<id>": its outbox entry (at most one per commit)
+export type Status = "none" | "pend" | "ack" | "uns" | "set";
 // none: a commit record without an input; pend, ack: one with an input, pending or acknowledged in the manifest;
 // uns, set: an outbox entry, unsettled or settled
-type Live = [Key, Status][]; // sorted by key
+export type Live = [Key, Status][]; // sorted by key
 
-interface Attempt {
+export interface Attempt {
   id: number; parent: number; v: number; // parent: the commit id of the register it read (0: the empty store)
   input: boolean; settles: Key | null; live: Live; idx: number[]; K: Key[]; ins: Key[]; sig: string;
 }
-type Phase = "restart" | "idle" | "commit" | "post" | "ack" | "posteff";
-interface Exec {
+export type Phase = "restart" | "idle" | "commit" | "post" | "ack" | "posteff";
+export interface Exec {
   phase: Phase; exp: number; // the expectation of K0 (-1: none)
   acked: Key[]; handed: Key | null; marked: boolean; cur: number; ok: boolean; run: number;
   op6: boolean; // in the ack phase: another executor's pass saw the record to acknowledge released
   intent: Intent | null; // the step computed from the read, committed next (its commit id is given at the commit)
 }
-interface Intent { r: number; name: string; input: boolean; out: boolean; settles: Key | null }
-interface Effect { key: Key; commit: number; since: boolean; op6: boolean }
+export interface Intent { r: number; name: string; input: boolean; out: boolean; settles: Key | null }
+export interface Effect { key: Key; commit: number; since: boolean; op6: boolean }
 // since: sent after the last check that passed; op6: another executor's pass saw its record released between the
 // check before it and the effect (lemma P4' of durable-p5.md: the only way a breach can miss it)
-interface State {
+export interface State {
   reg: number; recs: Key[]; pend: string[]; // pend: "<id>:W" | "<id>:I:<key>" | "<id>:D:<key>" (+"#2" once landed, --repeat)
   at: Attempt[]; ex: Exec[]; eff: Effect[];
   faults: number; crashes: number; retries: number; lastPass: number; // the register of the last pass (-1: none yet)
 }
-interface Cfg { kinds: string[]; fixed: boolean; execs: number; A: number; N: number; C: number; R: number; retries: number; repeat: boolean }
+export interface Cfg { kinds: string[]; fixed: boolean; execs: number; A: number; N: number; C: number; R: number; retries: number; repeat: boolean }
 
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-const liveOf = (s: State, r: number): Live => (r === 0 ? [] : s.at[r - 1].live);
-const idxOf = (s: State, r: number): number[] => (r === 0 ? [] : s.at[r - 1].idx);
-const verOf = (s: State, r: number): number => (r === 0 ? 0 : s.at[r - 1].v);
+export const liveOf = (s: State, r: number): Live => (r === 0 ? [] : s.at[r - 1].live);
+export const idxOf = (s: State, r: number): number[] => (r === 0 ? [] : s.at[r - 1].idx);
+export const verOf = (s: State, r: number): number => (r === 0 ? 0 : s.at[r - 1].v);
 const idOfKey = (k: Key) => Number(k.slice(1));
 /** a ⪯ d: a is d or an ancestor of d by parent links (0, the empty store, is below every register) */
 const below = (s: State, a: number, d: number): boolean => {
@@ -70,10 +75,10 @@ const clone = (s: State): State => ({
   reg: s.reg, recs: s.recs, pend: s.pend, at: s.at, ex: s.ex.map((e) => ({ ...e })), eff: s.eff.map((e) => ({ ...e })),
   faults: s.faults, crashes: s.crashes, retries: s.retries, lastPass: s.lastPass,
 });
-const fresh = (run: number): Exec => ({ phase: "restart", exp: -1, acked: [], handed: null, marked: false, cur: 0, ok: false, run, intent: null, op6: false });
+export const fresh = (run: number): Exec => ({ phase: "restart", exp: -1, acked: [], handed: null, marked: false, cur: 0, ok: false, run, intent: null, op6: false });
 
 /** CHECK K0 to K5 (section 3.4) as executor e runs it; K3 and K5 hold of every record the runtime wrote (SA3) */
-const passes = (s: State, e: Exec): boolean => {
+export const passes = (s: State, e: Exec): boolean => {
   if (e.exp >= 0 && s.reg !== e.exp) return false; // K0
   if (s.reg === 0) return s.recs.length === 0; // K1
   const live = liveOf(s, s.reg);
@@ -82,8 +87,8 @@ const passes = (s: State, e: Exec): boolean => {
   return live.every(([k], i) => k === s.recs[i]);
 };
 
-type Verdict = { kind: "S1" | "S2" | "S3" | "N" | "N-OP6"; what: string } | null;
-interface Out { s: State; label: () => string; end?: boolean; bad?: Verdict }
+export type Verdict = { kind: "S1" | "S2" | "S3" | "N" | "N-OP6"; what: string } | null;
+export interface Out { s: State; label: () => string; end?: boolean; bad?: Verdict }
 
 /** a check by executor i, in place: whether it passes, and the property it breaks */
 const check = (cfg: Cfg, s: State, i: number): { pass: boolean; bad: Verdict } => {
@@ -115,12 +120,12 @@ const check = (cfg: Cfg, s: State, i: number): { pass: boolean; bad: Verdict } =
 
 /** the transaction of a step by executor e on the register it read (STEP line 6, the deletion rule of 3.4) */
 /** whether the live set of state record r releases key k with status st (the deletion rule of 3.4; with D1) */
-const releasedBy = (cfg: Cfg, s: State, r: number, k: Key, st: Status): boolean =>
+export const releasedBy = (cfg: Cfg, s: State, r: number, k: Key, st: Status): boolean =>
   st === "set" || // an outbox entry marked settled
   (st === "none" && !(cfg.fixed && k === `C${r}`)) || // a commit record without an input (D1: not the read one)
   (st === "ack" && !idxOf(s, r).includes(idOfKey(k))); // acknowledged, and out of the response index
 
-const build = (cfg: Cfg, s: State, e: Exec, { r, input, out, settles }: Intent): Attempt => {
+export const build = (cfg: Cfg, s: State, e: Exec, { r, input, out, settles }: Intent): Attempt => {
   const Lr = liveOf(s, r), idx = idxOf(s, r);
   const id = s.at.length + 1;
   const K: Key[] = [];
@@ -151,9 +156,9 @@ const land = (s: State, op: string) => {
  *  an action (a step of the store commutes with a crash, an acknowledgement and a faulty commit, which do not) */
 const observes = (e: Exec) => e.phase !== "ack";
 
-const STEP_KINDS: [string, boolean, boolean][] = [["input", true, false], ["input+out", true, true], ["timer", false, false], ["timer+out", false, true]];
+export const STEP_KINDS: [string, boolean, boolean][] = [["input", true, false], ["input+out", true, true], ["timer", false, false], ["timer+out", false, true]];
 
-const successors = (cfg: Cfg, s0: State): Out[] => {
+export const successors = (cfg: Cfg, s0: State): Out[] => {
   const outs: Out[] = [];
   if (s0.pend.length && s0.ex.some(observes))
     for (const op of new Set(s0.pend)) {
@@ -354,7 +359,9 @@ const print = (title: string, tr: string[]) => { console.log(`  ${title} (${tr.l
 
 let failed = 0;
 const expect = (ok: boolean, what: string) => { if (!ok) failed++; console.log(`  ${ok ? "ok  " : "FAIL"} ${what}`); };
-if (process.argv.includes("--design")) {
+if (!main) {
+  // imported: the definitions above only
+} else if (process.argv.includes("--design")) {
   const cfg: Cfg = { kinds: arg("kinds", "input,input+out,timer,timer+out").split(","), fixed: arg("design", "fixed") === "fixed", execs: Number(arg("execs", "1")), A: Number(arg("attempts", "5")),
     N: Number(arg("faults", "2")), C: Number(arg("crashes", "2")), R: Number(arg("R", "0")), retries: Number(arg("retries", "0")),
     repeat: process.argv.includes("--repeat") };
