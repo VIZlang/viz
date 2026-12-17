@@ -493,8 +493,10 @@ and `env_receive` in between), are closed by the closure c2 the owner chose and 
   its window, below) at a retry once the settlements of the messages the peer took before sending it have come, if the
   peer's real run is followed (it keeps its contract with its `queue`, and sends early only messages without opaque or
   ordered values on a port without `dedup`), and in any case once no message beyond those it takes off is in flight on
-  its queue (lemma F (v)). A bound-keeping peer is so delayed at most until its acknowledgements arrive; a peer that
-  never gets them settled waits. A message is deferred forever only if, at every retry, the component has a message in
+  its queue (lemma F (v)). A peer whose real run is followed (all the conditions above, and not more than `PEER_KEEP`
+  of the component's messages settled while its message was on its way) is so delayed at most until its
+  acknowledgements arrive; keeping `queue` alone is not enough (`inline/cx1-valued`). A peer that never gets them
+  settled waits. A message is deferred forever only if, at every retry, the component has a message in
   flight on that queue that the peer did not take before sending it, while the peer's real run is not followed (it broke
   `queue`, or sent early a message with an opaque or ordered value, or on a `dedup` port, or more than `PEER_KEEP` = 64
   of the component's messages settled while it was on its way); with a transport that settles every message, that needs

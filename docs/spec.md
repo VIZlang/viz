@@ -1127,7 +1127,8 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   delivers it again later): the runtime neither settles what the peer may not have taken nor takes the message as
   the semantics' peer could not send it. Such a message is taken once no message beyond those it implies is in flight
   on its queue. If the peer kept the contract's `queue` and sent early (before taking a message whose settlement came
-  first) only messages without opaque or ordered values, on a port without `dedup`, it is taken at the latest once
+  first) only messages without opaque or ordered values, on a port without `dedup`, and its message was not on its way while
+  more than 64 of the component's messages settled, it is taken at the latest once
   the transport settles the messages the peer took before it sent it; otherwise it may wait for settlements that
   peer never causes, such as that of a message it will not take (docs/design/durable-l0.md, C4r and lemma F;
   docs/limitations.md). "Taken" means its step is then made as any delivery's: a message with a value of type `time`

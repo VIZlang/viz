@@ -143,7 +143,8 @@ suggests. The language reference is [spec.md](spec.md).
     peer's message without it (docs/design/durable-l0.md, C4r). The sender delivers it again; it is taken at the
     latest once the transport has settled the messages the peer took before it sent it, if the peer kept the
     contract's `queue` and sent early (before taking a message whose settlement came first) only messages without
-    opaque or ordered values on a port without `dedup`, and in any case once nothing beyond what it implies is in
+    opaque or ordered values on a port without `dedup`, and its message was not on its way while more than 64
+    (`PEER_KEEP`) of the component's messages settled, and in any case once nothing beyond what it implies is in
     flight on its queue. A peer that answers before its acknowledgements arrive is so delayed until they arrive; a
     peer whose messages are never settled waits. Otherwise a message can wait as long as the component has, at every
     retry, a message in flight on that queue that the peer had not taken when it sent it. A message with a value of
