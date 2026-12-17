@@ -10,8 +10,10 @@ the two open points C4r and L0-G, each with a counterexample (its section 5.2), 
 in the runtime with the owner's approval (L0-F1 to L0-F6 on 2026-12-15, L0-F7, which came from the review of
 durable-l0.md, on 2026-12-16); the fixes removed the conditions C1 to C5 the proof first had, but for one residue of C4
 on ports whose network faults the runtime cannot see (C4f). OP-5 is closed by the change D1 to the deletion rule
-(docs/design/durable-p5.md), which the owner approved (2026-12-16). Item 1 is blocked until OP-6 closes, with no
-fallback (section 11), and until OP-0's open points C4r and L0-G close. OP-7 is open too.**
+(docs/design/durable-p5.md), which the owner approved (2026-12-16). OP-6 is closed by fencing by generation
+(docs/design/durable-op6.md, a draft for review), as the owner decided (2026-12-16, roadmap-1.0.md decision Q2), with
+the window of an HTTP response to a client outside VIZ named. Item 1 then waits only on OP-0's open points C4r and
+L0-G. OP-7 is open too.**
 Nothing of item 1 is built before this document is reviewed, and a proof that does not close stops its item (the
 design's "How 0.2 is built", point 4). Section 10 lists what does not close.
 
@@ -29,8 +31,10 @@ design's "How 0.2 is built", point 4). Section 10 lists what does not close.
   (P5, docs/design/durable-p5.md), given one clause added to the deletion rule (D1, approved by the owner): a commit
   never deletes the commit record of the state record it read. Without D1 it is false: two faulty commits and two
   crashes of one executor leave a store the restart's check passes while a message sent from a lost commit is out.
-  Naming every effect is proved with one executor, for any number of faults, and with two unless both act on one
-  record (OP-6, narrowed: such an effect is never an orphan).
+  Naming every effect is proved with one executor, for any number of faults, and, with fencing by generation
+  (docs/design/durable-op6.md, OP-6 closed), with any number of executors and pauses, except an HTTP response to a
+  client outside VIZ (or a hand-off to a peer outside VIZ that does not honor the generation) sent by a run after a
+  later run fenced the store: the window W-ext (W-peer), named.
 - **PO1 closes in a stronger form than F10's for the durable profile** (Theorem 1, section 4), given L0 (below),
   which is proved (with the residue C4f): when every receiver ignores a message whose id it has already taken (`dedup` on
   the component's `provides` ports, rule 3 on its `requires` ports, and the peers' own discard by `Message-Id`), a
@@ -100,7 +104,11 @@ The rows item 1 adds to the assumption ledger (the design's "The closed loop"):
 | copies a receiver acts on are the model's `dup` | proven, given Q1 and EA5 | Theorem 1' (section 4.7); OP-1 otherwise |
 | SA1, a commit lands whole or not at all | monitored | PO2: the check (section 3.4) |
 | SA2, the version check is honored | monitored | PO2 |
-| one executor per instance | monitored | the check's K0 and the log length check (sections 3.4, 7) |
+| SA2g, no commit of generation `g` applies once the store is fenced above `g` (SA2's generation part, durable-op6.md 3.2) | by construction in VIZ's engine (the seal, durable-op6.md 4); monitored by K0 of the fencing run until its first commit; assumed for P4 | P5 and Theorem 2 (a), (b) do not need it; P4F does, and so Theorem 2 (c) under fencing |
+| one generation per run, unique | proven | durable-op6.md Lemma G0 (exclusive link, section 7) |
+| the receivers refuse a stale generation | proven for VIZ receivers (R3); EF named for peers outside VIZ | durable-op6.md 2.3, 2.6 |
+| W-ext, an HTTP response to a client outside VIZ sent by a fenced run after its last check | named: not covered by P4 | the fenced run's notice reports it, unless it crashes first (durable-op6.md 6) |
+| FS1, FS2, the local file system's operations are linearizable and an unlinked open file has no links; FS3, `fsync` of a file and of its directory make its content and entry durable (the fence's, as SA3 for commits) | assumed, named | with EO (durable-op6.md 4.6); Windows to be confirmed in M5 |
 | SA3, the store returns the records it accepted (also across a crash) | assumed, named | for VIZ's engine: `fsync` honored and the disk returns what it wrote; the engine's crash refinement gated in 0.2 (section 6.7), proved in 0.4 (N4) |
 | SA4, a read of one instance is a snapshot | assumed, named | proved for VIZ's engine by its single writer (section 6.4); a repeatable-read transaction for PostgreSQL |
 | NU, two runs draw different nonces | assumed, named | 128 random bits from `node:crypto`; probability of a clash below n²/2^129 for n runs (section 5.6) |
@@ -164,7 +172,8 @@ versions. Every record carries its version and commit id in its key, as the desi
 | Operation | Semantics |
 |---|---|
 | `read(x)` | returns the state record of `x` (or none) and every commit record and outbox entry of `x` the store holds, as one snapshot |
-| `commit(x, expect, T)` | `T` = a state record `S'`, a commit record `C'`, outbox entries `O'1..O'n`, and a set `K` of keys of records of `x` to delete. If the version of `x` is `expect` (0: `x` has no state record), then at once: the register takes `S'`, `C'` and the `O'j` are inserted, the keys of `K` are deleted, and the result is `ok`. Otherwise nothing changes and the result is `conflict` |
+| `fence(h)` | durable-op6.md 3.1: at once, if `h` is above the store's generation `F`, `F := h` (`ok`), otherwise `fenced`; `read(x)` returns `F` in its snapshot |
+| `commit(x, expect, T)` | with fencing, `commit(x, expect, g, T)`: applied only if `g = F` at its linearization point; `fenced` when `g < F` there (nothing changes), or when it applied and a fence came before its answer. So `fenced` leaves the outcome unknown to the run: applied if and only if linearized before the fence; the run stops as at a crash at χ2 (3.8; durable-op6.md 3.1). `T` = a state record `S'`, a commit record `C'`, outbox entries `O'1..O'n`, and a set `K` of keys of records of `x` to delete. If the version of `x` is `expect` (0: `x` has no state record), then at once: the register takes `S'`, `C'` and the `O'j` are inserted, the keys of `K` are deleted, and the result is `ok`. Otherwise nothing changes and the result is `conflict` |
 | `list()` | the ids of every instance of which the store holds any record: a state record, a commit record or an outbox entry |
 | `outbox(x)` | a projection of `read(x)`: the outbox entries and their status in `S(x).man.live` |
 | `due(x)` | a projection of `read(x)`: the timers and contract timeouts armed in the payload, with their deadlines and generations (section 3.7) |
@@ -179,7 +188,10 @@ version and is checked like any step. Timers are not a table of their own: their
 
 - **SA1, atomic commit.** A commit whose result is `ok` applied all of `T`; one whose result is `conflict` applied
   nothing. Monitored by PO2.
-- **SA2, the version check is honored.** A commit is `ok` only if the version was `expect`. Monitored by PO2.
+- **SA2, the version check is honored.** A commit is `ok` only if the version was `expect`. Monitored by PO2. With
+  fencing, it also compares the generation, in the same atomic step: no operation of a commit of generation `g`
+  applies while `F > g` (SA2g; durable-op6.md 3.2, which says what is monitored of it). SA3 covers the fence (once
+  `fence(h)` answered `ok`, reads return `F ≥ h`) and SA4 makes `F` part of a read's snapshot.
 - **SA3, the store returns the records it accepted.** Every `read` returns exactly the records that commits with
   result `ok` inserted and no commit deleted (the register: the state record of the last such commit), unchanged,
   also after a crash of the process or of the machine; and `list` returns every instance with such a record. A store
@@ -202,9 +214,11 @@ on it (and on a fault-injecting variant, section 8); and the engine is tested ag
 Within one process, the 0.1 runtime already serializes the entries on one entity (`Runtime.exclusive`: an entry on an
 entity while another is going on is refused with `runtime.reentrant_delivery`). The durable runtime keeps that window
 and widens it: a step's read, check, computation, commit, post-commit check and acknowledgement all happen inside it.
-Across processes, one process holds the store at a time (section 7); a second one is detected (K0, the log length
-check). On a store that honors SA2 a second executor would be harmless (F10: its commit fails), but 0.2 does not rely
-on that (decision Q6).
+Across processes, runs are fenced by generation (section 7, docs/design/durable-op6.md): each run takes a unique
+generation and fences the store with it before it reads; a commit of an older generation after the fence never
+applies, and is answered `fenced` (so may be one that applied just before the fence: its run takes the answer as a
+crash at χ2); a check of an older run is fenced (K6) and that run stops, and the receivers VIZ controls refuse its late
+effects. A second executor is then a delay, not a breach (durable-op6.md, Lemma D).
 
 ### 3.2 The payload
 
@@ -274,6 +288,8 @@ CHECK(x, D)                                  passes iff K0 to K5 hold
   K3  each of those records hashes to its hash in live
   K4  live holds the commit record (x, v, c) of the manifest, and no record in live has a version above v
   K5  the outbox entries of commit c in live are n, and their sequence hashes to hout
+  K6  the store's generation F is the executor's (durable-op6.md R2); if it is higher, the check is fenced: the
+      executor stops, as if it crashed, and reports no breach
 ```
 
 A breach names: the records missing (in `live`, not in `D`), the records extra (in `D`, not in `live`), and the
@@ -292,8 +308,13 @@ effects (section 5.5). After a store breach the instance is quarantined: the run
 - a commit record with an input that is marked `acknowledged` and whose entry has left the response index (`R` later
   commits took inputs on its port, in any conversation). It is marked by the first commit, after the acknowledgement, of the executor that
   gave it (`acked(x)`, 3.3); a record of an earlier run is marked by the first commit on `x` after a restart, whose
-  check passed after that run stopped (section 7 is what makes "stopped" hold; OP-6 says what follows when it does
-  not).
+  check passed after that run's generation was fenced (section 7).
+
+A key held by a later run (durable-op6.md, R4) is not released (**D2**): the first commit of a run holds every
+unsettled outbox entry and every unreleased commit record of an input from a VIZ sender that it read from a lower
+generation's state record, and a hold is lifted only once the record's receiver has shown that it refuses the lower
+generations (the settlement of the run's own answered hand-off, or a request of the sender whose echo `Viz-Fence` is at
+least the hold's generation).
 
 So a record is released only by a commit made after the effect it served, by the executor that made the effect, and
 deleted only by a later commit still, whose check before acting passed after the release. Section 5.5 needs exactly
@@ -329,14 +350,15 @@ Theorem 1' needs this; Theorem 1 does not.
 
 ```
 RESTART
-  1  take the store (section 7); open the engine (recovery, section 6.5)
+  1  take a generation h (section 7); fence(h) before any read (R5); open the engine (recovery, section 6.5, up to
+     the seals of durable-op6.md 4.4)
   2  X := list()
   3  for each x in X: CHECK(x, read(x)) (no expectation: K0 is skipped); a breach quarantines x and is reported
   4  for each healthy x: rebuild the Instance from the payload; mark the head unit of each queue "may have been
      handed"; report the breaches the payload holds as pending (F3); re-arm every timer and timeout from due(x)
      with its persisted generation; start the publishers; the first commit on each x will mark `acknowledged` the
-     `pending` commit records of earlier runs (3.4), whose acknowledgements, given or not, all came before step 3
-     (the earlier run has stopped: section 7; OP-6 if it has not)
+     `pending` commit records of earlier runs (3.4) and hold what those runs may still act on (D2); an earlier run
+     still running is fenced (durable-op6.md: its late effects are refused, or come before the hold's lift)
   5  accept inputs
 ```
 
@@ -671,9 +693,12 @@ L0-F5 and L0-F7 (10.1, OP-0), so Theorem 1 carries C4f, and the open points C4r 
 satisfies SA1 to SA4, every `ok` commit expected the version it read (SA2), so L7 still holds: the chain is one, and a
 step whose commit fails changed nothing of the store, so it is case 1 (its computation is lost, like a crash at χ1).
 Two publishers on one queue may hand one unit twice and out of place; under EA4 that copy is invisible (L4), so
-Theorem 1 still holds. Theorem 1' does not (L5 needs one publisher per queue), and K0 reports the second executor at
-its first commit (section 5), which ends the prefix. A breach names every effect (P4) unless two executors act on
-one record at once (OP-6). Recommended: one executor (Q6).
+Theorem 1 still holds. With fencing (durable-op6.md section 5.7), more holds: the older run's commits after the fence
+are refused (`fenced`, a case 1; one answered `fenced` that applied before the fence is a crash at χ2, case 2), its
+hand-offs are refused by a VIZ receiver that took a higher generation or come before it (a first arrival or a copy in
+place), and no breach ends the prefix because of a second executor (Lemma D); so Theorem 1'
+holds too, for receivers that can be fenced and satisfy EA5, and a breach names every effect (P4F) outside the window
+W-ext (and W-peer).
 
 **Redelivery by a broker** (F9, `redeliver on p`). A broker's redelivery carries the message's id, so the runtime
 sees it as a copy. Under the durable profile the port has `dedup`, the copy is replayed (L4), and the crash adds
@@ -819,8 +844,9 @@ reports it, and if `E` stops before that check, no effect of `f` was sent and th
 commits; with several faulty commits, a check that passes certifies P5 (a) to (c) (durable-p5.md, Theorem 2');
 (b) if any effect is sent on `x` after `t`, or `E` keeps running, or the process restarts, a check of `x`
 follows `t`, and if none of these happens no effect on `x` follows `t`; (c) the breach names every effect sent on `x`
-since the last check of `x` that passed (section 5.5), under P4's conditions (always with one executor; OP-6
-otherwise).
+since the last check of `x` that passed (section 5.5), with one executor, and with any number under fencing except in
+the windows W-ext and W-peer (durable-op6.md, Theorem P4F), which also needs SA2g (the faulty commits respect it). With
+fencing, "check" in (a) and (b) means a check that is not fenced: a fenced check is a crash of its executor (R2).
 
 Proof. (a) By P2 a witness exists right after `f`; by P3 it is still there at the next check when no other fault
 intervenes (otherwise P5 gives (a)), and that check reads a snapshot (SA4). A record witness fails K2; a K0 witness
@@ -891,11 +917,13 @@ only after `A`'s run stopped. Neither (a) nor (b) covers two executors acting on
 one unit (two publishers on one queue), both answering one input (a retry routed to the second), a retry answered
 by one while the other deletes the record, or a restart that marks the records of a run that is in fact still
 running (the lock failed). Then a release or a deletion can come from one executor before the other's effect, and
-the argument does not apply (OP-6). Each of these has two executors at once, which K0, the log length check and
-recovery's nonce check report (section 7).
+the argument does not apply. This was OP-6. Fencing closes it (docs/design/durable-op6.md, Theorem P4F): a
+record that an older run may still act on is held by the newer run until its receiver refuses the older generation,
+and a receiver VIZ controls refuses it from then on; what remains is the window of a response to a client outside VIZ
+(W-ext) and of a hand-off to a peer outside VIZ that does not honor the generation (W-peer).
 
 The list is a superset: it can name entries handed before `π` and not yet deleted, each with its status. It never
-misses one made after `π`, under P4's conditions.
+misses one made after `π`, under P4's conditions, or, with fencing, outside W-ext and W-peer.
 
 ### 5.6 Hashes, nonces, and what is assumed
 
@@ -950,9 +978,11 @@ instance for a `COMMIT` or `BASE`) followed by the SHA-256 of the header alone, 
 header and body (decision Q3 weighs CRC-32C). The header's own hash lets recovery read the length and the instance
 of a frame whose body is damaged (6.5). The body is canonical JSON in UTF-8 (keys in
 a fixed order, no spaces, integers only: a state has no float; decision Q4). Frame types:
-- `OPEN`: a run starts: its nonce, the time, the format version;
+- `OPEN`: a run starts: its nonce, its generation, the time, the format version (with fencing, the `SEG` frame that
+  begins each segment, durable-op6.md 4.1);
 - `COMMIT`: one transaction `T` of 2.3, with `x` and `expect`, whole: the state record, the commit record, the outbox
-  entries, the deleted keys, and the writer's nonce;
+  entries, the deleted keys, the writer's nonce and its generation;
+- `SEAL` (fencing): the length of the previous segment that a fencing run read (durable-op6.md 4.2);
 - `BASE`: in a snapshot segment, the records of one instance as they stand (no version check);
 - `CLOSE`: a clean stop.
 
@@ -966,8 +996,10 @@ all.
 2. the frame built from `T`;
 3. appended to the active segment, opened with `O_APPEND`, by `fs.writeSync` until every byte is written;
 4. `fs.fdatasyncSync` on the segment (decision Q5: durability class D2, one `fsync` per commit);
-5. `fs.fstatSync`: the segment's size must be the size this process wrote, and `LOCK-(g+1)` must not exist (a
-   second writer: section 7);
+5. `fs.fstatSync`: the segment's size must be the size this process wrote; with fencing, the next segment's name must
+   not exist and the segment's link count must not be 0, in that order (durable-op6.md 4.3, Lemma E2 (a)), otherwise
+   the result is `fenced`: the frame is then applied if and only if the fencing run's seal covers it (Lemma E2 (b)), so
+   the outcome is unknown to the executor, which stops as at a crash at χ2 (3.8) and sends nothing of the step;
 6. the in-memory index updated; the result `ok`.
 
 **A new segment** (the first one of a store, `log-(M+1)` after compaction, one that recovery creates) is created
@@ -988,7 +1020,9 @@ process). SA1 and SA2 hold in the process by this structure; across a crash they
 2. Read the segments in order, frame by frame. Apply `BASE` and `COMMIT` frames to the index; for a `COMMIT`, check
    that `expect` is the index's version of `x` (a commit that fails here was written by a second writer: stop and
    report). An `OPEN` frame starts a run; a `COMMIT` with the nonce of a run older than the last `OPEN` is a second
-   writer: stop and report.
+   writer: stop and report. With fencing (durable-op6.md 4.4), each segment is read up to its seal, a frame beyond it
+   is void (a notice), a `COMMIT` must carry its segment's generation, and nothing is truncated: a torn tail is
+   classified as below and left outside the seal.
 3. At the first frame that is incomplete or whose hash fails:
    - if a valid frame follows it, in its segment or a later one, it is **damage inside the log**: stop and report (a
      checksum failure, monitored); never truncate there, since every frame followed by another was durable before
@@ -1025,7 +1059,9 @@ becomes "no valid frame after it beyond the last group" (decided then).
 
 ### 6.6 Compaction
 
-When the dead part of the log passes a threshold: stop accepting commits (in-process, synchronous); let `M` be the
+(With fencing, compaction rolls to the next segment first, names the base `BASE-M` by an exclusive link instead of
+renaming `CURRENT`, and deletes segments in increasing order: durable-op6.md 4.5.) When the dead part of the log passes
+a threshold: stop accepting commits (in-process, synchronous); let `M` be the
 number of the active segment; write a snapshot `snap-M.viz.tmp` of `BASE` frames from the index (the store as the log
 up to the end of `log-M` makes it), `fsync`; rename to `snap-M.viz`, `fsync` the directory;
 write `CURRENT` = M by a temporary file, `fsync`, rename, `fsync` the directory; create `log-(M+1)` as a new segment
@@ -1085,18 +1121,23 @@ payload is opaque to the engine, and the frame types are versioned (`OPEN` carri
 
 The design leaves to this document how a second executor is prevented ("a lease, a fencing token").
 
-**What PO1 and PO2 need.** Nothing: on a store that honors SA2 a second executor's commit fails (F10, L7), and on one
-that does not, PO2 reports it. Prevention lowers how often a breach happens; it is not part of either proof.
+**What PO1 and PO2 need.** PO1 and P5 nothing: on a store that honors SA2 a second executor's commit fails (F10,
+L7), and on one that does not, PO2 reports it. P4 (naming every effect) needs fencing when two runs act at once:
+**decided by the owner (2026-12-16, roadmap-1.0.md decision Q2): the generation `g` of `LOCK-g` is a fencing token**,
+written in every frame and every effect, compared by the store with the version in one atomic commit, and refused by
+the receivers VIZ controls when stale (docs/design/durable-op6.md). The lock below allocates the generations; it no
+longer has to prove that an owner is dead.
 
 **The facts on one node.**
 - Node.js has no file lock (no `flock`, `fcntl` or `LockFileEx` in `node:fs`). A lock file created with the flag
   `wx` (`O_CREAT | O_EXCL`) is exclusive while it exists, but a crash leaves it behind, and deciding that its owner is
   dead (`process.kill(pid, 0)`) is unreliable: a pid is reused, and a process in another container's pid namespace
   sharing the directory looks dead while it runs.
-- A fencing token protects a resource that checks the token on every write. On one node the resource is the engine,
-  in the process: its check is the version check. Two processes appending to one file have no arbiter in common but
-  the file, and Node.js cannot compare and append atomically across processes. A token would add nothing that the
-  checks below do not.
+- A fencing token protects a resource that checks the token on every write. Two processes appending to one file have
+  no arbiter in common but the file, and Node.js cannot compare and append atomically across processes. With fencing
+  (durable-op6.md section 4), the arbiter is the log's order: each segment has one writer, a new run fences by
+  creating the next segment with an exclusive link before it reads, and a writer validates each append and each check
+  by finding no next segment after the act; the two orders cannot both miss each other (Lemma E2).
 - A lease needs a clock and a holder that renews it; it gives liveness to a cluster, which 0.2 does not have.
 
 **Recommendation (decision Q6).**
@@ -1132,17 +1173,23 @@ that does not, PO2 reports it. Prevention lowers how often a breach happens; it 
 
    **What it does not prevent.** A takeover is as good as the judgment that the owner is dead. A pid that only looks
    alive (reused) refuses the start: the safe side. A live owner that looks dead (another pid namespace sharing the
-   directory) is taken over while it runs, and two processes write the store. That is detected, not prevented: the
-   owner checks at every commit, with one `stat`, that `LOCK-(g+1)` does not exist, which narrows the window but
-   cannot close it (the other may create it just after the check), and items 2 and 3 report what remains.
-2. **Detection, at the next commit:** every commit checks that the segment's size is what this process wrote (6.4,
-   step 5), and recovery rejects a commit of a run older than the last `OPEN` (6.5). A second writer is found by the
-   first commit of either process after the other wrote.
-3. **Detection, at the next check:** K0 and PO2.
-4. **No fencing token and no lease in 0.2.** They come with a store that is shared by several processes or nodes
-   (PostgreSQL, replication in 0.5): there the version compare-and-set in the database is the fence, a lease gives
-   liveness, and K0 is replaced by a check of the chain's tail (the last commit ids in the manifest), since several
-   executors are then legitimate.
+   directory) is taken over while it runs. With fencing this is a delay, not a fault: the new run's generation fences
+   the old one (durable-op6.md, Lemma D). What the lock must give is only that no two runs hold one generation
+   (durable-op6.md, Lemma G0, which follows from the Claim's construction: the exclusive link and the second listing).
+   The per-commit `stat` of `LOCK-(g+1)` of the first draft, which "narrows the window but cannot close it", is
+   dropped: it was check-then-act, and `LOCK-(g+1)` can be deleted by the owner of `g+2`. Its place is taken by the
+   writer's check of durable-op6.md 4.3, which follows the append it validates.
+2. **Fencing, at every commit and every check:** the commit answers `fenced` when the writer's segment has a
+   successor (6.4, step 5; the commit applied if the seal covers it, and the run stops as at a crash at χ2), K6 does
+   the same at every check, and recovery takes no frame beyond a seal (6.5; durable-op6.md 4.2 to 4.4).
+3. **Fencing at the receivers:** every hand-off and answer carries `Viz-Store` and `Viz-Generation`; VIZ receivers
+   refuse a lower generation of a store than they have taken; a newer run holds what an older one may still act on
+   (D2) until its receiver is fenced (durable-op6.md R3, R4).
+4. **The generation is the fencing token in 0.2; no lease.** *Reversed by the owner's decision (2026-12-16,
+   roadmap-1.0.md Q2):* the first draft had "no fencing token and no lease in 0.2". With a store shared by several
+   processes or nodes (PostgreSQL, replication in 0.5), the version compare-and-set in the database carries the
+   generation as well (0.5's epochs are this generation, roadmap-1.0 D-REP-5), a lease gives liveness, and K0 is
+   replaced by a check of the chain's tail.
 
 ## 8. How item 2 attaches
 
@@ -1166,7 +1213,9 @@ operations, by record, which includes "splits commits at every record"); applies
 returns `ok` and applies nothing; applies a commit later. For each, the next check must report, and the breach must
 name every effect sent since the last passing check (known to the test, which records the hand-offs and acks),
 with the process also crashed before the check (the breach then found by the restart). A second executor that
-commits between another's commit and its ack, in whole or in part, must leave the ack's record named. And
+commits between another's commit and its ack, in whole or in part, must leave the ack's record named; with fencing, a
+paused executor resumed at every point after a takeover must leave every effect a fenced receiver takes named, and no
+breach on an honest store (durable-op6.md, `test:durable-op6` is the bounded form). And
 the converse: across all of 8.1's runs on the honest store, no breach (no false alarm). It also applies the
 operations of several commits, of one run and of successive runs, interleaved in any order and after their answers,
 with crashes between them; the run of durable-p5.md section 3.1 is one of its cases, and must be reported with D1
@@ -1206,17 +1255,17 @@ amplification. Reported, not promised (the design's step 9).
 | G3 | the engine against the reference model on random operation sequences, and after recovery | EO |
 | G4 | every crash point of the engine on an emulated file system (every prefix of its operations, every subset of unsynced writes up to a bound, torn at 512 bytes, directory entries not synced lost), recovery equal to a reference prefix with every acknowledged commit; damage to the last acknowledged frame quarantines its instance (6.5) | EO |
 | G5 | `kill -9` of a real process at random points, on Linux and Windows, with the same assertion | EO, smoke |
-| G6 | mutations that must fail a gate: no post-ack check; no version check in the engine; the deletion rule removed, or without the `acknowledged` mark or the response horizon; replay with new ids (F1 unfixed); the restart acting before checking every instance; the publisher not sequential (with Q1, units split); a unit receipt in one commit per message; no directory `fsync` after a new segment; the lock taken over by rename; D1 removed (a commit deletes the commit record of the state record it read), which G2 must catch by the run of durable-p5.md section 3.1 | all |
-| G8 | the lock: many starters racing on a stale `LOCK-g`, with every interleaving of their file operations up to a bound (on an emulated directory) and real processes on Linux and Windows: at most one owns | section 7 |
+| G6 | mutations that must fail a gate: no post-ack check; no version check in the engine; the deletion rule removed, or without the `acknowledged` mark or the response horizon; replay with new ids (F1 unfixed); the restart acting before checking every instance; the publisher not sequential (with Q1, units split); a unit receipt in one commit per message; no directory `fsync` after a new segment; the lock taken over by rename; D1 removed (a commit deletes the commit record of the state record it read), which G2 must catch by the run of durable-p5.md section 3.1; each fencing rule of durable-op6.md removed (R1 to R5), and the writer's check of its next segment removed | all |
+| G8 | the lock: many starters racing on a stale `LOCK-g`, with every interleaving of their file operations up to a bound (on an emulated directory) and real processes on Linux and Windows: no two hold one generation (Lemma G0); with fencing, a writer paused at every file operation of the commit path, the roll and compaction while a new run fences and seals: every frame it appends is either within a seal or answered `fenced` (durable-op6.md, Lemmas E1 to E3) | section 7 |
 | G7 | L0's bounded check (`packages/vizlang/test/durable-l0.ts`, `npm run test:durable-l0 --workspace vizlang`; `npm test` runs it reduced, with `--late-settle` and `--findings`): the reference explorer's runs on every example and conformance case, played on the model and on the runtime side by side (late sends, settlements, the virtual clock and counters, the firings), `α` compared strictly after every action the runtime sees, and every external call matched with the model's by external and arguments, also with `viz run`'s step function; with `--late-settle`, every settlement after the runtime's next step; with `--findings`, the reproductions of L0-F1 to L0-F7 as checks of their fixes (durable-l0.md, section 8) | L0 |
 
 | | Milestone | Size |
 |---|---|---|
 | M1 | This document reviewed; decisions Q1 to Q20 taken; OP-1 settled | — |
 | M2 | L0 proved (written, with G7: durable-l0.md); F1 fixed (a replay keeps the replies' ids); the fixes of L0-F1 to L0-F7, which remove C1 to C5 (C4f named; C4r and L0-G open, durable-l0.md 5.2) | the lemma document and its check (written); a small change in `apply`; the fixes of L0-F1 to L0-F7 in the runtime and the HTTP adapter (done) |
-| M3 | The store interface, the reference model, CHECK, the fault-injecting store; D1 in the deletion rule; `test:durable-p5` (the bounded check of P5); G2 | about 500 lines and tests |
-| M4 | The durable runtime on the reference store: payload, STEP, PUBLISH, RESTART, observation commits, the response index and the `acknowledged` marks, the unit receipt, the monitors of 4.7 and Q10, PO11 restated (F3), the HTTP adapter's durable mode (F4, Q8); G1, G6 | the largest part: about 1,200 lines and tests |
-| M5 | The engine: framing, commit path, recovery, compaction, lock; the written argument of EO completed; G3, G4, G5, G8 | about 900 lines and tests |
+| M3 | The store interface, the reference model, CHECK, the fault-injecting store; D1 in the deletion rule; `test:durable-p5` (the bounded check of P5); fencing at the interface (`fence`, the generation in `commit`, K6, D2's holds) and `test:durable-op6`; G2 | about 600 lines and tests |
+| M4 | The durable runtime on the reference store: payload, STEP, PUBLISH, RESTART, observation commits, the response index and the `acknowledged` marks, the unit receipt, the monitors of 4.7 and Q10, PO11 restated (F3), the HTTP adapter's durable mode (F4, Q8), its fencing headers and the receivers' rule (durable-op6.md R3); G1, G6 | the largest part: about 1,200 lines and tests |
+| M5 | The engine: framing, commit path, recovery, compaction, lock, with the fencing layout of durable-op6.md section 4; the written argument of EO completed; G3, G4, G5, G8 | about 900 lines and tests |
 | M6 | Item 2's proof document (PO3, PO4, the log export), then its code; measurement | separate |
 
 M2 and M3 are independent. M4 needs both. M5 needs M3 only (the reference model) and can run in parallel with M4.
@@ -1265,21 +1314,25 @@ M2 and M3 are independent. M4 needs both. M5 needs M3 only (the reference model)
   (3.4), P5 is proved for any number of faulty commits, crashes and executors, and P4 for any number of faults with
   one executor; a bounded check (`npm run test:durable-p5 --workspace vizlang`) finds the counterexample without D1 and none with it. The
   owner approved D1 (2026-12-16).
-- **OP-6, naming the effects when two executors act on one record at once** (P4, section 5.5). P4 is proved with one
-  executor, and with a second one as long as each effect's record is acted on by its own executor only (the
-  `acknowledged` mark of 3.4 closes the case of a second executor deleting the record of an ack it did not give). It
-  is not proved, and is false as the algorithm stands, when two executors act on one record at once: two publishers
-  hand one unit, two executors answer one input, one answers a retry while the other deletes the record, or a restart
-  marks the records of a run that is still running. A breach can then miss an effect. Each case needs two executors at
-  once, which section 7 prevents as well as Node.js allows and K0, the log length check and recovery report: the
-  second executor is detected, but the breach is not proved to name every effect. A closure would make every release
-  name its executor's run and let only that run release (with the restart's release reserved to a run the lock proves
-  dead), which needs a lock that can prove death; not in 0.2. Until it closes, item 1 is blocked (section 11).
-  P5 holds with several executors, so the effect a breach can miss is never an orphan: it comes from a commit on the
-  chain, and either repeats an act of another executor on the same record (a unit handed twice, an input answered
-  twice) or is the first act of a run on a record that a restart of another executor marked while that run still runs
-  (the first acknowledgement of an input whose record was marked `acknowledged` or `settled` before the send). Lemma P4' of durable-p5.md states the exact condition: no pass
-  of another executor that sees the effect's record released falls between the effect's check and the effect.
+- **OP-6, naming the effects when two executors act on one record at once** (P4, section 5.5): **closed by fencing**
+  (docs/design/durable-op6.md, a draft for review), as the owner decided (2026-12-16, roadmap-1.0.md decision Q2). P4
+  was proved with one executor; with two at once it was false as the algorithm stood (two publishers hand one unit,
+  two executors answer one input, one answers a retry while the other deletes the record, a restart marks the records
+  of a run that is still running), and its first closure needed a lock that can prove death, which does not exist
+  (a paused process looks dead). P5 narrowed it (durable-p5.md, lemma P4'). Fencing makes the late effects of an
+  older run harmless instead: each run takes a unique generation and fences the store with it before it reads; a
+  commit compares the generation with the version, atomically; a check of an older run is fenced (K6) and the run
+  stops; the receivers VIZ controls refuse a stale generation; and a newer run holds every record an older one may
+  still act on until that record's receiver has shown it refuses the older generation (D2). Theorem P4F: a breach
+  names every effect sent since the last passing check and taken by its receiver, for any number of executors, pauses,
+  crashes and faulty commits that respect SA2g, except in two named windows: **W-ext**, an HTTP response to a client
+  outside VIZ, sent by a run after its last check read its own generation and after a later run fenced the store (no
+  store operation lies between that check and the response, but a pause there has no bound); and **W-peer**, the same
+  for a hand-off to a peer outside VIZ that does not honor the generation (EF, named). A pause with a takeover is a
+  delay, not a breach (Lemma D). The bounded check (`npm run test:durable-op6 --workspace vizlang`) finds no miss with
+  the five rules, a miss or a breach with each removed, misses inside W-ext only for a client outside VIZ, and a miss
+  when a faulty store applies a commit of a fenced generation (SA2g). Four points of detail are listed for the owner
+  in durable-op6.md section 10 (O1 to O4).
 - **OP-7, the last frame of the log** (section 6.5). When the last frame fails its hash, the log cannot say whether
   its commit was acknowledged. Recovery takes a cut or zeroed frame as a torn append, and quarantines the instance of
   a whole frame that fails. Damage that destroys an acknowledged frame and also makes it look cut short or zeroed is
@@ -1358,16 +1411,19 @@ check of its fix). The owner approved the fixes (L0-F1 to L0-F6 on 2026-12-15, L
 conditions, which were removed (it is open again on C4r and L0-G, durable-l0.md 5.2): L0 is proved in durable-l0.md
 under E1 to E5, and the owner approved the fixes of its findings L0-F1 to L0-F6 (2026-12-15) and, after the review of
 durable-l0.md, L0-F7, which removed C1 to C5 but for C4f (10.1). OP-5 (P5, milestone M3) is closed by the change D1
-to the deletion rule, which the owner approved (2026-12-16; durable-p5.md). Item 1's code still waits for OP-6 (see
-below) and for OP-0's open points. Q20 is decided without its fallback: see Q20.
+to the deletion rule, which the owner approved (2026-12-16; durable-p5.md). OP-6 is closed by fencing
+(durable-op6.md, a draft for review), as the owner decided (2026-12-16, roadmap-1.0.md decision Q2). Item 1's code
+then waits only on OP-0's open points C4r and L0-G. Q20 is decided without its fallback: see Q20.
 
 **Amended after review, and confirmed by the owner (2026-12-15):** Q1, Q6, Q8 and Q10 below were changed to match
 fixes of the design that the review called for: a unit receipt in one commit (Q1, EA5), lock files by generation
 instead of a take-over by rename (Q6), and a response horizon for acknowledged inputs (Q8, Q10). Each amendment is
-marked in its item. The review also added OP-6 and OP-7 (section 10.1). **OP-6 blocks item 1 as OP-5 did:**
+marked in its item. The review also added OP-6 and OP-7 (section 10.1). **OP-6 blocked item 1 as OP-5 did:**
 the design's PO2 promises that a breach names every effect sent since the last passing check, with no condition on
-the number of executors, and an item is not released weakened (as decided for Q20); so PO2 is not restated for one
-executor, and item 1's code waits for OP-6 too.
+the number of executors, and an item is not released weakened (as decided for Q20); so PO2 was not restated for one
+executor. *Closed:* the owner decided (2026-12-16, roadmap-1.0.md Q2) to close it by fencing, with P4 stated with the
+window of a response to a client outside VIZ; durable-op6.md proves it (Theorem P4F), so item 1 no longer waits for
+OP-6.
 
 - **Q1. OP-1: copies of several messages of one commit on one queue.** (a) A unit hand-off per commit and queue;
   (b) a static restriction with a warning; (c) a semantics in which copies may arrive late. **Recommended: (a)**: it
@@ -1389,7 +1445,9 @@ executor, and item 1's code waits for OP-6 too.
   (i).**
 - **Q6. Prevention.** Lock files by generation, created by an exclusive link (section 7; amended after review: the
   first draft's take-over by rename let two starters both own the store), the log length check at every commit,
-  recovery's checks, K0 and PO2; no fencing token and no lease in 0.2 (section 7). **Recommended: yes.**
+  recovery's checks, K0 and PO2; no fencing token and no lease in 0.2 (section 7). **Recommended: yes.** *Amended by
+  the owner's decision (2026-12-16, roadmap-1.0.md Q2):* the lock's generation is a fencing token in 0.2 (section 7,
+  durable-op6.md); the per-commit `stat` of `LOCK-(g+1)` is dropped; still no lease.
 - **Q7. Timers.** (a) Derived from the state record (`due(x)`), re-armed on restart; (b) a separate table of timer
   rows. **Recommended: (a)**: one source of truth; a timer index for a fast restart with many instances can come
   later as a cache rebuilt by recovery, never trusted by a proof.
@@ -1425,7 +1483,8 @@ executor, and item 1's code waits for OP-6 too.
   changed. **Recommended: yes.**
 - **Q18. K0 and several executors.** K0 reports a second executor even on a store that honors SA2. **Recommended:
   keep it in 0.2** (one executor per store by design); replace it by a check of the chain's tail when PostgreSQL makes
-  several executors legitimate.
+  several executors legitimate. *With fencing:* K0 is kept, and a second executor no longer reaches it on an honest
+  store: the older one is fenced (K6) first (durable-op6.md, Lemma D).
 - **Q19. NU.** Accept "two runs draw different 128-bit nonces" as a named assumption with its bound. **Recommended:
   yes.**
 - **Q20. OP-5.** (a) Prove P5 (any number of faults between two checks) before M3's code; (b) state PO2 for one fault
@@ -1446,6 +1505,6 @@ executor, and item 1's code waits for OP-6 too.
 4. Check F1 against `apply` (the `replayed` branch and `emit`) and `Semantics.deliver`.
 5. Check that the deletion rule (3.4) and the check schedule (5.4) are enough for P4: every effect is preceded by a
    read of its records, and no record is deleted before a passing check that follows its last effect; in particular
-   P4's case (b), with a second executor, and the list of what it does not cover (OP-6).
+   P4's case (b), with a second executor, and, for several at once, durable-op6.md's Lemma H and its window.
 6. Check 6.5's torn-tail rule and its classification of the last frame against one commit per `fsync` (OP-7).
 7. Check the lock protocol of section 7: that two starters which both judge `LOCK-g` stale cannot both own the store.
