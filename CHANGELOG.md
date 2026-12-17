@@ -10,6 +10,21 @@ breaking changes.
 
 ### Added
 
+- **The store of the durable runtime (item 1 of 0.2, milestone M3), and its gates `test:durable-store`.**
+  `packages/vizlang/src/runtime/store/` implements docs/design/durable-proof.md section 2 with the fencing of
+  docs/design/durable-op6.md: the records and keys of an instance, the manifest, the store interface (`fence`,
+  `read`, `commit` with the generation, `list`, `outbox`), the in-memory reference model, the transaction of a commit
+  with the deletion rule (D1, and the holds of D2), CHECK (K0 to K6, a fenced check apart from a breach, and what a
+  breach names), and the fault-injecting store of section 8.2. `packages/vizlang/test/durable-store.ts`
+  (`npm run test:durable-store --workspace vizlang`, about two and a half minutes; `npm test` runs it reduced) holds
+  G2 on a small runtime written in the test (each fault of 8.2 on each commit of a workload, one at a time, with and
+  without a crash, and the converse on the honest store; several faults through the run of durable-p5.md section 3.1
+  and the models), the run of durable-op6.md section 1, a paused executor resumed at every point after a takeover, a
+  check of the code against the bounded models of `test:durable-p5` and `test:durable-op6` (which now export their
+  definitions), and the mutations of G6 that M3's code carries, each failing a gate. A breach names every outbox
+  entry not settled in `live` `may have been handed`, unless the executor's memory says it handed it: the manifest a
+  breach reads may be stale, so durable-proof.md 5.5 no longer names an entry behind an unsettled unit `never handed`.
+  The runtime does not use the store yet (M4), and no verdict changes.
 - **The refusal policy: what a component does with a message it does not take (its decisions taken).**
   docs/design/refusal-policy.md inventories every way a received message is refused or not taken today, in the model
   and in the runtime (the protocol gate, an instant, date or timeline value outside its window, an opening beyond
@@ -96,11 +111,11 @@ breaking changes.
   in a separate CI workflow, with a speed baseline that is reported, not promised. It splits M0 into M0.1 to M0.9,
   each gated only on what its dependencies provide, and records the owner's twelve decisions, each accepted as
   recommended. No code and no verdict changes.
-- **The proof document for the durable runtime (item 1 of 0.2: PO1 and PO2; a draft for review).**
+- **The proof document for the durable runtime (item 1 of 0.2: PO1 and PO2; accepted as reviewed by the owner, milestone M1).**
   docs/design/durable-proof.md states the store interface, the runtime's algorithm with its crash points, the
   reduction theorem and the manifest chain's detection theorem, VIZ's own log-structured storage engine, how fault
   injection and trace checking attach to it, the open problems it found, and the decisions left to the owner.
-- **L0: the proof that the thin runtime refines the model (item 1 of 0.2, OP-0, milestone M2; a draft for review),
+- **L0: the proof that the thin runtime refines the model (item 1 of 0.2, OP-0, milestone M2),
   its bounded check `test:durable-l0`, and seven findings.** docs/design/durable-l0.md proves that every execution of
   the 0.1 runtime on one entity is a run of the checked model, in an environment that satisfies E1 to E5; its first
   statement had the conditions C1 to C5, which the fixes of its findings remove but for one residue, C4f (see Changed

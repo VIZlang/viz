@@ -12,10 +12,14 @@ in the runtime with the owner's approval (L0-F1 to L0-F6 on 2026-12-15, L0-F7, w
 durable-l0.md, on 2026-12-16); the fixes removed the conditions C1 to C5 the proof first had, but for one residue of C4
 on ports whose network faults the runtime cannot see (C4f). OP-5 is closed by the change D1 to the deletion rule
 (docs/design/durable-p5.md), which the owner approved (2026-12-16). OP-6 is closed by fencing by generation
-(docs/design/durable-op6.md, a draft for review), as the owner decided (2026-12-16, roadmap-1.0.md decision Q2), with
+(docs/design/durable-op6.md), as the owner decided (2026-12-16, roadmap-1.0.md decision Q2), with
 the window of an HTTP response to a client outside VIZ named. With OP-0 closed as well (above), no open point of
-OP-0 or OP-6 holds item 1: it waits for the review of this document and of durable-op6.md. OP-7 is open too.**
-Nothing of item 1 is built before this document is reviewed, and a proof that does not close stops its item (the
+OP-0 or OP-6 holds item 1. The owner accepted this document and durable-op6.md as reviewed (2026-12-17; milestone
+M1), after their automated reviews, every finding of which was fixed, and the decisions Q1 to Q20 and O1 to O4.
+OP-7 stays open, under SA3 (10.1).
+Milestone M3 is built (section 9): the store interface, its reference model, CHECK, the deletion rule with D1 and D2,
+fencing at the interface and the fault-injecting store; the runtime does not use them yet (M4).**
+Nothing of item 1 was built before this document was reviewed, and a proof that does not close stops its item (the
 design's "How 0.2 is built", point 4). Section 10 lists what does not close.
 
 ## 0. The results in brief
@@ -142,7 +146,8 @@ are this document's.
   outcome, events and the ids it sent), so that an acknowledgement can be given again, which is why a commit record
   with an input is kept through a response horizon (3.4); the step's trace entry, one per delivery of a unit (for
   PO4, section 8); `hprev`, the SHA-256 of the state record it replaced; `hstate`, the SHA-256 of the state record it
-  wrote.
+  wrote, taken with the hash of this commit record in its own `live` entry (2.2) left empty: that entry holds the
+  commit record's hash, which holds `hstate`, so neither hash can cover the other.
 - **The outbox entries** `O(x, v, c, j)`, `j = 1..n`: the messages the commit sent, in order: the `Outbound` of
   `index.ts` (entity, port, message, values, id, key) and the queue it belongs to (port and conversation).
 
@@ -156,7 +161,7 @@ commit of the runtime deletes one.
 `man` of a state record of version `v` written by commit `c`:
 - `v` and `c`;
 - `hprev`: the SHA-256 of the state record it replaced (as the design asks; section 5.6 says what it is used for);
-- `input`: the id of its input, or none;
+- `input`: the ids of its input (one, or a unit's messages for a unit receipt, 3.7), or none;
 - `n` and `hout`: the number of its outbox entries and the SHA-256 of their sequence;
 - `live`: the set of keys, each with the SHA-256 of its record, of every commit record and outbox entry the instance
   must hold after this commit, each outbox entry with its status, `unsettled` or `settled`, and each commit record
@@ -893,9 +898,11 @@ with the ack added to the sends.
 
 The breach names:
 - every outbox entry present in the failing check's read, in `live` or not, each with its status: `settled` (taken
-  or lost: it was handed), `handed` (the executor's memory says it handed it since its last passing check), `may have
-  been handed` (unsettled and at the head of its queue at a restart, or unsettled and of an extra commit), `never
-  handed` (unsettled and behind a unit that is still unsettled: the sequential publisher has not reached it);
+  or lost: it was handed), `handed` (the executor's memory says it handed it since its last passing check), or `may
+  have been handed` (every other one: unsettled in `live`, wherever it stands in its queue, or of an extra commit).
+  No entry is named as never handed: the manifest a failing check reads may be stale (a rollback restores an earlier
+  state record, which can show unsettled a unit already settled), so the order of a queue in it proves nothing of
+  where the sequential publisher stands;
 - every commit record present that has an input, with its response and its status: `acknowledged` (marked in
   `live`, or in the executor's memory, `acked(x)`, as acknowledged since its last passing check), `may have been
   acknowledged` (`pending`: its executor gave the ack or did not, and has not marked it), or `extra` (not in `live`);
@@ -953,8 +960,9 @@ record that an older run may still act on is held by the newer run until its rec
 and a receiver VIZ controls refuses it from then on; what remains is the window of a response to a client outside VIZ
 (W-ext) and of a hand-off to a peer outside VIZ that does not honor the generation (W-peer).
 
-The list is a superset: it can name entries handed before `π` and not yet deleted, each with its status. It never
-misses one made after `π`, under P4's conditions, or, with fencing, outside W-ext and W-peer.
+The list is a superset: it can name entries handed before `π` and not yet deleted, each with its status, and name
+`may have been handed` an entry no publisher reached. It never misses one made after `π`, under P4's conditions, or,
+with fencing, outside W-ext and W-peer.
 
 ### 5.6 Hashes, nonces, and what is assumed
 
@@ -1292,9 +1300,9 @@ amplification. Reported, not promised (the design's step 9).
 
 | | Milestone | Size |
 |---|---|---|
-| M1 | This document reviewed; decisions Q1 to Q20 taken; OP-1 settled | — |
+| M1 | This document reviewed; decisions Q1 to Q20 taken; OP-1 settled | — (done: accepted by the owner, 2026-12-17) |
 | M2 | L0 proved (written, with G7: durable-l0.md); F1 fixed (a replay keeps the replies' ids); the fixes of L0-F1 to L0-F7, which remove C1 to C5 (C4f named); C4r and L0-G closed by the deferral c2 and lemma F (durable-l0.md 5.2, 6.4a) | the lemma document and its check (written); a small change in `apply`; the fixes of L0-F1 to L0-F7 in the runtime and the HTTP adapter, and c2 (done) |
-| M3 | The store interface, the reference model, CHECK, the fault-injecting store; D1 in the deletion rule; `test:durable-p5` (the bounded check of P5); fencing at the interface (`fence`, the generation in `commit`, K6, D2's holds) and `test:durable-op6`; G2 | about 600 lines and tests |
+| M3 | The store interface, the reference model, CHECK, the fault-injecting store; D1 in the deletion rule; `test:durable-p5` (the bounded check of P5); fencing at the interface (`fence`, the generation in `commit`, K6, D2's holds) and `test:durable-op6`; G2. **Built:** `packages/vizlang/src/runtime/store/`; G2 on a small runtime written in the test (its converse across 8.1's runs comes with M4's runtime), and the mutations of G6 that M3's code carries (D1 removed, the version check, R1, R2's K6, R4's holds, the deletion rule without the `acknowledged` mark or the response horizon), in `packages/vizlang/test/durable-store.ts` (`npm run test:durable-store --workspace vizlang`; `npm test` runs it reduced), which also checks the code against the models of `test:durable-p5` and `test:durable-op6` | about 600 lines and tests (done) |
 | M4 | The durable runtime on the reference store: payload, STEP, PUBLISH, RESTART, observation commits, the response index and the `acknowledged` marks, the unit receipt, the monitors of 4.7 and Q10, PO11 restated (F3), the HTTP adapter's durable mode (F4, Q8), its fencing headers and the receivers' rule (durable-op6.md R3); G1, G6 | the largest part: about 1,200 lines and tests |
 | M5 | The engine: framing, commit path, recovery, compaction, lock, with the fencing layout of durable-op6.md section 4; the written argument of EO completed; G3, G4, G5, G8 | about 900 lines and tests |
 | M6 | Item 2's proof document (PO3, PO4, the log export), then its code; measurement | separate |
@@ -1349,7 +1357,7 @@ M2 and M3 are independent. M4 needs both. M5 needs M3 only (the reference model)
   one executor; a bounded check (`npm run test:durable-p5 --workspace vizlang`) finds the counterexample without D1 and none with it. The
   owner approved D1 (2026-12-16).
 - **OP-6, naming the effects when two executors act on one record at once** (P4, section 5.5): **closed by fencing**
-  (docs/design/durable-op6.md, a draft for review), as the owner decided (2026-12-16, roadmap-1.0.md decision Q2). P4
+  (docs/design/durable-op6.md), as the owner decided (2026-12-16, roadmap-1.0.md decision Q2). P4
   was proved with one executor; with two at once it was false as the algorithm stood (two publishers hand one unit,
   two executors answer one input, one answers a retry while the other deletes the record, a restart marks the records
   of a run that is still running), and its first closure needed a lock that can prove death, which does not exist
@@ -1447,9 +1455,9 @@ c2 and lemma F closed): L0 is proved in durable-l0.md
 under E1 to E5, and the owner approved the fixes of its findings L0-F1 to L0-F6 (2026-12-15) and, after the review of
 durable-l0.md, L0-F7, which removed C1 to C5 but for C4f (10.1). OP-5 (P5, milestone M3) is closed by the change D1
 to the deletion rule, which the owner approved (2026-12-16; durable-p5.md). OP-6 is closed by fencing
-(durable-op6.md, a draft for review), as the owner decided (2026-12-16, roadmap-1.0.md decision Q2). With OP-0
-closed too, item 1's code no longer waits on an open point of either; it waits for the review of this document and of
-durable-op6.md. Q20 is decided without its fallback: see Q20.
+(durable-op6.md), as the owner decided (2026-12-16, roadmap-1.0.md decision Q2). With OP-0
+closed too, item 1's code no longer waits on an open point of either, and the owner accepted this document and
+durable-op6.md as reviewed (2026-12-17, M1). Q20 is decided without its fallback: see Q20.
 
 **Amended after review, and confirmed by the owner (2026-12-15):** Q1, Q6, Q8 and Q10 below were changed to match
 fixes of the design that the review called for: a unit receipt in one commit (Q1, EA5), lock files by generation

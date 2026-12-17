@@ -1,0 +1,102 @@
+// The store interface of the durable runtime (docs/design/durable-proof.md section 2, with the fencing of
+// docs/design/durable-op6.md section 3): the records of an instance and their keys, the manifest, the transaction of a
+// commit, and the operations. Every statement is per instance `x`; the store's generation `F` is store-wide.
+import crypto from "node:crypto";
+import type { Json } from "./canonical.js";
+
+export type { Json };
+
+/** A commit id: the run's nonce and a counter of the run (2.1). NU: two runs draw different nonces (5.6). */
+export type CommitId = string;
+export const commitId = (nonce: string, n: number): CommitId => `${nonce}.${n}`;
+/** 128 random bits (NU, decision Q19) */
+export const newNonce = (): string => crypto.randomBytes(16).toString("hex");
+
+/** The key of a commit record `C(x, v, c)` or of an outbox entry `O(x, v, c, j)`, within its instance. Each carries
+ *  its version and its commit id, so two commits never write one key (2.1). */
+export type RecordKey = string;
+export const commitKey = (v: number, c: CommitId): RecordKey => `C:${v}:${c}`;
+export const outboxKey = (v: number, c: CommitId, j: number): RecordKey => `O:${v}:${c}:${j}`;
+export interface ParsedKey { kind: "C" | "O"; v: number; c: CommitId; j: number }
+/** the parts of a key; the commit id is all that lies between the version and, for an outbox entry, the last `:`, so
+ *  an id that holds a `:` (a nonce given by the caller) is read whole */
+export function parseKey(k: RecordKey): ParsedKey {
+  const p = k.split(":"), kind = p[0], o = kind === "O";
+  const v = Number(p[1]), j = o ? Number(p[p.length - 1]) : 0, c = p.slice(2, o ? -1 : undefined).join(":");
+  if ((kind !== "C" && kind !== "O") || !c || !Number.isSafeInteger(v) || !Number.isSafeInteger(j)) throw new Error(`not a record key: ${k}`);
+  return { kind, v, c, j };
+}
+
+/** The queue an outbox entry belongs to: its port, and its conversation on a keyed port. */
+export interface Queue { port: string; conv?: Json }
+
+/** The input of a commit record: its id (one, or the ids of a unit, 3.7), its port, and, when the request carried
+ *  one, the sending store's id (`Viz-Store`, durable-op6.md 2.2). */
+export interface Input { ids: string[]; port: string; from?: string }
+
+/** `C(x, v, c)` (2.1; `gen` and the input's `from` by durable-op6.md 2.2) */
+export interface CommitRecord {
+  kind: "commit"; v: number; c: CommitId; gen: number;
+  step: string; // the kind of step: a delivery, a timer, a settlement, an observation commit
+  input: Input | null;
+  response: Json; // the response given to the input (outcome, events, the ids it sent)
+  trace: Json; // the step's trace entry (PO4)
+  hprev: string | null; // the SHA-256 of the state record it replaced (none for the first)
+  hstate: string; // the SHA-256 of the state record it wrote (see `prepare` for the one field it leaves out)
+}
+/** `O(x, v, c, j)`, j = 1..n (2.1) */
+export interface OutboxEntry { kind: "outbox"; v: number; c: CommitId; j: number; queue: Queue; message: Json }
+export type StoredRecord = CommitRecord | OutboxEntry;
+export const keyOf = (r: StoredRecord): RecordKey => (r.kind === "commit" ? commitKey(r.v, r.c) : outboxKey(r.v, r.c, r.j));
+
+export type InputStatus = "pending" | "acknowledged";
+export type OutboxStatus = "unsettled" | "settled";
+/** A key of `live` with the SHA-256 of its record (2.2). The statuses and the hold are fields of the manifest, not of
+ *  the record: changing them changes no record and no hash. `held`: the generation of the run that holds the key
+ *  (durable-op6.md R4, the deletion rule's D2). */
+export type LiveEntry =
+  | { key: RecordKey; hash: string; kind: "commit"; input: { ids: string[]; status: InputStatus } | null; held?: number }
+  | { key: RecordKey; hash: string; kind: "outbox"; status: OutboxStatus; held?: number };
+
+/** `man` of a state record (2.2); `live` is sorted by key */
+export interface Manifest {
+  v: number; c: CommitId; hprev: string | null; input: string[] | null; n: number; hout: string; live: LiveEntry[];
+}
+/** `S(x)`, the register (2.1) */
+export interface StateRecord { v: number; c: CommitId; payload: Json; man: Manifest }
+
+/** The transaction `T` of a commit (2.3): `S'`, `C'`, `O'1..O'n`, and `K`, the keys to delete. */
+export interface Txn { state: StateRecord; commit: CommitRecord; outbox: OutboxEntry[]; del: RecordKey[] }
+
+/** What `read(x)` returns, as one snapshot (SA4): the register, every record of `x`, and the store's generation. */
+export interface Snapshot { F: number; state: StateRecord | null; records: Map<RecordKey, StoredRecord> }
+
+export type CommitResult = "ok" | "conflict" | "fenced";
+export type FenceResult = "ok" | "fenced";
+
+/** The operations of 2.3 (with durable-op6.md 3.1). Synchronous (decision Q13). */
+export interface Store {
+  /** at once: if `h > F`, `F := h` and `ok`; otherwise `fenced` */
+  fence(h: number): FenceResult;
+  /** the state record of `x` (or none), every commit record and outbox entry of `x`, and `F`, as one snapshot */
+  read(x: string): Snapshot;
+  /** at one instant: if `g < F`, nothing changes and the answer is `fenced`; if the version of `x` is `expect` (0: no
+   *  state record) and `g = F`, `T` applies whole and the answer is `ok` (or `fenced` if a fence came between that
+   *  instant and the answer: the outcome is then unknown to the run, which stops as at a crash at χ2); otherwise
+   *  nothing changes and the answer is `conflict` */
+  commit(x: string, expect: number, g: number, T: Txn): CommitResult;
+  /** every instance of which the store holds any record */
+  list(): string[];
+  /** a projection of `read(x)`: the outbox entries present and their status in `S(x).man.live` */
+  outbox(x: string): { key: RecordKey; entry: OutboxEntry; status: OutboxStatus }[];
+}
+
+/** `outbox(x)` computed from a snapshot */
+export function outboxOf(D: Snapshot): { key: RecordKey; entry: OutboxEntry; status: OutboxStatus }[] {
+  const out: { key: RecordKey; entry: OutboxEntry; status: OutboxStatus }[] = [];
+  for (const e of D.state?.man.live ?? []) {
+    const r = D.records.get(e.key);
+    if (e.kind === "outbox" && r?.kind === "outbox") out.push({ key: e.key, entry: r, status: e.status });
+  }
+  return out;
+}

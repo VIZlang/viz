@@ -1,0 +1,742 @@
+// Milestone M3 of docs/design/durable-proof.md (section 9): the gates of the store of the durable runtime,
+// src/runtime/store/ (the interface, the reference model, CHECK, the deletion rule with D1 and D2's holds, fencing at
+// the interface, the fault-injecting store). Each gate runs on the store's code as it is, and on each mutation of G6
+// that M3's code carries (and two beyond G6: K2 without its extra records, and no K0); every gate must pass on the code
+// (the converse: no false alarm on an honest store), and every mutation must fail at least one gate.
+//
+//   ref     the reference model (2.3, durable-op6.md 3.1): fence, commit (ok, conflict, fenced), list, outbox, reads
+//           that are copies;
+//   check   CHECK on a correct chain passes; each kind of witness (K0 to K6) is reported, a fenced check is not a
+//           breach, and the breach names what 5.5 lists;
+//   rule    the deletion rule of 3.4, clause by clause (D1; settled; acknowledged and out of the response index; D2's
+//           holds and their lifts);
+//   g2      G2 (8.2), on a small runtime written here over the real store and CHECK (M4 writes the real one): for each
+//           commit of a workload, a lost update (a second executor of the same generation, the lock failed, commits
+//           first), every strict part of the commit answered `ok` and every part answered `conflict`, each also with
+//           the rest applied later (right after the commit, after 1 to 6, 8 or 10 more points, or at the end of the
+//           run; `--quick`: fewer), with and without a crash before the commit's check, then a restart; at every check,
+//           S1 to S3 of durable-p5.md at a pass and N at a failure (the breach names every effect since the last pass),
+//           and, with no crash and nothing left for later, the first check after the commit reports it. The converse:
+//           the honest store, a crash at every point and a restart, and no breach;
+//   p5run   the run of durable-p5.md section 3.1 (two faulty commits, two crashes), on the faulty store: reported;
+//   op6     fencing at the interface: the run of durable-op6.md section 1 (named, through the holds); an executor
+//           paused at every point, a takeover by a second one paused at each of its points in turn, then the first
+//           resumed alone or the two in turn, also with the second one's first commit applied in part (no breach on an
+//           honest store, Lemma D, and every effect a fenced receiver takes named at every check, P4F); a commit that
+//           applies and whose answer follows a fence (`fenced`, and its run stops);
+//   models  the bounded models of test/durable-p5.ts and test/durable-op6.ts, checked against this code: seeded random
+//           walks over the models' own transitions (600 per configuration, 60 with `--quick`), and at every state the transaction the store's code computes for each
+//           commit (the keys it deletes, the live set with its statuses and holds) and the verdict of its CHECK (pass,
+//           fenced or breach, and the keys a breach names) must be the model's.
+//
+//   tsx test/durable-store.ts [--quick] [--gate NAME] [--mutant NAME | --no-mutants]
+// With --quick (part of `npm test`), the gates run fewer cases and a mutation stops at the first gate it fails.
+// The exit code is 1 when a gate fails on the code, or a mutation passes every gate (with --gate, a mutation that
+// survives the one gate is reported, not failed). An unknown --gate or --mutant, or --mutant with --no-mutants, is an error.
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import type * as Real from "../src/runtime/store/index.js";
+import type { CommitId, RecordKey, Snapshot, StoredRecord, Txn, CheckResult, Plan } from "../src/runtime/store/index.js";
+import * as P5 from "./durable-p5.js";
+import * as O6 from "./durable-op6.js";
+
+type M = typeof Real;
+const here = path.dirname(fileURLToPath(import.meta.url));
+const storeDir = path.join(here, "..", "src", "runtime", "store");
+const quick = process.argv.includes("--quick");
+const argOf = (n: string) => { const i = process.argv.indexOf(`--${n}`); return i >= 0 ? process.argv[i + 1] : undefined; };
+
+// ---------------------------------------------------------------------------------------------------------------
+// The mutations of G6 that M3's code carries (section 9), and two beyond G6. Each is a text of src/runtime/store/
+// replaced in a copy of the directory.
+
+interface Mutation { name: string; what: string; file: string; from: string; to: string }
+const MUTATIONS: Mutation[] = [
+  { name: "no-D1", what: "D1 removed: a commit deletes the commit record of the state record it read", file: "rule.ts",
+    from: "if (e.input === null) return !(read !== null && e.key === commitKey(read.v, read.c));", to: "if (e.input === null) return true;" },
+  { name: "no-ack-mark", what: "the deletion rule without the `acknowledged` mark: a pending input's record is released", file: "rule.ts",
+    from: "return e.input.status === \"acknowledged\" && !index.has(e.key);", to: "return !index.has(e.key);" },
+  { name: "no-horizon", what: "the deletion rule without the response horizon", file: "rule.ts",
+    from: "return e.input.status === \"acknowledged\" && !index.has(e.key);", to: "return e.input.status === \"acknowledged\";" },
+  { name: "no-holds", what: "R4 removed: no holds (D2)", file: "rule.ts", from: "if (readGen < s.g)", to: "if (false)" },
+  { name: "no-version-check", what: "no version check in the store (SA2)", file: "memory.ts",
+    from: "if (this.version(x) !== expect || g !== this.F) return \"conflict\";", to: "if (g !== this.F) return \"conflict\";" },
+  { name: "no-R1", what: "R1 removed: the commit does not compare the generation", file: "memory.ts",
+    from: "if (g < this.F) return \"fenced\";\n    if (this.version(x) !== expect || g !== this.F) return \"conflict\";", to: "if (this.version(x) !== expect) return \"conflict\";" },
+  { name: "no-extra", what: "beyond G6: K2 without the extra records (a lost update's witness)", file: "check.ts",
+    from: "if (extra.length) failed.push(", to: "if (false) failed.push(" },
+  { name: "no-K0", what: "beyond G6: no K0 (the executor's expectation)", file: "check.ts",
+    from: "if (o.expect !== undefined && (S?.c ?? null) !== o.expect)", to: "if (false)" },
+  { name: "no-K6", what: "R2 removed: the check does not read the fence (no K6)", file: "check.ts",
+    from: "if (D.F > o.g) return { verdict: \"fenced\"", to: "if (false) return { verdict: \"fenced\"" },
+];
+
+let tmpRoot: string | null = null; // created at the first mutation, removed in main's finally
+async function load(mu?: Mutation): Promise<M> {
+  if (!mu) return await import("../src/runtime/store/index.js");
+  tmpRoot ??= fs.mkdtempSync(path.join(os.tmpdir(), "viz-durable-store-"));
+  const dir = path.join(tmpRoot, mu.name);
+  fs.cpSync(storeDir, dir, { recursive: true });
+  const f = path.join(dir, mu.file), src = fs.readFileSync(f, "utf8");
+  const n = src.split(mu.from).length - 1;
+  if (n !== 1) throw new Error(`mutation ${mu.name}: the text to replace occurs ${n} times in ${mu.file}`);
+  fs.writeFileSync(f, src.replace(mu.from, () => mu.to));
+  return await import(pathToFileURL(path.join(dir, "index.ts")).href);
+}
+
+/** a gate collects its failures; it stops at the first few */
+class Fails {
+  list: string[] = [];
+  ok(cond: boolean, what: string) { if (!cond && this.list.length < 5) this.list.push(what); return cond; }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// gate ref: the reference model
+
+function gateRef(M: M, f: Fails): void {
+  const s = new M.MemoryStore(), x = "x";
+  f.ok(s.fence(1) === "ok" && s.fence(1) === "fenced" && s.fence(0) === "fenced", "fence(h) is ok only above F");
+  const D0 = s.read(x);
+  f.ok(D0.F === 1 && D0.state === null && D0.records.size === 0 && s.list().length === 0, "an empty instance reads empty, with F");
+  const T1 = M.prepare({ read: D0, c: M.commitId("a", 1), g: 1, payload: { n: 1 }, step: "timer", outbox: [{ queue: { port: "q" }, message: "m1" }], index: new Set(), acked: new Set(), firstOfRun: true });
+  f.ok(s.commit(x, 1, 1, T1) === "conflict" && s.read(x).state === null && s.read(x).records.size === 0, "a commit on another version is a conflict and changes nothing");
+  f.ok(s.commit(x, 0, 2, T1) === "conflict" && s.read(x).state === null, "a commit of a generation above F is a conflict and changes nothing");
+  f.ok(s.commit(x, 0, 1, T1) === "ok", "a commit on its version and generation is ok");
+  const D1 = s.read(x);
+  f.ok(D1.state?.v === 1 && D1.records.size === 2 && s.list().join() === "x", "a commit applies whole: the register, the commit record and the outbox entry");
+  f.ok(s.outbox(x).length === 1 && s.outbox(x)[0].status === "unsettled", "outbox(x) projects the entries and their status");
+  f.ok(M.check(D1, { g: 1, expect: T1.state.c }).verdict === "pass", "the chain checks");
+  const T2 = M.prepare({ read: D1, c: M.commitId("a", 2), g: 1, payload: { n: 2 }, step: "timer", index: new Set(), acked: new Set(), firstOfRun: false });
+  f.ok(s.commit(x, 0, 1, T2) === "conflict" && s.read(x).state?.v === 1, "a stale version is a conflict and changes nothing (SA2)");
+  f.ok(s.fence(2) === "ok", "fence(2)");
+  f.ok(s.commit(x, 1, 1, T2) === "fenced" && s.read(x).state?.v === 1 && s.read(x).records.size === 2, "a commit of a generation below F is fenced and changes nothing (R1)");
+  const D2 = s.read(x);
+  D2.records.clear(); (D2.state as { v: number }).v = 99;
+  f.ok(s.read(x).records.size === 2 && s.read(x).state?.v === 1, "a read is a copy: changing it changes no record");
+  // canonical JSON: no holes, plain objects only; an undefined field is left out
+  const throws = (fn: () => unknown) => { try { fn(); return false; } catch { return true; } };
+  f.ok(throws(() => M.canonical(Array(2))) && throws(() => M.canonical([1, , 2])) && throws(() => M.canonical(new Date(0))) && throws(() => M.canonical({ a: new Map() }))
+    && M.canonical({ a: 1, b: undefined }) === '{"a":1}' && M.canonical(Object.create(null)) === "{}", "canonical JSON refuses an array with a hole and an object that is not plain, and leaves out an undefined field");
+  // a key holds its whole commit id, also one with the delimiter
+  const odd = M.commitId("a:b", 1), pk = M.parseKey(M.outboxKey(3, odd, 2));
+  f.ok(pk.kind === "O" && pk.v === 3 && pk.c === odd && pk.j === 2 && M.parseKey(M.commitKey(3, odd)).c === odd, "a key parses back to its whole commit id");
+  // a commit that throws changes nothing: a record that is not JSON, or two records under one key
+  const ob = (message: unknown) => ({ kind: "outbox", v: 2, c: T2.state.c, j: 1, queue: { port: "q" }, message }) as Real.OutboxEntry;
+  const s3 = new M.MemoryStore(); s3.fence(1); s3.commit(x, 0, 1, T1);
+  f.ok(throws(() => s3.commit(x, 1, 1, { ...T2, outbox: [ob([1, , 2])] })) && throws(() => s3.commit(x, 1, 1, { ...T2, outbox: [ob(1), ob(2)] }))
+    && s3.read(x).state?.c === T1.state.c && s3.read(x).records.size === 2, "a commit that throws (a record not JSON, a key twice in T) leaves the store as it was");
+  // the faulty store: a stale commit that throws applies nothing; an operation kept for later is a copy
+  const fz = new M.FaultyStore(); fz.fence(1); fz.plan = () => ({ kind: "stale" });
+  f.ok(throws(() => fz.commit(x, 7, 1, { ...T1, outbox: [ob([1, , 2])] })) && fz.read(x).state === null && fz.read(x).records.size === 0, "a stale commit that throws applies nothing");
+  const fl = new M.FaultyStore(); fl.fence(1); fl.plan = (c) => ({ kind: "ops", now: [], later: [...c.ops.keys()], answer: "ok" });
+  const Tl = structuredClone(T1);
+  fl.commit(x, 0, 1, Tl);
+  (Tl.state as { payload: unknown }).payload = { n: 99 }; (Tl.outbox[0] as { message: unknown }).message = "changed";
+  for (const p of [...fl.pending]) fl.land(p.id);
+  f.ok(M.check(fl.read(x), { g: 1, expect: T1.state.c }).verdict === "pass" && (fl.read(x).state?.payload as { n: number }).n === 1, "an operation kept for later applies the record as committed, not as the caller changed it since");
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// gate check: CHECK on a correct chain, and each witness
+
+function gateCheck(M: M, f: Fails): void {
+  const s = new M.MemoryStore(), x = "x";
+  s.fence(1);
+  const step = (D: Snapshot, n: number, o: { input?: boolean; out?: number; settles?: RecordKey[]; acked?: RecordKey[] } = {}) =>
+    M.prepare({ read: D, c: M.commitId("a", n), g: 1, payload: { n }, step: "s", input: o.input ? { ids: [`m${n}`], port: "p" } : null,
+      outbox: Array.from({ length: o.out ?? 0 }, (_, j) => ({ queue: { port: "q" }, message: `${n}.${j}` })), index: new Set(), acked: new Set(o.acked ?? []), firstOfRun: n === 1, settles: o.settles });
+  const T1 = step(s.read(x), 1, { input: true, out: 2 });
+  s.commit(x, 0, 1, T1);
+  const T2 = step(s.read(x), 2, { out: 1 });
+  s.commit(x, 1, 1, T2);
+  const D = s.read(x);
+  const pass = (D: Snapshot, expect?: CommitId | null, g = 1) => M.check(D, { g, expect }).verdict === "pass";
+  f.ok(pass(D, T2.state.c) && pass(D) && pass(s.read("y"), null) && pass(s.read("y")), "a correct chain passes, with and without an expectation");
+  const breach = (D: Snapshot, o: Partial<Real.CheckOptions> = {}): Real.Named | null => {
+    const r = M.check(D, { g: 1, ...o });
+    return r.verdict === "breach" ? r.named : null;
+  };
+  const copy = (D: Snapshot): Snapshot => ({ F: D.F, state: structuredClone(D.state), records: new Map([...D.records].map(([k, r]) => [k, structuredClone(r)])) });
+  f.ok(breach(D, { expect: T1.state.c }) !== null, "K0: another commit id than the expectation");
+  f.ok(breach(D, { expect: null }) !== null, "K0: a register where none was expected");
+  { const E = copy(D); E.state = null; f.ok(breach(E) !== null, "K1: records without a state record"); }
+  { const E = copy(D); const k = M.outboxKey(1, T1.state.c, 1); E.records.delete(k); const n = breach(E);
+    f.ok(n !== null && n.missing.some((e) => e.key === k), "K2: a missing record is named"); }
+  { const E = copy(D); const extra = M.commitKey(2, M.commitId("b", 1)); E.records.set(extra, { ...T2.commit, c: M.commitId("b", 1) });
+    f.ok(breach(E)?.extra.includes(extra) === true, "K2: an extra record is named"); }
+  { const E = copy(D); const r = E.records.get(M.outboxKey(1, T1.state.c, 2)) as Real.OutboxEntry; r.message = "changed";
+    f.ok(breach(E) !== null, "K3: a record changed under its key"); }
+  { const E = copy(D); E.state!.man.live = E.state!.man.live.filter((e) => e.key !== M.commitKey(2, T2.state.c)); E.records.delete(M.commitKey(2, T2.state.c));
+    f.ok(breach(E) !== null, "K4: live lacks the commit record of the manifest"); }
+  { const E = copy(D); E.state!.man.n = 2; f.ok(breach(E) !== null, "K5: the count of the outbox entries"); }
+  { const E = copy(D); E.state!.man.hout = M.sha256([]); f.ok(breach(E) !== null, "K5: the hash of the outbox entries"); }
+  { const E = copy(D); E.F = 2; const r = M.check(E, { g: 1, expect: T1.state.c, memory: { effects: ["k"] } });
+    f.ok(r.verdict === "fenced" && r.effects.join() === "k", "K6: a check of a lower generation is fenced, not a breach, whatever else, with the notice"); }
+  { const E = copy(D); E.F = 0; f.ok(breach(E) !== null, "K6: a store below the executor's generation lost the fence"); }
+  { // naming (5.5): every unsettled entry may have been handed, the head unit of a queue and those behind it; the pending input
+    const E = copy(D); E.records.delete(M.commitKey(2, T2.state.c));
+    const n = breach(E, { memory: { effects: [M.commitKey(1, T1.state.c)] } });
+    const st = (k: RecordKey) => n?.outbox.find((o) => o.key === k)?.status;
+    f.ok(st(M.outboxKey(1, T1.state.c, 1)) === "may have been handed" && st(M.outboxKey(2, T2.state.c, 1)) === "may have been handed", "a breach names the head unit of a queue and the units behind it `may have been handed`");
+    f.ok(n?.inputs.length === 1 && n.inputs[0]?.status === "may have been acknowledged" && n.effects.length === 1, "a breach names a pending input and the executor's effects");
+    const m = breach(E, { memory: { handed: new Set([M.outboxKey(2, T2.state.c, 1)]), acked: new Set([M.commitKey(1, T1.state.c)]) } });
+    f.ok(m?.outbox.find((o) => o.key === M.outboxKey(2, T2.state.c, 1))?.status === "handed" && m.inputs[0]?.status === "acknowledged", "a breach names what the executor's memory holds as handed and acknowledged");
+  }
+  { // a rollback (5.5): commit 3 settles O1, the publisher hands O2 and crashes, a repeated write restores S2, which
+    // shows O1 and O2 unsettled; the restart has no memory, and O2, behind O1 in S2's queue, was handed
+    const r = new M.MemoryStore(); r.fence(1);
+    const U1 = step(r.read(x), 1, { out: 1 }); r.commit(x, 0, 1, U1);
+    const U2 = step(r.read(x), 2, { out: 1 }); r.commit(x, 1, 1, U2);
+    const U3 = step(r.read(x), 3, { settles: [M.outboxKey(1, U1.state.c, 1)] }); r.commit(x, 2, 1, U3);
+    r.write(x, U2.state);
+    const n = breach(r.read(x));
+    f.ok(n?.outbox.find((o) => o.key === M.outboxKey(2, U2.state.c, 1))?.status === "may have been handed", "after a rollback, a unit behind an unsettled one in the stale manifest is named `may have been handed`");
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// gate rule: the deletion rule (3.4), clause by clause
+
+function gateRule(M: M, f: Fails): void {
+  const s = new M.MemoryStore(), x = "x";
+  s.fence(1);
+  let n = 0;
+  const commit = (g: number, o: { input?: { ids: string[]; port: string; from?: string }; out?: boolean; settles?: RecordKey[]; acked?: RecordKey[]; index?: RecordKey[]; first?: boolean; echo?: { from: string; fence: number } } = {}) => {
+    const D = s.read(x);
+    const T = M.prepare({ read: D, c: M.commitId(`g${g}`, ++n), g, payload: null, step: "s", input: o.input ?? null, outbox: o.out ? [{ queue: { port: "q" }, message: n }] : [],
+      index: new Set(o.index ?? []), acked: new Set(o.acked ?? []), firstOfRun: o.first ?? false, settles: o.settles, echo: o.echo });
+    const r = s.commit(x, D.state?.v ?? 0, g, T);
+    if (r !== "ok") throw new Error(`rule gate: commit ${n} answered ${r}`);
+    f.ok(M.check(s.read(x), { g, expect: T.state.c }).verdict === "pass", `commit ${n} leaves a store that checks`);
+    return T;
+  };
+  const live = (T: Txn, k: RecordKey) => T.state.man.live.find((e) => e.key === k);
+  const t1 = commit(1, { first: true });
+  const c1 = M.commitKey(1, t1.state.c);
+  const t2 = commit(1);
+  f.ok(!t2.del.includes(c1) && live(t2, c1) !== undefined, "D1: a commit keeps the commit record of the state record it read");
+  const t3 = commit(1);
+  f.ok(t3.del.includes(c1) && !t3.del.includes(M.commitKey(2, t2.state.c)), "a commit record without an input is released by the commit after the one that read it (D1 postpones it by one)");
+  const t4 = commit(1, { input: { ids: ["m"], port: "p" }, out: true });
+  const c4 = M.commitKey(4, t4.state.c), o4 = M.outboxKey(4, t4.state.c, 1);
+  const t5 = commit(1, { index: [c4] });
+  f.ok(live(t5, c4) !== undefined && live(t5, o4) !== undefined, "a pending input and an unsettled entry are kept");
+  const t6 = commit(1, { index: [c4], acked: [c4], settles: [o4] });
+  f.ok(live(t6, c4)?.kind === "commit" && (live(t6, c4) as { input: { status: string } }).input.status === "acknowledged" && !t6.del.includes(c4), "acked(x) marks the record; in the response index it is kept, for a retry");
+  f.ok((live(t6, o4) as { status: string }).status === "settled" && !t6.del.includes(o4), "a settlement marks its unit");
+  const t7 = commit(1, { index: [c4] });
+  f.ok(!t7.del.includes(c4) && t7.del.includes(o4), "an acknowledged record in the response index is kept; a settled entry is released");
+  const t8 = commit(1, { index: [] });
+  f.ok(t8.del.includes(c4), "an acknowledged record out of the response index is released");
+  // D2: a run of a higher generation holds what a lower one may act on
+  const t9 = commit(1, { input: { ids: ["n"], port: "p", from: "peer" }, out: true });
+  const c9 = M.commitKey(9, t9.state.c), o9 = M.outboxKey(9, t9.state.c, 1);
+  const t10 = commit(1, { index: [], input: { ids: ["e"], port: "p" } }); // an input from a client outside VIZ
+  const c10 = M.commitKey(10, t10.state.c);
+  f.ok(!t10.del.includes(c9), "a pending input is never released");
+  s.fence(2);
+  const t11 = commit(2, { first: true, index: [] });
+  f.ok((live(t11, c9)?.held ?? 0) === 2 && (live(t11, o9)?.held ?? 0) === 2 && live(t11, c10)?.held === undefined, "the first commit of a higher generation holds the unsettled entries and a VIZ sender's inputs, not a client's outside VIZ");
+  const t12 = commit(2, { index: [] });
+  f.ok(!t12.del.includes(c9) && t12.del.includes(c10), "a held record is not released (D2); an unheld acknowledged one is");
+  const t13 = commit(2, { index: [], input: { ids: ["x1"], port: "p", from: "peer" }, echo: { from: "peer", fence: 1 } });
+  f.ok(live(t13, c9)?.held === 2, "an echo below the hold's generation does not lift it");
+  const t14 = commit(2, { index: [], input: { ids: ["x2"], port: "p", from: "peer" }, echo: { from: "peer", fence: 2 }, settles: [o9] });
+  f.ok(live(t14, c9)?.held === undefined && live(t14, o9)?.held === undefined, "the sender's echo and the run's own settlement lift the holds");
+  const t15 = commit(2, { index: [] });
+  f.ok(t15.del.includes(c9) && t15.del.includes(o9), "lifted, the records are released");
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// A small runtime over the real store and CHECK, for g2, p5run and op6: one instance, the steps of durable-proof.md
+// 3.3 and 3.5 cut at their store operations and effects (each `yield` is a point where the executor may pause or
+// crash), and an observer that judges every check. The receivers keep the highest generation they took (R3).
+
+interface Effect { key: RecordKey; c: CommitId; since: boolean }
+class World {
+  store: Real.FaultyStore;
+  commits = new Map<CommitId, { parent: CommitId | null; T: Txn }>();
+  effects: Effect[] = [];
+  lastPass: CommitId | null | undefined = undefined;
+  peer = 0; client = 0; gens = 0; seq = 0;
+  bad: string[] = [];
+  reports = 0; checks = 0;
+  readonly x = "x";
+  constructor(readonly M: M, readonly R = 0, readonly external = false) { this.store = new M.FaultyStore(); }
+  below(a: CommitId | null, d: CommitId | null): boolean {
+    for (let r = d; ; r = this.commits.get(r)!.parent) { if (r === a) return true; if (r === null) return false; }
+  }
+  honest(r: CommitId | null): string {
+    const chain: Txn[] = [];
+    for (let c = r; c !== null; c = this.commits.get(c)!.parent) chain.unshift(this.commits.get(c)!.T);
+    const recs = new Set<RecordKey>();
+    for (const T of chain) { for (const k of T.del) recs.delete(k); for (const rec of [T.commit, ...T.outbox]) recs.add(recKey(this.M, rec)); }
+    return [...recs].sort().join();
+  }
+  /** judges a check (S1 to S3 of durable-p5.md at a pass; N and B at a failure) */
+  observe(r: CheckResult, D: Snapshot) {
+    this.checks++;
+    if (r.verdict === "pass") {
+      const reg = D.state?.c ?? null;
+      const orphan = this.effects.filter((e) => !this.below(e.c, reg));
+      if (orphan.length) this.bad.push(`S3: a pass on ${reg} with effects off its chain: ${orphan.map((e) => e.key)}`);
+      if (this.lastPass !== undefined && !this.below(this.lastPass, reg)) this.bad.push(`S2: a rollback from ${this.lastPass} to ${reg}`);
+      if (this.honest(reg) !== [...D.records.keys()].sort().join()) this.bad.push(`S1: the records of a pass are not its chain's`);
+      for (const e of this.effects) e.since = false;
+      this.lastPass = reg;
+      return;
+    }
+    const named = r.verdict === "breach" ? this.M.namedKeys(r.named) : new Set([...D.records.keys(), ...(D.state?.man.live ?? []).map((e) => e.key)]);
+    const miss = this.effects.filter((e) => e.since && !named.has(e.key));
+    if (miss.length) this.bad.push(`N: a ${r.verdict === "breach" ? "breach" : "fenced check"} does not name ${miss.map((e) => e.key)}`);
+    if (r.verdict === "breach") { this.reports++; if (this.store.faults === 0) this.bad.push(`B: a breach with no faulty commit: ${r.failed.join("; ")}`); }
+  }
+  /** a receiver takes an effect of generation g, or refuses it (R3); a client outside VIZ takes every answer */
+  take(to: "peer" | "client", g: number): boolean {
+    if (to === "client" && this.external) return true;
+    if (g < (to === "peer" ? this.peer : this.client)) return false;
+    if (to === "peer") this.peer = Math.max(this.peer, g); else this.client = Math.max(this.client, g);
+    return true;
+  }
+}
+const recKey = (M: M, r: StoredRecord) => (r.kind === "commit" ? M.commitKey(r.v, r.c) : M.outboxKey(r.v, r.c, r.j));
+
+type Kind = "input" | "timer" | "timer+out" | "publish" | "retry";
+class Run {
+  readonly g: number; readonly nonce: string;
+  n = 0; exp: CommitId | null | undefined = undefined; first = true; stopped = false;
+  acked = new Set<RecordKey>(); handed = new Set<RecordKey>(); mine: RecordKey[] = [];
+  constructor(readonly w: World, o: { fence?: boolean; g?: number } = {}) {
+    this.g = o.g ?? ++w.gens; this.nonce = w.M.newNonce();
+    if (o.fence !== false && w.store.fence(this.g) === "fenced") this.stopped = true; // R5: fence before any read
+  }
+  /** read and check; false if the check does not pass (the run stops: a breach quarantines, a fence stops) */
+  readCheck(): Snapshot | null {
+    if (this.stopped) return null;
+    const D = this.w.store.read(this.w.x);
+    const r = this.w.M.check(D, { g: this.g, expect: this.exp, memory: { handed: this.handed, acked: this.acked, effects: this.mine } });
+    this.w.observe(r, D);
+    if (r.verdict !== "pass") { this.stopped = true; return null; }
+    this.exp = r.c; this.handed.clear(); this.mine = [];
+    return D;
+  }
+  effect(key: RecordKey, c: CommitId, to: "peer" | "client"): boolean {
+    if (!this.w.take(to, this.g)) return false;
+    this.w.effects.push({ key, c, since: true }); this.mine.push(key);
+    return true;
+  }
+  *restart(): Generator<string> { if (this.readCheck()) yield "restart check"; }
+  /** STEP (3.3) for an input or a timer, with lines 7, 8, 10 and 11 as points; a settlement commit when `settles` */
+  *step(kind: "input" | "timer" | "timer+out", settles?: RecordKey[]): Generator<string> {
+    const w = this.w, M = w.M;
+    const D = this.readCheck(); if (!D) return;
+    const idx = ((D.state?.payload as { idx?: RecordKey[] } | null)?.idx) ?? [];
+    if (settles && !settles.every((k) => D.state?.man.live.some((e) => e.key === k && e.kind === "outbox" && e.status === "unsettled"))) return;
+    const id = ++w.seq, c = M.commitId(this.nonce, ++this.n), v = (D.state?.v ?? 0) + 1;
+    const input = kind === "input" ? { ids: [`m${id}`], port: "p", ...(w.external ? {} : { from: "client" }) } : null;
+    const T = M.prepare({ read: D, c, g: this.g, step: settles ? "settle" : kind, input, response: input ? { ok: id } : null,
+      outbox: kind === "timer+out" ? [{ queue: { port: "q" }, message: id }] : [], index: new Set(idx), acked: this.acked, firstOfRun: this.first,
+      settles, echo: input && !w.external ? { from: "client", fence: w.client } : undefined,
+      payload: { idx: input ? (w.R ? [...idx, M.commitKey(v, c)].slice(-w.R) : []) : idx } });
+    w.commits.set(c, { parent: D.state?.c ?? null, T });
+    yield "read and computed";
+    if (this.stopped) return;
+    const res = w.store.commit(w.x, D.state?.v ?? 0, this.g, T);
+    if (res === "fenced") { this.stopped = true; return; } // a crash at χ2
+    if (res === "ok") { this.exp = c; this.acked.clear(); this.first = false; if (settles) for (const k of settles) this.handed.delete(k); }
+    yield `commit ${c}: ${res}`;
+    if (!this.readCheck()) return;
+    if (res === "conflict") { w.reports++; if (w.store.faults === 0) w.bad.push("B: a conflict with no faulty commit"); this.stopped = true; return; }
+    yield "post-commit check";
+    if (!input) return;
+    const k = M.commitKey(v, c);
+    this.acked.add(k); this.effect(k, c, "client");
+    yield "ack";
+    if (this.readCheck()) yield "post-ack check";
+  }
+  /** PUBLISH (3.5): the head unit, its hand-off, the check, its settlement commit */
+  *publish(): Generator<string> {
+    const D = this.readCheck(); if (!D) return;
+    const live = D.state?.man.live ?? [];
+    const uns = live.filter((e) => e.kind === "outbox" && e.status === "unsettled").map((e) => this.w.M.parseKey(e.key));
+    if (!uns.length) return;
+    const v0 = Math.min(...uns.map((p) => p.v));
+    const unit = uns.filter((p) => p.v === v0).sort((a, b) => a.j - b.j).map((p) => this.w.M.outboxKey(p.v, p.c, p.j));
+    yield "read to publish";
+    if (this.stopped) return;
+    let took = false;
+    for (const k of unit) { took = this.effect(k, this.w.M.parseKey(k).c, "peer") || took; this.handed.add(k); }
+    yield `hand ${unit}${took ? "" : " (refused)"}`;
+    if (!this.readCheck()) return;
+    yield "post-hand check";
+    if (took) yield* this.step("timer", unit);
+  }
+  /** the answer to a retry from the commit record the response index names (3.7) */
+  *retry(): Generator<string> {
+    const D = this.readCheck(); if (!D) return;
+    const idx = ((D.state?.payload as { idx?: RecordKey[] } | null)?.idx) ?? [];
+    const k = idx.find((key) => D.records.has(key));
+    if (!k) return;
+    yield "read for a retry";
+    if (this.stopped) return;
+    this.acked.add(k); this.effect(k, this.w.M.parseKey(k).c, "client");
+    yield "answer a retry";
+    if (this.readCheck()) yield "post-answer check";
+  }
+  *work(kinds: Kind[]): Generator<string> {
+    for (const k of kinds) {
+      if (this.stopped) return;
+      if (k === "publish") yield* this.publish(); else if (k === "retry") yield* this.retry(); else yield* this.step(k);
+    }
+  }
+}
+const drain = (g: Generator<string>, n = Infinity) => { let i = 0; while (i < n && !g.next().done) i++; return i; };
+
+// ---------------------------------------------------------------------------------------------------------------
+// gate g2: the fault-injecting store (8.2), and the converse
+
+const W1: Kind[] = ["input", "timer+out", "publish", "input", "retry", "timer"];
+const W2: Kind[] = ["publish", "input", "timer+out", "publish", "retry"];
+
+/** every point of a run of W1 (the number of yields) */
+const pointsOf = (M: M) => { const w = new World(M, 1); const r = new Run(w); drain(r.restart()); return drain(r.work(W1)); };
+
+function gateG2(M: M, f: Fails): void {
+  // the converse: the honest store, a crash at every point, a restart, a second workload, a restart: no breach
+  const P = pointsOf(M);
+  for (let k = 0; k <= P; k++) {
+    const w = new World(M, 1);
+    const r1 = new Run(w); drain(r1.restart()); drain(r1.work(W1), k);
+    const r2 = new Run(w); drain(r2.restart()); drain(r2.work(W2));
+    drain(new Run(w).restart());
+    f.ok(!w.bad.length && w.reports === 0, `the honest store, a crash at point ${k}: ${w.bad[0] ?? "a report"}`);
+  }
+  // the faults: for each commit of run 1, each plan
+  const commitsOfW1 = (() => { const w = new World(M, 1); const r = new Run(w); drain(r.restart()); drain(r.work(W1)); return r.n; })();
+  const landings = quick ? [0, 1, 3] : [0, 1, 2, 3, 4, 5, 6, 8, 10, 99];
+  let runs = 0;
+  for (let target = 1; target <= commitsOfW1; target++) {
+    // the plans: a lost update; then every part `now` with its answer, the rest later or never
+    type Case = { name: string; plan: (c: Real.Call, w: World, r: Run) => Plan; later: boolean };
+    const cases: Case[] = [{ name: "a lost update", later: false, plan: (_c, w, r) => {
+      // a second executor (the lock failed: the same generation, no fence) commits a step on the version first
+      const D = w.store.inner.read(w.x), c2 = M.commitId(M.newNonce(), 1);
+      const T = M.prepare({ read: D, c: c2, g: r.g, payload: D.state?.payload ?? { idx: [] }, step: "timer", index: new Set(), acked: new Set(), firstOfRun: true });
+      w.commits.set(c2, { parent: D.state?.c ?? null, T });
+      w.store.inner.commit(w.x, D.state?.v ?? 0, r.g, T);
+      return { kind: "stale" };
+    } }];
+    const nOps = (() => { // the operations of the target commit
+      const w = new World(M, 1); const r = new Run(w); let n = 0;
+      w.store.plan = (c) => { if (c.n === target) n = c.ops.length; return { kind: "honest" }; };
+      drain(r.restart()); drain(r.work(W1)); return n;
+    })();
+    for (let mask = 0; mask < 1 << nOps; mask++)
+      for (const answer of ["ok", "conflict"] as const) {
+        if (mask === (1 << nOps) - 1 && answer === "ok") continue; // the honest commit
+        const now = [...Array(nOps).keys()].filter((i) => mask & (1 << i)), rest = [...Array(nOps).keys()].filter((i) => !(mask & (1 << i)));
+        cases.push({ name: `ops [${now}] now, answered ${answer}`, later: false, plan: () => ({ kind: "ops", now, answer }) });
+        if (rest.length) cases.push({ name: `ops [${now}] now, [${rest}] later, answered ${answer}`, later: true, plan: () => ({ kind: "ops", now, later: rest, answer }) });
+      }
+    for (const cs of cases)
+      for (const crash of [false, true])
+        for (const land of cs.later ? landings : [0]) {
+          runs++;
+          const w = new World(M, 1);
+          w.store.anyGen = true; // the runs are one after another, and P5 and P4' need no SA2g: the strongest faulty store
+          const r1 = new Run(w);
+          let calls = 0, faultAt = -1;
+          w.store.plan = (c) => (c.g === r1.g && ++calls === target ? cs.plan(c, w, r1) : { kind: "honest" });
+          drain(r1.restart());
+          const g1 = r1.work(W1);
+          let pts = 0, reportsAtFault = 0, checksAtFault = 0;
+          // the rest of a faulty commit lands `land` points after it (0: before its check)
+          const tick = () => { if (faultAt >= 0 && pts++ === faultAt + land) for (const p of [...w.store.pending]) w.store.land(p.id); };
+          const play = (g: Generator<string>) => { for (let it = g.next(); !it.done; it = g.next()) tick(); };
+          for (let it = g1.next(); !it.done; it = g1.next()) {
+            // at a crash right after the faulty commit, its point still counts: land = 0 applies the rest before the
+            // restart's check
+            if (faultAt < 0 && w.store.faults > 0) { faultAt = pts; reportsAtFault = w.reports; checksAtFault = w.checks; if (crash) { tick(); break; } }
+            tick();
+          }
+          if (faultAt < 0) continue; // the target commit was never made (an earlier stop)
+          if (!crash && !cs.later)
+            f.ok(w.reports === reportsAtFault + 1 && w.checks === checksAtFault + 1, `${cs.name} on commit ${target}: the first check after it reports it`);
+          if (crash || !r1.stopped) { const r2 = new Run(w); play(r2.restart()); play(r2.work(W2)); }
+          for (const p of [...w.store.pending]) w.store.land(p.id);
+          drain(new Run(w).restart());
+          f.ok(!w.bad.length, `${cs.name} on commit ${target}${crash ? ", a crash before its check" : ""}${cs.later ? `, the rest landed after ${land} points` : ""}: ${w.bad[0]}`);
+        }
+  }
+  f.ok(runs > 100, `g2 ran ${runs} cases`);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// gate p5run: the run of durable-p5.md section 3.1 on the faulty store
+
+function gateP5run(M: M, f: Fails): void {
+  const w = new World(M);
+  w.store.anyGen = true; // commit 1 lands after run 2 fenced the store: P5 does not need SA2g
+  let deletions: number[] = [];
+  w.store.plan = (c) => {
+    if (c.n === 1) return { kind: "ops", now: [], later: [...c.ops.keys()], answer: "ok" }; // commit 1: ok, applied later
+    if (c.n === 4) { deletions = [...c.ops.keys()].filter((i) => c.ops[i].t === "D"); return { kind: "ops", now: deletions, answer: "ok" }; } // commit 4: only its deletions
+    return { kind: "honest" };
+  };
+  const r1 = new Run(w); drain(r1.restart());
+  drain(r1.step("timer"), 2); // commit 1 answered ok, nothing applied; run 1 crashes before its check (χ3)
+  const r2 = new Run(w); drain(r2.restart());
+  drain(r2.step("timer+out")); // commit 2
+  drain(r2.publish()); // hands O2 (the effect), settles it: commit 3
+  const g4 = r2.step("timer"); g4.next(); // reads 3, computes commit 4
+  for (const p of [...w.store.pending]) w.store.land(p.id); // the store applies commit 1 (a lost update, after its answer)
+  g4.next(); // commit 4 answered ok, only its deletions applied; run 2 crashes before its check
+  f.ok(w.effects.length === 1 && deletions.length > 0, "the run is the one of durable-p5.md 3.1 (one effect, commit 4 deletes)");
+  drain(new Run(w).restart());
+  f.ok(!w.bad.length, `the run of durable-p5.md 3.1: ${w.bad[0]}`);
+  f.ok(w.reports === 1, "the restart's check reports the run of durable-p5.md 3.1 (with D1)");
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// gate op6: fencing at the interface
+
+function gateOp6(M: M, f: Fails): void {
+  { // durable-op6.md section 1: E2 takes over while E1 is paused before its ack; with the holds, the ack is named
+    const w = new World(M);
+    const e1 = new Run(w); drain(e1.restart());
+    const s1 = e1.step("input"); drain(s1, 3); // read, commit 1, post-commit check: paused before the ack
+    const e2 = new Run(w); drain(e2.restart());
+    drain(e2.step("timer")); // commit 2: marks C1 acknowledged (and holds it)
+    const s3 = e2.step("timer"); s3.next(); // reads 2, computes commit 3
+    s1.next(); // E1 acknowledges the input of commit 1: the client takes it
+    s3.next(); // commit 3 lands
+    drain(s1); // E1's check after the effect is fenced: it must name the acknowledgement
+    drain(s3);
+    drain(new Run(w).restart());
+    f.ok(w.effects.length === 1 && !w.bad.length, `the run of durable-op6.md section 1: ${w.bad[0] ?? "no effect"}`);
+  }
+  // a paused executor resumed at every point after a takeover, the newer one paused at every point too: no breach on
+  // an honest store (Lemma D), and every effect a fenced receiver takes named (P4F)
+  const P = pointsOf(M);
+  /** E1 paused at point k, then E2 (its first commit partial or not) restarted: E2's pause points depend on both */
+  const takeover = (k: number, partial: boolean) => {
+    const w = new World(M, 1);
+    const e1 = new Run(w); drain(e1.restart());
+    const g1 = e1.work(W1); drain(g1, k);
+    const e2 = new Run(w);
+    if (partial) { // E2's first commit applies in part: each of its operations but the last
+      let first = true;
+      w.store.plan = (c) => { if (c.g !== e2.g || !first) return { kind: "honest" }; first = false; return { kind: "ops", now: [...c.ops.keys()].slice(0, -1), answer: "ok" }; };
+    }
+    drain(e2.restart());
+    return { w, g1, g2: e2.work(W2) };
+  };
+  for (let k = 0; k <= P; k++)
+    for (const partial of [false, true]) {
+      const Q = drain(takeover(k, partial).g2); // every pause point of E2 after this prefix of E1, under this plan
+      for (let m = 0; m <= (quick ? Math.min(Q, 3) : Q); m++)
+      for (const alternate of [false, true]) {
+        const { w, g1, g2 } = takeover(k, partial);
+        drain(g2, m);
+        if (alternate) { let a = false, b = false; while (!(a && b)) { a = a || !!g1.next().done; b = b || !!g2.next().done; } }
+        else { drain(g1); drain(g2); }
+        drain(new Run(w).restart());
+        const bad = partial ? w.bad.filter((b) => !b.startsWith("B")) : w.bad;
+        f.ok(!bad.length, `E1 paused at point ${k}, E2 at ${m}${partial ? ", E2's first commit partial" : ""}${alternate ? ", then the two in turn" : ", then E1"}: ${bad[0]}`);
+      }
+    }
+  { // a commit that applies and whose answer follows a fence: `fenced`, and the run stops; the next run reads it
+    const w = new World(M);
+    const e1 = new Run(w); drain(e1.restart());
+    const h: { e2?: Run } = {};
+    w.store.onApplied = () => { w.store.onApplied = undefined; h.e2 = new Run(w); };
+    drain(e1.step("timer+out"));
+    const e2 = h.e2;
+    f.ok(e1.stopped && e2 !== undefined, "a fence between a commit's application and its answer: the answer is fenced, and the run stops");
+    if (!e2) return;
+    drain(e2.restart());
+    const D = w.store.read(w.x);
+    f.ok(D.state?.v === 1 && e2.exp === D.state.c, "the commit answered fenced applied, and the run that fenced reads it");
+    drain(e2.work(W2));
+    f.ok(!w.bad.length && w.effects.length > 0, `the run that fenced goes on: ${w.bad[0] ?? "no effect"}`);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// gate models: the bounded models of durable-p5.ts and durable-op6.ts against this code
+
+/** mulberry32 */
+const rng = (seed: number) => () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+
+type AnyState = P5.State | O6.State;
+type AnyAttempt = P5.Attempt | O6.Attempt;
+interface Model {
+  name: string; op6: boolean; external: boolean;
+  init: () => AnyState;
+  successors: (s: AnyState) => { s: AnyState; end?: boolean; bad?: unknown }[];
+  build: (s: AnyState, i: number) => AnyAttempt;
+  /** the model's verdict of executor i's check at s, or null when its next action is not a check */
+  verdict: (s: AnyState, i: number) => "pass" | "fenced" | "breach" | null;
+  live: (s: AnyState, r: number) => [string, string][];
+  idx: (s: AnyState, r: number) => number[];
+}
+const p5Model = (cfg: P5.Cfg): Model => ({
+  name: `durable-p5 ${JSON.stringify(cfg)}`, op6: false, external: false,
+  init: () => ({ reg: 0, recs: [], pend: [], at: [], ex: Array.from({ length: cfg.execs }, () => P5.fresh(1)), eff: [], faults: 0, crashes: 0, retries: 0, lastPass: -1 }),
+  successors: (s) => P5.successors(cfg, s as P5.State),
+  build: (s, i) => P5.build(cfg, s as P5.State, (s as P5.State).ex[i], (s as P5.State).ex[i].intent!),
+  verdict: (s, i) => {
+    const e = (s as P5.State).ex[i];
+    if (e.phase === "commit" || e.phase === "ack") return null;
+    return P5.passes(s as P5.State, e) ? "pass" : "breach";
+  },
+  live: (s, r) => P5.liveOf(s as P5.State, r), idx: (s, r) => P5.idxOf(s as P5.State, r),
+});
+const op6Model = (cfg: O6.Cfg): Model => ({
+  name: `durable-op6 ${JSON.stringify(cfg)}`, op6: true, external: cfg.external,
+  init: () => ({ reg: 0, recs: [], pend: [], F: 0, G: 0, gy: 0, gc: 0, at: [], ex: Array.from({ length: cfg.execs }, () => O6.fresh(cfg, 1)), eff: [], faults: 0, crashes: 0, retries: 0, lastPass: -1 }),
+  successors: (s) => O6.successors(cfg, s as O6.State),
+  build: (s, i) => O6.build(cfg, s as O6.State, (s as O6.State).ex[i], (s as O6.State).ex[i].intent!),
+  verdict: (s0, i) => {
+    const s = s0 as O6.State, e = s.ex[i];
+    if (!["restart", "idle", "post", "posteff"].includes(e.phase) || e.gen === 0) return null;
+    if (e.phase === "post" && e.res === "late" && O6.on(cfg, "R1") && e.gen < s.F) return null; // stops without a check
+    if (O6.on(cfg, "R2") && e.gen < s.F) return "fenced";
+    return O6.passes(s, e) ? "pass" : "breach";
+  },
+  live: (s, r) => O6.liveOf(s as O6.State, r), idx: (s, r) => O6.idxOf(s as O6.State, r),
+});
+
+const STATUS: Record<string, string> = { none: "none", pending: "pend", acknowledged: "ack", unsettled: "uns", settled: "set" };
+
+/** what the walks compared: commits, holds, and checks by verdict */
+interface Seen { commits: number; held: number; pass: number; breach: number; fenced: number }
+function agree(M: M, model: Model, walks: number, seed: number, seen: Seen): string[] {
+  const f = new Fails();
+  const rand = rng(seed);
+  for (let walk = 0; walk < walks && f.list.length === 0; walk++) {
+    const txn = new Map<number, Txn>(); // attempt id -> the real transaction
+    const real = new Map<string, RecordKey>(), back = new Map<RecordKey, string>(), rec = new Map<string, StoredRecord>();
+    const realOf = (k: string) => { const r = real.get(k); if (!r) throw new Error(`no real key for ${k}`); return r; };
+    const gen = (s: AnyState, i: number) => (model.op6 ? (s as O6.State).ex[i].gen : 0);
+    const snapshot = (s: AnyState, reg: number, recs: string[]): Snapshot =>
+      ({ F: model.op6 ? (s as O6.State).F : 0, state: reg ? structuredClone(txn.get(reg)!.state) : null, records: new Map(recs.map((k) => [realOf(k), structuredClone(rec.get(k)!)])) });
+    let s = model.init();
+    for (let depth = 0; depth < 80 && f.list.length === 0; depth++) {
+      const at = new Map<string, Txn>();
+      for (let i = 0; i < s.ex.length; i++) {
+        const e = s.ex[i];
+        // the transaction of a commit about to be made: the model's and the code's
+        if (e.phase === "commit") {
+          const a = model.build(s, i), intent = e.intent!;
+          const read = snapshot(s, intent.r, model.live(s, intent.r).map(([k]) => k));
+          const c = M.commitId("w", a.id);
+          const T = M.prepare({
+            read, c, g: gen(s, i), payload: { idx: a.idx }, step: intent.name,
+            input: intent.input ? { ids: [`i${a.id}`], port: "p", ...(model.op6 && !model.external ? { from: "client" } : {}) } : null,
+            outbox: a.ins.length > 1 ? [{ queue: { port: "q" }, message: a.id }] : [],
+            index: new Set(model.idx(s, intent.r).map((id) => realOf(`C${id}`))), acked: new Set(e.acked.map(realOf)), firstOfRun: !e.marked,
+            settles: intent.settles ? [realOf(intent.settles)] : undefined,
+            echo: model.op6 && intent.input && !model.external ? { from: "client", fence: (intent as O6.Intent).echo } : undefined,
+          });
+          const mk = (k: RecordKey) => back.get(k) ?? (M.parseKey(k).c === c ? `${M.parseKey(k).kind}${a.id}` : `?${k}`);
+          const del = T.del.map(mk).sort().join(), live = T.state.man.live.map((x) => [mk(x.key), STATUS[x.kind === "commit" ? (x.input?.status ?? "none") : x.status]]).sort().join(";");
+          const held = T.state.man.live.filter((x) => x.held !== undefined).map((x) => [mk(x.key), x.held]).sort().join(";");
+          const mheld = model.op6 ? (a as O6.Attempt).held.map(([k, g]) => [k, g]).sort().join(";") : "";
+          if (!f.ok(del === [...a.K].sort().join(), `${model.name}: commit ${a.id} deletes [${del}], the model [${a.K}]`)) break;
+          if (!f.ok(live === a.live.map(([k, st]) => [k, st]).sort().join(";"), `${model.name}: commit ${a.id} live [${live}], the model [${a.live.join(";")}]`)) break;
+          if (!f.ok(held === mheld, `${model.name}: commit ${a.id} holds [${held}], the model [${mheld}]`)) break;
+          at.set(a.sig, T); seen.commits++; if (held) seen.held++;
+        }
+        // the verdict of a check about to be made: the model's and the code's
+        const v = model.verdict(s, i);
+        if (v) {
+          const exp = (e as { exp: number }).exp;
+          const r = M.check(snapshot(s, s.reg, s.recs), { g: gen(s, i), expect: exp < 0 ? undefined : exp === 0 ? null : txn.get(exp)!.state.c });
+          if (!f.ok(r.verdict === v, `${model.name}: a check of E${i + 1} ${r.verdict === "breach" ? `(${r.failed.join("; ")})` : ""} is ${r.verdict}, the model's ${v}`)) break;
+          seen[r.verdict]++;
+          if (r.verdict === "breach") {
+            const effectKey = (k: string) => k[0] === "O" || (s.at[Number(k.slice(1)) - 1]?.input ?? false);
+            const mine = [...M.namedKeys(r.named)].map((k) => back.get(k)!).filter(effectKey).sort().join();
+            const theirs = [...new Set([...s.recs, ...model.live(s, s.reg).map(([k]) => k)])].filter(effectKey).sort().join();
+            f.ok(mine === theirs, `${model.name}: a breach names [${mine}], the model [${theirs}]`);
+          }
+        }
+      }
+      const outs = model.successors(s);
+      if (!outs.length) break;
+      const o = outs[Math.floor(rand() * outs.length)];
+      if (o.s.at.length > s.at.length) { // a commit was made: its records are now the code's
+        const a = o.s.at[o.s.at.length - 1], T = at.get(a.sig);
+        if (!T) { f.ok(false, `${model.name}: no transaction for commit ${a.id}`); break; }
+        txn.set(a.id, T);
+        for (const r of [T.commit, ...T.outbox]) { const k = `${r.kind === "commit" ? "C" : "O"}${a.id}`; real.set(k, recKey(M, r)); back.set(recKey(M, r), k); rec.set(k, r); }
+      }
+      if (o.end || o.bad) break;
+      s = o.s;
+    }
+  }
+  return f.list;
+}
+
+function gateModels(M: M, f: Fails): void {
+  const n = quick ? 60 : 600;
+  const p5: P5.Cfg = { kinds: ["input", "timer+out"], fixed: true, execs: 1, A: 4, N: 4, C: 2, R: 0, retries: 0, repeat: false };
+  const op6: O6.Cfg = { kinds: ["input", "timer+out"], execs: 2, A: 4, N: 0, C: 1, R: 0, retries: 0, external: false, off: [], anyGen: false };
+  const all = ["input", "input+out", "timer", "timer+out"];
+  const models: Model[] = [
+    p5Model(p5), p5Model({ ...p5, R: 1, retries: 1 }), p5Model({ ...p5, A: 3, N: 2, repeat: true }), p5Model({ ...p5, execs: 2, A: 3, N: 1, C: 1 }), p5Model({ ...p5, kinds: all }),
+    op6Model(op6), op6Model({ ...op6, A: 3, N: 1 }), op6Model({ ...op6, A: 3, R: 1, retries: 1 }), op6Model({ ...op6, external: true }),
+    op6Model({ ...op6, A: 3, N: 1, anyGen: true }), op6Model({ ...op6, kinds: all, A: 3 }), op6Model({ ...op6, execs: 3, C: 0, A: 3 }),
+  ];
+  const seen: Seen = { commits: 0, held: 0, pass: 0, breach: 0, fenced: 0 };
+  for (const [i, m] of models.entries()) f.list.push(...agree(M, m, n, 1000 + i, seen));
+  // the walks reach every verdict, and commits that hold
+  f.ok(Object.values(seen).every((k) => k > 0), `the walks compared ${JSON.stringify(seen)}`);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+
+const GATES: [string, (M: M, f: Fails) => void][] = [
+  ["ref", gateRef], ["check", gateCheck], ["rule", gateRule], ["g2", gateG2], ["p5run", gateP5run], ["op6", gateOp6], ["models", gateModels],
+];
+
+async function main(): Promise<number> {
+  const only = argOf("gate"), onlyMutant = argOf("mutant");
+  const noMutants = process.argv.includes("--no-mutants");
+  // a selection that runs nothing is an error, never an empty pass
+  if (only && !GATES.some(([n]) => n === only)) throw new Error(`unknown gate ${only}; the gates: ${GATES.map(([n]) => n).join(", ")}`);
+  if (onlyMutant && !MUTATIONS.some((m) => m.name === onlyMutant)) throw new Error(`unknown mutation ${onlyMutant}; the mutations: ${MUTATIONS.map((m) => m.name).join(", ")}`);
+  if (onlyMutant && noMutants) throw new Error("--mutant and --no-mutants exclude each other");
+  const gates = GATES.filter(([n]) => !only || n === only);
+  let failed = 0;
+  const t0 = performance.now();
+  const attempt = (M: M, g: (M: M, f: Fails) => void) => { const f = new Fails(); try { g(M, f); } catch (e) { f.list.push(`throws: ${(e as Error).message}`); } return f.list; };
+  const run = (M: M) => gates.map(([n, g]) => { const t = performance.now(); return { n, fails: attempt(M, g), ms: performance.now() - t }; });
+  if (!onlyMutant) {
+    console.log("the store's code:");
+    for (const { n, fails, ms } of run(await load())) {
+      console.log(`  ${fails.length ? "FAIL" : "ok  "} ${n} (${(ms / 1000).toFixed(1)} s)${fails.map((x) => `\n         ${x}`).join("")}`);
+      if (fails.length) failed++;
+    }
+  }
+  if (!noMutants) {
+    console.log("the mutations (those of G6 that M3 carries, and two beyond them); each must fail a gate:");
+    for (const mu of MUTATIONS.filter((m) => !onlyMutant || m.name === onlyMutant)) {
+      // with --quick, a mutation stops at the first gate that fails
+      const Mu = await load(mu), res: { n: string; fails: string[] }[] = [];
+      for (const [n, g] of gates) { const fails = attempt(Mu, g); if (fails.length) { res.push({ n, fails }); if (quick) break; } }
+      console.log(`  ${res.length ? "ok  " : only ? "--  " : "FAIL"} ${mu.name}: ${mu.what}: ${res.length ? `fails ${res.map((r) => r.n).join(", ")}` : only ? `survives gate ${only}` : "passes every gate"}`);
+      if (res.length) console.log(`         ${res[0].n}: ${res[0].fails[0]}`);
+      // a mutation must fail a gate of the full suite; with --gate, surviving the one gate is reported, not failed
+      else if (!only) failed++;
+    }
+  }
+  console.log(failed ? `durable-store: ${failed} FAILED` : `durable-store: ${only ? `gate ${only} passes` : "every gate passes, every mutation fails one"} (${((performance.now() - t0) / 1000).toFixed(1)} s)`);
+  return failed ? 1 : 0;
+}
+let code = 1;
+try { code = await main(); } finally { if (tmpRoot) fs.rmSync(tmpRoot, { recursive: true, force: true }); }
+process.exit(code);
