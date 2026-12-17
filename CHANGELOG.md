@@ -26,11 +26,16 @@ breaking changes.
   G8 (two and three starters racing on a stale lock, every interleaving or a bound on preemptions; a writer paused at
   every file operation of its commits, checks and compaction while a new run fences, seals and compacts), and, with
   `--real`, G5 and G8 on real processes (killed writers, racing lockers, a takeover that fences a live writer). The
-  mutations of G6 that M5's code carries, and six beyond them, each fail a gate. durable-proof.md 6.7 gives the
-  argument of EO case by case. Under EO's crash model, a crash that tears the last, unacknowledged frame can make
-  recovery stop (a header cut by the crash) or quarantine its instance (a sector of zeros): the false alarms OP-7
-  names; no acknowledged commit is lost. The owner decided (2026-12-17) that EO admits them, and only them; G4 counts
-  them and fails on any other stop or quarantine. Platform facts observed on
+  mutations of G6 that M5's code carries, and ten beyond them, each fail a gate. No frame header crosses a 512-byte
+  sector: an append whose header would cross one first fills the rest of the sector with `0xFF`, so a crash keeps a
+  header whole or zero and never stops recovery (about `H²/1024` bytes per frame for a header of `H` bytes: 1.6 with
+  1-byte instance ids, about 6 with 36-byte ids). The reference model (`MemoryStore`) and the engine refuse alike, by
+  a thrown error before anything changes, an instance id that a frame's header cannot carry exactly (a lone
+  surrogate, or more than 256 bytes of UTF-8: `checkInstance`, new export). durable-proof.md 6.7 gives the argument of
+  EO case by case. Under EO's crash model, a crash that keeps the length of the last, unacknowledged COMMIT frame with
+  a sector of it zero quarantines its instance: the false alarm OP-7 names; no acknowledged commit is lost. The owner
+  decided (2026-12-17) that EO admits it, and only it, and that no crash stops recovery; G4 counts the quarantines and
+  fails on any stop and on any other quarantine. Platform facts observed on
   Windows are recorded there (a file deleted while open reports no links, and its name stays listed until it is
   closed). No runtime dependency, and no verdict changes.
 - **W-ext and W-peer closed by tombstones (item 1 of 0.2, OP-6; owner decision O5, 2026-12-17).** docs/design/durable-op6.md

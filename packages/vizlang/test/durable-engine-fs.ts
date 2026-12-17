@@ -20,7 +20,7 @@ const err = (code: string, what: string) => Object.assign(new Error(`${code}: ${
 interface Inode { data: Buffer; dur: Buffer; nlink: number }
 type DirOp = { t: "set"; name: string; ino: number } | { t: "del"; name: string } | { t: "mv"; from: string; to: string; ino: number };
 
-export interface OpEvent { op: string; arg: string; bytes?: Uint8Array }
+export interface OpEvent { op: string; arg: string; bytes?: Uint8Array; /** an append: the file's length after it */ end?: number }
 
 export class Emu implements EngineFS {
   private inodes = new Map<number, Inode>();
@@ -79,7 +79,8 @@ export class Emu implements EngineFS {
     return this.run({ op: "open", arg: name }, () => { const i = this.ino(name), fd = this.nextFd++; this.fds.set(fd, i); return fd; });
   }
   append(fd: number, data: Uint8Array): void {
-    this.run({ op: "append", arg: String(fd), bytes: data }, () => { const n = this.node(fd); n.data = Buffer.concat([n.data, Buffer.from(data)]); });
+    const e: OpEvent = { op: "append", arg: String(fd), bytes: data };
+    this.run(e, () => { const n = this.node(fd); n.data = Buffer.concat([n.data, Buffer.from(data)]); e.end = n.data.length; });
   }
   fdatasync(fd: number): void { this.run({ op: "fdatasync", arg: String(fd) }, () => { const n = this.node(fd); n.dur = Buffer.from(n.data); }); }
   fstat(fd: number): { size: number; nlink: number } { return this.run({ op: "fstat", arg: String(fd) }, () => { const n = this.node(fd); return { size: n.data.length, nlink: n.nlink }; }); }

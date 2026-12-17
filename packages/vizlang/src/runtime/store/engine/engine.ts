@@ -16,8 +16,8 @@
 import crypto from "node:crypto";
 import { canonical, type Json } from "../canonical.js";
 import { MemoryStore } from "../memory.js";
-import { keyOf, outboxOf, type CommitResult, type FenceResult, type RecordKey, type Snapshot, type StateRecord, type Store, type StoredRecord, type Txn } from "../types.js";
-import { FT, classify, encodeFrame, scan, validAfter, type Frame } from "./frame.js";
+import { checkInstance, keyOf, outboxOf, type CommitResult, type FenceResult, type RecordKey, type Snapshot, type StateRecord, type Store, type StoredRecord, type Txn } from "../types.js";
+import { FT, classify, encodeFrame, placed, scan, validAfter, type Frame } from "./frame.js";
 import { codeOf, type EngineFS } from "./fs.js";
 
 const pad = (n: number): string => String(n).padStart(6, "0");
@@ -145,7 +145,7 @@ export class Engine implements Store {
     for (const s of toSeal.reverse()) {
       if (s.bad === s.buf.length) continue;
       if (validAfter(s.buf, s.bad)) throw damage(`${segName(s.n)} at ${s.bad}: a frame fails and a valid frame follows it`);
-      const tail = s.buf.subarray(s.bad), t = classify(tail);
+      const tail = s.buf.subarray(s.bad), t = classify(tail, s.bad);
       if (t.kind === "unreadable") throw new EngineError("unreadable", `${segName(s.n)} at ${s.bad}: the last frame's header is unreadable and its bytes are not all zero`);
       if (t.kind === "torn") notices.push(`${segName(s.n)} at ${s.bad}: a torn append (${t.why}), ${tail.length} bytes beyond the seal`);
       else if (t.type !== FT.COMMIT) notices.push(`${segName(s.n)} at ${s.bad}: a whole frame of type ${t.type} fails its hash; it names no instance`);
@@ -158,14 +158,15 @@ export class Engine implements Store {
       try { sfd = this.fs.openAppend(segName(s.n)); }
       catch (e) { if (codeOf(e) === "ENOENT" || codeOf(e) === "EPERM") return beaten(0); throw e; } // compacted by a higher run
       try { this.fs.fdatasync(sfd); } finally { this.fs.close(sfd); }
-      const fr = encodeFrame(FT.SEAL, "", { seg: s.n, len: valid.get(s.n)! });
+      const fr = placed(size, encodeFrame(FT.SEAL, "", { seg: s.n, len: valid.get(s.n)! }));
       this.fs.append(fd, fr); size += fr.length;
+      this.fs.fdatasync(fd); // each seal durable before the next is appended: a crash leaves at most the last one torn
     }
-    this.fs.fdatasync(fd);
     this.syncNewSegment();
     // the index: the snapshot, then the valid part of each segment
     const idx = new MemoryStore(), gens = new Set<number>(log.base?.gens ?? []);
     let G = Math.max(0, ...gens);
+    if (log.base && log.base.store !== store) throw damage(`${baseName(log.M)} belongs to the store ${log.base.store}, not ${store}`);
     if (log.base) for (const b of log.base.insts) { if (b.state) idx.write(b.x, b.state); for (const r of b.records) idx.insert(b.x, r); }
     for (const s of log.segs) {
       const L = valid.get(s.n)!;
@@ -194,7 +195,7 @@ export class Engine implements Store {
     // the side files: each, classified again, quarantines its instance
     const quarantined: Report["quarantined"] = [];
     for (const name of this.fs.list().filter((n) => TAIL_RE.test(n)).sort()) {
-      const t = classify(this.fs.read(name));
+      const t = classify(this.fs.read(name), Number(TAIL_RE.exec(name)![2]));
       if (t.kind === "acked?" && t.type === FT.COMMIT) quarantined.push({ x: t.x, file: name });
       else if (t.kind === "unreadable") throw new EngineError("unreadable", `${name}: its header is unreadable`);
       else notices.push(`${name}: names no instance`);
@@ -213,18 +214,18 @@ export class Engine implements Store {
 
   /** the fence's creation (durable-op6.md 4.2): list the segments; if the highest has a generation not below `h`,
    *  `fenced` (null); otherwise create the next one with its SEG frame by an exclusive link, again from the listing if
-   *  another run created it first (Lemma E1) */
+   *  another run created it first (Lemma E1). The store's id is read again at every attempt: a store another run
+   *  created meanwhile has its own, which this run's id must not replace. */
   private createNext(h: number): { n: number; store: string; bytes: Buffer; fd: number } | null {
-    let store = this.storeId;
     for (let attempt = 0; ; attempt++) {
       if (attempt > 64) throw new Error("fence: the segments kept changing");
       const names = this.fs.list();
       const M = top(names, BASE_RE), n = Math.max(top(names, SEG_RE), M);
-      let G = 0;
-      if (n > M) { const s = this.segHead(n); if (!s) continue; G = s.g; store ||= s.store; }
-      else if (M > 0) { const b = this.readBase(M); if (!b) continue; G = Math.max(0, ...b.gens); store ||= b.store; }
+      let G = 0, store = "";
+      if (n > M) { const s = this.segHead(n); if (!s) continue; G = s.g; store = s.store; }
+      else if (M > 0) { const b = this.readBase(M); if (!b) continue; G = Math.max(0, ...b.gens); store = b.store; }
       if (G >= h) { this.F = Math.max(this.F, G); return null; }
-      store ||= this.o.store ?? crypto.randomBytes(16).toString("hex");
+      if (!store) store = this.storeId || (this.o.store ?? crypto.randomBytes(16).toString("hex")); // a new store
       const body: SegBody = { g: h, nonce: this.o.nonce, store };
       const fd = this.newSegment(n + 1, body, h);
       if (fd >= 0) return { n: n + 1, store, bytes: encodeFrame(FT.SEG, "", body as unknown as Json), fd };
@@ -233,7 +234,9 @@ export class Engine implements Store {
 
   /** a new segment created whole by an exclusive link (durable-op6.md 4.1), open to append: its file is opened before
    *  the link, so the descriptor does not depend on the name, which a higher run's compaction may remove at once. -1 if
-   *  the name exists, or if this run's temporary file was removed (only a run of a higher generation removes it). */
+   *  the name exists, if this run's temporary file was removed (only a run of a higher generation removes it), or if a
+   *  base numbered at or above it exists once it is linked: its name was free only because a compaction had deleted
+   *  the segment of that number, which the log no longer reads (the new segment is left to recovery's clean-up). */
   private newSegment(k: number, body: SegBody, g: number): number {
     const tmp = this.tmp(segName(k), g);
     this.fs.create(tmp, encodeFrame(FT.SEG, "", body as unknown as Json));
@@ -247,6 +250,7 @@ export class Engine implements Store {
       throw e;
     }
     this.unlinkQuiet(tmp);
+    if (top(this.fs.list(), BASE_RE) >= k) { this.fs.close(fd); return -1; } // below a base: never a segment of the log
     return fd;
   }
 
@@ -327,14 +331,16 @@ export class Engine implements Store {
     this.usable();
     if (g < this.F) return "fenced"; // R1: a generation below the store's
     if (this.idx.version(x) !== expect || g !== this.F) return "conflict"; // step 1: the version check (SA2), with the generation
-    // step 2: the frame, checked whole before a byte is written: every key new, every record canonical JSON
+    // step 2: the frame, checked whole before a byte is written: an instance id the header carries exactly, every key
+    // new, every record canonical JSON
+    checkInstance(x);
     const keys = new Set<RecordKey>();
     for (const r of [T.commit, ...T.outbox]) {
       const k = keyOf(r);
       if (this.idx.has(x, k) || keys.has(k)) throw new Error(`insert of an existing key ${k} of ${x}`);
       keys.add(k);
     }
-    const frame = encodeFrame(FT.COMMIT, x, { x, expect, g, nonce: this.o.nonce, T } as unknown as Json);
+    const frame = placed(this.size, encodeFrame(FT.COMMIT, x, { x, expect, g, nonce: this.o.nonce, T } as unknown as Json));
     const ok = this.guard(() => {
       this.fs.append(this.fd, frame); // step 3
       this.size += frame.length;
@@ -353,6 +359,12 @@ export class Engine implements Store {
     const st = this.fs.fstat(this.fd);
     if (st.nlink === 0 || st.size !== this.size) return this.fenced();
     return true;
+  }
+
+  /** the open segment still has a name and the size this run wrote (the second half of the writer's check) */
+  private stillNamed(): boolean {
+    const st = this.fs.fstat(this.fd);
+    return st.nlink > 0 && st.size === this.size;
   }
 
   /** the store's generation is above this run's: the highest segment's, if it can be read */
@@ -382,15 +394,19 @@ export class Engine implements Store {
   // compaction (6.6, durable-op6.md 4.5)
 
   /** roll to the next segment, write the snapshot of the log up to the end of the old one, link it as BASE, delete the
-   *  segments it covers in increasing order. `fenced` if the next segment exists (a fence came first). */
+   *  segments it covers in increasing order. `fenced` if a fence came first: the writer's check fails before the roll,
+   *  the next segment exists, or the old segment lost its name by the time the new one is linked (a higher run that
+   *  freed the name of the next segment by a compaction deleted the old one before it: Lemma E2, in increasing order). */
   compact(): "ok" | "fenced" {
     this.usable();
     if (this.F > this.g) return "fenced";
     return this.guard(() => {
+      if (!this.writerCheck()) return "fenced"; // the roll's check, before it
       const n = this.n;
       const head = { g: this.g, nonce: this.o.nonce, store: this.storeId, seal: this.size };
       const fd = this.newSegment(n + 1, head, this.g);
       if (fd < 0) return this.fenced(), "fenced";
+      if (!this.stillNamed()) { this.fs.close(fd); return this.fenced(), "fenced"; } // the roll's check, after the link
       this.syncNewSegment();
       this.fs.close(this.fd);
       this.fd = fd; this.n = n + 1; this.size = encodeFrame(FT.SEG, "", head).length;
@@ -443,7 +459,7 @@ export class Engine implements Store {
   close(): void {
     if (this.closed || this.g === 0) { this.closed = true; return; }
     this.closed = true;
-    if (!this.broken && this.F === this.g) { this.fs.append(this.fd, encodeFrame(FT.CLOSE, "", { g: this.g, nonce: this.o.nonce })); this.fs.fdatasync(this.fd); }
+    if (!this.broken && this.F === this.g) { this.fs.append(this.fd, placed(this.size, encodeFrame(FT.CLOSE, "", { g: this.g, nonce: this.o.nonce }))); this.fs.fdatasync(this.fd); }
     this.fs.close(this.fd);
   }
 }

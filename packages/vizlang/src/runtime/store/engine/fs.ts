@@ -23,7 +23,7 @@ export interface EngineFS {
   /** `rename`. The engine never renames: it is here so that the gates can run the first draft's takeover of the lock
    *  by rename (section 7), a mutation of G6. */
   rename(from: string, to: string): void;
-  /** opens an existing file to append to it (`O_APPEND`) */
+  /** opens an existing file to append to it (`O_WRONLY | O_APPEND`, never `O_CREAT`); `ENOENT` if it has no such name */
   openAppend(name: string): number;
   /** appends every byte (`writeSync` until done) */
   append(fd: number, data: Uint8Array): void;
@@ -56,7 +56,8 @@ export class RealFS implements EngineFS {
   link(from: string, to: string): void { fs.linkSync(this.p(from), this.p(to)); }
   unlink(name: string): void { fs.unlinkSync(this.p(name)); }
   rename(from: string, to: string): void { fs.renameSync(this.p(from), this.p(to)); }
-  openAppend(name: string): number { return fs.openSync(this.p(name), "a"); }
+  // not the flag "a", which adds O_CREAT: a name a higher run deleted must answer ENOENT, never come back empty
+  openAppend(name: string): number { return fs.openSync(this.p(name), fs.constants.O_WRONLY | fs.constants.O_APPEND); }
   append(fd: number, data: Uint8Array): void { writeAll(fd, data); }
   fdatasync(fd: number): void { fs.fdatasyncSync(fd); }
   fstat(fd: number): { size: number; nlink: number } { const s = fs.fstatSync(fd); return { size: s.size, nlink: s.nlink }; }
