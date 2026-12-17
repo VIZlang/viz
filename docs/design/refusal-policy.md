@@ -327,7 +327,10 @@ loss; from RP-M3 it is a `deferred` 503 and is retried as above.
 
 - **Model:** rule 4 (or the refused branch for `capacity`) plus an event, `p~Parked(fields)` (with a key on a keyed
   port), like `p~DeadLetter`: properties see it, handlers do not. `property no_parked: never cli~Parked` or
-  `at_most 3 cli~Parked` bound it. The protocol states do not move (as rule 4). For an instant the model does not
+  `at_most 3 cli~Parked` bound it. The protocol states do not move (as rule 4). On a `dedup` port the transition also
+  adds the message's record with no replies (`{p, k, id, r: []}` to `dd`, as `handle` adds a handled message's), so
+  the model records a parked id as the runtime does and a later copy is replayed, not delivered (Dedup and copies
+  below); rule 4 without `park` adds none (row R1). For an instant the model does not
   know on which side of its window the value falls (R2, RP-F2), so its one out-of-window branch (`late: true`) offers
   the outcome of each policy that can apply: the policy of `late` always, and the policy of `early` unless the
   message's dates make it `late` (a date below its window, or the common window of its dates empty or past, 4.2).
@@ -345,13 +348,22 @@ loss; from RP-M3 it is a `deferred` 503 and is retried as above.
   a type error (`type.refusal_park_timeline`, 5.2); `reject` and `wait` stay, since they emit no event.
 - **Runtime:** outcome `parked`; the host gets the message through `onParked(entity, port, message, cause)`; HTTP
   answers 202 (`{"outcome": "parked", "cause"}`), which a sender settles and a push broker takes as acknowledged.
-- **Dedup and copies:** a parked message is recorded like a handled one, with no replies, so what a copy gets depends
-  on what the port records (rows R1 to R3). On a `dedup` port a copy is answered `parked` again (outcome `replayed`,
-  nothing sent) and never handled later. On a `requires` port the id stays in `seen`, as for `reject`, and a copy is
-  `discarded` (200, RP-F4). On a `provides` port without `dedup` no id is kept: a copy is checked again, as in the
-  model, and is parked again (a second `p~Parked`, which `never` and `at_most` count) or, if its refusal has lifted
-  (an `early` value now inside its window, a free conversation), handled. Over HTTP a retry with the same
-  `Idempotency-Key` gets the kept 202, as for any step the runtime took.
+- **Dedup and copies:** a parked message is recorded like a handled one, with no replies, in the model (Model above)
+  and in the runtime, so what a copy gets depends on what the port records (rows R1 to R3). On a `dedup` port a copy
+  is answered `parked` again (outcome `replayed`, nothing sent, no event) and is not handled: on both sides `deliver`
+  finds the record before any check, as for a handled message. This holds while the record is kept, which is the
+  retention of a handled message's record: the model keeps it while a copy of its message can still arrive (`tidy`:
+  its id is in its conversation's `ci`, `last` or `rd`), and the runtime keeps every record the model keeps and, of the
+  others, the last `DEDUP_KEEP` (64) per port (durable-l0.md, lemma D). A copy that comes after its record is gone is
+  a new message on both sides (durable-l0.md 6.5: an `env_send`, then `deliver`): it is checked again and may be
+  handled. That no copy comes so late is the retention assumption durable-proof.md names for handled messages (OP-4;
+  in durable mode a copy whose id is still in `seen` is reported as a breach instead, its decision Q10, and the
+  horizon is counted in commits, roadmap-1.0.md F11); `park` adds no retention of its own. On a `requires` port the
+  id stays in `seen`, as for `reject`, and a copy is `discarded` (200, RP-F4). On a `provides` port without `dedup`
+  no id is kept: a copy is checked again, as in the model, and is parked again (a second `p~Parked`, which `never`
+  and `at_most` count) or, if its refusal has lifted (an `early` value now inside its window, a free conversation),
+  handled. Over HTTP a retry with the same `Idempotency-Key` gets the kept 202 while that response is kept, as for
+  any step the runtime took.
 - **Redelivery:** on a broker port, `park` is the policy that ends RP-F7's loop: the broker is answered 2xx (HTTP
   push) and the model's conversation ends with `~Parked`. With a broker whose acknowledgement is the protocol's `Ack`,
   `park` needs the native broker's `Reject` (dead-letter at once, roadmap 0.4); until then it is allowed only on an
@@ -459,17 +471,22 @@ warning, it may become an error (Q3).
   that the sender honors a deferral; without it the message is lost, which the model has only with a `loss` budget.
   The take also needs the message inside its window. For an early timeline that happens only when its counter moves
   forward, which nothing promises (4.2, `warning.refusal_wait_unbounded`).
-- **Lemma K (park).** A parked delivery is rule 4 (or the refused branch) with the event `p~Parked`; the runtime
-  commits the same state and event. It is the case of section 6.5 of durable-l0.md for rule 4, with one event. For
+- **Lemma K (park).** A parked delivery is rule 4 (or the refused branch) with the event `p~Parked` and, on a `dedup`
+  port, the message's record with no replies; the runtime commits the same state, record and event. It is the case
+  of section 6.5 of durable-l0.md for rule 4, with one event and the record of a handled message. Lemma D of
+  durable-l0.md holds with "whose handler ran" read as "handled or parked": the record is kept by the same rule on
+  both sides, so a later copy finds it on both, is replayed (no action of `ρ`, 6.5), and is never handled while it is
+  kept; a copy that comes after the record is gone is a new message on both sides (4.3, Dedup and copies). For
   an instant, whose side the model does not know, the `late: true` branch offers the outcome of each policy that can
   apply (4.3: `late`'s always, `early`'s unless the dates make the message `late`), so a parked or rejected instant
   of the runtime is one of the model's successors whichever side `Semantics.outOfWindow` finds; when the two
   policies differ, the model has both, and every verdict covers either.
 - **The model's changes are local:** the enabling condition of `deliver` for a date above its window and for an
   opening beyond `max` under `wait` (a held head with an instant keeps its `late: true` branch), the event under
-  `park`, and, for an instant, the outcomes of the `late: true` branch, one per policy that can apply (4.3). The
-  reference explorer is the step function, so the differential tests (`test/differential/run-keyed.ts`,
-  `run-timed.ts`) check the checker against it with the policies drawn at random.
+  `park` and, on a `dedup` port, its record with no replies (kept and dropped by `tidy`'s rule, unchanged), and, for
+  an instant, the outcomes of the `late: true` branch, one per policy that can apply (4.3). The reference explorer
+  is the step function, so the differential tests (`test/differential/run-keyed.ts`, `run-timed.ts`) check the
+  checker against it with the policies drawn at random.
 - **The bounded check G7** (`test/durable-l0.ts`) plays the runs of programs with each policy on the model and the
   runtime side by side; a deferral is checked to leave `α` as it was.
 - **0.3's symbolic backend** encodes the new enabling condition and the event like every other rule (its obligation
@@ -532,6 +549,14 @@ instant (`late: true`) does not know the side, so it offers the outcome of each 
 `early park` and `late reject` the model so has both the `p~Parked` successor and the rejected one, and the runtime's
 outcome, decided by the shared `Semantics.outOfWindow` on the concrete instant, is always one of them (4.3, lemma K).
 No type rule restricts the combination: the superset is sound, and each successor is a run for some instant.
+(11) On a `dedup` port the model's park transition adds the message's record with no replies, as the runtime does, so
+a later copy with that id is replayed (`parked`, nothing sent, no event) and never reaches the handler, in the model
+as in the runtime; lemma K covers the record, and rule 4 without `park` still adds none (4.3, section 6). (12) That
+promise is bounded by the retention of a handled message's record: the model keeps it while a copy can still arrive,
+the runtime keeps those and the last `DEDUP_KEEP` (64) others per port (durable-l0.md, lemma D); a copy that comes
+after its record is gone is a new message on both sides and may be handled. That no copy comes so late is the
+assumption already named for handled messages (durable-proof.md OP-4, horizon in commits per roadmap-1.0.md F11);
+`park` adds no retention mechanism (4.3).
 
 ## 8. Milestones and gates
 
