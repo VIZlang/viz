@@ -104,7 +104,7 @@ The rows item 1 adds to the assumption ledger (the design's "The closed loop"):
 | copies a receiver acts on are the model's `dup` | proven, given Q1 and EA5 | Theorem 1' (section 4.7); OP-1 otherwise |
 | SA1, a commit lands whole or not at all | monitored | PO2: the check (section 3.4) |
 | SA2, the version check is honored | monitored | PO2 |
-| SA2g, a commit of a fenced generation never applies (SA2's generation part, durable-op6.md 3.2) | by construction in VIZ's engine (the seal, durable-op6.md 4); monitored by K0 of the fencing run until its first commit; assumed for P4 | P5 and Theorem 2 (a), (b) do not need it; P4F does, and so Theorem 2 (c) under fencing |
+| SA2g, no commit of generation `g` applies once the store is fenced above `g` (SA2's generation part, durable-op6.md 3.2) | by construction in VIZ's engine (the seal, durable-op6.md 4); monitored by K0 of the fencing run until its first commit; assumed for P4 | P5 and Theorem 2 (a), (b) do not need it; P4F does, and so Theorem 2 (c) under fencing |
 | one generation per run, unique | proven | durable-op6.md Lemma G0 (exclusive link, section 7) |
 | the receivers refuse a stale generation | proven for VIZ receivers (R3); EF named for peers outside VIZ | durable-op6.md 2.3, 2.6 |
 | W-ext, an HTTP response to a client outside VIZ sent by a fenced run after its last check | named: not covered by P4 | the fenced run's notice reports it, unless it crashes first (durable-op6.md 6) |
@@ -173,7 +173,7 @@ versions. Every record carries its version and commit id in its key, as the desi
 |---|---|
 | `read(x)` | returns the state record of `x` (or none) and every commit record and outbox entry of `x` the store holds, as one snapshot |
 | `fence(h)` | durable-op6.md 3.1: at once, if `h` is above the store's generation `F`, `F := h` (`ok`), otherwise `fenced`; `read(x)` returns `F` in its snapshot |
-| `commit(x, expect, T)` | with fencing, `commit(x, expect, g, T)`: also `fenced`, changing nothing, when `g < F`, and applied only if `g = F` (durable-op6.md 3.1). `T` = a state record `S'`, a commit record `C'`, outbox entries `O'1..O'n`, and a set `K` of keys of records of `x` to delete. If the version of `x` is `expect` (0: `x` has no state record), then at once: the register takes `S'`, `C'` and the `O'j` are inserted, the keys of `K` are deleted, and the result is `ok`. Otherwise nothing changes and the result is `conflict` |
+| `commit(x, expect, T)` | with fencing, `commit(x, expect, g, T)`: applied only if `g = F` at its linearization point; `fenced` when `g < F` there (nothing changes), or when it applied and a fence came before its answer. So `fenced` leaves the outcome unknown to the run: applied if and only if linearized before the fence; the run stops as at a crash at χ2 (3.8; durable-op6.md 3.1). `T` = a state record `S'`, a commit record `C'`, outbox entries `O'1..O'n`, and a set `K` of keys of records of `x` to delete. If the version of `x` is `expect` (0: `x` has no state record), then at once: the register takes `S'`, `C'` and the `O'j` are inserted, the keys of `K` are deleted, and the result is `ok`. Otherwise nothing changes and the result is `conflict` |
 | `list()` | the ids of every instance of which the store holds any record: a state record, a commit record or an outbox entry |
 | `outbox(x)` | a projection of `read(x)`: the outbox entries and their status in `S(x).man.live` |
 | `due(x)` | a projection of `read(x)`: the timers and contract timeouts armed in the payload, with their deadlines and generations (section 3.7) |
@@ -215,9 +215,10 @@ Within one process, the 0.1 runtime already serializes the entries on one entity
 entity while another is going on is refused with `runtime.reentrant_delivery`). The durable runtime keeps that window
 and widens it: a step's read, check, computation, commit, post-commit check and acknowledgement all happen inside it.
 Across processes, runs are fenced by generation (section 7, docs/design/durable-op6.md): each run takes a unique
-generation and fences the store with it before it reads; a commit of an older generation is refused (`fenced`), a check
-of an older run is fenced (K6) and that run stops, and the receivers VIZ controls refuse its late effects. A second
-executor is then a delay, not a breach (durable-op6.md, Lemma D).
+generation and fences the store with it before it reads; a commit of an older generation after the fence never
+applies, and is answered `fenced` (so may be one that applied just before the fence: its run takes the answer as a
+crash at χ2); a check of an older run is fenced (K6) and that run stops, and the receivers VIZ controls refuse its late
+effects. A second executor is then a delay, not a breach (durable-op6.md, Lemma D).
 
 ### 3.2 The payload
 
@@ -692,9 +693,10 @@ L0-F5 and L0-F7 (10.1, OP-0), so Theorem 1 carries C4f, and the open points C4r 
 satisfies SA1 to SA4, every `ok` commit expected the version it read (SA2), so L7 still holds: the chain is one, and a
 step whose commit fails changed nothing of the store, so it is case 1 (its computation is lost, like a crash at χ1).
 Two publishers on one queue may hand one unit twice and out of place; under EA4 that copy is invisible (L4), so
-Theorem 1 still holds. With fencing (durable-op6.md section 5.7), more holds: the older run's commits are refused
-(`fenced`, a case 1), its hand-offs are refused by a VIZ receiver that took a higher generation or come before it (a
-first arrival or a copy in place), and no breach ends the prefix because of a second executor (Lemma D); so Theorem 1'
+Theorem 1 still holds. With fencing (durable-op6.md section 5.7), more holds: the older run's commits after the fence
+are refused (`fenced`, a case 1; one answered `fenced` that applied before the fence is a crash at χ2, case 2), its
+hand-offs are refused by a VIZ receiver that took a higher generation or come before it (a first arrival or a copy in
+place), and no breach ends the prefix because of a second executor (Lemma D); so Theorem 1'
 holds too, for receivers that can be fenced and satisfy EA5, and a breach names every effect (P4F) outside the window
 W-ext (and W-peer).
 
@@ -995,8 +997,9 @@ all.
 3. appended to the active segment, opened with `O_APPEND`, by `fs.writeSync` until every byte is written;
 4. `fs.fdatasyncSync` on the segment (decision Q5: durability class D2, one `fsync` per commit);
 5. `fs.fstatSync`: the segment's size must be the size this process wrote; with fencing, the next segment's name must
-   not exist and the segment's link count must not be 0, in that order (durable-op6.md 4.3, Lemma E2), otherwise the
-   result is `fenced`;
+   not exist and the segment's link count must not be 0, in that order (durable-op6.md 4.3, Lemma E2 (a)), otherwise
+   the result is `fenced`: the frame is then applied if and only if the fencing run's seal covers it (Lemma E2 (b)), so
+   the outcome is unknown to the executor, which stops as at a crash at χ2 (3.8) and sends nothing of the step;
 6. the in-memory index updated; the result `ok`.
 
 **A new segment** (the first one of a store, `log-(M+1)` after compaction, one that recovery creates) is created
@@ -1177,8 +1180,8 @@ longer has to prove that an owner is dead.
    dropped: it was check-then-act, and `LOCK-(g+1)` can be deleted by the owner of `g+2`. Its place is taken by the
    writer's check of durable-op6.md 4.3, which follows the append it validates.
 2. **Fencing, at every commit and every check:** the commit answers `fenced` when the writer's segment has a
-   successor (6.4, step 5), K6 does the same at every check, and recovery takes no frame beyond a seal (6.5;
-   durable-op6.md 4.2 to 4.4).
+   successor (6.4, step 5; the commit applied if the seal covers it, and the run stops as at a crash at χ2), K6 does
+   the same at every check, and recovery takes no frame beyond a seal (6.5; durable-op6.md 4.2 to 4.4).
 3. **Fencing at the receivers:** every hand-off and answer carries `Viz-Store` and `Viz-Generation`; VIZ receivers
    refuse a lower generation of a store than they have taken; a newer run holds what an older one may still act on
    (D2) until its receiver is fenced (durable-op6.md R3, R4).

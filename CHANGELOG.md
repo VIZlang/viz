@@ -29,7 +29,7 @@ breaking changes.
   OP-0 leaves open. The owner accepted the four points of detail O1 to O4 as recommended (2026-12-16, durable-op6.md
   section 10). A new test,
   `packages/vizlang/test/durable-op6.ts` (`npm run test:durable-op6 --workspace vizlang`, not part of `npm test`, about
-  four and a half minutes; `--full` about nine), explores two executors at once with every pause: with the five rules,
+  five minutes; `--full` about eleven), explores two executors at once with every pause: with the five rules,
   no miss, no rollback, no orphan and no breach without a fault; each rule removed brings back a miss or a breach; a
   client outside VIZ gives misses inside W-ext only; a faulty store that applies a commit of a fenced generation gives a
   miss. Nothing of the runtime is built and no verdict changes.

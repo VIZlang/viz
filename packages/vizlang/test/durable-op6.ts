@@ -2,7 +2,9 @@
 // model of test/durable-p5.ts (the store, the commits, the check K0 to K5 of docs/design/durable-proof.md, the
 // deletion rule with D1, a faulty store, crashes) with what durable-op6.md adds:
 //   - a generation per run, taken when the run starts, and the store's fence F: `fence(g)` raises F to g (R1);
-//   - a commit applies only if its version is `expect` and its generation is F, in one atomic step (R1);
+//   - a commit applies only if its version is `expect` and its generation is F, in one atomic step (R1); its answer
+//     may come later, after a fence of another run: then it is `fenced` although the commit applied (it was
+//     linearized before the fence), and the executor stops as at a crash at the commit point (durable-op6.md 3.1);
 //   - K6: a check whose executor's generation is below F is fenced: the executor stops, no breach (R2);
 //   - the receivers VIZ controls: the peer that takes hand-offs and the client that takes acknowledgements keep the
 //     highest generation they took from the instance's store and refuse a lower one (R3); the client's requests carry
@@ -39,7 +41,7 @@ interface Attempt {
   input: boolean; settles: Key | null; live: Live; idx: number[]; held: Held; K: Key[]; ins: Key[]; sig: string;
 }
 type Phase = "fence" | "restart" | "idle" | "commit" | "post" | "ack" | "send" | "posteff" | "stopped";
-type Res = "ok" | "conflict" | "fenced";
+type Res = "ok" | "conflict" | "fenced" | "late"; // late: applied, its answer still to come (ok, or fenced)
 interface Send { kind: "hand" | "retry"; key: Key }
 interface Exec {
   phase: Phase; gen: number; exp: number; acked: Key[]; handed: Key | null; marked: boolean; cur: number; res: Res;
@@ -274,6 +276,10 @@ const successors = (cfg: Cfg, s0: State): Out[] => {
           } else e.res = "conflict";
           e.phase = "post";
           outs.push({ s, label: () => `${E} commits ${what}: the store is honest and answers ${e.res}` });
+          if (e.res === "ok") { // the same commit, its answer delayed past any actions of the others (a fence among them)
+            const s2 = clone(s); s2.ex[i].res = "late";
+            outs.push({ s: s2, label: () => `${E} commits ${what}: the store is honest and applies it; the answer is not yet back` });
+          }
         }
         if (s0.faults < cfg.N)
           for (const ok of [true, false]) {
@@ -287,7 +293,14 @@ const successors = (cfg: Cfg, s0: State): Out[] => {
         break;
       }
       case "post":
+        if (e0.res === "late" && on(cfg, "R1") && e0.gen < s0.F) { // the append preceded the fence; the answer follows it
+          const s = clone(s0);
+          s.ex[i] = { ...s.ex[i], phase: "stopped", intent: null, send: null, handed: null, res: "fenced" };
+          outs.push({ s, label: () => `${E}'s commit ${e0.cur} applied before the fence (F ${s.F}); the store answers fenced; the executor stops` });
+          break;
+        }
         readCheck("checks after its commit", (s, e) => {
+          if (e.res === "late") e.res = "ok"; // no fence came between: the answer is ok
           if (e.res === "fenced") {
             s.ex[i] = { ...e, phase: "stopped", handed: null };
             return { s, label: () => `${E} checks after its commit: the store answered fenced; the executor stops` };

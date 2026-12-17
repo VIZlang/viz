@@ -138,7 +138,9 @@ stale effect of every instance of that store), and the map stays as small as the
 **R1 (fenced commit, D-FEN-1).** The store has a generation `F` and an operation `fence(h)`: if `h > F`, `F` becomes
 `h`; otherwise the result is `fenced`. A commit carries its generation: `commit(x, expect, g, T)` applies `T` only if
 the version of `x` is `expect` **and** `g = F`, at once; it answers `ok`, `conflict` (the version differs) or `fenced`
-(the generation is below `F`). Recovery takes no frame of a generation below the fence that precedes it in the log
+(the generation is below `F` by the time of the answer). `fenced` says that the run is fenced, not that the commit
+changed nothing: the commit applied if and only if it came before the fence (3.1), and the executor, which cannot tell,
+stops as at a crash at the commit. Recovery takes no frame of a generation below the fence that precedes it in the log
 (section 4).
 
 **R2 (K6, the check reads the fence).** `read(x)` returns `F` in the same snapshot as the records. The check gains:
@@ -196,9 +198,10 @@ RESTART (fenced)
 ### 2.4 The algorithm, changed
 
 - **STEP** (3.3): lines 2, 8 and 11 check K6 as well; line 6 adds the holds of R4 to `live(S')` on a commit computed
-  from a lower generation's state record, and lifts the holds that the step's input lifts (its sender's echo); line 7
-  is `commit(x, v, g(E), T)`, and a result `fenced` stops the executor (as a fenced check); line 10's answer carries
-  `Viz-Store` and `Viz-Generation`.
+  from a lower generation's state record, and lifts the holds that the step's input lifts (its sender's echo); line 7 is
+  `commit(x, v, g(E), T)`, and a result `fenced` stops the executor as a crash at χ2 (the commit may have applied, 3.1):
+  line 8's check, if run, is fenced too (K6), and nothing of the step is sent; line 10's answer carries `Viz-Store` and
+  `Viz-Generation`.
 - **PUBLISH** (3.5): line 4 carries `Viz-Store` and `Viz-Generation`; line 6: a held unit is never settled `lost`,
   and an answer that refuses the generation stops the executor (the receiver holds a higher one of this store, so
   this run is fenced); line 7's settlement commit lifts the unit's hold.
@@ -207,14 +210,14 @@ RESTART (fenced)
 
 ### 2.5 Why R4, and not only R1 to R3
 
-R1 stops a fenced run from committing, and R2 from passing a check. Neither stops an effect that a run decided before
-the fence: a run passes its check, is paused for any length of time, and sends. R3 refuses that effect only at a
-receiver that has already taken a higher generation of the store. A receiver that has not yet heard from the new run
-takes it. So the new run must not release a record while a receiver that could still take a late effect on it has not
-been fenced: it holds the record until the receiver shows it is fenced, which is what R4's two lifts observe. For a
-hand-off this costs nothing in the usual case: the new run hands the unit again anyway (a head unit "may have been
-handed", 3.6), and the receiver's answer both fences it and settles the unit. For an input, it costs one round trip
-of the sender: its next request, carrying its echo.
+R1 stops a fenced run's commits from applying after the fence, and R2 its checks from passing. Neither stops an effect
+that a run decided before the fence: a run passes its check, is paused for any length of time, and sends. R3 refuses
+that effect only at a receiver that has already taken a higher generation of the store. A receiver that has not yet
+heard from the new run takes it. So the new run must not release a record while a receiver that could still take a late
+effect on it has not been fenced: it holds the record until the receiver shows it is fenced, which is what R4's two
+lifts observe. For a hand-off this costs nothing in the usual case: the new run hands the unit again anyway (a head unit
+"may have been handed", 3.6), and the receiver's answer both fences it and settles the unit. For an input, it costs one
+round trip of the sender: its next request, carrying its echo.
 
 The bounded check finds the miss of section 1 without R4, and a miss without R3 (the new run hands a unit, settles and
 deletes it, and the paused run's hand-off of the same unit is then taken).
@@ -239,8 +242,16 @@ deletes it, and the paused run's hand-off of the same unit is then taken).
 |---|---|
 | `fence(h)` | at once: if `h > F`, `F := h` and the result is `ok`; otherwise `fenced` |
 | `read(x)` | as 2.3, and `F`, in one snapshot |
-| `commit(x, expect, g, T)` | at once: if the version of `x` is `expect` and `g = F`, apply `T` as 2.3 and answer `ok`; if `g < F`, change nothing and answer `fenced`; otherwise change nothing and answer `conflict` |
+| `commit(x, expect, g, T)` | at once, at one instant (its linearization point): if `g < F`, change nothing and answer `fenced`; if the version of `x` is `expect` and `g = F`, apply `T` as 2.3 and answer `ok`, or `fenced` if a fence was linearized between that instant and the answer; otherwise change nothing and answer `conflict` |
 | `list()`, `outbox(x)`, `due(x)` | unchanged |
+
+**The answer `fenced`.** It says that the run is fenced, and leaves the commit's outcome unknown to it: the commit
+applied if and only if it was linearized before the fence (then it applied with `g = F`), and it never applies after.
+The executor treats `fenced` as a crash at χ2 (durable-proof.md 3.8): it stops (a check would be fenced too, K6) and
+sends no effect of the step. By SA1 the store holds the step whole (χ3) or not at all (χ1); the run that fenced reads it
+either way, since its read follows its fence (R5), and takes the step's commit as any committed step or does the step
+again. No proof below assumes more of `fenced` than this: the run stops, and no commit of its generation applies after
+the fence (SA2g).
 
 The generation is compared inside the existing atomic commit, with the version: no second operation and no second
 round trip. `F` is store-wide, not per instance: a run's generation is the store's, and one `fence` fences every
@@ -249,9 +260,10 @@ instance at once.
 ### 3.2 The assumptions, extended
 
 - **SA1, atomic commit:** unchanged.
-- **SA2, the version and the generation are compared at once.** A commit is `ok` only if the version was `expect`
-  and its generation was `F` at the moment it applied. Two parts: the version part (as before, monitored by PO2) and
-  the **generation part, SA2g**: no operation of a commit of generation `g` is applied while `F > g`.
+- **SA2, the version and the generation are compared at once.** A commit is `ok` only if the version was `expect` and
+  its generation was `F` at the moment it applied; a commit answered `fenced` applied, if it did, under the same two
+  conditions. Two parts: the version part (as before, monitored by PO2) and the **generation part, SA2g**: no operation
+  of a commit of generation `g` is applied while `F > g`.
 - **SA3, the store returns what it accepted:** it includes the fence: once `fence(h)` answered `ok`, every later read
   returns `F ≥ h`, also after a crash.
 - **SA4, a read is a snapshot:** it includes `F`.
@@ -316,17 +328,21 @@ reads again. ∎ So `F`, the generation of the last segment, only grows, and `fe
 ### 4.3 The writer's checks
 
 A run writing `log-n` validates each append and each check by two calls, in this order: `stat` of the name `log-(n+1)`
-(it must not exist), then `fstat` of its open `log-n` (its link count must not be 0, and its size must be what this
-run wrote). The commit path (6.4) does them after `fdatasync` (step 5, in place of the `stat` of `LOCK-(g+1)`), and
-answers `fenced` if either fails; CHECK does them as K6.
+(it must not exist), then `fstat` of its open `log-n` (its link count must not be 0, and its size must be what this run
+wrote). The commit path (6.4) does them after `fdatasync` (step 5, in place of the `stat` of `LOCK-(g+1)`), and answers
+`fenced` if either fails, whether or not the frame is then in the valid part (E2 (b)); CHECK does them as K6.
 
-**Lemma E2 (no check-then-act).** If a run's append to `log-n` is followed by the two calls finding no successor and a
-link count above 0, then the appended frame lies within the valid part of `log-n`. Proof: by FS1, the `stat` found no
-`log-(n+1)` at an instant `t` after the append returned. Either `log-(n+1)` did not exist before `t`, so it is created
-after `t`, and the fencing run's read of `log-n`, which follows that creation, returns the frame (FS1), so the seal
-includes it; or it was created and deleted before `t`, which only compaction does, after deleting `log-n` first
-(deletions are in increasing order, 4.5), so `log-n` had no name at the `fstat` after `t` and its link count was 0
-(FS2): a contradiction. ∎
+**Lemma E2 (no check-then-act).** (a) If a run's append to `log-n` is followed by the two calls finding no successor and
+a link count above 0, then the appended frame lies within the valid part of `log-n`. (b) Otherwise the frame lies within
+the valid part of `log-n` if and only if the fencing run's read of `log-n` (4.2) returned it: it does if the append
+returned before that read began (FS1), it does not if the append began after the read ended, and a frame torn at the
+read's end is beyond the seal. Proof. (a) By FS1, the `stat` found no `log-(n+1)` at an instant `t` after the append
+returned. Either `log-(n+1)` did not exist before `t`, so it is created after `t`, and the fencing run's read of
+`log-n`, which follows that creation, returns the frame (FS1), so the seal includes it; or it was created and deleted
+before `t`, which only compaction does, after deleting `log-n` first (deletions are in increasing order, 4.5), so
+`log-n` had no name at the `fstat` after `t` and its link count was 0 (FS2): a contradiction. (b) The valid part is the
+part the seal names, which is what the read returned whole (4.2); if `log-n` was deleted, a later run's compaction
+deleted it after its snapshot of the valid log (4.5), which holds the frame in the first case only. ∎
 
 This is the difference from the per-commit `stat` of `LOCK-(g+1)` in section 7, which "narrows the window but cannot
 close it". That check guarded nothing that a later run reads: a commit appended after it was still taken by recovery,
@@ -336,16 +352,17 @@ then checks, a fencer that creates then reads). The check gates only what follow
 and the effects after a passing check. An effect sent after a passing check and a pause is the case R3 and R4 cover,
 and W-ext and W-peer are what is left.
 
-**Lemma E3 (the engine realizes 3.1).** Linearize `fence(h)` at the fencing run's read of `log-n` (the read that
-fixes the seal), a commit at its append, and a check at its `stat`. Then: a commit is applied (its frame lies in a
-valid part) if and only if it is appended before the fence of every higher generation, so SA2g holds; a check that
-passes saw `F = g(E)` (by E2's argument, no fence was linearized before its `stat`), and the records it read are the
-store's, since no other run appends to the segments before a fence and the run's index is the valid log (SA4); a
-commit that answers `ok` lies in a valid part (E2); and a fence that answers `ok` survives a crash (SA3): its
-`log-(n+1)`, with the `SEG` and the `SEAL`, and the directory entry were `fsync`ed before the answer (4.2, FS3). ∎
-The bounded check (section 8) takes the fence as one atomic step that a crash cannot cut, and keeps `F` across a
-crash, also one between a run's fence and its first commit: that is SA3 for the fence, which the engine meets by
-those `fsync`s.
+**Lemma E3 (the engine realizes 3.1).** Linearize `fence(h)` at the fencing run's read of `log-n` (the read that fixes
+the seal), a commit at its append, and a check at its `stat`. Then: a commit is applied (its frame lies in a valid part)
+if and only if it is appended before the fence of every higher generation, so SA2g holds; a commit that answers `fenced`
+is one of the two cases of 3.1, by E2 (b): appended before the fence, it applied with `g = F` and its answer follows the
+fence, or appended after it, it is void; a check that passes saw `F = g(E)` (by E2's argument, no fence was linearized
+before its `stat`), and the records it read are the store's, since no other run appends to the segments before a fence
+and the run's index is the valid log (SA4); a commit that answers `ok` lies in a valid part (E2); and a fence that
+answers `ok` survives a crash (SA3): its `log-(n+1)`, with the `SEG` and the `SEAL`, and the directory entry were
+`fsync`ed before the answer (4.2, FS3). ∎ The bounded check (section 8) takes the fence as one atomic step that a crash
+cannot cut, and keeps `F` across a crash, also one between a run's fence and its first commit: that is SA3 for the
+fence, which the engine meets by those `fsync`s.
 
 ### 4.4 Recovery
 
@@ -427,13 +444,13 @@ hand-off the receiver answered after its commit set `fence ≥ h` (R3, or EF), o
 `≥ h`, which the sender sent after its settlement commit set `fence ≥ h` (R3). In both, the receiver's own store holds
 `fence ≥ h` from then on (P5 for the receiver's instance: no rollback). ∎
 
-**G6 (one run's own commits).** Every commit of run `g` computed before `π_ε` is `⪯ r(π_ε)`, and none computed
-between `π_ε` and `ε` releases `k`. Proof: after a commit answered `ok`, the run's expectation (K0) is that commit, so
-its later passes read it or a descendant; after `conflict` the run reports a breach and stops acting on `x` (STEP
-line 9); so a commit computed before `π_ε` is `r(π_ε)` or an ancestor. Between `π_ε` and `ε`, durable-p5.md's
-one-executor argument (its section 5.4) applies: the ack's mark comes from `acked(x)`, after the ack; a unit is settled
-only by the settlement of this hand-off, after it; the response index moves only with an input step, and none runs
-between a retry's check and its answer. ∎
+**G6 (one run's own commits).** Every commit of run `g` computed before `π_ε` is `⪯ r(π_ε)`, and none computed between
+`π_ε` and `ε` releases `k`. Proof: after a commit answered `ok`, the run's expectation (K0) is that commit, so its later
+passes read it or a descendant; after `conflict` the run reports a breach and stops acting on `x` (STEP line 9); after
+`fenced` it stops (3.1) and has no later pass; so a commit computed before `π_ε` is `r(π_ε)` or an ancestor. Between
+`π_ε` and `ε`, durable-p5.md's one-executor argument (its section 5.4) applies: the ack's mark comes from `acked(x)`,
+after the ack; a unit is settled only by the settlement of this hand-off, after it; the response index moves only with
+an input step, and none runs between a retry's check and its answer. ∎
 
 ### 5.3 (H) holds for effects taken by fenced receivers
 
@@ -480,8 +497,10 @@ Proof. Let a check of run `g` not be fenced: it reads `F = g`. K1 to K5 hold by 
 applied is correct (SA1, SA2), from a read that passed at its version. K0: the executor's expectation is the register of
 its last pass or its last `ok` commit; any commit applied since was applied with generation `F` (R1); `F` was `g` at
 that pass or commit and is `g` now, and only grows, so it was `g` throughout; so every commit applied since is of
-generation `g`, the executor's own (G0), and its own commits move its expectation. A restart's check has no
-expectation, and its read follows its fence (R5), so no commit of a lower generation applies after it. ∎
+generation `g`, the executor's own (G0), and its own commits move its expectation: each one answered `ok`, since an
+executor whose commit answers `fenced` stops (3.1) and checks no more. A restart's check has no expectation, and its
+read follows its fence (R5), so no commit of a lower generation applies after it, also one answered `fenced` later
+(SA2g); one that applied before it is in the read. ∎
 
 Without R1, a paused run's commit lands after the new run's read and the new run's next check fails on K0; without R2,
 a paused run's check passes or fails as a breach where it should be fenced; without R5, a restart reads, a commit of the
@@ -490,7 +509,9 @@ old run lands, and the restart's first commit conflicts. The bounded check finds
 
 So the durable runtime with fencing turns roadmap-1.0's D-FT-8 ("a pause of any length at any point is, given fencing,
 equivalent to a delay") into a lemma at the interface: the paused run's computation is lost like a crash at χ1, its
-commits are `fenced`, its late hand-offs are refused or are copies, and its late answers are outside the model.
+commits after the fence never apply, a commit of it answered `fenced` is a crash at χ2 (applied if it came before the
+fence, and then read by the new run like any committed step), its late hand-offs are refused or are copies, and its
+late answers are outside the model.
 
 ### 5.6 OP-6 closes
 
@@ -512,18 +533,20 @@ which D-FEN-2 names for peers outside VIZ.
 ### 5.7 Interaction with P5, D1 and Theorems 1, 1' and 2
 
 - **P5** holds unchanged: its proof (durable-p5.md section 5) uses RD1, RD2, F1 to F3, K2 and K4, and no bound on
-  executors or faults. R1 to R5 only remove passes (K6) and commits (`fenced`), and D2 keeps F3 (G4). It does not need
-  SA2g.
+  executors or faults. R1 to R5 only remove passes (K6) and commits linearized after a fence (`fenced`), and stop an
+  executor whose commit answers `fenced`, which is a crash at χ2; D2 keeps F3 (G4). It does not need SA2g.
 - **D1** is still needed, and holds and D1 do not replace each other: D1 keeps the head of the chain against faulty
   commits that cancel each other's witnesses (durable-p5.md section 3); holds keep the records of effects against
   releases by later runs. The bounded check runs with D1.
 - **Theorem 2.** (a) and (b) hold with "check" read as "check that is not fenced": a fenced check is a crash of its
   executor (R2), and P2's closing remark already covers an executor that stops before its next check (no effect of its
   faulty commit was sent); neither needs SA2g. (c) is P4F, so under fencing it needs SA2g.
-- **Theorem 1.** The paragraph "Concurrent executors" of 4.6 holds with fencing and more: the older run's commits are
-  refused (`fenced`), a case 1; its hand-offs after the fence are refused by VIZ receivers that took a higher
-  generation, or are taken before, as the unit's first arrival or as a copy of it (case 6, invisible under EA4); its
-  answers are outside the model. With Lemma D, no breach ends the prefix because of a second executor.
+- **Theorem 1.** The paragraph "Concurrent executors" of 4.6 holds with fencing and more: the older run's commits
+  linearized after the fence are refused (`fenced`), a case 1, and one answered `fenced` is a crash at χ2, a case 2
+  (applied, if it was linearized before the fence, as a case 4 followed by a crash at χ3); its hand-offs after the fence
+  are refused by VIZ receivers that took a higher generation, or are taken before, as the unit's first arrival or as a
+  copy of it (case 6, invisible under EA4); its answers are outside the model. With Lemma D, no breach ends the prefix
+  because of a second executor.
 - **Theorem 1'.** L5 needed one publisher per queue. With fencing, a unit two runs hand reaches a receiver that can be
   fenced in place: the newer run hands it again before any later unit of its queue (3.5), and the older run's hand-off
   is taken before the newer one's (then the newer one is a copy right after it, the place `dup` gives it) or refused
@@ -573,7 +596,10 @@ stop (R2); a peer that takes hand-offs and a client that takes answers, each kee
 refusing lower ones, the client's requests carrying its echo (R3); holds and their lifts (R4); and the fence before the
 restart's read (R5). Unlike durable-p5.ts, the publisher's check and its hand-off are two actions, and so are a retry's
 check and its answer, so that a pause between them is explored. Executors act at once, and any action of one may come
-between any two of another: every pause. The faulty store respects SA2g unless told not to (`--any-gen`). Each rule can
+between any two of another: every pause. An honest commit that applies may have its answer delayed past any actions
+of the others: if a fence comes between, the answer is `fenced`, the commit stays applied, and the executor stops (the
+first case of 3.1's `fenced`; the second is a commit of a generation below `F`, which changes nothing). The faulty
+store respects SA2g unless told not to (`--any-gen`). Each rule can
 be removed (`--no R1,...`); `--external` makes the client one outside VIZ, which takes every answer and sends no echo.
 
 It checks S1 to S3 (P5) at every pass; **N** at every check that fails, as a breach or as fenced (on the store's
@@ -581,32 +607,32 @@ records: stronger than P4F, which speaks of breaches), with a miss tagged **N-W*
 answer to the client outside VIZ, sent by a fenced run after a check that read its own generation; and **B**, a breach
 with no faulty commit.
 
-Results (`npm run test:durable-op6 --workspace vizlang`, about four and a half minutes on one core; the step kinds are
+Results (`npm run test:durable-op6 --workspace vizlang`, about five minutes on one core; the step kinds are
 an input step and a timer step that sends one message; two executors at once, and one crash, which restarts a run with a
 new generation):
 
 | Rules | Commits | Faulty | Other | States | Time | Result |
 |---|---|---|---|---|---|---|
-| R1 to R5 | 4 | 0 | | 1,875,519 | 33 s | S1 to S3, N and B hold |
-| R1 to R5 | 3 | 1 | | 1,770,487 | 35 s | S1 to S3, N and B hold |
-| R1 to R5 | 3 | 0 | `R = 1`, a retry | 1,231,615 | 22 s | S1 to S3, N and B hold |
-| R1 to R5 | 4 | 0 | a client outside VIZ | 2,041,477 | 35 s | S1 to S3 and B hold; N holds outside W-ext; 8,238 misses, every one N-W |
-| R1 to R5 | 3 | 1 | SA2g broken (`--any-gen`) | 4,552,867 | 100 s | S1 to S3 hold; **N fails** (18) |
-| none | 3 | 0 | | 540,565 | 10 s | S1 to S3 hold; **N fails** (1,846), **B fails** |
-| without R4 | 3 | 0 | | 309,344 | 5 s | **N fails** (294) |
-| without R3 | 3 | 0 | | 316,878 | 5 s | **N fails** (240) |
-| without R1 | 3 | 0 | | 272,812 | 5 s | **B fails** (11,096), **N fails** (18) |
-| without R2 | 3 | 0 | | 674,810 | 12 s | **B fails** |
-| without R5 | 3 | 0 | | 370,759 | 6 s | **B fails** |
+| R1 to R5 | 4 | 0 | | 2,289,025 | 39 s | S1 to S3, N and B hold |
+| R1 to R5 | 3 | 1 | | 1,971,703 | 37 s | S1 to S3, N and B hold |
+| R1 to R5 | 3 | 0 | `R = 1`, a retry | 1,431,569 | 24 s | S1 to S3, N and B hold |
+| R1 to R5 | 4 | 0 | a client outside VIZ | 2,481,749 | 42 s | S1 to S3 and B hold; N holds outside W-ext; 9,306 misses, every one N-W |
+| R1 to R5 | 3 | 1 | SA2g broken (`--any-gen`) | 5,185,803 | 110 s | S1 to S3 hold; **N fails** (22) |
+| none | 3 | 0 | | 637,225 | 12 s | S1 to S3 hold; **N fails** (2,092), **B fails** |
+| without R4 | 3 | 0 | | 371,650 | 6 s | **N fails** (348) |
+| without R3 | 3 | 0 | | 379,992 | 6 s | **N fails** (268) |
+| without R1 | 3 | 0 | | 344,280 | 6 s | **B fails** (21,648), **N fails** (22) |
+| without R2 | 3 | 0 | | 795,612 | 14 s | **B fails** |
+| without R5 | 3 | 0 | | 442,815 | 8 s | **B fails** |
 
-With `--full` (about nine minutes in all), four more, each with R1 to R5:
+With `--full` (about eleven minutes in all), four more, each with R1 to R5:
 
 | Executors | Commits | Faulty | Crashes | Other | States | Time | Result |
 |---|---|---|---|---|---|---|---|
-| 2 | 3 | 3 | 1 | every commit faulty | 6,452,385 | 137 s | S1 to S3, N and B hold |
-| 2 | 3 | 0 | 2 | two restarts, three generations | 2,187,052 | 37 s | S1 to S3, N and B hold |
-| 3 | 3 | 0 | 0 | three executors at once | 3,966,547 | 91 s | S1 to S3, N and B hold |
-| 2 | 3 | 0 | 1 | all four step kinds | 3,372,236 | 56 s | S1 to S3, N and B hold |
+| 2 | 3 | 3 | 1 | every commit faulty | 6,833,987 | 139 s | S1 to S3, N and B hold |
+| 2 | 3 | 0 | 2 | two restarts, three generations | 2,532,762 | 42 s | S1 to S3, N and B hold |
+| 3 | 3 | 0 | 0 | three executors at once | 5,146,732 | 117 s | S1 to S3, N and B hold |
+| 2 | 3 | 0 | 1 | all four step kinds | 4,011,956 | 65 s | S1 to S3, N and B hold |
 
 In every run S1 to S3 hold: fencing does not touch P5, and P5 does not need it.
 
