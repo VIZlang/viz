@@ -596,7 +596,7 @@ const p5Model = (cfg: P5.Cfg): Model => ({
 });
 const op6Model = (cfg: O6.Cfg): Model => ({
   name: `durable-op6 ${JSON.stringify(cfg)}`, op6: true, external: cfg.external,
-  init: () => ({ reg: 0, recs: [], pend: [], F: 0, G: 0, gy: 0, gc: 0, at: [], ex: Array.from({ length: cfg.execs }, () => O6.fresh(cfg, 1)), eff: [], faults: 0, crashes: 0, retries: 0, lastPass: -1 }),
+  init: () => ({ reg: 0, recs: [], pend: [], F: 0, G: 0, gy: 0, gc: 0, at: [], ex: Array.from({ length: cfg.execs }, () => O6.fresh(cfg, 1)), eff: [], stops: [], faults: 0, crashes: 0, retries: 0, lastPass: -1 }),
   successors: (s) => O6.successors(cfg, s as O6.State),
   build: (s, i) => O6.build(cfg, s as O6.State, (s as O6.State).ex[i], (s as O6.State).ex[i].intent!),
   verdict: (s0, i) => {
@@ -684,7 +684,7 @@ function agree(M: M, model: Model, walks: number, seed: number, seen: Seen): str
 function gateModels(M: M, f: Fails): void {
   const n = quick ? 60 : 600;
   const p5: P5.Cfg = { kinds: ["input", "timer+out"], fixed: true, execs: 1, A: 4, N: 4, C: 2, R: 0, retries: 0, repeat: false };
-  const op6: O6.Cfg = { kinds: ["input", "timer+out"], execs: 2, A: 4, N: 0, C: 1, R: 0, retries: 0, external: false, off: [], anyGen: false };
+  const op6: O6.Cfg = { kinds: ["input", "timer+out"], execs: 2, A: 4, N: 0, C: 1, R: 0, retries: 0, external: false, extPeer: false, off: [], anyGen: false, lift: "stop" };
   const all = ["input", "input+out", "timer", "timer+out"];
   const models: Model[] = [
     p5Model(p5), p5Model({ ...p5, R: 1, retries: 1 }), p5Model({ ...p5, A: 3, N: 2, repeat: true }), p5Model({ ...p5, execs: 2, A: 3, N: 1, C: 1 }), p5Model({ ...p5, kinds: all }),

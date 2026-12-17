@@ -9,24 +9,33 @@ paused for any length of time, or running in another pid namespace, looks exactl
 2026-12-16) to close OP-6 by **fencing**: the generation `g` of the lock in every frame and every effect, the store and
 recovery refusing a lower generation, the receivers VIZ controls refusing a stale generation, no release of an unfenced
 run's records, and P4 stated with the window of an HTTP response to a client outside VIZ, which cannot be fenced.
+The owner then asked (2026-12-17) to close that window too, with no assumption on timing: section 6 closes it, and the
+window of a peer outside VIZ that does not honor the generation, by **tombstones** (rule R6), which the owner
+adopted (decision O5, 2026-12-17).
 
 This document gives the mechanism exactly (section 2), what the store interface must offer and the assumptions it
-adds (section 3), how VIZ's engine realizes it on one node (section 4), the proofs (section 5), the residual window
-(section 6), the costs (section 7), and the bounded check `packages/vizlang/test/durable-op6.ts` (`npm run
-test:durable-op6 --workspace vizlang`, not part of `npm test`; section 8). Section and lemma numbers without a
-document name are durable-proof.md's; P5, P4', F1 to F3, FM1 to FM4, RD1 and RD2 are durable-p5.md's. **Status:
-accepted by the owner as reviewed (2026-12-17, durable-proof.md milestone M1). It implements the owner's decision Q2 of roadmap-1.0.md; four points of detail that the decision
-does not settle are listed in section 10, with the owner's decisions O1 to O4.**
+adds (section 3), how VIZ's engine realizes it on one node (section 4), the proofs (section 5), the windows W-ext and
+W-peer and their closure by tombstones (section 6), the costs (section 7), and the bounded check
+`packages/vizlang/test/durable-op6.ts` (`npm run test:durable-op6 --workspace vizlang`, not part of `npm test`; section
+8). Section and lemma numbers without a document name are durable-proof.md's; P5, P4', F1 to F3, FM1 to FM4, RD1 and
+RD2 are durable-p5.md's. **Status: accepted by the owner as reviewed (2026-12-17, durable-proof.md milestone M1). It
+implements the owner's decision Q2 of roadmap-1.0.md; four points of detail that the decision does not settle (O1 to
+O4) were decided by the owner, and the owner adopted the closure of W-ext and W-peer by R6, added after M1 (decision
+O5, 2026-12-17; section 10).**
 
 **Result.**
-- **The mechanism has five rules** (section 2). R1: a commit applies only if both its version and its generation are
+- **The mechanism has six rules** (section 2). R1: a commit applies only if both its version and its generation are
   the store's, in one atomic step, and a restart fences the store with its generation (`fence(h)`). R2: every check
   reads the store's generation and is **fenced** when it is above the executor's (K6); a fenced executor stops, as if
   it had crashed, and reports no breach. R3: the receivers VIZ controls keep, per sending store, the highest
   generation they have taken, and refuse a lower one; a VIZ sender echoes the generation it holds in its requests.
   R4: the first commit of a run **holds** every record a run of a lower generation may still act on, and a held
   record is not released until its receiver has shown that it refuses the lower generations. R5: a run fences before
-  it reads.
+  it reads. R6 (section 6, decision O5): the same first commit leaves a **tombstone** in the manifest for
+  every record a lower run may still act on and whose receiver cannot be fenced (an input of a client outside VIZ, the
+  head unit of a queue to a peer outside VIZ); the record is released as before, the tombstone stays, a breach names
+  it, and it is lifted only by the **stop record** of every run that may still act on it, which a run writes after it
+  has stopped, or by an operator's logged assertion.
 - **R4 is the exact form of "no release of an unfenced run's records".** Fencing the store alone does not close OP-6:
   a paused run can still send an effect on a record it read before the fence, and a receiver's "highest generation
   seen" refuses it only once that receiver has seen the higher one. A record must therefore stay unreleased until its
@@ -38,20 +47,24 @@ does not settle are listed in section 10, with the owner's decisions O1 to O4.**
   a seal: the length of the previous segment that the fencing run read (section 4). The per-commit `stat` of
   `LOCK-(g+1)` is no longer load-bearing and is dropped; the check that replaces it follows the append it validates,
   so it is not check-then-act (section 4.3).
-- **P4 holds for any number of executors, pauses and crashes, and any number of faulty commits that respect SA2g**,
-  except in two named windows (Theorem P4F, section 5.4): **W-ext**, an HTTP response that a run gives to a client
-  outside VIZ after its last check read the store's generation and after a higher generation fenced the store, and
-  **W-peer**, the same for a hand-off to a peer outside VIZ that does not honor the generation (EF, named). OP-6 is
-  closed in these terms (section 5.6).
+- **P4 holds for any number of executors, pauses and crashes, and any number of faulty commits that respect SA2g**
+  (Theorem P4F, section 5.4). With R1 to R5 alone it has two named windows: **W-ext**, an HTTP response that a run
+  gives to a client outside VIZ after its last check read the store's generation and after a higher generation fenced
+  the store, and **W-peer**, the same for a hand-off to a peer outside VIZ that does not honor the generation (EF,
+  named). With R6 it has none (Lemma T, section 6.3), with no bound on time or pauses; what R6 rests on is that a run
+  writes its stop record only after its last effect, which the runtime enforces, and, for a lift by the operator, the
+  operator's assertion OL (section 6.4). OP-6 is closed in these terms (section 5.6).
 - **A pause is a delay** (Lemma D, section 5.5): on an honest store, with fencing, no check reports a breach whatever
   the executors, their pauses and their takeovers. Before fencing, a second executor was a breach (K0).
 - **P5, D1, Theorems 1, 1' and 2** keep their statements; Theorem 1' gains the case of several executors, and
   Theorem 2 treats a fenced check as a crash (section 5.7).
 - **The bounded check** confirms it (section 8): with the five rules, no miss, no rollback, no orphan and no breach
   without a fault, with two executors at once and any pause between any two actions; every rule removed brings back a
-  failure (R3, R4: a miss of OP-6; R1: a miss and breaches; R2, R5: breaches on an honest store); a client outside VIZ
-  gives misses inside W-ext only; and a faulty store that applies a commit of a fenced generation (SA2g broken) gives a
-  miss.
+  failure (R3, R4: a miss of OP-6; R1: a miss and breaches; R2, R5: breaches on an honest store); without R6, a client
+  outside VIZ gives misses inside W-ext only, and a peer outside VIZ without EF misses inside W-peer only; with R6,
+  neither gives a miss, also with a retry; a tombstone lifted by a later commit of the old run, by time, or by stop
+  records read after the check gives a miss; and a faulty store that applies a commit of a fenced generation (SA2g
+  broken) gives a miss.
 
 ## 0. Notation
 
@@ -66,6 +79,8 @@ As durable-p5.md section 0. In addition:
   VIZ, when it acts on it. An effect that a receiver refuses is not an effect: nothing reaches the world.
 - A receiver is **fenced** for a store `S` at generation `h` when it refuses every effect of `S` of a generation below
   `h` from then on.
+- A run's **stop record** `STOP-g` says that run `g` has stopped and will send nothing more (R6, section 6.2); a
+  **tombstone** is a mark of a key in the manifest that outlives the key's record (R6).
 
 ## 1. What OP-6 is
 
@@ -90,7 +105,9 @@ settles it while the other's hand-off is still to come; one executor answers a r
 record. In each, a later run releases a record on which an earlier run, still alive, has an effect to come.
 
 Fencing does not try to prove the earlier run dead. It makes its late effects harmless: either a receiver refuses
-them, or the record they act on is kept until every receiver that could take them refuses them.
+them, or the record they act on is kept until every receiver that could take them refuses them, or, for a receiver
+that cannot refuse, a tombstone of the record is kept, and named by every breach, until the earlier run has written
+that it stopped (R6, section 6).
 
 ## 2. The mechanism
 
@@ -117,7 +134,11 @@ finds a live owner refuses, so that two processes do not fence each other in tur
   sending store's id when the request carried one (`Viz-Store`, below).
 - **The manifest** (2.2 of durable-proof.md): a key of `live` may carry a **hold** `held: h`, the generation of the
   run that holds it. Like `acknowledged`, it is a field of the manifest, not of the record: setting or lifting it
-  changes no record and no hash.
+  changes no record and no hash. With R6, the manifest also has a list of **tombstones** (section 6.2): a key, its
+  input's id or its queue, its record's hash, and the generations that may still act on it. A tombstone is not a key
+  of `live`: K2 and K3 do not read it, and it stays after its record is deleted.
+- **The stop records** (R6): `STOP-g`, one per run that stopped, outside the log and outside every instance (section
+  4.1): the generation, the run's nonce, and its notice (R2).
 - **The payload** (3.2): `fence`, a map from a store's id to the highest generation of that store that this instance
   has taken, as a receiver of its messages or as a sender taking its answers. It is committed with the step or the
   settlement that takes the message or the answer.
@@ -151,7 +172,8 @@ stops as at a crash at the commit. Recovery takes no frame of a generation below
 
 A check that fails K6 is **fenced**: the executor stops at once on every instance, takes no further action, and
 reports, as a notice and not as a breach, the effects it sent since its last passing check on each instance (from its
-memory; lost if it crashes first). A fenced check is not a store breach: it quarantines nothing. In every proof below,
+memory; lost if it crashes first). With R6 the notice is written in the run's stop record, after the stop. A fenced
+check is not a store breach: it quarantines nothing. In every proof below,
 a fenced check is a crash of its executor at that point. A check that finds `F` below `g(E)` reports a breach (the
 store lost the fence: SA3).
 
@@ -191,9 +213,27 @@ RESTART (fenced)
   2  fence(h); if the result is fenced, stop          R5: before any read
   3  open the engine (recovery, section 4.4: up to the seals)
   4  X := list(); for each x in X: CHECK(x, read(x)), K6 included (K0 is skipped); a breach quarantines x
-  5  for each healthy x: as before (3.6); the first commit on x holds (R4) and marks (3.4)
+  5  for each healthy x: as before (3.6); the first commit on x holds (R4), leaves its tombstones (R6) and marks (3.4)
   6  accept inputs
 ```
+
+**R6 (tombstones and stop records; decision O5).** Section 6.2 states it with its reasons; in short:
+- **Stop.** A run that stops (a fenced check, a commit answered `fenced`, or a clean stop) first sets its stop flag,
+  then writes its stop record `STOP-g` (its generation, nonce and notice). Every effect of a run is handed to the
+  network only if the flag is unset, tested in the same synchronous turn as the hand-off. So every effect of run `g`
+  precedes `STOP-g`.
+- **Mark.** A commit `d` of run `h` computed from a state record of a lower generation (as in R4) leaves a tombstone
+  for every key of the live set it read that a lower run may still act on and whose receiver cannot be fenced: every
+  commit record with an input from a client outside VIZ (`from` unset) that is `pending`, or `acknowledged` within the
+  response index; and the unsettled entries of the head unit of each queue to a peer outside VIZ. The tombstone
+  carries the generations that may still act on the key: those from the record's generation up to `h − 1` that fenced
+  the store and whose stop record was not found.
+- **Keep.** A tombstone keeps no record: the record is released and deleted as before (D1, D2). The tombstone is
+  copied into every later manifest of the chain, and a breach names it (5.5 of durable-proof.md).
+- **Lift.** A generation leaves a tombstone only at a commit whose read found that generation's stop record before
+  its check; a tombstone with no generation left is dropped. A stop record is written by the run itself, or by the
+  operator for a run whose process has ended (OL, section 6.4), logged and counted. Nothing else lifts a tombstone: no
+  time, no count of commits, no commit of the older run.
 
 ### 2.4 The algorithm, changed
 
@@ -207,6 +247,14 @@ RESTART (fenced)
   this run is fenced); line 7's settlement commit lifts the unit's hold.
 - **The retry** (3.7): its check includes K6; its answer carries the two headers.
 - **Receiving** (every step that takes a message, every settlement that takes an answer): R3.
+- **With R6:** STEP line 1 and PUBLISH lines 1 and 7 list the stop records before the read, always before the run's
+  first read of the instance (so that a run that stopped cleanly leaves no tombstone), and later whenever a tombstone
+  of the instance waits on a generation whose stop record the run has not yet found; line 6 adds the tombstones of R6 on a
+  commit computed from a lower generation's state record, and drops from every tombstone the generations whose stop
+  record that listing found. Every hand-off and every answer (STEP line 10, PUBLISH line 4, the retry's answer) tests
+  the run's stop flag in the same synchronous turn as it hands the bytes to the network, and is not sent if it is set.
+  A run that stops writes its stop record after setting the flag. CHECK's breach names the tombstones (5.5 of
+  durable-proof.md).
 
 ### 2.5 Why R4, and not only R1 to R3
 
@@ -225,12 +273,13 @@ deletes it, and the paused run's hand-off of the same unit is then taken).
 ### 2.6 What VIZ does not control
 
 - **A client outside VIZ** (an HTTP client that sends no `Viz-Fence`): it takes every answer. Its records are not held
-  (they could never be lifted: the hold would keep them forever), so the restart releases them as before (3.4). A
-  late answer to it is the window **W-ext** (section 6).
+  (a hold could be lifted only by its echo, which never comes), so the restart releases them as before (3.4). A late
+  answer to it is the window **W-ext** of R1 to R5; R6 closes it by a tombstone in place of a hold (section 6).
 - **A peer outside VIZ** that receives hand-offs: VIZ cannot make it refuse a stale generation. **EF (named, like EA4
   and EA5):** a peer outside VIZ keeps the highest `Viz-Generation` it has taken per `Viz-Store` and refuses a lower
   one, and its answer to a hand-off means it has recorded it. A peer that honors EF is a fenced receiver; for one that
-  does not, a late hand-off is the window **W-peer** (section 6). The roadmap's D-FEN-2 names this assumption.
+  does not, a late hand-off is the window **W-peer** of R1 to R5, which R6 closes for P4 (section 6.5). EF is still
+  what Theorem 1' needs of such a peer with several executors (5.7). The roadmap's D-FEN-2 names this assumption.
 - **Other transports** (the binary transport and the services of 0.4) carry the same two fields; R3 is stated for
   them there (D-FEN-2, target 0.4).
 
@@ -244,6 +293,8 @@ deletes it, and the paused run's hand-off of the same unit is then taken).
 | `read(x)` | as 2.3, and `F`, in one snapshot |
 | `commit(x, expect, g, T)` | at once, at one instant (its linearization point): if `g < F`, change nothing and answer `fenced`; if the version of `x` is `expect` and `g = F`, apply `T` as 2.3 and answer `ok`, or `fenced` if a fence was linearized between that instant and the answer; otherwise change nothing and answer `conflict` |
 | `list()`, `outbox(x)`, `due(x)` | unchanged |
+| `stop(g, notice)` (R6) | writes the stop record of generation `g`, once; no fence and no version: it changes no instance |
+| `stops()` (R6) | the generations whose stop record is written, and the generations that fenced the store |
 
 **The answer `fenced`.** It says that the run is fenced, and leaves the commit's outcome unknown to it: the commit
 applied if and only if it was linearized before the fence (then it applied with `g = F`), and it never applies after.
@@ -267,6 +318,9 @@ instance at once.
 - **SA3, the store returns what it accepted:** it includes the fence: once `fence(h)` answered `ok`, every later read
   returns `F ≥ h`, also after a crash.
 - **SA4, a read is a snapshot:** it includes `F`.
+- **The stop records (R6)** need only FM3 read for them: the store invents no stop record, so `stops()` returns `g`
+  only after `stop(g, …)` was called. They need no durability for soundness: a lost stop record only keeps tombstones
+  longer. `stops()` need not be in the snapshot of `read(x)`: R6 asks only that it be called before that read.
 
 No new letter is needed. For VIZ's engine, SA1, SA2 and SA4 hold by construction across processes (section 4), given
 two named properties of the local file system, FS1 and FS2, and SA3's fence part given a third, FS3, the one SA3
@@ -301,6 +355,10 @@ The engine of section 6 of durable-proof.md has one writer per process and no ar
   link and never renamed; recovery starts from the snapshot of the highest `M` for which `BASE-M` exists. A late
   `BASE-M` of a paused run, lower than one already there, is ignored.
 - **Lock files** as in section 7 (generation allocation only).
+- **Stop records** (R6): `STOP-g`, a whole file created by an exclusive link by run `g` (or by the operator's command,
+  marked so), never changed and never deleted in 0.2 (one small file per run that stopped). The generations that
+  fenced the store are those of the `SEG` frames (4.2); compaction (4.5) keeps, in the snapshot it writes, the
+  generations of the segments it deletes.
 
 ### 4.2 The fence, and the seal
 
@@ -350,7 +408,7 @@ and an effect sent after it was not guarded at all. Here the check follows the a
 created before the read that fixes the seal, so the two orders cannot both miss each other (a writer that appends
 then checks, a fencer that creates then reads). The check gates only what follows it: the answer `ok` of the commit,
 and the effects after a passing check. An effect sent after a passing check and a pause is the case R3 and R4 cover,
-and W-ext and W-peer are what is left.
+and, for receivers that cannot be fenced (W-ext and W-peer), R6.
 
 **Lemma E3 (the engine realizes 3.1).** Linearize `fence(h)` at the fencing run's read of `log-n` (the read that fixes
 the seal), a commit at its append, and a check at its `stat`. Then: a commit is applied (its frame lies in a valid part)
@@ -407,9 +465,10 @@ every file operation (section 9), and proved in 0.4 with N4.
 
 FM1 to FM4 and NU of durable-p5.md, with the operations of 3.1; the faulty store of FM2 respects SA2g (no operation of
 a commit of generation `g` applies while `F > g`), and the fence is honest (SA3, SA4). The runtime is honest in the
-sense of RD1 and RD2, with R1 to R5. Executors act at once in any number, each may pause for any time between any two
-of its actions, and crash anywhere. Receivers of hand-offs and answers are VIZ instances (R3), peers under EF, or, for
-W-ext, clients outside VIZ.
+sense of RD1 and RD2, with R1 to R5, and R6 where a statement says so. Executors act at once in any number, each may
+pause for any time between any two of its actions, and crash anywhere. Receivers of hand-offs and answers are VIZ
+instances (R3), peers under EF, or receivers that cannot be fenced: clients outside VIZ, and peers outside VIZ without
+EF (section 6).
 
 ### 5.2 Facts
 
@@ -474,19 +533,24 @@ So no such `ρ` exists. ∎
 
 ### 5.4 Theorem P4F
 
-**Theorem P4F (P4 with fencing).** Under the model of 5.1 (FM1 to FM4 with SA2g, NU, SA3 and SA4 extended, D1, D2 and
-R1 to R5), for any number of executors, pauses, crashes and faulty commits: let a check `κ` of `x` fail as a breach,
-let `π` be the last pass of `x` before it, and let `ε` be an effect on `x` sent after `π` and taken by its receiver.
-Then `ε`'s record is present at `κ`, and the breach names it, unless `ε` is in W-ext or W-peer (section 6).
+**Theorem P4F (P4 with fencing).** Under the model of 5.1 (FM1 to FM4 with SA2g, NU, SA3 and SA4 extended, D1, D2,
+R1 to R5 and R6), for any number of executors, pauses, crashes and faulty commits: let a check `κ` of `x` fail as a
+breach, let `π` be the last pass of `x` before it, and let `ε` be an effect on `x` sent after `π` and taken by its
+receiver. Then the breach names `ε`: by its record, present at `κ`, or by its key in the live set or a tombstone of
+it in the manifest that `κ` read. If an operator lifted a tombstone, this holds given OL (section 6.4).
+
+Without R6 the same holds unless `ε` is in W-ext or W-peer (section 6.1).
 
 Proof. If `ε`'s receiver can be fenced, Lemma H gives (H), and P4' gives the record present at `κ`. Otherwise `ε` is an
-answer to a client outside VIZ or a hand-off to a peer outside VIZ without EF. If no fence above `ε`'s generation
-precedes `ε`, then in Lemma H's proof `c` cannot have a higher generation (it would be computed by a pass after such a
-fence, G1, and before `ρ`), so `g(c) = g` (G2'), and G6 gives (H) as in Lemma H's first case. If a fence above its
-generation precedes `ε`, while `π_ε` preceded it (G3), `ε` is in the window. ∎
+answer to a client outside VIZ or a hand-off to a peer outside VIZ without EF, and R6 marks its record: Lemma T
+(section 6.3) gives the naming. Without R6: if no fence above `ε`'s generation precedes `ε`, then in Lemma H's proof
+`c` cannot have a higher generation (it would be computed by a pass after such a fence, G1, and before `ρ`), so
+`g(c) = g` (G2'), and G6 gives (H) as in Lemma H's first case; if a fence above its generation precedes `ε`, while
+`π_ε` preceded it (G3), `ε` is in the window. ∎
 
 The theorem speaks of breaches: a fenced check is a crash of its executor and names nothing. The bounded check asks
-more (section 8): at a fenced check too, on the store's records, every effect since the last pass is named.
+more (section 8): at a fenced check too, on the store's records, live set and tombstones, every effect since the last
+pass is named. Lemma T's proof covers that case as well (it does not use what `κ` found).
 
 ### 5.5 A pause is a delay
 
@@ -511,7 +575,7 @@ So the durable runtime with fencing turns roadmap-1.0's D-FT-8 ("a pause of any 
 equivalent to a delay") into a lemma at the interface: the paused run's computation is lost like a crash at χ1, its
 commits after the fence never apply, a commit of it answered `fenced` is a crash at χ2 (applied if it came before the
 fence, and then read by the new run like any committed step), its late hand-offs are refused or are copies, and its
-late answers are outside the model.
+late answers are outside the model (with R6, a breach still names them: section 6).
 
 ### 5.6 OP-6 closes
 
@@ -525,10 +589,11 @@ The four cases of OP-6 (10.1 of durable-proof.md) and what closes each:
 - **a restart marks the records of a run that is still running**: the marks stay (they record that an ack may have
   been given), but the release they lead to waits for the hold's lift.
 
-With a receiver outside VIZ, the second and third cases remain inside W-ext, and the first inside W-peer for a peer
-without EF. P4F is what the design's PO2 asks ("names every effect sent since the last check that passed"), with no
-condition on the number of executors, except those two windows, which the owner's decision Q2 accepts for W-ext and
-which D-FEN-2 names for peers outside VIZ.
+With a receiver outside VIZ, R1 to R5 leave the second and third cases inside W-ext, and the first inside W-peer for a
+peer without EF; R6 closes both (section 6): the record may go, but a tombstone of it stays until every run that may
+still act on it has written its stop record. P4F is what the design's PO2 asks ("names every effect sent since the
+last check that passed"), with no condition on the number of executors and, with R6, no window. Without R6 the two
+windows remain, as the owner's decision Q2 accepted for W-ext and D-FEN-2 names for peers outside VIZ.
 
 ### 5.7 Interaction with P5, D1 and Theorems 1, 1' and 2
 
@@ -551,8 +616,17 @@ which D-FEN-2 names for peers outside VIZ.
   fenced in place: the newer run hands it again before any later unit of its queue (3.5), and the older run's hand-off
   is taken before the newer one's (then the newer one is a copy right after it, the place `dup` gives it) or refused
   after it. So Theorem 1' holds with several executors, for receivers that can be fenced and satisfy EA5.
+- **R6** changes none of the above. A tombstone, like a hold or a status, is a field of the manifest: it is not a key
+  of `live`, so K2 and K3 do not read it, no record is kept or deleted because of it, and RD1, F1 to F3, D1 and P5
+  are untouched; it adds no clause to the deletion rule (a tombstone keeps no record, unlike D2). It changes no state
+  of the model of section 4 (it is outside `α`, like the statuses), so Theorems 1 and 1' are unchanged, and it never
+  fails a check, so Lemma D and Theorem 2 (a), (b) are unchanged; Theorem 2 (c) is P4F, which with R6 has no window.
+  R4 and R6 are set by the same commit and are independent: a key may be both held and tombstoned (a unit to a peer
+  outside VIZ), the hold lifted by the receiver's answer and the tombstone by the stop records.
 
-## 6. The residual window
+## 6. The windows W-ext and W-peer, closed by tombstones
+
+### 6.1 The windows of R1 to R5
 
 **W-ext (an HTTP response to a client outside VIZ).** An answer (the acknowledgement of STEP line 10, or the answer to
 a retry, 3.7) sent by a run of generation `g` to a client that carries no `Viz-Fence`, such that the check before it
@@ -561,17 +635,176 @@ check (STEP line 8, or the retry's check) to the last byte of the response: no s
 the computation of the response and its write. With unbounded pauses it is unbounded in time, but it needs a pause
 exactly there. For the answer to be missed by a breach, a later run must also, inside the window: fence, restart, take
 `R` inputs on the port (the record leaves the response index), commit the deletion of the record, and then a breach must
-occur whose last passing check precedes the answer. What remains visible: the answer's commit is on the chain (P5 (c));
-the older run's next check is fenced and reports the answer in its notice, unless it crashes first.
+occur whose last passing check precedes the answer.
 
 **W-peer (a hand-off to a peer outside VIZ without EF).** The same, for a hand-off, including each retry of the
 transport: from the `stat` of the check before it (PUBLISH line 1, or, recommended, a K6 re-read before each retry of
 the transport) to the request leaving. A miss further needs a later run to hand the unit, have it answered, settle and
-delete it, and a breach whose last pass precedes the late hand-off. Under EF it is closed.
+delete it, and a breach whose last pass precedes the late hand-off. Under EF it is closed by R3 and R4.
 
-Nothing in VIZ can close W-ext: the client takes the answer on its own connection, and only the client could refuse it.
-A client that follows the protocol of a VIZ sender (sends `Viz-Fence`, refuses a lower `Viz-Generation`) is a fenced
-receiver, and its records are held.
+**What a late answer breaks.** Not the answer's truth: the commit it acknowledges applied and is on the chain (P5 (c));
+the client is told what happened. What fails is the naming of P4 and PO2: the later run releases and deletes the
+record, so a breach whose last passing check precedes the answer finds neither the record nor its key, and does not
+name the answer. Nothing in VIZ can stop the answer (the client takes it on its own connection, and only the client
+could refuse it), and a hold cannot help (it is lifted by the client's echo, which never comes). But naming does not
+need the record: it needs a mark that outlives the record until no run can still send on it. That is R6.
+
+### 6.2 The mechanism (R6)
+
+R6 is stated in 2.3. Its parts, with their reasons:
+- **The stop record** is how a run that may still be paused says that it is done. A run stops at a fenced check, at a
+  commit answered `fenced`, or at a clean stop; it sets its stop flag, and only then writes `STOP-g` with its notice
+  (R2). Every hand-off and every answer tests the flag in the same synchronous turn as it hands its bytes to the
+  network; the runtime is one process with one thread of JavaScript, so the test and the hand-off are not separated
+  by any other action of the run. Hence **every effect of run `g` precedes `STOP-g`** (S, below). `STOP-g` is not a
+  commit: it is outside the log and changes no instance, so R1 does not refuse it, and a fenced run can write it.
+  This is the "notice after the answer point" of the fenced check, made durable and readable by the next run.
+- **The mark** is set where R4 sets its holds: by a commit computed from a lower generation's state record. It covers
+  what a lower run may still act on and R4 cannot hold: a commit record with an input from a client outside VIZ that
+  is `pending` (a first acknowledgement or a retry may come) or `acknowledged` within the response index (a retry may
+  come); and the head unit of each queue to a peer outside VIZ. Only the head: a lower run hands a unit only after a
+  passing check read it as the head (PUBLISH lines 1 and 2), and hands the next only after its settlement is
+  committed, which a fenced run cannot do; a unit ahead of it was settled at that check and stays settled (F3), so the
+  unit it may still hand is still the head when the newer run first commits (Lemma T, (iii)).
+- **The generations** of a tombstone are those that may still act on its key: every generation from the record's own
+  `g(c)` up to `h − 1` that fenced the store (a run that never fenced never read it, and a generation below `g(c)`
+  read no state with the record, G1), less those whose stop record the read found. The set is final at `h`'s fence:
+  no generation below `h` fences after it (E1). A later takeover adds its own range to a tombstone already there.
+- **The lift** removes a generation only on its stop record, listed **before** the read whose check the lifting
+  commit is computed from. Listed after that check, a stop record can be written after the effect while the check
+  came before it, and a commit computed from a check before the effect would lift the tombstone that names it (the
+  bounded check finds that miss, section 8).
+- **The breach** (5.5 of durable-proof.md) names every tombstone of the manifest it read, with the input's id (or the
+  queue), the record's hash and the generations: "may have been answered (or handed) by fenced generation `g`". As the
+  rest of the list, it is a superset: most tombstones name answers that never came.
+
+After a clean stop the next run finds the stop record before its first commit, and marks nothing. Tombstones arise
+only from a takeover of a run that did not stop cleanly: a crash, or a pause.
+
+### 6.3 The proof
+
+**Fact S (stop records).** Every effect of run `g` is sent before `STOP-g` is written, and a commit whose read was
+preceded by a listing that found `STOP-g` is computed after every effect of `g`. Proof: the flag test and the
+hand-off are one synchronous turn of the run's one thread, the flag is set before the stop record is written, and a
+listing finds the record only after it is written (FM3). With an operator's stop record, this is OL (6.4). ∎
+
+**Lemma T (a tombstone names a late effect).** Under the model of 5.1 with R6, let `ε` be an effect of run `g` on the
+record `k`, sent after its pass `π_ε` (RD2), where `k` is of a kind R6 marks (the commit record of an input of a
+client outside VIZ, or an entry of a unit for a peer outside VIZ). Let a check `κ` of `x` fail (a breach, or fenced),
+let `π` be the last pass before `κ`, and let `ε` come after `π` and before `κ`. Then `κ` names `ε`: `k`'s record is in `κ`'s read, or `k` is a key of
+`live(r(κ))`, or the manifest of `r(κ)` has a tombstone of `k` whose generations include `g`.
+
+Say that `k` is **open** in `live(y)` when it is a commit record `pending`, or `acknowledged` within the response
+index, or an unsettled entry of the head unit of its queue; and **covered** in `y` when it is open in `live(y)` or
+the manifest of `y` has a tombstone of `k` whose generations include `g`.
+
+*Claim C.* Let `ρ` be a pass with `π_ε ≤ ρ < ε`. Every commit `a` with `r(π_ε) ⪯ a ⪯ r(ρ)`, and every commit
+computed from `ρ`, covers `k`.
+
+Proof. `r(π_ε) ⪯ r(ρ)` (P5 (b)). Every commit `a` after `r(π_ε)` on that chain, and every commit computed from `ρ`,
+has `g(a) ≥ g` (G2', and G1 for `ρ`) and was computed from a pass before `ε` (it was applied before `ρ`, or computed
+from `ρ`). It is enough to show that each such `a` covers `k` when `p(a)` does, by induction along the chain from
+`r(π_ε)`, which covers `k` (RD2: the record is `pending` in `live(c)` with `r(π_ε) = c` for a first acknowledgement,
+in the response index for a retry, the head unit for a hand-off, PUBLISH line 2). No stop record of `g` is found
+before a pass that precedes `ε` (S), so no such `a` drops `g` from a tombstone, and a tombstone of `p(a)` is in `a`'s
+manifest. If `p(a)` covers `k` by a tombstone, so does `a`. Otherwise `k` is open in `live(p(a))`:
+- (i) `g(a) = g`. `a` is a commit of run `g` (G0) after `r(π_ε)`, so computed after `π_ε` (G6). By G6, no commit of
+  run `g` computed between `π_ε` and `ε` releases `k`, and the same argument keeps it open: a `pending` record is
+  marked only by `acked(x)`, after the acknowledgement, or by the run's first commit, which does not fall between
+  `π_ε` and `ε` (for a first acknowledgement it is `c` or earlier; a retry's window holds no commit); the response
+  index moves only with an input step, and none runs between a retry's check and its answer; a unit is
+  settled only by the settlement of this hand-off. So `k` is open in `live(a)`.
+- (ii) `g(a) > g ≥ g(p(a))`. `a` is computed from a lower generation's state record and `k` is open in its read, so
+  R6 marks `k` with the generations of 6.2: they include `g`, which fenced the store (its passes read `F = g`), is at
+  least `g(c)` (`c ⪯ r(π_ε)`, G2), is below `g(a)`, and whose stop record the read did not find (S).
+- (iii) `g(p(a)) > g`. Let `d` be the first commit of generation above `g` on the chain from `r(π_ε)`; `d ⪯ p(a)`.
+  `k` is open in `live(p(d))`: openness moves one way along a chain (a status never goes back, F3; the response index
+  only takes later inputs, so a record in it at `p(a)` was in it at `p(d)`; and a unit ahead of `k` in its queue was
+  settled at `r(π_ε)`, where `k` was the head, and stays settled, so `k`, unsettled at `p(a)`, is the head at
+  `p(d)`). By (ii) for `d`, `d`'s manifest has a tombstone of `k` with `g`, which every commit after it on the chain
+  keeps; so `p(a)`'s manifest has it, and `a`'s too.
+
+So a tombstone of `k` with `g` appears on the chain only through (ii), at a commit of a generation above `g` (no
+commit `⪯ r(π_ε)` has a generation above `g`: G1, G2). ∎
+
+Proof of the lemma. If `k`'s record is in `κ`'s read, or `k` in `live(r(κ))`, `κ` names it. Otherwise, as in P4', a
+commit `Z` deleted `k`, from a read `D_Z` that passed and saw `k` released; `D_Z` is not before `π_ε` (F3 and RD2), so
+`π_ε ≤ D_Z ≤ π < ε`. By Claim C (with `ρ = D_Z`), `r(D_Z)` covers `k`; `k` is released there, so not open, so
+`r(D_Z)`'s manifest has a tombstone of `k` with `g`, set by a commit of a generation `h' > g` that is `⪯ r(D_Z)`. That
+commit was computed after `fence(h')` (G1), so `r(D_Z)`'s register write was applied after `fence(h')`. Let
+`z = r(κ)`. If `z` is `r(D_Z)`, its tombstone names `ε`. Otherwise a register write was applied between `D_Z` and `κ`,
+and `z`'s is the last of them, so it was applied after `fence(h')`, and `g(z) ≥ h' > g` (SA2g, which also covers an
+operation applied again). `z` was computed from a pass `ρ_z` of its run, which follows `fence(g(z))` (G1), hence `π_ε`
+(G3), and precedes `κ`, hence `ρ_z ≤ π < ε`. By Claim C (with `ρ = ρ_z`), `z` covers `k`; `k` is not a key of
+`live(z)`, so `z`'s manifest has its tombstone. ∎
+
+The lemma does not use R3 or R4: it holds for any receiver whose records R6 marks. It uses SA2g, G1 to G3, G6, P5 (b),
+F3, RD1, RD2, the order of R6 (mark at the takeover, lift on a stop record listed before the read), and Fact S.
+
+### 6.4 The lifts, and why they are sound
+
+A tombstone may go once no run that may still act on its key can send anything more: then every effect on it was
+sent before the lift, and a breach whose last pass precedes such an effect sees a manifest computed before it, which
+still holds the tombstone (Claim C). Two events show that, and nothing else does.
+
+- **(a) The run's stop record.** Sound by Fact S. A fenced run cannot commit (R1 refuses it), and does not need to:
+  its stop record is written outside the log, and the next commit of the newer run lists it before its read. The notice
+  of R2 is the record's content. A run that crashes writes none; a run paused for ever
+  writes none, and its tombstones stay, which is exactly right, since it may still answer.
+- **(b) The operator's lift.** The operator's command writes the stop records of named generations, after the operator
+  has made sure that their processes have ended (killed, or the machine stopped). **OL (named, like O2 (b)): an
+  operator writes `STOP-g` only after the process of run `g` has ended.** The command is logged, the lifts are
+  counted in the monitors, and every breach report lists the operator's stop records, so a false assertion is
+  visible. It is the same assertion as decision O2 (b) for holds, and one command serves both.
+
+What does not lift, each with the run of the bounded check that shows why (section 8):
+- **Time.** A tombstone that expires after a delay, or after some commits, is a bound on pauses: the old run's answer
+  can come after it. The bounded check finds the miss when a tombstone expires at the next commit.
+- **A later commit of the older run.** Its next commit after an acknowledgement (`acked(x)`) proves that this first
+  acknowledgement was sent, but not that no retry will be answered: the run may pass a retry's check and pause. The
+  bounded check finds the miss with one retry.
+- **A stop record listed after the check.** See 6.2: the bounded check finds the miss.
+
+**A supervisor's stop record** (an option, decision O5 (c)): a parent process that has reaped the runtime's process
+(`waitpid`) knows that it has ended, and could write its stop record at once, without the operator. That rests on a
+named fact of the platform (a reaped process sends nothing more, and the runtime shares no socket with another
+process), which this document does not add on its own.
+
+### 6.5 W-peer
+
+The same mark closes W-peer for P4: R6 marks the head unit of each queue to a peer outside VIZ, EF or not, and Lemma T
+names a late hand-off of it. R4 still holds the unit, and its hold is lifted by the newer run's answered hand-off (for a
+peer under EF that lift fences it; for one without, it does not, which is W-peer); the tombstone stays until the stop
+records. What EF still gives is Theorem 1' with several executors (5.7): a peer without EF that acts on copies can take
+the older run's late hand-off after later units of the queue, a copy where `dup` cannot put it. That is not a matter of
+naming, and R6 does not change it; under EA4 (the peer ignores an id it has taken) the copy is invisible and Theorem 1
+holds.
+
+### 6.6 The alternatives
+
+- **Clients that honor `Viz-Generation`** (a generated client or an SDK that sends `Viz-Fence` and refuses a lower
+  generation). Such a client is a VIZ sender: R3 and R4 cover it, and its records are held and lifted by its echo,
+  with no tombstone. It closes W-ext only for those clients: any other HTTP client (a browser, a command line, a third
+  party) still opens it. Worth shipping as an option that makes R6's tombstones rarer; not a closure.
+- **Holding the whole record** for a client outside VIZ (R4 extended to it). Its hold could be lifted only by the same
+  events as a tombstone (the client sends no echo), so the guarantee is the same; but it keeps the record (its
+  response and trace entry) and its key in every manifest's `live`, read and hashed by every check (K2, K3), where a
+  tombstone keeps a few identifiers (its size in section 7) that no check reads.
+- **Tombstones for every receiver, in place of holds.** Lemma T does not use R3 or R4, so R6 for every record would
+  prove P4 alone. But a hold is lifted by the receiver's next answer, also after a crash, while a tombstone of a
+  crashed run waits for the operator; R4 stays for the receivers that can be fenced.
+- **A timeout, or the older run's commit,** as lifts: unsound (6.4).
+
+**Recommended, and decided (owner, 2026-12-17, O5): tombstones (R6), with lifts (a) and (b)**, and clients that
+honor the generation as an option.
+
+### 6.7 What is left
+
+- **OL**, for lifts by the operator (6.4). With no operator lift, Theorem P4F holds with R6 and no assumption beyond
+  5.1: the order of Fact S is the runtime's own (the stop flag tested with each hand-off), like RD1 and RD2.
+- **Tombstones of a crashed run** stay until the operator lifts them: at most the bound of section 7 per takeover
+  without a stop record, counted.
+- **Theorem 1'** for a peer outside VIZ without EF that acts on copies (6.5).
 
 ## 7. Costs
 
@@ -586,6 +819,21 @@ receiver, and its records are held.
 - Per restart: one exclusive creation, one read and `fdatasync` of the previous segment (which recovery reads anyway),
   one `SEAL`, and the `fsync` of the new segment and of the directory (4.2).
 - Liveness: a held unit whose receiver is unreachable is never settled `lost`; its queue waits (decision O3).
+- **R6, per manifest:** a tombstone per marked key, after a takeover of a run that left no stop record, until its lift:
+  the key, the input's id or the queue, the record's hash (32 bytes), and the list of its unresolved generations (one
+  generation number each), read by no check. Its size is a few tens of bytes plus a few bytes per unresolved
+  generation. The list is not bounded by the count of keys below: every run that fences the store and leaves no stop
+  record adds its generation (for instance, runs that fence, read and crash before any commit), until a stop record or
+  the operator's lift removes it. Per takeover and instance, the keys marked are at most: the records of inputs from clients outside VIZ that are `pending` or in the
+  response index (at most the pending ones and `R` per port), and one unit per queue to a peer outside VIZ. After a
+  clean stop: none (the stop record is found first). After a pause: lifted by the next commit that lists the paused
+  run's stop record, once it stops. After a crash: kept until the operator's lift (O5), counted in the monitors; they
+  add up, at most that bound per takeover without a stop record, until the operator lifts them.
+- **R6, per run:** one stop record when it stops (the generation, the nonce and the notice; an exclusive creation, no
+  `fsync` needed for soundness, 3.2). Per commit, while a tombstone of the instance waits on a generation whose stop
+  record the run has not found, and once before the run's first read of an instance: one listing of the stop records
+  before the read (a run may list more often; listing less often than the waiting tombstones need only delays lifts,
+  but the listing before the first read is what keeps a clean stop free of tombstones). Per effect: one test of the stop flag. Per breach: the tombstones named.
 
 ## 8. The bounded check
 
@@ -594,20 +842,29 @@ the model of durable-p5.ts (store, deletion rule with D1, statuses and marks, re
 K0 to K5, crashes, the faulty store of FM2) with: a generation per run and the store's fence (R1); K6 and the fenced
 stop (R2); a peer that takes hand-offs and a client that takes answers, each keeping the highest generation it took and
 refusing lower ones, the client's requests carrying its echo (R3); holds and their lifts (R4); and the fence before the
-restart's read (R5). Unlike durable-p5.ts, the publisher's check and its hand-off are two actions, and so are a retry's
+restart's read (R5); and tombstones with stop records (R6): the first commit of a run marks what R6 marks, with the
+generations that may act on it, a run writes its stop record when it stops (at its fenced check, or at a commit
+answered `fenced`), the operator writes it for a run whose executor crashed (at once, the earliest OL allows, which
+gives the most lifts), and a commit drops from its tombstones the generations whose stop record its read found.
+Unlike durable-p5.ts, the publisher's check and its hand-off are two actions, and so are a retry's
 check and its answer, so that a pause between them is explored. Executors act at once, and any action of one may come
 between any two of another: every pause. An honest commit that applies may have its answer delayed past any actions
 of the others: if a fence comes between, the answer is `fenced`, the commit stays applied, and the executor stops (the
 first case of 3.1's `fenced`; the second is a commit of a generation below `F`, which changes nothing). The faulty
 store respects SA2g unless told not to (`--any-gen`). Each rule can
-be removed (`--no R1,...`); `--external` makes the client one outside VIZ, which takes every answer and sends no echo.
+be removed (`--no R1,...,R6`); `--external` makes the client one outside VIZ, which takes every answer and sends no
+echo; `--external-peer` makes the peer one outside VIZ without EF, which takes every hand-off; `--lift commit|time|late`
+mutates R6's lift (6.4): a generation dropped once a later commit of it is on the chain read, every tombstone dropped
+at the next commit, or the stop records read when the commit is made instead of before the read. Stop records and
+tombstones exist only with R6 and a receiver outside VIZ, so every run without one explores exactly the states it did
+before R6.
 
 It checks S1 to S3 (P5) at every pass; **N** at every check that fails, as a breach or as fenced (on the store's
-records: stronger than P4F, which speaks of breaches), with a miss tagged **N-W** when every effect it misses is an
-answer to the client outside VIZ, sent by a fenced run after a check that read its own generation; and **B**, a breach
-with no faulty commit.
+records, the live set and the tombstones: stronger than P4F, which speaks of breaches), with a miss tagged **N-W** when
+every effect it misses is an answer to the client outside VIZ or a hand-off to the peer outside VIZ, sent by a fenced
+run after a check that read its own generation (W-ext, W-peer); and **B**, a breach with no faulty commit.
 
-Results (`npm run test:durable-op6 --workspace vizlang`, about five minutes on one core; the step kinds are
+Results (`npm run test:durable-op6 --workspace vizlang`, about eight minutes on one core; the step kinds are
 an input step and a timer step that sends one message; two executors at once, and one crash, which restarts a run with a
 new generation):
 
@@ -616,7 +873,15 @@ new generation):
 | R1 to R5 | 4 | 0 | | 2,289,025 | 39 s | S1 to S3, N and B hold |
 | R1 to R5 | 3 | 1 | | 1,971,703 | 37 s | S1 to S3, N and B hold |
 | R1 to R5 | 3 | 0 | `R = 1`, a retry | 1,431,569 | 24 s | S1 to S3, N and B hold |
-| R1 to R5 | 4 | 0 | a client outside VIZ | 2,481,749 | 42 s | S1 to S3 and B hold; N holds outside W-ext; 9,306 misses, every one N-W |
+| R1 to R5 | 4 | 0 | a client outside VIZ | 2,481,749 | 44 s | S1 to S3 and B hold; N holds outside W-ext; 9,306 misses, every one N-W |
+| R1 to R6 | 4 | 0 | a client outside VIZ | 3,283,449 | 62 s | S1 to S3, N and B hold |
+| R1 to R6 | 3 | 0 | a client outside VIZ, `R = 1`, a retry | 1,976,537 | 36 s | S1 to S3, N and B hold |
+| R1 to R5 | 3 | 0 | a peer outside VIZ without EF | 446,614 | 8 s | S1 to S3 and B hold; N holds outside W-peer; 296 misses, every one N-W |
+| R1 to R6 | 3 | 0 | a peer outside VIZ without EF | 619,994 | 11 s | S1 to S3, N and B hold |
+| R1 to R6 | 4 | 0 | a client outside VIZ, `R = 1`, a retry, no crash | 657,411 | 12 s | S1 to S3, N and B hold |
+| R6 lifted by a later commit of the old run | 4 | 0 | the same | 582,527 | 11 s | **N fails** (160, N-W) |
+| R6 lifted by time | 3 | 0 | a client outside VIZ | 459,468 | 8 s | **N fails** (702, N-W) |
+| R6 lifted by stop records read after the check | 3 | 0 | a client outside VIZ | 467,230 | 8 s | **N fails** (14, N-W) |
 | R1 to R5 | 3 | 1 | SA2g broken (`--any-gen`) | 5,185,803 | 110 s | S1 to S3 hold; **N fails** (22) |
 | none | 3 | 0 | | 637,225 | 12 s | S1 to S3 hold; **N fails** (2,092), **B fails** |
 | without R4 | 3 | 0 | | 371,650 | 6 s | **N fails** (348) |
@@ -625,7 +890,8 @@ new generation):
 | without R2 | 3 | 0 | | 795,612 | 14 s | **B fails** |
 | without R5 | 3 | 0 | | 442,815 | 8 s | **B fails** |
 
-With `--full` (about eleven minutes in all), four more, each with R1 to R5:
+The rows with R1 to R5 and no receiver outside VIZ are the same with R6 (it marks nothing there). With `--full`
+(about sixteen minutes in all), six more, each with R1 to R6:
 
 | Executors | Commits | Faulty | Crashes | Other | States | Time | Result |
 |---|---|---|---|---|---|---|---|
@@ -633,17 +899,30 @@ With `--full` (about eleven minutes in all), four more, each with R1 to R5:
 | 2 | 3 | 0 | 2 | two restarts, three generations | 2,532,762 | 42 s | S1 to S3, N and B hold |
 | 3 | 3 | 0 | 0 | three executors at once | 5,146,732 | 117 s | S1 to S3, N and B hold |
 | 2 | 3 | 0 | 1 | all four step kinds | 4,011,956 | 65 s | S1 to S3, N and B hold |
+| 2 | 3 | 1 | 1 | a client outside VIZ | 2,527,011 | 51 s | S1 to S3, N and B hold |
+| 2 | 3 | 0 | 1 | a client and a peer outside VIZ, `R = 1`, a retry | 2,675,003 | 47 s | S1 to S3, N and B hold |
 
 In every run S1 to S3 hold: fencing does not touch P5, and P5 does not need it.
 
-A trace of each failure is printed (the shortest the depth-first search meets). Without R4 it is the run of section
-1. Without R3, the new run hands the
-unit, has it answered, settles it and deletes it, and the paused run's hand-off of the same unit is taken after (18
-actions). Without R1, a paused run's settlement lands after the new run's read, a third run reads it as settled and
-deletes the unit, and the second run's hand-off is taken (20 actions). With `--any-gen`, the same happens through a
-faulty store that applies the paused run's settlement after the fence, with R1 in place (22 actions): P4 needs SA2g.
+A trace of each failure is printed (the shortest the depth-first search meets). Without R4 it is the run of section 1.
+Without R3, the new run hands the unit, has it answered, settles it and deletes it, and the paused run's hand-off of the
+same unit is taken after (18 actions). Without R1, a paused run's settlement lands after the new run's read, a third run
+reads it as settled and deletes the unit, and the second run's hand-off is taken (20 actions). With `--any-gen`, the
+same happens through a faulty store that applies the paused run's settlement after the fence, with R1 in place (22
+actions): P4 needs SA2g. Without R6, with a client outside VIZ, it is the run of section 1 with the holds of R4 in place
+(the client sends no echo, so nothing is held; 14 actions); with a peer outside VIZ, the run without R3 (18 actions).
+With the lift by a later commit, the old run answers an input, commits again (which marks it `acknowledged`), passes a
+retry's check and pauses; the new run's first commit, an input, leaves the tombstone and drops it at once, since a
+commit of the old generation follows the record, and pushes the record out of the response index; its next commit
+deletes it; the retry's answer is then taken and the old run's fenced check does not name it (22 actions). With the lift
+by time, the tombstone expires at the commit that deletes the record (14 actions). With the stop records read at the
+commit, the new run checks and computes a commit that deletes the record, the old run answers and its executor crashes
+(the operator writes its stop record), the new run's commit drops the tombstone, a third run fences, and the new run's
+fenced check after its commit, whose last pass precedes the answer, does not name it (16 actions).
 
 What the model does not cover: one outbox entry per commit, one port, one peer and one client, at most four commits;
+a stop record written later than the stop (it is written with it, which gives the most lifts; a later one only lifts
+later);
 the engine of section 4 (it is modelled at the interface of section 3, with its realization argued in 4.3); the
 publisher of one run concurrent with that run's steps (one run is one sequence of actions, as in durable-p5.ts). The
 proof of section 5 has no bound; the model checks its steps.
@@ -655,15 +934,17 @@ proof of section 5 has no bound; the model checks its steps.
   well: durable-l0.md, C4r and L0-G).
 - **1.3, the ledger:** the row "one executor per instance" becomes the rows of fencing: SA2g (by construction in VIZ's
   engine, monitored by K0 of the fencing run, assumed for P4); the receivers' fence (proved for VIZ receivers, EF named
-  for peers outside VIZ); W-ext (named); FS1 to FS3 (named, with EO).
+  for peers outside VIZ); W-ext (named, then closed by R6, decision O5); OL (named, for the operator's lift);
+  FS1 to FS3 (named, with EO).
 - **2.3 and 2.4:** `fence`, `commit` with the generation, `F` in `read`; SA2 to SA4 extended.
-- **3.3 to 3.6:** K6, the answer `fenced`, the holds (D2), the fenced RESTART.
+- **3.3 to 3.6:** K6, the answer `fenced`, the holds (D2), the tombstones (R6), the fenced RESTART.
+- **5.5:** the breach names the tombstones; W-ext and W-peer closed by R6 (section 6).
 - **4.6, "Concurrent executors"; 5.4, Theorem 2; 5.5, after P4:** as section 5.7.
 - **6.2 to 6.6:** the files, frames, commit path, recovery and compaction of section 4, by reference.
 - **Section 7:** the generation is the fencing token; the lock allocates generations; the `stat` of `LOCK-(g+1)` is
   dropped; recommendation 4 ("no fencing token") is reversed by the owner's decision.
 - **9:** G2, G6, G8 extended; `test:durable-op6` in M3.
-- **10.1, OP-6:** closed by fencing, with W-ext and W-peer named.
+- **10.1, OP-6:** closed by fencing, with W-ext and W-peer named, and closed by R6 (decision O5).
 - **11:** Q6 and Q18 amended; the blocking sentence.
 
 ## 10. Decisions, and notes for the reviewer
@@ -686,9 +967,31 @@ The owner's decision Q2 fixes the approach. Four points of detail it does not se
 store; held records kept and counted, with the operator's logged lift command; a held unit never settled `lost`; and
 the engine's new file layout, gated in 0.2 and proved in 0.4.
 
+The owner then asked (2026-12-17) to close W-ext with no assumption on timing. Section 6 does it, and the owner decided its one point:
+- **O5. Tombstones for receivers that cannot be fenced (R6).** (a) Adopt R6: the first commit of a run leaves a
+  tombstone, in the manifest, for every input record of a client outside VIZ that a lower run may still answer and
+  for the head unit of every queue to a peer outside VIZ; the record is released as before; a breach names the
+  tombstone; a generation leaves it only on that run's stop record, which the run writes after it has stopped, listed
+  before the lifting commit's read. P4F then holds with no window (Lemma T), W-ext and W-peer close for P4, and the
+  cost per tombstone is a few tens of bytes plus a few bytes per unresolved generation, with at most the open input
+  records and one unit per queue marked per instance and takeover, none after a clean stop (section 7). (b) Also the operator's lift: a logged command that writes the stop
+  records of generations whose processes the operator has ended, under the named assertion OL; without it, the
+  tombstones of a crashed run stay for ever (bounded per takeover, counted), and P4F rests on nothing more. The same
+  command lifts O2's holds. (c) Also a supervisor's stop record, written by the parent that reaped the runtime's
+  process, under a named fact of the platform (6.4). Alternatives (6.6): clients that honor `Viz-Generation` close
+  W-ext only for themselves; holding the whole record gives the same guarantee at a higher cost; a timeout or the older
+  run's later commit is unsound. **Recommended: (a) and (b); not (c) for now** (it adds an assumption on the platform
+  for a saving the operator's lift already gives), and generated clients that honor the generation as a later option.
+  **Decided (owner, 2026-12-17): as recommended, (a) and (b), not (c).** The other documents state W-ext and W-peer as
+  closed by R6, and as named windows of R1 to R5 alone.
+
 For the reviewer: (1) check G2' against FM2 restricted by SA2g, and that nothing else lets a commit of a lower
 generation follow `π_ε` on the chain; (2) check G5 for a sender that takes an answer and crashes before its
 settlement commit (the answer is then not taken); (3) check Lemma E2 against the order of compaction's deletions and
 the roll; (4) check that every effect of section 2.2 carries the generation of the run that sends it, not of the
 commit that wrote it; (5) check R4's hold set against every record a lower run can act on (an unsettled unit: the
 head only is handed, but every unsettled one is held; a record with an input: first acknowledgements and retries).
+(6) check Lemma T's Claim C (6.3) for a run whose first commit is a retry's answer, and its case (iii) for a unit
+behind another; check Fact S against every place the runtime hands bytes to the network (an answer, a hand-off, each
+retry of the transport), each of which must test the stop flag in the same synchronous turn; and check that R6's set
+of generations misses no run that may still act on a key (a run that fenced and never committed on `x`).
