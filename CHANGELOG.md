@@ -33,6 +33,24 @@ breaking changes.
   no miss, no rollback, no orphan and no breach without a fault; each rule removed brings back a miss or a breach; a
   client outside VIZ gives misses inside W-ext only; a faulty store that applies a commit of a fenced generation gives a
   miss. Nothing of the runtime is built and no verdict changes.
+- **The scope of VIZ 1.0 as proof obligations (its decisions taken).** docs/design/roadmap-1.0.md turns the owner's
+  goal for 1.0, that VIZ covers every core concept of data systems that must stay correct under faults, grow with
+  their load and be changed safely, each proved or declared out of scope with a reason, into a scope. It states what
+  "1.0 proves" means and the system model every verdict must carry (processes, storage, network, time, peers,
+  externals, scope of the claim, liveness premises, identity). It catalogues 153 obligations, 81 of them P0, in a
+  cross-cutting group and 14 areas (storage and recovery; encoding and evolution; integrity and state invariants;
+  transactions; faults, time and clocks; fencing and locks; replication; partitioning; consistency and consensus;
+  messaging and logs; derived data and replay; end-to-end correctness and audit; operability and overload; privacy
+  and retention), each with a statement, a method, a target version, a priority, its dependencies and its status
+  today. It lists what is out of scope for 1.0 and why, and reports findings against the current designs, most
+  urgent first: L0's E2 ("a message the transport reports lost was not taken") is asserted by the HTTP adapter after
+  timeouts where the peer may have taken it; OP-6's closure asks for a lock that proves death, while the lock
+  generation is already a fencing token; the store records no program identity; durations run on the wall clock;
+  the `Idempotency-Key` replay does not compare the request; refused steps are answered 500 and retried; externals
+  block the process; request bodies have no size limit; N8 has one clock for the whole system; the colocated
+  transaction does not fit the per-instance store interface; and the response horizon counts commits, not time. It
+  places the work in 0.2's remaining items, 0.3, 0.4, 0.5 and 1.0 as milestones with gates, and lists twelve
+  decisions for the owner. No code and no verdict changes.
 - **The research document for 0.4's composition (N8), its decisions taken.** docs/design/n8-composition.md states what
   an end-to-end property is, on the product of components joined by links with their declared faults, and why the
   per-instance cutoff does not cover it. It proposes a minimal `system` declaration (instances, links, link faults,
