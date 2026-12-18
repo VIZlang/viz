@@ -40,8 +40,13 @@
 // conversation on a keyed or key exchange port) are POSTed one at a time, in the order the component sent them:
 // the next one starts once the previous one settled (taken, refused, or given up), so retries never reorder a queue
 // (L0-F2).
+//
+// The durable mode (`serveDurable`, below) serves the same wire with the durable runtime; its differences are listed
+// where it is defined.
 import http from "node:http";
+import https from "node:https";
 import { Value } from "../lang/typecheck.js";
+import { DurableRuntime, RunStopped, StaleGeneration, StoreBreach, type DurableOptions, type HandOff, type Peer, type UnitAnswer } from "./durable/index.js";
 import { BadMessage, Delivery, Generated, Outbound, Runtime, RuntimeOptions, Scheduled, StepError, Violation, describeThrown } from "./index.js";
 
 export interface HttpOptions {
@@ -99,7 +104,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
   /** sends `o`, settles it, and calls `done` right after (so that, with no peer URL, the next message of its queue
    *  starts inside the same call) */
   const send = async (o: Outbound, done: () => void) => {
-    const base = opts.peers[o.port];
+    const base = peerUrl(opts.peers, o.port);
     const fields = runtime.service.portByName.get(o.port)!.contract.messages.get(o.msg)!.fields;
     const body = JSON.stringify(Object.fromEntries(fields.map((f, k) => [f.name, o.values[k]])));
     let why = base ? "" : `no peer URL for port '${o.port}'`;
@@ -273,16 +278,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       let values: Value[];
       try {
         const text = Buffer.concat(chunks).toString("utf8");
-        const body = (text.trim() ? JSON.parse(text) : {}) as unknown;
-        if (!body || typeof body !== "object" || Array.isArray(body)) throw new BadMessage("the body must be a JSON object, one key per field");
-        const def = p.contract.messages.get(msg);
-        if (!def) throw new BadMessage(`port '${port}' has no message '${msg}'`);
-        const o = body as Record<string, unknown>;
-        for (const k of Object.keys(o)) if (!def.fields.some((f) => f.name === k)) throw new BadMessage(`${msg} has no field '${k}'`);
-        values = def.fields.map((f) => {
-          if (!(f.name in o)) throw new BadMessage(`${msg} needs the field '${f.name}'`);
-          return o[f.name] as Value;
-        });
+        values = fieldsOf(p, port, msg, (text.trim() ? JSON.parse(text) : {}) as unknown);
       } catch (e) {
         reply(400, { error: e instanceof SyntaxError ? `the body is not JSON: ${e.message}` : (e as Error).message });
         return;
@@ -300,26 +296,8 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         reply(500, { outcome: "error", error: cause instanceof Error ? cause.message : `the step threw ${describeThrown(cause)}`, ...breach });
         return;
       }
-      const status = d.outcome === "rejected" ? 409 : d.outcome === "refused" ? 429 : d.outcome === "violation" ? 500 : d.outcome === "deferred" ? 503 : 200;
-      const body = {
-        outcome: d.outcome,
-        events: d.events,
-        sent: d.sent.map((o) => o.id),
-        ...(d.state !== undefined ? { state: d.state, error: `${port}?${msg} is outside the protocol in state '${d.state}'` } : {}),
-        ...(d.reason === "late" ? { error: `${port}?${msg}: an instant of the message is outside its window after arrival` } : {}),
-        ...(d.outcome === "deferred" && d.reason === "receipt" ? {
-          reason: "receipt",
-          error: `${port}?${msg}: the message may follow a receipt of a message still in flight whose settlement `
-            + "has not arrived; retry later",
-        } : {}),
-        ...(d.outcome === "deferred" && d.reason !== "receipt" ? {
-          error: `${port}?${msg}: '${port}' has as many conversations as it can hold, closed ones whose replies are `
-            + "still in flight included; retry later",
-        } : {}),
-        // what the sender learns of a refused step: its kind, property and code (see the header)
-        ...(d.violation ? { violation: peerViolation(d.violation) } : {}),
-        ...(d.breach ? { breach: d.breach } : {}),
-      };
+      const status = statusOf(d);
+      const body = deliveryBody(d, port, msg);
       const text = reply(status, body, d.outcome === "deferred" ? { "retry-after": "1" } : {});
       // only a step the runtime took is kept for the key. A refused step (a violation, runtime.reentrant_delivery
       // included) and a deferred opening changed nothing and recorded nothing, not even the message's id: like a
@@ -337,6 +315,53 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     async idle() { while (pending.size) await Promise.allSettled([...pending.values()].flat()); },
     async settled(id) { await Promise.all(pending.get(id) ?? []); },
     close: () => new Promise((resolve) => { closed = true; for (const h of timers.values()) clearTimeout(h); timers.clear(); server.closeAllConnections(); server.close(() => resolve()); }),
+  };
+}
+
+/** The peer URL of a port: an own entry of the host's map that is a string (a port may be named `constructor`). */
+function peerUrl(peers: Record<string, string>, port: string): string | undefined {
+  const u = Object.prototype.hasOwnProperty.call(peers, port) ? (peers as Record<string, unknown>)[port] : undefined;
+  return typeof u === "string" && u ? u : undefined;
+}
+
+/** The values of a message from its JSON body: one key per field, every field present, no other key. */
+function fieldsOf(p: { contract: { messages: Map<string, { fields: { name: string }[] }> } }, port: string, msg: string, body: unknown): Value[] {
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw new BadMessage("the body must be a JSON object, one key per field");
+  const def = p.contract.messages.get(msg);
+  if (!def) throw new BadMessage(`port '${port}' has no message '${msg}'`);
+  const o = body as Record<string, unknown>;
+  for (const k of Object.keys(o)) if (!def.fields.some((f) => f.name === k)) throw new BadMessage(`${msg} has no field '${k}'`);
+  return def.fields.map((f) => {
+    if (!Object.prototype.hasOwnProperty.call(o, f.name)) throw new BadMessage(`${msg} needs the field '${f.name}'`);
+    return o[f.name] as Value;
+  });
+}
+
+/** The HTTP status of a delivery (see the header). */
+function statusOf(d: Delivery): number {
+  return d.outcome === "rejected" ? 409 : d.outcome === "refused" ? 429 : d.outcome === "violation" ? 500 : d.outcome === "deferred" ? 503 : 200;
+}
+
+/** The body of the answer to a delivery (see the header). */
+function deliveryBody(d: Delivery, port: string, msg: string): Record<string, unknown> {
+  return {
+    outcome: d.outcome,
+    events: d.events,
+    sent: d.sent.map((o) => o.id),
+    ...(d.state !== undefined ? { state: d.state, error: `${port}?${msg} is outside the protocol in state '${d.state}'` } : {}),
+    ...(d.reason === "late" ? { error: `${port}?${msg}: an instant of the message is outside its window after arrival` } : {}),
+    ...(d.outcome === "deferred" && d.reason === "receipt" ? {
+      reason: "receipt",
+      error: `${port}?${msg}: the message may follow a receipt of a message still in flight whose settlement `
+        + "has not arrived; retry later",
+    } : {}),
+    ...(d.outcome === "deferred" && d.reason !== "receipt" ? {
+      error: `${port}?${msg}: '${port}' has as many conversations as it can hold, closed ones whose replies are `
+        + "still in flight included; retry later",
+    } : {}),
+    // what the sender learns of a refused step: its kind, property and code (see the header)
+    ...(d.violation ? { violation: peerViolation(d.violation) } : {}),
+    ...(d.breach ? { breach: d.breach } : {}),
   };
 }
 
@@ -359,4 +384,324 @@ export function peerViolation(v: Violation): Pick<Violation, "kind" | "property"
  *  entry, for the timer of a map entry, F3) or per conversation's timeout. */
 export function scheduledName(t: Scheduled): string {
   return JSON.stringify("timer" in t ? ["timer", t.entity, t.timer, t.key ?? null] : ["timeout", t.entity, t.port, t.key ?? null, t.msg]);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The durable mode (item 1 of 0.2, docs/design/durable-proof.md F4 and Q8, docs/design/durable-op6.md 2.2 to 2.4): the
+// same wire, served by the durable runtime (./durable/). What differs from the 0.1 adapter above:
+//
+//   - Acknowledgement (Q8). The response to a POST is the acknowledgement of STEP line 10: written after the step's
+//     commit and its check, inside the runtime's effect, in the same synchronous turn as its test of the run's stop
+//     flag (R6, Fact S). A run that has stopped answers nothing: the connection is closed with no response.
+//   - Idempotency-Key is the message id (Q8; F4): a request with Message-Id (or Idempotency-Key; both, only if equal)
+//     on a provides port is looked up in the response index first, and a request whose step committed, also in an
+//     earlier run of the store, is answered from its commit record with the step's response and
+//     Idempotent-Replayed: true, nothing run and nothing committed. Nothing of the adapter is kept in memory for it. A
+//     retry whose commit left the response horizon is answered 500 (Q10), not run.
+//   - Units (Q1, EA5). The publisher hands each commit's messages of a queue as one unit. A unit of one message is POSTed
+//     as above; a unit of several is one POST to {base}/v0/{entity}/{port}, whose body is
+//       {"messages": [{"message": Msg, "id": id, "fields": {...}}, ...]}
+//     in order (each with its id), taken by the receiver in one commit, whole (200 {"outcome": "taken",
+//     "deliveries"}) or not at all ({"outcome": "refused", "deliveries"}, with the status of the first delivery that did
+//     not take its message: nothing of the unit is committed, and the sender hands it again).
+//   - Fencing headers (durable-op6.md 2.2). Every hand-off and every answer carries Viz-Store (the store's id) and
+//     Viz-Generation (the generation of the run that hands or answers, not of the run that committed); a hand-off also
+//     carries Viz-Fence, the generation of the receiving store the sending instance holds, with Viz-Fence-Store, the id
+//     of the store it is of (a choice where the design is silent: an echo is used only for the store it names, so an
+//     echo of an earlier peer of the port lifts nothing). A client outside VIZ sends none of them.
+//   - The receivers' rule (R3). A request of store S at a generation below the one the instance has taken of S is
+//     answered 412 {"outcome": "fenced"}: no step, nothing changed. A sender that gets 412 for a hand-off stops its run
+//     (it is fenced, 2.4); an answer whose Viz-Generation is below the one the instance has taken of its Viz-Store is no
+//     answer (the unit's outcome is unknown, and it is handed again).
+//   - The sender (PUBLISH line 4). Each hand-off is tried up to `attempts` times; before each try, and in the same
+//     synchronous turn as the request's bytes are handed to the socket, the run's stop flag is tested (R6). A unit is
+//     taken on 200 (a unit of one message: on any answer below 500 but 412, as in 0.1); it is answered `lost` when every
+//     try had an answer that says it was not taken, `unknown` when a try failed with no answer (a network error, a
+//     timeout): its outcome is then not known, it stays in flight, and the adapter wakes its publisher after
+//     `retryDelay` to hand it again.
+//   - Timers are armed on the runtime's clock (Q7) and re-armed by the restart from the payload.
+
+export interface DurableHttpOptions extends Omit<DurableOptions, "transport" | "output"> {
+  port?: number;
+  host?: string;
+  /** the base URL of the peer of each port */
+  peers: Record<string, string>;
+  /** tries for each hand-off (default 3), ms between tries (default 200), ms before a try is given up (default 10,000) */
+  attempts?: number;
+  retryDelay?: number;
+  timeout?: number;
+  /** an error of a timer or timeout that the adapter fired (default: written to stderr) */
+  onError?: (e: Error, t: Scheduled) => void;
+}
+
+export interface DurableHttp {
+  runtime: DurableRuntime;
+  server: http.Server;
+  url: string;
+  /** resolves when no hand-off is being tried */
+  idle(): Promise<void>;
+  /** closes the server; with `stop` (the default) a clean stop of the run first (its stop record, R6); without it, as a
+   *  crash: nothing more is sent, and no stop record is written */
+  close(o?: { stop?: boolean }): Promise<void>;
+}
+
+const UNIT_PATH = /^\/v0\/([^/]+)\/([^/]+)$/;
+
+/** The sender's fencing headers of a request, as the runtime takes them; a string (the reason, answered 400) when they are malformed. */
+function senderHeaders(h: http.IncomingHttpHeaders): { from?: string; generation?: number; echo?: Peer } | string {
+  const one = (n: string) => { const v = h[n]; return typeof v === "string" ? v : undefined; };
+  const store = one("viz-store"), gen = one("viz-generation"), fence = one("viz-fence"), fenceStore = one("viz-fence-store");
+  const int = (s: string) => (/^[1-9][0-9]*$/.test(s) && Number.isSafeInteger(Number(s)) ? Number(s) : undefined);
+  // a VIZ sender sends both or neither (durable-op6.md 2.2); a part of them is refused rather than guessed
+  if ((store === undefined) !== (gen === undefined)) return "Viz-Store and Viz-Generation go together";
+  if ((fence === undefined) !== (fenceStore === undefined)) return "Viz-Fence and Viz-Fence-Store go together";
+  if (store === undefined) return fence === undefined ? {} : "Viz-Fence without Viz-Store";
+  if (!store) return "an empty Viz-Store";
+  const g = int(gen!);
+  if (g === undefined) return `Viz-Generation is not a positive integer: ${JSON.stringify(gen)}`;
+  if (fence === undefined) return { from: store, generation: g };
+  const e = int(fence);
+  if (e === undefined || !fenceStore) return `Viz-Fence is not a positive integer with its store: ${JSON.stringify(fence)}`;
+  return { from: store, generation: g, echo: { store: fenceStore, generation: e } };
+}
+
+/** Serves `generated` with the durable runtime over HTTP (the durable mode above). The runtime restarts (RESTART:
+ *  fence, check every instance, re-arm the timers, start the publishers) before the server accepts a request. */
+export async function serveDurable(generated: Generated, opts: DurableHttpOptions): Promise<DurableHttp> {
+  const attempts = opts.attempts ?? 3, retryDelay = opts.retryDelay ?? 200, timeout = opts.timeout ?? 10_000;
+  let closed = false;
+  /** the hand-offs being tried */
+  const sending = new Set<Promise<void>>();
+  const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  const wakes = new Set<ReturnType<typeof setTimeout>>();
+  const say = (x: unknown): string => { try { return String(describeThrown(x)); } catch { return "a value whose description throws"; } };
+
+  /** one try of a hand-off: its answer's status and its answering run, or `null` when it got no answer, or "stopped"
+   *  when the run stopped (or the adapter closed) before its bytes left */
+  const post = (h: HandOff, base: string): Promise<{ status: number; from?: Peer } | null | "stopped"> => new Promise((resolve) => {
+    const one = h.messages.length === 1, o = h.messages[0];
+    const fieldsFor = (m: Outbound) => {
+      const fields = runtime.inner.service.portByName.get(m.port)!.contract.messages.get(m.msg)!.fields;
+      return Object.fromEntries(fields.map((f, k) => [f.name, m.values[k]]));
+    };
+    const where = `/v0/${encodeURIComponent(o.entity)}/${encodeURIComponent(o.port)}${one ? `/${encodeURIComponent(o.msg)}` : ""}`;
+    const body = JSON.stringify(one ? fieldsFor(o) : { messages: h.messages.map((m) => ({ message: m.msg, id: m.id, fields: fieldsFor(m) })) });
+    const headers: Record<string, string> = {
+      "content-type": "application/json", "content-length": String(Buffer.byteLength(body)),
+      "viz-store": h.store, "viz-generation": String(h.generation),
+      ...(h.echo ? { "viz-fence": String(h.echo.generation), "viz-fence-store": h.echo.store } : {}),
+      ...(one ? { "message-id": o.id, "idempotency-key": o.id } : {}),
+      ...(o.key !== undefined && o.key !== null ? { "conversation-key": String(o.key) } : {}),
+    };
+    let url: URL;
+    try { url = new URL(`${base.replace(/\/$/, "")}${where}`); } catch { resolve(null); return; }
+    const req = (url.protocol === "https:" ? https : http).request(url, { method: "POST", headers });
+    let done = false;
+    const end = (r: { status: number; from?: Peer } | null | "stopped") => { if (!done) { done = true; resolve(r); } };
+    req.setTimeout(timeout, () => { req.destroy(new Error("timeout")); });
+    req.on("error", () => end(null));
+    req.on("response", (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (c: Buffer) => chunks.push(c));
+      res.on("error", () => end(null));
+      res.on("end", () => {
+        const s = senderHeaders(res.headers);
+        end({ status: res.statusCode ?? 0, ...(typeof s === "object" && s.from !== undefined && s.generation !== undefined ? { from: { store: s.from, generation: s.generation } } : {}) });
+      });
+    });
+    // R6, Fact S: the stop flag is tested in the same synchronous turn as the request's bytes go to the socket (no byte
+    // is written before `end`: the headers go with the body)
+    const go = () => {
+      if (closed || !h.live()) { end("stopped"); req.destroy(); return; }
+      req.end(body);
+    };
+    req.on("socket", (sock) => { if ((sock as { connecting?: boolean }).connecting) sock.once("connect", go); else go(); });
+  });
+
+  /** PUBLISH line 4 to 6: the tries of a hand-off, and the transport's answer */
+  const transport = (h: HandOff) => {
+    const base = peerUrl(opts.peers, h.queue.port);
+    // with no peer URL, the unit is never written: lost at once (D-FT-1 decides whether it may be settled so)
+    if (!base) { h.done("lost"); return; }
+    const one = h.messages.length === 1;
+    const run = (async () => {
+      let answered = true, last: Peer | undefined;
+      for (let k = 0; k < attempts; k++) {
+        if (k) await new Promise((r) => setTimeout(r, retryDelay));
+        const r = await post(h, base);
+        if (r === "stopped") return; // the run stopped, or the adapter closed: no answer is given (nothing settles)
+        if (r === null) { answered = false; continue; }
+        const how = r.status === 412 ? "fenced" : (one ? r.status < 500 : r.status === 200) ? "taken" : null;
+        if (how) { h.done(how, r.from); return; }
+        last = r.from;
+      }
+      // `lost` carries the last answering run (R3: its store's generation is taken; a stale one makes it unknown)
+      if (answered) h.done("lost", last);
+      else h.done("unknown");
+    })().catch((e: unknown) => { if (!(e instanceof RunStopped)) console.error(`viz runtime: a hand-off of '${h.entity}' on '${h.queue.port}': ${say(e)}`); });
+    sending.add(run);
+    void run.finally(() => sending.delete(run));
+  };
+
+  // timers on the runtime's clock, as the 0.1 adapter arms them
+  const MAX_WAIT = 2 ** 31 - 1;
+  const report = (e: unknown, t: Scheduled) => {
+    if (e instanceof RunStopped) return;
+    const err = e instanceof Error ? e : new Error(`the step threw ${say(e)}`);
+    if (!opts.onError) { console.error(`viz runtime: ${"timer" in t ? `timer '${t.timer}'` : `timeout of '${t.port}'`} of '${t.entity}': ${err.message}`); return; }
+    try { opts.onError(err, t); } catch (h) { console.error(`viz runtime: onError threw ${say(h)}`); }
+  };
+  const arm = (t: Scheduled) => {
+    if (closed) return;
+    const name = scheduledName(t);
+    const old = timers.get(name);
+    if (old) clearTimeout(old);
+    const wait = Math.min(MAX_WAIT, Math.max(0, t.at - runtime.now()));
+    timers.set(name, setTimeout(() => {
+      timers.delete(name);
+      if (closed) return;
+      if (t.at - runtime.now() > 0) { arm(t); return; }
+      try {
+        if ("timer" in t) runtime.fire(t.entity, t.timer, t.generation, t.key);
+        else runtime.timeout(t.entity, t.port, t.msg, t.generation, t.key);
+      } catch (e) { report(e, t); }
+    }, wait));
+  };
+  const unarm = (t: Scheduled) => { const h = timers.get(scheduledName(t)); if (h) { clearTimeout(h); timers.delete(scheduledName(t)); } };
+  const wake = (entity: string) => {
+    if (closed) return;
+    const h = setTimeout(() => {
+      wakes.delete(h);
+      if (closed) return;
+      try { runtime.wake(entity); } catch (e) { if (!(e instanceof RunStopped)) console.error(`viz runtime: a wake of '${entity}': ${say(e)}`); }
+    }, retryDelay);
+    wakes.add(h);
+  };
+
+  const { port: _p, host: _h, peers: _pe, attempts: _a, retryDelay: _r, timeout: _t, onError: _e, ...rest } = opts;
+  const runtime: DurableRuntime = new DurableRuntime(generated, {
+    ...rest,
+    transport,
+    schedule: opts.schedule ?? arm,
+    unschedule: opts.unschedule ?? (opts.schedule ? undefined : unarm),
+    onUnknown: (x, h) => { wake(x); opts.onUnknown?.(x, h); },
+  });
+  /** nothing more is armed or sent: the timers and wakes cleared, every try not yet written stopped (`closed`) */
+  const quiesce = () => {
+    closed = true;
+    for (const h of timers.values()) clearTimeout(h);
+    timers.clear();
+    for (const h of wakes) clearTimeout(h);
+    wakes.clear();
+  };
+  // a restart that fails (fenced at its fence, or by a later check) leaves nothing armed
+  try { runtime.start(); } catch (e) { quiesce(); throw e; }
+
+  const server = http.createServer((req, res) => {
+    // a run that has stopped answers nothing (R6): the connection is closed
+    const dropped = () => closed || runtime.isStopped;
+    if (dropped()) { req.socket.destroy(); return; }
+    let answered = false;
+    const vizHeaders = () => ({ "viz-store": runtime.storeId, "viz-generation": String(runtime.g) });
+    // every answer tests the run's stop flag in the same synchronous turn as it is written (R6, Fact S): an
+    // acknowledgement inside the runtime's effect, which tested it already, and every other answer here
+    const reply = (status: number, body: unknown, headers: Record<string, string> = {}) => {
+      if (answered) return;
+      answered = true;
+      if (dropped()) { req.socket.destroy(); return; }
+      res.writeHead(status, { "content-type": "application/json", ...vizHeaders(), ...headers });
+      res.end(JSON.stringify(body));
+    };
+    const path = (req.url ?? "").split("?")[0];
+    const single = PATH.exec(path), unit = single ? null : UNIT_PATH.exec(path);
+    if (!single && !unit) { reply(404, { error: "not found: POST /v0/{entity}/{port}/{message}, or a unit: POST /v0/{entity}/{port}" }); return; }
+    if (req.method !== "POST") { reply(405, { error: "only POST" }, { allow: "POST" }); return; }
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => chunks.push(c));
+    req.on("end", () => {
+      if (dropped()) { req.socket.destroy(); return; }
+      const m = (single ?? unit)!;
+      let entity: string, port: string, msg = "";
+      try { [entity, port] = [m[1], m[2]].map(decodeURIComponent); if (single) msg = decodeURIComponent(m[3]); } catch { reply(400, { error: "bad path" }); return; }
+      const p = runtime.inner.service.portByName.get(port);
+      if (!p) { reply(400, { error: `no port '${port}'` }); return; }
+      const sender = senderHeaders(req.headers);
+      if (typeof sender === "string") { reply(400, { error: sender }); return; }
+      const ckey = req.headers["conversation-key"];
+      const key = typeof ckey === "string" ? { key: ckey } : {};
+      let text: string, body: unknown;
+      try { text = Buffer.concat(chunks).toString("utf8"); body = text.trim() ? JSON.parse(text) : {}; } catch (e) { reply(400, { error: `the body is not JSON: ${(e as Error).message}` }); return; }
+      const fail = (e: unknown) => {
+        if (answered) return;
+        if (e instanceof RunStopped) { answered = true; req.socket.destroy(); return; } // R6: nothing is sent after the stop
+        if (e instanceof StaleGeneration) { reply(412, { outcome: "fenced", error: e.message }); return; }
+        const cause = e instanceof StepError ? e.cause : e;
+        const breach = e instanceof StepError ? { breach: e.breach } : {};
+        if (cause instanceof BadMessage) { reply(400, { error: cause.message, ...breach }); return; }
+        if (cause instanceof StoreBreach) { reply(500, { outcome: "error", error: `the instance '${cause.entity}' is quarantined after a store breach (Q12)` }); return; }
+        reply(500, { outcome: "error", error: cause instanceof Error ? cause.message : `the step threw ${describeThrown(cause)}`, ...breach });
+      };
+      if (single) {
+        let values: Value[];
+        try { values = fieldsOf(p, port, msg, body); } catch (e) { reply(400, { error: (e as Error).message }); return; }
+        const mid = req.headers["message-id"], ikey = p.provided ? req.headers["idempotency-key"] : undefined;
+        if (typeof mid === "string" && typeof ikey === "string" && mid !== ikey) { reply(400, { error: "Message-Id and Idempotency-Key differ: in durable mode the key is the message id (Q8)" }); return; }
+        const id = typeof mid === "string" ? mid : typeof ikey === "string" ? ikey : undefined;
+        try {
+          runtime.receive(entity, port, msg, values, {
+            ...(id !== undefined ? { id } : {}), ...key, ...sender,
+            // Q8: on a provides port a request with an id may repeat one whose step committed; on a requires port a copy
+            // of a reply is discarded by the step (rule 3), as in 0.1
+            retry: id !== undefined && p.provided,
+            ack: (d, replayed) => {
+              reply(statusOf(d), deliveryBody(d, port, msg), { ...(d.outcome === "deferred" ? { "retry-after": "1" } : {}), ...(replayed ? { "idempotent-replayed": "true" } : {}) });
+            },
+          });
+        } catch (e) { fail(e); }
+        if (!answered) reply(500, { outcome: "error", error: "the step was not answered" });
+        return;
+      }
+      // a unit: every message with its id, in order
+      let msgs: { msg: string; values: Value[]; id: string }[];
+      try {
+        const o = body as { messages?: unknown };
+        if (!o || typeof o !== "object" || Array.isArray(o) || !Array.isArray(o.messages) || !o.messages.length) throw new BadMessage('a unit\'s body is {"messages": [{"message", "id", "fields"}, ...]}, with at least one message');
+        msgs = o.messages.map((e: unknown, k: number) => {
+          const u = e as { message?: unknown; id?: unknown; fields?: unknown };
+          if (!u || typeof u !== "object" || typeof u.message !== "string" || typeof u.id !== "string" || !u.id) throw new BadMessage(`message ${k + 1} of the unit needs "message" and a non-empty "id"`);
+          return { msg: u.message, id: u.id, values: fieldsOf(p, port, u.message, u.fields ?? {}) };
+        });
+        if (new Set(msgs.map((x) => x.id)).size !== msgs.length) throw new BadMessage("the messages of a unit have different ids");
+      } catch (e) { reply(400, { error: (e as Error).message }); return; }
+      try {
+        runtime.receiveUnit(entity, port, msgs, {
+          ...key, ...sender,
+          ack: (a: UnitAnswer, replayed) => {
+            const bad = a.deliveries.find((d) => statusOf(d) !== 200);
+            const status = a.outcome === "taken" ? 200 : bad ? statusOf(bad) : 500;
+            reply(status, { outcome: a.outcome, deliveries: a.deliveries.map((d, k) => deliveryBody(d, port, msgs[k]?.msg ?? "")) }, replayed ? { "idempotent-replayed": "true" } : {});
+          },
+        });
+      } catch (e) { fail(e); }
+      if (!answered) reply(500, { outcome: "error", error: "the unit was not answered" });
+    });
+  });
+
+  // a server that cannot listen (its port taken): the run ends as at a crash (no stop record), with nothing armed
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", (e) => { quiesce(); reject(e); });
+    server.listen(opts.port ?? 0, opts.host ?? "127.0.0.1", () => resolve());
+  });
+  const addr = server.address() as { port: number };
+  return {
+    runtime, server,
+    url: `http://${opts.host ?? "127.0.0.1"}:${addr.port}`,
+    async idle() { while (sending.size) await Promise.allSettled([...sending]); },
+    close: (o = {}) => new Promise((resolve) => {
+      quiesce();
+      if (o.stop !== false) { try { runtime.stop(); } catch (e) { console.error(`viz runtime: the stop record could not be written: ${say(e)}`); } }
+      server.closeAllConnections();
+      server.close(() => resolve());
+    }),
+  };
 }

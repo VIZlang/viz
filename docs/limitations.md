@@ -167,8 +167,9 @@ suggests. The language reference is [spec.md](spec.md).
 - **The runtime (0.1).**
   - It keeps its instances, their state and their `dedup` records in memory: a restart loses them. A durable runtime
     is planned for 0.2: its runtime over a store is built (opt-in, `DurableRuntime`; docs/design/durable-proof.md,
-    milestone M4a), on an in-memory reference store only; the storage engine and the HTTP adapter's durable mode are
-    still to come.
+    milestones M4a and M4b-1), on the in-memory reference store and on the storage engine, with the HTTP adapter's
+    durable mode (`serveDurable`); the monitors of Theorem 1' for peers that act on copies (milestone M4b-2) are still
+    to come, and until they land a peer that acts on copies of a durable runtime's messages is not monitored.
   - The checker lists at most 12 results of external predicates in one handler run (calls that a `pure` external
     answers from its memo do not count); a run that needs more is cut, and the check ends `inconclusive` unless it
     finds a violation elsewhere (0.2, D6). `viz run` and the runtime answer every call, and `viz check` reports the

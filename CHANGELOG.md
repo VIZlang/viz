@@ -10,6 +10,52 @@ breaking changes.
 
 ### Added
 
+- **The HTTP adapter's durable mode, the receivers' rule R3, the operator's stop record and PO11 restated (item 1
+  of 0.2, milestone M4b-1), with the durable runtime gated on the storage engine too.** M4b is split: M4b-1 is this
+  entry; M4b-2 (the monitors of durable-proof.md 4.7 and Q10, G1's runs for Theorem 1', and O2 (b)'s lift of holds
+  by the operator's stop records) is still to come.
+  - *R3 in the runtime* (`packages/vizlang/src/runtime/durable/`): the payload gains `fence` (per sending store, the
+    highest generation the instance has taken, as a receiver or from an answer) and `peers` (per port, the store that
+    last answered a hand-off on it); a payload written before has neither, and reads as having taken nothing.
+    `receive` and `receiveUnit` take the sender's `from`, `generation` and `echo`; a message of a lower generation
+    of its store is refused with `StaleGeneration` before the response index is read, so a stale retry is refused
+    too. Each `HandOff` carries the store's id, the handing run's generation and the echo of the receiving store's
+    generation, and its `done` takes the answer and the answering store and generation: `fenced` stops the run (2.4),
+    and an answer of a generation below the one taken of its store is no answer. The store interface gains `id()`
+    (the same for every run on a store: the engine's is in its frames; the reference store draws one when created)
+    and `stopRecord(g)`.
+  - *The durable mode of the HTTP adapter* (`serveDurable` in `http.ts`; docs/spec.md): the fencing headers,
+    `Idempotency-Key` as the message id answered from the commit record (F4 fixed, Q8), units of several messages
+    in one POST, 412 for a refused generation, R6's stop flag tested in the same turn as a request's bytes are
+    handed to the socket, and a stopped run answering nothing. The 0.1 adapter shares its field and response
+    helpers, and now tests a field's presence with an own-property test (a field named like a property of
+    `Object.prototype` was taken as present).
+  - *OL* (`operatorStop`, durable-op6.md 6.4, O5 (b)): the operator's command that writes the stop record of a run
+    whose process has ended. It requires a reason, logs the command before the record is written, marks the record
+    as the operator's, and skips a run already stopped; the runtime counts the lifts on operator records
+    (`monitors().operatorLifts`) and lists every operator record in a store breach report.
+  - *PO11 restated* (Q11, docs/design/po11-proof.md section 9): exactly once within a run, at least once across a
+    crash for a breach a step committed, each report with the id of its commit.
+  - *Gates*: `r3`, `ol`, `f3` and `http`, each on the reference store and on the storage engine; `g1-engine`, G1 on
+    the storage engine (five pairs; a crash at every point reached, and a second); 34 more mutations of G6, each
+    failing a gate. The full `test:durable-runtime` now takes about an hour and three quarters (`g1-engine`: about
+    70 s, 9,480 runs); `npm test` runs it reduced, about two minutes with its mutations.
+  - *Choices where the design is silent*, each stated at the code that makes it: the echo travels with a header
+    of its own, `Viz-Fence-Store`, and lifts a hold only for the store it names; a refused generation is answered
+    412; `Viz-Store` and `Viz-Generation` (and `Viz-Fence` and `Viz-Fence-Store`) go together, else 400; a unit of
+    one message uses the single-message path and its settlement (taken on any answer below 500 but 412), and a
+    unit of several is taken only on 200; a unit is `lost` only when every try was answered (with the last answering
+    run, whose generation is taken), `unknown` otherwise;
+    an answer of a stale generation makes the unit `unknown`, even when it says `lost`; a repeated request is
+    answered from the index only on a `provides` port; a stopped run closes the connections it would answer; a
+    held unit that a lazy receipt settles keeps its hold, and so its entry is kept (as in M4a; no lift of R4 reaches
+    a settled entry); the operator's record lifts no hold yet (O2
+    (b), M4b-2); each stop record is read once per run, when first listed; `peers` is learned only from answers;
+    `close({ stop: false })` ends a run as a crash, writing no stop record; a restart that fails clears the timers
+    it armed, and a server that cannot listen ends its run as at a crash, with nothing armed.
+  - *Finding for the owner*: an occurrence found by a step that commits nothing (a refused step or unit, a retry
+    beyond the response horizon) has no id and is reported at most once per attempt across a crash
+    (po11-proof.md section 9). No verdict changes.
 - **The storage engine of the durable runtime (item 1 of 0.2, milestone M5), and its gates `test:durable-engine`.**
   `packages/vizlang/src/runtime/store/engine/` implements the store interface on files (docs/design/durable-proof.md
   section 6, with the fencing layout of docs/design/durable-op6.md section 4): frames with a header hash and a frame
@@ -89,7 +135,7 @@ breaking changes.
   makes it: a copy with the id of a committed input, delivered as a retry, is answered from the response index, from
   the last commit that holds the id; a refused unit commits nothing, not even its monitors' ledgers; the dates of a
   date clock come from model time, as in 0.1 (D-FT-3's wall clock for dates only is not applied); a held unit that a
-  lazy receipt settles keeps its hold until R3 (M4b); G1 counts as not comparable step by step, rather than failing, a
+  lazy receipt settles keeps its hold (M4b-1 keeps this choice); G1 counts as not comparable step by step, rather than failing, a
   run where a unit is settled part taken and part lost, settled out of order, lost while held, or lost before the
   first commit after a takeover (the runtime hands it again, beyond the trace), or where a copy whose own step a crash
   cut is answered from the response index (the model's run without the copy); the rest of such a run is not compared
@@ -122,8 +168,8 @@ breaking changes.
   (no breach), the order of checks and effects, PUBLISH (also with a wake nested at π1 or π3), the unit receipt and
   the answers' shapes, RESTART, R2, R5, R6, Q7, an acknowledgement that throws, and F1 on small components (on the 0.1
   runtime too: a copy settled by its own identity, the records of two conversations), and the mutations of G6 that
-  M4a's code carries, each failing a gate. M4b (the HTTP adapter's durable
-  mode, its fencing headers and R3, the monitors of 4.7 and Q10, PO11 restated) is still to come. No verdict changes.
+  M4a's code carries, each failing a gate. M4b-1 (the next entry) and M4b-2 (the monitors of 4.7 and Q10, G1's runs
+  for Theorem 1') follow. No verdict changes.
 - **The store of the durable runtime (item 1 of 0.2, milestone M3), and its gates `test:durable-store`.**
   `packages/vizlang/src/runtime/store/` implements docs/design/durable-proof.md section 2 with the fencing of
   docs/design/durable-op6.md: the records and keys of an instance, the manifest, the store interface (`fence`,

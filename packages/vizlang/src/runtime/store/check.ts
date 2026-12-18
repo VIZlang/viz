@@ -36,6 +36,9 @@ export interface Named {
   extra: RecordKey[];
   tombs: Tombstone[];
   effects: RecordKey[];
+  /** OL (durable-op6.md 6.4): the operator's stop records the store holds, which the runtime adds to every breach it
+   *  reports, so that a false assertion is visible (CHECK itself reads no stop record) */
+  operator?: { g: number; notice: Json }[];
 }
 
 export type CheckResult =

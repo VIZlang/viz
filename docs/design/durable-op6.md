@@ -145,7 +145,10 @@ finds a live owner refuses, so that two processes do not fence each other in tur
 - **The wire** (the HTTP adapter): every hand-off and every answer carries `Viz-Store` (the sending store's id) and
   `Viz-Generation` (the generation of the run that hands or answers, not of the run that committed: an outbox entry
   is handed with the handing run's generation); every request from a VIZ sender also carries `Viz-Fence`, the
-  generation of the receiving store that the sending instance holds in `fence` (its **echo**). The store id is drawn
+  generation of the receiving store that the sending instance holds in `fence` (its **echo**). (Built with M4b-1,
+  with one choice where this text is silent: the echo travels with `Viz-Fence-Store`, the id of the store it is of,
+  and a receiver uses an echo only when that id is its own, so an echo of an earlier peer of the port lifts no hold.)
+  The store id is drawn
   once, 128 random bits, when the store is created, and written in its first `SEG` frame (the store identity that
   roadmap-1.0 D-STO-10 asks for serves, when it lands).
 

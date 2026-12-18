@@ -179,3 +179,33 @@ PO11's test obligation is a test per breach kind and per path:
 2. Check that the units of a date clock (the invariants marked `tick`, with bound 0) cannot be found past after
    `syncDates`, so they never appear as A1 occurrences.
 3. Check that no entry point other than the four runs a monitor.
+
+## 9. PO11 restated for the durable runtime (Q11 of durable-proof.md, milestone M4b-1)
+
+The theorem of section 5 is about a run of the process. The durable runtime (item 1 of 0.2,
+`packages/vizlang/src/runtime/durable/`) outlives a process, and a hook that is not part of the store's transaction
+cannot be called exactly once across a crash: the process can end after `onBreach` returned and before anything
+records that it did (durable-proof.md OP-3). Following the owner's decision Q11, PO11 becomes, for the durable
+runtime:
+
+**PO11 (durable).** Within a run of the process, every occurrence a monitor observes is reported exactly once, as in
+section 5. Across a crash, every occurrence observed by a step that **committed** is reported at least once, and
+every report of it carries the same id (`onBreach`'s fourth argument: the key of the commit that recorded it), so
+that a host can drop repeats.
+
+**Why it holds.** The step's breaches are written in the payload with its commit (3.2: `breaches`, each with the
+commit's key), and reported after the check that follows the commit (STEP line 13). The restart reports every
+breach of the payload with its id before it acts on the instance, and records the id as reported by this run; the
+next commit of the instance writes only the breaches this run has not reported. So a crash at any point between the
+commit and the next commit leaves the breach in the payload, and the next run reports it again, with the same id;
+within one run, the set of reported ids keeps a breach from being reported twice. The gate is `f3` in
+`test/durable-runtime.ts`, on the reference store and on the storage engine: a crash between the commit and the
+report (χ6), a crash after the report with no commit since, and a commit that ends the repeats; its mutations
+(`f3-restart-silent`, `f3-new-id`, `f3-kept-reported`) each fail it.
+
+**What it does not cover.** An occurrence found by a step that commits nothing (a refused step, a unit refused
+whole, a retry not run because its commit left the response horizon, a unit partly taken before) is not in the
+payload and has no id: it is reported once, by the attempt that found it, and lost if the process ends before that
+report. Its message was not taken, so the sender hands it again, and the retry's attempt observes it again; but a
+report of it is at most once per attempt across a crash, not at least once. This is the same as 0.1 for such a
+step, and is listed for the owner (durable-proof.md, the M4 row).

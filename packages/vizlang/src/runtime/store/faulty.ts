@@ -56,6 +56,8 @@ export class FaultyStore implements Store {
   outbox(x: string) { return this.inner.outbox(x); }
   stop(g: number, notice: Json): void { this.inner.stop(g, notice); }
   stops(): StopList { return this.inner.stops(); }
+  stopRecord(g: number): Json | undefined { return this.inner.stopRecord(g); }
+  id(): string { return this.inner.id(); }
 
   commit(x: string, expect: number, g: number, T: Txn): CommitResult {
     const call: Call = { n: ++this.calls, x, expect, g, T, ops: opsOf(T) };

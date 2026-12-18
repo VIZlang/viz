@@ -1237,6 +1237,26 @@ The HTTP adapter (`vizlang/runtime/http`, `serveHttp`) carries every message, in
   `onLost` queued before `close`, an in-process delivery) leaves its timers to the host, and a message it sends is
   lost (settled, and passed to `onLost`).
 
+The durable mode of the adapter (`serveDurable`, item 1 of 0.2, opt-in; docs/design/durable-proof.md F4 and Q8, and
+docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable runtime, over a store. What differs:
+- The response is written after the step's commit and its check; a run that has stopped (fenced by a newer run, or
+  closed) answers nothing, and closes the connection.
+- `Idempotency-Key` is the message id (with `Message-Id`, both only if equal, else 400): a repeated request on a
+  `provides` port whose step committed, also in an earlier run of the store, gets the step's response rebuilt from
+  its commit record, with `Idempotent-Replayed: true`; nothing is run or committed. A retry whose commit left the
+  response horizon gets a 500, and is not run.
+- Every request and every response carries `Viz-Store` (the store's id) and `Viz-Generation` (the generation of the
+  run that sends or answers); a request from a durable runtime also carries `Viz-Fence` and `Viz-Fence-Store`, the
+  generation of the receiving store its instance has taken and that store's id. The headers of a pair go together,
+  and a generation is a positive integer, else 400. A request of a store at a generation below the one the instance
+  has taken of that store gets 412 (`"outcome": "fenced"`), and changes nothing; a sender that gets 412 stops its run.
+- The messages a step sends on one queue are handed as one unit. A unit of one message is POSTed as above; a unit
+  of several is one `POST {base}/v0/{entity}/{port}` with body `{"messages": [{"message", "id", "fields"}, ...]}`,
+  taken whole in one step (200, `"outcome": "taken"`, with each message's delivery) or not at all (`"outcome":
+  "refused"`, with the status of the first message not taken). A unit is tried up to 3 times; a unit whose tries
+  all had an answer that does not take it is lost, and one whose outcome is not known (no answer) stays in flight
+  and is handed again.
+
 The conformance suite (`npm run test:conformance`) checks the generated code in the runtime against
 `viz run`, in process and over HTTP, on traces that cover every protocol transition and every handler
 branch of the examples (see `test/conformance/`).
