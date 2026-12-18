@@ -1,7 +1,8 @@
 // The transaction of a commit (STEP line 6 of docs/design/durable-proof.md 3.3) and the deletion rule (3.4), with D1
-// (docs/design/durable-p5.md section 4) and D2, the holds of docs/design/durable-op6.md R4.
-import { sha256, type Json } from "./canonical.js";
-import { commitKey, outboxKey, type CommitId, type CommitRecord, type Input, type LiveEntry, type OutboxEntry, type Queue, type RecordKey, type Snapshot, type StateRecord, type Txn } from "./types.js";
+// (docs/design/durable-p5.md section 4) and D2, the holds of docs/design/durable-op6.md R4; and the tombstones of R6
+// (durable-op6.md section 6.2), which add no clause to the deletion rule.
+import { canonical, sha256, type Json } from "./canonical.js";
+import { commitKey, outboxKey, parseKey, type CommitId, type CommitRecord, type Input, type LiveEntry, type OutboxEntry, type Queue, type RecordKey, type Snapshot, type StateRecord, type Tombstone, type Txn } from "./types.js";
 
 /**
  * Whether the live set of the state record `read` releases the key of `e` (the deletion rule, 3.4): a commit computed
@@ -41,6 +42,66 @@ export interface StepSpec {
   settles?: RecordKey[];
   /** the input's sending store and the generation of this store it echoes (`Viz-Fence`), for R4's lift */
   echo?: { from: string; fence: number };
+  /** outbox entries the step found taken by their receiver (the runtime's lazy receipt, durable-l0.md section 3): marked
+   *  `settled` with no hand-off of this run answered, so a hold on them stays (R4 lifts a hold only on the settlement
+   *  of an answered hand-off) */
+  settledBy?: RecordKey[];
+  /** R6 (durable-op6.md 6.2), when the runtime applies it: whether the receiver of a queue is outside VIZ (a peer that
+   *  cannot be fenced), the generations that fenced the store, and the stop records found by the listing made before
+   *  the read `read` (never one made after it: a stop record listed after the check would lift a tombstone that names
+   *  an effect made after that check) */
+  r6?: { outside: (q: Queue) => boolean; fenced: readonly number[]; stopped: ReadonlySet<number> };
+}
+
+/**
+ * R6's mark and lift (durable-op6.md 2.3 and 6.2). The tombstones of the read's manifest, less the generations whose
+ * stop record the listing before the read found (a tombstone left with none goes); and, on a commit computed from a
+ * state record of a lower generation, a tombstone for every key of the read's live set that a lower run may still act
+ * on and whose receiver cannot be fenced: a commit record with an input from a client outside VIZ (`from` unset) that
+ * is `pending`, or `acknowledged` within the response index; and the unsettled entries of the head unit (the oldest
+ * commit with one) of each queue to a peer outside VIZ. Its generations: those from the record's generation (its
+ * commit record's `gen`; every generation when that record is gone, a superset) to `g - 1` that fenced the store and
+ * whose stop record was not found. A later takeover adds its range to a tombstone already there.
+ */
+function tombstones(s: StepSpec, readGen: number): Tombstone[] {
+  const r6 = s.r6!, D = s.read, Lr = D.state?.man.live ?? [];
+  const tomb = new Map<RecordKey, Tombstone>();
+  for (const t of D.state?.man.tomb ?? []) {
+    const gens = t.gens.filter((h) => !r6.stopped.has(h));
+    if (gens.length) tomb.set(t.key, { ...t, gens });
+  }
+  // a commit computed from a lower generation's state record (as R4's holds)
+  if (s.g > readGen) {
+    const genOf = (k: RecordKey): number => {
+      const p = parseKey(k), r = D.records.get(commitKey(p.v, p.c));
+      return r?.kind === "commit" ? r.gen : 0;
+    };
+    const mark = (e: LiveEntry, extra: Pick<Tombstone, "input" | "queue">) => {
+      const lo = genOf(e.key);
+      const gens = r6.fenced.filter((h) => h >= lo && h < s.g && !r6.stopped.has(h));
+      if (!gens.length) return;
+      const was = tomb.get(e.key);
+      tomb.set(e.key, { key: e.key, ...extra, hash: was?.hash ?? e.hash, gens: [...new Set([...(was?.gens ?? []), ...gens])].sort((a, b) => a - b) });
+    };
+    // the head unit of each queue: the unsettled entries of its oldest commit that has one
+    const heads = new Map<string, { v: number; c: CommitId }>();
+    for (const e of Lr) {
+      const r = D.records.get(e.key);
+      if (e.kind !== "outbox" || e.status !== "unsettled" || r?.kind !== "outbox") continue;
+      const q = canonical(r.queue), h = heads.get(q);
+      if (!h || r.v < h.v) heads.set(q, { v: r.v, c: r.c });
+    }
+    for (const e of Lr) {
+      const r = D.records.get(e.key);
+      if (e.kind === "commit" && e.input && r?.kind === "commit" && r.input && r.input.from === undefined
+        && (e.input.status === "pending" || s.index.has(e.key))) mark(e, { input: [...e.input.ids] });
+      if (e.kind === "outbox" && e.status === "unsettled" && r?.kind === "outbox" && r6.outside(r.queue)) {
+        const h = heads.get(canonical(r.queue));
+        if (h && h.v === r.v && h.c === r.c) mark(e, { queue: r.queue });
+      }
+    }
+  }
+  return [...tomb.values()].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 }
 
 /**
@@ -81,6 +142,11 @@ export function prepare(s: StepSpec): Txn {
     e.status = "settled";
     if (e.held !== undefined && e.held <= s.g) delete e.held;
   }
+  for (const k of s.settledBy ?? []) {
+    const e = m.get(k);
+    if (e?.kind !== "outbox") throw new Error(`prepare: ${k} is not an outbox entry of the read`);
+    e.status = "settled";
+  }
   // a request of a VIZ sender whose echo is at least a hold's generation lifts the holds of that sender's records
   if (s.input && s.echo)
     for (const e of m.values()) {
@@ -97,7 +163,8 @@ export function prepare(s: StepSpec): Txn {
   for (const o of outbox) m.set(outboxKey(v, c, o.j), { key: outboxKey(v, c, o.j), hash: sha256(o), kind: "outbox", status: "unsettled" });
   const live = [...m.values()].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   const hprev = read ? sha256(read) : null;
-  const state: StateRecord = { v, c, payload: s.payload, man: { v, c, hprev, input: input ? [...input.ids] : null, n: outbox.length, hout: sha256(outbox), live } };
+  const tomb = s.r6 ? tombstones(s, readGen) : [];
+  const state: StateRecord = { v, c, payload: s.payload, man: { v, c, hprev, input: input ? [...input.ids] : null, n: outbox.length, hout: sha256(outbox), live, ...(tomb.length ? { tomb } : {}) } };
   const commit: CommitRecord = {
     kind: "commit", v, c, gen: s.g, step: s.step, input, response: s.response ?? null, trace: s.trace ?? null, hprev, hstate: sha256(state),
   };

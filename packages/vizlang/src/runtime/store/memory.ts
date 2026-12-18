@@ -6,18 +6,30 @@
 // between a commit's application and its answer, so this store answers `fenced` only to a commit of a generation below
 // F; the fault-injecting store's `onApplied` makes the other case of durable-op6.md 3.1.
 import { canonical } from "./canonical.js";
-import { checkInstance, keyOf, outboxOf, type CommitResult, type FenceResult, type RecordKey, type Snapshot, type StateRecord, type Store, type StoredRecord, type Txn } from "./types.js";
+import { checkInstance, keyOf, outboxOf, type CommitResult, type FenceResult, type Json, type RecordKey, type Snapshot, type StateRecord, type StopList, type Store, type StoredRecord, type Txn } from "./types.js";
 
 interface Inst { reg: string | null; recs: Map<RecordKey, string> }
 
 export class MemoryStore implements Store {
   private F = 0;
   private xs = new Map<string, Inst>();
+  /** R6: the generations that fenced the store, and the stop records (outside every instance) */
+  private fences: number[] = [];
+  private stopRecs = new Map<number, string>();
 
   fence(h: number): FenceResult {
-    if (h > this.F) { this.F = h; return "ok"; }
+    if (h > this.F) { this.F = h; this.fences.push(h); return "ok"; }
     return "fenced";
   }
+
+  stop(g: number, notice: Json): void {
+    if (!this.stopRecs.has(g)) this.stopRecs.set(g, canonical(notice));
+  }
+  stops(): StopList {
+    return { stopped: [...this.stopRecs.keys()].sort((a, b) => a - b), fenced: [...this.fences].sort((a, b) => a - b) };
+  }
+  /** the notice of the stop record of `g`, if written */
+  stopRecord(g: number): Json | undefined { const r = this.stopRecs.get(g); return r === undefined ? undefined : JSON.parse(r); }
 
   read(x: string): Snapshot {
     const i = this.xs.get(x);

@@ -1,0 +1,1273 @@
+// Milestone M4a of docs/design/durable-proof.md (section 9): the gates of the durable runtime on the reference store,
+// src/runtime/durable/ (section 3, with the fencing of docs/design/durable-op6.md R1 to R6 but R3, which is the HTTP
+// adapter's, M4b). Each gate runs on the runtime's code as it is, and on each mutation of G6 that M4a's code carries;
+// every gate must pass on the code, and every mutation must fail at least one gate.
+//
+//   scenario  a small component (a provides port that answers with two messages, a requires port that gets two per
+//             step), its steps, publishers and settlements on the reference store: the payload, the response index,
+//             a retry answered from it with no commit (the settlements that waited for its window run after it), an
+//             `unknown` hand-off kept in flight, and not settled by a later attempt answered `lost` (D-FT-1);
+//   order     every commit and every effect (an acknowledgement, a retry's answer, a hand-off) is followed by a check
+//             of its instance before anything else happens on it (STEP lines 8 and 11, PUBLISH line 5, 5.4), on the
+//             scenario and on the traces of two examples;
+//   publish   PUBLISH (3.5): a unit is every unsettled entry of the oldest commit of its queue (Q1), handed whole; the
+//             next unit of a queue is handed only after the settlement of the previous one is committed (Q9), also
+//             with a wake nested at π1 or π3;
+//   unit      the unit receipt (3.7): one commit for the whole unit, nothing committed if a message of it is refused
+//             or rejected, a retry of the unit answered from the response index, a unit partly taken before reported
+//             and not run; a unit of one message refused whole as a unit of several is; each entry's answer in its own
+//             shape across retries; a port named `constructor`;
+//   restart   RESTART (3.6, R5): no wake before it; the fence before any read; every instance checked before the
+//             runtime acts on any; a breach quarantines its instance, and nothing is done on it; after the takeover, a
+//             hand-off answered `lost` does not settle a unit the earlier run may have handed; a unit run 1's
+//             transport answered `unknown`, run 1 crashed (at every crash point of its script, or after it), answered
+//             `lost` to run 2 at the takeover or after its first commit (R4's hold): not settled, reported `unknown`,
+//             handed again, settled only on `taken`;
+//   fence     R2, R5: a run started after another fences it; the older run's next check is fenced, it stops as at a
+//             crash (no effect), and the newer run's restart finds no breach;
+//   r6        R6: two runs, the first paused at its acknowledgement while the second takes over: the second run's
+//             first commit leaves a tombstone on the client's input; the first run, resumed, answers, is fenced at its
+//             check and writes `STOP-1` after its last effect (Fact S); another of its paused effects is not sent
+//             (the stop flag); a commit of the second run whose read came before `STOP-1` keeps the tombstone; the
+//             next one lists the stop records before its read and lifts it;
+//   clock     Q7 (D-FT-3): without a clock of the host, model time is monotonic within a run and across restarts (from
+//             the largest instant the store holds) while the wall clock steps back, which is a notice;
+//   ack       an acknowledgement that throws after a commit: the timers of the commit are armed and its messages
+//             handed, then its error is thrown;
+//   f1        F1: the replay of a `dedup` copy sends the replies with the ids they were first sent with, on the traces
+//             of the examples and cases that have a `dedup` port; on the 0.1 runtime, a copy is settled by its own
+//             identity (a late settlement of its original changes nothing of it), and a record's ids are its own in
+//             each conversation;
+//   g1        G1 (8.1): every conformance trace of every example and conformance case, run on the durable runtime
+//             and compared with `viz run` after every step (the harness of test/conformance: events, variables,
+//             protocol, the messages in flight, time, external calls), with no crash, with a crash at every crash
+//             point it reaches (single), and with a second crash at each of the next three points after the first
+//             (paired; on every trace of a pair with at most 250 traces, on an even sample of 250 of the others); a crashed run restarts on the same store, and the client resends by id until answered
+//             (EA3: a retry answered from the response index); at the end every input committed is retried and must
+//             get the response the step gave, with no commit. G2's converse: no store breach in any of these runs.
+//
+//   tsx test/durable-runtime.ts [--quick] [--gate NAME] [--mutant NAME | --no-mutants] [--pair NAME]
+// (--pair: g1 on one example or case only, such as examples/payment/component.viz or cases/time.)
+// With --quick (part of `npm test`), g1 runs a few examples and cases (at most 12 traces each) and its paired crashes on
+// a sample. A mutation stops at the first gate it fails (the gates run in the order above, the cheapest first). The exit
+// code is 1 when a gate fails on the code, or a mutation passes every gate (with --gate, a mutation that survives the one
+// gate is reported, not failed). An unknown --gate, --mutant or --pair, or --mutant with --no-mutants, is an error.
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { generateTs } from "../src/gen/ts.js";
+import type * as DurT from "../src/runtime/durable/index.js";
+import type * as StoreT from "../src/runtime/store/index.js";
+import type * as RtT from "../src/runtime/index.js";
+import type { Delivery, Generated, Outbound } from "../src/runtime/index.js";
+import type { RecordKey, Txn } from "../src/runtime/store/index.js";
+import type { Value } from "../src/lang/typecheck.js";
+import {
+  MODEL_OPTIONS, VirtualTime, compare, dateBase, load, observed, traces, watchSends,
+  type ExtCall, type Pair, type Trace, type Transport,
+} from "../../../test/conformance/harness.js";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(here, "..", "..", "..");
+const srcDir = path.join(here, "..", "src");
+const quick = process.argv.includes("--quick");
+const argOf = (n: string) => { const i = process.argv.indexOf(`--${n}`); return i >= 0 ? process.argv[i + 1] : undefined; };
+
+// ---------------------------------------------------------------------------------------------------------------
+// The mutations of G6 that M4a's code carries (section 9). Each replaces texts of src/ in a copy of the directory.
+
+interface Mutation { name: string; what: string; file: string; edits: [string, string][] }
+const DUR = "runtime/durable/index.ts";
+const MUTATIONS: Mutation[] = [
+  { name: "no-post-ack-check", what: "no check after the acknowledgement (STEP line 11)", file: DUR,
+    edits: [["yield \"chi5\";\n        this.checkX(x, this.store.read(x));", "yield \"chi5\";"]] },
+  { name: "replay-new-ids", what: "F1 unfixed: a replay sends its copies with new ids", file: "runtime/index.ts",
+    edits: [["const given = this.replyIds(inst, i, dedK, dedId, fresh);", "const given: string[] | undefined = undefined;"]] },
+  { name: "restart-acts-first", what: "the restart acting on an instance before it has checked every instance", file: DUR,
+    edits: [["      healthy.push(x);\n", "      healthy.push(x);\n      this.base = Date.now(); this.t0 = performance.now(); yield* this.pumpAll(x);\n"]] },
+  { name: "publisher-not-sequential", what: "the publisher not sequential: it hands the next unit of its queue without waiting for the settlement of the one in flight", file: DUR,
+    edits: [
+      ["private headUnit(D: Snapshot, qk: string): {", "private headUnit(D: Snapshot, qk: string, skip: RecordKey[] = []): {"],
+      ["queueKey(r.queue) === qk) es.push(r);", "queueKey(r.queue) === qk && !skip.includes(e.key)) es.push(r);"],
+      ["        if (p.unit.some((k) => { const e = live.get(k); return e?.kind === \"outbox\" && e.status === \"unsettled\"; })) return;\n", ""],
+      ["const u = this.headUnit(D, qk);", "const u = this.headUnit(D, qk, p.unit);"],
+    ] },
+  { name: "units-split", what: "with Q1, units split: the publisher hands one message at a time", file: DUR,
+    edits: [["const unit = es.filter((e) => e.v === es[0].v && e.c === es[0].c);", "const unit = [es[0]];"]] },
+  { name: "unit-per-message", what: "a unit receipt in one commit per message", file: DUR,
+    edits: [["    return this.drive(entity, this.unitSteps(entity, port, msgs, o));",
+      "    const ds = msgs.map((m) => this.receive(entity, port, m.msg, m.values, { id: m.id, retry: true, ...(o.key !== undefined ? { key: o.key } : {}), ...(o.from !== undefined ? { from: o.from } : {}) }));\n" +
+      "    const a: UnitAnswer = { outcome: ds.every((d) => d.outcome !== \"violation\" && d.outcome !== \"deferred\") ? \"taken\" : \"refused\", deliveries: ds };\n" +
+      "    o.ack?.(a);\n    return a;"]] },
+  { name: "no-R5", what: "R5 removed: the restart reads before it fences", file: DUR,
+    edits: [["if (this.store.fence(this.g) !== \"ok\")", "if (false)"]] },
+  { name: "no-R2-stop", what: "R2 removed in the runtime: a fenced check does not stop the run", file: DUR,
+    edits: [["      this.stopRun(`fenced: the store's generation is ${result.F}`);\n      throw new RunStopped(`fenced at a check of '${x}' (K6)`);", "      return;"]] },
+  { name: "no-R6-mark", what: "R6 removed: no tombstones", file: DUR,
+    edits: [["firstOfRun: !m.committed, settles: o.settles, settledBy, r6,", "firstOfRun: !m.committed, settles: o.settles, settledBy,"]] },
+  { name: "no-R6-flag", what: "R6's stop flag not tested at an effect", file: DUR,
+    edits: [["    if (this.stopped) throw new RunStopped(\"an effect after the stop is not sent\");\n", ""]] },
+  { name: "no-R6-stop", what: "R6's stop record not written", file: DUR,
+    edits: [["    this.store.stop(this.g, { reason, nonce: this.nonce, effects });\n", ""]] },
+  { name: "R6-late-listing", what: "R6's listing after the check: the stop records a commit lifts on are listed at the commit", file: DUR,
+    edits: [["firstOfRun: !m.committed, settles: o.settles, settledBy, r6,", "firstOfRun: !m.committed, settles: o.settles, settledBy, r6: (this.listStops(), { ...r6, fenced: [...this.fenced], stopped: new Set(this.found) }),"]] },
+  { name: "R6-listing-once", what: "R6's listing only before the first read of an instance, not when a tombstone waits", file: DUR,
+    edits: [["if (!m.listed || m.waits) this.listStops();", "if (!m.listed) this.listStops();"]] },
+  { name: "wake-before-start", what: "a wake taken before the restart (its publisher checks with no fence)", file: DUR,
+    edits: [["    if (!this.started) throw new Error(\"the durable runtime takes no entry before its restart (start)\");\n    yield* this.pumpAll(x);", "    yield* this.pumpAll(x);"]] },
+  { name: "unit-takes-rejected", what: "a unit with a rejected member committed (only a violation or a deferral refuses it)", file: DUR,
+    edits: [["\n      || (unit && (ds.length !== inp!.ids.length || !ds.every(takes)));", ";"], ["if (!takes(d)) break;", "if (d.outcome === \"violation\" || d.outcome === \"deferred\") break;"]] },
+  { name: "answer-any-shape", what: "an entry answered in the shape of what the index holds (a Delivery for a unit, a UnitAnswer for a delivery)", file: DUR,
+    edits: [["(a, entryIds) => asDelivery(a, o.id, entryIds)", "(a) => a as Delivery"], ["(a, entryIds) => asUnit(a, ids, entryIds)", "(a) => a as UnitAnswer"]] },
+  { name: "index-prototype", what: "the response index read through the prototype (a port named `constructor`)", file: DUR,
+    edits: [["return Object.prototype.hasOwnProperty.call(index, port) ? index[port] : [];", "return index[port] ?? [];"]] },
+  { name: "retry-no-drain", what: "a retry answered from the index leaves the settlements that waited for its window waiting", file: DUR,
+    edits: [["      // no commit for the retry; the settlements that waited for the window are run now\n      yield* this.drainWaiting(x);\n", ""]] },
+  { name: "ack-error-cuts", what: "an acknowledgement that throws cuts the work after the commit (the timers, the publishers)", file: DUR,
+    edits: [["const tell = (a: T) => () => { try { ack!(json(a)); } catch (e) { ackError ??= { e }; } };", "const tell = (a: T) => () => { ack!(json(a)); };"]] },
+  { name: "reserve-after-pi1", what: "the publisher reserves its attempt after π1: a wake nested there hands the unit too", file: DUR,
+    edits: [
+      ["      // the attempt is reserved before π1: a wake nested there finds the publisher busy, and hands nothing\n      p.busy = true;", "      yield \"pi1\";\n      p.busy = true;"],
+      ["      const token = p.token;\n      yield \"pi1\";\n", "      const token = p.token;\n"],
+    ] },
+  { name: "busy-any-token", what: "the end of a settlement frees the publisher whatever attempt holds it (a wake nested at π3)", file: DUR,
+    edits: [["if (p.token === token) p.busy = false;", "p.busy = false;"]] },
+  { name: "lost-after-unknown", what: "a hand-off answered lost settles a unit an earlier attempt left unknown (D-FT-1)", file: DUR,
+    edits: [[" || m.unknown.has(k)))) {", "))) {"]] },
+  { name: "lost-after-takeover", what: "after a takeover, a hand-off answered lost settles a unit the earlier run may have handed", file: DUR,
+    edits: [["(lower || open.some(", "(open.some("]] },
+  { name: "replay-shared-ref", what: "F1: a replay's copy settled by the id it shares with its original", file: "runtime/index.ts",
+    edits: [["      if (given !== undefined) o.ref = `${given}~r${this.run}.${++this.seq}`;\n", ""]] },
+  { name: "replay-ref-no-run", what: "F1: a copy's ref without its runtime's run: copies made by two runtimes over one instance share it", file: "runtime/index.ts",
+    edits: [["o.ref = `${given}~r${this.run}.${++this.seq}`;", "o.ref = `${given}~r000000000000.${++this.seq}`;"]] },
+  { name: "unit-no-horizon", what: "Q10 not applied to a unit: a unit whose ids left the response horizon is run again", file: DUR,
+    edits: [["if (!hit && inp.ids.some((id) => seen.has(id))", "if (!hit && !unit && inp.ids.some((id) => seen.has(id))"]] },
+  { name: "unit-of-one-takes-rejected", what: "a unit of one message an ordinary delivery: a rejected one committed and answered taken", file: DUR,
+    edits: [["o.ack, true);", "o.ack, msgs.length > 1);"]] },
+  { name: "evicted-ignored", what: "Q10 judged by the index's length under this run's horizon only: a larger horizon after a restart runs an evicted retry again", file: DUR,
+    edits: [["(evictedOf(P.evicted, inp.port) > 0 || entriesOf(P.index, inp.port).length >= this.R)", "(entriesOf(P.index, inp.port).length >= this.R)"]] },
+  { name: "lost-on-held", what: "R4's hold ignored by a loss: after a takeover and this run's first commit, a hand-off answered lost settles a unit the earlier run may have handed", file: DUR,
+    edits: [["live.get(k)?.held !== undefined || m.unknown.has(k)", "m.unknown.has(k)"]] },
+  { name: "drain-all-at-once", what: "the waiting settlements taken off all at once: one that throws loses the ones after it", file: DUR,
+    edits: [["      const f = w.shift()!;\n      yield* f();", "      this.waiting.delete(x);\n      for (const f of w) yield* f();\n      return;"]] },
+  { name: "unknown-kept", what: "D-FT-1's memory never pruned: it grows with every unknown answer", file: DUR,
+    edits: [["      for (const k of [...m.unknown]) if (!open.has(k)) m.unknown.delete(k);\n", ""]] },
+  { name: "unknown-in-window", what: "a loss reported unknown while the window is held: a wake from the report that is answered at once is refused", file: DUR,
+    edits: [["        unknown = true; // reported once the window is released: the host may wake the publisher from it", "        if (p.h) this.opts.onUnknown?.(x, p.h);"]] },
+  { name: "replies-by-port-id", what: "F1: a record's reply ids kept by port and id, without its conversation", file: "runtime/index.ts",
+    edits: [["const ddKey = (p: number, k: Value | null, id: number) => `${p}|${JSON.stringify(k)}|${id}`;", "const ddKey = (p: number, _k: Value | null, id: number) => `${p}|${id}`;"]] },
+];
+
+// ---------------------------------------------------------------------------------------------------------------
+// The code under test: the sources, or a copy of src/ with a mutation applied. Each has its own generated modules,
+// which import its runtime (one copy of the runtime per module: `instanceof` must see one class).
+
+interface Mod { name: string; src: string; D: typeof DurT; S: typeof StoreT; R: typeof RtT; gens: Map<string, Generated> }
+let tmpRoot: string | null = null; // removed in main's finally
+const tmp = () => (tmpRoot ??= fs.mkdtempSync(path.join(os.tmpdir(), "viz-durable-runtime-")));
+
+async function loadMod(mu?: Mutation): Promise<Mod> {
+  let src = srcDir;
+  if (mu) {
+    src = path.join(tmp(), "src", mu.name);
+    fs.cpSync(srcDir, src, { recursive: true });
+    const f = path.join(src, mu.file);
+    let text = fs.readFileSync(f, "utf8");
+    for (const [from, to] of mu.edits) {
+      const n = text.split(from).length - 1;
+      if (n !== 1) throw new Error(`mutation ${mu.name}: the text to replace occurs ${n} times in ${mu.file}`);
+      text = text.replace(from, () => to);
+    }
+    fs.writeFileSync(f, text);
+  }
+  const url = (p: string) => pathToFileURL(path.join(src, ...p.split("/"))).href;
+  return {
+    name: mu?.name ?? "code", src,
+    D: await import(url("runtime/durable/index.ts")), S: await import(url("runtime/store/index.ts")), R: await import(url("runtime/index.ts")),
+    gens: new Map(),
+  };
+}
+
+let genCount = 0;
+async function generatedFor(mod: Mod, pair: Pair, name: string): Promise<Generated> {
+  const k = `${name}`;
+  const have = mod.gens.get(k);
+  if (have) return have;
+  const runtime = pathToFileURL(path.join(mod.src, "runtime", "index.ts")).href;
+  const code = generateTs(pair.service, pair.component, { runtime, sources: { service: pair.serviceSrc, component: pair.componentSrc } });
+  const dir = path.join(tmp(), "gen", mod.name);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "package.json"), '{"type":"module"}\n');
+  const file = path.join(dir, `m${++genCount}.ts`);
+  fs.writeFileSync(file, code);
+  const g = ((await import(pathToFileURL(file).href)) as { generated: Generated }).generated;
+  mod.gens.set(k, g);
+  return g;
+}
+
+/** a gate collects its failures; it stops at the first few */
+class Fails {
+  list: string[] = [];
+  ok(cond: boolean, what: string) { if (!cond && this.list.length < 5) this.list.push(what); return cond; }
+  get full() { return this.list.length >= 5; }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The pairs: the examples and the conformance cases.
+
+interface Named { name: string; pair: Pair }
+function allPairs(): Named[] {
+  const read = (p: string) => fs.readFileSync(p, "utf8");
+  const out: Named[] = [];
+  const ex = path.join(ROOT, "examples");
+  for (const d of fs.readdirSync(ex).sort()) {
+    const dir = path.join(ex, d);
+    if (!fs.existsSync(path.join(dir, "service.viz"))) continue;
+    for (const f of fs.readdirSync(dir).sort()) {
+      if (!f.endsWith(".viz") || f === "service.viz") continue;
+      out.push({ name: `examples/${d}/${f}`, pair: load(read(path.join(dir, "service.viz")), read(path.join(dir, f))) });
+    }
+  }
+  const cases = path.join(ROOT, "test", "conformance", "cases");
+  for (const d of fs.readdirSync(cases).sort()) {
+    out.push({ name: `cases/${d}`, pair: load(read(path.join(cases, d, "service.viz")), read(path.join(cases, d, "component.viz"))) });
+  }
+  // and one of this file, for F1: a `dedup` port whose handler answers on it
+  out.push({ name: "dedup-reply", pair: load(DEDUP_SVC, DEDUP_COMP) });
+  return out;
+}
+let pairsCache: Named[] | null = null;
+const pairs = () => (pairsCache ??= allPairs());
+const tracesCache = new Map<string, Trace[]>();
+const tracesOf = (n: Named) => { let t = tracesCache.get(n.name); if (!t) tracesCache.set(n.name, (t = traces(n.pair).traces)); return t; };
+
+/** the crash point that may come between a commit or an effect and the check after it (3.8): χ3 after a commit, χ5
+ *  after an acknowledgement, π2 after a hand-off; no other point, and nothing else on the instance */
+const ALLOWED: Record<string, DurT.Point[]> = { commit: ["chi3"], ack: ["chi5"], handoff: ["pi2"], retry: [] };
+
+// ---------------------------------------------------------------------------------------------------------------
+// The durable runtime as a transport of the conformance harness, with crashes.
+
+class Crash extends Error { constructor() { super("crash"); } }
+/** a run G1 counts as not comparable step by step, rather than failing (a choice where the design is silent): a unit
+ *  settled part taken and part lost, settled out of order, or lost while a later run holds it, and a copy answered
+ *  from the response index after a crash */
+class Inapplicable extends Error {}
+
+/** External predicates that answer from a list, as the harness's `scriptedExternals`, with the memo of the pure ones
+ *  saved and restored around an attempt that a crash cut (the retry asks again). */
+function scripted(service: Pair["service"], at: () => number) {
+  const answers: boolean[] = [];
+  const calls: ExtCall[] = [];
+  let known = new Map<string, boolean>();
+  const pure = new Set(service.pure ?? []);
+  const externals: Record<string, (...a: Value[]) => boolean> = {};
+  for (const name of service.externals.keys()) {
+    externals[name] = (...a: Value[]) => {
+      const key = JSON.stringify([name, a]);
+      let r: boolean;
+      if (pure.has(name) && known.has(key)) r = known.get(key)!;
+      else {
+        if (!answers.length) throw new Error(`the runtime called '${name}' more often than the trace`);
+        r = answers.shift()!;
+        if (pure.has(name)) known.set(key, r);
+      }
+      calls.push({ name, args: [...a], at: at(), result: r });
+      return r;
+    };
+  }
+  return { answers, calls, externals, save: () => new Map(known), restore: (k: Map<string, boolean>) => { known = new Map(k); } };
+}
+
+interface RunLog {
+  /** store breaches (G2's converse: none on the honest store) */
+  breaches: string[];
+  /** a commit or an effect not followed by a check of its instance */
+  order: string[];
+  /** F1: a replay whose copies do not have the ids of the replies they repeat */
+  f1: string[];
+  replays: number;
+  /** the replies the replays repeated */
+  replayedIds: number;
+  /** a retry of a committed input at the end that did not get the step's response, or committed */
+  retry: string[];
+  crashes: number;
+  hooks: number;
+}
+
+/**
+ * The transport: the durable runtime on a reference store, crashed at the hook calls numbered in `crashAt` (counted
+ * over the whole run, restarts included). The network of the harness is the model's: the messages it holds are the
+ * store's outbox entries, in commit order; the publisher's hand-offs are answered once the harness has settled every
+ * message of the unit (taken or lost: a unit settled part taken, part lost is outside Q1, and the trace is
+ * inapplicable); a settlement the harness makes before the unit's is committed is applied to the snapshot, as the
+ * 0.1 runtime would have applied it at once.
+ */
+function durableNet(mod: Mod, generated: Generated, pair: Pair, entity: string, crashAt: Set<number>) {
+  const store = new mod.S.MemoryStore();
+  const w = watchSends(generated);
+  const ext = scripted(pair.service, w.sends);
+  const vt = new VirtualTime();
+  vt.now = dateBase(generated.component.clocks);
+  const log: RunLog = { breaches: [], order: [], f1: [], replays: 0, replayedIds: 0, retry: [], crashes: 0, hooks: 0 };
+  let g = 0;
+  let dr!: DurT.DurableRuntime;
+  let handoffs: DurT.HandOff[] = [];
+  const pending: { key: RecordKey; port: string; id: string; how: "taken" | "lost" }[] = [];
+  const drained = new Set<RecordKey>();
+  let callsOut: ExtCall[] = [];
+  // the order of a run's events: after a commit or an effect on x, the next event on x is a check
+  let owed = new Map<string, { what: string; kind: string }>();
+  let opCommits: Txn[] = [];
+  let retried = false;
+  let ending = false;
+  const observe = (e: DurT.RunEvent) => {
+    if (e.t === "stop") return;
+    if (e.t === "check") { owed.delete(e.x); return; }
+    if (e.t === "effect" && e.kind === "refusal") return;
+    const was = owed.get(e.x);
+    const what = e.t === "commit" ? `a commit (${e.T.commit.step})` : `an effect (${e.kind})`;
+    if (was) log.order.push(`${was.what}, then ${what}, with no check of '${e.x}' between`);
+    owed.set(e.x, { what, kind: e.t === "commit" ? "commit" : e.kind });
+    if (e.t === "commit" && e.result === "ok") opCommits.push(e.T);
+    if (e.t === "effect" && e.kind === "retry") retried = true;
+  };
+  const hook = (p: DurT.Point) => {
+    for (const [x, was] of owed) if (!ALLOWED[was.kind]?.includes(p)) log.order.push(`${was.what}, then the point ${p}, with no check of '${x}' between`);
+    if (ending) return;
+    log.hooks++;
+    if (crashAt.has(log.hooks)) { log.crashes++; throw new Crash(); }
+  };
+  /** the state record is of a lower run's commit: a takeover before its first commit */
+  const lowerRun = () => {
+    const D = store.read(entity), st = D.state;
+    const head = st ? D.records.get(mod.S.commitKey(st.v, st.c)) : undefined;
+    return head?.kind === "commit" && head.gen < dr.g;
+  };
+  const settledOrHeld = () => {
+    const D = store.read(entity);
+    return new Map((D.state?.man.live ?? []).map((e) => [e.key, e] as const));
+  };
+  const answer = () => {
+    for (const h of [...handoffs]) {
+      if (!handoffs.includes(h)) continue;
+      const ps = h.keys.map((k) => pending.find((p) => p.key === k));
+      if (ps.some((p) => !p)) continue;
+      const hows = new Set(ps.map((p) => p!.how));
+      if (hows.size > 1) throw new Inapplicable("a unit settled part taken, part lost (Q1 takes a unit whole)");
+      const how = [...hows][0];
+      const live = settledOrHeld();
+      if (how === "lost" && h.keys.some((k) => live.get(k)?.held !== undefined)) throw new Inapplicable("a unit lost that a later run holds (R4: handed again, beyond the trace)");
+      if (how === "lost" && lowerRun()) throw new Inapplicable("a unit lost before the first commit after a takeover (the earlier run may have handed it: handed again, beyond the trace)");
+      handoffs.splice(handoffs.indexOf(h), 1);
+      h.done(how);
+    }
+  };
+  const prune = () => {
+    const live = settledOrHeld();
+    const open = (k: RecordKey) => { const e = live.get(k); return e?.kind === "outbox" && e.status === "unsettled"; };
+    for (let i = pending.length - 1; i >= 0; i--) if (!open(pending[i].key)) pending.splice(i, 1);
+    handoffs = handoffs.filter((h) => h.keys.every(open));
+  };
+  const boot = () => {
+    for (;;) {
+      g++;
+      handoffs = [];
+      owed = new Map();
+      dr = new mod.D.DurableRuntime(w.generated, {
+        store, generation: g, externals: ext.externals, ...MODEL_OPTIONS, ...vt.options, counters: vt.counters(generated),
+        transport: (h) => { handoffs.push(h); answer(); },
+        hook, observe,
+        onStoreBreach: (x, b) => { log.breaches.push(`${x}: ${b.failed.join("; ")}`); },
+      });
+      try { dr.start(); return; } catch (e) { if (!(e instanceof Crash)) throw e; }
+    }
+  };
+  /** the step of an entry, retried after each crash: `f(attempt)` runs it; `after(crashed)` gives the answer a
+   *  crashed attempt already has (an acknowledgement, or a committed step), if any */
+  const step = (externals: boolean[], f: (attempt: number) => Delivery, after: () => Delivery | undefined): Delivery => {
+    const known = ext.save();
+    let calls: ExtCall[] = [];
+    for (let attempt = 0; ; attempt++) {
+      ext.restore(known);
+      ext.answers.splice(0, ext.answers.length, ...externals);
+      const c0 = ext.calls.length;
+      opCommits = [];
+      retried = false;
+      try {
+        const d = f(attempt);
+        const mine = ext.calls.slice(c0);
+        if (!retried) {
+          calls = mine;
+          if (ext.answers.length) throw new Error("the runtime made fewer external calls than the trace");
+        }
+        callsOut = calls;
+        for (const [x, was] of owed) log.order.push(`${was.what}, with no check of '${x}' after it`);
+        owed = new Map();
+        return d;
+      } catch (e) {
+        if (!(e instanceof Crash)) throw e;
+        const mine = ext.calls.slice(c0);
+        if (mine.length) calls = mine;
+        const got = after();
+        boot();
+        if (got) { callsOut = calls; return got; }
+      }
+    }
+  };
+  const firstSent = new Map<string, string[]>();
+  // the last commit of each input id (a copy's commit answers for it after it)
+  const committedInputs = new Map<string, { port: string; msg: string; values: Value[]; id: string; key?: string; got: Delivery }>();
+  boot();
+  const net: Transport = {
+    async deliver(port, msg, values, id, externals, key) {
+      let acked: Delivery | undefined;
+      const k = typeof key === "string" ? { key } : {};
+      let mine = false;
+      const d = step(externals, (attempt) => {
+        acked = undefined;
+        return dr.receive(entity, port, msg, values, { id, ...k, retry: attempt > 0, ack: (a) => { acked = a; } });
+      }, () => { mine ||= opCommits.some((T) => T.commit.input?.ids.includes(id)); return acked; });
+      mine ||= opCommits.some((T) => T.commit.input?.ids.includes(id));
+      // a copy of a message taken before (the same id), whose own step a crash cut before its commit: the retry is
+      // answered from the response index with the first one's response, and the copy is not run. That is the model's
+      // run without the copy (its replay or discard is an invisible step, 8.1), not this trace
+      if (retried && !mine && committedInputs.has(`${port}|${id}|${key ?? ""}`)) throw new Inapplicable("a copy answered from the response index after a crash (the model's run without the copy)");
+      // F1: a replay's copies have the ids of the replies they repeat
+      const sentOn = (x: Delivery) => x.sent.filter((s) => s.port === port).map((s) => s.id);
+      if (d.outcome === "received" && !firstSent.has(`${port}|${id}`)) firstSent.set(`${port}|${id}`, sentOn(d));
+      if (d.outcome === "replayed") {
+        log.replays++;
+        log.replayedIds += sentOn(d).length;
+        const want = firstSent.get(`${port}|${id}`);
+        if (want && JSON.stringify(want) !== JSON.stringify(sentOn(d))) log.f1.push(`the replay of '${id}' on '${port}' sent ${JSON.stringify(sentOn(d))}, the replies it repeats were ${JSON.stringify(want)}`);
+      }
+      if (d.outcome !== "violation" && d.outcome !== "deferred") committedInputs.set(`${port}|${id}|${key ?? ""}`, { port, msg, values, id, ...k, got: d });
+      return observed(d);
+    },
+    async settle(port, id, how) {
+      callsOut = [];
+      const D = store.read(entity);
+      const live = new Map((D.state?.man.live ?? []).map((e) => [e.key, e] as const));
+      const uns = [...D.records.entries()].flatMap(([k, r]) => (r.kind === "outbox" && live.get(k)?.kind === "outbox" && (live.get(k) as { status: string }).status === "unsettled" ? [[k, r] as const] : []))
+        .sort(([, a], [, b]) => a.v - b.v || a.j - b.j);
+      const free = uns.filter(([k]) => !pending.some((p) => p.key === k));
+      const cand = free.find(([, r]) => { const o = mod.D.messageOf(r); return o.port === port && o.id === id && o.ref === undefined; });
+      if (!cand) return; // settled already: the step took it (a lazy receipt), as the 0.1 runtime's settle changes nothing
+      const q = mod.S.canonical(cand[1].queue as unknown as StoreT.Json);
+      const head = free.find(([, r]) => mod.S.canonical(r.queue as unknown as StoreT.Json) === q);
+      if (head![0] !== cand[0]) throw new Inapplicable("a message settled before an earlier one of its queue (the sequential publisher hands the head first)");
+      pending.push({ key: cand[0], port, id, how });
+      try { answer(); } catch (e) { if (!(e instanceof Crash)) throw e; boot(); }
+      prune();
+    },
+    async snapshot() {
+      const S = store.read(entity).state;
+      const P = mod.D.payloadOf(S);
+      const view = new mod.R.Runtime(w.generated, { ...MODEL_OPTIONS, externals: ext.externals, clock: () => vt.now, counters: vt.counters(generated) });
+      view.importInstance(entity, P?.inst ?? null);
+      for (const p of pending) view.settle(entity, p.port, p.id, p.how);
+      view.tick(entity);
+      return view.snapshot(entity);
+    },
+    async drain() {
+      const D = store.read(entity);
+      const fresh = [...D.records.entries()].filter(([k, r]) => r.kind === "outbox" && !drained.has(k)).sort(([, a], [, b]) => a.v - b.v || (a.kind === "outbox" && b.kind === "outbox" ? a.j - b.j : 0));
+      for (const [k] of fresh) drained.add(k);
+      return fresh.map(([, r]) => mod.D.messageOf(r as StoreT.OutboxEntry));
+    },
+    async advance(ms) {
+      vt.now += ms;
+      callsOut = [];
+      for (;;) {
+        try { return { late: dr.tick(entity).late }; } catch (e) { if (!(e instanceof Crash)) throw e; boot(); }
+      }
+    },
+    async fire(timer, externals, key) {
+      const gen = vt.timerGen(entity, timer, key);
+      return observed(step(externals, () => dr.fire(entity, timer, gen, key), () => { const T = opCommits.find((x) => x.commit.step === "timer"); return T ? mod.D.responseOf(T.commit) as Delivery : undefined; }));
+    },
+    async timeout(port, msg, externals, key) {
+      const gen = vt.timeoutGen(entity, port, msg, key);
+      return observed(step(externals, () => dr.timeout(entity, port, msg, gen, key), () => { const T = opCommits.find((x) => x.commit.step === "timer"); return T ? mod.D.responseOf(T.commit) as Delivery : undefined; }));
+    },
+    base: () => dateBase(generated.component.clocks),
+    async move(line, delta) { callsOut = []; vt.line.set(line, (vt.line.get(line) ?? 0) + delta); },
+    async calls() { return callsOut.splice(0); },
+  };
+  /** the end of a run: every input committed, retried, gets the response the step gave, with no commit */
+  const finish = () => {
+    ending = true;
+    for (const c of committedInputs.values()) {
+      let got: Delivery | undefined;
+      opCommits = [];
+      try {
+        dr.receive(entity, c.port, c.msg, c.values, { id: c.id, ...(c.key !== undefined ? { key: c.key } : {}), retry: true, ack: (a) => { got = a; } });
+      } catch (e) { log.retry.push(`the retry of '${c.id}' throws: ${(e as Error).message}`); continue; }
+      // the whole delivery: its outcome, events and the messages it sent, with their ids (F1's included); as JSON text,
+      // in the order the runtime keeps (a value may be a decimal, which the store's canonical form refuses)
+      const whole = (x: Delivery) => JSON.stringify(x);
+      if (!got || whole(got) !== whole(c.got)) log.retry.push(`the retry of '${c.id}' on '${c.port}' got ${JSON.stringify(got)}, the step gave ${JSON.stringify(c.got)}`);
+      if (opCommits.length) log.retry.push(`the retry of '${c.id}' committed`);
+    }
+  };
+  return { net, log, finish, store };
+}
+
+/** one run of a trace on the durable runtime: the first difference with viz run (null: none), or `inapplicable` */
+async function runTrace(mod: Mod, generated: Generated, pair: Pair, trace: Trace, crashAt: number[], entity: string): Promise<{ diff: string | null; inapplicable?: string; log: RunLog }> {
+  const d = durableNet(mod, generated, pair, entity, new Set(crashAt));
+  let diff: string | null;
+  try {
+    diff = await compare(pair, trace, d.net);
+    if (!diff) d.finish();
+  } catch (e) {
+    if (e instanceof Inapplicable) return { diff: null, inapplicable: e.message, log: d.log };
+    diff = `throws: ${(e as Error).stack?.split("\n").slice(0, 3).join(" | ")}`;
+  }
+  return { diff, log: d.log };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// gate g1 (with G2's converse), and its parts for order and f1
+
+interface G1Tally { runs: number; traces: number; single: number; paired: number; inapplicable: number; inapplicableCrash: number; replays: number; reasons: Map<string, number> }
+
+async function g1Pairs(mod: Mod, f: Fails, list: Named[], o: { crashes: boolean; pairedK: number; pairedEvery: number; traceEvery?: number; traceCap?: number; pairedTraces?: number; check: (log: RunLog, what: string) => void; progress?: (line: string) => void }): Promise<G1Tally> {
+  const t: G1Tally = { runs: 0, traces: 0, single: 0, paired: 0, inapplicable: 0, inapplicableCrash: 0, replays: 0, reasons: new Map() };
+  const why = (r: string) => t.reasons.set(r, (t.reasons.get(r) ?? 0) + 1);
+  let e = 0;
+  for (const n of list) {
+    const gen = await generatedFor(mod, n.pair, n.name);
+    const t0 = performance.now(), r0 = t.runs;
+    // the paired crashes on every trace, or on an even sample of `pairedTraces` of them
+    const pairedStep = o.pairedTraces ? Math.max(1, Math.ceil(tracesOf(n).length / o.pairedTraces)) : 1;
+    for (const [ti, tr] of tracesOf(n).entries()) {
+      if (ti % Math.max(o.traceEvery ?? 1, o.traceCap ? Math.ceil(tracesOf(n).length / o.traceCap) : 1)) continue;
+      if (f.full) return t;
+      t.traces++;
+      const what = (c: number[]) => `${n.name} "${tr.target}"${c.length ? ` crashed at ${c.join(", ")}` : ""}`;
+      const base = await runTrace(mod, gen, n.pair, tr, [], `t${++e}`);
+      t.runs++;
+      t.replays += base.log.replays;
+      // the run's own checks (the order of checks and effects, G2's converse, F1) hold whether or not the run compares
+      o.check(base.log, what([]));
+      if (base.inapplicable) { t.inapplicable++; why(base.inapplicable); continue; }
+      f.ok(base.diff === null, `${what([])}: ${base.diff}`);
+      if (base.diff || !o.crashes) continue;
+      const N = base.log.hooks;
+      for (let i = 1; i <= N && !f.full; i++) {
+        const plans = [[i]];
+        if (i % o.pairedEvery === 0 && ti % pairedStep === 0) for (let k = 1; k <= o.pairedK; k++) plans.push([i, i + k]);
+        for (const c of plans) {
+          const r = await runTrace(mod, gen, n.pair, tr, c, `t${++e}`);
+          t.runs++;
+          if (c.length === 1) t.single++; else t.paired++;
+          o.check(r.log, what(c));
+          if (r.inapplicable) { t.inapplicableCrash++; why(r.inapplicable); continue; }
+          f.ok(r.diff === null, `${what(c)}: ${r.diff}`);
+        }
+      }
+    }
+    o.progress?.(`${n.name}: ${tracesOf(n).length} traces, ${t.runs - r0} runs (${((performance.now() - t0) / 1000).toFixed(1)} s)`);
+  }
+  return t;
+}
+
+const checkAll = (f: Fails, t: { breaches: number }) => (log: RunLog, what: string) => {
+  t.breaches += log.breaches.length;
+  f.ok(!log.breaches.length, `${what}: a store breach on the honest store (G2's converse): ${log.breaches[0]}`);
+  f.ok(!log.order.length, `${what}: ${log.order[0]}`);
+  f.ok(!log.f1.length, `${what}: ${log.f1[0]}`);
+  f.ok(!log.retry.length, `${what}: ${log.retry[0]}`);
+};
+
+const QUICK_G1 = ["examples/charge-timeout/component.viz", "examples/order-lease/component.viz", "examples/queue-worker/component.viz", "cases/keyed-per", "cases/externals", "cases/always", "dedup-reply"];
+let g1Report = "";
+/** the bound of the paired crashes: the second crash at each of the next PAIRED_K points after the first (the restart's
+ *  two, then the retried entry's) */
+const PAIRED_K = 3;
+/** the paired crashes run on every trace of a pair with at most PAIRED_TRACES traces, and on an even sample of that
+ *  many of the others (an example has up to about 11,000 traces; every one of them gets its single crashes) */
+const PAIRED_TRACES = 250;
+async function gateG1(mod: Mod, f: Fails): Promise<void> {
+  const only = argOf("pair");
+  const list = only ? pairs().filter((n) => n.name === only) : quick ? pairs().filter((n) => QUICK_G1.includes(n.name)) : pairs();
+  const tally = { breaches: 0 };
+  const t = await g1Pairs(mod, f, list, { crashes: true, pairedK: quick ? 2 : PAIRED_K, pairedEvery: quick ? 5 : 1, traceEvery: quick ? 6 : 1, ...(quick ? { traceCap: 12 } : {}), pairedTraces: quick ? undefined : PAIRED_TRACES, check: checkAll(f, tally),
+    ...(quick || mod.name !== "code" ? {} : { progress: (l: string) => console.log(`         ${l}`) }) });
+  g1Report = `${list.length} pairs, ${t.traces} traces (${t.inapplicable} not comparable with no crash), ${t.runs} runs: ${t.single} single crashes, ${t.paired} paired; ` +
+    `${t.inapplicableCrash} crashed runs not comparable step by step${t.reasons.size ? ` (${[...t.reasons].map(([r, k]) => `${k}: ${r}`).join("; ")})` : ""}; store breaches ${tally.breaches}`;
+}
+
+async function gateOrder(mod: Mod, f: Fails): Promise<void> {
+  const list = pairs().filter((n) => ["examples/charge-timeout/component.viz", "examples/queue-worker/component.viz"].includes(n.name));
+  await g1Pairs(mod, f, list, { crashes: false, pairedK: 0, pairedEvery: 1, check: (log, what) => { f.ok(!log.order.length, `${what}: ${log.order[0]}`); } });
+  // and the scenario's entries, with publishers and settlements
+  const s = await scenario(mod);
+  for (const x of ["x", "y"]) s.dr.receive(x, "cli", "Go", [1], { id: `${x}1`, ack: () => {} });
+  s.dr.receive("x", "cli", "Go", [2], { id: "x2", ack: () => {} });
+  s.dr.receive("x", "cli", "Go", [2], { id: "x2", retry: true, ack: () => {} });
+  for (const h of [...s.handed]) h.done("taken");
+  s.dr.receiveUnit("y", "cli", [{ msg: "Go", values: [2], id: "y2" }, { msg: "Go", values: [3], id: "y3" }], { ack: () => {} });
+  f.ok(!s.order.length, `the scenario: ${s.order[0]}`);
+}
+
+/** a `dedup` port whose handler answers on it: a copy replays the reply (order-lease's handler answers on another port) */
+const DEDUP_SVC = `
+type V = int[0..1]
+contract Api {
+  message Req(v: V)
+  message Ok(v: V)
+  queue 2
+  protocol {
+    initial Idle
+    Idle ? Req -> Busy
+    Busy ! Ok -> Idle
+  }
+}
+service Echo {
+  provides cli: Api dedup
+  faults { dup 1 }
+}
+`;
+const DEDUP_COMP = `
+component Echoing for Echo {
+  var n: V = 0
+  on cli?Req(v) { n = v  send cli!Ok(v) }
+}
+`;
+async function gateF1(mod: Mod, f: Fails): Promise<void> {
+  const list = pairs().filter((n) => ["dedup-reply", "examples/order-lease/component.viz", "cases/keyed-per"].includes(n.name));
+  let replays = 0, replayed = 0;
+  await g1Pairs(mod, f, list, { crashes: false, pairedK: 0, pairedEvery: 1, check: (log, what) => { replays += log.replays; replayed += log.replayedIds; f.ok(!log.f1.length, `${what}: ${log.f1[0]}`); } });
+  f.ok(replays > 0 && replayed > 0, "no trace replays a dedup copy with its replies: the gate checks nothing");
+  await f1Runtime(mod, f);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The scenario: a small component, on the durable runtime and the reference store
+
+const SVC = `
+type N = int[0..3]
+contract Api {
+  message Go(n: N)
+  message One(n: N)
+  message Two(n: N)
+  queue 2
+  protocol {
+    initial Idle
+    Idle ? Go -> A
+    A ! One -> B
+    B ! Two -> Idle
+  }
+}
+contract Log {
+  message Put(n: N)
+  queue 12
+  protocol {
+    initial Idle
+    Idle ? Put -> Idle
+  }
+}
+service Svc {
+  provides cli: Api
+  requires log: Log
+}
+`;
+const COMP = `
+component Impl for Svc {
+  var last: N = 0
+  on cli?Go(n) { last = n  send cli!One(n)  send cli!Two(n)  send log!Put(n)  send log!Put(n) }
+}
+`;
+let scenarioPair: Pair | null = null;
+
+interface Scenario {
+  store: StoreT.MemoryStore; dr: DurT.DurableRuntime; handed: DurT.HandOff[]; events: DurT.RunEvent[]; order: string[];
+  breaches: string[]; unknown: DurT.HandOff[]; mod: Mod; gen: Generated;
+  run(g: number, o?: Partial<DurT.DurableOptions>): { dr: DurT.DurableRuntime; handed: DurT.HandOff[]; events: DurT.RunEvent[]; breaches: string[] };
+}
+async function scenario(mod: Mod, store?: StoreT.MemoryStore): Promise<Scenario> {
+  scenarioPair ??= load(SVC, COMP);
+  const gen = await generatedFor(mod, scenarioPair, "scenario");
+  const st = store ?? new mod.S.MemoryStore();
+  const order: string[] = [];
+  const unknown: DurT.HandOff[] = [];
+  const run = (g: number, o: Partial<DurT.DurableOptions> = {}) => {
+    const handed: DurT.HandOff[] = [], events: DurT.RunEvent[] = [], breaches: string[] = [];
+    const owed = new Map<string, { what: string; kind: string }>();
+    const dr = new mod.D.DurableRuntime(gen, {
+      store: st, generation: g, clock: () => 1000,
+      transport: (h) => { handed.push(h); },
+      hook: (p) => { for (const [x, was] of owed) if (!ALLOWED[was.kind]?.includes(p)) order.push(`${was.what}, then the point ${p}, with no check of '${x}' between`); },
+      observe: (e) => {
+        events.push(e);
+        if (e.t === "check") { owed.delete(e.x); return; }
+        if (e.t === "stop" || (e.t === "effect" && e.kind === "refusal")) return;
+        const what = e.t === "commit" ? `a commit (${e.T.commit.step})` : `an effect (${e.kind})`;
+        if (owed.has(e.x)) order.push(`${owed.get(e.x)!.what}, then ${what}, with no check of '${e.x}' between`);
+        owed.set(e.x, { what, kind: e.t === "commit" ? "commit" : e.kind });
+      },
+      onStoreBreach: (x, b) => { breaches.push(`${x}: ${b.failed.join("; ")}`); },
+      onUnknown: (_x, h) => { unknown.push(h); },
+      ...o,
+    });
+    return { dr, handed, events, breaches };
+  };
+  const first = run(1);
+  first.dr.start();
+  return { store: st, dr: first.dr, handed: first.handed, events: first.events, order, breaches: first.breaches, unknown, mod, gen, run };
+}
+const live = (store: StoreT.MemoryStore, x: string) => store.read(x).state?.man.live ?? [];
+const unsettled = (store: StoreT.MemoryStore, x: string) => live(store, x).filter((e) => e.kind === "outbox" && e.status === "unsettled").map((e) => e.key);
+const commitsOf = (events: DurT.RunEvent[]) => events.filter((e): e is Extract<DurT.RunEvent, { t: "commit" }> => e.t === "commit" && e.result === "ok");
+/** runs a paused entry's generator up to the point `at`, or through */
+const pause = (it: Generator<DurT.Point, unknown, void>, at: DurT.Point) => { for (let r = it.next(); !r.done; r = it.next()) if (r.value === at) return; throw new Error(`the run did not reach ${at}`); };
+const finish = (it: Generator<DurT.Point, unknown, void>) => { for (let r = it.next(); !r.done; r = it.next()); };
+const sameJson = (mod: Mod, a: unknown, b: unknown) => mod.S.canonical(JSON.parse(JSON.stringify(a ?? null))) === mod.S.canonical(JSON.parse(JSON.stringify(b ?? null)));
+
+async function gateScenario(mod: Mod, f: Fails): Promise<void> {
+  const s = await scenario(mod);
+  let acked: Delivery | undefined;
+  const d = s.dr.receive("x", "cli", "Go", [2], { id: "a1", ack: (a) => { acked = a; } });
+  f.ok(d.outcome === "received" && acked?.outcome === "received" && d.sent.length === 4, "a delivery is received, acknowledged, and sends its four messages");
+  const P = s.dr.payload("x");
+  f.ok(P?.inst?.state !== undefined && (P.index.cli ?? []).length === 1 && P.index.cli[0].ids.join() === "a1", "the payload holds the instance and the response index (3.2)");
+  f.ok(unsettled(s.store, "x").length === 4, "the four messages are unsettled outbox entries");
+  f.ok(s.handed.length === 2 && s.handed.every((h) => h.messages.length === 2), "each queue's unit is handed (two messages each)");
+  const before = s.events.length;
+  let again: Delivery | undefined;
+  const r = s.dr.receive("x", "cli", "Go", [2], { id: "a1", retry: true, ack: (a) => { again = a; } });
+  const same = (a: unknown, b: unknown) => mod.S.canonical(JSON.parse(JSON.stringify(a ?? null))) === mod.S.canonical(JSON.parse(JSON.stringify(b ?? null)));
+  f.ok(same(r, d) && same(again, d), "a retry is answered with the step's response");
+  f.ok(commitsOf(s.events.slice(before)).length === 0, "a retry commits nothing");
+  // the transport cannot tell: the unit stays in flight (Q3), reported unknown, handed again at the next wake
+  const log = s.handed.find((h) => h.queue.port === "log")!;
+  log.done("unknown");
+  f.ok(s.unknown.length === 1 && unsettled(s.store, "x").length === 4, "a unit whose outcome is unknown is reported so and stays unsettled (never lost)");
+  s.dr.wake("x");
+  const re = s.handed.filter((h) => h.queue.port === "log");
+  f.ok(re.length === 2 && re[1].again && re[1].keys.join() === log.keys.join(), "woken, the publisher hands the unit again, marked as possibly handed before");
+  // D-FT-1: this attempt was never written, but the earlier one may have reached the receiver
+  re[1].done("lost");
+  f.ok(unsettled(s.store, "x").length === 4 && s.unknown.length === 2, "a later attempt answered lost does not settle a unit an earlier attempt left unknown (D-FT-1): it stays, reported unknown");
+  s.dr.wake("x");
+  const re2 = s.handed.filter((h) => h.queue.port === "log");
+  f.ok(re2.length === 3 && re2[2].keys.join() === log.keys.join(), "woken, the publisher hands it again");
+  re2[2].done("taken");
+  f.ok(unsettled(s.store, "x").length === 2, "taken, it is settled");
+  f.ok(JSON.stringify(s.dr.snapshot("x").in_flight.log) === "[]", "and is no longer in flight");
+  const memOf = (dr: DurT.DurableRuntime, x: string) => (dr as unknown as { mems: Map<string, { unknown: Set<string> }> }).mems.get(x)!;
+  f.ok(memOf(s.dr, "x").unknown.size === 0, `the memory of the unknown answers keeps only unsettled entries (${memOf(s.dr, "x").unknown.size} kept)`);
+  // a settlement that comes while a retry holds the window waits for it, and runs when the retry is answered
+  const cli = s.handed.find((h) => h.queue.port === "cli")!;
+  const it = s.dr.steps.receive("x", "cli", "Go", [2], { id: "a1", retry: true, ack: () => {} });
+  pause(it, "chi0");
+  cli.done("taken");
+  f.ok(unsettled(s.store, "x").length === 2, "a settlement that comes while a retry holds the window waits");
+  finish(it);
+  f.ok(unsettled(s.store, "x").length === 0, "and is committed once the retry, answered from the index, leaves the window");
+  f.ok(!s.breaches.length, `no store breach: ${s.breaches[0]}`);
+  // two settlements wait for a retry's window; the first one's report throws: the second stays queued, and a wake runs it
+  const t2 = await scenario(mod);
+  const r2 = t2.run(2, { onUnknown: () => { throw new Error("the host's report failed"); } });
+  r2.dr.start();
+  r2.dr.receive("x", "cli", "Go", [1], { id: "b1", ack: () => {} });
+  const it2 = r2.dr.steps.receive("x", "cli", "Go", [1], { id: "b1", retry: true, ack: () => {} });
+  pause(it2, "chi0");
+  r2.handed.find((h) => h.queue.port === "cli")!.done("unknown");
+  r2.handed.find((h) => h.queue.port === "log")!.done("taken");
+  let reportThrew = false;
+  try { finish(it2); } catch { reportThrew = true; }
+  r2.dr.wake("x");
+  const logLeft = live(t2.store, "x").filter((e) => e.kind === "outbox" && e.status === "unsettled" && (t2.store.read("x").records.get(e.key) as StoreT.OutboxEntry).queue.port === "log").length;
+  f.ok(reportThrew && logLeft === 0, `a settlement queued after one whose report throws is kept, and run at the next wake (${reportThrew}, ${logLeft} log entries unsettled)`);
+}
+
+async function gatePublish(mod: Mod, f: Fails): Promise<void> {
+  const s = await scenario(mod);
+  const d1 = s.dr.receive("x", "cli", "Go", [1], { id: "p1", ack: () => {} });
+  const logs = () => s.handed.filter((h) => h.queue.port === "log");
+  const ids1 = d1.sent.filter((o) => o.port === "log").map((o) => o.id);
+  f.ok(logs().length === 1 && logs()[0].messages.map((m) => m.id).join() === ids1.join(), `the first unit of a queue is every message of its commit, handed whole (Q1): handed ${JSON.stringify(logs().map((h) => h.messages.map((m) => m.id)))}, sent ${JSON.stringify(ids1)}`);
+  const d2 = s.dr.receive("x", "cli", "Go", [2], { id: "p2", ack: () => {} });
+  const ids2 = d2.sent.filter((o) => o.port === "log").map((o) => o.id);
+  f.ok(logs().length === 1, "the next unit of the queue is not handed while the first is unsettled (Q9)");
+  const mark = s.events.length;
+  logs()[0].done("taken");
+  const after = s.events.slice(mark);
+  const settle = after.findIndex((e) => e.t === "commit" && e.result === "ok" && e.T.commit.step === "settlement");
+  const hand = after.findIndex((e) => e.t === "effect" && e.kind === "handoff");
+  f.ok(settle >= 0 && hand > settle, "the next unit is handed after the settlement of the first is committed");
+  f.ok(logs().length === 2 && logs()[1].messages.map((m) => m.id).join() === ids2.join(), `the second unit is the second commit's messages: handed ${JSON.stringify(logs().map((h) => h.messages.map((m) => m.id)))}`);
+  f.ok(!s.breaches.length, `no store breach: ${s.breaches[0]}`);
+  // a wake nested at π3 (the settlement's end) or at π1 (before a hand-off) hands no unit twice
+  const t = await scenario(mod);
+  let nestAt: DurT.Point | null = null;
+  const r = t.run(2, { hook: (p, x) => { if (p === nestAt && x === "x") { nestAt = null; r.dr.wake("x"); } } });
+  r.dr.start();
+  for (const n of [1, 2, 3]) r.dr.receive("x", "cli", "Go", [n], { id: `n${n}`, ack: () => {} });
+  const rl = () => r.handed.filter((h) => h.queue.port === "log");
+  nestAt = "pi3";
+  rl()[0].done("taken");
+  f.ok(rl().length === 2 && new Set(rl().map((h) => h.keys.join())).size === 2, `a wake nested at π3 hands the next unit once (${rl().length} hand-offs on the queue)`);
+  nestAt = "pi1";
+  rl()[1].done("taken");
+  f.ok(rl().length === 3 && new Set(rl().map((h) => h.keys.join())).size === 3, `a wake nested at π1 hands nothing: the attempt is reserved (${rl().length} hand-offs on the queue)`);
+  f.ok(!r.breaches.length, `no store breach: ${r.breaches[0]}`);
+}
+
+async function gateUnit(mod: Mod, f: Fails): Promise<void> {
+  const s = await scenario(mod);
+  let ans: DurT.UnitAnswer | undefined;
+  const m0 = s.events.length;
+  const a = s.dr.receiveUnit("x", "cli", [{ msg: "Go", values: [1], id: "u1" }, { msg: "Go", values: [2], id: "u2" }], { ack: (x) => { ans = x; } });
+  const cs = commitsOf(s.events.slice(m0)).filter((e) => e.T.commit.input);
+  f.ok(a.outcome === "taken" && a.deliveries.length === 2 && ans?.outcome === "taken", "a unit is taken, and answered");
+  f.ok(cs.length === 1 && JSON.stringify(cs[0].T.commit.input?.ids) === '["u1","u2"]', `a unit is taken in one commit, with every id (${cs.length} commits)`);
+  const m1 = s.events.length;
+  const r = s.dr.receiveUnit("x", "cli", [{ msg: "Go", values: [1], id: "u1" }, { msg: "Go", values: [2], id: "u2" }], { ack: () => {} });
+  f.ok(mod.S.canonical(JSON.parse(JSON.stringify(r))) === mod.S.canonical(JSON.parse(JSON.stringify(a))) && commitsOf(s.events.slice(m1)).length === 0, "the unit handed again is answered from the response index, with no commit");
+  const v = s.store.read("x").state?.v;
+  // a message outside its type throws: the unit is not answered with success, and nothing of it is committed
+  let answered: DurT.UnitAnswer | undefined, failed = false;
+  try { s.dr.receiveUnit("x", "cli", [{ msg: "Go", values: [3], id: "u3" }, { msg: "Go", values: [7], id: "u4" }], { ack: (x) => { answered = x; } }); } catch { failed = true; }
+  f.ok(failed && answered?.outcome !== "taken", "a unit with a message that throws is not answered with success");
+  f.ok(s.store.read("x").state?.v === v, "nothing of a refused unit is committed (whole or not at all)");
+  let threw = false;
+  const m2 = s.events.length;
+  try { s.dr.receiveUnit("x", "cli", [{ msg: "Go", values: [1], id: "u2" }, { msg: "Go", values: [1], id: "u5" }], { ack: () => {} }); } catch { threw = true; }
+  f.ok(threw && commitsOf(s.events.slice(m2)).length === 0, "a unit partly taken before is reported, and not run");
+  // Q10 for a unit: with a horizon of one commit, a unit on a `dedup` port whose ids left the index is reported, and
+  // not run again
+  const echo = pairs().find((n) => n.name === "dedup-reply")!;
+  const hstore = new mod.S.MemoryStore();
+  const hr = new mod.D.DurableRuntime(await generatedFor(mod, echo.pair, echo.name), { store: hstore, generation: 1, clock: () => 1000, horizon: 1, transport: (h) => { h.done("taken"); } });
+  hr.start();
+  hr.receiveUnit("h", "cli", [{ msg: "Req", values: [1], id: "h1" }, { msg: "Req", values: [0], id: "h2" }], { ack: () => {} });
+  hr.receive("h", "cli", "Req", [1], { id: "h3", ack: () => {} });
+  const vh = hstore.read("h").state?.v;
+  let q10 = false;
+  try { hr.receiveUnit("h", "cli", [{ msg: "Req", values: [1], id: "h1" }, { msg: "Req", values: [0], id: "h2" }], { ack: () => {} }); } catch (e) { q10 = /Q10/.test((e as Error).message); }
+  f.ok(q10 && hstore.read("h").state?.v === vh, "a unit whose ids left the response horizon is reported (Q10), and not run");
+  // a later run with a larger horizon: the index the store holds dropped the unit's entry, which the payload counts
+  const wide = new mod.D.DurableRuntime(await generatedFor(mod, echo.pair, echo.name), { store: hstore, generation: 2, clock: () => 1000, horizon: 4, transport: (h) => { h.done("taken"); } });
+  wide.start();
+  const vw = hstore.read("h").state?.v;
+  let q10w = 0;
+  for (const run of [
+    () => wide.receiveUnit("h", "cli", [{ msg: "Req", values: [1], id: "h1" }, { msg: "Req", values: [0], id: "h2" }], { ack: () => {} }),
+    () => wide.receive("h", "cli", "Req", [1], { id: "h1", retry: true, ack: () => {} }),
+  ]) { try { run(); } catch (e) { if (/Q10/.test((e as Error).message)) q10w++; } }
+  f.ok(q10w === 2 && hstore.read("h").state?.v === vw, `after a restart with a larger horizon, a retry whose entry was dropped is still reported (Q10), and not run (${q10w} of 2 reported)`);
+  f.ok(!s.breaches.length, `no store breach: ${s.breaches[0]}`);
+  // each entry answers in its own shape: a unit of one message is a unit; a retry of a delivery as a unit of one, and
+  // of one message of a unit as a delivery
+  const m3 = s.events.length;
+  const one = s.dr.receiveUnit("y", "cli", [{ msg: "Go", values: [1], id: "w1" }], { ack: () => {} });
+  const c3 = commitsOf(s.events.slice(m3)).filter((e) => e.T.commit.input);
+  f.ok(one.outcome === "taken" && one.deliveries.length === 1 && c3.length === 1 && c3[0].T.commit.step === "unit", "a unit of one message is committed as a unit, and answered as one");
+  const d1 = s.dr.receive("y", "cli", "Go", [2], { id: "w2", ack: () => {} });
+  let asU: DurT.UnitAnswer | undefined;
+  const u1 = s.dr.receiveUnit("y", "cli", [{ msg: "Go", values: [2], id: "w2" }], { ack: (x) => { asU = x; } });
+  f.ok("deliveries" in u1 && u1.outcome === "taken" && sameJson(mod, u1.deliveries, [d1]) && sameJson(mod, asU, u1), "a delivery retried as a unit of one gets a unit answer that holds its delivery");
+  const two = s.dr.receiveUnit("y", "cli", [{ msg: "Go", values: [1], id: "w3" }, { msg: "Go", values: [3], id: "w4" }], { ack: () => {} });
+  let asD: Delivery | undefined;
+  const dm = s.dr.receive("y", "cli", "Go", [3], { id: "w4", retry: true, ack: (x) => { asD = x; } });
+  f.ok(!("deliveries" in dm) && sameJson(mod, dm, two.deliveries[1]) && sameJson(mod, asD, dm), "a message of a unit retried alone gets its own delivery");
+  // a unit with a member outside the protocol is refused whole, a unit of one message included; a rejection alone (a
+  // `receive`) is an ordinary delivery
+  const up = await unitPair(mod);
+  const v0 = up.store.read("u").state?.v;
+  let ansR: DurT.UnitAnswer | undefined;
+  const rej = up.dr.receiveUnit("u", "cli", [{ msg: "Open", values: [1], id: "o1" }, { msg: "Open", values: [2], id: "o2" }], { ack: (x) => { ansR = x; } });
+  f.ok(rej.outcome === "refused" && ansR?.outcome === "refused" && up.store.read("u").state?.v === v0, `a unit with a rejected member is refused, and nothing of it committed (${rej.outcome}, ${JSON.stringify(rej.deliveries.map((d) => d.outcome))})`);
+  let ans1: DurT.UnitAnswer | undefined;
+  const rej1 = up.dr.receiveUnit("u", "cli", [{ msg: "Close", values: [1], id: "c0" }], { ack: (x) => { ans1 = x; } });
+  f.ok(rej1.outcome === "refused" && ans1?.outcome === "refused" && rej1.deliveries.length === 1 && rej1.deliveries[0].outcome === "rejected" && up.store.read("u").state?.v === v0,
+    `a unit of one message that is rejected is refused whole, and nothing of it committed, as a unit of several (${rej1.outcome}, ${JSON.stringify(rej1.deliveries.map((d) => d.outcome))})`);
+  // its id was never committed: a `receive` retry of it runs, as a first delivery (a rejection, committed and answered)
+  const again1 = up.dr.receive("u", "cli", "Close", [1], { id: "c0", retry: true, ack: () => {} });
+  f.ok(again1.outcome === "rejected" && (up.dr.payload("u")?.index.cli ?? []).some((e) => e.ids.includes("c0")), "a `receive` retry of a message refused as a unit of one runs, as a first delivery");
+  const lone = up.dr.receive("u", "cli", "Close", [1], { id: "c1", ack: () => {} });
+  f.ok(lone.outcome === "rejected" && (up.dr.payload("u")?.index.cli ?? []).some((e) => e.ids.includes("c1")), "a rejected message alone is committed and answered, as before");
+  const ok2 = up.dr.receiveUnit("u", "cli", [{ msg: "Open", values: [1], id: "o3" }, { msg: "Close", values: [2], id: "o4" }], { ack: () => {} });
+  f.ok(ok2.outcome === "taken", "a unit whose members are taken is taken");
+  // a port named `constructor`: the response index holds own properties only
+  let ctorOk = false;
+  try {
+    const a = up.dr.receive("k", "constructor", "Ping", [], { id: "q1", ack: () => {} });
+    const b = up.dr.receive("k", "constructor", "Ping", [], { id: "q1", retry: true, ack: () => {} });
+    ctorOk = a.outcome === "received" && sameJson(mod, a, b);
+  } catch { /* fails below */ }
+  f.ok(ctorOk, "a port named `constructor` is indexed and answered from the index");
+  f.ok(!up.breaches.length, `no store breach: ${up.breaches[0]}`);
+}
+
+/** a component whose protocol rejects a second Open, and that has a port named `constructor` */
+const UNIT_SVC = `
+type V = int[0..3]
+contract Api {
+  message Open(v: V)
+  message Close(v: V)
+  queue 2
+  protocol {
+    initial Idle
+    Idle ? Open -> Busy
+    Busy ? Close -> Idle
+  }
+}
+contract Ctor {
+  message Ping
+  message Pong
+  queue 2
+  protocol {
+    initial Idle
+    Idle ? Ping -> A
+    A ! Pong -> Idle
+  }
+}
+service Units {
+  provides cli: Api
+  provides constructor: Ctor
+}
+`;
+const UNIT_COMP = `
+component Unit for Units {
+  var n: V = 0
+  on cli?Open(v) { n = v }
+  on cli?Close(v) { n = v }
+  on constructor?Ping { send constructor!Pong }
+}
+`;
+async function unitPair(mod: Mod) {
+  const gen = await generatedFor(mod, load(UNIT_SVC, UNIT_COMP), "units");
+  const store = new mod.S.MemoryStore();
+  const breaches: string[] = [];
+  const dr = new mod.D.DurableRuntime(gen, { store, generation: 1, clock: () => 1000, transport: () => {}, onStoreBreach: (x, b) => { breaches.push(`${x}: ${b.failed.join("; ")}`); } });
+  dr.start();
+  return { dr, store, breaches };
+}
+
+async function gateRestart(mod: Mod, f: Fails): Promise<void> {
+  const s = await scenario(mod);
+  for (const x of ["x", "y", "z"]) s.dr.receive(x, "cli", "Go", [1], { id: `${x}1`, ack: () => {} });
+  const S0 = s.store.read("z").state!;
+  s.dr.receive("z", "cli", "Go", [2], { id: "z2", ack: () => {} });
+  s.store.write("z", S0); // a rollback: z's last commit's records are extra (K2)
+  const b = s.run(2);
+  let early = false;
+  try { b.dr.wake("x"); } catch { early = true; }
+  f.ok(early && !b.dr.quarantined("x") && !b.breaches.length && !b.handed.length, "a wake before the restart is refused, and does nothing");
+  b.dr.start();
+  const ev = b.events;
+  const firstAct = ev.findIndex((e) => e.t === "effect" || e.t === "commit");
+  const checked = new Set(ev.slice(0, firstAct < 0 ? ev.length : firstAct).flatMap((e) => (e.t === "check" ? [e.x] : [])));
+  f.ok(["x", "y", "z"].every((x) => checked.has(x)), `the restart checks every instance before it acts on any (checked before the first action: ${[...checked].join(", ")})`);
+  f.ok(b.dr.quarantined("z") && b.breaches.some((m) => m.startsWith("z:")), "a breach found by the restart quarantines its instance, and is reported");
+  f.ok(!b.handed.some((h) => h.entity === "z") && !ev.some((e) => (e.t === "effect" || e.t === "commit") && e.x === "z"), "nothing is done on a quarantined instance");
+  f.ok(["x", "y"].every((x) => b.handed.some((h) => h.entity === x && h.again)), "the restart hands the head units again, as possibly handed before");
+  f.ok(!b.dr.quarantined("x") && !b.dr.quarantined("y"), "the healthy instances are not quarantined");
+  // after the takeover, before this run's first commit on x, a hand-off answered lost shows nothing of the earlier
+  // run's: the unit stays, reported unknown, and is handed again
+  const lx = b.handed.find((h) => h.entity === "x" && h.queue.port === "log")!;
+  const u0 = unsettled(s.store, "x").length, k0 = s.unknown.length;
+  lx.done("lost");
+  f.ok(unsettled(s.store, "x").length === u0 && s.unknown.length === k0 + 1, "after a takeover, a unit answered lost that the earlier run may have handed is not settled; it is reported unknown");
+  b.dr.wake("x");
+  const lx2 = b.handed.filter((h) => h.entity === "x" && h.queue.port === "log");
+  f.ok(lx2.length === 2, "and handed again");
+  lx2[1].done("taken");
+  f.ok(unsettled(s.store, "x").length === u0 - lx.keys.length, "taken, it is settled");
+  f.ok(!b.breaches.some((m) => !m.startsWith("z:")), `no other store breach: ${b.breaches[0]}`);
+  // the report of such a loss comes after the window is released: a host that wakes the publisher from it, with a
+  // transport that answers at once, gets the unit settled
+  const t3 = await scenario(mod);
+  t3.dr.receive("x", "cli", "Go", [1], { id: "s1", ack: () => {} });
+  let now3 = false, woke3 = false, threw3: unknown;
+  const hs3: DurT.HandOff[] = [];
+  const r3 = t3.run(2, {
+    transport: (h) => { hs3.push(h); if (now3 && h.queue.port === "log") h.done("taken"); },
+    onUnknown: (x) => { if (!woke3) { woke3 = true; now3 = true; r3.dr.wake(x); } },
+  });
+  r3.dr.start();
+  try { hs3.find((h) => h.queue.port === "log")!.done("lost"); } catch (e) { threw3 = e; }
+  f.ok(threw3 === undefined && woke3 && unsettled(t3.store, "x").length === 2, `a wake from the report of a loss, answered at once, settles the unit (${String(threw3)}, ${unsettled(t3.store, "x").length} unsettled)`);
+  await takeoverUnknownLost(mod, f);
+}
+
+/**
+ * D-FT-1 across a crash: run 1 hands a unit and its transport answers `unknown` (during the hand-off, or after it), run
+ * 1 crashes before the unit is settled (at every crash point of its script, a later commit included, or after it),
+ * and run 2 takes over at a higher generation, hands the unit again and its transport answers `lost`: before run 2's
+ * first commit on the instance (the takeover) or after it (R4's hold). The `unknown` answer was in run 1's memory
+ * only: the unit must not be settled, it is reported `unknown` and handed again, and settles only on `taken`.
+ */
+async function takeoverUnknownLost(mod: Mod, f: Fails): Promise<void> {
+  const logKeys = (st: StoreT.MemoryStore) => unsettled(st, "x").filter((k) => (st.read("x").records.get(k) as StoreT.OutboxEntry).queue.port === "log");
+  let runs = 0, crashed = 0;
+  for (const sync of [true, false]) for (const later of [false, true]) {
+    /** run 1's script: a delivery whose log unit is answered `unknown`, then (`later`) another commit; crash at the
+     *  k-th point (0: no crash, the run is abandoned after its script) */
+    const run1 = async (k: number) => {
+      const t = await scenario(mod);
+      let n = 0;
+      const hs: DurT.HandOff[] = [];
+      const r = t.run(2, {
+        transport: (h) => { hs.push(h); if (sync && h.queue.port === "log") h.done("unknown"); },
+        hook: () => { if (++n === k) throw new Crash(); },
+      });
+      try {
+        r.dr.start();
+        r.dr.receive("x", "cli", "Go", [1], { id: "a1", ack: () => {} });
+        if (!sync) for (const h of hs.filter((q) => q.queue.port === "log")) h.done("unknown");
+        if (later) r.dr.receive("x", "cli", "Go", [2], { id: "a2", ack: () => {} });
+      } catch (e) { if (!(e instanceof Crash)) throw e; }
+      return { t, points: n, breaches: r.breaches };
+    };
+    const total = (await run1(0)).points;
+    for (let k = 0; k <= total; k++) for (const committed of [false, true]) {
+      const { t, breaches: b1 } = await run1(k);
+      const keys = logKeys(t.store);
+      if (!keys.length) continue; // the crash came before the delivery's commit: no unit
+      runs++;
+      if (k) crashed++;
+      let reported = 0;
+      const r2h: DurT.HandOff[] = [];
+      const r = t.run(3, { transport: (h) => { r2h.push(h); }, onUnknown: () => { reported++; } });
+      r.dr.start();
+      const what = `${sync ? "unknown during the hand-off" : "unknown after it"}${later ? ", a later commit" : ""}, crash at point ${k || "none"}, lost ${committed ? "after run 2's first commit" : "at the takeover"}`;
+      if (committed) r.dr.receive("x", "cli", "Go", [3], { id: "b1", ack: () => {} });
+      const head = r2h.filter((h) => h.entity === "x" && h.queue.port === "log");
+      if (!f.ok(head.length === 1 && head[0].keys.every((q) => keys.includes(q)), `${what}: run 2 hands the head unit of log (${head.length} hand-offs)`)) return;
+      const unit = head[0].keys;
+      head[0].done("lost");
+      if (!f.ok(unit.every((q) => logKeys(t.store).includes(q)) && reported === 1, `${what}: the unit answered lost is not settled, and is reported unknown (${reported} reports)`)) return;
+      r.dr.wake("x");
+      const again = r2h.filter((h) => h.entity === "x" && h.queue.port === "log");
+      if (!f.ok(again.length === 2 && again[1].keys.join() === unit.join() && again[1].again, `${what}: it is handed again, as possibly handed before`)) return;
+      again[1].done("taken");
+      if (!f.ok(!unit.some((q) => logKeys(t.store).includes(q)), `${what}: taken, it is settled`)) return;
+      if (!f.ok(!b1.length && !r.breaches.length, `${what}: no store breach: ${[...b1, ...r.breaches][0]}`)) return;
+    }
+  }
+  f.ok(runs > 0 && crashed > 0, `crash, unknown and lost: ${runs} runs, ${crashed} with a crash`);
+}
+
+async function gateFence(mod: Mod, f: Fails): Promise<void> {
+  const s = await scenario(mod);
+  s.dr.receive("x", "cli", "Go", [1], { id: "e1", ack: () => {} });
+  const b = s.run(2);
+  b.dr.start();
+  f.ok(!b.breaches.length && !b.dr.quarantined("x"), `the restart of a newer run fences first (R5) and finds no breach: ${b.breaches[0]}`);
+  let acked = false, stopped = false;
+  try { s.dr.receive("x", "cli", "Go", [1], { id: "e1", retry: true, ack: () => { acked = true; } }); } catch (e) { stopped = e instanceof mod.D.RunStopped; }
+  f.ok(stopped && !acked && s.dr.isStopped, "the older run's next check is fenced (K6): it stops, as at a crash, and answers nothing (R2)");
+  f.ok(s.store.stops().stopped.includes(1), "the stopped run writes its stop record (R6)");
+  const later = s.run(1);
+  let refused = false;
+  try { later.dr.start(); } catch (e) { refused = e instanceof mod.D.RunStopped; }
+  f.ok(refused, "a run whose generation is not above the store's is refused at its fence (R5)");
+  let ok = true;
+  try { b.dr.receive("x", "cli", "Go", [2], { id: "e2", ack: () => {} }); } catch { ok = false; }
+  f.ok(ok && !b.breaches.length, "the newer run steps on");
+}
+
+async function gateR6(mod: Mod, f: Fails): Promise<void> {
+  const s = await scenario(mod);
+  const A = s.dr;
+  A.receive("y", "cli", "Go", [1], { id: "y1", ack: () => {} });
+  let ackX = false, ackY = false;
+  const ax = A.steps.receive("x", "cli", "Go", [1], { id: "e1", ack: () => { ackX = true; } });
+  pause(ax, "chi4");
+  const ay = A.steps.receive("y", "cli", "Go", [2], { id: "y2", ack: () => { ackY = true; } });
+  pause(ay, "chi4");
+  const e1 = mod.S.commitKey(1, (s.store.read("x").state!).c);
+  const B = s.run(2);
+  B.dr.start();
+  B.dr.receive("x", "cli", "Go", [2], { id: "e3", ack: () => {} });
+  const tomb = () => s.store.read("x").state?.man.tomb?.find((t) => t.key === e1);
+  f.ok(JSON.stringify(tomb()?.gens) === "[1]", `the first commit of the newer run tombstones the client's input the older run may still answer, with generation 1 (R6): ${JSON.stringify(s.store.read("x").state?.man.tomb)}`);
+  const bx = B.dr.steps.receive("x", "cli", "Go", [3], { id: "e4", ack: () => {} });
+  pause(bx, "chi0");
+  // the older run, resumed: it answers, then its check is fenced, and it stops
+  let stopped = false;
+  try { for (let r = ax.next(); !r.done; r = ax.next()); } catch (e) { stopped = e instanceof mod.D.RunStopped; }
+  f.ok(ackX && stopped && A.isStopped, "the older run, resumed, answers, is fenced at its check and stops");
+  f.ok(s.store.stops().stopped.includes(1), "it writes its stop record");
+  const ev = s.events;
+  const stopAt = ev.findIndex((e) => e.t === "stop");
+  f.ok(stopAt >= 0 && !ev.slice(stopAt).some((e) => e.t === "effect"), "every effect of the run precedes its stop record (Fact S)");
+  let refused = false;
+  try { for (let r = ay.next(); !r.done; r = ay.next()); } catch (e) { refused = e instanceof mod.D.RunStopped; }
+  f.ok(!ackY && refused, "an effect after the stop is not sent: the stop flag is tested at the effect");
+  // the newer run's commit whose read came before STOP-1 keeps the tombstone
+  for (let r = bx.next(); !r.done; r = bx.next());
+  f.ok(JSON.stringify(tomb()?.gens) === "[1]", "a commit whose read came before the stop record keeps the tombstone (the lift is on a listing before the read)");
+  B.dr.receive("x", "cli", "Go", [0], { id: "e5", ack: () => {} });
+  f.ok(tomb() === undefined, "the next commit lists the stop records before its read, and lifts the tombstone");
+  f.ok(!B.breaches.length, `no store breach: ${B.breaches[0]}`);
+}
+
+async function gateClock(mod: Mod, f: Fails): Promise<void> {
+  // Q7 (D-FT-3): without a clock of the host, model time is monotonic within a run and across restarts (from the
+  // largest instant the store holds), whatever the wall clock does; a wall clock that goes back is a notice
+  const n = pairs().find((p) => p.name === "examples/charge-timeout/component.viz")!;
+  const gen = await generatedFor(mod, n.pair, n.name);
+  const store = new mod.S.MemoryStore();
+  const real = Date.now;
+  const notices: string[] = [];
+  const now = (x: string) => mod.D.payloadOf(store.read(x).state)?.inst?.state.now as number | undefined;
+  try {
+    const a = new mod.D.DurableRuntime(gen, { store, generation: 1, transport: () => {} });
+    a.start();
+    a.receive("e1", "cli", "Charge", [], { id: "c1" });
+    const t1 = now("e1");
+    // the wall clock steps back by an hour: the next run starts from the store's largest instant
+    Date.now = () => real() - 3_600_000;
+    const b = new mod.D.DurableRuntime(gen, { store, generation: 2, transport: () => {}, onNotice: (m) => notices.push(m) });
+    b.start();
+    b.receive("e2", "cli", "Charge", [], { id: "c2" });
+    const t2 = now("e2");
+    f.ok(typeof t1 === "number" && typeof t2 === "number" && t2 >= t1, `model time does not go back across a restart when the wall clock does (${t1}, then ${t2})`);
+    Date.now = () => real() - 7_200_000;
+    b.receive("e3", "cli", "Charge", [], { id: "c3" });
+    const t3 = now("e3");
+    f.ok(typeof t3 === "number" && t3 >= t2!, "nor within a run");
+    f.ok(notices.length > 0, "a wall clock that goes back within a run is a notice");
+  } finally {
+    Date.now = real;
+  }
+}
+
+async function gateAck(mod: Mod, f: Fails): Promise<void> {
+  // the host's acknowledgement throws after the commit: the commit's timer is armed and its message handed all the
+  // same (STEP lines 12 to 14), then the error is thrown
+  const n = pairs().find((p) => p.name === "examples/charge-timeout/component.viz")!;
+  const gen = await generatedFor(mod, n.pair, n.name);
+  const sched: unknown[] = [], handed: DurT.HandOff[] = [];
+  const dr = new mod.D.DurableRuntime(gen, { store: new mod.S.MemoryStore(), generation: 1, clock: () => 1000, transport: (h) => { handed.push(h); }, schedule: (t) => { sched.push(t); } });
+  dr.start();
+  let threw: unknown;
+  try { dr.receive("e", "cli", "Charge", [], { id: "c1", ack: () => { throw new Error("the host's answer failed"); } }); } catch (e) { threw = e; }
+  f.ok((threw as Error | undefined)?.message === "the host's answer failed", `the acknowledgement's error is thrown (${String(threw)})`);
+  f.ok(sched.length > 0, "the timer the commit armed is scheduled although the acknowledgement threw");
+  f.ok(handed.length === 1, "and the commit's message is handed");
+  const P = dr.payload("e");
+  f.ok((P?.index.cli ?? []).some((e) => e.ids.includes("c1")), "the step is committed");
+}
+
+/** F1 on the 0.1 runtime: a replay's copy is settled by its own identity; a record's reply ids are its conversation's */
+async function f1Runtime(mod: Mod, f: Fails): Promise<void> {
+  const echo = pairs().find((n) => n.name === "dedup-reply")!;
+  const rt = new mod.R.Runtime(await generatedFor(mod, echo.pair, echo.name), { clock: () => 0 });
+  const d1 = rt.receive("e", "cli", "Req", [1], { id: "r1" });
+  const d2 = rt.receive("e", "cli", "Req", [1], { id: "r1" });
+  const orig = d1.sent[0], copy = d2.sent[0];
+  f.ok(d2.outcome === "replayed" && copy?.id === orig?.id && copy?.ref !== undefined && copy.ref !== orig.id, `a replay's copy has its original's id and an identity of its own (${JSON.stringify(copy)})`);
+  // what is in flight, by the identity each message is settled by
+  const fl = () => JSON.stringify(rt.exportInstance("e")!.inflight.flatMap(([, ids]) => ids));
+  rt.settle("e", "cli", orig.id);
+  rt.settle("e", "cli", orig.id); // late: the original's transport again
+  f.ok(fl() === JSON.stringify([copy?.ref]), `a late settlement of the original changes nothing of its copy (in flight: ${fl()})`);
+  if (copy?.ref) rt.settle("e", "cli", copy.ref);
+  f.ok(fl() === "[]", `the copy is settled by its own identity (in flight: ${fl()})`);
+  // copies made by two runtimes over one instance (a restore) have refs of their own
+  const gEcho = await generatedFor(mod, echo.pair, echo.name);
+  const A = new mod.R.Runtime(gEcho, { clock: () => 0 });
+  A.receive("e", "cli", "Req", [1], { id: "r1" });
+  const ca = A.receive("e", "cli", "Req", [1], { id: "r1" }).sent[0];
+  const B = new mod.R.Runtime(gEcho, { clock: () => 0 });
+  B.importInstance("e", A.exportInstance("e"));
+  B.receive("e", "cli", "Req", [0], { id: "r2" });
+  const cb = B.receive("e", "cli", "Req", [1], { id: "r1" }).sent[0];
+  if (cb?.ref) B.settle("e", "cli", cb.ref);
+  const left = JSON.stringify(B.exportInstance("e")!.inflight.flatMap(([, ids]) => ids));
+  f.ok(!!ca?.ref && !!cb?.ref && ca.ref !== cb.ref && left.includes(JSON.stringify(ca.ref)), `copies made by two runtimes over one instance are settled apart (${ca?.ref}, ${cb?.ref}; in flight after the second's settlement: ${left})`);
+  // the same id in two conversations of a keyed port: two records, each replays its own replies
+  const kr = new mod.R.Runtime(await generatedFor(mod, load(KEYED_SVC, KEYED_COMP), "keyed-echo"), { clock: () => 0 });
+  const a = kr.receive("e", "cli", "Req", [1], { id: "r1", key: "#a" });
+  const b = kr.receive("e", "cli", "Req", [1], { id: "r1", key: "#b" });
+  const ra = kr.receive("e", "cli", "Req", [1], { id: "r1", key: "#a" });
+  const rb = kr.receive("e", "cli", "Req", [1], { id: "r1", key: "#b" });
+  const ids = (d: Delivery) => JSON.stringify(d.sent.map((o) => o.id));
+  f.ok(a.outcome === "received" && b.outcome === "received" && ra.outcome === "replayed" && rb.outcome === "replayed", `each conversation has its record (${[a, b, ra, rb].map((d) => d.outcome).join(", ")})`);
+  f.ok(ids(ra) === ids(a) && ids(rb) === ids(b), `each replay sends its conversation's reply ids (${ids(a)} ${ids(b)}; replayed ${ids(ra)} ${ids(rb)})`);
+}
+const KEYED_SVC = `
+type K = opaque
+type V = int[0..1]
+contract Api {
+  key k: K
+  message Req(v: V)
+  message Ok(v: V)
+  queue 2
+  protocol {
+    initial Idle
+    Idle ? Req -> Busy
+    Busy ! Ok -> Idle
+  }
+}
+service KEcho {
+  provides cli: Api max 2 dedup
+  faults { dup 1 }
+}
+`;
+const KEYED_COMP = `
+component KEchoing for KEcho {
+  var n: V = 0
+  on cli[c]?Req(v) { n = v  send cli[c]!Ok(v) }
+}
+`;
+
+// ---------------------------------------------------------------------------------------------------------------
+
+type Gate = (mod: Mod, f: Fails) => Promise<void>;
+const GATES: [string, Gate][] = [
+  ["scenario", gateScenario], ["publish", gatePublish], ["unit", gateUnit], ["restart", gateRestart], ["fence", gateFence], ["r6", gateR6], ["clock", gateClock], ["ack", gateAck],
+  ["order", gateOrder], ["f1", gateF1], ["g1", gateG1],
+];
+
+async function main(): Promise<number> {
+  const only = argOf("gate"), onlyMutant = argOf("mutant");
+  const noMutants = process.argv.includes("--no-mutants");
+  // a selection that runs nothing is an error, never an empty pass
+  if (only && !GATES.some(([n]) => n === only)) throw new Error(`unknown gate ${only}; the gates: ${GATES.map(([n]) => n).join(", ")}`);
+  if (onlyMutant && !MUTATIONS.some((m) => m.name === onlyMutant)) throw new Error(`unknown mutation ${onlyMutant}; the mutations: ${MUTATIONS.map((m) => m.name).join(", ")}`);
+  if (onlyMutant && noMutants) throw new Error("--mutant and --no-mutants exclude each other");
+  const pair = argOf("pair");
+  if (pair && !pairs().some((n) => n.name === pair)) throw new Error(`unknown pair ${pair}; the pairs: ${pairs().map((n) => n.name).join(", ")}`);
+  const gates = GATES.filter(([n]) => !only || n === only);
+  let failed = 0;
+  const t0 = performance.now();
+  const attempt = async (mod: Mod, g: Gate) => { const f = new Fails(); try { await g(mod, f); } catch (e) { f.list.push(`throws: ${(e as Error).stack?.split("\n").slice(0, 4).join(" | ")}`); } return f.list; };
+  if (!onlyMutant) {
+    console.log("the durable runtime's code:");
+    const mod = await loadMod();
+    for (const [n, g] of gates) {
+      const t = performance.now();
+      const fails = await attempt(mod, g);
+      console.log(`  ${fails.length ? "FAIL" : "ok  "} ${n} (${((performance.now() - t) / 1000).toFixed(1)} s)${n === "g1" && g1Report ? `: ${g1Report}` : ""}${fails.map((x) => `\n         ${x}`).join("")}`);
+      if (fails.length) failed++;
+    }
+  }
+  if (!noMutants) {
+    console.log("the mutations of G6 that M4a carries; each must fail a gate (a mutation stops at the first gate it fails):");
+    for (const mu of MUTATIONS.filter((m) => !onlyMutant || m.name === onlyMutant)) {
+      const mod = await loadMod(mu);
+      let res: { n: string; fails: string[] } | null = null;
+      for (const [n, g] of gates) { const fails = await attempt(mod, g); if (fails.length) { res = { n, fails }; break; } }
+      console.log(`  ${res ? "ok  " : only ? "--  " : "FAIL"} ${mu.name}: ${mu.what}: ${res ? `fails ${res.n}` : only ? `survives gate ${only}` : "passes every gate"}`);
+      if (res) console.log(`         ${res.fails[0]}`);
+      // a mutation must fail a gate of the full suite; with --gate, surviving the one gate is reported, not failed
+      else if (!only) failed++;
+    }
+  }
+  console.log(failed ? `durable-runtime: ${failed} FAILED` : `durable-runtime: ${only ? `gate ${only} passes` : "every gate passes, every mutation fails one"} (${((performance.now() - t0) / 1000).toFixed(1)} s)`);
+  return failed ? 1 : 0;
+}
+let code = 1;
+try { code = await main(); } finally { if (tmpRoot) fs.rmSync(tmpRoot, { recursive: true, force: true }); }
+process.exit(code);

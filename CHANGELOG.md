@@ -57,6 +57,73 @@ breaking changes.
   which misses: by time, by a later commit of the older run, and by stop records read after the check. No code of the
   runtime changes and no verdict changes; every earlier result of the check is unchanged, state counts included
   (about eight minutes; `--full` about sixteen).
+- **The durable runtime on the reference store (item 1 of 0.2, milestone M4a), and its gates `test:durable-runtime`.**
+  `packages/vizlang/src/runtime/durable/` implements docs/design/durable-proof.md section 3 over the store of M3, with
+  the fencing of docs/design/durable-op6.md but its receivers' rule R3: `DurableRuntime` keeps each instance in the
+  store (the payload: the 0.1 instance, the response index and the count of entries it has dropped, the breaches not
+  yet reported), runs each step as STEP does (read, check, the 0.1 step, one commit, the check after it, the
+  acknowledgement, the check after that, then the timers, the reports and the publishers), publishes each queue sequentially by units (Q1, Q9; a unit the transport
+  answers `unknown` stays in flight, never settled `lost`, roadmap-1.0.md Q3 and D-FT-1; nor does a later attempt
+  answered `lost` settle it, or a unit a lower run may have handed: such a unit is reported `unknown` and handed again
+  at the next wake), restarts by fencing first and checking
+  every instance before acting on any, answers a retry from the response index with no commit, takes a unit receipt in
+  one commit or not at all (a unit with a member rejected or refused is refused whole, a unit of one message included;
+  a `receive` of a rejected message alone is committed and answered), answers `receive` and `receiveUnit` each in its
+  own shape, also across retries, commits what a refused step's monitors recorded (observation commits), stops a
+  fenced run as
+  a crash, tests its stop flag at every effect, writes its stop record, leaves R6's tombstones and lifts them only on
+  stop records listed before the read, and runs model time on a monotonic clock that does not go back across restarts
+  (Q7). The payload's instance, a commit record's response and trace, and an outbox entry's message are kept as JSON
+  text: the store's canonical form sorts object keys, while a record value keeps its fields in declaration order (G1
+  found it). It is opt-in. Two changes to the 0.1 runtime come with it: `exportInstance` and `importInstance`, which
+  it serves only; and F1's fix (durable-proof.md 10.2), for the 0.1 runtime and the durable one alike: a `dedup`
+  replay now sends its copies with the message ids the recorded replies were sent with, not with new ones, so that a
+  receiver can tell them for copies, as the model does. A copy then shares its id with the reply it repeats, so it
+  is settled by an identity of its own, `Outbound.ref` (its reply's id with a suffix `~r<run>.<n>`, the run and counter of the runtime that made it, so
+  that copies made by two runtimes over one instance, across a restore, differ; an original has none
+  and is settled by its id): a late settlement of the original changes nothing of the copy. A transport settles a
+  message by `ref ?? id` (the HTTP adapter does; its `settled(id)` waits for every send of the id, and `idle` for all
+  of them), and the snapshot's `in_flight` lists the ids on the wire. A record's reply ids are kept by the record's
+  identity, its port, conversation key and id, so the same id in two conversations replays each one's own. The M2 row of durable-proof.md section 9 had listed F1 as
+  fixed; it is fixed in this change. Where the design is silent, M4a chooses, each choice stated at the code that
+  makes it: a copy with the id of a committed input, delivered as a retry, is answered from the response index, from
+  the last commit that holds the id; a refused unit commits nothing, not even its monitors' ledgers; the dates of a
+  date clock come from model time, as in 0.1 (D-FT-3's wall clock for dates only is not applied); a held unit that a
+  lazy receipt settles keeps its hold until R3 (M4b); G1 counts as not comparable step by step, rather than failing, a
+  run where a unit is settled part taken and part lost, settled out of order, lost while held, or lost before the
+  first commit after a takeover (the runtime hands it again, beyond the trace), or where a copy whose own step a crash
+  cut is answered from the response index (the model's run without the copy); the rest of such a run is not compared
+  with `viz run`, nor are its inputs retried at the end, but its own checks are made on what it ran (order, G2's
+  converse, F1); `tick` commits only when a ledger changed, a restart's snapshot ticking the payload
+  again; within a unit, a member that is a replay or a discard counts as taken, as the model's step takes it; a
+  `receive` retry of one message of a committed unit gets that message's delivery (and a `receive` retry of a message
+  refused as a unit runs, nothing of it being committed); an acknowledgement that throws after a commit does not cut the work after it (the check, the timers, the reports, the
+  publishers), and its error is thrown at the end; a wake before the restart is refused; a hand-off answered `lost`
+  after an attempt answered `unknown`, or before the first commit after a takeover, is reported `unknown` and handed
+  again at the next wake, not at once (a transport that answers `lost` at once would loop), and reported after the
+  instance's window is released (the host may wake the publisher from the report); this run's `unknown` answers are
+  kept in memory only, for the entries still unsettled after a checked commit: after a crash the next run never
+  settles the unit `lost` either (the takeover, then R4's hold: tested with run 1's transport answering `unknown`, a
+  crash at every crash point of run 1's script, and run 2's answering `lost` at the takeover and after its first
+  commit); and the settlements that waited for an instance's
+  window run one at a time, so that one whose report throws leaves the later ones queued for the next wake. A retry of
+  a unit whose ids left the response horizon is reported (Q10) and not run, as a retry of one message is; this holds
+  across a restart with a larger horizon, since the state record's payload now counts, per port, the entries the
+  response index has dropped (`evicted`; a change of the stored payload format, and a payload without it is read as
+  before, judged by its index being full). The store
+  gains R6 at its interface: the stop records (`stop`, `stops`), the tombstones in the manifest (computed by `prepare`
+  from the stop records listed before the read) and named by CHECK. `packages/vizlang/test/durable-runtime.ts`
+  (`npm run test:durable-runtime --workspace vizlang`, about an hour and forty minutes; `npm test` runs it reduced,
+  about half a minute) holds G1 (every conformance trace of
+  every example and conformance case on the durable runtime, compared with `viz run` after every step, with a crash at
+  every crash point it reaches and with a second crash at each of the next three points (on up to 250 traces per
+  example or case, sampled evenly), the client resending by id
+  until answered, and every committed input retried at the end for the step's response), G2's converse on those runs
+  (no breach), the order of checks and effects, PUBLISH (also with a wake nested at π1 or π3), the unit receipt and
+  the answers' shapes, RESTART, R2, R5, R6, Q7, an acknowledgement that throws, and F1 on small components (on the 0.1
+  runtime too: a copy settled by its own identity, the records of two conversations), and the mutations of G6 that
+  M4a's code carries, each failing a gate. M4b (the HTTP adapter's durable
+  mode, its fencing headers and R3, the monitors of 4.7 and Q10, PO11 restated) is still to come. No verdict changes.
 - **The store of the durable runtime (item 1 of 0.2, milestone M3), and its gates `test:durable-store`.**
   `packages/vizlang/src/runtime/store/` implements docs/design/durable-proof.md section 2 with the fencing of
   docs/design/durable-op6.md: the records and keys of an instance, the manifest, the store interface (`fence`,

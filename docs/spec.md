@@ -347,7 +347,8 @@ service Orders {
   `#` and a random UUID.
 - **`dedup`** on a `provides` port: the runtime records, for each message its handler handles on that port, the
   replies the handler sent on that port and conversation. A copy of a handled message does not run the handler: the
-  recorded replies are sent again (outcome `replayed`).
+  recorded replies are sent again, with the message ids they were first sent with, so that a receiver can tell
+  them for copies (outcome `replayed`).
   - **Which message is a copy.** In the checker and `viz run`, a copy is the network's or the client's (rules 7 and
     8), and its record lasts while a copy of its message can still arrive, also after its conversation closed. In
     the runtime, a message is a copy when it carries the message id of one received earlier on the same port of the
@@ -1078,7 +1079,7 @@ import { generated } from "./payment.js";       // written by viz gen
 
 const rt = new Runtime(generated, {
   externals: { /* one function per external predicate, returning a boolean */ },
-  output: (m) => { /* carry m to the peer of m.port; then */ rt.settle(m.entity, m.port, m.id); },
+  output: (m) => { /* carry m to the peer of m.port; then */ rt.settle(m.entity, m.port, m.ref ?? m.id); },
 });
 const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.events, d.sent
 ```
@@ -1109,7 +1110,9 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   protocol, overflows a queue or hits a runtime error is refused as a whole: the instance keeps its state,
   nothing is sent, and the violation is returned (and passed to `onViolation`).
 - **In flight.** A message the component sent stays in flight until the transport calls `settle(entity, port,
-  id, how)` (`how` is `"taken"`, the default, when the peer took it, `"lost"` when it was lost); the contract's
+  id, how)` (`how` is `"taken"`, the default, when the peer took it, `"lost"` when it was lost; `id` is the
+  message's `ref` when it has one: a `dedup` replay's copy carries the id of the reply it repeats, and `ref` is its
+  own); the contract's
   `queue` bounds the messages in flight on a port. The runtime follows each peer's protocol state from what it
   sees (the messages it takes, and the settlements): a message from a peer that the peer could send only after
   taking earlier messages still in flight settles them before its step (a lazy receipt), as the semantics frees a

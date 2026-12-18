@@ -19,7 +19,9 @@ closed as well (above), no open point of OP-0 or OP-6 holds item 1. The owner ac
 M1), after their automated reviews, every finding of which was fixed, and the decisions Q1 to Q20 and O1 to O4.
 OP-7 stays open, under SA3 (10.1).
 Milestone M3 is built (section 9): the store interface, its reference model, CHECK, the deletion rule with D1 and D2,
-fencing at the interface and the fault-injecting store; the runtime does not use them yet (M4).
+fencing at the interface and the fault-injecting store; and the first part of M4, M4a: the durable runtime on the
+reference store, opt-in, with G1 and the mutations of G6 it carries. M4b (the HTTP adapter's durable mode, its fencing
+headers and the receivers' rule R3, the monitors of 4.7 and Q10, PO11 restated) is not built yet.
 Milestone M5 is built (section 9): the storage engine, argued case by case and gated (6.7); by the owner's decisions
 of 2026-12-17 ((a), then also (b)), no crash stops recovery (no frame header crosses a sector), and EO admits only
 OP-7's false alarm of a quarantine.**
@@ -66,8 +68,8 @@ design's "How 0.2 is built", point 4). Section 10 lists what does not close.
   reordered queue to the component), which on those ports also covers the races lemma F handles on the others. Section
   4.5 states L0 as proved there, and section 4.4's `α` and EA1 of 4.2 follow
   its proof.
-- **Findings on the current runtime** that the proof depends on (section 10.2): a `dedup` replay re-sends the
-  recorded replies under new message ids, so the receiver cannot tell them for copies (F1); every per-instance table
+- **Findings on the current runtime** that the proof depends on (section 10.2): a `dedup` replay re-sent the
+  recorded replies under new message ids, so the receiver could not tell them for copies (F1, fixed with M4a); every per-instance table
   of the runtime is in memory (F2); breaches cannot be reported exactly once across a crash (F3, PO11 must be
   restated); the HTTP adapter's `Idempotency-Key` cache is in memory (F4); and the seven places where L0's proof and
   its review found that the runtime does not do what the model does (L0-F1 to L0-F7).
@@ -254,7 +256,8 @@ rebuild it (lemma L2):
   is matched with its conversation (the key the model's `dedup` matches on with the id, `Semantics.deliver`). The
   index counts commits, not inputs or conversations: a unit is one entry whatever its size, and the retention is at
   most `R` commit records per port however many conversations there are. It is what lets a retry be answered from
-  its commit record (3.7) across a restart, and what the deletion rule (3.4) reads.
+  its commit record (3.7) across a restart, and what the deletion rule (3.4) reads. With it, per port, the payload
+  counts the entries the index has dropped (`evicted`), which keeps Q10 across a change of `R` (3.7).
 
 The executor also keeps, in memory only, per instance, `acked(x)`: the keys of the commit records whose input it
 acknowledged (first or again) since its last commit on `x`. It is lost at a crash; the restart stands in for it (3.4).
@@ -362,6 +365,14 @@ PUBLISH(x, q)
 The next unit of a queue is handed only after the previous one's settlement is committed. Section 4.7 shows why
 Theorem 1' needs this; Theorem 1 does not.
 
+Line 6's answer may also be `unknown`: the transport gave up without knowing (roadmap-1.0.md D-FT-1). `u` then stays
+unsettled, its outcome unknown, and is handed again. A `lost` answer says only that that attempt was never written, so
+line 7 settles `u` lost (rule 6) only when no other attempt may have reached the receiver: not after an attempt
+answered `unknown`, not for a held unit (R4, O3), and not before the run's first commit on `x` after a takeover (the
+state record read is of a lower generation, whose run may have handed `u`; that commit holds it, R4). Otherwise `u`
+stays unsettled, its outcome unknown, and is handed again. An `unknown` answer need not be committed: after a crash,
+the next run is in the takeover case, then holds `u`.
+
 ### 3.6 Restart
 
 ```
@@ -396,16 +407,24 @@ instance that only a partial first commit created: `list` returns it by the reco
   commit record the index names, add that record to `acked(x)`, check (the answer is an effect: 5.4). No step runs
   and nothing is committed. A retry of any input of a committed unit finds the unit's
   entry, which holds all its ids, and gets the unit's recorded response, for every unit size and every `R`. A
-  request whose id is in `seen` but no longer in the index (its commit left the horizon `R`) is
-  not run either: it is reported as a breach of the retention (Q10) and answered with an error that says so.
+  request whose id (or any of a unit's ids) is in `seen` but no longer in the index (its commit left the horizon
+  `R`) is not run either: it is reported as a breach of the retention (Q10) and answered with an error that says so.
+  This holds across a change of `R`: the payload counts, per port, the entries the index has dropped (`evicted`), and
+  a port that has dropped one reports such a request whatever the horizon of the run that reads it, so a restart with
+  a larger `R` does not run again a unit whose entry an earlier, smaller `R` dropped. (A payload written before that
+  count is judged by its index being full, as before.)
 - **A unit receipt** (decision Q1, EA5). A request that carries a unit of several messages of one queue (the sending
   publisher's unit, 3.5) is taken as one STEP: the deliveries run in order inside one exclusive window, each through
   `Semantics.step` as line 4 runs one, and one commit holds the state after the last, one commit record (each
   delivery's input id, trace entry and outcome, and the unit's response), and the outbox entries of all of them, in
-  order. The answer follows that commit and its check. If any delivery of the unit is refused or throws, nothing of
-  the unit is committed and the request is not answered with success: the unit is taken whole or not at all. A
+  order. The answer follows that commit and its check. If any delivery of the unit does not take its message (a
+  violation, a deferral, a rejection, a refusal beyond `max`) or throws, nothing of the unit is committed and the
+  request is not answered with success: the unit is taken whole or not at all. A
   unit whose ids are partly in the response index (some seen, some not) is not one the sending publisher makes: it is
-  reported as a breach, not run. A unit of one message is an ordinary delivery.
+  reported as a breach, not run. A unit of one message is a unit: taken whole in its commit (a unit's commit record),
+  or refused whole if its delivery does not take its message, as a unit of several messages is (a `receive` of a
+  rejected message alone is committed and answered, as any delivery). A `receive` retry of a message refused as a unit
+  finds nothing committed, and runs as a first delivery.
 - **Timers.** `reschedule` arms each timer of the committed state with a new generation; the generations are in the
   payload, so a firing scheduled before a crash that arrives after the restart (an external scheduler) is stale and
   discarded, as in 0.1 (`fire`, `timerGen`).
@@ -621,8 +640,8 @@ crash. That is the whole reason a crash is a delay.
   part (a replay appends copies only, which do not count toward `queue` and which `α` leaves out); (a) is lemma D of
   durable-l0.md (under C1) and the copy cases of its section 6.5; (b) a copy handed
   to a peer is ignored by the peer (EA4), so it changes nothing of the environment part `α` reads; (c) the copies a
-  replay appends are handed with the ids of the replies they copy, so EA4 applies to them too. Part (c) is false of
-  the current runtime (finding F1) and holds after its fix. A copy that finds no record (beyond the retention, or in
+  replay appends are handed with the ids of the replies they copy, so EA4 applies to them too. Part (c) was false of
+  the 0.1 runtime (finding F1) and holds since its fix (M4a). A copy that finds no record (beyond the retention, or in
   another conversation than its original: docs/limitations.md, "Keys (0.1)") is a breach (decision Q10), so it never
   runs a handler unseen.
 - **L5 (where a copy goes, for Theorem 1').** Let a commit append the unit `u = e1..em` to queue `q`, and let the
@@ -1443,9 +1462,9 @@ amplification. Reported, not promised (the design's step 9).
 | | Milestone | Size |
 |---|---|---|
 | M1 | This document reviewed; decisions Q1 to Q20 taken; OP-1 settled | — (done: accepted by the owner, 2026-12-17) |
-| M2 | L0 proved (written, with G7: durable-l0.md); F1 fixed (a replay keeps the replies' ids); the fixes of L0-F1 to L0-F7, which remove C1 to C5 (C4f named); C4r and L0-G closed by the deferral c2 and lemma F (durable-l0.md 5.2, 6.4a) | the lemma document and its check (written); a small change in `apply`; the fixes of L0-F1 to L0-F7 in the runtime and the HTTP adapter, and c2 (done) |
-| M3 | The store interface, the reference model, CHECK, the fault-injecting store; D1 in the deletion rule; `test:durable-p5` (the bounded check of P5); fencing at the interface (`fence`, the generation in `commit`, K6, D2's holds) and `test:durable-op6`; G2. **Built:** `packages/vizlang/src/runtime/store/`; G2 on a small runtime written in the test (its converse across 8.1's runs comes with M4's runtime), and the mutations of G6 that M3's code carries (D1 removed, the version check, R1, R2's K6, R4's holds, the deletion rule without the `acknowledged` mark or the response horizon), in `packages/vizlang/test/durable-store.ts` (`npm run test:durable-store --workspace vizlang`; `npm test` runs it reduced), which also checks the code against the models of `test:durable-p5` and `test:durable-op6` | about 600 lines and tests (done) |
-| M4 | The durable runtime on the reference store: payload, STEP, PUBLISH, RESTART, observation commits, the response index and the `acknowledged` marks, the unit receipt, the monitors of 4.7 and Q10, PO11 restated (F3), the HTTP adapter's durable mode (F4, Q8), its fencing headers and the receivers' rule (durable-op6.md R3); G1, G6 | the largest part: about 1,200 lines and tests |
+| M2 | L0 proved (written, with G7: durable-l0.md); F1's fix (a replay keeps the replies' ids), which this row listed as done but which landed only with M4a, for the 0.1 runtime and the durable one alike; the fixes of L0-F1 to L0-F7, which remove C1 to C5 (C4f named); C4r and L0-G closed by the deferral c2 and lemma F (durable-l0.md 5.2, 6.4a) | the lemma document and its check (written); a small change in `apply` (F1's, made with M4a); the fixes of L0-F1 to L0-F7 in the runtime and the HTTP adapter, and c2 (done) |
+| M3 | The store interface, the reference model, CHECK, the fault-injecting store; D1 in the deletion rule; `test:durable-p5` (the bounded check of P5); fencing at the interface (`fence`, the generation in `commit`, K6, D2's holds) and `test:durable-op6`; G2. **Built:** `packages/vizlang/src/runtime/store/`; G2 on a small runtime written in the test (its converse across 8.1's runs is M4a's, in `test:durable-runtime`), and the mutations of G6 that M3's code carries (D1 removed, the version check, R1, R2's K6, R4's holds, the deletion rule without the `acknowledged` mark or the response horizon), in `packages/vizlang/test/durable-store.ts` (`npm run test:durable-store --workspace vizlang`; `npm test` runs it reduced), which also checks the code against the models of `test:durable-p5` and `test:durable-op6` | about 600 lines and tests (done) |
+| M4 | The durable runtime on the reference store: payload, STEP, PUBLISH, RESTART, observation commits, the response index and the `acknowledged` marks, the unit receipt, the monitors of 4.7 and Q10, PO11 restated (F3), the HTTP adapter's durable mode (F4, Q8), its fencing headers and the receivers' rule (durable-op6.md R3); G1, G6. **M4a built:** `packages/vizlang/src/runtime/durable/` (`DurableRuntime`, opt-in; of the 0.1 runtime it changes only F1, below, and adds `exportInstance` and `importInstance`), on the store of M3: the payload (3.2: the 0.1 instance, the response index and the count of entries it has dropped, the breaches not yet reported), STEP with the checks after the commit and after the acknowledgement, the sequential publisher with Q1's units and Q3's `unknown` (kept in flight, never settled `lost`, nor by a later attempt answered `lost`, nor after a takeover: 3.5), RESTART (R5, every instance checked before any is acted on, the reports of F3, the timers re-armed), observation commits, the retry answered from the response index (in the shape of the entry asked: a delivery, or a unit), the unit receipt in one commit (refused whole if a member does not take its message, a unit of one message included); fencing in the runtime (the generation on every commit, K6 and a commit answered `fenced` stop the run as a crash, R6's stop flag tested at every effect, its stop record, its tombstones and its listing of the stop records before the read); Q7's monotonic clock; and F1's fix, in the runtime itself, so for the 0.1 runtime and the durable one alike (`Instance.replies`, by the record's port, conversation key and id: a replay keeps the replies' ids, and each copy is settled by an identity of its own, `Outbound.ref`; the M2 row had listed it as done before it was). Where the design is silent, M4a chooses, each choice stated at the code that makes it and listed in the CHANGELOG. Its gates are in `packages/vizlang/test/durable-runtime.ts` (`npm run test:durable-runtime --workspace vizlang`; `npm test` runs it reduced): G1 on every conformance trace of every example and conformance case, compared with `viz run` after every step (a crash at every crash point reached; a second crash at each of the next three points, on every trace of a pair with at most 250 traces and on an even sample of 250 of the others; the runs a crash takes outside a step-by-step comparison, a copy answered from the response index after a crash being the model's run without the copy, are counted), G2's converse on those runs, the order of checks and effects, PUBLISH (with wakes nested at π1 and π3), the unit receipt and the answers' shapes, RESTART (no wake before it; a loss after the takeover; a unit answered `unknown` to a run that crashed, at every crash point of its script, and `lost` to the next run, at the takeover or after its first commit), R2, R5, R6, Q7, an acknowledgement that throws, and F1 on small components (the 0.1 runtime's included), and the mutations of G6 that M4a's code carries (no post-ack check; replay with new ids; the restart acting before checking every instance; the publisher not sequential; units split; a unit receipt in one commit per message; R5 removed; R2's stop removed in the runtime; R6's mark, flag, stop record and listing, each removed or moved; a wake before the restart; a unit with a rejected member committed; a unit of one message an ordinary delivery; an answer in the index's shape; the index read through the prototype; a retry that leaves waiting settlements waiting; an acknowledgement's error that cuts the work after the commit; the publisher's attempt reserved after π1, or freed by another attempt's settlement; a loss settled after `unknown`, or after a takeover, or on a held unit; a copy settled by its shared id; reply ids kept without the conversation; a copy's ref without its runtime's run; Q10 not applied to a unit; Q10 judged by the index's length under the current horizon only; the waiting settlements taken off all at once; the memory of `unknown` answers never pruned; a loss reported inside the window), each of which fails a gate. **M4b pending:** the HTTP adapter's durable mode (F4, Q8), its fencing headers and the receivers' rule R3, the monitors of 4.7 and Q10, PO11 restated, and G1's runs for Theorem 1' (peers that act on copies) | the largest part: about 1,200 lines and tests (M4a: about 985 lines, and 1,270 of tests) |
 | M5 | The engine: framing, commit path, recovery, compaction, lock, with the fencing layout of durable-op6.md section 4; the written argument of EO completed; G3, G4, G5, G8. **Built:** `packages/vizlang/src/runtime/store/engine/` (the engine on a small file-system interface, the real one and an emulated one in the tests; the lock by generation; frames); the argument of EO written case by case (6.7), with the owner's decisions of 2026-12-17 ((a), then also (b)): no frame header crosses a sector, so no crash stops recovery, and EO admits only the quarantine of the instance of a torn last `COMMIT` frame of an unacknowledged commit; `packages/vizlang/test/durable-engine.ts` (`npm run test:durable-engine --workspace vizlang`; `npm test` runs it reduced) holds G3, G4 and G8 on the emulated file system and G3 also on the real one, and the mutations of G6 that M5's code carries (no version check, no directory `fsync` after a new segment, the lock taken over by rename, the writer's check of its next segment removed, R1 in the commit and in recovery, R2's read of the fence, R5), with eleven beyond G6 (among them a header that may cross a sector boundary, which fails G4 by a stop, and a new segment linked with no directory `fsync` before it, which fails G8), each failing a gate; G5 and G8 on real processes run with `--real` (killed writers, racing lockers, a takeover that fences a live writer), on Windows in M5, not in CI | about 900 lines and tests (built) |
 | M6 | Item 2's proof document (PO3, PO4, the log export), then its code; measurement | separate |
 
@@ -1536,12 +1555,15 @@ M2 and M3 are independent. M4 needs both. M5 needs M3 only (the reference model)
 
 ### 10.2 Findings on the current runtime
 
-- **F1. A replay sends the recorded replies under new ids.** `Semantics.deliver` replays a `dedup` copy by appending
+- **F1. A replay sent the recorded replies under new ids** (fixed with M4a). `Semantics.deliver` replays a `dedup` copy by appending
   copies of the record's messages (`copyOf`, marked as copies), but the record (`Ded`) keeps no outgoing ids, and
   `apply` gives each replayed message a new id (`emit`: `${entity}:${run}:${++seq}`). A receiver cannot tell them for
   copies: a VIZ peer delivers them as new messages (on a `requires` port, its rule 3 does not discard them), where the
-  model treats them as copies. Fix (M2): keep, beside each record, the ids its replies were sent with, and re-send the
-  copies with those ids. Needed by L4 (c).
+  model treats them as copies. Fix: keep, beside each record, the ids its replies were sent with, and re-send the
+  copies with those ids. Needed by L4 (c). **Status: fixed with M4a** (not with M2, as section 9's M2 row had said),
+  for the 0.1 runtime and the durable one alike: `Instance.replies` keeps the ids by record, a replay sends its copies
+  with them, and `prune` drops them with their record; the mutation `replay-new-ids` of `test:durable-runtime`
+  (G6) restores the old behaviour and fails its gate F1.
 - **F2. Every per-instance table is in memory**: the state, `seen`, `exch`, `gen`, `inflight`, the ledgers. Known
   (docs/limitations.md); the payload of 3.2 is the list that must move to the store. `seen` of a `dedup` port grows
   without bound in 0.1 (every id ever received is kept to number the ids); the durable runtime bounds it with Q10's

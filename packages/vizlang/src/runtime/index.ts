@@ -248,7 +248,13 @@ export function componentImpl(g: Generated): Pick<ComponentImpl, "init" | "hasHa
 /** A message the component sent, for the transport to carry. `id` is unique for the runtime. `key`: on a keyed port,
  *  the conversation's key; on a requires port with `key exchange`, the exchange id; on a provides port of a `per`
  *  component, the instance key. */
-export interface Outbound { entity: string; port: string; msg: string; values: Value[]; id: string; key?: Value }
+export interface Outbound {
+  entity: string; port: string; msg: string; values: Value[]; id: string; key?: Value;
+  /** F1: a `dedup` replay's copy carries the id of the reply it repeats, which its original may still carry in flight;
+   *  `ref` is the copy's own identity, the one the transport settles it by (`settle`). An original has none: it is
+   *  settled by its id */
+  ref?: string;
+}
 
 /** `code` and `values` (item 10): for a runtime_error, its code and the values of its message; `where` (PO17): for a
  *  runtime_error, where in the component it happened ("line N"), when known, as viz check and viz run report it */
@@ -352,6 +358,17 @@ export class StepError extends Error {
   }
 }
 
+/** F1: the identity of a `dedup` record, as the semantics finds it: its port, its conversation's key and its id */
+const ddKey = (p: number, k: Value | null, id: number) => `${p}|${JSON.stringify(k)}|${id}`;
+/** F1: the id a message in flight carries: a replay's copy is in flight by its `ref`, its reply's id with a suffix
+ *  `~r<run>.<n>`, the run (12 characters of a UUID) and the counter of the runtime that made it, so that refs of copies
+ *  made by different runtimes over the same instance (a restart, the durable runtime's restore) differ. An id the
+ *  runtime makes ends in `:<n>`, never so */
+const wireId = (inFlight: string) => inFlight.replace(/~r[0-9a-f-]{12}\.\d+$/, "");
+
+/** Two keys of conversations, compared as the step function keeps them (JSON values). */
+const strictSame = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
 /** The records of a `dedup` port that the runtime keeps besides those the model keeps: the last ones. */
 const DEDUP_KEEP = 64;
 
@@ -443,6 +460,27 @@ interface Instance {
   /** L0-F1: the peer's side of each queue from the component, by `qkey`, while its conversation lives (none: the
    *  contract's initial state) */
   peer: Map<string, PeerSide>;
+  /** F1 of docs/design/durable-proof.md (10.2): the ids each `dedup` record's replies were sent with, by the record's
+   *  identity (`ddKey`: its port, conversation key and id); a replay sends its copies with those ids, so that a receiver
+   *  can tell them for copies, as the model does */
+  replies: Map<string, string[]>;
+}
+
+/** An instance as the durable runtime persists it (docs/design/durable-proof.md 3.2): every field of `Instance` that a
+ *  later step reads, as JSON; a map is the list of its entries, in its order. */
+export interface InstanceData {
+  state: State;
+  inflight: [string, string[]][];
+  seen: [string, number][][];
+  exch: (string | null)[];
+  gen: [string, number][];
+  due: [string, Scheduled][];
+  late: string[];
+  origin: number[] | null;
+  lagged: string[];
+  outside: boolean;
+  peer: [string, PeerSide][];
+  replies: [string, string[]][];
 }
 
 export class Runtime {
@@ -507,7 +545,7 @@ export class Runtime {
     if (!inst) {
       const s = this.sem.initial(this.sem.opts.per ? { key: (this.opts.instanceKey ?? Runtime.instanceKey)(entity) } : {});
       if (s.k !== "ok") throw new RuntimeErr(`error creating the initial state of '${entity}'`);
-      inst = { state: s.state, inflight: new Map(), seen: this.sem.ports.map(() => new Map()), exch: this.sem.ports.map(() => null), gen: new Map(), due: new Map(), late: new Set(), lagged: new Set(), peer: new Map() };
+      inst = { state: s.state, inflight: new Map(), seen: this.sem.ports.map(() => new Map()), exch: this.sem.ports.map(() => null), gen: new Map(), due: new Map(), late: new Set(), lagged: new Set(), peer: new Map(), replies: new Map() };
       if (this.sem.timed) inst.state.now = this.now();
       this.instances.set(entity, inst);
     }
@@ -960,9 +998,16 @@ export class Runtime {
     let win: string | null = null;
     // L0-F1: the peer's side after this message, and the messages it implies the peer took first, if it is taken
     let peer: { qk: string; cut: number[]; side: PeerSide } | null = null;
+    // F1: the `dedup` id of the message delivered and its conversation's key, the identity of its record (with the
+    // port), to find the record's reply ids
+    let dedId: number | undefined;
+    let dedK: Value | null = null;
     if (act.type === "deliver" && i >= 0) {
-      const q = this.sem.kind[i] === "plain" ? s.ci[i] : (s.cv![i][this.sem.convIndex(s, i, this.sem.kind[i] === "inst" ? s.ik : key)]?.ci ?? []);
+      const conv = this.sem.kind[i] === "plain" ? null : s.cv![i][this.sem.convIndex(s, i, this.sem.kind[i] === "inst" ? s.ik : key)];
+      const q = this.sem.kind[i] === "plain" ? s.ci[i] : (conv?.ci ?? []);
       const head = q[act.index ?? 0];
+      dedId = head?.id;
+      dedK = conv?.k ?? null;
       if (head) win = this.sem.outOfWindow(s, i, head);
       const got = head && !act.late && !win ? this.lazyReceipt(inst, s, i, key, head) : null;
       // C4r: no run of the model takes the message now with the receipts the runtime may infer; it is not taken, and
@@ -1036,7 +1081,9 @@ export class Runtime {
     // sends in order; in each queue they are the new messages at its end. A replay sends the recorded replies.
     const sent: Outbound[] = [];
     const next = new Map<string, number>();
-    const emit = (j: number, k: Value | undefined) => {
+    // F1: each message emitted, with its port and conversation key, to record a new `dedup` record's reply ids
+    const emitted: { j: number; k: Value | undefined; id: string }[] = [];
+    const emit = (j: number, k: Value | undefined, given?: string) => {
       const qk = this.qkey(j, k);
       const ids = inst.inflight.get(qk) ?? [];
       const at = next.get(qk) ?? ids.length;
@@ -1046,8 +1093,12 @@ export class Runtime {
       const okey = this.sem.kind[j] === "keyed" ? k : this.sem.kind[j] === "inst" ? r.state.ik : this.sem.kind[j] === "exchange" && !this.sem.ports[j].provided ? inst.exch[j]! : undefined;
       // a date leaves as the wire writes it (F5b)
       const values = datesOf(this.sem.ports[j].contract.messages.get(om.m)!.fields, om.a, "out") as Value[];
-      const o: Outbound = { entity, port: this.sem.ports[j].name, msg: om.m, values, id: `${entity}:${this.run}:${++this.seq}`, ...(okey !== undefined ? { key: okey } : {}) };
-      inst.inflight.set(qk, [...ids.slice(0, at), o.id]);
+      const o: Outbound = { entity, port: this.sem.ports[j].name, msg: om.m, values, id: given ?? `${entity}:${this.run}:${++this.seq}`, ...(okey !== undefined ? { key: okey } : {}) };
+      // F1: a replay's copy has the id of the reply it repeats, and an identity of its own to be settled by: a late
+      // settlement of the original changes nothing of the copy
+      if (given !== undefined) o.ref = `${given}~r${this.run}.${++this.seq}`;
+      emitted.push({ j, k, id: o.id });
+      inst.inflight.set(qk, [...ids.slice(0, at), o.ref ?? o.id]);
       // L0-F1: an original goes into the log of the peer's side (a replay's copies are not the model's)
       if (!om.d) inst.peer.set(qk, this.peerSent(inst, qk, j, om.m, o.id));
       sent.push(o);
@@ -1063,9 +1114,18 @@ export class Runtime {
     }
     if (r.outcome === "replayed") {
       const fresh = this.outQueue(r.state, i, key).length - (inst.inflight.get(this.qkey(i, key))?.length ?? 0);
-      for (let x = 0; x < fresh; x++) emit(i, key);
+      // F1: the copies go with the ids the record's replies were sent with
+      const given = this.replyIds(inst, i, dedK, dedId, fresh);
+      for (let x = 0; x < fresh; x++) emit(i, key, given?.[x]);
     } else {
       for (const e of r.events) if (e.dir === "!") emit(this.port(e.port), e.key);
+      // F1: a new `dedup` record keeps the ids of its replies (the messages the step sent on its port and conversation)
+      const rec = dedId !== undefined && act.type === "deliver" ? r.state.dd?.find((x) => x.p === i && x.k === dedK && x.id === dedId) : undefined;
+      if (rec && !s.dd?.some((x) => x.p === i && x.k === dedK && x.id === dedId)) {
+        const ids = emitted.filter((x) => x.j === i && (this.sem.kind[i] !== "keyed" || strictSame(x.k, rec.k))).map((x) => x.id);
+        if (ids.length !== rec.r.length) throw new Error(`internal error: a dedup record of ${rec.r.length} replies, ${ids.length} sent`);
+        inst.replies.set(ddKey(i, dedK, dedId!), ids);
+      }
     }
     inst.state = r.state;
     if (att) att.committed = true;
@@ -1384,10 +1444,14 @@ export class Runtime {
       kept.set(r.p, n);
       if (n > DEDUP_KEEP) s.dd.splice(x, 1);
     }
+    // F1: the reply ids of a record that went
+    const live = new Set(s.dd.map((r) => ddKey(r.p, r.k, r.id)));
+    for (const k of [...inst.replies.keys()]) if (!live.has(k)) inst.replies.delete(k);
   }
 
   /** The transport is done with a sent message: the peer took it (`how`, by default), or it was lost. It is no longer
-   *  in flight. A message the runtime settled already (the peer took it before it sent a message the runtime took:
+   *  in flight. `id` is the message's id, or for a replay's copy its `ref` (F1): a copy shares its id with the reply it
+   *  repeats. A message the runtime settled already (the peer took it before it sent a message the runtime took:
    *  L0-F1) is not in flight: settling it again changes nothing. On a queue the network keeps in order (no `order
    *  none`, no `reorder` budget), a message taken settles every earlier one of its queue first: the peer took them. */
   settle(entity: string, port: string, id: string, how: "taken" | "lost" = "taken"): void {
@@ -1432,6 +1496,38 @@ export class Runtime {
     }
   }
 
+  /** F1: the ids the replies of the `dedup` record of message `dedId` on port `i`, in the conversation of key `k`,
+   *  were sent with, which its replay's `fresh` copies keep */
+  private replyIds(inst: Instance, i: number, k: Value | null, dedId: number | undefined, fresh: number): string[] {
+    const given = dedId !== undefined ? inst.replies.get(ddKey(i, k, dedId)) : undefined;
+    if (!given || given.length !== fresh) throw new Error(`internal error: the replay of a dedup record without the ids of its ${fresh} replies`);
+    return given;
+  }
+
+  /** The durable runtime (src/runtime/durable/): the instance of `entity` as JSON (3.2 of
+   *  docs/design/durable-proof.md), or null when the runtime holds none. */
+  exportInstance(entity: string): InstanceData | null {
+    const i = this.instances.get(entity);
+    if (!i) return null;
+    return JSON.parse(JSON.stringify({
+      state: i.state, inflight: [...i.inflight], seen: i.seen.map((m) => [...m]), exch: i.exch, gen: [...i.gen], due: [...i.due],
+      late: [...i.late], origin: i.origin ?? null, lagged: [...i.lagged], outside: !!i.outside, peer: [...i.peer], replies: [...i.replies],
+    }));
+  }
+  /** The durable runtime: replaces the instance of `entity` with `d` (none: forgets it, and the next entry starts
+   *  from the initial instance). Not while an entry on `entity` is going on. */
+  importInstance(entity: string, d: InstanceData | null): void {
+    if (this.holds.has(entity)) throw new Error(`internal error: an instance replaced while an entry on '${entity}' is going on`);
+    if (!d) { this.instances.delete(entity); return; }
+    const x = JSON.parse(JSON.stringify(d)) as InstanceData;
+    const inst: Instance = {
+      state: x.state, inflight: new Map(x.inflight), seen: x.seen.map((e) => new Map(e)), exch: x.exch, gen: new Map(x.gen), due: new Map(x.due),
+      late: new Set(x.late), lagged: new Set(x.lagged), peer: new Map(x.peer),
+      ...(x.origin ? { origin: x.origin } : {}), ...(x.outside ? { outside: true as const } : {}), replies: new Map(x.replies),
+    };
+    this.instances.set(entity, inst);
+  }
+
   /** The state of an instance: variables in declaration order, the component's protocol state of each port (of
    *  each conversation, on a keyed port, as `port[key]`), and the ids of the messages in flight from the component,
    *  per port (per conversation on a keyed port). An entity that has received nothing is in its initial state. */
@@ -1449,8 +1545,9 @@ export class Runtime {
     }
     const in_flight: Record<string, string[]> = {};
     this.sem.ports.forEach((p, i) => {
-      if (this.sem.kind[i] !== "keyed") { in_flight[p.name] = [...(inst.inflight.get(this.qkey(i, undefined)) ?? [])]; return; }
-      for (const c of inst.state.cv![i]) in_flight[this.view.label(i, c.k)] = [...(inst.inflight.get(this.qkey(i, c.k)) ?? [])];
+      // the ids on the wire (F1: a replay's copy carries its reply's)
+      if (this.sem.kind[i] !== "keyed") { in_flight[p.name] = (inst.inflight.get(this.qkey(i, undefined)) ?? []).map(wireId); return; }
+      for (const c of inst.state.cv![i]) in_flight[this.view.label(i, c.k)] = (inst.inflight.get(this.qkey(i, c.k)) ?? []).map(wireId);
     });
     return { variables, protocol: this.view.protocol(inst.state), in_flight, ...time };
   }
