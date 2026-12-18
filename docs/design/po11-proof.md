@@ -204,14 +204,19 @@ and the work after a commit is under one rule.
 the reports, the hand-offs of every queue of the instance, the settlements that waited for its window; at the
 restart, the reports, the timers and the publishers of every instance) is done whole, whatever a host callback
 throws (an `ack`, a `schedule`, an `onBreach`, an `onStoreBreach` at the restart, a `transport`, an `onUnknown`).
-The first host error is kept and thrown once the work is done; without `onBreach`, it is thrown as a `StepError`
-with the step's breaches and the id of the commit that recorded them (`id`, the one a later run reports them
-with), its cause the host's error, so the breaches are not lost to the caller and the host can match the two
-reports. Only the run's own lifecycle errors cut the work: its stop (its flag set), and a store breach it found; a
+The first host error is kept and thrown once the work is done. When the commit recorded breaches (a nonempty list)
+and there is no `onBreach`, it is thrown as a `StepError` with those breaches and the id of the commit that recorded
+them (`id`, the one a later run reports them with), its cause the host's error, so the breaches are not lost to the
+caller and the host can match the two reports; after a commit with no breach, or with `onBreach` set, the host's
+error is thrown unchanged. Only the run's own lifecycle errors cut the work: its stop (its flag set), and a store breach it found; a
 peer's stop or store breach thrown through a transport is a host error. A transport that throws before it
 answered leaves the unit `unknown` (in flight, handed again at the next wake). (A step the 0.1 runtime
 refused by throwing hands nothing, its state being the one before: its error is its answer, and the publishers run
-at the next entry.) The runtime keeps each piece of
+at the next entry; a `StepError` it threw whose breaches its observation commit recorded carries that commit's
+`id`, and one whose breaches were not committed has none. The HTTP adapter keeps the `id` when it reports a timer
+step's breach to `onError`: apart from the cause of a step that threw, and, for a step that returned normally, from
+`commitOf(delivery)`, the id of the commit that recorded the returned answer, kept in process only, never written
+to the wire.) The runtime keeps each piece of
 work's errors in one place (`HostErrors`, with `guard`, `guardSteps` and `rethrow` in
 `packages/vizlang/src/runtime/durable/index.ts`).
 
@@ -239,7 +244,7 @@ first tick outside the date ranges; its mutations (`f3-restart-silent`, `f3-new-
 `deferred-error-loses-breach`, `publisher-error-loses-breach`, `restart-transport-cuts`) each fail it; rule H's
 other mutations (`pump-queue-cuts`, `steperror-no-id`, `peer-stop-lifecycle`, `peer-breach-lifecycle`,
 `unknown-error-replaces-transport`, `drain-settlement-cuts`, `transport-throw-wedges`) fail `scenario` or `http`, and
-rule S's (`http-close-leaves-tries`, `http-answer-after-close`, `http-listen-leaves-timers`,
+rule S's (`http-close-leaves-tries`, `http-answer-after-close`, `http-no-peer-after-close`, `http-listen-leaves-timers`,
 `http-listen-throw-leaves-timers`, `http-pause-not-cut`) fail `http`.
 
 **Open items of the durable runtime (to be closed).** Each is a gap between the statement above and the code as it

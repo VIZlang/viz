@@ -181,7 +181,7 @@ const MUTATIONS: Mutation[] = [
   { name: "r3-no-refusal", what: "R3 removed at the receiver: a message of a lower generation of its store is taken", file: DUR,
     edits: [["if (had !== undefined && inp.generation < had) throw new StaleGeneration(x, inp.from, inp.generation, had);", "void had;"]] },
   { name: "r3-fence-not-set", what: "R3: the step that takes a message does not set its store's generation in the fence", file: DUR,
-    edits: [["        ...(inp && inp.from !== undefined && inp.generation !== undefined ? { took: { store: inp.from, generation: inp.generation } } : {}),\n", ""]] },
+    edits: [["        ...(took && inp && inp.from !== undefined && inp.generation !== undefined ? { took: { store: inp.from, generation: inp.generation } } : {}),\n",""]] },
   { name: "r3-fence-proto", what: "R3: the fence written by plain assignment (a store id `__proto__` is lost)", file: DUR,
     edits: [["if (by) setEntries(fence, by.store, Math.max(own(fence, by.store) ?? by.generation, by.generation));", "if (by) fence[by.store] = Math.max(own(fence, by.store) ?? by.generation, by.generation);"]] },
   { name: "r3-retry-not-refused", what: "R3 not applied to a retry: a stale run's request is answered from the response index", file: DUR,
@@ -195,7 +195,7 @@ const MUTATIONS: Mutation[] = [
   { name: "r3-lost-names-peer", what: "a store that answered `lost` named the port's receiver (its echo sent on the port)", file: DUR,
     edits: [["...(how === \"taken\" && from ? { answeredOn:", "...(from ? { answeredOn:"]] },
   { name: "r3-echo-ignored", what: "R4's lift by the echo removed: a VIZ sender's echo lifts no hold", file: DUR,
-    edits: [["        ...(inp && inp.from !== undefined && inp.echo !== undefined ? { echo: { from: inp.from, of: inp.echo } } : {}),\n", ""]] },
+    edits: [["        ...(took && inp && inp.from !== undefined && inp.echo !== undefined ? { echo: { from: inp.from, of: inp.echo } } : {}),\n",""]] },
   { name: "r3-echo-any-store", what: "R4's lift by an echo of any store, not only of this one", file: DUR,
     edits: [["...(o.echo && o.echo.of.store === this.sid ? {", "...(o.echo ? {"]] },
   { name: "r3-no-echo-sent", what: "a hand-off without the echo of the receiving store's generation (Viz-Fence)", file: DUR,
@@ -273,7 +273,7 @@ const MUTATIONS: Mutation[] = [
   { name: "http-onerror-rejection", what: "an onError that returns a rejected promise leaves an unhandled rejection", file: HTTP,
     edits: [["=== \"function\")\n        (r as PromiseLike<unknown>).then(undefined,", "=== \"function\" && r === 0)\n        (r as PromiseLike<unknown>).then(undefined,"]] },
   { name: "http-timer-breach-dropped", what: "a timer's breach, without onBreach, reported to no one", file: HTTP,
-    edits: [["        if (d.breach?.length && !opts.onBreach) report(new StepError(d.breach), t);\n", ""]] },
+    edits: [["        if (d.breach?.length && !opts.onBreach) {\n          const se = new StepError(d.breach);\n          const id = runtime.commitOf(d);\n          if (id !== undefined) se.id = id;\n          report(se, t);\n        }\n",""]] },
   { name: "http-timer-violation-dropped", what: "a timer's refused step, without onViolation, reported to no one", file: HTTP,
     edits: [["        if (d.outcome === \"violation\" && d.violation && !opts.onViolation) report(new RefusedStep(d.violation), t);\n", ""]] },
   { name: "f3-report-marks-silent", what: "PO11: a commit's breaches marked reported with no onBreach (the next commit drops them)", file: DUR,
@@ -338,8 +338,24 @@ const MUTATIONS: Mutation[] = [
     edits: [["      yield* this.guardSteps(errs, f());","      yield* f();"]] },
   { name: "http-close-leaves-tries", what: "rule S: the shutdown leaves the tries in flight (their requests and deadlines)", file: HTTP,
     edits: [["    for (const c of [...trying]) c();\n",""]] },
+  { name: "refused-steperror-no-id", what: "PO11: a refused step's StepError, its breach committed by the observation commit, without that commit's id", file: DUR,
+    edits: [[" thrown.id ??= done.c;"," void 0;"]] },
+  { name: "http-timer-breach-no-id", what: "PO11: the adapter reports a timer step's committed breach without its commit's id", file: HTTP,
+    edits: [["            if (e.id !== undefined) se.id = e.id;\n",""]] },
+  { name: "rejected-delivery-fences", what: "R3, R4: a rejected delivery raises the fence and its echo lifts holds", file: DUR,
+    edits: [["const took = unit || takes(last);","const took = true;"]] },
+  { name: "stale-fenced-stops", what: "R3: a fenced answer of a stale run of the receiver stops the run", file: DUR,
+    edits: [["      if (had !== undefined && from.generation < had) how = \"unknown\";","      if (had !== undefined && from.generation < had && false) how = \"unknown\";"]] },
+  { name: "http-no-peer-after-close", what: "rule S: a hand-off with no peer URL settled lost after the shutdown", file: HTTP,
+    edits: [["    // rule S: after the shutdown nothing is sent or settled (a hand-off then stays in flight, as at a crash)\n    if (closed) return;\n",""]] },
+  { name: "http-body-uncapped", what: "a request body buffered whatever its size", file: HTTP,
+    edits: [["    if (size > MAX_BODY) { refuse(); return; }\n",""]] },
+  { name: "http-timer-delivery-no-id", what: "PO11: a timer step's breach returned with its delivery reported to onError without its commit's id", file: HTTP,
+    edits: [["          if (id !== undefined) se.id = id;\n          report(se, t);","          report(se, t);"]] },
+  { name: "commit-of-unrecorded", what: "PO11: the runtime keeps no commit id for the answers it returns (`commitOf` answers none)", file: DUR,
+    edits: [["    if (done && typeof shaped === \"object\" && shaped !== null) this.commitIds.set(shaped, done.c);\n",""]] },
   { name: "http-steperror-one-report", what: "a timer's step that threw after a breach: reported as one error (its breach lost without onBreach)", file: HTTP,
-    edits: [["          if (!opts.onBreach && e.breach.length) report(new StepError(e.breach), t);\n          report(e.cause, t);", "          report(e, t);"]] },
+    edits: [["          if (!opts.onBreach && e.breach.length) {\n            // with the id of the commit that recorded the breach, when it was committed (PO11: the host matches it with\n            // the report of a later run)\n            const se = new StepError(e.breach);\n            if (e.id !== undefined) se.id = e.id;\n            report(se, t);\n          }\n          report(e.cause, t);","          report(e, t);"]] },
   { name: "engine-id-per-run", what: "the engine's store id drawn again by each run (R3's fence is keyed by a store id that changes)", file: "runtime/store/engine/engine.ts",
     edits: [["    return this.storeId;\n  }\n  /** the version", "    return `${this.storeId}.${this.g}`;\n  }\n  /** the version"]] },
 ];
@@ -1546,6 +1562,13 @@ async function gateR3(mod: Mod, f: Fails, b: Backend): Promise<void> {
   const PL = A.dr.payload("x");
   f.ok(!!l5 && PL?.fence.SC === 4 && PL.peers.log === "SB", `[${b}] a settlement that takes an answer \`lost\` sets the answering store's generation too (R3), and does not name it the port's receiver: ${JSON.stringify(PL?.fence)} ${JSON.stringify(PL?.peers)}`);
   A.dr.receive("x", "cli", "Go", [3], { id: "a3", ack: () => {} });
+  // R3 before 2.4: a `fenced` answer of a stale run of the receiver (below the generation the instance holds of it)
+  // is no answer: the run goes on, and the unit's outcome is unknown
+  const l6 = A.logs()[5];
+  const unk6 = A.unknown.length;
+  let st6: unknown;
+  try { l6?.done("fenced", { store: "SB", generation: 1 }); } catch (e) { st6 = e; }
+  f.ok(!!l6 && st6 === undefined && !A.dr.isStopped && A.unknown.length === unk6 + 1, `[${b}] a fenced answer of a stale run of the receiver stops nothing: the unit's outcome is unknown (${String(st6)}, stopped ${A.dr.isStopped})`);
   const A2 = runA(2);
   const h2 = A2.logs()[0];
   f.ok(h2?.generation === 2 && h2.again && h2.store === A.dr.storeId, `[${b}] after a takeover, a unit an earlier run committed is handed with the handing run's generation (durable-op6.md 2.2), and the same store id`);
@@ -1568,6 +1591,22 @@ async function gateR3(mod: Mod, f: Fails, b: Backend): Promise<void> {
   f.ok(entry()?.held === 2, `[${b}] an echo below the hold's generation lifts nothing`);
   C2.receive("x", "log", "Put", [1], { id: "h5", from: "SA", generation: 1, echo: { store: C2.storeId, generation: 2 } });
   f.ok(!!entry() && entry()!.held === undefined, `[${b}] a request whose echo of this store is at least the hold's generation lifts the holds of its sender's records (R4)`);
+  // a delivery the step rejects (committed, as in 0.1) has no sender's fencing effects: its generation raises no
+  // fence (R3), its echo lifts no hold (R4)
+  const units = await generatedFor(mod, load(UNIT_SVC, UNIT_COMP), "units");
+  const be4 = backendOf(mod, b);
+  const runU = (g: number) => { const dr = new mod.D.DurableRuntime(units, { store: be4.forRun(), generation: g, clock: () => 1000, transport: () => {} }); dr.start(); return dr; };
+  const U1 = runU(1);
+  U1.receive("w", "cli", "Open", [1], { id: "o1", from: "SA", generation: 1 });
+  const kw = U1.payload("w")!.index.cli[0].key;
+  const U2 = runU(2);
+  U2.receive("w", "cli", "Close", [1], { id: "o2", from: "SA", generation: 1 });
+  const heldW = () => be4.now().read("w").state?.man.live.find((e) => e.key === kw)?.held;
+  const rej = U2.receive("w", "cli", "Close", [1], { id: "o3", from: "SA", generation: 7, echo: { store: U2.storeId, generation: 2 } });
+  f.ok(rej.outcome === "rejected" && fenceOf(U2, "w").SA === 1 && heldW() === 2, `[${b}] a rejected delivery raises no fence and lifts no hold (${rej.outcome}, fence ${JSON.stringify(fenceOf(U2, "w"))}, held ${heldW()})`);
+  let lower: unknown;
+  try { U2.receive("w", "cli", "Open", [1], { id: "o4", from: "SA", generation: 2 }); } catch (e) { lower = e; }
+  f.ok(lower === undefined, `[${b}] so a later request of a lower generation than the rejected one is taken (${String(lower)})`);
 }
 
 /** OL (durable-op6.md 6.4): the operator's stop records, logged, counted, lifting tombstones, listed in a breach */
@@ -2083,6 +2122,10 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
       await until(() => errs.length > 0, 2000);
       await new Promise((r) => setTimeout(r, 50));
       f.ok(errs.some((e) => e instanceof mod.R.StepError && e.breach.some((s) => /lag/.test(s))), `[${b}] a timer's breach, with no onBreach, is reported to onError (${errs.map(String).join("; ")})`);
+      // with the id of the commit that recorded it (the one a later run reports it with, PO11)
+      const pend5 = T5.runtime.payload("e")?.breaches ?? [];
+      const se5 = errs.find((e) => e instanceof mod.R.StepError) as RtT.StepError | undefined;
+      f.ok(!!se5 && typeof se5.id === "string" && pend5.some((p) => p.id === se5.id), `[${b}] a timer's breach is reported to onError with its commit's id (${se5?.id}; pending ${JSON.stringify(pend5.map((p) => p.id))})`);
       f.ok(!unhandled.length, `[${b}] an onError that rejects leaves no unhandled rejection (${unhandled.map(String).join("; ")})`);
       // a timer's step refused for a violation, with no onViolation, goes to onError too
       const violGen = await generatedFor(mod, load(VIOL_SVC, VIOL_COMP), "viol");
@@ -2105,8 +2148,40 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
       f.ok(werrs.some((e) => e instanceof mod.R.StepError && e.breach.some((s) => /lag/.test(s)) && !(e.cause instanceof Error && /sink is down/.test(e.cause.message)))
         && werrs.some((e) => e instanceof Error && /sink is down/.test(e.message)),
         `[${b}] a timer's step that throws after a breach: its breach and its cause are reported apart (${werrs.map(String).join("; ")})`);
+      // the breach, committed by the refused step's observation commit, goes with that commit's id (PO11: the id a
+      // later run reports it with)
+      const pend7 = T7.runtime.payload("e")?.breaches ?? [];
+      const se7 = werrs.find((e) => e instanceof mod.R.StepError && e.cause === undefined) as RtT.StepError | undefined;
+      f.ok(!!se7 && typeof se7.id === "string" && pend7.some((p) => p.id === se7.id), `[${b}] a timer's refused step: its committed breach is reported with its commit's id (${se7?.id}; pending ${JSON.stringify(pend7.map((p) => p.id))})`);
       f.ok(stderr.some((l) => l.includes("onError rejected")), `[${b}] the rejection is written to stderr (${JSON.stringify(stderr)})`);
     } finally { console.error = realError; process.off("unhandledRejection", onUnhandled); }
+    // rule S: a close from a host callback before the publishers (an onBreach): a hand-off on a port with no peer URL
+    // is not settled lost after it, it stays in flight (as at a crash)
+    {
+      const sendLateS = await generatedFor(mod, load(LATE_SVC.replace("message Beat", "message Beat\n  message Out").replace("I ? Beat -> I", "I ? Beat -> I  I ! Out -> I"), LATE_COMP.replace("on cli?Beat { }", "on cli?Beat { send cli!Out }")), "late-send");
+      const beC = backendOf(mod, b);
+      let tc6 = 1000;
+      let C6: HttpT.DurableHttp | undefined;
+      C6 = await serve(sendLateS, { store: beC.forRun(), generation: 1, peers: {}, clock: () => tc6, onBreach: () => { void C6!.close({ stop: false }); } });
+      C6.runtime.receive("e", "cli", "Go", [], { id: "cg1" });
+      tc6 = 1300;
+      C6.runtime.receive("e", "cli", "Beat", [], { id: "cb1" });
+      f.ok(openOf(beC.now(), "e") === 1, `[${b}] after a close from onBreach, a hand-off with no peer URL is not settled lost (${openOf(beC.now(), "e")} unsettled)`);
+    }
+    // a request body over the cap: 413, not buffered (both adapters)
+    {
+      const big = JSON.stringify({ v: "x".repeat(mod.H.MAX_BODY + 16) });
+      const plain = await mod.H.serveHttp(unitsGen, {}, { peers: {} });
+      try {
+        for (const [what, url] of [["serveDurable", U.url], ["serveHttp", plain.url]] as const) {
+          const r = await fetch(`${url}/v0/w9/cli/Open`, { method: "POST", headers: { "content-type": "application/json", "message-id": "big1" }, body: big });
+          const t = await r.text();
+          f.ok(r.status === 413, `[${b}] ${what}: a body over ${mod.H.MAX_BODY} bytes is answered 413 (${r.status} ${t.slice(0, 80)})`);
+        }
+        const ok = await post(U.url, "/v0/w9/cli/Open", { v: 1 }, { "message-id": "small1" });
+        f.ok(ok.status === 200, `[${b}] the server goes on after it (${ok.status})`);
+      } finally { await plain.close(); }
+    }
     // the sender as a whole: each way a hand-off's tries end
     {
       const p2 = await recorder();

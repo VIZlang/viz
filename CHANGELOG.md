@@ -43,15 +43,17 @@ breaking changes.
     crash for a breach a commit recorded, each report with the id of its commit. Rule H (a host error during the work after
     a commit): the acknowledgement, the timers, the reports, the hand-offs of every queue and the waiting settlements
     (at the restart, of every instance) are done whole whatever a host callback throws; the first host error is
-    thrown at the end, without `onBreach` as a `StepError` with the breaches and the id of their commit (`id`, new on
-    `StepError`); only the run's own stop or store breach cuts the work (a peer's, thrown through a transport, is a
+    thrown at the end; when the commit recorded breaches and there is no `onBreach`, as a `StepError` with them and the
+    id of their commit (`id`, new on `StepError`; a refused step's own `StepError` and the HTTP adapter's report of a
+    timer's breach carry it too, the latter from `commitOf(delivery)` when the step returned normally, an in-process
+    lookup the wire never carries), else unchanged; only the run's own stop or store breach cuts the work (a peer's, thrown through a transport, is a
     host error); a transport that throws before it answers leaves the unit `unknown`. Rule S (the HTTP adapter's
     shutdown, one function for a failed restart, a failed listen and `close`): nothing more is armed, sent or
     settled, and every pause, try in flight (its request and deadline), timer and wake is cancelled. Only a report through `onBreach` marks a breach reported, so a run without the hook leaves
     the breaches pending in the payload rather than dropping them at the next commit; and a first tick outside the
     date ranges, on an entity with no stored instance, commits its observation.
   - *Gates*: `r3`, `ol`, `f3` and `http`, each on the reference store and on the storage engine; `g1-engine`, G1 on
-    the storage engine (five pairs; a crash at every point reached, and a second); 79 more mutations of G6, each
+    the storage engine (five pairs; a crash at every point reached, and a second); 87 more mutations of G6, each
     failing a gate. The full `test:durable-runtime` now takes about an hour and three quarters (`g1-engine`: about
     70 s, 9,480 runs); `npm test` runs it reduced, about two minutes with its mutations.
   - *Choices where the design is silent*, each stated at the code that makes it: the echo travels with a header
@@ -61,6 +63,8 @@ breaking changes.
     fencing headers and an id is received there as a unit of one (a client's is the 0.1 delivery); a retry answered
     from the response index at a higher generation than the fence holds raises it first, by an observation commit,
     when its recorded answer took the input (a committed rejection raises nothing, as its live refusal does not);
+    a delivery the step rejects, committed as in 0.1, has no sender's fencing effects either, live or from the index
+    (its generation raises no fence, R3; its echo lifts no hold, R4);
     a host callback that throws is kept apart from the runtime's work: a store breach's report that throws leaves
     the `StoreBreach` thrown (its `hookError`), a wall clock notice that throws is ignored, and in the HTTP adapter a
     host clock that throws in a timer's callback goes to `onError`, while one that closes the adapter leaves no
@@ -71,7 +75,8 @@ breaking changes.
     never written, so a hand-off none of whose tries was written is `lost`, as with no peer URL; an answer that comes
     after the adapter closed settles nothing (a crashed run); a transport that throws before it answers leaves the
     unit `unknown` (rule H);
-    an answer of a stale generation makes the unit `unknown`, even when it says `lost`; a repeated request is
+    an answer of a stale generation makes the unit `unknown`, even when it says `lost` or `fenced` (a stale 412 stops
+    nothing); a request body over 1 MiB (`MAX_BODY`) is answered 413 and not buffered, by both adapters; a repeated request is
     answered from the index only on a `provides` port; a stopped run closes the connections it would answer; a
     held unit that a lazy receipt settles keeps its hold, and so its entry is kept (as in M4a; no lift of R4 reaches
     a settled entry; approved by the owner for now, its lift coming in M4b-2 with O2 (b)); the operator's record lifts no hold yet (O2

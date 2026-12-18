@@ -249,8 +249,8 @@ export class StoreBreach extends Error {
  * acknowledgement, the timers, the reports, the hand-offs of every queue, the settlements that waited; at the restart,
  * the reports, timers and publishers of every instance) is done whole whatever a host callback throws (an `ack`, a
  * `schedule`, an `onBreach`, an `onStoreBreach` at the restart, a `transport`, an `onUnknown`); the first host error is
- * kept and thrown once the work is done, as a StepError with the breaches and the id of the commit that recorded them
- * when they reached no `onBreach`. Only this run's own lifecycle errors (its stop, a store breach it found) cut the
+ * kept and thrown once the work is done: when the commit recorded breaches and there is no `onBreach`, as a StepError
+ * with those breaches and the commit's id; otherwise (no breach, or `onBreach` set) unchanged. Only this run's own lifecycle errors (its stop, a store breach it found) cut the
  * work. Each piece of work keeps its errors here (`guard`, `guardSteps`), and throws the first at its end (`rethrow`).
  */
 interface HostErrors { first: { e: unknown } | null }
@@ -363,6 +363,8 @@ export class DurableRuntime {
   /** the instances whose exclusive window is held, and the settlements that wait for it */
   private readonly held = new Set<string>();
   private readonly waiting = new Map<string, (() => Gen<void>)[]>();
+  /** the answers of this run's steps, each with the id of the commit that recorded its step (`commitOf`) */
+  private readonly commitIds = new WeakMap<object, CommitId>();
   /** the store breaches this run found (rule H: a peer's, thrown through a transport, is a host error) */
   private readonly ownBreaches = new WeakSet<StoreBreach>();
   /** R6: the stop records found and the generations that fenced the store, as of the last listing */
@@ -447,6 +449,11 @@ export class DurableRuntime {
   get isStopped(): boolean { return this.stopped; }
   /** the store's id (`Viz-Store`), known once the run has started */
   get storeId(): string { return this.sid; }
+  /** PO11: the id of the commit that recorded the step of `answer`, an answer this run's entry returned (a delivery
+   *  or a unit's answer), with the breaches it found; none for an answer no commit recorded (a refusal with nothing
+   *  observed, an answer from the response index). In-process only: no answer written to the wire carries it. The HTTP
+   *  adapter reports a timer step's breach to `onError` with it */
+  commitOf(answer: Delivery | UnitAnswer): string | undefined { return this.commitIds.get(answer); }
   /** the runtime's clock: the host's, or the monotonic clock of Q7 (the HTTP adapter arms its timers by it) */
   now(): number { return this.opts.clock ? this.opts.clock() : this.monotonic(); }
   /** whether `entity` is quarantined after a store breach */
@@ -607,7 +614,7 @@ export class DurableRuntime {
     errs.first ??= { e };
   }
   /** rule H, at the end of the work: the first host error, if any, thrown; as a StepError with the breaches and the id
-   *  of the commit that recorded them when they reached no onBreach */
+   *  of the commit that recorded them when that commit recorded any and there is no onBreach, else unchanged */
   private rethrow(errs: HostErrors, done?: { c: CommitId; breach: string[] }): void {
     if (!errs.first) return;
     const e = errs.first.e;
@@ -831,10 +838,17 @@ export class DurableRuntime {
     }
     // (a step the 0.1 runtime refused by throwing hands nothing: its state is the one before; its error is its answer,
     // and the publishers run at the next entry)
-    if (thrown !== undefined) throw thrown;
+    if (thrown !== undefined) {
+      // PO11: a StepError whose breaches the refused step's observation commit recorded carries that commit's id (the
+      // one a later run reports them with); one whose breaches were not committed has none
+      if (thrown instanceof StepError && done && thrown.breach.length && thrown.breach.every((s) => done.breach.includes(s))) thrown.id ??= done.c;
+      throw thrown;
+    }
     // line 14: the publishers of every queue
     yield* this.guardSteps(errs, this.pumpAll(x));
     this.rethrow(errs, done ?? undefined);
+    // the answer's commit, for `commitOf` (in-process only: no answer written to the wire carries it)
+    if (done && typeof shaped === "object" && shaped !== null) this.commitIds.set(shaped, done.c);
     return shaped;
   }
 
@@ -872,6 +886,9 @@ export class DurableRuntime {
       if (thrown === undefined) shaped = shape(answer, null);
     } else {
       answer = unit ? { outcome: "taken", deliveries: ds } : last;
+      // the input taken (a unit here always is; a delivery taken, discarded or replayed as a copy), not a committed
+      // rejection: only an input taken has the sender's fencing effects (R3's fence, R4's echo), as on the indexed path
+      const took = unit || takes(last);
       // lines 6 to 9: the transaction, the commit, and the check after it
       const sent = ds.flatMap((d) => d.sent);
       const c = yield* this.commitSteps(x, D, r6, P, inst, {
@@ -879,8 +896,8 @@ export class DurableRuntime {
         ...(inp ? { input: { ids: inp.ids, port: inp.port, ...(inp.from !== undefined ? { from: inp.from } : {}) }, conv: inp.conv } : {}),
         // R3: the step that takes the message (or discards or replays it as a copy) sets fence[S] in its commit; and a
         // request's echo of this store lifts the holds of its sender's records (R4)
-        ...(inp && inp.from !== undefined && inp.generation !== undefined ? { took: { store: inp.from, generation: inp.generation } } : {}),
-        ...(inp && inp.from !== undefined && inp.echo !== undefined ? { echo: { from: inp.from, of: inp.echo } } : {}),
+        ...(took && inp && inp.from !== undefined && inp.generation !== undefined ? { took: { store: inp.from, generation: inp.generation } } : {}),
+        ...(took && inp && inp.from !== undefined && inp.echo !== undefined ? { echo: { from: inp.from, of: inp.echo } } : {}),
         response: json(answer) as unknown as Json, trace: { deliveries: ds.map((d) => ({ outcome: d.outcome, events: d.events })) } as unknown as Json,
       });
       committed = { c, breach, ...(unit ? {} : { d: last }) };
@@ -1207,6 +1224,12 @@ export class DurableRuntime {
     if (this.stopped || p.token !== token || !p.busy) return;
     const m = this.mem(x);
     if (m.quarantined) return;
+    // R3 first: a `fenced` answer of a run of the receiver at a generation below the one this instance has taken of
+    // it is no answer (a stale run gave it): it stops nothing, and the unit's outcome is unknown
+    if (how === "fenced" && from) {
+      const had = own(this.payloadOf(this.store.read(x)).fence, from.store);
+      if (had !== undefined && from.generation < had) how = "unknown";
+    }
     if (how === "fenced") {
       // durable-op6.md 2.4, PUBLISH line 6: the receiver holds a higher generation of this store, so this run is fenced
       this.stopRun(`a receiver of '${x}' on '${p.queue.port}' refused generation ${this.g} (R3)`);

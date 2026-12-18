@@ -86,6 +86,27 @@ export interface HttpRuntime {
 
 const PATH = /^\/v0\/([^/]+)\/([^/]+)\/([^/]+)$/;
 
+/** the largest request body either adapter takes, in bytes (1 MiB): a larger one is answered 413 and not buffered */
+export const MAX_BODY = 1 << 20;
+
+/**
+ * The body of a request, read for both adapters: `body` with its bytes once it has ended, or `tooLarge` as soon as
+ * the bytes received pass `MAX_BODY`. Past the cap nothing more is kept: the rest of the body
+ * is drained (read and dropped), so that the answer reaches the sender, and `body` is never called.
+ */
+function readBody(req: http.IncomingMessage, tooLarge: () => void, body: (raw: Buffer) => void): void {
+  const chunks: Buffer[] = [];
+  let size = 0, over = false;
+  const refuse = () => { over = true; chunks.length = 0; tooLarge(); };
+  req.on("data", (c: Buffer) => {
+    if (over) return;
+    size += c.length;
+    if (size > MAX_BODY) { refuse(); return; }
+    chunks.push(c);
+  });
+  req.on("end", () => { if (!over) body(Buffer.concat(chunks)); });
+}
+
 export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "output">, opts: HttpOptions): Promise<HttpRuntime> {
   const attempts = opts.attempts ?? 3, retryDelay = opts.retryDelay ?? 200, timeout = opts.timeout ?? 10_000;
   /** the sends not yet settled, by message id: several when a `dedup` replay sent copies with the id (F1) */
@@ -260,9 +281,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     const m = PATH.exec((req.url ?? "").split("?")[0]);
     if (!m) { reply(404, { error: "not found: POST /v0/{entity}/{port}/{message}" }); return; }
     if (req.method !== "POST") { reply(405, { error: "only POST" }, { allow: "POST" }); return; }
-    const chunks: Buffer[] = [];
-    req.on("data", (c: Buffer) => chunks.push(c));
-    req.on("end", () => {
+    readBody(req, () => { reply(413, { error: `the body is larger than ${MAX_BODY} bytes` }, { connection: "close" }); }, (raw) => {
       let entity: string, port: string, msg: string;
       try { [entity, port, msg] = [m[1], m[2], m[3]].map(decodeURIComponent); } catch { reply(400, { error: "bad path" }); return; }
       const p = runtime.service.portByName.get(port);
@@ -277,7 +296,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       }
       let values: Value[];
       try {
-        const text = Buffer.concat(chunks).toString("utf8");
+        const text = raw.toString("utf8");
         values = fieldsOf(p, port, msg, (text.trim() ? JSON.parse(text) : {}) as unknown);
       } catch (e) {
         reply(400, { error: e instanceof SyntaxError ? `the body is not JSON: ${e.message}` : (e as Error).message });
@@ -546,6 +565,8 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
 
   /** PUBLISH line 4 to 6: the tries of a hand-off, and the transport's answer */
   const transport = (h: HandOff) => {
+    // rule S: after the shutdown nothing is sent or settled (a hand-off then stays in flight, as at a crash)
+    if (closed) return;
     const base = peerUrl(opts.peers, h.queue.port);
     // with no peer URL, the unit is never written: lost at once (D-FT-1 decides whether it may be settled so)
     if (!base) { h.done("lost"); return; }
@@ -618,13 +639,25 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         const d = "timer" in t ? runtime.fire(t.entity, t.timer, t.generation, t.key) : runtime.timeout(t.entity, t.port, t.msg, t.generation, t.key);
         // as the 0.1 adapter: a timer's step has no caller; without the host's hooks, its breaches and its refusal are
         // reported here
-        if (d.breach?.length && !opts.onBreach) report(new StepError(d.breach), t);
+        // (the breach with the id of the commit that recorded it, PO11: the host matches it with a later run's report)
+        if (d.breach?.length && !opts.onBreach) {
+          const se = new StepError(d.breach);
+          const id = runtime.commitOf(d);
+          if (id !== undefined) se.id = id;
+          report(se, t);
+        }
         if (d.outcome === "violation" && d.violation && !opts.onViolation) report(new RefusedStep(d.violation), t);
       } catch (e) {
         // as the 0.1 adapter: a step that threw after its monitors found a breach (a hook that threw, say): the breach,
         // without onBreach, and the cause are reported apart
         if (e instanceof StepError) {
-          if (!opts.onBreach && e.breach.length) report(new StepError(e.breach), t);
+          if (!opts.onBreach && e.breach.length) {
+            // with the id of the commit that recorded the breach, when it was committed (PO11: the host matches it with
+            // the report of a later run)
+            const se = new StepError(e.breach);
+            if (e.id !== undefined) se.id = e.id;
+            report(se, t);
+          }
           report(e.cause, t);
           if (e.hookFailed) report(e.hookError instanceof Error ? e.hookError : new Error(`onBreach threw ${say(e.hookError)}`), t);
         } else report(e, t);
@@ -688,9 +721,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     const single = PATH.exec(path), unit = single ? null : UNIT_PATH.exec(path);
     if (!single && !unit) { reply(404, { error: "not found: POST /v0/{entity}/{port}/{message}, or a unit: POST /v0/{entity}/{port}" }); return; }
     if (req.method !== "POST") { reply(405, { error: "only POST" }, { allow: "POST" }); return; }
-    const chunks: Buffer[] = [];
-    req.on("data", (c: Buffer) => chunks.push(c));
-    req.on("end", () => {
+    readBody(req, () => reply(413, { error: `the body is larger than ${MAX_BODY} bytes` }, { connection: "close" }), (raw) => {
       if (dropped()) { req.socket.destroy(); return; }
       const m = (single ?? unit)!;
       let entity: string, port: string, msg = "";
@@ -702,7 +733,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       const ckey = req.headers["conversation-key"];
       const key = typeof ckey === "string" ? { key: ckey } : {};
       let text: string, body: unknown;
-      try { text = Buffer.concat(chunks).toString("utf8"); body = text.trim() ? JSON.parse(text) : {}; } catch (e) { reply(400, { error: `the body is not JSON: ${(e as Error).message}` }); return; }
+      try { text = raw.toString("utf8"); body = text.trim() ? JSON.parse(text) : {}; } catch (e) { reply(400, { error: `the body is not JSON: ${(e as Error).message}` }); return; }
       const fail = (e: unknown) => {
         if (answered) return;
         if (e instanceof RunStopped) { answered = true; req.socket.destroy(); return; } // R6: nothing is sent after the stop
