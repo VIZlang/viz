@@ -198,17 +198,22 @@ commit's key), and reported after the check that follows the commit (STEP line 1
 violation, a deferral, a step that threw) commits too when its monitors recorded something: an observation commit
 (Q17) with the monitors' ledgers after the step and its breaches, so the same rule holds for it, and its sender's
 retry does not observe the same occurrence again. The timers of the commit are armed before the report, and a host's
-`schedule` that throws does not cut the report: its error is thrown after it, as an acknowledgement's is. The
+`schedule` that throws does not cut the report, nor does an `onBreach` that throws cut the publishers: the error is
+thrown after them, as an acknowledgement's is. A `tick` that finds a breach commits it too (an observation commit),
+also on an entity with no stored instance, so its next tick does not report the same episode again. The
 restart reports every breach of the payload with its id before it acts on the instance, and records the id as
 reported by this run; the next commit of the instance writes only the breaches this run has not reported. So a crash
 at any point between the commit and the next commit leaves the breach in the payload, and the next run reports it
-again, with the same id; within one run, the set of reported ids keeps a breach from being reported twice. A run
-without `onBreach` has no one to report the payload's breaches to: its restart leaves them pending (not marked
-reported), so a later run that has `onBreach` reports them. The gate is `f3` in `test/durable-runtime.ts`, on the
-reference store and on the storage engine: a crash between the commit and the report (χ6), a crash after the report
-with no commit since, a commit that ends the repeats, a `schedule` that throws, and a run without `onBreach`; its
-mutations (`f3-restart-silent`, `f3-new-id`, `f3-kept-reported`, `f3-schedule-cuts`, `f3-restart-drops-unreported`)
-each fail it.
+again, with the same id; within one run, the set of reported ids keeps a breach from being reported twice. Only a
+report through `onBreach` marks a breach reported, at the restart, a step, a tick or a settlement alike: a run
+without the hook leaves the breaches it commits, and those of the payload, pending (a delivery the caller gets may
+never reach the host: a `schedule` or an acknowledgement that throws), so a later run that has `onBreach` reports
+them. The gate is `f3` in `test/durable-runtime.ts`, on the reference store and on the storage engine: a crash
+between the commit and the report (χ6), a crash after the report with no commit since, a commit that ends the
+repeats, a `schedule` or an `onBreach` that throws, a run without `onBreach` (its restart, and its own steps), and a
+first tick outside the date ranges; its mutations (`f3-restart-silent`, `f3-new-id`, `f3-kept-reported`,
+`f3-schedule-cuts`, `f3-restart-drops-unreported`, `f3-report-marks-silent`, `f3-report-cuts`,
+`f3-first-tick-uncommitted`) each fail it.
 
 **Open items of the durable runtime (to be closed).** Each is a gap between the statement above and the code as it
 is; neither is a limitation of the design.

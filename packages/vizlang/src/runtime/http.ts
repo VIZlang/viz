@@ -508,9 +508,11 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     const end = (r: { status: number; from?: Peer } | null | "stopped") => { if (!done) { done = true; clearTimeout(deadline); resolve(r); } };
     req.on("error", () => end(null));
     req.on("response", (res) => {
-      const chunks: Buffer[] = [];
-      res.on("data", (c: Buffer) => chunks.push(c));
+      // the body is drained, not kept (the answer is its status and headers); a response cut before its end is no answer
+      res.resume();
       res.on("error", () => end(null));
+      res.on("aborted", () => end(null));
+      res.on("close", () => { if (!res.complete) end(null); });
       res.on("end", () => {
         const s = senderHeaders(res.headers);
         end({ status: res.statusCode ?? 0, ...(typeof s === "object" && s.from !== undefined && s.generation !== undefined ? { from: { store: s.from, generation: s.generation } } : {}) });
@@ -591,7 +593,15 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         // reported here
         if (d.breach?.length && !opts.onBreach) report(new StepError(d.breach), t);
         if (d.outcome === "violation" && d.violation && !opts.onViolation) report(new RefusedStep(d.violation), t);
-      } catch (e) { report(e, t); }
+      } catch (e) {
+        // as the 0.1 adapter: a step that threw after its monitors found a breach (a hook that threw, say): the breach,
+        // without onBreach, and the cause are reported apart
+        if (e instanceof StepError) {
+          if (!opts.onBreach && e.breach.length) report(new StepError(e.breach), t);
+          report(e.cause, t);
+          if (e.hookFailed) report(e.hookError instanceof Error ? e.hookError : new Error(`onBreach threw ${say(e.hookError)}`), t);
+        } else report(e, t);
+      }
     }, wait));
   };
   const unarm = (t: Scheduled) => { const h = timers.get(scheduledName(t)); if (h) { clearTimeout(h); timers.delete(scheduledName(t)); } };

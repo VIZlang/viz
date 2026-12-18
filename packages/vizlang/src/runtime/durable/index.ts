@@ -317,10 +317,12 @@ function asDelivery(a: Delivery | UnitAnswer, id: string | undefined, entryIds: 
   return d;
 }
 function asUnit(a: Delivery | UnitAnswer, ids: string[], entryIds: string[] | null): UnitAnswer {
-  // a delivery is answered here only from the response index: a committed delivery, taken
-  if (!("deliveries" in a)) return { outcome: "taken", deliveries: [a] };
+  // a delivery is answered here only from the response index: a committed delivery, which took its message or not (a
+  // rejection a client's request committed): a unit is taken only when each of its messages was taken
+  if (!("deliveries" in a)) return { outcome: takes(a) ? "taken" : "refused", deliveries: [a] };
   if (!entryIds || entryIds.join("\u0000") === ids.join("\u0000")) return a;
-  return { outcome: "taken", deliveries: ids.map((id) => asDelivery(a, id, entryIds)) };
+  const ds = ids.map((id) => asDelivery(a, id, entryIds));
+  return { outcome: ds.every(takes) ? "taken" : "refused", deliveries: ds };
 }
 
 export class DurableRuntime {
@@ -349,6 +351,8 @@ export class DurableRuntime {
   private known = new Set<number>();
   /** OL: a stop record the last listing could not read, so the next read lists again */
   private unread = false;
+  /** OL: the lifts this run's commits made on stop records not yet read, counted once a read finds them the operator's */
+  private unclassifiedLifts = new Map<number, number>();
   private operatorLifts = 0;
   /** Q7: the monotonic clock's origin, and the last reading of the wall clock */
   private base = 0;
@@ -500,9 +504,21 @@ export class DurableRuntime {
         try { this.opts.onNotice?.(`the stop record of run ${g} could not be read (${why}); whether it is an operator's is read again at the next listing (OL)`); } catch { /* a notice never cuts the listing */ }
         continue;
       }
-      if (byOperator(n)) this.operator.add(g);
+      if (byOperator(n)) {
+        this.operator.add(g);
+        this.operatorLifts += this.unclassifiedLifts.get(g) ?? 0;
+      }
+      this.unclassifiedLifts.delete(g);
       this.known.add(g);
     }
+  }
+  /** PO11, F3: the report of breaches a commit recorded. Only a report through onBreach marks them reported: without
+   *  the hook they stay pending in the payload (a returned delivery may never reach the host: a schedule or an
+   *  acknowledgement that throws), for a run that has it */
+  private reportCommitted(x: string, c: CommitId, breach: string[], d?: Delivery): void {
+    if (!this.opts.onBreach) return;
+    this.mem(x).reported.add(c);
+    this.opts.onBreach(x, breach, d, c);
   }
   /** OL: the operator's stop records the store holds now, listed in a breach report */
   private operatorRecords(): { g: number; notice: Json }[] {
@@ -743,13 +759,12 @@ export class DurableRuntime {
       for (const s of cap.sched) { try { (s.un ? this.opts.unschedule : this.opts.schedule)?.(s.t); } catch (e) { ackError ??= { e }; } }
       yield "chi6";
     }
-    // line 13: the reports (PO11, F3)
+    // line 13: the reports (PO11, F3). A report that throws does not cut the publishers: its error is thrown at the end
     if (done?.breach.length) {
-      m.reported.add(done.c);
-      this.opts.onBreach?.(x, done.breach, done.d, done.c);
+      try { this.reportCommitted(x, done.c, done.breach, done.d); } catch (e) { ackError ??= { e }; }
       yield "chi7";
     } else if (cap.breach.length) {
-      this.opts.onBreach?.(x, cap.breach, thrown === undefined && !("deliveries" in answer) ? answer : undefined);
+      try { this.opts.onBreach?.(x, cap.breach, thrown === undefined && !("deliveries" in answer) ? answer : undefined); } catch (e) { ackError ??= { e }; }
     }
     if (thrown !== undefined) throw thrown;
     // line 14: the publishers
@@ -886,7 +901,12 @@ export class DurableRuntime {
       m.acked = new Set();
       // OL: the tombstone generations this commit lifted on an operator's stop record, counted
       const kept = new Map((T.state.man.tomb ?? []).map((t) => [t.key, new Set(t.gens)]));
-      for (const t of D.state?.man.tomb ?? []) for (const h of t.gens) if (this.operator.has(h) && !kept.get(t.key)?.has(h)) this.operatorLifts++;
+      for (const t of D.state?.man.tomb ?? []) for (const h of t.gens) {
+        if (kept.get(t.key)?.has(h)) continue;
+        if (this.operator.has(h)) this.operatorLifts++;
+        // a lift on a stop record whose content could not be read yet: counted once a read finds it the operator's
+        else if (!this.known.has(h)) this.unclassifiedLifts.set(h, (this.unclassifiedLifts.get(h) ?? 0) + 1);
+      }
     }
     yield "chi3";
     const after = this.store.read(x);
@@ -963,14 +983,17 @@ export class DurableRuntime {
       const inst = this.inner.exportInstance(x);
       // 3.7: a tick commits only when a ledger of PO11 changed (an observation commit)
       const ledgers = (i: InstanceData | null) => canonical({ lagged: i?.lagged ?? [], outside: i?.outside ?? false, late: i?.late ?? [], origin: i?.origin ?? null, tl: (i?.state.tl ?? null) as unknown as Json });
-      if (P.inst && (ledgers(inst) !== ledgers(P.inst) || cap.breach.length)) c = yield* this.commitSteps(x, D, r6, P, inst, { step: "observation", breach: [...cap.breach] });
+      // an entity with no stored instance commits one when its tick found a breach (its first tick outside the date
+      // ranges, say): otherwise the next tick starts from no instance again, and reports the same episode again
+      if ((P.inst && (ledgers(inst) !== ledgers(P.inst) || cap.breach.length)) || (!P.inst && inst && cap.breach.length))
+        c = yield* this.commitSteps(x, D, r6, P, inst, { step: "observation", breach: [...cap.breach] });
     } finally {
       this.cap.delete(x);
       release();
     }
     if (out.breach.length) {
-      if (c) this.mem(x).reported.add(c);
-      this.opts.onBreach?.(x, out.breach, undefined, c ?? undefined);
+      if (c) this.reportCommitted(x, c, out.breach);
+      else this.opts.onBreach?.(x, out.breach);
     }
     return out;
   }
@@ -1169,7 +1192,7 @@ export class DurableRuntime {
     // as STEP lines 12 and 13: the timers of the committed state, and the reports
     if (c) {
       for (const s of cap.sched) (s.un ? this.opts.unschedule : this.opts.schedule)?.(s.t);
-      if (cap.breach.length) { m.reported.add(c); this.opts.onBreach?.(x, cap.breach, undefined, c); }
+      if (cap.breach.length) this.reportCommitted(x, c, cap.breach);
     }
     yield "pi3";
     // a wake nested at π3 may have handed the next unit: its attempt is not this one's to end

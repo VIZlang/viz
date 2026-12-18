@@ -29,19 +29,24 @@ breaking changes.
     in one POST, a VIZ sender's single-message hand-off received as a unit of one (whole or not at all), a unit
     taken only on a 2xx answer, 412 for a refused generation, R6's stop flag tested in the same turn as a request's
     bytes are handed to the socket, each try bounded by its timeout from its start, and a stopped run answering
-    nothing. A timer's breach or refusal, without the host's hook, goes to `onError`, as in the 0.1 adapter. The 0.1 adapter shares its field and response
+    nothing. A timer's breach or refusal, without the host's hook, goes to `onError`, as in the 0.1 adapter, also
+    when its step threw (the breach and the cause apart). An answer's body is drained, not kept. A committed
+    rejection answered from the response index is no taken unit. The 0.1 adapter shares its field and response
     helpers, and now tests a field's presence with an own-property test (a field named like a property of
     `Object.prototype` was taken as present).
   - *OL* (`operatorStop`, durable-op6.md 6.4, O5 (b)): the operator's command that writes the stop record of a run
     whose process has ended. It requires a reason, logs the command before the record is written, marks the record
     as the operator's, and skips a run already stopped; the runtime counts the lifts on operator records
-    (`monitors().operatorLifts`) and lists every operator record in a store breach report.
+    (`monitors().operatorLifts`) and lists every operator record in a store breach report. A stop record that cannot be read is a notice, read again at
+    the next listing, and the lifts made on it before are counted once it is found the operator's.
   - *PO11 restated* (Q11, docs/design/po11-proof.md section 9): exactly once within a run, at least once across a
     crash for a breach a commit recorded, each report with the id of its commit. A host's `schedule` that throws
-    after a commit no longer cuts the step's report (its error is thrown after it), and a restart without
-    `onBreach` leaves the pending breaches in the payload rather than dropping them at the next commit.
+    after a commit no longer cuts the step's report, nor an `onBreach` that throws the publishers (the error is
+    thrown after them); only a report through `onBreach` marks a breach reported, so a run without the hook leaves
+    the breaches pending in the payload rather than dropping them at the next commit; and a first tick outside the
+    date ranges, on an entity with no stored instance, commits its observation.
   - *Gates*: `r3`, `ol`, `f3` and `http`, each on the reference store and on the storage engine; `g1-engine`, G1 on
-    the storage engine (five pairs; a crash at every point reached, and a second); 47 more mutations of G6, each
+    the storage engine (five pairs; a crash at every point reached, and a second); 53 more mutations of G6, each
     failing a gate. The full `test:durable-runtime` now takes about an hour and three quarters (`g1-engine`: about
     70 s, 9,480 runs); `npm test` runs it reduced, about two minutes with its mutations.
   - *Choices where the design is silent*, each stated at the code that makes it: the echo travels with a header
