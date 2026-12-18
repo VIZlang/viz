@@ -189,23 +189,39 @@ records that it did (durable-proof.md OP-3). Following the owner's decision Q11,
 runtime:
 
 **PO11 (durable).** Within a run of the process, every occurrence a monitor observes is reported exactly once, as in
-section 5. Across a crash, every occurrence observed by a step that **committed** is reported at least once, and
-every report of it carries the same id (`onBreach`'s fourth argument: the key of the commit that recorded it), so
-that a host can drop repeats.
+section 5. Two open items, below, do not meet it yet; they are to be closed, not accepted. Across a crash, every occurrence recorded by a
+commit is reported at least once, and every report of it carries the same id (`onBreach`'s fourth argument: the
+key of the commit that recorded it), so that a host can drop repeats.
 
-**Why it holds.** The step's breaches are written in the payload with its commit (3.2: `breaches`, each with the
-commit's key), and reported after the check that follows the commit (STEP line 13). The restart reports every
-breach of the payload with its id before it acts on the instance, and records the id as reported by this run; the
-next commit of the instance writes only the breaches this run has not reported. So a crash at any point between the
-commit and the next commit leaves the breach in the payload, and the next run reports it again, with the same id;
-within one run, the set of reported ids keeps a breach from being reported twice. The gate is `f3` in
-`test/durable-runtime.ts`, on the reference store and on the storage engine: a crash between the commit and the
-report (χ6), a crash after the report with no commit since, and a commit that ends the repeats; its mutations
-(`f3-restart-silent`, `f3-new-id`, `f3-kept-reported`) each fail it.
+**Why it holds.** A step's breaches are written in the payload with its commit (3.2: `breaches`, each with the
+commit's key), and reported after the check that follows the commit (STEP line 13). A step that is refused (a
+violation, a deferral, a step that threw) commits too when its monitors recorded something: an observation commit
+(Q17) with the monitors' ledgers after the step and its breaches, so the same rule holds for it, and its sender's
+retry does not observe the same occurrence again. The timers of the commit are armed before the report, and a host's
+`schedule` that throws does not cut the report: its error is thrown after it, as an acknowledgement's is. The
+restart reports every breach of the payload with its id before it acts on the instance, and records the id as
+reported by this run; the next commit of the instance writes only the breaches this run has not reported. So a crash
+at any point between the commit and the next commit leaves the breach in the payload, and the next run reports it
+again, with the same id; within one run, the set of reported ids keeps a breach from being reported twice. A run
+without `onBreach` has no one to report the payload's breaches to: its restart leaves them pending (not marked
+reported), so a later run that has `onBreach` reports them. The gate is `f3` in `test/durable-runtime.ts`, on the
+reference store and on the storage engine: a crash between the commit and the report (χ6), a crash after the report
+with no commit since, a commit that ends the repeats, a `schedule` that throws, and a run without `onBreach`; its
+mutations (`f3-restart-silent`, `f3-new-id`, `f3-kept-reported`, `f3-schedule-cuts`, `f3-restart-drops-unreported`)
+each fail it.
 
-**What it does not cover.** An occurrence found by a step that commits nothing (a refused step, a unit refused
-whole, a retry not run because its commit left the response horizon, a unit partly taken before) is not in the
-payload and has no id: it is reported once, by the attempt that found it, and lost if the process ends before that
-report. Its message was not taken, so the sender hands it again, and the retry's attempt observes it again; but a
-report of it is at most once per attempt across a crash, not at least once. This is the same as 0.1 for such a
-step, and is listed for the owner (durable-proof.md, the M4 row).
+**Open items of the durable runtime (to be closed).** Each is a gap between the statement above and the code as it
+is; neither is a limitation of the design.
+- *A unit refused whole* (3.7: a member does not take its message). Nothing of the unit is committed, its monitors'
+  ledgers included, but an occurrence its steps found is committed with the ledgers before the unit (an observation
+  commit) and reported with that commit's id. The sender hands the unit again; the retry starts from the ledgers
+  before the unit, observes the same occurrence again, and commits and reports it under a second id. So within a run
+  such an occurrence is reported once per attempt of the unit, each report with its own id, not exactly once. Keeping
+  a refused unit's ledgers as they are would commit part of what the unit did, which the unit receipt forbids; the
+  fix gives the occurrence an identity of its own instead (durable-proof.md, the M4 row: open, M4b-2).
+- *What the runtime itself finds about a request, before any step*: a retry whose commit left the response horizon
+  (Q10), or a unit some of whose messages were taken before. These are not occurrences of a step's monitors: the
+  runtime reports them through `onBreach` with no id and commits nothing. The retry names a message already taken, and
+  is not run again: repeating the request reports the finding again, once per request; the step that first took the
+  message, and its own occurrences, are not observed again. A crash before the report loses that report: at most
+  once per request across a crash, not at least once (open, M4b-2).

@@ -1250,12 +1250,17 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   generation of the receiving store its instance has taken and that store's id. The headers of a pair go together,
   and a generation is a positive integer, else 400. A request of a store at a generation below the one the instance
   has taken of that store gets 412 (`"outcome": "fenced"`), and changes nothing; a sender that gets 412 stops its run.
-- The messages a step sends on one queue are handed as one unit. A unit of one message is POSTed as above; a unit
+- The messages a step sends on one queue are handed as one unit. A unit of one message is POSTed as above, and a
+  durable receiver takes such a request, when it carries the fencing headers and an id, as a unit of one: whole or
+  not at all (a message its step rejects, refuses or defers commits nothing, and gets that step's status). A unit
   of several is one `POST {base}/v0/{entity}/{port}` with body `{"messages": [{"message", "id", "fields"}, ...]}`,
   taken whole in one step (200, `"outcome": "taken"`, with each message's delivery) or not at all (`"outcome":
-  "refused"`, with the status of the first message not taken). A unit is tried up to 3 times; a unit whose tries
-  all had an answer that does not take it is lost, and one whose outcome is not known (no answer) stays in flight
-  and is handed again.
+  "refused"`, with the status of the first message not taken). A unit is taken only on a 2xx answer (a redirect is
+  not followed, and takes nothing); it is tried up to 3 times, each try bounded by the timeout from its start, the
+  connection included; a unit whose tries all had an answer that does not take it is lost, and one whose outcome is
+  not known (no answer) stays in flight and is handed again.
+- A timer's step has no caller: without `onBreach` or `onViolation`, its breaches and its refusal go to `onError`
+  (or standard error), as with `serveHttp`.
 
 The conformance suite (`npm run test:conformance`) checks the generated code in the runtime against
 `viz run`, in process and over HTTP, on traces that cover every protocol transition and every handler

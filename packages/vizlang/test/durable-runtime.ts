@@ -132,7 +132,7 @@ const MUTATIONS: Mutation[] = [
   { name: "R6-late-listing", what: "R6's listing after the check: the stop records a commit lifts on are listed at the commit", file: DUR,
     edits: [["firstOfRun: !m.committed, settles: o.settles, settledBy, r6,", "firstOfRun: !m.committed, settles: o.settles, settledBy, r6: (this.listStops(), { ...r6, fenced: [...this.fenced], stopped: new Set(this.found) }),"]] },
   { name: "R6-listing-once", what: "R6's listing only before the first read of an instance, not when a tombstone waits", file: DUR,
-    edits: [["if (!m.listed || m.waits) this.listStops();", "if (!m.listed) this.listStops();"]] },
+    edits: [["if (!m.listed || m.waits || this.unread) this.listStops();", "if (!m.listed || this.unread) this.listStops();"]] },
   { name: "wake-before-start", what: "a wake taken before the restart (its publisher checks with no fence)", file: DUR,
     edits: [["    if (!this.started) throw new Error(\"the durable runtime takes no entry before its restart (start)\");\n    yield* this.pumpAll(x);", "    yield* this.pumpAll(x);"]] },
   { name: "unit-takes-rejected", what: "a unit with a rejected member committed (only a violation or a deferral refuses it)", file: DUR,
@@ -219,9 +219,9 @@ const MUTATIONS: Mutation[] = [
   { name: "ol-no-reason", what: "OL: the command taken with no reason", file: DUR,
     edits: [["  if (typeof o.reason !== \"string\" || !o.reason.trim()) throw new Error(\"operatorStop: a reason is required (it is logged and kept in the stop record)\");\n", ""]] },
   { name: "f3-restart-silent", what: "F3: the restart does not report the breaches committed and not reported", file: DUR,
-    edits: [["      for (const b of P.breaches) { m.reported.add(b.id); this.opts.onBreach?.(x, b.breach, undefined, b.id); }", "      for (const b of P.breaches) m.reported.add(b.id);"]] },
+    edits: [["      if (this.opts.onBreach) for (const b of P.breaches) { m.reported.add(b.id); this.opts.onBreach(x, b.breach, undefined, b.id); }", "      for (const b of P.breaches) m.reported.add(b.id);"]] },
   { name: "f3-new-id", what: "F3: the restart reports a committed breach under a new id (a host cannot drop the repeat)", file: DUR,
-    edits: [["      for (const b of P.breaches) { m.reported.add(b.id); this.opts.onBreach?.(x, b.breach, undefined, b.id); }", "      for (const b of P.breaches) { m.reported.add(b.id); this.opts.onBreach?.(x, b.breach, undefined, `${b.id}.${this.g}`); }"]] },
+    edits: [["      if (this.opts.onBreach) for (const b of P.breaches) { m.reported.add(b.id); this.opts.onBreach(x, b.breach, undefined, b.id); }", "      if (this.opts.onBreach) for (const b of P.breaches) { m.reported.add(b.id); this.opts.onBreach(x, b.breach, undefined, `${b.id}.${this.g}`); }"]] },
   { name: "f3-kept-reported", what: "F3: a commit keeps the breaches this run has reported (reported again by every later run)", file: DUR,
     edits: [["const breaches = [...P.breaches.filter((b) => !m.reported.has(b.id)),", "const breaches = [...P.breaches,"]] },
   { name: "http-no-idempotency", what: "Q8 off: a repeated request on a provides port is run again, not answered from the commit record", file: HTTP,
@@ -233,7 +233,7 @@ const MUTATIONS: Mutation[] = [
   { name: "http-sender-no-echo", what: "a hand-off sent without Viz-Fence", file: HTTP,
     edits: [["      ...(h.echo ? { \"viz-fence\": String(h.echo.generation), \"viz-fence-store\": h.echo.store } : {}),\n", ""]] },
   { name: "http-412-not-fenced", what: "a hand-off answered 412 is not taken as the receiver's refusal of the run's generation", file: HTTP,
-    edits: [["const how = r.status === 412 ? \"fenced\" : (one ?", "const how = (one ?"]] },
+    edits: [["const how = r.status === 412 ? \"fenced\" : r.status >= 200", "const how = r.status === 0 ? \"fenced\" : r.status >= 200"]] },
   { name: "http-lost-no-from", what: "a unit lost by every try's answer settled without the answering run (its generation not taken)", file: HTTP,
     edits: [["      if (answered) h.done(\"lost\", last);", "      if (answered) h.done(\"lost\");"]] },
   { name: "http-sender-no-flag", what: "R6: a try of a hand-off sent without testing the run's stop flag", file: HTTP,
@@ -249,6 +249,32 @@ const MUTATIONS: Mutation[] = [
     edits: [["try { runtime.start(); } catch (e) { quiesce(); throw e; }", "runtime.start();"]] },
   { name: "http-listen-leaves-timers", what: "a server that cannot listen leaves its run's timers armed", file: HTTP,
     edits: [["server.once(\"error\", (e) => { quiesce(); reject(e); });", "server.once(\"error\", (e) => { reject(e); });"]] },
+  { name: "f3-schedule-cuts", what: "STEP line 12: a schedule that throws cuts the report of the committed breach", file: DUR,
+    edits: [["      for (const s of cap.sched) { try { (s.un ? this.opts.unschedule : this.opts.schedule)?.(s.t); } catch (e) { ackError ??= { e }; } }", "      for (const s of cap.sched) (s.un ? this.opts.unschedule : this.opts.schedule)?.(s.t);"]] },
+  { name: "f3-restart-drops-unreported", what: "F3: without onBreach, the restart marks the pending breaches reported (the next commit drops them)", file: DUR,
+    edits: [["      if (this.opts.onBreach) for (const b of P.breaches) { m.reported.add(b.id); this.opts.onBreach(x, b.breach, undefined, b.id); }", "      for (const b of P.breaches) { m.reported.add(b.id); this.opts.onBreach?.(x, b.breach, undefined, b.id); }"]] },
+  { name: "r3-retry-fence-not-raised", what: "R3: a retry answered from the index at a higher generation leaves the fence below it", file: DUR,
+    edits: [["            if (had === undefined || inp.generation > had)\n              yield*", "            if (had === undefined && inp.generation < 0)\n              yield*"]] },
+  { name: "ol-known-before-read", what: "OL: a stop record marked known before its content is read (one that cannot be read is never found the operator's)", file: DUR,
+    edits: [["      if (this.known.has(g)) continue;\n      let n: Json | undefined;", "      if (this.known.has(g)) continue;\n      this.known.add(g);\n      let n: Json | undefined;"]] },
+  { name: "ol-unreadable-aborts", what: "OL: a stop record that cannot be read aborts the listing (and the restart)", file: DUR,
+    edits: [["      try { n = this.store.stopRecord(g); } catch (e) {", "      try { n = this.store.stopRecord(g); } catch (e) { if (e) throw e;"]] },
+  { name: "ol-unread-not-relisted", what: "OL: a stop record that could not be read is not read again before the next commit", file: DUR,
+    edits: [["    if (!m.listed || m.waits || this.unread) this.listStops();", "    if (!m.listed || m.waits) this.listStops();"]] },
+  { name: "http-one-not-unit", what: "a VIZ hand-off of one message received as a 0.1 delivery (a rejection committed)", file: HTTP,
+    edits: [["        if (sender.from !== undefined && id) {", "        if (sender.from !== undefined && id && id === \"\") {"]] },
+  { name: "http-one-taken-below-500", what: "a unit of one message taken on any answer below 500 (a redirect, a rejection)", file: HTTP,
+    edits: [["r.status >= 200 && r.status < 300 ? \"taken\"", "(h.messages.length === 1 ? r.status < 500 : r.status === 200) ? \"taken\""]] },
+  { name: "http-no-deadline", what: "a try bounded only once its socket connects (the socket's own timeout)", file: HTTP,
+    edits: [["    const deadline = setTimeout(() => { req.destroy(new Error(\"timeout\")); }, timeout);", "    const deadline = undefined;\n    req.setTimeout(timeout, () => { req.destroy(new Error(\"timeout\")); });"]] },
+  { name: "http-pause-not-cut", what: "a close leaves the pauses between tries armed (the hand-off waits them out)", file: HTTP,
+    edits: [["    for (const p of pauses) { clearTimeout(p.h); p.go(); }\n", ""]] },
+  { name: "http-onerror-rejection", what: "an onError that returns a rejected promise leaves an unhandled rejection", file: HTTP,
+    edits: [["=== \"function\")\n        (r as PromiseLike<unknown>).then(undefined,", "=== \"function\" && r === 0)\n        (r as PromiseLike<unknown>).then(undefined,"]] },
+  { name: "http-timer-breach-dropped", what: "a timer's breach, without onBreach, reported to no one", file: HTTP,
+    edits: [["        if (d.breach?.length && !opts.onBreach) report(new StepError(d.breach), t);\n", ""]] },
+  { name: "http-timer-violation-dropped", what: "a timer's refused step, without onViolation, reported to no one", file: HTTP,
+    edits: [["        if (d.outcome === \"violation\" && d.violation && !opts.onViolation) report(new RefusedStep(d.violation), t);\n", ""]] },
   { name: "engine-id-per-run", what: "the engine's store id drawn again by each run (R3's fence is keyed by a store id that changes)", file: "runtime/store/engine/engine.ts",
     edits: [["    return this.storeId;\n  }\n  /** the version", "    return `${this.storeId}.${this.g}`;\n  }\n  /** the version"]] },
 ];
@@ -1378,6 +1404,12 @@ async function gateR3(mod: Mod, f: Fails, b: Backend): Promise<void> {
   f.ok(staleRetry instanceof mod.D.StaleGeneration && !answered, `[${b}] a retry of a lower generation is refused too, not answered from the response index`);
   B.receive("x", "log", "Put", [3], { id: "m3", from: "SA", generation: 3 });
   f.ok(fenceOf(B, "x").SA === 3, `[${b}] a higher generation is taken, and raises the fence`);
+  // a retry answered from the response index, of a higher generation: the fence is raised before the answer
+  let retried: unknown = null;
+  B.receive("x", "log", "Put", [3], { id: "m3", retry: true, from: "SA", generation: 5, ack: (d, replayed) => { retried = replayed ? fenceOf(B, "x").SA ?? null : "not replayed"; } });
+  let staleAfter: unknown;
+  try { B.receive("x", "log", "Put", [1], { id: "m4", from: "SA", generation: 4 }); } catch (e) { staleAfter = e; }
+  f.ok(retried === 5 && staleAfter instanceof mod.D.StaleGeneration, `[${b}] a retry answered from the index at a higher generation raises the fence before its answer, and a lower one is refused after it (${String(retried)}; ${String(staleAfter)})`);
   for (const sid of ["__proto__", "constructor"]) {
     B.receive("p", "log", "Put", [1], { id: `${sid}1`, from: sid, generation: 2 });
     let r: unknown;
@@ -1464,6 +1496,29 @@ component C for S {
 }
 `;
 
+/** a timer whose step sends what a property forbids: the step is refused (a violation), with no caller to answer */
+const VIOL_SVC = `
+contract Front {
+  message Go
+  message Beat
+  message Out
+  protocol { initial I  I ? Go -> I  I ? Beat -> I  I ! Out -> I }
+}
+service S {
+  provides cli: Front
+  time { timer lag 10ms }
+  property quiet: after cli?Go until cli?Beat: never cli!Out
+}
+`;
+const VIOL_COMP = `
+component C for S {
+  timer T
+  on cli?Go { start T after 100ms }
+  on cli?Beat { }
+  on T { send cli!Out }
+}
+`;
+
 /** PO11 restated (Q11, po11-proof.md section 9): a breach a step committed is reported exactly once within a run, and
  *  at least once across a crash, each report with the same id; a crash before the report (χ6) loses nothing. */
 async function gateF3(mod: Mod, f: Fails, b: Backend): Promise<void> {
@@ -1510,6 +1565,38 @@ async function gateF3(mod: Mod, f: Fails, b: Backend): Promise<void> {
   f.ok(r5.calls.length === 1 && id5 !== undefined && id5 !== id, `[${b}] a step reports its breach with the id of its commit (${JSON.stringify(r5.calls)})`);
   const r6 = run(6);
   f.ok(r6.calls.length === 1 && r6.calls[0].id === id5, `[${b}] a breach reported, with no commit after it, is reported again after a crash with the same id (at least once) (${JSON.stringify(r6.calls)})`);
+  // a step that commits a breach and a timer, whose host schedule throws: the breach is still reported, then the error
+  r6.dr.receive("e", "cli", "Beat", [], { id: "b6", ack: () => {} }); // ends run 5's repeats
+  const n6 = r6.calls.length;
+  let down = false;
+  const r7 = (() => {
+    const calls: { breach: string[]; id?: string }[] = [];
+    const dr = new mod.D.DurableRuntime(gen, {
+      store: be.forRun(), generation: 7, clock: () => t, transport: () => {},
+      schedule: () => { if (down) throw new Error("the host's scheduler is down"); },
+      onBreach: (_x, breach, _d, id) => { calls.push({ breach: [...breach], ...(id !== undefined ? { id } : {}) }); },
+    });
+    dr.start();
+    return { dr, calls };
+  })();
+  r7.dr.receive("e", "cli", "Go", [], { id: "g7", ack: () => {} });
+  t = 1900;
+  down = true;
+  const err7 = tryIt(() => r7.dr.receive("e", "cli", "Go", [], { id: "g8", ack: () => {} }));
+  f.ok(n6 === 1 && err7 instanceof Error && /scheduler is down/.test(err7.message) && r7.calls.length === 1 && r7.calls[0].id !== undefined,
+    `[${b}] a schedule that throws after a commit does not cut its report: the breach is reported, then the error thrown (${String(err7)}; ${JSON.stringify(r7.calls)})`);
+  // without onBreach, the restart reports to no one: the pending breaches stay, for a run that has it
+  t = 1900;
+  const r8 = run(8);
+  r8.dr.receive("e", "cli", "Go", [], { id: "g9", ack: () => {} });
+  t = 2300;
+  crashAt = "chi6";
+  tryIt(() => r8.dr.receive("e", "cli", "Beat", [], { id: "b9", ack: () => {} }));
+  const silent = new mod.D.DurableRuntime(gen, { store: be.forRun(), generation: 9, clock: () => t, transport: () => {} });
+  silent.start();
+  silent.receive("e", "cli", "Beat", [], { id: "b10", ack: () => {} });
+  const r10 = run(10);
+  f.ok(r10.calls.length === 1 && r10.calls[0].breach.some((s) => /lag/.test(s)), `[${b}] a run without onBreach leaves the pending breaches in the payload: a later run with it reports them (${JSON.stringify(r10.calls)})`);
 }
 
 async function gateOL(mod: Mod, f: Fails, b: Backend): Promise<void> {
@@ -1544,6 +1631,34 @@ async function gateOL(mod: Mod, f: Fails, b: Backend): Promise<void> {
   const mon = B.dr.monitors();
   f.ok(!tomb().length && marked > 0 && mon.operatorLifts === marked && mon.operatorStops.join() === "1",
     `[${b}] the next commit lifts the tombstones on the operator's stop record, and the lifts are counted: ${JSON.stringify(mon)}, ${JSON.stringify(tomb())}`);
+  // a stop record that cannot be read (an I/O error) does not stop the restart: a notice, and it is read again at the
+  // next listing, where it is found the operator's
+  {
+    const be2 = backendOf(mod, b);
+    const C1 = new mod.D.DurableRuntime(impl, { store: be2.forRun(), generation: 1, clock: () => 1000, transport: () => {} });
+    C1.start();
+    pause(C1.steps.receive("x", "cli", "Go", [1], { id: "u1", ack: () => {} }), "chi4");
+    const C2 = new mod.D.DurableRuntime(impl, { store: be2.forRun(), generation: 2, clock: () => 1000, transport: () => {} });
+    C2.start();
+    C2.receive("x", "cli", "Go", [2], { id: "u2", ack: () => {} });
+    mod.D.operatorStop(be2.now(), [1], { reason: "run 1's process was killed", log: () => {} });
+    const marked2 = (be2.now().read("x").state?.man.tomb ?? []).filter((t) => t.gens.includes(1)).length;
+    let failing = 1;
+    const st = be2.forRun();
+    const flaky = new Proxy(st, { get(t, k) {
+      if (k === "stopRecord") return (g: number) => { if (failing > 0) { failing--; throw new Error("EIO: the record cannot be read"); } return t.stopRecord(g); };
+      const v = Reflect.get(t, k, t) as unknown;
+      return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(t) : v;
+    } });
+    const notices: string[] = [];
+    const C3 = new mod.D.DurableRuntime(impl, { store: flaky, generation: 3, clock: () => 1000, transport: () => {}, onNotice: (n) => { notices.push(n); } });
+    let startErr: unknown;
+    try { C3.start(); } catch (e) { startErr = e; }
+    f.ok(startErr === undefined && notices.some((n) => n.includes("could not be read")), `[${b}] a stop record that cannot be read is a notice; the restart goes on (${String(startErr)}; ${JSON.stringify(notices)})`);
+    C3.receive("x", "cli", "Go", [3], { id: "u3", ack: () => {} });
+    const mon3 = C3.monitors();
+    f.ok(mon3.operatorStops.join() === "1" && mon3.operatorLifts === marked2 && marked2 > 0, `[${b}] it is read again at the next listing: found the operator's, its lifts counted (${JSON.stringify(mon3)}, ${marked2} marked)`);
+  }
   if (b === "memory") {
     // a store breach lists the operator's stop records (a rollback of y on the reference store)
     const st = be.now() as StoreT.MemoryStore;
@@ -1669,6 +1784,71 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const ru = await post(U.url, "/v0/u/constructor/Ping", {}, { "message-id": "k1" });
     await U.idle();
     f.ok(ru.status === 200 && openOf(beU.now(), "u") === 0, `[${b}] a hand-off on a port named 'constructor' with no peer URL is lost at once, not looked up through the prototype (${ru.status}, ${openOf(beU.now(), "u")} unsettled)`);
+    // a VIZ sender's single-message hand-off is a unit of one: a message the step rejects commits nothing (409), while a
+    // client's request (no fencing headers) is the 0.1 delivery, committed as a rejection
+    const vw = beU.now().read("w").state?.v;
+    const rj = await post(U.url, "/v0/w/cli/Close", { v: 1 }, { "message-id": "j1", "viz-store": "SQ", "viz-generation": "1" });
+    const rjBody = await rj.text();
+    f.ok(rj.status === 409 && beU.now().read("w").state?.v === vw, `[${b}] a VIZ hand-off of one message the step rejects is refused whole: 409, nothing committed (${rj.status} ${rjBody})`);
+    const rc = await post(U.url, "/v0/w2/cli/Close", { v: 1 }, { "message-id": "j2" });
+    await rc.text();
+    f.ok(rc.status === 409 && beU.now().read("w2").state !== null && beU.now().read("w2").state !== undefined, `[${b}] a client's request the step rejects is committed, as in 0.1 (${rc.status})`);
+    // the sender: a unit of one message is taken only on a 2xx answer (a redirect, not followed, takes nothing)
+    prox.mode = { status: 302 };
+    const U2 = await serve(unitsGen, { store: backendOf(mod, b).forRun(), generation: 1, peers: { constructor: prox.url }, clock: () => 1000, attempts: 2, retryDelay: 10 });
+    const n1 = prox.reqs.length;
+    await post(U2.url, "/v0/u/constructor/Ping", {}, { "message-id": "k2" });
+    await U2.idle();
+    f.ok(prox.reqs.length === n1 + 2, `[${b}] a unit of one message answered 302 is not taken: tried again (${prox.reqs.length - n1} tries)`);
+    // a try is bounded by \`timeout\` from its start, the connection included (an address whose connection never completes)
+    let unk = 0;
+    const U3 = await serve(unitsGen, { store: backendOf(mod, b).forRun(), generation: 1, peers: { constructor: "http://10.255.255.1:81" }, clock: () => 1000, attempts: 1, timeout: 200, onUnknown: () => { unk++; } });
+    await post(U3.url, "/v0/u/constructor/Ping", {}, { "message-id": "k3" });
+    const t3 = performance.now();
+    const bounded = await until(() => unk > 0, 2500);
+    f.ok(bounded, `[${b}] a try whose connection does not complete ends at its timeout, its outcome unknown (${Math.round(performance.now() - t3)} ms)`);
+    await U3.close({ stop: false });
+    // a close during the pause between tries leaves no timer armed, and the hand-off ends
+    prox.mode = { status: 503 };
+    const U4 = await serve(unitsGen, { store: backendOf(mod, b).forRun(), generation: 1, peers: { constructor: prox.url }, clock: () => 1000, attempts: 3, retryDelay: 5000 });
+    const n4 = prox.reqs.length;
+    await post(U4.url, "/v0/u/constructor/Ping", {}, { "message-id": "k4" });
+    await until(() => prox.reqs.length > n4);
+    await new Promise((r) => setTimeout(r, 50));
+    await U4.close({ stop: false });
+    const ended = await Promise.race([U4.idle().then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 1000))]);
+    f.ok(ended && prox.reqs.length - n4 === 1, `[${b}] a close during the 5 s pause between tries cuts it short: the hand-off ends at once, sending nothing more (${ended}, ${prox.reqs.length - n4} tries)`);
+    // a timer's step with no caller: its breach, without onBreach, goes to onError; an onError that rejects leaves no
+    // unhandled rejection
+    const lateGen = await generatedFor(mod, load(LATE_SVC, LATE_COMP), "late");
+    let tl = 1000;
+    const errs: unknown[] = [];
+    const unhandled: unknown[] = [];
+    const onUnhandled = (e: unknown) => { unhandled.push(e); };
+    process.on("unhandledRejection", onUnhandled);
+    const stderr: string[] = [];
+    const realError = console.error;
+    console.error = (...xs: unknown[]) => { stderr.push(xs.map(String).join(" ")); }; // the rejection's line, expected
+    try {
+      const T5 = await serve(lateGen, { store: backendOf(mod, b).forRun(), generation: 1, peers: {}, clock: () => tl,
+        onError: (e) => { errs.push(e); return Promise.reject(new Error("the host's onError rejects")); } });
+      await post(T5.url, "/v0/e/cli/Go", {}, { "message-id": "l5" });
+      tl = 1300;
+      await until(() => errs.length > 0, 2000);
+      await new Promise((r) => setTimeout(r, 50));
+      f.ok(errs.some((e) => e instanceof mod.R.StepError && e.breach.some((s) => /lag/.test(s))), `[${b}] a timer's breach, with no onBreach, is reported to onError (${errs.map(String).join("; ")})`);
+      f.ok(!unhandled.length, `[${b}] an onError that rejects leaves no unhandled rejection (${unhandled.map(String).join("; ")})`);
+      // a timer's step refused for a violation, with no onViolation, goes to onError too
+      const violGen = await generatedFor(mod, load(VIOL_SVC, VIOL_COMP), "viol");
+      let tv = 1000;
+      const verrs: unknown[] = [];
+      const T6 = await serve(violGen, { store: backendOf(mod, b).forRun(), generation: 1, peers: {}, clock: () => tv, onError: (e) => { verrs.push(e); } });
+      await post(T6.url, "/v0/e/cli/Go", {}, { "message-id": "v1" });
+      tv = 1200;
+      await until(() => verrs.length > 0, 2000);
+      f.ok(verrs.some((e) => e instanceof mod.H.RefusedStep), `[${b}] a timer's step refused for a violation, with no onViolation, is reported to onError (${verrs.map(String).join("; ")})`);
+      f.ok(stderr.some((l) => l.includes("onError rejected")), `[${b}] the rejection is written to stderr (${JSON.stringify(stderr)})`);
+    } finally { console.error = realError; process.off("unhandledRejection", onUnhandled); }
     // a restart that fails after it armed the timers (a later run fenced the store during it) leaves none armed
     const ct = pairs().find((n) => n.name === "examples/charge-timeout/component.viz")!;
     const ctGen = await generatedFor(mod, ct.pair, ct.name);

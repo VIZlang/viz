@@ -399,7 +399,10 @@ export function scheduledName(t: Scheduled): string {
 //     Idempotent-Replayed: true, nothing run and nothing committed. Nothing of the adapter is kept in memory for it. A
 //     retry whose commit left the response horizon is answered 500 (Q10), not run.
 //   - Units (Q1, EA5). The publisher hands each commit's messages of a queue as one unit. A unit of one message is POSTed
-//     as above; a unit of several is one POST to {base}/v0/{entity}/{port}, whose body is
+//     on the message's path (so that a peer outside VIZ takes it); a receiver in durable mode takes a request there
+//     that carries the fencing headers and an id as a unit of one, whole or not at all (a message its step does not
+//     take commits nothing, and is answered with that step's status). A unit of several is one POST to
+//     {base}/v0/{entity}/{port}, whose body is
 //       {"messages": [{"message": Msg, "id": id, "fields": {...}}, ...]}
 //     in order (each with its id), taken by the receiver in one commit, whole (200 {"outcome": "taken",
 //     "deliveries"}) or not at all ({"outcome": "refused", "deliveries"}, with the status of the first delivery that did
@@ -414,11 +417,14 @@ export function scheduledName(t: Scheduled): string {
 //     (it is fenced, 2.4); an answer whose Viz-Generation is below the one the instance has taken of its Viz-Store is no
 //     answer (the unit's outcome is unknown, and it is handed again).
 //   - The sender (PUBLISH line 4). Each hand-off is tried up to `attempts` times; before each try, and in the same
-//     synchronous turn as the request's bytes are handed to the socket, the run's stop flag is tested (R6). A unit is
-//     taken on 200 (a unit of one message: on any answer below 500 but 412, as in 0.1); it is answered `lost` when every
-//     try had an answer that says it was not taken, `unknown` when a try failed with no answer (a network error, a
-//     timeout): its outcome is then not known, it stays in flight, and the adapter wakes its publisher after
-//     `retryDelay` to hand it again.
+//     synchronous turn as the request's bytes are handed to the socket, the run's stop flag is tested (R6); `timeout`
+//     bounds each try from its start, the connection included. A unit, of one message too, is taken on a 2xx answer
+//     only (412: fenced; any other answer, a redirect included, which is not followed, takes nothing); it is answered
+//     `lost` when every try had an answer that says it was not taken, `unknown` when a try failed with no answer (a
+//     network error, a timeout): its outcome is then not known, it stays in flight, and the adapter wakes its publisher
+//     after `retryDelay` to hand it again. A close cuts the pauses between tries short: nothing stays armed.
+//   - A timer's step has no caller: without onBreach or onViolation, its breaches and its refusal go to onError (or
+//     stderr), as in the 0.1 adapter; an onError that throws or rejects is written to stderr.
 //   - Timers are armed on the runtime's clock (Q7) and re-armed by the restart from the payload.
 
 export interface DurableHttpOptions extends Omit<DurableOptions, "transport" | "output"> {
@@ -497,8 +503,9 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     try { url = new URL(`${base.replace(/\/$/, "")}${where}`); } catch { resolve(null); return; }
     const req = (url.protocol === "https:" ? https : http).request(url, { method: "POST", headers });
     let done = false;
-    const end = (r: { status: number; from?: Peer } | null | "stopped") => { if (!done) { done = true; resolve(r); } };
-    req.setTimeout(timeout, () => { req.destroy(new Error("timeout")); });
+    // `timeout` bounds the whole try, the connection included (a socket's own timeout is armed only once it connects)
+    const deadline = setTimeout(() => { req.destroy(new Error("timeout")); }, timeout);
+    const end = (r: { status: number; from?: Peer } | null | "stopped") => { if (!done) { done = true; clearTimeout(deadline); resolve(r); } };
     req.on("error", () => end(null));
     req.on("response", (res) => {
       const chunks: Buffer[] = [];
@@ -518,20 +525,30 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     req.on("socket", (sock) => { if ((sock as { connecting?: boolean }).connecting) sock.once("connect", go); else go(); });
   });
 
+  /** the pauses between tries: cut short (resolved at once) when the adapter closes, so that none stays armed */
+  const pauses = new Set<{ h: ReturnType<typeof setTimeout>; go: () => void }>();
+  const pause = (ms: number) => new Promise<void>((go) => {
+    if (closed) { go(); return; }
+    const p = { h: setTimeout(() => { pauses.delete(p); go(); }, ms), go };
+    pauses.add(p);
+  });
+
   /** PUBLISH line 4 to 6: the tries of a hand-off, and the transport's answer */
   const transport = (h: HandOff) => {
     const base = peerUrl(opts.peers, h.queue.port);
     // with no peer URL, the unit is never written: lost at once (D-FT-1 decides whether it may be settled so)
     if (!base) { h.done("lost"); return; }
-    const one = h.messages.length === 1;
     const run = (async () => {
       let answered = true, last: Peer | undefined;
       for (let k = 0; k < attempts; k++) {
-        if (k) await new Promise((r) => setTimeout(r, retryDelay));
+        if (k) await pause(retryDelay);
+        if (closed) return; // the adapter closed during the pause: no answer is given (nothing settles)
         const r = await post(h, base);
         if (r === "stopped") return; // the run stopped, or the adapter closed: no answer is given (nothing settles)
         if (r === null) { answered = false; continue; }
-        const how = r.status === 412 ? "fenced" : (one ? r.status < 500 : r.status === 200) ? "taken" : null;
+        // a unit, of one message too, is taken whole or not at all: only a 2xx answer takes it (a refusal, a rejection,
+        // a deferral, a redirect, which is not followed, take nothing; the unit is handed again, then lost)
+        const how = r.status === 412 ? "fenced" : r.status >= 200 && r.status < 300 ? "taken" : null;
         if (how) { h.done(how, r.from); return; }
         last = r.from;
       }
@@ -548,8 +565,15 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
   const report = (e: unknown, t: Scheduled) => {
     if (e instanceof RunStopped) return;
     const err = e instanceof Error ? e : new Error(`the step threw ${say(e)}`);
-    if (!opts.onError) { console.error(`viz runtime: ${"timer" in t ? `timer '${t.timer}'` : `timeout of '${t.port}'`} of '${t.entity}': ${err.message}`); return; }
-    try { opts.onError(err, t); } catch (h) { console.error(`viz runtime: onError threw ${say(h)}`); }
+    const where = `viz runtime: ${"timer" in t ? `timer '${t.timer}'` : `timeout of '${t.port}'`} of '${t.entity}'`;
+    const text = (x: Error): string => { try { return String(x.message); } catch { return say(x); } };
+    if (!opts.onError) { console.error(`${where}: ${text(err)}`); return; }
+    // as the 0.1 adapter: an onError that throws, or returns a promise that rejects, is written to stderr, not called again
+    try {
+      const r: unknown = opts.onError(err, t);
+      if (r !== null && (typeof r === "object" || typeof r === "function") && typeof (r as PromiseLike<unknown>).then === "function")
+        (r as PromiseLike<unknown>).then(undefined, (h: unknown) => { console.error(`${where}: onError rejected with ${say(h)} on: ${text(err)}`); });
+    } catch (h) { console.error(`${where}: onError threw ${say(h)} on: ${text(err)}`); }
   };
   const arm = (t: Scheduled) => {
     if (closed) return;
@@ -562,8 +586,11 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       if (closed) return;
       if (t.at - runtime.now() > 0) { arm(t); return; }
       try {
-        if ("timer" in t) runtime.fire(t.entity, t.timer, t.generation, t.key);
-        else runtime.timeout(t.entity, t.port, t.msg, t.generation, t.key);
+        const d = "timer" in t ? runtime.fire(t.entity, t.timer, t.generation, t.key) : runtime.timeout(t.entity, t.port, t.msg, t.generation, t.key);
+        // as the 0.1 adapter: a timer's step has no caller; without the host's hooks, its breaches and its refusal are
+        // reported here
+        if (d.breach?.length && !opts.onBreach) report(new StepError(d.breach), t);
+        if (d.outcome === "violation" && d.violation && !opts.onViolation) report(new RefusedStep(d.violation), t);
       } catch (e) { report(e, t); }
     }, wait));
   };
@@ -589,6 +616,8 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
   /** nothing more is armed or sent: the timers and wakes cleared, every try not yet written stopped (`closed`) */
   const quiesce = () => {
     closed = true;
+    for (const p of pauses) { clearTimeout(p.h); p.go(); }
+    pauses.clear();
     for (const h of timers.values()) clearTimeout(h);
     timers.clear();
     for (const h of wakes) clearTimeout(h);
@@ -647,6 +676,24 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         const mid = req.headers["message-id"], ikey = p.provided ? req.headers["idempotency-key"] : undefined;
         if (typeof mid === "string" && typeof ikey === "string" && mid !== ikey) { reply(400, { error: "Message-Id and Idempotency-Key differ: in durable mode the key is the message id (Q8)" }); return; }
         const id = typeof mid === "string" ? mid : typeof ikey === "string" ? ikey : undefined;
+        // a hand-off of a VIZ sender (its fencing headers, and an id) is a unit of one message: taken whole or refused
+        // whole (a message the step does not take commits nothing, and the sender hands it again), as on the unit path;
+        // its answer has the shape of a single message's
+        if (sender.from !== undefined && id) {
+          try {
+            runtime.receiveUnit(entity, port, [{ msg, values, id }], {
+              ...key, ...sender,
+              ack: (a: UnitAnswer, replayed) => {
+                const d = a.deliveries[0];
+                if (!d) { reply(500, { outcome: "error", error: "the unit was not answered" }); return; }
+                reply(a.outcome === "taken" ? 200 : statusOf(d) === 200 ? 500 : statusOf(d), deliveryBody(d, port, msg),
+                  { ...(d.outcome === "deferred" ? { "retry-after": "1" } : {}), ...(replayed ? { "idempotent-replayed": "true" } : {}) });
+              },
+            });
+          } catch (e) { fail(e); }
+          if (!answered) reply(500, { outcome: "error", error: "the unit was not answered" });
+          return;
+        }
         try {
           runtime.receive(entity, port, msg, values, {
             ...(id !== undefined ? { id } : {}), ...key, ...sender,

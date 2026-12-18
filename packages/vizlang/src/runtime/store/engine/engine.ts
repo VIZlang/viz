@@ -457,8 +457,9 @@ export class Engine implements Store {
     this.fs.syncDir();
   }
 
-  /** the notice of the stop record of `g`, if written (a stop record whose content cannot be read counts as written,
-   *  with no notice: the name is the record, R6) */
+  /** the notice of the stop record of `g`, if written (a stop record whose content does not parse counts as written,
+   *  with no notice: the name is the record, R6). An error reading the file other than its absence is thrown: the
+   *  runtime takes it as a notice and reads the record again at its next listing (OL) */
   stopRecord(g: number): Json | undefined {
     let bytes: Uint8Array;
     try { bytes = this.fs.read(`STOP-${g}`); } catch (e) { if (codeOf(e) === "ENOENT") return undefined; throw e; }

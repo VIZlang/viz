@@ -347,6 +347,8 @@ export class DurableRuntime {
   /** OL: the stop records found that are an operator's, and the tombstone generations this run's commits lifted on them */
   private operator = new Set<number>();
   private known = new Set<number>();
+  /** OL: a stop record the last listing could not read, so the next read lists again */
+  private unread = false;
   private operatorLifts = 0;
   /** Q7: the monotonic clock's origin, and the last reading of the wall clock */
   private base = 0;
@@ -485,11 +487,21 @@ export class DurableRuntime {
     const s = this.store.stops();
     this.found = new Set(s.stopped);
     this.fenced = [...s.fenced];
-    // OL: which of them are an operator's (a stop record is written once, so each is read once)
+    // OL: which of them are an operator's (a stop record is written once, so each is read once). The R6 set above comes
+    // from the listing; only the operator's mark needs the record's content: a record that cannot be read now is a
+    // notice, left unknown and read again at the next listing (the step goes on: its lifts do not depend on the mark)
+    this.unread = false;
     for (const g of s.stopped) {
       if (this.known.has(g)) continue;
+      let n: Json | undefined;
+      try { n = this.store.stopRecord(g); } catch (e) {
+        const why = (() => { try { return String((e as Error)?.message ?? e); } catch { return "an error"; } })();
+        this.unread = true;
+        try { this.opts.onNotice?.(`the stop record of run ${g} could not be read (${why}); whether it is an operator's is read again at the next listing (OL)`); } catch { /* a notice never cuts the listing */ }
+        continue;
+      }
+      if (byOperator(n)) this.operator.add(g);
       this.known.add(g);
-      if (byOperator(this.store.stopRecord(g))) this.operator.add(g);
     }
   }
   /** OL: the operator's stop records the store holds now, listed in a breach report */
@@ -509,7 +521,7 @@ export class DurableRuntime {
    *  when the doc asks (R6), and the commit lifts on that listing only */
   private readFor(x: string): { D: Snapshot; r6: { outside: (q: Queue) => boolean; fenced: readonly number[]; stopped: ReadonlySet<number> } } {
     const m = this.mem(x);
-    if (!m.listed || m.waits) this.listStops();
+    if (!m.listed || m.waits || this.unread) this.listStops();
     m.listed = true;
     const r6 = { outside: this.opts.outside ?? (() => true), fenced: [...this.fenced], stopped: new Set(this.found) };
     const D = this.store.read(x);
@@ -587,7 +599,8 @@ export class DurableRuntime {
       const P = this.payloadOf(this.store.read(x));
       const m = this.mem(x);
       // F3: the breaches committed and not reported are reported again, with their ids
-      for (const b of P.breaches) { m.reported.add(b.id); this.opts.onBreach?.(x, b.breach, undefined, b.id); }
+      // (without onBreach they are not reported to anyone: they stay pending, for a run that has it, PO11)
+      if (this.opts.onBreach) for (const b of P.breaches) { m.reported.add(b.id); this.opts.onBreach(x, b.breach, undefined, b.id); }
       // every timer and timeout of the payload, re-armed with its generation (Q7 of durable-proof.md: `due(x)`)
       for (const [, t] of P.inst?.due ?? []) this.opts.schedule?.(t);
       // the head unit of each queue may have been handed by the earlier run
@@ -678,6 +691,15 @@ export class DurableRuntime {
           answer = responseOf(rec)!;
           shaped = shape(answer, hit.ids);
           fromIndex = true;
+          // R3: a retry of a higher generation of its store than the fence holds is taken from that run: the fence is
+          // raised, by an observation commit (no state, no index entry changes) committed and checked before the answer,
+          // so that a later request of the lower generation is refused. A choice where the design is silent: the
+          // conservative one (the fence never lags a generation this instance answered)
+          if (inp.from !== undefined && inp.generation !== undefined) {
+            const had = own(P.fence, inp.from);
+            if (had === undefined || inp.generation > had)
+              yield* this.commitSteps(x, D, r6, P, P.inst, { step: "observation", breach: [], took: { store: inp.from, generation: inp.generation } });
+          }
           if (ack) {
             this.effect(x, "retry", [hit.key], tell(shaped, true));
             m.acked.add(hit.key);
@@ -714,9 +736,11 @@ export class DurableRuntime {
       return shaped;
     }
     const done = committed as Committed | null;
-    // line 12: the timers of the committed state (none for a refused step: its state is the one before)
+    // line 12: the timers of the committed state (none for a refused step: its state is the one before). A host's
+    // schedule that throws does not cut the work after it (the other timers, the reports, the publishers): its error is
+    // thrown at the end, as an acknowledgement's is
     if (done && thrown === undefined && !refused(answer)) {
-      for (const s of cap.sched) (s.un ? this.opts.unschedule : this.opts.schedule)?.(s.t);
+      for (const s of cap.sched) { try { (s.un ? this.opts.unschedule : this.opts.schedule)?.(s.t); } catch (e) { ackError ??= { e }; } }
       yield "chi6";
     }
     // line 13: the reports (PO11, F3)
@@ -838,7 +862,7 @@ export class DurableRuntime {
     // choice where the design is silent: a held unit settled so keeps its hold (R4), and so is kept (D2): a lazy
     // receipt is not an answer of the receiver's store, and R4's lifts (its own answered hand-off's settlement, an
     // echo, which lifts commit records) do not reach an entry already settled. Conservative (a record kept, never one
-    // deleted too early); it costs storage until an owner's decision (durable-proof.md, the M4 row)
+    // deleted too early); approved by the owner for now, its lift comes in M4b-2 with O2 (b)
     const settledBy = this.settledBy(D, inst, o.sent ?? []).filter((k) => !(o.settles ?? []).includes(k));
     const readIndex = new Set(Object.values(P.index).flatMap((es) => es.map((e) => e.key)));
     const T = prepare({
