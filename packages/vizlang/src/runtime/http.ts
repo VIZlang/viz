@@ -589,6 +589,10 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         // a deferral, a redirect, which is not followed, take nothing; the unit is handed again, then lost)
         const how = r.status === 412 ? "fenced" : r.status >= 200 && r.status < 300 ? "taken" : null;
         if (how) { done(how, r.from); return; }
+        // D-FT-1: only an answer that proves the unit not taken is a refusal: a 3xx or 4xx, or any answer of a durable
+        // receiver (its fencing headers: it never refuses past its take point, it closes the connection instead); a
+        // 5xx of a receiver outside VIZ may come after it took the unit, so it counts as no answer (outcome unknown)
+        if (r.status >= 500 && !r.from) { answered = false; continue; }
         if (r.from) seen.push(r.from);
       }
       // `lost` carries the last answering run (R3: its store's generation is taken) and every earlier one: an answer of
@@ -710,10 +714,16 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     const vizHeaders = () => ({ "viz-store": runtime.storeId, "viz-generation": String(runtime.g) });
     // every answer tests the run's stop flag in the same synchronous turn as it is written (R6, Fact S): an
     // acknowledgement inside the runtime's effect, which tested it already, and every other answer here
-    const reply = (status: number, body: unknown, headers: Record<string, string> = {}) => {
+    // D-FT-1, the take point: the runtime's count of inputs taken (`takesBegun`), read just before the entry. Past it
+    // (the entry began the commit of its input, or found it in the response index) the input may be taken: only the
+    // entry's own answer (`fromAck`) may then refuse it; any other failure closes the connection, so that the sender
+    // sees no answer (its outcome unknown) rather than a refusal it would take for proof the input was not taken
+    let begun: number | undefined;
+    const reply = (status: number, body: unknown, headers: Record<string, string> = {}, fromAck = false) => {
       if (answered) return;
       answered = true;
       if (dropped()) { req.socket.destroy(); return; }
+      if (!fromAck && (status < 200 || status >= 300) && begun !== undefined && runtime.takesBegun !== begun) { req.socket.destroy(); return; }
       res.writeHead(status, { "content-type": "application/json", ...vizHeaders(), ...headers });
       res.end(JSON.stringify(body));
     };
@@ -723,6 +733,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     if (req.method !== "POST") { reply(405, { error: "only POST" }, { allow: "POST" }); return; }
     readBody(req, () => reply(413, { error: `the body is larger than ${MAX_BODY} bytes` }, { connection: "close" }), (raw) => {
       if (dropped()) { req.socket.destroy(); return; }
+      begun = runtime.takesBegun; // (from here to the entry, nothing runs another entry: one synchronous turn)
       const m = (single ?? unit)!;
       let entity: string, port: string, msg = "";
       try { [entity, port] = [m[1], m[2]].map(decodeURIComponent); if (single) msg = decodeURIComponent(m[3]); } catch { reply(400, { error: "bad path" }); return; }
@@ -761,7 +772,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
                 const d = a.deliveries[0];
                 if (!d) { reply(500, { outcome: "error", error: "the unit was not answered" }); return; }
                 reply(a.outcome === "taken" ? 200 : statusOf(d) === 200 ? 500 : statusOf(d), deliveryBody(d, port, msg),
-                  { ...(d.outcome === "deferred" ? { "retry-after": "1" } : {}), ...(replayed ? { "idempotent-replayed": "true" } : {}) });
+                  { ...(d.outcome === "deferred" ? { "retry-after": "1" } : {}), ...(replayed ? { "idempotent-replayed": "true" } : {}) }, true);
               },
             });
           } catch (e) { fail(e); }
@@ -775,7 +786,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
             // of a reply is discarded by the step (rule 3), as in 0.1
             retry: id !== undefined && p.provided,
             ack: (d, replayed) => {
-              reply(statusOf(d), deliveryBody(d, port, msg), { ...(d.outcome === "deferred" ? { "retry-after": "1" } : {}), ...(replayed ? { "idempotent-replayed": "true" } : {}) });
+              reply(statusOf(d), deliveryBody(d, port, msg), { ...(d.outcome === "deferred" ? { "retry-after": "1" } : {}), ...(replayed ? { "idempotent-replayed": "true" } : {}) }, true);
             },
           });
         } catch (e) { fail(e); }
@@ -800,7 +811,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
           ack: (a: UnitAnswer, replayed) => {
             const bad = a.deliveries.find((d) => statusOf(d) !== 200);
             const status = a.outcome === "taken" ? 200 : bad ? statusOf(bad) : 500;
-            reply(status, { outcome: a.outcome, deliveries: a.deliveries.map((d, k) => deliveryBody(d, port, msgs[k]?.msg ?? "")) }, replayed ? { "idempotent-replayed": "true" } : {});
+            reply(status, { outcome: a.outcome, deliveries: a.deliveries.map((d, k) => deliveryBody(d, port, msgs[k]?.msg ?? "")) }, replayed ? { "idempotent-replayed": "true" } : {}, true);
           },
         });
       } catch (e) { fail(e); }

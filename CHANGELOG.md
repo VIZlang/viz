@@ -46,14 +46,14 @@ breaking changes.
     thrown at the end; when the commit recorded breaches and there is no `onBreach`, as a `StepError` with them and the
     id of their commit (`id`, new on `StepError`; a refused step's own `StepError` and the HTTP adapter's report of a
     timer's breach carry it too, the latter from `commitOf(delivery)` when the step returned normally, an in-process
-    lookup the wire never carries), else unchanged; only the run's own stop or store breach cuts the work (a peer's, thrown through a transport, is a
+    lookup the wire never carries), else unchanged; a step's own `StepError` keeps its report's host error as `hookError`; only the run's own stop or store breach cuts the work (a peer's, thrown through a transport, is a
     host error); a transport that throws before it answers leaves the unit `unknown`. Rule S (the HTTP adapter's
     shutdown, one function for a failed restart, a failed listen and `close`): nothing more is armed, sent or
     settled, and every pause, try in flight (its request and deadline), timer and wake is cancelled. Only a report through `onBreach` marks a breach reported, so a run without the hook leaves
     the breaches pending in the payload rather than dropping them at the next commit; and a first tick outside the
     date ranges, on an entity with no stored instance, commits its observation.
   - *Gates*: `r3`, `ol`, `f3` and `http`, each on the reference store and on the storage engine; `g1-engine`, G1 on
-    the storage engine (five pairs; a crash at every point reached, and a second); 87 more mutations of G6, each
+    the storage engine (five pairs; a crash at every point reached, and a second); 92 more mutations of G6, each
     failing a gate. The full `test:durable-runtime` now takes about an hour and three quarters (`g1-engine`: about
     70 s, 9,480 runs); `npm test` runs it reduced, about two minutes with its mutations.
   - *Choices where the design is silent*, each stated at the code that makes it: the echo travels with a header
@@ -76,7 +76,11 @@ breaking changes.
     after the adapter closed settles nothing (a crashed run); a transport that throws before it answers leaves the
     unit `unknown` (rule H);
     an answer of a stale generation makes the unit `unknown`, even when it says `lost` or `fenced` (a stale 412 stops
-    nothing); a request body over 1 MiB (`MAX_BODY`) is answered 413 and not buffered, by both adapters; a repeated request is
+    nothing); a request body over 1 MiB (`MAX_BODY`) is answered 413 and not buffered, by both adapters; past an
+    input's take point (`takesBegun`: its commit begun, or the input found in the response index) a durable receiver
+    answers only with the step's own answer, and closes the connection on any other failure, and the sender counts
+    only an answer that proves the unit not taken as a refusal (a 3xx or 4xx, or any answer of a durable receiver; a
+    5xx without fencing headers is no answer), D-FT-1; a repeated request is
     answered from the index only on a `provides` port; a stopped run closes the connections it would answer; a
     held unit that a lazy receipt settles keeps its hold, and so its entry is kept (as in M4a; no lift of R4 reaches
     a settled entry; approved by the owner for now, its lift coming in M4b-2 with O2 (b)); the operator's record lifts no hold yet (O2
@@ -88,7 +92,10 @@ breaking changes.
     unit, so each retry of the unit observes and reports it again under a new id (once per attempt, not exactly
     once within a run); and what the runtime finds about a request before any step (a retry beyond the response
     horizon, a unit partly taken before) is reported with no id and not committed, so at most once across a crash
-    (po11-proof.md section 9). These are gaps in PO11 as restated, not accepted limitations. No verdict changes.
+    (po11-proof.md section 9). These are gaps in PO11 as restated, not accepted limitations; M4b-2 closes them by
+    the approved solutions, (i) a breach identified by its occurrence in the monitor's ledger, the same id at every
+    retry, and (ii) the finding committed with a deterministic finding id; until then a host must not deduplicate on
+    the id alone (docs/spec.md, Breaches). No verdict changes.
 - **The storage engine of the durable runtime (item 1 of 0.2, milestone M5), and its gates `test:durable-engine`.**
   `packages/vizlang/src/runtime/store/engine/` implements the store interface on files (docs/design/durable-proof.md
   section 6, with the fencing layout of docs/design/durable-op6.md section 4): frames with a header hash and a frame

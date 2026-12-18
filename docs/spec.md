@@ -1176,6 +1176,16 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   one standard error gets, has the violation's kind, property and code only, as a peer's 500; the violation's own
   message is in its `violation`. An `onError` that throws, or returns a promise that rejects, is not called again
   for that report: the adapter writes both to standard error, and the process goes on.
+  In the durable mode (`DurableRuntime`, `serveDurable`) each report carries the id of the commit that recorded the
+  breach, and a breach committed and not reported before a crash is reported again after it with the same id (at
+  least once across a crash, docs/design/po11-proof.md section 9). Two open items of that mode are closed in
+  milestone M4b-2 by the solutions the owner approved; until then: (i) an occurrence a unit refused whole found is
+  reported again by each retry of the unit, under a new commit id each time, so two reports with different ids may
+  be one occurrence, and a host must not deduplicate on the id alone; M4b-2 identifies such a breach by its
+  occurrence in the monitor's ledger (as the proof of PO11 does for 0.1), so every retry reports it with the same
+  id; (ii) what the runtime finds about a request before any step (a retry beyond the response horizon, a unit
+  partly taken before) is reported with no id and not committed; M4b-2 commits it with a deterministic finding id
+  (from the instance, the port, the conversation, the sorted message ids and the kind of finding).
 - **Timelines** (0.1, F6b). The runtime reads each timeline's counter from `counters` (by the type's name, a
   function returning a whole number below 2^53) once at the start of each step: that reading is now(H) for the
   whole step, and an instance starts at its first reading. A move back by more than R, more than N times, or at all
@@ -1262,7 +1272,12 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   "refused"`, with the status of the first message not taken). A unit is taken only on a 2xx answer (a redirect is
   not followed, and takes nothing); it is tried up to 3 times, each try bounded by the timeout from its start, the
   connection included; a unit whose tries all had an answer that does not take it is lost, and one whose outcome is
-  not known (no answer) stays in flight and is handed again.
+  not known (no answer) stays in flight and is handed again. An answer counts as one that does not take the unit only
+  when it proves it: a 3xx or 4xx, or any answer of a durable receiver (with its fencing headers); a 5xx of a
+  receiver outside VIZ may come after it took the unit, and counts as no answer. A durable receiver never refuses an
+  input past its take point (the commit of the input begun, or the input found in its response index): there only
+  the step's own answer is written, and any other failure (a check after the commit, say) closes the connection, so
+  that its sender sees no answer.
 - A timer's step has no caller: without `onBreach` or `onViolation`, its breaches and its refusal go to `onError`
   (or standard error), as with `serveHttp`.
 

@@ -363,6 +363,8 @@ export class DurableRuntime {
   /** the instances whose exclusive window is held, and the settlements that wait for it */
   private readonly held = new Set<string>();
   private readonly waiting = new Map<string, (() => Gen<void>)[]>();
+  /** the inputs past their take point (`takesBegun`) */
+  private takes = 0;
   /** the answers of this run's steps, each with the id of the commit that recorded its step (`commitOf`) */
   private readonly commitIds = new WeakMap<object, CommitId>();
   /** the store breaches this run found (rule H: a peer's, thrown through a transport, is a host error) */
@@ -454,6 +456,11 @@ export class DurableRuntime {
    *  observed, an answer from the response index). In-process only: no answer written to the wire carries it. The HTTP
    *  adapter reports a timer step's breach to `onError` with it */
   commitOf(answer: Delivery | UnitAnswer): string | undefined { return this.commitIds.get(answer); }
+  /** D-FT-1: the number of inputs this run has taken past their take point: a step that began the commit of its input
+   *  (which may be written even if the commit or the check after it throws), or a retry found in the response index
+   *  (committed before). A transport's receiver that reads it before an entry and after it knows whether the entry
+   *  may have taken its input: if so, only the entry's own answer may refuse it, and any other failure is uncertain */
+  get takesBegun(): number { return this.takes; }
   /** the runtime's clock: the host's, or the monotonic clock of Q7 (the HTTP adapter arms its timers by it) */
   now(): number { return this.opts.clock ? this.opts.clock() : this.monotonic(); }
   /** whether `entity` is quarantined after a store breach */
@@ -772,6 +779,7 @@ export class DurableRuntime {
         // the last commit that took them: a copy of a message (the same id) committed after it answers for it
         const hit = [...mine].reverse().find((e) => inp.ids.every((id) => e.ids.includes(id)));
         if (hit) {
+          this.takes++; // the take point: the input was committed before (`takesBegun`)
           const rec = D.records.get(hit.key);
           if (rec?.kind !== "commit") throw new Error(`internal error: the response index names ${hit.key}, which the read lacks`);
           answer = responseOf(rec)!;
@@ -842,6 +850,9 @@ export class DurableRuntime {
       // PO11: a StepError whose breaches the refused step's observation commit recorded carries that commit's id (the
       // one a later run reports them with); one whose breaches were not committed has none
       if (thrown instanceof StepError && done && thrown.breach.length && thrown.breach.every((s) => done.breach.includes(s))) thrown.id ??= done.c;
+      // rule H: a host error of its report (an onBreach that threw) goes with it, as the 0.1 runtime keeps it
+      // (`hookFailed`, `hookError`); the step's own error stays the one thrown
+      if (thrown instanceof StepError && errs.first && !thrown.hookFailed) { thrown.hookFailed = true; thrown.hookError = errs.first.e; }
       throw thrown;
     }
     // line 14: the publishers of every queue
@@ -886,6 +897,8 @@ export class DurableRuntime {
       if (thrown === undefined) shaped = shape(answer, null);
     } else {
       answer = unit ? { outcome: "taken", deliveries: ds } : last;
+      // the take point (`takesBegun`): from here the input may be committed, even if what follows throws
+      if (inp) this.takes++;
       // the input taken (a unit here always is; a delivery taken, discarded or replayed as a copy), not a committed
       // rejection: only an input taken has the sender's fencing effects (R3's fence, R4's echo), as on the indexed path
       const took = unit || takes(last);

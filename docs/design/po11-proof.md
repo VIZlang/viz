@@ -208,7 +208,9 @@ The first host error is kept and thrown once the work is done. When the commit r
 and there is no `onBreach`, it is thrown as a `StepError` with those breaches and the id of the commit that recorded
 them (`id`, the one a later run reports them with), its cause the host's error, so the breaches are not lost to the
 caller and the host can match the two reports; after a commit with no breach, or with `onBreach` set, the host's
-error is thrown unchanged. Only the run's own lifecycle errors cut the work: its stop (its flag set), and a store breach it found; a
+error is thrown unchanged. A step that threw its own `StepError` keeps it as the error thrown, and the first host
+error of its report (an `onBreach` that threw) goes with it as its `hookError` (`hookFailed`), as in 0.1, so the
+HTTP adapter reports both for a timer. Only the run's own lifecycle errors cut the work: its stop (its flag set), and a store breach it found; a
 peer's stop or store breach thrown through a transport is a host error. A transport that throws before it
 answered leaves the unit `unknown` (in flight, handed again at the next wake). (A step the 0.1 runtime
 refused by throwing hands nothing, its state being the one before: its error is its answer, and the publishers run
@@ -243,7 +245,7 @@ first tick outside the date ranges; its mutations (`f3-restart-silent`, `f3-new-
 `f3-first-tick-uncommitted`, `restart-report-cuts`, `restart-schedule-cuts`, `restart-error-swallowed`,
 `deferred-error-loses-breach`, `publisher-error-loses-breach`, `restart-transport-cuts`) each fail it; rule H's
 other mutations (`pump-queue-cuts`, `steperror-no-id`, `peer-stop-lifecycle`, `peer-breach-lifecycle`,
-`unknown-error-replaces-transport`, `drain-settlement-cuts`, `transport-throw-wedges`) fail `scenario` or `http`, and
+`unknown-error-replaces-transport`, `drain-settlement-cuts`, `transport-throw-wedges`, `steperror-hook-dropped`) fail `scenario` or `http`, and
 rule S's (`http-close-leaves-tries`, `http-answer-after-close`, `http-no-peer-after-close`, `http-listen-leaves-timers`,
 `http-listen-throw-leaves-timers`, `http-pause-not-cut`) fail `http`.
 
@@ -255,10 +257,15 @@ is; neither is a limitation of the design.
   before the unit, observes the same occurrence again, and commits and reports it under a second id. So within a run
   such an occurrence is reported once per attempt of the unit, each report with its own id, not exactly once. Keeping
   a refused unit's ledgers as they are would commit part of what the unit did, which the unit receipt forbids; the
-  fix gives the occurrence an identity of its own instead (durable-proof.md, the M4 row: open, M4b-2).
+  fix gives the occurrence an identity of its own instead. The approved solution (i), in M4b-2: a breach is
+  identified by its occurrence in the monitor's ledger (as section 3 does for 0.1), not by the commit key, so every
+  retry reports it with the same id (durable-proof.md, the M4 row: open, M4b-2). Until then a host must not
+  deduplicate on the id alone (docs/spec.md, Breaches).
 - *What the runtime itself finds about a request, before any step*: a retry whose commit left the response horizon
   (Q10), or a unit some of whose messages were taken before. These are not occurrences of a step's monitors: the
   runtime reports them through `onBreach` with no id and commits nothing. The retry names a message already taken, and
   is not run again: repeating the request reports the finding again, once per request; the step that first took the
   message, and its own occurrences, are not observed again. A crash before the report loses that report: at most
-  once per request across a crash, not at least once (open, M4b-2).
+  once per request across a crash, not at least once. The approved solution (ii), in M4b-2: the finding is committed
+  in an observation commit with a deterministic finding id (from the instance, the port, the conversation, the
+  sorted message ids and the kind of finding, no generation), reported with it (open, M4b-2).

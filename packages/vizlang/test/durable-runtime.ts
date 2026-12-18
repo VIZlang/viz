@@ -354,6 +354,16 @@ const MUTATIONS: Mutation[] = [
     edits: [["          if (id !== undefined) se.id = id;\n          report(se, t);","          report(se, t);"]] },
   { name: "commit-of-unrecorded", what: "PO11: the runtime keeps no commit id for the answers it returns (`commitOf` answers none)", file: DUR,
     edits: [["    if (done && typeof shaped === \"object\" && shaped !== null) this.commitIds.set(shaped, done.c);\n",""]] },
+  { name: "steperror-hook-dropped", what: "rule H: a step that threw after a breach drops its onBreach error (no hookError)", file: DUR,
+    edits: [["      if (thrown instanceof StepError && errs.first && !thrown.hookFailed) { thrown.hookFailed = true; thrown.hookError = errs.first.e; }\n",""]] },
+  { name: "http-uncertain-refused", what: "D-FT-1: a failure past the take point answered as a refusal (500), not by closing the connection", file: HTTP,
+    edits: [["      if (!fromAck && (status < 200 || status >= 300) && begun !== undefined && runtime.takesBegun !== begun) { req.socket.destroy(); return; }\n",""]] },
+  { name: "take-point-not-counted", what: "D-FT-1: a step that began the commit of its input not counted past its take point", file: DUR,
+    edits: [["      if (inp) this.takes++;\n",""]] },
+  { name: "index-take-not-counted", what: "D-FT-1: a retry found in the response index not counted past its take point", file: DUR,
+    edits: [["          this.takes++; // the take point: the input was committed before (`takesBegun`)\n",""]] },
+  { name: "http-5xx-refusal", what: "D-FT-1: a 5xx of a receiver outside VIZ taken for proof the unit was not taken (settled lost)", file: HTTP,
+    edits: [["        if (r.status >= 500 && !r.from) { answered = false; continue; }\n",""]] },
   { name: "http-steperror-one-report", what: "a timer's step that threw after a breach: reported as one error (its breach lost without onBreach)", file: HTTP,
     edits: [["          if (!opts.onBreach && e.breach.length) {\n            // with the id of the commit that recorded the breach, when it was committed (PO11: the host matches it with\n            // the report of a later run)\n            const se = new StepError(e.breach);\n            if (e.id !== undefined) se.id = e.id;\n            report(se, t);\n          }\n          report(e.cause, t);","          report(e, t);"]] },
   { name: "engine-id-per-run", what: "the engine's store id drawn again by each run (R3's fence is keyed by a store id that changes)", file: "runtime/store/engine/engine.ts",
@@ -2153,6 +2163,17 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
       const pend7 = T7.runtime.payload("e")?.breaches ?? [];
       const se7 = werrs.find((e) => e instanceof mod.R.StepError && e.cause === undefined) as RtT.StepError | undefined;
       f.ok(!!se7 && typeof se7.id === "string" && pend7.some((p) => p.id === se7.id), `[${b}] a timer's refused step: its committed breach is reported with its commit's id (${se7?.id}; pending ${JSON.stringify(pend7.map((p) => p.id))})`);
+      // rule H: a step that throws after a breach whose onBreach throws too: both errors reach onError (the step's
+      // cause, and the onBreach error as the StepError's hookError)
+      let tx = 1000;
+      const xerrs: unknown[] = [];
+      const T8 = await serve(violGen, { store: backendOf(mod, b).forRun(), generation: 1, peers: {}, clock: () => tx, onError: (e) => { xerrs.push(e); },
+        onViolation: () => { throw new Error("the host's violation sink is down"); }, onBreach: () => { throw new Error("the host's breach sink is down"); } });
+      await post(T8.url, "/v0/e/cli/Go", {}, { "message-id": "x1" });
+      tx = 1300;
+      await until(() => xerrs.length > 1, 2000);
+      f.ok(xerrs.some((e) => e instanceof Error && /violation sink is down/.test(e.message)) && xerrs.some((e) => e instanceof Error && /breach sink is down/.test(e.message)),
+        `[${b}] a step that throws after a breach whose onBreach throws: both errors are reported (${xerrs.map(String).join("; ")})`);
       f.ok(stderr.some((l) => l.includes("onError rejected")), `[${b}] the rejection is written to stderr (${JSON.stringify(stderr)})`);
     } finally { console.error = realError; process.off("unhandledRejection", onUnhandled); }
     // rule S: a close from a host callback before the publishers (an onBreach): a hand-off on a port with no peer URL
@@ -2205,6 +2226,39 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
         await S1.idle();
         f.ok(fenced2 === 2 && p2.reqs.length - n2 === 2 && openOf(beS2.now(), "x") > 0 && unk > 0,
           `[${b}] a refusal of a stale receiver run at one try, then of its current run, leaves the unit unknown, not lost (R3) (fence ${fenced2}, ${p2.reqs.length - n2} tries, ${openOf(beS2.now(), "x")} unsettled, ${unk} unknown)`);
+        // D-FT-1 at the sender: a 5xx of a receiver outside VIZ (no fencing headers) may come after it took the unit:
+        // no answer, the outcome unknown, not lost
+        const beS5 = backendOf(mod, b);
+        let unk5 = 0;
+        p2.mode = { status: 500 };
+        const S5 = await serve(impl, { store: beS5.forRun(), generation: 1, peers: { cli: cli.url, log: p2.url }, clock: () => 1000, attempts: 2, retryDelay: 10, onUnknown: () => { unk5++; } });
+        await post(S5.url, "/v0/x/cli/Go", { n: 1 }, { "message-id": "f5" });
+        await S5.idle();
+        f.ok(openOf(beS5.now(), "x") > 0 && unk5 > 0, `[${b}] a 5xx of a receiver outside VIZ is no proof the unit was not taken: its outcome is unknown (${openOf(beS5.now(), "x")} unsettled, ${unk5} unknown)`);
+        // D-FT-1 at the receiver: a failure past the take point (here after the commit, before the answer) is not
+        // answered as a refusal: the connection is closed, the input committed
+        const beR7 = backendOf(mod, b);
+        let failAt: string | undefined;
+        const R7 = await serve(unitsGen, { store: beR7.forRun(), generation: 1, peers: {}, clock: () => 1000, hook: (pt) => { if (pt === failAt) { failAt = undefined; throw new Error("the host's check failed"); } } });
+        for (const [what, hdrs] of [["a client's request", { "message-id": "tp1" }], ["a VIZ hand-off of one message", { "message-id": "tp2", "viz-store": "SQ", "viz-generation": "1" }]] as const) {
+          const ent = what.startsWith("a client") ? "tp1" : "tp2";
+          failAt = "chi4";
+          let status: number | string;
+          try { status = (await post(R7.url, `/v0/${ent}/cli/Open`, { v: 1 }, hdrs)).status; } catch (e) { status = `closed (${(e as Error).message})`; }
+          f.ok(typeof status === "string" && beR7.now().read(ent).state !== null && beR7.now().read(ent).state !== undefined,
+            `[${b}] ${what} whose entry fails past its take point gets no refusal: the connection is closed (${status}), the input committed`);
+        }
+        // a retry found in the response index is past its take point too (its input was committed before): a failure
+        // then (here in the commit that raises the fence) closes the connection
+        const first4 = await post(R7.url, "/v0/tp4/cli/Open", { v: 1 }, { "message-id": "tp4", "viz-store": "SQ", "viz-generation": "1" });
+        await first4.text();
+        failAt = "chi1";
+        let retried: number | string;
+        try { const rr = await post(R7.url, "/v0/tp4/cli/Open", { v: 1 }, { "message-id": "tp4", "viz-store": "SQ", "viz-generation": "2" }); retried = `${rr.status} ${await rr.text()}`; } catch (e) { retried = `closed (${(e as Error).message})`; }
+        f.ok(typeof retried === "string" && retried.startsWith("closed"), `[${b}] a retry found in the response index whose entry then fails gets no refusal: the connection is closed (${retried})`);
+        // a refusal before the take point is answered as before
+        const pre = await post(R7.url, "/v0/tp3/cli/Close", { v: 1 }, { "message-id": "tp3", "viz-store": "SQ", "viz-generation": "1" });
+        f.ok(pre.status === 409, `[${b}] a refusal before the take point is answered (${pre.status})`);
         // a peer URL whose request cannot be built (not http or https): nothing is written, the unit is lost at once,
         // and the publisher goes on with the next unit
         const beS3 = backendOf(mod, b);
