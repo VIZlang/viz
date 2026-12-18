@@ -78,7 +78,8 @@ breaking changes.
   it serves only; and F1's fix (durable-proof.md 10.2), for the 0.1 runtime and the durable one alike: a `dedup`
   replay now sends its copies with the message ids the recorded replies were sent with, not with new ones, so that a
   receiver can tell them for copies, as the model does. A copy then shares its id with the reply it repeats, so it
-  is settled by an identity of its own, `Outbound.ref` (its reply's id with a suffix `~r<n>`; an original has none
+  is settled by an identity of its own, `Outbound.ref` (its reply's id with a suffix `~r<run>.<n>`, the run and counter of the runtime that made it, so
+  that copies made by two runtimes over one instance, across a restore, differ; an original has none
   and is settled by its id): a late settlement of the original changes nothing of the copy. A transport settles a
   message by `ref ?? id` (the HTTP adapter does; its `settled(id)` waits for every send of the id, and `idle` for all
   of them), and the snapshot's `in_flight` lists the ids on the wire. A record's reply ids are kept by the record's
@@ -89,17 +90,22 @@ breaking changes.
   date clock come from model time, as in 0.1 (D-FT-3's wall clock for dates only is not applied); a held unit that a
   lazy receipt settles keeps its hold until R3 (M4b); G1 counts as not comparable step by step, rather than failing, a
   run where a unit is settled part taken and part lost, settled out of order, lost while held, or lost before the
-  first commit after a takeover (the runtime hands it again, beyond the trace), and still makes its own checks on it
-  (order, G2's converse, F1); `tick` commits only when a ledger changed, a restart's snapshot ticking the payload
+  first commit after a takeover (the runtime hands it again, beyond the trace), or where a copy whose own step a crash
+  cut is answered from the response index (the model's run without the copy); the rest of such a run is not compared
+  with `viz run`, nor are its inputs retried at the end, but its own checks are made on what it ran (order, G2's
+  converse, F1); `tick` commits only when a ledger changed, a restart's snapshot ticking the payload
   again; within a unit, a member that is a replay or a discard counts as taken, as the model's step takes it; a
   `receive` retry of one message of a committed unit gets that message's delivery, and a unit of one message answers
   `taken` when committed, whatever its delivery's outcome (a rejection included), `refused` when not; an
   acknowledgement that throws after a commit does not cut the work after it (the check, the timers, the reports, the
   publishers), and its error is thrown at the end; a wake before the restart is refused; a hand-off answered `lost`
   after an attempt answered `unknown`, or before the first commit after a takeover, is reported `unknown` and handed
-  again at the next wake, not at once (a transport that answers `lost` at once would loop), and this run's `unknown`
-  answers are kept in memory only: after a crash the next run never settles the unit `lost` either (the takeover,
-  then R4's hold). The store
+  again at the next wake, not at once (a transport that answers `lost` at once would loop), and reported after the
+  instance's window is released (the host may wake the publisher from the report); this run's `unknown` answers are
+  kept in memory only, for the entries still unsettled after a checked commit: after a crash the next run never
+  settles the unit `lost` either (the takeover, then R4's hold); and the settlements that waited for an instance's
+  window run one at a time, so that one whose report throws leaves the later ones queued for the next wake. A retry of
+  a unit whose ids left the response horizon is reported (Q10) and not run, as a retry of one message is. The store
   gains R6 at its interface: the stop records (`stop`, `stops`), the tombstones in the manifest (computed by `prepare`
   from the stop records listed before the read) and named by CHECK. `packages/vizlang/test/durable-runtime.ts`
   (`npm run test:durable-runtime --workspace vizlang`, about an hour and forty minutes; `npm test` runs it reduced,

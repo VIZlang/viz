@@ -361,8 +361,10 @@ export class StepError extends Error {
 /** F1: the identity of a `dedup` record, as the semantics finds it: its port, its conversation's key and its id */
 const ddKey = (p: number, k: Value | null, id: number) => `${p}|${JSON.stringify(k)}|${id}`;
 /** F1: the id a message in flight carries: a replay's copy is in flight by its `ref`, its reply's id with a suffix
- *  `~r<n>` (an id the runtime makes ends in `:<n>`, never so) */
-const wireId = (inFlight: string) => inFlight.replace(/~r\d+$/, "");
+ *  `~r<run>.<n>`, the run (12 characters of a UUID) and the counter of the runtime that made it, so that refs of copies
+ *  made by different runtimes over the same instance (a restart, the durable runtime's restore) differ. An id the
+ *  runtime makes ends in `:<n>`, never so */
+const wireId = (inFlight: string) => inFlight.replace(/~r[0-9a-f-]{12}\.\d+$/, "");
 
 /** Two keys of conversations, compared as the step function keeps them (JSON values). */
 const strictSame = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -1094,7 +1096,7 @@ export class Runtime {
       const o: Outbound = { entity, port: this.sem.ports[j].name, msg: om.m, values, id: given ?? `${entity}:${this.run}:${++this.seq}`, ...(okey !== undefined ? { key: okey } : {}) };
       // F1: a replay's copy has the id of the reply it repeats, and an identity of its own to be settled by: a late
       // settlement of the original changes nothing of the copy
-      if (given !== undefined) o.ref = `${given}~r${++this.seq}`;
+      if (given !== undefined) o.ref = `${given}~r${this.run}.${++this.seq}`;
       emitted.push({ j, k, id: o.id });
       inst.inflight.set(qk, [...ids.slice(0, at), o.ref ?? o.id]);
       // L0-F1: an original goes into the log of the peer's side (a replay's copies are not the model's)

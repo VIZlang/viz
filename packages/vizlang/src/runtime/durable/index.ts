@@ -552,10 +552,11 @@ export class DurableRuntime {
           this.opts.onBreach?.(x, b);
           throw new Error(b[0]);
         }
-        // Q10: an id the instance has seen whose commit left the horizon: not run, reported
+        // Q10: an id the instance has seen whose commit left the horizon (a single message, or any of a unit's): not
+        // run, reported
         const pi = this.inner.sem.ports.findIndex((q) => q.name === inp.port);
         const seen = new Map(P.inst?.seen[pi] ?? []);
-        if (!hit && !unit && inp.ids.some((id) => seen.has(id)) && entriesOf(P.index, inp.port).length >= this.R) {
+        if (!hit && inp.ids.some((id) => seen.has(id)) && entriesOf(P.index, inp.port).length >= this.R) {
           const b = [`a retry of '${inp.ids.join(", ")}' on '${inp.port}', whose commit left the response horizon (${this.R}): not run (Q10)`];
           this.opts.onBreach?.(x, b);
           throw new Error(b[0]);
@@ -697,7 +698,13 @@ export class DurableRuntime {
       m.acked = new Set();
     }
     yield "chi3";
-    this.checkX(x, this.store.read(x));
+    const after = this.store.read(x);
+    this.checkX(x, after);
+    // D-FT-1's memory keeps only the entries still unsettled: a settled one is never settled again
+    if (m.unknown.size) {
+      const open = new Set((after.state?.man.live ?? []).filter((e) => e.kind === "outbox" && e.status === "unsettled").map((e) => e.key));
+      for (const k of [...m.unknown]) if (!open.has(k)) m.unknown.delete(k);
+    }
     if (res === "conflict") {
       // with one executor, a conflict is itself a breach (K0 of the check after it, or this report)
       m.quarantined = true;
@@ -819,11 +826,14 @@ export class DurableRuntime {
   }
   /** the settlements that waited for the window of `x` */
   private *drainWaiting(x: string): Gen<void> {
-    if (this.stopped || this.mem(x).quarantined) return;
-    const w = this.waiting.get(x);
-    if (w?.length && !this.held.has(x)) {
-      this.waiting.delete(x);
-      for (const f of w) yield* f();
+    // one at a time: a settlement that throws leaves the ones after it queued for a later drain (it is not run again:
+    // it has freed its publisher already)
+    for (;;) {
+      if (this.stopped || this.mem(x).quarantined || this.held.has(x)) return;
+      const w = this.waiting.get(x);
+      if (!w?.length) { this.waiting.delete(x); return; }
+      const f = w.shift()!;
+      yield* f();
     }
   }
 
@@ -907,6 +917,7 @@ export class DurableRuntime {
     const release = this.enter(x);
     const cap = this.capture(x);
     let c: CommitId | null = null;
+    let unknown = false;
     try {
       const { D, r6 } = this.readFor(x);
       this.checkX(x, D);
@@ -921,10 +932,8 @@ export class DurableRuntime {
       const lower = head?.kind === "commit" && head.gen < this.g;
       if (how === "lost" && open.length && (lower || open.some((k) => live.get(k)?.held !== undefined || m.unknown.has(k)))) {
         p.busy = false;
-        if (p.h) this.opts.onUnknown?.(x, p.h);
-        return;
-      }
-      if (open.length) {
+        unknown = true; // reported once the window is released: the host may wake the publisher from it
+      } else if (open.length) {
         const P = this.payloadOf(D);
         this.inner.importInstance(x, P.inst);
         for (const k of open) {
@@ -936,6 +945,10 @@ export class DurableRuntime {
     } finally {
       this.cap.delete(x);
       release();
+    }
+    if (unknown) {
+      if (p.h) this.opts.onUnknown?.(x, p.h);
+      return;
     }
     // as STEP lines 12 and 13: the timers of the committed state, and the reports
     if (c) {

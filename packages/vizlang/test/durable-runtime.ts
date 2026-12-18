@@ -135,7 +135,17 @@ const MUTATIONS: Mutation[] = [
   { name: "lost-after-takeover", what: "after a takeover, a hand-off answered lost settles a unit the earlier run may have handed", file: DUR,
     edits: [["(lower || open.some(", "(open.some("]] },
   { name: "replay-shared-ref", what: "F1: a replay's copy settled by the id it shares with its original", file: "runtime/index.ts",
-    edits: [["      if (given !== undefined) o.ref = `${given}~r${++this.seq}`;\n", ""]] },
+    edits: [["      if (given !== undefined) o.ref = `${given}~r${this.run}.${++this.seq}`;\n", ""]] },
+  { name: "replay-ref-no-run", what: "F1: a copy's ref without its runtime's run: copies made by two runtimes over one instance share it", file: "runtime/index.ts",
+    edits: [["o.ref = `${given}~r${this.run}.${++this.seq}`;", "o.ref = `${given}~r000000000000.${++this.seq}`;"]] },
+  { name: "unit-no-horizon", what: "Q10 not applied to a unit: a unit whose ids left the response horizon is run again", file: DUR,
+    edits: [["if (!hit && inp.ids.some((id) => seen.has(id))", "if (!hit && !unit && inp.ids.some((id) => seen.has(id))"]] },
+  { name: "drain-all-at-once", what: "the waiting settlements taken off all at once: one that throws loses the ones after it", file: DUR,
+    edits: [["      const f = w.shift()!;\n      yield* f();", "      this.waiting.delete(x);\n      for (const f of w) yield* f();\n      return;"]] },
+  { name: "unknown-kept", what: "D-FT-1's memory never pruned: it grows with every unknown answer", file: DUR,
+    edits: [["      for (const k of [...m.unknown]) if (!open.has(k)) m.unknown.delete(k);\n", ""]] },
+  { name: "unknown-in-window", what: "a loss reported unknown while the window is held: a wake from the report that is answered at once is refused", file: DUR,
+    edits: [["        unknown = true; // reported once the window is released: the host may wake the publisher from it", "        if (p.h) this.opts.onUnknown?.(x, p.h);"]] },
   { name: "replies-by-port-id", what: "F1: a record's reply ids kept by port and id, without its conversation", file: "runtime/index.ts",
     edits: [["const ddKey = (p: number, k: Value | null, id: number) => `${p}|${JSON.stringify(k)}|${id}`;", "const ddKey = (p: number, _k: Value | null, id: number) => `${p}|${id}`;"]] },
 ];
@@ -740,6 +750,8 @@ async function gateScenario(mod: Mod, f: Fails): Promise<void> {
   re2[2].done("taken");
   f.ok(unsettled(s.store, "x").length === 2, "taken, it is settled");
   f.ok(JSON.stringify(s.dr.snapshot("x").in_flight.log) === "[]", "and is no longer in flight");
+  const memOf = (dr: DurT.DurableRuntime, x: string) => (dr as unknown as { mems: Map<string, { unknown: Set<string> }> }).mems.get(x)!;
+  f.ok(memOf(s.dr, "x").unknown.size === 0, `the memory of the unknown answers keeps only unsettled entries (${memOf(s.dr, "x").unknown.size} kept)`);
   // a settlement that comes while a retry holds the window waits for it, and runs when the retry is answered
   const cli = s.handed.find((h) => h.queue.port === "cli")!;
   const it = s.dr.steps.receive("x", "cli", "Go", [2], { id: "a1", retry: true, ack: () => {} });
@@ -749,6 +761,20 @@ async function gateScenario(mod: Mod, f: Fails): Promise<void> {
   finish(it);
   f.ok(unsettled(s.store, "x").length === 0, "and is committed once the retry, answered from the index, leaves the window");
   f.ok(!s.breaches.length, `no store breach: ${s.breaches[0]}`);
+  // two settlements wait for a retry's window; the first one's report throws: the second stays queued, and a wake runs it
+  const t2 = await scenario(mod);
+  const r2 = t2.run(2, { onUnknown: () => { throw new Error("the host's report failed"); } });
+  r2.dr.start();
+  r2.dr.receive("x", "cli", "Go", [1], { id: "b1", ack: () => {} });
+  const it2 = r2.dr.steps.receive("x", "cli", "Go", [1], { id: "b1", retry: true, ack: () => {} });
+  pause(it2, "chi0");
+  r2.handed.find((h) => h.queue.port === "cli")!.done("unknown");
+  r2.handed.find((h) => h.queue.port === "log")!.done("taken");
+  let reportThrew = false;
+  try { finish(it2); } catch { reportThrew = true; }
+  r2.dr.wake("x");
+  const logLeft = live(t2.store, "x").filter((e) => e.kind === "outbox" && e.status === "unsettled" && (t2.store.read("x").records.get(e.key) as StoreT.OutboxEntry).queue.port === "log").length;
+  f.ok(reportThrew && logLeft === 0, `a settlement queued after one whose report throws is kept, and run at the next wake (${reportThrew}, ${logLeft} log entries unsettled)`);
 }
 
 async function gatePublish(mod: Mod, f: Fails): Promise<void> {
@@ -805,6 +831,18 @@ async function gateUnit(mod: Mod, f: Fails): Promise<void> {
   const m2 = s.events.length;
   try { s.dr.receiveUnit("x", "cli", [{ msg: "Go", values: [1], id: "u2" }, { msg: "Go", values: [1], id: "u5" }], { ack: () => {} }); } catch { threw = true; }
   f.ok(threw && commitsOf(s.events.slice(m2)).length === 0, "a unit partly taken before is reported, and not run");
+  // Q10 for a unit: with a horizon of one commit, a unit on a `dedup` port whose ids left the index is reported, and
+  // not run again
+  const echo = pairs().find((n) => n.name === "dedup-reply")!;
+  const hstore = new mod.S.MemoryStore();
+  const hr = new mod.D.DurableRuntime(await generatedFor(mod, echo.pair, echo.name), { store: hstore, generation: 1, clock: () => 1000, horizon: 1, transport: (h) => { h.done("taken"); } });
+  hr.start();
+  hr.receiveUnit("h", "cli", [{ msg: "Req", values: [1], id: "h1" }, { msg: "Req", values: [0], id: "h2" }], { ack: () => {} });
+  hr.receive("h", "cli", "Req", [1], { id: "h3", ack: () => {} });
+  const vh = hstore.read("h").state?.v;
+  let q10 = false;
+  try { hr.receiveUnit("h", "cli", [{ msg: "Req", values: [1], id: "h1" }, { msg: "Req", values: [0], id: "h2" }], { ack: () => {} }); } catch (e) { q10 = /Q10/.test((e as Error).message); }
+  f.ok(q10 && hstore.read("h").state?.v === vh, "a unit whose ids left the response horizon is reported (Q10), and not run");
   f.ok(!s.breaches.length, `no store breach: ${s.breaches[0]}`);
   // each entry answers in its own shape: a unit of one message is an ordinary delivery; a retry of a delivery as a unit
   // of one, and of one message of a unit as a delivery
@@ -917,6 +955,19 @@ async function gateRestart(mod: Mod, f: Fails): Promise<void> {
   lx2[1].done("taken");
   f.ok(unsettled(s.store, "x").length === u0 - lx.keys.length, "taken, it is settled");
   f.ok(!b.breaches.some((m) => !m.startsWith("z:")), `no other store breach: ${b.breaches[0]}`);
+  // the report of such a loss comes after the window is released: a host that wakes the publisher from it, with a
+  // transport that answers at once, gets the unit settled
+  const t3 = await scenario(mod);
+  t3.dr.receive("x", "cli", "Go", [1], { id: "s1", ack: () => {} });
+  let now3 = false, woke3 = false, threw3: unknown;
+  const hs3: DurT.HandOff[] = [];
+  const r3 = t3.run(2, {
+    transport: (h) => { hs3.push(h); if (now3 && h.queue.port === "log") h.done("taken"); },
+    onUnknown: (x) => { if (!woke3) { woke3 = true; now3 = true; r3.dr.wake(x); } },
+  });
+  r3.dr.start();
+  try { hs3.find((h) => h.queue.port === "log")!.done("lost"); } catch (e) { threw3 = e; }
+  f.ok(threw3 === undefined && woke3 && unsettled(t3.store, "x").length === 2, `a wake from the report of a loss, answered at once, settles the unit (${String(threw3)}, ${unsettled(t3.store, "x").length} unsettled)`);
 }
 
 async function gateFence(mod: Mod, f: Fails): Promise<void> {
@@ -1037,6 +1088,18 @@ async function f1Runtime(mod: Mod, f: Fails): Promise<void> {
   f.ok(fl() === JSON.stringify([copy?.ref]), `a late settlement of the original changes nothing of its copy (in flight: ${fl()})`);
   if (copy?.ref) rt.settle("e", "cli", copy.ref);
   f.ok(fl() === "[]", `the copy is settled by its own identity (in flight: ${fl()})`);
+  // copies made by two runtimes over one instance (a restore) have refs of their own
+  const gEcho = await generatedFor(mod, echo.pair, echo.name);
+  const A = new mod.R.Runtime(gEcho, { clock: () => 0 });
+  A.receive("e", "cli", "Req", [1], { id: "r1" });
+  const ca = A.receive("e", "cli", "Req", [1], { id: "r1" }).sent[0];
+  const B = new mod.R.Runtime(gEcho, { clock: () => 0 });
+  B.importInstance("e", A.exportInstance("e"));
+  B.receive("e", "cli", "Req", [0], { id: "r2" });
+  const cb = B.receive("e", "cli", "Req", [1], { id: "r1" }).sent[0];
+  if (cb?.ref) B.settle("e", "cli", cb.ref);
+  const left = JSON.stringify(B.exportInstance("e")!.inflight.flatMap(([, ids]) => ids));
+  f.ok(!!ca?.ref && !!cb?.ref && ca.ref !== cb.ref && left.includes(JSON.stringify(ca.ref)), `copies made by two runtimes over one instance are settled apart (${ca?.ref}, ${cb?.ref}; in flight after the second's settlement: ${left})`);
   // the same id in two conversations of a keyed port: two records, each replays its own replies
   const kr = new mod.R.Runtime(await generatedFor(mod, load(KEYED_SVC, KEYED_COMP), "keyed-echo"), { clock: () => 0 });
   const a = kr.receive("e", "cli", "Req", [1], { id: "r1", key: "#a" });
