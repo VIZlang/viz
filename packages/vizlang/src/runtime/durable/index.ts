@@ -176,8 +176,9 @@ export interface DurableOptions extends Omit<RuntimeOptions, "output" | "onBreac
   /** R6: whether the receiver of a queue is a peer outside VIZ, which cannot be fenced (default: every one) */
   outside?: (q: Queue) => boolean;
   /** PO11: each breach of a monitored assumption; across a crash, a breach committed and not reported is reported again
-   *  after the restart, with the same id (at least once, F3). One that throws cuts no work: its error is thrown at the
-   *  end of the step or of the restart (without onBreach, a step's host error carries its breaches, a StepError) */
+   *  after the restart, with the same id (at least once, F3). One that throws cuts no work (rule H, `HostErrors`): its
+   *  error is thrown at the end of the work (without onBreach, a step's host error carries its breaches and their
+   *  commit's id, a StepError) */
   onBreach?: (entity: string, breach: string[], d?: Delivery, id?: string) => void;
   /** a store breach: the check failed; the instance is quarantined (Q12). One that throws does not hide the breach: its
    *  error is the `hookError` of the StoreBreach thrown (at the restart, thrown at its end) */
@@ -242,6 +243,17 @@ export class StoreBreach extends Error {
     this.name = "StoreBreach";
   }
 }
+
+/**
+ * Rule H, a host error during the work after a commit (po11-proof.md section 9): the work after a commit (the
+ * acknowledgement, the timers, the reports, the hand-offs of every queue, the settlements that waited; at the restart,
+ * the reports, timers and publishers of every instance) is done whole whatever a host callback throws (an `ack`, a
+ * `schedule`, an `onBreach`, an `onStoreBreach` at the restart, a `transport`, an `onUnknown`); the first host error is
+ * kept and thrown once the work is done, as a StepError with the breaches and the id of the commit that recorded them
+ * when they reached no `onBreach`. Only this run's own lifecycle errors (its stop, a store breach it found) cut the
+ * work. Each piece of work keeps its errors here (`guard`, `guardSteps`), and throws the first at its end (`rethrow`).
+ */
+interface HostErrors { first: { e: unknown } | null }
 
 /** What the executor remembers of an instance, all lost at a crash. */
 interface Mem {
@@ -351,6 +363,8 @@ export class DurableRuntime {
   /** the instances whose exclusive window is held, and the settlements that wait for it */
   private readonly held = new Set<string>();
   private readonly waiting = new Map<string, (() => Gen<void>)[]>();
+  /** the store breaches this run found (rule H: a peer's, thrown through a transport, is a host error) */
+  private readonly ownBreaches = new WeakSet<StoreBreach>();
   /** R6: the stop records found and the generations that fenced the store, as of the last listing */
   private found = new Set<number>();
   private fenced: number[] = [];
@@ -578,8 +592,31 @@ export class DurableRuntime {
    *  the StoreBreach thrown, `hookError`), so that a restart goes on with the other instances */
   private storeBreach(x: string, result: Extract<CheckResult, { verdict: "breach" }>): StoreBreach {
     const sb = new StoreBreach(x, result);
+    this.ownBreaches.add(sb);
     try { this.opts.onStoreBreach?.(x, result); } catch (e) { sb.hookError = e; sb.hookFailed = true; }
     return sb;
+  }
+
+  /** rule H: runs `f`; a host error is kept in `errs` (the first only), this run's own lifecycle error passes */
+  private guard(errs: HostErrors, f: () => void): void { try { f(); } catch (e) { this.keep(errs, e); } }
+  private *guardSteps(errs: HostErrors, g: Gen<void>): Gen<void> { try { yield* g; } catch (e) { this.keep(errs, e); } }
+  private keep(errs: HostErrors, e: unknown): void {
+    // this run's own stop (its flag is set) and a store breach it found cut the work at once; anything else, a peer's
+    // RunStopped or StoreBreach thrown through a transport included, is a host error
+    if ((e instanceof RunStopped && this.stopped) || (e instanceof StoreBreach && this.ownBreaches.has(e))) throw e;
+    errs.first ??= { e };
+  }
+  /** rule H, at the end of the work: the first host error, if any, thrown; as a StepError with the breaches and the id
+   *  of the commit that recorded them when they reached no onBreach */
+  private rethrow(errs: HostErrors, done?: { c: CommitId; breach: string[] }): void {
+    if (!errs.first) return;
+    const e = errs.first.e;
+    if (done?.breach.length && !this.opts.onBreach) {
+      const se = new StepError(done.breach, e);
+      se.id = done.c;
+      throw se;
+    }
+    throw e;
   }
 
   /** R2, R6: the run stops: its flag first, then its stop record with its notice (the effects of each instance since
@@ -615,7 +652,7 @@ export class DurableRuntime {
     // a host callback that throws during the restart (a report of a store breach, of a breach, a schedule) cuts
     // neither the recovery of the other instances nor the publishers: its first error is thrown at the end, as a
     // step's is
-    let hostError: { e: unknown } | null = null;
+    const errs: HostErrors = { first: null };
     const healthy: string[] = [];
     let hwm = -Infinity;
     for (const x of this.store.list()) {
@@ -623,7 +660,7 @@ export class DurableRuntime {
       this.mem(x).listed = true;
       try { this.checkX(x, D, false); } catch (e) {
         // a breach quarantines x; the others go on
-        if (e instanceof StoreBreach) { if (e.hookFailed) hostError ??= { e: e.hookError }; continue; }
+        if (e instanceof StoreBreach) { if (e.hookFailed) this.keep(errs, e.hookError); continue; }
         throw e;
       }
       healthy.push(x);
@@ -640,15 +677,15 @@ export class DurableRuntime {
       const m = this.mem(x);
       // F3: the breaches committed and not reported are reported again, with their ids
       // (without onBreach they are not reported to anyone: they stay pending, for a run that has it, PO11)
-      if (this.opts.onBreach) for (const b of P.breaches) { m.reported.add(b.id); try { this.opts.onBreach(x, b.breach, undefined, b.id); } catch (e) { hostError ??= { e }; } }
+      if (this.opts.onBreach) for (const b of P.breaches) { m.reported.add(b.id); this.guard(errs, () => this.opts.onBreach!(x, b.breach, undefined, b.id)); }
       // every timer and timeout of the payload, re-armed with its generation (Q7 of durable-proof.md: `due(x)`)
-      for (const [, t] of P.inst?.due ?? []) { try { this.opts.schedule?.(t); } catch (e) { hostError ??= { e }; } }
+      for (const [, t] of P.inst?.due ?? []) this.guard(errs, () => this.opts.schedule?.(t));
       // the head unit of each queue may have been handed by the earlier run
       for (const q of this.queuesOf(this.store.read(x))) m.again.add(q);
     }
     // (a transport that throws cuts no other instance's publishers either)
-    for (const x of healthy) { try { yield* this.pumpAll(x); } catch (e) { if (e instanceof RunStopped || e instanceof StoreBreach) throw e; hostError ??= { e }; } }
-    if (hostError) throw (hostError as { e: unknown }).e;
+    for (const x of healthy) yield* this.guardSteps(errs, this.pumpAll(x));
+    this.rethrow(errs);
   }
 
   // -----------------------------------------------------------------------------------------------------------------
@@ -705,9 +742,9 @@ export class DurableRuntime {
     let committed: Committed | null = null;
     let thrown: unknown = undefined;
     let fromIndex = false;
-    let ackError: { e: unknown } | null = null;
-    /** the acknowledgement, whose error is kept for the end; `replayed`: an answer from the response index (3.7) */
-    const tell = (a: T, replayed = false) => () => { try { ack!(json(a), replayed); } catch (e) { ackError ??= { e }; } };
+    const errs: HostErrors = { first: null };
+    /** the acknowledgement, whose error is kept for the end (rule H); `replayed`: an answer from the response index */
+    const tell = (a: T, replayed = false) => () => { this.guard(errs, () => ack!(json(a), replayed)); };
     const cap = this.capture(x);
     try {
       // lines 1 and 2: read, and check before acting
@@ -774,35 +811,30 @@ export class DurableRuntime {
     }
     if (fromIndex) {
       // no commit for the retry; the settlements that waited for the window are run now
-      yield* this.drainWaiting(x);
-      if (ackError) throw (ackError as { e: unknown }).e;
+      yield* this.guardSteps(errs, this.drainWaiting(x));
+      this.rethrow(errs);
       return shaped;
     }
     const done = committed as Committed | null;
-    // line 12: the timers of the committed state (none for a refused step: its state is the one before). A host's
-    // schedule that throws does not cut the work after it (the other timers, the reports, the publishers): its error is
-    // thrown at the end, as an acknowledgement's is
+    // the work after the commit, under rule H (see `HostErrors`): line 12, the timers of the committed state (none for
+    // a refused step: its state is the one before)
     if (done && thrown === undefined && !refused(answer)) {
-      for (const s of cap.sched) { try { (s.un ? this.opts.unschedule : this.opts.schedule)?.(s.t); } catch (e) { ackError ??= { e }; } }
+      for (const s of cap.sched) this.guard(errs, () => (s.un ? this.opts.unschedule : this.opts.schedule)?.(s.t));
       yield "chi6";
     }
-    // line 13: the reports (PO11, F3). A report that throws does not cut the publishers: its error is thrown at the end
+    // line 13: the reports (PO11, F3)
     if (done?.breach.length) {
-      try { this.reportCommitted(x, done.c, done.breach, done.d); } catch (e) { ackError ??= { e }; }
+      this.guard(errs, () => this.reportCommitted(x, done.c, done.breach, done.d));
       yield "chi7";
     } else if (cap.breach.length) {
-      try { this.opts.onBreach?.(x, cap.breach, thrown === undefined && !("deliveries" in answer) ? answer : undefined); } catch (e) { ackError ??= { e }; }
+      this.guard(errs, () => this.opts.onBreach?.(x, cap.breach, thrown === undefined && !("deliveries" in answer) ? answer : undefined));
     }
+    // (a step the 0.1 runtime refused by throwing hands nothing: its state is the one before; its error is its answer,
+    // and the publishers run at the next entry)
     if (thrown !== undefined) throw thrown;
-    // line 14: the publishers. A transport that throws is a host error as the others are: thrown in place of the
-    // answer, with the step's breaches when they reached no onBreach
-    try { yield* this.pumpAll(x); } catch (e) { if (e instanceof RunStopped || e instanceof StoreBreach) throw e; ackError ??= { e }; }
-    if (ackError) {
-      // a host error that escapes in place of the answer: when the step's breaches reached no onBreach, they go with it
-      // (PO11: the attempt's own report), its cause kept
-      const e = (ackError as { e: unknown }).e;
-      throw done?.breach.length && !this.opts.onBreach ? new StepError(done.breach, e) : e;
-    }
+    // line 14: the publishers of every queue
+    yield* this.guardSteps(errs, this.pumpAll(x));
+    this.rethrow(errs, done ?? undefined);
     return shaped;
   }
 
@@ -1066,21 +1098,26 @@ export class DurableRuntime {
    *  that waited for the window */
   private *pumpAll(x: string): Gen<void> {
     if (this.stopped || this.mem(x).quarantined) return;
+    // rule H: a host error on one queue (its transport, a report of its settlement) cuts no other queue
+    const errs: HostErrors = { first: null };
     const qs = this.queuesOf(this.store.read(x));
-    for (const qk of qs) yield* this.publishSteps(x, qk);
-    yield* this.drainWaiting(x);
+    for (const qk of qs) yield* this.guardSteps(errs, this.publishSteps(x, qk));
+    yield* this.guardSteps(errs, this.drainWaiting(x));
+    this.rethrow(errs);
   }
   /** the settlements that waited for the window of `x` */
   private *drainWaiting(x: string): Gen<void> {
-    // one at a time: a settlement that throws leaves the ones after it queued for a later drain (it is not run again:
-    // it has freed its publisher already)
+    // one at a time, each taken off before it runs (one that throws is not run again: it has freed its publisher
+    // already); under rule H a host error of one cuts none of the others
+    const errs: HostErrors = { first: null };
     for (;;) {
-      if (this.stopped || this.mem(x).quarantined || this.held.has(x)) return;
+      if (this.stopped || this.mem(x).quarantined || this.held.has(x)) break;
       const w = this.waiting.get(x);
-      if (!w?.length) { this.waiting.delete(x); return; }
+      if (!w?.length) { this.waiting.delete(x); break; }
       const f = w.shift()!;
-      yield* f();
+      yield* this.guardSteps(errs, f());
     }
+    this.rethrow(errs);
   }
 
   /** PUBLISH lines 1 to 5 (and 8: continue): hands the first unit of the queue, unless one is in flight */
@@ -1126,21 +1163,22 @@ export class DurableRuntime {
       p.h = h;
       // a transport that throws may have sent the unit or not: unless it answered first, the outcome is unknown (the
       // unit stays in flight, the publisher is freed, and the unit is handed again at the next wake); its error is
-      // thrown once the attempt is settled
-      let sendError: { e: unknown } | null = null;
-      try { this.effect(x, "handoff", u.keys, () => this.opts.transport?.(h)); } catch (e) { if (e instanceof RunStopped) throw e; sendError = { e }; }
+      // thrown once the attempt is settled (rule H: the transport's error is the first of this attempt, before an
+      // onUnknown's; a peer's own stop or store breach thrown through a transport is a host error, not this run's)
+      const errs: HostErrors = { first: null };
+      this.guard(errs, () => this.effect(x, "handoff", u.keys, () => this.opts.transport?.(h)));
       for (const k of u.keys) { m.handed.add(k); m.effects.push(k); }
       yield "pi2";
       // line 5: the check after every send
       this.checkX(x, this.store.read(x));
       p.handing = false;
-      const how = p.answer ?? (sendError ? "unknown" : undefined), from = p.from, seen = p.seen;
+      const how = p.answer ?? (errs.first ? "unknown" : undefined), from = p.from, seen = p.seen;
       if (how === undefined) return; // line 6: wait for the transport
       p.answer = undefined;
       p.from = undefined;
       p.seen = undefined;
-      yield* this.settleSteps(x, qk, token, how, from, seen);
-      if (sendError) throw (sendError as { e: unknown }).e;
+      yield* this.guardSteps(errs, this.settleSteps(x, qk, token, how, from, seen));
+      this.rethrow(errs);
       return;
     }
   }

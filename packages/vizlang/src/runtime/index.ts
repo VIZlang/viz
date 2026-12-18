@@ -351,6 +351,9 @@ export function describeThrown(v: unknown): string {
 export class StepError extends Error {
   hookError?: unknown;
   hookFailed = false;
+  /** the id of the commit that recorded the breach, when a durable runtime committed it (PO11: the host matches it
+   *  with a later report of the same breach) */
+  id?: string;
   constructor(readonly breach: string[], readonly cause?: unknown) {
     super(cause === undefined ? `assumption broken: ${breach.join("; ")}`
       : cause instanceof Error ? cause.message : `the step threw ${describeThrown(cause)}`);

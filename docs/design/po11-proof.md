@@ -197,16 +197,34 @@ key of the commit that recorded it), so that a host can drop repeats.
 commit's key), and reported after the check that follows the commit (STEP line 13). A step that is refused (a
 violation, a deferral, a step that threw) commits too when its monitors recorded something: an observation commit
 (Q17) with the monitors' ledgers after the step and its breaches, so the same rule holds for it, and its sender's
-retry does not observe the same occurrence again. The timers of the commit are armed before the report, and a host's
-`schedule` that throws does not cut the report, nor does an `onBreach` that throws cut the publishers: the error is
-thrown after them, as an acknowledgement's is; without `onBreach`, an error thrown so in place of the answer (an
-acknowledgement's, a `schedule`'s, a report's, a transport's at the publishers) carries the step's breaches (a
-`StepError`, its cause the host's error), so they are not lost to the caller. A `tick` that finds a breach commits it too (an observation commit),
+retry does not observe the same occurrence again. The timers of the commit are armed before the report,
+and the work after a commit is under one rule.
+
+*Rule H (a host error during the work after a commit).* The work after a commit (the acknowledgement, the timers,
+the reports, the hand-offs of every queue of the instance, the settlements that waited for its window; at the
+restart, the reports, the timers and the publishers of every instance) is done whole, whatever a host callback
+throws (an `ack`, a `schedule`, an `onBreach`, an `onStoreBreach` at the restart, a `transport`, an `onUnknown`).
+The first host error is kept and thrown once the work is done; without `onBreach`, it is thrown as a `StepError`
+with the step's breaches and the id of the commit that recorded them (`id`, the one a later run reports them
+with), its cause the host's error, so the breaches are not lost to the caller and the host can match the two
+reports. Only the run's own lifecycle errors cut the work: its stop (its flag set), and a store breach it found; a
+peer's stop or store breach thrown through a transport is a host error. A transport that throws before it
+answered leaves the unit `unknown` (in flight, handed again at the next wake). (A step the 0.1 runtime
+refused by throwing hands nothing, its state being the one before: its error is its answer, and the publishers run
+at the next entry.) The runtime keeps each piece of
+work's errors in one place (`HostErrors`, with `guard`, `guardSteps` and `rethrow` in
+`packages/vizlang/src/runtime/durable/index.ts`).
+
+*Rule S (the shutdown of the HTTP adapter).* A restart that fails, a server that cannot listen and `close` all end
+the adapter through one function (`quiesce` in `packages/vizlang/src/runtime/http.ts`): it marks the adapter
+closed, so that nothing more is armed, sent or settled (a try not yet written is stopped at its socket, an answer
+that comes after it settles nothing, a timer's callback dispatches nothing), cuts every pause between tries,
+cancels every try in flight (its request destroyed, its deadline cleared) and clears every timer and wake.
+
+A `tick` that finds a breach commits it too (an observation commit),
 also on an entity with no stored instance, so its next tick does not report the same episode again. The
 restart reports every breach of the payload with its id before it acts on the instance, and records the id as
-reported by this run; a report, a store breach's report or a `schedule` that throws there does not cut the
-recovery (the other breaches, the other instances, the timers, the publishers): its first error is thrown at the end of
-the restart. The next commit of the instance writes only the breaches this run has not reported. So a crash
+reported by this run (under rule H). The next commit of the instance writes only the breaches this run has not reported. So a crash
 at any point between the commit and the next commit leaves the breach in the payload, and the next run reports it
 again, with the same id; within one run, the set of reported ids keeps a breach from being reported twice. Only a
 report through `onBreach` marks a breach reported, at the restart, a step, a tick or a settlement alike: a run
@@ -218,7 +236,11 @@ repeats, a `schedule` or an `onBreach` that throws (at a step, and at the restar
 first tick outside the date ranges; its mutations (`f3-restart-silent`, `f3-new-id`, `f3-kept-reported`,
 `f3-schedule-cuts`, `f3-restart-drops-unreported`, `f3-report-marks-silent`, `f3-report-cuts`,
 `f3-first-tick-uncommitted`, `restart-report-cuts`, `restart-schedule-cuts`, `restart-error-swallowed`,
-`deferred-error-loses-breach`, `publisher-error-loses-breach`, `restart-transport-cuts`) each fail it.
+`deferred-error-loses-breach`, `publisher-error-loses-breach`, `restart-transport-cuts`) each fail it; rule H's
+other mutations (`pump-queue-cuts`, `steperror-no-id`, `peer-stop-lifecycle`, `peer-breach-lifecycle`,
+`unknown-error-replaces-transport`, `drain-settlement-cuts`, `transport-throw-wedges`) fail `scenario` or `http`, and
+rule S's (`http-close-leaves-tries`, `http-answer-after-close`, `http-listen-leaves-timers`,
+`http-listen-throw-leaves-timers`, `http-pause-not-cut`) fail `http`.
 
 **Open items of the durable runtime (to be closed).** Each is a gap between the statement above and the code as it
 is; neither is a limitation of the design.

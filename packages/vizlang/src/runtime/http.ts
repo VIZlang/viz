@@ -508,7 +508,11 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     let done = false;
     // `timeout` bounds the whole try, the connection included (a socket's own timeout is armed only once it connects)
     const deadline = setTimeout(() => { req.destroy(new Error("timeout")); }, timeout);
-    const end = (r: { status: number; from?: Peer } | null | "stopped") => { if (!done) { done = true; clearTimeout(deadline); resolve(r); } };
+    const end = (r: { status: number; from?: Peer } | null | "stopped") => { if (!done) { done = true; clearTimeout(deadline); trying.delete(cancel); resolve(r); } };
+    // rule S: the shutdown cancels the try: its deadline cleared, its request destroyed, the try ended "stopped" (it
+    // settles nothing)
+    const cancel = () => { end("stopped"); req.destroy(); };
+    trying.add(cancel);
     req.on("error", () => end(null));
     req.on("response", (res) => {
       // the body is drained, not kept (the answer is its status and headers); a response cut before its end is no answer
@@ -530,6 +534,8 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     req.on("socket", (sock) => { if ((sock as { connecting?: boolean }).connecting) sock.once("connect", go); else go(); });
   });
 
+  /** the tries in flight, each by its cancellation (rule S) */
+  const trying = new Set<() => void>();
   /** the pauses between tries: cut short (resolved at once) when the adapter closes, so that none stays armed */
   const pauses = new Set<{ h: ReturnType<typeof setTimeout>; go: () => void }>();
   const pause = (ms: number) => new Promise<void>((go) => {
@@ -644,9 +650,15 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     unschedule: opts.unschedule ?? (opts.schedule ? undefined : unarm),
     onUnknown: (x, h) => { wake(x); opts.onUnknown?.(x, h); },
   });
-  /** nothing more is armed or sent: the timers and wakes cleared, every try not yet written stopped (`closed`) */
+  /**
+   * Rule S, the shutdown (a restart that fails, a server that cannot listen, `close`), here and only here: `closed` is
+   * set, so that nothing more is armed, sent or settled (a try not yet written is stopped at its socket, an answer that
+   * comes after it settles nothing, a timer's callback dispatches nothing); every pause between tries is cut, every
+   * try in flight cancelled (its request destroyed, its deadline cleared), every timer and wake cleared.
+   */
   const quiesce = () => {
     closed = true;
+    for (const c of [...trying]) c();
     for (const p of pauses) { clearTimeout(p.h); p.go(); }
     pauses.clear();
     for (const h of timers.values()) clearTimeout(h);

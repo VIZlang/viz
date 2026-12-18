@@ -40,15 +40,18 @@ breaking changes.
     (`monitors().operatorLifts`) and lists every operator record in a store breach report. A stop record that cannot be read is a notice, read again at
     the next listing, and the lifts made on it before are counted once it is found the operator's.
   - *PO11 restated* (Q11, docs/design/po11-proof.md section 9): exactly once within a run, at least once across a
-    crash for a breach a commit recorded, each report with the id of its commit. A host's `schedule` that throws
-    after a commit no longer cuts the step's report, nor an `onBreach` that throws the publishers (the error is
-    thrown after them; without `onBreach` it carries the step's breaches, a `StepError`); at the restart, a report,
-    a store breach's report or a `schedule` that throws no longer cuts the recovery of the other breaches, instances,
-    timers and publishers (the first error is thrown at its end); only a report through `onBreach` marks a breach reported, so a run without the hook leaves
+    crash for a breach a commit recorded, each report with the id of its commit. Rule H (a host error during the work after
+    a commit): the acknowledgement, the timers, the reports, the hand-offs of every queue and the waiting settlements
+    (at the restart, of every instance) are done whole whatever a host callback throws; the first host error is
+    thrown at the end, without `onBreach` as a `StepError` with the breaches and the id of their commit (`id`, new on
+    `StepError`); only the run's own stop or store breach cuts the work (a peer's, thrown through a transport, is a
+    host error); a transport that throws before it answers leaves the unit `unknown`. Rule S (the HTTP adapter's
+    shutdown, one function for a failed restart, a failed listen and `close`): nothing more is armed, sent or
+    settled, and every pause, try in flight (its request and deadline), timer and wake is cancelled. Only a report through `onBreach` marks a breach reported, so a run without the hook leaves
     the breaches pending in the payload rather than dropping them at the next commit; and a first tick outside the
     date ranges, on an entity with no stored instance, commits its observation.
   - *Gates*: `r3`, `ol`, `f3` and `http`, each on the reference store and on the storage engine; `g1-engine`, G1 on
-    the storage engine (five pairs; a crash at every point reached, and a second); 72 more mutations of G6, each
+    the storage engine (five pairs; a crash at every point reached, and a second); 79 more mutations of G6, each
     failing a gate. The full `test:durable-runtime` now takes about an hour and three quarters (`g1-engine`: about
     70 s, 9,480 runs); `npm test` runs it reduced, about two minutes with its mutations.
   - *Choices where the design is silent*, each stated at the code that makes it: the echo travels with a header
@@ -67,8 +70,7 @@ breaking changes.
     unit `unknown`, R3), `unknown` otherwise; a try whose request cannot be built (a peer URL of another scheme) is
     never written, so a hand-off none of whose tries was written is `lost`, as with no peer URL; an answer that comes
     after the adapter closed settles nothing (a crashed run); a transport that throws before it answers leaves the
-    unit `unknown` (in flight, handed again at the next wake), its error thrown at the end of the step, the
-    restart, the wake or the settlement that handed it, with the step's breaches when they reached no `onBreach`;
+    unit `unknown` (rule H);
     an answer of a stale generation makes the unit `unknown`, even when it says `lost`; a repeated request is
     answered from the index only on a `provides` port; a stopped run closes the connections it would answer; a
     held unit that a lazy receipt settles keeps its hold, and so its entry is kept (as in M4a; no lift of R4 reaches
