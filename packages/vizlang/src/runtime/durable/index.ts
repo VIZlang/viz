@@ -45,7 +45,7 @@
 // themselves, so that a test can pause a run at any point and resume it later (a pause is a delay, durable-op6.md
 // Lemma D). Everything is synchronous (decision Q13): the store's operations, the step, the checks.
 import { performance } from "node:perf_hooks";
-import { Runtime, RuntimeError, type Delivery, type Generated, type InstanceData, type Outbound, type RuntimeOptions, type Scheduled, type Value } from "../index.js";
+import { Runtime, RuntimeError, StepError, type Delivery, type Generated, type InstanceData, type Outbound, type RuntimeOptions, type Scheduled, type Value } from "../index.js";
 import {
   canonical, check, commitId, commitKey, newNonce, outboxKey, prepare,
   type CheckResult, type CommitId, type CommitRecord, type CommitResult, type Json, type OutboxEntry, type Queue, type RecordKey, type Snapshot, type StateRecord, type Store, type Txn,
@@ -174,13 +174,15 @@ export interface DurableOptions extends Omit<RuntimeOptions, "output" | "onBreac
   /** R6: whether the receiver of a queue is a peer outside VIZ, which cannot be fenced (default: every one) */
   outside?: (q: Queue) => boolean;
   /** PO11: each breach of a monitored assumption; across a crash, a breach committed and not reported is reported again
-   *  after the restart, with the same id (at least once, F3) */
+   *  after the restart, with the same id (at least once, F3). One that throws cuts no work: its error is thrown at the
+   *  end of the step or of the restart (without onBreach, a step's host error carries its breaches, a StepError) */
   onBreach?: (entity: string, breach: string[], d?: Delivery, id?: string) => void;
-  /** a store breach: the check failed; the instance is quarantined (Q12) */
+  /** a store breach: the check failed; the instance is quarantined (Q12). One that throws does not hide the breach: its
+   *  error is the `hookError` of the StoreBreach thrown (at the restart, thrown at its end) */
   onStoreBreach?: (entity: string, b: Extract<CheckResult, { verdict: "breach" }>) => void;
   /** a unit whose outcome the transport could not establish: it stays in flight, reported `unknown` */
   onUnknown?: (entity: string, h: HandOff) => void;
-  /** notices of the run: the wall clock went back (the monotonic clock goes on) */
+  /** notices of the run: the wall clock went back (the monotonic clock goes on); one that throws is ignored */
   onNotice?: (notice: string) => void;
   /** a test's hook at each crash point; a hook that throws crashes the run there */
   hook?: (p: Point, entity: string) => void;
@@ -230,6 +232,9 @@ export function operatorStop(store: Store, generations: readonly number[], o: { 
 export class RunStopped extends Error { constructor(why: string) { super(`the run has stopped: ${why}`); this.name = "RunStopped"; } }
 /** A store breach: the check of the instance failed; it is quarantined and the runtime takes no action on it. */
 export class StoreBreach extends Error {
+  /** the error of the host's onStoreBreach, when it threw */
+  hookError?: unknown;
+  hookFailed = false;
   constructor(readonly entity: string, readonly result: Extract<CheckResult, { verdict: "breach" }>) {
     super(`store breach on '${entity}': ${result.failed.join("; ")}`);
     this.name = "StoreBreach";
@@ -385,7 +390,8 @@ export class DurableRuntime {
    *  instant the store holds (set by the restart); a wall clock that goes back is a notice, not a refused step */
   private monotonic(): number {
     const w = Date.now();
-    if (w < this.lastWall) this.opts.onNotice?.(`the wall clock went back by ${this.lastWall - w} ms; model time goes on with the monotonic clock`);
+    // a notice that throws does not cut the step that reads the clock
+    if (w < this.lastWall) { try { this.opts.onNotice?.(`the wall clock went back by ${this.lastWall - w} ms; model time goes on with the monotonic clock`); } catch { /* a notice only */ } }
     this.lastWall = Math.max(this.lastWall, w);
     return this.base + Math.floor(performance.now() - this.t0);
   }
@@ -562,8 +568,15 @@ export class DurableRuntime {
     }
     m.quarantined = true;
     result.named.operator = this.operatorRecords();
-    this.opts.onStoreBreach?.(x, result);
-    throw new StoreBreach(x, result);
+    throw this.storeBreach(x, result);
+  }
+
+  /** Q12: a store breach, reported to the host; a report that throws does not hide the breach (its error is kept in
+   *  the StoreBreach thrown, `hookError`), so that a restart goes on with the other instances */
+  private storeBreach(x: string, result: Extract<CheckResult, { verdict: "breach" }>): StoreBreach {
+    const sb = new StoreBreach(x, result);
+    try { this.opts.onStoreBreach?.(x, result); } catch (e) { sb.hookError = e; sb.hookFailed = true; }
+    return sb;
   }
 
   /** R2, R6: the run stops: its flag first, then its stop record with its notice (the effects of each instance since
@@ -596,12 +609,20 @@ export class DurableRuntime {
     this.started = true;
     yield "rho1";
     this.listStops();
+    // a host callback that throws during the restart (a report of a store breach, of a breach, a schedule) cuts
+    // neither the recovery of the other instances nor the publishers: its first error is thrown at the end, as a
+    // step's is
+    let hostError: { e: unknown } | null = null;
     const healthy: string[] = [];
     let hwm = -Infinity;
     for (const x of this.store.list()) {
       const D = this.store.read(x);
       this.mem(x).listed = true;
-      try { this.checkX(x, D, false); } catch (e) { if (e instanceof StoreBreach) continue; throw e; }
+      try { this.checkX(x, D, false); } catch (e) {
+        // a breach quarantines x; the others go on
+        if (e instanceof StoreBreach) { if (e.hookFailed) hostError ??= { e: e.hookError }; continue; }
+        throw e;
+      }
       healthy.push(x);
       const now = this.payloadOf(D).inst?.state.now;
       if (typeof now === "number") hwm = Math.max(hwm, now);
@@ -616,13 +637,14 @@ export class DurableRuntime {
       const m = this.mem(x);
       // F3: the breaches committed and not reported are reported again, with their ids
       // (without onBreach they are not reported to anyone: they stay pending, for a run that has it, PO11)
-      if (this.opts.onBreach) for (const b of P.breaches) { m.reported.add(b.id); this.opts.onBreach(x, b.breach, undefined, b.id); }
+      if (this.opts.onBreach) for (const b of P.breaches) { m.reported.add(b.id); try { this.opts.onBreach(x, b.breach, undefined, b.id); } catch (e) { hostError ??= { e }; } }
       // every timer and timeout of the payload, re-armed with its generation (Q7 of durable-proof.md: `due(x)`)
-      for (const [, t] of P.inst?.due ?? []) this.opts.schedule?.(t);
+      for (const [, t] of P.inst?.due ?? []) { try { this.opts.schedule?.(t); } catch (e) { hostError ??= { e }; } }
       // the head unit of each queue may have been handed by the earlier run
       for (const q of this.queuesOf(this.store.read(x))) m.again.add(q);
     }
     for (const x of healthy) yield* this.pumpAll(x);
+    if (hostError) throw (hostError as { e: unknown }).e;
   }
 
   // -----------------------------------------------------------------------------------------------------------------
@@ -707,11 +729,12 @@ export class DurableRuntime {
           answer = responseOf(rec)!;
           shaped = shape(answer, hit.ids);
           fromIndex = true;
-          // R3: a retry of a higher generation of its store than the fence holds is taken from that run: the fence is
-          // raised, by an observation commit (no state, no index entry changes) committed and checked before the answer,
-          // so that a later request of the lower generation is refused. A choice where the design is silent: the
-          // conservative one (the fence never lags a generation this instance answered)
-          if (inp.from !== undefined && inp.generation !== undefined) {
+          // R3 sets fence[S] in the step that takes a message: a retry of an input that was taken (its recorded answer
+          // took it), of a higher generation of its store than the fence holds, raises it, by an observation commit (no
+          // state, no index entry changes) committed and checked before the answer, so that a later request of the
+          // lower generation is refused. A retry of an input that was not taken (a committed rejection) raises nothing,
+          // as the live refusal does not
+          if (inp.from !== undefined && inp.generation !== undefined && ("deliveries" in answer ? answer.outcome === "taken" : takes(answer))) {
             const had = own(P.fence, inp.from);
             if (had === undefined || inp.generation > had)
               yield* this.commitSteps(x, D, r6, P, P.inst, { step: "observation", breach: [], took: { store: inp.from, generation: inp.generation } });
@@ -769,7 +792,12 @@ export class DurableRuntime {
     if (thrown !== undefined) throw thrown;
     // line 14: the publishers
     yield* this.pumpAll(x);
-    if (ackError) throw (ackError as { e: unknown }).e;
+    if (ackError) {
+      // a host error that escapes in place of the answer: when the step's breaches reached no onBreach, they go with it
+      // (PO11: the attempt's own report), its cause kept
+      const e = (ackError as { e: unknown }).e;
+      throw done?.breach.length && !this.opts.onBreach ? new StepError(done.breach, e) : e;
+    }
     return shaped;
   }
 
@@ -920,8 +948,7 @@ export class DurableRuntime {
       // with one executor, a conflict is itself a breach (K0 of the check after it, or this report)
       m.quarantined = true;
       const b = { verdict: "breach" as const, failed: [`K0: the commit on version ${v} answered conflict`], named: { outbox: [], inputs: [], missing: [], extra: [], tombs: [], effects: [...m.effects], operator: this.operatorRecords() } };
-      this.opts.onStoreBreach?.(x, b);
-      throw new StoreBreach(x, b);
+      throw this.storeBreach(x, b);
     }
     return c;
   }
@@ -1189,7 +1216,9 @@ export class DurableRuntime {
       if (p.h) this.opts.onUnknown?.(x, p.h);
       return;
     }
-    // as STEP lines 12 and 13: the timers of the committed state, and the reports
+    // as STEP lines 12 and 13: the timers of the committed state, and the reports (the 0.1 settle runs no monitor and
+    // starts no timer, so neither list is filled today and no host callback is called here; one that ever is must free
+    // the publisher, as STEP does, before its error is thrown)
     if (c) {
       for (const s of cap.sched) (s.un ? this.opts.unschedule : this.opts.schedule)?.(s.t);
       if (cap.breach.length) this.reportCommitted(x, c, cap.breach);

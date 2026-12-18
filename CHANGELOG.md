@@ -42,11 +42,13 @@ breaking changes.
   - *PO11 restated* (Q11, docs/design/po11-proof.md section 9): exactly once within a run, at least once across a
     crash for a breach a commit recorded, each report with the id of its commit. A host's `schedule` that throws
     after a commit no longer cuts the step's report, nor an `onBreach` that throws the publishers (the error is
-    thrown after them); only a report through `onBreach` marks a breach reported, so a run without the hook leaves
+    thrown after them; without `onBreach` it carries the step's breaches, a `StepError`); at the restart, a report,
+    a store breach's report or a `schedule` that throws no longer cuts the recovery of the other breaches, instances,
+    timers and publishers (the first error is thrown at its end); only a report through `onBreach` marks a breach reported, so a run without the hook leaves
     the breaches pending in the payload rather than dropping them at the next commit; and a first tick outside the
     date ranges, on an entity with no stored instance, commits its observation.
   - *Gates*: `r3`, `ol`, `f3` and `http`, each on the reference store and on the storage engine; `g1-engine`, G1 on
-    the storage engine (five pairs; a crash at every point reached, and a second); 53 more mutations of G6, each
+    the storage engine (five pairs; a crash at every point reached, and a second); 64 more mutations of G6, each
     failing a gate. The full `test:durable-runtime` now takes about an hour and three quarters (`g1-engine`: about
     70 s, 9,480 runs); `npm test` runs it reduced, about two minutes with its mutations.
   - *Choices where the design is silent*, each stated at the code that makes it: the echo travels with a header
@@ -54,7 +56,12 @@ breaking changes.
     412; `Viz-Store` and `Viz-Generation` (and `Viz-Fence` and `Viz-Fence-Store`) go together, else 400; a unit of
     one message is POSTed on the single-message path (a peer outside VIZ takes it), and only a request with the
     fencing headers and an id is received there as a unit of one (a client's is the 0.1 delivery); a retry answered
-    from the response index at a higher generation than the fence holds raises it first, by an observation commit;
+    from the response index at a higher generation than the fence holds raises it first, by an observation commit,
+    when its recorded answer took the input (a committed rejection raises nothing, as its live refusal does not);
+    a host callback that throws is kept apart from the runtime's work: a store breach's report that throws leaves
+    the `StoreBreach` thrown (its `hookError`), a wall clock notice that throws is ignored, and in the HTTP adapter a
+    host clock that throws in a timer's callback goes to `onError`, while one that closes the adapter leaves no
+    timer armed and no step dispatched;
     a stop record that cannot be read is a notice, read again at the next listing; a unit is `lost` only when every try was answered (with the last answering
     run, whose generation is taken), `unknown` otherwise;
     an answer of a stale generation makes the unit `unknown`, even when it says `lost`; a repeated request is

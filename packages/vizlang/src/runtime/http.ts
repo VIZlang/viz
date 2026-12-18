@@ -582,11 +582,18 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     const name = scheduledName(t);
     const old = timers.get(name);
     if (old) clearTimeout(old);
+    // the host's clock may throw (its error goes to the step that schedules: the runtime throws it at the step's end)
+    // or close the adapter: nothing is armed after a close
     const wait = Math.min(MAX_WAIT, Math.max(0, t.at - runtime.now()));
+    if (closed) return;
     timers.set(name, setTimeout(() => {
       timers.delete(name);
       if (closed) return;
-      if (t.at - runtime.now() > 0) { arm(t); return; }
+      // here no step is there to take a clock that throws: it is reported, and the timer is not fired
+      let now: number;
+      try { now = runtime.now(); } catch (e) { report(e, t); return; }
+      if (closed) return;
+      if (t.at - now > 0) { try { arm(t); } catch (e) { report(e, t); } return; }
       try {
         const d = "timer" in t ? runtime.fire(t.entity, t.timer, t.generation, t.key) : runtime.timeout(t.entity, t.port, t.msg, t.generation, t.key);
         // as the 0.1 adapter: a timer's step has no caller; without the host's hooks, its breaches and its refusal are

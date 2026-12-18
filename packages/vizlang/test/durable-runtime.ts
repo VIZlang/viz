@@ -219,9 +219,9 @@ const MUTATIONS: Mutation[] = [
   { name: "ol-no-reason", what: "OL: the command taken with no reason", file: DUR,
     edits: [["  if (typeof o.reason !== \"string\" || !o.reason.trim()) throw new Error(\"operatorStop: a reason is required (it is logged and kept in the stop record)\");\n", ""]] },
   { name: "f3-restart-silent", what: "F3: the restart does not report the breaches committed and not reported", file: DUR,
-    edits: [["      if (this.opts.onBreach) for (const b of P.breaches) { m.reported.add(b.id); this.opts.onBreach(x, b.breach, undefined, b.id); }", "      for (const b of P.breaches) m.reported.add(b.id);"]] },
+    edits: [["      if (this.opts.onBreach) for (const b of P.breaches) { m.reported.add(b.id); try { this.opts.onBreach(x, b.breach, undefined, b.id); } catch (e) { hostError ??= { e }; } }", "      for (const b of P.breaches) m.reported.add(b.id);"]] },
   { name: "f3-new-id", what: "F3: the restart reports a committed breach under a new id (a host cannot drop the repeat)", file: DUR,
-    edits: [["      if (this.opts.onBreach) for (const b of P.breaches) { m.reported.add(b.id); this.opts.onBreach(x, b.breach, undefined, b.id); }", "      if (this.opts.onBreach) for (const b of P.breaches) { m.reported.add(b.id); this.opts.onBreach(x, b.breach, undefined, `${b.id}.${this.g}`); }"]] },
+    edits: [["      if (this.opts.onBreach) for (const b of P.breaches) { m.reported.add(b.id); try { this.opts.onBreach(x, b.breach, undefined, b.id); } catch (e) { hostError ??= { e }; } }", "      if (this.opts.onBreach) for (const b of P.breaches) { m.reported.add(b.id); try { this.opts.onBreach(x, b.breach, undefined, `${b.id}.${this.g}`); } catch (e) { hostError ??= { e }; } }"]] },
   { name: "f3-kept-reported", what: "F3: a commit keeps the breaches this run has reported (reported again by every later run)", file: DUR,
     edits: [["const breaches = [...P.breaches.filter((b) => !m.reported.has(b.id)),", "const breaches = [...P.breaches,"]] },
   { name: "http-no-idempotency", what: "Q8 off: a repeated request on a provides port is run again, not answered from the commit record", file: HTTP,
@@ -252,7 +252,7 @@ const MUTATIONS: Mutation[] = [
   { name: "f3-schedule-cuts", what: "STEP line 12: a schedule that throws cuts the report of the committed breach", file: DUR,
     edits: [["      for (const s of cap.sched) { try { (s.un ? this.opts.unschedule : this.opts.schedule)?.(s.t); } catch (e) { ackError ??= { e }; } }", "      for (const s of cap.sched) (s.un ? this.opts.unschedule : this.opts.schedule)?.(s.t);"]] },
   { name: "f3-restart-drops-unreported", what: "F3: without onBreach, the restart marks the pending breaches reported (the next commit drops them)", file: DUR,
-    edits: [["      if (this.opts.onBreach) for (const b of P.breaches) { m.reported.add(b.id); this.opts.onBreach(x, b.breach, undefined, b.id); }", "      for (const b of P.breaches) { m.reported.add(b.id); this.opts.onBreach?.(x, b.breach, undefined, b.id); }"]] },
+    edits: [["      if (this.opts.onBreach) for (const b of P.breaches) { m.reported.add(b.id); try { this.opts.onBreach(x, b.breach, undefined, b.id); } catch (e) { hostError ??= { e }; } }", "      for (const b of P.breaches) { m.reported.add(b.id); try { this.opts.onBreach?.(x, b.breach, undefined, b.id); } catch (e) { hostError ??= { e }; } }"]] },
   { name: "r3-retry-fence-not-raised", what: "R3: a retry answered from the index at a higher generation leaves the fence below it", file: DUR,
     edits: [["            if (had === undefined || inp.generation > had)\n              yield*", "            if (had === undefined && inp.generation < 0)\n              yield*"]] },
   { name: "ol-known-before-read", what: "OL: a stop record marked known before its content is read (one that cannot be read is never found the operator's)", file: DUR,
@@ -285,6 +285,28 @@ const MUTATIONS: Mutation[] = [
     edits: [["        this.operatorLifts += this.unclassifiedLifts.get(g) ?? 0;\n", ""]] },
   { name: "index-rejection-taken", what: "a committed rejection answered from the index as a taken unit of one", file: DUR,
     edits: [["{ outcome: takes(a) ? \"taken\" : \"refused\", deliveries: [a] }", "{ outcome: \"taken\", deliveries: [a] }"]] },
+  { name: "restart-report-cuts", what: "F3: a restart report that throws cuts the recovery of the other instances", file: DUR,
+    edits: [["try { this.opts.onBreach(x, b.breach, undefined, b.id); } catch (e) { hostError ??= { e }; }", "this.opts.onBreach(x, b.breach, undefined, b.id);"]] },
+  { name: "restart-schedule-cuts", what: "Q7: a restart schedule that throws cuts the recovery of the other instances", file: DUR,
+    edits: [["{ try { this.opts.schedule?.(t); } catch (e) { hostError ??= { e }; } }", "this.opts.schedule?.(t);"]] },
+  { name: "restart-error-swallowed", what: "a host error at the restart is swallowed, not thrown at its end", file: DUR,
+    edits: [["    if (hostError) throw (hostError as { e: unknown }).e;\n  }", "  }"]] },
+  { name: "store-breach-report-cuts", what: "Q12: a report of a store breach that throws hides the breach (and cuts the restart)", file: DUR,
+    edits: [["try { this.opts.onStoreBreach?.(x, result); } catch (e) { sb.hookError = e; sb.hookFailed = true; }", "this.opts.onStoreBreach?.(x, result);"]] },
+  { name: "index-rejection-raises-fence", what: "R3: a retry answered from the index with a committed rejection raises the fence", file: DUR,
+    edits: [[" && (\"deliveries\" in answer ? answer.outcome === \"taken\" : takes(answer))) {", ") {"]] },
+  { name: "deferred-error-loses-breach", what: "PO11: without onBreach, a host error thrown in place of the answer drops the step's breach", file: DUR,
+    edits: [["throw done?.breach.length && !this.opts.onBreach ? new StepError(done.breach, e) : e;", "throw e;"]] },
+  { name: "clock-notice-cuts", what: "Q7: a wall clock notice that throws cuts the step", file: DUR,
+    edits: [["} catch { /* a notice only */ } }", "} catch (e) { throw e; } }"]] },
+  { name: "http-clock-close-dispatch", what: "a timer's callback whose clock read closes the adapter still dispatches the step", file: HTTP,
+    edits: [["      if (closed) return;\n      if (t.at - now > 0) { try", "      if (t.at - now > 0) { try"]] },
+  { name: "http-clock-close-arm", what: "an arm whose clock read closes the adapter still arms the timer", file: HTTP,
+    edits: [["    if (closed) return;\n    timers.set(name, setTimeout(() => {", "    timers.set(name, setTimeout(() => {"]] },
+  { name: "http-clock-throw-silent", what: "a clock that throws in a timer's callback is not reported", file: HTTP,
+    edits: [["try { now = runtime.now(); } catch (e) { report(e, t); return; }", "try { now = runtime.now(); } catch { return; }"]] },
+  { name: "http-rearm-throw-silent", what: "a clock that throws at a timer's re-arm is not reported", file: HTTP,
+    edits: [["{ try { arm(t); } catch (e) { report(e, t); } return; }", "{ try { arm(t); } catch { /* lost */ } return; }"]] },
   { name: "http-steperror-one-report", what: "a timer's step that threw after a breach: reported as one error (its breach lost without onBreach)", file: HTTP,
     edits: [["          if (!opts.onBreach && e.breach.length) report(new StepError(e.breach), t);\n          report(e.cause, t);", "          report(e, t);"]] },
   { name: "engine-id-per-run", what: "the engine's store id drawn again by each run (R3's fence is keyed by a store id that changes)", file: "runtime/store/engine/engine.ts",
@@ -1106,6 +1128,20 @@ async function gateRestart(mod: Mod, f: Fails): Promise<void> {
   f.ok(!b.handed.some((h) => h.entity === "z") && !ev.some((e) => (e.t === "effect" || e.t === "commit") && e.x === "z"), "nothing is done on a quarantined instance");
   f.ok(["x", "y"].every((x) => b.handed.some((h) => h.entity === x && h.again)), "the restart hands the head units again, as possibly handed before");
   f.ok(!b.dr.quarantined("x") && !b.dr.quarantined("y"), "the healthy instances are not quarantined");
+  // a report of a store breach that throws at the restart cuts no recovery: the other instances' units are handed,
+  // then the error is thrown
+  {
+    const s2 = await scenario(mod);
+    for (const x of ["x", "y", "z"]) s2.dr.receive(x, "cli", "Go", [1], { id: `${x}1`, ack: () => {} });
+    const X0 = s2.store.read("x").state!;
+    s2.dr.receive("x", "cli", "Go", [2], { id: "x2", ack: () => {} });
+    s2.store.write("x", X0);
+    const b2 = s2.run(2, { onStoreBreach: () => { throw new Error("the host's breach sink is down"); } });
+    let err: unknown;
+    try { b2.dr.start(); } catch (e) { err = e; }
+    f.ok(err instanceof Error && /sink is down/.test(err.message) && b2.dr.quarantined("x") && ["y", "z"].every((x) => b2.handed.some((h) => h.entity === x && h.again)),
+      `a report of a store breach that throws at the restart: the instance is quarantined, the others recovered, then the error thrown (${String(err)}; handed ${b2.handed.map((h) => h.entity).join(",")})`);
+  }
   // after the takeover, before this run's first commit on x, a hand-off answered lost shows nothing of the earlier
   // run's: the unit stays, reported unknown, and is handed again
   const lx = b.handed.find((h) => h.entity === "x" && h.queue.port === "log")!;
@@ -1273,6 +1309,13 @@ async function gateClock(mod: Mod, f: Fails): Promise<void> {
     const t3 = now("e3");
     f.ok(typeof t3 === "number" && t3 >= t2!, "nor within a run");
     f.ok(notices.length > 0, "a wall clock that goes back within a run is a notice");
+    // a notice that throws cuts no step
+    const c = new mod.D.DurableRuntime(gen, { store, generation: 3, transport: () => {}, onNotice: () => { throw new Error("the host's notice sink is down"); } });
+    c.start();
+    Date.now = () => real() - 10_800_000;
+    let cut: unknown;
+    try { c.receive("e4", "cli", "Charge", [], { id: "c4" }); } catch (e) { cut = e; }
+    f.ok(cut === undefined && typeof now("e4") === "number", `a wall clock notice that throws cuts no step (${String(cut)})`);
   } finally {
     Date.now = real;
   }
@@ -1658,6 +1701,32 @@ async function gateF3(mod: Mod, f: Fails, b: Backend): Promise<void> {
   dr13.start();
   const tk1 = dr13.tick("n"), tk2 = dr13.tick("n");
   f.ok(tk1.breach.length === 1 && tk2.breach.length === 0 && dCalls.length === 1, `[${b}] a first tick outside the date ranges, on an entity with no stored instance, reports the episode once (${JSON.stringify(dCalls)})`);
+  // without onBreach, a host error that escapes a step in place of its answer carries the step's breach (a StepError)
+  let tq = 1000, qdown = false;
+  const plain = new mod.D.DurableRuntime(gen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => tq, transport: () => {},
+    schedule: () => { if (qdown) throw new Error("the host's scheduler is down"); } });
+  plain.start();
+  plain.receive("q", "cli", "Go", [], { id: "q1", ack: () => {} });
+  tq = 1300; qdown = true;
+  const errQ = tryIt(() => plain.receive("q", "cli", "Go", [], { id: "q2", ack: () => {} }));
+  f.ok(errQ instanceof mod.R.StepError && errQ.breach.some((s) => /lag/.test(s)) && errQ.cause instanceof Error && /scheduler is down/.test(errQ.cause.message),
+    `[${b}] without onBreach, a schedule that throws after a commit with a breach throws a StepError with the breach and the cause (${String(errQ)}; ${JSON.stringify((errQ as { breach?: unknown }).breach)})`);
+  // a restart whose host callbacks throw (each report, each schedule) recovers every instance all the same: each
+  // pending breach is reported, each timer scheduled, each head unit handed again; then the first error is thrown
+  const beR = backendOf(mod, b);
+  let tr = 1000;
+  const prev = new mod.D.DurableRuntime(sendGen, { store: beR.forRun(), generation: 1, clock: () => tr, transport: () => {} });
+  prev.start();
+  for (const x of ["ra", "rb"]) prev.receive(x, "cli", "Go", [], { id: `${x}1`, ack: () => {} });
+  tr = 1300;
+  for (const x of ["ra", "rb"]) prev.receive(x, "cli", "Beat", [], { id: `${x}2`, ack: () => {} });
+  const reported: string[] = [], scheduled: string[] = [], again: string[] = [];
+  const next = new mod.D.DurableRuntime(sendGen, { store: beR.forRun(), generation: 2, clock: () => tr, transport: (h) => { again.push(h.entity); },
+    onBreach: (x) => { reported.push(x); throw new Error("the host's breach sink is down"); },
+    schedule: (t) => { scheduled.push(t.entity); throw new Error("the host's scheduler is down"); } });
+  const errR = tryIt(() => next.start());
+  f.ok(errR instanceof Error && /breach sink is down/.test(errR.message) && reported.length === 2 && scheduled.length === 2 && ["ra", "rb"].every((x) => again.includes(x)),
+    `[${b}] a restart whose reports and schedules throw recovers every instance, then throws the first error (${String(errR)}; reported ${reported.join(",")}; scheduled ${scheduled.join(",")}; handed ${again.join(",")})`);
 }
 
 async function gateOL(mod: Mod, f: Fails, b: Backend): Promise<void> {
@@ -1863,6 +1932,9 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const ri = await post(U.url, "/v0/w2/cli/Close", { v: 1 }, { "message-id": "j2", "viz-store": "SQ", "viz-generation": "1" });
     const riBody = await ri.text();
     f.ok(ri.status === 409 && ri.headers.get("idempotent-replayed") === "true", `[${b}] a VIZ hand-off answered from the index with a committed rejection gets 409, not 200 (${ri.status} ${riBody})`);
+    // R3: an input not taken raises no fence, answered live or from the index (a unit, or a delivery)
+    U.runtime.receive("w2", "cli", "Close", [1], { id: "j2", retry: true, from: "SR", generation: 3, ack: () => {} });
+    f.ok(U.runtime.payload("w2")?.fence.SQ === undefined && U.runtime.payload("w2")?.fence.SR === undefined, `[${b}] a retry answered from the index with a committed rejection leaves the fence unchanged (${JSON.stringify(U.runtime.payload("w2")?.fence)})`);
     // the sender: a unit of one message is taken only on a 2xx answer (a redirect, not followed, takes nothing)
     prox.mode = { status: 302 };
     const U2 = await serve(unitsGen, { store: backendOf(mod, b).forRun(), generation: 1, peers: { constructor: prox.url }, clock: () => 1000, attempts: 2, retryDelay: 10 });
@@ -1901,6 +1973,57 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
     // a timer's step with no caller: its breach, without onBreach, goes to onError; an onError that rejects leaves no
     // unhandled rejection
     const lateGen = await generatedFor(mod, load(LATE_SVC, LATE_COMP), "late");
+    // a host clock that closes the adapter: a timer's callback that reads it dispatches no step after the close, and a
+    // re-arm that reads it arms no timer after the close
+    {
+      let tc = 1000;
+      let closeAt = 0; // the clock read, counted from the arming of the test, that closes the adapter
+      let reads = 0;
+      let spying = false;
+      let armedAfter = 0;
+      const lateBreaches: string[][] = [];
+      const realST = globalThis.setTimeout;
+      globalThis.setTimeout = ((...a: Parameters<typeof setTimeout>) => { if (spying) armedAfter++; return realST(...a); }) as typeof setTimeout;
+      try {
+        let C1: HttpT.DurableHttp | undefined;
+        const clock = () => {
+          if (closeAt && ++reads === closeAt) { void C1!.close({ stop: false }); spying = true; queueMicrotask(() => { spying = false; }); }
+          return tc;
+        };
+        C1 = await serve(lateGen, { store: backendOf(mod, b).forRun(), generation: 1, peers: {}, clock, onBreach: (_x, br) => { lateBreaches.push(br); } });
+        await post(C1.url, "/v0/e/cli/Go", {}, { "message-id": "cl1" });
+        // the timer is due at 1100: its callback's clock read closes the adapter and the clock is late (a lag breach if fired)
+        tc = 1300; closeAt = 1;
+        await new Promise((r) => realST(r, 250));
+        f.ok(reads >= 1 && !lateBreaches.length, `[${b}] a clock that closes the adapter in a timer's callback: no step is dispatched after the close (${reads} reads, ${lateBreaches.length} breaches)`);
+        let C2: HttpT.DurableHttp | undefined;
+        tc = 1000; reads = 0; closeAt = 0;
+        const clock2 = () => {
+          if (closeAt && ++reads === closeAt) { void C2!.close({ stop: false }); spying = true; queueMicrotask(() => { spying = false; }); }
+          return tc;
+        };
+        C2 = await serve(lateGen, { store: backendOf(mod, b).forRun(), generation: 1, peers: {}, clock: clock2 });
+        await post(C2.url, "/v0/e/cli/Go", {}, { "message-id": "cl2" });
+        // the timer's callback finds it not yet due (its first read) and re-arms it: the re-arm's read closes the adapter
+        closeAt = 2;
+        await new Promise((r) => realST(r, 250));
+        f.ok(reads >= 2 && armedAfter === 0, `[${b}] a clock that closes the adapter while a timer is re-armed: nothing is armed after the close (${reads} reads, ${armedAfter} armed)`);
+        // a clock that throws in a timer's callback, at its read or at its re-arm's: no step is there to take the
+        // error, so it goes to onError
+        for (const at of [1, 2]) {
+          tc = 1000; reads = 0; closeAt = 0;
+          let throwAt = 0;
+          const cerrs: unknown[] = [];
+          const C3 = await serve(lateGen, { store: backendOf(mod, b).forRun(), generation: 1, peers: {},
+            clock: () => { if (throwAt && ++reads === throwAt) throw new Error("the host's clock is down"); return tc; }, onError: (e) => { cerrs.push(e); } });
+          await post(C3.url, "/v0/e/cli/Go", {}, { "message-id": `ct${at}` });
+          throwAt = at;
+          await until(() => cerrs.length > 0, 1000);
+          await C3.close({ stop: false });
+          f.ok(cerrs.some((e) => e instanceof Error && /clock is down/.test(e.message)), `[${b}] a clock that throws in a timer's callback (read ${at}) is reported to onError (${cerrs.map(String).join("; ")})`);
+        }
+      } finally { globalThis.setTimeout = realST; }
+    }
     let tl = 1000;
     const errs: unknown[] = [];
     const unhandled: unknown[] = [];
