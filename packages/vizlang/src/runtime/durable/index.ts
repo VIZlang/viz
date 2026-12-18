@@ -10,7 +10,8 @@
 //     after the commit whatever its result, the acknowledgement, CHECK after it (5.4), then the timers, the reports
 //     and the publishers. A refused step commits only what its monitors recorded (an observation commit, Q17).
 //   - The retry of an acknowledged input (3.7) is answered from the commit record the response index names, with no
-//     step; a unit of several messages of one queue is taken in one commit, whole or not at all (3.7, Q1, EA5).
+//     step; a unit receipt (one message of a queue, or several) is taken in one commit, whole or not at all (3.7, Q1,
+//     EA5).
 //   - PUBLISH (3.5): one publisher per queue, sequential (Q9): it hands the first unit (every unsettled entry of the
 //     oldest commit with one on the queue, Q1), checks, and hands the next only once the settlement of that unit is
 //     committed. A transport that cannot tell whether the peer took a unit answers `unknown`: the unit stays in
@@ -219,9 +220,9 @@ const evictedOf = (evicted: Record<string, number>, port: string): number => (Ob
 const takes = (d: Delivery) => d.outcome === "received" || d.outcome === "replayed" || d.outcome === "discarded";
 /** the answer of a retry, or of a step, in the shape the entry declares (the response index holds a delivery's or a
  *  unit's): `receive` gets a Delivery, and `receiveUnit` a UnitAnswer. A choice where the design is silent: a
- *  `receive` retry of one message of a committed unit gets that message's delivery; a unit of one message is an
- *  ordinary delivery (3.7), its answer's outcome telling whether it was committed (`taken`, whatever the delivery's
- *  outcome) or not (`refused`) */
+ *  `receive` retry of one message of a committed unit gets that message's delivery, and a `receiveUnit` retry of a
+ *  committed delivery a unit answer `taken` that holds it. A unit of one message is a unit (3.7): taken whole or
+ *  refused whole, as a unit of several messages is */
 function asDelivery(a: Delivery | UnitAnswer, id: string | undefined, entryIds: string[] | null): Delivery {
   if (!("deliveries" in a)) return a;
   const d = entryIds && id !== undefined ? a.deliveries[entryIds.indexOf(id)] : undefined;
@@ -229,7 +230,8 @@ function asDelivery(a: Delivery | UnitAnswer, id: string | undefined, entryIds: 
   return d;
 }
 function asUnit(a: Delivery | UnitAnswer, ids: string[], entryIds: string[] | null): UnitAnswer {
-  if (!("deliveries" in a)) return { outcome: entryIds || !refused(a) ? "taken" : "refused", deliveries: [a] };
+  // a delivery is answered here only from the response index: a committed delivery, taken
+  if (!("deliveries" in a)) return { outcome: "taken", deliveries: [a] };
   if (!entryIds || entryIds.join("\u0000") === ids.join("\u0000")) return a;
   return { outcome: "taken", deliveries: ids.map((id) => asDelivery(a, id, entryIds)) };
 }
@@ -481,7 +483,9 @@ export class DurableRuntime {
   }
   private *unitSteps(x: string, port: string, msgs: { msg: string; values: unknown[]; id: string }[], o: { key?: string; from?: string; ack?: (a: UnitAnswer) => void }): Gen<UnitAnswer> {
     const ids = msgs.map((m) => m.id);
-    // a unit of one message is an ordinary delivery (3.7)
+    // a unit of any size, one message included, is taken whole or refused whole (3.7): a unit of one message whose
+    // delivery does not take it (a violation, a deferral, a rejection, a refusal beyond `max`) is refused, nothing of it
+    // committed, as a unit of several messages is (a `receive` of that message alone is committed and answered)
     return yield* this.stepSteps(x, { port, conv: this.convOf(port, o.key), ids, from: o.from, retry: true },
       () => {
         const ds: Delivery[] = [];
@@ -491,7 +495,7 @@ export class DurableRuntime {
           if (!takes(d)) break;
         }
         return ds;
-      }, (a, entryIds) => asUnit(a, ids, entryIds), o.ack, msgs.length > 1);
+      }, (a, entryIds) => asUnit(a, ids, entryIds), o.ack, true);
   }
   private *fireSteps(x: string, timer: string, generation: number, key?: Value): Gen<Delivery> {
     return yield* this.stepSteps(x, null, () => [this.inner.fire(x, timer, generation, key)], (a, e) => asDelivery(a, undefined, e), undefined, false);
@@ -508,9 +512,9 @@ export class DurableRuntime {
 
   /**
    * One STEP on `x`: the input (`inp`, none for a timer or a timeout), the 0.1 step(s) to run on the payload (`run`: one
-   * delivery, or the deliveries of a unit of several messages, `unit`), the answer in the entry's shape (`shape`, from
-   * the step's answer, or from a recorded one with the ids of its index entry), and the acknowledgement (`ack`, for an
-   * input). An acknowledgement that throws does not cut the work that follows a commit (the check after it, the timers,
+   * delivery, or the deliveries of a unit receipt of one message or several, `unit`), the answer in the entry's shape
+   * (`shape`, from the step's answer, or from a recorded one with the ids of its index entry), and the acknowledgement
+   * (`ack`, for an input). An acknowledgement that throws does not cut the work that follows a commit (the check after it, the timers,
    * the reports, the publishers): its error is thrown at the end.
    */
   private *stepSteps<T extends Delivery | UnitAnswer>(x: string, inp: { port: string; conv: Json; ids: string[]; from?: string; retry: boolean } | null, run: () => Delivery[],

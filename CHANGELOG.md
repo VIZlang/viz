@@ -67,9 +67,10 @@ breaking changes.
   answered `lost` settle it, or a unit a lower run may have handed: such a unit is reported `unknown` and handed again
   at the next wake), restarts by fencing first and checking
   every instance before acting on any, answers a retry from the response index with no commit, takes a unit receipt in
-  one commit or not at all (a unit with a member rejected or refused is refused whole; a unit of one message is an
-  ordinary delivery), answers `receive` and `receiveUnit` each in its own shape, also across retries, commits what a
-  refused step's monitors recorded (observation commits), stops a fenced run as
+  one commit or not at all (a unit with a member rejected or refused is refused whole, a unit of one message included;
+  a `receive` of a rejected message alone is committed and answered), answers `receive` and `receiveUnit` each in its
+  own shape, also across retries, commits what a refused step's monitors recorded (observation commits), stops a
+  fenced run as
   a crash, tests its stop flag at every effect, writes its stop record, leaves R6's tombstones and lifts them only on
   stop records listed before the read, and runs model time on a monotonic clock that does not go back across restarts
   (Q7). The payload's instance, a commit record's response and trace, and an outbox entry's message are kept as JSON
@@ -95,15 +96,16 @@ breaking changes.
   with `viz run`, nor are its inputs retried at the end, but its own checks are made on what it ran (order, G2's
   converse, F1); `tick` commits only when a ledger changed, a restart's snapshot ticking the payload
   again; within a unit, a member that is a replay or a discard counts as taken, as the model's step takes it; a
-  `receive` retry of one message of a committed unit gets that message's delivery, and a unit of one message answers
-  `taken` when committed, whatever its delivery's outcome (a rejection included), `refused` when not; an
-  acknowledgement that throws after a commit does not cut the work after it (the check, the timers, the reports, the
+  `receive` retry of one message of a committed unit gets that message's delivery (and a `receive` retry of a message
+  refused as a unit runs, nothing of it being committed); an acknowledgement that throws after a commit does not cut the work after it (the check, the timers, the reports, the
   publishers), and its error is thrown at the end; a wake before the restart is refused; a hand-off answered `lost`
   after an attempt answered `unknown`, or before the first commit after a takeover, is reported `unknown` and handed
   again at the next wake, not at once (a transport that answers `lost` at once would loop), and reported after the
   instance's window is released (the host may wake the publisher from the report); this run's `unknown` answers are
   kept in memory only, for the entries still unsettled after a checked commit: after a crash the next run never
-  settles the unit `lost` either (the takeover, then R4's hold); and the settlements that waited for an instance's
+  settles the unit `lost` either (the takeover, then R4's hold: tested with run 1's transport answering `unknown`, a
+  crash at every crash point of run 1's script, and run 2's answering `lost` at the takeover and after its first
+  commit); and the settlements that waited for an instance's
   window run one at a time, so that one whose report throws leaves the later ones queued for the next wake. A retry of
   a unit whose ids left the response horizon is reported (Q10) and not run, as a retry of one message is; this holds
   across a restart with a larger horizon, since the state record's payload now counts, per port, the entries the
