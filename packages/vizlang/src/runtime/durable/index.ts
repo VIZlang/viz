@@ -128,8 +128,10 @@ export interface HandOff {
    *  without knowing: the unit stays in flight, never settled `lost`), or `fenced` (the receiver refused this run's
    *  generation, R3: it holds a higher one of this store, so this run is fenced and stops, 2.4); with the answering
    *  run's store and generation when the answer carried them (R3: an answer of a generation below the instance's
-   *  fence for that store is no answer, and the unit's outcome is unknown) */
-  done(how: Answer, from?: Peer): void;
+   *  fence for that store is no answer, and the unit's outcome is unknown); with a `lost` answer, `seen`: the answering
+   *  runs of the earlier tries of this hand-off, each judged as `from` is (a stale one, at any try, makes the outcome
+   *  unknown). A transport that throws, not having answered, leaves the outcome unknown: the unit stays in flight */
+  done(how: Answer, from?: Peer, seen?: Peer[]): void;
 }
 /** the transport's answers to a hand-off */
 export type Answer = "taken" | "lost" | "unknown" | "fenced";
@@ -278,6 +280,7 @@ interface Pub {
   handing: boolean;
   answer?: Answer;
   from?: Peer;
+  seen?: Peer[];
   /** the hand-off of the unit in flight */
   h?: HandOff;
 }
@@ -643,7 +646,8 @@ export class DurableRuntime {
       // the head unit of each queue may have been handed by the earlier run
       for (const q of this.queuesOf(this.store.read(x))) m.again.add(q);
     }
-    for (const x of healthy) yield* this.pumpAll(x);
+    // (a transport that throws cuts no other instance's publishers either)
+    for (const x of healthy) { try { yield* this.pumpAll(x); } catch (e) { if (e instanceof RunStopped || e instanceof StoreBreach) throw e; hostError ??= { e }; } }
     if (hostError) throw (hostError as { e: unknown }).e;
   }
 
@@ -790,8 +794,9 @@ export class DurableRuntime {
       try { this.opts.onBreach?.(x, cap.breach, thrown === undefined && !("deliveries" in answer) ? answer : undefined); } catch (e) { ackError ??= { e }; }
     }
     if (thrown !== undefined) throw thrown;
-    // line 14: the publishers
-    yield* this.pumpAll(x);
+    // line 14: the publishers. A transport that throws is a host error as the others are: thrown in place of the
+    // answer, with the step's breaches when they reached no onBreach
+    try { yield* this.pumpAll(x); } catch (e) { if (e instanceof RunStopped || e instanceof StoreBreach) throw e; ackError ??= { e }; }
     if (ackError) {
       // a host error that escapes in place of the answer: when the step's breaches reached no onBreach, they go with it
       // (PO11: the attempt's own report), its cause kept
@@ -1106,6 +1111,7 @@ export class DurableRuntime {
       p.handing = true;
       p.answer = undefined;
       p.from = undefined;
+      p.seen = undefined;
       const token = p.token;
       yield "pi1";
       // R3: the echo of the receiving store's generation the instance holds (none before it took an answer on the port)
@@ -1115,32 +1121,40 @@ export class DurableRuntime {
         entity: x, queue: u.queue, messages: u.entries.map(messageOf), keys: [...u.keys], generation: this.g, store: this.sid, again,
         ...(to !== undefined && echo !== undefined ? { echo: { store: to, generation: echo } } : {}),
         live: () => !this.stopped,
-        done: (how, from) => this.answered(x, qk, token, how, from),
+        done: (how, from, seen) => this.answered(x, qk, token, how, from, seen),
       };
       p.h = h;
-      this.effect(x, "handoff", u.keys, () => this.opts.transport?.(h));
+      // a transport that throws may have sent the unit or not: unless it answered first, the outcome is unknown (the
+      // unit stays in flight, the publisher is freed, and the unit is handed again at the next wake); its error is
+      // thrown once the attempt is settled
+      let sendError: { e: unknown } | null = null;
+      try { this.effect(x, "handoff", u.keys, () => this.opts.transport?.(h)); } catch (e) { if (e instanceof RunStopped) throw e; sendError = { e }; }
       for (const k of u.keys) { m.handed.add(k); m.effects.push(k); }
       yield "pi2";
       // line 5: the check after every send
       this.checkX(x, this.store.read(x));
       p.handing = false;
-      const how = p.answer, from = p.from;
+      const how = p.answer ?? (sendError ? "unknown" : undefined), from = p.from, seen = p.seen;
       if (how === undefined) return; // line 6: wait for the transport
       p.answer = undefined;
       p.from = undefined;
-      yield* this.settleSteps(x, qk, token, how, from);
+      p.seen = undefined;
+      yield* this.settleSteps(x, qk, token, how, from, seen);
+      if (sendError) throw (sendError as { e: unknown }).e;
       return;
     }
   }
 
   /** the transport's answer for the unit handed with `token` */
-  private answered(x: string, qk: string, token: number, how: Answer, from?: Peer): void {
+  private answered(x: string, qk: string, token: number, how: Answer, from?: Peer, seen?: Peer[]): void {
     const p = this.pub(x, qk);
     if (this.stopped || p.token !== token || !p.busy) return; // an answer to a hand-off of an earlier attempt
     // the answering run, kept as the transport gave it (a copy: the transport's object is the host's)
-    const by = from && typeof from.store === "string" && Number.isSafeInteger(from.generation) ? { store: from.store, generation: from.generation } : undefined;
-    if (p.handing) { p.answer = how; p.from = by; return; } // the check after the hand-off comes first
-    const go = () => this.settleSteps(x, qk, token, how, by);
+    const copy = (a: Peer | undefined) => (a && typeof a.store === "string" && Number.isSafeInteger(a.generation) ? { store: a.store, generation: a.generation } : undefined);
+    const by = copy(from);
+    const also = Array.isArray(seen) ? seen.flatMap((a) => { const c = copy(a); return c ? [c] : []; }) : [];
+    if (p.handing) { p.answer = how; p.from = by; p.seen = also; return; } // the check after the hand-off comes first
+    const go = () => this.settleSteps(x, qk, token, how, by, also);
     if (this.held.has(x)) { // the instance's window is held: the settlement waits for it
       if (!this.waiting.has(x)) this.waiting.set(x, []);
       this.waiting.get(x)!.push(go);
@@ -1150,7 +1164,7 @@ export class DurableRuntime {
   }
 
   /** PUBLISH lines 6 to 8: the settlement commit of the unit (rule 2 or 6), then the next unit */
-  private *settleSteps(x: string, qk: string, token: number, how: Answer, from?: Peer): Gen<void> {
+  private *settleSteps(x: string, qk: string, token: number, how: Answer, from?: Peer, seen: Peer[] = []): Gen<void> {
     const p = this.pub(x, qk);
     if (this.stopped || p.token !== token || !p.busy) return;
     const m = this.mem(x);
@@ -1188,8 +1202,10 @@ export class DurableRuntime {
       // R3: an answer of a store at a generation below the one this instance has taken of it is no answer: a stale run
       // of the receiver gave it, and a newer one may have taken the unit or not; its outcome is unknown (a later `lost`
       // does not settle it either), and it is handed again
-      const had = from ? own(P.fence, from.store) : undefined;
-      if (open.length && from && had !== undefined && from.generation < had) {
+      // (with `lost`, the earlier tries' answering runs too: an answer that is no answer cannot show the unit was not
+      // taken; with `taken`, the answer that took it decides)
+      const stale = (a: Peer) => { const had = own(P.fence, a.store); return had !== undefined && a.generation < had; };
+      if (open.length && [...(from ? [from] : []), ...(how === "lost" ? seen : [])].some(stale)) {
         for (const k of open) m.unknown.add(k);
         p.busy = false;
         unknown = true;

@@ -48,7 +48,7 @@ breaking changes.
     the breaches pending in the payload rather than dropping them at the next commit; and a first tick outside the
     date ranges, on an entity with no stored instance, commits its observation.
   - *Gates*: `r3`, `ol`, `f3` and `http`, each on the reference store and on the storage engine; `g1-engine`, G1 on
-    the storage engine (five pairs; a crash at every point reached, and a second); 64 more mutations of G6, each
+    the storage engine (five pairs; a crash at every point reached, and a second); 72 more mutations of G6, each
     failing a gate. The full `test:durable-runtime` now takes about an hour and three quarters (`g1-engine`: about
     70 s, 9,480 runs); `npm test` runs it reduced, about two minutes with its mutations.
   - *Choices where the design is silent*, each stated at the code that makes it: the echo travels with a header
@@ -63,14 +63,20 @@ breaking changes.
     host clock that throws in a timer's callback goes to `onError`, while one that closes the adapter leaves no
     timer armed and no step dispatched;
     a stop record that cannot be read is a notice, read again at the next listing; a unit is `lost` only when every try was answered (with the last answering
-    run, whose generation is taken), `unknown` otherwise;
+    run, whose generation is taken, and the answering runs of the earlier tries: a stale one at any try makes the
+    unit `unknown`, R3), `unknown` otherwise; a try whose request cannot be built (a peer URL of another scheme) is
+    never written, so a hand-off none of whose tries was written is `lost`, as with no peer URL; an answer that comes
+    after the adapter closed settles nothing (a crashed run); a transport that throws before it answers leaves the
+    unit `unknown` (in flight, handed again at the next wake), its error thrown at the end of the step, the
+    restart, the wake or the settlement that handed it, with the step's breaches when they reached no `onBreach`;
     an answer of a stale generation makes the unit `unknown`, even when it says `lost`; a repeated request is
     answered from the index only on a `provides` port; a stopped run closes the connections it would answer; a
     held unit that a lazy receipt settles keeps its hold, and so its entry is kept (as in M4a; no lift of R4 reaches
     a settled entry; approved by the owner for now, its lift coming in M4b-2 with O2 (b)); the operator's record lifts no hold yet (O2
     (b), M4b-2); each stop record is read once per run, when first read successfully; `peers` is learned only from answers;
     `close({ stop: false })` ends a run as a crash, writing no stop record; a restart that fails clears the timers
-    it armed, and a server that cannot listen ends its run as at a crash, with nothing armed.
+    it armed, and a server that cannot listen (its port taken, or refused at once) ends its run as at a crash, with
+    nothing armed.
   - *Open items of the durable runtime, to be closed (M4b-2)*: an occurrence a unit refused whole found is committed with the ledgers before the
     unit, so each retry of the unit observes and reports it again under a new id (once per attempt, not exactly
     once within a run); and what the runtime finds about a request before any step (a retry beyond the response

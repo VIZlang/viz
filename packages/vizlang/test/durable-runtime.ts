@@ -45,8 +45,9 @@
 //   http      the HTTP adapter's durable mode (both stores), two services over real sockets: the fencing headers, a
 //             unit in one POST, Q8 (a repeated request answered from the commit record, also after a restart), 412
 //             for a stale generation and the stop of the run it answers, a stopped run answering nothing and sending
-//             no further try, a port named `constructor` with no peer URL, and a restart that fails or a server that
-//             cannot listen leaving no timer;
+//             no further try, a port named `constructor` with no peer URL, a restart that fails or a server that
+//             cannot listen leaving no timer, and each way a hand-off's tries end (a stale refusal at any try, a
+//             request that cannot be built, an answer after the close, a transport that throws);
 //   f1        F1: the replay of a `dedup` copy sends the replies with the ids they were first sent with, on the traces
 //             of the examples and cases that have a `dedup` port; on the 0.1 runtime, a copy is settled by its own
 //             identity (a late settlement of its original changes nothing of it), and a record's ids are its own in
@@ -186,7 +187,7 @@ const MUTATIONS: Mutation[] = [
   { name: "r3-retry-not-refused", what: "R3 not applied to a retry: a stale run's request is answered from the response index", file: DUR,
     edits: [["if (inp && inp.from !== undefined && inp.generation !== undefined) {", "if (inp && !inp.retry && inp.from !== undefined && inp.generation !== undefined) {"]] },
   { name: "r3-stale-answer-taken", what: "R3 at the sender: an answer of a lower generation of the receiving store settles the unit", file: DUR,
-    edits: [["if (open.length && from && had !== undefined && from.generation < had) {", "if (false) {"]] },
+    edits: [["if (open.length && [...(from ? [from] : []), ...(how === \"lost\" ? seen : [])].some(stale)) {", "if (false) {"]] },
   { name: "r3-fenced-answer-continues", what: "2.4: a hand-off answered fenced by its receiver does not stop the run", file: DUR,
     edits: [["      this.stopRun(`a receiver of '${x}' on '${p.queue.port}' refused generation ${this.g} (R3)`);\n      throw new RunStopped(`a hand-off of '${x}' answered fenced by its receiver (R3)`);", "      p.busy = false;\n      return;"]] },
   { name: "r3-lost-no-fence", what: "R3: a settlement that takes an answer `lost` does not set the answering store's generation", file: DUR,
@@ -235,7 +236,7 @@ const MUTATIONS: Mutation[] = [
   { name: "http-412-not-fenced", what: "a hand-off answered 412 is not taken as the receiver's refusal of the run's generation", file: HTTP,
     edits: [["const how = r.status === 412 ? \"fenced\" : r.status >= 200", "const how = r.status === 0 ? \"fenced\" : r.status >= 200"]] },
   { name: "http-lost-no-from", what: "a unit lost by every try's answer settled without the answering run (its generation not taken)", file: HTTP,
-    edits: [["      if (answered) h.done(\"lost\", last);", "      if (answered) h.done(\"lost\");"]] },
+    edits: [["      if (answered) done(\"lost\", seen[seen.length - 1], seen.slice(0, -1));", "      if (answered) done(\"lost\");"]] },
   { name: "http-sender-no-flag", what: "R6: a try of a hand-off sent without testing the run's stop flag", file: HTTP,
     edits: [["if (closed || !h.live()) { end(\"stopped\"); req.destroy(); return; }", "if (closed) { end(\"stopped\"); req.destroy(); return; }"]] },
   { name: "http-stopped-answers", what: "R6: a run that has stopped still answers (an error)", file: HTTP,
@@ -307,6 +308,22 @@ const MUTATIONS: Mutation[] = [
     edits: [["try { now = runtime.now(); } catch (e) { report(e, t); return; }", "try { now = runtime.now(); } catch { return; }"]] },
   { name: "http-rearm-throw-silent", what: "a clock that throws at a timer's re-arm is not reported", file: HTTP,
     edits: [["{ try { arm(t); } catch (e) { report(e, t); } return; }", "{ try { arm(t); } catch { /* lost */ } return; }"]] },
+  { name: "publisher-error-loses-breach", what: "PO11: without onBreach, a transport's error thrown at a step drops the step's breach", file: DUR,
+    edits: [["try { yield* this.pumpAll(x); } catch (e) { if (e instanceof RunStopped || e instanceof StoreBreach) throw e; ackError ??= { e }; }", "yield* this.pumpAll(x);"]] },
+  { name: "transport-throw-wedges", what: "a transport that throws, not having answered, leaves the publisher busy (the unit never handed again)", file: DUR,
+    edits: [["const how = p.answer ?? (sendError ? \"unknown\" : undefined), from = p.from", "const how = p.answer, from = p.from"]] },
+  { name: "restart-transport-cuts", what: "a transport that throws at the restart cuts the other instances' publishers", file: DUR,
+    edits: [["for (const x of healthy) { try { yield* this.pumpAll(x); } catch (e) { if (e instanceof RunStopped || e instanceof StoreBreach) throw e; hostError ??= { e }; } }", "for (const x of healthy) yield* this.pumpAll(x);"]] },
+  { name: "lost-seen-not-judged", what: "R3: a `lost` answer's earlier answering runs not judged against the fence", file: DUR,
+    edits: [["...(how === \"lost\" ? seen : [])", "...([] as Peer[])"]] },
+  { name: "http-seen-dropped", what: "R3: the sender reports only the last try's answering run (an earlier stale one forgotten)", file: HTTP,
+    edits: [["done(\"lost\", seen[seen.length - 1], seen.slice(0, -1))", "done(\"lost\", seen[seen.length - 1])"]] },
+  { name: "http-unwritten-unknown", what: "a hand-off whose request cannot be built is left unknown, not settled lost", file: HTTP,
+    edits: [["if (r === \"unwritten\") continue;", "if (r === \"unwritten\") { answered = false; continue; }"]] },
+  { name: "http-answer-after-close", what: "an answer that comes after the adapter closed is settled", file: HTTP,
+    edits: [["if (r === \"stopped\" || closed) return;", "if (r === \"stopped\") return;"]] },
+  { name: "http-listen-throw-leaves-timers", what: "a server whose listen throws at once leaves its run's timers armed", file: HTTP,
+    edits: [["} catch (e) { quiesce(); reject(e); }\n  });", "} catch (e) { reject(e); }\n  });"]] },
   { name: "http-steperror-one-report", what: "a timer's step that threw after a breach: reported as one error (its breach lost without onBreach)", file: HTTP,
     edits: [["          if (!opts.onBreach && e.breach.length) report(new StepError(e.breach), t);\n          report(e.cause, t);", "          report(e, t);"]] },
   { name: "engine-id-per-run", what: "the engine's store id drawn again by each run (R3's fence is keyed by a store id that changes)", file: "runtime/store/engine/engine.ts",
@@ -1711,7 +1728,7 @@ async function gateF3(mod: Mod, f: Fails, b: Backend): Promise<void> {
   const errQ = tryIt(() => plain.receive("q", "cli", "Go", [], { id: "q2", ack: () => {} }));
   f.ok(errQ instanceof mod.R.StepError && errQ.breach.some((s) => /lag/.test(s)) && errQ.cause instanceof Error && /scheduler is down/.test(errQ.cause.message),
     `[${b}] without onBreach, a schedule that throws after a commit with a breach throws a StepError with the breach and the cause (${String(errQ)}; ${JSON.stringify((errQ as { breach?: unknown }).breach)})`);
-  // a restart whose host callbacks throw (each report, each schedule) recovers every instance all the same: each
+  // a restart whose host callbacks throw (each report, each schedule, each hand-off) recovers every instance all the same: each
   // pending breach is reported, each timer scheduled, each head unit handed again; then the first error is thrown
   const beR = backendOf(mod, b);
   let tr = 1000;
@@ -1721,7 +1738,7 @@ async function gateF3(mod: Mod, f: Fails, b: Backend): Promise<void> {
   tr = 1300;
   for (const x of ["ra", "rb"]) prev.receive(x, "cli", "Beat", [], { id: `${x}2`, ack: () => {} });
   const reported: string[] = [], scheduled: string[] = [], again: string[] = [];
-  const next = new mod.D.DurableRuntime(sendGen, { store: beR.forRun(), generation: 2, clock: () => tr, transport: (h) => { again.push(h.entity); },
+  const next = new mod.D.DurableRuntime(sendGen, { store: beR.forRun(), generation: 2, clock: () => tr, transport: (h) => { again.push(h.entity); throw new Error("the host's transport is down"); },
     onBreach: (x) => { reported.push(x); throw new Error("the host's breach sink is down"); },
     schedule: (t) => { scheduled.push(t.entity); throw new Error("the host's scheduler is down"); } });
   const errR = tryIt(() => next.start());
@@ -1917,8 +1934,10 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const beU = backendOf(mod, b);
     const U = await serve(unitsGen, { store: beU.forRun(), generation: 1, peers: {}, clock: () => 1000 });
     const ru = await post(U.url, "/v0/u/constructor/Ping", {}, { "message-id": "k1" });
+    // (at once: settled before the answer to the request that sent it, with no try)
+    const openAtOnce = openOf(beU.now(), "u");
     await U.idle();
-    f.ok(ru.status === 200 && openOf(beU.now(), "u") === 0, `[${b}] a hand-off on a port named 'constructor' with no peer URL is lost at once, not looked up through the prototype (${ru.status}, ${openOf(beU.now(), "u")} unsettled)`);
+    f.ok(ru.status === 200 && openAtOnce === 0 && openOf(beU.now(), "u") === 0, `[${b}] a hand-off on a port named 'constructor' with no peer URL is lost at once, not looked up through the prototype (${ru.status}, ${openAtOnce} unsettled at the answer)`);
     // a VIZ sender's single-message hand-off is a unit of one: a message the step rejects commits nothing (409), while a
     // client's request (no fencing headers) is the 0.1 delivery, committed as a rejection
     const vw = beU.now().read("w").state?.v;
@@ -2064,6 +2083,85 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
         `[${b}] a timer's step that throws after a breach: its breach and its cause are reported apart (${werrs.map(String).join("; ")})`);
       f.ok(stderr.some((l) => l.includes("onError rejected")), `[${b}] the rejection is written to stderr (${JSON.stringify(stderr)})`);
     } finally { console.error = realError; process.off("unhandledRejection", onUnhandled); }
+    // the sender as a whole: each way a hand-off's tries end
+    {
+      const p2 = await recorder();
+      const held: http.ServerResponse[] = [];
+      const hold = http.createServer((req, res) => { req.resume(); req.on("end", () => { held.push(res); }); });
+      await new Promise<void>((ok) => hold.listen(0, "127.0.0.1", ok));
+      try {
+        // R3 over the tries: a refusal of a stale run of the receiver, then one of its current run, is no loss
+        const beS2 = backendOf(mod, b);
+        let unk = 0;
+        p2.mode = { status: 200, headers: { "viz-store": "SB", "viz-generation": "2" } };
+        const S1 = await serve(impl, { store: beS2.forRun(), generation: 1, peers: { cli: cli.url, log: p2.url }, clock: () => 1000, attempts: 2, retryDelay: 300, onUnknown: () => { unk++; } });
+        await post(S1.url, "/v0/x/cli/Go", { n: 1 }, { "message-id": "st1" });
+        await S1.idle();
+        const fenced2 = S1.runtime.payload("x")?.fence.SB;
+        p2.mode = { status: 409, headers: { "viz-store": "SB", "viz-generation": "1" } };
+        const n2 = p2.reqs.length;
+        await post(S1.url, "/v0/x/cli/Go", { n: 1 }, { "message-id": "st2" });
+        await until(() => p2.reqs.length > n2);
+        p2.mode = { status: 409, headers: { "viz-store": "SB", "viz-generation": "2" } };
+        await S1.idle();
+        f.ok(fenced2 === 2 && p2.reqs.length - n2 === 2 && openOf(beS2.now(), "x") > 0 && unk > 0,
+          `[${b}] a refusal of a stale receiver run at one try, then of its current run, leaves the unit unknown, not lost (R3) (fence ${fenced2}, ${p2.reqs.length - n2} tries, ${openOf(beS2.now(), "x")} unsettled, ${unk} unknown)`);
+        // a peer URL whose request cannot be built (not http or https): nothing is written, the unit is lost at once,
+        // and the publisher goes on with the next unit
+        const beS3 = backendOf(mod, b);
+        const S3 = await serve(impl, { store: beS3.forRun(), generation: 1, peers: { cli: cli.url, log: "ftp://127.0.0.1:1" }, clock: () => 1000, attempts: 2, retryDelay: 10 });
+        await post(S3.url, "/v0/x/cli/Go", { n: 1 }, { "message-id": "fu1" });
+        await S3.idle();
+        await post(S3.url, "/v0/x/cli/Go", { n: 1 }, { "message-id": "fu2" });
+        await S3.idle();
+        f.ok(openOf(beS3.now(), "x") === 0, `[${b}] a hand-off whose request cannot be built is settled lost, and the next one goes (${openOf(beS3.now(), "x")} unsettled)`);
+        // a close while a try waits for its answer: the late answer settles nothing (a closed adapter is a crashed run)
+        const beS4 = backendOf(mod, b);
+        const S4 = await serve(impl, { store: beS4.forRun(), generation: 1, peers: { cli: cli.url, log: `http://127.0.0.1:${(hold.address() as { port: number }).port}` }, clock: () => 1000, attempts: 1 });
+        await post(S4.url, "/v0/x/cli/Go", { n: 1 }, { "message-id": "cm1" });
+        await until(() => held.length > 0);
+        const open4 = openOf(beS4.now(), "x");
+        const closing = S4.close({ stop: false });
+        for (const r of held) { r.writeHead(200, { "viz-store": "SC", "viz-generation": "1" }); r.end("{}"); }
+        await closing;
+        await S4.idle();
+        f.ok(held.length > 0 && open4 > 0 && openOf(beS4.now(), "x") === open4, `[${b}] an answer that comes after the close settles nothing (${open4} unsettled before, ${openOf(beS4.now(), "x")} after)`);
+      } finally { hold.closeAllConnections(); await new Promise<void>((ok) => hold.close(() => ok())); await p2.close(); }
+    }
+    // without onBreach, a transport that throws at a step with a breach: a StepError with the breach and the cause; the
+    // publisher is freed, the unit stays in flight, and the next wake hands it again
+    {
+      const sendLate = await generatedFor(mod, load(LATE_SVC.replace("message Beat", "message Beat\n  message Out").replace("I ? Beat -> I", "I ? Beat -> I  I ! Out -> I"), LATE_COMP.replace("on cli?Beat { }", "on cli?Beat { send cli!Out }")), "late-send");
+      let tt = 1000, down = true;
+      const sent: DurT.HandOff[] = [];
+      const be5 = backendOf(mod, b);
+      const T = new mod.D.DurableRuntime(sendLate, { store: be5.forRun(), generation: 1, clock: () => tt,
+        transport: (h) => { sent.push(h); if (down) throw new Error("the host's transport is down"); } });
+      T.start();
+      T.receive("e", "cli", "Go", [], { id: "tg1", ack: () => {} });
+      tt = 1300;
+      let errT: unknown;
+      try { T.receive("e", "cli", "Beat", [], { id: "tb1", ack: () => {} }); } catch (e) { errT = e; }
+      f.ok(errT instanceof mod.R.StepError && errT.breach.some((s) => /lag/.test(s)) && errT.cause instanceof Error && /transport is down/.test(errT.cause.message),
+        `[${b}] without onBreach, a transport that throws after a commit with a breach: a StepError with the breach and the cause (${String(errT)})`);
+      down = false;
+      const n5 = sent.length;
+      T.wake("e");
+      f.ok(sent.length === n5 + 1 && sent[sent.length - 1].again && openOf(be5.now(), "e") > 0, `[${b}] the unit of a transport that threw stays in flight, and the next wake hands it again (${sent.length - n5} handed)`);
+    }
+    // a server whose port is refused at once (listen throws, emitting no error) leaves nothing armed: its run's timer
+    // never fires
+    {
+      const beL = backendOf(mod, b);
+      const pre = new mod.D.DurableRuntime(lateGen, { store: beL.forRun(), generation: 1, clock: () => 1000, transport: () => {} });
+      pre.start();
+      pre.receive("e", "cli", "Go", [], { id: "lg1", ack: () => {} });
+      const lb: string[][] = [];
+      let badPort: unknown;
+      try { await mod.H.serveDurable(lateGen, { store: beL.forRun(), generation: 2, peers: {}, clock: () => 1300, port: -1, onBreach: (_x, br) => { lb.push(br); } }); } catch (e) { badPort = e; }
+      await new Promise((r) => setTimeout(r, 100));
+      f.ok(badPort !== undefined && lb.length === 0, `[${b}] a server whose port is refused at once leaves no timer armed (${String(badPort)}; ${lb.length} timer steps after)`);
+    }
     // a restart that fails after it armed the timers (a later run fenced the store during it) leaves none armed
     const ct = pairs().find((n) => n.name === "examples/charge-timeout/component.viz")!;
     const ctGen = await generatedFor(mod, ct.pair, ct.name);

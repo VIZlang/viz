@@ -46,7 +46,7 @@
 import http from "node:http";
 import https from "node:https";
 import { Value } from "../lang/typecheck.js";
-import { DurableRuntime, RunStopped, StaleGeneration, StoreBreach, type DurableOptions, type HandOff, type Peer, type UnitAnswer } from "./durable/index.js";
+import { DurableRuntime, RunStopped, StaleGeneration, StoreBreach, type DurableOptions, type Answer, type HandOff, type Peer, type UnitAnswer } from "./durable/index.js";
 import { BadMessage, Delivery, Generated, Outbound, Runtime, RuntimeOptions, Scheduled, StepError, Violation, describeThrown } from "./index.js";
 
 export interface HttpOptions {
@@ -482,9 +482,10 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
   const wakes = new Set<ReturnType<typeof setTimeout>>();
   const say = (x: unknown): string => { try { return String(describeThrown(x)); } catch { return "a value whose description throws"; } };
 
-  /** one try of a hand-off: its answer's status and its answering run, or `null` when it got no answer, or "stopped"
-   *  when the run stopped (or the adapter closed) before its bytes left */
-  const post = (h: HandOff, base: string): Promise<{ status: number; from?: Peer } | null | "stopped"> => new Promise((resolve) => {
+  /** one try of a hand-off: its answer's status and its answering run, or `null` when it got no answer, "stopped"
+   *  when the run stopped (or the adapter closed) before its bytes left, or "unwritten" when its request could not be
+   *  built (a peer URL that is not a URL, or of a scheme other than http and https): nothing was sent */
+  const post = (h: HandOff, base: string): Promise<{ status: number; from?: Peer } | null | "stopped" | "unwritten"> => new Promise((resolve) => {
     const one = h.messages.length === 1, o = h.messages[0];
     const fieldsFor = (m: Outbound) => {
       const fields = runtime.inner.service.portByName.get(m.port)!.contract.messages.get(m.msg)!.fields;
@@ -499,9 +500,11 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       ...(one ? { "message-id": o.id, "idempotency-key": o.id } : {}),
       ...(o.key !== undefined && o.key !== null ? { "conversation-key": String(o.key) } : {}),
     };
-    let url: URL;
-    try { url = new URL(`${base.replace(/\/$/, "")}${where}`); } catch { resolve(null); return; }
-    const req = (url.protocol === "https:" ? https : http).request(url, { method: "POST", headers });
+    let req: http.ClientRequest;
+    try {
+      const url = new URL(`${base.replace(/\/$/, "")}${where}`);
+      req = (url.protocol === "https:" ? https : http).request(url, { method: "POST", headers });
+    } catch { resolve("unwritten"); return; }
     let done = false;
     // `timeout` bounds the whole try, the connection included (a socket's own timeout is armed only once it connects)
     const deadline = setTimeout(() => { req.destroy(new Error("timeout")); }, timeout);
@@ -540,24 +543,35 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     const base = peerUrl(opts.peers, h.queue.port);
     // with no peer URL, the unit is never written: lost at once (D-FT-1 decides whether it may be settled so)
     if (!base) { h.done("lost"); return; }
+    // the transport answers each hand-off once, at the end of its tries: a try without an answer leaves the outcome
+    // unknown, the answering run of every try is kept (R3 judges each), a request that cannot be built is never written
+    const done = (how: Answer, from?: Peer, seen?: Peer[]) => { h.done(how, from, seen); };
     const run = (async () => {
-      let answered = true, last: Peer | undefined;
+      let answered = true;
+      const seen: Peer[] = [];
       for (let k = 0; k < attempts; k++) {
         if (k) await pause(retryDelay);
         if (closed) return; // the adapter closed during the pause: no answer is given (nothing settles)
         const r = await post(h, base);
-        if (r === "stopped") return; // the run stopped, or the adapter closed: no answer is given (nothing settles)
+        // the run stopped, or the adapter closed (before the bytes left, or while the answer came: a closed adapter
+        // settles nothing, as at a crash): no answer is given
+        if (r === "stopped" || closed) return;
+        if (r === "unwritten") continue; // nothing was sent: as with no peer URL, this try reached no receiver
         if (r === null) { answered = false; continue; }
         // a unit, of one message too, is taken whole or not at all: only a 2xx answer takes it (a refusal, a rejection,
         // a deferral, a redirect, which is not followed, take nothing; the unit is handed again, then lost)
         const how = r.status === 412 ? "fenced" : r.status >= 200 && r.status < 300 ? "taken" : null;
-        if (how) { h.done(how, r.from); return; }
-        last = r.from;
+        if (how) { done(how, r.from); return; }
+        if (r.from) seen.push(r.from);
       }
-      // `lost` carries the last answering run (R3: its store's generation is taken; a stale one makes it unknown)
-      if (answered) h.done("lost", last);
-      else h.done("unknown");
-    })().catch((e: unknown) => { if (!(e instanceof RunStopped)) console.error(`viz runtime: a hand-off of '${h.entity}' on '${h.queue.port}': ${say(e)}`); });
+      // `lost` carries the last answering run (R3: its store's generation is taken) and every earlier one: an answer of
+      // a stale generation, at any try, makes the outcome unknown
+      if (answered) done("lost", seen[seen.length - 1], seen.slice(0, -1));
+      else done("unknown");
+    })().catch((e: unknown) => {
+      // a try resolves, it never rejects: an error here is the settlement's, thrown by `done` once the answer was given
+      if (!(e instanceof RunStopped)) console.error(`viz runtime: a hand-off of '${h.entity}' on '${h.queue.port}': ${say(e)}`);
+    });
     sending.add(run);
     void run.finally(() => sending.delete(run));
   };
@@ -751,10 +765,11 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     });
   });
 
-  // a server that cannot listen (its port taken): the run ends as at a crash (no stop record), with nothing armed
+  // a server that cannot listen (its port taken, or refused at once): the run ends as at a crash (no stop record), with nothing armed
+  // (an error emitted, or one `listen` throws at once, a bad port say: both)
   await new Promise<void>((resolve, reject) => {
     server.once("error", (e) => { quiesce(); reject(e); });
-    server.listen(opts.port ?? 0, opts.host ?? "127.0.0.1", () => resolve());
+    try { server.listen(opts.port ?? 0, opts.host ?? "127.0.0.1", () => resolve()); } catch (e) { quiesce(); reject(e); }
   });
   const addr = server.address() as { port: number };
   return {

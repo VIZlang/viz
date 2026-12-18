@@ -199,8 +199,9 @@ violation, a deferral, a step that threw) commits too when its monitors recorded
 (Q17) with the monitors' ledgers after the step and its breaches, so the same rule holds for it, and its sender's
 retry does not observe the same occurrence again. The timers of the commit are armed before the report, and a host's
 `schedule` that throws does not cut the report, nor does an `onBreach` that throws cut the publishers: the error is
-thrown after them, as an acknowledgement's is; without `onBreach`, an error thrown so in place of the answer carries
-the step's breaches (a `StepError`, its cause the host's error), so they are not lost to the caller. A `tick` that finds a breach commits it too (an observation commit),
+thrown after them, as an acknowledgement's is; without `onBreach`, an error thrown so in place of the answer (an
+acknowledgement's, a `schedule`'s, a report's, a transport's at the publishers) carries the step's breaches (a
+`StepError`, its cause the host's error), so they are not lost to the caller. A `tick` that finds a breach commits it too (an observation commit),
 also on an entity with no stored instance, so its next tick does not report the same episode again. The
 restart reports every breach of the payload with its id before it acts on the instance, and records the id as
 reported by this run; a report, a store breach's report or a `schedule` that throws there does not cut the
@@ -217,7 +218,7 @@ repeats, a `schedule` or an `onBreach` that throws (at a step, and at the restar
 first tick outside the date ranges; its mutations (`f3-restart-silent`, `f3-new-id`, `f3-kept-reported`,
 `f3-schedule-cuts`, `f3-restart-drops-unreported`, `f3-report-marks-silent`, `f3-report-cuts`,
 `f3-first-tick-uncommitted`, `restart-report-cuts`, `restart-schedule-cuts`, `restart-error-swallowed`,
-`deferred-error-loses-breach`) each fail it.
+`deferred-error-loses-breach`, `publisher-error-loses-breach`, `restart-transport-cuts`) each fail it.
 
 **Open items of the durable runtime (to be closed).** Each is a gap between the statement above and the code as it
 is; neither is a limitation of the design.
