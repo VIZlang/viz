@@ -123,12 +123,12 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       }
     }
     if (taken) {
-      try { runtime.settle(o.entity, o.port, o.id); } finally { done(); }
+      try { runtime.settle(o.entity, o.port, o.ref ?? o.id); } finally { done(); }
       return;
     }
     // settled at once (with no peer URL, inside the runtime's `output`, where `settle` is taken: the slot of the queue
     // is free when the step's call returns); the loss is reported after, on its own (`lost`)
-    try { runtime.settle(o.entity, o.port, o.id, "lost"); } finally { done(); }
+    try { runtime.settle(o.entity, o.port, o.ref ?? o.id, "lost"); } finally { done(); }
     lost(o, why);
   };
   // onLost is called in a microtask of its own: after the call whose step sent the message has returned (with no peer
