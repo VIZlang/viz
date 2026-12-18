@@ -140,6 +140,8 @@ const MUTATIONS: Mutation[] = [
     edits: [["o.ref = `${given}~r${this.run}.${++this.seq}`;", "o.ref = `${given}~r000000000000.${++this.seq}`;"]] },
   { name: "unit-no-horizon", what: "Q10 not applied to a unit: a unit whose ids left the response horizon is run again", file: DUR,
     edits: [["if (!hit && inp.ids.some((id) => seen.has(id))", "if (!hit && !unit && inp.ids.some((id) => seen.has(id))"]] },
+  { name: "evicted-ignored", what: "Q10 judged by the index's length under this run's horizon only: a larger horizon after a restart runs an evicted retry again", file: DUR,
+    edits: [["(evictedOf(P.evicted, inp.port) > 0 || entriesOf(P.index, inp.port).length >= this.R)", "(entriesOf(P.index, inp.port).length >= this.R)"]] },
   { name: "drain-all-at-once", what: "the waiting settlements taken off all at once: one that throws loses the ones after it", file: DUR,
     edits: [["      const f = w.shift()!;\n      yield* f();", "      this.waiting.delete(x);\n      for (const f of w) yield* f();\n      return;"]] },
   { name: "unknown-kept", what: "D-FT-1's memory never pruned: it grows with every unknown answer", file: DUR,
@@ -843,6 +845,16 @@ async function gateUnit(mod: Mod, f: Fails): Promise<void> {
   let q10 = false;
   try { hr.receiveUnit("h", "cli", [{ msg: "Req", values: [1], id: "h1" }, { msg: "Req", values: [0], id: "h2" }], { ack: () => {} }); } catch (e) { q10 = /Q10/.test((e as Error).message); }
   f.ok(q10 && hstore.read("h").state?.v === vh, "a unit whose ids left the response horizon is reported (Q10), and not run");
+  // a later run with a larger horizon: the index the store holds dropped the unit's entry, which the payload counts
+  const wide = new mod.D.DurableRuntime(await generatedFor(mod, echo.pair, echo.name), { store: hstore, generation: 2, clock: () => 1000, horizon: 4, transport: (h) => { h.done("taken"); } });
+  wide.start();
+  const vw = hstore.read("h").state?.v;
+  let q10w = 0;
+  for (const run of [
+    () => wide.receiveUnit("h", "cli", [{ msg: "Req", values: [1], id: "h1" }, { msg: "Req", values: [0], id: "h2" }], { ack: () => {} }),
+    () => wide.receive("h", "cli", "Req", [1], { id: "h1", retry: true, ack: () => {} }),
+  ]) { try { run(); } catch (e) { if (/Q10/.test((e as Error).message)) q10w++; } }
+  f.ok(q10w === 2 && hstore.read("h").state?.v === vw, `after a restart with a larger horizon, a retry whose entry was dropped is still reported (Q10), and not run (${q10w} of 2 reported)`);
   f.ok(!s.breaches.length, `no store breach: ${s.breaches[0]}`);
   // each entry answers in its own shape: a unit of one message is an ordinary delivery; a retry of a delivery as a unit
   // of one, and of one message of a unit as a delivery

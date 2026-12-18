@@ -3,7 +3,8 @@
 // fencing of docs/design/durable-op6.md (R1, R2, R4, R5 and R6; R3 is the receivers', with the HTTP adapter, M4b).
 //
 //   - The payload of a state record (3.2) is the 0.1 instance (`Runtime.exportInstance`), the response index (the last
-//     `R` commits that took inputs, per port) and the breaches found and not yet reported (F3).
+//     `R` commits that took inputs, per port, and the count of entries it has dropped, Q10) and the breaches found and
+//     not yet reported (F3).
 //   - STEP (3.3): read, CHECK, the 0.1 step on the payload, one commit (its transaction from `prepare`: the deletion
 //     rule with D1 and D2, the `acknowledged` marks of acked(x), the holds of R4 and the tombstones of R6), CHECK
 //     after the commit whatever its result, the acknowledgement, CHECK after it (5.4), then the timers, the reports
@@ -59,12 +60,15 @@ export interface Payload {
   index: Record<string, IndexEntry[]>;
   /** the breaches the steps found and this or an earlier run has not reported since (F3), each with a stable id */
   breaches: { id: string; breach: string[] }[];
+  /** Q10, per port: how many entries the response index has dropped (the horizon `R` in effect then). A retry that
+   *  misses the index on a port that has dropped one is reported, whatever the horizon of the run that reads it */
+  evicted: Record<string, number>;
 }
 
 /** The store keeps every value in a canonical form, objects with their keys sorted (../store/canonical.ts), while a
  *  record value of VIZ has its fields in declaration order. So what the runtime must read back as it wrote it is kept
  *  as JSON text: the payload's instance, a commit record's response and trace, and an outbox entry's message. */
-interface StoredPayload { inst: string | null; index: Record<string, IndexEntry[]>; breaches: { id: string; breach: string[] }[] }
+interface StoredPayload { inst: string | null; index: Record<string, IndexEntry[]>; breaches: { id: string; breach: string[] }[]; evicted?: Record<string, number> }
 /** the message of an outbox entry the durable runtime wrote */
 export const messageOf = (e: OutboxEntry): Outbound => JSON.parse(e.message as string) as Outbound;
 /** the response of a commit record the durable runtime wrote (a delivery's, or a unit's) */
@@ -73,7 +77,7 @@ export const responseOf = (r: CommitRecord): Delivery | UnitAnswer | null => (ty
 export function payloadOf(S: StateRecord | null): Payload | null {
   if (!S) return null;
   const p = S.payload as unknown as StoredPayload;
-  return { inst: p.inst === null ? null : JSON.parse(p.inst) as InstanceData, index: json(p.index), breaches: json(p.breaches) };
+  return { inst: p.inst === null ? null : JSON.parse(p.inst) as InstanceData, index: json(p.index), breaches: json(p.breaches), evicted: json(p.evicted ?? {}) };
 }
 
 /** A unit handed to the transport (3.5): the messages of one queue that one commit sent, in order. */
@@ -197,15 +201,17 @@ interface Capture { out: Outbound[]; sched: { t: Scheduled; un: boolean }[]; bre
 
 /** The 0.1 runtime's queue of an outbound message: its port and, on a keyed port, its conversation. */
 const queueKey = (q: Queue) => canonical(q as unknown as Json);
-const emptyPayload = (): Payload => ({ inst: null, index: {}, breaches: [] });
+const emptyPayload = (): Payload => ({ inst: null, index: {}, breaches: [], evicted: {} });
 function json<T>(v: T): T { return JSON.parse(JSON.stringify(v)) as T; }
 /** the response index of a port: an own property only (a port may be named `constructor` or `__proto__`) */
 function entriesOf(index: Record<string, IndexEntry[]>, port: string): IndexEntry[] {
   return Object.prototype.hasOwnProperty.call(index, port) ? index[port] : [];
 }
-function setEntries(index: Record<string, IndexEntry[]>, port: string, es: IndexEntry[]): void {
+function setEntries<T>(index: Record<string, T>, port: string, es: T): void {
   Object.defineProperty(index, port, { value: es, enumerable: true, writable: true, configurable: true });
 }
+/** Q10: how many entries the response index of a port has dropped */
+const evictedOf = (evicted: Record<string, number>, port: string): number => (Object.prototype.hasOwnProperty.call(evicted, port) ? evicted[port] : 0);
 /** whether a delivery took its message: it ran the handler, or it is a copy the model takes as one (a replay, a
  *  discard). A rejection (outside the protocol or a window), a refusal (beyond `max`), a violation and a deferral do
  *  not: a unit with such a member is refused whole (3.7). A choice where the design is silent: a member that is a
@@ -553,10 +559,11 @@ export class DurableRuntime {
           throw new Error(b[0]);
         }
         // Q10: an id the instance has seen whose commit left the horizon (a single message, or any of a unit's): not
-        // run, reported
+        // run, reported. The index has left one when it has dropped an entry, under this run's horizon or an earlier
+        // run's (the payload counts them), or (a payload from before that count) when it is full
         const pi = this.inner.sem.ports.findIndex((q) => q.name === inp.port);
         const seen = new Map(P.inst?.seen[pi] ?? []);
-        if (!hit && inp.ids.some((id) => seen.has(id)) && entriesOf(P.index, inp.port).length >= this.R) {
+        if (!hit && inp.ids.some((id) => seen.has(id)) && (evictedOf(P.evicted, inp.port) > 0 || entriesOf(P.index, inp.port).length >= this.R)) {
           const b = [`a retry of '${inp.ids.join(", ")}' on '${inp.port}', whose commit left the response horizon (${this.R}): not run (Q10)`];
           this.opts.onBreach?.(x, b);
           throw new Error(b[0]);
@@ -672,10 +679,15 @@ export class DurableRuntime {
     const ck = commitKey(v + 1, c);
     // the response index: the commit takes its inputs on its port; the last R per port are kept
     const index: Record<string, IndexEntry[]> = json(P.index);
-    if (o.input) setEntries(index, o.input.port, [...entriesOf(index, o.input.port), { conv: o.conv ?? null, ids: [...o.input.ids], key: ck }].slice(-this.R));
+    const evicted: Record<string, number> = json(P.evicted);
+    if (o.input) {
+      const es = [...entriesOf(index, o.input.port), { conv: o.conv ?? null, ids: [...o.input.ids], key: ck }];
+      if (es.length > this.R) setEntries(evicted, o.input.port, evictedOf(evicted, o.input.port) + es.length - this.R);
+      setEntries(index, o.input.port, es.slice(-this.R));
+    }
     // F3: the breaches not reported by this run, and the step's
     const breaches = [...P.breaches.filter((b) => !m.reported.has(b.id)), ...(o.breach.length ? [{ id: c, breach: o.breach }] : [])];
-    const payload: StoredPayload = { inst: inst === null ? null : JSON.stringify(inst), index, breaches };
+    const payload: StoredPayload = { inst: inst === null ? null : JSON.stringify(inst), index, breaches, evicted };
     // the outbox entries the step found taken (its lazy receipts), or a timeout dropped: settled in this commit. A
     // choice where the design is silent: a held unit settled so keeps its hold (R4) until the receivers' rule R3 (M4b)
     const settledBy = this.settledBy(D, inst, o.sent ?? []).filter((k) => !(o.settles ?? []).includes(k));

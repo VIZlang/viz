@@ -60,9 +60,9 @@ breaking changes.
 - **The durable runtime on the reference store (item 1 of 0.2, milestone M4a), and its gates `test:durable-runtime`.**
   `packages/vizlang/src/runtime/durable/` implements docs/design/durable-proof.md section 3 over the store of M3, with
   the fencing of docs/design/durable-op6.md but its receivers' rule R3: `DurableRuntime` keeps each instance in the
-  store (the payload: the 0.1 instance, the response index, the breaches not yet reported), runs each step as STEP
-  does (read, check, the 0.1 step, one commit, the check after it, the acknowledgement, the check after that, then the
-  timers, the reports and the publishers), publishes each queue sequentially by units (Q1, Q9; a unit the transport
+  store (the payload: the 0.1 instance, the response index and the count of entries it has dropped, the breaches not
+  yet reported), runs each step as STEP does (read, check, the 0.1 step, one commit, the check after it, the
+  acknowledgement, the check after that, then the timers, the reports and the publishers), publishes each queue sequentially by units (Q1, Q9; a unit the transport
   answers `unknown` stays in flight, never settled `lost`, roadmap-1.0.md Q3 and D-FT-1; nor does a later attempt
   answered `lost` settle it, or a unit a lower run may have handed: such a unit is reported `unknown` and handed again
   at the next wake), restarts by fencing first and checking
@@ -105,7 +105,10 @@ breaking changes.
   kept in memory only, for the entries still unsettled after a checked commit: after a crash the next run never
   settles the unit `lost` either (the takeover, then R4's hold); and the settlements that waited for an instance's
   window run one at a time, so that one whose report throws leaves the later ones queued for the next wake. A retry of
-  a unit whose ids left the response horizon is reported (Q10) and not run, as a retry of one message is. The store
+  a unit whose ids left the response horizon is reported (Q10) and not run, as a retry of one message is; this holds
+  across a restart with a larger horizon, since the state record's payload now counts, per port, the entries the
+  response index has dropped (`evicted`; a change of the stored payload format, and a payload without it is read as
+  before, judged by its index being full). The store
   gains R6 at its interface: the stop records (`stop`, `stops`), the tombstones in the manifest (computed by `prepare`
   from the stop records listed before the read) and named by CHECK. `packages/vizlang/test/durable-runtime.ts`
   (`npm run test:durable-runtime --workspace vizlang`, about an hour and forty minutes; `npm test` runs it reduced,
