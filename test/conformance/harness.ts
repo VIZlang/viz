@@ -318,6 +318,8 @@ export interface Transport {
   move(line: string, delta: number): Promise<void>;
   /** G6: the calls the runtime made of the host's external predicates since the last call, in order */
   calls(): Promise<ExtCall[]>;
+  /** called before each step of the trace with its index (from 0): a transport may note what each step did */
+  step?(k: number): void;
 }
 
 /** G6: a call of an external predicate: its name, its arguments, the number of messages the handler sent before it
@@ -570,6 +572,7 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
   // F6b: the counters, as viz run moves them from 0
   const counter = new Map<string, number>();
   for (let k = 0; k < trace.steps.length; k++) {
+    net.step?.(k);
     const { act } = trace.steps[k];
     const i = act.port !== undefined ? ports.findIndex((p) => p.name === act.port) : -1;
     const sl = slot(i, act.key);
@@ -710,4 +713,216 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
     if (sorted(shown) !== sorted(want.in_flight ?? {})) return `step ${k + 1}: in flight ${JSON.stringify(shown)}, viz run ${JSON.stringify(want.in_flight ?? {})}`;
   }
   return null;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Theorem 1' of docs/design/durable-proof.md (4.7): the run of the model with the copies a runtime handed.
+
+/** What a run of the durable runtime did with a trace: per step of the trace (by index), the messages the runtime
+ *  appended in it, in order (as `Transport.drain` gives them); and per message id, the copies of it the runtime handed
+ *  to a receiver that acts on copies, each counted. */
+export interface CopyPlan { appended: { id: string; port: string; key?: Value }[][]; copies: Map<string, number> }
+
+/** The extended run ρ' and how viz run takes it. `accepted`: viz run takes every step (the copies are model actions);
+ *  `budget`: it refuses a `dup` or a `resend` as not enabled (a fault budget spent: the copy injected, or one of the
+ *  trace's own, that the copies left no budget for); `refused`: it refuses another step (the peer's reaction to a copy
+ *  changes what the rest of the trace may do), with the message; `dropped`: a copy the trace's timeout discarded
+ *  before it reached the head of its queue. `replayed`: the copies injected as `dup` and received before the end or
+ *  the refusal. */
+/** the trace's own copies a runtime cannot see: `component`, the network's `dup`s of the component's messages (rule 7
+ *  on a queue from the component, a copy a peer gets); `unseen`, copies to the component the trace loses, discards or
+ *  leaves in flight (never delivered) */
+export interface NetworkDups { component: number; unseen: number }
+export type Extended =
+  | { verdict: "accepted" | "budget"; replayed: number; injected: number; message?: string; networkDups: NetworkDups }
+  | { verdict: "refused" | "dropped"; replayed: number; injected: number; message: string; networkDups: NetworkDups };
+
+/**
+ * The trace without the copies to the component that were never delivered (lost, discarded by a timeout, or still in
+ * flight at the end): a runtime never sees them, and the component's run is the same without them. Per message of a
+ * queue to the component (its original and its copies, made by `dup` or `resend`), as many of its copies are left out
+ * as it has elements never delivered, with the `lose` steps of those elements; the deliveries take the elements kept,
+ * oldest first, and every index on the queue is recomputed. `acts[k]`: the step k as it is in the reduced trace, or
+ * null when it is left out; a string when an index cannot be mapped.
+ */
+function withoutUnseen(trace: Trace, ports: RService["ports"], slot: (i: number, key: Value | undefined) => string): { acts: (Action | null)[]; removed: number } | string {
+  type E = { o: number; c: number; fate?: "delivered" | number | "gone" };
+  const queues = new Map<string, E[]>();
+  const q = (k: string) => { let l = queues.get(k); if (!l) queues.set(k, (l = [])); return l; };
+  const last = new Map<string, number>();
+  const elems = new Map<number, E[]>();
+  const created: (E | undefined)[] = [];
+  let orig = 0;
+  const make = (o: number, k: number) => { const l = elems.get(o) ?? []; elems.set(o, l); const e: E = { o, c: l.length }; l.push(e); created[k] = e; return e; };
+  trace.steps.forEach(({ act: a }, k) => {
+    const i = a.port !== undefined ? ports.findIndex((p) => p.name === a.port) : -1;
+    if (i < 0) return;
+    const sk = slot(i, a.key), t = q(sk);
+    if (a.type === "env_send" || a.type === "redeliver") { const e = make(orig++, k); t.push(e); if (a.type === "env_send") last.set(sk, e.o); }
+    else if (a.type === "resend") { const o = last.get(sk); if (o !== undefined) t.push(make(o, k)); }
+    else if (a.type === "dup" && a.queue === "to_component") { const src = t[a.index]; if (src) t.push(make(src.o, k)); }
+    else if (a.type === "deliver") { const [e] = t.splice(a.index ?? 0, 1); if (e) e.fate = "delivered"; }
+    else if (a.type === "lose" && a.queue === "to_component") { const [e] = t.splice(a.index, 1); if (e) e.fate = k; }
+    else if (a.type === "timeout") { for (const e of t) e.fate = "gone"; queues.delete(sk); }
+  });
+  for (const t of queues.values()) for (const e of t) e.fate = "gone";
+  // per message: the copies left out, and the lose steps left out (those first, so that fewer faults remain)
+  const keep = new Map<number, number>();
+  const dropLose = new Set<number>();
+  let removed = 0;
+  for (const [o, l] of elems) {
+    const undelivered = l.filter((e) => e.fate !== "delivered");
+    const n = Math.min(undelivered.length, l.length - 1);
+    keep.set(o, l.length - n);
+    removed += n;
+    const loses = undelivered.map((e) => e.fate).filter((f): f is number => typeof f === "number");
+    for (const k of loses.slice(0, n)) dropLose.add(k);
+  }
+  // the reduced queues: the elements kept, (message, creation index)
+  const red = new Map<string, { o: number; c: number }[]>();
+  const r = (k: string) => { let l = red.get(k); if (!l) red.set(k, (l = [])); return l; };
+  const acts: (Action | null)[] = [];
+  const full = new Map<string, E[]>();
+  const f = (k: string) => { let l = full.get(k); if (!l) full.set(k, (l = [])); return l; };
+  for (let k = 0; k < trace.steps.length; k++) {
+    const a = trace.steps[k].act;
+    const i = a.port !== undefined ? ports.findIndex((p) => p.name === a.port) : -1;
+    if (i < 0) { acts.push(a); continue; }
+    const sk = slot(i, a.key), t = r(sk), ft = f(sk);
+    const e = created[k];
+    if (e) {
+      ft.push(e);
+      if (e.c >= keep.get(e.o)!) { acts.push(null); continue; }
+      let act: Action = a;
+      if (a.type === "dup") {
+        const x = t.findIndex((y) => y.o === e.o);
+        if (x < 0) return `a copy to the component made of a message left out of ρ' (step ${k + 1})`;
+        act = { ...a, index: x } as Action;
+      }
+      t.push({ o: e.o, c: e.c });
+      acts.push(act);
+    } else if (a.type === "deliver" || (a.type === "lose" && a.queue === "to_component")) {
+      const ix = a.type === "deliver" ? a.index ?? 0 : a.index;
+      const [g] = ft.splice(ix, 1);
+      if (a.type === "lose" && dropLose.has(k)) { acts.push(null); continue; }
+      // a delivery takes the oldest element kept of its message, a loss the newest
+      const mine = t.map((y, x) => ({ y, x })).filter(({ y }) => y.o === g?.o);
+      const pick = a.type === "deliver" ? mine[0] : mine[mine.length - 1];
+      if (!pick) return `a ${a.type} on '${a.port}' of a message left out of ρ' (step ${k + 1})`;
+      t.splice(pick.x, 1);
+      const act = { ...a, index: pick.x } as Action;
+      if (a.type === "deliver" && pick.x === 0) delete (act as { index?: number }).index;
+      acts.push(act);
+    } else {
+      if (a.type === "timeout") { red.delete(sk); full.delete(sk); }
+      acts.push(a);
+    }
+  }
+  return { acts, removed };
+}
+
+/**
+ * Builds ρ' from the trace (ρ) and the plan, and runs it in viz run: each copy of message m is the model's `dup` of m
+ * (rule 7) right after the step that appended m, and its delivery to the peer is `env_receive` (rule 2), taken as soon
+ * as the copy is first in its queue (the run is built after the fact: any place where the model takes it will do).
+ * The trace's own actions on the queues from the component are mapped to the same messages in ρ' (an index counts the
+ * copies before it). The copies to the component that were never delivered are left out (`withoutUnseen`).
+ * `networkDups`: the trace's own copies that a runtime cannot see: the network's `dup`s of the component's messages
+ * (outside assumption EA6 where the runtime hands copies), and the copies left out.
+ */
+export function extendedRun(pair: Pair, trace: Trace, plan: CopyPlan): Extended {
+  const ports = pair.service.ports;
+  const impl = new DslComponent(pair.component, pair.service);
+  const sem = semantics(pair, impl);
+  type El = { id: string; d?: 1; injected?: 1 };
+  const lists = new Map<string, El[]>();
+  const slot = (i: number, key: Value | undefined) => (sem.kind[i] === "keyed" ? `${i}|${JSON.stringify(key)}` : `${i}|`);
+  const list = (k: string) => { let l = lists.get(k); if (!l) lists.set(k, (l = [])); return l; };
+  const keyProp = (i: number, key: Value | undefined) => (sem.kind[i] === "keyed" ? { key } : {});
+  const out: TraceStep[] = [];
+  let injected = 0, componentDups = 0, unseenDups = 0, dropped: string | undefined;
+  const received: number[] = []; // the index in ρ' of each injected copy's env_receive
+  /** the copies first in their queue are received by the peer */
+  const flush = () => {
+    for (const [k, l] of lists) {
+      const i = Number(k.slice(0, k.indexOf("|")));
+      const key = sem.kind[i] === "keyed" ? JSON.parse(k.slice(k.indexOf("|") + 1)) as Value : undefined;
+      while (l.length && l[0].injected) {
+        l.shift();
+        received.push(out.length);
+        out.push({ act: { type: "env_receive", port: ports[i].name, ...keyProp(i, key) } as Action, externals: [] });
+      }
+    }
+  };
+  // the copies to the component the runtime never saw (lost, discarded, or in flight at the end) are left out of ρ'
+  const seenOnly = withoutUnseen(trace, ports, slot);
+  if (typeof seenOnly === "string") return { verdict: "refused", replayed: 0, injected: 0, message: seenOnly, networkDups: { component: 0, unseen: 0 } };
+  unseenDups = seenOnly.removed;
+  for (let k = 0; k < trace.steps.length; k++) {
+    const st = trace.steps[k];
+    const a = seenOnly.acts[k];
+    const i = a && a.port !== undefined ? ports.findIndex((p) => p.name === a.port) : -1;
+    let act: Action | null = a;
+    if (a && i >= 0) {
+      const l = list(slot(i, a.key));
+      // the trace's index counts the messages of ρ, not the copies injected before it
+      const base = l.filter((e) => !e.injected);
+      const at = (ix: number | undefined) => l.indexOf(base[ix ?? 0]);
+      if (a.type === "env_receive") {
+        const x = at(a.index);
+        const [e] = l.splice(x, 1);
+        // a copy that overtook its original is taken as the message, and the original is the copy now (as the model)
+        if (e?.d) { const o = l.findIndex((y) => y.id === e.id && !y.d); if (o >= 0) l[o] = { ...l[o], d: 1 }; }
+        act = { ...a, ...(x > 0 ? { index: x } : {}) } as Action;
+        if (x === 0) delete (act as { index?: number }).index;
+      } else if (a.type === "lose" && a.queue === "from_component") {
+        const x = at(a.index);
+        l.splice(x, 1);
+        act = { ...a, index: x } as Action;
+      } else if (a.type === "dup" && a.queue === "from_component") {
+        const x = at(a.index);
+        l.push({ ...l[x], d: 1 });
+        delete l[l.length - 1].injected;
+        act = { ...a, index: x } as Action;
+        componentDups++;
+      }
+      else if (a.type === "timeout") {
+        const k2 = slot(i, a.key);
+        if (lists.get(k2)?.some((e) => e.injected)) dropped ??= `a copy on '${a.port}' discarded by the trace's timeout before it reached the peer`;
+        lists.delete(k2);
+      }
+    }
+    if (act) out.push({ act, externals: st.externals });
+    // the step's messages, then the copies of each, right after it
+    for (const m of plan.appended[k] ?? []) {
+      const j = ports.findIndex((p) => p.name === m.port);
+      list(slot(j, m.key)).push({ id: m.id });
+    }
+    for (const m of plan.appended[k] ?? []) {
+      const n = plan.copies.get(m.id) ?? 0;
+      const j = ports.findIndex((p) => p.name === m.port);
+      const l = list(slot(j, m.key));
+      const x = l.findIndex((e) => e.id === m.id && !e.d);
+      for (let c = 0; c < n && x >= 0; c++) {
+        l.push({ id: m.id, d: 1, injected: 1 });
+        injected++;
+        out.push({ act: { type: "dup", port: m.port, ...keyProp(j, m.key), queue: "from_component", index: x } as Action, externals: [] });
+      }
+    }
+    flush();
+  }
+  const networkDups = { component: componentDups, unseen: unseenDups };
+  const written = (a: Action): Action => (a.type === "env_send"
+    ? { ...a, values: datesOf(pair.service.portByName.get(a.port)!.contract.messages.get(a.msg)!.fields, a.values, "out") as Value[] }
+    : a);
+  const ir = run(pair.service, impl, { trace: out.map((s) => ({ act: written(s.act), externals: s.externals.map((result) => ({ result })) })) });
+  const counted = (upTo: number) => received.filter((r) => r < upTo).length;
+  if (ir.result !== "error") {
+    if (dropped) return { verdict: "dropped", replayed: counted(out.length), injected, message: dropped, networkDups };
+    return { verdict: "accepted", replayed: counted(out.length), injected, networkDups };
+  }
+  const at = Number(/^step (\d+)/.exec(ir.message)?.[1] ?? out.length + 1) - 1;
+  const failed = out[at]?.act.type;
+  if ((failed === "dup" || failed === "resend") && /is not enabled/.test(ir.message)) return { verdict: "budget", replayed: counted(at), injected, message: ir.message, networkDups };
+  return { verdict: "refused", replayed: counted(at), injected, message: ir.message, networkDups };
 }

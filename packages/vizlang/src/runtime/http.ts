@@ -69,6 +69,9 @@ export interface HttpOptions {
    *  when the runtime has no `onBreach`, the breaches such a timer found, as a `StepError` without a `cause` (PO11),
    *  and when it has no `onViolation`, a step of such a timer that was refused, as a `RefusedStep` */
   onError?: (e: Error, t: Scheduled) => void;
+  /** the largest request body taken, in bytes (default `MAX_BODY`, 1 MiB): a larger one is answered 413 and not
+   *  buffered */
+  maxBody?: number;
 }
 
 export interface HttpRuntime {
@@ -86,29 +89,37 @@ export interface HttpRuntime {
 
 const PATH = /^\/v0\/([^/]+)\/([^/]+)\/([^/]+)$/;
 
-/** the largest request body either adapter takes, in bytes (1 MiB): a larger one is answered 413 and not buffered */
+/** the largest request body either adapter takes by default, in bytes (1 MiB; the option `maxBody` of each adapter
+ *  sets another): a larger one is answered 413 and not buffered */
 export const MAX_BODY = 1 << 20;
+
+/** the cap of an adapter's request bodies: its option `maxBody`, a positive whole number of bytes, or `MAX_BODY` */
+function bodyCap(maxBody: number | undefined): number {
+  if (maxBody === undefined) return MAX_BODY;
+  if (!Number.isSafeInteger(maxBody) || maxBody < 1) throw new Error(`maxBody is a positive whole number of bytes, not ${String(maxBody)}`);
+  return maxBody;
+}
 
 /**
  * The body of a request, read for both adapters: `body` with its bytes once it has ended, or `tooLarge` as soon as
- * the bytes received pass `MAX_BODY`. Past the cap nothing more is kept: the rest of the body
+ * the bytes received pass `cap`. Past the cap nothing more is kept: the rest of the body
  * is drained (read and dropped), so that the answer reaches the sender, and `body` is never called.
  */
-function readBody(req: http.IncomingMessage, tooLarge: () => void, body: (raw: Buffer) => void): void {
+function readBody(req: http.IncomingMessage, cap: number, tooLarge: () => void, body: (raw: Buffer) => void): void {
   const chunks: Buffer[] = [];
   let size = 0, over = false;
   const refuse = () => { over = true; chunks.length = 0; tooLarge(); };
   req.on("data", (c: Buffer) => {
     if (over) return;
     size += c.length;
-    if (size > MAX_BODY) { refuse(); return; }
+    if (size > cap) { refuse(); return; }
     chunks.push(c);
   });
   req.on("end", () => { if (!over) body(Buffer.concat(chunks)); });
 }
 
 export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "output">, opts: HttpOptions): Promise<HttpRuntime> {
-  const attempts = opts.attempts ?? 3, retryDelay = opts.retryDelay ?? 200, timeout = opts.timeout ?? 10_000;
+  const attempts = opts.attempts ?? 3, retryDelay = opts.retryDelay ?? 200, timeout = opts.timeout ?? 10_000, maxBody = bodyCap(opts.maxBody);
   /** the sends not yet settled, by message id: several when a `dedup` replay sent copies with the id (F1) */
   const pending = new Map<string, Promise<void>[]>();
   /** L0-F2: per queue (entity, port, conversation key on a keyed or key exchange port) whose message is being sent, the starts of
@@ -281,7 +292,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     const m = PATH.exec((req.url ?? "").split("?")[0]);
     if (!m) { reply(404, { error: "not found: POST /v0/{entity}/{port}/{message}" }); return; }
     if (req.method !== "POST") { reply(405, { error: "only POST" }, { allow: "POST" }); return; }
-    readBody(req, () => { reply(413, { error: `the body is larger than ${MAX_BODY} bytes` }, { connection: "close" }); }, (raw) => {
+    readBody(req, maxBody, () => { reply(413, { error: `the body is larger than ${maxBody} bytes` }, { connection: "close" }); }, (raw) => {
       let entity: string, port: string, msg: string;
       try { [entity, port, msg] = [m[1], m[2], m[3]].map(decodeURIComponent); } catch { reply(400, { error: "bad path" }); return; }
       const p = runtime.service.portByName.get(port);
@@ -439,11 +450,18 @@ export function scheduledName(t: Scheduled): string {
 //     synchronous turn as the request's bytes are handed to the socket, the run's stop flag is tested (R6); `timeout`
 //     bounds each try from its start, the connection included. A unit, of one message too, is taken on a 2xx answer
 //     only (412: fenced; any other answer, a redirect included, which is not followed, takes nothing); it is answered
-//     `lost` when every try had an answer that says it was not taken, `unknown` when a try failed with no answer (a
-//     network error, a timeout): its outcome is then not known, it stays in flight, and the adapter wakes its publisher
-//     after `retryDelay` to hand it again. A close cuts the pauses between tries short: nothing stays armed.
-//   - A timer's step has no caller: without onBreach or onViolation, its breaches and its refusal go to onError (or
-//     stderr), as in the 0.1 adapter; an onError that throws or rejects is written to stderr.
+//     `lost` when every try had an answer that says it was not taken, `unknown` at the first try that failed with no
+//     such answer (a network error, a timeout, a 5xx of a receiver outside VIZ): its outcome is then not known, it
+//     stays in flight, and the adapter wakes its publisher after `retryDelay` to hand it again. The tries of one
+//     hand-off so never copy the unit: a unit the receiver may have taken is handed again only by the publisher, which
+//     counts the copy first (durable-proof.md 4.7, Q16). A close cuts the pauses between tries short: nothing stays
+//     armed.
+//   - Breaches (PO11). Every breach goes to the runtime's onBreach: the host's, or, when the host gives none, the
+//     adapter's own, which writes it to standard error with its id. So every breach a commit records is reported, and
+//     marked reported, and none waits in the payload for a later run with a hook (pending breaches never pile up), and
+//     none goes to onError as well: onError gets a timer's own error (a step that threw, the cause of its StepError,
+//     an onBreach that threw) and, without onViolation, its refusal, as in the 0.1 adapter; an onError that throws or
+//     rejects is written to stderr.
 //   - Timers are armed on the runtime's clock (Q7) and re-armed by the restart from the payload.
 
 export interface DurableHttpOptions extends Omit<DurableOptions, "transport" | "output"> {
@@ -455,8 +473,11 @@ export interface DurableHttpOptions extends Omit<DurableOptions, "transport" | "
   attempts?: number;
   retryDelay?: number;
   timeout?: number;
-  /** an error of a timer or timeout that the adapter fired (default: written to stderr) */
+  /** an error of a timer or timeout that the adapter fired (default: written to stderr); never a breach (`onBreach`) */
   onError?: (e: Error, t: Scheduled) => void;
+  /** the largest request body taken, in bytes (default `MAX_BODY`, 1 MiB): a larger one is answered 413 and not
+   *  buffered */
+  maxBody?: number;
 }
 
 export interface DurableHttp {
@@ -490,10 +511,16 @@ function senderHeaders(h: http.IncomingHttpHeaders): { from?: string; generation
   return { from: store, generation: g, echo: { store: fenceStore, generation: e } };
 }
 
+/** The durable adapter's onBreach when the host gives none: each breach written to standard error, with its id (the id
+ *  every report of it carries, PO11) */
+export function breachToStderr(entity: string, breach: string[], _d?: Delivery, id?: string): void {
+  console.error(`viz runtime: a breach on '${entity}'${id !== undefined ? ` (id ${id})` : ""}: ${breach.join("; ")}`);
+}
+
 /** Serves `generated` with the durable runtime over HTTP (the durable mode above). The runtime restarts (RESTART:
  *  fence, check every instance, re-arm the timers, start the publishers) before the server accepts a request. */
 export async function serveDurable(generated: Generated, opts: DurableHttpOptions): Promise<DurableHttp> {
-  const attempts = opts.attempts ?? 3, retryDelay = opts.retryDelay ?? 200, timeout = opts.timeout ?? 10_000;
+  const attempts = opts.attempts ?? 3, retryDelay = opts.retryDelay ?? 200, timeout = opts.timeout ?? 10_000, maxBody = bodyCap(opts.maxBody);
   let closed = false;
   /** the hand-offs being tried */
   const sending = new Set<Promise<void>>();
@@ -574,7 +601,6 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     // unknown, the answering run of every try is kept (R3 judges each), a request that cannot be built is never written
     const done = (how: Answer, from?: Peer, seen?: Peer[]) => { h.done(how, from, seen); };
     const run = (async () => {
-      let answered = true;
       const seen: Peer[] = [];
       for (let k = 0; k < attempts; k++) {
         if (k) await pause(retryDelay);
@@ -584,7 +610,11 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         // settles nothing, as at a crash): no answer is given
         if (r === "stopped" || closed) return;
         if (r === "unwritten") continue; // nothing was sent: as with no peer URL, this try reached no receiver
-        if (r === null) { answered = false; continue; }
+        // a try with no answer may have reached the receiver: the next try would be a copy, which only the runtime's
+        // publisher hands, once it has counted it (4.7, Q16). So the outcome is unknown now, and the adapter wakes the
+        // publisher after `retryDelay` to hand the unit again; another try follows here only an answer that proves the
+        // unit was not taken
+        if (r === null) { done("unknown"); return; }
         // a unit, of one message too, is taken whole or not at all: only a 2xx answer takes it (a refusal, a rejection,
         // a deferral, a redirect, which is not followed, take nothing; the unit is handed again, then lost)
         const how = r.status === 412 ? "fenced" : r.status >= 200 && r.status < 300 ? "taken" : null;
@@ -592,13 +622,12 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         // D-FT-1: only an answer that proves the unit not taken is a refusal: a 3xx or 4xx, or any answer of a durable
         // receiver (its fencing headers: it never refuses past its take point, it closes the connection instead); a
         // 5xx of a receiver outside VIZ may come after it took the unit, so it counts as no answer (outcome unknown)
-        if (r.status >= 500 && !r.from) { answered = false; continue; }
+        if (r.status >= 500 && !r.from) { done("unknown"); return; }
         if (r.from) seen.push(r.from);
       }
       // `lost` carries the last answering run (R3: its store's generation is taken) and every earlier one: an answer of
       // a stale generation, at any try, makes the outcome unknown
-      if (answered) done("lost", seen[seen.length - 1], seen.slice(0, -1));
-      else done("unknown");
+      done("lost", seen[seen.length - 1], seen.slice(0, -1));
     })().catch((e: unknown) => {
       // a try resolves, it never rejects: an error here is the settlement's, thrown by `done` once the answer was given
       if (!(e instanceof RunStopped)) console.error(`viz runtime: a hand-off of '${h.entity}' on '${h.queue.port}': ${say(e)}`);
@@ -641,27 +670,13 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       if (t.at - now > 0) { try { arm(t); } catch (e) { report(e, t); } return; }
       try {
         const d = "timer" in t ? runtime.fire(t.entity, t.timer, t.generation, t.key) : runtime.timeout(t.entity, t.port, t.msg, t.generation, t.key);
-        // as the 0.1 adapter: a timer's step has no caller; without the host's hooks, its breaches and its refusal are
-        // reported here
-        // (the breach with the id of the commit that recorded it, PO11: the host matches it with a later run's report)
-        if (d.breach?.length && !opts.onBreach) {
-          const se = new StepError(d.breach);
-          const id = runtime.commitOf(d);
-          if (id !== undefined) se.id = id;
-          report(se, t);
-        }
+        // a timer's step has no caller: its breaches went to onBreach (the host's, or the adapter's own), and, without
+        // onViolation, its refusal is reported here
         if (d.outcome === "violation" && d.violation && !opts.onViolation) report(new RefusedStep(d.violation), t);
       } catch (e) {
-        // as the 0.1 adapter: a step that threw after its monitors found a breach (a hook that threw, say): the breach,
-        // without onBreach, and the cause are reported apart
+        // a step that threw after its monitors found a breach (a hook that threw, say): the breach went to onBreach;
+        // its cause, and the hook's error, are reported here
         if (e instanceof StepError) {
-          if (!opts.onBreach && e.breach.length) {
-            // with the id of the commit that recorded the breach, when it was committed (PO11: the host matches it with
-            // the report of a later run)
-            const se = new StepError(e.breach);
-            if (e.id !== undefined) se.id = e.id;
-            report(se, t);
-          }
           report(e.cause, t);
           if (e.hookFailed) report(e.hookError instanceof Error ? e.hookError : new Error(`onBreach threw ${say(e.hookError)}`), t);
         } else report(e, t);
@@ -679,9 +694,11 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     wakes.add(h);
   };
 
-  const { port: _p, host: _h, peers: _pe, attempts: _a, retryDelay: _r, timeout: _t, onError: _e, ...rest } = opts;
+  const { port: _p, host: _h, peers: _pe, attempts: _a, retryDelay: _r, timeout: _t, onError: _e, maxBody: _m, ...rest } = opts;
   const runtime: DurableRuntime = new DurableRuntime(generated, {
     ...rest,
+    // PO11: the host's onBreach, or the adapter's own (see Breaches above)
+    onBreach: opts.onBreach ?? breachToStderr,
     transport,
     schedule: opts.schedule ?? arm,
     unschedule: opts.unschedule ?? (opts.schedule ? undefined : unarm),
@@ -731,7 +748,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     const single = PATH.exec(path), unit = single ? null : UNIT_PATH.exec(path);
     if (!single && !unit) { reply(404, { error: "not found: POST /v0/{entity}/{port}/{message}, or a unit: POST /v0/{entity}/{port}" }); return; }
     if (req.method !== "POST") { reply(405, { error: "only POST" }, { allow: "POST" }); return; }
-    readBody(req, () => reply(413, { error: `the body is larger than ${MAX_BODY} bytes` }, { connection: "close" }), (raw) => {
+    readBody(req, maxBody, () => reply(413, { error: `the body is larger than ${maxBody} bytes` }, { connection: "close" }), (raw) => {
       if (dropped()) { req.socket.destroy(); return; }
       begun = runtime.takesBegun; // (from here to the entry, nothing runs another entry: one synchronous turn)
       const m = (single ?? unit)!;

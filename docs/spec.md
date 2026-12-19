@@ -1169,23 +1169,27 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   `StepError` with the list (`breach`) and the value the step threw (`cause`); with no breach, a thrown value
   leaves unchanged. A step refused for the date ranges or for purity is still refused (a violation). The HTTP
   adapter puts the list in its response (`breach`), also with the status of a step that threw; for a timer or a
-  timeout it fires itself, the breaches go to `onBreach`, or else to `onError` (a `StepError` with no `cause`;
-  in the durable mode with `id`, the id of the commit that recorded them), or else to standard error, and a timer's error goes to `onError` or standard error in every case. A step of
+  timeout it fires itself, the breaches go to `onBreach`, or else to `onError` (a `StepError` with no `cause`), or
+  else to standard error (in the durable mode, always to `onBreach`: see below), and a timer's error goes to `onError` or standard error in every case. A step of
   such a timer or timeout that is refused (a violation, nothing changed) goes to the runtime's `onViolation`, or
   else to `onError` (a `RefusedStep`, with the violation) or standard error. The message of a `RefusedStep`, the
   one standard error gets, has the violation's kind, property and code only, as a peer's 500; the violation's own
   message is in its `violation`. An `onError` that throws, or returns a promise that rejects, is not called again
   for that report: the adapter writes both to standard error, and the process goes on.
-  In the durable mode (`DurableRuntime`, `serveDurable`) each report carries the id of the commit that recorded the
-  breach, and a breach committed and not reported before a crash is reported again after it with the same id (at
-  least once across a crash, docs/design/po11-proof.md section 9). Two open items of that mode are closed in
-  milestone M4b-2 by the solutions the owner approved; until then: (i) an occurrence a unit refused whole found is
-  reported again by each retry of the unit, under a new commit id each time, so two reports with different ids may
-  be one occurrence, and a host must not deduplicate on the id alone; M4b-2 identifies such a breach by its
-  occurrence in the monitor's ledger (as the proof of PO11 does for 0.1), so every retry reports it with the same
-  id; (ii) what the runtime finds about a request before any step (a retry beyond the response horizon, a unit
-  partly taken before) is reported with no id and not committed; M4b-2 commits it with a deterministic finding id
-  (from the instance, the port, the conversation, the sorted message ids and the kind of finding).
+  In the durable mode (`DurableRuntime`, `serveDurable`) every breach is recorded by a commit, and each report
+  through `onBreach` carries its id, `onBreach`'s fourth argument: a breach committed and not reported before a
+  crash is reported again after it with the same id (at least once across a crash, exactly once within a run,
+  docs/design/po11-proof.md section 9), so a host can drop repeats by the id. The id is the key of the commit that
+  recorded the breach; for an occurrence a unit refused whole found, it is derived from the occurrence's identity in
+  the monitors' ledger, so every retry of the unit has the same one and reports nothing again; for what the runtime
+  finds about a request before any step (a retry beyond the response horizon, a unit partly taken before, a copy
+  whose `dedup` record left the retention), from the instance, the port, the conversation, the sorted message ids
+  and the kind of finding, so every request and every run that finds it has the same one; such a request is not
+  run, and throws a `StepError` with the finding and its id. The other carriers have no id: `Delivery.breach`,
+  `tick`'s `breach` and the `breach` of an HTTP response carry the list only; in process, `commitOf(answer)` gives
+  the id of the commit that recorded a returned answer, and a `StepError` has `id`. `serveDurable` gives the runtime
+  an `onBreach` of its own when the host gives none, which writes each breach to standard error with its id; so
+  every breach is reported and marked reported, and none also goes to `onError`.
 - **Timelines** (0.1, F6b). The runtime reads each timeline's counter from `counters` (by the type's name, a
   function returning a whole number below 2^53) once at the start of each step: that reading is now(H) for the
   whole step, and an instance starts at its first reading. A move back by more than R, more than N times, or at all
@@ -1230,8 +1234,8 @@ The HTTP adapter (`vizlang/runtime/http`, `serveHttp`) carries every message, in
   "receipt"`, a message that waits for the settlement of messages in flight; not taken, retry it), 500
   (`violation`: the step was refused; the sender gets the violation's `kind`, `property` and `code`, and its
   message and values, which can come from the component's state, go to `onViolation` only), 400 (a message the port does not have, a missing or extra field, a
-  value outside its type, a keyed port without `Conversation-Key`), 413 (a body over 1 MiB, `MAX_BODY`: not
-  buffered past the cap, the rest of it read and dropped, and the connection closed after the answer), 404 and 405. A request the runtime refuses
+  value outside its type, a keyed port without `Conversation-Key`), 413 (a body over the option `maxBody`, 1 MiB
+  by default, `MAX_BODY`; in either mode: not buffered past the cap, the rest of it read and dropped, and the connection closed after the answer), 404 and 405. A request the runtime refuses
   because a step of its entity is going on (`runtime.reentrant_delivery`) gets the 500 of a step that threw
   (`"outcome": "error"`): nothing changed and its `Message-Id` and `Idempotency-Key` are not recorded, so the
   sender's retry is delivered. (Requests never nest: a step runs synchronously, and the server takes the next
@@ -1271,15 +1275,36 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   taken whole in one step (200, `"outcome": "taken"`, with each message's delivery) or not at all (`"outcome":
   "refused"`, with the status of the first message not taken). A unit is taken only on a 2xx answer (a redirect is
   not followed, and takes nothing); it is tried up to 3 times, each try bounded by the timeout from its start, the
-  connection included; a unit whose tries all had an answer that does not take it is lost, and one whose outcome is
-  not known (no answer) stays in flight and is handed again. An answer counts as one that does not take the unit only
+  connection included; a unit whose tries all had an answer that does not take it is lost, and at the first try
+  with no such answer its outcome is not known: it stays in flight, and the runtime hands it again after
+  `retryDelay`. The adapter never tries a unit again after a try with no answer itself, since the receiver may have
+  taken it: a unit handed again is a copy, which the runtime counts first (below). An answer counts as one that does not take the unit only
   when it proves it: a 3xx or 4xx, or any answer of a durable receiver (with its fencing headers); a 5xx of a
   receiver outside VIZ may come after it took the unit, and counts as no answer. A durable receiver never refuses an
   input past its take point (the commit of the input begun, or the input found in its response index): there only
   the step's own answer is written, and any other failure (a check after the commit, say) closes the connection, so
   that its sender sees no answer.
-- A timer's step has no caller: without `onBreach` or `onViolation`, its breaches and its refusal go to `onError`
-  (or standard error), as with `serveHttp`.
+- A timer's step has no caller: its breaches go to `onBreach` (the host's, or the adapter's own, see "Breaches"),
+  never to `onError` as well; without `onViolation`, its refusal goes to `onError` (or standard error), as with
+  `serveHttp`.
+- Copies that a receiver acts on (Theorem 1', docs/design/durable-proof.md 4.7). On a `provides` port without
+  `dedup`, the runtime keeps the ids taken and each queue's last id: a message whose id was taken before runs its
+  handler as a copy, and is a breach when its id is not the last of its queue (a copy out of place) or when no
+  `dup` budget of its port is left (each copy spends one; so does a copy the runtime answers from a `dedup` record
+  or discards on a requires port, but not a broker's redelivery). A unit handed again (after a restart, or after an
+  attempt whose outcome is not known) to a receiver that may act on copies is counted, one `dup` of its port per
+  message, by a commit before it is handed; a copy beyond the budget is a breach. Which receivers may act on copies
+  is the option `copies`; by default (decision Q16) every receiver but a VIZ peer, one that has answered a hand-off on
+  the port with its fencing headers: a VIZ peer answers a copy of a unit it took from its response index and acts on
+  none. A receiver not heard from yet is counted, and one that takes a unit without fencing headers is no longer
+  taken for a VIZ peer. The count misses no copy the runtime hands; a unit the receiver never took may be counted
+  too. It assumes that on a port where the runtime hands copies the network does not duplicate the component's
+  messages, so that the runtime is the only source of their copies (EA6, the owner's decision): the HTTP adapter
+  meets it by construction (each try is one request on one connection, and nothing below the runtime sends a request
+  again), a proxy that replays requests breaks it, and with any other transport the host is responsible for it. Q10's bounds: per
+  port, the ids kept (`idHorizon`, default 4,096, the oldest dropped first) and the `dedup` records kept beyond the
+  model's (`recordHorizon`, default 64); a copy whose record was dropped while its id is kept is a breach, and is
+  not run; beyond the ids kept, a copy cannot be told.
 
 The conformance suite (`npm run test:conformance`) checks the generated code in the runtime against
 `viz run`, in process and over HTTP, on traces that cover every protocol transition and every handler

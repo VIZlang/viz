@@ -10,10 +10,73 @@ breaking changes.
 
 ### Added
 
+- **The monitors of Theorem 1', Q10's bounds, O2 (b) and PO11 met in full in the durable runtime (item 1 of 0.2,
+  milestone M4b-2).** docs/design/durable-proof.md 4.7, 3.2 and Q10; durable-op6.md section 10 (O2 (b));
+  po11-proof.md section 9.
+  - *The monitors of 4.7* (`packages/vizlang/src/runtime/durable/`): the payload gains `mon` (a payload written
+    before has counted nothing): on each `provides` port without `dedup`, the ids taken and each queue's last id
+    (`lastId`), and the copies counted against each `dup` budget. A message whose id was taken before on such a port
+    runs its handler as a copy, and is a breach when its id is not its queue's last (a copy out of place, which no
+    resend of the client makes) or when its port has no `dup` left (each copy spends one). A unit handed again
+    (`HandOff.again`) to a receiver that may act on copies is counted, one `dup` of its port per message, by an
+    observation commit before it is handed (PUBLISH line 3); a copy beyond the budget is a breach that commit
+    records. The new option `copies(queue)` says which receivers may act on copies. Its default is the owner's
+    decision Q16, "learn VIZ peers": every receiver but a VIZ peer, one that has answered a hand-off on the port with
+    its fencing headers (it answers a copy from its response index and acts on none); a receiver not heard from yet
+    is counted, and one that takes a unit without fencing headers is forgotten as a VIZ peer. The owner's decision
+    on the network's copies: assumption EA6, named, on a port where the runtime hands copies the network does not
+    duplicate the component's messages (the runtime is the only source of their copies); the HTTP adapter meets it
+    by construction (one request per try on one connection, nothing below the runtime sending again), a proxy that
+    replays requests breaks it, and with any other transport the host is responsible for it.
+  - *Q10's bounds*: the new options `idHorizon` (the ids kept per port, default 4,096, the oldest dropped first, never
+    the id of a record kept) and `recordHorizon` (the `dedup` records kept per port beyond the model's, default 64,
+    as before). A record dropped is remembered while its id is kept: a copy of it is a breach, and is not run (the
+    model would replay it). A retry beyond the response horizon is found on a `provides` port without `dedup` too.
+    The 0.1 runtime gains the options behind them (`retention`, unset in 0.1, which keeps its behaviour, and
+    `onOccurrences`) and `recordDropped`.
+  - *O2 (b)* (`stopLifts` in `packages/vizlang/src/runtime/store/rule.ts`): a hold none of whose lower runs may
+    still act (each one's stop record found by the listing before the read: the operator's, OL, or the run's own,
+    Fact S) is lifted by a commit, also on an outbox entry a lazy receipt settled, and released by a later one; the
+    lifts on an operator's record are counted with its tombstones' (`monitors().operatorLifts`).
+  - *PO11 met in full* (po11-proof.md section 9): an occurrence a unit refused whole found is identified by its
+    identity in the monitors' ledger, so each retry of the unit has the same id (`o-...`) and reports nothing again;
+    what the runtime finds about a request before any step (a retry beyond the response horizon, a unit partly taken
+    before, a copy without its record) is committed in an observation commit with a deterministic id (`f-...`, from
+    the instance, the port, the conversation, the sorted message ids and the kind of finding), reported with it, and
+    thrown as a `StepError` with it: exactly once within a run, at least once across a crash, the same id in every
+    run. `onBreach`'s fourth argument is the id of every report; `Delivery.breach`, `tick().breach` and an HTTP
+    answer's `breach` carry none (`commitOf` and `StepError.id` give it in process).
+  - *The HTTP adapter*: `serveDurable` gives the runtime an `onBreach` of its own when the host gives none
+    (`breachToStderr`: each breach to standard error, with its id), so every breach is reported and marked reported
+    and none waits in the payload; a breach never also goes to `onError` (the rule of one report). Its transport ends
+    a hand-off `unknown` at the first try with no answer that proves the unit not taken, and the publisher hands it
+    again after `retryDelay`, counted as a copy; the transport no longer tries again itself after such a try. Both
+    adapters take the option `maxBody` (the largest request body, default `MAX_BODY`, 1 MiB).
+  - *Gates*: `copies` (both stores: the input copies, a restart keeping the counts, `idHorizon`, the count before a
+    hand-off, beyond the budget, across a crash between the count and the hand-off, `copies: () => false`, a copy
+    without its record, its id across attempts, runs and a crash, a retry beyond the horizon without `dedup`, and O2
+    (b) on a lazily settled request, with and without the operator's record); G1' in `g1` and `g1-engine` (in every
+    run the receivers act on copies, and each unit handed again is counted by the commit just before it, against the
+    model's budgets; and the extended run, the trace with each counted copy as the model's `dup` and `env_receive`, is
+    run in `viz run`, a refusal for want of budget coinciding with a budget breach reported, and the converse (the
+    copies to the component the network made and never delivered left out, a run outside EA6 excused, no other);
+    `extendedRun` and the per-step hook `Transport.step` in test/conformance/harness.ts); `f3`, `unit`, `ol` and
+    `http` extended; `g1-engine` gains order-lease, a pair with a `dup` budget (six pairs; quick: charge-timeout
+    and order-lease); 34 more mutations of G6, each failing a gate. A copy the runtime answers from a `dedup` record or
+    discards on a requires port spends a `dup` too (a broker's redelivery none), and the count commit's record names
+    the copies it counted.
+  - *Changed, with their upgrade impact*: a host of `serveDurable` without `onBreach` now finds the breaches on
+    standard error, with their ids, and no longer in `onError` (one report per breach); a host that has `onBreach`
+    sees no change. A unit whose try had no answer is handed again by the publisher after `retryDelay`, not by the
+    adapter's next try, and to a receiver that may act on copies it is counted first, so a program with no `dup`
+    budget on that port reports a breach for it: set `copies` (or give the port a `dup` budget) for receivers that
+    ignore copies (EA4). A finding about a request before any step is now a `StepError` with an id, and the
+    request's instance gains an observation commit. `serveHttp` (the 0.1 adapter) takes `maxBody` too: its default is
+    the 1 MiB it had, so nothing changes unless it is set; a host whose clients send larger bodies can now raise it.
+    No verdict changes.
 - **The HTTP adapter's durable mode, the receivers' rule R3, the operator's stop record and PO11 restated (item 1
   of 0.2, milestone M4b-1), with the durable runtime gated on the storage engine too.** M4b is split: M4b-1 is this
-  entry; M4b-2 (the monitors of durable-proof.md 4.7 and Q10, G1's runs for Theorem 1', and O2 (b)'s lift of holds
-  by the operator's stop records) is still to come.
+  entry; M4b-2 is the entry above.
   - *R3 in the runtime* (`packages/vizlang/src/runtime/durable/`): the payload gains `fence` (per sending store, the
     highest generation the instance has taken, as a receiver or from an answer) and `peers` (per port, the store that
     last answered a hand-off on it); a payload written before has neither, and reads as having taken nothing.
@@ -29,8 +92,8 @@ breaking changes.
     in one POST, a VIZ sender's single-message hand-off received as a unit of one (whole or not at all), a unit
     taken only on a 2xx answer, 412 for a refused generation, R6's stop flag tested in the same turn as a request's
     bytes are handed to the socket, each try bounded by its timeout from its start, and a stopped run answering
-    nothing. A timer's breach or refusal, without the host's hook, goes to `onError`, as in the 0.1 adapter, also
-    when its step threw (the breach and the cause apart). An answer's body is drained, not kept. A committed
+    nothing. A timer's refusal, without the host's hook, goes to `onError`, as in the 0.1 adapter (its breaches go to
+    `onBreach` since M4b-2, above). An answer's body is drained, not kept. A committed
     rejection answered from the response index is no taken unit. The 0.1 adapter shares its field and response
     helpers, and now tests a field's presence with an own-property test (a field named like a property of
     `Object.prototype` was taken as present).
@@ -44,9 +107,8 @@ breaking changes.
     a commit): the acknowledgement, the timers, the reports, the hand-offs of every queue and the waiting settlements
     (at the restart, of every instance) are done whole whatever a host callback throws; the first host error is
     thrown at the end; when the commit recorded breaches and there is no `onBreach`, as a `StepError` with them and the
-    id of their commit (`id`, new on `StepError`; a refused step's own `StepError` and the HTTP adapter's report of a
-    timer's breach carry it too, the latter from `commitOf(delivery)` when the step returned normally, an in-process
-    lookup the wire never carries), else unchanged; a step's own `StepError` keeps its report's host error as `hookError`; only the run's own stop or store breach cuts the work (a peer's, thrown through a transport, is a
+    id of their commit (`id`, new on `StepError`; a refused step's own `StepError` carries it too; `commitOf(answer)` gives
+    it for a returned answer, an in-process lookup the wire never carries), else unchanged; a step's own `StepError` keeps its report's host error as `hookError`; only the run's own stop or store breach cuts the work (a peer's, thrown through a transport, is a
     host error); a transport that throws before it answers leaves the unit `unknown`. Rule S (the HTTP adapter's
     shutdown, one function for a failed restart, a failed listen and `close`): nothing more is armed, sent or
     settled, and every pause, try in flight (its request and deadline), timer and wake is cancelled. Only a report through `onBreach` marks a breach reported, so a run without the hook leaves
@@ -80,22 +142,14 @@ breaking changes.
     input's take point (`takesBegun`: its commit begun, or the input found in the response index) a durable receiver
     answers only with the step's own answer, and closes the connection on any other failure, and the sender counts
     only an answer that proves the unit not taken as a refusal (a 3xx or 4xx, or any answer of a durable receiver; a
-    5xx without fencing headers is no answer), D-FT-1; a repeated request is
+    5xx without fencing headers is no answer), D-FT-1 (since M4b-2, the first try with no such answer ends the
+    hand-off `unknown`, above); a repeated request is
     answered from the index only on a `provides` port; a stopped run closes the connections it would answer; a
-    held unit that a lazy receipt settles keeps its hold, and so its entry is kept (as in M4a; no lift of R4 reaches
-    a settled entry; approved by the owner for now, its lift coming in M4b-2 with O2 (b)); the operator's record lifts no hold yet (O2
-    (b), M4b-2); each stop record is read once per run, when first read successfully; `peers` is learned only from answers;
+    held unit that a lazy receipt settles keeps its hold, and so its entry is kept (no lift of R4 reaches a settled
+    entry; approved by the owner; the stop records lift it since M4b-2, above); each stop record is read once per run, when first read successfully; `peers` is learned only from answers;
     `close({ stop: false })` ends a run as a crash, writing no stop record; a restart that fails clears the timers
     it armed, and a server that cannot listen (its port taken, or refused at once) ends its run as at a crash, with
     nothing armed.
-  - *Open items of the durable runtime, to be closed (M4b-2)*: an occurrence a unit refused whole found is committed with the ledgers before the
-    unit, so each retry of the unit observes and reports it again under a new id (once per attempt, not exactly
-    once within a run); and what the runtime finds about a request before any step (a retry beyond the response
-    horizon, a unit partly taken before) is reported with no id and not committed, so at most once across a crash
-    (po11-proof.md section 9). These are gaps in PO11 as restated, not accepted limitations; M4b-2 closes them by
-    the approved solutions, (i) a breach identified by its occurrence in the monitor's ledger, the same id at every
-    retry, and (ii) the finding committed with a deterministic finding id; until then a host must not deduplicate on
-    the id alone (docs/spec.md, Breaches). No verdict changes.
 - **The storage engine of the durable runtime (item 1 of 0.2, milestone M5), and its gates `test:durable-engine`.**
   `packages/vizlang/src/runtime/store/engine/` implements the store interface on files (docs/design/durable-proof.md
   section 6, with the fencing layout of docs/design/durable-op6.md section 4): frames with a header hash and a frame
@@ -208,8 +262,7 @@ breaking changes.
   (no breach), the order of checks and effects, PUBLISH (also with a wake nested at π1 or π3), the unit receipt and
   the answers' shapes, RESTART, R2, R5, R6, Q7, an acknowledgement that throws, and F1 on small components (on the 0.1
   runtime too: a copy settled by its own identity, the records of two conversations), and the mutations of G6 that
-  M4a's code carries, each failing a gate. M4b-1 (the next entry) and M4b-2 (the monitors of 4.7 and Q10, G1's runs
-  for Theorem 1') follow. No verdict changes.
+  M4a's code carries, each failing a gate. M4b-1 and M4b-2 (the entries above) follow. No verdict changes.
 - **The store of the durable runtime (item 1 of 0.2, milestone M3), and its gates `test:durable-store`.**
   `packages/vizlang/src/runtime/store/` implements docs/design/durable-proof.md section 2 with the fencing of
   docs/design/durable-op6.md: the records and keys of an instance, the manifest, the store interface (`fence`,
