@@ -1181,7 +1181,8 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   crash is reported again after it with the same id (at least once across a crash, exactly once within a run,
   docs/design/po11-proof.md section 9), so a host can drop repeats by the id. The id is the key of the commit that
   recorded the breach; for an occurrence a unit refused whole found, it is derived from the occurrence's identity in
-  the monitors' ledger, so every retry of the unit has the same one and reports nothing again; for what the runtime
+  the monitors' ledger, so every retry of the unit, and any step or tick at the same clock after it, has the same
+  one and reports nothing again; for what the runtime
   finds about a request before any step (a retry beyond the response horizon, a unit partly taken before, a copy
   whose `dedup` record left the retention), from the instance, the port, the conversation, the sorted message ids
   and the kind of finding, so every request and every run that finds it has the same one; such a request is not
@@ -1291,8 +1292,9 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   `dedup`, the runtime keeps the ids taken and each queue's last id: a message whose id was taken before runs its
   handler as a copy, and is a breach when its id is not the last of its queue (a copy out of place) or when no
   `dup` budget of its port is left (each copy spends one; so does a copy the runtime answers from a `dedup` record
-  or discards on a requires port, but not a broker's redelivery). Such a breach is in the copy's delivery (`breach`),
-  as any other of its step; a message the protocol rejected was not taken, so it is no copy when it comes again. A unit handed again (after a restart, or after an
+  or discards on a requires port, but not a broker's redelivery on any port, nor a copy whose delivery changes
+  nothing: rejected, or refused for a violation). Such a breach is in the copy's delivery (`breach`), as any other of
+  its step; a message the protocol rejected was not taken, so it is no copy when it comes again. A unit handed again (after a restart, or after an
   attempt whose outcome is not known) to a receiver that may act on copies is counted, one `dup` of its port per
   message, by a commit before it is handed; a copy beyond the budget is a breach. Which receivers may act on copies
   is the option `copies`; by default (decision Q16) every receiver but a VIZ peer, one that has answered a hand-off on

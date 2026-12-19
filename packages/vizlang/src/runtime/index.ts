@@ -802,12 +802,12 @@ export class Runtime {
     }
     hold.p = null;
     if (fresh.length) {
-      // the report is made even when the identities' callback throws; its error is thrown after it
-      let idErr: { e: unknown } | null = null;
-      try { this.identify(entity, fresh); } catch (h) { idErr = { e: h }; }
+      // both callbacks are made, whichever throws; the first error is thrown after them
+      let first: { e: unknown } | null = null;
+      try { this.identify(entity, fresh); } catch (h) { first ??= { e: h }; }
       r.breach = [...fresh];
-      this.opts.onBreach?.(entity, r.breach, "outcome" in r ? (r as unknown as Delivery) : undefined);
-      if (idErr) throw idErr.e;
+      try { this.opts.onBreach?.(entity, r.breach, "outcome" in r ? (r as unknown as Delivery) : undefined); } catch (h) { first ??= { e: h }; }
+      if (first) throw first.e;
     }
     return r;
   }

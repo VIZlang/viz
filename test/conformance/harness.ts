@@ -483,9 +483,7 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
   const impl = new DslComponent(pair.component, pair.service);
   const sem = semantics(pair, impl);
   // the trace as viz run reads it: a date as a string (F5b)
-  const written = (a: Action): Action => (a.type === "env_send"
-    ? { ...a, values: datesOf(pair.service.portByName.get(a.port)!.contract.messages.get(a.msg)!.fields, a.values, "out") as Value[] }
-    : a);
+  const written = (a: Action): Action => writtenOf(pair, a);
   // G6: viz run's calls with their arguments as values and their position among the sends, which its output does not
   // show (it shows each call as text): the interpreter's calls, per run of a handler
   const runs: ExtCall[][] = [];
@@ -748,11 +746,21 @@ export type Extended =
  * original the copy, rule 2), so a copy is what the model's flag says at its end. A copy the network made (`dup`,
  * `resend`) is left out with its `lose` step; an original that became a copy (its copy taken first) is left out by
  * leaving out that copy's `dup` instead, its delivery then taking the original. Every other element keeps its place,
- * and every index on the queue is recomputed. `acts[k]`: step k as it is in the reduced trace, or null when it is left
- * out; a string when an index cannot be mapped.
+ * and every index on the queue is recomputed. With `lost`, an original the network lost whose copy was delivered is
+ * left out too, with its `lose`, by leaving out that copy's `dup`, its delivery then taking the original: the runtime
+ * sees one message either way (the copy, the only one delivered, is the message to it), and neither the `dup` nor the
+ * `lose`. That trace holds the original in its queue until the delivery, where the copy held no place, so it may not
+ * be a run of the model (`extendedRun` tries it, and keeps it only when it is). A copy the network made whose delivery
+ * changed nothing (`noop(k)` of its delivery's step: rejected, or refused for a violation) is left out with that
+ * delivery and the `dup` or `resend` that made it (Lemma N of durable-proof.md 4.7). `acts[k]`: step k as it is in the
+ * reduced trace, or null when it is left out; a string when an index cannot be mapped.
  */
-export function withoutUnseen(trace: Trace, ports: RService["ports"], slot: (i: number, key: Value | undefined) => string): { acts: (Action | null)[]; removed: number } | string {
-  type E = { o: number; d: boolean; made: number; copy: boolean; fate?: "delivered" | number | "gone"; took?: E };
+export function withoutUnseen(trace: Trace, ports: RService["ports"], slot: (i: number, key: Value | undefined) => string, lost = false,
+  noop: (k: number) => boolean = () => false): { acts: (Action | null)[]; removed: number } | string {
+  // `id`: whether the model gives the message an id (a `dedup` port's message; on a requires port, one its first copy
+  // gave one): only then is a copy told apart from its original (step.ts, `original`)
+  // `fate`: "noop", a copy whose delivery (step `at`) changed nothing (`noop`), left out with it
+  type E = { o: number; d: boolean; id: boolean; made: number; copy: boolean; fate?: "delivered" | "noop" | number | "gone"; took?: E; at?: number };
   const queues = new Map<string, E[]>();
   const q = (k: string) => { let l = queues.get(k); if (!l) queues.set(k, (l = [])); return l; };
   const last = new Map<string, number>();
@@ -764,16 +772,31 @@ export function withoutUnseen(trace: Trace, ports: RService["ports"], slot: (i: 
     if (i < 0) return;
     const sk = slot(i, a.key), t = q(sk);
     const push = (e: E) => { t.push(e); made[k] = e; };
-    if (a.type === "env_send" || a.type === "redeliver") { const o = orig++; push({ o, d: false, made: k, copy: false }); if (a.type === "env_send") last.set(sk, o); }
-    else if (a.type === "resend") { const o = last.get(sk); if (o !== undefined) push({ o, d: true, made: k, copy: true }); }
-    else if (a.type === "dup" && a.queue === "to_component") { const src = t[a.index]; target[k] = src; if (src) push({ o: src.o, d: true, made: k, copy: true }); }
+    const dedup = !!ports[i].dedup;
+    if (a.type === "env_send" || a.type === "redeliver") { const o = orig++; push({ o, d: false, id: dedup, made: k, copy: false }); if (a.type === "env_send") last.set(sk, o); }
+    else if (a.type === "resend") { const o = last.get(sk); if (o !== undefined) push({ o, d: true, id: dedup, made: k, copy: true }); }
+    else if (a.type === "dup" && a.queue === "to_component") {
+      const src = t[a.index];
+      target[k] = src;
+      if (!src) return;
+      if (!ports[i].provided) src.id = true;
+      push({ o: src.o, d: true, id: src.id, made: k, copy: true });
+    }
     else if (a.type === "deliver") {
       const [e] = t.splice(a.index ?? 0, 1);
       target[k] = e;
       if (!e) return;
+      // a copy the network made (not one its original's copy made a copy) whose delivery changed nothing, and that
+      // the model does not take for the message (no original of it in the queue that it could overtake)
+      if (e.d && e.copy && noop(k) && !(e.id && t.some((y) => y.o === e.o && !y.d))) { e.fate = "noop"; e.at = k; return; }
       e.fate = "delivered";
-      // a copy taken before its original: the original is the copy now (rule 2)
-      if (e.d) { const r = t.find((y) => y.o === e.o && !y.d); if (r) { r.d = true; r.took = e; } }
+      // a copy taken before its original: the original is the copy now (rule 2), when the model can tell the two apart
+      if (e.d && e.id) { const r = t.find((y) => y.o === e.o && !y.d); if (r) { r.d = true; r.took = e; } }
+      // with `lost`: a copy delivered after the network lost its original; the original is the copy now, never delivered
+      if (e.d && lost && !t.some((y) => y.o === e.o && !y.d)) {
+        const r = made.find((y) => y !== undefined && y.o === e.o && !y.d && !y.copy && typeof y.fate === "number");
+        if (r) { r.d = true; r.took = e; }
+      }
     } else if (a.type === "lose" && a.queue === "to_component") { const [e] = t.splice(a.index, 1); target[k] = e; if (e) e.fate = k; }
     else if (a.type === "timeout") { for (const e of t) e.fate = "gone"; queues.delete(sk); }
   });
@@ -786,6 +809,7 @@ export function withoutUnseen(trace: Trace, ports: RService["ports"], slot: (i: 
   for (const e of made) {
     if (!e || !e.d || e.fate === "delivered") continue;
     removed++;
+    if (e.fate === "noop") { drop.add(e.made); drop.add(e.at!); gone.add(e); continue; }
     if (typeof e.fate === "number") drop.add(e.fate);
     if (e.copy) { drop.add(e.made); gone.add(e); }
     else if (e.took) { drop.add(e.took.made); gone.add(e.took); takes.set(e.took, e); }
@@ -829,11 +853,24 @@ export function withoutUnseen(trace: Trace, ports: RService["ports"], slot: (i: 
  * (rule 7) right after the step that appended m, and its delivery to the peer is `env_receive` (rule 2), taken as soon
  * as the copy is first in its queue (the run is built after the fact: any place where the model takes it will do).
  * The trace's own actions on the queues from the component are mapped to the same messages in ρ' (an index counts the
- * copies before it). The copies to the component that were never delivered are left out (`withoutUnseen`).
+ * copies before it). The copies to the component that were never delivered are left out (`withoutUnseen`), and so
+ * are the originals the network lost whose copy was delivered, where the trace without them is a run of the model.
  * `networkDups`: the trace's own copies that a runtime cannot see: the ports of the network's `dup`s of the component's messages
  * (outside assumption EA6 on a port whose budget the runtime's copies spend), and the copies left out.
  */
 export function extendedRun(pair: Pair, trace: Trace, plan: CopyPlan): Extended {
+  // an original the network lost whose copy was delivered is left out too when the trace without it is a run of the
+  // model (`withoutUnseen` with `lost`): the runtime saw one message, and the run it saw spent neither fault
+  const x = extendedOnce(pair, trace, plan, true);
+  return x.verdict === "accepted" || x.verdict === "budget" ? x : extendedOnce(pair, trace, plan, false);
+}
+
+/** an action of a trace as viz run takes it (a sent instant written as a date) */
+const writtenOf = (pair: Pair, a: Action): Action => (a.type === "env_send"
+  ? { ...a, values: datesOf(pair.service.portByName.get(a.port)!.contract.messages.get(a.msg)!.fields, a.values, "out") as Value[] }
+  : a);
+
+function extendedOnce(pair: Pair, trace: Trace, plan: CopyPlan, lost: boolean): Extended {
   const ports = pair.service.ports;
   const impl = new DslComponent(pair.component, pair.service);
   const sem = semantics(pair, impl);
@@ -858,8 +895,15 @@ export function extendedRun(pair: Pair, trace: Trace, plan: CopyPlan): Extended 
       }
     }
   };
+  // the copies whose delivery changes nothing, as viz run runs the trace: rejected (outside the protocol, or an
+  // instant outside its window), or the last step, refused for a violation (the lemma of durable-proof.md 4.7). A
+  // refusal beyond `max` is not one: its event `~Refused` is observed by the properties
+  const ofTrace = run(pair.service, new DslComponent(pair.component, pair.service), { trace: trace.steps.map((s) => ({ act: writtenOf(pair, s.act), externals: s.externals.map((result) => ({ result })) })) });
+  const refusedAt = ofTrace.result === "violation" && ofTrace.kind !== "obligation" && ofTrace.kind !== "deadlock" ? trace.steps.length - 1 : -1;
+  const noop = (k: number) => trace.steps[k].act.type === "deliver"
+    && (k === refusedAt || /^runtime rejects /.test(ofTrace.steps?.[k + 1]?.action ?? ""));
   // the copies to the component the runtime never saw (lost, discarded, or in flight at the end) are left out of ρ'
-  const seenOnly = withoutUnseen(trace, ports, slot);
+  const seenOnly = withoutUnseen(trace, ports, slot, lost, noop);
   if (typeof seenOnly === "string") return { verdict: "refused", replayed: 0, injected: 0, message: seenOnly, networkDups: { component: [], unseen: 0, budgets: [] } };
   unseenDups = seenOnly.removed;
   for (let k = 0; k < trace.steps.length; k++) {
@@ -917,10 +961,7 @@ export function extendedRun(pair: Pair, trace: Trace, plan: CopyPlan): Extended 
   }
   const budgets = sem.faults.filter((f) => f.kind === "dup").map((f) => f.ports.map((i) => ports[i].name));
   const networkDups = { component: componentDups, unseen: unseenDups, budgets };
-  const written = (a: Action): Action => (a.type === "env_send"
-    ? { ...a, values: datesOf(pair.service.portByName.get(a.port)!.contract.messages.get(a.msg)!.fields, a.values, "out") as Value[] }
-    : a);
-  const ir = run(pair.service, impl, { trace: out.map((s) => ({ act: written(s.act), externals: s.externals.map((result) => ({ result })) })) });
+  const ir = run(pair.service, impl, { trace: out.map((s) => ({ act: writtenOf(pair, s.act), externals: s.externals.map((result) => ({ result })) })) });
   const counted = (upTo: number) => received.filter((r) => r < upTo).length;
   if (ir.result !== "error") {
     if (dropped) return { verdict: "dropped", replayed: counted(out.length), injected, message: dropped, networkDups };

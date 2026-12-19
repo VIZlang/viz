@@ -60,12 +60,15 @@ breaking changes.
     run the receivers act on copies, and each unit handed again is counted by the commit just before it, against the
     model's budgets; and the extended run, the trace with each counted copy as the model's `dup` and `env_receive`, is
     run in `viz run`, a refusal for want of budget coinciding with a budget breach reported, and the converse (the
-    copies to the component the network made and never delivered left out, a run outside EA6 excused, no other);
+    copies to the component the network made and never delivered left out, and an original it lost whose copy was
+    delivered where the trace without it is a run of the model, a run outside EA6 excused, no other);
     `extendedRun`, `withoutUnseen` and the per-step hook `Transport.step` in test/conformance/harness.ts), and
     `g1x`, G1''s own checks on crafted runs; `f3`, `unit`, `ol` and `http` extended; `g1-engine` gains order-lease, a
-    pair with a `dup` budget (six pairs; quick: charge-timeout and order-lease); 42 more mutations of G6, each
+    pair with a `dup` budget (six pairs; quick: charge-timeout and order-lease); 46 more mutations of G6, each
     failing a gate, and one of the store's (`o2b-read-hold`). A copy the runtime answers from a `dedup` record or
-    discards on a requires port spends a `dup` too (a broker's redelivery none), and the count commit's record names
+    discards on a requires port spends a `dup` too (a broker's redelivery none, on any port; a copy whose delivery
+    changes nothing, rejected or refused for a violation, none: Lemma N of durable-proof.md 4.7, the owner's
+    decision, and G1' replays the run without it and the `dup` or `resend` that made it), and the count commit's record names
     the copies it counted.
   - *Changed, with their upgrade impact*: a host of `serveDurable` without `onBreach` now finds the breaches on
     standard error, with their ids, and no longer in `onError` (one report per breach); a host that has `onBreach`
