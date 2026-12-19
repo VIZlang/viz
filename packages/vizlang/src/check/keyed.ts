@@ -107,14 +107,20 @@ export function canonical(s: State, colls: ReadonlySet<string> = new Set(), ow =
   return { key: JSON.stringify(out), values: [...vmap.keys()] };
 }
 
-/** The canonical name of the `k`-th opaque value, `#k` (k ≥ 1): the same text as the template, from a table of the
- *  names made so far, so that the search does not build the text again (item 11). */
+/** The canonical name of the `k`-th opaque value, `#k` (k ≥ 1): the same text as the template. The names up to
+ *  `OPAQUE_CACHED` come from a table of those made so far, so that the search does not build the text again (item
+ *  11); a larger one, which a host's component can put in a state (any `#` and digits is an opaque value), is
+ *  written each time, so the table never grows past that bound. */
+const OPAQUE_CACHED = 4096;
 const opaqueNames: string[] = [];
-function opaqueName(k: number): string {
+export function opaqueName(k: number): string {
+  if (k >= OPAQUE_CACHED) return `#${k}`;
   let y = opaqueNames[k];
   if (y === undefined) { for (let j = opaqueNames.length; j <= k; j++) opaqueNames[j] = `#${j}`; y = opaqueNames[k]; }
   return y;
 }
+/** How many names the table of `opaqueName` holds (for its test). */
+export const opaqueNamesCached = (): number => opaqueNames.length;
 
 /** A renaming by first occurrence, emptied at the start of each encoding without being made again (item 11,
  *  docs/design/item11-target.md, 2.3): an entry is stamped with the encoding that numbered it, and an entry of an

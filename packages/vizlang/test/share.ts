@@ -16,7 +16,7 @@ import { parse } from "../src/lang/parser.js";
 import { buildModel } from "../src/lang/typecheck.js";
 import { ComponentImpl, DslComponent } from "../src/check/impl.js";
 import { exploreKeyed } from "../src/check/keyed.js";
-import { Action, Msg, Semantics, State, newTexts, shareHooks } from "../src/run/step.js";
+import { Action, Msg, NEW_TEXTS_PAIRWISE, Semantics, State, newTexts, shareHooks } from "../src/run/step.js";
 
 let failed = 0, passed = 0;
 const line = (ok: boolean, what: string) => { if (ok) passed++; else { failed++; console.log(`  FAIL ${what}`); } };
@@ -178,7 +178,8 @@ service X { provides p: C  external pure ok(x: int[0..1]): bool  external other(
 // item 11 (docs/design/item11-target.md, 2.2): `newTexts` lists the indexes a set of the texts seen so far lists, on
 // random queues of messages built as the semantics builds them and as a host's component may fill them: the same
 // names and values often (so that texts repeat), keys in other orders, undefined and missing keys, -0, NaN,
-// infinities, nested arrays and objects, a Date, a toJSON
+// infinities, nested arrays and objects, a Date, a toJSON. Short queues take the comparison pair by pair; queues
+// about the bound `NEW_TEXTS_PAIRWISE` (both sides of it) and longer ones the set of texts.
 {
   let seed = 0x7e475;
   const rnd = () => { seed |= 0; seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
@@ -197,8 +198,12 @@ service X { provides p: C  external pure ok(x: int[0..1]): bool  external other(
     return m as unknown as Msg;
   };
   let queues = 0, wrong = 0, firstWrong = "";
-  for (let i = 0; i < 20000; i++) {
-    const qu = Array.from({ length: Math.floor(rnd() * 6) }, msg);
+  const B = NEW_TEXTS_PAIRWISE, lengths = [B - 1, B, B + 1, B + 2, 2 * B];
+  let longQueues = 0;
+  for (let i = 0; i < 22500; i++) {
+    const long = i >= 20000;
+    const qu = Array.from({ length: long ? lengths[i % lengths.length] : Math.floor(rnd() * 6) }, msg);
+    if (qu.length > B) longQueues++;
     const want: number[] = [];
     if (qu.length) {
       const seen = new Set([JSON.stringify(qu[0])]);
@@ -209,7 +214,7 @@ service X { provides p: C  external pure ok(x: int[0..1]): bool  external other(
     queues++;
     if (JSON.stringify(got) !== JSON.stringify(want)) { wrong++; firstWrong ||= `${JSON.stringify(qu)}: ${JSON.stringify(got)} for ${JSON.stringify(want)}`; }
   }
-  line(wrong === 0, `newTexts lists what a set of texts lists, on ${queues} random queues (${wrong} differ${firstWrong ? `; the first: ${firstWrong}` : ""})`);
+  line(wrong === 0 && longQueues === 1500, `newTexts lists what a set of texts lists, on ${queues} random queues, ${longQueues} longer than ${B} (${wrong} differ${firstWrong ? `; the first: ${firstWrong}` : ""})`);
 }
 
 line(runs > 100, `the corpus: ${runs} runs`);

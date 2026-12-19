@@ -501,12 +501,17 @@ breaking changes.
   states per second at 905,237 states, 109,700 at 1,453,248 and 100,700 over 11,935,314, instead of 84,600, 84,100
   and 75,600. The changes: the ordered values of an expansion are listed only when a field of an ordered type asks
   for them; a message equal to an earlier one of its queue is found without writing the messages' JSON texts when
-  their values are primitives (by the texts otherwise); the encoder of a state keeps its renamings and functions from
+  their values are primitives, in a queue of at most 32 messages (by the texts otherwise, and above that, so that the
+  work stays linear in a long queue); the encoder of a state keeps its renamings and functions from
   one state to the next instead of making them per state; the store's columns have one class per kind of typed
   array, and a field is compared with the expanded state's without reading the columns again; a step's copy reads
   and writes the known keys by name. The design note gives the argument of each (PO18) and three changes measured and
-  not kept. `scripts/bench-scale.ts` takes `--workers N`. `test/share.ts` checks the new comparison of messages
-  against the set of texts on 20,000 random queues.
+  not kept. The table of opaque names (`#k`) is bounded, so that a host's state holding a name such as
+  `#1000000000` does not fill it up to that number when a counterexample is replayed. `scripts/bench-scale.ts` takes
+  `--workers N`, and marks a size where the parallel search did not run or finished serially (`parallel: false` and
+  the reason in the JSON, "serial fallback" in the line). `test/share.ts` checks the new comparison of messages
+  against the set of texts on 22,500 random queues, both sides of the bound; `test/encode.ts` replays a
+  counterexample with the name `#1000000000`.
 
 - The checker's store of explored states takes 30% less memory: 37.5 bytes per state instead of 53.8 at 905,237
   states. On the built checker the peak of `bench-scale` there is 59 to 60 MiB instead of 71 to 80 MiB, for about 3%

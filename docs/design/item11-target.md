@@ -79,9 +79,24 @@ takes no index, as before (the old code also wrote the first message's text, whi
 text cannot be written (a BigInt, a cycle: only a host's component could make one) is not plain, and it is written
 at its first comparison, in index order, so the same exception is thrown first; such a state is never stored either.
 
+The pairs grow as the square of the queue: a queue of 2,000 distinct messages (`order none`, `queue 2000`) would
+take about 2,000,000 comparisons per enumeration, and `viz run` enumerates at each delivery. So only a queue of at most
+`NEW_TEXTS_PAIRWISE` (32) messages is compared pair by pair; a longer one is decided by the set of texts, the code of
+before, line for line. Both give the same indexes in the same order, so the bound changes only the time. It was
+measured on the built checker, with queues of distinct messages, the worst case for the pairs:
+
+| Messages | 2 | 8 | 16 | 32 | 48 | 64 | 128 |
+|---|---|---|---|---|---|---|---|
+| Pair by pair | 0.2 µs | 1.7 µs | 6.4 µs | 23 µs | 55 µs | 94 µs | 355 µs |
+| Set of texts | 2.0 µs | 7.8 µs | 15 µs | 31 µs | 47 µs | 62 µs | 122 µs |
+
+With repeated messages the pairs stop at the first equal one, and stay faster at 128 (54 µs against 133 µs).
+
 `test/share.ts` checks `newTexts` against the set of texts on 20,000 random queues with repeated names and values,
 keys in other orders, undefined and missing keys, `-0`, `NaN`, infinities, nested values, a `Date` and a `toJSON`;
-with `plainPrim` changed to accept `undefined` and every number, it fails (258 of 20,000 queues).
+with `plainPrim` changed to accept `undefined` and every number, it fails (258 of 20,000 queues). It also checks 2,500
+queues of 31, 32, 33, 34 and 64 messages, both sides of the bound; with the set path changed to list a repeated
+text again, it fails (1,497 of them).
 
 ### 2.3 The encoder's state per call (`stateEncoder`, keyed.ts)
 
@@ -99,7 +114,11 @@ and each renaming is a `Renaming`, made once and emptied at the start of each ca
   of a counting entry or undefined, as `vmap.get` did.
 - **The names** `#k` come from a table of the strings made so far (`opaqueName`): the string `#${k}`, made once.
   Strings are compared by their content everywhere (keys of maps, `===`, JSON, the intern table), so a string made
-  once is the string made again. The values present and the fresh values of an expansion are built the same way
+  once is the string made again. The table holds the names below 4,096 only; a larger `k` is written each time, the
+  same string. A large `k` is possible: a host's component may put a name such as `#1000000000` in a state (any
+  `#` and digits is an opaque value), and the replay of a counterexample takes its fresh values after the largest
+  name present. Without the bound, the table would be filled up to it and the heap exhausted (`test/encode.ts` has
+  that case: with the bound removed, the process dies out of memory). The values present and the fresh values of an expansion are built the same way
   (`opaqueNames1`, `fresh`): the same strings, in the same order, in a new array, as `Array.from` made them.
 - **One call at a time**: nothing a call does calls the encoder again (it reads the state, `orderedIn`, the sort of
   the entries, and writes into the store), so the state shared by the calls is that of the running call only. An
@@ -158,7 +177,11 @@ Each was implemented, checked on the corpus, and measured with the same runs as 
 `scripts/bench-scale.ts` on the built checker, before (release/0.2 as it is) and after, the same machine, one
 session: serial, and with the new `--workers N` of the script (the parallel search of `docs/design/item11-parallel.md`,
 the option `workers` of `check`; the time includes the start of the pool, about 0.5 s). Peak: the process's resident
-memory during the search, over its value just before (with workers, their threads and heaps are in it).
+memory during the search, over its value just before (with workers, their threads and heaps are in it). With
+`--workers`, a size where the parallel search did not run, or lost its pool and finished serially (`check` does so,
+with the same result), is marked: "serial fallback" and the reason in its line, `parallel: false` in the JSON. The runs
+of the table came before the mark (their rates, far above the serial ones, are not serial ones); a run again with it,
+to 905,237 states, had every size parallel.
 
 | Size | States | Serial before | Serial after | 8 workers before | 8 workers after |
 |---|---|---|---|---|---|

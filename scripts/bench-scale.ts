@@ -5,13 +5,15 @@
 // every other backing store) minus the resident memory just before `check` starts (the worker has loaded by then,
 // and the previous size's worker has exited), and that peak per state. It stops at the first size over
 // --max-seconds. With --workers N, the search is the parallel one of N workers (docs/design/item11-parallel.md): the
-// worker threads are in the process, so their memory is in the peak.
+// worker threads are in the process, so their memory is in the peak. A size where the parallel search did not run, or
+// lost its pool and finished serially (`check` does so, with the same result), is marked "serial fallback" with the
+// reason, and its row has `parallel: false`: its rate is not one of the parallel search.
 //   npm run build && npx tsx scripts/bench-scale.ts [--max-seconds S] [--workers N] [--json out.json]
 import fs from "node:fs";
 import os from "node:os";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 // the built checker (scripts/built.ts): run npm run build first
-import { check } from "./built.js";
+import { check, parStats } from "./built.js";
 
 const dir = "test/conformance/cases/faults/";
 type Size = { f: number; qc: number; qb: number; workers?: number };
@@ -23,11 +25,15 @@ if (!isMainThread) {
   const comp = fs.readFileSync(dir + "component.viz", "utf8");
   // the main thread takes its baseline now, after this worker has loaded, and answers when it has
   await new Promise<void>((go) => { parentPort!.once("message", () => go()); parentPort!.postMessage({ ready: true }); });
+  const searches = parStats.searches, fallbacks = parStats.fallbacks;
   const t0 = process.hrtime.bigint();
   const r = check(svc, comp, { maxStates: 50_000_000, ...(z.workers ? { workers: z.workers } : {}) }) as unknown as { result: string; states?: number; kind?: string };
   const ms = Number(process.hrtime.bigint() - t0) / 1e6;
   const m = process.memoryUsage();
-  parentPort!.postMessage({ result: r.result + (r.kind ? `/${r.kind}` : ""), states: r.states ?? NaN, ms, heapUsed: m.heapUsed, arrayBuffers: m.arrayBuffers, external: m.external });
+  // with workers: whether the parallel search ran to the end (a search started, no pool lost)
+  const parallel = z.workers ? parStats.searches > searches && parStats.fallbacks === fallbacks : undefined;
+  const fallback = parallel === false ? (parStats.fallbacks > fallbacks ? parStats.lastFallback : "the parallel search did not start") : undefined;
+  parentPort!.postMessage({ parallel, fallback, result: r.result + (r.kind ? `/${r.kind}` : ""), states: r.states ?? NaN, ms, heapUsed: m.heapUsed, arrayBuffers: m.arrayBuffers, external: m.external });
 } else {
   const args = process.argv.slice(2);
   const maxSeconds = Number(args[args.indexOf("--max-seconds") + 1]) || 60;
@@ -45,7 +51,7 @@ if (!isMainThread) {
     let base = 0, peak = 0;
     let sample: ReturnType<typeof setInterval> | undefined;
     const w = new Worker(new URL("./bench-scale-worker.mjs", import.meta.url), { workerData: { ...z, workers }, resourceLimits: { maxOldGenerationSizeMb: 12000 } });
-    const r = await new Promise<{ result: string; states: number; ms: number; heapUsed: number; arrayBuffers: number; external: number }>((res, rej) => {
+    const r = await new Promise<{ parallel?: boolean; fallback?: string; result: string; states: number; ms: number; heapUsed: number; arrayBuffers: number; external: number }>((res, rej) => {
       w.on("message", (m) => {
         if (m.ready) {
           base = peak = process.memoryUsage.rss();
@@ -60,12 +66,12 @@ if (!isMainThread) {
     // the next size's baseline is taken only once this worker has exited and released its memory
     await w.terminate();
     const row = {
-      faults: z.f, queues: `${z.qc}/${z.qb}`, result: r.result, states: r.states, ms: Math.round(r.ms), perSec: Math.round(r.states / (r.ms / 1000)),
+      faults: z.f, queues: `${z.qc}/${z.qb}`, ...(workers ? { parallel: r.parallel, ...(r.fallback ? { fallback: r.fallback } : {}) } : {}), result: r.result, states: r.states, ms: Math.round(r.ms), perSec: Math.round(r.states / (r.ms / 1000)),
       peakBytes: peak - base, bytesPerState: Math.round((peak - base) / r.states),
       endHeapUsed: r.heapUsed, endArrayBuffers: r.arrayBuffers, endExternal: r.external,
     };
     rows.push(row);
-    console.log(`faults ${z.f}, queues ${row.queues}: ${row.result.padEnd(10)} ${r.states.toLocaleString("en-US").padStart(12)} states ${(r.ms / 1000).toFixed(1).padStart(7)} s ${row.perSec.toLocaleString("en-US").padStart(9)} states/s, peak ${mib(row.peakBytes)} MiB (${row.bytesPerState.toLocaleString("en-US")} B/state)`);
+    console.log(`faults ${z.f}, queues ${row.queues}: ${row.result.padEnd(10)} ${r.states.toLocaleString("en-US").padStart(12)} states ${(r.ms / 1000).toFixed(1).padStart(7)} s ${row.perSec.toLocaleString("en-US").padStart(9)} states/s, peak ${mib(row.peakBytes)} MiB (${row.bytesPerState.toLocaleString("en-US")} B/state)${r.fallback ? `; serial fallback: ${r.fallback}` : ""}`);
     if (r.ms / 1000 > maxSeconds) break;
   }
   if (out) fs.writeFileSync(out, JSON.stringify({ machine: os.cpus()[0].model.trim(), node: process.version, workers, rows }, null, 2));

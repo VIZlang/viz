@@ -345,14 +345,24 @@ const plainKeys = (x: Msg): string[] | null => {
   for (const k of ks) if (!plainValue((x as unknown as Record<string, unknown>)[k])) return null;
   return ks;
 };
+/** The longest queue `newTexts` compares pair by pair: measured, a queue of 32 distinct messages takes 0.75 times the
+ *  time of the set of texts, and one of 48 takes 1.2 times (docs/design/item11-target.md, 2.2). */
+export const NEW_TEXTS_PAIRWISE = 32;
 /** Calls `f` on each index from 1 of a message of queue `qu` whose JSON text is not the text of an earlier message
  *  of the queue, in order (item 11, docs/design/item11-target.md, 2.2): what a set of the texts seen so far gives,
  *  with the text of the first message in it at the start. Two messages whose values are all plain (`plainKeys`) have
  *  the same text exactly when they have the same keys in the same order and their values are pairwise
- *  `samePlain`, since each text lists every key with its value. Any other pair is compared by its texts. */
+ *  `samePlain`, since each text lists every key with its value. Any other pair is compared by its texts. A queue of
+ *  more than `NEW_TEXTS_PAIRWISE` messages is decided by the set of texts itself, as before: the pairs grow as the
+ *  square of the length (the same indexes either way). */
 export const newTexts = (qu: Msg[], f: (index: number) => void): void => {
   const n = qu.length;
   if (n < 2) return;
+  if (n > NEW_TEXTS_PAIRWISE) {
+    const seen = new Set([JSON.stringify(qu[0])]);
+    for (let j = 1; j < n; j++) { const t = JSON.stringify(qu[j]); if (!seen.has(t)) { seen.add(t); f(j); } }
+    return;
+  }
   const keys: (string[] | null)[] = new Array(n), texts: (string | undefined)[] = new Array(n);
   for (let i = 0; i < n; i++) keys[i] = plainKeys(qu[i]);
   const text = (i: number): string | undefined => (texts[i] ??= JSON.stringify(qu[i]));
