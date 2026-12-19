@@ -494,6 +494,20 @@ breaking changes.
   (PO17, decision Q2): it is one of the orders `viz check` explores; `viz run`'s `order` is the model's, not the
   generated code's (docs/spec.md, "Generating code and running it"; docs/limitations.md).
 
+- The 0.1 search without time is about 1.6 times faster per state (item 11, docs/design/item11-target.md), with the
+  same results, state counts, counterexamples, order of the search and stored states. On the built checker,
+  `scripts/bench-scale.ts` gives 905,237 states in 26.9 s instead of 42.8 s (33,600 states per second instead of
+  21,100), peak 58 MiB instead of 70 MiB; with 8 workers (the option `workers`, unchanged and off by default), 107,800
+  states per second at 905,237 states, 109,700 at 1,453,248 and 100,700 over 11,935,314, instead of 84,600, 84,100
+  and 75,600. The changes: the ordered values of an expansion are listed only when a field of an ordered type asks
+  for them; a message equal to an earlier one of its queue is found without writing the messages' JSON texts when
+  their values are primitives (by the texts otherwise); the encoder of a state keeps its renamings and functions from
+  one state to the next instead of making them per state; the store's columns have one class per kind of typed
+  array, and a field is compared with the expanded state's without reading the columns again; a step's copy reads
+  and writes the known keys by name. The design note gives the argument of each (PO18) and three changes measured and
+  not kept. `scripts/bench-scale.ts` takes `--workers N`. `test/share.ts` checks the new comparison of messages
+  against the set of texts on 20,000 random queues.
+
 - The checker's store of explored states takes 30% less memory: 37.5 bytes per state instead of 53.8 at 905,237
   states. On the built checker the peak of `bench-scale` there is 59 to 60 MiB instead of 71 to 80 MiB, for about 3%
   more time (37.4 s instead of 36.2 s, three alternated runs each) (docs/design/item11-sharing.md, 7.1).

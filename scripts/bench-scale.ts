@@ -4,8 +4,9 @@
 // search (sampled every 20 ms while the check runs in a worker thread, so it includes the heap, typed arrays and
 // every other backing store) minus the resident memory just before `check` starts (the worker has loaded by then,
 // and the previous size's worker has exited), and that peak per state. It stops at the first size over
-// --max-seconds.
-//   npm run build && npx tsx scripts/bench-scale.ts [--max-seconds S] [--json out.json]
+// --max-seconds. With --workers N, the search is the parallel one of N workers (docs/design/item11-parallel.md): the
+// worker threads are in the process, so their memory is in the peak.
+//   npm run build && npx tsx scripts/bench-scale.ts [--max-seconds S] [--workers N] [--json out.json]
 import fs from "node:fs";
 import os from "node:os";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
@@ -13,7 +14,7 @@ import { Worker, isMainThread, parentPort, workerData } from "node:worker_thread
 import { check } from "./built.js";
 
 const dir = "test/conformance/cases/faults/";
-type Size = { f: number; qc: number; qb: number };
+type Size = { f: number; qc: number; qb: number; workers?: number };
 
 if (!isMainThread) {
   const z = workerData as Size;
@@ -23,7 +24,7 @@ if (!isMainThread) {
   // the main thread takes its baseline now, after this worker has loaded, and answers when it has
   await new Promise<void>((go) => { parentPort!.once("message", () => go()); parentPort!.postMessage({ ready: true }); });
   const t0 = process.hrtime.bigint();
-  const r = check(svc, comp, { maxStates: 50_000_000 }) as unknown as { result: string; states?: number; kind?: string };
+  const r = check(svc, comp, { maxStates: 50_000_000, ...(z.workers ? { workers: z.workers } : {}) }) as unknown as { result: string; states?: number; kind?: string };
   const ms = Number(process.hrtime.bigint() - t0) / 1e6;
   const m = process.memoryUsage();
   parentPort!.postMessage({ result: r.result + (r.kind ? `/${r.kind}` : ""), states: r.states ?? NaN, ms, heapUsed: m.heapUsed, arrayBuffers: m.arrayBuffers, external: m.external });
@@ -31,17 +32,19 @@ if (!isMainThread) {
   const args = process.argv.slice(2);
   const maxSeconds = Number(args[args.indexOf("--max-seconds") + 1]) || 60;
   const out = args.includes("--json") ? args[args.indexOf("--json") + 1] : undefined;
+  const workers = args.includes("--workers") ? Number(args[args.indexOf("--workers") + 1]) : 0;
+  if (args.includes("--workers") && !(Number.isInteger(workers) && workers >= 1 && workers <= 64)) throw new Error("--workers takes a whole number from 1 to 64");
   const sizes: Size[] = [
     { f: 1, qc: 3, qb: 2 }, { f: 2, qc: 3, qb: 2 }, { f: 2, qc: 4, qb: 3 }, { f: 3, qc: 4, qb: 3 },
     { f: 3, qc: 5, qb: 4 }, { f: 4, qc: 5, qb: 4 }, { f: 4, qc: 6, qb: 5 }, { f: 5, qc: 6, qb: 5 },
   ];
   const mib = (b: number) => Math.round(b / 2 ** 20);
-  console.log(`machine: ${os.cpus()[0].model.trim()}, Node ${process.version}; program: ${dir}`);
+  console.log(`machine: ${os.cpus()[0].model.trim()}, Node ${process.version}; program: ${dir}${workers ? `; ${workers} workers` : ""}`);
   const rows = [];
   for (const z of sizes) {
     let base = 0, peak = 0;
     let sample: ReturnType<typeof setInterval> | undefined;
-    const w = new Worker(new URL("./bench-scale-worker.mjs", import.meta.url), { workerData: z, resourceLimits: { maxOldGenerationSizeMb: 12000 } });
+    const w = new Worker(new URL("./bench-scale-worker.mjs", import.meta.url), { workerData: { ...z, workers }, resourceLimits: { maxOldGenerationSizeMb: 12000 } });
     const r = await new Promise<{ result: string; states: number; ms: number; heapUsed: number; arrayBuffers: number; external: number }>((res, rej) => {
       w.on("message", (m) => {
         if (m.ready) {
@@ -65,5 +68,5 @@ if (!isMainThread) {
     console.log(`faults ${z.f}, queues ${row.queues}: ${row.result.padEnd(10)} ${r.states.toLocaleString("en-US").padStart(12)} states ${(r.ms / 1000).toFixed(1).padStart(7)} s ${row.perSec.toLocaleString("en-US").padStart(9)} states/s, peak ${mib(row.peakBytes)} MiB (${row.bytesPerState.toLocaleString("en-US")} B/state)`);
     if (r.ms / 1000 > maxSeconds) break;
   }
-  if (out) fs.writeFileSync(out, JSON.stringify({ machine: os.cpus()[0].model.trim(), node: process.version, rows }, null, 2));
+  if (out) fs.writeFileSync(out, JSON.stringify({ machine: os.cpus()[0].model.trim(), node: process.version, workers, rows }, null, 2));
 }
