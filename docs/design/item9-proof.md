@@ -84,12 +84,13 @@ that are not generated where a deviation is observable (A5). So a frontend is in
 ### 1.2 What item 9 delivers, and what it does not
 
 Delivers: the language changes of section 2 (parser, type rules, codes, the JSON form of O4); the checker's
-semantics for request/response ports, reads and senders; the runtime's reply records, reads and sender check; both
-HTTP adapters' request/response exchange, reads, senders and CORS; `viz openapi`; the client library and `viz gen
+semantics for request/response ports, reads and senders; the runtime's reply records, reads and sender check; the
+request/response exchange in the durable adapter (`serveDurable`; the in-process adapter refuses rr ports, decision
+Q5); both HTTP adapters' reads, senders and CORS; `viz openapi`; the client library and `viz gen
 --target client`; the gates of section 11.
 
 Does not deliver: server push to a browser (OI-1); a frontend's logic checked with the server (OI-2, N8); reads
-that return collections (OI-3); a real-time bound beyond the model's (OI-4); templates, example applications, and
+that return collections (OI-3); templates, example applications, and
 integrations with an identity provider or a database, which lie outside the proof boundary (section 9).
 
 ### 1.3 Terms
@@ -303,11 +304,12 @@ New codes, in the registry's areas (`src/codes/`), never renamed once released:
 | `runtime.id_reuse` | 409: a request id seen with another content (section 3.2) |
 | `runtime.contract_mismatch` | 409, section 2.5 |
 | `runtime.origin_refused` | 403, section 3.5 |
+| `runtime.rr_needs_durable` | `serveHttp` refuses to start a service with an rr port (decision Q5) |
 | `client.not_allowed`, `client.unknown_outcome`, `client.gave_up`, `client.desync`, `client.contract_mismatch` | the generated client (section 4) |
 | `gen.client` | `viz gen --target client` succeeded |
 
-Two breach kinds join PO11's: `client_deviation` (A5) and `sender_form` (A6), each reported exactly once through
-`onBreach` with an occurrence identity (section 6.5).
+Three breach kinds join PO11's: `client_deviation` (A5), `sender_form` (A6) and `service_time` (A7, decision Q20), each
+reported exactly once through `onBreach` with an occurrence identity (section 6.5).
 
 ## 3. The runtime and the adapters
 
@@ -325,6 +327,10 @@ in the payload, one transaction with the step: SA1). `rep` keeps an entry within
 settled taken at their commit (RR-S): no publisher, no settlement, no `lost`.
 
 ### 3.2 The HTTP exchange of an rr port
+
+An rr port is served by `serveDurable` only (decision Q5 (b)): its reply records live in the payload, under SA1 and
+PO2's monitors. `serveHttp`, whose records would be in memory and lost at a restart, refuses to start a service with
+an rr port (`runtime.rr_needs_durable`); its reads, senders and CORS are as below.
 
 A request is `POST {base}/v0/{entity}/{port}/{Req}` with the fields as today, and:
 - `Idempotency-Key`: required on an rr port (400 without it; D-E2E-5); it is the request id `r`. `Message-Id`, if
@@ -494,7 +500,9 @@ rules of section 2.
   that request, or a 202 before that reply's commit; if the runtime does not take it, the answer is the status of
   that outcome and carries no reply. No answer carries the reply of another request.
 - **(c) Real time.** The model's bound `D` holds in the runtime's clock up to the monitored lag (A1); the time from
-  the request's arrival to its step and from the reply's step to the answer is measured, not promised (decision Q20).
+  the request's arrival to its step and from the reply's step to the answer is within the port's service budget `S`,
+  or the breach `service_time` is reported (A7, decision Q20 (b)). So each reply reaches the adapter's answer within
+  `D` plus the lag plus `S`, or a breach says which bound was left.
 
 **PO13 (state reads).**
 - **(a)** For every read `R` of `C`, the generated read function returns, on every instance state `s` and every
@@ -757,7 +765,8 @@ mutation of the gate removes the headers from one status (section 11).
 - Nothing about a frontend's own logic above the client (OI-2), or about what a human reads on a screen.
 - Nothing about liveness beyond `D`: a request that never reaches the server (a client that gives up for ever) is a
   send in flight for ever, which the model allows (D10: no delivery bound).
-- PO12 (c) is model time plus the monitored lag; the server's own service time is measured (OI-4).
+- PO12 (c) is model time plus the monitored lag plus the monitored service budget (A7); nothing about the network
+  between the adapter and the client (D10).
 - PO13 is linearizable on one node; replicated reads are 0.5's (D-REP-6).
 - PO15 is about requests; responses are gated (OI-5).
 
@@ -773,7 +782,7 @@ mutation of the gate removes the headers from one status (section 11).
 | a reply is taken when sent (RR-S) | proven given E1 | Lemma ET |
 | D-FT-1 at the client (an unknown outcome is in flight) | proven for the generated client | PO19 (v) |
 | the reply records cover every retry | monitored within the horizon, assumed beyond it | Q10's breach (item 1), extended to `rep` |
-| a reply's real time | `D` proven in model time; the lag monitored (A1); the service time measured | PO12 (c), decision Q20 |
+| a reply's real time | `D` proven in model time; the lag monitored (A1); the service time monitored against `S` (A7) | PO12 (c), decision Q20 (b): breach `service_time` |
 | a read is side-effect free and a function of the state | proven | PO13 (a): PO17's expression rules, R69 |
 | a read is linearizable with respect to steps, on one node | proven in process; in the durable mode given RF and SA4 | PO13 (b) |
 | a read of a proved program never fails | proven | the checks on a state (2.3) |
@@ -783,7 +792,7 @@ mutation of the gate removes the headers from one status (section 11).
 | the client and the server share the contract | monitored for clients that send `Viz-Contract` (refused when not); assumed for others | section 2.5 |
 | CORS | outside the model; proven to add no behavior | Lemma X |
 | OpenAPI accepts exactly what the adapter accepts | proven | PO15 |
-| the in-process adapter's records survive no restart | assumed, named (no restart while a client may retry) | decision Q5; `serveDurable` has no such row |
+| an rr exchange's records survive a restart | proven, given SA1 and SA3 (monitored by PO2) | decision Q5 (b): rr ports only on `serveDurable`; `serveHttp` refuses them |
 | the client's storage adapter returns what it stored; `fetch` reports a response only when one was received; `crypto.randomUUID` draws distinct ids | assumed, named | PO19's premises |
 | the application code above the client | outside, and needs nothing | PO19 holds for every call sequence |
 
@@ -873,7 +882,7 @@ providers (the `authenticate` side of A-ID) and databases. They use the publishe
 | Gate | What | For |
 |---|---|---|
 | G9-1 | the type rules RR1 to RR5, RD1 to RD3, SN1 to SN3 (each code raised by a program); the generated property on every rr example, with components that do not answer, answer twice, answer late, answer from a timer past `D`; the checks on a state for reads; read events in properties; senders in rule 1; differential tests of RR-S, RR-R and senders against the reference explorer | PO12 (a), PO13 checks, PO14 model |
-| G9-2 | conformance over HTTP on every rr example, in process and with `serveDurable`: lost requests, lost responses, requests delivered twice, retries before and after the reply, responses held past `hold`, crashes at every crash point between the request and the answer; every answer compared with the model's reply for that request | PO12 (b), Theorem F |
+| G9-2 | conformance over HTTP on every rr example with `serveDurable` (and `serveHttp`'s refusal of each, Q5): lost requests, lost responses, requests delivered twice, retries before and after the reply, responses held past `hold`, a step or an answer delayed past `S` (the breach `service_time` reported once, A7), crashes at every crash point between the request and the answer; every answer compared with the model's reply for that request | PO12 (b), Theorem F |
 | G9-3 | reads interleaved with steps, with host callbacks reading during a step (refused), durable reads with a fenced run (refused) and a pause before the answer; the instance's state, payload and store bytes compared before and after each read | PO13 |
 | G9-4 | every forbidden sender at every message and read; a retry of an allowed request by a forbidden sender; a sender outside `T` (A6); the store read log empty for every refused request | PO14 |
 | G9-5 | the adapter's checks and an independent JSON Schema 2020-12 evaluator (written in the test, for the subset `viz openapi` prints) on every message and read of the examples, at every boundary value, with each field and header mutated, with I-JSON violations and oversized bodies; the date patterns exhaustively (Lemma O3) | PO15 |
@@ -884,26 +893,26 @@ providers (the `authenticate` side of A-ID) and databases. They use the publishe
 
 Mutations, each of which must fail a gate: RR2 or RR3 not enforced (G9-1); the generated property not generated, or
 without `for each` on a keyed port (G9-1); RR-S removed (the reply queued: G9-2 sees replies in flight and capacity
-held); RR-R removed (G9-6: the client's restored state is no state of the model); a reply correlated by conversation
-key instead of request id (G9-2, with a key used again); `pend` not moved to `rep` in the reply's commit (G9-2's
-crash points); a retry while pending answered 202 at once instead of held, then never answered with the reply (G9-2);
-the content hash not compared (G9-8); a read whose expression calls an external accepted (G9-1), a read served during
-a step (G9-3), a durable read without the fence (G9-3); the sender check after check 7 (G9-4: a store read for a
-refused request) or after the protocol gate; the schema's `minimum` off by one, a required field dropped,
-`additionalProperties` allowed, `Conversation-Key` optional (G9-5); the client giving a new id to a retry, taking a
-5xx or a hidden response as not taken, sending on a conversation that is `unknown`, taking a reply twice, accepting an
-answer of a lower generation, skipping the local protocol check, or sending before the storage adapter returned
-(G9-6); a preflight that creates the instance, a 500 without CORS headers (G9-7); A5 not reported, or reported at
-every retry (G9-8).
+held); RR-R removed (G9-6: the client's restored state is no state of the model); a reply correlated by conversation key
+instead of request id (G9-2, with a key used again); `pend` not moved to `rep` in the reply's commit (G9-2's crash
+points); a retry while pending answered 202 at once instead of held, then never answered with the reply (G9-2); the
+content hash not compared (G9-8); a read whose expression calls an external accepted (G9-1), a read served during a step
+(G9-3), a durable read without the fence (G9-3); the sender check after check 7 (G9-4: a store read for a refused
+request) or after the protocol gate; the schema's `minimum` off by one, a required field dropped, `additionalProperties`
+allowed, `Conversation-Key` optional (G9-5); the client giving a new id to a retry, taking a 5xx or a hidden response as
+not taken, sending on a conversation that is `unknown`, taking a reply twice, accepting an answer of a lower generation,
+skipping the local protocol check, or sending before the storage adapter returned (G9-6); A7 not reported, or its budget
+measured from the step instead of the arrival (G9-2); a preflight that creates the instance, a 500 without CORS headers
+(G9-7); A5 not reported, or reported at every retry (G9-8).
 
 ## 12. Milestones
 
 | | Milestone | Needs | Size |
 |---|---|---|---|
 | M0 | This document reviewed; decisions Q1 to Q21 taken | — | — |
-| M1 | The language and the checker: request clauses, reads, `from` and `allow`, the codes, the JSON form; RR-S, RR-R, senders in rule 1, read actions and read events, the checks on a state for reads; `for each` with timed `respond` if absent (OI-9); `viz check --json`'s additions; G9-1 | M0 | about 900 lines and tests |
+| M1 | The language and the checker: request clauses, reads, `from` and `allow`, the codes, the JSON form; RR-S, RR-R, senders in rule 1, read actions and read events, the checks on a state for reads; `for each` with timed `respond` if absent (OI-9); `serve within S` on rr ports (Q20); `viz check --json`'s additions; G9-1 | M0 | about 900 lines and tests |
 | M2 | The runtime in process: `pend` and `rep`, check 8, reads (R69 in the validator), the sender check, A5 and A6 through `onBreach`; G9-3, G9-4, G9-8 in process | M1 | about 500 lines and tests |
-| M3 | Both HTTP adapters: the rr exchange (hold, 200, 202), GET reads, `authenticate`, the order of 3.4, CORS, `Viz-Contract`; the durable mode (records in the payload, the response index for rr, RF); 8.6, a VIZ component as an rr client; G9-2, G9-7 | M2; item 1's M4b-2 for the durable part | about 700 lines and tests |
+| M3 | Both HTTP adapters: GET reads, `authenticate`, the order of 3.4, CORS, `Viz-Contract`; the durable mode with the rr exchange (hold, 200, 202; records in the payload, the response index for rr, RF), and `serveHttp`'s refusal of rr ports (Q5); the service-time monitor (Q20); 8.6, a VIZ component as an rr client; G9-2, G9-7 | M2; item 1's M4b-2 for the durable part | about 700 lines and tests |
 | M4 | `viz openapi`: the shape table, the adapter's checks 1 and 3 rewritten to interpret it, the printer, the date patterns, `x-viz-rules` and `x-viz-answers`; G9-5 | M3 | about 600 lines and tests |
 | M5 | `packages/vizlang-client` and `viz gen --target client`; G9-6; the spec, the guide and docs/limitations.md updated (the key-reuse entry gains the rr route) | M3, M4 | about 600 lines and tests |
 
@@ -924,14 +933,13 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
 - **OI-3, reads that return collections.** Proposed: a read returns a list in the canonical order of its keys (enum
   by declaration, integers ascending, opaque values by the bytes of their wire form), with a lemma that the order is a
   function of the set, and RD2 relaxed. After 0.2.
-- **OI-4, the server's service time.** The time from a request's arrival to its step, and from the reply's step to
-  the answer, is measured, not monitored. Proposed: a declared budget per port (`serve within S`), monitored as a
-  breach like the lag (decision Q20).
+- **OI-4, the server's service time.** Closed by decision Q20 (b): every rr port has a service budget `S` (declared
+  `serve within S`, or the adapter's configured default), monitored as the breach `service_time` (A7) like the lag,
+  built with M1 (the declaration) and M3 (the monitor); the measured distribution stays reported.
 - **OI-5, response descriptions.** PO15 proves requests; responses are gated. Proposed: PO15' by the same one-table
   construction for every status of 3.6.
-- **OI-6, exactly once across a restart of the in-process adapter.** Its records are in memory (decision Q5).
-  Proposed: `serveDurable` for any frontend that cannot accept a repeat after a restart; or a snapshot of `rep` at
-  shutdown, which covers a clean restart only.
+- **OI-6, exactly once across a restart of the in-process adapter.** Closed by decision Q5 (b): an rr port is served
+  by `serveDurable` only, and `serveHttp` refuses it, so no rr reply record is ever in memory only.
 - **OI-7, overload.** A public endpoint needs rate limits (D-OPS-2, D-OPS-4). Proposed: a rate refusal as a cause of
   the refusal policy (`capacity`, a 503 with `Retry-After`), which is a delay in the model.
 - **OI-8, cookies.** If `authenticate` reads a cookie, check 2 protects browsers that send `Origin`; proposed: the
@@ -942,7 +950,7 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
 
 ## 14. Decisions for the owner
 
-**Decided by the owner (2026-12-19):** Q1 as recommended, (a): the server decides the timeout, and the component sends `T` itself from a timer the checker proves. The other questions stay open for the owner's review.
+**Decided by the owner (2026-12-19):** Q1 as recommended, (a): the server decides the timeout, and the component sends `T` itself from a timer the checker proves. **The other questions, decided by the owner (2026-12-19) under the condition that each obeys the principles of the design:** Q2 (a), Q3 (a), Q4 (a), Q5 (b, changed under the owner's condition: principle 5 of the design, the closed loop: under (a) a restart of the in-process adapter loses the reply records, so a retry runs a second time with no record and no breach, a behavior outside the model that nothing reports; with (b) every rr record is in the store under SA1, SA3 and PO2's monitors, and OI-6 is closed), Q6 (a), Q7 (a) with the sigil `@`, Q8 (a), Q9 (a), Q10 (a), Q11 (a), Q12 (a), Q13 (a), Q14 (a), Q15 (a), Q16 yes, Q17 (a), Q18 (a), Q19 (a), Q20 (b, changed under the owner's condition: principle 5 of the design, the closed loop: a real-time bound that rests on a service time measured and not monitored leaves the assumption neither proven nor monitored; with (b) every rr port has a service budget, declared or the adapter's default, whose breach `service_time` (A7) is reported, and OI-4 is closed), Q21 (a).
 
 - **Q1. The timeout reply (O2).** (a) Server-decided: `within D else T` is a property the checker proves; the
   component sends `T` itself (from a timer) when it cannot answer in time; the client always learns the server's
@@ -1007,9 +1015,9 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
    state without `send_outside_protocol`.
 2. Check RR-R against the refusal of an opening (step.ts, the `~Refused` branch): today the peer's state of the
    conversation is left as it was after its send; RR-R resets it on rr ports.
-3. Check Theorem F's case "a request whose step was refused or threw left no record" against the in-process adapter
-   and the durable mode (a committed rejection is in the response index: its retry gets the same 409, a definite
-   not-taken answer, which 3.6 maps to RR-R once).
+3. Check Theorem F's case "a request whose step was refused or threw left no record" against the durable mode (the
+   in-process adapter refuses rr ports, Q5) (a committed rejection is in the response index: its retry gets the same
+   409, a definite not-taken answer, which 3.6 maps to RR-R once).
 4. Check Lemma C (i) against the hold of 3.2 when two retries of one id arrive while the first is held, and when the
    reply's step is a timer's.
 5. Check that RD1's excluded forms are all the expression forms that read anything but the variables and the
