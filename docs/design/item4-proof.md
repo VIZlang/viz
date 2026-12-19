@@ -44,8 +44,9 @@ five claims, each proved in section 4 or 5:
 - **Z5 (the code computes the model's clock).** At every instant, the runtime's `now(D)`, its first instant of a unit
   (timers at a date) and its range check equal the model's.
 
-What stays outside, named in section 8: that the pinned release states the rules the world actually follows for the
-range (A-TZ1), and that the vendored data is the compilation of that release (A-TZ2).
+What stays outside the proof, in section 8: that the pinned release states the rules the world actually follows for
+the range (A-TZ1, monitored against the host's data, Q7), and that the vendored data is the compilation of that
+release (A-TZ2, named, checked in CI).
 
 ## 3. Definitions
 
@@ -223,7 +224,7 @@ and for a program whose date types all have fixed offsets, it is 0.1's search by
 
 ## 6. The tz data and its provenance
 
-The release is the input every proof above takes as given. What VIZ does with it (Q2, recommended (b)):
+The release is the input every proof above takes as given. What VIZ does with it (Q2, decided (b)):
 
 - The package vendors, for one pinned release, the compiled data of every canonical zone of that release (the TZif
   format of the release's own compiler, version 2 or later: explicit transitions as 64-bit instants, and a footer
@@ -251,7 +252,7 @@ The release is the input every proof above takes as given. What VIZ does with it
 
 | Id | Assumption | Side | How it is reported |
 |---|---|---|---|
-| A-TZ1 | The pinned release states the rules the zone's authorities apply for the whole declared range: a government may change its rules after the release, and a range in the future is exactly where this happens | assumed, named; monitored if Q7 is taken | with Q7 (a): breach `tz_rules_differ` when the host's tz data, read only by the monitor, gives the zone another offset at the step's instant (the verdict, the runtime's clock and every step still use the pinned table) |
+| A-TZ1 | The pinned release states the rules the zone's authorities apply for the whole declared range: a government may change its rules after the release, and a range in the future is exactly where this happens | monitored (Q7 (a), always on for a program with a named zone) | breach `tz_rules_differ` when the host's tz data, read only by the monitor, gives the zone another offset at the step's instant, or has no data for the zone (reported at the start) (the verdict, the runtime's clock and every step still use the pinned table) |
 | A-TZ2 | The vendored TZif files are the compilation of the pinned release by its own compiler | assumed, named; checked in CI by recompiling from the archive of pinned SHA-256 | a CI failure, not a runtime breach |
 | A-TZ3 | The runtime's version and its tz release are the module's | monitored | the runtime refuses the module (`runtime.tz_mismatch`, PO17's A3) |
 | A-CLK | The host clock reads POSIX time (UTC without leap seconds) | assumed, named, unchanged from 0.1 | the timer lag and `outside_date_range` breaches of 0.1 see a clock that jumps |
@@ -293,11 +294,11 @@ such a program reads "under the rules of tz 2026c for Europe/Paris", which is ex
 
 | | Milestone | Content |
 |---|---|---|
-| M0 | This document reviewed, section 12 decided | — |
+| M0 | This document reviewed, section 12 decided (2026-12-19) | — |
 | M1 | The tz data | the build script, the vendored files, the TZif reader and footer expansion, f and M in `lang/dates.ts`; G1, G2, G4 |
 | M2 | The language | the syntax of `zone` and `tz` (Q8, Q3), the typechecker, labels, `viz run` (`advance`, `start`), the trace and wire formats |
 | M3 | The checker | the ticker lengths, `Clocks`, `timeConstants`; G5; the regression gate G7 |
-| M4 | The code and the runtime | the module's data and the validator (PO17 part 2), the runtime's check (`runtime.tz_mismatch`), the HTTP adapter; G3, G6; Q7's monitor if taken |
+| M4 | The code and the runtime | the module's data and the validator (PO17 part 2), the runtime's check (`runtime.tz_mismatch`), the HTTP adapter; G3, G6; Q7's monitor, always on for a program with a named zone, and its gate (a host whose data differs from the pinned table at a step's instant, and one without the zone: each reported once) |
 | M5 | Documentation | docs/spec.md "Dates", docs/limitations.md (the entry "Dates take a fixed offset" removed), an example |
 
 M1 is independent of everything else in 0.2. M3 and M4 need M2.
@@ -307,15 +308,16 @@ M1 is independent of everything else in 0.2. M3 and M4 need M2.
 - **O1. A zone chosen per instance.** A user's own zone, read from a message, is not a static property of a type.
   Proposed: a finite declared type of zones (`type Z = zones { Europe/Paris, America/Sao_Paulo }`) and date types
   parameterized by a value of it; the checker explores each zone, the cost multiplying by their number (Q4, option b).
-- **O2. Watching the world's rules.** A-TZ1 is assumed unless Q7 (a) is taken. Proposed as Q7: the opt-in monitor of
-  section 8, and a `viz tz-diff` command that lists, for a program, the transitions of its spans that a newer release
-  changes, so a re-check can be planned before the rules take effect.
+- **O2. Watching the world's rules.** Closed by Q7: A-TZ1 is monitored by the runtime monitor of section 8, always on
+  for a program with a named zone (M4). Proposed besides, as a planning aid with no proof obligation: a `viz tz-diff`
+  command that lists, for a program, the transitions of its spans that a newer release changes, so a re-check can be
+  planned before the rules take effect.
 - **O3. Instants shown in local time.** Traces show `time` instants from the start of the run (`@5000ms`). Showing
   them in a named zone is presentation only, with no proof obligation, and is left to item 10's renderer.
 
 ## 12. Decisions for the owner
 
-**Decided by the owner (2026-12-19):** Q1 as recommended, (a): the O-mono semantics. The other questions stay open for the owner's review.
+**Decided by the owner (2026-12-19):** Q1 as recommended, (a): the O-mono semantics. **The other questions, decided by the owner (2026-12-19) under the condition that each obeys the principles of the design:** Q2 (b), Q3 (a), Q4 (a) in 0.2, with (b) after under O1, Q5 (a), Q6 (a), Q7 (a, changed under the owner's condition: principle 5 of the design, the closed loop: a monitor off by default leaves A-TZ1, an assumption the verdict rests on and that can be watched, neither proven nor monitored in a default run; the monitor is therefore always on for a program with a named zone, and also reports a host without data for the zone; it reads the host's data in the monitor only, never in the semantics, so no verdict changes), Q8 (a).
 
 - **Q1. Semantics of gaps and overlaps.** (a) **O-mono** (section 3): a unit begins the first time the wall clock
   reaches its label; gap labels are empty; repeated wall times belong to the unit current at the jump. `now(D)` never

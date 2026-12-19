@@ -300,7 +300,7 @@ E4 adds no assumption about the world. What its verdicts rest on, beyond E2's ow
 
 | | Milestone | Content |
 |---|---|---|
-| M0 | This document reviewed, section 12 decided | — |
+| M0 | This document reviewed, section 12 decided (2026-12-19) | — |
 | M1 | Opaque values | canonical skeletons, the opaque domain of the environment, the replay with fresh names; G1, G3, G4 |
 | M2 | Date values | `none` in the skeleton, the range check, the linear operations; the calendar tables and their check; G2 (without the clock), G6 |
 | M3 | The clock of dates | `seg`, `begin`, the boundary step, `now(D)` as a table, windows; G2 complete, G5 |
@@ -326,6 +326,10 @@ M1 and M2 are independent. M3 needs M2; with item 4, the boundary list is item 4
   arguments, inside the skeleton, which holds for opaque arguments and needs a relation for integer ones.
 
 ## 12. Decisions for the owner
+
+**Decided by the owner (2026-12-19), under the condition that each obeys the principles of the design, each as
+recommended:** Q1 (a), Q2 (a), Q3 (a), with (b) only if a measured program needs it and then with its own proof,
+Q4 (a), Q5 (a).
 
 - **Q1. Where opaque values are encoded.** (a) In the skeleton, canonically renamed (3.1); (b) as slot indices in the
   BDD (⌈log2 k⌉ bits a place) with the symmetry handled in the BDD (a canonical representative per orbit, computed

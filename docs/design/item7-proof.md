@@ -175,9 +175,10 @@ in [P, P + L] (P each, the remainder spread from the first, each amount staying 
 `advance` and one `timer` step per period, so `viz run` replays it as it replays any trace (Q4). A counterexample
 through a long chain is as long as the run it describes: the plain search's would be as well.
 
-**Q2** offers to keep counterexamples byte for byte: on a violation, re-run the search without acceleration and
-report its result. A proved program, where acceleration saves the most, would then differ from 0.1 only in its
-counts.
+**Q2 (b), decided**, keeps counterexamples byte for byte: on a violation, the search is re-run without acceleration
+and its result reported, so the rows "violation" and "counterexample" above differ from 0.1 only when that search
+exceeds the budget, and then the accelerated counterexample is reported, marked as such. A proved program, where
+acceleration saves the most, differs from 0.1 only in its counts.
 
 ## 9. Effect on the search and the counts
 
@@ -237,10 +238,10 @@ Acceleration adds no assumption: T-LAG is the lag every timed verdict of 0.1 alr
 
 | | Milestone | Content |
 |---|---|---|
-| M0 | This document reviewed, section 14 decided | — |
+| M0 | This document reviewed, section 14 decided (2026-12-19) | — |
 | M1 | Detection and Theorem B | the cycle test (C1 to C3) on the clock log, the pass-through test, the closed form of Lemma 1 and the binary search for m, the option of Q1; G1 (the pass-through part), G3's poll |
 | M2 | Theorem A | the tail, its normalization and its place in the order; G1 complete, G2, G3's heartbeat |
-| M3 | Counterexamples | the solver's delay variable, the expansion into periods, Q2's re-run if taken; G5 |
+| M3 | Counterexamples | the solver's delay variable, the expansion into periods, Q2's re-run without acceleration on a violation (and the marked fallback); G5 |
 | M4 | Regression and documentation | G4's list for the owner; docs/spec.md ("What the checker explores with time") and docs/limitations.md (the cost entry rewritten with the new bounds) |
 
 M1 alone removes the growth of every program in which nothing else can happen between periods; M2 adds the programs
@@ -248,7 +249,7 @@ with clients that may send at any time.
 
 ## 14. Decisions for the owner
 
-**Decided by the owner (2026-12-19):** Q1 as recommended, (a): an option (`--accelerate`), off by default; turning it on by default later only with a reviewed regression update. The other questions stay open for the owner's review.
+**Decided by the owner (2026-12-19):** Q1 as recommended, (a): an option (`--accelerate`), off by default; turning it on by default later only with a reviewed regression update. **The other questions, decided by the owner (2026-12-19) under the condition that each obeys the principles of the design, each as recommended:** Q2 (b), Q3 (a) in 0.2, with (b) and (c) as the open items O1 and O2, Q4 (a), Q5 (a).
 
 - **Q1. Off or on by default.** (a) An option (`--accelerate`, `accelerate: true`), off by default, as `--max-orders`
   of item 11, so PO18 holds unchanged with the default options; turning it on by default later is a breaking change
