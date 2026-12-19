@@ -309,9 +309,10 @@ interface Mem {
   listed: boolean;
   waits: boolean;
   quarantined: boolean;
-  /** the ids of the breaches of the payload this run has reported, and the identities of the occurrences among them */
+  /** the ids of the breaches of the payload this run has reported, and the identities of the occurrences among them,
+   *  each with the id it was reported under */
   reported: Set<string>;
-  occ: Set<string>;
+  occ: Map<string, string>;
   /** the queues whose head unit may have been handed by an earlier run (3.6 step 4) */
   again: Set<string>;
   /** D-FT-1: the outbox entries of a unit a hand-off of this run answered `unknown`: a later `lost` does not settle
@@ -348,6 +349,11 @@ interface Capture { out: Outbound[]; sched: { t: Scheduled; un: boolean }[]; bre
 const queueKey = (q: Queue) => canonical(q as unknown as Json);
 const emptyMon = (): Monitors => ({ seen: {}, last: {}, dup: [] });
 const emptyPayload = (): Payload => ({ inst: null, index: {}, breaches: [], evicted: {}, fence: {}, peers: {}, mon: emptyMon() });
+/** an option that is a whole number of at least `min`, when given; throws otherwise */
+function wholeOption(name: string, v: number | undefined, min: number): void {
+  if (v !== undefined && (!Number.isSafeInteger(v) || v < min)) throw new RangeError(`${name} is a whole number of at least ${min}, not ${String(v)}`);
+}
+
 /** PO11 (ii): the id of a finding about a request before any step (a retry beyond the response horizon, a unit partly
  *  taken before, a copy whose record left the retention): derived from the instance, the port, the conversation, the
  *  sorted message ids and the kind of finding, with no generation, so that every request that makes it, in any run,
@@ -441,6 +447,10 @@ export class DurableRuntime {
     this.store = opts.store;
     this.g = opts.generation;
     this.R = opts.horizon ?? 64;
+    // Q10's bounds are whole numbers: at least one id kept per port (none would keep no copy apart), and no fewer than
+    // zero `dedup` records beyond the model's
+    wholeOption("idHorizon", opts.idHorizon, 1);
+    wholeOption("recordHorizon", opts.recordHorizon, 0);
     const capOf = (e: string) => { let c = this.cap.get(e); if (!c) this.cap.set(e, (c = { out: [], sched: [], breach: [], occ: [] })); return c; };
     this.inner = new Runtime(generated, {
       ...this.innerOptions(),
@@ -556,7 +566,7 @@ export class DurableRuntime {
 
   private mem(x: string): Mem {
     let m = this.mems.get(x);
-    if (!m) this.mems.set(x, (m = { acked: new Set(), handed: new Set(), effects: [], committed: false, listed: false, waits: false, quarantined: false, reported: new Set(), occ: new Set(), again: new Set(), unknown: new Set() }));
+    if (!m) this.mems.set(x, (m = { acked: new Set(), handed: new Set(), effects: [], committed: false, listed: false, waits: false, quarantined: false, reported: new Set(), occ: new Map(), again: new Set(), unknown: new Set() }));
     return m;
   }
 
@@ -610,7 +620,7 @@ export class DurableRuntime {
     if (!this.opts.onBreach) return;
     const m = this.mem(x);
     m.reported.add(b.id);
-    for (const o of b.occ ?? []) m.occ.add(o);
+    for (const o of b.occ ?? []) m.occ.set(o, b.id);
     this.opts.onBreach(x, b.breach, d, b.id);
   }
   /** OL: the operator's stop records the store holds now, listed in a breach report */
@@ -811,8 +821,10 @@ export class DurableRuntime {
     let shaped!: T;
     let committed: Committed | null = null;
     let thrown: unknown = undefined;
-    /** a unit refused whole whose occurrences an earlier attempt recorded already: not reported again (PO11 (i)) */
+    /** a unit refused whole whose occurrences an earlier attempt recorded already: not reported again (PO11 (i)); the id
+     *  they were recorded under, when they share one */
     let known = false;
+    let knownId: string | undefined;
     let fromIndex = false;
     /** a finding about the request before any step (PO11 (ii)): reported, and the request is not run */
     let found: { b: PendingBreach; report: boolean } | null = null;
@@ -880,7 +892,7 @@ export class DurableRuntime {
         const gone = pi >= 0 && this.inner.sem.ports[pi].dedup ? inp.ids.filter((id) => recordDropped(P.inst, pi, k, id)) : [];
         if (gone.length) found = yield* this.findingSteps(x, D, r6, P, inp, "record", `a copy of '${gone.join(", ")}' on '${inp.port}', whose dedup record left the retention (${this.opts.recordHorizon ?? 64} records): not run (Q10)`);
       }
-      if (!fromIndex && !found) ({ answer, shaped, committed, thrown, known } = yield* this.runSteps(x, D, r6, P, inp, run, shape, unit, cap, ack ? tell : undefined));
+      if (!fromIndex && !found) ({ answer, shaped, committed, thrown, known, knownId } = yield* this.runSteps(x, D, r6, P, inp, run, shape, unit, cap, ack ? tell : undefined));
     } finally {
       this.cap.delete(x);
       release();
@@ -924,6 +936,8 @@ export class DurableRuntime {
       // PO11: a StepError whose breaches the refused step's observation commit recorded carries that commit's id (the
       // one a later run reports them with); one whose breaches were not committed has none
       if (thrown instanceof StepError && done && thrown.breach.length && thrown.breach.every((s) => done.breach.includes(s))) thrown.id ??= done.id;
+      // a retry of a unit refused whole whose occurrences were recorded before, under one id: that id (no new commit)
+      else if (thrown instanceof StepError && !done && known && knownId !== undefined && thrown.breach.length) thrown.id ??= knownId;
       // rule H: a host error of its report (an onBreach that threw) goes with it, as the 0.1 runtime keeps it
       // (`hookFailed`, `hookError`); the step's own error stays the one thrown
       if (thrown instanceof StepError && errs.first && !thrown.hookFailed) { thrown.hookFailed = true; thrown.hookError = errs.first.e; }
@@ -941,13 +955,14 @@ export class DurableRuntime {
    *  acknowledgement and the checks */
   private *runSteps<T extends Delivery | UnitAnswer>(x: string, D: Snapshot, r6: { outside: (q: Queue) => boolean; fenced: readonly number[]; stopped: ReadonlySet<number> }, P: Payload,
     inp: Inp | null, run: () => Delivery[], shape: (a: Delivery | UnitAnswer, entryIds: string[] | null) => T, unit: boolean, cap: Capture,
-    tell: ((a: T) => () => void) | undefined): Gen<{ answer: Delivery | UnitAnswer; shaped: T; committed: Committed | null; thrown: unknown; known: boolean }> {
+    tell: ((a: T) => () => void) | undefined): Gen<{ answer: Delivery | UnitAnswer; shaped: T; committed: Committed | null; thrown: unknown; known: boolean; knownId?: string }> {
     const m = this.mem(x);
     let answer: Delivery | UnitAnswer;
     let shaped!: T;
     let committed: Committed | null = null;
     let thrown: unknown = undefined;
     let known = false;
+    let knownId: string | undefined;
     // lines 3 and 4: the payload, and the 0.1 step on it
     this.inner.importInstance(x, P.inst);
     let ds: Delivery[] = [];
@@ -969,10 +984,14 @@ export class DurableRuntime {
       // whose identity is its attempt (A4) is always new
       let occ: string[] | undefined, id: string | undefined;
       if (unit && breach.length) {
-        const had = new Set([...P.breaches.flatMap((b) => b.occ ?? []), ...m.occ]);
+        // each identity recorded before, with the id it was recorded under (pending in the payload, or reported)
+        const had = new Map<string, string>([...P.breaches.flatMap((b) => (b.occ ?? []).map((o) => [o, b.id] as [string, string])), ...m.occ]);
         const ids = breach.map((_t, k) => cap.occ[k] ?? `A4|${this.nonce}.${++this.attempts}`);
         const keep = breach.map((_t, k) => !had.has(ids[k]));
         known = !keep.some(Boolean);
+        // all recorded under one id: the retry's error carries it, as the first attempt's did
+        const under = new Set(ids.map((o) => had.get(o)));
+        if (known && under.size === 1) knownId = [...under][0];
         breach = breach.filter((_t, k) => keep[k]);
         occ = ids.filter((_t, k) => keep[k]);
         if (occ.length) id = occurrenceId(x, occ);
@@ -991,8 +1010,14 @@ export class DurableRuntime {
       // the input taken (a unit here always is; a delivery taken, discarded or replayed as a copy), not a committed
       // rejection: only an input taken has the sender's fencing effects (R3's fence, R4's echo), as on the indexed path
       const took = unit || takes(last);
-      // Theorem 1' (4.7): the monitors of the copies the step takes on a provides port without `dedup`
-      const mon = inp ? this.takeCopies(P, inp, breach) : P.mon;
+      // Theorem 1' (4.7): the monitors of the copies the step takes (only an input taken: a committed rejection is no
+      // receipt, and its id is no copy's). A breach they find is the step's: in the commit, and in the answer before it
+      // is recorded, on the delivery of the message whose copy it is (a single delivery's, or a unit's member's)
+      const mon = inp && took ? this.takeCopies(P, inp, (k, t) => {
+        breach.push(t);
+        const d = unit ? ds[k] : last;
+        if (d) d.breach = [...(d.breach ?? []), t];
+      }) : P.mon;
       // lines 6 to 9: the transaction, the commit, and the check after it
       const sent = ds.flatMap((d) => d.sent);
       const c = yield* this.commitSteps(x, D, r6, P, inst, {
@@ -1019,7 +1044,7 @@ export class DurableRuntime {
     }
     // a refusal is answered too (it is no acknowledgement: no commit record serves it), after the stop flag's test
     if (refused && tell && thrown === undefined) this.effect(x, "refusal", [], tell(shaped));
-    return { answer, shaped, committed, thrown, known };
+    return { answer, shaped, committed, thrown, known, ...(knownId !== undefined ? { knownId } : {}) };
   }
 
   /**
@@ -1056,7 +1081,7 @@ export class DurableRuntime {
    * still runs: they are found, as a deadline past its lag is). Returns the monitors after the step: the ids taken
    * (the last `idHorizon` kept, Q10), the last id of the queue, the copies counted.
    */
-  private takeCopies(P: Payload, inp: Inp, breach: string[]): Monitors {
+  private takeCopies(P: Payload, inp: Inp, found: (k: number, text: string) => void): Monitors {
     const mon = json(P.mon);
     if (!inp.ids.length) return mon;
     if (!this.actsOnCopies(inp.port)) {
@@ -1067,19 +1092,21 @@ export class DurableRuntime {
       const broker = this.inner.service.broker;
       if (pi < 0 || (broker && Object.hasOwn(broker, inp.port))) return mon;
       const seen = new Set((P.inst?.seen[pi] ?? []).map(([id]) => id));
-      for (const id of inp.ids) if (seen.has(id) && this.spend(mon, inp.port, 1))
-        breach.push(`a copy of '${id}' on '${inp.port}' beyond the port's dup budget (Theorem 1': each copy spends one, also one the runtime answers or discards)`);
+      inp.ids.forEach((id, k) => {
+        if (seen.has(id) && this.spend(mon, inp.port, 1))
+          found(k, `a copy of '${id}' on '${inp.port}' beyond the port's dup budget (Theorem 1': each copy spends one, also one the runtime answers or discards)`);
+      });
       return mon;
     }
     const seen = [...(own(mon.seen, inp.port) ?? [])];
     const q = canonical([inp.port, inp.conv] as Json);
-    for (const id of inp.ids) {
+    inp.ids.forEach((id, k) => {
       if (seen.includes(id)) {
-        if (own(mon.last, q) !== id) breach.push(`a copy of '${id}' on '${inp.port}' that is not the last message taken on its queue: no resend of the client makes it (Theorem 1', a copy out of place)`);
-        if (this.spend(mon, inp.port, 1)) breach.push(`a copy of '${id}' on '${inp.port}' beyond the port's dup budget (Theorem 1': each copy a receiver acts on spends one)`);
+        if (own(mon.last, q) !== id) found(k, `a copy of '${id}' on '${inp.port}' that is not the last message taken on its queue: no resend of the client makes it (Theorem 1', a copy out of place)`);
+        if (this.spend(mon, inp.port, 1)) found(k, `a copy of '${id}' on '${inp.port}' beyond the port's dup budget (Theorem 1': each copy a receiver acts on spends one)`);
       } else seen.push(id);
       setEntries(mon.last, q, id);
-    }
+    });
     const kept = seen.slice(-(this.opts.idHorizon ?? 4096));
     setEntries(mon.seen, inp.port, kept);
     // a queue's last id goes with its id (the ids kept bound the queues kept)

@@ -979,7 +979,9 @@ released by a later commit, as any other. The stop record may be the operator's 
 after its last effect (Fact S): either says that no run below `h` can still act on the record, which is all a hold
 waits for (a choice where this section is silent; the run's own is as sound as for R6's tombstones). It is the only
 lift of a hold that needs no answer of the record's receiver, so it also lifts the hold of an outbox entry a lazy
-receipt settled. The lifts on an operator's stop record are counted with its tombstones' (OL).
+receipt settled. The hold judged is the one the commit keeps: the read's, raised by the commit's own R4 (a commit of
+a higher generation raises it to its own, and a run between them that has not stopped keeps it held). The lifts on an
+operator's stop record are counted with its tombstones' (OL).
 
 The owner then asked (2026-12-17) to close W-ext with no assumption on timing. Section 6 does it, and the owner decided its one point:
 - **O5. Tombstones for receivers that cannot be fenced (R6).** (a) Adopt R6: the first commit of a run leaves a

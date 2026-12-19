@@ -264,12 +264,18 @@ rule S's (`http-close-leaves-tries`, `http-answer-after-close`, `http-no-peer-af
   occurrence its steps found is committed with the ledgers before the unit (an observation commit), and the
   sender's retry starts from those ledgers and observes the same occurrence again. Solution (i): such an occurrence
   is identified by its identity in the monitor's ledger, as section 3 does for 0.1 (A1: the deadline's arming; A2:
-  the timeline and the readings it moved between; A3: the episode, numbered in the instance; A4, whose identity is
-  its attempt, is always new), given by the 0.1 runtime before `onBreach` (`onOccurrences`). The observation commit
-  records the occurrences with their identities (`occ`) and the id derived from them (`o-…`, from the instance and
-  the sorted identities); a retry records and reports only the occurrences not already recorded (pending in the
-  payload, or reported by this run), so each is reported once within a run, and at least once across a crash with
-  the same id, which the retries' `StepError`s carry.
+  the timeline, the readings it moved between, and the observation that found the move; A3: the observation that
+  began the episode; A4, whose identity is its attempt, is always new), given by the 0.1 runtime before `onBreach`
+  (`onOccurrences`; one that throws neither skips the report nor replaces the step's error, rule H). The instance
+  numbers its observations of the clock and of the timelines (`epoch`): a retry starts from the same committed
+  instance and numbers its observations as the first attempt did, while any observation committed between two
+  attempts (a step inside the ranges, a timeline reading) numbers the next ones apart, so two moves between the same
+  readings, or two episodes outside the ranges, each observed only by a refused unit, are two occurrences. The
+  observation commit records the occurrences with their identities (`occ`) and the id derived from them (`o-…`, from
+  the instance and the sorted identities); a retry records and reports only the occurrences not already recorded
+  (pending in the payload, or reported by this run), so each is reported once within a run, and at least once across
+  a crash with the same id, which the retries' `StepError`s carry (a retry whose occurrences were all recorded before
+  commits nothing, and its `StepError` carries the id they were recorded under).
 - *What the runtime itself finds about a request, before any step*: a retry whose commit left the response horizon
   (Q10), a unit some of whose messages were taken before, or a copy whose `dedup` record left the retention while its
   id is kept (Q10). These are not occurrences of a step's monitors, and the request is not run. Solution (ii): the
@@ -282,4 +288,6 @@ rule S's (`http-close-leaves-tries`, `http-answer-after-close`, `http-no-peer-af
 Their gates are `f3` (a unit refused whole, retried within a run and after a crash before its report) and `copies`
 (a finding, retried within a run, in a later run, and after a crash before its report), on both stores, and `unit`;
 their mutations (`occurrence-id-by-commit`, `occurrence-recorded-again`, `occurrence-identity-unstable`,
-`finding-id-per-run`, `finding-uncommitted`, `finding-reported-twice`) each fail one.
+`a3-episode-by-outside-only`, `a2-identity-by-readings`, `known-unit-error-no-id`, `occurrences-skip-report`,
+`occurrences-replace-steperror`, `finding-id-per-run`, `finding-uncommitted`, `finding-reported-twice`) each fail
+one.

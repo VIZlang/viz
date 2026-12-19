@@ -79,10 +79,37 @@ function mayAct(s: StepSpec, k: RecordKey, upTo: number): number[] {
 export function stopLifts(s: StepSpec): { key: RecordKey; gens: number[] }[] {
   if (!s.r6) return [];
   const out: { key: RecordKey; gens: number[] }[] = [];
+  // judged on the hold the commit would keep: the read's, raised by this commit's R4 (a lift judged on the read's hold
+  // alone would drop a hold R4 just raised against a run that has not stopped)
+  const held = heldAfterR4(s);
   for (const e of s.read.state?.man.live ?? []) {
-    if (e.held === undefined || mayAct(s, e.key, e.held).length) continue;
+    const h = held.get(e.key);
+    if (h === undefined || mayAct(s, e.key, h).length) continue;
     const lo = genOf(s.read, e.key);
-    out.push({ key: e.key, gens: s.r6.fenced.filter((h) => h >= lo && h < e.held!) });
+    out.push({ key: e.key, gens: s.r6.fenced.filter((g) => g >= lo && g < h) });
+  }
+  return out;
+}
+
+/**
+ * R4: the hold of each key of the read's live set once this commit's R4 has raised its own. A commit computed from a
+ * state record of a lower generation holds every key a lower run may still act on and whose receiver can be fenced:
+ * every unsettled outbox entry, and every unreleased commit record of an input from a VIZ sender (`from` set). A key
+ * not held is absent. The one statement of R4, for `prepare` and `stopLifts` alike.
+ */
+function heldAfterR4(s: StepSpec): Map<RecordKey, number> {
+  const D = s.read, Lr = D.state?.man.live ?? [];
+  const head = D.state ? D.records.get(commitKey(D.state.v, D.state.c)) : null;
+  const readGen = head?.kind === "commit" ? head.gen : 0;
+  const out = new Map<RecordKey, number>();
+  for (const e of Lr) {
+    let h = e.held;
+    if (readGen < s.g && !released(e, D.state, s.index)) {
+      const r = D.records.get(e.key);
+      const hold = e.kind === "outbox" ? e.status === "unsettled" : e.input !== null && r?.kind === "commit" && r.input?.from !== undefined;
+      if (hold) h = Math.max(e.held ?? 0, s.g);
+    }
+    if (h !== undefined) out.set(e.key, h);
   }
   return out;
 }
@@ -151,16 +178,9 @@ export function prepare(s: StepSpec): Txn {
   const readGen = head?.kind === "commit" ? head.gen : 0;
   const m = new Map<RecordKey, LiveEntry>(Lr.map((e) => [e.key, e.kind === "commit" && e.input ? { ...e, input: { ...e.input } } : { ...e }]));
 
-  // R4: a commit computed from a state record of a lower generation holds every key a lower run may still act on and
-  // whose receiver can be fenced: every unsettled outbox entry, and every unreleased commit record of an input from a
-  // VIZ sender (`from` set)
-  if (readGen < s.g)
-    for (const e of Lr) {
-      if (K.includes(e.key)) continue;
-      const r = recordOf(e.key);
-      const hold = e.kind === "outbox" ? e.status === "unsettled" : e.input !== null && r?.kind === "commit" && r.input?.from !== undefined;
-      if (hold) m.get(e.key)!.held = Math.max(e.held ?? 0, s.g);
-    }
+  // R4 (`heldAfterR4`): a commit computed from a state record of a lower generation holds every key a lower run may
+  // still act on and whose receiver can be fenced
+  for (const [k, h] of heldAfterR4(s)) m.get(k)!.held = h;
   // the marks: acked(x), and on the run's first commit every pending record
   for (const e of m.values())
     if (e.kind === "commit" && e.input?.status === "pending" && (s.acked.has(e.key) || s.firstOfRun)) e.input.status = "acknowledged";

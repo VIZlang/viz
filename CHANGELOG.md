@@ -24,19 +24,20 @@ breaking changes.
     decision Q16, "learn VIZ peers": every receiver but a VIZ peer, one that has answered a hand-off on the port with
     its fencing headers (it answers a copy from its response index and acts on none); a receiver not heard from yet
     is counted, and one that takes a unit without fencing headers is forgotten as a VIZ peer. The owner's decision
-    on the network's copies: assumption EA6, named, on a port where the runtime hands copies the network does not
-    duplicate the component's messages (the runtime is the only source of their copies); the HTTP adapter meets it
+    on the network's copies: assumption EA6, named, on a port whose `dup` budget the runtime's copies spend the
+    network does not duplicate the component's messages (the runtime is the only source of their copies); the HTTP adapter meets it
     by construction (one request per try on one connection, nothing below the runtime sending again), a proxy that
     replays requests breaks it, and with any other transport the host is responsible for it.
   - *Q10's bounds*: the new options `idHorizon` (the ids kept per port, default 4,096, the oldest dropped first, never
     the id of a record kept) and `recordHorizon` (the `dedup` records kept per port beyond the model's, default 64,
-    as before). A record dropped is remembered while its id is kept: a copy of it is a breach, and is not run (the
+    as before); a value that is not a whole number, or an `idHorizon` below 1, is refused. A record dropped is remembered while its id is kept: a copy of it is a breach, and is not run (the
     model would replay it). A retry beyond the response horizon is found on a `provides` port without `dedup` too.
     The 0.1 runtime gains the options behind them (`retention`, unset in 0.1, which keeps its behaviour, and
     `onOccurrences`) and `recordDropped`.
   - *O2 (b)* (`stopLifts` in `packages/vizlang/src/runtime/store/rule.ts`): a hold none of whose lower runs may
     still act (each one's stop record found by the listing before the read: the operator's, OL, or the run's own,
-    Fact S) is lifted by a commit, also on an outbox entry a lazy receipt settled, and released by a later one; the
+    Fact S) is lifted by a commit, also on an outbox entry a lazy receipt settled, and released by a later one (the
+    hold judged is the one the commit keeps, as its own R4 raises it: R4 is stated once, `heldAfterR4`); the
     lifts on an operator's record are counted with its tombstones' (`monitors().operatorLifts`).
   - *PO11 met in full* (po11-proof.md section 9): an occurrence a unit refused whole found is identified by its
     identity in the monitors' ledger, so each retry of the unit has the same id (`o-...`) and reports nothing again;
@@ -60,9 +61,10 @@ breaking changes.
     model's budgets; and the extended run, the trace with each counted copy as the model's `dup` and `env_receive`, is
     run in `viz run`, a refusal for want of budget coinciding with a budget breach reported, and the converse (the
     copies to the component the network made and never delivered left out, a run outside EA6 excused, no other);
-    `extendedRun` and the per-step hook `Transport.step` in test/conformance/harness.ts); `f3`, `unit`, `ol` and
-    `http` extended; `g1-engine` gains order-lease, a pair with a `dup` budget (six pairs; quick: charge-timeout
-    and order-lease); 34 more mutations of G6, each failing a gate. A copy the runtime answers from a `dedup` record or
+    `extendedRun`, `withoutUnseen` and the per-step hook `Transport.step` in test/conformance/harness.ts), and
+    `g1x`, G1''s own checks on crafted runs; `f3`, `unit`, `ol` and `http` extended; `g1-engine` gains order-lease, a
+    pair with a `dup` budget (six pairs; quick: charge-timeout and order-lease); 42 more mutations of G6, each
+    failing a gate, and one of the store's (`o2b-read-hold`). A copy the runtime answers from a `dedup` record or
     discards on a requires port spends a `dup` too (a broker's redelivery none), and the count commit's record names
     the copies it counted.
   - *Changed, with their upgrade impact*: a host of `serveDurable` without `onBreach` now finds the breaches on

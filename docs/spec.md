@@ -1291,19 +1291,21 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   `dedup`, the runtime keeps the ids taken and each queue's last id: a message whose id was taken before runs its
   handler as a copy, and is a breach when its id is not the last of its queue (a copy out of place) or when no
   `dup` budget of its port is left (each copy spends one; so does a copy the runtime answers from a `dedup` record
-  or discards on a requires port, but not a broker's redelivery). A unit handed again (after a restart, or after an
+  or discards on a requires port, but not a broker's redelivery). Such a breach is in the copy's delivery (`breach`),
+  as any other of its step; a message the protocol rejected was not taken, so it is no copy when it comes again. A unit handed again (after a restart, or after an
   attempt whose outcome is not known) to a receiver that may act on copies is counted, one `dup` of its port per
   message, by a commit before it is handed; a copy beyond the budget is a breach. Which receivers may act on copies
   is the option `copies`; by default (decision Q16) every receiver but a VIZ peer, one that has answered a hand-off on
   the port with its fencing headers: a VIZ peer answers a copy of a unit it took from its response index and acts on
   none. A receiver not heard from yet is counted, and one that takes a unit without fencing headers is no longer
   taken for a VIZ peer. The count misses no copy the runtime hands; a unit the receiver never took may be counted
-  too. It assumes that on a port where the runtime hands copies the network does not duplicate the component's
-  messages, so that the runtime is the only source of their copies (EA6, the owner's decision): the HTTP adapter
+  too. It assumes that on a port whose `dup` budget the runtime's copies spend (the port it hands copies on, and every
+  port that shares a budget with it) the network does not duplicate the component's messages, so that the runtime is
+  the only source of their copies (EA6, the owner's decision): the HTTP adapter
   meets it by construction (each try is one request on one connection, and nothing below the runtime sends a request
   again), a proxy that replays requests breaks it, and with any other transport the host is responsible for it. Q10's bounds: per
-  port, the ids kept (`idHorizon`, default 4,096, the oldest dropped first) and the `dedup` records kept beyond the
-  model's (`recordHorizon`, default 64); a copy whose record was dropped while its id is kept is a breach, and is
+  port, the ids kept (`idHorizon`, a whole number of at least 1, default 4,096, the oldest dropped first) and the
+  `dedup` records kept beyond the model's (`recordHorizon`, a whole number, default 64; another value is refused); a copy whose record was dropped while its id is kept is a breach, and is
   not run; beyond the ids kept, a copy cannot be told.
 
 The conformance suite (`npm run test:conformance`) checks the generated code in the runtime against

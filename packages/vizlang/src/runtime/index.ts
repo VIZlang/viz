@@ -480,8 +480,11 @@ interface Instance {
   /** Q10 (with `retention` only): the identities (`ddKey`) of the `dedup` records dropped beyond the retention, while
    *  their id is still seen */
   dropped?: Set<string>;
-  /** PO11, A3: the episodes outside the ranges of the date clocks begun so far (an episode's identity is its number) */
-  episodes?: number;
+  /** PO11, A2 and A3: the observations of the instance so far (of the clock against the ranges of the date clocks,
+   *  and of the timelines' counters), each numbered. An occurrence is identified by the number of the observation that
+   *  found it: two observations of the committed history never share one, and the retry of a refused unit, which
+   *  starts from the same committed instance, numbers its observations as the first attempt did */
+  epoch?: number;
 }
 
 /** An instance as the durable runtime persists it (docs/design/durable-proof.md 3.2): every field of `Instance` that a
@@ -501,8 +504,8 @@ export interface InstanceData {
   replies: [string, string[]][];
   /** Q10: the `dedup` records dropped beyond the retention (an instance written before has none) */
   dropped?: string[];
-  /** PO11, A3: the episodes begun (none: 0) */
-  episodes?: number;
+  /** PO11, A2 and A3: the observations numbered so far (none: 0) */
+  epoch?: number;
 }
 
 /** Q10 (durable-proof.md 3.7): whether the `dedup` record of the message `id` on port `i`, in the conversation of key
@@ -790,15 +793,21 @@ export class Runtime {
       if (!fresh.length) throw e;
       const list = [...fresh];
       const err = new StepError(list, e);
-      this.identify(entity, fresh);
-      try { this.opts.onBreach?.(entity, list); } catch (h) { err.hookFailed = true; err.hookError = h; }
+      // rule H: a host callback that throws neither skips the report nor replaces the step's error (the first host
+      // error goes with it)
+      const fail = (h: unknown) => { if (!err.hookFailed) { err.hookFailed = true; err.hookError = h; } };
+      try { this.identify(entity, fresh); } catch (h) { fail(h); }
+      try { this.opts.onBreach?.(entity, list); } catch (h) { fail(h); }
       throw err;
     }
     hold.p = null;
     if (fresh.length) {
-      this.identify(entity, fresh);
+      // the report is made even when the identities' callback throws; its error is thrown after it
+      let idErr: { e: unknown } | null = null;
+      try { this.identify(entity, fresh); } catch (h) { idErr = { e: h }; }
       r.breach = [...fresh];
       this.opts.onBreach?.(entity, r.breach, "outcome" in r ? (r as unknown as Delivery) : undefined);
+      if (idErr) throw idErr.e;
     }
     return r;
   }
@@ -819,14 +828,22 @@ export class Runtime {
   }
 
   /** PO11, A3: an observation of the clock against the ranges of the date clocks; the first one outside starts an
-   *  episode, which is reported once, and one inside ends it. */
+   *  episode, which is reported once, and one inside ends it. The episode is identified by the number of the
+   *  observation that started it (`epoch`): an observation inside, committed, numbers the next episode apart, even
+   *  when the episode before it was observed only by a refused unit, which commits nothing. */
   private observeRange(inst: Instance, out: Violation | null, fresh: string[]) {
+    if (!this.sem.clocks) return;
+    const n = this.observation(inst);
     if (!out) { delete inst.outside; return; }
     if (inst.outside) return;
     inst.outside = true;
-    const n = inst.episodes ?? 0;
-    inst.episodes = n + 1;
     this.found(fresh, `outside_date_range: ${out.message}`, `A3|${n}`);
+  }
+  /** PO11: numbers an observation of the instance (`epoch`) */
+  private observation(inst: Instance): number {
+    const n = (inst.epoch ?? 0) + 1;
+    inst.epoch = n;
+    return n;
   }
 
   /** PO11, A1: the deadlines past their lag at `now`, each reported once per arming ("deadline@handle"; a keyed
@@ -871,6 +888,9 @@ export class Runtime {
   private observeLines(inst: Instance, reading: number[] | null, breach: string[]) {
     const s = inst.state;
     if (!reading || !s.tl) return;
+    // the observation's number identifies a move back it finds (A2): the same readings in another observation are
+    // another move
+    const n = this.observation(inst);
     // the first step of an instance starts at the reading: no move (tick and snapshot do not read the counters)
     if (!inst.origin) { inst.origin = [...reading]; s.tl.h = reading.map(() => 0); return; }
     const o = inst.origin;
@@ -885,7 +905,7 @@ export class Runtime {
       const back = s.tl!.h[i] - rel[i];
       const from = s.tl!.h[i] + o[i];
       if (back > 0) {
-        const who = `A2|${l.name}|${from}|${reading[i]}`;
+        const who = `A2|${l.name}|${from}|${reading[i]}|${n}`;
         if (l.N === 0) this.found(breach, `${l.name} moved back by ${back}, from ${from} to ${reading[i]}; the timeline has no moves back`, who);
         else if (back > l.R) this.found(breach, `${l.name} moved back by ${back}, from ${from} to ${reading[i]}, more than the ${l.R} of 'back ${l.R} max ${l.N}'`, who);
         else if (s.tl!.r[i] <= 0) this.found(breach, `${l.name} moved back from ${from} to ${reading[i]}, more than the ${l.N} time(s) of 'back ${l.R} max ${l.N}'`, who);
@@ -1587,7 +1607,7 @@ export class Runtime {
     return JSON.parse(JSON.stringify({
       state: i.state, inflight: [...i.inflight], seen: i.seen.map((m) => [...m]), exch: i.exch, gen: [...i.gen], due: [...i.due],
       late: [...i.late], origin: i.origin ?? null, lagged: [...i.lagged], outside: !!i.outside, peer: [...i.peer], replies: [...i.replies],
-      ...(i.dropped?.size ? { dropped: [...i.dropped] } : {}), ...(i.episodes ? { episodes: i.episodes } : {}),
+      ...(i.dropped?.size ? { dropped: [...i.dropped] } : {}), ...(i.epoch ? { epoch: i.epoch } : {}),
     }));
   }
   /** The durable runtime: replaces the instance of `entity` with `d` (none: forgets it, and the next entry starts
@@ -1600,7 +1620,7 @@ export class Runtime {
       state: x.state, inflight: new Map(x.inflight), seen: x.seen.map((e) => new Map(e)), exch: x.exch, gen: new Map(x.gen), due: new Map(x.due),
       late: new Set(x.late), lagged: new Set(x.lagged), peer: new Map(x.peer),
       ...(x.origin ? { origin: x.origin } : {}), ...(x.outside ? { outside: true as const } : {}), replies: new Map(x.replies),
-      ...(x.dropped?.length ? { dropped: new Set(x.dropped) } : {}), ...(x.episodes ? { episodes: x.episodes } : {}),
+      ...(x.dropped?.length ? { dropped: new Set(x.dropped) } : {}), ...(x.epoch ? { epoch: x.epoch } : {}),
     };
     this.instances.set(entity, inst);
   }
