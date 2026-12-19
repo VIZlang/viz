@@ -280,7 +280,12 @@ rule S's (`http-close-leaves-tries`, `http-answer-after-close`, `http-no-peer-af
   holds on every path that records or reports occurrences, not only a retry of the unit: a tick, or a refused or
   taken step, at the same clock after the refused unit starts from the same ledgers and observes the same
   occurrence again, and records and reports it no more (a refused step's `StepError` carrying the id it was
-  recorded under).
+  recorded under). The occurrences recorded are kept in the payload (`known`: each identity with its id) until the
+  instance's next observing commit (a step's, a refused single step's, or a tick's), which carries them into its
+  ledgers or past them (its `epoch`) and drops them all: so they are known after their report has left the pending
+  breaches, also to a later run, and a tick commits while the payload holds any, so that an observation inside the
+  ranges that ends an episode only refused units observed numbers the next one apart, even on an instance not yet
+  stored. What `known` holds is bounded by what was observed since the last observing commit.
 - *What the runtime itself finds about a request, before any step*: a retry whose commit left the response horizon
   (Q10), a unit some of whose messages were taken before, or a copy whose `dedup` record left the retention while its
   id is kept (Q10). These are not occurrences of a step's monitors, and the request is not run. Solution (ii): the
@@ -291,10 +296,12 @@ rule S's (`http-close-leaves-tries`, `http-answer-after-close`, `http-no-peer-af
   never twice under different ids, whichever run or request finds it.
 
 Their gates are `f3` (a unit refused whole, retried within a run and after a crash before its report, and followed
-by a tick, a refused step and a taken step at the same clock) and `copies`
+by a tick, a refused step and a taken step at the same clock; its report gone from the payload, a later run's tick;
+an episode on a new instance ended by a tick, then another) and `copies`
 (a finding, retried within a run, in a later run, and after a crash before its report), on both stores, and `unit`;
 their mutations (`occurrence-id-by-commit`, `occurrence-recorded-again`, `occurrence-identity-unstable`,
 `a3-episode-by-outside-only`, `a2-identity-by-readings`, `known-unit-error-no-id`, `tick-occurrences-unsifted`,
+`known-not-kept`, `known-never-dropped`, `tick-ends-no-episode`,
 `step-occurrences-unsifted`, `occurrences-skip-report`, `occurrences-second-error-wins`,
 `occurrences-replace-steperror`, `finding-id-per-run`, `finding-uncommitted`, `finding-reported-twice`) each fail
 one.

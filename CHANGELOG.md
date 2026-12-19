@@ -64,12 +64,13 @@ breaking changes.
     delivered where the trace without it is a run of the model, a run outside EA6 excused, no other);
     `extendedRun`, `withoutUnseen` and the per-step hook `Transport.step` in test/conformance/harness.ts), and
     `g1x`, G1''s own checks on crafted runs; `f3`, `unit`, `ol` and `http` extended; `g1-engine` gains order-lease, a
-    pair with a `dup` budget (six pairs; quick: charge-timeout and order-lease); 46 more mutations of G6, each
+    pair with a `dup` budget (six pairs; quick: charge-timeout and order-lease); 51 more mutations of G6, each
     failing a gate, and one of the store's (`o2b-read-hold`). A copy the runtime answers from a `dedup` record or
-    discards on a requires port spends a `dup` too (a broker's redelivery none, on any port; a copy whose delivery
-    changes nothing, rejected or refused for a violation, none: Lemma N of durable-proof.md 4.7, the owner's
-    decision, and G1' replays the run without it and the `dup` or `resend` that made it), and the count commit's record names
-    the copies it counted.
+    discards on a requires port spends a `dup` too (a broker's redelivery none, on any port whose broker redelivers;
+    a copy whose delivery changes nothing, rejected or refused for a violation, none: Lemma N of durable-proof.md
+    4.7, the owner's decision, and G1' replays the run without it and the `dup` or `resend` that made it), and the
+    count commit's record names the copies it counted. The occurrences recorded are kept in the payload (`known`)
+    until the instance's next observing commit, which a tick makes while it holds any (PO11 (i)).
   - *Changed, with their upgrade impact*: a host of `serveDurable` without `onBreach` now finds the breaches on
     standard error, with their ids, and no longer in `onError` (one report per breach); a host that has `onBreach`
     sees no change. A unit whose try had no answer is handed again by the publisher after `retryDelay`, not by the

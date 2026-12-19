@@ -296,7 +296,7 @@ const MUTATIONS: Mutation[] = [
   { name: "f3-report-cuts", what: "STEP line 13: an onBreach that throws cuts the publishers", file: DUR,
     edits: [["      this.guard(errs, () => this.reportCommitted(x, { id: done.id, breach: done.breach, ...(done.occ ? { occ: done.occ } : {}) }, done.d));","      this.reportCommitted(x, { id: done.id, breach: done.breach, ...(done.occ ? { occ: done.occ } : {}) }, done.d);"]] },
   { name: "f3-first-tick-uncommitted", what: "a first tick outside the date ranges on an entity with no stored instance commits nothing (reported again at each tick)", file: DUR,
-    edits: [["|| (!P.inst && inst && cap.breach.length))", "|| false)"]] },
+    edits: [["|| (!P.inst && inst && cap.breach.length) ||", "||"]] },
   { name: "ol-unclassified-lifts-lost", what: "OL: the lifts made before a stop record could be read are not counted once it is", file: DUR,
     edits: [["        this.operatorLifts += this.unclassifiedLifts.get(g) ?? 0;\n", ""]] },
   { name: "index-rejection-taken", what: "a committed rejection answered from the index as a taken unit of one", file: DUR,
@@ -392,7 +392,7 @@ const MUTATIONS: Mutation[] = [
   { name: "copy-budget-unspent", what: "Theorem 1': an input copy spends no dup of its port's budget", file: DUR,
     edits: [["        if (this.spend(mon, inp.port, 1)) found(k, ","        if (false) found(k, "]] },
   { name: "monitors-not-stored", what: "Theorem 1': the monitors are not written with the commit (a restart forgets the copies counted)", file: DUR,
-    edits: [["peers, mon: o.mon ?? P.mon };","peers, mon: P.mon };"]] },
+    edits: [["peers, mon: o.mon ?? P.mon, ...(","peers, mon: P.mon, ...("]] },
   { name: "seen-unbounded", what: "Q10: the ids a port has seen kept without bound", file: DUR,
     edits: [["    const kept = seen.slice(-(this.opts.idHorizon ?? 4096));","    const kept = seen;"]] },
   { name: "last-unbounded", what: "Q10: a queue's last id kept after its id left the ids seen (the queues kept without bound)", file: DUR,
@@ -420,7 +420,17 @@ const MUTATIONS: Mutation[] = [
   { name: "step-occurrences-unsifted", what: "PO11 (i): a step (refused or taken) reports again, under a new id, an occurrence a refused unit recorded", file: DUR,
     edits: [["    const sifted = this.sift(x, P, cap.breach, cap.occ);\n    const breach","    const sifted = unit ? this.sift(x, P, cap.breach, cap.occ) : { breach: [...cap.breach], occ: [] as string[], known: false, knownId: undefined };\n    const breach"]] },
   { name: "redelivery-counted-as-copy", what: "Theorem 1', F9: a broker's redelivery on a port that may act on copies counted as a copy (spending a dup)", file: DUR,
-    edits: [["    if (broker && Object.hasOwn(broker, inp.port)) return mon;\n    if (!this.actsOnCopies(inp.port)) {","    if (!this.actsOnCopies(inp.port)) {\n      if (broker && Object.hasOwn(broker, inp.port)) return mon;"]] },
+    edits: [["      else if (!redelivers) {","      else {"]] },
+  { name: "dead-letter-redelivers", what: "Theorem 1', F9: a port with a dead letter but no redelivery taken for one whose broker redelivers (its copies spend no dup)", file: DUR,
+    edits: [["Object.hasOwn(broker, inp.port) && !!broker[inp.port].redeliver;","Object.hasOwn(broker, inp.port);"]] },
+  { name: "broker-ids-unkept", what: "Q10: a port whose broker redelivers keeps no ids in the monitors (a retry beyond the response horizon runs again)", file: DUR,
+    edits: [["    if (!this.actsOnCopies(inp.port)) {\n      if (redelivers) return mon;","    if (redelivers) return mon;\n    if (!this.actsOnCopies(inp.port)) {"]] },
+  { name: "known-not-kept", what: "PO11 (i): the occurrences recorded not kept past their report (a later run's tick reports one again)", file: DUR,
+    edits: [["[...Object.entries(P.known), ...P.breaches","[...P.breaches"]] },
+  { name: "known-never-dropped", what: "PO11 (i): the occurrences recorded kept past an observing commit (unbounded, and an identity that comes again taken for one recorded)", file: DUR,
+    edits: [["const known: Record<string, string> = o.observed ? {} : json(P.known);","const known: Record<string, string> = json(P.known);"]] },
+  { name: "tick-ends-no-episode", what: "PO11 (i), A3: a tick that ends an episode a refused unit observed commits nothing (the next episode taken for it)", file: DUR,
+    edits: [[" || (inst && Object.keys(P.known).length))\n"," )\n"]] },
   { name: "known-unit-error-no-id", what: "PO11 (i): the StepError of a refused unit's retry, its occurrences recorded before, without their id", file: DUR,
     edits: [["      else if (thrown instanceof StepError && known && knownId !== undefined && thrown.breach.length) thrown.id ??= knownId;\n",""]] },
   { name: "copy-breach-not-answered", what: "Theorem 1': a copy's breach left out of its delivery's answer (and of the response recorded)", file: DUR,
@@ -2234,6 +2244,52 @@ async function gateF3(mod: Mod, f: Fails, b: Backend): Promise<void> {
     }
     // A3: an episode a refused unit observed (its instance kept, so the episode stays open) is the same one to a tick,
     // a refused step and a taken step at the same clock after it: reported once, under the unit's id
+    // the occurrence a refused unit recorded stays known after its report has left the payload (a commit that does not
+    // observe drops it there): a later run's tick, from the same instance, reports it no more (`Payload.known`)
+    {
+      let now = Date.parse("2027-01-02T00:00:00.000Z");
+      const kCalls: { breach: string[]; id?: string }[] = [];
+      const beK = backendOf(mod, b);
+      const runK = (g: number) => {
+        const dk = new mod.D.DurableRuntime(refGen, { store: beK.forRun(), generation: g, clock: () => now, transport: () => {},
+          onBreach: (_x, br, _d, id) => { kCalls.push({ breach: [...br], ...(id !== undefined ? { id } : {}) }); } });
+        dk.start();
+        return dk;
+      };
+      const k1 = runK(1);
+      k1.receive("k", "cli", "Ping", [], { id: "p0", ack: () => {} });
+      now = Date.parse("2027-01-06T00:00:00.000Z");
+      tryIt(() => k1.receiveUnit("k", "cli", [{ msg: "Ping", values: [], id: "p1" }, { msg: "Nope", values: [], id: "n1" }], { ack: () => {} }));
+      // the next run reports it again at its start, then a finding (a unit partly taken before) commits without observing
+      const k2 = runK(2);
+      tryIt(() => k2.receiveUnit("k", "cli", [{ msg: "Ping", values: [], id: "p0" }, { msg: "Ping", values: [], id: "p9" }], { ack: () => {} }));
+      const left = (k2.payload("k")?.breaches ?? []).some((x) => x.breach.some((t) => /outside_date_range/.test(t)));
+      const k3 = runK(3);
+      tryIt(() => k3.tick("k"));
+      const outs = kCalls.filter((c) => c.breach.some((t) => /outside_date_range/.test(t)));
+      f.ok(!left && outs.length >= 1 && new Set(outs.map((c) => c.id)).size === 1,
+        `[${b}] an occurrence a refused unit recorded, its report gone from the payload: a later run's tick reports it under no new id (${left}; ${JSON.stringify(kCalls)})`);
+      f.ok(Object.keys(k3.payload("k")?.known ?? {}).length === 0,
+        `[${b}] the tick's commit observed it, and drops what the payload knew (${JSON.stringify(k3.payload("k")?.known)})`);
+    }
+    // an episode a refused unit observed on a new instance, ended by a tick inside the ranges: the tick commits, so the
+    // next episode, again observed only by a refused unit, is a new occurrence, reported under its own id
+    {
+      let now = Date.parse("2026-12-31T00:00:00.000Z");
+      const nCalls: { breach: string[]; id?: string }[] = [];
+      const dn = new mod.D.DurableRuntime(refGen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => now, transport: () => {},
+        onBreach: (_x, br, _d, id) => { nCalls.push({ breach: [...br], ...(id !== undefined ? { id } : {}) }); } });
+      dn.start();
+      const unitN = () => tryIt(() => dn.receiveUnit("n", "cli", [{ msg: "Ping", values: [], id: `p${now}` }, { msg: "Nope", values: [], id: `n${now}` }], { ack: () => {} }));
+      unitN();
+      now = Date.parse("2027-01-02T00:00:00.000Z");
+      tryIt(() => dn.tick("n"));
+      now = Date.parse("2027-01-06T00:00:00.000Z");
+      unitN();
+      const outs = nCalls.filter((c) => c.breach.some((t) => /outside_date_range/.test(t)));
+      f.ok(outs.length === 2 && outs[0].id !== outs[1].id,
+        `[${b}] two episodes on a new instance, each observed only by a refused unit, a tick inside between them: two reports (${JSON.stringify(nCalls)})`);
+    }
     for (const after of ["tick", "refused", "taken"] as const) {
       const aCalls: { breach: string[]; id?: string }[] = [];
       const da = new mod.D.DurableRuntime(refGen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => Date.parse("2027-01-06T00:00:00.000Z"), transport: () => {},
@@ -2455,6 +2511,27 @@ async function gateCopies(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const d2 = dq.receive("w", "jobs", "Job", ["#1"], { id: "j1", key: "#1", ack: () => {} });
     f.ok(d1.outcome === "received" && d2.outcome === "received" && calls.length === 0,
       `[${b}] a broker's redelivery on a provides port without dedup: taken, and no copy beyond the dup budget (${d1.outcome}, ${d2.outcome}; ${JSON.stringify(calls)})`);
+    // its ids are kept all the same: with a response horizon of 1, a retry of a job whose commit left it is not run (Q10)
+    const hq = new mod.D.DurableRuntime(qGen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => 1000, transport: () => {}, externals: { run: () => true }, horizon: 1,
+      onBreach: () => {} });
+    hq.start();
+    hq.receive("h", "jobs", "Job", ["#1"], { id: "j1", key: "#1", ack: () => {} });
+    hq.receive("h", "jobs", "Job", ["#2"], { id: "j2", key: "#2", ack: () => {} });
+    const eh = (() => { try { return hq.receive("h", "jobs", "Job", ["#1"], { id: "j1", key: "#1", retry: true, ack: () => {} }).outcome; } catch (e) { return e as Error; } })();
+    f.ok(eh instanceof Error && /response horizon/.test(eh.message),
+      `[${b}] on a port whose broker redelivers, a retry whose commit left the response horizon is not run (Q10) (${String(eh)})`);
+    // a dead letter alone redelivers nothing: on such a port a copy is a copy, and spends the port's dup
+    const dl = load(fs.readFileSync(path.join(ROOT, "examples", "queue-worker", "service.viz"), "utf8").replace("faults { redeliver on jobs, dead_letter 3 on jobs }", "faults { dead_letter 10 on jobs, dup 1 on jobs }"),
+      fs.readFileSync(path.join(ROOT, "examples", "queue-worker", "component.viz"), "utf8"));
+    const dGen = await generatedFor(mod, dl, "queue-worker-dead-letter");
+    const dCalls: string[][] = [];
+    const dd = new mod.D.DurableRuntime(dGen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => 1000, transport: (h) => h.done("taken"), externals: { run: () => false },
+      onBreach: (_x, br) => { dCalls.push([...br]); } });
+    dd.start();
+    const dOuts = [1, 2, 3].map(() => { try { const r = dd.receive("d", "jobs", "Job", ["#1"], { id: "j1", key: "#1", ack: () => {} }); return r.outcome === "violation" ? `violation ${JSON.stringify(r.violation)}` : r.outcome; } catch (e) { return String(e); } });
+    const dBeyond = dCalls.filter((c) => c.some((t) => /beyond the port's dup budget/.test(t)));
+    f.ok(dOuts.every((o) => o === "received") && dBeyond.length === 1,
+      `[${b}] a port with a dead letter and no redelivery: two copies, one dup, the second beyond it (${JSON.stringify(dOuts)}; ${JSON.stringify(dCalls)})`);
   }
   // input copies on a provides port without dedup: the handler runs; the copy of the queue's last id spends the port's
   // one dup, one out of place is a breach, and one beyond the budget is another

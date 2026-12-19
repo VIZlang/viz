@@ -104,12 +104,18 @@ export interface Payload {
   peers: Record<string, string>;
   /** the monitors of Theorem 1' (4.7) */
   mon: Monitors;
+  /** PO11 (i): each occurrence recorded (its identity, the id it was recorded under) since the instance's last
+   *  observing commit. An attempt from the instance committed (a unit refused whole and retried, a tick, a step)
+   *  observes it again with the same identity, also once its report has left `breaches`; the next commit of an
+   *  attempt that observes (a step, a tick) carries it into the instance's ledgers, or past it (its epoch), and drops
+   *  them all. So it holds only what was observed since, and a tick commits while it holds any (`tickSteps`) */
+  known: Record<string, string>;
 }
 
 /** The store keeps every value in a canonical form, objects with their keys sorted (../store/canonical.ts), while a
  *  record value of VIZ has its fields in declaration order. So what the runtime must read back as it wrote it is kept
  *  as JSON text: the payload's instance, a commit record's response and trace, and an outbox entry's message. */
-interface StoredPayload { inst: string | null; index: Record<string, IndexEntry[]>; breaches: PendingBreach[]; evicted?: Record<string, number>; fence?: Record<string, number>; peers?: Record<string, string>; mon?: Monitors }
+interface StoredPayload { inst: string | null; index: Record<string, IndexEntry[]>; breaches: PendingBreach[]; evicted?: Record<string, number>; fence?: Record<string, number>; peers?: Record<string, string>; mon?: Monitors; known?: Record<string, string> }
 /** the message of an outbox entry the durable runtime wrote */
 export const messageOf = (e: OutboxEntry): Outbound => JSON.parse(e.message as string) as Outbound;
 /** the response of a commit record the durable runtime wrote (a delivery's, or a unit's) */
@@ -122,7 +128,7 @@ export function payloadOf(S: StateRecord | null): Payload | null {
   // monitors of 4.7 (M4b-2) has counted no copy
   return {
     inst: p.inst === null ? null : JSON.parse(p.inst) as InstanceData, index: json(p.index), breaches: json(p.breaches), evicted: json(p.evicted ?? {}),
-    fence: json(p.fence ?? {}), peers: json(p.peers ?? {}), mon: json(p.mon ?? emptyMon()),
+    fence: json(p.fence ?? {}), peers: json(p.peers ?? {}), mon: json(p.mon ?? emptyMon()), known: json(p.known ?? {}),
   };
 }
 
@@ -348,7 +354,7 @@ interface Capture { out: Outbound[]; sched: { t: Scheduled; un: boolean }[]; bre
 /** The 0.1 runtime's queue of an outbound message: its port and, on a keyed port, its conversation. */
 const queueKey = (q: Queue) => canonical(q as unknown as Json);
 const emptyMon = (): Monitors => ({ seen: {}, last: {}, dup: [] });
-const emptyPayload = (): Payload => ({ inst: null, index: {}, breaches: [], evicted: {}, fence: {}, peers: {}, mon: emptyMon() });
+const emptyPayload = (): Payload => ({ inst: null, index: {}, breaches: [], evicted: {}, fence: {}, peers: {}, mon: emptyMon(), known: {} });
 /** an option that is a whole number of at least `min`, when given; throws otherwise */
 function wholeOption(name: string, v: number | undefined, min: number): void {
   if (v !== undefined && (!Number.isSafeInteger(v) || v < min)) throw new RangeError(`${name} is a whole number of at least ${min}, not ${String(v)}`);
@@ -624,7 +630,7 @@ export class DurableRuntime {
    */
   private sift(x: string, P: Payload, breach: string[], ids: (string | null)[]): { breach: string[]; occ: string[]; known: boolean; knownId?: string } {
     if (!breach.length) return { breach: [], occ: [], known: false };
-    const had = new Map<string, string>([...P.breaches.flatMap((b) => (b.occ ?? []).map((o) => [o, b.id] as [string, string])), ...this.mem(x).occ]);
+    const had = new Map<string, string>([...Object.entries(P.known), ...P.breaches.flatMap((b) => (b.occ ?? []).map((o) => [o, b.id] as [string, string])), ...this.mem(x).occ]);
     const all = breach.map((_t, k) => ids[k] ?? `A4|${this.nonce}.${++this.attempts}`);
     const keep = all.map((o) => !had.has(o));
     const known = !keep.some(Boolean);
@@ -1007,7 +1013,8 @@ export class DurableRuntime {
       const id = unit && occ.length ? occurrenceId(x, occ) : undefined;
       // line 5: an observation commit, when the monitors recorded something (Q17)
       if (canonical(inst as unknown as Json) !== canonical(P.inst as unknown as Json) || breach.length) {
-        const c = yield* this.commitSteps(x, D, r6, P, inst, { step: "observation", breach, ...(id !== undefined ? { id } : {}), ...(occ.length ? { occ } : {}) });
+        // a refused step's instance is its attempt's (it observed); a unit refused whole keeps the one before
+        const c = yield* this.commitSteps(x, D, r6, P, inst, { step: "observation", breach, observed: !unit, ...(id !== undefined ? { id } : {}), ...(occ.length ? { occ } : {}) });
         committed = { c, id: id ?? c, breach, ...(occ.length ? { occ } : {}) };
       }
       // the refusal's answer (none when the step threw: its error is thrown)
@@ -1031,7 +1038,7 @@ export class DurableRuntime {
       // lines 6 to 9: the transaction, the commit, and the check after it
       const sent = ds.flatMap((d) => d.sent);
       const c = yield* this.commitSteps(x, D, r6, P, inst, {
-        step: inp ? (unit ? "unit" : "delivery") : "timer", breach, sent, mon, ...(occ.length ? { occ } : {}),
+        step: inp ? (unit ? "unit" : "delivery") : "timer", breach, sent, mon, observed: true, ...(occ.length ? { occ } : {}),
         ...(inp ? { input: { ids: inp.ids, port: inp.port, ...(inp.from !== undefined ? { from: inp.from } : {}) }, conv: inp.conv } : {}),
         // R3: the step that takes the message (or discards or replays it as a copy) sets fence[S] in its commit; and a
         // request's echo of this store lifts the holds of its sender's records (R4)
@@ -1094,10 +1101,13 @@ export class DurableRuntime {
   private takeCopies(P: Payload, inp: Inp, found: (k: number, text: string) => void): Monitors {
     const mon = json(P.mon);
     if (!inp.ids.length) return mon;
-    // a broker's redelivery (F9) is no copy, on any port: the model's `redeliver` spends no `dup`
+    // a broker's redelivery (F9) is no copy, on any port: the model's `redeliver` spends no `dup`. Only a port whose
+    // broker redelivers (`redeliver`; a `dead_letter` alone redelivers nothing) has redeliveries; its ids are kept all
+    // the same (Q10's retry beyond the horizon reads them)
     const broker = this.inner.service.broker;
-    if (broker && Object.hasOwn(broker, inp.port)) return mon;
+    const redelivers = !!broker && Object.hasOwn(broker, inp.port) && !!broker[inp.port].redeliver;
     if (!this.actsOnCopies(inp.port)) {
+      if (redelivers) return mon;
       // a copy the runtime can tell on another port (a `dedup` port, which answers it from its record; a requires port,
       // which discards it): invisible to the peers, but a model action all the same (rule 7 or 8), so it spends a `dup`
       // of the port's budget as well, which the copies the runtime hands share
@@ -1113,10 +1123,12 @@ export class DurableRuntime {
     const seen = [...(own(mon.seen, inp.port) ?? [])];
     const q = canonical([inp.port, inp.conv] as Json);
     inp.ids.forEach((id, k) => {
-      if (seen.includes(id)) {
+      if (!seen.includes(id)) seen.push(id);
+      // a redelivery (`redelivers`): no copy
+      else if (!redelivers) {
         if (own(mon.last, q) !== id) found(k, `a copy of '${id}' on '${inp.port}' that is not the last message taken on its queue: no resend of the client makes it (Theorem 1', a copy out of place)`);
         if (this.spend(mon, inp.port, 1)) found(k, `a copy of '${id}' on '${inp.port}' beyond the port's dup budget (Theorem 1': each copy a receiver acts on spends one)`);
-      } else seen.push(id);
+      }
       setEntries(mon.last, q, id);
     });
     const kept = seen.slice(-(this.opts.idHorizon ?? 4096));
@@ -1154,7 +1166,7 @@ export class DurableRuntime {
    * Returns the new commit's id. A commit answered `fenced` stops the run (a crash at χ2); a conflict is a breach.
    */
   private *commitSteps(x: string, D: Snapshot, r6: { outside: (q: Queue) => boolean; fenced: readonly number[]; stopped: ReadonlySet<number> }, P: Payload, inst: InstanceData | null,
-    o: { step: string; breach: string[]; id?: string; occ?: string[]; mon?: Monitors; sent?: Outbound[]; input?: { ids: string[]; port: string; from?: string }; conv?: Json; response?: Json; trace?: Json; settles?: RecordKey[]; took?: Peer; echo?: { from: string; of: Peer }; answeredOn?: { port: string; by?: Peer } }): Gen<CommitId> {
+    o: { step: string; breach: string[]; id?: string; occ?: string[]; observed?: boolean; mon?: Monitors; sent?: Outbound[]; input?: { ids: string[]; port: string; from?: string }; conv?: Json; response?: Json; trace?: Json; settles?: RecordKey[]; took?: Peer; echo?: { from: string; of: Peer }; answeredOn?: { port: string; by?: Peer } }): Gen<CommitId> {
     const m = this.mem(x);
     const c = commitId(this.nonce, ++this.n);
     const v = D.state?.v ?? 0;
@@ -1182,7 +1194,11 @@ export class DurableRuntime {
     // hand-offs are counted again, and no echo is sent to it)
     if (o.answeredOn?.by) setEntries(peers, o.answeredOn.port, o.answeredOn.by.store);
     else if (o.answeredOn && Object.hasOwn(peers, o.answeredOn.port)) delete peers[o.answeredOn.port];
-    const payload: StoredPayload = { inst: inst === null ? null : JSON.stringify(inst), index, breaches, evicted, fence, peers, mon: o.mon ?? P.mon };
+    // PO11 (i): the occurrences recorded since the last observing commit (`Payload.known`); this commit's are added
+    // (not one identified by its attempt, A4, which never comes again)
+    const known: Record<string, string> = o.observed ? {} : json(P.known);
+    for (const occ of o.occ ?? []) if (!occ.startsWith("A4|")) setEntries(known, occ, o.id ?? c);
+    const payload: StoredPayload = { inst: inst === null ? null : JSON.stringify(inst), index, breaches, evicted, fence, peers, mon: o.mon ?? P.mon, ...(Object.keys(known).length ? { known } : {}) };
     // the outbox entries the step found taken (its lazy receipts), or a timeout dropped: settled in this commit. A held
     // unit settled so keeps its hold (R4), and so is kept (D2): a lazy receipt is not an answer of the receiver's store,
     // and R4's answered lifts (its own answered hand-off's settlement, an echo, which lifts commit records) do not reach
@@ -1305,8 +1321,11 @@ export class DurableRuntime {
       const ledgers = (i: InstanceData | null) => canonical({ lagged: i?.lagged ?? [], outside: i?.outside ?? false, late: i?.late ?? [], origin: i?.origin ?? null, tl: (i?.state.tl ?? null) as unknown as Json });
       // an entity with no stored instance commits one when its tick found a breach (its first tick outside the date
       // ranges, say): otherwise the next tick starts from no instance again, and reports the same episode again
-      if ((P.inst && (ledgers(inst) !== ledgers(P.inst) || sifted.breach.length)) || (!P.inst && inst && cap.breach.length))
-        c = yield* this.commitSteps(x, D, r6, P, inst, { step: "observation", breach: sifted.breach, ...(occ.length ? { occ } : {}) });
+      // and one commits while the payload holds occurrences observed since the last observing commit (`known`): the
+      // tick observed them again, or ended their episode, and its commit carries that into the instance's ledgers and
+      // its epoch (else a later attempt from the instance before would take a new episode for one of them)
+      if ((P.inst && (ledgers(inst) !== ledgers(P.inst) || sifted.breach.length)) || (!P.inst && inst && cap.breach.length) || (inst && Object.keys(P.known).length))
+        c = yield* this.commitSteps(x, D, r6, P, inst, { step: "observation", breach: sifted.breach, observed: true, ...(occ.length ? { occ } : {}) });
     } finally {
       this.cap.delete(x);
       release();
