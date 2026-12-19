@@ -13,3 +13,5 @@ const newest = (d: string): number => fs.readdirSync(d, { withFileTypes: true })
 if (newest(path.join(pkg, "src")) > fs.statSync(built).mtimeMs) throw new Error("packages/vizlang/src is newer than its build: run npm run build first");
 
 export const { check } = (await import(new URL("../packages/vizlang/dist/check/oracle.js", import.meta.url).href)) as typeof import("../packages/vizlang/src/check/oracle.js");
+// what the parallel searches of this thread did (searches started, pools lost and why), from the same build
+export const { parStats } = (await import(new URL("../packages/vizlang/dist/check/par.js", import.meta.url).href)) as typeof import("../packages/vizlang/src/check/par.js");
