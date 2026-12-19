@@ -248,6 +248,8 @@ with clients that may send at any time.
 
 ## 14. Decisions for the owner
 
+**Decided by the owner (2026-12-19):** Q1 as recommended, (a): an option (`--accelerate`), off by default; turning it on by default later only with a reviewed regression update. The other questions stay open for the owner's review.
+
 - **Q1. Off or on by default.** (a) An option (`--accelerate`, `accelerate: true`), off by default, as `--max-orders`
   of item 11, so PO18 holds unchanged with the default options; turning it on by default later is a breaking change
   with a reviewed regression update (O5). (b) On by default now, with that regression update. Impact: (a) changes no

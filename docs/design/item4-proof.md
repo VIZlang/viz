@@ -315,6 +315,8 @@ M1 is independent of everything else in 0.2. M3 and M4 need M2.
 
 ## 12. Decisions for the owner
 
+**Decided by the owner (2026-12-19):** Q1 as recommended, (a): the O-mono semantics. The other questions stay open for the owner's review.
+
 - **Q1. Semantics of gaps and overlaps.** (a) **O-mono** (section 3): a unit begins the first time the wall clock
   reaches its label; gap labels are empty; repeated wall times belong to the unit current at the jump. `now(D)` never
   goes back. (b) **O-wall**: `now(D)` is the unit of the wall clock; in an overlap it can go back (a day, at a
