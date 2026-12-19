@@ -1,0 +1,355 @@
+# Item 4: named zones with daylight saving (D16, PO6): the proof
+
+The proof document of item 4 of the 0.2 design (docs/design/0.2-design.md, "Named zones with daylight saving
+(D16)", obligation PO6). It defines what a date type with a named zone means, including the instants where the
+wall clock jumps forward (a gap) or back (an overlap), proves that the checker stays exact with it and that the
+runtime computes the same clock, and lists what the proof rests on. **Status: draft for review.** No code lands
+before the owner has reviewed it and decided section 12.
+
+## 1. Goal
+
+In 0.1 a date type counts its units in a fixed offset: `date 1d in @2027-01-01 .. @2028-12-31 zone -03:00`
+(docs/spec.md, "Dates"). A program whose users live in a zone with daylight saving cannot state "every day at 09:00
+local time" or "the first day of the month in Paris": its units drift by an hour twice a year. Item 4 lets a date
+type name a zone of the IANA time zone database:
+
+```
+service S {
+  tz 2026c                                                  // the pinned release (Q3)
+  ...
+}
+type Hour = date 1h in @2027-01-01 .. @2027-12-31 zone Europe/Paris
+```
+
+and keeps everything 0.1 proved: `proved` is never false, the same input gives the same output, and the running code
+computes the same clock as the model.
+
+## 2. The obligation
+
+PO6 in the design reads: "With a pinned tz database version and zones as a finite declared type, the calendar
+functions are total and finite on the declared date range, and the check stays exact." This document states it as
+five claims, each proved in section 4 or 5:
+
+- **Z1 (the declared rules, exactly).** The checker, `viz run`, the generated code and the runtime compute every
+  date clock from one table per declared zone, derived from the pinned release by one function, and from nothing
+  else: no host time zone, no host tz data, no library that carries its own.
+- **Z2 (a proven semantics for gaps and overlaps).** For every zone table, the units of a date type are consecutive
+  intervals of instants that partition its span; `now(D)` is a non-decreasing function of the instant; a unit is
+  empty exactly when its labels fall in a gap; and with a fixed offset the definition is 0.1's, value for value.
+- **Z3 (finite and total).** The transitions inside the span of a date type are finite, every unit has a first
+  instant, and the calendar functions are total on the range, as in 0.1.
+- **Z4 (the check stays exact).** The search of 0.1 (zones for the clocks of dates, F5b's start choices), with the
+  unit lengths of Z2 in place of the constant G, reaches exactly the discrete states of the semantics; for a type with
+  a fixed offset its states, counts and bytes are unchanged (PO18).
+- **Z5 (the code computes the model's clock).** At every instant, the runtime's `now(D)`, its first instant of a unit
+  (timers at a date) and its range check equal the model's.
+
+What stays outside the proof, in section 8: that the pinned release states the rules the world actually follows for
+the range (A-TZ1, monitored against the host's data, Q7), and that the vendored data is the compilation of that
+release (A-TZ2, named, checked in CI).
+
+## 3. Definitions
+
+**Instants.** An instant is a whole number of ms since 1970-01-01T00:00Z on the POSIX time scale (no leap seconds),
+as in 0.1 (`packages/vizlang/src/lang/dates.ts`: "no host time zone is ever read").
+
+**A zone table.** For a zone z, a finite sorted list of transitions u_1 < u_2 < … < u_m (instants) and offsets
+o_0, o_1, …, o_m (whole ms; the tz data gives whole seconds), with u_0 = −∞ and u_{m+1} = +∞: the offset in force on
+[u_k, u_{k+1}) is o_k. Only the total offset from UTC counts. Whether a period is called daylight saving, and the
+sign of its saving (negative in some zones), play no role.
+
+**The wall clock.** W(t) = t + o(t). On each stretch [u_k, u_{k+1}) it is t + o_k, strictly increasing. At u_k it
+jumps by Δ_k = o_k − o_{k−1}: forward when Δ_k > 0 (a **gap**: the wall times [u_k + o_{k−1}, u_k + o_k) are never
+shown), back when Δ_k < 0 (an **overlap**: the wall times [u_k + o_k, u_k + o_{k−1}) are shown twice).
+
+**Labels.** A date type `date G in A .. B zone z` has the labels L_i = A + i·G for i = 0 … n, in local ms (the
+wall-clock ms since 1970-01-01T00:00, as `parseLocal` computes them today), n = (B − A)/G + 1. Unit i is the label
+interval [L_i, L_{i+1}). The literals, the arithmetic `d ± n`, `d1 − d2`, the comparisons and the calendar functions
+(`add_months`, `month_start`, `day_start`, `weekday`) act on the unit index i, exactly as in 0.1: they never read an
+instant. So `d + 1` with G = 1d is the next calendar day, whatever its length, and `d + 24h` with G = 1h is the same
+wall time on the next day (23, 24 or 25 hours later). A program that needs an elapsed duration uses `time`
+instants, which are unchanged.
+
+**The monotone wall clock.** M(t) = max over t′ ≤ t of W(t′). It is non-decreasing; it equals W(t) except during
+the repeated stretch of an overlap, where it stays at the last wall time shown before the jump back.
+
+**First instants.** For a label L, f(L) = min { t : W(t) ≥ L }, the first instant at which the wall clock shows L or
+later.
+
+**Units (semantics O-mono, Q1).** The instants of unit i are U_i = { t : L_i ≤ M(t) < L_{i+1} }. `now(D)` at
+instant t is the i with t ∈ U_i. The span of the type is [f(L_0), f(L_n)). A timer at date d fires at f(L_d), within
+the lag, as 0.1's "first instant of unit d".
+
+In words: a unit begins the first time the wall clock reaches its label, and lasts until the wall clock first reaches
+the next label. In a gap, the labels the clock jumps over get no instant. In an overlap, the repeated wall times
+belong to the unit that was current when the clock jumped back, which therefore lasts longer.
+
+**Example** (Europe/Paris, 2027). On 2027-03-28 at 01:00Z the offset goes from +01:00 to +02:00; on 2027-10-31 at
+01:00Z it goes back.
+
+| Type | 2027-03-28 | 2027-10-31 |
+|---|---|---|
+| G = 1d | the day lasts 23 h | the day lasts 25 h |
+| G = 1h | label 02:00 is empty; 01:00 lasts 1 h, then 03:00 | label 02:00 lasts 2 h (00:00Z to 02:00Z), then 03:00 |
+| G = 30min | labels 02:00 and 02:30 are empty | 02:00 lasts 30 min, 02:30 lasts 1 h 30 min |
+
+## 4. The semantics (Z2, Z3)
+
+**Lemma 1 (units are intervals).** U_i = [f(L_i), f(L_{i+1})).
+
+*Proof.* M(t) ≥ L iff some t′ ≤ t has W(t′) ≥ L iff t ≥ f(L). So t ∈ U_i iff t ≥ f(L_i) and not t ≥ f(L_{i+1}). ∎
+
+**Corollary.** f is non-decreasing in L, so the U_i are consecutive, pairwise disjoint, and their union is the span.
+`now(D)` = max { i : f(L_i) ≤ t } is non-decreasing in t and never holds an empty unit. A run never sees `now(D)` go
+back, as in 0.1, which the window rule (`D[a..b]` from `now(D)`), the urgency of the boundary step and every
+program written against 0.1 rely on.
+
+**Lemma 2 (closed form of f).** Let k be the first stretch whose wall times reach L: the least k with
+u_{k+1} − 1 + o_k ≥ L. Then f(L) = max(u_k, L − o_k).
+
+*Proof.* On stretch j, W takes the values [u_j + o_j, u_{j+1} + o_j) in whole ms, so it reaches L there iff
+u_{j+1} − 1 + o_j ≥ L. No stretch before k reaches L, by the choice of k. On stretch k, W(t) = t + o_k ≥ L iff
+t ≥ L − o_k, and t ≥ u_k; the least such t is the maximum. ∎
+
+So f costs a binary search over the transitions of the span, and M(t) is W(t) or, in the repeated stretch of an
+overlap at u_k, the value u_k + o_{k−1} − 1. No table of n entries is needed, which matters for fine units (a year of
+minutes is 525,600 labels).
+
+**Lemma 3 (empty and long units).** U_i is empty iff f(L_i) = f(L_{i+1}) iff no instant shows a wall time in
+[L_i, L_{i+1}), that is, the label interval lies inside gaps. The length of a non-empty unit is
+ℓ_i = f(L_{i+1}) − f(L_i) = G − (the part of [L_i, L_{i+1}) inside gaps) + (the overlaps whose repeated stretch
+M keeps inside unit i), and ℓ_i ≥ 0.
+
+*Proof.* The first part is Lemma 1. For the length, M increases at rate 1 except where it is flat (an overlap's
+repeated stretch) and jumps over gaps; integrating over [f(L_i), f(L_{i+1})) gives the formula. ∎
+
+**Lemma 4 (fixed offsets are 0.1).** With m = 0, f(L) = L − o_0, so U_i = [A − o_0 + i·G, A − o_0 + (i + 1)·G): the
+unit boundaries of `Clocks` in `lang/dates.ts` (`absStart`, a + k·g). ∎
+
+**Lemma 5 (when the wall clock and O-mono agree).** For every t in the span, floor((W(t) − A)/G) =
+floor((M(t) − A)/G) iff no overlap's repeated wall times (u_k + o_k, u_k + o_{k−1}) contain a label L_i.
+
+*Proof.* W = M outside repeated stretches. Inside one, W(t) < M(t), and they name the same unit iff no label lies in
+(W(t), M(t)]; as t runs over the stretch, W(t) runs over [u_k + o_k, u_k + o_{k−1}) and M(t) is u_k + o_{k−1} − 1.
+∎
+
+So for G = 1d and transitions away from midnight (the common case), and for G = 1h with whole-hour overlaps aligned
+on hours, O-mono is the wall clock, and only the unit lengths change. They differ where a label boundary falls in a
+repeated stretch: for 30-minute units in an overlap of one hour, or for days in a zone whose clock goes back across
+midnight. There the wall clock would show the previous day again; O-mono keeps the later day's start at the second
+midnight and gives the previous day 25 hours. Q1 records the alternatives.
+
+**Lemma 6 (finite and total, Z3).** The transitions of a zone inside a span [f(L_0), f(L_n)] are finite, every label
+of the range has a first instant, and the calendar functions are total on the range.
+
+*Proof.* The vendored data of a zone (section 6) is a finite list of explicit transitions and a rule for the instants
+after the last of them, which gives at most two transitions a year. The span lies inside years 0001 to 9999 (the
+literals' rule of 0.1), so it holds at most the explicit transitions plus two per year. Every label L_i with
+i ≤ n is at most L_n, and W reaches L_n inside the span by definition of the span, so f(L_i) exists (Lemma 2 finds
+k). The calendar functions read labels only (section 3), so their totality is 0.1's: `add_months` beyond the years
+0001 to 9999 is the same runtime error as today, and no new case appears. ∎
+
+**Out of range.** A step whose instant is outside [f(L_0), f(L_n)) is refused with `outside_date_range`, as in 0.1;
+`absStart` and `absEnd` become f(L_0) and f(L_n).
+
+## 5. The checker, the runtime and the code (Z1, Z4, Z5)
+
+### 5.1 What the search does today
+
+A date clock is a ticker (docs/spec.md, "The clock of dates"; `run/step.ts`, `tick` and `boundary`): the state holds
+`dk.t[i]`, the current unit, and `dk.h[i]`, a clock handle for the end of that unit; the boundary step requires
+`now >= end`, increments the unit and makes the next end with `clock.make(c.g)`; every other step requires
+`now < end` of each clock. The start (`begin`) chooses one segment among those `Clocks.segments` lists, one per
+stretch between two boundaries of any clock. `timeConstants` (`check/timed.ts`) adds each clock's G to the constants.
+
+### 5.2 The change
+
+1. The boundary step makes the next end with ℓ_j for the next non-empty unit j (Lemma 3), not G, and sets
+   `dk.t[i] = j`: it skips the empty units in one step, and the timers waiting for any of the skipped dates start,
+   due now (their first instant is this boundary: f(L_d) = f(L_j) for every skipped d).
+2. `Clocks` lists the boundaries f(L_i) of each clock (Lemma 2), not a + k·g; its segments, its `at`, `text`,
+   `startText` and `parseStart` follow. `startText` writes the instant with its explicit offset when a clock names a
+   zone (`@2027-10-31T02:30:00.000+01:00`), and `parseStart` refuses a start without an offset that falls in a gap or
+   an overlap of the first clock (Q6).
+3. `timeConstants` adds max ℓ_i over the span, not G.
+4. `viz run`'s `advance` (`run/step.ts`), which passes boundaries arithmetically with G, uses the same boundary list.
+
+Everything else is unchanged: the units, the labels and the calendar of section 3 are the integers of 0.1.
+
+### 5.3 Z4: the search stays exact
+
+**Theorem 1.** With the change of 5.2, the search reaches exactly the discrete states of the semantics of section 3,
+and for a program whose date types all have fixed offsets, it is 0.1's search byte for byte.
+
+*Proof.*
+- *The ticker is a clock of AT14's setting.* docs/design/at14-proof.md proves the zone search exact for clocks with
+  constant resets x := c, 0 ≤ c ≤ R, guards and invariants with constants up to K, and M ≥ max(K, R + D). The
+  boundary step is a guard (the end is reached), a deactivation (the old end) and a constant reset to ℓ_j. The
+  ℓ_i form a finite set of whole numbers (Lemma 6 and whole-ms offsets), each at most G plus the overlaps inside one
+  unit. With 5.2 (3), B is at least every ℓ_i, so R ≤ B ≤ M and K ≤ M as AT14 requires, and its Lemmas 1 and 2 and
+  its theorem apply unchanged: the reset constant depends on the discrete part (`dk.t`), which AT14 allows, since
+  every reset of a step is a constant of that step.
+- *The start covers every instant.* F5b's argument: in a segment, every clock's `now(D)` is fixed, so all instants
+  of a segment give the same discrete state, and the start chooses one per segment with the zone of its instants.
+  With 5.2 (2) the boundaries are the f(L_i); a segment is still a maximal interval on which every `now(D)` is
+  constant (Lemma 1), and the segments are finite (Lemma 6).
+- *Skipping empty units.* An empty unit has no instant (Lemma 3), so no step of the semantics sees it as `now(D)`;
+  the boundary step of 5.2 (1) goes to the unit that holds the instant, which is the semantics.
+- *Fixed offsets.* By Lemma 4, every ℓ_i = G and every f(L_i) is 0.1's boundary; the code path makes the same clocks
+  with the same constants, so the states, counts and counterexamples are 0.1's. The regression gate checks it at 0
+  differences (G7). ∎
+
+### 5.4 Z1 and Z5: one table, one function
+
+- **One function.** `lang/dates.ts` is already "the one implementation of their calendar, shared by the typechecker,
+  the interpreter, the runtime and the generated code". The zone functions (f, M, `now(D)` at an instant, the
+  boundary list) are added there, and nowhere else. PO17's part 3 ("the shared code: everything else in a step is
+  the same code on both sides", docs/design/po17-proof.md 1.1) then covers them: the runtime and `viz run` call the
+  same function objects, which G3 of PO17 checks (the shared helpers are the same function object).
+- **One table.** The tables come from the package's vendored data of the pinned release (section 6), read by one
+  reader. Nothing reads the host's zone: the functions use the UTC methods of `Date` only, as today, and the reader
+  does not call `Intl`. Gate G4 runs the corpus under several host zones and compares the outputs byte for byte.
+- **The module's data (PO17 part 2).** A generated module records, for each date clock, the zone's name, the
+  release and the SHA-256 of the zone's table restricted to the span. The validator compares them with the sources.
+  The runtime loads its own table for that zone and release, computes the same hash, and refuses to load the module
+  on a difference (`runtime.tz_mismatch`), before any step. Since A3 of PO17 is monitored (decided, Q6 of PO17: the
+  runtime refuses a module of another vizlang version) and the release is part of the package, a runtime of another
+  release cannot load the module: this is the design's gate "the runtime refuses to start on another tz database
+  version".
+- **Z5.** The runtime reads its clock once per step (0.1) and computes `now(D)`, a timer's first instant and the
+  range check with the shared functions on the same table, so at every instant they equal the model's, which uses the
+  same functions in the checker and in `viz run`.
+- **The cache.** The verdict cache of item 10 (PO16) keys on everything a verdict depends on; the release and the
+  tables' hashes join the key.
+
+## 6. The tz data and its provenance
+
+The release is the input every proof above takes as given. What VIZ does with it (Q2, decided (b)):
+
+- The package vendors, for one pinned release, the compiled data of every canonical zone of that release (the TZif
+  format of the release's own compiler, version 2 or later: explicit transitions as 64-bit instants, and a footer
+  rule for the instants after them). The build script that produces it records the SHA-256 of the release's source
+  archive and of each vendored file, and CI recompiles it and compares.
+- VIZ reads TZif and expands the footer rule with its own code (a few hundred lines in `lang/`), which joins the
+  trusted base of the checker and is tested by G1 to G3.
+- One vizlang release ships one tz release. A program states the release it was written against (`tz 2026c`, Q3);
+  a program that states another one is refused with the release the package has. Updating the tz data is a vizlang
+  release, with the regression gate run over the corpus (only programs with named zones can change).
+
+## 7. Effect on the search and the counts
+
+- **Programs with fixed offsets**: no change, byte for byte (Theorem 1, G7).
+- **Programs with named zones** are new, so nothing regresses. Their cost is 0.1's cost per unit: the start adds one
+  choice per non-empty segment (empty units remove choices), and a program whose only date is `now(D)` has a fixed
+  number of states per unit. The extrapolation constant grows from G to max ℓ_i (25 h instead of 24 h for days in a
+  zone with a one-hour overlap), which can only refine zones where a constant of the program lies between the two.
+- **E4** (item 5) treats the clock of dates by its boundary list (docs/design/item5-proof.md, section 3.4), so named
+  zones need no further change there.
+- **Acceleration of periodic timers** (item 7) does not touch the tickers in 0.2 (docs/design/item7-proof.md, open
+  item O3).
+
+## 8. The assumption ledger
+
+| Id | Assumption | Side | How it is reported |
+|---|---|---|---|
+| A-TZ1 | The pinned release states the rules the zone's authorities apply for the whole declared range: a government may change its rules after the release, and a range in the future is exactly where this happens | monitored (Q7 (a), always on for a program with a named zone) | breach `tz_rules_differ` when the host's tz data, read only by the monitor, gives the zone another offset at the step's instant, or has no data for the zone (reported at the start) (the verdict, the runtime's clock and every step still use the pinned table) |
+| A-TZ2 | The vendored TZif files are the compilation of the pinned release by its own compiler | assumed, named; checked in CI by recompiling from the archive of pinned SHA-256 | a CI failure, not a runtime breach |
+| A-TZ3 | The runtime's version and its tz release are the module's | monitored | the runtime refuses the module (`runtime.tz_mismatch`, PO17's A3) |
+| A-CLK | The host clock reads POSIX time (UTC without leap seconds) | assumed, named, unchanged from 0.1 | the timer lag and `outside_date_range` breaches of 0.1 see a clock that jumps |
+| A1, A2, A4, A5 of PO17 | the JavaScript engine, the toolchain, the shared built-ins, the interpreter as the reference | unchanged | as in PO17 |
+
+The verdict's ledger (item 10) names the release and the zones for every program with a named zone: a `proved` for
+such a program reads "under the rules of tz 2026c for Europe/Paris", which is exactly what was proved.
+
+## 9. Gates and mutations
+
+- **G1. The table against the release's own tool.** For every canonical zone and every year from 1900 to 2100, the
+  transitions and offsets VIZ computes (explicit part and footer) equal the listing of the release's own dump tool,
+  stored as test data produced by the build script of section 6. Run in CI.
+- **G2. Properties of the semantics**, for every zone of the release and for G in {1 ms, 1 s, 1 min, 15 min, 30 min,
+  1 h, 1 d, 7 d}, over random spans: f non-decreasing; the units partition the span (Lemma 1); `now(D)` at f(L_i) is i
+  for a non-empty unit; an empty unit's labels lie in gaps (Lemma 3); M(t) ≥ W(t) and equality outside overlaps;
+  Lemma 5's condition exactly characterizes agreement with W; with a fixed offset, every function equals 0.1's.
+- **G3. Conformance cases.** Europe/Paris in March and October 2027 with G = 1d, 1h and 30min; a zone with a 30-minute
+  shift (Australia/Lord_Howe); a zone whose clock went back across midnight; a zone with a historical offset in
+  seconds; a timer at an empty label; a window `D[0..2]` across a gap; two clocks in different zones. Each is a trace
+  `viz run` replays and the runtime reproduces, step by step, over HTTP and in process.
+- **G4. No host zone.** The test suite and the corpus run under `TZ=UTC`, `TZ=Pacific/Kiritimati` and
+  `TZ=America/St_Johns` with identical output, byte for byte.
+- **G5. The search is exact.** `test/differential/run-timed.ts` gains date clocks with named zones (random spans
+  around transitions of random zones, constants up to a few ms scaled onto the unit lengths): the checker and the
+  region-graph reference give the same verdicts and, on proved programs, the same discrete states.
+- **G6. The runtime refuses another release.** A module generated with one release and a runtime built with another
+  (a test build with a changed release tag), and a module whose table hash was edited: both refused before any step.
+- **G7. Regression.** The whole corpus at 0 differences, every field of every verdict (PO18).
+- **Mutations**, each of which must fail at least one gate: a transition moved by 1 ms (G1); the footer rule dropped
+  (G1, for years after the explicit list); the sign of an offset flipped (G1); offsets in seconds rounded to minutes
+  (G1, G3); M replaced by W, the wall-clock semantics (G2's monotony, G3's 30-minute and midnight cases); the first
+  instant of an empty label taken as the end of the gap plus its size (G2, G3's timer at an empty label); an empty
+  unit not skipped by the boundary step (G2, G5); `timeConstants` keeping G instead of max ℓ_i (G5, on a program
+  with a guard between 24 h and 25 h); the reader calling `Intl` or the host's zone (G4); the runtime skipping the
+  hash check (G6).
+
+## 10. Milestones
+
+| | Milestone | Content |
+|---|---|---|
+| M0 | This document reviewed, section 12 decided (2026-12-19) | — |
+| M1 | The tz data | the build script, the vendored files, the TZif reader and footer expansion, f and M in `lang/dates.ts`; G1, G2, G4 |
+| M2 | The language | the syntax of `zone` and `tz` (Q8, Q3), the typechecker, labels, `viz run` (`advance`, `start`), the trace and wire formats |
+| M3 | The checker | the ticker lengths, `Clocks`, `timeConstants`; G5; the regression gate G7 |
+| M4 | The code and the runtime | the module's data and the validator (PO17 part 2), the runtime's check (`runtime.tz_mismatch`), the HTTP adapter; G3, G6; Q7's monitor, always on for a program with a named zone, and its gate (a host whose data differs from the pinned table at a step's instant, and one without the zone: each reported once) |
+| M5 | Documentation | docs/spec.md "Dates", docs/limitations.md (the entry "Dates take a fixed offset" removed), an example |
+
+M1 is independent of everything else in 0.2. M3 and M4 need M2.
+
+## 11. Open items
+
+- **O1. A zone chosen per instance.** A user's own zone, read from a message, is not a static property of a type.
+  Proposed: a finite declared type of zones (`type Z = zones { Europe/Paris, America/Sao_Paulo }`) and date types
+  parameterized by a value of it; the checker explores each zone, the cost multiplying by their number (Q4, option b).
+- **O2. Watching the world's rules.** Closed by Q7: A-TZ1 is monitored by the runtime monitor of section 8, always on
+  for a program with a named zone (M4). Proposed besides, as a planning aid with no proof obligation: a `viz tz-diff`
+  command that lists, for a program, the transitions of its spans that a newer release changes, so a re-check can be
+  planned before the rules take effect.
+- **O3. Instants shown in local time.** Traces show `time` instants from the start of the run (`@5000ms`). Showing
+  them in a named zone is presentation only, with no proof obligation, and is left to item 10's renderer.
+
+## 12. Decisions for the owner
+
+**Decided by the owner (2026-12-19):** Q1 as recommended, (a): the O-mono semantics. **The other questions, decided by the owner (2026-12-19) under the condition that each obeys the principles of the design:** Q2 (b), Q3 (a), Q4 (a) in 0.2, with (b) after under O1, Q5 (a), Q6 (a), Q7 (a, changed under the owner's condition: principle 5 of the design, the closed loop: a monitor off by default leaves A-TZ1, an assumption the verdict rests on and that can be watched, neither proven nor monitored in a default run; the monitor is therefore always on for a program with a named zone, and also reports a host without data for the zone; it reads the host's data in the monitor only, never in the semantics, so no verdict changes), Q8 (a).
+
+- **Q1. Semantics of gaps and overlaps.** (a) **O-mono** (section 3): a unit begins the first time the wall clock
+  reaches its label; gap labels are empty; repeated wall times belong to the unit current at the jump. `now(D)` never
+  goes back. (b) **O-wall**: `now(D)` is the unit of the wall clock; in an overlap it can go back (a day, at a
+  midnight jump back), units are no longer intervals, and the window rule, the urgency of the boundary step and the
+  monotony that 0.1 programs assume all need new proofs. (c) **Refuse**: only types for which Lemma 5's condition
+  holds over the span (and with no empty unit) are accepted; O-mono and O-wall then coincide, but whether a program is
+  accepted depends on the release, and a fine unit near any transition is refused. Impact: (a) keeps every 0.1
+  argument and adds Lemmas 1 to 5; (b) is the most literal and the most expensive to prove; (c) is the smallest
+  change and the least useful. **Recommended: (a).**
+- **Q2. The source of the tz data.** (a) VIZ's own compiler of the release's source files; (b) the release's compiled
+  files (TZif), vendored with recorded hashes and recompiled in CI, read by VIZ's reader (section 6); (c) the host's
+  `Intl` data. Impact: (a) adds a compiler of a rich rule language to the trusted base; (b) trusts the release's own
+  compiler (A-TZ2, checked by recompiling) and adds a small reader; (c) makes verdicts depend on the host, which
+  principle 2 forbids. **Recommended: (b)**, with (a) possible later as a second, independent derivation compared in
+  CI.
+- **Q3. Where the release is pinned.** (a) The program states it (`tz 2026c` in the service) and VIZ refuses another;
+  (b) the vizlang release pins it silently. Impact: (a) makes an update of the rules a visible change to the program
+  (a silent default would be an assumption nobody wrote, D1's reasoning); (b) changes verdicts on an upgrade with no
+  change to the program. **Recommended: (a)**, required as soon as a named zone is used.
+- **Q4. Zones per type or per instance.** (a) One zone per date type, static (this document); (b) a finite declared
+  type of zones and date types parameterized by it (O1). **Recommended: (a) in 0.2**, (b) after, with its own proof.
+- **Q5. A label in a gap as a value.** (a) Accepted on the wire and in messages, like any unit of the range (label
+  arithmetic produces such values anyway); (b) refused as a bad message (400). **Recommended: (a)**: (b) would make
+  `d + 1` produce values the wire refuses.
+- **Q6. A trace's `start` without an offset in an ambiguous instant.** (a) Refused, with the two readings (or the gap)
+  in the message; (b) the earlier instant. **Recommended: (a)**: the checker always writes the offset, so only a
+  hand-written trace meets the case.
+- **Q7. Monitoring A-TZ1.** (a) An opt-in runtime monitor that compares the pinned table with the host's data at
+  each step and reports `tz_rules_differ` through `onBreach` (item 8), never changing the clock; (b) assumed only.
+  Impact: (a) makes the assumption visible where it matters, at the cost of reading `Intl` in the monitor only (never
+  in the semantics); (b) is silent when a government changes its rules. **Recommended: (a)**, off by default.
+- **Q8. The syntax of a zone name.** (a) The IANA name as a token after `zone` (`zone Europe/Paris`, letters, digits,
+  `/`, `_`, `-`, `+`), the fixed offsets keeping their form; (b) a quoted name, which would bring string literals into
+  the language. **Recommended: (a).**
