@@ -60,7 +60,9 @@ const MUTATIONS: Mutation[] = [
     from: "return e.input.status === \"acknowledged\" && !index.has(e.key);", to: "return !index.has(e.key);" },
   { name: "no-horizon", what: "the deletion rule without the response horizon", file: "rule.ts",
     from: "return e.input.status === \"acknowledged\" && !index.has(e.key);", to: "return e.input.status === \"acknowledged\";" },
-  { name: "no-holds", what: "R4 removed: no holds (D2)", file: "rule.ts", from: "if (readGen < s.g)", to: "if (false)" },
+  { name: "no-holds", what: "R4 removed: no holds (D2)", file: "rule.ts", from: "if (readGen < s.g && !released(e, D.state, s.index)) {", to: "if (false) {" },
+  { name: "o2b-read-hold", what: "O2 (b) judged on the read's hold, not the one R4 raises in the same commit (a raised hold lifted)", file: "rule.ts",
+    from: "const h = held.get(e.key);", to: "const h = e.held;" },
   { name: "no-version-check", what: "no version check in the store (SA2)", file: "memory.ts",
     from: "if (this.version(x) !== expect || g !== this.F) return \"conflict\";", to: "if (g !== this.F) return \"conflict\";" },
   { name: "no-R1", what: "R1 removed: the commit does not compare the generation", file: "memory.ts",
@@ -136,6 +138,27 @@ function gateRef(M: M, f: Fails): void {
   (Tl.state as { payload: unknown }).payload = { n: 99 }; (Tl.outbox[0] as { message: unknown }).message = "changed";
   for (const p of [...fl.pending]) fl.land(p.id);
   f.ok(M.check(fl.read(x), { g: 1, expect: T1.state.c }).verdict === "pass" && (fl.read(x).state?.payload as { n: number }).n === 1, "an operation kept for later applies the record as committed, not as the caller changed it since");
+  // O2 (b) with R4 in one commit: a hold R4 raises (here from 2 to 3) is judged on its new generation; a run below it
+  // that has not stopped (2) keeps it, though every run below the read's hold (1) has
+  const sh = new M.MemoryStore(); sh.fence(1);
+  sh.commit(x, 0, 1, M.prepare({ read: sh.read(x), c: M.commitId("h", 1), g: 1, payload: 1, step: "timer", outbox: [{ queue: { port: "q" }, message: "m" }], index: new Set(), acked: new Set(), firstOfRun: true }));
+  sh.fence(2);
+  sh.commit(x, 1, 2, M.prepare({ read: sh.read(x), c: M.commitId("h", 2), g: 2, payload: 2, step: "timer", index: new Set(), acked: new Set(), firstOfRun: true }));
+  const heldOf = () => (sh.read(x).state?.man.live ?? []).find((e) => e.kind === "outbox")?.held;
+  const h2 = heldOf();
+  sh.fence(3);
+  const D3 = sh.read(x);
+  const r6 = { outside: () => false, fenced: [1, 2], stopped: new Set([1]) };
+  const lifts = M.stopLifts({ read: D3, c: M.commitId("h", 3), g: 3, payload: 3, step: "timer", index: new Set(), acked: new Set(), firstOfRun: true, r6 });
+  sh.commit(x, 2, 3, M.prepare({ read: D3, c: M.commitId("h", 3), g: 3, payload: 3, step: "timer", index: new Set(), acked: new Set(), firstOfRun: true, r6 }));
+  f.ok(h2 === 2 && heldOf() === 3 && lifts.length === 0, `a hold R4 raises in a commit is not lifted by the stop records of the runs below the read's hold alone (held ${h2}, then ${heldOf()}; lifts ${JSON.stringify(lifts)})`);
+  // and once every run below the raised hold has stopped, it is lifted, and counted so
+  const D4 = sh.read(x);
+  sh.fence(4);
+  const r6b = { outside: () => false, fenced: [1, 2, 3], stopped: new Set([1, 2, 3]) };
+  const lifts4 = M.stopLifts({ read: sh.read(x), c: M.commitId("h", 4), g: 4, payload: 4, step: "timer", index: new Set(), acked: new Set(), firstOfRun: true, r6: r6b });
+  sh.commit(x, 3, 4, M.prepare({ read: sh.read(x), c: M.commitId("h", 4), g: 4, payload: 4, step: "timer", index: new Set(), acked: new Set(), firstOfRun: true, r6: r6b }));
+  f.ok(D4.state?.v === 3 && heldOf() === undefined && lifts4.length === 1, `a hold whose runs below have all stopped is lifted, and counted (held ${heldOf()}; lifts ${JSON.stringify(lifts4)})`);
 }
 
 // ---------------------------------------------------------------------------------------------------------------

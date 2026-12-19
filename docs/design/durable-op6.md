@@ -819,8 +819,8 @@ honor the generation as an option.
 - Per message and answer: two headers; per request of a VIZ sender, one more.
 - Per instance: the map `fence`, one entry per peer store.
 - Per manifest: a hold per key, after a takeover only, until its lift. A record whose VIZ sender never sends again
-  stays held: at most the unreleased records of one instance at one takeover, each kept until its sender returns or an
-  operator releases it (section 10, decision O2).
+  stays held: at most the unreleased records of one instance at one takeover, each kept until its sender returns or
+  the stop records of the runs below the hold lift it (section 10, decision O2 (b)).
 - Per restart: one exclusive creation, one read and `fdatasync` of the previous segment (which recovery reads anyway),
   one `SEAL`, and the `fsync` of the new segment and of the directory (4.2).
 - Liveness: a held unit whose receiver is unreachable is never settled `lost`; its queue waits (decision O3).
@@ -971,6 +971,17 @@ The owner's decision Q2 fixes the approach. Four points of detail it does not se
 **Owner decisions (2026-12-16).** O1 to O4 are accepted as recommended: the receivers' fence keyed by the sending
 store; held records kept and counted, with the operator's logged lift command; a held unit never settled `lost`; and
 the engine's new file layout, gated in 0.2 and proved in 0.4.
+
+*O2 (b) as built (milestone M4b-2, `stopLifts` in `packages/vizlang/src/runtime/store/rule.ts`).* A hold of
+generation `h` is lifted by a commit when the listing before its read has found the stop record of every generation
+from the one that wrote the record up to `h - 1` that fenced the store, as R6 lifts a tombstone; the record is then
+released by a later commit, as any other. The stop record may be the operator's (OL) or the run's own, which it writes
+after its last effect (Fact S): either says that no run below `h` can still act on the record, which is all a hold
+waits for (a choice where this section is silent; the run's own is as sound as for R6's tombstones). It is the only
+lift of a hold that needs no answer of the record's receiver, so it also lifts the hold of an outbox entry a lazy
+receipt settled. The hold judged is the one the commit keeps: the read's, raised by the commit's own R4 (a commit of
+a higher generation raises it to its own, and a run between them that has not stopped keeps it held). The lifts on an
+operator's stop record are counted with its tombstones' (OL).
 
 The owner then asked (2026-12-17) to close W-ext with no assumption on timing. Section 6 does it, and the owner decided its one point:
 - **O5. Tombstones for receivers that cannot be fenced (R6).** (a) Adopt R6: the first commit of a run leaves a
