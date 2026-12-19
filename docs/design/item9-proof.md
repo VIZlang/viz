@@ -942,6 +942,8 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
 
 ## 14. Decisions for the owner
 
+**Decided by the owner (2026-12-19):** Q1 as recommended, (a): the server decides the timeout, and the component sends `T` itself from a timer the checker proves. The other questions stay open for the owner's review.
+
 - **Q1. The timeout reply (O2).** (a) Server-decided: `within D else T` is a property the checker proves; the
   component sends `T` itself (from a timer) when it cannot answer in time; the client always learns the server's
   decision. (b) Client-decided, as 0.1's contract timeouts: the client gives itself `T` after `D` and ignores a later
