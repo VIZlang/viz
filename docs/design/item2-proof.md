@@ -230,7 +230,8 @@ as the state row, with the same `trace`; the exporter reads the rows of an insta
 (SA4) by version; D3 is the same clause on the same manifest. Nothing in sections 2 to 4 depends on the engine. When
 several executors become legitimate (durable-proof.md Q18), each instance is still one chain (L7), so per-instance logs
 stay totally ordered and the checker needs no order across instances (each instance is its own model, the cutoff of
-0.1). Decision Q14 asks that item 2's gates G10 and G11 run on PostgreSQL when it lands.
+0.1). Decision Q14 (decided): item 2's gates G10 and G11 run on PostgreSQL when it lands, and D3 is part of its
+obligations.
 
 ## 3. PO4: trace checking
 
@@ -373,9 +374,8 @@ record of the step it answers or carries:
 - *a retry's answer*: read from the commit record the response index names (3.7), which therefore exists;
 - *a hand-off*: PUBLISH hands outbox entries it read from the store (line 1), which only a committed transaction
   inserts; a replay's copies are outbox entries of the replay's commit;
-- *a refusal's answer*: after its refusal entry is committed (Q3 (a)), or written and synced to the export (Q3 (b)).
-  Today it is answered with no entry (I2-F2); under Q3 (c) a refusal's answer is not an effect of a committed step, and
-  this case leaves the lemma.
+- *a refusal's answer*: after its refusal entry is committed (Q3 (a), decided). Today it is answered with no entry
+  (I2-F2), which M6b closes.
 
 *Proof.* The order of the lines, in one executor's exclusive window (3.1), with SA1 (a commit is whole). A commit
 answered `fenced` stops the run before any effect (2.4 of durable-proof.md, R2). ∎ The order gate (`order` in
@@ -413,8 +413,9 @@ breach, is evidence that one of the hypotheses failed without its monitor seeing
 SA3, C4f, the honesty of an adapter or of the host), a fault outside the proof boundary (a bug in the transport, the
 store, the exporter), or a gap in a monitor. The rejection's entry is where to look.
 
-Decision Q10 asks what the checker does after the first recorded breach: Theorem 1 says nothing of the run after it,
-and the model may have no run there (a timer fired beyond its lag, for instance, is no `advance` the model allows).
+Decision Q10 (a) settles what the checker does after the first recorded breach (it stops on that instance and reports
+the prefix checked and how many entries follow): Theorem 1 says nothing of the run after it, and the model may have no
+run there (a timer fired beyond its lag, for instance, is no `advance` the model allows).
 
 ### 3.8 With the durable runtime
 
@@ -560,11 +561,11 @@ then the unit's messages, with the fate of the settlement, which is one for the 
 one of lemma F takes "as few of the first messages of that queue" as needed, in order. So (U1) and (U2). ∎
 
 **Corollary U.** Every behavior of the running system over HTTP is a realizable run of the model (Lemma U with
-Theorem 1); the runs of `M(P)` that are not realizable are no behaviors of it, whatever the network does. They are
-still runs the verdict covered, and the in-process injector plays them against the runtime's entries, where the
-harness's network settles each message on its own (the 0.1 runtime's entries; for the durable runtime, G1 counts
-such runs as not comparable step by step, `Inapplicable` in test/durable-runtime.ts, and decision Q5 asks how they are
-played there).
+Theorem 1); the runs of `M(P)` that are not realizable are no behaviors of it, whatever the network does. They are still
+runs the verdict covered, and the in-process injector plays them against the runtime's entries, where the harness's
+network settles each message on its own (the 0.1 runtime's entries; for the durable runtime, G1 counts such runs as not
+comparable step by step, `Inapplicable` in test/durable-runtime.ts, and decision Q5 (a) plays them there through a
+test-only transport that hands one message per unit).
 
 Over HTTP the injector also needs the late send: the model may hold two messages of a stop-and-wait queue in flight
 before delivering the first, which a sender under EA3 does not do. The proxy plays such a run by the run that sends
@@ -613,8 +614,8 @@ verdict.
 
 For every monitored budget, the injector plays a schedule that exceeds it by one, and the gate requires the breach.
 Copies under Theorem 1' are monitored (M4b-2). Losses are not yet: the HTTP adapter reports a loss to `onLost`
-without comparing it with `loss` (roadmap-1.0.md D-FT-10, "gap for losses"; finding I2-F4). Decision Q12 proposes to
-build D-FT-10's count of losses (`L`, and `U` for the unknown outcomes) with M6, so that this gate exists for losses
+without comparing it with `loss` (roadmap-1.0.md D-FT-10, "gap for losses"; finding I2-F4). Decision Q12 (a) builds
+D-FT-10's count of losses (`L`, and `U` for the unknown outcomes) with M6, so that this gate exists for losses
 too. A reordering beyond its budget cannot be realized by a sender that keeps EA3 and is then a breach of EA3 (named,
 not monitored: a sequence number per queue would monitor it, N6 in 0.4).
 
@@ -676,7 +677,7 @@ these rest):
 | the injector respects EA6 | by construction | it makes no network copy of the component's messages on a port where the runtime counts copies, in a run with crashes or dropped answers |
 | measurement changes nothing the runtime does | proven | Lemma M; gated by G12 |
 | measured numbers | outside every proof | reported, not promised |
-| the loss budget at runtime | monitored once Q12 is built; until then a gap (open item, I2-F4) | D-FT-10 |
+| the loss budget at runtime | monitored (Q12 (a)): D-FT-10's counts `L` and `U`, built with M6d; until M6d an open item (I2-F4) | the breach when `L` exceeds `loss`; the budget reported unconfirmed when `L + U` does |
 | reordering beyond the budget on a queue to the component | assumed, named (EA3) | a sequence number per queue (N6, 0.4) |
 
 ## 7. Gates, and the mutations that show each bites
@@ -748,12 +749,12 @@ timer.
 
 | | Milestone | Needs | Size |
 |---|---|---|---|
-| M6a | This document reviewed; the decisions Q1 to Q15 taken | M4b-2 merged (EA6, Lemma N, G1') | — |
-| M6b | The log: the trace entry of 2.2 (I2-F1), the refusal entries (Q3, I2-F2), the exporter and D3 (I2-F3), W1 to W8 as a library, the export file and its header; G11 and its mutations | M6a | about 400 lines and tests |
+| M6a | This document reviewed; the decisions Q1 to Q15 taken (2026-12-19, section 10) | M4b-2 merged (EA6, Lemma N, G1') | — |
+| M6b | The log: the trace entry of 2.2 (I2-F1), the refusal entries (Q3, I2-F2), the exporter and D3 (I2-F3), W1 to W8 as a library, the export file and its header, the 0.1 runtime's log sink with its entry synced before any effect of its step (Q4); G11 and its mutations | M6a | about 400 lines and tests |
 | M6c | The trace checker: the explanation sets, Lemma B, the witness through `viz run`, the rejection report, `viz log check` (versioned JSON); PO4-B; G10 and its mutations | M6b | about 700 lines and tests |
 | M6d | The injector: the enumerator (Q6), the in-process boundary (from `durableNet`), the HTTP proxy and its realization table, the delay directives (Q7), the breach gates, with D-FT-10's count of losses (Q12, I2-F4); PO3-B; G9 and its mutations | M6b; M6c for G9 (iv)'s logs | about 800 lines and tests |
 | M6e | Measurement: the observer, the scripts, `viz-measure/1`; G12 | M6b | about 300 lines |
-| M6f | The online checker, if Q8 takes it | M6c | about 250 lines |
+| M6f | The online checker (Q8 (b)) | M6c | about 250 lines |
 
 M6c and M6d can proceed in parallel once M6b is built. The regression gate stays at 0 differences: no item of M6
 changes a verdict.
@@ -764,12 +765,13 @@ Each is a gap between what PO3 and PO4 need and the code as it is, with the solu
 stands.
 
 - **I2-F1. The trace entry cannot be replayed** (2.1). The commit record keeps each delivery's outcome and events only.
-  Proposed: the entry of 2.2, in the commit record's `trace`, written in the same transaction (M6b); its form is Q1.
+  Proposed: the entry of 2.2, in the commit record's `trace`, written in the same transaction (M6b); its form is Q1 (a),
+  the full step with `after`.
 - **I2-F2. A refused step leaves no record.** A step refused for a violation or a runtime error commits nothing,
   unless a monitor recorded something (an observation commit, Q17 of durable-proof.md); its answer (an error to the
   sender) is still an effect, and a violation of a proved program, which Theorem 1 says cannot happen, leaves no trace
-  for the checker. Proposed: Q3.
-- **I2-F3. Records are deleted before any export** (2.3). Proposed: the exporter and D3 (M6b); alternatives in Q2.
+  for the checker. Decided: Q3 (a), a refusal entry committed before the answer (M6b).
+- **I2-F3. Records are deleted before any export** (2.3). Decided: the exporter and D3 (M6b), Q2 (a).
 - **I2-F4. Losses are not counted against `loss`** (4.8; D-FT-10's gap). Proposed: build D-FT-10's two counts with M6d
   (Q12), so that a run beyond the `loss` budget is a breach, and the breach gate of 4.8 exists for losses.
 - **The dependency on M4b-2.** EA6, Lemma N and G1' are on M4b-2's branch. Proposed: review this document against them
@@ -783,11 +785,18 @@ stands.
   and, if M6e's measurements show a log the checker cannot check in reasonable time, a symbolic explanation set as a
   research item, with no change to Theorem 4's statement.
 - **Unrealizable runs played on the durable runtime in process** (Q5). G1 counts them as not comparable today.
-  Proposed: Q5 (a).
+  Decided: Q5 (a).
 - **Pauses** (D-FT-8: "the gates inject crashes, not pauses"). Proposed: the `pause` directive of 4.2, with and without
   takeover, at every crash point (M6d).
 
 ## 10. Decisions for the owner
+
+**Decided by the owner (2026-12-19), each under the condition that it obeys the principles of the design:** Q1 (a),
+Q2 (a), Q3 (a), Q4 (c, changed under the owner's condition: principle 5 of the design, the closed loop: under (b) an
+effect already given can lose its entry with the log's tail at a crash of the host, so a behavior of the running code
+leaves the log unchecked and unreported; with (c) each step's entry is synced before any effect of the step, as Lemma W
+asks, at the cost of one `fsync` per step, which may be shared by the steps whose effects wait for it), Q5 (a),
+Q6 (a), Q7 (a), Q8 (b), Q9 (a), Q10 (a), Q11 yes, Q12 (a), Q13 (a), Q14 yes, Q15 yes.
 
 - **Q1. What an entry holds.** (a) The full step of 2.2, with `after`, the component part after the step: the
   checker compares the runtime's state with the model's at every step; each record grows by about the size of the
