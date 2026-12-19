@@ -36,7 +36,8 @@ document is reviewed (the design's "How 0.2 is built"), and a proof that does no
   mechanically (G3) is the one 0.4's new forms need (section 12).
 - **Open items** (section 16): the reply's take with `loss` or `dup` on the port (OI-2, with a proof sketch), time
   on a broker port (OI-3), symmetry on every keyed port (OI-4), `Publish` (OI-5), and a question on F9 itself: a real
-  broker redelivers a message whose `Ack` was lost, where the reference offers a reopening of the key instead (OI-1).
+  broker redelivers a message whose `Ack` was lost, where the reference offers a reopening of the key instead (OI-1,
+  decided by Q8 (b): F9' in 0.2, before M2).
 
 ## 1. What 0.1 does: the reference broker `R`
 
@@ -434,7 +435,7 @@ The native broker exists only inside `viz check`. Every other part of 0.2 runs o
   builds them (in review), count no `dup` for a broker's redelivery, which is `R`'s `redeliver` and not a network
   copy; EA6 (the runtime is the only source of copies on a port whose `dup` budget its copies spend) concerns the
   component's outputs and is untouched. The durable profile puts `dup` on every port, so a durable service's broker
-  port gets layers A and B, not C (OI-2 would add C).
+  port gets layers A and B, not C (OI-2, milestone M3b, would add C).
 - **Fault injection (PO3)** produces `R`'s fault schedules. Where layer C applies, the port has no network fault
   budget (c2),
   so the schedules on it are the same; layers A and B do not change which faults exist.
@@ -450,8 +451,9 @@ The native broker exists only inside `viz check`. Every other part of 0.2 runs o
 - **The contract 0.4's queue must refine.** The machine of section 3.3 is what the reference assumes of a broker on a
   port under NC. N5 (every trace the native service produces on a port is one the user's component was checked
   against) can be proved against that machine instead of the general peer, which is smaller to state and to check.
-  Where the machine and a real queue differ (OI-1), 0.4's M2 decides, and item 3's theorems hold for both choices
-  (OI-1's note).
+  Where the machine and a real queue differ (OI-1), F9' (Q8 (b)) changes `R` in 0.2, before M2, with its own proof
+  note, which restates this machine and Lemma C0 under F9' and shows that item 3's theorems hold for it (OI-1's
+  note).
 - **The library model and the native service.** 0.4 asks, for each new form, "a library model with a bisimulation
   to the native service, and a differential test". Item 3 is the first instance of that pattern: a reference (`R`), a
   native search, a bisimulation (B) or a reduction (C), and the gates of section 14, G3 among them, which checks a
@@ -472,7 +474,7 @@ The rows item 3 adds to the design's ledger, and how they change existing ones:
 | the native search gives `R`'s verdict | proven | PO5: Theorems A, B and C (sections 5 to 8), under NB and NC, which the checker tests per port before the search; a port that fails them is searched by `R` |
 | the code of the native search follows sections 3 and 9 | proven for the design; the code checked by G1 to G5 | as for every change under PO18: the theorem is about the algorithm, the gates tie the code to it (section 14) |
 | a real broker behaves like its row of the spec | assumed, named | unchanged from 0.1 (F9); 0.4's N5 makes it a theorem for VIZ's own queue |
-| a real broker's redelivery after a lost `Ack` | assumed, named, part of the row above | open item OI-1 |
+| a real broker's redelivery after a lost `Ack` | in the model once F9' lands (Q8 (b)); until then an open item (OI-1) | F9': `rd` lives until the broker takes the `Ack`, so the redelivery is a run of `R` |
 | the broker's take of a reply is observed by no property | proven | Lemma C1 (iii): `env_receive` has no event |
 
 Every verdict in native mode carries these rows; the reference mode carries only the third and the fourth, as 0.1.
@@ -529,8 +531,9 @@ Every verdict in native mode carries these rows; the reference mode carries only
 |---|---|---|
 | M0 | this document | owner review; the decisions of section 17 |
 | M1 | the mode flag (`--brokers native`, `reference`), the conditions NB and NC with their reasons in the JSON, the measuring explorer of section 1.3 as a test tool, G3's graph comparison, the whole corpus measured; layer A only if Q7 says so | G0; G3 run on `R` against itself; G6's first numbers |
-| M2 | layer B: `ρ` with the signature sort, the counterexample's rebuild, the cache key; the regression update of the native counts, reviewed (O5) | G1 to G5 for B; mutations 1, 2, 7, 10, 13 |
+| M2 | after F9' has landed (Q8 (b), its own proof note and regression update); layer B: `ρ` with the signature sort, the counterexample's rebuild, the cache key; the regression update of the native counts, reviewed (O5) | G1 to G5 for B; mutations 1, 2, 7, 10, 13 |
 | M3 | layer C: the closure, the takes in the counterexample | G1 to G5 for C; mutations 3 to 6, 8, 9 |
+| M3b | layer C with `loss` and `dup` on the port (OI-2, Q10), only once its proof closes: Lemma C0 restated with copies of replies in `co`, the closure deciding each reply's fate (the take, a loss, a copy then the take) | G1 to G5 for C on the durable profile and the rows with `loss`; mutations 3 and 4 restated (the take fused without the loss or the copy alternative) |
 | M4 | docs/spec.md "What the checker explores with brokers", the ledger rows, the JSON fields, the design's text (Q1, Q3), the benchmarks | G6 reported; the regression gate at 0 differences in both modes against their baselines |
 
 ## 16. Open items
@@ -545,8 +548,12 @@ Every verdict in native mode carries these rows; the reference mode carries only
   (PO5 relates the native search to `R` as it is). Proposed solutions: (a) F9': `rd` lives until the broker takes
   the `Ack`, so a lost `Ack` leaves the redelivery enabled; a semantics change with a regression update, and Theorem C
   still holds, since under (c2) no `Ack` is lost and a take that clears `rd` disables nothing that was enabled while
-  the `Ack` was pending; (b) decide it with N5 in 0.4's M2, where the real queue is proved against the machine of 3.3.
-- **OI-2, layer C with `loss` or `dup` on the port.** Proposed: the closure decides each reply's fate at once, among
+  the `Ack` was pending; (b) decide it with N5 in 0.4's M2, where the real queue is proved against the machine of 3.3. **Decided (Q8 (b)):**
+  solution (a), F9', as a separate change with its own proof note (this machine and Lemma C0 restated under F9') and a
+  regression update reviewed by a human (O5), in 0.2 and before M2 (so the native mode is built and measured on
+  F9'); the open item in docs/spec.md's broker section until it lands.
+- **OI-2, layer C with `loss` or `dup` on the port.** Decided (Q10 (a)): in 0.2, as milestone M3b, built only once
+  its proof closes. Proposed: the closure decides each reply's fate at once, among
   the take, a loss (if the budget allows) and a copy followed by the take (the copy left in `co`, taken later by an
   ordinary step). A proof sketch: a loss or a copy of a reply reads only `co` and the shared budget; moving it to
   right after the reply's send keeps every run, since a later loss or copy elsewhere that the run made first had at
@@ -561,12 +568,13 @@ Every verdict in native mode carries these rows; the reference mode carries only
 - **OI-5, `Publish`.** The producer's side has no F9 freedom; its broker answers `Accepted` or `Rejected`. B applies
   under OI-4; a take of `Put` is a candidate for C with its own Lemma C0. Proposed: with OI-4.
 - **OI-6, the reported violation.** With several violations at the first level, each mode reports the one its order
-  meets first (PO5 item 2). Proposed: Q5's option (b), if the owner wants the property named to be the same in both
-  modes.
+  meets first (PO5 item 2). Decided by Q5 (a): each mode its own first violation, each replayed through `R` by
+  `viz run`, so nothing reported is unproved; Q5's option (b) stays available if the owner later wants the property
+  named to be the same in both modes.
 
 ## 17. Decisions for the owner
 
-**Decided by the owner (2026-12-19):** Q1 (c), all three layers (A, then B, then C), with the design's PO5 row and gate restated; Q2 yes, native by default once M3's gates pass, keeping `--brokers reference`, with one reviewed regression update (O5). The other questions stay open for the owner's review.
+**Decided by the owner (2026-12-19):** Q1 (c), all three layers (A, then B, then C), with the design's PO5 row and gate restated; Q2 yes, native by default once M3's gates pass, keeping `--brokers reference`, with one reviewed regression update (O5). **The other questions, decided by the owner (2026-12-19) under the condition that each obeys the principles of the design:** Q3 (a), Q4 (a), with (c) as OI-4 after M3, Q5 (a), Q6 (a), with (c) only if a program of the corpus needs it, Q7 (a), Q8 (b, changed under the owner's condition: principles 4 and 5 of the design, proven and the closed loop: under (a) every 0.2 verdict on a broker port rests on a row assumption that an at-least-once broker is known not to keep after a lost `Ack`, a behavior outside the model that nothing proves or reports until 0.4; with (b) F9' puts that redelivery in `R`, with its own proof note and a reviewed regression update (O5), in 0.2 and before M2, not deferred to 0.4), Q9 (a), Q10 (a), as milestone M3b, built only once its proof closes.
 
 - **Q1. What PO5 promises.**
   - (a) An isomorphism only (layer A): counts, order and counterexamples identical; the gain is memory and time per
