@@ -262,19 +262,31 @@ rule S's (`http-close-leaves-tries`, `http-answer-after-close`, `http-no-peer-af
 - *A unit refused whole* (3.7: a member does not take its message). Nothing of the unit is committed, its monitors'
   ledgers included (keeping them would commit part of what the unit did, which the unit receipt forbids), but an
   occurrence its steps found is committed with the ledgers before the unit (an observation commit), and the
-  sender's retry starts from those ledgers and observes the same occurrence again. Solution (i): such an occurrence
-  is identified by its identity in the monitor's ledger, as section 3 does for 0.1 (A1: the deadline's arming; A2:
-  the timeline, the readings it moved between, and the observation that found the move; A3: the observation that
-  began the episode; A4, whose identity is its attempt, is always new), given by the 0.1 runtime before `onBreach`
-  (`onOccurrences`; one that throws neither skips the report nor replaces the step's error, and with an `onBreach`
-  that throws too, both are made and the first error is the one thrown, rule H). Each monitor
-  of the instance numbers its own observations: A3 those of the clock against the ranges of the date clocks
-  (`epoch`), A2 those of the timelines' counters (`lineEpoch`; an instance written before numbered both in `epoch`,
-  and its timelines go on from there). A retry starts from the same committed instance and numbers its observations
-  as the first attempt did, while an observation of the same monitor committed between two attempts (a step inside
-  the ranges, a timeline reading) numbers the next ones apart, so two moves between the same readings, or two
-  episodes outside the ranges, each observed only by a refused unit, are two occurrences; an observation of the other
-  monitor (a tick, which reads the dates and no timeline) numbers none apart. The
+  sender's retry starts from those ledgers and observes the same occurrence again. Solution (i), one rule of
+  occurrence identity and absorption:
+  - *Identity.* Each monitor that numbers its observations (A1 the lags, A2 the timelines' counters, A3 the clock
+    against the ranges of the date clocks) has its own count in the instance (`Instance.obs`), which moves only when
+    that monitor observes: `observeLag` at every observation of the lags (a step's, a timer's or a tick's, inside
+    the date ranges), `observeLines` at every reading of the counters, `observeRange` at every check of the clock
+    against the ranges. An occurrence is identified by its monitor, what it found (A1: the deadline's arming; A2: the
+    timeline and the readings it moved between; A3: nothing more) and the number of the observation that found it;
+    A4, whose identity is its attempt, is always new. The 0.1 runtime gives the identities before `onBreach`
+    (`onOccurrences`; one that throws neither skips the report nor replaces the step's error, and with an `onBreach`
+    that throws too, both are made and the first error is the one thrown, rule H).
+  - *Counts committed.* A count is kept only when the instance is committed: by a step, a refused single step (its
+    observation commit carries its attempt's instance), a timeline-window rejection, a keyed deferral, a tick that
+    commits; never by a unit refused whole, which keeps the instance before it. So a retry starts from the same
+    committed instance and numbers its observations as the first attempt did; an observation of the same monitor
+    committed between two attempts numbers the next ones apart (two moves between the same readings, or two episodes
+    outside the ranges, each observed only by a refused unit, are two occurrences); and an observation of another
+    monitor numbers none apart (a tick reads the dates and the lags and no timeline; a timeline-window rejection and
+    a keyed deferral read the timelines and the dates and run no lag monitor).
+  - *Absorption.* An occurrence recorded is kept in the payload (`known`: each identity with its id) while the
+    committed count of its monitor has not passed its number, and dropped by the first commit whose instance's count
+    has (`unabsorbed`, at every commit): no later attempt can number that observation again. A payload written before
+    the counts has none, and its instance counts from 0.
+
+  The
   observation commit records the occurrences with their identities (`occ`) and the id derived from them (`o-…`, from
   the instance and the sorted identities); a retry records and reports only the occurrences not already recorded
   (pending in the payload, or reported by this run), so each is reported once within a run, and at least once across
@@ -283,14 +295,11 @@ rule S's (`http-close-leaves-tries`, `http-answer-after-close`, `http-no-peer-af
   holds on every path that records or reports occurrences, not only a retry of the unit: a tick, or a refused or
   taken step, at the same clock after the refused unit starts from the same ledgers and observes the same
   occurrence again, and records and reports it no more (a refused step's `StepError` carrying the id it was
-  recorded under). The occurrences recorded are kept in the payload (`known`: each identity with its id) until a
-  committed observation absorbs them: a commit of an attempt that observes (a step's, a refused single step's, or a
-  tick's) drops an A2 or A3 identity its monitor's count (`lineEpoch`, `epoch`) has passed, and an A1 identity its lag ledger holds or its
-  observation of the lags (inside the date ranges) no longer finds, and keeps the others (a tick reads no timeline, so
-  a move back stays known past it). So they are known after their report has left the pending breaches, also to a
-  later run; and a tick commits when it absorbs one, so that an observation inside the ranges that ends an episode
-  only refused units observed numbers the next one apart, even on an instance not yet stored. What `known` holds is
-  bounded by what was observed and no committed observation has absorbed.
+  recorded under). By the absorption rule, the occurrences recorded are known after their report has left the pending
+  breaches, also to a later run; and a tick commits when it would drop one, so that an observation inside the ranges
+  that ends an episode only refused units observed numbers the next one apart, even on an instance not yet stored.
+  What `known` holds is bounded by the observations of refused units no committed observation of the same monitor has
+  passed.
 - *What the runtime itself finds about a request, before any step*: a retry whose commit left the response horizon
   (Q10), a unit some of whose messages were taken before, or a copy whose `dedup` record left the retention while its
   id is kept (Q10). These are not occurrences of a step's monitors, and the request is not run. Solution (ii): the
@@ -305,10 +314,17 @@ by a tick, a refused step and a taken step at the same clock; its report gone fr
 an episode on a new instance ended by a tick, then another; a timeline's move back a refused unit recorded, a tick,
 a restart, a step that observes it; with date clocks and a timeline, the same with a tick inside the ranges) and
 `copies`
-(a finding, retried within a run, in a later run, and after a crash before its report), on both stores, and `unit`;
-their mutations (`occurrence-id-by-commit`, `occurrence-recorded-again`, `occurrence-identity-unstable`,
+(a finding, retried within a run, in a later run, and after a crash before its report), on both stores, `unit`, and
+`identity` (on the reference store), which explores the rule: seeded random sequences (1,500 in `npm test`, 5,000 in a full run) of entries on
+one service with date clocks, a timeline and a lag (units refused whole and their retries, refused and taken steps,
+ticks inside and outside the ranges, restarts with fresh memory, timeline-window rejections, keyed deferrals, a
+timer's firings), checked against an oracle that numbers each monitor's observations itself, from the calls of the
+monitors and whether the entry's instance was committed: after every entry, every occurrence found has been reported
+(none suppressed), each under one id across every report and every retry's `StepError`, and `known` holds no
+occurrence the committed counts have passed. Their mutations (`occurrence-id-by-commit`, `occurrence-recorded-again`, `occurrence-identity-unstable`,
 `a3-episode-by-outside-only`, `a2-identity-by-readings`, `known-unit-error-no-id`, `tick-occurrences-unsifted`,
 `known-not-kept`, `known-never-dropped`, `known-all-dropped`, `tick-ends-no-episode`, `a2-shared-counter`,
+`a1-shared-counter`, `a2-count-fallback`, `a1-unnumbered`, `a1-absorbed-unobserved`,
 `step-occurrences-unsifted`, `occurrences-skip-report`, `occurrences-second-error-wins`,
 `occurrences-replace-steperror`, `finding-id-per-run`, `finding-uncommitted`, `finding-reported-twice`) each fail
 one.

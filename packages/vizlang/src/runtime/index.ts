@@ -480,15 +480,20 @@ interface Instance {
   /** Q10 (with `retention` only): the identities (`ddKey`) of the `dedup` records dropped beyond the retention, while
    *  their id is still seen */
   dropped?: Set<string>;
-  /** PO11, A2 and A3: each monitor numbers its own observations of the instance: A3 those of the clock against the
-   *  ranges of the date clocks (`epoch`), A2 those of the timelines' counters (`lineEpoch`; an instance written before
-   *  has it only in `epoch`, which then numbered both, and goes on from there). An occurrence is identified by the
-   *  number of the observation of its monitor that found it: two of the committed history never share one, an
-   *  observation of the other monitor numbers none apart, and the retry of a refused unit, which starts from the same
-   *  committed instance, numbers its observations as the first attempt did */
-  epoch?: number;
-  lineEpoch?: number;
+  /** PO11, the one rule of occurrence identity (po11-proof.md, section 9): each monitor counts its own observations of
+   *  the instance (A1 of the lags, A2 of the timelines' counters, A3 of the clock against the ranges of the date
+   *  clocks; `observation`), and an occurrence is identified by its monitor, what it found, and the number of the
+   *  observation that found it. A count moves only when its monitor observes, and is kept only when the instance is
+   *  committed: two observations of the committed history never share a number, an observation of another monitor
+   *  numbers none apart, and the retry of a refused unit, which starts from the same committed instance, numbers its
+   *  observations as the first attempt did. (None: no observation yet, each count 0.) */
+  obs?: Counts;
 }
+
+/** PO11: the monitors that number their observations (A4's occurrences are identified by their attempt) */
+export type Monitor = "A1" | "A2" | "A3";
+/** PO11: the count of each monitor's observations of an instance (`Instance.obs`) */
+export type Counts = Partial<Record<Monitor, number>>;
 
 /** An instance as the durable runtime persists it (docs/design/durable-proof.md 3.2): every field of `Instance` that a
  *  later step reads, as JSON; a map is the list of its entries, in its order. */
@@ -507,9 +512,8 @@ export interface InstanceData {
   replies: [string, string[]][];
   /** Q10: the `dedup` records dropped beyond the retention (an instance written before has none) */
   dropped?: string[];
-  /** PO11, A3 and A2: the observations of each monitor numbered so far (`Instance.epoch`, `Instance.lineEpoch`) */
-  epoch?: number;
-  lineEpoch?: number;
+  /** PO11: the count of each monitor's observations (`Instance.obs`; an instance written before has none) */
+  obs?: Counts;
 }
 
 /** Q10 (durable-proof.md 3.7): whether the `dedup` record of the message `id` on port `i`, in the conversation of key
@@ -833,38 +837,35 @@ export class Runtime {
 
   /** PO11, A3: an observation of the clock against the ranges of the date clocks; the first one outside starts an
    *  episode, which is reported once, and one inside ends it. The episode is identified by the number of the
-   *  observation that started it (`epoch`): an observation inside, committed, numbers the next episode apart, even
-   *  when the episode before it was observed only by a refused unit, which commits nothing. */
+   *  observation that started it: an observation inside, committed, numbers the next episode apart, even when the
+   *  episode before it was observed only by a refused unit, which commits nothing. */
   private observeRange(inst: Instance, out: Violation | null, fresh: string[]) {
     if (!this.sem.clocks) return;
-    const n = this.observation(inst);
+    const n = this.observation(inst, "A3");
     if (!out) { delete inst.outside; return; }
     if (inst.outside) return;
     inst.outside = true;
     this.found(fresh, `outside_date_range: ${out.message}`, `A3|${n}`);
   }
-  /** PO11: numbers an observation of the instance by the date clocks (A3, `epoch`) */
-  private observation(inst: Instance): number {
-    const n = (inst.epoch ?? 0) + 1;
-    inst.epoch = n;
-    return n;
-  }
-  /** PO11: numbers an observation of the instance's timelines (A2, `lineEpoch`) */
-  private lineObservation(inst: Instance): number {
-    const n = (inst.lineEpoch ?? inst.epoch ?? 0) + 1;
-    inst.lineEpoch = n;
+  /** PO11: numbers an observation of the instance by monitor `a`, on its own count (`Instance.obs`, the one rule) */
+  private observation(inst: Instance, a: Monitor): number {
+    const obs = (inst.obs ??= {});
+    const n = (obs[a] ?? 0) + 1;
+    obs[a] = n;
     return n;
   }
 
   /** PO11, A1: the deadlines past their lag at `now`, each reported once per arming ("deadline@handle"; a keyed
-   *  timeout names its conversation, since two conversations can share the text and the handle). */
+   *  timeout names its conversation, since two conversations can share the text and the handle), identified with the
+   *  number of the observation that found it */
   private observeLag(inst: Instance, s: State, now: number, fresh: string[]) {
+    const n = this.observation(inst, "A1");
     for (const x of this.sem.invariants(s)) {
       if (now - x.h <= x.b) continue;
       const id = `${x.id ?? x.what}@${x.h}`;
       if (inst.lagged.has(id)) continue;
       inst.lagged.add(id);
-      this.found(fresh, `${x.what} is ${now - x.h - (x.b - this.sem.lag)} ms past its deadline, beyond the lag of ${this.sem.lag} ms`, `A1|${id}`);
+      this.found(fresh, `${x.what} is ${now - x.h - (x.b - this.sem.lag)} ms past its deadline, beyond the lag of ${this.sem.lag} ms`, `A1|${id}|${n}`);
     }
   }
   /** PO11, A1: after a commit, the ledger keeps only the armings still armed; a timer the step fired is forgotten
@@ -900,7 +901,7 @@ export class Runtime {
     if (!reading || !s.tl) return;
     // the observation's number identifies a move back it finds (A2): the same readings in another observation are
     // another move
-    const n = this.lineObservation(inst);
+    const n = this.observation(inst, "A2");
     // the first step of an instance starts at the reading: no move (tick and snapshot do not read the counters)
     if (!inst.origin) { inst.origin = [...reading]; s.tl.h = reading.map(() => 0); return; }
     const o = inst.origin;
@@ -1617,7 +1618,7 @@ export class Runtime {
     return JSON.parse(JSON.stringify({
       state: i.state, inflight: [...i.inflight], seen: i.seen.map((m) => [...m]), exch: i.exch, gen: [...i.gen], due: [...i.due],
       late: [...i.late], origin: i.origin ?? null, lagged: [...i.lagged], outside: !!i.outside, peer: [...i.peer], replies: [...i.replies],
-      ...(i.dropped?.size ? { dropped: [...i.dropped] } : {}), ...(i.epoch ? { epoch: i.epoch } : {}), ...(i.lineEpoch ? { lineEpoch: i.lineEpoch } : {}),
+      ...(i.dropped?.size ? { dropped: [...i.dropped] } : {}), ...(i.obs ? { obs: i.obs } : {}),
     }));
   }
   /** The durable runtime: replaces the instance of `entity` with `d` (none: forgets it, and the next entry starts
@@ -1630,7 +1631,7 @@ export class Runtime {
       state: x.state, inflight: new Map(x.inflight), seen: x.seen.map((e) => new Map(e)), exch: x.exch, gen: new Map(x.gen), due: new Map(x.due),
       late: new Set(x.late), lagged: new Set(x.lagged), peer: new Map(x.peer),
       ...(x.origin ? { origin: x.origin } : {}), ...(x.outside ? { outside: true as const } : {}), replies: new Map(x.replies),
-      ...(x.dropped?.length ? { dropped: new Set(x.dropped) } : {}), ...(x.epoch ? { epoch: x.epoch } : {}), ...(x.lineEpoch ? { lineEpoch: x.lineEpoch } : {}),
+      ...(x.dropped?.length ? { dropped: new Set(x.dropped) } : {}), ...(x.obs ? { obs: x.obs } : {}),
     };
     this.instances.set(entity, inst);
   }

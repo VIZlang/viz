@@ -1292,7 +1292,7 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   `dedup`, the runtime keeps the ids taken and each queue's last id: a message whose id was taken before runs its
   handler as a copy, and is a breach when its id is not the last of its queue (a copy out of place) or when no
   `dup` budget of its port is left (each copy spends one; so does a copy the runtime answers from a `dedup` record
-  or discards on a requires port, but not a broker's redelivery on a port whose broker redelivers, nor a copy whose delivery changes
+  or discards on a requires port, its id taken before or earlier in the same unit, but not a broker's redelivery on a port whose broker redelivers, nor a copy whose delivery changes
   nothing: rejected, or refused for a violation). Such a breach is in the copy's delivery (`breach`), as any other of
   its step; a message the protocol rejected was not taken, so it is no copy when it comes again. A unit handed again (after a restart, or after an
   attempt whose outcome is not known) to a receiver that may act on copies is counted, one `dup` of its port per

@@ -64,15 +64,18 @@ breaking changes.
     delivered where the trace without it is a run of the model, a run outside EA6 excused, no other);
     `extendedRun`, `withoutUnseen` and the per-step hook `Transport.step` in test/conformance/harness.ts), and
     `g1x`, G1''s own checks on crafted runs; `f3`, `unit`, `ol` and `http` extended; `g1-engine` gains order-lease, a
-    pair with a `dup` budget (six pairs; quick: charge-timeout and order-lease); 53 more mutations of G6, each
+    pair with a `dup` budget (six pairs; quick: charge-timeout and order-lease); `identity`, new: the rule of
+    occurrence identity explored on seeded random sequences against an oracle of it; 58 more mutations of G6, each
     failing a gate, and one of the store's (`o2b-read-hold`). A copy the runtime answers from a `dedup` record or
     discards on a requires port spends a `dup` too (a broker's redelivery none, on any port whose broker redelivers;
     a copy whose delivery changes nothing, rejected or refused for a violation, none: Lemma N of durable-proof.md
     4.7, the owner's decision, and G1' replays the run without it and the `dup` or `resend` that made it), and the
-    count commit's record names the copies it counted. The occurrences recorded are kept in the payload (`known`)
-    until a committed observation absorbs them (a tick, which reads no timeline, keeps a move back), and a tick
-    commits when it absorbs one (PO11 (i)). Each monitor numbers its own observations (A3 the date clocks', A2 the
-    timelines'), so a tick inside the date ranges numbers no move back apart.
+    count commit's record names the copies it counted, and an id repeated within one unit is a copy as well. PO11 (i)
+    has one rule of occurrence identity: each monitor (A1 the lags, A2 the timelines, A3 the date clocks) counts its
+    own observations in the instance (`InstanceData.obs`), the count kept only when the instance is committed; an
+    occurrence is identified by the number of the observation that found it, and kept in the payload (`known`) until
+    the committed count of its monitor has passed it, a tick committing when it would drop one. So a tick, a
+    timeline-window rejection or a keyed deferral numbers apart no occurrence of a monitor it did not run.
   - *Changed, with their upgrade impact*: a host of `serveDurable` without `onBreach` now finds the breaches on
     standard error, with their ids, and no longer in `onError` (one report per breach); a host that has `onBreach`
     sees no change. A unit whose try had no answer is handed again by the publisher after `retryDelay`, not by the
