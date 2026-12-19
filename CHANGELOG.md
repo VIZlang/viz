@@ -10,6 +10,34 @@ breaking changes.
 
 ### Added
 
+- **The proof document for named zones with daylight saving (item 4 of 0.2: D16, PO6; for review).**
+  docs/design/item4-proof.md defines a date type with an IANA zone (`zone Europe/Paris`, the release pinned by the
+  program), its units as labels of the wall clock with a monotone semantics for gaps and overlaps (a unit begins the
+  first time the wall clock reaches its label; labels in a gap are empty; repeated wall times stay in the current
+  unit), and proves that units are intervals partitioning the span, that `now(D)` never goes back, that the
+  transitions in a span are finite and the calendar functions total, that the zone search of 0.1 stays exact with
+  unit lengths in place of G (and is unchanged byte for byte for fixed offsets), and that the runtime computes the
+  same clock from the same table (shared code, the zone's table hash in the module, the runtime refusing another
+  release). It states the tz data's provenance as named assumptions, the gates and mutations, the milestones, open
+  items, and eight decisions for the owner. No code and no verdict changes.
+- **The proof document for engine E4 with opaque values and dates (item 5 of 0.2: PO7, PO8; for review).**
+  docs/design/item5-proof.md keeps opaque values in E4's skeleton in canonical form and dates as integer places with
+  `none` in the skeleton, encodes the calendar functions as piecewise-affine tables checked exhaustively against
+  `lang/dates.ts`, and the clock of dates of a program without `time` as a segment index. It proves E4's verdicts equal
+  the default search's by the quotient of the concrete system by the permutations of the opaque domain (equivariance,
+  a level-preserving quotient, the data-independence bound of names), and the date encodings exact. It states the
+  effect on counts (E4's skeletons at most E2's states on proved programs, programs E4 accepted before unchanged byte
+  for byte), the gates and mutations, the milestones, open items, and five decisions for the owner. No code and no
+  verdict changes.
+- **The proof document for the acceleration of periodic timers (item 7 of 0.2: PO10; for review).**
+  docs/design/item7-proof.md defines a periodic cycle (a timer that fires, re-arms itself for P and changes nothing
+  else), proves the iterates in closed form, that the union of the iterates from ⌈P / L⌉ on is one zone (with an
+  example of why the earlier gaps must be kept), that the periods in which nothing else can happen can be skipped in
+  one step (for every lag, 0 included), and that the accelerated search reaches exactly the discrete states of 0.1's
+  and gives the same results. It lists exactly what changes with acceleration on (counts, which violation is reported
+  and its trace; nothing with it off, the recommended default), how counterexamples are expanded period by period for
+  `viz run`, the gates and mutations, the milestones, open items, and five decisions for the owner. No code and no
+  verdict changes.
 - **The HTTP adapter's durable mode, the receivers' rule R3, the operator's stop record and PO11 restated (item 1
   of 0.2, milestone M4b-1), with the durable runtime gated on the storage engine too.** M4b is split: M4b-1 is this
   entry; M4b-2 (the monitors of durable-proof.md 4.7 and Q10, G1's runs for Theorem 1', and O2 (b)'s lift of holds
