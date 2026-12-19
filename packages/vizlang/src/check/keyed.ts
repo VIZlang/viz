@@ -107,10 +107,57 @@ export function canonical(s: State, colls: ReadonlySet<string> = new Set(), ow =
   return { key: JSON.stringify(out), values: [...vmap.keys()] };
 }
 
+/** The canonical name of the `k`-th opaque value, `#k` (k ≥ 1): the same text as the template. The names up to
+ *  `OPAQUE_CACHED` come from a table of those made so far, so that the search does not build the text again (item
+ *  11); a larger one, which a host's component can put in a state (any `#` and digits is an opaque value), is
+ *  written each time, so the table never grows past that bound. */
+const OPAQUE_CACHED = 4096;
+const opaqueNames: string[] = [];
+export function opaqueName(k: number): string {
+  if (k >= OPAQUE_CACHED) return `#${k}`;
+  let y = opaqueNames[k];
+  if (y === undefined) { for (let j = opaqueNames.length; j <= k; j++) opaqueNames[j] = `#${j}`; y = opaqueNames[k]; }
+  return y;
+}
+/** How many names the table of `opaqueName` holds (for its test). */
+export const opaqueNamesCached = (): number => opaqueNames.length;
+
+/** A renaming by first occurrence, emptied at the start of each encoding without being made again (item 11,
+ *  docs/design/item11-target.md, 2.3): an entry is stamped with the encoding that numbered it, and an entry of an
+ *  earlier encoding is no entry. Within one encoding, `name(x)` gives the number given to `x` before, or else the
+ *  next number, `size + 1`; `get(x)` gives the number given to `x`, or 0. That is a `Map` made empty at the
+ *  start, with `size + 1` as the next name, as `canonical` has it. */
+class Renaming<K> {
+  private readonly m = new Map<K, { g: number; y: number }>();
+  private g = 0;
+  /** the numbers given in this encoding */
+  size = 0;
+  reset(): void {
+    this.g++;
+    this.size = 0;
+    // entries are kept from one encoding to the next for their values only: bounded
+    if (this.m.size > 4096) this.m.clear();
+  }
+  name(x: K): number {
+    let e = this.m.get(x);
+    if (e === undefined) { e = { g: -1, y: 0 }; this.m.set(x, e); }
+    if (e.g !== this.g) { e.g = this.g; e.y = ++this.size; }
+    return e.y;
+  }
+  get(x: K): number { const e = this.m.get(x); return e !== undefined && e.g === this.g ? e.y : 0; }
+}
+
+/** `#1` … `#n`, in a new array. */
+function opaqueNames1(n: number): string[] {
+  const a: string[] = new Array(n);
+  for (let i = 0; i < n; i++) a[i] = opaqueName(i + 1);
+  return a;
+}
+
 /** The entries of a map or a set in the order of the canonical form: by their text with each opaque value replaced by
  *  its name so far (`vmap`), or "#?" when it has none yet, and each ordered value by its rank (`ord`); ties keep their
  *  place. Shared by `canonical` and `stateEncoder`. */
-function sortEntries(xs: unknown[], vmap: ReadonlyMap<string, string>, ord: (y: string) => string | undefined): unknown[] {
+function sortEntries(xs: unknown[], vmap: { get(x: string): string | undefined }, ord: (y: string) => string | undefined): unknown[] {
   const sortKey = (e: unknown) => JSON.stringify(e, (_k, y) => (typeof y === "string" && y.startsWith("#") ? vmap.get(y) ?? "#?" : typeof y === "string" && y.startsWith("~") ? ord(y) : y));
   const items = xs.map((e, i) => ({ e, i, key: sortKey(e) }));
   items.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.i - b.i));
@@ -150,38 +197,43 @@ export function stateEncoder(w: StateStore, colls: ReadonlySet<string>, ow: numb
   // `cv` holds a reference to it. Where to share was chosen by measurement (the note, section 2).
   w.fields(TOP);
   const T_CONV = TOP.length;
+  // The state of one call, made once and reset at the start of each call (item 11, docs/design/item11-target.md, 2.3):
+  // the renamings of the opaque values (`vn`) and of the message ids (`idn`), emptied, and the ranks `omap`, made
+  // again when first needed for the state `cur`. A call runs to its end before the next one starts (nothing it calls
+  // encodes a state), so each call sees what a call that made its own maps would see.
+  const vn = new Renaming<string>();
+  const idn = new Renaming<number>();
+  // canonical's `vmap` as `sortEntries` reads it: the name of a value named so far, or undefined
+  const vmap = { get: (x: string): string | undefined => { const k = vn.get(x); return k ? opaqueName(k) : undefined; } };
+  let cur: State | null = null;
+  // the ranks of the ordered values, as canonical's `omap`: made when first needed (orderedIn walks the state)
+  let omap: Map<string, string> | null = null;
+  const ord = (y: string) => (omap ??= new Map(orderedIn(cur).map((v, r) => [v, `~${r * (ow + 1)}`]))).get(y);
+  const rv = (x: unknown): unknown => {
+    if (typeof x === "string" && x.startsWith("~")) return ord(x) ?? x;
+    if (typeof x !== "string" || !x.startsWith("#")) return x;
+    return opaqueName(vn.name(x));
+  };
+  const rid = (id: number) => idn.name(id);
+  // rm: { m, a: renamed, d: 1 when m.d, id: renamed when m.id is defined }, or null
+  const rm = (m: Msg | null): void => {
+    if (!m) { w.nul(); return; }
+    const hasId = m.id !== undefined;
+    w.obj(msg((omitted(m.m) ? 0 : 1) | 2 | (m.d ? 4 : 0) | (hasId ? 8 : 0)));
+    if (!omitted(m.m)) w.json(m.m);
+    const a = m.a;
+    w.arr(a.length);
+    for (let i = 0; i < a.length; i++) w.json(rv(a[i]));
+    if (m.d) w.num(1);
+    if (hasId) w.num(rid(m.id!));
+  };
+  const list = (ms: (Msg | null)[]) => { w.arr(ms.length); for (const m of ms) rm(m); };
+  const queues = (qs: Msg[][]) => { w.arr(qs.length); for (const q of qs) list(q); };
   return (s: State): number => {
-    const vmap = new Map<string, string>();
-    const imap = new Map<number, number>();
-    // the ranks of the ordered values, as canonical's `omap`: made when first needed (orderedIn walks the state)
-    let omap: Map<string, string> | null = null;
-    const ord = (y: string) => (omap ??= new Map(orderedIn(s).map((v, r) => [v, `~${r * (ow + 1)}`]))).get(y);
-    const rv = (x: unknown): unknown => {
-      if (typeof x === "string" && x.startsWith("~")) return ord(x) ?? x;
-      if (typeof x !== "string" || !x.startsWith("#")) return x;
-      let y = vmap.get(x);
-      if (!y) { y = `#${vmap.size + 1}`; vmap.set(x, y); }
-      return y;
-    };
-    const rid = (id: number) => {
-      let y = imap.get(id);
-      if (y === undefined) { y = imap.size + 1; imap.set(id, y); }
-      return y;
-    };
-    // rm: { m, a: renamed, d: 1 when m.d, id: renamed when m.id is defined }, or null
-    const rm = (m: Msg | null): void => {
-      if (!m) { w.nul(); return; }
-      const hasId = m.id !== undefined;
-      w.obj(msg((omitted(m.m) ? 0 : 1) | 2 | (m.d ? 4 : 0) | (hasId ? 8 : 0)));
-      if (!omitted(m.m)) w.json(m.m);
-      const a = m.a;
-      w.arr(a.length);
-      for (let i = 0; i < a.length; i++) w.json(rv(a[i]));
-      if (m.d) w.num(1);
-      if (hasId) w.num(rid(m.id!));
-    };
-    const list = (ms: (Msg | null)[]) => { w.arr(ms.length); for (const m of ms) rm(m); };
-    const queues = (qs: Msg[][]) => { w.arr(qs.length); for (const q of qs) list(q); };
+    vn.reset();
+    idn.reset();
+    cur = s;
+    omap = null;
     let a = 0;
 
     const timedNow = s.now !== undefined;
@@ -277,24 +329,27 @@ export function stateEncoder(w: StateStore, colls: ReadonlySet<string>, ow: numb
       for (const x of xs) w.json(x);
       w.field(17, a);
     }
-    return vmap.size;
+    return vn.size;
   };
 }
 
 /** The values the environment may choose for a field of each type: every value of a bool, an enum or an int range;
  *  for an opaque type, the values present in the state (in canonical order) and `fresh`, the values absent from it:
  *  as many as one action can bring in, so that a message may carry two new values at once. */
-function choices(present: string[], fresh: string[], ordered: string[] = [], ow = 0): (t: RType) => Value[] {
+function choices(present: string[], fresh: string[], ordered: () => string[] = () => [], ow = 0): (t: RType) => Value[] {
   const opaque = [...present, ...fresh];
-  // F6: a value equal to a present one, or `ow` values in each gap between them
-  const ord = [...ordered, ...gaps(ordered, ow).flat()];
+  // F6: a value equal to a present one, or `ow` values in each gap between them. Made at the first field of an
+  // ordered type (item 11): `ordered` reads the state expanded, which no step writes into, so it gives what it gave
+  // before the expansion, and a program without ordered fields never walks the state for them
+  let ordv: string[] | null = null;
+  const ord = (): string[] => { if (!ordv) { const o = ordered(); ordv = [...o, ...gaps(o, ow).flat()]; } return ordv; };
   return (t) => {
     switch (t.k) {
       case "bool": return [false, true];
       case "enum": return t.values;
       case "int": return Array.from({ length: t.hi - t.lo + 1 }, (_, i) => t.lo + i);
       case "opaque": return opaque;
-      case "ordered": return ord;
+      case "ordered": return ord();
       case "duration": return t.values;
       // a date (F5b): every unit of the range
       case "date": return Array.from({ length: t.n }, (_, i) => i);
@@ -462,9 +517,9 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     .map((m): [string, string, number] => [p.name, m.name, m.fields.filter((f) => f.type.k === "ordered").length])
     .filter((x) => x[2] > 0));
   /** the values the environment may choose in `s` (`fr`: the fresh opaque ones) */
-  const valuesOf = (s: State, fr: string[], present: string[] = canonical(s, colls, owidth).values) => choices(present, fr, orderedIn(s), owidth);
+  const valuesOf = (s: State, fr: string[], present: string[] = canonical(s, colls, owidth).values) => choices(present, fr, () => orderedIn(s), owidth);
   /** `width` values absent from a state whose values are #1 … #top */
-  const fresh = (top: number) => Array.from({ length: width }, (_x, k) => `#${top + 1 + k}`);
+  const fresh = (top: number) => { const a: string[] = new Array(width); for (let k = 0; k < width; k++) a[k] = opaqueName(top + 1 + k); return a; };
 
   /** The successors of `s` (with zone `z`, with time) in a fixed order, through `sink`; or the first violation. Every
    *  combination of external results, of `for each` choices and of the sides of a guard on time is a separate
@@ -497,7 +552,8 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         while (w > 0 && !watch[w - 1]) w--;
         let o = order.length;
         while (o > 0 && order[o - 1] === 0) o--;
-        const act: Action = { ...a, ...(w ? { watch: watch.slice(0, w) } : {}), ...(o ? { order: order.slice(0, o) } : {}) };
+        // (with no choice listed, a plain copy: spreading an empty object adds nothing; item 11)
+        const act: Action = w || o ? { ...a, ...(w ? { watch: watch.slice(0, w) } : {}), ...(o ? { order: order.slice(0, o) } : {}) } : { ...a };
         let clk: ZoneClock | null = null;
         const clock = timed ? (_n: State) => (clk = new ZoneClock(ze!.copy(), tests, ids ?? (() => clk!.zone.freshId()))) : undefined;
         // F6b: the symbolic counter of each timeline, on the zones of the state
@@ -949,7 +1005,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         service.goals.forEach((g, i) => { if (s.goal[i] >= g.seq.length) goals.push(i); });
         const lim = orderedLimit(s);
         if (lim) return { goals, limit: lim, failure: null, cut: null, redo: false };
-        const present = Array.from({ length: nv }, (_x, i) => `#${i + 1}`);
+        const present = opaqueNames1(nv);
         const inl = store.inlined;
         const f = expand(s, null, valuesOf(s, fresh(nv), present), (x) => { store.begin(); emit(enc(x.n)); });
         return {
@@ -971,7 +1027,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     service.goals.forEach((g, i) => { if (s.goal[i] >= g.seq.length) goalReached[i] = true; });
     const before = count();
     // #1 … #n: the state is in canonical form; without time, n is the count stored with it (4.5)
-    const present = store && !host ? Array.from({ length: store.count(id) }, (_x, i) => `#${i + 1}`) : canonical(s, colls, owidth).values;
+    const present = store && !host ? opaqueNames1(store.count(id)) : canonical(s, colls, owidth).values;
     if (selfCheck && JSON.stringify(canonical(s, colls, owidth).values) !== JSON.stringify(present)) selfFail("values present", id);
     // the state expanded is the state stored, read again now (not only when it was added)
     if (selfCheck && (host ? store.decode(id) !== selfKeys[id] : !sameJson(s, JSON.parse(selfKeys[id])))) selfFail("decoded text at expansion", id);

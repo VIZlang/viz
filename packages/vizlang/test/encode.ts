@@ -20,7 +20,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { ExactTable, StateStore, encodingHooks } from "../src/check/encode.js";
-import { canonical, exploreKeyed, stateEncoder } from "../src/check/keyed.js";
+import { canonical, exploreKeyed, opaqueName, opaqueNamesCached, stateEncoder } from "../src/check/keyed.js";
 import { copyJson, State } from "../src/run/step.js";
 import { parse } from "../src/lang/parser.js";
 import { buildModel, newForms } from "../src/lang/typecheck.js";
@@ -273,6 +273,29 @@ service X { provides p: C }`;
     } catch (e) { line(false, `host component, ${what}: ${(e as Error).message}`); }
   }
   if (before === undefined) delete process.env.VIZ_SELFCHECK_ENCODING; else process.env.VIZ_SELFCHECK_ENCODING = before;
+}
+
+// ---- a large opaque name in a host's state (PR 81 review): the replay of a counterexample takes its fresh values
+// after the largest name present, #1000000001 here; the names past the bound of the table of `opaqueName` are
+// written each time, so the table stays bounded and the counterexample comes back
+{
+  const svc = `type Id = opaque
+contract C { message A(i: Id)  message B  protocol { initial S  S ? A -> T  T ! B -> S } }
+service X { provides p: C }`;
+  const comp = `component W for X { var seen: set Id max 1  on p?A(i) { add i to seen  send p!B } }`;
+  const model = buildModel(parse(svc, "service"), parse(comp, "component"));
+  const dsl = new DslComponent(model.component!, model.service);
+  const host: ComponentImpl = {
+    variables: () => dsl.variables(), declaration: () => dsl.declaration(), init: () => ({ ...dsl.init(), seen: ["#1000000000"] }),
+    hasHandler: (p, m) => dsl.hasHandler(p, m), run: (v, p, m, a, c, ctx) => dsl.run(v, p, m, a, c, ctx),
+  };
+  line(opaqueName(1_000_000_001) === "#1000000001" && opaqueName(7) === "#7" && opaqueName(4095) === "#4095" && opaqueName(4096) === "#4096", "opaqueName writes #k on both sides of its table's bound");
+  try {
+    const r = exploreKeyed(model.service, host, {});
+    const text = JSON.stringify(r);
+    line(r.result === "violation" && text.includes("#1000000000") && opaqueNamesCached() <= 4096,
+      `a host's state with the name #1000000000: ${r.result}, the counterexample replayed, the table of names holds ${opaqueNamesCached()}`);
+  } catch (e) { line(false, `a host's state with the name #1000000000: ${(e as Error).message}`); }
 }
 
 // ---- with time, nothing of the component is inspected: a Proxy adapter that refuses every reflection still gets a
