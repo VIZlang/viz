@@ -1235,8 +1235,8 @@ The HTTP adapter (`vizlang/runtime/http`, `serveHttp`) carries every message, in
   "receipt"`, a message that waits for the settlement of messages in flight; not taken, retry it), 500
   (`violation`: the step was refused; the sender gets the violation's `kind`, `property` and `code`, and its
   message and values, which can come from the component's state, go to `onViolation` only), 400 (a message the port does not have, a missing or extra field, a
-  value outside its type, a keyed port without `Conversation-Key`), 413 (a body over the option `maxBody`, 1 MiB
-  by default, `MAX_BODY`; in either mode: not buffered past the cap, the rest of it read and dropped, and the connection closed after the answer), 404 and 405. A request the runtime refuses
+  value outside its type, a keyed port without `Conversation-Key`), 413 (a body over the option `maxBody`, any safe
+  integer of at least 1 byte, by default 1 MiB, `MAX_BODY`, another value refused when the adapter starts; in either mode: not buffered past the cap, the rest of it read and dropped, and the connection closed after the answer), 404 and 405. A request the runtime refuses
   because a step of its entity is going on (`runtime.reentrant_delivery`) gets the 500 of a step that threw
   (`"outcome": "error"`): nothing changed and its `Message-Id` and `Idempotency-Key` are not recorded, so the
   sender's retry is delivered. (Requests never nest: a step runs synchronously, and the server takes the next
@@ -1306,8 +1306,10 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   the only source of their copies (EA6, the owner's decision): the HTTP adapter
   meets it by construction (each try is one request on one connection, and nothing below the runtime sends a request
   again), a proxy that replays requests breaks it, and with any other transport the host is responsible for it. Q10's bounds: per
-  port, the ids kept (`idHorizon`, a whole number of at least 1, default 4,096, the oldest dropped first) and the
-  `dedup` records kept beyond the model's (`recordHorizon`, a whole number, default 64; another value is refused); a copy whose record was dropped while its id is kept is a breach, and is
+  port, the ids kept (`idHorizon`: any safe integer of at least 1, by default 4,096; the oldest dropped first) and
+  the `dedup` records kept beyond the model's (`recordHorizon`: any safe integer of at least 0, by default 64); a
+  value of either outside its range (a fraction, a negative number, one beyond 2^53 - 1) is refused when the runtime
+  is made; a copy whose record was dropped while its id is kept is a breach, and is
   not run; beyond the ids kept, a copy cannot be told.
 
 The conformance suite (`npm run test:conformance`) checks the generated code in the runtime against

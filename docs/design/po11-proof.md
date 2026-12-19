@@ -267,11 +267,14 @@ rule S's (`http-close-leaves-tries`, `http-answer-after-close`, `http-no-peer-af
   the timeline, the readings it moved between, and the observation that found the move; A3: the observation that
   began the episode; A4, whose identity is its attempt, is always new), given by the 0.1 runtime before `onBreach`
   (`onOccurrences`; one that throws neither skips the report nor replaces the step's error, and with an `onBreach`
-  that throws too, both are made and the first error is the one thrown, rule H). The instance
-  numbers its observations of the clock and of the timelines (`epoch`): a retry starts from the same committed
-  instance and numbers its observations as the first attempt did, while any observation committed between two
-  attempts (a step inside the ranges, a timeline reading) numbers the next ones apart, so two moves between the same
-  readings, or two episodes outside the ranges, each observed only by a refused unit, are two occurrences. The
+  that throws too, both are made and the first error is the one thrown, rule H). Each monitor
+  of the instance numbers its own observations: A3 those of the clock against the ranges of the date clocks
+  (`epoch`), A2 those of the timelines' counters (`lineEpoch`; an instance written before numbered both in `epoch`,
+  and its timelines go on from there). A retry starts from the same committed instance and numbers its observations
+  as the first attempt did, while an observation of the same monitor committed between two attempts (a step inside
+  the ranges, a timeline reading) numbers the next ones apart, so two moves between the same readings, or two
+  episodes outside the ranges, each observed only by a refused unit, are two occurrences; an observation of the other
+  monitor (a tick, which reads the dates and no timeline) numbers none apart. The
   observation commit records the occurrences with their identities (`occ`) and the id derived from them (`o-…`, from
   the instance and the sorted identities); a retry records and reports only the occurrences not already recorded
   (pending in the payload, or reported by this run), so each is reported once within a run, and at least once across
@@ -280,12 +283,14 @@ rule S's (`http-close-leaves-tries`, `http-answer-after-close`, `http-no-peer-af
   holds on every path that records or reports occurrences, not only a retry of the unit: a tick, or a refused or
   taken step, at the same clock after the refused unit starts from the same ledgers and observes the same
   occurrence again, and records and reports it no more (a refused step's `StepError` carrying the id it was
-  recorded under). The occurrences recorded are kept in the payload (`known`: each identity with its id) until the
-  instance's next observing commit (a step's, a refused single step's, or a tick's), which carries them into its
-  ledgers or past them (its `epoch`) and drops them all: so they are known after their report has left the pending
-  breaches, also to a later run, and a tick commits while the payload holds any, so that an observation inside the
-  ranges that ends an episode only refused units observed numbers the next one apart, even on an instance not yet
-  stored. What `known` holds is bounded by what was observed since the last observing commit.
+  recorded under). The occurrences recorded are kept in the payload (`known`: each identity with its id) until a
+  committed observation absorbs them: a commit of an attempt that observes (a step's, a refused single step's, or a
+  tick's) drops an A2 or A3 identity its monitor's count (`lineEpoch`, `epoch`) has passed, and an A1 identity its lag ledger holds or its
+  observation of the lags (inside the date ranges) no longer finds, and keeps the others (a tick reads no timeline, so
+  a move back stays known past it). So they are known after their report has left the pending breaches, also to a
+  later run; and a tick commits when it absorbs one, so that an observation inside the ranges that ends an episode
+  only refused units observed numbers the next one apart, even on an instance not yet stored. What `known` holds is
+  bounded by what was observed and no committed observation has absorbed.
 - *What the runtime itself finds about a request, before any step*: a retry whose commit left the response horizon
   (Q10), a unit some of whose messages were taken before, or a copy whose `dedup` record left the retention while its
   id is kept (Q10). These are not occurrences of a step's monitors, and the request is not run. Solution (ii): the
@@ -297,11 +302,13 @@ rule S's (`http-close-leaves-tries`, `http-answer-after-close`, `http-no-peer-af
 
 Their gates are `f3` (a unit refused whole, retried within a run and after a crash before its report, and followed
 by a tick, a refused step and a taken step at the same clock; its report gone from the payload, a later run's tick;
-an episode on a new instance ended by a tick, then another) and `copies`
+an episode on a new instance ended by a tick, then another; a timeline's move back a refused unit recorded, a tick,
+a restart, a step that observes it; with date clocks and a timeline, the same with a tick inside the ranges) and
+`copies`
 (a finding, retried within a run, in a later run, and after a crash before its report), on both stores, and `unit`;
 their mutations (`occurrence-id-by-commit`, `occurrence-recorded-again`, `occurrence-identity-unstable`,
 `a3-episode-by-outside-only`, `a2-identity-by-readings`, `known-unit-error-no-id`, `tick-occurrences-unsifted`,
-`known-not-kept`, `known-never-dropped`, `tick-ends-no-episode`,
+`known-not-kept`, `known-never-dropped`, `known-all-dropped`, `tick-ends-no-episode`, `a2-shared-counter`,
 `step-occurrences-unsifted`, `occurrences-skip-report`, `occurrences-second-error-wins`,
 `occurrences-replace-steperror`, `finding-id-per-run`, `finding-uncommitted`, `finding-reported-twice`) each fail
 one.

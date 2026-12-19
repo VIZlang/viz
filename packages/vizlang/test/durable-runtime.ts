@@ -428,9 +428,14 @@ const MUTATIONS: Mutation[] = [
   { name: "known-not-kept", what: "PO11 (i): the occurrences recorded not kept past their report (a later run's tick reports one again)", file: DUR,
     edits: [["[...Object.entries(P.known), ...P.breaches","[...P.breaches"]] },
   { name: "known-never-dropped", what: "PO11 (i): the occurrences recorded kept past an observing commit (unbounded, and an identity that comes again taken for one recorded)", file: DUR,
-    edits: [["const known: Record<string, string> = o.observed ? {} : json(P.known);","const known: Record<string, string> = json(P.known);"]] },
+    edits: [["const known: Record<string, string> = o.observed ? this.unabsorbed(P.known, inst) : json(P.known);","const known: Record<string, string> = json(P.known);"]] },
+  { name: "known-all-dropped", what: "PO11 (i): an observing commit drops every occurrence known, also one it did not observe (a tick drops a timeline's move back, reported again later under a new id)", file: DUR,
+    edits: [["const known: Record<string, string> = o.observed ? this.unabsorbed(P.known, inst) : json(P.known);","const known: Record<string, string> = o.observed ? {} : json(P.known);"],
+      ["|| (inst && Object.keys(this.unabsorbed(P.known, inst)).length < Object.keys(P.known).length))","|| (inst && Object.keys(P.known).length))"]] },
   { name: "tick-ends-no-episode", what: "PO11 (i), A3: a tick that ends an episode a refused unit observed commits nothing (the next episode taken for it)", file: DUR,
-    edits: [[" || (inst && Object.keys(P.known).length))\n"," )\n"]] },
+    edits: [[" || (inst && Object.keys(this.unabsorbed(P.known, inst)).length < Object.keys(P.known).length))\n"," )\n"]] },
+  { name: "a2-shared-counter", what: "PO11 (i), A2: a move back numbered by the observations of every monitor (a tick inside the date ranges numbers it apart)", file: "runtime/index.ts",
+    edits: [["    const n = this.lineObservation(inst);","    const n = this.observation(inst);"]] },
   { name: "known-unit-error-no-id", what: "PO11 (i): the StepError of a refused unit's retry, its occurrences recorded before, without their id", file: DUR,
     edits: [["      else if (thrown instanceof StepError && known && knownId !== undefined && thrown.breach.length) thrown.id ??= knownId;\n",""]] },
   { name: "copy-breach-not-answered", what: "Theorem 1': a copy's breach left out of its delivery's answer (and of the response recorded)", file: DUR,
@@ -2322,6 +2327,54 @@ async function gateF3(mod: Mod, f: Fails, b: Backend): Promise<void> {
       const backs = tCalls.filter((c) => c.breach.some((t) => /moved back by 5, from 20 to 15/.test(t)));
       f.ok(backs.length === 2 && backs[0].id !== backs[1].id, `[${b}] two moves back between the same readings, refused units both: each reported once, under its own id (${JSON.stringify(tCalls)})`);
     }
+  }
+  // a tick reads no timeline: a move back a refused unit recorded is not absorbed by it, and stays known; after a
+  // restart, a step that observes the same move reports it under no new id
+  {
+    const tlGen = await generatedFor(mod, load(TL_SVC, TL_COMP), "timeline-nope");
+    let hv = 20;
+    const aCalls: { breach: string[]; id?: string }[] = [];
+    const beA = backendOf(mod, b);
+    const runA = (g: number) => {
+      const da = new mod.D.DurableRuntime(tlGen, { store: beA.forRun(), generation: g, clock: () => 1000, counters: { H: () => hv }, transport: () => {},
+        onBreach: (_x, br, _d, id) => { aCalls.push({ breach: [...br], ...(id !== undefined ? { id } : {}) }); } });
+      da.start();
+      return da;
+    };
+    const a1 = runA(1);
+    a1.receive("a", "cli", "Ping", [], { id: "h20", ack: () => {} });
+    hv = 15;
+    tryIt(() => a1.receiveUnit("a", "cli", [{ msg: "Ping", values: [], id: "p1" }, { msg: "Nope", values: [], id: "q1" }], { ack: () => {} }));
+    tryIt(() => a1.tick("a"));
+    const kept = Object.keys(a1.payload("a")?.known ?? {}).some((o) => o.startsWith("A2|"));
+    const a2 = runA(2);
+    tryIt(() => a2.receive("a", "cli", "Ping", [], { id: "h15", ack: () => {} }));
+    const backs = aCalls.filter((c) => c.breach.some((t) => /moved back by 5, from 20 to 15/.test(t)));
+    f.ok(kept && backs.length >= 1 && new Set(backs.map((c) => c.id)).size === 1,
+      `[${b}] a move back a refused unit recorded, a tick, a restart, a step that observes it: one id (${kept}; ${JSON.stringify(aCalls)})`);
+  }
+  // each monitor numbers its own observations: with date clocks and a timeline, a tick inside the ranges observes the
+  // dates only, and numbers no move back apart; a step that observes the move back a refused unit recorded reports it
+  // under no new id
+  {
+    const dtGen = await generatedFor(mod, load(
+      DATED_SVC.replace("contract Front {", "type H = timeline\ncontract Front {").replace("message Ping", "message Ping\n  message Go\n  message Nope")
+        .replace("I ? Ping -> I", "I ? Ping -> I  I ? Go -> K  K ? Nope -> I"),
+      DATED_COMP.replace("var d: Day", "var d: Day\n  var h: H").replace("on cli?Ping { d = now(Day) }", "on cli?Ping { d = now(Day)  h = now(H) }  on cli?Go { }  on cli?Nope { }")), "dated-timeline");
+    let hv = 20;
+    const now = Date.parse("2027-01-02T00:00:00.000Z");
+    const mCalls: { breach: string[]; id?: string }[] = [];
+    const dm = new mod.D.DurableRuntime(dtGen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => now, counters: { H: () => hv }, transport: () => {},
+      onBreach: (_x, br, _d, id) => { mCalls.push({ breach: [...br], ...(id !== undefined ? { id } : {}) }); } });
+    dm.start();
+    dm.receive("m", "cli", "Ping", [], { id: "h20", ack: () => {} });
+    hv = 15;
+    tryIt(() => dm.receiveUnit("m", "cli", [{ msg: "Ping", values: [], id: "p1" }, { msg: "Nope", values: [], id: "q1" }], { ack: () => {} }));
+    tryIt(() => dm.tick("m"));
+    tryIt(() => dm.receive("m", "cli", "Ping", [], { id: "h15", ack: () => {} }));
+    const backs = mCalls.filter((c) => c.breach.some((t) => /moved back by 5, from 20 to 15/.test(t)));
+    f.ok(backs.length >= 1 && new Set(backs.map((c) => c.id)).size === 1,
+      `[${b}] dates and a timeline: a move back a refused unit recorded, a tick inside the ranges, a step that observes it: one id (${JSON.stringify(mCalls)})`);
   }
   // without onBreach, a host error that escapes a step in place of its answer carries the step's breach (a StepError)
   let tq = 1000, qdown = false;

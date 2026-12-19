@@ -104,11 +104,13 @@ export interface Payload {
   peers: Record<string, string>;
   /** the monitors of Theorem 1' (4.7) */
   mon: Monitors;
-  /** PO11 (i): each occurrence recorded (its identity, the id it was recorded under) since the instance's last
-   *  observing commit. An attempt from the instance committed (a unit refused whole and retried, a tick, a step)
-   *  observes it again with the same identity, also once its report has left `breaches`; the next commit of an
-   *  attempt that observes (a step, a tick) carries it into the instance's ledgers, or past it (its epoch), and drops
-   *  them all. So it holds only what was observed since, and a tick commits while it holds any (`tickSteps`) */
+  /** PO11 (i): each occurrence recorded (its identity, the id it was recorded under) that the committed instance has
+   *  not absorbed. An attempt from the instance committed (a unit refused whole and retried, a tick, a step) observes
+   *  it again with the same identity, also once its report has left `breaches`. A commit of an attempt that observes
+   *  drops those its instance absorbed (`unabsorbed`): an A2 or A3 identity its monitor's count has passed, an A1 one
+   *  its lag ledger holds or its observation of the lags no longer finds; the others are kept (a tick reads no
+   *  timeline). So it holds only what no committed observation has absorbed, and a tick commits when it would drop
+   *  one (`tickSteps`) */
   known: Record<string, string>;
 }
 
@@ -205,8 +207,9 @@ export interface DurableOptions extends Omit<RuntimeOptions, "output" | "onBreac
   generation: number;
   /** the response horizon `R` (3.2, Q10): per port, the last commits that took inputs whose responses are kept */
   horizon?: number;
-  /** Q10: per port, the ids seen that are kept (default 4,096), and the `dedup` records kept beyond those the model
-   *  keeps (default 64). A copy whose record was dropped is reported, not run; beyond the ids kept, a copy cannot be
+  /** Q10: per port, the ids seen that are kept (a safe integer of at least 1, by default 4,096), and the `dedup`
+   *  records kept beyond those the model keeps (a safe integer of at least 0, by default 64); another value is refused
+   *  when the runtime is made. A copy whose record was dropped is reported, not run; beyond the ids kept, a copy cannot be
    *  told (named, OP-4) */
   idHorizon?: number;
   recordHorizon?: number;
@@ -622,6 +625,26 @@ export class DurableRuntime {
   /** PO11, F3: the report of breaches a commit recorded. Only a report through onBreach marks them reported: without
    *  the hook they stay pending in the payload (a returned delivery may never reach the host: a schedule or an
    *  acknowledgement that throws), for a run that has it */
+  /**
+   * PO11 (i): the occurrences of `known` that the instance `inst`, committed by an attempt that observed, has not
+   * absorbed: an A2 or A3 identity (numbered by the observation of its monitor that found it) beyond that monitor's
+   * count (`lineEpoch`, `epoch`), which a later attempt from it can number again; an A1 identity (an arming past its
+   * lag) neither in its lag ledger nor past an observation of the lags (one inside the date ranges, `!outside`, which
+   * would have put a lag still armed there)
+   */
+  private unabsorbed(known: Record<string, string>, inst: InstanceData | null): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const [o, id] of Object.entries(known)) {
+      const kind = o.slice(0, 3);
+      const nth = Number(o.slice(o.lastIndexOf("|") + 1));
+      const keep = kind === "A1|" ? !(inst?.lagged ?? []).includes(o.slice(3)) && !!inst?.outside
+        : kind === "A2|" ? nth > (inst?.lineEpoch ?? inst?.epoch ?? 0)
+        : kind === "A3|" ? nth > (inst?.epoch ?? 0)
+        : false;
+      if (keep) setEntries(out, o, id);
+    }
+    return out;
+  }
   /**
    * PO11 (i): the occurrences an attempt on `x` found (`breach`, with their identities `ids`; null: one identified by
    * its attempt, A4, always new), less those already recorded (pending in the payload `P`, or reported by this run):
@@ -1196,7 +1219,7 @@ export class DurableRuntime {
     else if (o.answeredOn && Object.hasOwn(peers, o.answeredOn.port)) delete peers[o.answeredOn.port];
     // PO11 (i): the occurrences recorded since the last observing commit (`Payload.known`); this commit's are added
     // (not one identified by its attempt, A4, which never comes again)
-    const known: Record<string, string> = o.observed ? {} : json(P.known);
+    const known: Record<string, string> = o.observed ? this.unabsorbed(P.known, inst) : json(P.known);
     for (const occ of o.occ ?? []) if (!occ.startsWith("A4|")) setEntries(known, occ, o.id ?? c);
     const payload: StoredPayload = { inst: inst === null ? null : JSON.stringify(inst), index, breaches, evicted, fence, peers, mon: o.mon ?? P.mon, ...(Object.keys(known).length ? { known } : {}) };
     // the outbox entries the step found taken (its lazy receipts), or a timeout dropped: settled in this commit. A held
@@ -1321,10 +1344,10 @@ export class DurableRuntime {
       const ledgers = (i: InstanceData | null) => canonical({ lagged: i?.lagged ?? [], outside: i?.outside ?? false, late: i?.late ?? [], origin: i?.origin ?? null, tl: (i?.state.tl ?? null) as unknown as Json });
       // an entity with no stored instance commits one when its tick found a breach (its first tick outside the date
       // ranges, say): otherwise the next tick starts from no instance again, and reports the same episode again
-      // and one commits while the payload holds occurrences observed since the last observing commit (`known`): the
-      // tick observed them again, or ended their episode, and its commit carries that into the instance's ledgers and
-      // its epoch (else a later attempt from the instance before would take a new episode for one of them)
-      if ((P.inst && (ledgers(inst) !== ledgers(P.inst) || sifted.breach.length)) || (!P.inst && inst && cap.breach.length) || (inst && Object.keys(P.known).length))
+      // and one commits when it absorbed an occurrence the payload knows (`known`, `unabsorbed`): the tick observed it
+      // again, or ended its episode, and its commit carries that into the instance's ledgers and its epoch (else a
+      // later attempt from the instance before would take a new episode for it)
+      if ((P.inst && (ledgers(inst) !== ledgers(P.inst) || sifted.breach.length)) || (!P.inst && inst && cap.breach.length) || (inst && Object.keys(this.unabsorbed(P.known, inst)).length < Object.keys(P.known).length))
         c = yield* this.commitSteps(x, D, r6, P, inst, { step: "observation", breach: sifted.breach, observed: true, ...(occ.length ? { occ } : {}) });
     } finally {
       this.cap.delete(x);
