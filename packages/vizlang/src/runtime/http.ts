@@ -40,8 +40,13 @@
 // conversation on a keyed or key exchange port) are POSTed one at a time, in the order the component sent them:
 // the next one starts once the previous one settled (taken, refused, or given up), so retries never reorder a queue
 // (L0-F2).
+//
+// The durable mode (`serveDurable`, below) serves the same wire with the durable runtime; its differences are listed
+// where it is defined.
 import http from "node:http";
+import https from "node:https";
 import { Value } from "../lang/typecheck.js";
+import { DurableRuntime, RunStopped, StaleGeneration, StoreBreach, type DurableOptions, type Answer, type HandOff, type Peer, type UnitAnswer } from "./durable/index.js";
 import { BadMessage, Delivery, Generated, Outbound, Runtime, RuntimeOptions, Scheduled, StepError, Violation, describeThrown } from "./index.js";
 
 export interface HttpOptions {
@@ -81,6 +86,27 @@ export interface HttpRuntime {
 
 const PATH = /^\/v0\/([^/]+)\/([^/]+)\/([^/]+)$/;
 
+/** the largest request body either adapter takes, in bytes (1 MiB): a larger one is answered 413 and not buffered */
+export const MAX_BODY = 1 << 20;
+
+/**
+ * The body of a request, read for both adapters: `body` with its bytes once it has ended, or `tooLarge` as soon as
+ * the bytes received pass `MAX_BODY`. Past the cap nothing more is kept: the rest of the body
+ * is drained (read and dropped), so that the answer reaches the sender, and `body` is never called.
+ */
+function readBody(req: http.IncomingMessage, tooLarge: () => void, body: (raw: Buffer) => void): void {
+  const chunks: Buffer[] = [];
+  let size = 0, over = false;
+  const refuse = () => { over = true; chunks.length = 0; tooLarge(); };
+  req.on("data", (c: Buffer) => {
+    if (over) return;
+    size += c.length;
+    if (size > MAX_BODY) { refuse(); return; }
+    chunks.push(c);
+  });
+  req.on("end", () => { if (!over) body(Buffer.concat(chunks)); });
+}
+
 export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "output">, opts: HttpOptions): Promise<HttpRuntime> {
   const attempts = opts.attempts ?? 3, retryDelay = opts.retryDelay ?? 200, timeout = opts.timeout ?? 10_000;
   /** the sends not yet settled, by message id: several when a `dedup` replay sent copies with the id (F1) */
@@ -99,7 +125,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
   /** sends `o`, settles it, and calls `done` right after (so that, with no peer URL, the next message of its queue
    *  starts inside the same call) */
   const send = async (o: Outbound, done: () => void) => {
-    const base = opts.peers[o.port];
+    const base = peerUrl(opts.peers, o.port);
     const fields = runtime.service.portByName.get(o.port)!.contract.messages.get(o.msg)!.fields;
     const body = JSON.stringify(Object.fromEntries(fields.map((f, k) => [f.name, o.values[k]])));
     let why = base ? "" : `no peer URL for port '${o.port}'`;
@@ -255,9 +281,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     const m = PATH.exec((req.url ?? "").split("?")[0]);
     if (!m) { reply(404, { error: "not found: POST /v0/{entity}/{port}/{message}" }); return; }
     if (req.method !== "POST") { reply(405, { error: "only POST" }, { allow: "POST" }); return; }
-    const chunks: Buffer[] = [];
-    req.on("data", (c: Buffer) => chunks.push(c));
-    req.on("end", () => {
+    readBody(req, () => { reply(413, { error: `the body is larger than ${MAX_BODY} bytes` }, { connection: "close" }); }, (raw) => {
       let entity: string, port: string, msg: string;
       try { [entity, port, msg] = [m[1], m[2], m[3]].map(decodeURIComponent); } catch { reply(400, { error: "bad path" }); return; }
       const p = runtime.service.portByName.get(port);
@@ -272,17 +296,8 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       }
       let values: Value[];
       try {
-        const text = Buffer.concat(chunks).toString("utf8");
-        const body = (text.trim() ? JSON.parse(text) : {}) as unknown;
-        if (!body || typeof body !== "object" || Array.isArray(body)) throw new BadMessage("the body must be a JSON object, one key per field");
-        const def = p.contract.messages.get(msg);
-        if (!def) throw new BadMessage(`port '${port}' has no message '${msg}'`);
-        const o = body as Record<string, unknown>;
-        for (const k of Object.keys(o)) if (!def.fields.some((f) => f.name === k)) throw new BadMessage(`${msg} has no field '${k}'`);
-        values = def.fields.map((f) => {
-          if (!(f.name in o)) throw new BadMessage(`${msg} needs the field '${f.name}'`);
-          return o[f.name] as Value;
-        });
+        const text = raw.toString("utf8");
+        values = fieldsOf(p, port, msg, (text.trim() ? JSON.parse(text) : {}) as unknown);
       } catch (e) {
         reply(400, { error: e instanceof SyntaxError ? `the body is not JSON: ${e.message}` : (e as Error).message });
         return;
@@ -300,26 +315,8 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         reply(500, { outcome: "error", error: cause instanceof Error ? cause.message : `the step threw ${describeThrown(cause)}`, ...breach });
         return;
       }
-      const status = d.outcome === "rejected" ? 409 : d.outcome === "refused" ? 429 : d.outcome === "violation" ? 500 : d.outcome === "deferred" ? 503 : 200;
-      const body = {
-        outcome: d.outcome,
-        events: d.events,
-        sent: d.sent.map((o) => o.id),
-        ...(d.state !== undefined ? { state: d.state, error: `${port}?${msg} is outside the protocol in state '${d.state}'` } : {}),
-        ...(d.reason === "late" ? { error: `${port}?${msg}: an instant of the message is outside its window after arrival` } : {}),
-        ...(d.outcome === "deferred" && d.reason === "receipt" ? {
-          reason: "receipt",
-          error: `${port}?${msg}: the message may follow a receipt of a message still in flight whose settlement `
-            + "has not arrived; retry later",
-        } : {}),
-        ...(d.outcome === "deferred" && d.reason !== "receipt" ? {
-          error: `${port}?${msg}: '${port}' has as many conversations as it can hold, closed ones whose replies are `
-            + "still in flight included; retry later",
-        } : {}),
-        // what the sender learns of a refused step: its kind, property and code (see the header)
-        ...(d.violation ? { violation: peerViolation(d.violation) } : {}),
-        ...(d.breach ? { breach: d.breach } : {}),
-      };
+      const status = statusOf(d);
+      const body = deliveryBody(d, port, msg);
       const text = reply(status, body, d.outcome === "deferred" ? { "retry-after": "1" } : {});
       // only a step the runtime took is kept for the key. A refused step (a violation, runtime.reentrant_delivery
       // included) and a deferred opening changed nothing and recorded nothing, not even the message's id: like a
@@ -337,6 +334,53 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     async idle() { while (pending.size) await Promise.allSettled([...pending.values()].flat()); },
     async settled(id) { await Promise.all(pending.get(id) ?? []); },
     close: () => new Promise((resolve) => { closed = true; for (const h of timers.values()) clearTimeout(h); timers.clear(); server.closeAllConnections(); server.close(() => resolve()); }),
+  };
+}
+
+/** The peer URL of a port: an own entry of the host's map that is a string (a port may be named `constructor`). */
+function peerUrl(peers: Record<string, string>, port: string): string | undefined {
+  const u = Object.prototype.hasOwnProperty.call(peers, port) ? (peers as Record<string, unknown>)[port] : undefined;
+  return typeof u === "string" && u ? u : undefined;
+}
+
+/** The values of a message from its JSON body: one key per field, every field present, no other key. */
+function fieldsOf(p: { contract: { messages: Map<string, { fields: { name: string }[] }> } }, port: string, msg: string, body: unknown): Value[] {
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw new BadMessage("the body must be a JSON object, one key per field");
+  const def = p.contract.messages.get(msg);
+  if (!def) throw new BadMessage(`port '${port}' has no message '${msg}'`);
+  const o = body as Record<string, unknown>;
+  for (const k of Object.keys(o)) if (!def.fields.some((f) => f.name === k)) throw new BadMessage(`${msg} has no field '${k}'`);
+  return def.fields.map((f) => {
+    if (!Object.prototype.hasOwnProperty.call(o, f.name)) throw new BadMessage(`${msg} needs the field '${f.name}'`);
+    return o[f.name] as Value;
+  });
+}
+
+/** The HTTP status of a delivery (see the header). */
+function statusOf(d: Delivery): number {
+  return d.outcome === "rejected" ? 409 : d.outcome === "refused" ? 429 : d.outcome === "violation" ? 500 : d.outcome === "deferred" ? 503 : 200;
+}
+
+/** The body of the answer to a delivery (see the header). */
+function deliveryBody(d: Delivery, port: string, msg: string): Record<string, unknown> {
+  return {
+    outcome: d.outcome,
+    events: d.events,
+    sent: d.sent.map((o) => o.id),
+    ...(d.state !== undefined ? { state: d.state, error: `${port}?${msg} is outside the protocol in state '${d.state}'` } : {}),
+    ...(d.reason === "late" ? { error: `${port}?${msg}: an instant of the message is outside its window after arrival` } : {}),
+    ...(d.outcome === "deferred" && d.reason === "receipt" ? {
+      reason: "receipt",
+      error: `${port}?${msg}: the message may follow a receipt of a message still in flight whose settlement `
+        + "has not arrived; retry later",
+    } : {}),
+    ...(d.outcome === "deferred" && d.reason !== "receipt" ? {
+      error: `${port}?${msg}: '${port}' has as many conversations as it can hold, closed ones whose replies are `
+        + "still in flight included; retry later",
+    } : {}),
+    // what the sender learns of a refused step: its kind, property and code (see the header)
+    ...(d.violation ? { violation: peerViolation(d.violation) } : {}),
+    ...(d.breach ? { breach: d.breach } : {}),
   };
 }
 
@@ -359,4 +403,438 @@ export function peerViolation(v: Violation): Pick<Violation, "kind" | "property"
  *  entry, for the timer of a map entry, F3) or per conversation's timeout. */
 export function scheduledName(t: Scheduled): string {
   return JSON.stringify("timer" in t ? ["timer", t.entity, t.timer, t.key ?? null] : ["timeout", t.entity, t.port, t.key ?? null, t.msg]);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The durable mode (item 1 of 0.2, docs/design/durable-proof.md F4 and Q8, docs/design/durable-op6.md 2.2 to 2.4): the
+// same wire, served by the durable runtime (./durable/). What differs from the 0.1 adapter above:
+//
+//   - Acknowledgement (Q8). The response to a POST is the acknowledgement of STEP line 10: written after the step's
+//     commit and its check, inside the runtime's effect, in the same synchronous turn as its test of the run's stop
+//     flag (R6, Fact S). A run that has stopped answers nothing: the connection is closed with no response.
+//   - Idempotency-Key is the message id (Q8; F4): a request with Message-Id (or Idempotency-Key; both, only if equal)
+//     on a provides port is looked up in the response index first, and a request whose step committed, also in an
+//     earlier run of the store, is answered from its commit record with the step's response and
+//     Idempotent-Replayed: true, nothing run and nothing committed. Nothing of the adapter is kept in memory for it. A
+//     retry whose commit left the response horizon is answered 500 (Q10), not run.
+//   - Units (Q1, EA5). The publisher hands each commit's messages of a queue as one unit. A unit of one message is POSTed
+//     on the message's path (so that a peer outside VIZ takes it); a receiver in durable mode takes a request there
+//     that carries the fencing headers and an id as a unit of one, whole or not at all (a message its step does not
+//     take commits nothing, and is answered with that step's status). A unit of several is one POST to
+//     {base}/v0/{entity}/{port}, whose body is
+//       {"messages": [{"message": Msg, "id": id, "fields": {...}}, ...]}
+//     in order (each with its id), taken by the receiver in one commit, whole (200 {"outcome": "taken",
+//     "deliveries"}) or not at all ({"outcome": "refused", "deliveries"}, with the status of the first delivery that did
+//     not take its message: nothing of the unit is committed, and the sender hands it again).
+//   - Fencing headers (durable-op6.md 2.2). Every hand-off and every answer carries Viz-Store (the store's id) and
+//     Viz-Generation (the generation of the run that hands or answers, not of the run that committed); a hand-off also
+//     carries Viz-Fence, the generation of the receiving store the sending instance holds, with Viz-Fence-Store, the id
+//     of the store it is of (a choice where the design is silent: an echo is used only for the store it names, so an
+//     echo of an earlier peer of the port lifts nothing). A client outside VIZ sends none of them.
+//   - The receivers' rule (R3). A request of store S at a generation below the one the instance has taken of S is
+//     answered 412 {"outcome": "fenced"}: no step, nothing changed. A sender that gets 412 for a hand-off stops its run
+//     (it is fenced, 2.4); an answer whose Viz-Generation is below the one the instance has taken of its Viz-Store is no
+//     answer (the unit's outcome is unknown, and it is handed again).
+//   - The sender (PUBLISH line 4). Each hand-off is tried up to `attempts` times; before each try, and in the same
+//     synchronous turn as the request's bytes are handed to the socket, the run's stop flag is tested (R6); `timeout`
+//     bounds each try from its start, the connection included. A unit, of one message too, is taken on a 2xx answer
+//     only (412: fenced; any other answer, a redirect included, which is not followed, takes nothing); it is answered
+//     `lost` when every try had an answer that says it was not taken, `unknown` when a try failed with no answer (a
+//     network error, a timeout): its outcome is then not known, it stays in flight, and the adapter wakes its publisher
+//     after `retryDelay` to hand it again. A close cuts the pauses between tries short: nothing stays armed.
+//   - A timer's step has no caller: without onBreach or onViolation, its breaches and its refusal go to onError (or
+//     stderr), as in the 0.1 adapter; an onError that throws or rejects is written to stderr.
+//   - Timers are armed on the runtime's clock (Q7) and re-armed by the restart from the payload.
+
+export interface DurableHttpOptions extends Omit<DurableOptions, "transport" | "output"> {
+  port?: number;
+  host?: string;
+  /** the base URL of the peer of each port */
+  peers: Record<string, string>;
+  /** tries for each hand-off (default 3), ms between tries (default 200), ms before a try is given up (default 10,000) */
+  attempts?: number;
+  retryDelay?: number;
+  timeout?: number;
+  /** an error of a timer or timeout that the adapter fired (default: written to stderr) */
+  onError?: (e: Error, t: Scheduled) => void;
+}
+
+export interface DurableHttp {
+  runtime: DurableRuntime;
+  server: http.Server;
+  url: string;
+  /** resolves when no hand-off is being tried */
+  idle(): Promise<void>;
+  /** closes the server; with `stop` (the default) a clean stop of the run first (its stop record, R6); without it, as a
+   *  crash: nothing more is sent, and no stop record is written */
+  close(o?: { stop?: boolean }): Promise<void>;
+}
+
+const UNIT_PATH = /^\/v0\/([^/]+)\/([^/]+)$/;
+
+/** The sender's fencing headers of a request, as the runtime takes them; a string (the reason, answered 400) when they are malformed. */
+function senderHeaders(h: http.IncomingHttpHeaders): { from?: string; generation?: number; echo?: Peer } | string {
+  const one = (n: string) => { const v = h[n]; return typeof v === "string" ? v : undefined; };
+  const store = one("viz-store"), gen = one("viz-generation"), fence = one("viz-fence"), fenceStore = one("viz-fence-store");
+  const int = (s: string) => (/^[1-9][0-9]*$/.test(s) && Number.isSafeInteger(Number(s)) ? Number(s) : undefined);
+  // a VIZ sender sends both or neither (durable-op6.md 2.2); a part of them is refused rather than guessed
+  if ((store === undefined) !== (gen === undefined)) return "Viz-Store and Viz-Generation go together";
+  if ((fence === undefined) !== (fenceStore === undefined)) return "Viz-Fence and Viz-Fence-Store go together";
+  if (store === undefined) return fence === undefined ? {} : "Viz-Fence without Viz-Store";
+  if (!store) return "an empty Viz-Store";
+  const g = int(gen!);
+  if (g === undefined) return `Viz-Generation is not a positive integer: ${JSON.stringify(gen)}`;
+  if (fence === undefined) return { from: store, generation: g };
+  const e = int(fence);
+  if (e === undefined || !fenceStore) return `Viz-Fence is not a positive integer with its store: ${JSON.stringify(fence)}`;
+  return { from: store, generation: g, echo: { store: fenceStore, generation: e } };
+}
+
+/** Serves `generated` with the durable runtime over HTTP (the durable mode above). The runtime restarts (RESTART:
+ *  fence, check every instance, re-arm the timers, start the publishers) before the server accepts a request. */
+export async function serveDurable(generated: Generated, opts: DurableHttpOptions): Promise<DurableHttp> {
+  const attempts = opts.attempts ?? 3, retryDelay = opts.retryDelay ?? 200, timeout = opts.timeout ?? 10_000;
+  let closed = false;
+  /** the hand-offs being tried */
+  const sending = new Set<Promise<void>>();
+  const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  const wakes = new Set<ReturnType<typeof setTimeout>>();
+  const say = (x: unknown): string => { try { return String(describeThrown(x)); } catch { return "a value whose description throws"; } };
+
+  /** one try of a hand-off: its answer's status and its answering run, or `null` when it got no answer, "stopped"
+   *  when the run stopped (or the adapter closed) before its bytes left, or "unwritten" when its request could not be
+   *  built (a peer URL that is not a URL, or of a scheme other than http and https): nothing was sent */
+  const post = (h: HandOff, base: string): Promise<{ status: number; from?: Peer } | null | "stopped" | "unwritten"> => new Promise((resolve) => {
+    const one = h.messages.length === 1, o = h.messages[0];
+    const fieldsFor = (m: Outbound) => {
+      const fields = runtime.inner.service.portByName.get(m.port)!.contract.messages.get(m.msg)!.fields;
+      return Object.fromEntries(fields.map((f, k) => [f.name, m.values[k]]));
+    };
+    const where = `/v0/${encodeURIComponent(o.entity)}/${encodeURIComponent(o.port)}${one ? `/${encodeURIComponent(o.msg)}` : ""}`;
+    const body = JSON.stringify(one ? fieldsFor(o) : { messages: h.messages.map((m) => ({ message: m.msg, id: m.id, fields: fieldsFor(m) })) });
+    const headers: Record<string, string> = {
+      "content-type": "application/json", "content-length": String(Buffer.byteLength(body)),
+      "viz-store": h.store, "viz-generation": String(h.generation),
+      ...(h.echo ? { "viz-fence": String(h.echo.generation), "viz-fence-store": h.echo.store } : {}),
+      ...(one ? { "message-id": o.id, "idempotency-key": o.id } : {}),
+      ...(o.key !== undefined && o.key !== null ? { "conversation-key": String(o.key) } : {}),
+    };
+    let req: http.ClientRequest;
+    try {
+      const url = new URL(`${base.replace(/\/$/, "")}${where}`);
+      req = (url.protocol === "https:" ? https : http).request(url, { method: "POST", headers });
+    } catch { resolve("unwritten"); return; }
+    let done = false;
+    // `timeout` bounds the whole try, the connection included (a socket's own timeout is armed only once it connects)
+    const deadline = setTimeout(() => { req.destroy(new Error("timeout")); }, timeout);
+    const end = (r: { status: number; from?: Peer } | null | "stopped") => { if (!done) { done = true; clearTimeout(deadline); trying.delete(cancel); resolve(r); } };
+    // rule S: the shutdown cancels the try: its deadline cleared, its request destroyed, the try ended "stopped" (it
+    // settles nothing)
+    const cancel = () => { end("stopped"); req.destroy(); };
+    trying.add(cancel);
+    req.on("error", () => end(null));
+    req.on("response", (res) => {
+      // the body is drained, not kept (the answer is its status and headers); a response cut before its end is no answer
+      res.resume();
+      res.on("error", () => end(null));
+      res.on("aborted", () => end(null));
+      res.on("close", () => { if (!res.complete) end(null); });
+      res.on("end", () => {
+        const s = senderHeaders(res.headers);
+        end({ status: res.statusCode ?? 0, ...(typeof s === "object" && s.from !== undefined && s.generation !== undefined ? { from: { store: s.from, generation: s.generation } } : {}) });
+      });
+    });
+    // R6, Fact S: the stop flag is tested in the same synchronous turn as the request's bytes go to the socket (no byte
+    // is written before `end`: the headers go with the body)
+    const go = () => {
+      if (closed || !h.live()) { end("stopped"); req.destroy(); return; }
+      req.end(body);
+    };
+    req.on("socket", (sock) => { if ((sock as { connecting?: boolean }).connecting) sock.once("connect", go); else go(); });
+  });
+
+  /** the tries in flight, each by its cancellation (rule S) */
+  const trying = new Set<() => void>();
+  /** the pauses between tries: cut short (resolved at once) when the adapter closes, so that none stays armed */
+  const pauses = new Set<{ h: ReturnType<typeof setTimeout>; go: () => void }>();
+  const pause = (ms: number) => new Promise<void>((go) => {
+    if (closed) { go(); return; }
+    const p = { h: setTimeout(() => { pauses.delete(p); go(); }, ms), go };
+    pauses.add(p);
+  });
+
+  /** PUBLISH line 4 to 6: the tries of a hand-off, and the transport's answer */
+  const transport = (h: HandOff) => {
+    // rule S: after the shutdown nothing is sent or settled (a hand-off then stays in flight, as at a crash)
+    if (closed) return;
+    const base = peerUrl(opts.peers, h.queue.port);
+    // with no peer URL, the unit is never written: lost at once (D-FT-1 decides whether it may be settled so)
+    if (!base) { h.done("lost"); return; }
+    // the transport answers each hand-off once, at the end of its tries: a try without an answer leaves the outcome
+    // unknown, the answering run of every try is kept (R3 judges each), a request that cannot be built is never written
+    const done = (how: Answer, from?: Peer, seen?: Peer[]) => { h.done(how, from, seen); };
+    const run = (async () => {
+      let answered = true;
+      const seen: Peer[] = [];
+      for (let k = 0; k < attempts; k++) {
+        if (k) await pause(retryDelay);
+        if (closed) return; // the adapter closed during the pause: no answer is given (nothing settles)
+        const r = await post(h, base);
+        // the run stopped, or the adapter closed (before the bytes left, or while the answer came: a closed adapter
+        // settles nothing, as at a crash): no answer is given
+        if (r === "stopped" || closed) return;
+        if (r === "unwritten") continue; // nothing was sent: as with no peer URL, this try reached no receiver
+        if (r === null) { answered = false; continue; }
+        // a unit, of one message too, is taken whole or not at all: only a 2xx answer takes it (a refusal, a rejection,
+        // a deferral, a redirect, which is not followed, take nothing; the unit is handed again, then lost)
+        const how = r.status === 412 ? "fenced" : r.status >= 200 && r.status < 300 ? "taken" : null;
+        if (how) { done(how, r.from); return; }
+        // D-FT-1: only an answer that proves the unit not taken is a refusal: a 3xx or 4xx, or any answer of a durable
+        // receiver (its fencing headers: it never refuses past its take point, it closes the connection instead); a
+        // 5xx of a receiver outside VIZ may come after it took the unit, so it counts as no answer (outcome unknown)
+        if (r.status >= 500 && !r.from) { answered = false; continue; }
+        if (r.from) seen.push(r.from);
+      }
+      // `lost` carries the last answering run (R3: its store's generation is taken) and every earlier one: an answer of
+      // a stale generation, at any try, makes the outcome unknown
+      if (answered) done("lost", seen[seen.length - 1], seen.slice(0, -1));
+      else done("unknown");
+    })().catch((e: unknown) => {
+      // a try resolves, it never rejects: an error here is the settlement's, thrown by `done` once the answer was given
+      if (!(e instanceof RunStopped)) console.error(`viz runtime: a hand-off of '${h.entity}' on '${h.queue.port}': ${say(e)}`);
+    });
+    sending.add(run);
+    void run.finally(() => sending.delete(run));
+  };
+
+  // timers on the runtime's clock, as the 0.1 adapter arms them
+  const MAX_WAIT = 2 ** 31 - 1;
+  const report = (e: unknown, t: Scheduled) => {
+    if (e instanceof RunStopped) return;
+    const err = e instanceof Error ? e : new Error(`the step threw ${say(e)}`);
+    const where = `viz runtime: ${"timer" in t ? `timer '${t.timer}'` : `timeout of '${t.port}'`} of '${t.entity}'`;
+    const text = (x: Error): string => { try { return String(x.message); } catch { return say(x); } };
+    if (!opts.onError) { console.error(`${where}: ${text(err)}`); return; }
+    // as the 0.1 adapter: an onError that throws, or returns a promise that rejects, is written to stderr, not called again
+    try {
+      const r: unknown = opts.onError(err, t);
+      if (r !== null && (typeof r === "object" || typeof r === "function") && typeof (r as PromiseLike<unknown>).then === "function")
+        (r as PromiseLike<unknown>).then(undefined, (h: unknown) => { console.error(`${where}: onError rejected with ${say(h)} on: ${text(err)}`); });
+    } catch (h) { console.error(`${where}: onError threw ${say(h)} on: ${text(err)}`); }
+  };
+  const arm = (t: Scheduled) => {
+    if (closed) return;
+    const name = scheduledName(t);
+    const old = timers.get(name);
+    if (old) clearTimeout(old);
+    // the host's clock may throw (its error goes to the step that schedules: the runtime throws it at the step's end)
+    // or close the adapter: nothing is armed after a close
+    const wait = Math.min(MAX_WAIT, Math.max(0, t.at - runtime.now()));
+    if (closed) return;
+    timers.set(name, setTimeout(() => {
+      timers.delete(name);
+      if (closed) return;
+      // here no step is there to take a clock that throws: it is reported, and the timer is not fired
+      let now: number;
+      try { now = runtime.now(); } catch (e) { report(e, t); return; }
+      if (closed) return;
+      if (t.at - now > 0) { try { arm(t); } catch (e) { report(e, t); } return; }
+      try {
+        const d = "timer" in t ? runtime.fire(t.entity, t.timer, t.generation, t.key) : runtime.timeout(t.entity, t.port, t.msg, t.generation, t.key);
+        // as the 0.1 adapter: a timer's step has no caller; without the host's hooks, its breaches and its refusal are
+        // reported here
+        // (the breach with the id of the commit that recorded it, PO11: the host matches it with a later run's report)
+        if (d.breach?.length && !opts.onBreach) {
+          const se = new StepError(d.breach);
+          const id = runtime.commitOf(d);
+          if (id !== undefined) se.id = id;
+          report(se, t);
+        }
+        if (d.outcome === "violation" && d.violation && !opts.onViolation) report(new RefusedStep(d.violation), t);
+      } catch (e) {
+        // as the 0.1 adapter: a step that threw after its monitors found a breach (a hook that threw, say): the breach,
+        // without onBreach, and the cause are reported apart
+        if (e instanceof StepError) {
+          if (!opts.onBreach && e.breach.length) {
+            // with the id of the commit that recorded the breach, when it was committed (PO11: the host matches it with
+            // the report of a later run)
+            const se = new StepError(e.breach);
+            if (e.id !== undefined) se.id = e.id;
+            report(se, t);
+          }
+          report(e.cause, t);
+          if (e.hookFailed) report(e.hookError instanceof Error ? e.hookError : new Error(`onBreach threw ${say(e.hookError)}`), t);
+        } else report(e, t);
+      }
+    }, wait));
+  };
+  const unarm = (t: Scheduled) => { const h = timers.get(scheduledName(t)); if (h) { clearTimeout(h); timers.delete(scheduledName(t)); } };
+  const wake = (entity: string) => {
+    if (closed) return;
+    const h = setTimeout(() => {
+      wakes.delete(h);
+      if (closed) return;
+      try { runtime.wake(entity); } catch (e) { if (!(e instanceof RunStopped)) console.error(`viz runtime: a wake of '${entity}': ${say(e)}`); }
+    }, retryDelay);
+    wakes.add(h);
+  };
+
+  const { port: _p, host: _h, peers: _pe, attempts: _a, retryDelay: _r, timeout: _t, onError: _e, ...rest } = opts;
+  const runtime: DurableRuntime = new DurableRuntime(generated, {
+    ...rest,
+    transport,
+    schedule: opts.schedule ?? arm,
+    unschedule: opts.unschedule ?? (opts.schedule ? undefined : unarm),
+    onUnknown: (x, h) => { wake(x); opts.onUnknown?.(x, h); },
+  });
+  /**
+   * Rule S, the shutdown (a restart that fails, a server that cannot listen, `close`), here and only here: `closed` is
+   * set, so that nothing more is armed, sent or settled (a try not yet written is stopped at its socket, an answer that
+   * comes after it settles nothing, a timer's callback dispatches nothing); every pause between tries is cut, every
+   * try in flight cancelled (its request destroyed, its deadline cleared), every timer and wake cleared.
+   */
+  const quiesce = () => {
+    closed = true;
+    for (const c of [...trying]) c();
+    for (const p of pauses) { clearTimeout(p.h); p.go(); }
+    pauses.clear();
+    for (const h of timers.values()) clearTimeout(h);
+    timers.clear();
+    for (const h of wakes) clearTimeout(h);
+    wakes.clear();
+  };
+  // a restart that fails (fenced at its fence, or by a later check) leaves nothing armed
+  try { runtime.start(); } catch (e) { quiesce(); throw e; }
+
+  const server = http.createServer((req, res) => {
+    // a run that has stopped answers nothing (R6): the connection is closed
+    const dropped = () => closed || runtime.isStopped;
+    if (dropped()) { req.socket.destroy(); return; }
+    let answered = false;
+    const vizHeaders = () => ({ "viz-store": runtime.storeId, "viz-generation": String(runtime.g) });
+    // every answer tests the run's stop flag in the same synchronous turn as it is written (R6, Fact S): an
+    // acknowledgement inside the runtime's effect, which tested it already, and every other answer here
+    // D-FT-1, the take point: the runtime's count of inputs taken (`takesBegun`), read just before the entry. Past it
+    // (the entry began the commit of its input, or found it in the response index) the input may be taken: only the
+    // entry's own answer (`fromAck`) may then refuse it; any other failure closes the connection, so that the sender
+    // sees no answer (its outcome unknown) rather than a refusal it would take for proof the input was not taken
+    let begun: number | undefined;
+    const reply = (status: number, body: unknown, headers: Record<string, string> = {}, fromAck = false) => {
+      if (answered) return;
+      answered = true;
+      if (dropped()) { req.socket.destroy(); return; }
+      if (!fromAck && (status < 200 || status >= 300) && begun !== undefined && runtime.takesBegun !== begun) { req.socket.destroy(); return; }
+      res.writeHead(status, { "content-type": "application/json", ...vizHeaders(), ...headers });
+      res.end(JSON.stringify(body));
+    };
+    const path = (req.url ?? "").split("?")[0];
+    const single = PATH.exec(path), unit = single ? null : UNIT_PATH.exec(path);
+    if (!single && !unit) { reply(404, { error: "not found: POST /v0/{entity}/{port}/{message}, or a unit: POST /v0/{entity}/{port}" }); return; }
+    if (req.method !== "POST") { reply(405, { error: "only POST" }, { allow: "POST" }); return; }
+    readBody(req, () => reply(413, { error: `the body is larger than ${MAX_BODY} bytes` }, { connection: "close" }), (raw) => {
+      if (dropped()) { req.socket.destroy(); return; }
+      begun = runtime.takesBegun; // (from here to the entry, nothing runs another entry: one synchronous turn)
+      const m = (single ?? unit)!;
+      let entity: string, port: string, msg = "";
+      try { [entity, port] = [m[1], m[2]].map(decodeURIComponent); if (single) msg = decodeURIComponent(m[3]); } catch { reply(400, { error: "bad path" }); return; }
+      const p = runtime.inner.service.portByName.get(port);
+      if (!p) { reply(400, { error: `no port '${port}'` }); return; }
+      const sender = senderHeaders(req.headers);
+      if (typeof sender === "string") { reply(400, { error: sender }); return; }
+      const ckey = req.headers["conversation-key"];
+      const key = typeof ckey === "string" ? { key: ckey } : {};
+      let text: string, body: unknown;
+      try { text = raw.toString("utf8"); body = text.trim() ? JSON.parse(text) : {}; } catch (e) { reply(400, { error: `the body is not JSON: ${(e as Error).message}` }); return; }
+      const fail = (e: unknown) => {
+        if (answered) return;
+        if (e instanceof RunStopped) { answered = true; req.socket.destroy(); return; } // R6: nothing is sent after the stop
+        if (e instanceof StaleGeneration) { reply(412, { outcome: "fenced", error: e.message }); return; }
+        const cause = e instanceof StepError ? e.cause : e;
+        const breach = e instanceof StepError ? { breach: e.breach } : {};
+        if (cause instanceof BadMessage) { reply(400, { error: cause.message, ...breach }); return; }
+        if (cause instanceof StoreBreach) { reply(500, { outcome: "error", error: `the instance '${cause.entity}' is quarantined after a store breach (Q12)` }); return; }
+        reply(500, { outcome: "error", error: cause instanceof Error ? cause.message : `the step threw ${describeThrown(cause)}`, ...breach });
+      };
+      if (single) {
+        let values: Value[];
+        try { values = fieldsOf(p, port, msg, body); } catch (e) { reply(400, { error: (e as Error).message }); return; }
+        const mid = req.headers["message-id"], ikey = p.provided ? req.headers["idempotency-key"] : undefined;
+        if (typeof mid === "string" && typeof ikey === "string" && mid !== ikey) { reply(400, { error: "Message-Id and Idempotency-Key differ: in durable mode the key is the message id (Q8)" }); return; }
+        const id = typeof mid === "string" ? mid : typeof ikey === "string" ? ikey : undefined;
+        // a hand-off of a VIZ sender (its fencing headers, and an id) is a unit of one message: taken whole or refused
+        // whole (a message the step does not take commits nothing, and the sender hands it again), as on the unit path;
+        // its answer has the shape of a single message's
+        if (sender.from !== undefined && id) {
+          try {
+            runtime.receiveUnit(entity, port, [{ msg, values, id }], {
+              ...key, ...sender,
+              ack: (a: UnitAnswer, replayed) => {
+                const d = a.deliveries[0];
+                if (!d) { reply(500, { outcome: "error", error: "the unit was not answered" }); return; }
+                reply(a.outcome === "taken" ? 200 : statusOf(d) === 200 ? 500 : statusOf(d), deliveryBody(d, port, msg),
+                  { ...(d.outcome === "deferred" ? { "retry-after": "1" } : {}), ...(replayed ? { "idempotent-replayed": "true" } : {}) }, true);
+              },
+            });
+          } catch (e) { fail(e); }
+          if (!answered) reply(500, { outcome: "error", error: "the unit was not answered" });
+          return;
+        }
+        try {
+          runtime.receive(entity, port, msg, values, {
+            ...(id !== undefined ? { id } : {}), ...key, ...sender,
+            // Q8: on a provides port a request with an id may repeat one whose step committed; on a requires port a copy
+            // of a reply is discarded by the step (rule 3), as in 0.1
+            retry: id !== undefined && p.provided,
+            ack: (d, replayed) => {
+              reply(statusOf(d), deliveryBody(d, port, msg), { ...(d.outcome === "deferred" ? { "retry-after": "1" } : {}), ...(replayed ? { "idempotent-replayed": "true" } : {}) }, true);
+            },
+          });
+        } catch (e) { fail(e); }
+        if (!answered) reply(500, { outcome: "error", error: "the step was not answered" });
+        return;
+      }
+      // a unit: every message with its id, in order
+      let msgs: { msg: string; values: Value[]; id: string }[];
+      try {
+        const o = body as { messages?: unknown };
+        if (!o || typeof o !== "object" || Array.isArray(o) || !Array.isArray(o.messages) || !o.messages.length) throw new BadMessage('a unit\'s body is {"messages": [{"message", "id", "fields"}, ...]}, with at least one message');
+        msgs = o.messages.map((e: unknown, k: number) => {
+          const u = e as { message?: unknown; id?: unknown; fields?: unknown };
+          if (!u || typeof u !== "object" || typeof u.message !== "string" || typeof u.id !== "string" || !u.id) throw new BadMessage(`message ${k + 1} of the unit needs "message" and a non-empty "id"`);
+          return { msg: u.message, id: u.id, values: fieldsOf(p, port, u.message, u.fields ?? {}) };
+        });
+        if (new Set(msgs.map((x) => x.id)).size !== msgs.length) throw new BadMessage("the messages of a unit have different ids");
+      } catch (e) { reply(400, { error: (e as Error).message }); return; }
+      try {
+        runtime.receiveUnit(entity, port, msgs, {
+          ...key, ...sender,
+          ack: (a: UnitAnswer, replayed) => {
+            const bad = a.deliveries.find((d) => statusOf(d) !== 200);
+            const status = a.outcome === "taken" ? 200 : bad ? statusOf(bad) : 500;
+            reply(status, { outcome: a.outcome, deliveries: a.deliveries.map((d, k) => deliveryBody(d, port, msgs[k]?.msg ?? "")) }, replayed ? { "idempotent-replayed": "true" } : {}, true);
+          },
+        });
+      } catch (e) { fail(e); }
+      if (!answered) reply(500, { outcome: "error", error: "the unit was not answered" });
+    });
+  });
+
+  // a server that cannot listen (its port taken, or refused at once): the run ends as at a crash (no stop record), with nothing armed
+  // (an error emitted, or one `listen` throws at once, a bad port say: both)
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", (e) => { quiesce(); reject(e); });
+    try { server.listen(opts.port ?? 0, opts.host ?? "127.0.0.1", () => resolve()); } catch (e) { quiesce(); reject(e); }
+  });
+  const addr = server.address() as { port: number };
+  return {
+    runtime, server,
+    url: `http://${opts.host ?? "127.0.0.1"}:${addr.port}`,
+    async idle() { while (sending.size) await Promise.allSettled([...sending]); },
+    close: (o = {}) => new Promise((resolve) => {
+      quiesce();
+      if (o.stop !== false) { try { runtime.stop(); } catch (e) { console.error(`viz runtime: the stop record could not be written: ${say(e)}`); } }
+      server.closeAllConnections();
+      server.close(() => resolve());
+    }),
+  };
 }

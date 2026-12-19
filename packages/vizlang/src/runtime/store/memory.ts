@@ -6,7 +6,7 @@
 // between a commit's application and its answer, so this store answers `fenced` only to a commit of a generation below
 // F; the fault-injecting store's `onApplied` makes the other case of durable-op6.md 3.1.
 import { canonical } from "./canonical.js";
-import { checkInstance, keyOf, outboxOf, type CommitResult, type FenceResult, type Json, type RecordKey, type Snapshot, type StateRecord, type StopList, type Store, type StoredRecord, type Txn } from "./types.js";
+import { checkInstance, keyOf, newNonce, outboxOf, type CommitResult, type FenceResult, type Json, type RecordKey, type Snapshot, type StateRecord, type StopList, type Store, type StoredRecord, type Txn } from "./types.js";
 
 interface Inst { reg: string | null; recs: Map<RecordKey, string> }
 
@@ -16,6 +16,11 @@ export class MemoryStore implements Store {
   /** R6: the generations that fenced the store, and the stop records (outside every instance) */
   private fences: number[] = [];
   private stopRecs = new Map<number, string>();
+  /** the store's id (durable-op6.md 2.2): drawn when the store is created, or given */
+  private readonly sid: string;
+
+  constructor(o: { id?: string } = {}) { this.sid = o.id ?? newNonce(); }
+  id(): string { return this.sid; }
 
   fence(h: number): FenceResult {
     if (h > this.F) { this.F = h; this.fences.push(h); return "ok"; }

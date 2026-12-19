@@ -1169,13 +1169,23 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   `StepError` with the list (`breach`) and the value the step threw (`cause`); with no breach, a thrown value
   leaves unchanged. A step refused for the date ranges or for purity is still refused (a violation). The HTTP
   adapter puts the list in its response (`breach`), also with the status of a step that threw; for a timer or a
-  timeout it fires itself, the breaches go to `onBreach`, or else to `onError` (a `StepError` with no `cause`),
-  or else to standard error, and a timer's error goes to `onError` or standard error in every case. A step of
+  timeout it fires itself, the breaches go to `onBreach`, or else to `onError` (a `StepError` with no `cause`;
+  in the durable mode with `id`, the id of the commit that recorded them), or else to standard error, and a timer's error goes to `onError` or standard error in every case. A step of
   such a timer or timeout that is refused (a violation, nothing changed) goes to the runtime's `onViolation`, or
   else to `onError` (a `RefusedStep`, with the violation) or standard error. The message of a `RefusedStep`, the
   one standard error gets, has the violation's kind, property and code only, as a peer's 500; the violation's own
   message is in its `violation`. An `onError` that throws, or returns a promise that rejects, is not called again
   for that report: the adapter writes both to standard error, and the process goes on.
+  In the durable mode (`DurableRuntime`, `serveDurable`) each report carries the id of the commit that recorded the
+  breach, and a breach committed and not reported before a crash is reported again after it with the same id (at
+  least once across a crash, docs/design/po11-proof.md section 9). Two open items of that mode are closed in
+  milestone M4b-2 by the solutions the owner approved; until then: (i) an occurrence a unit refused whole found is
+  reported again by each retry of the unit, under a new commit id each time, so two reports with different ids may
+  be one occurrence, and a host must not deduplicate on the id alone; M4b-2 identifies such a breach by its
+  occurrence in the monitor's ledger (as the proof of PO11 does for 0.1), so every retry reports it with the same
+  id; (ii) what the runtime finds about a request before any step (a retry beyond the response horizon, a unit
+  partly taken before) is reported with no id and not committed; M4b-2 commits it with a deterministic finding id
+  (from the instance, the port, the conversation, the sorted message ids and the kind of finding).
 - **Timelines** (0.1, F6b). The runtime reads each timeline's counter from `counters` (by the type's name, a
   function returning a whole number below 2^53) once at the start of each step: that reading is now(H) for the
   whole step, and an instance starts at its first reading. A move back by more than R, more than N times, or at all
@@ -1220,7 +1230,8 @@ The HTTP adapter (`vizlang/runtime/http`, `serveHttp`) carries every message, in
   "receipt"`, a message that waits for the settlement of messages in flight; not taken, retry it), 500
   (`violation`: the step was refused; the sender gets the violation's `kind`, `property` and `code`, and its
   message and values, which can come from the component's state, go to `onViolation` only), 400 (a message the port does not have, a missing or extra field, a
-  value outside its type, a keyed port without `Conversation-Key`), 404 and 405. A request the runtime refuses
+  value outside its type, a keyed port without `Conversation-Key`), 413 (a body over 1 MiB, `MAX_BODY`: not
+  buffered past the cap, the rest of it read and dropped, and the connection closed after the answer), 404 and 405. A request the runtime refuses
   because a step of its entity is going on (`runtime.reentrant_delivery`) gets the 500 of a step that threw
   (`"outcome": "error"`): nothing changed and its `Message-Id` and `Idempotency-Key` are not recorded, so the
   sender's retry is delivered. (Requests never nest: a step runs synchronously, and the server takes the next
@@ -1236,6 +1247,39 @@ The HTTP adapter (`vizlang/runtime/http`, `serveHttp`) carries every message, in
   and its error is written to stderr. After `close`, no timer is armed and no request is started: a step run then (an
   `onLost` queued before `close`, an in-process delivery) leaves its timers to the host, and a message it sends is
   lost (settled, and passed to `onLost`).
+
+The durable mode of the adapter (`serveDurable`, item 1 of 0.2, opt-in; docs/design/durable-proof.md F4 and Q8, and
+docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable runtime, over a store. What differs:
+- The response is written after the step's commit and its check; a run that has stopped (fenced by a newer run, or
+  closed) answers nothing, and closes the connection.
+- `Idempotency-Key` is the message id (with `Message-Id`, both only if equal, else 400): a repeated request on a
+  `provides` port whose step committed, also in an earlier run of the store, gets the step's response rebuilt from
+  its commit record, with `Idempotent-Replayed: true`; nothing is run or committed. A retry whose commit left the
+  response horizon gets a 500, and is not run.
+- Every request and every response carries `Viz-Store` (the store's id) and `Viz-Generation` (the generation of the
+  run that sends or answers); a request from a durable runtime also carries `Viz-Fence` and `Viz-Fence-Store`, the
+  generation of the receiving store its instance has taken and that store's id. The headers of a pair go together,
+  and a generation is a positive integer, else 400. A request of a store at a generation below the one the instance
+  has taken of that store gets 412 (`"outcome": "fenced"`), and changes nothing; a sender that gets 412 stops its run,
+  unless the answering run is itself at a generation below the one the sender has taken of the receiver (a stale
+  answer: the unit's outcome is unknown). Only a request the step takes (or discards or replays as a copy) raises
+  the receiver's fence and lets its `Viz-Fence` lift holds; one it rejects, committed as in 0.1, does neither.
+- The messages a step sends on one queue are handed as one unit. A unit of one message is POSTed as above, and a
+  durable receiver takes such a request, when it carries the fencing headers and an id, as a unit of one: whole or
+  not at all (a message its step rejects, refuses or defers commits nothing, and gets that step's status). A unit
+  of several is one `POST {base}/v0/{entity}/{port}` with body `{"messages": [{"message", "id", "fields"}, ...]}`,
+  taken whole in one step (200, `"outcome": "taken"`, with each message's delivery) or not at all (`"outcome":
+  "refused"`, with the status of the first message not taken). A unit is taken only on a 2xx answer (a redirect is
+  not followed, and takes nothing); it is tried up to 3 times, each try bounded by the timeout from its start, the
+  connection included; a unit whose tries all had an answer that does not take it is lost, and one whose outcome is
+  not known (no answer) stays in flight and is handed again. An answer counts as one that does not take the unit only
+  when it proves it: a 3xx or 4xx, or any answer of a durable receiver (with its fencing headers); a 5xx of a
+  receiver outside VIZ may come after it took the unit, and counts as no answer. A durable receiver never refuses an
+  input past its take point (the commit of the input begun, or the input found in its response index): there only
+  the step's own answer is written, and any other failure (a check after the commit, say) closes the connection, so
+  that its sender sees no answer.
+- A timer's step has no caller: without `onBreach` or `onViolation`, its breaches and its refusal go to `onError`
+  (or standard error), as with `serveHttp`.
 
 The conformance suite (`npm run test:conformance`) checks the generated code in the runtime against
 `viz run`, in process and over HTTP, on traces that cover every protocol transition and every handler

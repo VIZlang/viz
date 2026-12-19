@@ -116,6 +116,12 @@ export interface Store {
   /** R6: the generations whose stop record is written, and the generations that fenced the store (each `fence(h)`
    *  answered `ok`), each sorted */
   stops(): StopList;
+  /** R6: the notice of the stop record of `g`, if it is written (an operator's carries `operator: true`: OL of
+   *  durable-op6.md 6.4) */
+  stopRecord(g: number): Json | undefined;
+  /** the store's id (durable-op6.md 2.2): 128 random bits drawn once, when the store is created, the same for every run
+   *  on it; the receivers' fence of R3 is keyed by it (`Viz-Store`). Read after the run's fence. */
+  id(): string;
 }
 
 /** What `stops()` returns (durable-op6.md 3.1). */

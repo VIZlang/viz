@@ -10,6 +10,92 @@ breaking changes.
 
 ### Added
 
+- **The HTTP adapter's durable mode, the receivers' rule R3, the operator's stop record and PO11 restated (item 1
+  of 0.2, milestone M4b-1), with the durable runtime gated on the storage engine too.** M4b is split: M4b-1 is this
+  entry; M4b-2 (the monitors of durable-proof.md 4.7 and Q10, G1's runs for Theorem 1', and O2 (b)'s lift of holds
+  by the operator's stop records) is still to come.
+  - *R3 in the runtime* (`packages/vizlang/src/runtime/durable/`): the payload gains `fence` (per sending store, the
+    highest generation the instance has taken, as a receiver or from an answer) and `peers` (per port, the store that
+    last answered a hand-off on it); a payload written before has neither, and reads as having taken nothing.
+    `receive` and `receiveUnit` take the sender's `from`, `generation` and `echo`; a message of a lower generation
+    of its store is refused with `StaleGeneration` before the response index is read, so a stale retry is refused
+    too. Each `HandOff` carries the store's id, the handing run's generation and the echo of the receiving store's
+    generation, and its `done` takes the answer and the answering store and generation: `fenced` stops the run (2.4),
+    and an answer of a generation below the one taken of its store is no answer. The store interface gains `id()`
+    (the same for every run on a store: the engine's is in its frames; the reference store draws one when created)
+    and `stopRecord(g)`.
+  - *The durable mode of the HTTP adapter* (`serveDurable` in `http.ts`; docs/spec.md): the fencing headers,
+    `Idempotency-Key` as the message id answered from the commit record (F4 fixed, Q8), units of several messages
+    in one POST, a VIZ sender's single-message hand-off received as a unit of one (whole or not at all), a unit
+    taken only on a 2xx answer, 412 for a refused generation, R6's stop flag tested in the same turn as a request's
+    bytes are handed to the socket, each try bounded by its timeout from its start, and a stopped run answering
+    nothing. A timer's breach or refusal, without the host's hook, goes to `onError`, as in the 0.1 adapter, also
+    when its step threw (the breach and the cause apart). An answer's body is drained, not kept. A committed
+    rejection answered from the response index is no taken unit. The 0.1 adapter shares its field and response
+    helpers, and now tests a field's presence with an own-property test (a field named like a property of
+    `Object.prototype` was taken as present).
+  - *OL* (`operatorStop`, durable-op6.md 6.4, O5 (b)): the operator's command that writes the stop record of a run
+    whose process has ended. It requires a reason, logs the command before the record is written, marks the record
+    as the operator's, and skips a run already stopped; the runtime counts the lifts on operator records
+    (`monitors().operatorLifts`) and lists every operator record in a store breach report. A stop record that cannot be read is a notice, read again at
+    the next listing, and the lifts made on it before are counted once it is found the operator's.
+  - *PO11 restated* (Q11, docs/design/po11-proof.md section 9): exactly once within a run, at least once across a
+    crash for a breach a commit recorded, each report with the id of its commit. Rule H (a host error during the work after
+    a commit): the acknowledgement, the timers, the reports, the hand-offs of every queue and the waiting settlements
+    (at the restart, of every instance) are done whole whatever a host callback throws; the first host error is
+    thrown at the end; when the commit recorded breaches and there is no `onBreach`, as a `StepError` with them and the
+    id of their commit (`id`, new on `StepError`; a refused step's own `StepError` and the HTTP adapter's report of a
+    timer's breach carry it too, the latter from `commitOf(delivery)` when the step returned normally, an in-process
+    lookup the wire never carries), else unchanged; a step's own `StepError` keeps its report's host error as `hookError`; only the run's own stop or store breach cuts the work (a peer's, thrown through a transport, is a
+    host error); a transport that throws before it answers leaves the unit `unknown`. Rule S (the HTTP adapter's
+    shutdown, one function for a failed restart, a failed listen and `close`): nothing more is armed, sent or
+    settled, and every pause, try in flight (its request and deadline), timer and wake is cancelled. Only a report through `onBreach` marks a breach reported, so a run without the hook leaves
+    the breaches pending in the payload rather than dropping them at the next commit; and a first tick outside the
+    date ranges, on an entity with no stored instance, commits its observation.
+  - *Gates*: `r3`, `ol`, `f3` and `http`, each on the reference store and on the storage engine; `g1-engine`, G1 on
+    the storage engine (five pairs; a crash at every point reached, and a second); 92 more mutations of G6, each
+    failing a gate. The full `test:durable-runtime` now takes about an hour and three quarters (`g1-engine`: about
+    70 s, 9,480 runs); `npm test` runs it reduced, about two minutes with its mutations.
+  - *Choices where the design is silent*, each stated at the code that makes it: the echo travels with a header
+    of its own, `Viz-Fence-Store`, and lifts a hold only for the store it names (approved by the owner); a refused generation is answered
+    412; `Viz-Store` and `Viz-Generation` (and `Viz-Fence` and `Viz-Fence-Store`) go together, else 400; a unit of
+    one message is POSTed on the single-message path (a peer outside VIZ takes it), and only a request with the
+    fencing headers and an id is received there as a unit of one (a client's is the 0.1 delivery); a retry answered
+    from the response index at a higher generation than the fence holds raises it first, by an observation commit,
+    when its recorded answer took the input (a committed rejection raises nothing, as its live refusal does not);
+    a delivery the step rejects, committed as in 0.1, has no sender's fencing effects either, live or from the index
+    (its generation raises no fence, R3; its echo lifts no hold, R4);
+    a host callback that throws is kept apart from the runtime's work: a store breach's report that throws leaves
+    the `StoreBreach` thrown (its `hookError`), a wall clock notice that throws is ignored, and in the HTTP adapter a
+    host clock that throws in a timer's callback goes to `onError`, while one that closes the adapter leaves no
+    timer armed and no step dispatched;
+    a stop record that cannot be read is a notice, read again at the next listing; a unit is `lost` only when every try was answered (with the last answering
+    run, whose generation is taken, and the answering runs of the earlier tries: a stale one at any try makes the
+    unit `unknown`, R3), `unknown` otherwise; a try whose request cannot be built (a peer URL of another scheme) is
+    never written, so a hand-off none of whose tries was written is `lost`, as with no peer URL; an answer that comes
+    after the adapter closed settles nothing (a crashed run); a transport that throws before it answers leaves the
+    unit `unknown` (rule H);
+    an answer of a stale generation makes the unit `unknown`, even when it says `lost` or `fenced` (a stale 412 stops
+    nothing); a request body over 1 MiB (`MAX_BODY`) is answered 413 and not buffered, by both adapters; past an
+    input's take point (`takesBegun`: its commit begun, or the input found in the response index) a durable receiver
+    answers only with the step's own answer, and closes the connection on any other failure, and the sender counts
+    only an answer that proves the unit not taken as a refusal (a 3xx or 4xx, or any answer of a durable receiver; a
+    5xx without fencing headers is no answer), D-FT-1; a repeated request is
+    answered from the index only on a `provides` port; a stopped run closes the connections it would answer; a
+    held unit that a lazy receipt settles keeps its hold, and so its entry is kept (as in M4a; no lift of R4 reaches
+    a settled entry; approved by the owner for now, its lift coming in M4b-2 with O2 (b)); the operator's record lifts no hold yet (O2
+    (b), M4b-2); each stop record is read once per run, when first read successfully; `peers` is learned only from answers;
+    `close({ stop: false })` ends a run as a crash, writing no stop record; a restart that fails clears the timers
+    it armed, and a server that cannot listen (its port taken, or refused at once) ends its run as at a crash, with
+    nothing armed.
+  - *Open items of the durable runtime, to be closed (M4b-2)*: an occurrence a unit refused whole found is committed with the ledgers before the
+    unit, so each retry of the unit observes and reports it again under a new id (once per attempt, not exactly
+    once within a run); and what the runtime finds about a request before any step (a retry beyond the response
+    horizon, a unit partly taken before) is reported with no id and not committed, so at most once across a crash
+    (po11-proof.md section 9). These are gaps in PO11 as restated, not accepted limitations; M4b-2 closes them by
+    the approved solutions, (i) a breach identified by its occurrence in the monitor's ledger, the same id at every
+    retry, and (ii) the finding committed with a deterministic finding id; until then a host must not deduplicate on
+    the id alone (docs/spec.md, Breaches). No verdict changes.
 - **The storage engine of the durable runtime (item 1 of 0.2, milestone M5), and its gates `test:durable-engine`.**
   `packages/vizlang/src/runtime/store/engine/` implements the store interface on files (docs/design/durable-proof.md
   section 6, with the fencing layout of docs/design/durable-op6.md section 4): frames with a header hash and a frame
@@ -89,7 +175,7 @@ breaking changes.
   makes it: a copy with the id of a committed input, delivered as a retry, is answered from the response index, from
   the last commit that holds the id; a refused unit commits nothing, not even its monitors' ledgers; the dates of a
   date clock come from model time, as in 0.1 (D-FT-3's wall clock for dates only is not applied); a held unit that a
-  lazy receipt settles keeps its hold until R3 (M4b); G1 counts as not comparable step by step, rather than failing, a
+  lazy receipt settles keeps its hold (M4b-1 keeps this choice); G1 counts as not comparable step by step, rather than failing, a
   run where a unit is settled part taken and part lost, settled out of order, lost while held, or lost before the
   first commit after a takeover (the runtime hands it again, beyond the trace), or where a copy whose own step a crash
   cut is answered from the response index (the model's run without the copy); the rest of such a run is not compared
@@ -122,8 +208,8 @@ breaking changes.
   (no breach), the order of checks and effects, PUBLISH (also with a wake nested at π1 or π3), the unit receipt and
   the answers' shapes, RESTART, R2, R5, R6, Q7, an acknowledgement that throws, and F1 on small components (on the 0.1
   runtime too: a copy settled by its own identity, the records of two conversations), and the mutations of G6 that
-  M4a's code carries, each failing a gate. M4b (the HTTP adapter's durable
-  mode, its fencing headers and R3, the monitors of 4.7 and Q10, PO11 restated) is still to come. No verdict changes.
+  M4a's code carries, each failing a gate. M4b-1 (the next entry) and M4b-2 (the monitors of 4.7 and Q10, G1's runs
+  for Theorem 1') follow. No verdict changes.
 - **The store of the durable runtime (item 1 of 0.2, milestone M3), and its gates `test:durable-store`.**
   `packages/vizlang/src/runtime/store/` implements docs/design/durable-proof.md section 2 with the fencing of
   docs/design/durable-op6.md: the records and keys of an instance, the manifest, the store interface (`fence`,

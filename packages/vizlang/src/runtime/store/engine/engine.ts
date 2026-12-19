@@ -75,6 +75,12 @@ export class Engine implements Store {
   generation(): number { return this.g; }
   /** the store's id (durable-op6.md 2.2) */
   store(): string { return this.storeId; }
+  /** the store's id, as the interface names it: drawn when the store is created and kept in every SEG frame and
+   *  snapshot, so the same for every run on it; known once the run has fenced (recovery reads it) */
+  id(): string {
+    if (!this.storeId) throw new Error("the engine is not open: its store id is read by its fence");
+    return this.storeId;
+  }
   /** the version of `x` in the index */
   version(x: string): number { return this.idx.version(x); }
 
@@ -449,6 +455,15 @@ export class Engine implements Store {
     try { this.fs.link(tmp, name); } catch (e) { if (codeOf(e) !== "EEXIST") { this.unlinkQuiet(tmp); throw e; } }
     this.unlinkQuiet(tmp);
     this.fs.syncDir();
+  }
+
+  /** the notice of the stop record of `g`, if written (a stop record whose content does not parse counts as written,
+   *  with no notice: the name is the record, R6). An error reading the file other than its absence is thrown: the
+   *  runtime takes it as a notice and reads the record again at its next listing (OL) */
+  stopRecord(g: number): Json | undefined {
+    let bytes: Uint8Array;
+    try { bytes = this.fs.read(`STOP-${g}`); } catch (e) { if (codeOf(e) === "ENOENT") return undefined; throw e; }
+    try { return (JSON.parse(Buffer.from(bytes).toString("utf8")) as { notice?: Json }).notice ?? null; } catch { return null; }
   }
 
   /** the generations whose stop record is written, and those that fenced the store */
