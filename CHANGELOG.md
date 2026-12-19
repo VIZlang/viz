@@ -10,6 +10,18 @@ breaking changes.
 
 ### Added
 
+- **The proof document for native brokers (item 3 of 0.2: PO5, D12; a draft for review).** docs/design/item3-proof.md
+  takes as its reference the semantics 0.1 already has (the std contracts and F9's freedoms, run by the step
+  function's generic peer: there is no broker component in 0.1) and defines the native broker as three layers of
+  `viz check`'s search, each with its theorem: a compact broker record (an isomorphism, so PO18 holds byte for byte),
+  unordered conversations of a broker port (a strong bisimulation: the same verdict and counterexample length), and
+  the broker's take of the component's `Ack` or `Nack` made in the step that sends it (a reduction that keeps the
+  verdict, under conditions the checker tests per port). PO5 is stated for verdicts (the counts fall: on the queue
+  worker with two jobs at once, measured from 209,085 states to 11,790), every native counterexample is rebuilt as a
+  run of the reference that `viz run` replays, and nothing outside `viz check` changes, so the runtime's and the
+  durable runtime's proofs stand as they are. It adds the ledger rows, the gates with their mutations, the
+  milestones, the open items (among them a redelivery after a lost `Ack`, which the reference offers only as a
+  reopening of the key) and the owner's decisions Q1 to Q10. No code changes.
 - **The HTTP adapter's durable mode, the receivers' rule R3, the operator's stop record and PO11 restated (item 1
   of 0.2, milestone M4b-1), with the durable runtime gated on the storage engine too.** M4b is split: M4b-1 is this
   entry; M4b-2 (the monitors of durable-proof.md 4.7 and Q10, G1's runs for Theorem 1', and O2 (b)'s lift of holds
