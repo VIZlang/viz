@@ -566,6 +566,8 @@ Every verdict in native mode carries these rows; the reference mode carries only
 
 ## 17. Decisions for the owner
 
+**Decided by the owner (2026-12-19):** Q1 (c), all three layers (A, then B, then C), with the design's PO5 row and gate restated; Q2 yes, native by default once M3's gates pass, keeping `--brokers reference`, with one reviewed regression update (O5). The other questions stay open for the owner's review.
+
 - **Q1. What PO5 promises.**
   - (a) An isomorphism only (layer A): counts, order and counterexamples identical; the gain is memory and time per
     state, likely small after item 11.
