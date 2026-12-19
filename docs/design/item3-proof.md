@@ -1,0 +1,654 @@
+# Item 3: native brokers, PO5 (the proof)
+
+The proof gate of item 3 of the 0.2 design (docs/design/0.2-design.md, "3. Native brokers (D12)", obligation PO5).
+It states what the checker does with a broker today, what "a broker as a built-in" means, PO5 as a set of precise
+theorems, their proofs, the effect on the search (state count, order, PO18), how the result composes with the
+runtime and the durable runtime, the rows it adds to the assumption ledger, the gates, the milestones, the open items
+and the owner's decisions. **Status: draft for review.** Nothing of item 3 is built; the code lands only after this
+document is reviewed (the design's "How 0.2 is built"), and a proof that does not close stops its layer.
+
+## 0. The results in brief
+
+- **There is no broker component in 0.1.** The design says "in 0.1 a broker is a component of the standard library";
+  precisely, `std/broker.viz` ships two contracts (`Deliver`, `Publish`) and no component, and the broker is the
+  step function's generic peer of a `Deliver` port, constrained by its contract and by F9's freedoms (`redeliver`,
+  `dead_letter`). That semantics, unchanged, is the reference `R` of this document (section 1; decision Q3).
+- **Where the search spends its states.** Two sources, both measured (section 1.3): the conversations of a broker
+  port are kept in the order they opened, so two states that differ only in that order are two states; and the
+  broker's take of the component's `Ack` or `Nack` is a step of its own, which interleaves with everything else. On
+  the queue worker with two jobs at once, 209,085 states fall to 11,790 when both are removed.
+- **"Native" is three layers, each with its own theorem** (section 2):
+  - **A, a compact broker record** (an injective re-encoding): Theorem A, an isomorphism of the graphs. Everything is
+    byte for byte the same, PO18 included. Built only if a profile shows a gain over item 11's encoding (Q7).
+  - **B, unordered conversations** (a symmetry quotient): Theorem B, a strong bisimulation. Same verdict, same length
+    of the counterexample, fewer states.
+  - **C, the broker takes the component's reply in the step that sends it** (a reduction): Theorem C, the same
+    verdict with fewer states and a shorter counterexample, under conditions the checker tests (section 2.2).
+- **PO5, restated** (section 4): with the native search on, `proved`, `unreachable_goal`, a violation and a cut's
+  `inconclusive` are each reported exactly when the reference reports them, and every counterexample is a run of the
+  reference, which `viz run` replays. The state count is at most the reference's, and equal only under A. The design's
+  gate "identical verdicts and counts" holds for A; for B and C the counts differ by design, and the design's row is
+  restated (Q1).
+- **Nothing outside `viz check` changes.** `viz run`, the generator, the runtime and the durable runtime run the
+  reference; every other obligation of 0.2 is stated against it, so none of their proofs moves (section 11).
+- **Toward 0.4.** The broker machine of section 3.3 is the contract 0.4's native queue must refine (N5); layer B's
+  lemma is a step, inside one component, toward N8's per-message-key cutoff; the gate that checks a bisimulation
+  mechanically (G3) is the one 0.4's new forms need (section 12).
+- **Open items** (section 16): the reply's take with `loss` or `dup` on the port (OI-2, with a proof sketch), time
+  on a broker port (OI-3), symmetry on every keyed port (OI-4), `Publish` (OI-5), and a question on F9 itself: a real
+  broker redelivers a message whose `Ack` was lost, where the reference offers a reopening of the key instead (OI-1,
+  decided by Q8 (b): F9' in 0.2, before M2).
+
+## 1. What 0.1 does: the reference broker `R`
+
+### 1.1 The state and the rules
+
+A **broker port** is a keyed `provides` port `p` with `redeliver on p` or `dead_letter N on p` in the faults (F9;
+the typechecker requires a contract with `key`, `Ack`, and `Nack` for `dead_letter`). Its conversations live in
+`cv[p]` of the state (`packages/vizlang/src/run/step.ts`, `Conv`), one per open message key, in the order they opened:
+
+| Field | Meaning | Set by | Cleared by |
+|---|---|---|---|
+| `k` | the message key | the opening | the entry's removal |
+| `o` | the component takes part (counts for `max`) | the delivery that opens it | its side reaching a final state; the dead letter |
+| `mv`, `ev` | the component's and the peer's protocol states | the rules | reset to the initial state when final |
+| `ci`, `co` | the queues to and from the component | sends, faults | deliveries, takes, losses |
+| `last` | the client's last message (rule 8, `resend`) | `env_send` | the entry's removal |
+| `rd` | the last message delivered, while not acknowledged (F9) | each delivery | the component's `Ack`; the dead letter |
+| `nk` | the `Nack`s of the message (F9, `dead_letter`) | each `Nack` the component sends | `Ack`; the dead letter |
+
+The broker's moves are the generic peer's moves on its contract, plus F9's:
+- `env_send p[k] Job(v)`: any body the search offers (values present, or new), whenever the peer's state allows it;
+- `env_receive p[k]`: the broker takes the head of `co` (its "take" of the component's reply); it moves `ev`, has no
+  event, and once `ev` is final it resets;
+- `redeliver p[k]`: a copy of `rd` into `ci`, enabled when `rd` is set and both queues of the conversation are empty,
+  moving `ev` as a send would;
+- the component's `Ack` clears `rd` and `nk` at its send (`brokerReply`); its `N`-th `Nack` emits `p~DeadLetter`,
+  ends the conversation on the component's side and drops the copies in `ci`;
+- after every step, `tidy` removes an entry whose component is out (`o = 0`) and whose queues are empty, and drops
+  the `dedup` records no copy can reach.
+
+The checker for programs with keys (`exploreKeyed`, `src/check/keyed.ts`) stores each state by its canonical form
+`κ(s)`: opaque values and message ids renamed `#1`, `#2`, … by first appearance in a fixed traversal, ordered values
+by rank, map entries sorted. The traversal visits `cv[p]` in its stored order.
+
+### 1.2 What the design calls "the library component"
+
+F9 (docs/design/0.1-language.md) fixed native support's semantics as "the library contracts plus these freedoms",
+and the design's PO5 asks for a bisimulation with "the library component it replaces". No VIZ component plays the
+broker in 0.1, and none can be composed with the user's component before 0.4 (N8). The reference of this document is
+therefore **`R`: the step function's semantics of a program with broker ports, as above**. The library contracts stay,
+and `R` stays in the checker as a mode (section 10), which is the design's "the library component stays, as the
+reference". Q3 asks the owner to confirm this reading and to correct the design's sentence.
+
+### 1.3 Where the search spends its states (measured)
+
+A scratch explorer over the step function (breadth-first, the checker's canonical form `κ`, the values present plus
+two new ones, every external result and `for each` choice) counted the states of the broker programs four ways: `R`;
+`B`, each state replaced by the least `κ` over the orders of its conversations; `C`, the broker's takes of the
+component's replies made at once, in the step that sends them; and both. Its `R` column reproduces the checker's
+count where the checker explores the whole graph (1,206 and 2,322, as `scripts/bench.ts`); for a violation it
+finishes the level of the first one, where the checker stops at it (the checker's 60,258 for "dead_letter 3, max 2").
+
+| Program | `R` | `B` | `C` | `B` and `C` | verdict (the same in every column) |
+|---|---|---|---|---|---|
+| queue worker, `dead_letter 3`, `max 1` | 1,206 | 638 | 518 | 284 | proved |
+| queue worker, `dead_letter 5`, `max 1` | 2,322 | 1,218 | 1,010 | 548 | proved |
+| queue worker, `dead_letter 2`, `max 2`, property `kept` of the conformance case instead of `handled` | 209,085 | 58,225 | 46,064 | 11,790 | proved |
+| queue worker, `dead_letter 3`, `max 2` | 91,914 | 16,812 | 20,507 | 4,345 | violation of `handled`, at level 10 (`R`, `B`), 8 (`C`) |
+| always-nack worker, `dead_letter 3`, `max 2` | 20,200 | 3,865 | 5,429 | 1,181 | violation of `handled`, at level 8, 6 |
+| conformance case `broker`, `max 1` | 283 | 159 | 179 | 103 | violation of `handled`, at level 5, 4 |
+| conformance case `broker`, `max 2` | 2,779 | 633 | 507 | 179 | violation of `handled`, at level 5, 4 |
+
+The order of conversations matters even at `max 1`: an entry stays while its reply or a refused opening is in flight,
+so a port holds up to `max + 1` entries. These numbers are evidence for the design, not part of any proof; M1 turns the
+explorer into a test tool and measures the whole corpus.
+
+## 2. What "a broker as a built-in" means
+
+### 2.1 The three layers
+
+The native broker is a way for `viz check` to search `R`'s graph with less work. It is not a new semantics: every
+layer is a function of `R`'s states and steps, and each is proved against `R`.
+
+- **Layer A, the broker record.** A broker conversation is stored as a fixed record instead of the general
+  conversation: `mv` and `ev` as indices of the three states of `Deliver`, `o` as a bit, `nk` in `0 .. N - 1`, at most
+  one message per queue (Lemma C0 shows it under layer C's conditions; under A alone the queues stay lists), and
+  `last` and `rd` as one body with two flags when they are equal (they differ only between a new `Job` after a
+  `Nack` and its delivery). The encoding is injective and the search order unchanged.
+- **Layer B, unordered conversations.** The canonical form of a state is the least `κ(π·s)` over the permutations
+  `π` of the conversations of each broker port (section 3.2). Two states that differ only in the order of their
+  conversations, and in the names that order gives to values, are one state.
+- **Layer C, the take in the same step.** After every step, the broker takes every pending reply of a broker
+  conversation at once (the closure `cl`, section 3.4). The states in which a reply waits for the broker are never
+  stored; a counterexample lists the takes as `env_receive` steps, so it stays a run of `R`.
+
+### 2.2 Where each layer applies
+
+The checker decides per port, before the search, and says which ports are native and why the others are not (the
+JSON of section 10). A port that fails a condition is searched by `R`, with no claim made for it.
+
+- **NB (layer B).** `p` is a broker port, its contract has no timeout, and no message of it carries an instant or a
+  timeline value (so no clock lives in a conversation of `p`).
+- **NC (layer C).** NB, and:
+  - (c1) the contract is `Deliver` of `std/broker.viz` up to the name and fields of `Job`, the names of the types, and
+    `queue`;
+  - (c2) no `loss`, `dup` or `reorder` budget covers `p`, and the contract is not `order none`;
+  - (c3) *replies only*: every send on `p` is written in a handler of a message of `p` and goes to that handler's own
+    conversation (`send p[m]!…` with `m` the handler's key binder, not assigned in the handler); a check on the
+    syntax tree;
+  - (c4) the program has no time: no timer, no timeout, no instant, no timeline and no date clock.
+- **Layer A** applies to every broker port whose contract is `Deliver` up to (c1).
+
+| Broker row of the spec | Declaration | A | B | C |
+|---|---|---|---|---|
+| queue, at-least-once, no order | `order none`, `redeliver`, `dup N` | yes | yes | no (c2) |
+| FIFO queue with deduplication | `order fifo` per key, `redeliver` | yes | yes | yes, without `loss` |
+| partitioned log (an approximation, D-MSG-4) | `order fifo` per key, `redeliver` | yes | yes | yes, without `loss` |
+| any row with `loss` on the port | | yes | yes | no (c2; OI-2) |
+| the durable profile (`dup` on every port) | | yes | yes | no (c2; OI-2) |
+
+The design's "bisimulation proof per variant" is this table: the variants differ only in the declarations each
+condition reads, so one theorem per layer covers every row it marks.
+
+## 3. Definitions
+
+### 3.1 The graph and the verdict
+
+For a program `P` and options, `G_R` is the graph the keyed checker builds: nodes are canonical forms `κ(s)` of the
+states reachable from the initial state; for a node, its **successor list** is, for each action in the order
+`enabled` lists them and for each run of it (external results, `for each` choices, orders of a loop) in the order the
+search lists them, one of: an edge to `κ(t)`, a step violation `(kind, property)`, or a cut (PO9).
+
+Only these decide a verdict, so they are the **observations**:
+- of an edge: none, a step violation `(kind, property)`, or a cut;
+- of a node: `checkState` (an `obligation` with its property, a `deadlock`, or none) and the goal positions.
+
+Monitors live in the state, so a property's verdict is read through these. The **verdict** is the rule of 0.1 and
+PO9 over a breadth-first search: the first observed violation, otherwise `inconclusive` if a cut was met, otherwise
+`unreachable_goal` if a goal is never complete, otherwise `proved`; a state budget reached first is `inconclusive`.
+The **level** of a node is its distance from the initial node.
+
+### 3.2 Symmetry (layer B)
+
+For a state `s` and a permutation `π = (π_p)` of the entries of `cv[p]` for each broker port `p` under NB, `π·s` is
+`s` with those entries reordered. `ρ(s) = min_π κ(π·s)` (least by the canonical key's bytes) is the **representative**
+of `s`. It is in the orbit of `s` under the permutations and the renamings, and equal for every state of that orbit.
+
+### 3.3 The broker machine
+
+For a conversation of a port under NC, the reachable values of `(mv, ev, ci, co, rd, nk)` follow one small machine,
+which Lemma C0 proves:
+- *ready*: `ev = Ready`, queues empty; the broker may send `Job(v)` (a new message) or, with `rd` set, redeliver `rd`;
+- *offered*: a `Job` (original or copy) in `ci`, `ev = Working`; it is delivered (rule 5), rejected (rule 4) or, for a
+  copy, discarded with the dead letter;
+- *handling*: `mv = Working`, queues empty, the component has not replied (its handler sent nothing); only
+  `redeliver` (a copy the component's protocol rejects) moves it;
+- *replied*: the component's `Ack` or `Nack` in `co`, `ev = Working`, `ci` empty; only the take moves it, to *ready*
+  (after `Nack`) or to the removal of the entry (after `Ack`, or after the dead letter).
+
+Under NC, this is all of `R`'s broker that the component can meet on the port. Section 12 uses it.
+
+### 3.4 The take and the closure (layer C)
+
+For a conversation `c` of a port under NC whose `co` is not empty, `τ_c` is `env_receive p[k]` on it. `cl(s)` applies
+`τ_c` to `s` for every such `c`, by port order and then by key, until none is enabled. Lemma C3 shows that `cl(s)` does
+not depend on that order and that one round suffices. A state is **closed** when `cl(s) = s`.
+
+### 3.5 The native graph `G_N`
+
+`G_N` is the breadth-first search from `ν(s₀)`, where `ν = ρ ∘ cl` (each part only where its layer is on; `ν = κ`
+with both off), and the successor list of a node `r` is `R`'s successor list of `r` with every edge target `t`
+replaced by `ν(t)`. A node is stored at its first occurrence, as today. Layer A changes how a node is stored, not
+which.
+
+## 4. PO5, stated
+
+**Theorem A (isomorphism).** With layer A alone, the encoding `e` is injective on `R`'s states, `e(κ(s))` is computed
+from `κ(s)` and decoded back to it, and the search visits the same nodes in the same order. So `G_N = G_R` up to `e`:
+the verdict, the state count, the counterexample and the order of the search are byte for byte those of `R`.
+
+**Theorem B (bisimulation).** Under NB, the relation `{(κ(s), ρ(s))}` is a strong bisimulation between `G_R` and
+`G_N` with layer B that preserves the observations: related nodes have equal node observations, and for every edge
+of one with an observation there is an edge of the other with the same observation, to related nodes.
+
+**Theorem C (reduction).** Under NC, with layer C (and B where NB holds):
+- (soundness) for every path of `G_N` there is a path of `G_R`, with the takes of each closure written out after
+  its step, with the same observations on its edges and its last node (section 9 builds it);
+- (completeness) for every path of `G_R` there is a path of `G_N` with the same edge observations in the same order,
+  ending in the representative of the closure of its last node;
+- every node of `G_R` with a node observation other than none is closed, hence (up to `ρ`) a node of `G_N`.
+
+**PO5 (the corollary for verdicts).** For every program and options, with the native layers on where their conditions
+hold:
+1. `G_N` has a violation of `(kind, property)` iff `G_R` has one; `G_N` has a cut iff `G_R` has one; a goal is
+   completed in `G_N` iff in `G_R`. So `proved`, `unreachable_goal`, a violation and the `inconclusive` of a cut are
+   each the native result exactly when they are the reference's, when neither search stops on its state budget.
+2. The violation the native search reports is one `R` has (the counterexample proves it, item 4); with B and without
+   C, it is at the same level as `R`'s first violation. Which violation is reported, when several share the first
+   level, follows each search's order (Q5).
+3. `states(N) ≤ states(R)`, with equality under A alone. If the native search exhausts its state budget, `R` has more
+   reachable states than the budget; the converse does not hold, so a reference `inconclusive` of the budget may
+   become a verdict in native mode.
+4. Every native counterexample, expanded (section 9), is a run of `R` that ends in the reported violation, and `viz
+   run` replays it.
+
+The design's PO5 says "bisimilar". Theorems A and B meet it literally; Theorem C is a reduction that preserves the
+verdict, not a bisimulation, because a pending reply hides a node observation (a state with a reply in flight is
+never checked for an obligation or a deadlock, its closure is). Q1 asks the owner to accept PO5 as stated here.
+
+## 5. Proof of Theorem A
+
+`e` maps each field of a broker conversation to a fixed slot and leaves the rest of the state to item 11's encoding.
+It is injective: every field is kept, the shared body is kept once with the flags that say where it also stands, and
+the queues are lists. `κ` runs on the decoded state, so `e(κ(s))` is the code of the same canonical form, and two
+states are one node iff their canonical forms are equal, as PO18 requires. The search, `enabled` and `step` read the
+decoded state; so each node's successor list is the same list, and the breadth-first order the same. ∎
+
+This is PO18's own argument (item11-encoding.md section 4) with one more field layout; its gate is PO18's.
+
+## 6. Proof of Theorem B
+
+**Lemma B1 (equivariance).** Under NB, for every state `s`, every permutation `π` and every action `a` enabled at
+`s`, `a` is enabled at `π·s` and its runs there give, in the same order, the same observations and successors `π'·t`,
+where `t` are the successors at `s` and `π'` is `π` on the entries that remain, with a new entry at the end in both;
+and `checkState(π·s) = checkState(s)`, with the same goal positions.
+
+*Proof.* No rule reads the position of a conversation, only its key:
+- `convIndex` finds a conversation by key; `env_send` to a new key appends it; `tidy` removes entries and keeps the
+  order of the others;
+- the refusal beyond `max` and the component's `too_many_conversations` count the entries with `o = 1`; the opening
+  of the peer counts the entries (`cap`); `checkState` asks whether some entry has messages in flight, some peer can
+  send, some entry owes a reply;
+- `freshId`, `freshValue` and the values the search offers are sets of the values present; `introduce` (the
+  `for each` choices) reads the action's values and the set of values present;
+- the `dedup` records are found by port, key and id; the monitors and the goals read events, which name keys by
+  value;
+- a handler sees no conversation, only the key it is bound to;
+- renamings of values commute with the step, which the keyed checker already relies on (docs/spec.md, "What the
+  checker explores with keys");
+- under NB no conversation of `p` holds a clock, so no zone names an entry by position.
+The order of `enabled`'s list follows the entries, so `π` permutes the actions of `p`; the runs of one action do not
+depend on other entries. ∎
+
+The proof is an audit of `step.ts` and `keyed.ts`; the reviewer checks it (section 18), and G4 checks it on every
+state of the corpus.
+
+**Lemma B2.** `ρ(s) = ρ(π·s)` for every `π`, and `ρ(s) = κ(σ·s)` for some `σ`, so `ρ(s)` is a state of `R` in the orbit
+of `s`. *Proof.* The minimum ranges over the same set for `s` and `π·s`, since the permutations form a group, and `κ`
+renames values without changing the order of entries. ∎
+
+*Proof of Theorem B.* Let `κ(s)` be a node of `G_R` and `ρ(s) = κ(σ·s)`.
+- If `κ(s)` has an edge with observation `o` to `κ(t)`, Lemma B1 at `σ` gives an edge of `σ·s` with `o` to `σ'·t`,
+  which `G_N` stores as `ρ(σ'·t) = ρ(t)` (Lemma B2): `κ(t)` and `ρ(t)` are related.
+- If `ρ(s)` has an edge with `o` to `ν(u)`, it is an edge of `σ·s` to `u` in `R`; Lemma B1 at `σ⁻¹` gives an edge of
+  `s` with `o` to `t = σ''·u`, and `ρ(t) = ρ(u)`.
+- Node observations are equal by Lemma B1.
+The relation contains the pair of initial nodes. ∎
+
+**Corollary B.** Bisimilar nodes have paths of the same lengths to the same observations, so the first level at
+which each violation, cut, obligation, deadlock or completed goal is met is the same in both graphs. `G_N` has one
+node per orbit of reachable states, so `states(N) ≤ states(R)`, with equality iff no two reachable states are in one
+orbit.
+
+## 7. Proof of Theorem C
+
+All of this section assumes NC for the ports it names; other ports are searched as in `R`.
+
+**Lemma C0 (the machine of 3.3).** In every reachable state, each conversation `c` of a port under NC is in one of the
+four situations of section 3.3. In particular `|co| ≤ 1`; `ci` holds at most one message; and when `co` is not empty,
+`ev = Working` and `ci` is empty.
+
+*Proof.* By induction over the steps. The initial state has no entry. An entry is created by `env_send Job` from
+*ready* (to *offered*). From *offered*, a delivery that the component's protocol takes (`mv = Ready`) runs the
+handler; by (c3) every send on `p` in that run goes to `c`, and by `Deliver`'s protocol at most one of them is in the
+protocol (`Ack` or `Nack` from `Working`; a second send is `send_outside_protocol`, which `sendConv` tests before the
+queue, so it ends the run with a violation in `R` and in `N` alike). So the run ends in *replied* or, with no send, in
+*handling*. A delivery the protocol rejects leaves `mv` as it was and empties `ci`. An opening refused beyond `max`
+empties `ci`, leaves `o = 0`, and `tidy` removes the entry. From *handling*, the only moves on
+`c` are `redeliver` (enabled: `rd` set, queues empty; `ev = Working` has no send, so `ev` stays) and the delivery of
+that copy, which `mv = Working` rejects. From *replied*, `env_send` is disabled (`ev = Working` sends nothing),
+`redeliver` is disabled (`co` not empty), `ci` is empty so nothing is delivered on `c`, no fault touches `c` (c2), and
+no other handler sends on `c` (c3): only the take moves `c`. The take of `Nack` moves `ev` to `Ready` (*ready*, `rd`
+kept); the take of `Ack` moves `ev` to `Done`, final, reset to `Ready`, and `tidy` removes the entry, since the
+component's side is final (`o = 0`) and the queues are empty. The dead letter leaves `co = [Nack]` with `o = 0`, and its
+take removes the entry likewise. Without time (c4), no timeout moves `c`. ∎
+
+**Lemma C1 (the take commutes and disables nothing).** Let `c` be in *replied* at `s`, and `a` an action enabled at
+`s` other than `τ_c`. Then:
+- (i) `a` does not act on `c`; it is enabled at `τ_c(s)`, its runs there give the same observations, and for each run,
+  `κ(τ_c(a(s))) = κ(a'(τ_c(s)))`, where `a'` is `a` with the values that `τ_c` removed from the state replaced by new
+  ones (the same in `κ`) and, for such a value, the `for each` choice taken false;
+- (ii) `τ_c` disables no action: every action enabled at `s` but `τ_c` is enabled at `τ_c(s)`;
+- (iii) `τ_c` has no observation on its edge, spends no budget, and changes no variable, monitor or goal position.
+
+*Proof.* (iii) `env_receive` produces no event and no violation (`step.ts`, rule 2), and touches only `c.co`, `c.ev`
+and, through `tidy`, the entry of `c` and the `dedup` records of its messages. (i) and (ii), by the reads of each
+action:
+- actions on `c`: only `τ_c`, by Lemma C0;
+- the peer's openings read the number of entries (`cap`): removing `c` can only enable one; their values are the
+  values present, and a value present only in `c` becomes new after `τ_c`: an opening with it at `s`, then `τ_c`, and
+  `τ_c`, then the opening with a new value, give the same canonical form, since that value then appears only in the
+  new conversation; at `s` such a value had no `for each` choice (it was present), and after `τ_c` the choice false
+  gives the same monitors (the choice true is an extra successor, which `R` also has after `τ_c`);
+- deliveries and refusals beyond `max` read `o`, which `τ_c` does not change;
+- handlers do not read `c` (c3 confines their sends on `p` to their own conversation, which is not `c` since `c` has
+  nothing to deliver), so `queue_full` and `send_outside_protocol` on `c` cannot depend on `c.co`;
+- `freshId` and `new` take the smallest id or value absent: after `τ_c` it may be one `c` held, which `κ` renames to
+  the same canonical form;
+- `tidy` is a function of the state before it, and the records it drops after `τ_c` are those of messages of `c`, of
+  which no copy can arrive (c2: no `dup`; `redeliver` needs the entry and, after `Ack`, `rd`), so dropping them at
+  either point gives the same state after both steps;
+- faults on other ports read their own queues and the budgets, which `τ_c` does not change. ∎
+
+**Lemma C2 (node observations).** A state with a pending reply has the node observation none, and every state whose
+node observation is not none is closed. *Proof.* `checkState` sets `free` and `quiet` when some entry has a message in
+flight, and then reports neither an obligation nor a deadlock. ∎
+
+**Lemma C3 (the closure is a function).** The takes of two conversations act on disjoint entries and commute (C1 with
+`a` a take), and a take enables no other take (Lemma C0: a reply is put only by a handler's run). So `cl(s)` is the
+same for every order and needs one take per pending reply. ∎
+
+*Proof of Theorem C.* Soundness: a native edge from a node `r` is an edge of `R` from `r` followed by the takes of the
+closure, each a step of `R` with no observation (C1 (iii)); B's part carries it back to the concrete state as in
+Theorem B. Completeness: let `x₀ … x_n` be a path of `G_R`. Call it *eager* when every take comes right after the
+step that put its reply, the takes of one step in the closure's order. Move each take, from the first, back over the
+steps between its reply's step and it: each swap is Lemma C1 (i), with the action renamed where (i) says so, and
+keeps every observation and the canonical form after both; the takes of one step are put in the closure's order by
+Lemma C3. The result is an eager path with the same edge observations in the same order, ending in `κ(x_n)` with its
+later takes done, which is `cl(x_n)` up to `κ` (a take still pending at the end is taken by the closure). An eager
+path is a path of `G_N` once each step is grouped with its takes and every node is mapped by `ρ` (Theorem B). Node
+observations: by Lemma C2, every node of `G_R` that has one is closed, so it is the last node of an eager path, hence
+(up to `ρ`) a node of `G_N`; and every node of `G_N` is the representative of a closed node of `G_R` (soundness).
+Goal positions are unchanged by takes (C1 (iii)), so a goal is completed on a path of `G_R` iff on its eager form. ∎
+
+**Corollary C.** By the theorem and Lemma C2, the sets of edge observations, of node observations and of completed
+goals are the same in `G_R` and `G_N`, which is item 1 of PO5. The level of the first violation can only fall: every
+path of `G_R` maps to a path of `G_N` with no more steps. Written out with its takes, a native counterexample is a run
+of `R`, which may be longer than `R`'s first counterexample by its takes.
+
+## 8. The layers together
+
+With B and C on, `ν = ρ ∘ cl`. `cl` commutes with the permutations (a take is found by key, Lemma B1's audit applies to
+`env_receive`), so `ρ(cl(π·s)) = ρ(cl(s))` and Lemma B2 holds for `ν`. Theorem C's proof maps an eager path by `ρ`,
+which is Theorem B applied to the closed states; the observations are preserved by both. Layer A stores `ν`'s output
+and changes nothing above (Theorem A). So PO5 holds for every combination of layers whose conditions hold. ∎
+
+## 9. The counterexample
+
+The native search keeps, as today, each node's parent and the index of its edge in the parent's list. The
+counterexample is rebuilt as a run of `R`:
+
+1. Start from `R`'s initial state `x₀`; it is closed (no entry).
+2. At step `i`, with the concrete state `x` (closed) and the next native node `r_i`: list `R`'s successors of `x` in
+   `R`'s order and take the first edge `(a, y)` with `ν(y) = r_i` (for the last step, the first with the reported
+   violation). By Theorems B and C one exists: `ν(x)` has that edge, and Lemma B1 carries it back to `x`.
+3. Write `a`, then the takes of `cl(y)` as `env_receive p[k]` in the closure's order; continue from `cl(y)`.
+
+The result is a run of `R` that ends in the violation, so `viz run` replays it (the trace format is unchanged; the
+takes are ordinary actions of it). The rebuild costs the length of the path times the branching of its states. Under
+A alone it is today's counterexample; under B it has `R`'s length but may be another run; under C it is a run whose
+non-take steps are fewer.
+
+## 10. The effect on the search
+
+- **State count.** Under A, equal. Under B, the number of orbits. Under C, the closed states only (mapped by `ρ` with
+  B). Section 1.3 gives the measured ratios: 1.8 to 5.5 for B, 1.6 to 5.5 for C, 2.7 to 21 for both.
+- **Order.** Under A, `R`'s order. Under B and C, `G_N`'s breadth-first order of section 3.5: deterministic, since `ν`
+  is a function of the state and `R`'s successor lists are ordered. The same input gives the same output byte for
+  byte (principle 2).
+- **PO18.** PO18 compares a faster engine with the engine it replaces, byte for byte. Layer A is such a change and
+  keeps PO18 as stated. Layers B and C change the graph that is searched, so they are not a faster engine in PO18's
+  sense: PO5 is their theorem. The reference mode keeps PO18 against 0.1 unchanged; the native mode becomes a baseline
+  of its own after a regression update a human reviews (O5), and every later speed change of it (encoding, sharing,
+  parallel search) must keep the native mode's counts, order and counterexamples, which is PO18 applied within the
+  mode (Q2).
+- **PO16.** The cache key gains the mode and the layers on (a verdict depends on them). The parallel search of
+  item11-parallel.md needs only that a node's key is a function of the state, which `ν` is; its canonical order then
+  gives the native sequential order.
+- **PO9.** A cut is an observation of an edge; Lemma B1 maps the runs of an action one to one, and Lemma C1 says a
+  take changes no run of another action, so a cut is met iff `R` meets one (PO5 item 1). The text of the reason names
+  the cut the native search met, which `R` has up to the renaming and the takes.
+- **The cost of `ρ`.** The least `κ` over the permutations of `k ≤ max + 1` entries per port. Sorting the entries
+  first by a signature that renaming does not change (their protocol states, queue shapes, `nk`, flags) leaves only the
+  permutations inside classes of equal signature; Q6 sets how a large class is handled.
+- **The output.** `viz check --json` gains, in the versioned verdict, `search.brokers` (`"native"` or
+  `"reference"`) and per broker port the layers on, or the condition that failed (Q9). `states` counts `G_N`'s nodes.
+- **The engines.** Brokers are keyed, so only the keyed checker changes. E2 and E4 do not take keyed programs. 0.3's
+  symbolic backend is measured against the native mode by time to the same verdict.
+
+## 11. Composition with the runtime and the durable runtime
+
+The native broker exists only inside `viz check`. Every other part of 0.2 runs or is stated against `R`:
+
+- **`viz run` and the trace format** run the step function, which is `R`. Native counterexamples are runs of `R`
+  (section 9), so the loop "check, read the counterexample, replay it" is unchanged (item 10).
+- **The generator and PO17.** The generated code is the component's, never the broker's: a broker is the peer. PO17
+  ties the component to `R`'s step function; nothing here changes either.
+- **The runtime.** A real broker is the peer of the port; the runtime runs the component's step. A `proved` of the
+  native search is a `proved` of `R` (PO5), and the closed loop of the design rests on `R`'s verdict, so the
+  runtime's theorems and monitors keep their meaning.
+- **The durable runtime** (durable-proof.md). PO1 (Theorems 1 and 1'), PO2, L0 and the fencing results are stated
+  against the model, which is `R`. The paragraph "Redelivery by a broker" of section 4.6 (a broker's redelivery
+  carries the message's id; with `dedup` it is replayed; without, whether it is the model's `redeliver` is F9's
+  assumption) is unchanged: item 3 adds no claim there either. The copy monitors of section 4.7, as milestone M4b-2
+  builds them (in review), count no `dup` for a broker's redelivery, which is `R`'s `redeliver` and not a network
+  copy; EA6 (the runtime is the only source of copies on a port whose `dup` budget its copies spend) concerns the
+  component's outputs and is untouched. The durable profile puts `dup` on every port, so a durable service's broker
+  port gets layers A and B, not C (OI-2, milestone M3b, would add C).
+- **Fault injection (PO3)** produces `R`'s fault schedules. Where layer C applies, the port has no network fault
+  budget (c2),
+  so the schedules on it are the same; layers A and B do not change which faults exist.
+- **Trace checking (PO4)** replays a log through `R`'s step function, not through the native search, so item 3
+  changes nothing it checks.
+- **`onBreach` (PO11), the frontend contract (PO12 to PO15)**: no interaction.
+
+## 12. Toward 0.4
+
+0.4 makes the broker native at run time: a queue written in VIZ, checked, compiled and run on VIZ's storage
+(roadmap-0.3-0.4.md). Item 3 is a step toward it, in four ways, and closes no question 0.4 must decide:
+
+- **The contract 0.4's queue must refine.** The machine of section 3.3 is what the reference assumes of a broker on a
+  port under NC. N5 (every trace the native service produces on a port is one the user's component was checked
+  against) can be proved against that machine instead of the general peer, which is smaller to state and to check.
+  Where the machine and a real queue differ (OI-1), F9' (Q8 (b)) changes `R` in 0.2, before M2, with its own proof
+  note, which restates this machine and Lemma C0 under F9' and shows that item 3's theorems hold for it (OI-1's
+  note).
+- **The library model and the native service.** 0.4 asks, for each new form, "a library model with a bisimulation
+  to the native service, and a differential test". Item 3 is the first instance of that pattern: a reference (`R`), a
+  native search, a bisimulation (B) or a reduction (C), and the gates of section 14, G3 among them, which checks a
+  bisimulation between two graphs mechanically and is reused by `rewind`, `evict`, `Reject` and the others.
+- **N8's per-message-key cutoff.** Lemma B1 says the messages of a broker port are interchangeable inside one
+  component's check; Theorem 2 of n8-composition.md says the same across a pipeline of `per` components. Lemma B1 is
+  the same kind of argument inside one component, and its audit can be reused for that theorem's side conditions.
+- **No conflict.** Item 3 adds no language form and changes no semantics; 0.4's forms (`rewind`, ordered delivery
+  across conversations, `~Expired`, `~Truncated`, `Reject`, `redelivered`) each extend `R` first, and a layer applies
+  to a program with them only when its conditions are re-proved for them.
+
+## 13. The assumption ledger
+
+The rows item 3 adds to the design's ledger, and how they change existing ones:
+
+| Item | Side | Monitor or reason |
+|---|---|---|
+| the native search gives `R`'s verdict | proven | PO5: Theorems A, B and C (sections 5 to 8), under NB and NC, which the checker tests per port before the search; a port that fails them is searched by `R` |
+| the code of the native search follows sections 3 and 9 | proven for the design; the code checked by G1 to G5 | as for every change under PO18: the theorem is about the algorithm, the gates tie the code to it (section 14) |
+| a real broker behaves like its row of the spec | assumed, named | unchanged from 0.1 (F9); 0.4's N5 makes it a theorem for VIZ's own queue |
+| a real broker's redelivery after a lost `Ack` | in the model once F9' lands (Q8 (b)); until then an open item (OI-1) | F9': `rd` lives until the broker takes the `Ack`, so the redelivery is a run of `R` |
+| the broker's take of a reply is observed by no property | proven | Lemma C1 (iii): `env_receive` has no event |
+
+Every verdict in native mode carries these rows; the reference mode carries only the third and the fourth, as 0.1.
+
+## 14. Gates and mutations
+
+- **G0, the conditions.** One program per condition of NB and NC that fails it and one that meets it; the checker
+  must search the failing port by `R` and say which condition failed, in the JSON of section 10.
+- **G1, the design's differential gate.** Every program of the corpus (the examples, the conformance cases, the
+  programs of the tests, the families of `scripts/bench.ts`) checked in both modes:
+  - the same result and, for a violation, the same kind, and a property that `R` violates (the native
+    counterexample, rebuilt as in section 9 and replayed by `viz run`, ends in it);
+  - under A alone, byte-identical output, counts and counterexamples included;
+  - under B without C, a counterexample of `R`'s length; under any layer, `states(N) ≤ states(R)`;
+  - a budget `inconclusive` in one mode only is listed for the reviewer, never a failure (PO5 item 3).
+- **G2, random programs.** The keyed generator of `test/differential` gains broker ports: the contract variants of
+  section 2.2, sends on the port from other handlers and to other conversations, handlers that do not reply,
+  `loss`, `dup`, `reorder`, `order none` and time, so that each condition is met and broken; compared as G1.
+- **G3, the theorem checked.** For every program of the corpus whose graph `G_R` has at most 100,000 nodes, both
+  graphs are built in full and compared: for B, the map `κ(s) ↦ ρ(s)` is checked to be a functional bisimulation
+  preserving observations (every edge matched both ways, node observations equal); for C, every node of `G_N` is a
+  closed node of `G_R` (mapped by `ρ`), every node of `G_R` with a node observation is closed, and the sets of edge
+  observations, node observations and completed goals are equal.
+- **G4, the lemmas on the fly.** A self-check (`VIZ_SELFCHECK_BROKERS`, as `VIZ_SELFCHECK_ENCODING`): at every
+  expanded state, the successors of `s` and of its reversed conversations agree as Lemma B1 says; at every state with a
+  pending reply, each enabled action and the take commute as Lemma C1 says, and Lemma C0's situation holds. Run in
+  `npm test` on a reduced corpus, in full in CI.
+- **G5, determinism.** The native output twice, with the entries of each port fed to `ρ` in another order and with
+  `--workers 2`, is byte-identical; PO16's fresh, cached, incremental and parallel runs agree in native mode.
+- **G6, measurement.** The broker family of `scripts/bench.ts` and `bench-scale` report both modes; the numbers are
+  reported, not promised.
+
+**Mutations,** each of which must fail a gate:
+1. `ρ` takes the first permutation instead of the least (G5, G3);
+2. the conversations are sorted by their `κ` key with the values already renamed in the stored order (G3: a
+   representative that depends on the order);
+3. the take is fused on a port with a `loss` budget (G2, G3: a lost reply's behaviors are gone);
+4. the take is fused on a port with a `dup` budget (G2, G3);
+5. (c3) not tested: a component that sends `Nack` from another handler while a redelivered copy waits (G2: `R`'s
+   `queue_full` is missing natively);
+6. the takes are not written into the counterexample (G1: `viz run` refuses the replay);
+7. the counterexample's rebuild picks any edge to the node, not one with the reported violation (G1);
+8. the new value after a take keeps a `for each` choice true (G4, Lemma C1 (i));
+9. `tidy`'s removal of a taken entry is skipped in the closure (G3: states that `R` never stores);
+10. B applied to a port with a contract timeout (G0, G2 with time);
+11. layer A shares `last` and `rd` without the flag that says they differ (G1 under A: a count or a counterexample
+    differs);
+12. layer A drops a copy's mark `d` in `ci` (G1, G4);
+13. the cache key without the mode (G5).
+
+## 15. Milestones
+
+| Milestone | Content | Gate |
+|---|---|---|
+| M0 | this document | owner review; the decisions of section 17 |
+| M1 | the mode flag (`--brokers native`, `reference`), the conditions NB and NC with their reasons in the JSON, the measuring explorer of section 1.3 as a test tool, G3's graph comparison, the whole corpus measured; layer A only if Q7 says so | G0; G3 run on `R` against itself; G6's first numbers |
+| M2 | after F9' has landed (Q8 (b), its own proof note and regression update); layer B: `ρ` with the signature sort, the counterexample's rebuild, the cache key; the regression update of the native counts, reviewed (O5) | G1 to G5 for B; mutations 1, 2, 7, 10, 13 |
+| M3 | layer C: the closure, the takes in the counterexample | G1 to G5 for C; mutations 3 to 6, 8, 9 |
+| M3b | layer C with `loss` and `dup` on the port (OI-2, Q10), only once its proof closes: Lemma C0 restated with copies of replies in `co`, the closure deciding each reply's fate (the take, a loss, a copy then the take) | G1 to G5 for C on the durable profile and the rows with `loss`; mutations 3 and 4 restated (the take fused without the loss or the copy alternative) |
+| M4 | docs/spec.md "What the checker explores with brokers", the ledger rows, the JSON fields, the design's text (Q1, Q3), the benchmarks | G6 reported; the regression gate at 0 differences in both modes against their baselines |
+
+## 16. Open items
+
+- **OI-1, a redelivery after a lost `Ack`.** In `R`, `rd` is cleared when the component sends `Ack`, so a run where
+  the `Ack` is lost (with `loss` on the port) has no redelivery of that message; a real at-least-once broker
+  redelivers it after its visibility timeout or from its last committed offset. `R` has a nearby behavior: the peer
+  may reopen the same key with the same body once the conversation closed (a check of a worker that always acks, with
+  `for each k: at_most 1 jobs[k]?Job`, finds it in five steps). On a `dedup` port the two differ: the reopening is a new
+  message (new id, the handler runs), a real redelivery is a copy (same id, replayed). That every observation of the
+  copy is covered by the reopening is not proved. It is part of the row assumption today, and not item 3's to change
+  (PO5 relates the native search to `R` as it is). Proposed solutions: (a) F9': `rd` lives until the broker takes
+  the `Ack`, so a lost `Ack` leaves the redelivery enabled; a semantics change with a regression update, and Theorem C
+  still holds, since under (c2) no `Ack` is lost and a take that clears `rd` disables nothing that was enabled while
+  the `Ack` was pending; (b) decide it with N5 in 0.4's M2, where the real queue is proved against the machine of 3.3. **Decided (Q8 (b)):**
+  solution (a), F9', as a separate change with its own proof note (this machine and Lemma C0 restated under F9') and a
+  regression update reviewed by a human (O5), in 0.2 and before M2 (so the native mode is built and measured on
+  F9'); the open item in docs/spec.md's broker section until it lands.
+- **OI-2, layer C with `loss` or `dup` on the port.** Decided (Q10 (a)): in 0.2, as milestone M3b, built only once
+  its proof closes. Proposed: the closure decides each reply's fate at once, among
+  the take, a loss (if the budget allows) and a copy followed by the take (the copy left in `co`, taken later by an
+  ordinary step). A proof sketch: a loss or a copy of a reply reads only `co` and the shared budget; moving it to
+  right after the reply's send keeps every run, since a later loss or copy elsewhere that the run made first had at
+  least one more unit of budget at its point (the run spent both). The proof needs Lemma C0 restated with copies of
+  replies in `co`, and it would bring layer C to the durable profile and to the SQS-like row.
+- **OI-3, time on a broker port.** B needs the zone's clocks to be renamed with the entries that hold them; C needs
+  the take to commute with time passing in the zone graph (a step with no guard and no reset leaves the zone as it
+  is). Proposed: prove both on the zone representation of the keyed checker, with G3 on the timed corpus.
+- **OI-4, symmetry on every keyed port.** Lemma B1's audit does not use F9; it reads the rules of keyed ports in
+  general. Proposed: extend NB to every keyed port with no clock in its conversations, after the audit is repeated for
+  `requires` ports (the component's `new` keys) and `key exchange`; a quotient for many programs beyond brokers.
+- **OI-5, `Publish`.** The producer's side has no F9 freedom; its broker answers `Accepted` or `Rejected`. B applies
+  under OI-4; a take of `Put` is a candidate for C with its own Lemma C0. Proposed: with OI-4.
+- **OI-6, the reported violation.** With several violations at the first level, each mode reports the one its order
+  meets first (PO5 item 2). Decided by Q5 (a): each mode its own first violation, each replayed through `R` by
+  `viz run`, so nothing reported is unproved; Q5's option (b) stays available if the owner later wants the property
+  named to be the same in both modes.
+
+## 17. Decisions for the owner
+
+**Decided by the owner (2026-12-19):** Q1 (c), all three layers (A, then B, then C), with the design's PO5 row and gate restated; Q2 yes, native by default once M3's gates pass, keeping `--brokers reference`, with one reviewed regression update (O5). **The other questions, decided by the owner (2026-12-19) under the condition that each obeys the principles of the design:** Q3 (a), Q4 (a), with (c) as OI-4 after M3, Q5 (a), Q6 (a), with (c) only if a program of the corpus needs it, Q7 (a), Q8 (b, changed under the owner's condition: principles 4 and 5 of the design, proven and the closed loop: under (a) every 0.2 verdict on a broker port rests on a row assumption that an at-least-once broker is known not to keep after a lost `Ack`, a behavior outside the model that nothing proves or reports until 0.4; with (b) F9' puts that redelivery in `R`, with its own proof note and a reviewed regression update (O5), in 0.2 and before M2, not deferred to 0.4), Q9 (a), Q10 (a), as milestone M3b, built only once its proof closes.
+
+- **Q1. What PO5 promises.**
+  - (a) An isomorphism only (layer A): counts, order and counterexamples identical; the gain is memory and time per
+    state, likely small after item 11.
+  - (b) A strong bisimulation (A and B): the verdict and the counterexample's length identical, counts smaller (1.8
+    to 5.5 times on the measured programs).
+  - (c) (b) and the reduction C: the verdict identical, counterexamples shorter, counts 2.7 to 21 times smaller.
+  - Impact: (b) and (c) restate the design's PO5 row as section 4 (gate: "identical verdicts; counts at most the
+    reference's, and identical in the reference mode") and need the regression update of Q2.
+  - **Recommended: (c)**, B before C (M2, M3), each layer on only once its gates pass.
+- **Q2. The default mode.**
+  - (a) Native opt-in, the reference by default: PO18 untouched for the default; agents get the gain only if they ask.
+  - (b) Native by default once M3's gates pass, `--brokers reference` kept, both modes in every gate; one regression
+    update of the native counts and counterexamples, reviewed by a human (O5); PO18 then applies within each mode.
+  - (c) Native only, the reference removed: contradicts the design ("the library component stays, as the reference").
+  - **Recommended: (b).**
+- **Q3. The reference.**
+  - (a) `R`, the step function's F9 semantics, and the design's sentence "in 0.1 a broker is a component of the
+    standard library" corrected to "the std contracts and F9's freedoms, run by the step function's generic peer".
+  - (b) Write a broker component in VIZ now and prove the native search against it: it cannot be composed with the
+    user's component before N8, so the proof would still go through `R`.
+  - **Recommended: (a)**; the broker written in VIZ is 0.4's (N1).
+- **Q4. Which ports.**
+  - (a) B under NB (every broker port without a clock), C under NC (the `Deliver` shape).
+  - (b) Only the `Deliver` shape for both.
+  - (c) B on every keyed port now (OI-4), which needs the wider audit first.
+  - **Recommended: (a)**, with (c) as OI-4 after M3.
+- **Q5. Which violation is reported.**
+  - (a) Each mode its own first one; the native one is proved to be a violation of `R` by its replay.
+  - (b) A canonical rule for both modes: the search finishes the first violating level and reports the least
+    `(kind, property)` in the order of the program. It costs the rest of that level (about 92,000 states, as the
+    scratch explorer counts the whole level, against the checker's 60,258 on "dead_letter 3, max 2"), changes 0.1's
+    choice in some programs (a regression update), and makes the property the same in both modes under B; under C
+    the first violating level differs, and so may the property.
+  - **Recommended: (a).**
+- **Q6. The representative.**
+  - (a) Exact: the least `κ` over the permutations, after the signature sort; the count is the number of orbits, a
+    property of the program that any later engine (parallel, 0.3's) can be compared with; the cost grows with the
+    factorial of the largest class of equal signatures.
+  - (b) A normal form that is not always the least (the signature sort with ties left in the stored order): cheaper,
+    still sound (each node is in its orbit), but an orbit may be stored more than once and the count depends on the
+    rule, which every later engine must then copy.
+  - (c) (a), falling back to `R` for a port whose largest class exceeds a bound, with the reason in the JSON.
+  - **Recommended: (a)**; measured at M2, and (c) only if a program of the corpus needs it.
+- **Q7. Layer A.**
+  - (a) Build it only if a profile at M1 shows that broker conversations cost more than 10% of the memory or the time
+    per state after item 11's encoding and sharing.
+  - (b) Build it regardless.
+  - (c) Drop it.
+  - **Recommended: (a)**, as item 11 measures first.
+- **Q8. OI-1 (a redelivery after a lost `Ack`).**
+  - (a) Item 3 stays neutral; decide with N5 in 0.4's M2.
+  - (b) F9' now, as a separate change with its own proof note and regression update, before 0.4's M1.
+  - **Recommended: (a)**, with the open item in docs/spec.md's broker section now, so that the row assumption names it.
+- **Q9. The output.**
+  - (a) `search.brokers` and per port the layers or the failed condition in the versioned JSON, the ledger rows of
+    section 13 in every native verdict, and a line in the text output.
+  - (b) Only a line in the text output.
+  - **Recommended: (a)**: agents read where the proof ends (principle 6).
+- **Q10. OI-2 in 0.2.**
+  - (a) Prove and build C with `loss` and `dup` (OI-2) in 0.2, as milestone M3b, if its proof closes.
+  - (b) Leave it to 0.4.
+  - **Recommended: (a)**: without it, durable services, whose profile puts `dup` on every port, get B only.
+
+## 18. For the reviewer
+
+1. Check Lemma B1's audit against every reader of `cv` in `step.ts` and `keyed.ts`: no rule may read an entry's
+   position (`enabled`'s order is allowed: it only orders the list).
+2. Check Lemma C0's induction against `deliver`, `sendConv` (the protocol before the queue), `brokerReply` and `tidy`,
+   in particular the dead letter's `co = [Nack]` with `o = 0`.
+3. Check Lemma C1's case of a value that the take removes from the state: the opening with it, then the take, against
+   the take, then the opening with a new value and the `for each` choice false.
+4. Check that (c3) is enough for "handlers do not read `c`": a send from a handler of `p` to another conversation of
+   `p` breaks it, and (c3) refuses that.
+5. Check Lemma C2 against `checkState`: `quiet` and `free` are set by any message in flight on a keyed port.
+6. Check section 9's rebuild: the first edge with the right image exists at the concrete state, by Lemma B1 and
+   Theorem C, and the takes it writes are enabled there.
