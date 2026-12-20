@@ -21,7 +21,8 @@ breaking changes.
   run of the reference that `viz run` replays, and nothing outside `viz check` changes, so the runtime's and the
   durable runtime's proofs stand as they are. It adds the ledger rows, the gates with their mutations, the
   milestones, the open items (among them a redelivery after a lost `Ack`, which the reference offers only as a
-  reopening of the key) and the owner's decisions Q1 to Q10. No code changes.
+  reopening of the key, and a message that always fails on a `dedup` port, redelivered without end since a replayed
+  `Nack` does not count toward `dead_letter`) and the owner's decisions Q1 to Q10. No code changes.
 - **The HTTP adapter's durable mode, the receivers' rule R3, the operator's stop record and PO11 restated (item 1
   of 0.2, milestone M4b-1), with the durable runtime gated on the storage engine too.** M4b is split: M4b-1 is this
   entry; M4b-2 (the monitors of durable-proof.md 4.7 and Q10, G1's runs for Theorem 1', and O2 (b)'s lift of holds

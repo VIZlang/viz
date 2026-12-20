@@ -38,7 +38,8 @@ document is reviewed (the design's "How 0.2 is built"), and a proof that does no
 - **Open items** (section 16): the reply's take with `loss` or `dup` on the port (OI-2, with a proof sketch), time on
   a broker port (OI-3), symmetry on every keyed port (OI-4), `Publish` (OI-5), layer C with `pure` externals over
   opaque values (OI-7), and a question on F9 itself: a real broker redelivers a message whose `Ack` was lost, where
-  the reference offers a reopening of the key instead (OI-1, decided by Q8 (b): F9' in 0.2, before M2).
+  the reference offers a reopening of the key instead (OI-1, decided by Q8 (b): F9' in 0.2, before M2); and, with
+  F9', a message that always fails on a `dedup` port, whose replayed `Nack`s never reach `dead_letter` (OI-8).
 
 ## 1. What 0.1 does: the reference broker `R`
 
@@ -66,13 +67,17 @@ The broker's moves are the generic peer's moves on its contract, plus F9's:
   moving `ev` as a send would;
 - the component's `Ack` clears `rd` and `nk` at its send (`brokerReply`); its `N`-th `Nack` sent by a handler emits
   `p~DeadLetter`, ends the conversation on the component's side and drops the copies in `ci`;
-- on a `dedup` port, the delivery of a copy whose message id has a record (a redelivered copy carries its message's
-  id) runs no handler: `deliver` pushes the recorded replies into `co` and returns `replayed`, and `brokerReply` is
-  not called for them. So a replayed `Nack` does not count toward the dead letter (`nk` unchanged) and does not clear
-  or move `rd`. A probe of the step function confirms it: on a `dedup` port with `dead_letter 2` and a handler that
-  always sends `Nack`, three redeliveries of the first message are each replayed, `nk` stays 1 and no `p~DeadLetter`
-  happens, while without `dedup` the first redelivery runs the handler and dead-letters. A replayed `Ack` does not
-  arise: the component's `Ack` clears `rd`, so no copy of an acknowledged message is redelivered;
+- on a `dedup` port, the delivery of a copy whose message id has a record (a redelivered copy carries its message's id)
+  runs no handler: `deliver` pushes the recorded replies into `co` and returns `replayed`, and `brokerReply` is not
+  called for them. So a replayed `Nack` does not count toward the dead letter (`nk` unchanged) and does not clear or
+  move `rd`. A probe of the step function confirms it: on a `dedup` port with `dead_letter 2` and a handler that always
+  sends `Nack`, three redeliveries of the first message are each replayed, `nk` stays 1 and no `p~DeadLetter` happens
+  (so on a `dedup` port a message whose handler always sends `Nack` is redelivered without end: open item OI-8), while
+  without `dedup` the first redelivery runs the handler and dead-letters. No broker redelivery replays an `Ack`: the
+  component's `Ack` clears `rd`, so the broker never redelivers an acknowledged message. A copy made by `dup` (rule 7)
+  while the `Job` waited in `ci`, on a port whose budget allows it, can still be delivered after its original's handler
+  sent `Ack`: it is replayed like any copy with a record, the recorded `Ack` pushed into `co` without `brokerReply`
+  (`rd` and `nk` stay cleared). Under NC (c2: no `dup`) no such copy exists;
 - after every step, `tidy` removes an entry whose component is out (`o = 0`) and whose queues are empty, and drops
   the `dedup` records no copy can reach.
 
@@ -321,27 +326,27 @@ All of this section assumes NC for the ports it names; other ports are searched 
 four situations of section 3.3. In particular `|co| ≤ 1`; `ci` holds at most one message; and when `co` is not empty,
 `ev = Working` and `ci` is empty.
 
-*Proof.* By induction over the steps. The initial state has no entry. An entry is created by `env_send Job` from
-*ready* (to *offered*). From *offered*, a delivery that the component's protocol takes (`mv = Ready`) runs the
-handler; by (c3) every send on `p` in that run goes to `c`, and by `Deliver`'s protocol at most one of them is in the
-protocol (`Ack` or `Nack` from `Working`; a second send is `send_outside_protocol`, which `sendConv` tests before the
-queue, so it ends the run with a violation in `R` and in `N` alike). So the run ends in *replied* or, with no send, in
-*handling*. On a `dedup` port, a delivery from *offered* of a copy whose id has a record is replayed instead
-(`deliver`, before the protocol gate): every redelivered copy has one, since its message was handled and `tidy` keeps
-the record while `rd` is set. No handler runs and `brokerReply` is not called, so `mv`, `rd` and `nk` are unchanged,
-`ci` is empty, `ev = Working` (the redelivery moved it), and `co` receives the recorded replies: `[Nack]` when the
-handler sent `Nack` (the copy was redelivered from *ready*), so the entry is in *replied*; none when the handler sent
-nothing (the copy was redelivered from *handling*), so it is back in *handling*. The record of a handler that sent
-`Ack` is never replayed: `Ack` cleared `rd`, so no copy of its message is redelivered. A delivery the protocol rejects
-leaves `mv` as it was and empties `ci`. An opening refused beyond `max` empties `ci`, leaves `o = 0`, and `tidy`
-removes the entry. From *handling*, the only moves on `c` are `redeliver` (enabled: `rd` set, queues empty; `ev =
-Working` has no send, so `ev` stays) and the delivery of that copy, which `mv = Working` rejects, or which a `dedup`
-port replays with no reply (above): back to *handling* either way. From *replied*, `env_send` is disabled (`ev =
-Working` sends nothing), `redeliver` is disabled (`co` not empty), `ci` is empty so nothing is delivered on `c`, no
-fault touches `c` (c2), and no other handler sends on `c` (c3): only the take moves `c`. The take of `Nack` moves `ev`
-to `Ready` (*ready*, `rd` kept); the take of `Ack` moves `ev` to `Done`, final, reset to `Ready`, and `tidy` removes
-the entry, since the component's side is final (`o = 0`) and the queues are empty. The dead letter leaves `co =
-[Nack]` with `o = 0`, and its take removes the entry likewise. Without time (c4), no timeout moves `c`. ∎
+*Proof.* By induction over the steps. The initial state has no entry. An entry is created by `env_send Job` from *ready*
+(to *offered*). From *offered*, a delivery that the component's protocol takes (`mv = Ready`) runs the handler; by (c3)
+every send on `p` in that run goes to `c`, and by `Deliver`'s protocol at most one of them is in the protocol (`Ack` or
+`Nack` from `Working`; a second send is `send_outside_protocol`, which `sendConv` tests before the queue, so it ends the
+run with a violation in `R` and in `N` alike). So the run ends in *replied* or, with no send, in *handling*. On a
+`dedup` port, a delivery from *offered* of a copy whose id has a record is replayed instead (`deliver`, before the
+protocol gate): every redelivered copy has one, since its message was handled and `tidy` keeps the record while `rd` is
+set. No handler runs and `brokerReply` is not called, so `mv`, `rd` and `nk` are unchanged, `ci` is empty,
+`ev = Working` (the redelivery moved it), and `co` receives the recorded replies: `[Nack]` when the handler sent `Nack`
+(the copy was redelivered from *ready*), so the entry is in *replied*; none when the handler sent nothing (the copy was
+redelivered from *handling*), so it is back in *handling*. The record of a handler that sent `Ack` is never replayed:
+`Ack` cleared `rd`, so no copy of its message is redelivered, and by (c2) no `dup` makes one. A delivery the protocol
+rejects leaves `mv` as it was and empties `ci`. An opening refused beyond `max` empties `ci`, leaves `o = 0`, and `tidy`
+removes the entry. From *handling*, the only moves on `c` are `redeliver` (enabled: `rd` set, queues empty;
+`ev = Working` has no send, so `ev` stays) and the delivery of that copy, which `mv = Working` rejects, or which a
+`dedup` port replays with no reply (above): back to *handling* either way. From *replied*, `env_send` is disabled
+(`ev = Working` sends nothing), `redeliver` is disabled (`co` not empty), `ci` is empty so nothing is delivered on `c`,
+no fault touches `c` (c2), and no other handler sends on `c` (c3): only the take moves `c`. The take of `Nack` moves
+`ev` to `Ready` (*ready*, `rd` kept); the take of `Ack` moves `ev` to `Done`, final, reset to `Ready`, and `tidy`
+removes the entry, since the component's side is final (`o = 0`) and the queues are empty. The dead letter leaves
+`co = [Nack]` with `o = 0`, and its take removes the entry likewise. Without time (c4), no timeout moves `c`. ∎
 
 **Lemma C1 (the take commutes and disables nothing).** Let `c` be in *replied* at `s`, and `a` an action enabled at
 `s` other than `τ_c`. Then:
@@ -448,7 +453,8 @@ non-take steps are fewer.
   first by a signature that renaming does not change (their protocol states, queue shapes, `nk`, flags) leaves only the
   permutations inside classes of equal signature; Q6 sets how a large class is handled.
 - **The output.** `viz check --json` gains, in the versioned verdict, `search.brokers` (`"native"` or
-  `"reference"`) and per broker port the layers on, or the condition that failed (Q9). `states` counts `G_N`'s nodes.
+  `"reference"`), per broker port the layers on, or the condition that failed, and the ledger rows of section 13 that
+  the mode carries (Q9 (a)). `states` counts `G_N`'s nodes.
 - **The engines.** Brokers are keyed, so only the keyed checker changes. E2 and E4 do not take keyed programs. 0.3's
   symbolic backend is measured against the native mode by time to the same verdict.
 
@@ -523,9 +529,10 @@ Every verdict in native mode carries these rows; the reference mode carries only
   - the same result and, for a violation, the same kind, and a property that `R` violates (the native
     counterexample, rebuilt as in section 9 and replayed by `viz run`, ends in it);
   - under A alone, byte-identical output, counts and counterexamples included, except the mode's own fields of
-    section 10 (`search.brokers`, `"native"` in one output and `"reference"` in the other, and the per-port layers),
-    which are checked separately against the mode and the layers asked; every other field is compared byte for
-    byte;
+    section 10 (`search.brokers`, `"native"` in one output and `"reference"` in the other, the per-port layers, and
+    the ledger rows, all five of section 13 in a native verdict and the third and fourth in a reference one), which
+    are checked separately against the mode, the layers asked and the mode's rows; every other field is compared byte
+    for byte;
   - under B without C, a counterexample of `R`'s length; under any layer, `states(N) ≤ states(R)`;
   - a budget `inconclusive` in one mode only is listed for the reviewer, never a failure (PO5 item 3).
 - **G2, random programs.** The keyed generator of `test/differential` gains broker ports: the contract variants of
@@ -614,14 +621,41 @@ Every verdict in native mode carries these rows; the reference mode carries only
   meets first (PO5 item 2). Decided by Q5 (a): each mode its own first violation, each replayed through `R` by
   `viz run`, so nothing reported is unproved; Q5's option (b) stays available if the owner later wants the property
   named to be the same in both modes.
-- **OI-7, layer C with `pure` externals over opaque or ordered values.** (c5) keeps C off such programs, because
-  `tidy` forgets memo entries before it removes conversations (Lemma C1 fails on the memo, section 2.2). Proposed:
-  (a) the closure ends with one more `forget` after its removals, and a lemma that a memo entry whose argument is
-  nowhere else in the state changes no observation and no successor up to renaming (the value never comes back as the
-  same value: the environment sends values present or new), so that a state and its forgotten form are bisimilar,
-  checked by G3 and G4 on programs with `pure` externals; (b) `tidy` in `R` forgets after the removals, a change of
-  `R` with its own proof note and a regression update reviewed by a human (O5), as F9'. Recommendation: (a), with M3b,
-  since it leaves `R` unchanged.
+- **OI-7, layer C with `pure` externals over opaque or ordered values.** (c5) keeps C off such programs, because `tidy`
+  forgets memo entries before it removes conversations (Lemma C1 fails on the memo, section 2.2). Proposed: (a) the
+  closure ends with one more `forget` after its removals, and a lemma that a state and its forgotten form (without the
+  memo entries whose arguments are nowhere else in the state) are bisimilar up to renaming, with the same observations.
+  The value does come back in `R`: after the take, `forget` runs before the removal and keeps the entry, so the value is
+  still present (the canonical form, whose values present are those the environment chooses from, reads the memo); the
+  environment may send it again, and a later call of the external on it takes the recorded result. The lemma accounts
+  for that successor: it is matched by the forgotten form's successor that sends a new value and takes the same result
+  (the answer of an external on a value not in the memo is free); each successor of the forgotten form with a new value
+  is matched by `R`'s with a new value other than the remembered one; and the relation, "equal up to renaming once the
+  memo entries whose arguments are nowhere else are dropped", is preserved by every action, `new` included (it takes a
+  value absent from the state, so never the remembered one in `R`, a renaming apart). Checked by G3 and G4 on programs
+  with `pure` externals that re-send a value after its conversation's take; (b) `tidy` in `R` forgets after the
+  removals, a change of `R` with its own proof note and a regression update reviewed by a human (O5), as F9'.
+  Recommendation: (a), with M3b, since it leaves `R` unchanged.
+- **OI-8, a message that always fails, on a `dedup` broker port.** A redelivered copy whose `dedup` record holds the
+  handler's `Nack` is replayed (section 1.1): no handler runs, `brokerReply` is not called, and the replayed `Nack` does
+  not count toward `dead_letter` (`nk` unchanged). So on a `dedup` port with `dead_letter N`, a message whose handler
+  always sends `Nack` is redelivered without end and never dead-lettered (the probe of section 1.1: three redeliveries,
+  `nk` stays 1), where without `dedup` it is dead-lettered at its `N`-th `Nack`. A run of `R` can therefore loop on one
+  message forever: a progress gap, which `R` reports neither as a violation nor as a dead letter, and which
+  `dead_letter` was declared to bound. Proposed: (a) count a replayed `Nack` toward `dead_letter`: the record keeps the
+  count, each replay of a `Nack` from the record adds one, and the `N`-th emits `p~DeadLetter` as a handler's `N`-th
+  `Nack` does; (b) dead-letter by the broker's delivery count, as at-least-once brokers do (a count of the deliveries of
+  the message, kept with `rd`, each `redeliver` adding one, and the `N`-th delivery not acknowledged dead-lettering it),
+  whatever the component replays. Either changes `R`, so it belongs with the F9' work (owner decision Q8 (b), brought
+  into 0.2): one proof note with F9' (the machine of 3.3 and Lemma C0 restated with the count), a regression update
+  reviewed by a human (O5), before M2. Its proof obligation: a bounded-redelivery lemma, the liveness property the gap
+  breaks: on a port with `dead_letter N`, with or without `dedup`, every message gets at most `N` `Nack`s, handled or
+  replayed, before it is acknowledged or dead-lettered (under (a)), or is delivered at most `N` times, original and
+  redeliveries together (under (b), which also bounds the redeliveries of a message whose handler sends no reply, which
+  (a) leaves unbounded); and a gate: the probe above made a test of `R` (a `dedup` port with `dead_letter 2` and a
+  handler that always sends `Nack`: the message dead-lettered at the bound, as without `dedup`), with the mutation "a
+  replayed `Nack` not counted" (for (a), or "a redelivery not counted" for (b)) failing it, and G2's broker ports with
+  `dedup` and `dead_letter` compared in both modes after the change.
 
 ## 17. Decisions for the owner
 
