@@ -50,7 +50,8 @@ The code cited is `packages/vizlang/src/run/step.ts` (`Semantics`), `packages/vi
   outside the model and is proved to add no behavior (Lemma X).
 - **Durable mode.** A reply is recorded in the commit that sends it; the response index answers a retry with the
   reply, or with `202 pending` before it; replies are never settled `lost`; a crash between the reply's commit and
-  the HTTP response is an unknown outcome at the client, resolved by its retry (D-FT-1). Item 9's durable part needs
+  the HTTP response is an unknown outcome at the client, resolved by its retry while the server retains the request's
+  id (D-FT-1; open items OI-11 and OI-12). Item 9's durable part needs
   item 1's M4b-2 (finding ids, Q10's monitors) first.
 - **Twenty-one questions** for the owner (section 14), each with options, impacts and a recommendation.
 
@@ -310,7 +311,7 @@ New codes, in the registry's areas (`src/codes/`), never renamed once released:
 | `runtime.contract_mismatch` | 409, section 2.5 |
 | `runtime.origin_refused` | 403, section 3.5 |
 | `runtime.rr_needs_durable` | `serveHttp` refuses to start a service with an rr port (decision Q5) |
-| `client.not_allowed`, `client.unknown_outcome`, `client.gave_up`, `client.desync`, `client.contract_mismatch`, `client.needs_storage` | the generated client (section 4) |
+| `client.not_allowed`, `client.outcome_pending`, `client.unknown_outcome`, `client.gave_up`, `client.desync`, `client.contract_mismatch`, `client.needs_storage` | the generated client (section 4) |
 | `gen.client` | `viz gen --target client` succeeded |
 
 Three breach kinds join PO11's: `client_deviation` (A5), `sender_form` (A6) and `service_time` (A7, decision Q20), each
@@ -342,8 +343,10 @@ A request is `POST {base}/v0/{entity}/{port}/{Req}` with the fields as today, an
 - `Idempotency-Key`: required on an rr port (400 without it; D-E2E-5); it is the request id `r`. `Message-Id`, if
   present, must equal it (as in the durable mode today).
 - `Conversation-Key` on a keyed port, as today.
-- Optional: `Viz-Contract` (section 2.5), the fencing echo `Viz-Fence` and `Viz-Fence-Store` (section 3.7), and
-  whatever the host's `authenticate` reads (typically `Authorization`).
+- Optional: `Viz-Contract` (section 2.5), the fencing headers of a VIZ sender (`Viz-Store` with `Viz-Generation`, and
+  the echo `Viz-Fence` with `Viz-Fence-Store`, as item 1 built them; the generated client sends none of them: 3.7;
+  that the adapter takes them from any client is open item OI-13),
+  and whatever the host's `authenticate` reads (typically `Authorization`).
 
 The adapter answers, after the checks of 3.4:
 - `r` in `rep[p, r]` with the same `h`: **200** `{"outcome": "replayed", "reply"}`, nothing run (an absorbed copy);
@@ -398,7 +401,7 @@ a reply record included.
 
 Adapter configuration: `cors: { origins: string[], maxAge?: number }`. The adapter answers a preflight (`OPTIONS`)
 with the allowed methods (`GET, POST`), the request headers the client sends (`Content-Type`, `Idempotency-Key`,
-`Message-Id`, `Conversation-Key`, `Viz-Contract`, `Viz-Fence`, `Viz-Fence-Store`, `Authorization`), and `maxAge`. On
+`Message-Id`, `Conversation-Key`, `Viz-Contract`, `Authorization`; no fencing header: 3.7), and `maxAge`. On
 every answer to an allowed `Origin`, whatever its status (202, 4xx and 5xx included), it sets
 `Access-Control-Allow-Origin` and exposes the response headers the client reads (`Viz-Store`, `Viz-Generation`,
 `Idempotent-Replayed`, `Retry-After`). A request whose `Origin` is present and not allowed is refused (check 2,
@@ -423,7 +426,7 @@ it, not at the answer.
 | 429 `refused` | an opening beyond `max`, not taken | definite | the conversation is not open | `~Refused`, RR-R |
 | 503 `deferred` | not taken yet | transient | asks again with the same id, at `Retry-After` | none (a delay) |
 | 400, 401, 403, 404, 405, 413 | this attempt not taken | definite on a first attempt; on a retry, unknown (below) | first attempt: error to the application (a generated client never sends 400, 404, 405 or 413: PO15); retry: as unknown, the code to the application | first attempt: none; retry: as unknown |
-| 412 | a stale echo | definite | not sent by a client without a store; if seen, unknown | none |
+| 412 | a request of a VIZ sender's store at a generation below the instance's fence of that store (R3) | definite | never sent to the generated client, which sends no fencing header (3.7); if seen, unknown (a forged raise of the fence is open item OI-13) | none |
 | 500 `violation` | the step refused | definite | state as before; error to the application | the model's run ends (a proved program has none, but under a breach) |
 | 500 `error`, other 5xx, network error, reset, timeout, a response the browser hides, a response of a lower generation than taken | unknown | unknown | asks again with the same id until a definite answer, or until the application gives up (`client.gave_up`): the conversation is then `unknown` and the client sends nothing more on it | still in flight (D-FT-1) |
 
@@ -458,7 +461,8 @@ library reads it.
   The response index (durable-proof.md, Q8) answers a retry: the reply if `rep` has it, 202 if `pend` has it, from
   the commit records, in this run or a later one, with `Idempotent-Replayed: true`.
 - A crash after the reply's commit and before the HTTP response is written closes the connection: the client's
-  outcome is unknown, and its retry is answered from the record by the next run. No reply is ever settled `lost`.
+  outcome is unknown, and its retry is answered from the record by the next run while the server retains `r` (below;
+  after that, an unknown outcome at the client, never "not taken": 3.6). No reply is ever settled `lost`.
 - A retry whose exchange left the response horizon is reported (Q10's breach) and gets a 500, not run, **while its id
   is still in `seen`** (durable-proof.md L9; the client's outcome is unknown, 3.6). The response index keeps the last
   `R` commits that took inputs on the port, all conversations together (default 64, durable-proof.md 3.2), so a reply
@@ -480,10 +484,19 @@ library reads it.
 - **Reads (RF, decision Q6).** A read takes the instance's records and the store's fence in one snapshot read (SA4),
   answers only if the fence is the run's generation and the check of the instance passes, and tests the stop flag
   (R6) in the same turn as it hands the answer's bytes to the socket. Its linearization point is the snapshot read.
-- **Fencing.** The generated client keeps, per store, the highest generation it took and sends it as the echo
-  (`Viz-Fence`, `Viz-Fence-Store`); it takes an answer of a lower generation as no answer (unknown). So it is a VIZ
-  sender in the sense of durable-op6.md R3 and R4, and W-ext closes for it without tombstones; any other HTTP client
-  stays covered by R6's tombstones.
+- **Fencing.** The generated client sends none of the fencing headers (`Viz-Store`, `Viz-Generation`, `Viz-Fence`,
+  `Viz-Fence-Store`): for durable-op6.md it is a client outside VIZ, as every other HTTP client, its records are not
+  held (R4), and the window W-ext of a late answer to it is closed by R6's tombstones (durable-op6.md section 6,
+  decision O5, built with M4b-1). It is not a VIZ sender because that would need more than the echo: the adapter takes
+  `Viz-Fence` only with the sender's own `Viz-Store` and `Viz-Generation` (`senderHeaders` in `runtime/http.ts`
+  answers 400 otherwise), so the client would need an identity and a generation of its own; R4's promise (a sender
+  that echoed a generation refuses every lower one) would need the highest generation it took kept across its
+  restarts, which the memory adapter cannot do; and R4 would hold its records until its next echo, which a client that
+  never comes back never sends. A client that honors the generation stays the later option durable-op6.md 6.6 and its
+  decision O5 name. Within a run of the library, the client still takes an answer of a generation lower than one it
+  took of the same `Viz-Store` as no answer (unknown, 3.6), so its view never goes back to an older run's; no proof
+  rests on this (a late answer of an older run is a true one, the commit it acknowledges being on the chain, and R6
+  keeps it named: durable-op6.md 6.1), and a restart, which forgets it, loses nothing.
 
 ## 4. The generated client
 
@@ -510,10 +523,16 @@ const t = await shop.read("cart-17", "Total");        // { value: 4, version: 12
 ### 4.2 The state machine
 
 Per conversation the client keeps `(s, x)`: `s` the client's protocol state, and `x` one of `idle`, `waiting(r, m,
-fields, h)` or `unknown(r, m, fields, h)`. Per server store, the highest generation taken.
+fields, h)` or `unknown(r, m, fields, h)`. Per server store (`Viz-Store`), the highest generation taken in this run of
+the library (not stored: 3.7).
 
 - `request(m, fields)`: allowed only when `x = idle` and the client's side of the protocol allows `? m` in `s` (else
-  `client.not_allowed`, nothing sent). It draws `r` (a random UUID), stores `(r, m, fields, h)` with the
+  `client.not_allowed`, nothing sent), and only when the conversation holds no stored outcome `o` (4.3) that the
+  library has not yet given to the application (else `client.outcome_pending`, nothing sent): the library gives an
+  outcome by resolving the call that waits for it, in the same synchronous turn as its write returns, or by listing it
+  in `recovered` after a restart, so no call of the application runs between the write and the giving, and a
+  `request` that replaces `o` is always made after `o` was given. It draws `r` (a random UUID), stores `(r, m, fields, h)`
+  with the
   conversation's `s` and `x = waiting(…)` through the storage adapter, in one write, before the first byte is sent,
   and sends.
 - Each attempt ends with an answer of 3.6: *definite and taken with a reply*: take the reply (once per reply id), `s`
@@ -534,7 +553,8 @@ moved from its initial state before the request, and a definite answer to the re
 `s`. When the library takes a reply or a definite refusal, on a keyed or an unkeyed conversation, it writes over the
 entry, in one write and before giving the outcome to the application, the new `s` with `x = idle` **and the outcome**
 `o = (r, the reply or the refusal's code)`; `o` stays in the entry until the application acknowledges it (`ack(r)`, or
-its next `request` on the conversation, whose write replaces the entry), and only then may the library drop it (and,
+its next `request` on the conversation, whose write replaces the entry, and which 4.2 admits only after `o` was given
+to the application), and only then may the library drop it (and,
 on a keyed port, remove the entry). A restart gives every stored `o` to the application again (the `recovered` list
 of `connect`), with its `r` and with no attempt: a crash between the write and the application's acknowledgement loses
 no outcome, and an outcome given before the crash and not acknowledged is given again, once per restart, so the
@@ -545,10 +565,23 @@ conversation whose state it lost. An unkeyed port has one conversation per insta
 replace by a fresh one, and whose state may have moved since (a request the client sent before its restart may have been
 taken and answered); so the library refuses the memory adapter on an unkeyed rr port (`connect` fails with
 `client.needs_storage`) and serves it only with a persisting adapter, which keeps that conversation's `(s, x)` (J3): by
-the write above, a restart finds either the old entry (and its retry is answered from the record) or the new state with
-the outcome not yet acknowledged, which it gives to the application again. Both adapters keep PO19 on the ports the
-library serves them on; only the persisting one keeps the application's knowledge of the outcome across a restart (at
-least once, by `r`). A memory adapter on an unkeyed rr port is open item OI-10.
+the write above, a restart finds either the old entry, whose retry is answered from the record while the server
+retains `r` (its id in `seen` and its exchange in the response index: 3.6, 3.7, OI-11, OI-12), and otherwise gets an
+unknown outcome (Q10's 500, or the refusal of OI-11's expiry check once it is built), never "not taken"; or the new
+state with the outcome not yet acknowledged, which it gives to the application again. Both adapters keep PO19 on the
+ports the library serves them on; only the persisting one keeps the application's knowledge of the outcome across a
+restart (at least once, by `r`). A memory adapter on an unkeyed rr port is open item OI-10.
+
+**One client per conversation.** The model has one free peer per conversation, and the library keeps that peer's
+state on its side. On a keyed port each conversation is the library's own (it draws the key fresh, Q17). On an unkeyed
+port the instance's one conversation is shared by every client that sends on it: two libraries (two tabs, two
+devices, two users) that both `connect` to it each keep their own `s`, and when one moves the conversation, the
+other's next request is sent from a state the conversation has left, and is rejected (`protocol`) and reported by A5
+as a deviation although each library followed 4.2. So on an unkeyed rr port PO19 has one more premise: **one owner**,
+no other client sends on the instance's conversation while the library serves it (named; partly monitored: a request
+of another client from a state the conversation has left is rejected, changes nothing of the instance, and is
+reported by A5; another client whose state happens to agree is not seen). Removing the premise is part of open item
+OI-10.
 
 ## 5. The obligations, stated
 
@@ -595,7 +628,8 @@ requests the adapter accepts" is this equality with the extension rules counted;
 
 **PO19 (the generated client; proposed, decision Q16).** For every application code calling the library, every sequence
 of answers and failures of the network and the server in which every attempt of a request id arrives while the server
-retains that id (3.6, 3.7; OI-11), and every crash of the client with a storage adapter that returns what it stored: the
+retains that id (3.6, 3.7; OI-11), on an unkeyed port with no other client sending on the instance's conversation (one
+owner, 4.3; OI-10), and every crash of the client with a storage adapter that returns what it stored: the
 sequence of requests the client sends on `p`, with the definite answers it takes, is the image of a run of the free peer
 of `p` in `M(P)` in which (i) every new request id is a send that the peer's protocol state allows (E1), (ii) every
 attempt with an id already sent carries the same message, fields, conversation and sender (E3, D-FT-2), (iii) on each
@@ -686,15 +720,18 @@ the same case analysis. ∎
 
 ### 6.5 Lemma D (a conformant client is never rejected by the gate) and the monitor A5
 
-*Lemma D. On an rr port, a request of a client that follows its contract (E1) and keeps E3 is never rejected with
-reason `protocol`, within the horizon.* *Proof.* By Lemma A, when the client sends a request from its state `i` (no
+*Lemma D. On an rr port, a request of a client that follows its contract (E1), keeps E3 and is the only client of its
+conversation (the model's one peer of it: on a keyed port by its fresh key, on an unkeyed port the one-owner premise
+of 4.3) is never rejected with reason `protocol`, within the horizon.* *Proof.* By Lemma A, when the client sends
+a request from its state `i` (no
 request in flight on `c`), the component's state on `c` is `i`; it cannot move before the request is delivered (proof
 of Lemma A), and the contract allows `? Req` in `i` on both sides. A retry of a taken request never reaches the gate
 (check 8); one of a request not taken is the same message in the same state. A conversation that closed (a final
 state) is never sent on by a conformant client, which opens a new one. ∎
 
 So on an rr port, a rejection with reason `protocol`, and a request id reused with another content (check 8), are
-observations no conformant client produces. Each is a **breach of E1 or E3 by that client** (A5, `client_deviation`),
+observations no conformant client produces. Each is a **breach of E1 or E3 by that client**, or, on an unkeyed port, of
+the one-owner premise by the clients of the conversation together (4.3) (A5, `client_deviation`),
 reported exactly once through `onBreach` under PO11's rule, with the occurrence identity `(instance, port,
 conversation, request id, kind)` (no generation: the same id is the same occurrence at every retry; this uses the
 deterministic finding ids approved for item 1's M4b-2). The request is answered 409 and changes nothing, so the
@@ -809,7 +846,9 @@ on `c` in `ι_t`, and no request of the client on `c` is in flight in `ι_t`; (J
 `unknown(r, …)`, `s` is the peer's state before `r`'s send, `r` is the only request of `c` whose answer the library
 has not taken, and either (J2a) `r` has an action in `ι`: then `r`'s send is in `ι_t`, and in `ι_t` it is in flight,
 or delivered with its reply not yet sent (after a 202), or replied, the library's take not yet made (the take Lemma ET
-moves to the reply's send); or (J2b) `r` has no action in `ι` (a first attempt of `r` is refused before the record, as
+moves to the reply's send), or refused at a step of the gate (rule 4, `~Refused`, `~Parked`), where RR-R returned the
+peer to `s` with no request of the client on `c` in flight, the library's take of that answer not yet made; or (J2b) `r` has no
+action in `ι` (a first attempt of `r` is refused before the record, as
 `ι`'s hindsight knows from `r`'s first attempt on, the interval in which the library waits for that answer included):
 then, as in J1, `s` is the peer's state on `c` in `ι_t` and no request of the client on `c` is in flight in `ι_t`;
 (J3) the storage adapter holds, for every `waiting` and `unknown` entry, `(r, m, fields, h)` with the conversation's
@@ -819,8 +858,10 @@ has not acknowledged, its `s` with `x = idle` and that outcome `o` (4.3), and, o
 was given is in the set of taken reply ids, given once within a run of the library; after a crash, only a stored
 outcome not yet acknowledged is given again, from J3, with its `r` and with no attempt.
 
-*Proof, by the library's transitions.* `request` from `idle` with `? m` allowed in `s`: J1 gives `s` = the peer's state,
-so the send is allowed (i); the id is new and stored, with `s`, before the first byte (J3), so a crash cannot lose it;
+*Proof, by the library's transitions.* `request` from `idle` with `? m` allowed in `s` (and no stored outcome not yet
+given to the application, 4.2, so its write drops only an outcome the application was given: J3, J4): J1 gives `s` = the
+peer's state, so the send is allowed (i); the id is new and stored, with `s`, before the first byte (J3), so a crash cannot
+lose it;
 J2 holds after: J2a if `r` has an action in `ι` (its rule-1 send stands at this first attempt), J2b otherwise (nothing
 of `r` enters `ι`, so J1's facts about the peer carry over). An attempt with `r`: it re-sends the stored `(r, m, fields,
 h)` (ii); it adds nothing to `ι`. A definite taken answer with reply `R` (a 200 `received` or `replayed`, the first that
@@ -831,8 +872,9 @@ moved in `ι` at those steps (RR-S), `x = idle`, and the outcome is written with
 since). A definite not-taken answer: on a first attempt refused before the record, J2b held (`r` has no action in `ι`),
 so the peer is at `s` with nothing in flight on `c`; otherwise it is an answer of the gate, given only while `r` is in
 flight (after a 202, every attempt of `r` meets its record at check 8, within the retention of `r`'s id: OI-11; and a
-refusal before the record on a retry is unknown, 3.6), and `ι` applies RR-R at that refusal, which returns the peer to
-`s` (J2a held before it); in both cases the library keeps `s`, and writes it with the outcome: J1. A transient or
+refusal before the record on a retry is unknown, 3.6), and `ι` applies RR-R at the gate's step that made the refusal,
+which returned the peer to `s` before the answer arrived (J2a held, in its refused case, from that step on); in both cases
+the library keeps `s`, and writes it with the outcome: J1. A transient or
 unknown answer (a refusal before the record on a retry included): nothing changes; J2, in the same case. Give up: `x =
 unknown`, J2; `request` refuses on `c` while `unknown`, so (iii) holds: no second id on `c` while one is not definitely
 answered. A reply id already taken is not taken again (iv), nor given again to the application within a run (J4). An
@@ -840,8 +882,9 @@ unknown outcome is never mapped to "not taken" (v): only the rows of 3.6 marked 
 check-9 answer to a retry is definite within the retention of `r`'s id, 3.6 and OI-11). A crash: the memory of the
 library is lost; with a persisting adapter, J3 restores every `waiting` and `unknown` entry with its conversation's `(s,
 x)` as last written, keyed or not, and on an unkeyed port the idle conversation's `(s, x)` too, which is J1 or J2 of the
-state before the crash (a reply or refusal not yet written is answered again from the record, and the stored `s` is the
-state it moves from; one written and not yet acknowledged is given to the application again from the entry, with no
+state before the crash (a reply or refusal not yet written is answered again from the record while the server retains
+`r`, and the stored `s` is the state it moves from; after that, its retry gets an unknown outcome, J2 in the same case;
+one written and not yet acknowledged is given to the application again from the entry, with no
 attempt and no take, so no wire action and J4), whose next attempts re-send the stored request (ii); with the memory
 adapter, which the library takes on keyed ports only (4.3), the lost conversations are never sent on again (the client
 opens fresh keys only), so their sends stay in flight in `ι` forever (or delivered with their replies never taken),
@@ -901,6 +944,7 @@ mutation of the gate removes the headers from one status (section 11).
 | OpenAPI accepts exactly what the adapter accepts | proven | PO15 |
 | an rr exchange's records survive a restart | proven, given SA1 and SA3 (monitored by PO2) | decision Q5 (b): rr ports only on `serveDurable`; `serveHttp` refuses them |
 | the client's storage adapter returns what it stored; `fetch` reports a response only when one was received; `crypto.randomUUID` draws distinct ids | assumed, named | PO19's premises |
+| on an unkeyed rr port, one client sends on the instance's conversation (one owner) | assumed, named; partly monitored (A5 reports a request of another client from a state the conversation has left) | PO19's premise (4.3); open item OI-10 |
 | the application code above the client | outside, and needs nothing | PO19 holds for every call sequence |
 
 Every verdict of a program with an rr port, a read or a sender type carries these rows in its assumption ledger
@@ -930,12 +974,14 @@ unknown and leaves the request as it was in the image, in flight or delivered wi
 attempts that arrive while the server retains their id: OI-11). At the server: an rr reply is never settled `lost` (RR-S
 settles it taken at its commit), so the transport's report of a loss, which D-FT-1 restricts, never concerns an rr
 reply. A crash between the reply's commit and the HTTP answer, a reset, a proxy's 5xx and a response the browser hides
-are all unknown at the client and resolved by the retry.
+are all unknown at the client and resolved by the retry while the server retains `r` (3.7; after that the outcome
+stays unknown: OI-11, OI-12).
 
 ### 8.4 The durable runtime
 
 Section 3.7. What item 9 needs of item 1: the response index keyed by message id (Q8, built), the horizon (Q10),
-fencing and the generation echo (R3, R4, built), and the deterministic finding ids and occurrence identities of
+fencing (R3, R4) and R6's tombstones, which close W-ext for the generated client as for every HTTP client outside VIZ
+(3.7; built), and the deterministic finding ids and occurrence identities of
 M4b-2 (A5's identity uses them). Item 9's durable part therefore follows M4b-2 (section 12). The reply's commit is a
 commit like any other: the crash points of durable-proof.md 3.8 are unchanged, and G1 gains the conformance traces of
 the rr examples.
@@ -995,7 +1041,7 @@ providers (the `authenticate` side of A-ID) and databases. They use the publishe
 | G9-3 | reads interleaved with steps, with host callbacks reading during a step (refused), durable reads with a fenced run (refused) and a pause before the answer; the instance's state, payload and store bytes compared before and after each read | PO13 |
 | G9-4 | every forbidden sender at every message and read; a retry of an allowed request by a forbidden sender; a sender outside `T` (A6); the store read log empty for every refused request | PO14 |
 | G9-5 | the adapter's checks and an independent JSON Schema 2020-12 evaluator (written in the test, for the subset `viz openapi` prints) on every message and read of the examples, at every boundary value, with each field and header mutated (a wrong `Viz-Contract` included: refused by check 4 and by the `const`), with I-JSON violations and oversized bodies; the date patterns exhaustively (Lemma O3) | PO15 |
-| G9-6 | the client library against a scripted server that answers every class of 3.6 at every attempt, and fails, at a bound (every sequence of at most `n` answers per conversation, `n = 6`, two conversations), with crashes of the client at every point (between an outcome's write and the application's acknowledgement included: the outcome given again after the restart), both storage adapters (the memory adapter on keyed ports, 4.3), the sequences in which a 202 precedes the reply (held, or a 200 `replayed`), and refusals before the record (401, 403, 409 `contract_mismatch`) on a first attempt and on a retry after a lost answer of a taken request; its wire trace mapped by `ι` and replayed against the model's free peer through `viz run`'s step function; then end to end, the library against `serveDurable` with G9-2's faults | PO19 |
+| G9-6 | the client library against a scripted server that answers every class of 3.6 at every attempt, and fails, at a bound (every sequence of at most `n` answers per conversation, `n = 6`, two conversations), with crashes of the client at every point (between an outcome's write and the application's acknowledgement included: the outcome given again after the restart), the application's calls at every point (a `request` on a conversation whose stored outcome is not yet given included: refused, `client.outcome_pending`), both storage adapters (the memory adapter on keyed ports, 4.3), the sequences in which a 202 precedes the reply (held, or a 200 `replayed`), and refusals before the record (401, 403, 409 `contract_mismatch`) on a first attempt and on a retry after a lost answer of a taken request; its wire trace mapped by `ι` and replayed against the model's free peer through `viz run`'s step function; then end to end, the library against `serveDurable` with G9-2's faults | PO19 |
 | G9-7 | every preflight and every refused `Origin` leaves the runtime's entry log and the store unchanged; every status of 3.6 carries the CORS headers for an allowed `Origin` | Lemma X |
 | G9-8 | scripted deviating clients (a request in a pending state, an id reused with another content, a key reused after its conversation closed): each breach reported once, also across retries and a restart | A5 |
 | regression | the corpus at 0 differences: no program of the corpus uses the new forms, and the new rules apply to rr ports only | O5 |
@@ -1011,7 +1057,8 @@ request) or after the protocol gate; the schema's `minimum` off by one, a requir
 allowed, `Conversation-Key` optional (G9-5); the client giving a new id to a retry, taking a 5xx or a hidden response as
 not taken, taking a refusal before the record on a retry as not taken, the image mapping a reply after a 202 to no
 action, sending on a conversation that is `unknown`, taking a reply twice, an outcome dropped from the entry before the
-application acknowledged it, accepting an answer of a lower generation, skipping the local protocol check, or sending
+application acknowledged it, a `request` admitted while an outcome is stored and not yet given to the application,
+skipping the local protocol check, or sending
 before the storage adapter returned (G9-6); A7 not reported, or its budget measured from the step instead of the arrival
 (G9-2); a preflight that creates the instance, a 500 without CORS headers (G9-7); A5 not reported, or reported at every
 retry (G9-8).
@@ -1058,7 +1105,8 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
 - **OI-9, `for each` with a timed `respond`.** If the checker of 0.1 refuses the combination on keyed ports, M1 adds
   it with a differential test against the reference explorer (PO12 (a) needs it on keyed rr ports; a `per` component
   does not).
-- **OI-10, an unkeyed rr port with a client that loses its state.** A client restarted with the memory adapter cannot
+- **OI-10, an unkeyed rr port with a client that loses its state, or with several clients.** A client restarted with
+  the memory adapter cannot
   open a fresh conversation on an unkeyed port (there is one per instance), and the conversation's state it lost may
   have moved (4.3); the library therefore refuses the memory adapter on an unkeyed rr port (`client.needs_storage`).
   Proposed: (a) a resynchronization read the runtime answers for an rr conversation (its protocol state and whether a
@@ -1067,6 +1115,16 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
   (definitely) instead of taken after the read; its proof is PO19's J1 re-established at the read; (b) RR5 restricted
   to keyed contracts, so that `open()` always has a fresh key. Recommendation: (a), with M5, its proof added to 6.9
   before it is built.
+  The same gap has a second case: **several clients on one unkeyed conversation** (two tabs, two devices, two users;
+  4.3), which PO19 now excludes by its one-owner premise. Proposed: (a) above also closes it, since every client joins
+  the conversation by the resynchronization read, and the epoch it raises makes the requests of every client that
+  joined before it refused (definitely, not taken, with a code of their own and no A5 report) until that client reads
+  again: one owner at a time, enforced by the server, and PO19's J1 re-established at each read; (c) the library takes
+  an exclusive lock on its storage (the Web Locks API in browsers, a lock file in Node.js), so that two libraries on one
+  storage never serve together (`connect` fails with a code of its own): this closes the case of two tabs on one
+  storage only, not two devices or two users; (d) the library refuses unkeyed rr ports (`connect` fails) until (a) is
+  built. Recommendation: (a) with M5 as above, which removes the premise; (c) with M5 in any case, as it costs nothing
+  and closes the commonest case before (a) is proven; (d) only if (a) is not ready when M5 ships.
 - **OI-11, retries after the retention of ids.** A retry that arrives after its id has left `seen` is undetectable
   (durable-proof.md L9): it may be taken again (3.7), or refused by check 9 as a new request, which the client takes
   as definite while its first attempt was taken (3.6). In the runtime as built a committed id never leaves `seen`
@@ -1114,9 +1172,35 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
   dropped under count pressure gets Q10's 500, a reported breach, and its outcome stays unknown at the client.
   Recommendation: (b), built in item 1 with M4b-2 (where Q10's count on `seen` lands), before item 9's M3 builds OI-11's
   expiry check, with its proof added to durable-proof.md L9, which for rr ports then becomes a theorem (every arrival
-  the check accepts finds its id in `seen` and its record in the index) instead of a condition. (a) leaves storage
+  the check accepts of an id the server has recorded, that is, whose step committed, finds that id in `seen` and its
+  record in the index: its committed rejection, its entry of `pend` while its reply is not sent, or its reply record
+  once it is; an arrival of an id never recorded, a first arrival, finds neither, as before) instead of a condition. (a)
+  leaves storage
   unbounded without OI-7; (c) leaves a breach that a correct client meets under load. (b) amends item 1's Q10 on rr
   ports. **Decided by the owner (2026-12-20): (b)**, built in item 1 as a follow-up to M4b-2, before item 9's M3.
+- **OI-13, fencing headers are accepted from any HTTP client.** The durable adapter reads `Viz-Store`,
+  `Viz-Generation`, `Viz-Fence` and `Viz-Fence-Store` from every request that carries them (`senderHeaders` in
+  `runtime/http.ts`), and nothing checks that the sender is the VIZ store it names. The attack: a client sends a request
+  with the `Viz-Store` of a real peer store `S` and a very high `Viz-Generation` (2^53 − 1, say); once a step takes it,
+  R3 sets the instance's `fence[S]` to that generation, so the instance answers every later hand-off of the real `S`
+  with 412 (its generation is now below the fence), and the real peer, which takes a 412 as "fenced" (durable-op6.md
+  2.4), stops its run. Its messages to the instance then wait until an operator acts: a denial of service against a
+  peer, from a client that needs only the store's id (sent on every answer, and exposed to browsers by 3.5). A forged
+  `Viz-Fence` can also lift R4's holds of `S`'s records early. This predates item 9 (it holds for any HTTP client of a
+  durable service built with M4b-1) and grows with it, since rr ports face browsers and any party on the Internet.
+  Proposed: (a) the adapter takes the fencing headers only from authenticated VIZ peers: mutual TLS, or a signed peer
+  token naming the store id, checked by `serveDurable` before check 7 (a function of the request and the
+  configuration, so 3.4's order and PO14's proof are kept), and a request with fencing headers from anyone else is
+  refused (400 or 403) before anything of the instance is read; (b) the adapter refuses the fencing headers on rr ports
+  and on every request that carries an `Origin` (a browser), which no VIZ peer sends there, since the generated client
+  sends none (3.7); this closes the browser route at no cost, and leaves a non-browser client on a non-rr port able to
+  attack; (c) a bound on the generation jump per store (a generation at most a configured step above the instance's
+  fence of the store), and a store id accepted only if the instance has taken a hand-off from it before: this narrows
+  the attack (a forger must know a real store id and raise it step by step) and closes nothing, so it is a mitigation
+  only. Recommendation: (b) with M3, where the adapter's checks and `Origin` handling are built, so that no rr port and
+  no browser can fence a peer; and (a) in item 1, as a follow-up to M4b-2 beside OI-12's, with its proof (the fencing
+  rules R3 and R4 take effect only for an authenticated store) added to durable-op6.md, which closes the attack for
+  every client. (c) is not recommended: it adds configuration and proves nothing.
 
 ## 14. Decisions for the owner
 

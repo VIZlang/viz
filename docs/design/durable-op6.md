@@ -787,7 +787,8 @@ holds.
 
 ### 6.6 The alternatives
 
-- **Clients that honor `Viz-Generation`** (a generated client or an SDK that sends `Viz-Fence` and refuses a lower
+- **Clients that honor `Viz-Generation`** (a generated client or an SDK that sends `Viz-Store`, `Viz-Generation` and
+  `Viz-Fence`, and refuses a lower
   generation). Such a client is a VIZ sender: R3 and R4 cover it, and its records are held and lifted by its echo,
   with no tombstone. It closes W-ext only for those clients: any other HTTP client (a browser, a command line, a third
   party) still opens it. Worth shipping as an option that makes R6's tombstones rarer; not a closure.
