@@ -22,8 +22,8 @@ breaking changes.
   (Theorem F), that reads change nothing and are linearizable on one node, that a forbidden sender is refused before
   anything of the instance is read, that the generated OpenAPI description accepts exactly what the adapter accepts
   (with the rules no OpenAPI parameter can say listed as data), and that a generated client (a fixed library,
-  `packages/vizlang-client`, over generated data) behaves as the model's free peer, with D-FT-1's unknown outcomes kept
-  in flight. It gives the ledger rows, the composition with item 1's durable mode, fencing and response index, an
+  `packages/vizlang-client`, over generated data) behaves as the model's free peer, with D-FT-1's unknown outcomes never
+  taken for "not taken" (a refusal before the response index on a retry included). It gives the ledger rows, the composition with item 1's durable mode, fencing and response index, an
   answer table of every HTTP status with its retry class and model image, gates with mutations, milestones, open items
   with proposed solutions, and decisions Q1 to Q21 for the owner. No code changes.
 - **The HTTP adapter's durable mode, the receivers' rule R3, the operator's stop record and PO11 restated (item 1
