@@ -10,6 +10,26 @@ breaking changes.
 
 ### Added
 
+- **The proof document for fault injection, trace checking and measurement (item 2 of 0.2: PO3 and PO4, milestone M6
+  of durable-proof.md; a draft for review).** docs/design/item2-proof.md defines the runtime's log (the commit
+  records, their trace entry extended to hold everything a step read and produced, exported by a sequential exporter
+  before a new clause D3 of the deletion rule lets a record go, with the rules W1 to W8 of a log's own form), and
+  proves PO4: the trace checker computes the exact, finite set of model states that explain each prefix of a log,
+  closed under the actions the runtime cannot see, and accepts a log, with a witness `viz run` replays, iff a run of
+  the model records it; its first rejection is final; every effect leaves after its step's record is committed, and no
+  committed record is lost before it is exported; with Theorem 1 (and 1'), every log of the durable runtime is
+  accepted up to the first breach. It defines the injector's schedules (traces of the model in the single trace
+  format, with delay directives for crashes, dropped answers, held requests and pauses) and proves PO3: every schedule
+  is a run of the model; on the small examples, enumerated exhaustively, in process the injector plays exactly the
+  model's runs up to a bound, so the fault behaviors the verdict covered, and over HTTP exactly the runs the transport
+  can realize (a queue's units taken in order and whole), which are all the running system can do (Lemma U); on every
+  other program it plays a run through every fault edge within the bound (run coverage there is an open item). It
+  says what is measured and proves that a write-only observer whose calls return changes nothing the runtime does
+  (Lemma M; an observer that never returns is an open item). It names every assumption, the gates G9 to G12 with the
+  mutations each must catch, two bounded checks, the milestones M6a to M6f, four findings on the current code as open
+  items with their proposed fixes (the trace entry cannot be replayed, a refused step leaves no record, records can be
+  deleted before any export, losses are not counted against `loss`), and fifteen decisions left to the owner. It
+  relies on EA6, Lemma N and G1' of milestone M4b-2, not yet merged. No code changes.
 - Greptile reviews pull requests too (`greptile.json`), on the same terms as CodeRabbit: pull requests into `main`
   or a release branch that a maintainer labels `coderabbit`, again on every push, with a status check. A pull
   request is merged once CodeRabbit or Greptile has reviewed its last commit with nothing left open, so a review
