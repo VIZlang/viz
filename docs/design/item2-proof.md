@@ -38,24 +38,28 @@ says so; section 9 lists the dependency as an open item.
   (and 1'), every log the durable runtime writes is accepted up to the first breach of a monitored assumption
   (Corollary 4.1); so a log the checker rejects is evidence of a breach no monitor reported, or of a fault outside the
   proof boundary.
-- **PO3 closes in a sharper form than the design's sentence** (Theorem 3, section 4). The injector plays schedules:
-  traces of the model in the single trace format, whose network actions are the faults (`lose`, `dup`, `resend`, and a
-  take out of order), with *delay directives* for what the model does not see (a crash at a crash point, a dropped
-  reply, a held request, a pause). At the runtime's step boundary (in process), the schedules it plays up to a bound
-  are exactly the runs of the model up to that bound, so exactly the fault behaviors the verdict covered: no more (each
-  is replayed by `viz run`) and no fewer (they are enumerated from the step function). Over real HTTP, the transport
-  hands each commit's messages of a queue as one unit and one unit at a time (decisions Q1 and Q9 of durable-proof.md),
-  so a peer can take the component's messages only in their queue's order and a unit only whole: the HTTP injector
-  plays exactly the runs whose departures from the component's queues respect that (the *realizable* runs), and
-  Lemma U proves that every run of the runtime is explained by a realizable run. The two together cover every fault
-  behavior of the model, and every behavior the running system can have is played over real HTTP.
+- **PO3 closes on the small examples in a sharper form than the design's sentence, and edge by edge elsewhere** (Theorem
+  3, section 4; the run coverage of the other programs is an open item, section 9). The injector plays schedules: traces
+  of the model in the single trace format, whose network actions are the faults (`lose`, `dup`, `resend`, and a take out
+  of order), with *delay directives* for what the model does not see (a crash at a crash point, a dropped reply, a held
+  request, a pause). At the runtime's step boundary (in process), the schedules it plays are runs of the model (no more:
+  each is replayed by `viz run`); on the small examples, enumerated exhaustively (decision Q6), they are exactly the
+  runs of the model up to a bound, so exactly the fault behaviors the verdict covered (no fewer: they are enumerated
+  from the step function), and on every other program they take every fault edge of the state graph within the bound.
+  Over real HTTP, the transport hands each commit's messages of a queue as one unit and one unit at a time (decisions Q1
+  and Q9 of durable-proof.md), so a peer can take the component's messages only in their queue's order and a unit only
+  whole: the HTTP injector plays exactly the runs whose departures from the component's queues respect that (the
+  *realizable* runs), and Lemma U proves that every run of the runtime is explained by a realizable run. On the small
+  examples the two together cover every fault behavior of the model, and every behavior the running system can have is
+  played over real HTTP.
 - **Crashes are not faults.** By Theorem 1 a crash at any point is a delay; the injector enumerates crash points as a
   dimension of their own, crossed with the schedules, as G1 does. Under Theorem 1' the copies a crash makes spend
   `dup`, and the injector leaves room for them: on a port where the runtime hands copies it injects no network copy of
   the component's messages (EA6).
 - **Measurement stays outside every proof** (section 5): the runtime reports to a write-only observer whose answer
   and errors it never reads, so a run with measurement has the same commits, effects, log and reports as the same run
-  without it (Lemma M), which a gate checks byte for byte.
+  without it (Lemma M, for an observer whose calls return; one that blocks forever is an open item), which a gate
+  checks byte for byte.
 - **Four findings on the current code** (I2-F1 to I2-F4, section 9), each an open item with its proposed fix, and
   fifteen decisions for the owner (section 10).
 
@@ -199,14 +203,23 @@ and the entry; it says the log or the store is damaged, not that the run left th
 
 - **W1, keys.** Two lines with the same key `(x, v, c)` are identical (an entry exported twice), and the checker keeps
   one.
-- **W2, the chain.** Per instance, the versions are 1, 2, 3, ... with no gap, and each entry's `hprev` is the previous
-  one's `hstate` (the manifest chain of PO2; a gap is a record lost from the export or the store: SA3, and the export's
-  own integrity, are monitored here after the fact).
+- **W2, the chain.** Per instance, the versions are 1, 2, 3, ... with no gap, each entry's `hprev` is the previous
+  one's `hstate` (the manifest chain of PO2), and the last entry is the store's head: its version and `hstate` are
+  those of the instance's state record in the store the log is read with (1.3: the log of a store is its export and
+  the records the store still holds; the store has no operation that removes an instance, `Store` in
+  `src/runtime/store/types.ts`). A gap is a record lost from the export or the store, and a lost tail is a gap before
+  the head: the record of an instance's last commit is released only by a later commit (3.4 of durable-proof.md), so
+  it is in the log while it is the last. SA3, and the export's own integrity, are monitored here after the fact. (A
+  log of the 0.1 runtime's sink, Q4, has no store and so no head: a tail lost there after `fsync` rests on LA1.)
 - **W3, generations.** Per instance, `g` never decreases along the chain (SA2g of durable-proof.md 1.3: no commit of
   generation `g` applies once the store is fenced above `g`).
-- **W4, ids.** Every input that a step `received` has an id no earlier step of its port and conversation took; every
-  input `discarded` or `replayed` has the id of one taken before on its port and conversation, or is a broker's
-  redelivery (F9).
+- **W4, ids.** Every input that a step `received` has an id no earlier step of its port and conversation took, but on
+  a `provides` port without `dedup`, where an input copy runs the handler (Theorem 1', durable-proof.md 4.7): there a
+  `received` step may repeat the id of the last input taken on its queue (`lastId`, durable-proof.md 3.2), a copy
+  that the checker explains as `resend` and that spends one `dup` of the port's budget (the explanation set has no
+  successor for a copy beyond it); a repeated id that is not the last is allowed only in a step whose commit records
+  the breach "a copy out of place", where the check stops (Q10). Every input `discarded` or `replayed` has the id of
+  one taken before on its port and conversation, or is a broker's redelivery (F9).
 - **W5, replays (F1).** The `sent` of a `replayed` step are copies (`copy: true`, each with its `ref`) with the ids
   the record's replies were first sent with.
 - **W6, settlements.** A settlement names messages sent before and not settled, a unit whole (the messages one commit
@@ -218,10 +231,13 @@ and the entry; it says the log or the store is damaged, not that the run left th
 
 **Lemma W' (the runtime writes well-formed logs).** Under SA1 to SA4, every log the durable runtime and its exporter
 write passes W1 to W8. *Proof.* W1: an entry is a function of its record (2.2), and records are insert-only (2.1). W2:
-L7 (one chain per instance), and every commit writes `hprev` as the hash of the state record it read. W3: SA2g. W4: the
-runtime takes an id once (`seen`, the response index, durable-proof.md 3.2), and a copy is told by its id (L4). W5: F1's
-fix (`Instance.replies`). W6: PUBLISH's units (3.5) and settlement by `ref`. W7: lemma P of durable-l0.md and case 5 of
-4.6 (an invisible step changes no component part but `now`). W8: PO11 restated (a breach id names one occurrence). ∎
+L7 (one chain per instance), and every commit writes `hprev` as the hash of the state record it read. W2's head: the
+state record is the one the last commit wrote. W3: SA2g. W4: the runtime takes an id once (`seen`, the response index,
+durable-proof.md 3.2), and a copy is told by its id (L4), but on a `provides` port without `dedup`, where a copy runs
+the handler and the runtime compares its id with `lastId`, recording the breach when it is not the last (4.7 of
+durable-proof.md, M4b-2). W5: F1's fix (`Instance.replies`). W6: PUBLISH's units (3.5) and settlement by `ref`. W7:
+lemma P of durable-l0.md and case 5 of 4.6 (an invisible step changes no component part but `now`). W8: PO11 restated (a
+breach id names one occurrence). ∎
 
 ### 2.5 PostgreSQL
 
@@ -275,8 +291,12 @@ CHECK-LOG(P, L)
   0  W1 to W8, else malformed
   1  X_0 := cl_1({init})                                       the initial state, as viz run builds it
   2  for k := 1 .. n:
-       if entry k is invisible (W7) or has no step (a settlement, an observation, a refusal):
+       if entry k is invisible (W7) or has no step (a settlement, an observation):
          X_k := cl_{k+1}(the states of X_{k-1} that satisfy entry k's constraints)
+       else if entry k is a refusal: for each state s of X_{k-1} and each position i of its message in its queue:
+         r := Semantics.step(s, act_k with index i, externals_k)
+         keep s if r is the refusal entry k records, up to the renamings (a violation: its kind, property, calls
+         and values; a unit refused whole: its members run in a row from s, the last one not taken)
        else for each state s of X_{k-1} and each position i of entry k's message in its queue:
          r := Semantics.step(s, act_k with index i, externals_k)
          keep r if its outcome, events, calls, sent and component part are entry k's (up to the renamings)
@@ -285,11 +305,12 @@ CHECK-LOG(P, L)
   3  accepted(ρ), where ρ is the run to the first state of X_n in the search's order, read back from parents
 ```
 
-A unit is its deliveries in a row, each a step of line 2 with no `U` action between them (a unit receipt is one
-commit: durable-proof.md 4.6 case 4). A refusal (Q3) is checked as a step whose result is that violation from a state
-of the set (case 8 of 4.6). The search is breadth-first in the step function's fixed order, and two states are one
-only when their canonical forms are equal (PO18's rule: a hash only speeds up a look-up), so the answer, the witness
-and the first rejection are the same on every run, byte for byte.
+A unit is its deliveries in a row, each a step of line 2 with no `U` action between them (a unit receipt is one commit:
+durable-proof.md 4.6 case 4). A refusal (Q3) is checked as a step whose result is that violation from a state of the set
+(case 8 of 4.6): the refused step is run and its violation compared, and the state kept is the one before it, since a
+refused step changes nothing (the entry has no `after`). The search is breadth-first in the step function's fixed order,
+and two states are one only when their canonical forms are equal (PO18's rule: a hash only speeds up a look-up), so the
+answer, the witness and the first rejection are the same on every run, byte for byte.
 
 **Lemma B (budgets dominate).** If two states differ only in their fault budgets and in each budget the first has at
 least as much left, every run from the second is a run from the first with the same observation. *Proof.* A budget
@@ -578,19 +599,28 @@ the late send is a choice among the runs of the model). The comparison classes a
 **Theorem 3.** For every program `P` and bound `d`:
 1. **No more.** Every schedule the injector plays, at either boundary, has as its fault projection that of a run in
    `Runs_d(P)`; so every injected run is one the verdict covered.
-2. **No fewer.** The in-process injector plays every run of `Runs_d(P)`, and the HTTP injector every run of `R_d(P)`
-   (up to the late send of 4.5).
-3. **Exactly the system's behaviors.** Every behavior of the runtime over HTTP is explained by a run of `R(P)`
-   (Corollary U); so the HTTP injector leaves untested no behavior the running system can have within the bound.
+2. **No fewer, on the programs enumerated exhaustively** (the small examples, Q6 (a)). The in-process injector plays
+   every run of `Runs_d(P)`, and the HTTP injector every run of `R_d(P)` (up to the late send of 4.5).
+3. **Every fault edge, on every other program** (every example and conformance case, Q6 (a)). For every fault edge
+   of the state graph (a state reachable in at most `d` actions and a fault action enabled in it), the in-process
+   injector plays a run that takes it (the shortest), and the HTTP injector one for every such edge that a run of
+   `R_d(P)` takes. This is coverage of edges, not of runs: two runs to one edge may differ in their fault projections,
+   and only one of them is played.
+4. **Exactly the system's behaviors.** Every behavior of the runtime over HTTP is explained by a run of `R(P)`
+   (Corollary U); so on the programs of (2) the HTTP injector leaves untested no behavior the running system can have
+   within the bound, and on the others no fault edge a realizable run takes within the bound.
 
-So the set of fault behaviors the injector produces (the union of the two boundaries) is `Runs_d(P)`, the set the
-verdict covered, up to the bound.
+So on the programs of (2), the set of fault behaviors the injector produces (the union of the two boundaries) is
+`Runs_d(P)`, the set the verdict covered, up to the bound; on the others, it is a subset of `Runs_d(P)` (by (1)) that
+takes every fault edge within the bound (by (3)).
 
 *Proof.* (1) The enumerator produces only runs of `M(P)` (it follows `enabled`), the injector applies only their
 actions (Lemma I1), and each played schedule is replayed by `viz run` (G9 (i)). The delay directives add no action
-(4.2). (2) The enumerator lists every run of `Runs_d(P)` (breadth-first over `enabled`, every action of every state);
-in process every action is realizable; over HTTP every action of a realizable run is (Lemma I2, with U1 and U2 making
-the head unit the one a departure concerns). (3) Lemma U. ∎
+(4.2). (2) On those programs the enumerator lists every run of `Runs_d(P)` (breadth-first over `enabled`, every
+action of every state); in process every action is realizable; over HTTP every action of a realizable run is (Lemma
+I2, with U1 and U2 making the head unit the one a departure concerns). (3) The enumerator's breadth-first search
+reaches every state within `d` with a shortest run, and extends it by each fault action enabled there; the
+realization is that of (2). (4) Lemma U, with (2) and (3). ∎
 
 **With crashes.** Under Theorem 1, the delay directives are no faults, and any number of them is covered: the
 injector crosses every schedule with every single crash point it reaches and every pair up to a bound (as G1 does),
@@ -638,14 +668,20 @@ tests), whose return value the runtime never reads and whose exception it catche
 observer reads its own clock, never the runtime's clock interface, and writes to its own sink. The scripts run the
 examples with an observer and print versioned JSON (`viz-measure/1`).
 
-**Lemma M (non-interference).** For any observer, two executions of the runtime with the same inputs (the host
-clock's answers, the externals' answers, the network's and the peers' actions, the crash points) have the same
-commits, the same effects, the same log and the same reports, whether or not the observer is set.
+**Lemma M (non-interference).** For any observer whose every call returns, two executions of the runtime with the
+same inputs (the host clock's answers, the externals' answers, the network's and the peers' actions, the crash
+points) have the same commits, the same effects, the same log and the same reports, whether or not the observer is
+set.
 
 *Proof.* The runtime passes the observer a frozen copy and reads nothing back: no branch of the runtime depends on a
 value the observer computed or on whether it threw (the call is in a `try` whose `catch` only counts). The observer's
 time can change when the runtime's inputs arrive (a later clock reading), never what the runtime does with given
 inputs; and a later clock reading is an input the theorems already range over, with the lag monitored (A1 of PO11). ∎
+
+A call that blocks for a while is a pause of the process at that point, a delay Theorem 1 covers, whose lag A1 and
+D-FT-8 report once the call returns. A call that never returns (an observer blocked on its sink) stops the run there,
+as a host that hangs does: everything up to the call is as Lemma M says, and nothing follows, with no monitor to report
+it. That gap is an open item (section 9, "A blocking observer").
 
 So no measured number enters a verdict, a log or a decision of the runtime; measurement is reported, not promised (the
 design's step 9). Two quantities that look like measurements are monitors, and stay so: a timer's lag (A1) and an
@@ -662,8 +698,8 @@ these rest):
 | a log is accepted iff a run of the model records it | proven | Theorem 4; soundness by the witness replayed by `viz run` (the trusted base: the step function and the comparison) |
 | every effect leaves after its step's record is committed | proven | Lemma W; gated by G11 |
 | every committed record is in the export or the store | proven, given SA3 and LA1 | Lemma X, with D3 |
-| LA1, the export file returns the lines it accepted after `fsync` (also across a crash) | assumed, named | as SA3 for the store; gaps and rewrites that break the chain are seen by W2 (below) |
-| the export's integrity: no line lost, none rewritten so that the chain breaks | monitored | W1 to W3 at every check of a log (`malformed`) |
+| LA1, the export file returns the lines it accepted after `fsync` (also across a crash) | assumed, named | as SA3 for the store; gaps, a lost tail (of a durable runtime's log, W2's head) and rewrites that break the chain are seen by W2 (below) |
+| the export's integrity: no line lost (a lost tail included, by W2's head: the chain ends at the store's state record), none rewritten so that the chain breaks | monitored | W1 to W3 at every check of a log (`malformed`) |
 | SA2g, after the fact | monitored | W3 (generations never decrease along a chain) |
 | an entry holds what its step read and produced | proven | Lemma E; gated by G10 on every run of G1 |
 | the runtime writes well-formed logs | proven | Lemma W' |
@@ -675,7 +711,7 @@ these rest):
 | the proxy realizes each action as its table says | checked per run (monitored by the gate) | Lemma I2; G9 (iii) compares each directive with the runtime's log |
 | the transport realizes exactly the realizable runs | proven | Lemma U |
 | the injector respects EA6 | by construction | it makes no network copy of the component's messages on a port where the runtime counts copies, in a run with crashes or dropped answers |
-| measurement changes nothing the runtime does | proven | Lemma M; gated by G12 |
+| measurement changes nothing the runtime does | proven, for an observer whose calls return | Lemma M; gated by G12; an observer that never returns is an open item (section 9) |
 | measured numbers | outside every proof | reported, not promised |
 | the loss budget at runtime | monitored (Q12 (a)): D-FT-10's counts `L` and `U`, built with M6d; until M6d an open item (I2-F4) | the breach when `L` exceeds `loss`; the budget reported unconfirmed when `L + U` does |
 | reordering beyond the budget on a queue to the component | assumed, named (EA3) | a sequence number per queue (N6, 0.4) |
@@ -786,6 +822,23 @@ stands.
   research item, with no change to Theorem 4's statement.
 - **Unrealizable runs played on the durable runtime in process** (Q5). G1 counts them as not comparable today.
   Decided: Q5 (a).
+- **Run coverage beyond the small examples** (Theorem 3 (3)). On every program but the small examples, Q6 (a)
+  plays one run per fault edge, so a run of `Runs_d(P)` whose fault projection differs from the played run's at the
+  same edge may be left unplayed, short of PO3's "no fewer". Proposed, without changing Q6 (a): (a) one run per pair
+  of a fault edge and a fault projection that reaches it within `d` (finite: a projection is bounded by the budgets),
+  so that every fault projection is played at every fault edge, though not every interleaving of the other actions;
+  (b) the exhaustive enumeration of (2) on every program whose `Runs_d(P)` is within a set size, reported per program
+  by G9 (ii), so that the set of programs of (2) grows with the runtime's speed; (c) both. Its proof obligation: a
+  clause of Theorem 3 for (a), proven from the breadth-first search over pairs of a state and a projection, and PO3-B
+  extended to compare the pairs the enumerator covers with those of `Runs_d(P)`.
+- **A blocking observer** (5, Lemma M). The observer is called on the runtime's thread, so one that never returns stops
+  the run unreported. Proposed: (a) the runtime posts each frozen event to the observer running in a worker thread
+  (Node's built-in `worker_threads`, no dependency), through a bounded buffer whose overflow drops the event and counts
+  it in the report, so the runtime never waits on the observer and Lemma M holds for every observer; (b) keep the call
+  on the runtime's thread and state the observer's contract (it returns without waiting on its sink), with a G12 case
+  whose observer blocks for a set time at every call; this covers a slow observer, not one that never returns.
+  **Recommended: (a)**; its proof obligation: Lemma M without the condition on the calls, and G12 with an observer that
+  never returns.
 - **Pauses** (D-FT-8: "the gates inject crashes, not pauses"). Proposed: the `pause` directive of 4.2, with and without
   takeover, at every crash point (M6d).
 

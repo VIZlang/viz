@@ -19,15 +19,17 @@ breaking changes.
   the model records it; its first rejection is final; every effect leaves after its step's record is committed, and no
   committed record is lost before it is exported; with Theorem 1 (and 1'), every log of the durable runtime is
   accepted up to the first breach. It defines the injector's schedules (traces of the model in the single trace
-  format, with delay directives for crashes, dropped answers, held requests and pauses) and proves PO3: in process the
-  injector plays exactly the model's runs up to a bound, so the fault behaviors the verdict covered, and over HTTP
-  exactly the runs the transport can realize (a queue's units taken in order and whole), which are all the running
-  system can do (Lemma U). It says what is measured and proves that a write-only observer changes nothing the runtime
-  does (Lemma M). It names every assumption, the gates G9 to G12 with the mutations each must catch, two bounded
-  checks, the milestones M6a to M6f, four findings on the current code as open items with their proposed fixes (the
-  trace entry cannot be replayed, a refused step leaves no record, records can be deleted before any export, losses
-  are not counted against `loss`), and fifteen decisions left to the owner. It relies on EA6, Lemma N and G1' of
-  milestone M4b-2, not yet merged. No code changes.
+  format, with delay directives for crashes, dropped answers, held requests and pauses) and proves PO3: every schedule
+  is a run of the model; on the small examples, enumerated exhaustively, in process the injector plays exactly the
+  model's runs up to a bound, so the fault behaviors the verdict covered, and over HTTP exactly the runs the transport
+  can realize (a queue's units taken in order and whole), which are all the running system can do (Lemma U); on every
+  other program it plays a run through every fault edge within the bound (run coverage there is an open item). It
+  says what is measured and proves that a write-only observer whose calls return changes nothing the runtime does
+  (Lemma M; an observer that never returns is an open item). It names every assumption, the gates G9 to G12 with the
+  mutations each must catch, two bounded checks, the milestones M6a to M6f, four findings on the current code as open
+  items with their proposed fixes (the trace entry cannot be replayed, a refused step leaves no record, records can be
+  deleted before any export, losses are not counted against `loss`), and fifteen decisions left to the owner. It
+  relies on EA6, Lemma N and G1' of milestone M4b-2, not yet merged. No code changes.
 - **The HTTP adapter's durable mode, the receivers' rule R3, the operator's stop record and PO11 restated (item 1
   of 0.2, milestone M4b-1), with the durable runtime gated on the storage engine too.** M4b is split: M4b-1 is this
   entry; M4b-2 (the monitors of durable-proof.md 4.7 and Q10, G1's runs for Theorem 1', and O2 (b)'s lift of holds
