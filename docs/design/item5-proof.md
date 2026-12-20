@@ -416,6 +416,9 @@ M1 and M2 are independent. M3 needs M2; with item 4, the boundary list is item 4
 recommended:** Q1 (a), Q2 (a), Q3 (a), with (b) only if a measured program needs it and then with its own proof,
 Q4 (a), Q5 (a).
 
+**Confirmed by the owner (2026-12-20):** Q3 stays (a), with the build cost of `add_months` with an integer place
+stated as the product of the two interval sizes (section 6).
+
 - **Q1. Where opaque values are encoded.** (a) In the skeleton, canonically renamed (3.1); (b) as slot indices in the
   BDD (⌈log2 k⌉ bits a place) with the symmetry handled in the BDD (a canonical representative per orbit, computed
   on sets); (c) as slot indices in the BDD without symmetry reduction (exact by Lemma 4, but up to k! times more
