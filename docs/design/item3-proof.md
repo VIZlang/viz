@@ -40,8 +40,8 @@ document is reviewed (the design's "How 0.2 is built"), and a proof that does no
   a broker port (OI-3), symmetry on every keyed port (OI-4), `Publish` (OI-5), layer C with `pure` externals over
   opaque values (OI-7), and a question on F9 itself: a real broker redelivers a message whose `Ack` was lost, where
   the reference offers a reopening of the key instead (OI-1, decided by Q8 (b): F9' in 0.2, before M2); and, with
-  F9', a message that always fails on a port with `redeliver`, `dedup` and `dead_letter N` (`N` at least 2), whose
-  replayed `Nack`s never reach the bound (OI-8).
+  F9', a message that always fails on a port with `dedup` and `dead_letter N` (`N` at least 2), whose replayed `Nack`s
+  never reach the bound: without end with `redeliver`, up to the `dup` budget with `dup` (OI-8).
 
 ## 1. What 0.1 does: the reference broker `R`
 
@@ -69,19 +69,21 @@ The broker's moves are the generic peer's moves on its contract, plus F9's:
   moving `ev` as a send would;
 - the component's `Ack` clears `rd` and `nk` at its send (`brokerReply`); its `N`-th `Nack` sent by a handler emits
   `p~DeadLetter`, ends the conversation on the component's side and drops the copies in `ci`;
-- on a `dedup` port, the delivery of a copy whose message id has a record (a redelivered copy carries its message's id)
-  runs no handler: `deliver` pushes the recorded replies into `co` and returns `replayed`, and `brokerReply` is not
-  called for them. So a replayed `Nack` does not count toward the dead letter (`nk` unchanged) and does not clear or
-  move `rd`. A probe of the step function confirms it: on a `dedup` port with `dead_letter 2` and a handler that always
-  sends `Nack`, three redeliveries of the first message are each replayed, `nk` stays 1 and no `p~DeadLetter` happens
-  (so on a port with `redeliver`, `dedup` and `dead_letter N`, `N` at least 2, a message whose handler always sends
-  `Nack` is redelivered without end: open item OI-8; with `dead_letter 1` the handler's first `Nack`, on the first
-  delivery, which no record answers, dead-letters it), while without `dedup` the first redelivery runs the handler and
-  dead-letters. No broker redelivery replays an `Ack`: the
-  component's `Ack` clears `rd`, so the broker never redelivers an acknowledged message. A copy made by `dup` (rule 7)
-  while the `Job` waited in `ci`, on a port whose budget allows it, can still be delivered after its original's handler
-  sent `Ack`: it is replayed like any copy with a record, the recorded `Ack` pushed into `co` without `brokerReply`
-  (`rd` and `nk` stay cleared). Under NC (c2: no `dup`) no such copy exists;
+- on a `dedup` port, the delivery of a copy whose message id has a record (a redelivered copy and a `dup` copy carry
+  their message's id) runs no handler: `deliver` pushes the recorded replies into `co` and returns `replayed`, and
+  `brokerReply` is not called for them. So a replayed `Nack` does not count toward the dead letter (`nk` unchanged) and
+  does not clear or move `rd`. A probe of the step function confirms it: on a `dedup` port with `dead_letter 2` and a
+  handler that always sends `Nack`, three redeliveries of the first message are each replayed, `nk` stays 1 and no
+  `p~DeadLetter` happens (so on a port with `redeliver`, `dedup` and `dead_letter N`, `N` at least 2, a message whose
+  handler always sends `Nack` is redelivered without end: open item OI-8; with `dead_letter 1` the handler's first
+  `Nack`, on the first delivery, which no record answers, dead-letters it), while without `dedup` the first redelivery
+  runs the handler and dead-letters. No broker redelivery replays an `Ack`: the component's `Ack` clears `rd`, so the
+  broker never redelivers an acknowledged message. A copy made by `dup` (rule 7) while the `Job` waited in `ci`, on a
+  port whose budget allows it, can still be delivered after its original's handler sent `Ack`: it is replayed like any
+  copy with a record, the recorded `Ack` pushed into `co` without `brokerReply` (`rd` and `nk` stay cleared); after a
+  `Nack`, the recorded `Nack` is replayed the same way, `nk` unchanged, where without `dedup` the copy runs the handler
+  and its `Nack` counts: with `dup` alone, at most the `dup` budget's uncounted `Nack`s in a run (OI-8). Under NC (c2:
+  no `dup`) no such copy exists;
 - after every step, `tidy` removes an entry whose component is out (`o = 0`) and whose queues are empty, and drops
   the `dedup` records no copy can reach.
 
@@ -201,10 +203,17 @@ The **level** of a node is its distance from the initial node.
 For a state `s` and a permutation `π = (π_p)` of the entries of `cv[p]` for each broker port `p` under NB, `π·s` is `s`
 with those entries reordered. The **signature** of an entry is what renaming does not change: its protocol states (`mv`,
 `ev`), `o`, the names and shapes of the messages in its queues, `last` and `rd` with their opaque values and message ids
-left out, `nk` and its flags; signatures are ordered by their text. `π·s` is *sorted* when the entries of each such port
-are in the order of their signatures. `ρ(s) = min κ(π·s)` over the `π` for which `π·s` is sorted (least by the canonical
-key's bytes) is the **representative** of `s`. It is in the orbit of `s` under the permutations and the renamings, and
-equal for every state of that orbit (Lemma B2).
+left out and each ordered value written as its rank name, `nk` and its flags; signatures are ordered by their text. The
+rank name of an ordered value is the name `canonical` gives it, `~r·(ow + 1)` for its rank `r` among the distinct
+ordered values of the whole state, and the text `sortEntries` sorts a map's entries by; ranks do not change when entries
+are permuted or when ordered values are renamed preserving their order (which `κ` does not see). Raw ordered values
+would break this: the text order of the raw values is not their rank order (`"~10" < "~8"` but `"~3" < "~5"`), so two
+states with one `κ`, one with the bodies `8, 10` in two entries and one with `3, 5`, would sort their entries in two
+orders and get two representatives (checked with `canonical` of `keyed.ts` on such states: two representatives with raw
+values, one with rank names; and `ρ(ρ(s)) ≠ ρ(s)` with raw values, since `ρ(s)` holds rank names). `π·s` is *sorted*
+when the entries of each such port are in the order of their signatures. `ρ(s) = min κ(π·s)` over the `π` for which
+`π·s` is sorted (least by the canonical key's bytes) is the **representative** of `s`. It is in the orbit of `s` under
+the permutations and the renamings, and equal for every state of that orbit (Lemma B2).
 
 `ρ` is not the least `κ` over all the permutations. `κ` names values by first occurrence, and the variables, the port
 queues and the monitors come before `cv` and may name keys first; in each entry the key comes before the protocol
@@ -281,7 +290,7 @@ hold:
    state budget, `R` has more reachable states than the budget; the converse does not hold, so a reference
    `inconclusive` of the budget may become a verdict in native mode.
 4. Every native counterexample, expanded (section 9), is a run of `R` that ends in the reported violation, and `viz
-   run` replays it. A rebuild that lists more runs past a cut than the state budget reports no counterexample: the
+   run` replays it. A rebuild that meets more cut runs than the state budget reports no counterexample: the
    result is `inconclusive` with `limit.trace_rebuild`, naming the violation found, as the reference mode does.
 
 The design's PO5 says "bisimilar". Theorems A and B meet it literally; Theorem C is a reduction that preserves the
@@ -325,11 +334,17 @@ depend on other entries. ∎
 The proof is an audit of `step.ts` and `keyed.ts`; the reviewer checks it (section 18), and G4 checks it on every
 state of the corpus.
 
-**Lemma B2.** `ρ(s) = ρ(π·s)` for every `π`, and `ρ(s) = κ(σ·s)` for some `σ`, so `ρ(s)` is a state of `R` in the orbit
-of `s`. *Proof.* The signature of an entry does not depend on its position or on the names of values, so whether
-`π'·s` is sorted depends only on the arrangement `π'·s`, and the sorted arrangements of `s` and of `π·s` are the same
-set, since the permutations form a group (`π'·s = (π'π⁻¹)·(π·s)`). It is not empty (a sort exists). So the minimum
-ranges over the same set for `s` and `π·s`, and `κ` renames values without changing the order of entries. ∎
+**Lemma B2.** `ρ(s) = ρ(π·s)` for every `π`; `ρ(s) = ρ(s')` for every renaming `s'` of `s` (opaque values and message
+ids by any one-to-one map, ordered values by one that preserves their order: the states with `κ(s') = κ(s)`); and
+`ρ(s) = κ(σ·s)` for some `σ`, so `ρ(s)` is a state of `R` in the orbit of `s`. *Proof.* The signature of an entry does not
+depend on its position or on the names of values: it leaves out opaque values and message ids, and writes each ordered
+value as its rank name, and the ranks are those of the set of ordered values of the whole state, which neither a
+permutation of entries nor an order-preserving renaming changes. So whether `π'·s` is sorted depends only on the
+arrangement `π'·s` up to renaming, and the sorted arrangements of `s` and of `π·s` are the same set, since the
+permutations form a group (`π'·s = (π'π⁻¹)·(π·s)`); those of `s'` are the renamings of those of `s`, arrangement for
+arrangement. It is not empty (a sort exists). So the minimum ranges over the same set for `s` and `π·s`, and over a set
+with the same `κ` values for `s'` (`κ(π'·s') = κ(π'·s)`, as `π'·s'` is a renaming of `π'·s`); and `κ` renames values
+without changing the order of entries. ∎
 
 *Proof of Theorem B.* Let `κ(s)` be a node of `G_R` and `ρ(s) = κ(σ·s)`.
 - If `κ(s)` has an edge with observation `o` to `κ(t)`, Lemma B1 at `σ` gives an edge of `σ·s` with `o` to `σ'·t`,
@@ -596,7 +611,7 @@ Every verdict in native mode carries these rows; the reference mode carries only
   - a budget `inconclusive` in one mode only is listed for the reviewer, never a failure (PO5 item 3).
 - **G2, random programs.** The keyed generator of `test/differential` gains broker ports: the contract variants of
   section 2.2, sends on the port from other handlers and to other conversations, handlers that do not reply, `dedup`
-  with `dead_letter` (redeliveries replayed from their records),
+  with `dead_letter` (redeliveries replayed from their records), ordered fields in the bodies of broker messages,
   `loss`, `dup`, `reorder`, `order none` and time, so that each condition is met and broken; compared as G1.
 - **G3, the theorem checked.** For every program of the corpus whose graph `G_R` has at most 100,000 nodes, both
   graphs are built in full and compared: for B, the map `κ(s) ↦ ρ(s)` is checked to be a functional bisimulation
@@ -633,6 +648,10 @@ Every verdict in native mode carries these rows; the reference mode carries only
 13. the cache key without the mode (G5);
 14. (c5) not tested: C on a program with a `pure` external over the job's body, with `last` holding the only
     reference to it (G4: the take and an unrelated `env_send` do not commute; G3).
+15. the signature keeps the raw ordered values of `last` and `rd` instead of their rank names (G3, on a program with an
+    ordered field in a broker message's body, as G2 generates: two states with one `κ`, bodies `8, 10` and `3, 5`, get
+    two representatives, so a successor `t` is stored as `ρ(t)` where its image `κ(t)` maps to `ρ(κ(t)) ≠ ρ(t)`, and an
+    edge is unmatched).
 
 ## 15. Milestones
 
@@ -640,7 +659,7 @@ Every verdict in native mode carries these rows; the reference mode carries only
 |---|---|---|
 | M0 | this document | owner review; the decisions of section 17 |
 | M1 | the mode flag (`--brokers native`, `reference`), the conditions NB and NC with their reasons in the JSON, the measuring explorer of section 1.3 as a test tool, G3's graph comparison, the whole corpus measured; layer A only if Q7 says so | G0; G3 run on `R` against itself; G6's first numbers |
-| M2 | after F9' has landed (Q8 (b), its own proof note and regression update); layer B: `ρ` with the signature sort, the counterexample's rebuild, the cache key; the regression update of the native counts, reviewed (O5) | G1 to G5 for B; mutations 1, 2, 7, 10, 13 |
+| M2 | after F9' has landed (Q8 (b), its own proof note and regression update); layer B: `ρ` with the signature sort, the counterexample's rebuild, the cache key; the regression update of the native counts, reviewed (O5) | G1 to G5 for B; mutations 1, 2, 7, 10, 13, 15 |
 | M3 | layer C: the closure, the takes in the counterexample | G1 to G5 for C; mutations 3 to 6, 8, 9, 14 |
 | M3b | layer C with `loss` and `dup` on the port (OI-2, Q10), only once its proof closes: Lemma C0 restated with copies of replies in `co`, the closure deciding each reply's fate (the take, a loss, a copy then the take) | G1 to G5 for C on the durable profile and the rows with `loss`; mutations 3 and 4 restated (the take fused without the loss or the copy alternative) |
 | M4 | docs/spec.md "What the checker explores with brokers", the ledger rows, the JSON fields, the design's text (Q1, Q3), the benchmarks | G6 reported; the regression gate at 0 differences in both modes against their baselines |
@@ -750,7 +769,14 @@ Every verdict in native mode carries these rows; the reference mode carries only
   observations at every level and the lemma holds as written above. A change of `R` (spec rule 5.3's "no other run of
   it there is listed", `expand` in `keyed.ts`) with its own proof note and a regression update reviewed by a human
   (O5): a violation now listed after a cut of the same action is reported where the verdict is a cut's `inconclusive`
-  today, and the runs listed past a cut add to the counts (a bounded number: each run lists at most 12 results); (iv)
+  today, and the runs listed past a cut add to the counts. That number is bounded, but not by the cap on one run's
+  results, which bounds no number of runs: the runs of one action at one node are the leaves of its tree of choices, at
+  most `2^12` sequences of counted external results (each `true` or `false`, at most 12 in a run) times the `for each`,
+  test and order choices the run makes, each bounded by the state's collections; that is the same finite set the action
+  lists today when it meets no cut, and every new state those runs reach is a stored node under the state budget, as any
+  other. The rebuild of a counterexample past a cut counts only its cut runs against the budget (`cutRuns`,
+  `limit.trace_rebuild`); its other runs are bounded per action and node by the same tree, and per rebuild by the sum of
+  that bound over the nodes of the path. (iv)
   Theorem C restated one-sided for these programs, as in (ii), only for a violation behind a cut, which the owner
   would have to accept. (b) below meets the case as well, for the reason it needs (i). The successor lists differ
   (`t`'s free call lists both results where `s`'s memo answers one), so the first violation within a level may differ,
@@ -766,32 +792,43 @@ Every verdict in native mode carries these rows; the reference mode carries only
   (i) is the one change of `R` both options need for the cap, and (a) adds no other. Open after the owner's decision
   below: (a) with (i) proves only the one-sided result above; the owner is to choose (iii) or (iv) before M3b's proof
   note, and (c5) stays until then.
-- **OI-8, a message that always fails, on a `dedup` broker port.** A redelivered copy whose `dedup` record holds the
+- **OI-8, a message that always fails, on a `dedup` broker port.** A copy of a message whose `dedup` record holds the
   handler's `Nack` is replayed (section 1.1): no handler runs, `brokerReply` is not called, and the replayed `Nack` does
-  not count toward `dead_letter` (`nk` unchanged). The gap needs three declarations on the port: `redeliver` (without
-  it `rd` is never copied into `ci`, so the broker delivers no message twice), `dedup`, and `dead_letter N` with `N` at
-  least 2. With `dead_letter 1` there is none: the first delivery of a message has no record, its handler runs, and its
-  first `Nack` brings `nk` to 1, which emits `p~DeadLetter` and clears `rd` (`brokerReply`). Without `dead_letter`, a
+  not count toward `dead_letter` (`nk` unchanged). Two moves deliver such a copy, each keeping the message's id:
+  `redeliver` (a copy of `rd` into `ci`) and `dup` (rule 7: a copy of the `Job` while it waits in `ci`, within the
+  port's `dup` budget). Either needs `dedup` and `dead_letter N` with `N` at least 2 on the port. With `dead_letter 1`
+  there is none: the first delivery of a message has no record, its handler runs, and its first `Nack` brings `nk` to
+  1, which emits `p~DeadLetter`, clears `rd` and drops the copies in `ci` (`brokerReply`). Without `dead_letter`, a
   message whose handler always sends `Nack` is redelivered without end on any port with `redeliver`, with or without
-  `dedup`: no bound was declared, so that loop is the declared semantics, not this gap. So on a port with `redeliver`,
-  `dedup` and `dead_letter N`, `N` at least 2, a message whose handler always sends `Nack` is redelivered without end
-  and never dead-lettered (the probe of section 1.1: three redeliveries, `nk` stays 1), where without `dedup` it is
-  dead-lettered at its `N`-th `Nack`. A run of `R` can therefore loop on one
-  message forever: a progress gap, which `R` reports neither as a violation nor as a dead letter, and which
-  `dead_letter` was declared to bound. Proposed: (a) count a replayed `Nack` toward `dead_letter`: the record keeps the
-  count, each replay of a `Nack` from the record adds one, and the `N`-th emits `p~DeadLetter` as a handler's `N`-th
-  `Nack` does; (b) dead-letter by the broker's delivery count, as at-least-once brokers do (a count of the deliveries of
-  the message, kept with `rd`, each `redeliver` adding one, and the `N`-th delivery not acknowledged dead-lettering it),
-  whatever the component replays. Either changes `R`, so it belongs with the F9' work (owner decision Q8 (b), brought
-  into 0.2): one proof note with F9' (the machine of 3.3 and Lemma C0 restated with the count), a regression update
-  reviewed by a human (O5), before M2. Its proof obligation: a bounded-redelivery lemma, the liveness property the gap
-  breaks: on a port with `dead_letter N`, with or without `dedup`, every message gets at most `N` `Nack`s, handled or
-  replayed, before it is acknowledged or dead-lettered (under (a)), or is delivered at most `N` times, original and
-  redeliveries together (under (b), which also bounds the redeliveries of a message whose handler sends no reply, which
-  (a) leaves unbounded); and a gate: the probe above made a test of `R` (a `dedup` port with `dead_letter 2` and a
-  handler that always sends `Nack`: the message dead-lettered at the bound, as without `dedup`), with the mutation "a
-  replayed `Nack` not counted" (for (a), or "a redelivery not counted" for (b)) failing it, and G2's broker ports with
-  `dedup` and `dead_letter` compared in both modes after the change.
+  `dedup`: no bound was declared, so that loop is the declared semantics, not this gap. With `dup` and without
+  `redeliver`, the gap is bounded: a copy made while the `Job` waited is delivered after the handler's `Nack` and
+  replays it, so a message gets a handled `Nack` and up to the `dup` budget of replayed ones and is not dead-lettered,
+  where without `dedup` each copy runs the handler and its `Nack` counts (checked with the step function and `viz run`
+  on a port with `dedup`, `dup 1` and `dead_letter 2`, no `redeliver`, and a handler that always sends `Nack`: the
+  original's `Nack` brings `nk` to 1, the copy's delivery replays it, `nk` stays 1 and no `jobs~DeadLetter` happens;
+  without `dedup` the copy's `Nack` is the second and `jobs~DeadLetter` happens). With `redeliver`, it is not: on a port
+  with `redeliver`, `dedup` and `dead_letter N`, `N` at least 2, a message whose handler always sends `Nack` is
+  redelivered without end and never dead-lettered (the probe of section 1.1: three redeliveries, `nk` stays 1), where
+  without `dedup` it is dead-lettered at its `N`-th `Nack`. A run of `R` can therefore loop on one message forever: a
+  progress gap, which `R` reports neither as a violation nor as a dead letter, and which `dead_letter` was declared to
+  bound; with `dup` alone, a dead letter that the same run without `dedup` emits may be missing. Proposed: (a) count a
+  replayed `Nack` toward `dead_letter`, whichever move delivered the copy: the record keeps the count, each replay of
+  a `Nack` from the record adds one, and the `N`-th emits `p~DeadLetter` as a handler's `N`-th `Nack` does; (b)
+  dead-letter by the broker's delivery count, as at-least-once brokers do (a count of the deliveries of the message,
+  kept with `rd`, each `redeliver` and each delivery of a `dup` copy adding one, and the `N`-th delivery not
+  acknowledged dead-lettering it), whatever the component replays. Either changes `R`, so it belongs with the F9' work
+  (owner decision Q8 (b), brought into 0.2): one proof note with F9' (the machine of 3.3 and Lemma C0 restated with the
+  count), a regression update reviewed by a human (O5), before M2. Its proof obligation: a bounded-delivery lemma, the
+  property the gap breaks: on a port with `dead_letter N`, with or without `dedup`, every message gets at most `N`
+  `Nack`s, handled or replayed (after a `redeliver` or a `dup`), before it is acknowledged or dead-lettered (under
+  (a)), or is delivered at most `N` times, original, redeliveries and `dup` copies together (under (b), which also
+  bounds the redeliveries of a message whose handler sends no reply, which (a) leaves unbounded); and two gates: the
+  probe above made a test of `R` (a `dedup` port with `redeliver`, `dead_letter 2` and a handler that always sends
+  `Nack`: the message dead-lettered at the bound, as without `dedup`), and the `dup` case made one (a `dedup` port
+  with `dup 1`, `dead_letter 2`, no `redeliver`, and the same handler: the message dead-lettered at the copy's
+  delivery, as without `dedup`), with the mutation "a replayed `Nack` not counted" (for (a), or "a redelivery not
+  counted" and "a `dup` copy's delivery not counted" for (b)) failing them, and G2's broker ports with `dedup` and
+  `dead_letter`, with and without `dup`, compared in both modes after the change.
 
 ## 17. Decisions for the owner
 
@@ -873,6 +910,11 @@ are proved.
 **Decided under the owner's standing approval (2026-12-20):** ρ is the least κ among the arrangements whose
 conversation entries are in signature order (3.2), not the least κ over all permutations: the set is the same for
 every state of an orbit, so Lemma B2 and Theorem B hold with one node per orbit, at the cost Q6 states.
+
+**Decided under the owner's standing approval (2026-12-20), later:** the signature writes each ordered value by its
+rank name, as `sortEntries` does, rather than leaving ordered values out (3.2); under OI-8 (b) each delivery of a `dup`
+copy counts, so `dedup` never changes whether a message is dead-lettered; the runs past a cut need no new counter,
+since the runs of one action at one node are finite and new states fall under the state budget.
 
 ## 18. For the reviewer
 
