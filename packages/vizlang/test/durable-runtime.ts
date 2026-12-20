@@ -615,6 +615,13 @@ function watchStepErrors(D: typeof DurT, R: typeof RtT): void {
     }
   };
 }
+/** the checks every gate has beyond its own, whatever runs it (`attempt`, or a part of g1 or g1-engine under --jobs):
+ *  PO11's watch of the StepErrors, reset before the gate (or the part) and read after it; its finding fails the gate */
+const gateWatch = {
+  reset(): void { stepErrorGaps.length = 0; },
+  /** the first StepError the watch found with an id missing, if any */
+  found(): string | undefined { return stepErrorGaps[0]; },
+};
 
 let genCount = 0;
 async function generatedFor(mod: Mod, pair: Pair, name: string): Promise<Generated> {
@@ -4093,10 +4100,11 @@ const gateLine = (n: string, fails: string[], secs: number, report: string) =>
 const throwsText = (e: unknown) => `throws: ${(e as Error).stack?.split("\n").slice(0, 4).join(" | ")}`;
 async function attempt(mod: Mod, g: Gate, all = false): Promise<string[]> {
   const f = new Fails(all);
-  stepErrorGaps.length = 0;
+  gateWatch.reset();
   try { await g(mod, f); } catch (e) { f.list.push(throwsText(e)); }
   // PO11: every StepError a durable runtime threw in the gate has the id of each of its breaches' records
-  if (stepErrorGaps.length) f.list.push(stepErrorGaps[0]);
+  const gap = gateWatch.found();
+  if (gap) f.list.push(gap);
   return f.list;
 }
 const gateOf = (n: string) => GATES.find(([m]) => m === n)![1];
@@ -4158,7 +4166,8 @@ async function main(): Promise<number> {
 // first it fails), and g1 and g1-engine in parts of a pair's traces. The results are printed in the order of the run
 // on one process, and a gate's report, tallies and failures are those of that run: the parts' failures and reasons
 // are put back in the order of their traces, and a part with a failure is run again with each trace's entities
-// numbered as on one process (the numbers show in some failures).
+// numbered as on one process (the numbers show in some failures). Each part has the checks `attempt` adds to every
+// gate (`gateWatch`, reset before the part and read after it), and their first finding fails the gate as there.
 
 const WORKER = "VIZ_DURABLE_RUNTIME_WORKER";
 const G1_SPECS: Record<string, G1Spec> = { "g1": G1_SPEC, "g1-engine": G1_ENGINE_SPEC };
@@ -4170,6 +4179,8 @@ type Unit =
 interface PartResult {
   kind: "part"; name: string; total: number; secs: number; t: Omit<G1Tally, "reasons" | "reasonAt">; reasons: [string, number, number][];
   tally: { breaches: number; copied: number; replayed: number }; starts: [number, number][]; fails: [number, string][]; thrown?: [number, string];
+  /** the first finding of the checks every gate has (`gateWatch`), with the trace it was found in */
+  gap?: [number, string];
 }
 type Result =
   | { kind: "code"; gates: { n: string; fails: string[]; secs: number; report: string }[] }
@@ -4211,17 +4222,22 @@ async function runUnit(u: Unit): Promise<Result> {
   // a pair whose traces cannot be found is one part, which throws where the run on one process does
   if (u.kind === "count") { try { return { kind: "count", selected: Math.ceil(tracesOf(n).length / traceStep(n, s.opts)) }; } catch { return { kind: "count", selected: 0 }; } }
   const f = new PartFails(), tally = { breaches: 0, copied: 0, replayed: 0 };
-  const part: G1Part = { k: u.k, of: u.of, ...(u.eAt ? { eAt: new Map(u.eAt) } : {}), onTrace: (ti) => { f.cur = ti; }, starts: [] };
+  // the checks `attempt` adds to a gate, on the part: the watch's first finding, with the trace it was found in
+  let gap: [number, string] | undefined;
+  const note = () => { const w = gateWatch.found(); if (w !== undefined && !gap) gap = [f.cur, w]; };
+  const part: G1Part = { k: u.k, of: u.of, ...(u.eAt ? { eAt: new Map(u.eAt) } : {}), onTrace: (ti) => { note(); f.cur = ti; }, starts: [] };
   const t0 = performance.now();
   let thrown: [number, string] | undefined;
+  gateWatch.reset();
   try { await g1Pairs(mod, f, [n], { ...s.opts, check: checkAll(f, tally), part }); } catch (e) { thrown = [f.cur, throwsText(e)]; }
+  note();
   const t = part.tally!;
   let total = 0;
   try { total = tracesOf(n).length; } catch { /* reported by the part that throws */ }
   const { reasons, reasonAt, ...counts } = t;
   return {
     kind: "part", name: n.name, total, secs: (performance.now() - t0) / 1000, t: counts, reasons: [...reasons].map(([r, c]) => [r, c, reasonAt.get(r)!]),
-    tally, starts: part.starts!, fails: f.recs, ...(thrown ? { thrown } : {}),
+    tally, starts: part.starts!, fails: f.recs, ...(thrown ? { thrown } : {}), ...(gap ? { gap } : {}),
   };
 }
 
@@ -4303,7 +4319,7 @@ async function g1InParts(pool: Pool, gate: string, jobs: number): Promise<{ line
   findStop();
   // the entities of each trace numbered as on one process: the runs of every trace before it
   const redo: [number, number][] = [];
-  for (const [p, ps] of parts.entries()) for (const [k, r] of ps.entries()) if (r.fails.length || r.thrown) redo.push([p, k]);
+  for (const [p, ps] of parts.entries()) for (const [k, r] of ps.entries()) if (r.fails.length || r.thrown || r.gap) redo.push([p, k]);
   if (redo.length) {
     const runs: [number, number, number][] = [];
     for (const [p, ps] of parts.entries()) for (const r of ps) r.starts.forEach(([ti, s0], i) => runs.push([p, ti, (i + 1 < r.starts.length ? r.starts[i + 1]![1] : r.t.runs) - s0]));
@@ -4343,6 +4359,12 @@ async function g1InParts(pool: Pool, gate: string, jobs: number): Promise<{ line
     for (const [, , x, c] of reasons) t.reasons.set(x, (t.reasons.get(x) ?? 0) + c);
     s.finish(f, t, tally, list);
   }
+  // the checks `attempt` adds to every gate, last as there: the first finding of the watch in the order of the traces,
+  // up to where the gate ends
+  const gaps: [number, number, string][] = [];
+  for (const [p, ps] of parts.entries()) for (const r of ps) if (r.gap && at(p, r.gap[0])) gaps.push([p, ...r.gap]);
+  gaps.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  if (gaps.length) f.list.push(gaps[0]![2]);
   // its time: the parts' own, summed (the work of the gate, not the time it waited for workers)
   lines.push(gateLine(gate, f.list, parts.flat().reduce((a, r) => a + r.secs, 0), stop ? "" : reportOf(gate)));
   return { lines, failed: f.list.length > 0 };
