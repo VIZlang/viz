@@ -216,7 +216,10 @@ peer's stop or store breach thrown through a transport is a host error. A transp
 answered leaves the unit `unknown` (in flight, handed again at the next wake). (A step the 0.1 runtime
 refused by throwing hands nothing, its state being the one before: its error is its answer, and the publishers run
 at the next entry; a `StepError` it threw whose breaches its observation commit recorded carries that commit's
-`id`, and one whose breaches were not committed has none.) The runtime keeps each piece of
+`id`, also when some of them were recorded before (a retry of a unit refused whole that finds an occurrence an
+earlier attempt recorded and a new one: the id of the report this attempt makes); one whose breaches were all
+recorded before carries the id its first one was recorded under, and one some breach of which was not committed has
+none.) The runtime keeps each piece of
 work's errors in one place (`HostErrors`, with `guard`, `guardSteps` and `rethrow` in
 `packages/vizlang/src/runtime/durable/index.ts`).
 
@@ -297,7 +300,8 @@ rule S's (`http-close-leaves-tries`, `http-answer-after-close`, `http-no-peer-af
   the instance and the sorted identities); a retry records and reports only the occurrences not already recorded
   (pending in the payload, or reported by this run), so each is reported once within a run, and at least once across
   a crash with the same id, which the retries' `StepError`s carry (a retry whose occurrences were all recorded before
-  commits nothing, and its `StepError` carries the id they were recorded under). The one rule of this (`sift`)
+  commits nothing, and its `StepError` carries the id they were recorded under, its first one's when they were
+  recorded under several; a retry that also finds a new one carries the id of its own commit, the one its report has). The one rule of this (`sift`)
   holds on every path that records or reports occurrences, not only a retry of the unit: a tick, or a refused or
   taken step, at the same clock after the refused unit starts from the same ledgers and observes the same
   occurrence again, and records and reports it no more (a refused step's `StepError` carrying the id it was
@@ -309,7 +313,10 @@ rule S's (`http-close-leaves-tries`, `http-answer-after-close`, `http-no-peer-af
   committed instance has absorbed (`Runtime.absorbed`), so it is bounded as `known` is.
 - *What the runtime itself finds about a request, before any step*: a retry whose commit left the response horizon
   (Q10), a unit some of whose messages were taken before, or a copy whose `dedup` record left the retention while its
-  id is kept (Q10). These are not occurrences of a step's monitors, and the request is not run. Solution (ii): the
+  id is kept (Q10); within a unit, a member whose record an earlier member of the same unit dropped (an id repeated
+  in the unit) is found before it runs, and the unit stops there and is refused whole (what its earlier members'
+  monitors found is committed as for any unit refused whole, with its id from its occurrences, then the finding, and
+  both are reported in that order; the `StepError` carries the finding). These are not occurrences of a step's monitors, and the request is not run. Solution (ii): the
   finding is committed in an observation commit that changes no state, with a deterministic id (`f-…`, from the
   instance, the port, the conversation, the sorted message ids and the kind of finding, no generation), unless it is
   pending in the payload already or this run has reported it; it is reported with that id, and the request is
@@ -334,5 +341,6 @@ occurrence the committed history has absorbed. Their mutations (`occurrence-id-b
 `known-not-kept`, `known-never-dropped`, `known-all-dropped`, `tick-ends-no-episode`, `a2-shared-counter`,
 `a2-count-fallback`, `a1-by-count`, `a1-absorbed-unobserved`, `a1-rearmed-kept`,
 `step-occurrences-unsifted`, `occurrences-skip-report`, `occurrences-second-error-wins`,
-`occurrences-replace-steperror`, `finding-id-per-run`, `finding-uncommitted`, `finding-reported-twice`) each fail
-one.
+`occurrences-replace-steperror`, `finding-id-per-run`, `finding-uncommitted`, `finding-reported-twice`,
+`unit-record-drop-unchecked`, `unit-finding-drops-earlier`, `unit-finding-before-earlier`, `mixed-steperror-no-id`,
+`mixed-steperror-earlier-id`) each fail one.

@@ -53,11 +53,16 @@ breaking changes.
   - *PO11 met in full* (po11-proof.md section 9): an occurrence a unit refused whole found is identified by its
     identity in the monitors' ledger, so each retry of the unit has the same id (`o-...`) and reports nothing again;
     what the runtime finds about a request before any step (a retry beyond the response horizon, a unit partly taken
-    before, a copy without its record) is committed in an observation commit with a deterministic id (`f-...`, from
+    before, a copy without its record, also a unit member whose record an earlier member of the same unit dropped,
+    the unit then refused whole, what its earlier members found committed and reported first, each with its own
+    id) is committed in an observation commit with a deterministic id (`f-...`, from
     the instance, the port, the conversation, the sorted message ids and the kind of finding), reported with it, and
     thrown as a `StepError` with it: exactly once within a run, at least once across a crash, the same id in every
     run. `onBreach`'s fourth argument is the id of every report; `Delivery.breach`, `tick().breach` and an HTTP
-    answer's `breach` carry none (`commitOf` and `StepError.id` give it in process).
+    answer's `breach` carry none (`commitOf` and `StepError.id` give it in process). A `StepError` whose breaches
+    are all recorded carries the id of their record: its step's own commit's when that commit recorded any of them
+    (also a retry that finds an occurrence recorded before and a new one), else the id its first breach was recorded
+    under (a retry that commits nothing).
   - *The HTTP adapter*: `serveDurable` gives the runtime an `onBreach` of its own when the host gives none
     (`breachToStderr`: each breach to standard error, with its id), so every breach is reported and marked reported
     and none waits in the payload; a breach never also goes to `onError` (the rule of one report). Its transport ends
@@ -76,7 +81,7 @@ breaking changes.
     `extendedRun`, `withoutUnseen` and the per-step hook `Transport.step` in test/conformance/harness.ts), and
     `g1x`, G1''s own checks on crafted runs; `f3`, `unit`, `ol` and `http` extended; `g1-engine` gains order-lease, a
     pair with a `dup` budget (six pairs; quick: charge-timeout and order-lease); `identity`, new: the rule of
-    occurrence identity explored on seeded random sequences against an oracle of it; 68 more mutations of G6, each
+    occurrence identity explored on seeded random sequences against an oracle of it; 73 more mutations of G6, each
     failing a gate, and one of the store's (`o2b-read-hold`). A copy the runtime answers from a `dedup` record or
     discards on a requires port spends a `dup` too (a broker's redelivery none, on any port whose broker redelivers;
     a copy whose delivery changes nothing, rejected or refused for a violation, none: Lemma N of durable-proof.md
@@ -513,7 +518,7 @@ breaking changes.
   core. A differential test runs as parts of its seeds, every k-th seed each, and a merge that makes the test's checks
   over the summed counts (`test/differential/shard.ts`, `--shard i/k` and `--merge`): the same checks on the same totals
   as one run. On 16 cores: 265 s instead of about 43 minutes. `npm run check` is unchanged.
-- `test:durable-runtime --jobs N` (`packages/vizlang/test/durable-runtime.ts`; default: the cores but one): the suite
+- `test:durable-runtime --jobs N` (`packages/vizlang/test/durable-runtime.ts`; default: the cores but one, at most 10): the suite
   on N worker processes (Node's `child_process.fork`, no new dependency). The units are the gates on the code but
   `g1` and `g1-engine` (one unit, in their order), each mutation (its gates in their order, up to the first it fails),
   and `g1` and `g1-engine` in parts of each pair's traces. The output is the one of `--jobs 1` (the run on one

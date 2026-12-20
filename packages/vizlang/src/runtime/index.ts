@@ -1669,6 +1669,19 @@ export class Runtime {
     return given;
   }
 
+  /** The durable runtime, Q10 within a unit (durable-proof.md 3.7): whether the `dedup` record of the message `id` on
+   *  `port` was dropped beyond the retention while `id` is still seen, in the instance of `entity` as it is now (after
+   *  the members of a unit run before it), in the conversation a delivery with `key` would take (`receiveIn`'s) */
+  recordDroppedNow(entity: string, port: string, id: string, key?: string): boolean {
+    const inst = this.instances.get(entity);
+    const i = this.sem.ports.findIndex((p) => p.name === port);
+    if (!inst || i < 0 || !inst.dropped) return false;
+    const kind = this.sem.kind[i];
+    const k: Value | null = kind === "keyed" ? (key ?? null) : kind === "inst" ? (inst.state.ik ?? null) : null;
+    const n = inst.seen[i]?.get(id);
+    return n !== undefined && inst.dropped.has(ddKey(i, k, n));
+  }
+
   /** The durable runtime (src/runtime/durable/): the instance of `entity` as JSON (3.2 of
    *  docs/design/durable-proof.md), or null when the runtime holds none. */
   exportInstance(entity: string): InstanceData | null {

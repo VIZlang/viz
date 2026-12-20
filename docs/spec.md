@@ -1184,7 +1184,8 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   the monitors' ledger, so every retry of the unit, and any step or tick at the same clock after it, has the same
   one and reports nothing again; for what the runtime
   finds about a request before any step (a retry beyond the response horizon, a unit partly taken before, a copy
-  whose `dedup` record left the retention), from the instance, the port, the conversation, the sorted message ids
+  whose `dedup` record left the retention, also one a unit's earlier member dropped: the unit is then refused
+  whole), from the instance, the port, the conversation, the sorted message ids
   and the kind of finding, so every request and every run that finds it has the same one; such a request is not
   run, and throws a `StepError` with the finding and its id. The other carriers have no id: `Delivery.breach`,
   `tick`'s `breach` and the `breach` of an HTTP response carry the list only; in process, `commitOf(answer)` gives

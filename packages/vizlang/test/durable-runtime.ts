@@ -95,9 +95,9 @@
 // a sample. A mutation stops at the first gate it fails (the gates run in the order above, the cheapest first). The exit
 // code is 1 when a gate fails on the code, or a mutation passes every gate (with --gate, a mutation that survives the one
 // gate is reported, not failed). An unknown --gate, --mutant or --pair, or --mutant with --no-mutants, is an error.
-// --jobs N (default: the cores but one) runs the suite on N worker processes: the gates on the code but g1 and
-// g1-engine as one unit, each mutation as one (its gates in order, up to the first it fails), and g1 and g1-engine in
-// parts of each pair's traces (traces are independent). It checks the same and prints the same as --jobs 1, the run
+// --jobs N (default: the cores but one, at most 10) runs the suite on N worker processes: the gates on the code but
+// g1 and g1-engine as one unit, each mutation as one (its gates in order, up to the first it fails), and g1 and
+// g1-engine in parts of each pair's traces (traces are independent). It checks the same and prints the same as --jobs 1, the run
 // on one process, but for the times: the same lines in the same order, tallies, reasons and failures (see
 // mainParallel). --jobs must be a whole number of 1 or more.
 import fs from "node:fs";
@@ -370,7 +370,7 @@ const MUTATIONS: Mutation[] = [
   { name: "http-close-leaves-tries", what: "rule S: the shutdown leaves the tries in flight (their requests and deadlines)", file: HTTP,
     edits: [["    for (const c of [...trying]) c();\n",""]] },
   { name: "refused-steperror-no-id", what: "PO11: a refused step's StepError, its breach committed by the observation commit, without that commit's id", file: DUR,
-    edits: [[" thrown.id ??= done.id;"," void 0;"]] },
+    edits: [["(done?.breach.includes(s) ? done.id : prior.get(s))", "prior.get(s)"]] },
   { name: "http-timer-breach-no-id", what: "PO11, option (a): the adapter's own onBreach writes a breach without its id", file: HTTP,
     edits: [["${id !== undefined ? ` (id ${id})` : \"\"}",""]] },
   { name: "rejected-delivery-fences", what: "R3, R4: a rejected delivery raises the fence and its echo lifts holds", file: DUR,
@@ -470,7 +470,7 @@ const MUTATIONS: Mutation[] = [
   { name: "a2-count-fallback", what: "PO11 (i), A2: the timelines' count, while the instance has none, taken from the date clocks' (a tick that commits an episode renumbers a move back)", file: "runtime/index.ts",
     edits: [["    const n = (obs[a] ?? 0) + 1;","    const n = (obs[a] ?? (a === \"A2\" ? obs.A3 ?? 0 : 0)) + 1;"]] },
   { name: "known-unit-error-no-id", what: "PO11 (i): the StepError of a refused unit's retry, its occurrences recorded before, without their id", file: DUR,
-    edits: [["      else if (thrown instanceof StepError && known && knownId !== undefined && thrown.breach.length) thrown.id ??= knownId;\n",""]] },
+    edits: [["(done?.breach.includes(s) ? done.id : prior.get(s))", "(done?.breach.includes(s) ? done.id : undefined)"]] },
   { name: "copy-breach-not-answered", what: "Theorem 1': a copy's breach left out of its delivery's answer (and of the response recorded)", file: DUR,
     edits: [["        if (d) d.breach = [...(d.breach ?? []), t];\n",""]] },
   { name: "copy-monitor-rejected", what: "Theorem 1': a rejected delivery's id recorded by the copy monitors (its first receipt later taken for a copy out of place)", file: DUR,
@@ -537,6 +537,18 @@ const MUTATIONS: Mutation[] = [
     edits: [["      for (const occ of [...m.occ.keys()]) if (this.inner.absorbed(inst, occ)) m.occ.delete(occ);\n", ""]] },
   { name: "copy-other-conversation-run", what: "Q10 (L4): on a keyed dedup port, a copy in another conversation than its original runs as a new record", file: DUR,
     edits: [["        if (astray.length) found =", "        if (false) found ="]] },
+  // review of M4b-2, round 3: Q10 within a unit (its earlier members' reports first); the id of a StepError whose
+  // breaches were recorded under two ids
+  { name: "unit-record-drop-unchecked", what: "Q10: a unit member whose dedup record an earlier member of the same unit dropped runs its handler", file: DUR,
+    edits: [["          if (this.inner.recordDroppedNow(x, port, m.id, o.key)) throw new RecordGone(m.id);\n", ""]] },
+  { name: "unit-finding-drops-earlier", what: "Q10 within a unit: the breaches its earlier members found, committed before the finding, not reported", file: DUR,
+    edits: [["      if (done?.breach.length) this.guard(errs, () => this.reportCommitted(x, { id: done.id, breach: done.breach, ...(done.occ ? { occ: done.occ } : {}) }, done.d));\n      if (f.report) this.guard(errs, () => this.reportCommitted(x, f.b));", "      if (f.report) this.guard(errs, () => this.reportCommitted(x, f.b));"]] },
+  { name: "unit-finding-before-earlier", what: "Q10 within a unit: the finding reported before the breaches its earlier members found (out of the order they were committed in)", file: DUR,
+    edits: [["      if (done?.breach.length) this.guard(errs, () => this.reportCommitted(x, { id: done.id, breach: done.breach, ...(done.occ ? { occ: done.occ } : {}) }, done.d));\n      if (f.report) this.guard(errs, () => this.reportCommitted(x, f.b));", "      if (f.report) this.guard(errs, () => this.reportCommitted(x, f.b));\n      if (done?.breach.length) this.guard(errs, () => this.reportCommitted(x, { id: done.id, breach: done.breach, ...(done.occ ? { occ: done.occ } : {}) }, done.d));"]] },
+  { name: "mixed-steperror-no-id", what: "PO11 (i): a retry's StepError holding an occurrence recorded before and a new one without an id (only one id shared by all its breaches given)", file: DUR,
+    edits: [["if (ids.every((i) => i !== undefined)) thrown.id ??= done && ids.includes(done.id) ? done.id : ids[0];", "if (ids.every((i) => i !== undefined && i === ids[0])) thrown.id ??= ids[0];"]] },
+  { name: "mixed-steperror-earlier-id", what: "PO11 (i): a retry's StepError holding an occurrence recorded before and a new one carrying the earlier record's id, not its own commit's (no report of this attempt has it)", file: DUR,
+    edits: [["thrown.id ??= done && ids.includes(done.id) ? done.id : ids[0];", "thrown.id ??= ids.find((i) => i !== done?.id) ?? ids[0];"]] },
   { name: "engine-id-per-run", what: "the engine's store id drawn again by each run (R3's fence is keyed by a store id that changes)", file: "runtime/store/engine/engine.ts",
     edits: [["    return this.storeId;\n  }\n  /** the version", "    return `${this.storeId}.${this.g}`;\n  }\n  /** the version"]] },
 ];
@@ -2304,6 +2316,28 @@ async function gateF3(mod: Mod, f: Fails, b: Backend): Promise<void> {
       f.ok(s1 instanceof mod.R.StepError && s2 instanceof mod.R.StepError && sCalls.length === 1 && typeof s1.id === "string" && s1.id === sCalls[0] && s2.id === s1.id,
         `[${b}] a unit refused whole whose onViolation throws: the retry's StepError carries the id of the first report (${s1?.id}, ${s2?.id}; ${JSON.stringify(sCalls)})`);
     }
+    // a retry of a unit refused whole whose member's StepError holds an occurrence recorded before (an episode outside
+    // the date ranges, observed again from the same ledgers) and a new one (a timeline's move back, the counter read
+    // lower this time): it carries the id of the retry's own commit, the one its report has; a further retry, both
+    // recorded before under two ids, carries the id its first one was recorded under (here the retry before it's)
+    {
+      const xgen = await generatedFor(mod, load(IDX_SVC, IDX_COMP), "identity");
+      let t = Date.parse("2027-01-02T00:00:00.000Z");
+      let reads: number[] = [];
+      const xCalls: { breach: string[]; id?: string }[] = [];
+      const dx = new mod.D.DurableRuntime(xgen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => t, counters: { H: () => reads.shift() ?? 20 }, transport: () => {},
+        onBreach: (_x, br, _d, id) => { xCalls.push({ breach: [...br], ...(id !== undefined ? { id } : {}) }); }, onViolation: () => { throw new Error("the host's violation sink is down"); } });
+      dx.start();
+      dx.receive("x", "cli", "Ping", [], { id: "p0", ack: () => {} });
+      t = Date.parse("2027-01-06T00:00:00.000Z");
+      const unitX = (r: number) => { reads = [r]; return tryIt(() => dx.receiveUnit("x", "cli", [{ msg: "Ping", values: [], id: "p1" }], { ack: () => {} })) as RtT.StepError | undefined; };
+      const x1 = unitX(20), x2 = unitX(10), x3 = unitX(10);
+      const mixed = x2 instanceof mod.R.StepError && x2.breach.some((s) => /moved back/.test(s)) && x2.breach.some((s) => /outside_date_range|outside the range/.test(s));
+      f.ok(mixed && x1 instanceof mod.R.StepError && xCalls.length === 2 && x1.id === xCalls[0].id && x2.id !== undefined && x2.id === xCalls[1].id && xCalls[1].breach.every((s) => /moved back/.test(s)),
+        `[${b}] a retry whose StepError holds an occurrence recorded before and a new one carries its own commit's id, the one its report has (${JSON.stringify(x2?.breach)}; ${x1?.id}, ${x2?.id}; ${JSON.stringify(xCalls)})`);
+      f.ok(x3 instanceof mod.R.StepError && xCalls.length === 2 && x3.id !== undefined && x3.id === x2?.id,
+        `[${b}] a further retry, every occurrence recorded before under two ids, carries the id its first one was recorded under (${x3?.id}, ${x2?.id}; ${JSON.stringify(xCalls)})`);
+    }
     // A3: two episodes outside the ranges, each observed only by a refused unit, with a step inside the ranges
     // committed between them: two occurrences, each reported (the step inside numbers the next episode apart)
     {
@@ -3158,6 +3192,52 @@ async function gateCopies(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const e3 = tryIt(() => dr2.receive("d", "cli", "Req", [1], { id: "r1", ack: () => {} })) as RtT.StepError | undefined;
     f.ok(calls.length === 2 && calls[1].id === calls[0].id && e3?.id === e1?.id,
       `[${b}] a later run reports it again with the same id (no generation in it) (${JSON.stringify(calls)})`);
+    // within a unit: a member whose record an earlier member of the same unit dropped (an id repeated in the unit) is
+    // reported (Q10) and not run, and the unit is refused whole; the finding's id is the same at every attempt (a queue
+    // of 4, so that the handler's replies fit: the member's run is not hidden by a full queue)
+    {
+      const ugen = await generatedFor(mod, load(DEDUP_SVC.replace("queue 2", "queue 4"), DEDUP_COMP), "dedup-reply-q4");
+      const uCalls: { breach: string[]; id?: string }[] = [];
+      const du = new mod.D.DurableRuntime(ugen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => 1000, recordHorizon: 0, transport: (h) => { h.done("taken"); },
+        onBreach: (_x, br, _d, id) => { uCalls.push({ breach: [...br], ...(id !== undefined ? { id } : {}) }); } });
+      du.start();
+      const msgs = [{ msg: "Req", values: [1], id: "u1" }, { msg: "Req", values: [0], id: "u2" }, { msg: "Req", values: [1], id: "u1" }];
+      let ua: DurT.UnitAnswer | undefined;
+      const ue1 = tryIt(() => { ua = du.receiveUnit("u", "cli", msgs, { ack: () => {} }); }) as RtT.StepError | undefined;
+      const ue2 = tryIt(() => du.receiveUnit("u", "cli", msgs, { ack: () => {} })) as RtT.StepError | undefined;
+      f.ok(ue1 instanceof mod.R.StepError && /record left the retention/.test(ue1.message) && (du.payload("u")?.inst ?? null) === null,
+        `[${b}] a unit member whose dedup record an earlier member of the unit dropped is reported (Q10), and the unit is not run (${String(ue1)}; ${JSON.stringify(ua)})`);
+      f.ok(uCalls.filter((c) => c.breach.some((t) => /record left the retention/.test(t))).length === 1 && ue1?.id !== undefined && ue2?.id === ue1?.id && uCalls.some((c) => c.id === ue1?.id),
+        `[${b}] the finding within a unit is reported once, and every attempt throws it with its id (${JSON.stringify(uCalls)}; ${ue1?.id}; ${ue2?.id})`);
+      // the unit without the repeated member is taken: the finding refuses only the unit that has it
+      const ok = du.receiveUnit("u", "cli", msgs.slice(0, 2), { ack: () => {} });
+      f.ok(ok.outcome === "taken", `[${b}] the same unit without its repeated member is taken (${ok.outcome})`);
+    }
+    // the same with an earlier member that trips a monitor (a timeline's move back, the counter read lower at the
+    // second member): the unit stops at the repeated member, refused whole; the earlier member's breach is committed
+    // and reported first, with its id from its occurrence (`o-…`), then the finding, with its own (`f-…`), and the
+    // StepError carries the finding; a retry reports nothing again and throws the finding with the same id
+    {
+      const tgen = await generatedFor(mod, load(DEDUP_SVC.replace("queue 2", "queue 4").replace("type V = int[0..1]", "type V = int[0..1]\ntype H = timeline"),
+        DEDUP_COMP.replace("var n: V = 0", "var n: V = 0\n  var h: H").replace("on cli?Req(v) { n = v", "on cli?Req(v) { n = v  h = now(H)")), "dedup-reply-timeline");
+      let reads: number[] = [];
+      const tCalls: { breach: string[]; id?: string }[] = [];
+      const dt = new mod.D.DurableRuntime(tgen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => 1000, recordHorizon: 0, counters: { H: () => reads.shift() ?? 20 },
+        transport: (h) => { h.done("taken"); }, onBreach: (_x, br, _d, id) => { tCalls.push({ breach: [...br], ...(id !== undefined ? { id } : {}) }); } });
+      dt.start();
+      const msgs = [{ msg: "Req", values: [1], id: "t1" }, { msg: "Req", values: [0], id: "t2" }, { msg: "Req", values: [1], id: "t1" }];
+      const unitT = () => { reads = [20, 10, 10]; return tryIt(() => dt.receiveUnit("t", "cli", msgs, { ack: () => {} })) as RtT.StepError | undefined; };
+      const te1 = unitT();
+      const after1 = JSON.stringify(tCalls);
+      const te2 = unitT();
+      const pend = dt.payload("t")?.breaches ?? [];
+      f.ok(tCalls.length === 2 && /moved back/.test(tCalls[0].breach.join()) && /^o-/.test(tCalls[0].id ?? "") && /record left the retention/.test(tCalls[1].breach.join()) && /^f-/.test(tCalls[1].id ?? "")
+        && (dt.payload("t")?.inst ?? null) === null,
+        `[${b}] a unit stopped by the finding within it: its earlier member's breach is committed and reported first, with its occurrence's id, then the finding with its own, and the unit is not run (${after1}; ${String(te1)})`);
+      f.ok(te1 instanceof mod.R.StepError && te1.id === tCalls[1]?.id && /record left the retention/.test(te1.breach.join()) && te2 instanceof mod.R.StepError && te2.id === te1.id
+        && JSON.stringify(tCalls) === after1 && pend.length === 2 && pend[0].id === tCalls[0]?.id && pend[1].id === tCalls[1]?.id,
+        `[${b}] its StepError carries the finding and its id; a retry reports and records nothing again (each once in the payload, in order) and throws the same (${te1?.id}, ${te2?.id}; ${JSON.stringify(tCalls)}; pending ${JSON.stringify(pend)})`);
+    }
     // at least once across a crash: a crash after the finding's commit and before its report; the restart reports it
     const beC = backendOf(mod, b);
     const cCalls: { breach: string[]; id?: string }[] = [];
@@ -3965,7 +4045,7 @@ async function main(): Promise<number> {
   if (pair && !pairs().some((n) => n.name === pair)) throw new Error(`unknown pair ${pair}; the pairs: ${pairs().map((n) => n.name).join(", ")}`);
   const jobsArg = argOf("jobs");
   if (jobsArg !== undefined && !/^[1-9]\d*$/.test(jobsArg)) throw new Error(`--jobs takes a whole number of workers, 1 or more (got ${jobsArg})`);
-  const jobs = jobsArg ? Number(jobsArg) : Math.max(1, os.availableParallelism() - 1);
+  const jobs = jobsArg ? Number(jobsArg) : Math.max(1, Math.min(10, os.availableParallelism() - 1));
   const gates = GATES.filter(([n]) => !only || n === only);
   const mutants = noMutants ? [] : MUTATIONS.filter((m) => !onlyMutant || m.name === onlyMutant);
   if (jobs > 1) return mainParallel(jobs, onlyMutant ? [] : gates.map(([n]) => n), gates.map(([n]) => n), mutants, only);

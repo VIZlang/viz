@@ -246,6 +246,12 @@ export class StaleGeneration extends Error {
     this.name = "StaleGeneration";
   }
 }
+/** Q10 within a unit (internal): a member whose `dedup` record an earlier member of the same unit dropped beyond the
+ *  retention (an id repeated in the unit); thrown by the unit's run before that member runs, so that the unit stops
+ *  there, is refused whole, and the finding is reported (`stepSteps`) */
+class RecordGone extends Error {
+  constructor(readonly id: string) { super(`internal: the dedup record of '${id}' left the retention within its unit`); }
+}
 /** whether a stop record's notice is an operator's (OL) */
 export const byOperator = (notice: Json | undefined): boolean =>
   notice !== null && typeof notice === "object" && !Array.isArray(notice) && Object.prototype.hasOwnProperty.call(notice, "operator") && notice.operator === true;
@@ -636,20 +642,19 @@ export class DurableRuntime {
   /**
    * PO11 (i): the occurrences an attempt on `x` found (`breach`, with their identities `ids`; null: one identified by
    * its attempt, A4, always new), less those already recorded (pending in the payload `P`, or reported by this run):
-   * the ones left, with their identities; whether every one was recorded already; and, when they all were under one
-   * id, that id. The one rule of every path that records or reports occurrences: a step, a unit, a tick
+   * the ones left, with their identities; whether every one was recorded already; and the id each one recorded already
+   * was recorded under, by its text (`prior`). The one rule of every path that records or reports occurrences: a step,
+   * a unit, a tick
    */
-  private sift(x: string, P: Payload, breach: string[], ids: (string | null)[]): { breach: string[]; occ: string[]; known: boolean; knownId?: string } {
-    if (!breach.length) return { breach: [], occ: [], known: false };
+  private sift(x: string, P: Payload, breach: string[], ids: (string | null)[]): { breach: string[]; occ: string[]; known: boolean; prior: Map<string, string> } {
+    if (!breach.length) return { breach: [], occ: [], known: false, prior: new Map() };
     const had = new Map<string, string>([...Object.entries(P.known), ...P.breaches.flatMap((b) => (b.occ ?? []).map((o) => [o, b.id] as [string, string])), ...this.mem(x).occ]);
     const all = breach.map((_t, k) => ids[k] ?? `A4|${this.nonce}.${++this.attempts}`);
     const keep = all.map((o) => !had.has(o));
     const known = !keep.some(Boolean);
-    const under = new Set(all.map((o) => had.get(o)));
-    return {
-      breach: breach.filter((_t, k) => keep[k]), occ: all.filter((_t, k) => keep[k]), known,
-      ...(known && under.size === 1 ? { knownId: [...under][0] } : {}),
-    };
+    const prior = new Map<string, string>();
+    breach.forEach((t, k) => { if (!keep[k]) prior.set(t, had.get(all[k])!); });
+    return { breach: breach.filter((_t, k) => keep[k]), occ: all.filter((_t, k) => keep[k]), known, prior };
   }
   private reportCommitted(x: string, b: PendingBreach, d?: Delivery): void {
     if (!this.opts.onBreach) return;
@@ -821,6 +826,9 @@ export class DurableRuntime {
       () => {
         const ds: Delivery[] = [];
         for (const m of msgs) {
+          // Q10 within the unit: the check before any step reads the instance before the unit; an earlier member may
+          // have dropped this one's record since (an id repeated in the unit): not run, the unit refused whole
+          if (this.inner.recordDroppedNow(x, port, m.id, o.key)) throw new RecordGone(m.id);
           const d = this.inner.receive(x, port, m.msg, m.values, { id: m.id, ...(o.key !== undefined ? { key: o.key } : {}) });
           ds.push(d);
           if (!takes(d)) break;
@@ -858,9 +866,9 @@ export class DurableRuntime {
     let committed: Committed | null = null;
     let thrown: unknown = undefined;
     /** a unit refused whole whose occurrences an earlier attempt recorded already: not reported again (PO11 (i)); the id
-     *  they were recorded under, when they share one */
+     *  each occurrence recorded before was recorded under, by its text (`sift`'s `prior`) */
     let known = false;
-    let knownId: string | undefined;
+    let prior = new Map<string, string>();
     let fromIndex = false;
     /** a finding about the request before any step (PO11 (ii)): reported, and the request is not run */
     let found: { b: PendingBreach; report: boolean } | null = null;
@@ -935,7 +943,15 @@ export class DurableRuntime {
         const astray = !found && pi >= 0 && kind === "keyed" && this.inner.sem.ports[pi].dedup ? inp.ids.filter((id) => recordElsewhere(P.inst, pi, k, id)) : [];
         if (astray.length) found = yield* this.findingSteps(x, D, r6, P, inp, "record", `a copy of '${astray.join(", ")}' on '${inp.port}' in another conversation than its original, which has no dedup record there: not run (Q10)`);
       }
-      if (!fromIndex && !found) ({ answer, shaped, committed, thrown, known, knownId } = yield* this.runSteps(x, D, r6, P, inp, run, shape, unit, cap, ack ? tell : undefined));
+      if (!fromIndex && !found) ({ answer, shaped, committed, thrown, known, prior } = yield* this.runSteps(x, D, r6, P, inp, run, shape, unit, cap, ack ? tell : undefined));
+      // Q10 within a unit: a member whose record an earlier member dropped stopped the unit before it ran; the unit is
+      // refused whole (what its earlier members' monitors found is committed as for any unit refused whole), and the
+      // finding is committed (on a read after that commit) and reported, as the one before any step is
+      if (thrown instanceof RecordGone) {
+        const r = committed ? this.readFor(x) : { D, r6 };
+        if (committed) this.checkX(x, r.D);
+        found = yield* this.findingSteps(x, r.D, r.r6, this.payloadOf(r.D), inp!, "record", `a copy of '${thrown.id}' on '${inp!.port}', whose dedup record left the retention (${this.opts.recordHorizon ?? 64} records) within its unit (an earlier member dropped it): not run (Q10)`);
+      }
     } finally {
       this.cap.delete(x);
       release();
@@ -946,6 +962,9 @@ export class DurableRuntime {
       // goes with it, as its hookError)
       const f = found;
       yield* this.guardSteps(errs, this.drainWaiting(x));
+      // (a unit stopped by a finding within it: what its earlier members' monitors found, committed before the finding)
+      const done = committed as Committed | null;
+      if (done?.breach.length) this.guard(errs, () => this.reportCommitted(x, { id: done.id, breach: done.breach, ...(done.occ ? { occ: done.occ } : {}) }, done.d));
       if (f.report) this.guard(errs, () => this.reportCommitted(x, f.b));
       const se = new StepError(f.b.breach, new Error(f.b.breach[0]));
       se.id = f.b.id;
@@ -976,11 +995,16 @@ export class DurableRuntime {
     // (a step the 0.1 runtime refused by throwing hands nothing: its state is the one before; its error is its answer,
     // and the publishers run at the next entry)
     if (thrown !== undefined) {
-      // PO11: a StepError whose breaches the refused step's observation commit recorded carries that commit's id (the
-      // one a later run reports them with); one whose breaches were not committed has none
-      if (thrown instanceof StepError && done && thrown.breach.length && thrown.breach.every((s) => done.breach.includes(s))) thrown.id ??= done.id;
-      // a retry of a unit refused whole whose occurrences were recorded before, under one id: that id (no new commit)
-      else if (thrown instanceof StepError && known && knownId !== undefined && thrown.breach.length) thrown.id ??= knownId;
+      // PO11: a StepError whose breaches are all recorded carries the id of their record: the refused step's own
+      // observation commit's (the one its report has, and a later run reports them with) when that commit recorded any
+      // of them, also when the others were recorded before (a retry of a unit refused whole that finds an occurrence
+      // recorded by an earlier attempt and a new one); else, every one recorded before (a retry that commits nothing),
+      // the id its first one was recorded under (the one id they share, when they do). One some breach of which was
+      // not committed has none
+      if (thrown instanceof StepError && thrown.breach.length) {
+        const ids = thrown.breach.map((s) => (done?.breach.includes(s) ? done.id : prior.get(s)));
+        if (ids.every((i) => i !== undefined)) thrown.id ??= done && ids.includes(done.id) ? done.id : ids[0];
+      }
       // rule H: a host error of its report (an onBreach that threw) goes with it, as the 0.1 runtime keeps it
       // (`hookFailed`, `hookError`); the step's own error stays the one thrown
       if (thrown instanceof StepError && errs.first && !thrown.hookFailed) { thrown.hookFailed = true; thrown.hookError = errs.first.e; }
@@ -998,14 +1022,13 @@ export class DurableRuntime {
    *  acknowledgement and the checks */
   private *runSteps<T extends Delivery | UnitAnswer>(x: string, D: Snapshot, r6: { outside: (q: Queue) => boolean; fenced: readonly number[]; stopped: ReadonlySet<number> }, P: Payload,
     inp: Inp | null, run: () => Delivery[], shape: (a: Delivery | UnitAnswer, entryIds: string[] | null) => T, unit: boolean, cap: Capture,
-    tell: ((a: T) => () => void) | undefined): Gen<{ answer: Delivery | UnitAnswer; shaped: T; committed: Committed | null; thrown: unknown; known: boolean; knownId?: string }> {
+    tell: ((a: T) => () => void) | undefined): Gen<{ answer: Delivery | UnitAnswer; shaped: T; committed: Committed | null; thrown: unknown; known: boolean; prior: Map<string, string> }> {
     const m = this.mem(x);
     let answer: Delivery | UnitAnswer;
     let shaped!: T;
     let committed: Committed | null = null;
     let thrown: unknown = undefined;
     let known = false;
-    let knownId: string | undefined;
     // lines 3 and 4: the payload, and the 0.1 step on it
     this.inner.importInstance(x, P.inst);
     let ds: Delivery[] = [];
@@ -1023,7 +1046,6 @@ export class DurableRuntime {
     const sifted = this.sift(x, P, cap.breach, cap.occ);
     const breach = sifted.breach;
     known = sifted.known;
-    knownId = sifted.knownId;
     // the identities the commit records (one identified by its attempt, A4, only for a unit refused whole: its id)
     const occ = refused && unit ? sifted.occ : sifted.occ.filter((o) => !o.startsWith("A4|"));
     if (refused) {
@@ -1080,7 +1102,7 @@ export class DurableRuntime {
     }
     // a refusal is answered too (it is no acknowledgement: no commit record serves it), after the stop flag's test
     if (refused && tell && thrown === undefined) this.effect(x, "refusal", [], tell(shaped));
-    return { answer, shaped, committed, thrown, known, ...(knownId !== undefined ? { knownId } : {}) };
+    return { answer, shaped, committed, thrown, known, prior: sifted.prior };
   }
 
   /**
