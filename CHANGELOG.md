@@ -789,8 +789,11 @@ breaking changes.
   nothing, which is true of the 0.1 runtime only. The row now says what each runtime does: the 0.1 runtime rejects
   before the step and records nothing (409, kept for the `Idempotency-Key`); the durable runtime commits the
   rejection of a single delivery, as every `rejected` delivery, with its 409 in the response index, and answers a
-  retry from it with the same rejection (item9-proof.md 3.1, `ref`, and check 8), while a unit with a rejected
-  member is refused whole and commits nothing.
+  retry from it with the same rejection (item9-proof.md 3.1, `ref`, and check 8), that commit also recording any
+  breach the attempt found before the window check (a timeline that moved back beyond its budget, say); a unit with
+  a rejected member is refused whole: none of its input and none of its component changes are committed, but a
+  breach its attempt found is still recorded, by an observation commit with the ledgers before the unit and an id
+  from the occurrences, the same at every retry (po11-proof.md section 9).
 - **The runtime follows the model where the proof of L0 found it does not (findings L0-F1 to L0-F7 of
   docs/design/durable-l0.md).**
   - L0-F1: a message sent by the component counted toward `queue` until the transport's settlement was processed,
