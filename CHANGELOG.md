@@ -778,6 +778,19 @@ breaking changes.
 
 ### Fixed
 
+- **`now(D)` with no date place.** A component that read `now(D)` of a date type (or armed a timer at a date made
+  from it) but had no variable, entry or message field of a date type was checked by the 0.x search, which has no
+  date clock, and `viz check` reported `violation runtime_error: internal error: now(D) without its date clock`. A
+  component with a date clock is now always checked by the search over the step function, which has it, and gets
+  the verdict of its property (the same as with a date variable). No other program of the tests, the examples or the
+  conformance cases changes verdict. Regression in `packages/vizlang/test/date-clock.ts` ("a clock with no date
+  place").
+- **docs/design/refusal-policy.md, row R4 (a timeline value outside its window).** It said that the rejection records
+  nothing, which is true of the 0.1 runtime only. The row now says what each runtime does: the 0.1 runtime rejects
+  before the step and records nothing (409, kept for the `Idempotency-Key`); the durable runtime commits the
+  rejection of a single delivery, as every `rejected` delivery, with its 409 in the response index, and answers a
+  retry from it with the same rejection (item9-proof.md 3.1, `ref`, and check 8), while a unit with a rejected
+  member is refused whole and commits nothing.
 - **The runtime follows the model where the proof of L0 found it does not (findings L0-F1 to L0-F7 of
   docs/design/durable-l0.md).**
   - L0-F1: a message sent by the component counted toward `queue` until the transport's settlement was processed,

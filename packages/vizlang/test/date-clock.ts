@@ -379,6 +379,37 @@ component X for S {
   }
 }
 
+console.log("[a clock with no date place]");
+{
+  // a component that reads now(D) but holds no date (no variable, entry or field of a date type) still gets its date
+  // clock: it was routed to the 0.x checker, which has none, and reported an internal error
+  const plain = `
+type Day = date 1d in @2027-01-01 .. @2027-01-05 zone +00:00
+contract C {
+  message Go
+  message Ok
+  message Bad
+  queue 1
+  protocol { initial I  I ? Go -> W  W ! Ok -> I  W ! Bad -> I }
+}
+service S {
+  provides cli: C
+  property good: never cli!Bad
+}
+`;
+  const comp = (cond: string) => `component X for S { on cli?Go { if ${cond} { send cli!Bad } else { send cli!Ok } } }`;
+  const bad = check(plain, comp("now(Day) == @2027-01-03"));
+  line(bad.result === "violation" && bad.kind === "property" && bad.property === "good",
+    `now(Day) read with no date place: the property violation, not an internal error: ${show(bad)}`);
+  const ok = check(plain, comp("now(Day) > @2027-01-05"));
+  line(ok.result === "proved" && "range" in ok && ok.range === "runs inside @2027-01-01 .. @2027-01-05, the range of Day",
+    `no day of the range is after its last: ${show(ok)}`);
+  // a timer at a date computed from now(Day), still with no date place
+  const timed = `component X for S { timer T  on cli?Go { if now(Day) < @2027-01-05 { start T at now(Day) + 1 }  send cli!Ok } on T { if now(Day) == @2027-01-01 { send cli!Bad } } }`;
+  const t = check(plain.replace("  property good", "  time { timer lag 0ms }\n  property good"), timed);
+  line(t.result === "proved", `a timer at now(Day) + 1 (before the last day) never fires on the first day: ${show(t)}`);
+}
+
 console.log("[the runtime]");
 {
   // the generated code in the runtime: now(D) from the runtime's clock, a timer at a date at its first instant, and
