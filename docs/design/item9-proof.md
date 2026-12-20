@@ -1206,6 +1206,11 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
 
 **Decided by the owner (2026-12-19):** Q1 as recommended, (a): the server decides the timeout, and the component sends `T` itself from a timer the checker proves. **The other questions, decided by the owner (2026-12-19) under the condition that each obeys the principles of the design:** Q2 (a), Q3 (a), Q4 (a), Q5 (b, changed under the owner's condition: principle 5 of the design, the closed loop: under (a) a restart of the in-process adapter loses the reply records, so a retry runs a second time with no record and no breach, a behavior outside the model that nothing reports; with (b) every rr record is in the store under SA1, SA3 and PO2's monitors, and OI-6 is closed), Q6 (a), Q7 (a) with the sigil `@`, Q8 (a), Q9 (a), Q10 (a), Q11 (a), Q12 (a), Q13 (a), Q14 (a), Q15 (a), Q16 yes, Q17 (a), Q18 (a), Q19 (a), Q20 (b, changed under the owner's condition: principle 5 of the design, the closed loop: a real-time bound that rests on a service time measured and not monitored leaves the assumption neither proven nor monitored; with (b) every rr port has a service budget, declared or the adapter's default, whose breach `service_time` (A7) is reported, and OI-4 is closed), Q21 (a). **OI-12, decided by the owner (2026-12-20):** (b), the age rule on rr ports with Q10's counts kept as a capacity (a full port defers a new id with 503 `deferred`), built in item 1 as a follow-up to M4b-2, before M3.
 
+**Decided by the owner (2026-12-20):** OI-13 as recommended: (b) with M3 (no fencing headers on rr ports or on a
+request that carries `Origin`), and (a) in item 1 as a follow-up to M4b-2, next to OI-12 (fencing headers only from
+authenticated VIZ peers, its proof added to durable-op6.md). OI-10 as recommended: (a) and (c) with M5 (one owner per
+conversation enforced by the resynchronization read with an epoch, and an exclusive storage lock).
+
 - **Q1. The timeout reply (O2).** (a) Server-decided: `within D else T` is a property the checker proves; the
   component sends `T` itself (from a timer) when it cannot answer in time; the client always learns the server's
   decision. (b) Client-decided, as 0.1's contract timeouts: the client gives itself `T` after `D` and ignores a later
