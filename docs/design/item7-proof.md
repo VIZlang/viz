@@ -192,17 +192,19 @@ regression gate runs the corpus at 0 differences.
 | counts | — | `states` and `transitions` |
 | semantics, `viz run`, the generated code, the runtime | unchanged | — |
 
-**The counterexample, concretely.** The solver of counterexamples (`solveTrace`, `check/timed.ts`) treats a jump or
-a tail as two parts: first ρ's own firing from (s, Z), an ordinary step whose delay d₀ is solved as today (T's age
-τ₀ at the start of the step plus d₀ in [P, P + L], within the invariants of s), which reaches R₁; then the periods
-after R₁, one step whose delay d is a variable with the bounds of Lemma 1 measured from R₁ (d ∈ [mP, m(P + L)] for
-a jump past m periods; d ≥ n₀P for a tail). It picks the earliest instants as today. Then the second part is
-expanded: j = m for a jump; for a tail, j is the least integer with j ≥ n₀ and jP ≤ d ≤ j(P + L), which exists by
-Theorem A; d is split into j amounts in [P, P + L] (P each, the remainder spread from the first, each amount
-staying within its bounds). The trace has the first firing's `advance` and `timer` steps, then one `advance` and one
-`timer` step per further period, j + 1 firings in all (from a freshly armed T with P = 1 s, L = 0 and m = 3, the
-destination is 4 s after the arming), so `viz run` replays it as it replays any trace (Q4). A counterexample
-through a long chain is as long as the run it describes: the plain search's would be as well.
+**The counterexample, concretely.** The solver of counterexamples (`solveTrace`, `check/timed.ts`) treats a jump or a
+tail as two parts: first ρ's own firing from (s, Z), an ordinary step whose delay d₀ is solved as today, from that
+step's recorded clock operations (T's due guard on its existing deadline, whichever `start` set it, and the invariants
+of s; the window [P, P + L] is not imposed, since the arming before the cycle may be for another duration: started
+after 100 ms and re-armed after 1 ms, T first fires 100 ms after its arming), which reaches R₁; then the periods after
+R₁, one step whose delay d is a variable with the bounds of Lemma 1 measured from R₁ (d ∈ [mP, m(P + L)] for a jump
+past m periods; d ≥ n₀P for a tail). It picks the earliest instants as today. Then the second part is expanded: j = m
+for a jump; for a tail, j is the least integer with j ≥ n₀ and jP ≤ d ≤ j(P + L), which exists by Theorem A; d is
+split into j amounts in [P, P + L] (P each, the remainder spread from the first, each amount staying within its
+bounds). The trace has the first firing's `advance` and `timer` steps, then one `advance` and one `timer` step per
+further period, j + 1 firings in all (from a freshly armed T with P = 1 s, L = 0 and m = 3, the destination is 4 s
+after the arming), so `viz run` replays it as it replays any trace (Q4). A counterexample through a long chain is as
+long as the run it describes: the plain search's would be as well.
 
 **Q2 (b), decided**, keeps counterexamples byte for byte: on a violation, the search is re-run without acceleration
 and its result reported, so the rows "violation" and "counterexample" above differ from 0.1 only when that search
@@ -244,10 +246,11 @@ Acceleration adds no assumption: T-LAG is the lag every timed verdict of 0.1 alr
 ## 12. Gates and mutations
 
 - **G1. Differential.** `test/differential/run-timed.ts` gains a generator of periodic programs: a timer re-arming
-  itself (lags from 0 to 3 ms, periods up to 3 ms), other timers, contract timeouts, timed properties, environment
-  messages, and handlers that sometimes break C1, C2 or C4 (counting periods, storing `now`, a period of 0 ms). On
-  3,000 seeds: the same result with and without acceleration; on proved programs the same reachable discrete states
-  (`opts.discrete`); on violations, both counterexamples replayed by `viz run`.
+  itself (lags from 0 to 3 ms, periods up to 3 ms, first armed for its period or for another duration), other timers,
+  contract timeouts, timed properties, environment messages, and handlers that sometimes break C1, C2 or C4 (counting
+  periods, storing `now`, a period of 0 ms). On 3,000 seeds: the same result with and without acceleration; on proved
+  programs the same reachable discrete states (`opts.discrete`); on violations, both counterexamples replayed by
+  `viz run`.
 - **G2. The gap example of section 5**, scaled to small constants (P > 2L, Y due just after T's latest third
   firing): proved with and without acceleration; and with Theorem A forced to start at n = 1 from R₁, it must report
   the spurious `Late` (the gate shows the test can fail).
@@ -264,9 +267,10 @@ Acceleration adds no assumption: T-LAG is the lag every timed verdict of 0.1 alr
   (G1, with a second timer); Theorem A applied with L = 0 (G1); a cycle with P = 0 accelerated (G1); the alarms not
   checked on the tail (G1, with a `respond … within`); j chosen below n₀ in the expansion of a counterexample (G5: the
   replay fails); the first firing (from Z to R₁) left out of the expansion of a jump or a tail (G5: the replay fails
-  or reaches another state); Theorem B's search for m run over every j, with an empty iterate read as pass-through (G1, with a
-  second timer that can fire only from the first iterate's elapsed zone and whose invariant empties every later
-  iterate: its firing is lost).
+  or reaches another state); the first firing's delay solved in [P, P + L] instead of from its recorded guard (G5,
+  with a first arming other than P: the solver finds no instants or the replay fails); Theorem B's search for m run
+  over every j, with an empty iterate read as pass-through (G1, with a second timer that can fire only from the first
+  iterate's elapsed zone and whose invariant empties every later iterate: its firing is lost).
 
 ## 13. Milestones
 

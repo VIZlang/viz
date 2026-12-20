@@ -16,10 +16,12 @@ bits. A range of 10^9 costs its bits, not its values. Today it refuses every pro
   properties that bind them;
 - **dates** (F5b): date values in variables and message fields, `d ± n`, `d1 − d2`, the comparisons, `==` and `!=` with
   `none`, the calendar functions, and the clock of dates (`now(D)`, the windows `D[a..b]`) in a program without
-  `time`.
+  `time`;
+- **values of `duration` types** (`type Grace = duration { 3d, 7d }`) in variables and message fields, explicit in
+  the skeleton like an enum, and as the right operand of `d ± ·` (O5 (a), section 12).
 
-The keyed forms (keys, `new`, `per`, maps and sets), `time`, timers at a date, ordered values, timelines, brokers,
-`pure` externals and values of `duration` types stay outside E4 in 0.2 (section 11).
+The keyed forms (keys, `new`, `per`, maps and sets), `time`, timers at a date, ordered values, timelines, brokers and
+`pure` externals stay outside E4 in 0.2 (section 11).
 
 ## 2. The obligation
 
@@ -86,8 +88,13 @@ tried both ways under its condition; `!=` is the negation in each case. Any othe
   (`type.duration_not_whole_units`, `dateOp` in `lang/typecheck.ts`), and the interpreter divides it by G before the
   addition (`e.unit`, `check/impl.ts`; `dateBin` in the generated code). E4 does the same: a duration literal v is
   the constant v/G, a whole number, and the circuit adds that constant, never the v ms (with G = 1d, `d + 7d` adds 7,
-  not 604,800,000). Values of a `duration` type (a variable or a field of a type such as `duration { 3d, 7d }`) stay
-  outside E4 in 0.2 (open item O5).
+  not 604,800,000). A value of a `duration` type (a variable or a field of a type such as `duration { 3d, 7d }`) is
+  explicit in the skeleton, like an enum (O5 (a), section 12): assigned, copied or received in a message field (each
+  value of the type a choice of the environment, as for an enum field), it stays on the skeleton, never in the BDD,
+  so on each skeleton `d ± g` has a single right operand v, the skeleton's value, and the circuit adds the constant
+  v/G. The typechecker tests every value of the type (`dateOp` refuses the program if any of them is not a whole
+  number of units), so v/G is whole for every skeleton. A duration place multiplies skeletons by at most the size of
+  its type's set.
 - The calendar functions (`add_months(d, n)` with n a constant or an integer place, `month_start`, `day_start`,
   `weekday`) are **piecewise-affine tables**. For a function F and the interval [lo, hi] the operand can take (E4's
   `SymInt` carries it), the encoder computes, with the functions of `lang/dates.ts` themselves (through `calendar` in
@@ -163,9 +170,9 @@ A program with `time` or a timer at a date stays outside E4 (open item O3).
 E4 accepts a program iff it uses only: the forms of 0.x that E4 accepts today (integers, enums, bools, `+` and `-`,
 plain ports, faults, externals that are not `pure`, properties that bind no integer field); opaque types in variables,
 fields and the arguments of externals that are not `pure`, and properties that bind opaque fields; date types in
-variables and fields, the operations of 3.3 (the right operand of `d ± ·` an integer or a duration literal), and
-`now(D)` and windows under the conditions of 3.4. `e4Refusal` keeps refusing everything else, with the reason,
-values of `duration` types included (open item O5).
+variables and fields, values of `duration` types in variables and fields (explicit in the skeleton, 3.3), the
+operations of 3.3 (the right operand of `d ± ·` an integer, a duration literal or a value of a `duration` type), and
+`now(D)` and windows under the conditions of 3.4. `e4Refusal` keeps refusing everything else, with the reason.
 
 ## 4. The proof of PO7
 
@@ -281,9 +288,13 @@ exactness of E4's circuits (two's complement on a width that holds the operands'
 
 *Proof of the conversion.* The interpreter evaluates `d ± v` for a duration v as the integer operation on d and v/G
 (`e.unit` = G, `check/impl.ts`), and the typechecker has refused the program unless every value v the operand can
-take is a multiple of G (`dateOp`, `type.duration_not_whole_units`), so v/G is a whole number. In E4's subset the
-operand is a literal (3.5), a single v, so E4's constant v/G is the interpreter's right operand, and the integer
-operation that follows is the same on both sides. ∎
+take is a multiple of G (`dateOp`, `type.duration_not_whole_units`, which tests each value of a `duration` type),
+so v/G is a whole number. In E4's subset (3.5) the operand is either a literal, a single v, or a value of a
+`duration` type, which the skeleton holds explicitly (3.3), so that on each skeleton it is again a single v, the
+skeleton's value, exactly the value the interpreter reads in the concrete state that the skeleton represents (a
+duration place is explicit, as an enum place is: the skeleton holds the concrete value itself, and Theorem 1's
+induction treats it as it treats an enum place). In both cases E4's constant v/G is the interpreter's right operand, and the integer operation that
+follows is the same on both sides. ∎
 
 **Lemma 8 (calendar functions).** For every calendar function F and operand interval [lo, hi] inside the calendar's
 domain D of 3.3, and for `add_months` with an integer place n also n's interval [n_lo, n_hi], the paths of the
@@ -365,11 +376,11 @@ other action is kept, at the current instant. The level, and so the length ≡ c
 - **Programs E4 accepted before** (no opaque value, no date): the renaming is the identity and the new code paths are
   not entered, so E4's output is unchanged, byte for byte (gate G4).
 - **The default engines** are not changed: E4 stays opt-in (`--engine bdd`), so PO18 holds for them trivially.
-- **E4's `states`** counts skeletons, as today. On a search that runs to the end (`proved`, `unreachable_goal`),
-  every skeleton E4 stores is the projection (integers forgotten, the event position dropped) of some state E2
-  stores, so E4's count is at most E2's (gate G3). Opaque values multiply skeletons by their equality
-  patterns (as they multiply E2's states); dates cost bits, not units: a range of ten years of minutes (about 5.3
-  million units) is 23 bits a place.
+- **E4's `states`** counts skeletons, as today. On a search that runs to the end (`proved`, `unreachable_goal`), every
+  skeleton E4 stores is the projection (integers forgotten, the event position dropped) of some state E2 stores, so
+  E4's count is at most E2's (gate G3). Opaque values multiply skeletons by their equality patterns (as they multiply
+  E2's states), and a value of a `duration` type by at most its type's size (as in E2); dates cost bits, not units: a
+  range of ten years of minutes (about 5.3 million units) is 23 bits a place.
 - **The clock of dates**: one skeleton for every start, where E2 has one state per segment (3.4).
 - **The limits** are E4's: 4,000,000 BDD nodes, 64 integer places, `--max-states` skeletons; dates and `pos` count as
   places. A calendar table is built in time linear in the operand's interval (the exhaustive check), which a program
@@ -404,10 +415,10 @@ E4 adds no assumption about the world. What its verdicts rest on, beyond E2's ow
 - **G1. Differential, opaque values.** A new generator of random programs with opaque types (fields, variables, `==`
   and `!=`, value-bound properties, faults, messages with two or more fields of one opaque type), 3,000 seeds: E4 ≡ E2
   on each, in the sense of section 2, and every counterexample replayed.
-- **G2. Differential, dates.** A new generator with dates (arithmetic with integers and duration literals,
-  comparisons, every calendar function, windows, one or two clocks (with boundaries that coincide, a day and an hour
-  clock), fixed offsets and, once item 4 lands, named zones), 3,000 seeds: E4 ≡ E2. Ranges kept small enough for E2 to
-  finish.
+- **G2. Differential, dates.** A new generator with dates (arithmetic with integers, duration literals and values
+  of `duration` types, which it assigns from literals, variables and message fields and adds to dates; comparisons,
+  every calendar function, windows, one or two clocks (with boundaries that coincide, a day and an hour clock), fixed
+  offsets and, once item 4 lands, named zones), 3,000 seeds: E4 ≡ E2. Ranges kept small enough for E2 to finish.
 - **G3. The count bound.** On every program of G1, G2 and the corpus that E4 accepts and both engines prove, E4's
   `states` is at most E2's. (On a violation the bound is not claimed: E4 finishes the failing level, E2 may stop
   inside it.)
@@ -431,9 +442,11 @@ E4 adds no assumption about the world. What its verdicts rest on, beyond E2's ow
   (G2, on `add_months` near 9999-12; G6); `weekday` with the wrong origin (G2); the `none` flag of a date ignored by
   `== none` (G2); `d1 == d2` with both dates `none` decided as false, or with one `none` raising an error (G2); the
   range check of a stored date skipped (G2); the start restricted to the first segment (G2, on a program violated
-  only when it starts late); a boundary step allowed after the last event (G2); a duration literal added in ms
-  instead of in units (G2); the domain test or the budget skipped (G6); the witness's `begin` or a boundary step left
-  in the trace given to `viz run` (G2, on any violation of a program with a clock); two boundary events
+  only when it starts late); a boundary step allowed after the last event (G2); a duration literal, or a value of a
+  `duration` type, added in ms instead of in units (G2); the environment's choices of a `duration` field restricted
+  to one value of its type (G2, on a handler that fails only for another value); the domain test or the budget
+  skipped (G6); the witness's `begin` or a boundary step left in the trace given to `viz run` (G2, on any violation
+  of a program with a clock); two boundary events
   at one instant taken in one step, or another action allowed between them (G2, with two clocks whose boundaries
   coincide and a property that sees the state between them); a clock's boundaries at one instant (an empty unit of a
   named zone) taken as two events (G2, on an hourly Europe/Paris clock across 2027-03-28).
@@ -444,7 +457,7 @@ E4 adds no assumption about the world. What its verdicts rest on, beyond E2's ow
 |---|---|---|
 | M0 | This document reviewed, section 12 decided (2026-12-19) | — |
 | M1 | Opaque values | canonical skeletons, the opaque domain of the environment, the replay with fresh names; G1, G3, G4 |
-| M2 | Date values | `none` in the skeleton, the range check, the linear operations (duration literals in units); the calendar tables, their check, the calendar's domain and the table budget (`limit.e4_calendar_domain`, `limit.e4_calendar_calls`); G2 (without the clock), G6 |
+| M2 | Date values | `none` in the skeleton, the range check, the linear operations (duration literals and values of `duration` types in units); the calendar tables, their check, the calendar's domain and the table budget (`limit.e4_calendar_domain`, `limit.e4_calendar_calls`); G2 (without the clock), G6 |
 | M3 | The clock of dates | the event list and `pos`, `begin`, the boundary step, `now(D)` as a table, windows, the witness's `start` and `advance`; G2 complete, G5 |
 | M4 | Documentation | docs/spec.md "Engine E4" (the subset), the refusal messages |
 
@@ -467,11 +480,12 @@ M1 and M2 are independent. M3 needs M2; with item 4, the boundary list is item 4
   renaming of the skeleton is the analogue of 3.1 and is proposed with O1. `pure` externals need the memo, keyed by
   arguments, inside the skeleton, which holds for opaque arguments and needs a relation for integer ones.
 - **O5. Values of `duration` types** (`type Grace = duration { 3d, 7d }` in a variable or a field, then `d + g`).
+  **Decided: (a)** (section 12), and written into sections 1, 3.3, 3.5 and 6, Lemma 7, G2 and the mutations.
   Solutions: (a) the value in the skeleton, explicit like an enum, so that `d ± g` adds the constant v/G of the
   skeleton's value; (b) an integer place of the BDD holding v/G, with a range check against the type's set; (c)
-  refused, as in this document. Impact: (a) reuses the explicit places of 3.1 and multiplies skeletons by the size of
-  the set, which is small; (b) keeps one skeleton but needs a set-membership encoding and its proof; (c) keeps E2 for
-  them. **Recommended: (a)**, with a G2 generator that assigns and adds them.
+  refused. Impact: (a) reuses the explicit places of 3.1 and multiplies skeletons by the size of the set, which is
+  small; (b) keeps one skeleton but needs a set-membership encoding and its proof; (c) keeps E2 for them.
+  **Recommended: (a)**, with a G2 generator that assigns and adds them.
 - **O6. The calendar beyond JavaScript's `Date` range.** In 0.1, `add_months`, `month_start` and `weekday` return NaN
   for an operand whose local instant is beyond `Date`'s range; the interpreter's next integer operation then fails
   with the JavaScript engine's own message, and a comparison with the NaN is false (3.3, "The calendar's domain").
