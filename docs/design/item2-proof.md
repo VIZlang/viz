@@ -209,8 +209,11 @@ and the entry; it says the log or the store is damaged, not that the run left th
   the records the store still holds; the store has no operation that removes an instance, `Store` in
   `src/runtime/store/types.ts`). A gap is a record lost from the export or the store, and a lost tail is a gap before
   the head: the record of an instance's last commit is released only by a later commit (3.4 of durable-proof.md), so
-  it is in the log while it is the last. SA3, and the export's own integrity, are monitored here after the fact. (A
-  log of the 0.1 runtime's sink, Q4, has no store and so no head: a tail lost there after `fsync` rests on LA1.)
+  it is in the log while it is the last. SA3, and the integrity of the log (the export and the store combined), are
+  monitored here after the fact. A line lost from the export while its record is still in the store loses nothing
+  from the log, so W2 does not see it then; once a later commit releases that record (D3 allows it: the `exported`
+  mark comes from the exporter's memory, not from the file), the version is a gap W2 reports. (A log of the 0.1
+  runtime's sink, Q4, has no store and so no head: a tail lost there after `fsync` rests on LA1.)
 - **W3, generations.** Per instance, `g` never decreases along the chain (SA2g of durable-proof.md 1.3: no commit of
   generation `g` applies once the store is fenced above `g`).
 - **W4, ids.** Every input that a step `received` has an id no earlier step of its port and conversation took, but on
@@ -293,16 +296,19 @@ CHECK-LOG(P, L)
   2  for k := 1 .. n:
        if entry k is invisible (W7) or has no step (a settlement, an observation):
          X_k := cl_{k+1}(the states of X_{k-1} that satisfy entry k's constraints)
-       else if entry k is a refusal: for each state s of X_{k-1} and each position i of its message in its queue:
-         r := Semantics.step(s, act_k with index i, externals_k)
+       else if entry k is a refusal: for each state s of X_{k-1} and each a of acts(s, k):
+         r := Semantics.step(s, a, externals_k)
          keep s if r is the refusal entry k records, up to the renamings (a violation: its kind, property, calls
          and values; a unit refused whole: its members run in a row from s, the last one not taken)
-       else for each state s of X_{k-1} and each position i of entry k's message in its queue:
-         r := Semantics.step(s, act_k with index i, externals_k)
+       else for each state s of X_{k-1} and each a of acts(s, k):
+         r := Semantics.step(s, a, externals_k)
          keep r if its outcome, events, calls, sent and component part are entry k's (up to the renamings)
        X_k := cl_{k+1}(what was kept)
        if X_k is empty: rejected(k, the successors of X_{k-1} with how each differs from entry k)
   3  accepted(ρ), where ρ is the run to the first state of X_n in the search's order, read back from parents
+
+acts(s, k): for a `deliver`, act_k with index i, for each position i of entry k's message in its queue in s;
+            for a `timer` or `timeout`, act_k itself (it takes no queued message, so it has no position)
 ```
 
 A unit is its deliveries in a row, each a step of line 2 with no `U` action between them (a unit receipt is one commit:
@@ -341,10 +347,11 @@ computed by a search that terminates.
 *Exact.* By induction on `k`. `X_0`: every run before the first visible step is a run of `U` actions from `init`,
 and `cl_1` is all of them. Step: a run recording `k` entries is a run recording `k - 1` entries, then actions of `U`,
 then entry `k`'s step (or, for an entry with no step, only actions of `U` with its constraints), then actions of `U`.
-The first part ends in `X_{k-1}` (induction) closed under `U`, which is what `X_{k-1}` is; line 2 tries every position
-of the message, so every successor that matches is kept, and none that does not; `cl_{k+1}` adds every continuation.
-The constraints are exactly (b) and (c) of 3.1: a fate kept per message from its departure checks (i) at its
-settlement; instants and readings are imposed by `cl`. ∎
+The first part ends in `X_{k-1}` (induction) closed under `U`, which is what `X_{k-1}` is; line 2 tries every action
+of `acts` (every position of a delivered message; a timer's or timeout's act as recorded), so every successor that
+matches is kept, and none that does not; `cl_{k+1}` adds every continuation. The constraints are exactly (b) and (c)
+of 3.1: a fate kept per message from its departure checks (i) at its settlement; instants and readings are imposed by
+`cl`. ∎
 
 ### 3.4 Lemma E: an entry is its step
 
@@ -602,10 +609,10 @@ the late send is a choice among the runs of the model). The comparison classes a
 2. **No fewer, on the programs enumerated exhaustively** (the small examples, Q6 (a)). The in-process injector plays
    every run of `Runs_d(P)`, and the HTTP injector every run of `R_d(P)` (up to the late send of 4.5).
 3. **Every fault edge, on every other program** (every example and conformance case, Q6 (a)). For every fault edge
-   of the state graph (a state reachable in at most `d` actions and a fault action enabled in it), the in-process
-   injector plays a run that takes it (the shortest), and the HTTP injector one for every such edge that a run of
-   `R_d(P)` takes. This is coverage of edges, not of runs: two runs to one edge may differ in their fault projections,
-   and only one of them is played.
+   of the state graph (a state reachable in fewer than `d` actions and a fault action enabled in it, so that the run
+   that takes it has at most `d`), the in-process injector plays a run that takes it (the shortest), and the HTTP
+   injector one for every such edge that a run of `R_d(P)` takes. This is coverage of edges, not of runs: two runs to
+   one edge may differ in their fault projections, and only one of them is played.
 4. **Exactly the system's behaviors.** Every behavior of the runtime over HTTP is explained by a run of `R(P)`
    (Corollary U); so on the programs of (2) the HTTP injector leaves untested no behavior the running system can have
    within the bound, and on the others no fault edge a realizable run takes within the bound.
@@ -619,8 +626,8 @@ actions (Lemma I1), and each played schedule is replayed by `viz run` (G9 (i)). 
 (4.2). (2) On those programs the enumerator lists every run of `Runs_d(P)` (breadth-first over `enabled`, every
 action of every state); in process every action is realizable; over HTTP every action of a realizable run is (Lemma
 I2, with U1 and U2 making the head unit the one a departure concerns). (3) The enumerator's breadth-first search
-reaches every state within `d` with a shortest run, and extends it by each fault action enabled there; the
-realization is that of (2). (4) Lemma U, with (2) and (3). ∎
+reaches every state within `d - 1` actions with a shortest run, and extends it by each fault action enabled there
+(a run of at most `d`); the realization is that of (2). (4) Lemma U, with (2) and (3). ∎
 
 **With crashes.** Under Theorem 1, the delay directives are no faults, and any number of them is covered: the
 injector crosses every schedule with every single crash point it reaches and every pair up to a bound (as G1 does),
@@ -698,8 +705,8 @@ these rest):
 | a log is accepted iff a run of the model records it | proven | Theorem 4; soundness by the witness replayed by `viz run` (the trusted base: the step function and the comparison) |
 | every effect leaves after its step's record is committed | proven | Lemma W; gated by G11 |
 | every committed record is in the export or the store | proven, given SA3 and LA1 | Lemma X, with D3 |
-| LA1, the export file returns the lines it accepted after `fsync` (also across a crash) | assumed, named | as SA3 for the store; gaps, a lost tail (of a durable runtime's log, W2's head) and rewrites that break the chain are seen by W2 (below) |
-| the export's integrity: no line lost (a lost tail included, by W2's head: the chain ends at the store's state record), none rewritten so that the chain breaks | monitored | W1 to W3 at every check of a log (`malformed`) |
+| LA1, the export file returns the lines it accepted after `fsync` (also across a crash) | assumed, named | as SA3 for the store; a breach that removes a record from the log (a gap, a lost tail of a durable runtime's log by W2's head, a rewrite that breaks the chain) is seen by W2 (below), a lost line whose record the store still holds once a commit releases that record (2.4, W2) |
+| the log's integrity, the export and the store combined (1.3): no record lost from it (a lost tail included, by W2's head: the chain ends at the store's state record), none rewritten so that the chain breaks | monitored | W1 to W3 at every check of a log (`malformed`) |
 | SA2g, after the fact | monitored | W3 (generations never decrease along a chain) |
 | an entry holds what its step read and produced | proven | Lemma E; gated by G10 on every run of G1 |
 | the runtime writes well-formed logs | proven | Lemma W' |
