@@ -513,3 +513,8 @@ stated as the product of the two interval sizes (section 6).
   arithmetic. **Recommended: (a).**
 - **Q5. The size of the differential gates.** (a) 3,000 seeds each for G1 and G2 in the differential workflow, 300 in
   `npm test`; (b) 300 only. **Recommended: (a)**, as for the other differential generators.
+
+**Decided under the owner's standing approval (2026-12-20):** O5 as recommended, (a): a value of a `duration` type is
+explicit in the skeleton, like an enum, with a G2 generator that assigns and adds them. The table budget and the codes
+`limit.e4_calendar_domain` and `limit.e4_calendar_calls` (3.3) as written; both are bounds of the search, not verdicts.
+O6 is left to the owner: its recommendation changes verdicts of E2.
