@@ -39,7 +39,8 @@ document is reviewed (the design's "How 0.2 is built"), and a proof that does no
   a broker port (OI-3), symmetry on every keyed port (OI-4), `Publish` (OI-5), layer C with `pure` externals over
   opaque values (OI-7), and a question on F9 itself: a real broker redelivers a message whose `Ack` was lost, where
   the reference offers a reopening of the key instead (OI-1, decided by Q8 (b): F9' in 0.2, before M2); and, with
-  F9', a message that always fails on a `dedup` port, whose replayed `Nack`s never reach `dead_letter` (OI-8).
+  F9', a message that always fails on a port with `redeliver`, `dedup` and `dead_letter N` (`N` at least 2), whose
+  replayed `Nack`s never reach the bound (OI-8).
 
 ## 1. What 0.1 does: the reference broker `R`
 
@@ -72,8 +73,10 @@ The broker's moves are the generic peer's moves on its contract, plus F9's:
   called for them. So a replayed `Nack` does not count toward the dead letter (`nk` unchanged) and does not clear or
   move `rd`. A probe of the step function confirms it: on a `dedup` port with `dead_letter 2` and a handler that always
   sends `Nack`, three redeliveries of the first message are each replayed, `nk` stays 1 and no `p~DeadLetter` happens
-  (so on a `dedup` port a message whose handler always sends `Nack` is redelivered without end: open item OI-8), while
-  without `dedup` the first redelivery runs the handler and dead-letters. No broker redelivery replays an `Ack`: the
+  (so on a port with `redeliver`, `dedup` and `dead_letter N`, `N` at least 2, a message whose handler always sends
+  `Nack` is redelivered without end: open item OI-8; with `dead_letter 1` the handler's first `Nack`, on the first
+  delivery, which no record answers, dead-letters it), while without `dedup` the first redelivery runs the handler and
+  dead-letters. No broker redelivery replays an `Ack`: the
   component's `Ack` clears `rd`, so the broker never redelivers an acknowledged message. A copy made by `dup` (rule 7)
   while the `Job` waited in `ci`, on a port whose budget allows it, can still be delivered after its original's handler
   sent `Ack`: it is replayed like any copy with a record, the recorded `Ack` pushed into `co` without `brokerReply`
@@ -622,25 +625,52 @@ Every verdict in native mode carries these rows; the reference mode carries only
   `viz run`, so nothing reported is unproved; Q5's option (b) stays available if the owner later wants the property
   named to be the same in both modes.
 - **OI-7, layer C with `pure` externals over opaque or ordered values.** (c5) keeps C off such programs, because `tidy`
-  forgets memo entries before it removes conversations (Lemma C1 fails on the memo, section 2.2). Proposed: (a) the
-  closure ends with one more `forget` after its removals, and a lemma that a state and its forgotten form (without the
-  memo entries whose arguments are nowhere else in the state) are bisimilar up to renaming, with the same observations.
-  The value does come back in `R`: after the take, `forget` runs before the removal and keeps the entry, so the value is
-  still present (the canonical form, whose values present are those the environment chooses from, reads the memo); the
-  environment may send it again, and a later call of the external on it takes the recorded result. The lemma accounts
-  for that successor: it is matched by the forgotten form's successor that sends a new value and takes the same result
-  (the answer of an external on a value not in the memo is free); each successor of the forgotten form with a new value
-  is matched by `R`'s with a new value other than the remembered one; and the relation, "equal up to renaming once the
-  memo entries whose arguments are nowhere else are dropped", is preserved by every action, `new` included (it takes a
-  value absent from the state, so never the remembered one in `R`, a renaming apart). Checked by G3 and G4 on programs
-  with `pure` externals that re-send a value after its conversation's take; (b) `tidy` in `R` forgets after the
-  removals, a change of `R` with its own proof note and a regression update reviewed by a human (O5), as F9'.
-  Recommendation: (a), with M3b, since it leaves `R` unchanged.
+  forgets memo entries before it removes conversations (Lemma C1 fails on the memo, section 2.2), and (c5) stays until
+  one of the solutions below is proved. Write `s` for a state of `R` right after a take whose conversation's `last`
+  held the only reference to `x`, with a memo entry `f(x) = r`, and `t = forget(s)` (`s` without the memo entries
+  whose arguments are nowhere else outside the memo). `s` and `t` are not bisimilar. `s` keeps the entry for one step
+  (the next step's `tidy` drops it unless that step brings `x` back), and in that step the environment may send `x`
+  again (the canonical form, whose values present are those the environment chooses from, reads the memo): the state
+  `s1` after it holds `x` and the entry `f(x) = r`. `t` has no `x`, so its matching send is of a new value `y`, and the
+  state `t1` holds `y` with no entry: a later call `f(y)` may answer `not r` in `t1`, never in `s1`. Proposed: (a) the
+  closure ends with one more `forget` after its removals, and a lemma that `s` and `t` have the same observations at
+  every level, proved by two step-for-step simulations instead of a bisimulation:
+  - `S`, `t` simulates `s`: `u S v` iff `v` is `u` up to renaming except that the memo of `v` is a subset of the memo
+    of `u`. Each action of `u` is matched by the same action of `v`: a value present in `u` and absent from `v` (the
+    argument of a missing entry) is renamed to a new value of `v`; a call that an entry of `u` answers and `v` lacks
+    is free in `v`, which takes the same result (a `pure` external's result is a boolean) and records it; the `for
+    each` choices a new value opens in `v` (`introduce`, `fresh`) are forks that include not watching, the choice `u`
+    makes, since in `u` the value is not new; `new` takes a value absent from `v`, a renaming apart; and `forget` keeps
+    in `v` only entries whose arguments are present outside the memo, hence present in `u`, where it keeps them too,
+    so the subset holds after the step;
+  - `D`, `s` simulates `t`: `u D v` iff `u` and `v` are equal up to renaming once both drop the memo entries whose
+    arguments are nowhere else outside the memo. Each action of `v` is matched by the same action of `u`, and a new
+    value of `v` by a value absent from `u`, memo included (so never a dropped argument, which `new` avoids as well,
+    since `freshValue` reads the memo); after the step, `u`'s `tidy` drops the entries `v` lacks (their arguments are
+    still nowhere else), so the two states are equal up to renaming.
+
+  `s S t` and `s D t` hold, and both relations keep the observations: `checkState` and the goal positions do not read
+  the memo, and an edge's observations depend on the call results, which the matching keeps. So every run from `s` has
+  a run from `t` with the same observations step by step, and conversely: the levels of violations, obligations,
+  deadlocks and goals are the same, and a counterexample found from `t` maps through `D` to a run of `R`, which `viz
+  run` replays. The successor lists differ (`t`'s free call lists both results where `s`'s memo answers one), so the
+  first violation within a level may differ, which Q5 (a) (OI-6) allows. To be written in M3b's proof note, with
+  Lemma C1 and Theorem C restated over these simulations and the extra `forget` (the closure no longer a function of
+  `R`'s nodes alone, so PO5's count bound is restated there too); checked by G3, extended to check `S` and `D` on the
+  corpus, and G4 on programs with `pure` externals that re-send a value after its conversation's take; (b) `tidy` in
+  `R` forgets after the removals, a change of `R` with its own proof note and a regression update reviewed by a human
+  (O5), as F9'. Recommendation: (a), with M3b, since it leaves `R` unchanged.
 - **OI-8, a message that always fails, on a `dedup` broker port.** A redelivered copy whose `dedup` record holds the
   handler's `Nack` is replayed (section 1.1): no handler runs, `brokerReply` is not called, and the replayed `Nack` does
-  not count toward `dead_letter` (`nk` unchanged). So on a `dedup` port with `dead_letter N`, a message whose handler
-  always sends `Nack` is redelivered without end and never dead-lettered (the probe of section 1.1: three redeliveries,
-  `nk` stays 1), where without `dedup` it is dead-lettered at its `N`-th `Nack`. A run of `R` can therefore loop on one
+  not count toward `dead_letter` (`nk` unchanged). The gap needs three declarations on the port: `redeliver` (without
+  it `rd` is never copied into `ci`, so the broker delivers no message twice), `dedup`, and `dead_letter N` with `N` at
+  least 2. With `dead_letter 1` there is none: the first delivery of a message has no record, its handler runs, and its
+  first `Nack` brings `nk` to 1, which emits `p~DeadLetter` and clears `rd` (`brokerReply`). Without `dead_letter`, a
+  message whose handler always sends `Nack` is redelivered without end on any port with `redeliver`, with or without
+  `dedup`: no bound was declared, so that loop is the declared semantics, not this gap. So on a port with `redeliver`,
+  `dedup` and `dead_letter N`, `N` at least 2, a message whose handler always sends `Nack` is redelivered without end
+  and never dead-lettered (the probe of section 1.1: three redeliveries, `nk` stays 1), where without `dedup` it is
+  dead-lettered at its `N`-th `Nack`. A run of `R` can therefore loop on one
   message forever: a progress gap, which `R` reports neither as a violation nor as a dead letter, and which
   `dead_letter` was declared to bound. Proposed: (a) count a replayed `Nack` toward `dead_letter`: the record keeps the
   count, each replay of a `Nack` from the record adds one, and the `N`-th emits `p~DeadLetter` as a handler's `N`-th
