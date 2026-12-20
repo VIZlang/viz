@@ -1589,9 +1589,13 @@ export class Runtime {
         let over = seen.size - keep.ids;
         for (const [id, n] of seen) { if (over <= 0) break; if (!recs.has(n)) { seen.delete(id); over--; } }
       });
+      // the numbers each port keeps, a set built once per port (not an array of them per dropped record)
+      const kept = new Map<number, Set<number>>();
       if (inst.dropped) for (const k of [...inst.dropped]) {
         const p = Number(k.slice(0, k.indexOf("|"))), n = Number(k.slice(k.lastIndexOf("|") + 1));
-        if (![...(inst.seen[p]?.values() ?? [])].includes(n)) inst.dropped.delete(k);
+        let nums = kept.get(p);
+        if (!nums) kept.set(p, (nums = new Set(inst.seen[p]?.values() ?? [])));
+        if (!nums.has(n)) inst.dropped.delete(k);
       }
     }
   }

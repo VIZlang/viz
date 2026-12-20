@@ -54,6 +54,7 @@
 //             O2 (b) on a lazily settled request, and on holds alone with a stop record written after the run's first
 //             reads; an id repeated within a unit on a requires port counted as a copy; an id the protocol rejected on a
 //             dedup port no copy; one id in many conversations keeping one queue; a new id among many kept numbered;
+//             a prune's dropped records, on seeded random instances of two dedup ports, against the check of before;
 //   identity  PO11 (i), the one rule of occurrence identity, explored (reference store): seeded random sequences (1,500
 //             with --quick, 5,000 without) of entries on a service with date clocks, a timeline and a lag (units refused
 //             whole and their retries, refused and taken steps, ticks inside and outside the ranges, restarts with fresh
@@ -489,6 +490,8 @@ const MUTATIONS: Mutation[] = [
     edits: [["        if (gone.length) found =","        if (false) found ="]] },
   { name: "records-unbounded", what: "Q10: the dedup records kept beyond the model's are not bounded by the retention", file: "runtime/index.ts",
     edits: [["      if (n > (keep?.records ?? DEDUP_KEEP)) {","      if (n > DEDUP_KEEP) {"]] },
+  { name: "dropped-set-other-port", what: "Q10: a prune reads the ids seen of the first port it meets for every dropped record (one kept on another port is kept or forgotten by the wrong numbers)", file: "runtime/index.ts",
+    edits: [["        let nums = kept.get(p);\n", "        let nums = kept.values().next().value;\n"]] },
   { name: "dropped-unrecorded", what: "Q10: a dedup record dropped is forgotten (a copy of it is taken for a new message)", file: "runtime/index.ts",
     edits: [["        if (keep && [...inst.seen[r.p].values()].includes(r.id)) (inst.dropped ??= new Set()).add(ddKey(r.p, r.k, r.id));\n",""]] },
   { name: "finding-id-per-run", what: "PO11 (ii): a finding's id carries the run's generation (a later run reports it under another id)", file: DUR,
@@ -3383,6 +3386,43 @@ async function gateCopies(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const dn = tryIt(() => rt.receive("e", "cli", "Req", [0], { id: "new" }));
     const top = rt.exportInstance("e")?.seen[0].find(([id]) => id === "new")?.[1];
     f.ok(dn === undefined && top === many + 1, `[${b}] a new id among ${many} ids seen gets the next number, with no error (${String(dn)}; ${top})`);
+  }
+  // Q10: the dropped records a prune keeps are those whose number its port still keeps among its ids seen, each port's
+  // numbers read once: on seeded random instances of two dedup ports, the dropped records after a prune are, in order,
+  // those of before whose number is among their own port's ids seen after it (the check, one array of the port's
+  // numbers per record, as the runtime did before)
+  if (b === "memory") {
+    const two = load(DEDUP_SVC.replace("provides cli: Api dedup", "provides cli: Api dedup\n  provides adm: Api dedup"),
+      DEDUP_COMP.replace("send cli!Ok(v) }", "send cli!Ok(v) }\n  on adm?Req(v) { n = v  send adm!Ok(v) }"));
+    const g2 = await generatedFor(mod, two, "dedup-two-ports");
+    const rnd = seeded(0x9e10);
+    const pick = (n: number) => Math.floor(rnd() * n);
+    let bad = "";
+    for (let c = 0; c < 200 && !bad; c++) {
+      const ids = 1 + pick(12);
+      const rt = new mod.R.Runtime(g2, { clock: () => 0, retention: { ids, records: 64 } });
+      rt.receive("e", "cli", "Req", [1], { id: "r0" });
+      const d = rt.exportInstance("e")!;
+      d.state.dd = [];
+      d.replies = [];
+      d.seen = [0, 1].map((p) => {
+        const nums = [...Array(16).keys()].map((n) => n + 1).filter(() => rnd() < 0.5);
+        return nums.map((n) => [`p${p}s${n}`, n] as [string, number]);
+      });
+      d.dropped = [...new Set(Array.from({ length: pick(20) }, () => `${pick(2)}|null|${1 + pick(16)}`))];
+      const before = d.dropped;
+      rt.importInstance("e", d);
+      const hidden = rt as unknown as { prune(i: unknown): void; instances: Map<string, unknown> };
+      hidden.prune(hidden.instances.get("e"));
+      const after = rt.exportInstance("e")!;
+      const want = before.filter((k) => {
+        const p = Number(k.slice(0, k.indexOf("|"))), n = Number(k.slice(k.lastIndexOf("|") + 1));
+        return (after.seen[p] ?? []).map(([, x]) => x).includes(n);
+      });
+      if (JSON.stringify(after.dropped ?? []) !== JSON.stringify(want))
+        bad = `case ${c}: ids ${ids}, seen ${JSON.stringify(after.seen)}, dropped before ${JSON.stringify(before)}, after ${JSON.stringify(after.dropped ?? [])}, expected ${JSON.stringify(want)}`;
+    }
+    f.ok(!bad, `[${b}] a prune keeps, in order, the dropped records whose number their own port still keeps among its ids seen (${bad})`);
   }
   // Q10 on a provides port without dedup: its ids are the monitors'; a retry whose commit left the response horizon is
   // reported, and not run

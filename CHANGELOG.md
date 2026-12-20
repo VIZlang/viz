@@ -40,7 +40,10 @@ breaking changes.
     horizon is found on a `provides` port without `dedup` too. A new id is numbered
     one past the highest kept by a loop (a spread of many ids as call arguments threw a `RangeError`); and an id is the
     last of one queue at most (the same id in another conversation, a copy out of place, takes that place), so the
-    queues kept are at most the ids kept, whatever conversation keys a client sends.
+    queues kept are at most the ids kept, whatever conversation keys a client sends. A prune reads each port's ids
+    seen once, as a set, to keep the dropped records whose id is still kept (it built an array of them per dropped
+    record: with about 4,000 dropped, each delivery took about 50 ms, now under 1 ms; the same records kept, in the
+    same order).
     The 0.1 runtime gains the options behind them (`retention`, unset in 0.1, which keeps its behaviour, and
     `onOccurrences`) and `recordDropped`, `recordTaken`, `recordsTaken` and `recordElsewhere`.
   - *O2 (b)* (`stopLifts` in `packages/vizlang/src/runtime/store/rule.ts`): a hold none of whose lower runs may
@@ -85,7 +88,7 @@ breaking changes.
     `extendedRun`, `withoutUnseen` and the per-step hook `Transport.step` in test/conformance/harness.ts), and
     `g1x`, G1''s own checks on crafted runs; `f3`, `unit`, `ol` and `http` extended; `g1-engine` gains order-lease, a
     pair with a `dup` budget (six pairs; quick: charge-timeout and order-lease); `identity`, new: the rule of
-    occurrence identity explored on seeded random sequences against an oracle of it; 78 more mutations of G6, each
+    occurrence identity explored on seeded random sequences against an oracle of it; 79 more mutations of G6, each
     failing a gate, and one of the store's (`o2b-read-hold`). A copy the runtime answers from a `dedup` record or
     discards on a requires port spends a `dup` too (a broker's redelivery none, on any port whose broker redelivers;
     a copy whose delivery changes nothing, rejected or refused for a violation, none: Lemma N of durable-proof.md
