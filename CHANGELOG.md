@@ -130,9 +130,10 @@ breaking changes.
     the breaches pending in the payload rather than dropping them at the next commit; and a first tick outside the
     date ranges, on an entity with no stored instance, commits its observation.
   - *Gates*: `r3`, `ol`, `f3` and `http`, each on the reference store and on the storage engine; `g1-engine`, G1 on
-    the storage engine (five pairs; a crash at every point reached, and a second); 92 more mutations of G6, each
-    failing a gate. The full `test:durable-runtime` now takes about an hour and three quarters (`g1-engine`: about
-    70 s, 9,480 runs); `npm test` runs it reduced, about two minutes with its mutations.
+    the storage engine (six pairs; a crash at every point reached, and a second); 92 more mutations of G6, each
+    failing a gate. The full `test:durable-runtime` now takes about two and a half hours on one process
+    (`g1-engine`: about 135 s, 13,855 runs), and much less on several (`--jobs`, below); `npm test` runs it
+    reduced, about six minutes on one process with its mutations.
   - *Choices where the design is silent*, each stated at the code that makes it: the echo travels with a header
     of its own, `Viz-Fence-Store`, and lifts a hold only for the store it names (approved by the owner); a refused generation is answered
     412; `Viz-Store` and `Viz-Generation` (and `Viz-Fence` and `Viz-Fence-Store`) go together, else 400; a unit of
@@ -268,8 +269,8 @@ breaking changes.
   before, judged by its index being full). The store
   gains R6 at its interface: the stop records (`stop`, `stops`), the tombstones in the manifest (computed by `prepare`
   from the stop records listed before the read) and named by CHECK. `packages/vizlang/test/durable-runtime.ts`
-  (`npm run test:durable-runtime --workspace vizlang`, about an hour and forty minutes; `npm test` runs it reduced,
-  about half a minute) holds G1 (every conformance trace of
+  (`npm run test:durable-runtime --workspace vizlang`, about two and a half hours on one process, much less with
+  `--jobs`; `npm test` runs it reduced) holds G1 (every conformance trace of
   every example and conformance case on the durable runtime, compared with `viz run` after every step, with a crash at
   every crash point it reaches and with a second crash at each of the next three points (on up to 250 traces per
   example or case, sampled evenly), the client resending by id
@@ -498,6 +499,18 @@ breaking changes.
   core. A differential test runs as parts of its seeds, every k-th seed each, and a merge that makes the test's checks
   over the summed counts (`test/differential/shard.ts`, `--shard i/k` and `--merge`): the same checks on the same totals
   as one run. On 16 cores: 265 s instead of about 43 minutes. `npm run check` is unchanged.
+- `test:durable-runtime --jobs N` (`packages/vizlang/test/durable-runtime.ts`; default: the cores but one): the suite
+  on N worker processes (Node's `child_process.fork`, no new dependency). The units are the gates on the code but
+  `g1` and `g1-engine` (one unit, in their order), each mutation (its gates in their order, up to the first it fails),
+  and `g1` and `g1-engine` in parts of each pair's traces. The output is the one of `--jobs 1` (the run on one
+  process, as before) but for the times: the same lines in the same order, the same tallies, reasons of runs not
+  comparable, failures and verdict. A part with a failure is run again with its entities numbered as on one process.
+  `npm run check:parallel` runs it with `--jobs 1`, its pool already using every core.
+  `--quick` (in `npm test`) on 4 workers: 274 s instead of 942 s on one process, with another full run on the same
+  machine. The full run, 8,849 s (about two and a half hours) on one process, took 1,371 s (about 23 minutes) with
+  15 workers, the default on 16 logical cores (8 physical, AMD Ryzen 7 3800X), and 2,019 s with 10 workers. Its
+  longest unit is well under five minutes, so the machine's throughput bounds it: each process runs about twice
+  as slowly when every core is busy.
 
 ### Changed
 

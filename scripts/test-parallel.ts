@@ -6,7 +6,9 @@
 // parts of its seeds (default: N) and a merge that makes its checks over the totals (test/differential/shard.ts), so
 // it checks what one run over all the seeds checks. Each test's output is printed when it ends (in full for a
 // failure, its last lines otherwise; all of it with --verbose), then the time of each test. The exit code is 1 if
-// any failed. The tests share nothing: temporary directories are their own, servers listen on port 0.
+// any failed. The tests share nothing: temporary directories are their own, servers listen on port 0. A test with
+// workers of its own (test/durable-runtime.ts, default: every core but one) runs on one process here (--jobs 1), the
+// pool already using every core; its output is the same either way.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -71,6 +73,8 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-test-parallel-"));
 const merges = new Map<string, { job: Job; parts: string[] }>();
 const queue: Job[] = [{ name: "typecheck", cwd: root, argv: [path.join(root, "node_modules", "typescript", "bin", "tsc"), "--noEmit"] }];
 for (const t of tests) {
+  // a test that would start workers of its own on every core: one process, as the pool already uses every core
+  if (/test[\\/]durable-runtime\.ts$/.test(t.argv[1]) && !t.argv.includes("--jobs")) t.argv.push("--jobs", "1");
   const i = t.argv.indexOf("--count");
   const n = i < 0 ? NaN : Number(t.argv[i + 1]);
   // run as it is, as npm test runs it: not a differential test, one part asked for, or fewer than two seeds (a count of

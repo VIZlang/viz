@@ -86,16 +86,22 @@
 //             and the verdict on an extended run (which no mutation of src/ reaches).
 //   g1-engine G1 (and G1') on the storage engine (one engine per run over one emulated directory), on six pairs.
 //
-//   tsx test/durable-runtime.ts [--quick] [--gate NAME] [--mutant NAME | --no-mutants] [--pair NAME]
+//   tsx test/durable-runtime.ts [--quick] [--gate NAME] [--mutant NAME | --no-mutants] [--pair NAME] [--jobs N]
 // (--pair: g1 on one example or case only, such as examples/payment/component.viz or cases/time.)
 // With --quick (part of `npm test`), g1 runs a few examples and cases (at most 12 traces each) and its paired crashes on
 // a sample. A mutation stops at the first gate it fails (the gates run in the order above, the cheapest first). The exit
 // code is 1 when a gate fails on the code, or a mutation passes every gate (with --gate, a mutation that survives the one
 // gate is reported, not failed). An unknown --gate, --mutant or --pair, or --mutant with --no-mutants, is an error.
+// --jobs N (default: the cores but one) runs the suite on N worker processes: the gates on the code but g1 and
+// g1-engine as one unit, each mutation as one (its gates in order, up to the first it fails), and g1 and g1-engine in
+// parts of each pair's traces (traces are independent). It checks the same and prints the same as --jobs 1, the run
+// on one process, but for the times: the same lines in the same order, tallies, reasons and failures (see
+// mainParallel). --jobs must be a whole number of 1 or more.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { fork, type ChildProcess } from "node:child_process";
 import { generateTs } from "../src/gen/ts.js";
 import type * as DurT from "../src/runtime/durable/index.js";
 import type * as StoreT from "../src/runtime/store/index.js";
@@ -990,20 +996,34 @@ function g1xVerdict(x: Extended, beyond: number, plan: CopyPlan): { error?: stri
 // ---------------------------------------------------------------------------------------------------------------
 // gate g1 (with G2's converse), and its parts for order and f1
 
-interface G1Tally { runs: number; traces: number; single: number; paired: number; inapplicable: number; inapplicableCrash: number; replays: number; reasons: Map<string, number> }
+interface G1Tally { runs: number; traces: number; single: number; paired: number; inapplicable: number; inapplicableCrash: number; replays: number; reasons: Map<string, number>; reasonAt: Map<string, number> }
+interface G1Opts { crashes: boolean; pairedK: number; pairedEvery: number; traceEvery?: number; traceCap?: number; pairedTraces?: number; backend?: Backend }
+/** a part of a pair's traces for a worker of --jobs (the `k`-th of every `of` traces it selects), and what a part
+ *  reports back: the trace each check is about (`onTrace`), the runs before each trace (`starts`); `eAt` numbers the
+ *  entities of each trace as the whole run would */
+interface G1Part { k: number; of: number; eAt?: Map<number, number>; onTrace?: (ti: number) => void; starts?: [number, number][]; tally?: G1Tally }
+/** the traces g1 runs of a pair: every `traceStep`-th */
+const traceStep = (n: Named, o: G1Opts) => Math.max(o.traceEvery ?? 1, o.traceCap ? Math.ceil(tracesOf(n).length / o.traceCap) : 1);
+const progressLine = (name: string, traces: number, runs: number, secs: number) => `${name}: ${traces} traces, ${runs} runs (${secs.toFixed(1)} s)`;
 
-async function g1Pairs(mod: Mod, f: Fails, list: Named[], o: { crashes: boolean; pairedK: number; pairedEvery: number; traceEvery?: number; traceCap?: number; pairedTraces?: number; check: (log: RunLog, what: string) => void; progress?: (line: string) => void; backend?: Backend }): Promise<G1Tally> {
-  const t: G1Tally = { runs: 0, traces: 0, single: 0, paired: 0, inapplicable: 0, inapplicableCrash: 0, replays: 0, reasons: new Map() };
-  const why = (r: string) => t.reasons.set(r, (t.reasons.get(r) ?? 0) + 1);
+async function g1Pairs(mod: Mod, f: Fails, list: Named[], o: G1Opts & { check: (log: RunLog, what: string) => void; progress?: (line: string) => void; part?: G1Part }): Promise<G1Tally> {
+  const t: G1Tally = { runs: 0, traces: 0, single: 0, paired: 0, inapplicable: 0, inapplicableCrash: 0, replays: 0, reasons: new Map(), reasonAt: new Map() };
+  if (o.part) o.part.tally = t;
+  let cur = -1;
+  const why = (r: string) => { t.reasons.set(r, (t.reasons.get(r) ?? 0) + 1); if (!t.reasonAt.has(r)) t.reasonAt.set(r, cur); };
   let e = 0;
   for (const n of list) {
     const gen = await generatedFor(mod, n.pair, n.name);
     const t0 = performance.now(), r0 = t.runs;
     // the paired crashes on every trace, or on an even sample of `pairedTraces` of them
     const pairedStep = o.pairedTraces ? Math.max(1, Math.ceil(tracesOf(n).length / o.pairedTraces)) : 1;
+    const step = traceStep(n, o);
+    let sel = 0;
     for (const [ti, tr] of tracesOf(n).entries()) {
-      if (ti % Math.max(o.traceEvery ?? 1, o.traceCap ? Math.ceil(tracesOf(n).length / o.traceCap) : 1)) continue;
+      if (ti % step) continue;
+      if (o.part && sel++ % o.part.of !== o.part.k) continue;
       if (f.full) return t;
+      if (o.part) { cur = ti; e = o.part.eAt?.get(ti) ?? e; o.part.onTrace?.(ti); o.part.starts?.push([ti, t.runs]); }
       t.traces++;
       const what = (c: number[]) => `${n.name} "${tr.target}"${c.length ? ` crashed at ${c.join(", ")}` : ""}`;
       const base = await runTrace(mod, gen, n.pair, tr, [], `t${++e}`, o.backend);
@@ -1028,7 +1048,7 @@ async function g1Pairs(mod: Mod, f: Fails, list: Named[], o: { crashes: boolean;
         }
       }
     }
-    o.progress?.(`${n.name}: ${tracesOf(n).length} traces, ${t.runs - r0} runs (${((performance.now() - t0) / 1000).toFixed(1)} s)`);
+    o.progress?.(progressLine(n.name, tracesOf(n).length, t.runs - r0, (performance.now() - t0) / 1000));
   }
   return t;
 }
@@ -1052,18 +1072,29 @@ const PAIRED_K = 3;
 /** the paired crashes run on every trace of a pair with at most PAIRED_TRACES traces, and on an even sample of that
  *  many of the others (an example has up to about 11,000 traces; every one of them gets its single crashes) */
 const PAIRED_TRACES = 250;
-async function gateG1(mod: Mod, f: Fails): Promise<void> {
-  const only = argOf("pair");
-  const list = only ? pairs().filter((n) => n.name === only) : quick ? pairs().filter((n) => QUICK_G1.includes(n.name)) : pairs();
+/** a gate of G1's traces (g1, g1-engine): its pairs, its options, and its report and last checks on the tallies of
+ *  every pair (the same whether one process runs the pairs or the workers of --jobs run parts of them) */
+interface G1Spec { list: () => Named[]; opts: G1Opts; progress: boolean; finish: (f: Fails, t: G1Tally, tally: { breaches: number; copied: number; replayed: number }, list: Named[]) => void }
+const G1_SPEC: G1Spec = {
+  list: () => { const only = argOf("pair"); return only ? pairs().filter((n) => n.name === only) : quick ? pairs().filter((n) => QUICK_G1.includes(n.name)) : pairs(); },
+  opts: { crashes: true, pairedK: quick ? 2 : PAIRED_K, pairedEvery: quick ? 5 : 1, traceEvery: quick ? 6 : 1, ...(quick ? { traceCap: 12 } : {}), pairedTraces: quick ? undefined : PAIRED_TRACES },
+  progress: !quick,
+  finish: (f, t, tally, list) => {
+    const only = argOf("pair");
+    g1Report = `${list.length} pairs, ${t.traces} traces (${t.inapplicable} not comparable with no crash), ${t.runs} runs: ${t.single} single crashes, ${t.paired} paired; ` +
+      `${t.inapplicableCrash} crashed runs not comparable step by step${t.reasons.size ? ` (${[...t.reasons].map(([r, k]) => `${k}: ${r}`).join("; ")})` : ""}; store breaches ${tally.breaches}; ` +
+      `copies handed again, each counted first (G1'): ${tally.copied}; copies replayed in viz run as dup and env_receive (ρ'): ${tally.replayed}`;
+    f.ok(!!only || tally.copied > 0, "no run hands a unit again: G1' checks no count");
+    f.ok(!!only || tally.replayed > 0, "no copy is replayed in viz run: G1' checks no extended run");
+  },
+};
+async function g1Gate(s: G1Spec, mod: Mod, f: Fails): Promise<void> {
+  const list = s.list();
   const tally = { breaches: 0, copied: 0, replayed: 0 };
-  const t = await g1Pairs(mod, f, list, { crashes: true, pairedK: quick ? 2 : PAIRED_K, pairedEvery: quick ? 5 : 1, traceEvery: quick ? 6 : 1, ...(quick ? { traceCap: 12 } : {}), pairedTraces: quick ? undefined : PAIRED_TRACES, check: checkAll(f, tally),
-    ...(quick || mod.name !== "code" ? {} : { progress: (l: string) => console.log(`         ${l}`) }) });
-  g1Report = `${list.length} pairs, ${t.traces} traces (${t.inapplicable} not comparable with no crash), ${t.runs} runs: ${t.single} single crashes, ${t.paired} paired; ` +
-    `${t.inapplicableCrash} crashed runs not comparable step by step${t.reasons.size ? ` (${[...t.reasons].map(([r, k]) => `${k}: ${r}`).join("; ")})` : ""}; store breaches ${tally.breaches}; ` +
-    `copies handed again, each counted first (G1'): ${tally.copied}; copies replayed in viz run as dup and env_receive (ρ'): ${tally.replayed}`;
-  f.ok(!!only || tally.copied > 0, "no run hands a unit again: G1' checks no count");
-  f.ok(!!only || tally.replayed > 0, "no copy is replayed in viz run: G1' checks no extended run");
+  const t = await g1Pairs(mod, f, list, { ...s.opts, check: checkAll(f, tally), ...(s.progress && mod.name === "code" ? { progress: (l: string) => console.log(`         ${l}`) } : {}) });
+  s.finish(f, t, tally, list);
 }
+const gateG1 = (mod: Mod, f: Fails) => g1Gate(G1_SPEC, mod, f);
 
 /** a queue of one to the component, with a copy and a loss */
 const Q1_SVC = `
@@ -3729,14 +3760,17 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
 /** G1 on the engine: the traces of a few pairs, with crashes, on one engine per run over one emulated directory */
 const ENGINE_G1 = ["examples/charge-timeout/component.viz", "examples/order-lease/component.viz", "examples/queue-worker/component.viz", "cases/keyed-per", "cases/externals", "dedup-reply"];
 let g1EngineReport = "";
-async function gateG1Engine(mod: Mod, f: Fails): Promise<void> {
-  const list = pairs().filter((n) => (quick ? ENGINE_G1.slice(0, 2) : ENGINE_G1).includes(n.name));
-  const tally = { breaches: 0, copied: 0, replayed: 0 };
-  const t = await g1Pairs(mod, f, list, { backend: "engine", crashes: true, pairedK: quick ? 1 : 2, pairedEvery: quick ? 7 : 2, traceEvery: quick ? 8 : 1, traceCap: quick ? 4 : 150, check: checkAll(f, tally) });
-  g1EngineReport = `${list.length} pairs, ${t.traces} traces, ${t.runs} runs: ${t.single} single crashes, ${t.paired} paired; ${t.inapplicable + t.inapplicableCrash} not comparable step by step; store breaches ${tally.breaches}; copies handed again, each counted first (G1'): ${tally.copied}; replayed in viz run (ρ'): ${tally.replayed}`;
-  f.ok(tally.copied > 0, "no run on the engine hands a unit again: G1' checks no count");
-  f.ok(tally.replayed > 0, "no copy is replayed in viz run on the engine: G1' checks no extended run");
-}
+const G1_ENGINE_SPEC: G1Spec = {
+  list: () => pairs().filter((n) => (quick ? ENGINE_G1.slice(0, 2) : ENGINE_G1).includes(n.name)),
+  opts: { backend: "engine", crashes: true, pairedK: quick ? 1 : 2, pairedEvery: quick ? 7 : 2, traceEvery: quick ? 8 : 1, traceCap: quick ? 4 : 150 },
+  progress: false,
+  finish: (f, t, tally, list) => {
+    g1EngineReport = `${list.length} pairs, ${t.traces} traces, ${t.runs} runs: ${t.single} single crashes, ${t.paired} paired; ${t.inapplicable + t.inapplicableCrash} not comparable step by step; store breaches ${tally.breaches}; copies handed again, each counted first (G1'): ${tally.copied}; replayed in viz run (ρ'): ${tally.replayed}`;
+    f.ok(tally.copied > 0, "no run on the engine hands a unit again: G1' checks no count");
+    f.ok(tally.replayed > 0, "no copy is replayed in viz run on the engine: G1' checks no extended run");
+  },
+};
+const gateG1Engine = (mod: Mod, f: Fails) => g1Gate(G1_ENGINE_SPEC, mod, f);
 
 const both = (g: (mod: Mod, f: Fails, b: Backend) => Promise<void>) => async (mod: Mod, f: Fails) => { await g(mod, f, "memory"); if (!f.list.length) await g(mod, f, "engine"); };
 
@@ -3748,6 +3782,34 @@ const GATES: [string, Gate][] = [
   ["r3", both(gateR3)], ["ol", both(gateOL)], ["f3", both(gateF3)], ["copies", both(gateCopies)], ["identity", gateIdentity], ["http", both(gateHttp)], ["order", gateOrder], ["g1x", gateG1x], ["f1", gateF1], ["g1-engine", gateG1Engine], ["g1", gateG1],
 ];
 
+
+const reportOf = (n: string) => (n === "g1" ? g1Report : n === "g1-engine" ? g1EngineReport : n === "identity" ? identityReport : "");
+const gateLine = (n: string, fails: string[], secs: number, report: string) =>
+  `  ${fails.length ? "FAIL" : "ok  "} ${n} (${secs.toFixed(1)} s)${report ? `: ${report}` : ""}${fails.map((x) => `\n         ${x}`).join("")}`;
+const throwsText = (e: unknown) => `throws: ${(e as Error).stack?.split("\n").slice(0, 4).join(" | ")}`;
+async function attempt(mod: Mod, g: Gate, all = false): Promise<string[]> {
+  const f = new Fails(all);
+  try { await g(mod, f); } catch (e) { f.list.push(throwsText(e)); }
+  return f.list;
+}
+const gateOf = (n: string) => GATES.find(([m]) => m === n)![1];
+type MutantResult = { n: string; fails: string[] } | null;
+/** a mutation stops at the first gate it fails, in the order of the gates */
+async function mutantRun(mu: Mutation, gates: string[]): Promise<MutantResult> {
+  const mod = await loadMod(mu);
+  for (const n of gates) { const fails = await attempt(mod, gateOf(n)); if (fails.length) return { n, fails }; }
+  return null;
+}
+/** prints a mutation's lines; true when it counts as a failure of the suite */
+function mutantLines(mu: Mutation, res: MutantResult, only: string | undefined): boolean {
+  console.log(`  ${res ? "ok  " : only ? "--  " : "FAIL"} ${mu.name}: ${mu.what}: ${res ? `fails ${res.n}` : only ? `survives gate ${only}` : "passes every gate"}`);
+  if (res) console.log(`         ${res.fails[0]}`);
+  // a mutation must fail a gate of the full suite; with --gate, surviving the one gate is reported, not failed
+  return !res && !only;
+}
+const CODE_HEADER = "the durable runtime's code:";
+const MUTANTS_HEADER = "the mutations of G6 that M4a and M4b-1 carry; each must fail a gate (a mutation stops at the first gate it fails):";
+
 async function main(): Promise<number> {
   const only = argOf("gate"), onlyMutant = argOf("mutant");
   const noMutants = process.argv.includes("--no-mutants");
@@ -3757,35 +3819,266 @@ async function main(): Promise<number> {
   if (onlyMutant && noMutants) throw new Error("--mutant and --no-mutants exclude each other");
   const pair = argOf("pair");
   if (pair && !pairs().some((n) => n.name === pair)) throw new Error(`unknown pair ${pair}; the pairs: ${pairs().map((n) => n.name).join(", ")}`);
+  const jobsArg = argOf("jobs");
+  if (jobsArg !== undefined && !/^[1-9]\d*$/.test(jobsArg)) throw new Error(`--jobs takes a whole number of workers, 1 or more (got ${jobsArg})`);
+  const jobs = jobsArg ? Number(jobsArg) : Math.max(1, os.availableParallelism() - 1);
   const gates = GATES.filter(([n]) => !only || n === only);
+  const mutants = noMutants ? [] : MUTATIONS.filter((m) => !onlyMutant || m.name === onlyMutant);
+  if (jobs > 1) return mainParallel(jobs, onlyMutant ? [] : gates.map(([n]) => n), gates.map(([n]) => n), mutants, only);
   let failed = 0;
   const t0 = performance.now();
-  const attempt = async (mod: Mod, g: Gate, all = false) => { const f = new Fails(all); try { await g(mod, f); } catch (e) { f.list.push(`throws: ${(e as Error).stack?.split("\n").slice(0, 4).join(" | ")}`); } return f.list; };
   if (!onlyMutant) {
-    console.log("the durable runtime's code:");
+    console.log(CODE_HEADER);
     const mod = await loadMod();
     for (const [n, g] of gates) {
       const t = performance.now();
       const fails = await attempt(mod, g, true);
-      console.log(`  ${fails.length ? "FAIL" : "ok  "} ${n} (${((performance.now() - t) / 1000).toFixed(1)} s)${n === "g1" && g1Report ? `: ${g1Report}` : n === "g1-engine" && g1EngineReport ? `: ${g1EngineReport}` : n === "identity" && identityReport ? `: ${identityReport}` : ""}${fails.map((x) => `\n         ${x}`).join("")}`);
+      console.log(gateLine(n, fails, (performance.now() - t) / 1000, reportOf(n)));
       if (fails.length) failed++;
     }
   }
   if (!noMutants) {
-    console.log("the mutations of G6 that M4a and M4b-1 carry; each must fail a gate (a mutation stops at the first gate it fails):");
-    for (const mu of MUTATIONS.filter((m) => !onlyMutant || m.name === onlyMutant)) {
-      const mod = await loadMod(mu);
-      let res: { n: string; fails: string[] } | null = null;
-      for (const [n, g] of gates) { const fails = await attempt(mod, g); if (fails.length) { res = { n, fails }; break; } }
-      console.log(`  ${res ? "ok  " : only ? "--  " : "FAIL"} ${mu.name}: ${mu.what}: ${res ? `fails ${res.n}` : only ? `survives gate ${only}` : "passes every gate"}`);
-      if (res) console.log(`         ${res.fails[0]}`);
-      // a mutation must fail a gate of the full suite; with --gate, surviving the one gate is reported, not failed
-      else if (!only) failed++;
-    }
+    console.log(MUTANTS_HEADER);
+    for (const mu of mutants) if (mutantLines(mu, await mutantRun(mu, gates.map(([n]) => n)), only)) failed++;
   }
   console.log(failed ? `durable-runtime: ${failed} FAILED` : `durable-runtime: ${only ? `gate ${only} passes` : "every gate passes, every mutation fails one"} (${((performance.now() - t0) / 1000).toFixed(1)} s)`);
   return failed ? 1 : 0;
 }
-let code = 1;
-try { code = await main(); } finally { if (tmpRoot) fs.rmSync(tmpRoot, { recursive: true, force: true }); }
-process.exit(code);
+
+// ---------------------------------------------------------------------------------------------------------------
+// --jobs N: the same gates and mutations on N worker processes (this file, forked), each unit independent: the gates
+// on the code but g1 and g1-engine (one unit, in their order), each mutation (its gates in their order, up to the
+// first it fails), and g1 and g1-engine in parts of a pair's traces. The results are printed in the order of the run
+// on one process, and a gate's report, tallies and failures are those of that run: the parts' failures and reasons
+// are put back in the order of their traces, and a part with a failure is run again with each trace's entities
+// numbered as on one process (the numbers show in some failures).
+
+const WORKER = "VIZ_DURABLE_RUNTIME_WORKER";
+const G1_SPECS: Record<string, G1Spec> = { "g1": G1_SPEC, "g1-engine": G1_ENGINE_SPEC };
+type Unit =
+  | { kind: "code"; gates: string[] }
+  | { kind: "count"; gate: string; pair: number }
+  | { kind: "part"; gate: string; pair: number; k: number; of: number; eAt?: [number, number][] }
+  | { kind: "mutant"; name: string; gates: string[] };
+interface PartResult {
+  kind: "part"; name: string; total: number; secs: number; t: Omit<G1Tally, "reasons" | "reasonAt">; reasons: [string, number, number][];
+  tally: { breaches: number; copied: number; replayed: number }; starts: [number, number][]; fails: [number, string][]; thrown?: [number, string];
+}
+type Result =
+  | { kind: "code"; gates: { n: string; fails: string[]; secs: number; report: string }[] }
+  | { kind: "count"; selected: number }
+  | PartResult
+  | { kind: "mutant"; res: MutantResult }
+  | { kind: "error"; text: string };
+
+/** a part's failures, with the trace each is about; the first four of each pair are all the whole gate can print */
+class PartFails extends Fails {
+  cur = -1;
+  recs: [number, string][] = [];
+  private seen = new Map<string, number>();
+  constructor() { super(true); }
+  override ok(cond: boolean, what: string) {
+    if (cond) return cond;
+    const k = /^\S+/.exec(what)?.[0] ?? "";
+    const n = (this.seen.get(k) ?? 0) + 1;
+    this.seen.set(k, n);
+    if (n <= 4) this.recs.push([this.cur, what]);
+    return cond;
+  }
+}
+
+let codeMod: Promise<Mod> | null = null;
+async function runUnit(u: Unit): Promise<Result> {
+  if (u.kind === "mutant") return { kind: "mutant", res: await mutantRun(MUTATIONS.find((m) => m.name === u.name)!, u.gates) };
+  const mod = await (codeMod ??= loadMod());
+  if (u.kind === "code") {
+    const out: { n: string; fails: string[]; secs: number; report: string }[] = [];
+    for (const n of u.gates) {
+      const t = performance.now();
+      const fails = await attempt(mod, gateOf(n), true);
+      out.push({ n, fails, secs: (performance.now() - t) / 1000, report: reportOf(n) });
+    }
+    return { kind: "code", gates: out };
+  }
+  const s = G1_SPECS[u.gate]!, n = s.list()[u.pair]!;
+  // a pair whose traces cannot be found is one part, which throws where the run on one process does
+  if (u.kind === "count") { try { return { kind: "count", selected: Math.ceil(tracesOf(n).length / traceStep(n, s.opts)) }; } catch { return { kind: "count", selected: 0 }; } }
+  const f = new PartFails(), tally = { breaches: 0, copied: 0, replayed: 0 };
+  const part: G1Part = { k: u.k, of: u.of, ...(u.eAt ? { eAt: new Map(u.eAt) } : {}), onTrace: (ti) => { f.cur = ti; }, starts: [] };
+  const t0 = performance.now();
+  let thrown: [number, string] | undefined;
+  try { await g1Pairs(mod, f, [n], { ...s.opts, check: checkAll(f, tally), part }); } catch (e) { thrown = [f.cur, throwsText(e)]; }
+  const t = part.tally!;
+  let total = 0;
+  try { total = tracesOf(n).length; } catch { /* reported by the part that throws */ }
+  const { reasons, reasonAt, ...counts } = t;
+  return {
+    kind: "part", name: n.name, total, secs: (performance.now() - t0) / 1000, t: counts, reasons: [...reasons].map(([r, c]) => [r, c, reasonAt.get(r)!]),
+    tally, starts: part.starts!, fails: f.recs, ...(thrown ? { thrown } : {}),
+  };
+}
+
+async function workerMain(): Promise<void> {
+  const leave = () => { if (tmpRoot) fs.rmSync(tmpRoot, { recursive: true, force: true }); process.exit(0); };
+  process.on("disconnect", leave);
+  process.on("message", (m: { id: number; unit: Unit } | null) => {
+    if (m === null) return leave();
+    runUnit(m.unit).then((r) => r, (e: unknown) => ({ kind: "error", text: String((e as Error)?.stack ?? e) }) as Result)
+      .then((r) => process.send!({ id: m.id, r }));
+  });
+}
+
+/** the workers: a unit goes to a free worker, which takes first a waiting part of a pair it has already loaded (its
+ *  traces and generated module are kept per process) among the next few */
+class Pool {
+  private queue: { id: number; unit: Unit; key?: string; done: (r: Result) => void }[] = [];
+  private workers: { c: ChildProcess; job?: { id: number; unit: Unit; done: (r: Result) => void }; keys: Set<string> }[] = [];
+  private ids = 0;
+  constructor(private size: number, private keyOf: (u: Unit) => string | undefined) {}
+  run(unit: Unit, front = false): Promise<Result> {
+    return new Promise((done) => {
+      const job = { id: ++this.ids, unit, key: this.keyOf(unit), done };
+      if (front) this.queue.unshift(job); else this.queue.push(job);
+      this.pump();
+    });
+  }
+  private spawn() {
+    const c = fork(fileURLToPath(import.meta.url), process.argv.slice(2), { env: { ...process.env, [WORKER]: "1" } });
+    const w: Pool["workers"][number] = { c, keys: new Set() };
+    c.on("message", (m: { id: number; r: Result }) => {
+      const job = w.job!;
+      w.job = undefined;
+      job.done(m.r);
+      this.pump();
+    });
+    c.on("exit", (code, signal) => {
+      this.workers = this.workers.filter((x) => x !== w);
+      if (w.job) { w.job.done({ kind: "error", text: `a worker stopped (${signal ?? `exit code ${code}`}) while it ran ${JSON.stringify(w.job.unit)}` }); w.job = undefined; }
+      this.pump();
+    });
+    this.workers.push(w);
+    return w;
+  }
+  private pump() {
+    while (this.queue.length) {
+      const w = this.workers.find((x) => !x.job) ?? (this.workers.length < this.size ? this.spawn() : undefined);
+      if (!w) return;
+      let i = this.queue.slice(0, 64).findIndex((j) => !j.key || w.keys.has(j.key));
+      if (i < 0) i = 0;
+      const [job] = this.queue.splice(i, 1);
+      if (job!.key) w.keys.add(job!.key);
+      w.job = job;
+      w.c.send({ id: job!.id, unit: job!.unit });
+    }
+  }
+  close() { for (const w of this.workers) { w.c.removeAllListeners("exit"); if (w.c.connected) w.c.disconnect(); } }
+}
+
+const errorOf = (r: Result) => { if (r.kind === "error") throw new Error(`a worker of --jobs: ${r.text}`); return r; };
+
+/** a gate of G1's traces in parts: the parts of every pair, run again with the entity numbers of the run on one process
+ *  when they fail, then put together as that run would have: its progress lines and its gate line */
+async function g1InParts(pool: Pool, gate: string, jobs: number): Promise<{ lines: string[]; failed: boolean }> {
+  const s = G1_SPECS[gate]!, list = s.list();
+  // at most 8 parts per worker of each pair: the largest pairs' parts are short beside the whole run
+  const parts: PartResult[][] = await Promise.all(list.map(async (_, p) => {
+    const c = errorOf(await pool.run({ kind: "count", gate, pair: p }));
+    const of = Math.max(1, Math.min(c.kind === "count" ? c.selected : 1, 8 * jobs));
+    return Promise.all(Array.from({ length: of }, async (__, k) => errorOf(await pool.run({ kind: "part", gate, pair: p, k, of })) as PartResult));
+  }));
+  // the first part to throw (by pair, then trace) ends the gate there, as on one process
+  let stop: [number, number] | undefined;
+  const at = (p: number, ti: number) => !stop || p < stop[0] || (p === stop[0] && ti <= stop[1]);
+  const findStop = () => {
+    stop = undefined;
+    for (const [p, ps] of parts.entries()) for (const r of ps) if (r.thrown && (!stop || p < stop[0] || (p === stop[0] && r.thrown[0] < stop[1]))) stop = [p, r.thrown[0]];
+  };
+  findStop();
+  // the entities of each trace numbered as on one process: the runs of every trace before it
+  const redo: [number, number][] = [];
+  for (const [p, ps] of parts.entries()) for (const [k, r] of ps.entries()) if (r.fails.length || r.thrown) redo.push([p, k]);
+  if (redo.length) {
+    const runs: [number, number, number][] = [];
+    for (const [p, ps] of parts.entries()) for (const r of ps) r.starts.forEach(([ti, s0], i) => runs.push([p, ti, (i + 1 < r.starts.length ? r.starts[i + 1]![1] : r.t.runs) - s0]));
+    runs.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const eAt = new Map<string, number>();
+    let e = 0;
+    for (const [p, ti, n] of runs) { eAt.set(`${p} ${ti}`, e); e += n; }
+    await Promise.all(redo.map(async ([p, k]) => {
+      const r = parts[p]![k]!;
+      const mine = r.starts.map(([ti]) => [ti, eAt.get(`${p} ${ti}`)!] as [number, number]);
+      parts[p]![k] = errorOf(await pool.run({ kind: "part", gate, pair: p, k, of: parts[p]!.length, eAt: mine }, true)) as PartResult;
+    }));
+    findStop();
+  }
+  const lines: string[] = [];
+  const f = new Fails(true);
+  const recs: [number, number, string][] = [];
+  for (const [p, ps] of parts.entries()) for (const r of ps) for (const [ti, x] of r.fails) if (at(p, ti)) recs.push([p, ti, x]);
+  recs.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  for (const [, , x] of recs) f.ok(false, x);
+  // the progress lines of the pairs done before the gate ends
+  if (s.progress) for (const [p, ps] of parts.entries()) if (!stop || p < stop[0]) lines.push(`         ${progressLine(list[p]!.name, ps[0]!.total, ps.reduce((a, r) => a + r.t.runs, 0), ps.reduce((a, r) => a + r.secs, 0))}`);
+  if (stop) {
+    const [p, ti] = stop;
+    f.list.push(parts[p]!.find((r) => r.thrown && r.thrown[0] === ti)!.thrown![1]);
+  } else {
+    const t: G1Tally = { runs: 0, traces: 0, single: 0, paired: 0, inapplicable: 0, inapplicableCrash: 0, replays: 0, reasons: new Map(), reasonAt: new Map() };
+    const tally = { breaches: 0, copied: 0, replayed: 0 };
+    const reasons: [number, number, string, number][] = [];
+    for (const [p, ps] of parts.entries()) for (const r of ps) {
+      for (const k of ["runs", "traces", "single", "paired", "inapplicable", "inapplicableCrash", "replays"] as const) t[k] += r.t[k];
+      for (const k of ["breaches", "copied", "replayed"] as const) tally[k] += r.tally[k];
+      for (const [x, c, ti] of r.reasons) reasons.push([p, ti, x, c]);
+    }
+    // the reasons in the order the run on one process first meets them
+    reasons.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    for (const [, , x, c] of reasons) t.reasons.set(x, (t.reasons.get(x) ?? 0) + c);
+    s.finish(f, t, tally, list);
+  }
+  // its time: the parts' own, summed (the work of the gate, not the time it waited for workers)
+  lines.push(gateLine(gate, f.list, parts.flat().reduce((a, r) => a + r.secs, 0), stop ? "" : reportOf(gate)));
+  return { lines, failed: f.list.length > 0 };
+}
+
+async function mainParallel(jobs: number, codeGates: string[], gates: string[], mutants: Mutation[], only: string | undefined): Promise<number> {
+  const t0 = performance.now();
+  const pool = new Pool(jobs, (u) => (u.kind === "count" || u.kind === "part" ? G1_SPECS[u.gate]!.list()[u.pair]!.name : undefined));
+  try {
+    // queued in this order: the gates on the code, the pairs' counts, the mutations; the parts as the counts come in
+    const plain = codeGates.filter((n) => !G1_SPECS[n]);
+    const code = plain.length ? pool.run({ kind: "code", gates: plain }) : null;
+    const inParts = new Map(codeGates.filter((n) => G1_SPECS[n]).map((n) => [n, g1InParts(pool, n, jobs)] as const));
+    const muts = mutants.map((mu) => pool.run({ kind: "mutant", name: mu.name, gates }));
+    // a promise left unawaited when an earlier one throws must not end the process with its own rejection
+    for (const x of inParts.values()) x.catch(() => {});
+    let failed = 0;
+    if (codeGates.length) {
+      console.log(CODE_HEADER);
+      const done = code ? errorOf(await code) : null;
+      for (const n of codeGates) {
+        const g = done?.kind === "code" ? done.gates.find((x) => x.n === n) : undefined;
+        if (g) { console.log(gateLine(n, g.fails, g.secs, g.report)); if (g.fails.length) failed++; continue; }
+        const r = await inParts.get(n)!;
+        for (const l of r.lines) console.log(l);
+        if (r.failed) failed++;
+      }
+    }
+    if (mutants.length) {
+      console.log(MUTANTS_HEADER);
+      for (const [i, mu] of mutants.entries()) {
+        const r = errorOf(await muts[i]!);
+        if (mutantLines(mu, r.kind === "mutant" ? r.res : null, only)) failed++;
+      }
+    }
+    console.log(failed ? `durable-runtime: ${failed} FAILED` : `durable-runtime: ${only ? `gate ${only} passes` : "every gate passes, every mutation fails one"} (${((performance.now() - t0) / 1000).toFixed(1)} s)`);
+    return failed ? 1 : 0;
+  } finally { pool.close(); }
+}
+
+if (process.env[WORKER] && process.send) await workerMain();
+else {
+  let code = 1;
+  try { code = await main(); } finally { if (tmpRoot) fs.rmSync(tmpRoot, { recursive: true, force: true }); }
+  process.exit(code);
+}
