@@ -1190,7 +1190,8 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   run, and throws a `StepError` with the finding and its id. The other carriers have no id: `Delivery.breach`,
   `tick`'s `breach` and the `breach` of an HTTP response carry the list only; in process, `commitOf(answer)` gives
   the id of the commit that recorded a returned answer, and a `StepError` has `ids`, the id each of its breaches
-  was recorded under, index for index with `breach` (every one defined: the runtime throws a `StepError` only once
+  was recorded under, index for index with `breach` (each found by its occurrence, not its text, which two occurrences
+  may share; every one defined: the runtime throws a `StepError` only once
   each of its breaches is recorded; undefined is the 0.1 runtime's, which records nothing), and `id`, the id of its attempt's own commit when that commit recorded any of them, else the one its
   first breach was recorded under, when every one was recorded. `serveDurable` gives the runtime
   an `onBreach` of its own when the host gives none, which writes each breach to standard error with its id; so

@@ -372,7 +372,7 @@ const MUTATIONS: Mutation[] = [
   { name: "http-close-leaves-tries", what: "rule S: the shutdown leaves the tries in flight (their requests and deadlines)", file: HTTP,
     edits: [["    for (const c of [...trying]) c();\n",""]] },
   { name: "refused-steperror-no-id", what: "PO11: a refused step's StepError, its breach committed by the observation commit, without that commit's id", file: DUR,
-    edits: [["(done?.breach.includes(s) ? done.id : prior.get(s))", "prior.get(s)"]] },
+    edits: [["prior[at + k] ?? (done?.breach.length ? done.id : undefined)", "prior[at + k]"]] },
   { name: "http-timer-breach-no-id", what: "PO11, option (a): the adapter's own onBreach writes a breach without its id", file: HTTP,
     edits: [["${id !== undefined ? ` (id ${id})` : \"\"}",""]] },
   { name: "rejected-delivery-fences", what: "R3, R4: a rejected delivery raises the fence and its echo lifts holds", file: DUR,
@@ -472,7 +472,7 @@ const MUTATIONS: Mutation[] = [
   { name: "a2-count-fallback", what: "PO11 (i), A2: the timelines' count, while the instance has none, taken from the date clocks' (a tick that commits an episode renumbers a move back)", file: "runtime/index.ts",
     edits: [["    const n = (obs[a] ?? 0) + 1;","    const n = (obs[a] ?? (a === \"A2\" ? obs.A3 ?? 0 : 0)) + 1;"]] },
   { name: "known-unit-error-no-id", what: "PO11 (i): the StepError of a refused unit's retry, its occurrences recorded before, without their id", file: DUR,
-    edits: [["(done?.breach.includes(s) ? done.id : prior.get(s))", "(done?.breach.includes(s) ? done.id : undefined)"]] },
+    edits: [["prior[at + k] ?? (done?.breach.length ? done.id : undefined)", "(prior[at + k] === undefined && done?.breach.length ? done.id : undefined)"]] },
   { name: "copy-breach-not-answered", what: "Theorem 1': a copy's breach left out of its delivery's answer (and of the response recorded)", file: DUR,
     edits: [["        if (d) d.breach = [...(d.breach ?? []), t];\n",""]] },
   { name: "copy-monitor-rejected", what: "Theorem 1': a rejected delivery's id recorded by the copy monitors (its first receipt later taken for a copy out of place)", file: DUR,
@@ -558,6 +558,9 @@ const MUTATIONS: Mutation[] = [
     edits: [["      se.ids = done.breach.map(() => done.id);\n", ""]] },
   { name: "mixed-steperror-no-id", what: "PO11 (i): a retry's StepError holding an occurrence recorded before and a new one without an id (only one id shared by all its breaches given)", file: DUR,
     edits: [["if (ids.every((i) => i !== undefined)) thrown.id ??= done && ids.includes(done.id) ? done.id : ids[0];", "if (ids.every((i) => i !== undefined && i === ids[0])) thrown.id ??= ids[0];"]] },
+  // review of M4b-2, round 4: `ids` matched by occurrence, not by text
+  { name: "steperror-ids-by-text", what: "PO11 (i): a StepError's ids matched to the records by the breach's text (an occurrence recorded before given the record of a new one with the same text)", file: DUR,
+    edits: [["        const ids = thrown.breach.map((_s, k) => (at === undefined ? undefined : prior[at + k] ?? (done?.breach.length ? done.id : undefined)));", "        const ids = thrown.breach.map((s) => (done?.breach.includes(s) ? done.id : at === undefined ? undefined : prior[cap.breach.indexOf(s)]));"]] },
   { name: "mixed-steperror-earlier-id", what: "PO11 (i): a retry's StepError holding an occurrence recorded before and a new one carrying the earlier record's id, not its own commit's (no report of this attempt has it)", file: DUR,
     edits: [["thrown.id ??= done && ids.includes(done.id) ? done.id : ids[0];", "thrown.id ??= ids.find((i) => i !== done?.id) ?? ids[0];"]] },
   { name: "engine-id-per-run", what: "the engine's store id drawn again by each run (R3's fence is keyed by a store id that changes)", file: "runtime/store/engine/engine.ts",
@@ -2371,6 +2374,44 @@ async function gateF3(mod: Mod, f: Fails, b: Backend): Promise<void> {
       f.ok(idsJson(x1) === JSON.stringify([xCalls[0]?.id]) && idsJson(x2) === JSON.stringify(x2?.breach.map((s) => (/moved back/.test(s) ? xCalls[1]?.id : xCalls[0]?.id)))
         && idsJson(x3) === idsJson(x2) && x2?.breach.length === 2,
         `[${b}] each StepError's ids give the record of each of its breaches, index for index (${idsJson(x1)}; ${idsJson(x2)}; ${idsJson(x3)}; ${JSON.stringify(xCalls)})`);
+    }
+    // `ids` by occurrence, not by text (PO11 (i)): a unit of four refused whole, its last member's step throwing (its
+    // external), reads the timeline [20, 20, 20, 10]: the last member's move back is recorded. Its retry reads
+    // [20, 10, 20, 10]: a new move back in member two (another observation, another occurrence) and the old one in
+    // member four, with the same text. The retry's StepError holds member four's breach alone: its id is the first
+    // attempt's record, not the retry's, which recorded member two's
+    {
+      const wgen = await generatedFor(mod, load(`
+type H = timeline
+contract Front {
+  message Ping
+  message Run
+  protocol { initial I  I ? Ping -> I  I ? Run -> I }
+}
+service W {
+  provides cli: Front
+  external go(): bool
+}
+`, `
+component C for W {
+  var h: H
+  on cli?Ping { h = now(H) }
+  on cli?Run { if go() { h = now(H) } }
+}
+`), "ids-by-occurrence");
+      let reads: number[] = [];
+      const wCalls: { breach: string[]; id?: string }[] = [];
+      const dw = new mod.D.DurableRuntime(wgen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => Date.parse("2027-01-02T00:00:00.000Z"), counters: { H: () => reads.shift() ?? 20 }, transport: () => {},
+        onBreach: (_x, br, _d, id) => { wCalls.push({ breach: [...br], ...(id !== undefined ? { id } : {}) }); }, externals: { go: () => { throw new Error("the host's external is down"); } } });
+      dw.start();
+      reads = [20];
+      dw.receive("w", "cli", "Ping", [], { id: "q0", ack: () => {} });
+      const unitW = (r: number[]) => { reads = [...r]; return tryIt(() => dw.receiveUnit("w", "cli", [{ msg: "Ping", values: [], id: "q1" }, { msg: "Ping", values: [], id: "q2" }, { msg: "Ping", values: [], id: "q3" }, { msg: "Run", values: [], id: "q4" }], { ack: () => {} })) as RtT.StepError | undefined; };
+      const w1 = unitW([20, 20, 20, 10]), w2 = unitW([20, 10, 20, 10]);
+      const same = w1 instanceof mod.R.StepError && w2 instanceof mod.R.StepError && w1.breach.length === 1 && JSON.stringify(w2.breach) === JSON.stringify(w1.breach)
+        && wCalls.length === 2 && JSON.stringify(wCalls[1].breach) === JSON.stringify(w1.breach) && wCalls[0].id !== wCalls[1].id;
+      f.ok(same && w1.id === wCalls[0].id && idsJson(w1) === JSON.stringify([wCalls[0].id]) && w2.id === wCalls[0].id && idsJson(w2) === JSON.stringify([wCalls[0].id]),
+        `[${b}] a retry's StepError whose breach has the text of a new occurrence of the retry gives the record of its own occurrence, the first attempt's (${JSON.stringify(w2?.breach)}; ${w1?.id} ${idsJson(w1)}, ${w2?.id} ${idsJson(w2)}; ${JSON.stringify(wCalls)})`);
     }
     // A3: two episodes outside the ranges, each observed only by a refused unit, with a step inside the ranges
     // committed between them: two occurrences, each reported (the step inside numbers the next episode apart)

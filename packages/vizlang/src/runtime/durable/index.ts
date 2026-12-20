@@ -358,8 +358,9 @@ interface Pub {
 interface Committed { c: CommitId; id: string; breach: string[]; occ?: string[]; d?: Delivery }
 
 /** What the 0.1 runtime gave during an entry, per entity: its messages, timers and breaches, with the identity of each
- *  breach's occurrence (PO11) */
-interface Capture { out: Outbound[]; sched: { t: Scheduled; un: boolean }[]; breach: string[]; occ: (string | null)[] }
+ *  breach's occurrence (PO11), and where each list of breaches it reported begins in `breach` (`at`, by the list
+ *  itself: an attempt that throws reports the very list its StepError holds) */
+interface Capture { out: Outbound[]; sched: { t: Scheduled; un: boolean }[]; breach: string[]; occ: (string | null)[]; at: Map<readonly string[], number> }
 
 /** The 0.1 runtime's queue of an outbound message: its port and, on a keyed port, its conversation. */
 const queueKey = (q: Queue) => canonical(q as unknown as Json);
@@ -467,13 +468,13 @@ export class DurableRuntime {
     // zero `dedup` records beyond the model's
     wholeOption("idHorizon", opts.idHorizon, 1);
     wholeOption("recordHorizon", opts.recordHorizon, 0);
-    const capOf = (e: string) => { let c = this.cap.get(e); if (!c) this.cap.set(e, (c = { out: [], sched: [], breach: [], occ: [] })); return c; };
+    const capOf = (e: string) => { let c = this.cap.get(e); if (!c) this.cap.set(e, (c = { out: [], sched: [], breach: [], occ: [], at: new Map() })); return c; };
     this.inner = new Runtime(generated, {
       ...this.innerOptions(),
       output: (o) => { capOf(o.entity).out.push(o); },
       schedule: (t) => { capOf(t.entity).sched.push({ t, un: false }); },
       unschedule: (t) => { capOf(t.entity).sched.push({ t, un: true }); },
-      onBreach: (e, b) => { capOf(e).breach.push(...b); },
+      onBreach: (e, b) => { const c = capOf(e); c.at.set(b, c.breach.length); c.breach.push(...b); },
       onOccurrences: (e, ids) => { capOf(e).occ.push(...ids); },
     });
   }
@@ -643,17 +644,16 @@ export class DurableRuntime {
    * PO11 (i): the occurrences an attempt on `x` found (`breach`, with their identities `ids`; null: one identified by
    * its attempt, A4, always new), less those already recorded (pending in the payload `P`, or reported by this run):
    * the ones left, with their identities; whether every one was recorded already; and the id each one recorded already
-   * was recorded under, by its text (`prior`). The one rule of every path that records or reports occurrences: a step,
-   * a unit, a tick
+   * was recorded under, by its occurrence, index for index with `breach` (`prior`; undefined: a new one). The one rule
+   * of every path that records or reports occurrences: a step, a unit, a tick
    */
-  private sift(x: string, P: Payload, breach: string[], ids: (string | null)[]): { breach: string[]; occ: string[]; known: boolean; prior: Map<string, string> } {
-    if (!breach.length) return { breach: [], occ: [], known: false, prior: new Map() };
+  private sift(x: string, P: Payload, breach: string[], ids: (string | null)[]): { breach: string[]; occ: string[]; known: boolean; prior: (string | undefined)[] } {
+    if (!breach.length) return { breach: [], occ: [], known: false, prior: [] };
     const had = new Map<string, string>([...Object.entries(P.known), ...P.breaches.flatMap((b) => (b.occ ?? []).map((o) => [o, b.id] as [string, string])), ...this.mem(x).occ]);
     const all = breach.map((_t, k) => ids[k] ?? `A4|${this.nonce}.${++this.attempts}`);
     const keep = all.map((o) => !had.has(o));
     const known = !keep.some(Boolean);
-    const prior = new Map<string, string>();
-    breach.forEach((t, k) => { if (!keep[k]) prior.set(t, had.get(all[k])!); });
+    const prior = all.map((o, k) => (keep[k] ? undefined : had.get(o)!));
     return { breach: breach.filter((_t, k) => keep[k]), occ: all.filter((_t, k) => keep[k]), known, prior };
   }
   private reportCommitted(x: string, b: PendingBreach, d?: Delivery): void {
@@ -867,9 +867,10 @@ export class DurableRuntime {
     let committed: Committed | null = null;
     let thrown: unknown = undefined;
     /** a unit refused whole whose occurrences an earlier attempt recorded already: not reported again (PO11 (i)); the id
-     *  each occurrence recorded before was recorded under, by its text (`sift`'s `prior`) */
+     *  each occurrence recorded before was recorded under, by its occurrence, index for index with the breaches the
+     *  0.1 runtime reported (`sift`'s `prior`; undefined: a new one) */
     let known = false;
-    let prior = new Map<string, string>();
+    let prior: (string | undefined)[] = [];
     let fromIndex = false;
     /** a finding about the request before any step (PO11 (ii)): reported, and the request is not run */
     let found: { b: PendingBreach; report: boolean } | null = null;
@@ -1003,9 +1004,13 @@ export class DurableRuntime {
       // recorded by an earlier attempt and a new one); else, every one recorded before (a retry that commits nothing),
       // the id its first one was recorded under (the one id they share, when they do). One some breach of which was
       // not committed has none. `ids`, the exact one: the id each breach was recorded under, index for index (every one
-      // is: a refused step commits its new breaches before this, and the others were recorded before it)
+      // is: a refused step commits its new breaches before this, and the others were recorded before it). Each breach
+      // is matched by its occurrence, never by its text (two occurrences may share it): the StepError's list is the
+      // very one the 0.1 runtime reported (`cap.at` finds where it begins in the capture), each entry beside its identity, whose
+      // record `sift` found (`prior`), or this commit's when it is new
       if (thrown instanceof StepError && thrown.breach.length) {
-        const ids = thrown.breach.map((s) => (done?.breach.includes(s) ? done.id : prior.get(s)));
+        const at = cap.at.get(thrown.breach);
+        const ids = thrown.breach.map((_s, k) => (at === undefined ? undefined : prior[at + k] ?? (done?.breach.length ? done.id : undefined)));
         const had = thrown.ids;
         thrown.ids = ids.map((i, k) => had?.[k] ?? i);
         if (ids.every((i) => i !== undefined)) thrown.id ??= done && ids.includes(done.id) ? done.id : ids[0];
@@ -1027,7 +1032,7 @@ export class DurableRuntime {
    *  acknowledgement and the checks */
   private *runSteps<T extends Delivery | UnitAnswer>(x: string, D: Snapshot, r6: { outside: (q: Queue) => boolean; fenced: readonly number[]; stopped: ReadonlySet<number> }, P: Payload,
     inp: Inp | null, run: () => Delivery[], shape: (a: Delivery | UnitAnswer, entryIds: string[] | null) => T, unit: boolean, cap: Capture,
-    tell: ((a: T) => () => void) | undefined): Gen<{ answer: Delivery | UnitAnswer; shaped: T; committed: Committed | null; thrown: unknown; known: boolean; prior: Map<string, string> }> {
+    tell: ((a: T) => () => void) | undefined): Gen<{ answer: Delivery | UnitAnswer; shaped: T; committed: Committed | null; thrown: unknown; known: boolean; prior: (string | undefined)[] }> {
     const m = this.mem(x);
     let answer: Delivery | UnitAnswer;
     let shaped!: T;
@@ -1210,7 +1215,7 @@ export class DurableRuntime {
 
   /** the 0.1 runtime's messages, timers and breaches of the entry on `x` */
   private capture(x: string): Capture {
-    const c: Capture = { out: [], sched: [], breach: [], occ: [] };
+    const c: Capture = { out: [], sched: [], breach: [], occ: [], at: new Map() };
     this.cap.set(x, c);
     return c;
   }

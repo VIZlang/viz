@@ -220,7 +220,8 @@ at the next entry; a `StepError` it threw whose breaches its observation commit 
 earlier attempt recorded and a new one: the id of the report this attempt makes); one whose breaches were all
 recorded before carries the id its first one was recorded under, and one some breach of which was not committed has
 none. Its `ids` (the owner's decision) is the exact record: the id each breach was recorded under, index for index
-with `breach`, every one defined (a refused step commits its new breaches before it throws, and the others were
+with `breach`, each matched to its record by its occurrence's identity (the one `sift` judges), never by its text,
+which two occurrences may share, every one defined (a refused step commits its new breaches before it throws, and the others were
 recorded before it; undefined is the 0.1 runtime's), which every gate checks of every `StepError` a durable runtime
 throws; `id` stays for compatibility.) The runtime keeps each piece of
 work's errors in one place (`HostErrors`, with `guard`, `guardSteps` and `rethrow` in
