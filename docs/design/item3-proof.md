@@ -102,7 +102,8 @@ reference". Q3 asks the owner to confirm this reading and to correct the design'
 
 A scratch explorer over the step function (breadth-first, the checker's canonical form `κ`, the values present plus
 two new ones, every external result and `for each` choice) counted the states of the broker programs four ways: `R`;
-`B`, each state replaced by the least `κ` over the orders of its conversations; `C`, the broker's takes of the
+`B`, each state replaced by the least `κ` over the orders of its conversations (one state per orbit, so the same
+count as with `ρ` of section 3.2, which takes the least over the sorted orders); `C`, the broker's takes of the
 component's replies made at once, in the step that sends them; and both. Its `R` column reproduces the checker's
 count where the checker explores the whole graph (1,206 and 2,322, as `scripts/bench.ts`); for a violation it
 finishes the level of the first one, where the checker stops at it (the checker's 60,258 for "dead_letter 3, max 2").
@@ -134,8 +135,9 @@ layer is a function of `R`'s states and steps, and each is proved against `R`.
   `last` and `rd` as one body with two flags when they are equal (they differ only between a new `Job` after a
   `Nack` and its delivery). The encoding is injective and the search order unchanged.
 - **Layer B, unordered conversations.** The canonical form of a state is the least `κ(π·s)` over the permutations
-  `π` of the conversations of each broker port (section 3.2). Two states that differ only in the order of their
-  conversations, and in the names that order gives to values, are one state.
+  `π` of the conversations of each broker port that put them in the order of their signatures (section 3.2). Two
+  states that differ only in the order of their conversations, and in the names that order gives to values, are one
+  state.
 - **Layer C, the take in the same step.** After every step, the broker takes every pending reply of a broker
   conversation at once (the closure `cl`, section 3.4). The states in which a reply waits for the broker are never
   stored; a counterexample lists the takes as `env_receive` steps, so it stays a run of `R`.
@@ -196,9 +198,21 @@ The **level** of a node is its distance from the initial node.
 
 ### 3.2 Symmetry (layer B)
 
-For a state `s` and a permutation `π = (π_p)` of the entries of `cv[p]` for each broker port `p` under NB, `π·s` is
-`s` with those entries reordered. `ρ(s) = min_π κ(π·s)` (least by the canonical key's bytes) is the **representative**
-of `s`. It is in the orbit of `s` under the permutations and the renamings, and equal for every state of that orbit.
+For a state `s` and a permutation `π = (π_p)` of the entries of `cv[p]` for each broker port `p` under NB, `π·s` is `s`
+with those entries reordered. The **signature** of an entry is what renaming does not change: its protocol states (`mv`,
+`ev`), `o`, the names and shapes of the messages in its queues, `last` and `rd` with their opaque values and message ids
+left out, `nk` and its flags; signatures are ordered by their text. `π·s` is *sorted* when the entries of each such port
+are in the order of their signatures. `ρ(s) = min κ(π·s)` over the `π` for which `π·s` is sorted (least by the canonical
+key's bytes) is the **representative** of `s`. It is in the orbit of `s` under the permutations and the renamings, and
+equal for every state of that orbit (Lemma B2).
+
+`ρ` is not the least `κ` over all the permutations. `κ` names values by first occurrence, and the variables, the port
+queues and the monitors come before `cv` and may name keys first; in each entry the key comes before the protocol
+states. So with a variable holding the key of an entry `A` whose signature is after that of an entry `B`, the order
+`A, B` gives `cv` the keys `#1, #2` and the sorted order `B, A` gives `#2, #1`: the unsorted order has the smaller `κ`.
+(Checked with `canonical` of `keyed.ts` on such a state: the least `κ` over both orders is `A, B`'s, the least over the
+sorted ones `B, A`'s.) Restricting to the sorted orders keeps the representative a function of the orbit, which is all
+that Lemma B2 and Theorem B need, and leaves only the permutations inside classes of equal signature to try.
 
 ### 3.3 The broker machine
 
@@ -254,7 +268,8 @@ of one with an observation there is an edge of the other with the same observati
 hold:
 1. `G_N` has a violation of `(kind, property)` iff `G_R` has one; `G_N` has a cut iff `G_R` has one; a goal is
    completed in `G_N` iff in `G_R`. So `proved`, `unreachable_goal`, a violation and the `inconclusive` of a cut are
-   each the native result exactly when they are the reference's, when neither search stops on its state budget.
+   each the native result exactly when they are the reference's, when neither search stops on its state budget (the
+   search's, or the counterexample's rebuild past a cut, section 9).
 2. The violation the native search reports is one `R` has (the counterexample proves it, item 4); with B and without
    C, it is at the same level as `R`'s first violation. Which violation is reported, when several share the first
    level, follows each search's order (Q5).
@@ -266,7 +281,8 @@ hold:
    state budget, `R` has more reachable states than the budget; the converse does not hold, so a reference
    `inconclusive` of the budget may become a verdict in native mode.
 4. Every native counterexample, expanded (section 9), is a run of `R` that ends in the reported violation, and `viz
-   run` replays it.
+   run` replays it. A rebuild that lists more runs past a cut than the state budget reports no counterexample: the
+   result is `inconclusive` with `limit.trace_rebuild`, naming the violation found, as the reference mode does.
 
 The design's PO5 says "bisimilar". Theorems A and B meet it literally; Theorem C is a reduction that preserves the
 verdict, not a bisimulation, because a pending reply hides a node observation (a state with a reply in flight is
@@ -310,8 +326,10 @@ The proof is an audit of `step.ts` and `keyed.ts`; the reviewer checks it (secti
 state of the corpus.
 
 **Lemma B2.** `ρ(s) = ρ(π·s)` for every `π`, and `ρ(s) = κ(σ·s)` for some `σ`, so `ρ(s)` is a state of `R` in the orbit
-of `s`. *Proof.* The minimum ranges over the same set for `s` and `π·s`, since the permutations form a group, and `κ`
-renames values without changing the order of entries. ∎
+of `s`. *Proof.* The signature of an entry does not depend on its position or on the names of values, so whether
+`π'·s` is sorted depends only on the arrangement `π'·s`, and the sorted arrangements of `s` and of `π·s` are the same
+set, since the permutations form a group (`π'·s = (π'π⁻¹)·(π·s)`). It is not empty (a sort exists). So the minimum
+ranges over the same set for `s` and `π·s`, and `κ` renames values without changing the order of entries. ∎
 
 *Proof of Theorem B.* Let `κ(s)` be a node of `G_R` and `ρ(s) = κ(σ·s)`.
 - If `κ(s)` has an edge with observation `o` to `κ(t)`, Lemma B1 at `σ` gives an edge of `σ·s` with `o` to `σ'·t`,
@@ -430,13 +448,39 @@ counterexample is rebuilt as a run of `R`:
 1. Start from `R`'s initial state `x₀`; it is closed (no entry).
 2. At step `i`, with the concrete state `x` (closed) and the next native node `r_i`: list `R`'s successors of `x` in
    `R`'s order and take the first edge `(a, y)` with `ν(y) = r_i` (for the last step, the first with the reported
-   violation). By Theorems B and C one exists: `ν(x)` has that edge, and Lemma B1 carries it back to `x`.
+   violation). By Theorems B and C one exists among the runs of `R` at `x`: `ν(x)` has that edge, and Lemma B1
+   carries it back to `x`.
 3. Write `a`, then the takes of `cl(y)` as `env_receive p[k]` in the closure's order; continue from `cl(y)`.
 
+A run of `R` exists, but `R`'s listing may not reach it. Until OI-7 (iii) is built, a cut drops the other runs of its
+action at that node (D6, spec rule 5.3; `stack.length = 0` in `expand`), and the runs of an action come in an order that
+depends on the order of the entries of a map or a set (a `for` whose body does not commute is explored in every order,
+the collection's order first). The concrete `x` keeps its collections in insertion order, where the stored node has them
+sorted by the canonical names of their values, which `ρ`'s permutation also changes; so at `x` another run of the action
+can be cut first and drop the run that gives the edge, or the violation, the native search took. `keyed.ts` meets this
+today without B or C (`violation` and `replay`), and the rebuild keeps its answer:
+- the rebuild first lists with the pruning, as the search did; if a step finds no edge with the right image (or the
+  last step no run with the reported kind and property), and the program has collections and the search met a cut,
+  it rebuilds the whole path again listing every run of an action past a cut, each a run of `R`, and skipping the
+  violations of the steps before the last (each a run of `R` too, which the search did not take there). That listing
+  holds every run of every action at `x`, so the edge of step 2 is in it;
+- the cut runs this second listing meets are counted against the state budget (`maxStates`, `cutRuns`). When they
+  exceed it, the result is `inconclusive` with code `limit.trace_rebuild`, whose reason names the violation found
+  (kind and property) and says that it is a resource limit, not a verdict, to be raised with `--max-states`. Nothing
+  is lost in silence: the violation the native search found is named in that result, never reported as a violation
+  without its trace, and never turned into `proved` or `unreachable_goal`.
+
+Checked on the program of `test/d6.ts` ("the counterexample's replay across a cut": a set filled with 5 then 2, a `for`
+over it that calls 13 externals when 5 comes first, then a forbidden send): with the retry, the violation of `no_out`
+with its trace; with a budget of 100, `inconclusive` with `limit.trace_rebuild`; with the retry removed from
+`violation`, the replay fails with "the replay does not reproduce the violation". Once OI-7 (iii) is built (M3b), a cut
+drops no other run of its action in `R`, so the first listing already holds every run and the second finds nothing more;
+the retry and its budget stay for the modes and milestones before it.
+
 The result is a run of `R` that ends in the violation, so `viz run` replays it (the trace format is unchanged; the
-takes are ordinary actions of it). The rebuild costs the length of the path times the branching of its states. Under
-A alone it is today's counterexample; under B it has `R`'s length but may be another run; under C it is a run whose
-non-take steps are fewer.
+takes are ordinary actions of it). The rebuild costs the length of the path times the branching of its states, and,
+when the second listing runs, at most the state budget in cut runs. Under A alone it is today's counterexample; under
+B it has `R`'s length but may be another run; under C it is a run whose non-take steps are fewer.
 
 ## 10. The effect on the search
 
@@ -459,9 +503,10 @@ non-take steps are fewer.
 - **PO9.** A cut is an observation of an edge; Lemma B1 maps the runs of an action one to one, and Lemma C1 says a
   take changes no run of another action, so a cut is met iff `R` meets one (PO5 item 1). The text of the reason names
   the cut the native search met, which `R` has up to the renaming and the takes.
-- **The cost of `ρ`.** The least `κ` over the permutations of `k ≤ max + 1` entries per port. Sorting the entries
-  first by a signature that renaming does not change (their protocol states, queue shapes, `nk`, flags) leaves only the
-  permutations inside classes of equal signature; Q6 sets how a large class is handled.
+- **The cost of `ρ`.** The least `κ` over the sorted arrangements of `k ≤ max + 1` entries per port (section 3.2):
+  the entries sorted by their signatures, then every permutation inside each class of equal signature, the product of
+  the factorials of the class sizes. This is `ρ`'s definition, not a shortcut to the least `κ` over all the
+  permutations, which may be an unsorted one (section 3.2); Q6 sets how a large class is handled.
 - **The output.** `viz check --json` gains, in the versioned verdict, `search.brokers` (`"native"` or
   `"reference"`), per broker port the layers on, or the condition that failed, and the ledger rows of section 13 that
   the mode carries (Q9 (a)). `states` counts the nodes of `G_N` stored when the search stops (all of them when it
@@ -797,9 +842,9 @@ are proved.
     the first violating level differs, and so may the property.
   - **Recommended: (a).**
 - **Q6. The representative.**
-  - (a) Exact: the least `κ` over the permutations, after the signature sort; the count is the number of orbits, a
-    property of the program that any later engine (parallel, 0.3's) can be compared with; the cost grows with the
-    factorial of the largest class of equal signatures.
+  - (a) Exact: the least `κ` over the sorted arrangements (section 3.2), one per orbit; the count is the number of
+    orbits, a property of the program that any later engine (parallel, 0.3's) can be compared with; the cost grows
+    with the factorial of the largest class of equal signatures.
   - (b) A normal form that is not always the least (the signature sort with ties left in the stored order): cheaper,
     still sound (each node is in its orbit), but an orbit may be stored more than once and the count depends on the
     rule, which every later engine must then copy.
@@ -825,6 +870,10 @@ are proved.
   - (b) Leave it to 0.4.
   - **Recommended: (a)**: without it, durable services, whose profile puts `dup` on every port, get B only.
 
+**Decided under the owner's standing approval (2026-12-20):** ρ is the least κ among the arrangements whose
+conversation entries are in signature order (3.2), not the least κ over all permutations: the set is the same for
+every state of an orbit, so Lemma B2 and Theorem B hold with one node per orbit, at the cost Q6 states.
+
 ## 18. For the reviewer
 
 1. Check Lemma B1's audit against every reader of `cv` in `step.ts` and `keyed.ts`: no rule may read an entry's
@@ -839,4 +888,5 @@ are proved.
 5. Check Lemma C2 against `checkState`: `quiet` and `free` are set by any message in flight on a keyed port; and
    that goal positions move only on events, so a take keeps them.
 6. Check section 9's rebuild: the first edge with the right image exists at the concrete state, by Lemma B1 and
-   Theorem C, and the takes it writes are enabled there.
+   Theorem C, and is listed there, by the listing past cuts when the pruned one misses it; its budget ends in
+   `limit.trace_rebuild`, never in a silent loss; and the takes it writes are enabled there.
