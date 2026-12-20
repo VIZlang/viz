@@ -23,9 +23,11 @@ breaking changes.
   anything of the instance is read, that the generated OpenAPI description accepts exactly what the adapter accepts
   (with the rules no OpenAPI parameter can say listed as data), and that a generated client (a fixed library,
   `packages/vizlang-client`, over generated data) behaves as the model's free peer, with D-FT-1's unknown outcomes never
-  taken for "not taken" (a refusal before the response index on a retry included). It gives the ledger rows, the composition with item 1's durable mode, fencing and response index, an
-  answer table of every HTTP status with its retry class and model image, gates with mutations, milestones, open items
-  with proposed solutions, and decisions Q1 to Q21 for the owner. No code changes.
+  taken for "not taken" (a refusal before the response index on a retry included; a retry that arrives after its id
+  has left the server's retention is an open item). It gives the ledger rows, the composition with item 1's durable
+  mode, fencing and response index, an answer table of every HTTP status with its retry class and model image, gates
+  with mutations, milestones, open items with proposed solutions, and decisions Q1 to Q21 for the owner. No code
+  changes.
 - **The HTTP adapter's durable mode, the receivers' rule R3, the operator's stop record and PO11 restated (item 1
   of 0.2, milestone M4b-1), with the durable runtime gated on the storage engine too.** M4b is split: M4b-1 is this
   entry; M4b-2 (the monitors of durable-proof.md 4.7 and Q10, G1's runs for Theorem 1', and O2 (b)'s lift of holds
