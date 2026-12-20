@@ -1352,6 +1352,10 @@ principal with each request and refuses to send it under another, and (b) with M
 - **Q21. The client's persistence.** (a) A storage adapter, memory by default; across a client restart the outcome is
   kept only with a persisting adapter (PO19 holds with both). (b) Persistence required. **Recommended: (a).**
 
+**Decided under the owner's standing approval (2026-12-20):** RR-H (3.2), the runtime takes a request of an rr port
+only when its bound ends before the end of the range of dates, instead of a rule in the checker, which would fail
+every dated program whose rr component waits. It changes no verdict and no model rule.
+
 ## 15. For the reviewer
 
 1. Check Lemma A against `Semantics.deliver` and the send path of `handle` in step.ts: the component's state on a
@@ -1372,7 +1376,3 @@ principal with each request and refuses to send it under another, and (b) with M
    200 `replayed` (the reply, in `ι`, at the component's step that sent it, revealed by the first answer that brings
    it), the 409 rows (RR-R), and the refusals
    before the record on a retry (unknown, not "not taken").
-
-**Decided under the owner's standing approval (2026-12-20):** RR-H (3.2), the runtime takes a request of an rr port
-only when its bound ends before the end of the range of dates, instead of a rule in the checker, which would fail
-every dated program whose rr component waits. It changes no verdict and no model rule.
