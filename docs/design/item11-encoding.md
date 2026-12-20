@@ -434,6 +434,10 @@ An estimate, not a measurement: one core may reach 30,000 to 40,000 states per s
 states per second at a million states likely needs the parallel search as well. Each is its own change, measured
 first.
 
+Since then: the structural sharing of the step (CHANGELOG), the parallel search (`docs/design/item11-parallel.md`) and
+the changes of `docs/design/item11-target.md`, which brings one core to about 33,600 states per second at 905,237
+states and the parallel search with 8 workers past the target (107,800 at 905,237 states, 100,700 over 11.9 million).
+
 ## 7. Decisions of the owner
 
 1. Option C is the second part of item 11: the path without time first, the timed path next.
