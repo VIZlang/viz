@@ -40,7 +40,7 @@ abstraction of opaque values by their equality pattern is exact: it is the quoti
 system by the permutations of the opaque domain, and the verdicts of the quotient are the concrete ones.
 
 **PO8 (dates).** For the same P with dates, every date operation is encoded as the exact relation of its concrete
-function on the values the operation can receive, and E4(P) ≡ E2(P).
+function on the values the operation can receive, its runtime errors included, and E4(P) ≡ E2(P).
 
 ## 3. The design
 
@@ -49,8 +49,12 @@ function on the values the operation can receive, and E4(P) ≡ E2(P).
 An opaque value is never put in the BDD. It stays in the skeleton, in canonical form: in each opaque type, the first
 value a fixed traversal of the skeleton meets is `#1`, the next new one `#2`, and so on, as the codec of E2 writes it
 (`check/state.ts`, "the values of the classes that the search renames are written in canonical form"). The
-environment sends, in an opaque field, one of the values present in the skeleton or one fresh value, as E2 does
-(`valuesOf`, `searchFresh`). An `==` or `!=` between opaque values is decided on the names, explicitly: it is not a
+environment chooses a message's opaque fields one after the other, as E2 does (`forEachChoice` in
+`check/domains.ts`): each field takes one of the values present in the skeleton, one of the fresh values that an
+earlier field of the same message took, or one new fresh value. With n values of a type present and j fresh ones
+already taken by earlier fields of the message, the new one is `#(n + j + 1)`; so a message with two fields of one
+opaque type has, among its choices, two distinct fresh values (`#(n + 1)`, `#(n + 2)`), and a handler that fails only
+when they differ is explored. An `==` or `!=` between opaque values is decided on the names, explicitly: it is not a
 choice of the BDD. The skeleton's key is the JSON of the skeleton after the renaming (with E4's placeholders `$j`
 numbered by the same traversal, `canon` in `e4.ts`).
 
@@ -71,11 +75,18 @@ range [0, N − 1] of its type. `d == none` and `d != none` are decided on the s
   range check where a date is stored or sent is E4's range check, tried both ways.
 - The calendar functions (`add_months(d, n)` with n a constant or an integer place, `month_start`, `day_start`,
   `weekday`) are **piecewise-affine tables**. For a function F and the interval [lo, hi] the operand can take (E4's
-  `SymInt` carries it), the encoder computes, with the functions of `lang/dates.ts` themselves, the maximal pieces
-  [a_p, b_p] of [lo, hi] on which F(x) = x + c_p or F(x) = c_p; for `add_months` with an integer place n, the pieces
-  are taken for each value of n's interval. The encoding is a multiplexer: the result is the affine form of the
-  piece whose bounds the operand lies between, selected by comparisons on the operand's bits. The table is **checked
-  exhaustively** when it is built: for every x in [lo, hi] (and every n), the piece gives F(x). The number of pieces
+  `SymInt` carries it), the encoder computes, with the functions of `lang/dates.ts` themselves (through `calendar` in
+  `check/impl.ts`, which raises their runtime errors), the maximal pieces [a_p, b_p] of [lo, hi] of two kinds: **value
+  pieces**, on which F returns F(x) = x + c_p or F(x) = c_p, and **error pieces**, on which F raises a runtime error
+  of 0.1 with code e_p (`add_months(@9999-12-01, 1)` raises `runtime.months_out_of_range`, the dates beyond the years
+  0001 to 9999); for `add_months` with an integer place n, the pieces are taken for each value of n's interval. The
+  encoding is a multiplexer: the operand's piece is selected by comparisons on its bits, each tried both ways under
+  its condition, as every comparison of E4; on a value piece the result is its affine form, and on an error piece the
+  path ends in the runtime error with code e_p, the violation E2 reports for the same operand. The table is **checked
+  exhaustively** when it is built: for every x in [lo, hi] (and every n), F(x) is computed once; if it returns, x lies
+  in a value piece that gives that value; if it raises, x lies in an error piece with that code. Only a table that
+  fails this check (a disagreement between the table and F, never F's own runtime error) stops the build, with an
+  internal error. The number of pieces
   is about the number of months (for `add_months` and `month_start`), of days (`day_start`) or of weeks times 7
   (`weekday`) in the interval.
 - A window `D[a..b]` on a message field is a comparison with `now(D) + a` and `now(D) + b`, tried both ways, the
@@ -84,13 +95,22 @@ range [0, N − 1] of its type. `d == none` and `d != none` are decided on the s
 ### 3.4 The clock of dates, without `time`
 
 In a program without `time` (no `time` block, no timer, no time variable, no timed property, no contract timeout),
-the clocks of dates move only by their boundary steps. E4 keeps one integer place `seg` in the BDD, the index of the
-current segment of `Clocks` (`lang/dates.ts`: the stretches between two boundaries of any clock, F5b), and a flag in
-the skeleton saying whether the run has started. The start (`begin`) sets `seg` to any segment: one skeleton and the
-set of all segments, where E2 has one state per segment. A boundary step is `seg := seg + 1`, under the condition
-`seg < S − 1`. `now(D_c)` for clock c is the unit of clock c in segment `seg`, a piecewise-affine function of `seg`
-encoded as in 3.3 (the identity for a single clock with uniform units). With the named zones of item 4 the boundary
-list is that item's f(L_i); nothing else changes.
+the clocks of dates move only by their boundary steps. When two clocks reach a boundary at the same instant, E2 takes
+them in **separate steps**, in the clocks' declaration order (`tick` in `run/step.ts`: a unit ends "after the units of
+the clocks before it that end at the same instant"), and the state between them is a state of the search, at the
+same instant, where only the next of those boundary steps is enabled (every other step needs `now < end` of the
+clock still due). `Clocks` (`lang/dates.ts`) keeps such an instant once in its segments, so E4 does not index
+segments: it indexes **boundary events**. Let the event list be the pairs (instant, clock) of every boundary of every
+clock in the run's range, sorted by instant and, at one instant, by the clocks' declaration order, E events in all.
+E4 keeps one integer place `pos` in the BDD, the number of events taken (0 ≤ pos ≤ E), and a flag in the skeleton
+saying whether the run has started. A position is a **segment start** when it is 0 or its last taken event lies at
+an earlier instant than its next one (or no next one exists): the positions where E2's start can stand and time can
+pass. The start (`begin`) sets `pos` to any segment start: one skeleton and the set of all segment starts, where E2
+has one state per segment. A boundary step is `pos := pos + 1`, under `pos < E` and the range guards of 0.1; every
+other action is taken under the condition that `pos` is a segment start (no boundary due at the current instant), a
+table of 3.3's kind over `pos`. `now(D_c)` for clock c is the unit of clock c at position `pos` (its unit at the run's
+first instant plus its events among the first `pos`), a piecewise-affine function of `pos` encoded as in 3.3. With the
+named zones of item 4 the event list is built from that item's f(L_i); nothing else changes.
 
 A program with `time` or a timer at a date stays outside E4 (open item O3).
 
@@ -127,8 +147,10 @@ preserves the result of every such comparison and commutes with every move. The 
 on both sides. A property monitor's transitions compare the values it binds with the values of events by equality
 only, so the monitor of π(s) is the renamed monitor of s, and it fails on one side iff on the other. Deadlock and
 obligation are decided from the enabled actions and the protocol states, which a renaming does not change. Goals
-match events by equality in the same way. The environment's choice "any value not present" is closed under π: π
-maps the values present in s onto those present in π(s). ∎
+match events by equality in the same way. The environment's choices are closed under π, field by field: for each
+opaque field, "a value present in s", "the value an earlier field of the message took" and "any value not present in
+s nor taken by an earlier field" are each mapped by π onto the same choice from π(s), since π maps the values present
+in s onto those present in π(s) and the earlier fields' values onto π of them. ∎
 
 **Lemma 2 (the quotient is exact and keeps levels).** Let C/Π be the system whose states are the orbits [s] = { π(s) }
 and with an edge [s] → [s′] iff some member of [s] has an edge to some member of [s′]. Then:
@@ -155,12 +177,13 @@ names. The placeholders `$j` are numbered by the same structural traversal, so t
 **Lemma 4 (the data-independence bound k).** Let p_T be the number of places of type T in a state of P (variables,
 fields of the messages a queue can hold, the clients' last messages, the values property monitors bind), a finite
 number fixed by the declared queue sizes and the program. Every canonical skeleton uses names among `#1 … #p_T`, and
-the environment's fresh value is `#(n + 1)` with n ≤ p_T. So k_T = p_T + 1 names suffice for T, and E4 never needs
-more.
+the environment's fresh values in one message are `#(n + 1) … #(n + f)` with n ≤ p_T and f ≤ f_T, the greatest number
+of fields of type T in one message. So k_T = p_T + f_T names suffice for T, and E4 never needs more.
 
 *Proof.* A state holds at most p_T values of T, so at most p_T distinct ones, named `#1 … #n` with n ≤ p_T by the
-canonical renaming. The environment needs one value not present (any one is in the same orbit, by Lemma 1), and
-`#(n + 1)` is one. ∎
+canonical renaming. Within one message, each field needs one value not present in the state nor taken by an earlier
+field (any one is in the same orbit, by Lemma 1, applied to the state extended by the fields chosen so far), and the
+next unused name is one; a message takes at most f_T of them. ∎
 
 ### 4.2 E4 computes the quotient, with integers as sets
 
@@ -176,8 +199,10 @@ bit-vectors; every comparison and range check is a choice tried both ways under 
 of S under the path's relation is the set of next valuations). With opaque values, each `==` and `!=` on them is
 decided on σ's names, the same for every v ∈ S (they do not depend on integers), so it does not split S. The
 successor skeleton is canonicalized (Lemma 3), and canonicalization permutes only opaque names, not placeholders,
-so the relation between the placeholders of the two skeletons is unchanged. By Lemma 1, the choice of a fresh value
-`#(n + 1)` stands for every choice of a value not present. ∎
+so the relation between the placeholders of the two skeletons is unchanged. By Lemma 1, applied field by field, the
+choice of the fresh value `#(n + j + 1)` for a field after j fresh ones stands for every choice of a value not present
+in σ nor taken by an earlier field of the message, and the choices of 3.1 cover every equality pattern of a message's
+fields with the state's values and with each other. ∎
 
 **Theorem 1 (PO7).** For every program P in the subset, E4(P) ≡ E2(P).
 
@@ -208,28 +233,37 @@ indices; 0.1 defines them as exactly these integer operations (docs/spec.md, "Da
 index"), so the existing exactness of E4's circuits (two's complement on a width that holds the operands'
 intervals) carries over.
 
-**Lemma 8 (calendar functions).** For every calendar function F and operand interval [lo, hi], the relation of the
-multiplexer of 3.3 between the operand's bits and the result's bits is exactly { (x, F(x)) : lo ≤ x ≤ hi }.
+**Lemma 8 (calendar functions).** For every calendar function F and operand interval [lo, hi], the paths of the
+multiplexer of 3.3 are exact: the value paths relate the operand's bits and the result's bits by exactly
+{ (x, F(x)) : lo ≤ x ≤ hi, F returns at x }, and the error paths are taken by exactly the operands { x : lo ≤ x ≤ hi,
+F raises at x }, each ending in the runtime error with F's code.
 
-*Proof.* The pieces cover [lo, hi] and are disjoint (they are built as a partition), the selection by comparisons on
-the operand is exact (E4's comparison circuits), and on each piece the affine form equals F at every point, which the
-exhaustive check of 3.3 verifies for every x before the search starts; a table that fails the check stops the build
-with an internal error, never a verdict. F itself is the function of `lang/dates.ts`, the one implementation shared
-with the interpreter, `viz run`, the runtime and the generated code. ∎
+*Proof.* The pieces cover [lo, hi] and are disjoint (they are built as a partition of [lo, hi] into value and error
+pieces), the selection by comparisons on the operand is exact (E4's comparison circuits, each tried both ways under
+its condition), on each value piece the affine form equals F at every point, and on each error piece F raises the
+piece's code at every point, which the exhaustive check of 3.3 verifies for every x before the search starts; a table
+that fails the check stops the build with an internal error, never a verdict. F itself is the function of
+`lang/dates.ts`, the one implementation shared with the interpreter, `viz run`, the runtime and the generated code. ∎
 
-**Lemma 9 (the clock as a segment index).** In a program without `time`, every zone the 0.1 search stores at a
-discrete state with the run started in segment k is Z_k: the clocks of dates take exactly the values of the instants
-of segment k. Hence the discrete part of a state determines its zone, and the search over (discrete state, segment
-index) has the same reachable discrete states, at the same levels, as the zone search.
+**Lemma 9 (the clock as an event position).** In a program without `time`, every zone the 0.1 search stores at a
+discrete state whose date clocks have taken the first p boundary events is Z_p: at a segment start p, the clocks of
+dates take exactly the values of the instants of the segment that begins there; at a position p inside a group of
+events at one instant b, they take the single instant b. Hence the discrete part of a state determines its zone, and
+the search over (discrete state, event position) has the same reachable discrete states, at the same levels, as the
+zone search.
 
-*Proof.* By induction on the search (`run/step.ts`). `begin` chooses segment k with the zone of its instants. Without
-`time`, no step makes a clock other than a date clock's end and no guard reads a clock except the date clocks'
-`now < end` (every non-boundary step) and `now >= end` (the boundary step). A non-boundary step at Z_k keeps Z_k: its
-guard holds on the whole of Z_k (its instants are before every end), and it resets nothing. Time passing inside
-segment k stays inside Z_k (the invariant of each end). The boundary step at the end of segment k gives Z_{k+1}. So
-the zone is a function of k. The levels agree because both searches take the same actions (`begin`, boundary steps,
-the other actions) in the same breadth-first order; inclusion (D3) merges nothing, since one discrete state has one
-zone. ∎
+*Proof.* By induction on the search (`run/step.ts`). `begin` chooses a segment with the zone of its instants, at the
+segment start p where it begins. Without `time`, no step makes a clock other than a date clock's end and no guard
+reads a clock except the date clocks' `now < end` (every non-boundary step) and `now >= end` (the boundary step). At
+a segment start p, a non-boundary step keeps Z_p: its guard holds on the whole of Z_p (its instants are before every
+end), and it resets nothing; time passing stays inside Z_p (the invariant of each end); the boundary step of the
+first event of the next instant b, taken at the end, gives Z_{p+1}, the single instant b if more events lie at b,
+else the next segment. Inside a group at b, every clock still due has `end = b = now`, so no non-boundary step is
+enabled and time cannot pass (the invariant of that end), and the only step is the next event of the group, in
+declaration order (the guard of `tick` on the clocks before it); it gives Z_{p+1}. So the zone is a function of p,
+and E4's condition "`pos` is a segment start" on the other actions is exactly E2's guard `now < end` of every clock.
+The levels agree because both searches take the same actions (`begin`, boundary steps one event at a time, the other
+actions) in the same breadth-first order; inclusion (D3) merges nothing, since one discrete state has one zone. ∎
 
 **Theorem 2 (PO8).** For every program P in the subset, E4(P) ≡ E2(P).
 
@@ -243,12 +277,12 @@ Lemma 5 for the new operations; Theorem 1's induction then applies unchanged. Th
   not entered, so E4's output is unchanged, byte for byte (gate G4).
 - **The default engines** are not changed: E4 stays opt-in (`--engine bdd`), so PO18 holds for them trivially.
 - **E4's `states`** counts skeletons, as today. On a search that runs to the end (`proved`, `unreachable_goal`),
-  every skeleton E4 stores is the projection (integers forgotten, the segment index dropped) of some state E2
+  every skeleton E4 stores is the projection (integers forgotten, the event position dropped) of some state E2
   stores, so E4's count is at most E2's (gate G3). Opaque values multiply skeletons by their equality
   patterns (as they multiply E2's states); dates cost bits, not units: a range of ten years of minutes (about 5.3
   million units) is 23 bits a place.
 - **The clock of dates**: one skeleton for every start, where E2 has one state per segment (3.4).
-- **The limits** are E4's: 4,000,000 BDD nodes, 64 integer places, `--max-states` skeletons; dates and `seg` count as
+- **The limits** are E4's: 4,000,000 BDD nodes, 64 integer places, `--max-states` skeletons; dates and `pos` count as
   places. A calendar table is built in time linear in the operand's interval (the exhaustive check), which a program
   with a wide interval and many calendar calls pays once per call site; beyond the place limit the result is E4's
   `inconclusive`.
@@ -275,11 +309,11 @@ E4 adds no assumption about the world. What its verdicts rest on, beyond E2's ow
 ## 9. Gates and mutations
 
 - **G1. Differential, opaque values.** A new generator of random programs with opaque types (fields, variables, `==`
-  and `!=`, value-bound properties, faults), 3,000 seeds: E4 ≡ E2 on each, in the sense of section 2, and every
-  counterexample replayed.
+  and `!=`, value-bound properties, faults, messages with two or more fields of one opaque type), 3,000 seeds: E4 ≡ E2
+  on each, in the sense of section 2, and every counterexample replayed.
 - **G2. Differential, dates.** A new generator with dates (arithmetic, comparisons, every calendar function, windows,
-  one or two clocks, fixed offsets and, once item 4 lands, named zones), 3,000 seeds: E4 ≡ E2. Ranges kept small
-  enough for E2 to finish.
+  one or two clocks (with boundaries that coincide, a day and an hour clock), fixed offsets and, once item 4 lands,
+  named zones), 3,000 seeds: E4 ≡ E2. Ranges kept small enough for E2 to finish.
 - **G3. The count bound.** On every program of G1, G2 and the corpus that E4 accepts and both engines prove, E4's
   `states` is at most E2's. (On a violation the bound is not claimed: E4 finishes the failing level, E2 may stop
   inside it.)
@@ -287,14 +321,19 @@ E4 adds no assumption about the world. What its verdicts rest on, beyond E2's ow
   the same output, byte for byte.
 - **G5. Wide ranges.** A date type of ten years of minutes with arithmetic and a calendar function, and an opaque
   program with an integer of range 10^9: E4 decides them within the default budget, where E2 is `inconclusive`.
-- **G6. Calendar tables.** For each function and 1,000 random intervals and granularities, the table's exhaustive
-  check passes, and a table with one piece moved by one unit fails it.
+- **G6. Calendar tables.** For each function and 1,000 random intervals and granularities (intervals that reach the
+  ends of the years 0001 to 9999 included, where `add_months` raises its error), the table's exhaustive check passes,
+  and a table with one piece moved by one unit, or an error piece taken as a value piece, fails it.
 - **Mutations**, each of which must fail a gate: the canonical renaming skipped (G3 by the count bound, and G1 on a
   program whose verdict depends on two equal values arriving apart); the fresh value taken among the present ones
-  (G1); `!=` on opaque values decided as `==` (G1); a monitor's bound value dropped from the traversal (G1); a
-  calendar piece off by one at a month's end (G6, G2); `weekday` with the wrong origin (G2); the `none` flag of a date
-  ignored by `== none` (G2); the range check of a stored date skipped (G2); the start restricted to the first segment
-  (G2, on a program violated only when it starts late); a boundary step allowed in the last segment (G2).
+  (G1); one fresh value per message instead of one per field (G1, on a handler that fails only when two fields of a
+  message differ); `!=` on opaque values decided as `==` (G1); a monitor's bound value dropped from the traversal
+  (G1); a calendar piece off by one at a month's end (G6, G2); an error piece encoded as a value piece, or dropped
+  (G2, on `add_months` near 9999-12; G6); `weekday` with the wrong origin (G2); the `none` flag of a date ignored by
+  `== none` (G2); the range check of a stored date skipped (G2); the start restricted to the first segment (G2, on a
+  program violated only when it starts late); a boundary step allowed after the last event (G2); two boundary events
+  at one instant taken in one step, or another action allowed between them (G2, with two clocks whose boundaries
+  coincide and a property that sees the state between them).
 
 ## 10. Milestones
 
@@ -303,7 +342,7 @@ E4 adds no assumption about the world. What its verdicts rest on, beyond E2's ow
 | M0 | This document reviewed, section 12 decided (2026-12-19) | — |
 | M1 | Opaque values | canonical skeletons, the opaque domain of the environment, the replay with fresh names; G1, G3, G4 |
 | M2 | Date values | `none` in the skeleton, the range check, the linear operations; the calendar tables and their check; G2 (without the clock), G6 |
-| M3 | The clock of dates | `seg`, `begin`, the boundary step, `now(D)` as a table, windows; G2 complete, G5 |
+| M3 | The clock of dates | the event list and `pos`, `begin`, the boundary step, `now(D)` as a table, windows; G2 complete, G5 |
 | M4 | Documentation | docs/spec.md "Engine E4" (the subset), the refusal messages |
 
 M1 and M2 are independent. M3 needs M2; with item 4, the boundary list is item 4's.

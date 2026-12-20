@@ -18,7 +18,8 @@ a · n + b. Item 7 removes that growth without changing any verdict.
 
 **PO10.** With acceleration, for every program:
 1. the search reaches exactly the discrete states the search without acceleration reaches, and the result
-   (`proved`, `violation`, `unreachable_goal`) is the same;
+   (`proved`, `violation`, `unreachable_goal`) is the same whenever both searches conclude: a budget (states, time)
+   can stop either one before the end, and then it is `inconclusive`, a resource limit and not a result (section 8);
 2. every counterexample is a run of the program that `viz run` replays;
 3. what differs in the output is exactly the list of section 8, and with acceleration off (the default, Q1) nothing
    differs, byte for byte (PO18).
@@ -43,7 +44,12 @@ results, watch and order choices) is a *periodic cycle* when:
 - (C2) its clock operations (`ZoneClock.log`, the `make` and `bound` records) are exactly: T's due guard, the
   deactivation of T's old clock, and one `make` of T's new clock at offset P; no other clock is made, reset, guarded
   or compared, so no time variable, entry instant, property instant, contract timeout or date clock changes;
-- (C3) the split on G* gives one piece (it does by C2: no stored instant changes).
+- (C3) the split on G* gives one piece (it does by C2: no stored instant changes);
+- (C4) P > 0. A timer re-armed with `start T after 0ms` (allowed by the language) is never a periodic cycle: with P =
+  0 every iterate of Lemma 1 starts at delay 0, the bound M / P of Theorem B's search is not defined (and with L = 0
+  so is n₀ = ⌈P / L⌉), and the cycle is left to the ordinary search, which handles it with inclusion as in 0.1 (with L
+  = 0 the iterate is the zone R itself and is dropped at once; with L > 0 each iterate widens the delay by L, and the
+  search pays about M / L of them, as without acceleration).
 
 In words: the timer fires, re-arms itself for P, and leaves everything else as it was. A heartbeat whose send leaves
 the discrete state unchanged (its protocol state loops) is a cycle; a heartbeat that counts its periods, or appends to
@@ -77,13 +83,19 @@ the next, and the union is [nP, ∞). The set is then the image of a zone by a d
 intersection with Inv and a reset, each of which maps zones to zones (DBM operations: shift by nP, `up`, constrain,
 reset). ∎
 
-**Why not from the first iteration.** For j < n₀ the intervals leave gaps, and the gaps can matter. Take P = 10 s,
-L = 50 ms, and a second timer Y armed with T, due after 20.11 s. T's second firing comes at most at 20.1 s, so it
-always precedes Y: when Y fires, τ ≤ 0.16 s. Y's handler starts a timer Z after 7 s; in that new state, T's handler
-sends `Late` unless Z has fired. Concretely, T fires at least 9.84 s after Y, after Z, and `Late` is never sent. The
-union of all iterations with its gaps filled (d ∈ [P, ∞)) contains d = 15 s, from which Y fires at τ = 5.11 s, T
-comes before Z, and `Late` is sent: a spurious violation. Theorem A fills no gap: it starts at n₀ = 200, where Y's
-invariant leaves the tail empty.
+**Why not from the first iteration.** For j < n₀ the intervals leave gaps, and the gaps can matter. The accelerated
+search (section 7) computes a tail from R₁, the zone just after T's first firing, so a tail started at n adds the
+iterates from T's (n + 1)-th firing on, at delays d ≥ (n + 1)P from T's first arming; the example must therefore
+place the gap that matters after the second firing. Take P = 10 s, L = 50 ms (the lag of every timer), and a second
+timer Y armed with T, due after 30.16 s, so that Y fires in [30.16, 30.21]. T's third firing comes in [30, 30.15], so
+it always precedes Y: when Y fires, τ ≤ 0.21 s. Y's handler starts a timer Z after 7 s; in that new state, T's
+handler sends `Late` unless Z has fired. Concretely, T fires next at least 9.79 s after Y, while Z fires at most
+7.05 s after Y, so `Late` is never sent. A tail started at n = 1 (the union of Post^j(R₁) for j ≥ 1, the gaps filled:
+d ∈ [2P, ∞) from T's arming, within Y's invariant d ≤ 30.21 s) contains d = 25 s, a firing of T that no run has (the
+real second and third firings lie in [20, 20.1] and [30, 30.15]); from it Y fires at τ ∈ [5.16, 5.21] s, T fires
+again at most 4.89 s later, before Z, and `Late` is sent: a spurious violation. (A gap between the second and the
+third firing exists because 3P > 2(P + L).) Theorem A fills no gap: its tail starts at n₀ = ⌈P / L⌉ = 200, at
+delays d ≥ 201P = 2,010 s, where Y's invariant leaves it empty.
 
 **L = 0.** With no lag the intervals are points jP and never merge: Theorem A gives nothing, and Theorem B is the
 only acceleration (section 6).
@@ -112,7 +124,7 @@ no verdict.
 fails a check or an alarm. So the discrete states reachable through the chain are s and those reachable from
 (s, Post^m(R)), and every violation through the chain is one from (s, Post^m(R)). If m = ∞, the chain reaches only s,
 and the cycle's successor can be dropped. By Lemma 2, m is found by a binary search over j with Lemma 1's closed form
-(O(log(M / P)) zone operations), not by walking the chain. ∎
+(O(log(M / P)) zone operations, P > 0 by C4), not by walking the chain. ∎
 
 Theorem B holds for every L, including 0.
 
@@ -188,7 +200,7 @@ acceleration saves the most, differs from 0.1 only in its counts.
 - **Examples.** The poll of `test/time.ts` (5 s inside n · 5 s, lag 0): states a · n + b today; with Theorem B, a
   constant independent of n (no message can arrive while it waits). A heartbeat of 1 s with a lag of 50 ms inside
   24 h, with clients sending at any time: 86,400 zones per starting zone today, at most 21 with Theorem A.
-- **The cost of the detection.** Checking C1 to C3 reads the run's clock log and compares the canonical discrete key,
+- **The cost of the detection.** Checking C1 to C4 reads the run's clock log and compares the canonical discrete key,
   which the search computes anyway; the binary search of Theorem B costs O(log(M / P)) zone operations per jump.
 - **Programs without a periodic cycle** take no new path: their states and counts are unchanged even with
   acceleration on.
@@ -216,11 +228,12 @@ Acceleration adds no assumption: T-LAG is the lag every timed verdict of 0.1 alr
 
 - **G1. Differential.** `test/differential/run-timed.ts` gains a generator of periodic programs: a timer re-arming
   itself (lags from 0 to 3 ms, periods up to 3 ms), other timers, contract timeouts, timed properties, environment
-  messages, and handlers that sometimes break C1 or C2 (counting periods, storing `now`). On 3,000 seeds: the same
-  result with and without acceleration; on proved programs the same reachable discrete states (`opts.discrete`); on
-  violations, both counterexamples replayed by `viz run`.
-- **G2. The gap example of section 5**, scaled to small constants: proved with and without acceleration; and with
-  Theorem A forced to start at n = 1, it must report the spurious `Late` (the gate shows the test can fail).
+  messages, and handlers that sometimes break C1, C2 or C4 (counting periods, storing `now`, a period of 0 ms). On
+  3,000 seeds: the same result with and without acceleration; on proved programs the same reachable discrete states
+  (`opts.discrete`); on violations, both counterexamples replayed by `viz run`.
+- **G2. The gap example of section 5**, scaled to small constants (P > 2L, Y due just after T's latest third
+  firing): proved with and without acceleration; and with Theorem A forced to start at n = 1 from R₁, it must report
+  the spurious `Late` (the gate shows the test can fail).
 - **G3. The cost.** The poll of `test/time.ts`: with acceleration, the same `states` for n = 10, 20 and 40; a 1 s
   heartbeat with a 50 ms lag over 24 h with a client that may send at any time: at most ⌈P / L⌉ + 1 zones at the
   cycle's state, and a verdict within the default budget.
@@ -228,18 +241,19 @@ Acceleration adds no assumption: T-LAG is the lag every timed verdict of 0.1 alr
   differences listed by field (counts, counterexamples), for the owner.
 - **G5. Counterexamples.** Every violation of G1 and G3 with acceleration on is replayed by `viz run`, including
   traces with thousands of periods.
-- **Mutations**, each of which must fail a gate: n₀ computed with ⌊ ⌋ instead of ⌈ ⌉ (G1, G2 at their boundary
-  cases); the tail started at n = 1 (G2); acceleration applied when the cycle also stores `now` in a variable (G1);
-  when an environment message is enabled at s, for Theorem B (G1); the invariants of the other clocks not applied to
-  the tail (G1, with a second timer); Theorem A applied with L = 0 (G1); the alarms not checked on the tail (G1, with
-  a `respond … within`); j chosen below n₀ in the expansion of a counterexample (G5: the replay fails).
+- **Mutations**, each of which must fail a gate: n₀ computed with ⌊ ⌋ instead of ⌈ ⌉ (G1, G2 at their boundary cases);
+  the tail started at n = 1 (G2); acceleration applied when the cycle also stores `now` in a variable (G1); when an
+  environment message is enabled at s, for Theorem B (G1); the invariants of the other clocks not applied to the tail
+  (G1, with a second timer); Theorem A applied with L = 0 (G1); a cycle with P = 0 accelerated (G1); the alarms not
+  checked on the tail (G1, with a `respond … within`); j chosen below n₀ in the expansion of a counterexample (G5: the
+  replay fails).
 
 ## 13. Milestones
 
 | | Milestone | Content |
 |---|---|---|
 | M0 | This document reviewed, section 14 decided (2026-12-19) | — |
-| M1 | Detection and Theorem B | the cycle test (C1 to C3) on the clock log, the pass-through test, the closed form of Lemma 1 and the binary search for m, the option of Q1; G1 (the pass-through part), G3's poll |
+| M1 | Detection and Theorem B | the cycle test (C1 to C4) on the clock log, the pass-through test, the closed form of Lemma 1 and the binary search for m, the option of Q1; G1 (the pass-through part), G3's poll |
 | M2 | Theorem A | the tail, its normalization and its place in the order; G1 complete, G2, G3's heartbeat |
 | M3 | Counterexamples | the solver's delay variable, the expansion into periods, Q2's re-run without acceleration on a violation (and the marked fallback); G5 |
 | M4 | Regression and documentation | G4's list for the owner; docs/spec.md ("What the checker explores with time") and docs/limitations.md (the cost entry rewritten with the new bounds) |
@@ -284,7 +298,7 @@ with clients that may send at any time.
 - **O3. The clocks of dates.** A ticker is a periodic timer (the boundary step), but it changes `now(D)`, so it is not
   a cycle in the sense of C1. Proposed: treat a run of boundary steps that change nothing but `now(D)` as Theorem B's
   pass-through, when no program expression reads `now(D)` in that stretch; E4 already handles the clock of dates
-  without `time` by a segment index (docs/design/item5-proof.md, 3.4).
+  without `time` by the position in its list of boundary events (docs/design/item5-proof.md, 3.4).
 - **O4. Lag 0 with other actions possible.** Theorem A needs L > 0, and Theorem B needs nothing else possible. A poll
   with lag 0 while clients may send at any time keeps the cost of 0.1. Proposed research: the exact periodicity of
   τ makes the other clocks matter only modulo P below M, which suggests a quotient of the iterates by their offset

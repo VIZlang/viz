@@ -50,8 +50,13 @@ release (A-TZ2, named, checked in CI).
 
 ## 3. Definitions
 
-**Instants.** An instant is a whole number of ms since 1970-01-01T00:00Z on the POSIX time scale (no leap seconds),
-as in 0.1 (`packages/vizlang/src/lang/dates.ts`: "no host time zone is ever read").
+**Instants.** An instant is a number of ms since 1970-01-01T00:00Z on the POSIX time scale (no leap seconds), as in
+0.1 (`packages/vizlang/src/lang/dates.ts`: "no host time zone is ever read"), **with the decimals of ms that 0.1
+takes**: `viz run` accepts starts and delays with decimals of ms (its clock counts ticks of 10^−k ms, `run/run.ts`),
+and the zone search works over the real numbers. So every definition and lemma below is stated for t any real number,
+and holds on a run's grid of ticks as a restriction; nothing assumes that an instant is a whole ms. What is whole is
+the data: the transitions u_k and the offsets o_k (whole seconds in the tz data) and the labels L_i (whole local ms),
+so every first instant f(L) is a whole ms (Lemma 2), and so is every unit boundary, as in 0.1.
 
 **A zone table.** For a zone z, a finite sorted list of transitions u_1 < u_2 < … < u_m (instants) and offsets
 o_0, o_1, …, o_m (whole ms; the tz data gives whole seconds), with u_0 = −∞ and u_{m+1} = +∞: the offset in force on
@@ -70,15 +75,23 @@ instant. So `d + 1` with G = 1d is the next calendar day, whatever its length, a
 wall time on the next day (23, 24 or 25 hours later). A program that needs an elapsed duration uses `time`
 instants, which are unchanged.
 
-**The monotone wall clock.** M(t) = max over t′ ≤ t of W(t′). It is non-decreasing; it equals W(t) except during
-the repeated stretch of an overlap, where it stays at the last wall time shown before the jump back.
+**Reaching a label.** The wall clock has *reached* L by t when W(t′) ≥ L for some t′ ≤ t.
+
+**The monotone wall clock.** M(t) = sup over t′ ≤ t of W(t′). It is non-decreasing; it equals W(t) except during
+the repeated stretch of an overlap at u_k, the instants [u_k, u_k − Δ_k), where it is u_k + o_{k−1}: the supremum of
+the wall times shown before the jump back, which the clock approaches and never shows (over the real numbers the
+stretch before the jump has no last instant, so its wall times have no maximum). Hence the wall clock has reached L by
+t iff L < M(t), or L = M(t) and some t′ ≤ t shows it; in a repeated stretch, the labels reached are exactly those
+below u_k + o_{k−1}.
 
 **First instants.** For a label L, f(L) = min { t : W(t) ≥ L }, the first instant at which the wall clock shows L or
-later.
+later; the least element exists (Lemma 2).
 
-**Units (semantics O-mono, Q1).** The instants of unit i are U_i = { t : L_i ≤ M(t) < L_{i+1} }. `now(D)` at
-instant t is the i with t ∈ U_i. The span of the type is [f(L_0), f(L_n)). A timer at date d fires at f(L_d), within
-the lag, as 0.1's "first instant of unit d".
+**Units (semantics O-mono, Q1).** The instants of unit i are U_i = { t : the wall clock has reached L_i by t and has
+not reached L_{i+1} by t }: outside the repeated stretches, the t with L_i ≤ M(t) < L_{i+1}; inside one, where M(t) is
+a supremum no instant shows, the t with L_i < M(t) ≤ L_{i+1}, the unit that held the wall times just before the jump.
+`now(D)` at instant t is the i with t ∈ U_i. The span of the type is [f(L_0), f(L_n)). A timer at date d fires at
+f(L_d), within the lag, as 0.1's "first instant of unit d".
 
 In words: a unit begins the first time the wall clock reaches its label, and lasts until the wall clock first reaches
 the next label. In a gap, the labels the clock jumps over get no instant. In an overlap, the repeated wall times
@@ -97,7 +110,8 @@ belong to the unit that was current when the clock jumped back, which therefore 
 
 **Lemma 1 (units are intervals).** U_i = [f(L_i), f(L_{i+1})).
 
-*Proof.* M(t) ≥ L iff some t′ ≤ t has W(t′) ≥ L iff t ≥ f(L). So t ∈ U_i iff t ≥ f(L_i) and not t ≥ f(L_{i+1}). ∎
+*Proof.* The wall clock has reached L by t iff some t′ ≤ t has W(t′) ≥ L iff t ≥ f(L), f(L) being the least such
+t′ (Lemma 2). So t ∈ U_i iff t ≥ f(L_i) and not t ≥ f(L_{i+1}). ∎
 
 **Corollary.** f is non-decreasing in L, so the U_i are consecutive, pairwise disjoint, and their union is the span.
 `now(D)` = max { i : f(L_i) ≤ t } is non-decreasing in t and never holds an empty unit. A run never sees `now(D)` go
@@ -105,15 +119,18 @@ back, as in 0.1, which the window rule (`D[a..b]` from `now(D)`), the urgency of
 program written against 0.1 rely on.
 
 **Lemma 2 (closed form of f).** Let k be the first stretch whose wall times reach L: the least k with
-u_{k+1} − 1 + o_k ≥ L. Then f(L) = max(u_k, L − o_k).
+u_{k+1} + o_k > L. Then f(L) = max(u_k, L − o_k), a whole ms.
 
-*Proof.* On stretch j, W takes the values [u_j + o_j, u_{j+1} + o_j) in whole ms, so it reaches L there iff
-u_{j+1} − 1 + o_j ≥ L. No stretch before k reaches L, by the choice of k. On stretch k, W(t) = t + o_k ≥ L iff
-t ≥ L − o_k, and t ≥ u_k; the least such t is the maximum. ∎
+*Proof.* On stretch j, W takes every value of [u_j + o_j, u_{j+1} + o_j) (t runs over the real interval
+[u_j, u_{j+1})), so it reaches L there iff u_{j+1} + o_j > L. No stretch before k reaches L, by the choice of k. On
+stretch k, W(t) = t + o_k ≥ L iff t ≥ L − o_k, and t ≥ u_k; the set of such t in the stretch is the interval
+[max(u_k, L − o_k), u_{k+1}), not empty by the choice of k, so its least element exists and is the maximum, a whole
+ms since u_k, o_k and L are. (For whole numbers, u_{k+1} + o_k > L iff u_{k+1} − 1 + o_k ≥ L: the test a whole-ms
+implementation makes.) ∎
 
 So f costs a binary search over the transitions of the span, and M(t) is W(t) or, in the repeated stretch of an
-overlap at u_k, the value u_k + o_{k−1} − 1. No table of n entries is needed, which matters for fine units (a year of
-minutes is 525,600 labels).
+overlap at u_k, the supremum u_k + o_{k−1}, which no instant of the stretch shows. No table of n entries is needed,
+which matters for fine units (a year of minutes is 525,600 labels).
 
 **Lemma 3 (empty and long units).** U_i is empty iff f(L_i) = f(L_{i+1}) iff no instant shows a wall time in
 [L_i, L_{i+1}), that is, the label interval lies inside gaps. The length of a non-empty unit is
@@ -126,28 +143,40 @@ repeated stretch) and jumps over gaps; integrating over [f(L_i), f(L_{i+1})) giv
 **Lemma 4 (fixed offsets are 0.1).** With m = 0, f(L) = L − o_0, so U_i = [A − o_0 + i·G, A − o_0 + (i + 1)·G): the
 unit boundaries of `Clocks` in `lang/dates.ts` (`absStart`, a + k·g). ∎
 
-**Lemma 5 (when the wall clock and O-mono agree).** For every t in the span, floor((W(t) − A)/G) =
-floor((M(t) − A)/G) iff no overlap's repeated wall times (u_k + o_k, u_k + o_{k−1}) contain a label L_i.
+**Lemma 5 (when the wall clock and O-mono agree).** For every t in the span, floor((W(t) − A)/G) is the unit of t
+(`now(D)` at t) iff no overlap's repeated wall times (u_k + o_k, u_k + o_{k−1}) contain a label L_i.
 
-*Proof.* W = M outside repeated stretches. Inside one, W(t) < M(t), and they name the same unit iff no label lies in
-(W(t), M(t)]; as t runs over the stretch, W(t) runs over [u_k + o_k, u_k + o_{k−1}) and M(t) is u_k + o_{k−1} − 1.
-∎
+*Proof.* Outside repeated stretches W(t) = M(t) and W(t) is shown, so the unit of t is the i with
+L_i ≤ W(t) < L_{i+1}. Inside the stretch of u_k, write S = u_k + o_{k−1} = M(t): the unit of t is the i with
+L_i < S ≤ L_{i+1}, and W(t) < S. W(t) names that unit iff no label lies in (W(t), S). As t runs over the stretch,
+W(t) runs over [u_k + o_k, S), so they agree on the whole stretch iff no label lies in (u_k + o_k, S). ∎
 
 So for G = 1d and transitions away from midnight (the common case), and for G = 1h with whole-hour overlaps aligned
 on hours, O-mono is the wall clock, and only the unit lengths change. They differ where a label boundary falls in a
 repeated stretch: for 30-minute units in an overlap of one hour, or for days in a zone whose clock goes back across
-midnight. There the wall clock would show the previous day again; O-mono keeps the later day's start at the second
-midnight and gives the previous day 25 hours. Q1 records the alternatives.
+midnight. There, say the clock reaches 00:30 and goes back to 23:30: the wall clock would show the previous day again
+for an hour; O-mono starts the later day at the first midnight (f of its label, Lemma 2: the stretch before the jump
+already reaches 00:00) and keeps it current through the repeated hour, so the previous day lasts 24 hours and the
+later day 25. Q1 records the alternatives.
 
 **Lemma 6 (finite and total, Z3).** The transitions of a zone inside a span [f(L_0), f(L_n)] are finite, every label
 of the range has a first instant, and the calendar functions are total on the range.
 
 *Proof.* The vendored data of a zone (section 6) is a finite list of explicit transitions and a rule for the instants
-after the last of them, which gives at most two transitions a year. The span lies inside years 0001 to 9999 (the
-literals' rule of 0.1), so it holds at most the explicit transitions plus two per year. Every label L_i with
-i ≤ n is at most L_n, and W reaches L_n inside the span by definition of the span, so f(L_i) exists (Lemma 2 finds
-k). The calendar functions read labels only (section 3), so their totality is 0.1's: `add_months` beyond the years
-0001 to 9999 is the same runtime error as today, and no new case appears. ∎
+after the last of them, which gives at most two transitions a year; so the zone has finitely many offsets, between a
+least o_min and a greatest o_max. The bound on the span counts its exclusive end: the labels are L_0 = A and L_n = B +
+G, where A and B are dates of years 0001 to 9999 (the literals' rule of 0.1) but L_n, the end of the last unit, need
+not be: for a daily range ending on 9999-12-31, L_n is 10000-01-01T00:00 local. By Lemma 2, f(L) ≤ L − o_min for every
+label L (u_k + o_{k−1} ≤ L since stretch k − 1 does not reach L, and L − o_k ≤ L − o_min), and f(L) ≥ L − o_max (W(t)
+≤ t + o_max). So the span [f(L_0), f(L_n)) lies inside the bounded interval [A − o_max, B + G − o_min], which reaches
+at most one day before year 0001 and G plus one day after year 9999 (an offset is less than a day); it holds at most
+the explicit transitions plus two per year it meets, a finite number. Lemma 2 needs the transitions up to the first
+one after L_n − o_min (to know where the stretch that reaches L_n ends), so the footer rule is expanded through the
+instant B + G − o_min and one transition beyond, not through the literal years: the expansion is a function of the
+exclusive end and the zone's offsets. Every label L_i with i ≤ n is at most L_n, and the wall clock reaches L_n (it
+grows without bound), so f(L_i) exists (Lemma 2 finds k). The calendar functions read labels only (section 3), so
+their totality is 0.1's: `add_months` beyond the years 0001 to 9999 is the same runtime error as today, and no new
+case appears. ∎
 
 **Out of range.** A step whose instant is outside [f(L_0), f(L_n)) is refused with `outside_date_range`, as in 0.1;
 `absStart` and `absEnd` become f(L_0) and f(L_n).
@@ -164,17 +193,36 @@ stretch between two boundaries of any clock. `timeConstants` (`check/timed.ts`) 
 
 ### 5.2 The change
 
-1. The boundary step makes the next end with ℓ_j for the next non-empty unit j (Lemma 3), not G, and sets
-   `dk.t[i] = j`: it skips the empty units in one step, and the timers waiting for any of the skipped dates start,
-   due now (their first instant is this boundary: f(L_d) = f(L_j) for every skipped d).
+1. The boundary step makes the next end with ℓ_j for the next non-empty unit j (Lemma 3), not G, and sets `dk.t[i] =
+   j`: it skips the empty units in one step, and the timers waiting for any of the skipped dates start, due now (their
+   first instant is this boundary: f(L_d) = f(L_j) for every skipped d). **The end of the range is checked before j is
+   chosen.** The units after the current one may all be empty up to the end of the range (a Paris hourly type whose
+   range ends at the 02:00 of the spring transition: unit 02:00 is empty, and unit 01:00 ends at f(L_n), the end of
+   the span); then no j exists. Write e for the last non-empty unit of the clock (the greatest i ≤ n − 1 with f(L_i) <
+   f(L_{i+1}); it exists unless every unit is empty, and a date type whose span is empty, every label in one gap, has
+   no instant with a `now(D)` and is refused when the program is loaded, with a new code `type.date_range_empty`). The
+   guard that stops the ticker, today `dk.t[i] ≥ n − 1` (`tick` in `run/step.ts`, and the same test in `advance`),
+   becomes `dk.t[i] ≥ e`: at the last non-empty unit no boundary step is enabled, its end is f(L_n), and time cannot
+   pass it (`outside_date_range`, as at the end of a 0.1 range). No unit beyond e is ever made current. A timer at a
+   date d > e has f(L_d) = f(L_n), the end of the span: it is armed and never fires, since no step of the span reaches
+   that instant, and the runtime refuses every step at it (`outside_date_range`); with a fixed offset e = n − 1, so
+   this is 0.1's guard.
 2. `Clocks` lists the boundaries f(L_i) of each clock (Lemma 2), not a + k·g; its segments, its `at`, `text`,
    `startText` and `parseStart` follow. `startText` writes the instant with its explicit offset when a clock names a
    zone (`@2027-10-31T02:30:00.000+01:00`), and `parseStart` refuses a start without an offset that falls in a gap or
    an overlap of the first clock (Q6).
 3. `timeConstants` adds max ℓ_i over the span, not G.
 4. `viz run`'s `advance` (`run/step.ts`), which passes boundaries arithmetically with G, uses the same boundary list.
+5. The runtime's timer at a date (`Semantics.handle` with the `epoch` option, `run/step.ts`) arms the timer at
+   `absStart + d·G − now` today: a fixed-offset first instant. It becomes f(L_d) − now, with the shared f. Without the
+   change, a Paris hourly timer armed before the spring transition for 03:00 would be armed one hour after f(03:00).
+   G3 has a case that arms a timer at a date across each kind of transition (before a gap for a label after it,
+   before an overlap for a label after it), in the runtime and in `viz run`, and compares the firing instants.
 
-Everything else is unchanged: the units, the labels and the calendar of section 3 are the integers of 0.1.
+Everything else is unchanged: the units, the labels and the calendar of section 3 are the integers of 0.1. Every
+other use of `absStart`, `absEnd` or a product by G in the clock's code (`syncDates` through `Clocks.at`, the range
+check) goes through the boundary list of (2); M3 lists each site it changes, and a mutation that leaves one on G
+fails G3 or G5.
 
 ### 5.3 Z4: the search stays exact
 
@@ -266,14 +314,18 @@ such a program reads "under the rules of tz 2026c for Europe/Paris", which is ex
 - **G1. The table against the release's own tool.** For every canonical zone and every year from 1900 to 2100, the
   transitions and offsets VIZ computes (explicit part and footer) equal the listing of the release's own dump tool,
   stored as test data produced by the build script of section 6. Run in CI.
-- **G2. Properties of the semantics**, for every zone of the release and for G in {1 ms, 1 s, 1 min, 15 min, 30 min,
-  1 h, 1 d, 7 d}, over random spans: f non-decreasing; the units partition the span (Lemma 1); `now(D)` at f(L_i) is i
-  for a non-empty unit; an empty unit's labels lie in gaps (Lemma 3); M(t) ≥ W(t) and equality outside overlaps;
-  Lemma 5's condition exactly characterizes agreement with W; with a fixed offset, every function equals 0.1's.
+- **G2. Properties of the semantics**, for every zone of the release and for G in {1 ms, 1 s, 1 min, 15 min, 30 min, 1
+  h, 1 d, 7 d}, over random spans (spans ending in a gap; spans at the ends of the literal range, a daily range ending
+  on 9999-12-31 and one starting on 0001-01-01; instants with decimals of ms): f non-decreasing; the units partition
+  the span (Lemma 1); `now(D)` at f(L_i) is i for a non-empty unit; an empty unit's labels lie in gaps (Lemma 3); M(t)
+  ≥ W(t) and equality outside overlaps; Lemma 5's condition exactly characterizes agreement with W; with a fixed
+  offset, every function equals 0.1's.
 - **G3. Conformance cases.** Europe/Paris in March and October 2027 with G = 1d, 1h and 30min; a zone with a 30-minute
-  shift (Australia/Lord_Howe); a zone whose clock went back across midnight; a zone with a historical offset in
-  seconds; a timer at an empty label; a window `D[0..2]` across a gap; two clocks in different zones. Each is a trace
-  `viz run` replays and the runtime reproduces, step by step, over HTTP and in process.
+  shift (Australia/Lord_Howe); a zone whose clock went back across midnight (the later day starting at the first
+  midnight and lasting 25 hours); a zone with a historical offset in seconds; a timer at an empty label; a timer at a
+  date armed before a gap and before an overlap for a label after it (5.2 (5)); an hourly range ending at the empty
+  02:00 of a spring transition (5.2 (1)); a window `D[0..2]` across a gap; two clocks in different zones. Each is a
+  trace `viz run` replays and the runtime reproduces, step by step, over HTTP and in process.
 - **G4. No host zone.** The test suite and the corpus run under `TZ=UTC`, `TZ=Pacific/Kiritimati` and
   `TZ=America/St_Johns` with identical output, byte for byte.
 - **G5. The search is exact.** `test/differential/run-timed.ts` gains date clocks with named zones (random spans
@@ -286,9 +338,12 @@ such a program reads "under the rules of tz 2026c for Europe/Paris", which is ex
   (G1, for years after the explicit list); the sign of an offset flipped (G1); offsets in seconds rounded to minutes
   (G1, G3); M replaced by W, the wall-clock semantics (G2's monotony, G3's 30-minute and midnight cases); the first
   instant of an empty label taken as the end of the gap plus its size (G2, G3's timer at an empty label); an empty
-  unit not skipped by the boundary step (G2, G5); `timeConstants` keeping G instead of max ℓ_i (G5, on a program
-  with a guard between 24 h and 25 h); the reader calling `Intl` or the host's zone (G4); the runtime skipping the
-  hash check (G6).
+  unit not skipped by the boundary step (G2, G5); the ticker's guard kept at n − 1 instead of the last non-empty unit
+  (G3's range ending in a gap); the footer expanded through the year of B instead of B + G − o_min (G2's range ending
+  on 9999-12-31); M taken as a maximum over whole ms on a run with decimals of ms (G2); the runtime's timer at a date
+  left at `absStart` + d·G (G3's timer across a transition); `timeConstants` keeping G instead of max ℓ_i (G5, on a
+  program with a guard between 24 h and 25 h); the reader calling `Intl` or the host's zone (G4); the runtime skipping
+  the hash check (G6).
 
 ## 10. Milestones
 
@@ -296,9 +351,9 @@ such a program reads "under the rules of tz 2026c for Europe/Paris", which is ex
 |---|---|---|
 | M0 | This document reviewed, section 12 decided (2026-12-19) | — |
 | M1 | The tz data | the build script, the vendored files, the TZif reader and footer expansion, f and M in `lang/dates.ts`; G1, G2, G4 |
-| M2 | The language | the syntax of `zone` and `tz` (Q8, Q3), the typechecker, labels, `viz run` (`advance`, `start`), the trace and wire formats |
-| M3 | The checker | the ticker lengths, `Clocks`, `timeConstants`; G5; the regression gate G7 |
-| M4 | The code and the runtime | the module's data and the validator (PO17 part 2), the runtime's check (`runtime.tz_mismatch`), the HTTP adapter; G3, G6; Q7's monitor, always on for a program with a named zone, and its gate (a host whose data differs from the pinned table at a step's instant, and one without the zone: each reported once) |
+| M2 | The language | the syntax of `zone` and `tz` (Q8, Q3), the typechecker (with `type.date_range_empty`, 5.2 (1)), labels, `viz run` (`advance`, `start`), the trace and wire formats |
+| M3 | The checker | the ticker lengths and its guard at the last non-empty unit (5.2 (1)), `Clocks`, `timeConstants`; G5; the regression gate G7 |
+| M4 | The code and the runtime | the module's data and the validator (PO17 part 2), the runtime's timer at a date (5.2 (5)), the runtime's check (`runtime.tz_mismatch`), the HTTP adapter; G3, G6; Q7's monitor, always on for a program with a named zone, and its gate (a host whose data differs from the pinned table at a step's instant, and one without the zone: each reported once) |
 | M5 | Documentation | docs/spec.md "Dates", docs/limitations.md (the entry "Dates take a fixed offset" removed), an example |
 
 M1 is independent of everything else in 0.2. M3 and M4 need M2.
