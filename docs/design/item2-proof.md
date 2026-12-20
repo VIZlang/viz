@@ -978,6 +978,10 @@ Q6 (a), Q7 (a), Q8 (b), Q9 (a), Q10 (a), Q11 yes, Q12 (a), Q13 (a), Q14 yes, Q15
 recommended, (a): a test-only publisher mode, set with the test-only transport of Q5 (a), which it extends. The reading
 of Q9 is confirmed: W7's rejections for `protocol`, `late` and `window` are the rejections the gate would make.
 
+**Decided by the owner (2026-12-20), later the same day:** I2-F5 as recommended, (a): `hprev` is taken over the
+record read with its commit's own `live` entry empty, so that it equals the predecessor's `hstate`; built in M6b, with
+durable-proof.md 2.1, 2.2 and 5.6 amended when it lands.
+
 - **Q1. What an entry holds.** (a) The full step of 2.2, with `after`, the component part after the step: the
   checker compares the runtime's state with the model's at every step; each record grows by about the size of the
   component part (measured in M6e). (b) The same without `after`, with its SHA-256: the size grows little, but the
