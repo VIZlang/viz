@@ -40,6 +40,10 @@ breaking changes.
   (counts, which violation is reported and its trace; nothing with it off, the recommended default), how counterexamples
   are expanded period by period for `viz run`, the gates and mutations, the milestones, open items, and five decisions
   for the owner. No code and no verdict changes.
+- Greptile reviews pull requests too (`greptile.json`), on the same terms as CodeRabbit: pull requests into `main`
+  or a release branch that a maintainer labels `coderabbit`, again on every push, with a status check. A pull
+  request is merged once CodeRabbit or Greptile has reviewed its last commit with nothing left open, so a review
+  no longer waits on one provider.
 - **The HTTP adapter's durable mode, the receivers' rule R3, the operator's stop record and PO11 restated (item 1
   of 0.2, milestone M4b-1), with the durable runtime gated on the storage engine too.** M4b is split: M4b-1 is this
   entry; M4b-2 (the monitors of durable-proof.md 4.7 and Q10, G1's runs for Theorem 1', and O2 (b)'s lift of holds
@@ -523,6 +527,25 @@ breaking changes.
 - The generated code runs a `for` in the collection's order, as before, and this is now the documented contract
   (PO17, decision Q2): it is one of the orders `viz check` explores; `viz run`'s `order` is the model's, not the
   generated code's (docs/spec.md, "Generating code and running it"; docs/limitations.md).
+
+- The 0.1 search without time is about 1.6 times faster per state (item 11, docs/design/item11-target.md), with the
+  same results, state counts, counterexamples, order of the search and stored states. On the built checker,
+  `scripts/bench-scale.ts` gives 905,237 states in 26.9 s instead of 42.8 s (33,600 states per second instead of
+  21,100), peak 58 MiB instead of 70 MiB; with 8 workers (the option `workers`, unchanged and off by default), 107,800
+  states per second at 905,237 states, 109,700 at 1,453,248 and 100,700 over 11,935,314, instead of 84,600, 84,100
+  and 75,600. The changes: the ordered values of an expansion are listed only when a field of an ordered type asks
+  for them; a message equal to an earlier one of its queue is found without writing the messages' JSON texts when
+  their values are primitives, in a queue of at most 32 messages (by the texts otherwise, and above that, so that the
+  work stays linear in a long queue); the encoder of a state keeps its renamings and functions from
+  one state to the next instead of making them per state; the store's columns have one class per kind of typed
+  array, and a field is compared with the expanded state's without reading the columns again; a step's copy reads
+  and writes the known keys by name. The design note gives the argument of each (PO18) and three changes measured and
+  not kept. The table of opaque names (`#k`) is bounded, so that a host's state holding a name such as
+  `#1000000000` does not fill it up to that number when a counterexample is replayed. `scripts/bench-scale.ts` takes
+  `--workers N`, and marks a size where the parallel search did not run or finished serially (`parallel: false` and
+  the reason in the JSON, "serial fallback" in the line). `test/share.ts` checks the new comparison of messages
+  against the set of texts on 22,500 random queues, both sides of the bound; `test/encode.ts` replays a
+  counterexample with the name `#1000000000`.
 
 - The checker's store of explored states takes 30% less memory: 37.5 bytes per state instead of 53.8 at 905,237
   states. On the built checker the peak of `bench-scale` there is 59 to 60 MiB instead of 71 to 80 MiB, for about 3%
