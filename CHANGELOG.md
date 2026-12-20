@@ -42,7 +42,7 @@ breaking changes.
     last of one queue at most (the same id in another conversation, a copy out of place, takes that place), so the
     queues kept are at most the ids kept, whatever conversation keys a client sends.
     The 0.1 runtime gains the options behind them (`retention`, unset in 0.1, which keeps its behaviour, and
-    `onOccurrences`) and `recordDropped`, `recordTaken` and `recordElsewhere`.
+    `onOccurrences`) and `recordDropped`, `recordTaken`, `recordsTaken` and `recordElsewhere`.
   - *O2 (b)* (`stopLifts` in `packages/vizlang/src/runtime/store/rule.ts`): a hold none of whose lower runs may
     still act (each one's stop record found by the listing before the read: the operator's, OL, or the run's own,
     Fact S) is lifted by a commit, also on an outbox entry a lazy receipt settled, and released by a later one (the

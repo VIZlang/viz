@@ -52,7 +52,7 @@
 // themselves, so that a test can pause a run at any point and resume it later (a pause is a delay, durable-op6.md
 // Lemma D). Everything is synchronous (decision Q13): the store's operations, the step, the checks.
 import { performance } from "node:perf_hooks";
-import { Runtime, RuntimeError, StepError, recordDropped, recordElsewhere, recordTaken, type Delivery, type Generated, type InstanceData, type Outbound, type RuntimeOptions, type Scheduled, type Value } from "../index.js";
+import { Runtime, RuntimeError, StepError, recordDropped, recordElsewhere, recordsTaken, type Delivery, type Generated, type InstanceData, type Outbound, type RuntimeOptions, type Scheduled, type Value } from "../index.js";
 import {
   canonical, check, commitId, commitKey, holdsWait, newNonce, outboxKey, prepare, sha256, stopLifts, type StepSpec,
   type CheckResult, type CommitId, type CommitRecord, type CommitResult, type Json, type OutboxEntry, type Queue, type RecordKey, type Snapshot, type StateRecord, type Store, type Txn,
@@ -1133,10 +1133,10 @@ export class DurableRuntime {
       const pi = this.inner.sem.ports.findIndex((p) => p.name === inp.port);
       if (pi < 0) return mon;
       // an id taken before, or earlier in the same unit, is a copy. On a `dedup` port an id seen is taken before only
-      // when its delivery made a record (`recordTaken`): one the protocol rejected is seen with none, and its later
+      // when its delivery made a record (`recordsTaken`): one the protocol rejected is seen with none, and its later
       // delivery is no copy (as on a provides port without `dedup`, where a committed rejection is no receipt)
       const dedup = this.inner.sem.ports[pi].dedup;
-      const seen = new Set((P.inst?.seen[pi] ?? []).map(([id]) => id).filter((id) => !dedup || recordTaken(P.inst, pi, id)));
+      const seen = dedup ? recordsTaken(P.inst, pi) : new Set((P.inst?.seen[pi] ?? []).map(([id]) => id));
       inp.ids.forEach((id, k) => {
         if (!seen.has(id)) seen.add(id);
         else if (this.spend(mon, inp.port, 1))

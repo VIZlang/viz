@@ -547,6 +547,15 @@ export function recordElsewhere(d: InstanceData | null, i: number, k: Value | nu
 /** Theorem 1' (4.7): whether the message `id`, seen on the `dedup` port `i`, was taken there before: a delivery of it
  *  made a `dedup` record, kept or dropped beyond the retention (in any conversation). An id whose delivery took nothing
  *  (the protocol rejected it, say: it is seen, and has no record) is not; its later delivery is no copy */
+/** the ids seen on port `i` whose delivery made a record, kept or dropped (`recordTaken` for every id, in one pass over
+ *  the records: linear in the ids kept and the records, not their product) */
+export function recordsTaken(d: InstanceData | null, i: number): Set<string> {
+  const made = new Set<number>();
+  for (const r of d?.state.dd ?? []) if (r.p === i) made.add(r.id);
+  for (const k of d?.dropped ?? []) if (k.startsWith(`${i}|`)) made.add(Number(k.slice(k.lastIndexOf("|") + 1)));
+  return new Set((d?.seen[i] ?? []).filter(([, n]) => made.has(n)).map(([id]) => id));
+}
+
 export function recordTaken(d: InstanceData | null, i: number, id: string): boolean {
   const n = d?.seen[i]?.find(([x]) => x === id)?.[1];
   if (n === undefined) return false;
