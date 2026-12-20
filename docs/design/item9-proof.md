@@ -1191,24 +1191,29 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
   Proposed: (a) the adapter takes the fencing headers only from authenticated VIZ peers: mutual TLS, or a signed peer
   token naming the store id, checked by `serveDurable` before check 7 (a function of the request and the
   configuration, so 3.4's order and PO14's proof are kept), and a request with fencing headers from anyone else is
-  refused (400 or 403) before anything of the instance is read; (b) the adapter refuses the fencing headers on rr ports
-  and on every request that carries an `Origin` (a browser), which no VIZ peer sends there, since the generated client
-  sends none (3.7); this closes the browser route at no cost, and leaves a non-browser client on a non-rr port able to
-  attack; (c) a bound on the generation jump per store (a generation at most a configured step above the instance's
+  refused (400 or 403) before anything of the instance is read; (b) the adapter refuses the fencing headers on every
+  request that carries an `Origin` (a browser), which no VIZ peer sends, since the generated client sends none (3.7)
+  and a VIZ component calling an rr port (8.6) is a server-side runtime; this closes the browser route at no cost, and
+  leaves a non-browser client able to attack, on rr ports too, since a VIZ component calling an rr port (8.6) sends
+  `Viz-Store` and `Viz-Generation` on every request and so they cannot be refused there outright; (c) a bound on the generation jump per store (a generation at most a configured step above the instance's
   fence of the store), and a store id accepted only if the instance has taken a hand-off from it before: this narrows
   the attack (a forger must know a real store id and raise it step by step) and closes nothing, so it is a mitigation
-  only. Recommendation: (b) with M3, where the adapter's checks and `Origin` handling are built, so that no rr port and
-  no browser can fence a peer; and (a) in item 1, as a follow-up to M4b-2 beside OI-12's, with its proof (the fencing
-  rules R3 and R4 take effect only for an authenticated store) added to durable-op6.md, which closes the attack for
+  only. Recommendation: (a) in item 1, as a follow-up to M4b-2 beside OI-12's, so it is built before M3, where 8.6's VIZ
+  callers of rr ports first send fencing headers to an rr port; and (b) with M3, where the adapter's `Origin`
+  handling is built, so that no browser can fence a peer even on a service configured without peer authentication.
+  (a) with its proof (the fencing
+  rules R3 and R4 take effect only for an authenticated store) added to durable-op6.md, closes the attack for
   every client. (c) is not recommended: it adds configuration and proves nothing.
 
 ## 14. Decisions for the owner
 
 **Decided by the owner (2026-12-19):** Q1 as recommended, (a): the server decides the timeout, and the component sends `T` itself from a timer the checker proves. **The other questions, decided by the owner (2026-12-19) under the condition that each obeys the principles of the design:** Q2 (a), Q3 (a), Q4 (a), Q5 (b, changed under the owner's condition: principle 5 of the design, the closed loop: under (a) a restart of the in-process adapter loses the reply records, so a retry runs a second time with no record and no breach, a behavior outside the model that nothing reports; with (b) every rr record is in the store under SA1, SA3 and PO2's monitors, and OI-6 is closed), Q6 (a), Q7 (a) with the sigil `@`, Q8 (a), Q9 (a), Q10 (a), Q11 (a), Q12 (a), Q13 (a), Q14 (a), Q15 (a), Q16 yes, Q17 (a), Q18 (a), Q19 (a), Q20 (b, changed under the owner's condition: principle 5 of the design, the closed loop: a real-time bound that rests on a service time measured and not monitored leaves the assumption neither proven nor monitored; with (b) every rr port has a service budget, declared or the adapter's default, whose breach `service_time` (A7) is reported, and OI-4 is closed), Q21 (a). **OI-12, decided by the owner (2026-12-20):** (b), the age rule on rr ports with Q10's counts kept as a capacity (a full port defers a new id with 503 `deferred`), built in item 1 as a follow-up to M4b-2, before M3.
 
-**Decided by the owner (2026-12-20):** OI-13 as recommended: (b) with M3 (no fencing headers on rr ports or on a
-request that carries `Origin`), and (a) in item 1 as a follow-up to M4b-2, next to OI-12 (fencing headers only from
-authenticated VIZ peers, its proof added to durable-op6.md). OI-10 as recommended: (a) and (c) with M5 (one owner per
+**Decided by the owner (2026-12-20):** OI-13 as recommended: (b) with M3 (no fencing headers on a request that
+carries `Origin`), and (a) in item 1 as a follow-up to M4b-2, next to OI-12 (fencing headers only from
+authenticated VIZ peers, its proof added to durable-op6.md). (b) is restated to refuse the headers on every request
+that carries `Origin`, not on rr ports outright, since 8.6's VIZ callers of rr ports send them; (a), built before
+M3, covers those callers. OI-10 as recommended: (a) and (c) with M5 (one owner per
 conversation enforced by the resynchronization read with an epoch, and an exclusive storage lock).
 
 - **Q1. The timeout reply (O2).** (a) Server-decided: `within D else T` is a property the checker proves; the
