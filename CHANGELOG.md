@@ -23,6 +23,36 @@ breaking changes.
   milestones, the open items (among them a redelivery after a lost `Ack`, which the reference offers only as a
   reopening of the key, and a message that always fails on a `dedup` port, redelivered without end since a replayed
   `Nack` does not count toward `dead_letter`) and the owner's decisions Q1 to Q10. No code changes.
+- **The proof document for named zones with daylight saving (item 4 of 0.2: D16, PO6; for review).**
+  docs/design/item4-proof.md defines a date type with an IANA zone (`zone Europe/Paris`, the release pinned by the
+  program), its units as labels of the wall clock with a monotone semantics for gaps and overlaps (a unit begins the
+  first time the wall clock reaches its label; labels in a gap are empty; repeated wall times stay in the current
+  unit), and proves that units are intervals partitioning the span, that `now(D)` never goes back, that the
+  transitions in a span are finite and the calendar functions total, that the zone search of 0.1 stays exact with
+  unit lengths in place of G (and is unchanged byte for byte for fixed offsets), and that the runtime computes the
+  same clock from the same table (shared code, the zone's table hash in the module, the runtime refusing another
+  release). It states the tz data's provenance as named assumptions, the gates and mutations, the milestones, open
+  items, and eight decisions for the owner. No code and no verdict changes.
+- **The proof document for engine E4 with opaque values and dates (item 5 of 0.2: PO7, PO8; for review).**
+  docs/design/item5-proof.md keeps opaque values in E4's skeleton in canonical form and dates as integer places with
+  `none` in the skeleton, encodes the calendar functions as piecewise-affine tables of value and error pieces checked
+  exhaustively against `lang/dates.ts`, and the clock of dates of a program without `time` as a position in its list of
+  boundary events (coincident boundaries of different clocks kept as separate steps, a clock's empty units skipped in
+  one, as the default search does). It proves E4's verdicts equal the default search's by the quotient of the concrete
+  system by the permutations of the opaque domain (equivariance, a level-preserving quotient, the data-independence
+  bound of names), and the date encodings exact. It states the effect on counts (E4's skeletons at most E2's states on
+  proved programs, programs E4 accepted before unchanged byte for byte), the gates and mutations, the milestones, open
+  items, and five decisions for the owner. No code and no verdict changes.
+- **The proof document for the acceleration of periodic timers (item 7 of 0.2: PO10; for review).**
+  docs/design/item7-proof.md defines a periodic cycle (a timer that fires, re-arms itself for P and changes nothing
+  else), proves the iterates in closed form, that the union of the iterates from ⌈P / L⌉ on is one zone (with an example
+  of why the earlier gaps must be kept), that the periods in which nothing else can happen can be skipped in one step
+  (for every lag, 0 included), and that the accelerated search, explored to the end, reaches exactly the discrete states
+  of 0.1's and gives the same result whenever both searches conclude (near the state budget, the search's only budget,
+  either one can be `inconclusive` where the other concludes). It lists exactly what changes with acceleration on
+  (counts, which violation is reported and its trace; nothing with it off, the recommended default), how counterexamples
+  are expanded period by period for `viz run`, the gates and mutations, the milestones, open items, and five decisions
+  for the owner. No code and no verdict changes.
 - **The proof document for fault injection, trace checking and measurement (item 2 of 0.2: PO3 and PO4, milestone M6
   of durable-proof.md; a draft for review).** docs/design/item2-proof.md defines the runtime's log (the commit
   records, their trace entry extended to hold everything a step read and produced, exported by a sequential exporter
