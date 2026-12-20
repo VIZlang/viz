@@ -660,17 +660,36 @@ Every verdict in native mode carries these rows; the reference mode carries only
     since `freshValue` reads the memo); after the step, `u`'s `tidy` drops the entries `v` lacks (their arguments are
     still nowhere else), so the two states are equal up to renaming.
 
-  `s S t` and `s D t` hold, and both relations keep the observations: `checkState` and the goal positions do not read
-  the memo, and an edge's observations depend on the call results, which the matching keeps. So every run from `s` has
-  a run from `t` with the same observations step by step, and conversely: the levels of violations, obligations,
-  deadlocks and goals are the same, and a counterexample found from `t` maps through `D` to a run of `R`, which `viz
-  run` replays. The successor lists differ (`t`'s free call lists both results where `s`'s memo answers one), so the
-  first violation within a level may differ, which Q5 (a) (OI-6) allows. To be written in M3b's proof note, with
-  Lemma C1 and Theorem C restated over these simulations and the extra `forget` (the closure no longer a function of
-  `R`'s nodes alone, so PO5's count bound is restated there too); checked by G3, extended to check `S` and `D` on the
-  corpus, and G4 on programs with `pure` externals that re-send a value after its conversation's take; (b) `tidy` in
+  The call cap breaks `S` as `R` counts today. A search lists at most 12 results of one run, a call the memo answers
+  does not count, and a run that needs a 13th is cut (D6, spec rule 5.3; `MAX_EXTERNAL_CALLS` in `step.ts`). So the
+  free call of `v` that `S` matches to a memo answer of `u` costs `v` one result that `u` does not spend: from `s`, the
+  environment sends `x` again and its handler calls `f(x)`, which the memo answers, then 12 non-`pure` externals, and
+  the run is listed and may end in a violation; the same run from `t` (with `y`) needs a 13th result and is cut. The
+  verdicts may differ (a violation against a cut's `inconclusive`), and Theorem C's "`G_N` has a cut iff `G_R` has one"
+  fails. `D` is not affected: a run of `u` needs no more results than the matching run of `v`. Option (b) below meets
+  the same case: `R` keeps the run that sends `x` again before the take, which `N`, whose take is fused, matches only
+  with a new value. Proposed for the cap: (i) D6 counts every call of a run, those the memo answers included, so `u`
+  and `v`, which make the same calls, are cut at the same call; a change of `R` (spec rule 5.3, the count in
+  `step.ts`) with its own proof note and a regression update reviewed by a human (O5), since a run that reaches the
+  cap only through memo answers is cut where it is listed today; (ii) Theorem C restated one-sided on cuts for these
+  programs: `N` may meet a cut where `R`'s run is answered by an entry `N` dropped, so its verdict may be
+  `inconclusive` where `R`'s is a violation, never `proved` where `R`'s is not; sound, but no longer PO5 item 1 as
+  restated under Q1 (c), so the owner would have to accept it.
+
+  With (i), `s S t` and `s D t` hold, and both relations keep the observations: `checkState` and the goal positions do
+  not read the memo, and an edge's observations, a cut included, depend on the calls and their results, which the
+  matching keeps. So every run from `s` has a run from `t` with the same observations step by step, and conversely:
+  the levels of violations, cuts, obligations, deadlocks and goals are the same, and a counterexample found from `t`
+  maps through `D` to a run of `R`, which `viz run` replays. The successor lists differ (`t`'s free call lists both
+  results where `s`'s memo answers one), so the first violation within a level may differ, which Q5 (a) (OI-6)
+  allows. To be written in M3b's proof note, with Lemma C1 and Theorem C restated over these simulations and the extra
+  `forget` (the closure no longer a function of `R`'s nodes alone, so PO5's count bound is restated there too);
+  checked by G3, extended to check `S` and `D` on the corpus, and G4 on programs with `pure` externals that re-send a
+  value after its conversation's take, among them the cap case above (a handler that calls the external on the
+  re-sent value, then 12 non-`pure` externals: cut from both `s` and `t` under (i), or from neither); (b) `tidy` in
   `R` forgets after the removals, a change of `R` with its own proof note and a regression update reviewed by a human
-  (O5), as F9'. Recommendation: (a), with M3b, since it leaves `R` unchanged.
+  (O5), as F9', which needs (i) as well. Recommendation: (a) with (i), with M3b: (i) is the one change of `R` both
+  options need for the cap, and (a) adds no other.
 - **OI-8, a message that always fails, on a `dedup` broker port.** A redelivered copy whose `dedup` record holds the
   handler's `Nack` is replayed (section 1.1): no handler runs, `brokerReply` is not called, and the replayed `Nack` does
   not count toward `dead_letter` (`nk` unchanged). The gap needs three declarations on the port: `redeliver` (without
