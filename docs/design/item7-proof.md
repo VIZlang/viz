@@ -1,10 +1,10 @@
 # Item 7: acceleration of periodic timers (PO10): the proof
 
-The proof document of item 7 of the 0.2 design (docs/design/0.2-design.md, "Acceleration of periodic timers",
-obligation PO10). It defines when a timer that re-arms itself can be accelerated, proves that the accelerated zone
-search reaches the same discrete states and gives the same verdicts as the search of 0.1, and states exactly what
-changes in the output and what does not. **Status: draft for review.** No code lands before the owner has reviewed
-it and decided section 14.
+The proof document of item 7 of the 0.2 design (docs/design/0.2-design.md, "Acceleration of periodic timers", obligation
+PO10). It defines when a timer that re-arms itself can be accelerated, proves that the accelerated zone search, explored
+to the end, reaches the same discrete states, and gives the same verdicts as the search of 0.1 whenever both conclude,
+and states exactly what changes in the output and what does not. **Status: draft for review.** No code lands before the
+owner has reviewed it and decided section 14.
 
 ## 1. Goal
 
@@ -17,9 +17,12 @@ a · n + b. Item 7 removes that growth without changing any verdict.
 ## 2. The obligation
 
 **PO10.** With acceleration, for every program:
-1. the search reaches exactly the discrete states the search without acceleration reaches, and the result
-   (`proved`, `violation`, `unreachable_goal`) is the same whenever both searches conclude: a budget (states, time)
-   can stop either one before the end, and then it is `inconclusive`, a resource limit and not a result (section 8);
+1. explored to the end (neither search stopped by the state budget or by a violation), the search reaches exactly the
+   discrete states the search without acceleration reaches; and the result (`proved`, `violation`,
+   `unreachable_goal`) is the same whenever both searches conclude. The state budget (`--max-states`, the search's
+   only budget: it has no time limit, docs/spec.md, "Search") can stop either one before the end, and then it is
+   `inconclusive`, a resource limit and not a result (section 8); a search stopped early, by the budget or at a
+   violation, has reached only part of those states, and the two parts may differ;
 2. every counterexample is a run of the program that `viz run` replays;
 3. what differs in the output is exactly the list of section 8, and with acceleration off (the default, Q1) nothing
    differs, byte for byte (PO18).
@@ -123,8 +126,13 @@ no verdict.
 *Proof.* For 0 ≤ j < m, the only successor of (s, Post^j(R)) is (s, Post^{j+1}(R)) by ρ, and none of these pairs
 fails a check or an alarm. So the discrete states reachable through the chain are s and those reachable from
 (s, Post^m(R)), and every violation through the chain is one from (s, Post^m(R)). If m = ∞, the chain reaches only s,
-and the cycle's successor can be dropped. By Lemma 2, m is found by a binary search over j with Lemma 1's closed form
-(O(log(M / P)) zone operations, P > 0 by C4), not by walking the chain. ∎
+and the cycle's successor can be dropped. An empty iterate is pass-through only vacuously, and Lemma 2's monotony
+holds only over non-empty iterates, so m is found by two binary searches over j with Lemma 1's closed form, not by
+walking the chain. First e, the least j ≥ 1 with Post^j(R) empty (e = ∞ if there is none within the search's bound):
+emptiness persists for larger j, since Post^{j+1}(R) = Post(Post^j(R)) and Post(∅) = ∅, so "Post^j(R) is empty" is
+monotone in j and the search for e is exact. Then m, over [1, e − 1] only, where every iterate is non-empty and "not
+pass-through" is monotone (Lemma 2); if no j < e is found, m = ∞: the chain ends at e, which holds no valuation, so
+nothing follows it. Each search takes O(log(M / P)) zone operations (P > 0 by C4). ∎
 
 Theorem B holds for every L, including 0.
 
@@ -140,8 +148,9 @@ Each is normalized (extrapolated with M, renamed) and stored by inclusion, as ev
 Post^j(R₁) with j < n₀ are found by the ordinary search, one period per level; every later iterate is inside the
 tail and is dropped by inclusion, and so is every tail computed from them.
 
-**Theorem C.** The accelerated search reaches exactly the discrete states of the search of 0.1, and reports a
-violation iff that search does.
+**Theorem C.** Explored to the end, the accelerated search reaches exactly the discrete states of the search of 0.1;
+and a violation is reachable in one iff it is in the other, so each reports a violation iff the other does whenever
+both conclude (a search stops at its first violation, so the states the two have reached by then may differ).
 
 *Proof.* AT14 proves the search of 0.1 exact with two facts: every concrete run is covered by stored zones
 (soundness), and every valuation of a stored zone is ≈-equivalent to a valuation that a concrete run reaches
@@ -246,7 +255,9 @@ Acceleration adds no assumption: T-LAG is the lag every timed verdict of 0.1 alr
   environment message is enabled at s, for Theorem B (G1); the invariants of the other clocks not applied to the tail
   (G1, with a second timer); Theorem A applied with L = 0 (G1); a cycle with P = 0 accelerated (G1); the alarms not
   checked on the tail (G1, with a `respond … within`); j chosen below n₀ in the expansion of a counterexample (G5: the
-  replay fails).
+  replay fails); Theorem B's search for m run over every j, with an empty iterate read as pass-through (G1, with a
+  second timer that can fire only from the first iterate's elapsed zone and whose invariant empties every later
+  iterate: its firing is lost).
 
 ## 13. Milestones
 

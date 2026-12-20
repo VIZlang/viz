@@ -79,9 +79,12 @@ range [0, N − 1] of its type. `d == none` and `d != none` are decided on the s
   `check/impl.ts`, which raises their runtime errors), the maximal pieces [a_p, b_p] of [lo, hi] of two kinds: **value
   pieces**, on which F returns F(x) = x + c_p or F(x) = c_p, and **error pieces**, on which F raises a runtime error
   of 0.1 with code e_p (`add_months(@9999-12-01, 1)` raises `runtime.months_out_of_range`, the dates beyond the years
-  0001 to 9999); for `add_months` with an integer place n, the pieces are taken for each value of n's interval. The
-  encoding is a multiplexer: the operand's piece is selected by comparisons on its bits, each tried both ways under
-  its condition, as every comparison of E4; on a value piece the result is its affine form, and on an error piece the
+  0001 to 9999); for `add_months` with an integer place n, the pieces are taken for each value v of n's interval, one
+  table per v. The encoding is a multiplexer: with an integer place n, the table of v is guarded by n = v (a
+  comparison on n's bits), and within it, as for every other function, the operand's piece is selected by
+  comparisons on the operand's bits; each comparison is tried both ways under its condition, as every comparison of
+  E4 (so `add_months(@9999-12-01, n)` returns on the path n = 0 and raises `runtime.months_out_of_range` on the path
+  n = 1, the same operand on both); on a value piece the result is its affine form, and on an error piece the
   path ends in the runtime error with code e_p, the violation E2 reports for the same operand. The table is **checked
   exhaustively** when it is built: for every x in [lo, hi] (and every n), F(x) is computed once; if it returns, x lies
   in a value piece that gives that value; if it raises, x lies in an error piece with that code. Only a table that
@@ -108,9 +111,13 @@ an earlier instant than its next one (or no next one exists): the positions wher
 pass. The start (`begin`) sets `pos` to any segment start: one skeleton and the set of all segment starts, where E2
 has one state per segment. A boundary step is `pos := pos + 1`, under `pos < E` and the range guards of 0.1; every
 other action is taken under the condition that `pos` is a segment start (no boundary due at the current instant), a
-table of 3.3's kind over `pos`. `now(D_c)` for clock c is the unit of clock c at position `pos` (its unit at the run's
-first instant plus its events among the first `pos`), a piecewise-affine function of `pos` encoded as in 3.3. With the
-named zones of item 4 the event list is built from that item's f(L_i); nothing else changes.
+table of 3.3's kind over `pos`. `now(D_c)` for clock c is the unit of clock c at position `pos` (the destination unit of
+its last event among the first `pos`, or its unit at the run's first instant if it has none), a piecewise-affine
+function of `pos` encoded as in 3.3. With the named zones of item 4 the event list is built from that item's f(L_i),
+with one event per tick of a clock, as item 4's boundary step makes it (item4-proof.md 5.2 (1)): a clock's boundaries
+at one instant (the empty units between them, Lemma 3 of item 4) make one event, whose destination unit is the next
+non-empty unit, so the event list has one event where E2 takes one boundary step; events of different clocks at one
+instant stay separate, as above. Nothing else changes.
 
 A program with `time` or a timer at a date stays outside E4 (open item O3).
 
@@ -233,17 +240,21 @@ indices; 0.1 defines them as exactly these integer operations (docs/spec.md, "Da
 index"), so the existing exactness of E4's circuits (two's complement on a width that holds the operands'
 intervals) carries over.
 
-**Lemma 8 (calendar functions).** For every calendar function F and operand interval [lo, hi], the paths of the
-multiplexer of 3.3 are exact: the value paths relate the operand's bits and the result's bits by exactly
-{ (x, F(x)) : lo ≤ x ≤ hi, F returns at x }, and the error paths are taken by exactly the operands { x : lo ≤ x ≤ hi,
-F raises at x }, each ending in the runtime error with F's code.
+**Lemma 8 (calendar functions).** For every calendar function F and operand interval [lo, hi], and for `add_months`
+with an integer place n also n's interval [n_lo, n_hi], the paths of the multiplexer of 3.3 are exact: the value paths
+relate the arguments' bits and the result's bits by exactly { (x, n, F(x, n)) : lo ≤ x ≤ hi, n_lo ≤ n ≤ n_hi, F
+returns at (x, n) }, and the error paths are taken by exactly the arguments { (x, n) : lo ≤ x ≤ hi,
+n_lo ≤ n ≤ n_hi, F raises at (x, n) }, each ending in the runtime error with F's code (for a function of the operand
+alone, or `add_months` with a constant n, the same with n fixed).
 
-*Proof.* The pieces cover [lo, hi] and are disjoint (they are built as a partition of [lo, hi] into value and error
-pieces), the selection by comparisons on the operand is exact (E4's comparison circuits, each tried both ways under
-its condition), on each value piece the affine form equals F at every point, and on each error piece F raises the
-piece's code at every point, which the exhaustive check of 3.3 verifies for every x before the search starts; a table
-that fails the check stops the build with an internal error, never a verdict. F itself is the function of
-`lang/dates.ts`, the one implementation shared with the interpreter, `viz run`, the runtime and the generated code. ∎
+*Proof.* For each value v of n, the guard n = v selects v's table, and the guards of the values of [n_lo, n_hi] are
+disjoint and cover it; within a table, the pieces cover [lo, hi] and are disjoint (they are built as a partition of [lo,
+hi] into value and error pieces); the selection by comparisons on n and on the operand is exact (E4's comparison
+circuits, each tried both ways under its condition), on each value piece the affine form equals F at every point, and on
+each error piece F raises the piece's code at every point, which the exhaustive check of 3.3 verifies for every x (and
+every n) before the search starts; a table that fails the check stops the build with an internal error, never a verdict.
+F itself is the function of `lang/dates.ts`, the one implementation shared with the interpreter, `viz run`, the runtime
+and the generated code. ∎
 
 **Lemma 9 (the clock as an event position).** In a program without `time`, every zone the 0.1 search stores at a
 discrete state whose date clocks have taken the first p boundary events is Z_p: at a segment start p, the clocks of
@@ -322,8 +333,11 @@ E4 adds no assumption about the world. What its verdicts rest on, beyond E2's ow
 - **G5. Wide ranges.** A date type of ten years of minutes with arithmetic and a calendar function, and an opaque
   program with an integer of range 10^9: E4 decides them within the default budget, where E2 is `inconclusive`.
 - **G6. Calendar tables.** For each function and 1,000 random intervals and granularities (intervals that reach the
-  ends of the years 0001 to 9999 included, where `add_months` raises its error), the table's exhaustive check passes,
-  and a table with one piece moved by one unit, or an error piece taken as a value piece, fails it.
+  ends of the years 0001 to 9999 included, where `add_months` raises its error), and for `add_months` with an integer
+  place, 1,000 random pairs of an operand interval and an interval of n (n's intervals that cross 0 and that take the
+  operand beyond 9999-12 or before 0001-01 for some n only), the table's exhaustive check passes over every (x, n),
+  and a table with one piece moved by one unit, an error piece taken as a value piece, or one n's table selected for
+  another n, fails it.
 - **Mutations**, each of which must fail a gate: the canonical renaming skipped (G3 by the count bound, and G1 on a
   program whose verdict depends on two equal values arriving apart); the fresh value taken among the present ones
   (G1); one fresh value per message instead of one per field (G1, on a handler that fails only when two fields of a
@@ -333,7 +347,8 @@ E4 adds no assumption about the world. What its verdicts rest on, beyond E2's ow
   `== none` (G2); the range check of a stored date skipped (G2); the start restricted to the first segment (G2, on a
   program violated only when it starts late); a boundary step allowed after the last event (G2); two boundary events
   at one instant taken in one step, or another action allowed between them (G2, with two clocks whose boundaries
-  coincide and a property that sees the state between them).
+  coincide and a property that sees the state between them); a clock's boundaries at one instant (an empty unit of a
+  named zone) taken as two events (G2, on an hourly Europe/Paris clock across 2027-03-28).
 
 ## 10. Milestones
 

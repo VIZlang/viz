@@ -77,25 +77,32 @@ instants, which are unchanged.
 
 **Reaching a label.** The wall clock has *reached* L by t when W(t′) ≥ L for some t′ ≤ t.
 
-**The monotone wall clock.** M(t) = sup over t′ ≤ t of W(t′). It is non-decreasing; it equals W(t) except during
-the repeated stretch of an overlap at u_k, the instants [u_k, u_k − Δ_k), where it is u_k + o_{k−1}: the supremum of
-the wall times shown before the jump back, which the clock approaches and never shows (over the real numbers the
-stretch before the jump has no last instant, so its wall times have no maximum). Hence the wall clock has reached L by
-t iff L < M(t), or L = M(t) and some t′ ≤ t shows it; in a repeated stretch, the labels reached are exactly those
-below u_k + o_{k−1}.
+**The monotone wall clock.** M(t) = sup over t′ ≤ t of W(t′). It is non-decreasing. Stretch j − 1 shows the wall
+times [u_{j−1} + o_{j−1}, u_j + o_{j−1}) and approaches u_j + o_{j−1} without showing it (over the real numbers the
+stretch has no last instant, so its wall times have no maximum); so the **peak** before u_k, the supremum of every
+wall time shown before u_k, is P_k = max over 1 ≤ j ≤ k of (u_j + o_{j−1}), taken over the whole earlier history (an
+overlap whose peak the clock has not regained when a later transition comes keeps it), and on stretch k,
+M(t) = max(W(t), P_k). The **repeated stretch** of u_k is R_k = { t in [u_k, u_{k+1}) : W(t) < P_k } =
+[u_k, min(u_{k+1}, P_k − o_k)), not empty iff u_k + o_k < P_k: after an overlap at u_k, and after any transition that
+comes before the clock has regained the peak of an earlier overlap. M(t) = W(t) outside the repeated stretches, and
+M(t) = P_k on R_k, where no instant t′ ≤ t shows P_k (each wall time shown before u_k is below the supremum of its
+own stretch, so below P_k). With a single overlap at u_k and no earlier one still being recovered, P_k =
+u_k + o_{k−1} and R_k = [u_k, u_k − Δ_k). Hence the wall clock has reached L by t iff L < M(t), or L = M(t) and some
+t′ ≤ t shows it; in a repeated stretch R_k, the labels reached are exactly those below P_k.
 
 **First instants.** For a label L, f(L) = min { t : W(t) ≥ L }, the first instant at which the wall clock shows L or
 later; the least element exists (Lemma 2).
 
 **Units (semantics O-mono, Q1).** The instants of unit i are U_i = { t : the wall clock has reached L_i by t and has
 not reached L_{i+1} by t }: outside the repeated stretches, the t with L_i ≤ M(t) < L_{i+1}; inside one, where M(t) is
-a supremum no instant shows, the t with L_i < M(t) ≤ L_{i+1}, the unit that held the wall times just before the jump.
+a supremum no instant shows, the t with L_i < M(t) ≤ L_{i+1}, the unit that held the wall times just below the peak.
 `now(D)` at instant t is the i with t ∈ U_i. The span of the type is [f(L_0), f(L_n)). A timer at date d fires at
 f(L_d), within the lag, as 0.1's "first instant of unit d".
 
 In words: a unit begins the first time the wall clock reaches its label, and lasts until the wall clock first reaches
 the next label. In a gap, the labels the clock jumps over get no instant. In an overlap, the repeated wall times
-belong to the unit that was current when the clock jumped back, which therefore lasts longer.
+belong to the unit that was current when the clock jumped back, which therefore lasts longer: until the clock regains
+the highest wall time it had shown, through any later transition.
 
 **Example** (Europe/Paris, 2027). On 2027-03-28 at 01:00Z the offset goes from +01:00 to +02:00; on 2027-10-31 at
 01:00Z it goes back.
@@ -128,28 +135,34 @@ stretch k, W(t) = t + o_k ≥ L iff t ≥ L − o_k, and t ≥ u_k; the set of s
 ms since u_k, o_k and L are. (For whole numbers, u_{k+1} + o_k > L iff u_{k+1} − 1 + o_k ≥ L: the test a whole-ms
 implementation makes.) ∎
 
-So f costs a binary search over the transitions of the span, and M(t) is W(t) or, in the repeated stretch of an
-overlap at u_k, the supremum u_k + o_{k−1}, which no instant of the stretch shows. No table of n entries is needed,
+So f costs a binary search over the transitions of the span, and M(t) is max(W(t), P_k) on stretch k, with the
+peaks P_k computed once per table as prefix maxima of u_j + o_{j−1}; on a repeated stretch it is P_k, which no instant
+of the stretch shows. No table of n entries is needed,
 which matters for fine units (a year of minutes is 525,600 labels).
 
-**Lemma 3 (empty and long units).** U_i is empty iff f(L_i) = f(L_{i+1}) iff no instant shows a wall time in
-[L_i, L_{i+1}), that is, the label interval lies inside gaps. The length of a non-empty unit is
-ℓ_i = f(L_{i+1}) − f(L_i) = G − (the part of [L_i, L_{i+1}) inside gaps) + (the overlaps whose repeated stretch
-M keeps inside unit i), and ℓ_i ≥ 0.
+**Lemma 3 (empty and long units).** U_i is empty iff f(L_i) = f(L_{i+1}) iff M takes no value in [L_i, L_{i+1}),
+that is, the label interval lies inside the values M jumps over (a gap, where the clock jumps forward above its peak;
+a wall time of such a gap that the clock shows again after a later jump back is still skipped by M). The length of a
+non-empty unit is ℓ_i = f(L_{i+1}) − f(L_i) = G − (the part of [L_i, L_{i+1}) that M jumps over) + (the time of
+unit i that lies in repeated stretches, where M is flat), and ℓ_i ≥ 0.
 
-*Proof.* The first part is Lemma 1. For the length, M increases at rate 1 except where it is flat (an overlap's
-repeated stretch) and jumps over gaps; integrating over [f(L_i), f(L_{i+1})) gives the formula. ∎
+*Proof.* The first part is Lemma 1, with M non-decreasing: M(f(L_i)) ≥ L_i, and U_i is empty iff it is already
+≥ L_{i+1}. For the length, M increases at rate 1 outside the repeated stretches, is flat on them, and jumps where the
+clock jumps forward above its peak; integrating over [f(L_i), f(L_{i+1})) gives the formula. ∎
 
 **Lemma 4 (fixed offsets are 0.1).** With m = 0, f(L) = L − o_0, so U_i = [A − o_0 + i·G, A − o_0 + (i + 1)·G): the
 unit boundaries of `Clocks` in `lang/dates.ts` (`absStart`, a + k·g). ∎
 
 **Lemma 5 (when the wall clock and O-mono agree).** For every t in the span, floor((W(t) − A)/G) is the unit of t
-(`now(D)` at t) iff no overlap's repeated wall times (u_k + o_k, u_k + o_{k−1}) contain a label L_i.
+(`now(D)` at t) iff, for every k whose repeated stretch R_k is not empty, no label L_i lies in (u_k + o_k, P_k), the
+wall times the clock shows again below its peak (with a single overlap at a time, the overlap's repeated wall times
+(u_k + o_k, u_k + o_{k−1})).
 
 *Proof.* Outside repeated stretches W(t) = M(t) and W(t) is shown, so the unit of t is the i with
-L_i ≤ W(t) < L_{i+1}. Inside the stretch of u_k, write S = u_k + o_{k−1} = M(t): the unit of t is the i with
-L_i < S ≤ L_{i+1}, and W(t) < S. W(t) names that unit iff no label lies in (W(t), S). As t runs over the stretch,
-W(t) runs over [u_k + o_k, S), so they agree on the whole stretch iff no label lies in (u_k + o_k, S). ∎
+L_i ≤ W(t) < L_{i+1}. Inside R_k, write S = P_k = M(t): the unit of t is the i with L_i < S ≤ L_{i+1}, and
+W(t) < S. W(t) names that unit iff no label lies in (W(t), S). As t runs over R_k, W(t) runs over
+[u_k + o_k, min(S, u_{k+1} + o_k)), whose least value is u_k + o_k, so they agree on the whole of R_k iff no label lies
+in (u_k + o_k, S). ∎
 
 So for G = 1d and transitions away from midnight (the common case), and for G = 1h with whole-hour overlaps aligned
 on hours, O-mono is the wall clock, and only the unit lengths change. They differ where a label boundary falls in a
@@ -314,12 +327,15 @@ such a program reads "under the rules of tz 2026c for Europe/Paris", which is ex
 - **G1. The table against the release's own tool.** For every canonical zone and every year from 1900 to 2100, the
   transitions and offsets VIZ computes (explicit part and footer) equal the listing of the release's own dump tool,
   stored as test data produced by the build script of section 6. Run in CI.
-- **G2. Properties of the semantics**, for every zone of the release and for G in {1 ms, 1 s, 1 min, 15 min, 30 min, 1
-  h, 1 d, 7 d}, over random spans (spans ending in a gap; spans at the ends of the literal range, a daily range ending
-  on 9999-12-31 and one starting on 0001-01-01; instants with decimals of ms): f non-decreasing; the units partition
-  the span (Lemma 1); `now(D)` at f(L_i) is i for a non-empty unit; an empty unit's labels lie in gaps (Lemma 3); M(t)
-  ≥ W(t) and equality outside overlaps; Lemma 5's condition exactly characterizes agreement with W; with a fixed
-  offset, every function equals 0.1's.
+- **G2. Properties of the semantics**, for every zone of the release, and for synthetic tables with a transition
+  inside an earlier overlap's repeated stretch (a jump back, a second jump back or a jump forward before the clock
+  regains its peak), and for G in {1 ms, 1 s, 1 min, 15 min, 30 min, 1 h, 1 d, 7 d}, over random spans (spans ending
+  in a gap; spans at the ends of the literal range, a daily range ending on 9999-12-31 and one starting on 0001-01-01;
+  instants with decimals of ms): f non-decreasing; the units partition the span (Lemma 1); `now(D)` at f(L_i) is i for
+  a non-empty unit; an empty unit's labels lie in the values M jumps over (Lemma 3); M(t) = max(W(t), P_k) is
+  non-decreasing over every instant of a fine grid and at every transition, M(t) ≥ W(t), with equality outside the
+  repeated stretches; Lemma 5's condition exactly characterizes agreement with W; with a fixed offset, every function
+  equals 0.1's.
 - **G3. Conformance cases.** Europe/Paris in March and October 2027 with G = 1d, 1h and 30min; a zone with a 30-minute
   shift (Australia/Lord_Howe); a zone whose clock went back across midnight (the later day starting at the first
   midnight and lasting 25 hours); a zone with a historical offset in seconds; a timer at an empty label; a timer at a
