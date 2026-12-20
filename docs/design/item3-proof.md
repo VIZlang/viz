@@ -757,6 +757,11 @@ D6 counting every result of a run, memo answers included (a change of `R`: spec 
 the text of `limit.external_calls`, with its own proof note and a regression update reviewed by a human). (c5) stays
 until it is proved.
 
+**Decided by the owner (2026-12-20), later the same day:** OI-7's cut case as recommended, (iii): a cut drops no other
+run of its action (every run is listed and the cut is still met), a change of `R` (spec rule 5.3 and `expand`) with its
+own proof note and a regression update reviewed by a human, built with (i) in M3b. (c5) stays until (a), (i) and (iii)
+are proved.
+
 - **Q1. What PO5 promises.**
   - (a) An isomorphism only (layer A): counts, order and counterexamples identical; the gain is memory and time per
     state, likely small after item 11.
