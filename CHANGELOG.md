@@ -23,7 +23,10 @@ breaking changes.
     records. The new option `copies(queue)` says which receivers may act on copies. Its default is the owner's
     decision Q16, "learn VIZ peers": every receiver but a VIZ peer, one that has answered a hand-off on the port with
     its fencing headers (it answers a copy from its response index and acts on none); a receiver not heard from yet
-    is counted, and one that takes a unit without fencing headers is forgotten as a VIZ peer. The owner's decision
+    is counted, and one that takes a unit without fencing headers is forgotten as a VIZ peer. A unit goes uncounted
+    only when every earlier attempt of it was handed by the same run and answered with the peer's fencing headers;
+    after an attempt with no such answer (a lost answer, or an attempt of an earlier run) each later hand-off of it
+    is counted. The owner's decision
     on the network's copies: assumption EA6, named, on a port whose `dup` budget the runtime's copies spend the
     network does not duplicate the component's messages (the runtime is the only source of their copies); the HTTP adapter meets it
     by construction (one request per try on one connection, nothing below the runtime sending again), a proxy that
@@ -65,17 +68,18 @@ breaking changes.
     `extendedRun`, `withoutUnseen` and the per-step hook `Transport.step` in test/conformance/harness.ts), and
     `g1x`, G1''s own checks on crafted runs; `f3`, `unit`, `ol` and `http` extended; `g1-engine` gains order-lease, a
     pair with a `dup` budget (six pairs; quick: charge-timeout and order-lease); `identity`, new: the rule of
-    occurrence identity explored on seeded random sequences against an oracle of it; 58 more mutations of G6, each
+    occurrence identity explored on seeded random sequences against an oracle of it; 61 more mutations of G6, each
     failing a gate, and one of the store's (`o2b-read-hold`). A copy the runtime answers from a `dedup` record or
     discards on a requires port spends a `dup` too (a broker's redelivery none, on any port whose broker redelivers;
     a copy whose delivery changes nothing, rejected or refused for a violation, none: Lemma N of durable-proof.md
     4.7, the owner's decision, and G1' replays the run without it and the `dup` or `resend` that made it), and the
     count commit's record names the copies it counted, and an id repeated within one unit is a copy as well. PO11 (i)
-    has one rule of occurrence identity: each monitor (A1 the lags, A2 the timelines, A3 the date clocks) counts its
-    own observations in the instance (`InstanceData.obs`), the count kept only when the instance is committed; an
-    occurrence is identified by the number of the observation that found it, and kept in the payload (`known`) until
-    the committed count of its monitor has passed it, a tick committing when it would drop one. So a tick, a
-    timeline-window rejection or a keyed deferral numbers apart no occurrence of a monitor it did not run.
+    has one rule of occurrence identity: A2 (the timelines) and A3 (the date clocks) each count their own
+    observations in the instance (`InstanceData.obs`), and A1 (the lags) places an occurrence by the deadline's arming
+    and its generation, both kept only when the instance is committed; an occurrence is identified by that place, and
+    kept in the payload (`known`) until the committed instance has passed it (`Runtime.absorbed`), a tick committing
+    when it would drop one. So a tick, a timeline-window rejection or a keyed deferral numbers apart no occurrence of
+    a monitor it did not run, and a retry of a refused unit whose clock moved on reports an overdue arming once.
   - *Changed, with their upgrade impact*: a host of `serveDurable` without `onBreach` now finds the breaches on
     standard error, with their ids, and no longer in `onError` (one report per breach); a host that has `onBreach`
     sees no change. A unit whose try had no answer is handed again by the publisher after `retryDelay`, not by the

@@ -1300,7 +1300,9 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   is the option `copies`; by default (decision Q16) every receiver but a VIZ peer, one that has answered a hand-off on
   the port with its fencing headers: a VIZ peer answers a copy of a unit it took from its response index and acts on
   none. A receiver not heard from yet is counted, and one that takes a unit without fencing headers is no longer
-  taken for a VIZ peer. The count misses no copy the runtime hands; a unit the receiver never took may be counted
+  taken for a VIZ peer. A unit goes uncounted only when every earlier attempt of it was handed by the same run and
+  answered with the VIZ peer's fencing headers; after an attempt with no such answer (a lost answer, or an attempt
+  of an earlier run), each later hand-off of the unit is counted, since a receiver outside VIZ may have taken it. The count misses no copy the runtime hands; a unit the receiver never took may be counted
   too. It assumes that on a port whose `dup` budget the runtime's copies spend (the port it hands copies on, and every
   port that shares a budget with it) the network does not duplicate the component's messages, so that the runtime is
   the only source of their copies (EA6, the owner's decision): the HTTP adapter

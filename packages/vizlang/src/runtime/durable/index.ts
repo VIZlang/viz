@@ -52,7 +52,7 @@
 // themselves, so that a test can pause a run at any point and resume it later (a pause is a delay, durable-op6.md
 // Lemma D). Everything is synchronous (decision Q13): the store's operations, the step, the checks.
 import { performance } from "node:perf_hooks";
-import { Runtime, RuntimeError, StepError, recordDropped, type Delivery, type Generated, type InstanceData, type Monitor, type Outbound, type RuntimeOptions, type Scheduled, type Value } from "../index.js";
+import { Runtime, RuntimeError, StepError, recordDropped, type Delivery, type Generated, type InstanceData, type Outbound, type RuntimeOptions, type Scheduled, type Value } from "../index.js";
 import {
   canonical, check, commitId, commitKey, newNonce, outboxKey, prepare, sha256, stopLifts, type StepSpec,
   type CheckResult, type CommitId, type CommitRecord, type CommitResult, type Json, type OutboxEntry, type Queue, type RecordKey, type Snapshot, type StateRecord, type Store, type Txn,
@@ -104,11 +104,11 @@ export interface Payload {
   peers: Record<string, string>;
   /** the monitors of Theorem 1' (4.7) */
   mon: Monitors;
-  /** PO11 (i): each occurrence recorded (its identity, the id it was recorded under) whose observation the committed
-   *  instance's count of its monitor has not passed (`unabsorbed`, at every commit): an attempt from the instance
-   *  committed (a unit refused whole and retried, a tick, a step) numbers that observation again, and finds it again
-   *  with the same identity, also once its report has left `breaches`; once the count has passed it, no attempt numbers
-   *  it again. A tick commits when it would drop one (`tickSteps`) */
+  /** PO11 (i): each occurrence recorded (its identity, the id it was recorded under) whose place the committed
+   *  instance has not passed (`Runtime.absorbed`, applied by `unabsorbed` at every commit): an attempt from the instance
+   *  committed (a unit refused whole and retried, a tick, a step) can find it again with the same identity, also once
+   *  its report has left `breaches`; once the instance has passed it, no attempt finds it again. A tick commits when it
+   *  would drop one (`tickSteps`) */
   known: Record<string, string>;
 }
 
@@ -342,6 +342,9 @@ interface Pub {
   seen?: Peer[];
   /** the hand-off of the unit in flight */
   h?: HandOff;
+  /** Q16: what this run heard of the attempts of the unit `unit` (its keys): `ok` while every attempt of it was handed
+   *  by this run and answered with the fencing headers of one store, `store` (the first answer names it) */
+  heard?: { unit: string; ok: boolean; store?: string };
 }
 
 /** A step's commit: its id, the breaches it records with the id of their report (`PendingBreach`), and (a delivery's)
@@ -623,17 +626,11 @@ export class DurableRuntime {
   /** PO11, F3: the report of breaches a commit recorded. Only a report through onBreach marks them reported: without
    *  the hook they stay pending in the payload (a returned delivery may never reach the host: a schedule or an
    *  acknowledgement that throws), for a run that has it */
-  /**
-   * PO11 (i), the one rule of absorption: the occurrences of `known` the instance `inst` has not absorbed, those whose
-   * observation (its number, the identity's last field) is beyond the count of its monitor (`A1`, `A2`, `A3`, the
-   * identity's first field) in `inst` (`InstanceData.obs`, which moves only when that monitor observes): a later
-   * attempt from `inst` can number that observation again. Any other (A4's, identified by its attempt) is dropped
-   */
+  /** PO11 (i): the occurrences of `known` the instance `inst` has not absorbed (the one rule, `Runtime.absorbed`): a
+   *  later attempt from `inst` can find them again */
   private unabsorbed(known: Record<string, string>, inst: InstanceData | null): Record<string, string> {
     const out: Record<string, string> = {};
-    for (const [o, id] of Object.entries(known)) {
-      if (Number(o.slice(o.lastIndexOf("|") + 1)) > (inst?.obs?.[o.slice(0, 2) as Monitor] ?? 0)) setEntries(out, o, id);
-    }
+    for (const [o, id] of Object.entries(known)) if (!this.inner.absorbed(inst, o)) setEntries(out, o, id);
     return out;
   }
   /**
@@ -1436,8 +1433,16 @@ export class DurableRuntime {
       // that no copy is handed uncounted, even across a crash. That commit needs the window: a wake nested in a step
       // hands nothing then (the step's own publishers run after it)
       // Q16, the owner's choice: by default every receiver is counted but a VIZ peer, one that answered a hand-off on
-      // the port with its fencing headers (`peers`, learned); one not heard from yet is counted (4.7, as built)
-      const learned = own(this.payloadOf(D).peers, u.queue.port) !== undefined;
+      // the port with its fencing headers (`peers`, learned); one not heard from yet is counted (4.7, as built). A unit
+      // handed again goes uncounted only to the receiver that answered its last attempt, when that answer carried the
+      // learned peer's fencing headers: only then is the receiver of the copy known to be that peer, which answers it
+      // from its record. After an attempt with no such answer (`unknown` without the headers, a transport that threw,
+      // no answer before a restart) the receiver may be another, outside VIZ, that took the unit: it is counted
+      const peer = own(this.payloadOf(D).peers, u.queue.port);
+      // the one rule: uncounted only when every earlier attempt of the unit was handed by this run and answered with the
+      // learned peer's fencing headers (`heard`); a unit handed by an earlier run had attempts this run never heard
+      if (p.heard?.unit !== u.keys.join()) p.heard = { unit: u.keys.join(), ok: !again };
+      const learned = peer !== undefined && p.heard.ok && p.heard.store === peer;
       const count = again && (this.opts.copies ?? (() => !learned))(u.queue);
       if (count && this.held.has(x)) return;
       m.again.delete(qk);
@@ -1532,6 +1537,11 @@ export class DurableRuntime {
     if (this.stopped || p.token !== token || !p.busy) return;
     const m = this.mem(x);
     if (m.quarantined) return;
+    // Q16: an attempt answered without fencing headers, or with another store's, leaves its unit unvouched for
+    if (p.heard?.unit === p.unit.join() && p.heard.ok) {
+      if (!from || (p.heard.store !== undefined && p.heard.store !== from.store)) p.heard.ok = false;
+      else p.heard.store = from.store;
+    }
     // R3 first: a `fenced` answer of a run of the receiver at a generation below the one this instance has taken of
     // it is no answer (a stale run gave it): it stops nothing, and the unit's outcome is unknown
     if (how === "fenced" && from) {

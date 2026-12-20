@@ -504,17 +504,19 @@ export class Semantics {
   /** Bounds that time cannot pass (F5): an armed timer fires within the lag of its deadline, a timeout within the
    *  lag of its earliest one. Each says now - h <= b ms, with `h` a handle. `id` names the deadline itself (a timeout
    *  of a keyed port: its port and conversation), where `what` is the same for two of them. */
-  invariants(s: State): { h: number; b: number; what: string; id?: string; tick?: true }[] {
+  invariants(s: State): { h: number; b: number; what: string; id?: string; tick?: true; gen?: string }[] {
     if (!this.timed) return [];
-    const out: { h: number; b: number; what: string; id?: string; tick?: true }[] = [];
-    s.tm!.forEach((h, k) => { if (h !== null) out.push({ h, b: this.lag, what: `timer '${this.timers[k]}'` }); });
+    // `gen`: the name the runtime numbers the deadline's armings under (its generations); a date unit has none
+    const out: { h: number; b: number; what: string; id?: string; tick?: true; gen?: string }[] = [];
+    s.tm!.forEach((h, k) => { if (h !== null) out.push({ h, b: this.lag, what: `timer '${this.timers[k]}'`, gen: this.timers[k] }); });
     // F5b: the end of the unit (in the last one, of the range): time does not pass it
     s.dk?.h.forEach((h, i) => { if (h !== null) out.push({ h, b: 0, what: `the unit of ${this.dclocks[i].name}`, tick: true }); });
-    for (const x of this.armedEntries(s)) out.push({ h: x.h, b: this.lag, what: `timer '${x.map}[${JSON.stringify(x.key)}].${x.field}'` });
+    for (const x of this.armedEntries(s)) out.push({ h: x.h, b: this.lag, what: `timer '${x.map}[${JSON.stringify(x.key)}].${x.field}'`, gen: `${x.map}.${x.field}|${JSON.stringify(x.key)}` });
     s.cv?.forEach((cs, i) => cs.forEach((c) => {
       if (c.te === undefined || c.te === null) return;
       const list = this.cto[i].get(c.mv)!;
-      out.push({ h: c.te, b: Math.min(...list.map((x) => x.d)) + this.lag, what: `the timeout of '${this.ports[i].name}' in state '${c.mv}'`, id: `timeout ${i}|${JSON.stringify(c.k)}|${c.mv}` });
+      out.push({ h: c.te, b: Math.min(...list.map((x) => x.d)) + this.lag, what: `the timeout of '${this.ports[i].name}' in state '${c.mv}'`, id: `timeout ${i}|${JSON.stringify(c.k)}|${c.mv}`,
+        gen: `${i}|${JSON.stringify(this.kind[i] === "keyed" ? c.k : null)}|${list[0].msg}` });
     }));
     return out;
   }

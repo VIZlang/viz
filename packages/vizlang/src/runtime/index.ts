@@ -480,18 +480,20 @@ interface Instance {
   /** Q10 (with `retention` only): the identities (`ddKey`) of the `dedup` records dropped beyond the retention, while
    *  their id is still seen */
   dropped?: Set<string>;
-  /** PO11, the one rule of occurrence identity (po11-proof.md, section 9): each monitor counts its own observations of
-   *  the instance (A1 of the lags, A2 of the timelines' counters, A3 of the clock against the ranges of the date
-   *  clocks; `observation`), and an occurrence is identified by its monitor, what it found, and the number of the
-   *  observation that found it. A count moves only when its monitor observes, and is kept only when the instance is
-   *  committed: two observations of the committed history never share a number, an observation of another monitor
-   *  numbers none apart, and the retry of a refused unit, which starts from the same committed instance, numbers its
-   *  observations as the first attempt did. (None: no observation yet, each count 0.) */
+  /** PO11, the one rule of occurrence identity (po11-proof.md, section 9): an occurrence is identified by its monitor,
+   *  what it found, and its place in the committed history. A2 and A3 each count their own observations of the
+   *  instance (A2 of the timelines' counters, A3 of the clock against the ranges of the date clocks; `observation`), and
+   *  place an occurrence by the number of the observation that found it; A1 places it by its arming (`arming`: the
+   *  generation the runtime gave the deadline). A count moves only when its monitor observes, a generation only when
+   *  the deadline is armed again or forgotten, and both are kept only when the instance is committed: the retry of a
+   *  refused unit, which starts from the same committed instance, places what it finds as the first attempt did,
+   *  whatever steps its observations fall on. (None: no observation yet, each count 0.) */
   obs?: Counts;
 }
 
-/** PO11: the monitors that number their observations (A4's occurrences are identified by their attempt) */
-export type Monitor = "A1" | "A2" | "A3";
+/** PO11: the monitors that count their observations (A1's occurrences are placed by their arming, A4's by their
+ *  attempt) */
+export type Monitor = "A2" | "A3";
 /** PO11: the count of each monitor's observations of an instance (`Instance.obs`) */
 export type Counts = Partial<Record<Monitor, number>>;
 
@@ -856,17 +858,37 @@ export class Runtime {
   }
 
   /** PO11, A1: the deadlines past their lag at `now`, each reported once per arming ("deadline@handle"; a keyed
-   *  timeout names its conversation, since two conversations can share the text and the handle), identified with the
-   *  number of the observation that found it */
+   *  timeout names its conversation, since two conversations can share the text and the handle), identified with its
+   *  arming (`arming`) */
   private observeLag(inst: Instance, s: State, now: number, fresh: string[]) {
-    const n = this.observation(inst, "A1");
     for (const x of this.sem.invariants(s)) {
       if (now - x.h <= x.b) continue;
       const id = `${x.id ?? x.what}@${x.h}`;
       if (inst.lagged.has(id)) continue;
       inst.lagged.add(id);
-      this.found(fresh, `${x.what} is ${now - x.h - (x.b - this.sem.lag)} ms past its deadline, beyond the lag of ${this.sem.lag} ms`, `A1|${id}|${n}`);
+      const a = this.arming(inst.gen, x);
+      this.found(fresh, `${x.what} is ${now - x.h - (x.b - this.sem.lag)} ms past its deadline, beyond the lag of ${this.sem.lag} ms`, `A1|${JSON.stringify([a.name, a.g, id])}`);
     }
+  }
+  /** PO11, A1: the arming of deadline `x`: the name of its generations and the one the runtime gave it (`gen`); a date
+   *  unit's end, which has no generation, is its own (each unit ends later than the one before) */
+  private arming(gen: Map<string, number>, x: { h: number; what: string; gen?: string }): { name: string; g: number } {
+    return x.gen !== undefined ? { name: x.gen, g: gen.get(x.gen) ?? 0 } : { name: x.what, g: x.h };
+  }
+  /**
+   * PO11 (i), the one rule of absorption: whether the instance `d`, committed, has passed the place of occurrence `occ`
+   * in the committed history, so that no attempt from it finds that occurrence again: for A2 and A3, its monitor's count
+   * has reached the number of the observation that found it; for A1, the instance no longer holds the arming (its
+   * deadline at that handle and generation: armed again, fired or forgotten), or its lag ledger holds it. Any other
+   * occurrence (A4's, identified by its attempt) is absorbed at once.
+   */
+  absorbed(d: InstanceData | null, occ: string): boolean {
+    if (occ.startsWith("A2|") || occ.startsWith("A3|")) return Number(occ.slice(occ.lastIndexOf("|") + 1)) <= (d?.obs?.[occ.slice(0, 2) as Monitor] ?? 0);
+    if (!occ.startsWith("A1|")) return true;
+    const [name, g, id] = JSON.parse(occ.slice(3)) as [string, number, string];
+    const gen = new Map(d?.gen ?? []);
+    const held = (d ? this.sem.invariants(d.state) : []).some((x) => `${x.id ?? x.what}@${x.h}` === id && (x.gen ?? x.what) === name && this.arming(gen, x).g === g);
+    return !held || (d?.lagged ?? []).includes(id);
   }
   /** PO11, A1: after a commit, the ledger keeps only the armings still armed; a timer the step fired is forgotten
    *  even if it was armed again with the same handle (a new arming). */

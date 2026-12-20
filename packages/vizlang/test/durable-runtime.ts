@@ -411,7 +411,13 @@ const MUTATIONS: Mutation[] = [
   { name: "copies-default-counts-vizpeer", what: "Q16: by default a learned VIZ peer is counted too (its copies spend budgets the model does not spend)", file: DUR,
     edits: [["(this.opts.copies ?? (() => !learned))(u.queue)","(this.opts.copies ?? (() => true))(u.queue)"]] },
   { name: "copies-default-skips-unheard", what: "Q16: by default only a receiver known outside VIZ is counted (one not heard from yet is not)", file: DUR,
-    edits: [["const learned = own(this.payloadOf(D).peers, u.queue.port) !== undefined;","const learned = own(this.payloadOf(D).peers, u.queue.port) === undefined;"]] },
+    edits: [["const learned = peer !== undefined && p.heard.ok && p.heard.store === peer;","const learned = peer === undefined || (p.heard.ok && p.heard.store === peer);"]] },
+  { name: "copies-peer-by-port", what: "Q16: a unit handed again uncounted whenever the port names a VIZ peer, whatever answered its earlier attempts (a receiver outside VIZ that took it, its answer lost, acts on the copy uncounted)", file: DUR,
+    edits: [["const learned = peer !== undefined && p.heard.ok && p.heard.store === peer;","const learned = peer !== undefined;"]] },
+  { name: "copies-unheaded-answer-vouches", what: "Q16: an attempt answered without fencing headers (`unknown`, a takeover whose answer was lost) leaves the unit vouched for by the learned peer", file: DUR,
+    edits: [["      if (!from || (p.heard.store !== undefined && p.heard.store !== from.store)) p.heard.ok = false;\n      else p.heard.store = from.store;","      if (from) p.heard.store = from.store;"]] },
+  { name: "copies-restart-vouched", what: "Q16: a unit an earlier run handed, its attempts unheard by this run, handed again uncounted to the learned peer", file: DUR,
+    edits: [["p.heard = { unit: u.keys.join(), ok: !again };","p.heard = { unit: u.keys.join(), ok: true };"]] },
   { name: "copies-peer-kept-outside", what: "Q16: a receiver outside VIZ that takes a unit leaves the port's learned VIZ peer (its hand-offs then uncounted)", file: DUR,
     edits: [["    else if (o.answeredOn && Object.hasOwn(peers, o.answeredOn.port)) delete peers[o.answeredOn.port];\n",""]] },
   { name: "id-horizon-zero", what: "Q10: an idHorizon of 0 taken (`slice(-0)` keeps every id: the ids unbounded)", file: DUR,
@@ -440,18 +446,20 @@ const MUTATIONS: Mutation[] = [
     edits: [["    const kept = this.unabsorbed(known, inst);","    const kept = known;"]] },
   { name: "known-all-dropped", what: "PO11 (i): a commit of another instance drops every occurrence known, also one its monitors did not observe (reported again later under a new id)", file: DUR,
     edits: [["    const kept = this.unabsorbed(known, inst);","    const kept = inst === P.inst ? known : {};"]] },
-  { name: "a1-absorbed-unobserved", what: "PO11 (i), A1: an arming past its lag dropped from the occurrences known by any commit inside the date ranges, also one whose lag monitor did not run (a timeline-window rejection, a keyed deferral)", file: DUR,
-    edits: [["      if (Number(o.slice(o.lastIndexOf(\"|\") + 1)) > (inst?.obs?.[o.slice(0, 2) as Monitor] ?? 0)) setEntries(out, o, id);","      if (o.startsWith(\"A1|\") ? !!inst?.outside : Number(o.slice(o.lastIndexOf(\"|\") + 1)) > (inst?.obs?.[o.slice(0, 2) as Monitor] ?? 0)) setEntries(out, o, id);"]] },
+  { name: "a1-by-count", what: "PO11 (i), A1: an arming past its lag identified by the number of the lag observation that found it (a retry of a refused unit, its clock moved on, finds it on another step and reports it again)", file: "runtime/index.ts",
+    edits: [["  private observeLag(inst: Instance, s: State, now: number, fresh: string[]) {\n","  private observeLag(inst: Instance, s: State, now: number, fresh: string[]) {\n    const n = this.observation(inst, \"A1\" as Monitor);\n"],
+      ["      const a = this.arming(inst.gen, x);","      const a = { name: x.gen ?? x.what, g: n };"],
+      ["    return !held || (d?.lagged ?? []).includes(id);","    return g <= (d?.obs?.[\"A1\" as Monitor] ?? 0);"]] },
+  { name: "a1-absorbed-unobserved", what: "PO11 (i), A1: an arming past its lag absorbed by any commit while it is armed, also one whose lag monitor did not run (a timeline-window rejection, a keyed deferral)", file: "runtime/index.ts",
+    edits: [["    return !held || (d?.lagged ?? []).includes(id);","    return true;"]] },
+  { name: "a1-rearmed-kept", what: "PO11 (i), A1: an arming past its lag kept in the occurrences known after its deadline was armed again or ended", file: "runtime/index.ts",
+    edits: [["    return !held || (d?.lagged ?? []).includes(id);","    return d !== null && (d.lagged ?? []).includes(id);"]] },
   { name: "tick-ends-no-episode", what: "PO11 (i), A3: a tick that ends an episode a refused unit observed commits nothing (the next episode taken for it)", file: DUR,
     edits: [[" || (inst && Object.keys(this.unabsorbed(P.known, inst)).length < Object.keys(P.known).length))\n"," )\n"]] },
   { name: "a2-shared-counter", what: "PO11 (i), A2: a move back numbered by the observations of every monitor (a tick inside the date ranges numbers it apart)", file: "runtime/index.ts",
     edits: [["    const n = this.observation(inst, \"A2\");","    const n = this.observation(inst, \"A3\");"]] },
-  { name: "a1-shared-counter", what: "PO11 (i), A1: an arming past its lag numbered by the date clocks' observations (a tick or a step's observation of the dates numbers it apart)", file: "runtime/index.ts",
-    edits: [["    const n = this.observation(inst, \"A1\");","    const n = this.observation(inst, \"A3\");"]] },
   { name: "a2-count-fallback", what: "PO11 (i), A2: the timelines' count, while the instance has none, taken from the date clocks' (a tick that commits an episode renumbers a move back)", file: "runtime/index.ts",
     edits: [["    const n = (obs[a] ?? 0) + 1;","    const n = (obs[a] ?? (a === \"A2\" ? obs.A3 ?? 0 : 0)) + 1;"]] },
-  { name: "a1-unnumbered", what: "PO11 (i), A1: an arming past its lag identified without the observation that found it (the occurrences known lose it at once, and a step from the same instance reports it again)", file: "runtime/index.ts",
-    edits: [["beyond the lag of ${this.sem.lag} ms`, `A1|${id}|${n}`);","beyond the lag of ${this.sem.lag} ms`, `A1|${id}`);"]] },
   { name: "known-unit-error-no-id", what: "PO11 (i): the StepError of a refused unit's retry, its occurrences recorded before, without their id", file: DUR,
     edits: [["      else if (thrown instanceof StepError && known && knownId !== undefined && thrown.breach.length) thrown.id ??= knownId;\n",""]] },
   { name: "copy-breach-not-answered", what: "Theorem 1': a copy's breach left out of its delivery's answer (and of the response recorded)", file: DUR,
@@ -2474,7 +2482,7 @@ async function gateF3(mod: Mod, f: Fails, b: Backend): Promise<void> {
 
 // ---------------------------------------------------------------------------------------------------------------
 // PO11 (i), the one rule of occurrence identity, explored: random sequences on a service with every monitor that
-// numbers its observations, checked against an oracle of the rule that numbers them itself
+// places its occurrences (A1, A2, A3), checked against an oracle of the rule that places them itself
 
 /** date clocks (A3), a timeline with no moves back and a message with a window on it (A2), a timer with a lag (A1), a
  *  message the protocol refuses (a unit refused whole), and a keyed port whose replies are never settled, so that its
@@ -2519,14 +2527,15 @@ component C for S {
 `;
 
 type Mon = "A1" | "A2" | "A3";
-/** an observation of a monitor in the op under way, with what it found (the text, and its identity less its number) */
+/** an observation of a monitor in the op under way, with what it found (the text, and its identity less its place: an
+ *  A2 or A3 identity less its observation's number, an A1 identity's arming "deadline@handle" alone) */
 interface Seen { k: Mon; found: { text: string; detail: string }[] }
 let observations: Seen[] | null = null;
 let observing: Seen | null = null;
 const watched = new WeakSet<object>();
 /** the oracle's eyes: each call of a monitor of the 0.1 runtime that observes (`observeRange` with date clocks,
- *  `observeLines` with a reading of the timelines, `observeLag`), and each occurrence it finds. The numbering is the
- *  oracle's own, not the runtime's */
+ *  `observeLines` with a reading of the timelines, `observeLag`), and each occurrence it finds. The numbering and the
+ *  armings are the oracle's own, not the runtime's */
 function watchMonitors(mod: Mod): void {
   const P = mod.R.Runtime.prototype as unknown as Record<string, (...a: unknown[]) => unknown>;
   if (watched.has(P)) return;
@@ -2548,7 +2557,10 @@ function watchMonitors(mod: Mod): void {
   const found = P.found;
   P.found = function (this: unknown, ...a: unknown[]) {
     const [, text, identity] = a as [string[], string, string | null];
-    if (observing && identity) observing.found.push({ text, detail: identity.slice(3, identity.lastIndexOf("|")) });
+    if (observing && identity) {
+      const detail = identity.startsWith("A1|[") ? String((JSON.parse(identity.slice(3)) as unknown[])[2]) : identity.startsWith("A1|") ? identity.slice(3).replace(/\|\d+$/, "") : identity.slice(3, identity.lastIndexOf("|"));
+      observing.found.push({ text, detail });
+    }
     return found.apply(this, a);
   };
 }
@@ -2562,18 +2574,20 @@ const seeded = (seed: number) => () => { seed = (seed + 0x6d2b79f5) | 0; let t =
  *  timelines no committed step has read yet), then any move */
 const IDX_MOVES = ["lag", "bad", "bad", "retry", "retry", "quiet", "step", "step", "tick", "restart", "time"] as const;
 const IDX_PRELUDE = ["bad", "retry", "tick", "time", "restart"] as const;
-type IdxOp = "ping" | "nope" | "mark" | "markout" | "arm" | "bad" | "good" | "retry" | "side" | "fire" | "tick" | "wait" | "leave" | "enter" | "restart";
+type IdxOp = "ping" | "nope" | "mark" | "markout" | "arm" | "bad" | "good" | "retry" | "side" | "fire" | "tick" | "wait" | "near" | "leave" | "enter" | "restart";
 
 /**
  * PO11 (i), the one rule (po11-proof.md section 9), explored: random sequences of entries on one entity of a service
  * with date clocks, a timeline and a lag (refused units and their retries, refused and taken steps, ticks inside and
  * outside the ranges, restarts with fresh memory, timeline-window rejections, keyed deferrals, a timer's firings),
- * checked against an oracle that numbers each monitor's observations itself: an observation is numbered one past its
- * monitor's count in the instance committed before the entry, plus the ones before it in the entry; an entry whose
- * instance is committed (any but a unit refused whole) adds its observations to the counts. An occurrence is its
- * monitor, what it found and that number. After each entry: every occurrence found has been reported (none
- * suppressed), every occurrence has one id across every report (`onBreach`, and a `StepError`'s id: a retry's), and
- * the payload's `known` holds no occurrence the committed counts have passed
+ * the clock moving on between the members of a unit or not, checked against an oracle of the rule: for A2 and A3, it
+ * numbers each monitor's observations itself (one past its monitor's count in the instance committed before the entry,
+ * plus the ones before it in the entry; an entry whose instance is committed, any but a unit refused whole, adds its
+ * observations to the counts), and an occurrence is its monitor, what it found and that number; for A1, an occurrence
+ * is its arming (the deadline and its handle: in this service no two armings share them), absorbed once a committed
+ * entry found it or the timer committed (scheduled) was armed later or ended. After each entry: every occurrence found
+ * has been reported (none suppressed), every occurrence has one id across every report (`onBreach`, and a
+ * `StepError`'s id: a retry's), and the payload's `known` holds no occurrence the committed history has absorbed
  */
 async function gateIdentity(mod: Mod, f: Fails): Promise<void> {
   const gen = await generatedFor(mod, load(IDX_SVC, IDX_COMP), "identity");
@@ -2590,16 +2604,20 @@ async function gateIdentity(mod: Mod, f: Fails): Promise<void> {
     let hv = 20;
     let gT: number | undefined;
     let reports: { breach: string[]; id: string }[] = [];
-    let g = 0, sides = 0;
+    let g = 0, sides = 0, drift = 0;
+    // the arming of T the committed history holds (its deadline, as scheduled), and the latest one it ended
+    let armedT: number | undefined, endedT = -Infinity;
     const start = () => {
-      const dr = new mod.D.DurableRuntime(gen, { store, generation: ++g, clock: () => t, counters: { H: () => reads.shift() ?? hv }, transport: () => {},
-        schedule: (x) => { if ("timer" in x && x.timer === "T") gT = x.generation; },
+      const dr = new mod.D.DurableRuntime(gen, { store, generation: ++g, clock: () => { const v = t; t += drift; return v; }, counters: { H: () => reads.shift() ?? hv }, transport: () => {},
+        schedule: (x) => { if ("timer" in x && x.timer === "T") { gT = x.generation; if (armedT !== undefined && armedT !== x.at) endedT = Math.max(endedT, armedT); armedT = x.at; } },
+        unschedule: (x) => { if ("timer" in x && x.timer === "T") { endedT = Math.max(endedT, x.at); armedT = undefined; } },
         onBreach: (_x, breach, _d, id) => { reports.push({ breach: [...breach], id: id ?? "(none)" }); } });
       dr.start();
       return dr;
     };
     let dr = start();
     const counts: Record<Mon, number> = { A1: 0, A2: 0, A3: 0 };
+    const foundCommitted = new Set<string>();
     const ids = new Map<string, Set<string>>();
     const byText = new Map<string, Set<string>>();
     let last: { msgs: { msg: string; values: unknown[]; id: string }[]; reads: number[] } | null = null;
@@ -2609,7 +2627,7 @@ async function gateIdentity(mod: Mod, f: Fails): Promise<void> {
     const ops: IdxOp[] = [];
     for (let k = 0; k < LEN; k++) {
       const mv = k < prelude ? pick(IDX_PRELUDE) : pick(IDX_MOVES);
-      if (mv === "lag") ops.push("arm", "wait");
+      if (mv === "lag") ops.push("arm", pick(["wait", "near"] as const));
       else if (mv === "quiet") ops.push(pick(["markout", "side"] as const));
       else if (mv === "step") ops.push(pick(["ping", "good", "nope", "fire", "mark", "side"] as const));
       else if (mv === "time") ops.push(k < prelude ? pick(["wait", "enter"] as const) : pick(["wait", "enter", "leave"] as const));
@@ -2633,11 +2651,14 @@ async function gateIdentity(mod: Mod, f: Fails): Promise<void> {
           else last = { msgs: op === "good" ? [{ msg: "Go", values: [], id: `m${++n}` }, { msg: "Nope", values: [], id: `m${++n}` }]
             : [...(rnd() < 0.5 ? [{ msg: "Ping", values: [], id: `m${++n}` }] : []), { msg: "Ping", values: [], id: `m${++n}` }, { msg: "Nope", values: [], id: `m${++n}` }], reads: [r(), r(), r()] };
           reads = [...last!.reads];
-          unitAnswer = dr.receiveUnit("e", "cli", last!.msgs, { ack: () => {} }).outcome;
+          // the clock moves on between the members, or not: a retry may observe on other members than its first attempt
+          drift = pick([0, 0, 25]);
+          try { unitAnswer = dr.receiveUnit("e", "cli", last!.msgs, { ack: () => {} }).outcome; } finally { drift = 0; }
         }
         else if (op === "fire" && gT !== undefined) { reads = [r()]; dr.fire("e", "T", gT); }
         else if (op === "tick") dr.tick("e");
         else if (op === "wait") t += 120;
+        else if (op === "near") t += 100;
         else if (op === "leave") t = Math.max(t, after);
         else if (op === "enter") t = Math.max(t, inside);
         else if (op === "restart") dr = start();
@@ -2654,10 +2675,11 @@ async function gateIdentity(mod: Mod, f: Fails): Promise<void> {
       const found: { oid: string; text: string }[] = [];
       for (const o of seen) {
         pos[o.k]++;
-        for (const x of o.found) { found.push({ oid: `${o.k}|${x.detail}|${base[o.k] + pos[o.k]}`, text: x.text }); tally[o.k.toLowerCase() as "a1" | "a2" | "a3"]++; }
+        for (const x of o.found) { found.push({ oid: o.k === "A1" ? `A1|${x.detail}` : `${o.k}|${x.detail}|${base[o.k] + pos[o.k]}`, text: x.text }); tally[o.k.toLowerCase() as "a1" | "a2" | "a3"]++; }
       }
       const committed = unitAnswer !== undefined ? unitAnswer === "taken" : (store.read("e").state?.v ?? 0) !== v0;
       if (committed) for (const m of ["A1", "A2", "A3"] as const) counts[m] = base[m] + pos[m];
+      if (committed) for (const x of found) if (x.oid.startsWith("A1|")) foundCommitted.add(x.oid);
       log.push(`${op}${unitAnswer ? `:${unitAnswer}` : ""}${err ? `!${err instanceof Error ? err.constructor.name : "error"}` : ""} t=${t} ${found.map((x) => x.oid).join(",")} -> ${reports.map((x) => x.id.slice(0, 10)).join(",")} counts=${JSON.stringify(counts)}`);
       // each text of a report stands for one occurrence of this entry with that text (one already under the report's
       // id first, then one with no id yet, then any other: a second id); or, with none in this entry, for one of an
@@ -2684,8 +2706,14 @@ async function gateIdentity(mod: Mod, f: Fails): Promise<void> {
       if (!f.ok(!twice, `[identity] an occurrence reported under two ids (${twice?.[0]}: ${[...(twice?.[1] ?? [])].join(", ")}), ${where()}`)) break;
       const lost = found.find((x) => !ids.get(x.oid)?.size);
       if (!f.ok(!lost, `[identity] an occurrence found and never reported (${lost?.oid}: ${lost?.text}), ${where()}`)) break;
-      const stale = Object.keys(dr.payload("e")?.known ?? {}).find((o) => Number(o.slice(o.lastIndexOf("|") + 1)) <= counts[o.slice(0, 2) as Mon]);
-      if (!f.ok(!stale, `[identity] the payload keeps an occurrence the committed counts have passed (${stale}), ${where()}`)) break;
+      const absorbed = (o: string) => {
+        if (!o.startsWith("A1|")) return Number(o.slice(o.lastIndexOf("|") + 1)) <= counts[o.slice(0, 2) as Mon];
+        const arming = o.startsWith("A1|[") ? String((JSON.parse(o.slice(3)) as unknown[])[2]) : o.slice(3).replace(/\|\d+$/, "");
+        const h = Number(arming.slice(arming.lastIndexOf("@") + 1));
+        return foundCommitted.has(`A1|${arming}`) || (armedT !== undefined && armedT > h) || endedT >= h;
+      };
+      const stale = Object.keys(dr.payload("e")?.known ?? {}).find(absorbed);
+      if (!f.ok(!stale, `[identity] the payload keeps an occurrence the committed history has absorbed (${stale}), ${where()}`)) break;
     }
   }
   // the exploration reaches every kind of entry it is meant to
@@ -2932,7 +2960,8 @@ async function gateCopies(mod: Mod, f: Fails, b: Backend): Promise<void> {
     run(6, () => false);
     f.ok(handed.length === 5 && be.now().read("x").state?.v === vq && calls.every((c) => seen.has(c.id)), `[${b}] a receiver that ignores copies (copies: false) is handed the unit again with no count (${handed.length} hand-offs)`);
     // Q16 (the owner's default): a VIZ peer, learned by its answer with fencing headers, answers a copy from its record:
-    // a unit handed again to it is not counted by default; an explicit copies option still decides
+    // a unit handed again to it is not counted by default, while every earlier attempt of the unit was handed by this
+    // run and answered with the peer's fencing headers; an explicit copies option still decides
     const beV = backendOf(mod, b);
     const vh: { again: boolean; v: number; mon: string }[] = [];
     let answer: ((h: DurT.HandOff) => void) | undefined = (h) => { h.done("taken", { store: "SV", generation: 1 }); };
@@ -2945,20 +2974,51 @@ async function gateCopies(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const w1 = runV(1);
     w1.receive("y", "cli", "Go", [1], { id: "y1", ack: () => {} });
     const learned = w1.payload("y")?.peers.log;
-    answer = undefined;
+    // the peer answers `unknown` with its headers; the unit, handed again at the wake, is not counted
+    answer = (h) => { h.done(h.again ? "taken" : "unknown", { store: "SV", generation: 1 }); };
     w1.receive("y", "cli", "Go", [2], { id: "y2", ack: () => {} });
     const vy = beV.now().read("y").state?.v ?? 0;
-    runV(2);
+    w1.wake("y");
     const hv = vh[vh.length - 1];
     f.ok(learned === "SV" && vh.length === 3 && hv.again && hv.v === vy && hv.mon === "[]",
       `[${b}] by default a unit handed again to a learned VIZ peer is not counted (peer ${learned}; ${JSON.stringify(vh)})`);
-    runV(3, () => true);
+    const w3 = runV(3, () => true);
+    w3.receive("y", "cli", "Go", [3], { id: "y3", ack: () => {} });
+    const vy3 = beV.now().read("y").state?.v ?? 0;
+    w3.wake("y");
     const hw = vh[vh.length - 1];
-    f.ok(vh.length === 4 && hw.again && hw.v === vy + 1 && hw.mon === "[0,1]",
+    f.ok(vh.length === 5 && hw.again && hw.v === vy3 + 1 && hw.mon === "[0,1]",
       `[${b}] an explicit copies option still counts it (${JSON.stringify(vh)})`);
+    // a takeover whose answer is lost: a receiver outside VIZ takes the unit and its answer never comes back (the
+    // transport answers `unknown`, no fencing headers); the port still names the VIZ peer, and every later hand-off of
+    // the unit is counted (the receiver of the copy may be the one that took it), even one the peer answers again
+    const w5 = runV(5);
+    answer = (h) => { if (!h.again) h.done("unknown"); else h.done("unknown", { store: "SV", generation: 1 }); };
+    w5.receive("y", "cli", "Go", [0], { id: "y5", ack: () => {} });
+    const v5 = beV.now().read("y").state?.v ?? 0;
+    w5.wake("y");
+    w5.wake("y");
+    const tk = vh.slice(-3);
+    f.ok(w5.payload("y")?.peers.log === "SV" && tk.length === 3 && !tk[0].again && tk[1].again && tk[2].again && tk[1].v === v5 + 1 && tk[2].v === v5 + 2,
+      `[${b}] after an attempt answered without fencing headers (a takeover whose answer was lost), each later hand-off of the unit is counted (${JSON.stringify(tk)}; v ${v5})`);
+    // and a unit an earlier run handed, unanswered, is counted when this run hands it again (this run heard none of its
+    // attempts)
+    answer = (h) => { h.done("taken", { store: "SV", generation: 1 }); };
+    w5.wake("y");
+    answer = undefined;
+    w5.receive("y", "cli", "Go", [1], { id: "y6", ack: () => {} });
+    const v6 = beV.now().read("y").state?.v ?? 0;
+    // (the peer answers it `unknown` with its headers, and the next hand-off of the unit is counted again)
+    answer = (h) => { h.done("unknown", { store: "SV", generation: 1 }); };
+    const w6 = runV(6);
+    answer = (h) => { h.done("taken", { store: "SV", generation: 1 }); };
+    w6.wake("y");
+    const hr = vh.slice(-2);
+    f.ok(hr.length === 2 && hr[0].again && hr[1].again && hr[0].v === v6 + 1 && hr[1].v === v6 + 2,
+      `[${b}] a unit handed again after a restart, its earlier attempts unheard, is counted at each hand-off (${JSON.stringify(vh.slice(-3))}; v ${v6})`);
     // a receiver that then takes a unit without fencing headers is outside VIZ: the learned peer is forgotten
     answer = (h) => { h.done("taken"); };
-    const w4 = runV(4);
+    const w4 = runV(7);
     w4.receive("y", "cli", "Go", [3], { id: "y3", ack: () => {} });
     f.ok(w4.payload("y")?.peers.log === undefined, `[${b}] a unit taken without fencing headers forgets the port's VIZ peer (${JSON.stringify(w4.payload("y")?.peers)})`);
   }
