@@ -194,7 +194,9 @@ Three rules change the semantics (docs/spec.md, "Semantics"), on rr ports only; 
 - **RR-R (a refused request returns the peer to where it was).** Rule 4 (rejected), a rejection for a value outside
   its window, a `~Refused` opening and a `~Parked` request (refusal-policy.md) on an rr port set the peer's protocol
   state of the conversation to the component's (for `~Refused`, the conversation is not open on either side). The
-  current rule 4 leaves the peer ahead (refusal-policy.md RP-F1): for rr ports this closes RP-F1.
+  current rule 4 leaves the peer ahead (refusal-policy.md RP-F1): for rr ports this closes RP-F1. Each of these
+  refusals commits, and the runtime records it (`ref`, 3.1): a retry of the refused request is answered from that
+  record (check 8, 3.2) with the same refusal, so a request is refused at most once and never taken after its refusal.
 - **RR-F (faults).** `loss`, `dup` and `reorder` budgets that name an rr port apply to its requests only. With RR-S
   and the records of section 3.1 they are not needed for HTTP clients (Theorem F); a program may still declare them.
 
@@ -331,12 +333,15 @@ reported exactly once through `onBreach` with an occurrence identity (section 6.
 For an rr port `p`, the runtime keeps per instance:
 - `pend[p, c]`: the request id `r` and the content hash `h` of the request taken on conversation `c` whose reply has
   not been sent yet (at most one per conversation, by Lemma A);
-- `rep[p, r]`: for an exchange whose reply was sent, `(c, h, reply message, reply id, fields)`.
+- `rep[p, r]`: for an exchange whose reply was sent, `(c, h, reply message, reply id, fields)`;
+- `ref[p, r]`: for a request the gate refused at a step that commits (rule 4, `~Refused`, `~Parked`: RR-R), `(c, h,
+  the answer)`, written by that step's commit (in the durable mode, the commit of a rejection is in the response index
+  today, M4b-1, with its 409 as the response: 3.7).
 
 `h` is the SHA-256 of the canonical form of (message, fields, conversation key, sender). When a step sends `p[c]!R`
 (by RR3 it is the reply to `pend[p, c]`), the same commit moves the entry from `pend` to `rep` (in the durable mode,
-in the payload, one transaction with the step: SA1). `rep` keeps an entry within the response horizon of item 1
-(Q10: the last `R` commits that took inputs on the port, all conversations together, so a count and not an age; a
+in the payload, one transaction with the step: SA1). `rep` and `ref` keep an entry within the response horizon of
+item 1 (Q10: the last `R` commits that took inputs on the port, all conversations together, so a count and not an age; a
 lower bound in time is open item OI-12, and D-E2E-4 adds time later), and the runtime's own replies on an rr port are
 settled taken at their commit (RR-S): no publisher, no settlement, no `lost`.
 
@@ -357,7 +362,11 @@ A request is `POST {base}/v0/{entity}/{port}/{Req}` with the fields as today, an
 
 The adapter answers, after the checks of 3.4:
 - `r` in `rep[p, r]` with the same `h`: **200** `{"outcome": "replayed", "reply"}`, nothing run (an absorbed copy);
-- `r` in `rep` or `pend` with another `h`, or on another conversation: **409** `{"outcome": "rejected", "code":
+- `r` in `ref[p, r]` with the same `h`: the recorded refusal, with its status of 3.6 (409 `rejected` with its reason,
+  429 `refused`, 202 `parked`) and `Idempotent-Replayed: true`, nothing run (an absorbed copy): neither the gate nor
+  RR-H is evaluated again, so a retry that arrives after the window has opened, after the conversation has moved, or
+  at or after `t_end`, gets the refusal its first attempt got;
+- `r` in `rep`, `ref` or `pend` with another `h`, or on another conversation: **409** `{"outcome": "rejected", "code":
   "runtime.id_reuse"}`, nothing run, breach A5;
 - `r = pend[p, c].r` with the same `h`: the request waits (below), nothing run;
 - otherwise `receive` runs the step: `received` and the reply sent in that step: **200** `{"outcome": "received",
@@ -385,7 +394,8 @@ only at a step whose clock reading `t` has `t + D < t_end`, `D` the bound of its
 t_end` is refused before the step, as a step outside the range is (docs/spec.md, "In the runtime"): the state kept,
 nothing recorded (its retry is not a copy), answered 500 `violation` of kind `outside_date_range`, and the breach
 `outside_date_range` reported once per stretch of such refusals, as for a run that leaves the range. A retry of a taken
-request is answered by check 8, before this rule, as before. In the model the refused attempt is no action; once the
+request, or of one the gate refused at a step that committed, is answered by check 8 from its record, before this
+rule, as before. In the model the refused attempt is no action; once the
 client takes that answer the peer has not sent (6.9, case NS2: a request whose attempts that reach check 9 are all
 refused by RR-H, one of those answers taken, has no action in `ι`), which a free peer may do, and in the image of every
 prefix of the execution in which no such answer is taken its send stays in flight (6.9, PO19 (v)), which a free peer may do as well, so the runtime's runs stay runs of `M(P)`, and in each of them every request taken
@@ -418,7 +428,7 @@ order; each refusal is answered before anything after it runs:
 | 5 | `authenticate` | 401 `runtime.unauthenticated`; a sender outside `T`: 500 and breach A6 | no |
 | 6 | `allow` (PO14) | 403 `runtime.sender_refused` | no |
 | 7 | fencing (durable mode) | 412 | yes (the fence) |
-| 8 | request id (3.2) | 200 replayed, 409 id_reuse, wait | yes |
+| 8 | request id (3.2) | 200 replayed, the recorded refusal, 409 id_reuse, wait | yes |
 | 9 | `receive`: routing, the protocol gate, windows, `max`, the range of dates (RR-H, 3.2), the step | today's table | yes |
 
 Checks 1 to 6 are functions of the request, the port table and the configuration: they read no instance and no
@@ -455,7 +465,7 @@ it, not at the answer.
 | 503 `deferred` | not taken yet | transient | asks again with the same id, at `Retry-After` | none (a delay) |
 | 400, 401, 403, 404, 405, 413 | this attempt not taken | definite on a first attempt; on a retry, unknown (below) | first attempt: error to the application (a generated client never sends 400, 404, 405 or 413: PO15); retry: as unknown, the code to the application | first attempt: none; retry: as unknown |
 | 412 | a request of a VIZ sender's store at a generation below the instance's fence of that store (R3) | definite | never sent to the generated client, which sends no fencing header (3.7); if seen, unknown (a forged raise of the fence is open item OI-13) | none |
-| 500 `violation` | the step refused | definite | state as before; error to the application | the model's run ends (a proved program has none, but under a breach); a request refused by RR-H (kind `outside_date_range` before `t_end`), at a first attempt or at a retry: none, the peer has not sent (3.2, 6.9; a retry of a taken request meets its record at check 8, before RR-H) |
+| 500 `violation` | the step refused | definite | state as before; error to the application | the model's run ends (a proved program has none, but under a breach); a request refused by RR-H (kind `outside_date_range` before `t_end`), at a first attempt or at a retry: none, the peer has not sent (3.2, 6.9; a retry of a taken request, or of one the gate refused, meets its record at check 8, before RR-H) |
 | 500 `error`, other 5xx, network error, reset, timeout, a response the browser hides, a response of a lower generation than taken | unknown | unknown | asks again with the same id until a definite answer, or until the application gives up (`client.gave_up`): the conversation is then `unknown` and the client sends no new request on it (only `resolve()`, 4.2, or a resume after a restart, 4.3, asks again with the same id) | none: the request stays as the server left it, in flight, delivered, replied (the peer took the reply, RR-S) or refused by the gate (D-FT-1, PO19 (v)) |
 
 **Refusals before the record.** The answers of checks 1 to 7 (400, 401, 403, 404, 405, 409 `contract_mismatch`, 412,
@@ -467,10 +477,13 @@ only on a **first attempt**: an attempt before which every attempt of `r` (if an
 deferral). On a **retry** (an attempt after one whose outcome was unknown, or after a 202 `pending`), it is an unknown
 outcome for `r`: the client keeps `x = waiting(…)` (it gives the code to the application, for instance to renew its
 `auth`, and asks again with the same `r`) until check 8 or check 9 answers, or until the application gives up
-(`x = unknown(…)`). Answers of check 8 (200 `replayed`, the wait) and of check 9 read the record and are definite on
+(`x = unknown(…)`). Answers of check 8 (200 `replayed`, the recorded refusal, the wait) and of check 9 read the
+record and are definite on
 every attempt that arrives while `r`'s id is retained (in `seen`, and its exchange in the response horizon): in the
-durable mode, which alone serves rr ports (Q5), a committed rejection is in the response index, so a retry of it gets
-the same answer. A retry whose exchange has left the response index while its id is in `seen` gets Q10's breach, a 500
+durable mode, which alone serves rr ports (Q5), a refusal of the gate (rule 4, `~Refused`, `~Parked`) is committed
+and recorded in `ref` (3.1), so check 8 answers a retry of it with the same answer, whatever the state or the clock at
+the retry (a window that has opened since included), and the gate never sees that request again. A retry whose
+exchange has left the response index while its id is in `seen` gets Q10's breach, a 500
 `error` (3.7): the row "unknown" of the table, so the generated client keeps `x = waiting(…)` and asks again, each
 attempt gets the same 500 while the record is missing, and the application ends it by giving up (`x = unknown(…)`,
 `client.gave_up`); it is never taken as "not taken". A retry that arrives after `r`'s id has left `seen` (which the
@@ -485,9 +498,11 @@ library reads it.
 ### 3.7 The durable mode
 
 `serveDurable` serves rr ports with item 1's runtime. What item 9 adds:
-- `pend` and `rep` are in the payload; the commit of the step that sends a reply moves the entry (one transaction).
-  The response index (durable-proof.md, Q8) answers a retry: the reply if `rep` has it, 202 if `pend` has it, from
-  the commit records, in this run or a later one, with `Idempotent-Replayed: true`.
+- `pend`, `rep` and `ref` are in the payload; the commit of the step that sends a reply moves the entry (one
+  transaction), and the commit of a step the gate refuses writes its `ref` entry. The response index (durable-proof.md,
+  Q8) answers a retry: the reply if `rep` has it, 202 if `pend` has it, the recorded refusal if `ref` has it (as it
+  answers a retry of a committed rejection today, M4b-1), from the commit records, in this run or a later one, with
+  `Idempotent-Replayed: true`.
 - A crash after the reply's commit and before the HTTP response is written closes the connection: the client's
   outcome is unknown, and its retry is answered from the record by the next run while the server retains `r` (below;
   after that, an unknown outcome at the client, never "not taken": 3.6). No reply is ever settled `lost`.
@@ -516,12 +531,13 @@ library reads it.
   `Viz-Fence-Store`): for durable-op6.md it is a client outside VIZ, as every other HTTP client, its records are not
   held (R4), and the window W-ext of a late answer to it is closed by R6's tombstones (durable-op6.md section 6,
   decision O5, built with M4b-1). It is not a VIZ sender because that would need more than the echo: the adapter takes
-  `Viz-Fence` only with the sender's own `Viz-Store` and `Viz-Generation` (`senderHeaders` in `runtime/http.ts`
-  answers 400 otherwise), so the client would need an identity and a generation of its own; R4's promise (a sender
-  that echoed a generation refuses every lower one) would need the highest generation it took kept across its
-  restarts, which the memory adapter cannot do; and R4 would hold its records until its next echo, which a client that
-  never comes back never sends. A client that honors the generation stays the later option durable-op6.md 6.6 and its
-  decision O5 name. Within a run of the library, the client still takes an answer of a generation lower than one it
+  `Viz-Fence` only with its `Viz-Fence-Store` and the sender's own `Viz-Store` and `Viz-Generation` (`senderHeaders`
+  in `runtime/http.ts` answers 400 otherwise), so the client would need an identity and a generation of its own;
+  R4's promise (a sender that echoed a generation refuses every lower one) would need the highest generation it took
+  kept across its restarts, which the memory adapter cannot do; and R4 would hold its records until its next echo,
+  which a client that never comes back never sends. A client that honors the generation stays the later option
+  durable-op6.md 6.6 and its decision O5 name. Within a run of the library, the client still takes an answer of a
+  generation lower than one it
   took of the same `Viz-Store` as no answer (unknown, 3.6), so its view never goes back to an older run's; no proof
   rests on this (a late answer of an older run is a true one, the commit it acknowledges being on the chain, and R6
   keeps it named: durable-op6.md 6.1), and a restart, which forgets it, loses nothing.
@@ -737,7 +753,12 @@ instance's transitions those of a run of `M(P)` that spends no fault budget of `
 reaches the runtime. A lost request reaches nothing: no transition; the first attempt that arrives is the message,
 taken by L0's late send (durable-l0.md, section 3) as an undelayed send would be. A second arrival of a taken `r`
 finds `pend` or `rep` (3.2, check 8) and is answered without a transition: an absorbed copy, as in durable-proof.md
-Theorem 1, with no `dup` spent. A request whose step was refused or threw left no record (as today), so its retry is
+Theorem 1, with no `dup` spent. A request the gate refused at a step that committed (rule 4, `~Refused`, `~Parked`)
+left its record in `ref` (3.1): that refusal is its one transition (RR-R), and a second arrival of it finds `ref`
+(check 8) and is answered with the same refusal without a transition, an absorbed copy as above, whatever the state
+or the clock at that arrival (a window that has opened since included: the gate is not evaluated again). An attempt
+refused before the record (checks 1 to 7) or by RR-H, a deferral (503), and a step refused (500 `violation`) or
+thrown leave no record and no transition (as today), so a retry of a request none of whose attempts left a record is
 a first arrival of a message the model has not taken. A lost response or a crash after the commit leaves a
 transition that has happened; its retry is answered from `rep`, with no transition. The reply needs no `loss` and no
 `dup`: by RR-S it is in no queue. ∎
@@ -778,8 +799,9 @@ for a new conversation cannot receive another exchange's reply. ∎
 *PO12 (b).* Take `q` with id `r` on `(x, p, c)`. If the runtime takes it: its answer is the reply of the same step,
 or it waits and gets the reply at its commit (Lemma C (i), (ii)), or 202 at `hold`; a later request with `r` and the
 same hash is answered from `rep` or waits (check 8), and with another hash gets 409 (no reply). If the runtime does not
-take it, no entry of `pend` or `rep` names `r`, so check 8 does not answer it with a reply, and `receive`'s outcome
-gives the status of 3.6. The durable mode adds: the response index rebuilds the same answers from the commit records
+take it, no entry of `pend` or `rep` names `r`, so check 8 does not answer it with a reply: a retry of a request the
+gate refused gets that refusal from `ref` (check 8), and otherwise `receive`'s outcome gives the status of 3.6. The
+durable mode adds: the response index rebuilds the same answers from the commit records
 (3.7), and a crash between a commit and its answer leaves the client's outcome unknown, which its retry resolves by
 the same case analysis. ∎
 
@@ -790,8 +812,9 @@ conversation (the model's one peer of it: on a keyed port by its fresh key, on a
 of 4.3) is never rejected with reason `protocol`, within the horizon.* *Proof.* By Lemma A, when the client sends
 a request from its state `i` (no
 request in flight on `c`), the component's state on `c` is `i`; it cannot move before the request is delivered (proof
-of Lemma A), and the contract allows `? Req` in `i` on both sides. A retry of a taken request never reaches the gate
-(check 8); one of a request not taken is the same message in the same state. A conversation that closed (a final
+of Lemma A), and the contract allows `? Req` in `i` on both sides. A retry of a taken request, or of one the gate
+refused, never reaches the gate (check 8: `rep`, `pend`, `ref`); one of a request with no record is the same message
+in the same state. A conversation that closed (a final
 state) is never sent on by a conformant client, which opens a new one. ∎
 
 So on an rr port, a rejection with reason `protocol`, and a request id reused with another content (check 8), are
@@ -959,7 +982,9 @@ client's answers reveal these steps and place none of them: the **first** defini
 and the library takes it then, later than the peer in `ι` (by Lemma ET a take moved from the reply's send to the
 answer that brings it leaves a run of the contract with the same observations); a later answer that carries it
 reveals nothing (an absorbed copy, Theorem F). A definite not-taken answer of the gate (rule 4, `~Refused`,
-`~Parked`) reveals the refusal at the step that made it, with RR-R; an unknown outcome (a refusal before the record on
+`~Parked`) reveals the refusal at the step that made it, with RR-R, whether it answers that step's attempt or a later
+attempt from `ref` (check 8, 3.2: the same refusal of the same step), so a committed refusal of `r` is `r`'s one
+refusal in `ι`, and no attempt of `r` after it reaches the gate; an unknown outcome (a refusal before the record on
 a retry included) reveals nothing; every other answer to a later attempt with `r` reveals nothing. Write `ι_t` for
 the prefix of `ι` made of the client's sends before the library's transition `t` and the server's steps before it.
 
@@ -999,11 +1024,13 @@ so the peer is at `s` with nothing in flight on `c`. A 500 `outside_date_range` 
 after unknown outcomes, the application's give-up followed by `resolve()` or a resume included): it is a check-9 answer, so no earlier attempt of `r` was taken or refused by the gate (check 8,
 which runs before it, would have answered that attempt's retry from `r`'s record, within the retention of `r`'s id:
 OI-11), and the library sends no later attempt of `r` (it is idle after the answer); the library takes this answer, so case NS2 holds, J2b held, and the peer is at
-`s` with nothing in flight on `c`. Otherwise it is an answer of the gate, given only while `r` is in
-flight (after a 202, every attempt of `r` meets its record at check 8, within the retention of `r`'s id: OI-11; and a
-refusal before the record on a retry is unknown, 3.6), and `ι` applies RR-R at the gate's step that made the refusal,
-which returned the peer to `s` before the answer arrived (J2a held, in its refused case, from that step on); in each case
-the library keeps `s`, and writes it with the outcome: J1. A transient or
+`s` with nothing in flight on `c`. Otherwise it is a refusal of the gate, made by the one step that refused `r` while
+`r` was in flight (after a 202, every attempt of `r` meets its record at check 8, within the retention of `r`'s id:
+OI-11; and a refusal before the record on a retry is unknown, 3.6), and given at that step's attempt or, at a later
+attempt, by check 8 from `ref` (3.2: the same refusal, the gate not evaluated again, so no attempt of `r` after the
+refusal is taken, a window that has opened since included), and `ι` applies RR-R at the gate's step that made the
+refusal, which returned the peer to `s` before the answer arrived (J2a held, in its refused case, from that step
+on); in each case the library keeps `s`, and writes it with the outcome: J1. A transient or
 unknown answer (a refusal before the record on a retry included): nothing changes; J2, in the same case. Give up: `x =
 unknown`, with nothing sent and nothing taken, so J2 holds in the same case as before it: the case is fixed by `ι`'s
 hindsight over the whole execution, not by the give-up. A give-up follows an unknown outcome (4.2), so every later
@@ -1189,7 +1216,7 @@ providers (the `authenticate` side of A-ID) and databases. They use the publishe
 | Gate | What | For |
 |---|---|---|
 | G9-1 | the type rules RR1 to RR5, RD1 to RD3, SN1 to SN3 (each code raised by a program); the generated property on every rr example, with components that do not answer, answer twice, answer late, answer from a timer past `D`; the checks on a state for reads (a read that fails only on distinct opaque arguments included); read events in properties; senders in rule 1; differential tests of RR-S, RR-R and senders against the reference explorer | PO12 (a), PO13 checks, PO14 model |
-| G9-2 | conformance over HTTP on every rr example with `serveDurable` (and `serveHttp`'s refusal of each, Q5): lost requests, lost responses, requests delivered twice, retries before and after the reply, responses held past `hold`, a step or an answer delayed past `S` (the breach `service_time` reported once, A7), crashes at every crash point between the request and the answer; a dated rr example whose reply waits on a timer and comes at `D`, with requests whose bound `t + D` is 1 ms before the range's end `t_end`, at `t_end` and after it (RR-H: the first taken and answered with its reply before `t_end`; the others 500 `outside_date_range`, nothing recorded, the breach reported once, a retry of the first answered from its record after `t_end`); every answer compared with the model's reply for that request | PO12 (a) with dates (RR-H), PO12 (b), Theorem F |
+| G9-2 | conformance over HTTP on every rr example with `serveDurable` (and `serveHttp`'s refusal of each, Q5): lost requests, lost responses, requests delivered twice, retries before and after the reply, responses held past `hold`, a step or an answer delayed past `S` (the breach `service_time` reported once, A7), crashes at every crash point between the request and the answer; a dated rr example whose reply waits on a timer and comes at `D`, with requests whose bound `t + D` is 1 ms before the range's end `t_end`, at `t_end` and after it (RR-H: the first taken and answered with its reply before `t_end`; the others 500 `outside_date_range`, nothing recorded, the breach reported once, a retry of the first answered from its record after `t_end`); a request with a date window rejected at its first attempt because its window has not opened yet (409 `rejected` `window`), then a retry with the same id after the window has opened, and another at `t_end` or after it: each answered 409 `rejected` `window` from `ref` with `Idempotent-Replayed: true`, nothing run and the instance's state unchanged (a new id with the same content, after the window has opened, is taken); every answer compared with the model's reply for that request | PO12 (a) with dates (RR-H), PO12 (b), Theorem F |
 | G9-3 | reads interleaved with steps, with host callbacks reading during a step (refused), durable reads with a fenced run (refused) and a pause before the answer; the instance's state, payload and store bytes compared before and after each read | PO13 |
 | G9-4 | every forbidden sender at every message and read; a retry of an allowed request by a forbidden sender; a sender outside `T` (A6); the store read log empty for every refused request | PO14 |
 | G9-5 | the adapter's checks and an independent JSON Schema 2020-12 evaluator (written in the test, for the subset `viz openapi` prints) on every message and read of the examples, at every boundary value, with each field and header mutated (a wrong `Viz-Contract` included: refused by check 4 and by the `const`), with I-JSON violations and oversized bodies; the date patterns exhaustively (Lemma O3); an `ordered` field in both forms (Lemma O2): the numbers `12.5`, `0`, `-0`, `1e-400`, `0.10000000000000001`, `±(L - 1)` written as integers, `±L` and `±1e400` (refused by both sides), an integer beyond 2^53 written as a number (refused by the I-JSON rule on both sides), the strings `"12.5"`, `"-0.0"`, `"18446744073709551617"`, and the strings δ refuses (`"01"`, `"1."`, `".5"`, `"+1"`, `"1e3"`, `" 1"`, `"1\n"`, `"-"`), each against `Runtime.message`'s `ordOf` and the printed fragment; `time` and timeline fields at negative values (a counter reading `-10` with `-9` in `H[1..1]`, taken; `-10` and `-8`, accepted by checks 1, 3 and 4 and by the schema, then 409 at the window; a negative instant, 409 at its window) and at `±(2^53 - 1)` (accepted) and `±2^53` (refused by both sides); raw number tokens sent as request text, the evaluator given `JSON.parse`'s value of the same text (rule N, Lemma O2): for `int[0..1]` the tokens `1.00000000000000001`, `0.99999999999999999`, `1e-400`, `-1e-400` (taken by both sides as 1, 1, 0, `-0`) and `-0.00000000000000001`, `1.0000000000000002` (refused by both), for a `time` or timeline field `9007199254740991.4` (taken) and `9007199254740991.5` (2^53: refused), for an `ordered` field `9007199254740991.5` (refused by the I-JSON rule on both sides); the printed description carries `x-viz-numbers` | PO15 |
@@ -1203,8 +1230,10 @@ without `for each` on a keyed port (G9-1); RR-S removed (the reply queued: G9-2 
 held); RR-R removed (G9-6: the client's restored state is no state of the model); a reply correlated by conversation key
 instead of request id (G9-2, with a key used again); `pend` not moved to `rep` in the reply's commit (G9-2's crash
 points); a retry while pending answered 202 at once instead of held, then never answered with the reply (G9-2); the
-content hash not compared (G9-8); a read whose expression calls an external accepted (G9-1), a read's opaque
-parameters checked with one new value shared by all (G9-1), a read served during a step (G9-3), a durable read without the fence (G9-3); the sender check after check 7 (G9-4: a store read for a refused
+content hash not compared (G9-8); check 8 not answering from `ref` (a retry of a refused request passed to `receive`:
+G9-2, the retry after the window has opened is taken, a second transition of a request after its refusal); a read
+whose expression calls an external accepted (G9-1), a read's opaque parameters checked with one new value shared by
+all (G9-1), a read served during a step (G9-3), a durable read without the fence (G9-3); the sender check after check 7 (G9-4: a store read for a refused
 request) or after the protocol gate; the schema's `minimum` off by one, a required field dropped, `additionalProperties`
 allowed, `Conversation-Key` optional, the `ordered` fragment string-only (`12.5` as a number taken by the adapter, refused by the schema) or number-only (`"12.5"`), δ unanchored (`"x1"`), or the bound `L` inclusive or dropped (`1e400`), the `time` or timeline fragment with `minimum: 0` (`-9` in `H[1..1]` at a reading of `-10` taken by the adapter, refused by the schema), the evaluator reading number tokens as exact decimals instead of rule N (`1.00000000000000001` for `int[0..1]` taken by the adapter, refused by the evaluator), or the I-JSON rule tested on the token's exact value instead of N's (`9007199254740991.5` in an `ordered` field taken) (G9-5); the client giving a new id to a retry, taking a 5xx or a hidden response as
 not taken, taking a refusal before the record on a retry as not taken, the image mapping a reply after a 202 to no
@@ -1463,9 +1492,11 @@ tokens such as `0.1`.
    state without `send_outside_protocol`.
 2. Check RR-R against the refusal of an opening (step.ts, the `~Refused` branch): today the peer's state of the
    conversation is left as it was after its send; RR-R resets it on rr ports.
-3. Check Theorem F's case "a request whose step was refused or threw left no record" against the durable mode (the
-   in-process adapter refuses rr ports, Q5) (a committed rejection is in the response index: its retry gets the same
-   409, a definite not-taken answer, which 3.6 maps to RR-R once).
+3. Check Theorem F's cases "a request the gate refused at a step that committed left its record in `ref`" and "an
+   attempt refused before the record or by RR-H, a deferral, and a step refused or thrown leave no record" against
+   the durable mode (the in-process adapter refuses rr ports, Q5) (a committed rejection is in the response index:
+   its retry, also after its window has opened, gets the same 409 with `Idempotent-Replayed: true`, a definite
+   not-taken answer, which 3.6 maps to RR-R once).
 4. Check Lemma C (i) against the hold of 3.2 when two retries of one id arrive while the first is held, and when the
    reply's step is a timer's.
 5. Check that RD1's excluded forms are all the expression forms that read anything but the variables and the
