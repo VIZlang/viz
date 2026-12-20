@@ -18,8 +18,8 @@ bits. A range of 10^9 costs its bits, not its values. Today it refuses every pro
   `none`, the calendar functions, and the clock of dates (`now(D)`, the windows `D[a..b]`) in a program without
   `time`.
 
-The keyed forms (keys, `new`, `per`, maps and sets), `time`, timers at a date, ordered values, timelines, brokers and
-`pure` externals stay outside E4 in 0.2 (section 11).
+The keyed forms (keys, `new`, `per`, maps and sets), `time`, timers at a date, ordered values, timelines, brokers,
+`pure` externals and values of `duration` types stay outside E4 in 0.2 (section 11).
 
 ## 2. The obligation
 
@@ -80,7 +80,14 @@ tried both ways under its condition; `!=` is the negation in each case. Any othe
 
 - `d ± n`, `d1 − d2`, and the comparisons are the integer circuits of E4 (two's complement adders on a width that
   holds every value of the operands' intervals; each comparison a choice tried both ways under its condition). The
-  range check where a date is stored or sent is E4's range check, tried both ways.
+  range check where a date is stored or sent is E4's range check, tried both ways. The right operand of `d ± ·` is
+  a number of units or a **duration** (docs/spec.md, "Dates": with `1d`, `d + 7` and `d + 7d` are the same date).
+  A duration counts units: the typechecker refuses any value of it that is not a whole number of units
+  (`type.duration_not_whole_units`, `dateOp` in `lang/typecheck.ts`), and the interpreter divides it by G before the
+  addition (`e.unit`, `check/impl.ts`; `dateBin` in the generated code). E4 does the same: a duration literal v is
+  the constant v/G, a whole number, and the circuit adds that constant, never the v ms (with G = 1d, `d + 7d` adds 7,
+  not 604,800,000). Values of a `duration` type (a variable or a field of a type such as `duration { 3d, 7d }`) stay
+  outside E4 in 0.2 (open item O5).
 - The calendar functions (`add_months(d, n)` with n a constant or an integer place, `month_start`, `day_start`,
   `weekday`) are **piecewise-affine tables**. For a function F and the interval [lo, hi] the operand can take (E4's
   `SymInt` carries it), the encoder computes, with the functions of `lang/dates.ts` themselves (through `calendar` in
@@ -100,6 +107,28 @@ tried both ways under its condition; `!=` is the negation in each case. Any othe
   internal error. The number of pieces
   is about the number of months (for `add_months` and `month_start`), of days (`day_start`) or of weeks times 7
   (`weekday`) in the interval.
+
+  **The calendar's domain.** An operand is an intermediate date, which no range check bounds (`d + k` with k up to the
+  bounds of an integer type), and F returns an integer or raises a 0.1 error only inside the range of JavaScript's
+  `Date` (|t| ≤ 8.64·10^15 ms, less a month at its start, where `month_start` would leave it). Beyond it, `add_months`,
+  `month_start` and `weekday` return NaN today (with G = 1d, the unit 10^8 days after 2027-01-01 already does), which
+  is neither a value nor a runtime error of 0.1. What E2 does next depends on the operation that reads it: an integer
+  operation (`add_months(d + k, 1) − d`) fails with the JavaScript engine's own message, not a code of 0.1, and a
+  comparison (`add_months(d + k, 1) > d`) is false, silently. E4 does not encode that case. Let D be the indices x
+  whose local instant lies in [−8.64·10^15 ms + 31 days, 8.64·10^15 ms): on D every F returns an integer or raises
+  its 0.1 error. Before a table is built, if the operand's interval [lo, hi] is not inside D (n's interval plays no
+  part: `add_months` checks its result's year itself), E4 stops with `inconclusive` and the code
+  `limit.e4_calendar_domain`, which is not a verdict, so ≡ is kept. Defining the case in the shared calendar is open
+  item O6.
+
+  **The table budget.** The calls of F are counted before any is made: a table costs hi − lo + 1 calls, times the
+  size of n's interval for `add_months` with an integer place n. A table is built once per function, date type and
+  pair of intervals and kept, and the calls of all the tables of a check are charged to one budget, the state budget
+  (`--max-states`, 10,000,000 by default), as the state budget bounds the stretches of a start (`limit.date_stretches`)
+  and the units of a message's dates (`limit.date_units`) before they are listed. A table that would take the total
+  beyond the budget is not built: E4 stops with `inconclusive` and the code `limit.e4_calendar_calls`, whatever the
+  order in which the BDD's node limit would meet the guards. (`add_months(d, n)` with n in [0, 10^9] needs 10^9 + 1
+  calls for a single date, hours of work; the budget stops it before the first call.)
 - A window `D[a..b]` on a message field is a comparison with `now(D) + a` and `now(D) + b`, tried both ways, the
   outside branch being the rejection of 0.1 (`Delivery.reason` `"window"`).
 
@@ -134,8 +163,9 @@ A program with `time` or a timer at a date stays outside E4 (open item O3).
 E4 accepts a program iff it uses only: the forms of 0.x that E4 accepts today (integers, enums, bools, `+` and `-`,
 plain ports, faults, externals that are not `pure`, properties that bind no integer field); opaque types in variables,
 fields and the arguments of externals that are not `pure`, and properties that bind opaque fields; date types in
-variables and fields, the operations of 3.3, and `now(D)` and windows under the conditions of 3.4. `e4Refusal` keeps
-refusing everything else, with the reason.
+variables and fields, the operations of 3.3 (the right operand of `d ± ·` an integer or a duration literal), and
+`now(D)` and windows under the conditions of 3.4. `e4Refusal` keeps refusing everything else, with the reason,
+values of `duration` types included (open item O5).
 
 ## 4. The proof of PO7
 
@@ -234,7 +264,7 @@ E4's counterexample is built as today (values picked in the failing set, a prede
 addition: at each step the replay runs the concrete step function from the concrete state and keeps the successor
 whose canonical skeleton and integers are those of the witness's next state (as E2's `replay` does), giving each new
 opaque value a name not used before in the trace (`TraceFresh`). So `viz run` replays it, and its length is the
-level's. ∎
+level's (for a program with a clock of dates, `viz run` replays its conversion, Theorem 2's proof). ∎
 
 ## 5. The proof of PO8
 
@@ -244,16 +274,23 @@ placeholder whose BDD value is the unit index) is a bijection onto the skeleton-
 error of 0.1 on the path where it fails.
 
 **Lemma 7 (linear operations).** `d ± n`, `d1 − d2` and the comparisons are E4's integer operations on unit
-indices (for `==` and `!=`, once 3.2 has decided the cases with a `none` on the skeleton); 0.1 defines them as
-exactly these integer operations (docs/spec.md, "Dates": "Inside, a date is its unit index"), so the existing
+indices (for `==` and `!=`, once 3.2 has decided the cases with a `none` on the skeleton), after a duration operand
+of `d ± ·` is converted to its number of units; 0.1 defines them as exactly these operations (docs/spec.md, "Dates":
+"Inside, a date is its unit index", and a duration in `d ± ·` is a whole number of units), so the existing
 exactness of E4's circuits (two's complement on a width that holds the operands' intervals) carries over.
 
-**Lemma 8 (calendar functions).** For every calendar function F and operand interval [lo, hi], and for `add_months`
-with an integer place n also n's interval [n_lo, n_hi], the paths of the multiplexer of 3.3 are exact: the value paths
-relate the arguments' bits and the result's bits by exactly { (x, n, F(x, n)) : lo ≤ x ≤ hi, n_lo ≤ n ≤ n_hi, F
-returns at (x, n) }, and the error paths are taken by exactly the arguments { (x, n) : lo ≤ x ≤ hi,
-n_lo ≤ n ≤ n_hi, F raises at (x, n) }, each ending in the runtime error with F's code (for a function of the operand
-alone, or `add_months` with a constant n, the same with n fixed).
+*Proof of the conversion.* The interpreter evaluates `d ± v` for a duration v as the integer operation on d and v/G
+(`e.unit` = G, `check/impl.ts`), and the typechecker has refused the program unless every value v the operand can
+take is a multiple of G (`dateOp`, `type.duration_not_whole_units`), so v/G is a whole number. In E4's subset the
+operand is a literal (3.5), a single v, so E4's constant v/G is the interpreter's right operand, and the integer
+operation that follows is the same on both sides. ∎
+
+**Lemma 8 (calendar functions).** For every calendar function F and operand interval [lo, hi] inside the calendar's
+domain D of 3.3, and for `add_months` with an integer place n also n's interval [n_lo, n_hi], the paths of the
+multiplexer of 3.3 are exact: the value paths relate the arguments' bits and the result's bits by exactly { (x, n,
+F(x, n)) : lo ≤ x ≤ hi, n_lo ≤ n ≤ n_hi, F returns at (x, n) }, and the error paths are taken by exactly the arguments
+{ (x, n) : lo ≤ x ≤ hi, n_lo ≤ n ≤ n_hi, F raises at (x, n) }, each ending in the runtime error with F's code (for a
+function of the operand alone, or `add_months` with a constant n, the same with n fixed).
 
 *Proof.* For each value v of n, the guard n = v selects v's table, and the guards of the values of [n_lo, n_hi] are
 disjoint and cover it; within a table, the pieces cover [lo, hi] and are disjoint (they are built as a partition of [lo,
@@ -261,6 +298,8 @@ hi] into value and error pieces); the selection by comparisons on n and on the o
 circuits, each tried both ways under its condition), on each value piece the affine form equals F at every point, and on
 each error piece F raises the piece's code at every point, which the exhaustive check of 3.3 verifies for every x (and
 every n) before the search starts; a table that fails the check stops the build with an internal error, never a verdict.
+On D, F returns an integer or raises its 0.1 error at every point, so the check meets no third outcome; an interval
+that leaves D, or a table beyond the budget, is not built and E4 stops with `inconclusive` (3.3), which ≡ leaves out.
 F itself is the function of `lang/dates.ts`, the one implementation shared with the interpreter, `viz run`, the runtime
 and the generated code. ∎
 
@@ -308,7 +347,18 @@ breadth-first order, so these first levels are those of the search over (discret
 
 *Proof.* Lemmas 6 to 9 make every date operation and the clock exact relations on the BDD, which is the hypothesis of
 Lemma 5 for the new operations; Theorem 1's induction then applies unchanged. The windows are comparisons (Lemma 7).
-∎
+
+The witness of a program with a clock of dates holds the checker's actions `begin` and boundary steps (`tick`), which
+`viz run` refuses (`run/run.ts`: "action 'begin' is the checker's: a trace gives the start of the run as 'start',
+and the units of a date end as time passes"). Before the replay, E4 converts them as E2 does (`check/keyed.ts`, the
+counterexample's `start` and `advance`), with the instants of the event list in place of E2's solved zones: `begin`
+at the segment start p becomes the run's `start`, the first instant b_p of that segment (any instant of the segment
+gives the same discrete state, Lemma 9); a boundary step whose event lies at an instant b' later than the current one
+becomes `advance` by b' minus the current instant, and the further events at b' add nothing, since `viz run`'s
+`advance` takes every boundary at b' at its instant, in the clocks' declaration order, as the event list does; every
+other action is kept, at the current instant. The level, and so the length ≡ compares, counts the search's actions,
+`begin` and each boundary step included, as E2's level does. The replay of the converted trace is checked as today
+(the kind and property of the failure); a mismatch is an internal error, never a verdict. ∎
 
 ## 6. Effect on the search and the counts
 
@@ -326,7 +376,9 @@ Lemma 5 for the new operations; Theorem 1's induction then applies unchanged. Th
   with a wide interval and many calendar calls pays once per call site; `add_months(d, n)` with an integer place n
   builds one table per value of n's interval, so its build checks every pair and costs the product of the two
   interval sizes (a date interval of ten years of days, about 3,650 units, and n in [−120, 120] are about 880,000
-  calls of `add_months`); beyond the place limit the result is E4's `inconclusive`.
+  calls of `add_months`); beyond the place limit the result is E4's `inconclusive`. These calls are counted before any
+  is made and charged to the state budget (3.3, "The table budget"): beyond it, `inconclusive` with
+  `limit.e4_calendar_calls`; an operand interval outside the calendar's domain gives `limit.e4_calendar_domain`.
 
 ## 7. The generated code and the runtime
 
@@ -352,9 +404,10 @@ E4 adds no assumption about the world. What its verdicts rest on, beyond E2's ow
 - **G1. Differential, opaque values.** A new generator of random programs with opaque types (fields, variables, `==`
   and `!=`, value-bound properties, faults, messages with two or more fields of one opaque type), 3,000 seeds: E4 ≡ E2
   on each, in the sense of section 2, and every counterexample replayed.
-- **G2. Differential, dates.** A new generator with dates (arithmetic, comparisons, every calendar function, windows,
-  one or two clocks (with boundaries that coincide, a day and an hour clock), fixed offsets and, once item 4 lands,
-  named zones), 3,000 seeds: E4 ≡ E2. Ranges kept small enough for E2 to finish.
+- **G2. Differential, dates.** A new generator with dates (arithmetic with integers and duration literals,
+  comparisons, every calendar function, windows, one or two clocks (with boundaries that coincide, a day and an hour
+  clock), fixed offsets and, once item 4 lands, named zones), 3,000 seeds: E4 ≡ E2. Ranges kept small enough for E2 to
+  finish.
 - **G3. The count bound.** On every program of G1, G2 and the corpus that E4 accepts and both engines prove, E4's
   `states` is at most E2's. (On a violation the bound is not claimed: E4 finishes the failing level, E2 may stop
   inside it.)
@@ -365,9 +418,11 @@ E4 adds no assumption about the world. What its verdicts rest on, beyond E2's ow
 - **G6. Calendar tables.** For each function and 1,000 random intervals and granularities (intervals that reach the
   ends of the years 0001 to 9999 included, where `add_months` raises its error), and for `add_months` with an integer
   place, 1,000 random pairs of an operand interval and an interval of n (n's intervals that cross 0 and that take the
-  operand beyond 9999-12 or before 0001-01 for some n only), the table's exhaustive check passes over every (x, n),
-  and a table with one piece moved by one unit, an error piece taken as a value piece, or one n's table selected for
-  another n, fails it.
+  operand beyond 9999-12 or before 0001-01 for some n only), and short intervals at both ends of the calendar's
+  domain D, the table's exhaustive check passes over every (x, n), and a table with one piece moved by one unit, an
+  error piece taken as a value piece, or one n's table selected for another n, fails it. An interval one unit beyond
+  D builds no table and stops with `limit.e4_calendar_domain`, and a table whose count of calls exceeds what is left
+  of the budget stops with `limit.e4_calendar_calls`, both before any call of F.
 - **Mutations**, each of which must fail a gate: the canonical renaming skipped (G3 by the count bound, and G1 on a
   program whose verdict depends on two equal values arriving apart); the fresh value taken among the present ones
   (G1); one fresh value per message instead of one per field (G1, on a handler that fails only when two fields of a
@@ -376,7 +431,9 @@ E4 adds no assumption about the world. What its verdicts rest on, beyond E2's ow
   (G2, on `add_months` near 9999-12; G6); `weekday` with the wrong origin (G2); the `none` flag of a date ignored by
   `== none` (G2); `d1 == d2` with both dates `none` decided as false, or with one `none` raising an error (G2); the
   range check of a stored date skipped (G2); the start restricted to the first segment (G2, on a program violated
-  only when it starts late); a boundary step allowed after the last event (G2); two boundary events
+  only when it starts late); a boundary step allowed after the last event (G2); a duration literal added in ms
+  instead of in units (G2); the domain test or the budget skipped (G6); the witness's `begin` or a boundary step left
+  in the trace given to `viz run` (G2, on any violation of a program with a clock); two boundary events
   at one instant taken in one step, or another action allowed between them (G2, with two clocks whose boundaries
   coincide and a property that sees the state between them); a clock's boundaries at one instant (an empty unit of a
   named zone) taken as two events (G2, on an hourly Europe/Paris clock across 2027-03-28).
@@ -387,8 +444,8 @@ E4 adds no assumption about the world. What its verdicts rest on, beyond E2's ow
 |---|---|---|
 | M0 | This document reviewed, section 12 decided (2026-12-19) | — |
 | M1 | Opaque values | canonical skeletons, the opaque domain of the environment, the replay with fresh names; G1, G3, G4 |
-| M2 | Date values | `none` in the skeleton, the range check, the linear operations; the calendar tables and their check; G2 (without the clock), G6 |
-| M3 | The clock of dates | the event list and `pos`, `begin`, the boundary step, `now(D)` as a table, windows; G2 complete, G5 |
+| M2 | Date values | `none` in the skeleton, the range check, the linear operations (duration literals in units); the calendar tables, their check, the calendar's domain and the table budget (`limit.e4_calendar_domain`, `limit.e4_calendar_calls`); G2 (without the clock), G6 |
+| M3 | The clock of dates | the event list and `pos`, `begin`, the boundary step, `now(D)` as a table, windows, the witness's `start` and `advance`; G2 complete, G5 |
 | M4 | Documentation | docs/spec.md "Engine E4" (the subset), the refusal messages |
 
 M1 and M2 are independent. M3 needs M2; with item 4, the boundary list is item 4's.
@@ -409,6 +466,23 @@ M1 and M2 are independent. M3 needs M2; with item 4, the boundary list is item 4
 - **O4. Ordered values, timelines, brokers, `pure` externals.** Ordered values are renamed by rank in E2; a rank
   renaming of the skeleton is the analogue of 3.1 and is proposed with O1. `pure` externals need the memo, keyed by
   arguments, inside the skeleton, which holds for opaque arguments and needs a relation for integer ones.
+- **O5. Values of `duration` types** (`type Grace = duration { 3d, 7d }` in a variable or a field, then `d + g`).
+  Solutions: (a) the value in the skeleton, explicit like an enum, so that `d ± g` adds the constant v/G of the
+  skeleton's value; (b) an integer place of the BDD holding v/G, with a range check against the type's set; (c)
+  refused, as in this document. Impact: (a) reuses the explicit places of 3.1 and multiplies skeletons by the size of
+  the set, which is small; (b) keeps one skeleton but needs a set-membership encoding and its proof; (c) keeps E2 for
+  them. **Recommended: (a)**, with a G2 generator that assigns and adds them.
+- **O6. The calendar beyond JavaScript's `Date` range.** In 0.1, `add_months`, `month_start` and `weekday` return NaN
+  for an operand whose local instant is beyond `Date`'s range; the interpreter's next integer operation then fails
+  with the JavaScript engine's own message, and a comparison with the NaN is false (3.3, "The calendar's domain").
+  Solutions: (a) the shared calendar (`lang/dates.ts`, through `calendar` in `check/impl.ts`, which the interpreter
+  and the generated code both call) raises a 0.1 runtime error with a code for every operand outside D, and E4 encodes
+  D's complement as an error piece like `runtime.months_out_of_range`; (b) keep E4's stop at D's ends (this document)
+  and leave 0.1 as it is. Impact: (a) makes the case a defined runtime error in E2, `viz run`, the runtime and E4
+  alike, and changes the verdicts of E2 on the programs that reach it (a review of the regression gate, AGENTS.md's
+  rule on verdicts), with a conformance case for the generated code; (b) changes nothing in 0.1 but leaves E2's
+  outcome there an engine message or a comparison decided on a NaN. **Recommended: (a)**, in its own change before M2,
+  with the new code in the registry.
 
 ## 12. Decisions for the owner
 

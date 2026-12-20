@@ -46,8 +46,8 @@ five claims, each proved in section 4 or 5:
   (timers at a date) and its range check equal the model's.
 
 What stays outside the proof, in section 8: that the pinned release states the rules the world actually follows for
-the range (A-TZ1, monitored against the host's data, Q7), and that the vendored data is the compilation of that
-release (A-TZ2, named, checked in CI).
+the range (A-TZ1: its agreement with the host's data monitored, Q7, and the host's data's agreement with the
+authorities assumed), and that the vendored data is the compilation of that release (A-TZ2, named, checked in CI).
 
 ## 3. Definitions
 
@@ -101,7 +101,10 @@ a supremum no instant shows, the t with L_i < M(t) ≤ L_{i+1}, the unit that he
 f(L_d), within the lag, as 0.1's "first instant of unit d".
 
 In words: a unit begins the first time the wall clock reaches its label, and lasts until the wall clock first reaches
-the next label. In a gap, the labels the clock jumps over above every wall time it has shown get no instant. In an
+the next label. In a gap, a unit whose whole label interval the clock jumps over, above every wall time it has shown,
+gets no instant: the clock reaches its two endpoint labels at the same instant (Lemma 3); a unit whose label alone
+lies in the gap begins at the jump and is shorter (with G = 2h, the Paris unit 02:00 of 2027-03-28 lasts from
+01:00Z to 02:00Z, one hour). In an
 overlap, the repeated wall times belong to the unit that was current when the clock jumped back, which therefore
 lasts longer: until the clock regains the highest wall time it had shown, through any later transition.
 
@@ -242,16 +245,29 @@ stretch between two boundaries of any clock. `timeConstants` (`check/timed.ts`) 
    the span); then no j exists. Write e for the last non-empty unit of the clock (the greatest i ≤ n − 1 with f(L_i) <
    f(L_{i+1}); it exists unless every unit is empty, and a date type whose span is empty, every label in one gap, has
    no instant with a `now(D)` and is refused when the program is loaded, with a new code `type.date_range_empty`). The
-   guard that stops the ticker, today `dk.t[i] ≥ n − 1` (`tick` in `run/step.ts`, and the same test in `advance`),
-   becomes `dk.t[i] ≥ e`: at the last non-empty unit no boundary step is enabled, its end is f(L_n), and time cannot
-   pass it (`outside_date_range`, as at the end of a 0.1 range). No unit beyond e is ever made current. A timer at a
-   date d > e has f(L_d) = f(L_n), the end of the span: it is armed and never fires, since no step of the span reaches
-   that instant, and the runtime refuses every step at it (`outside_date_range`); with a fixed offset e = n − 1, so
-   this is 0.1's guard.
+   test of the last unit, today `dk.t[i] ≥ n − 1`, becomes `dk.t[i] ≥ e` at every site of `run/step.ts` that makes
+   it: the list of enabled actions (a `tick` is listed below the last unit), `tick`'s guard on its own clock, `tick`'s
+   horizon test on the clocks declared after it, the urgency guard of `step` (which names `outside_date_range`), and
+   `advance` (its count of the units passed at once, and its stop at the end of a range). The horizon test needs it
+   too: `tick` of a clock checks the end of a later-declared clock only when that clock is in its last unit; kept at
+   n − 1, it would skip a later clock that stands at e < n − 1 (an hourly Paris range ending at the empty 02:00 of a
+   spring transition), and an earlier clock with a boundary at that clock's end f(L_n) would tick there, a state of
+   the checker outside the span. With `dk.t[i] ≥ e` at every site, at the last non-empty unit no boundary step is
+   enabled, its end is f(L_n), and time cannot pass it (`outside_date_range`, as at the end of a 0.1 range), whichever
+   clock reaches the instant first. No unit beyond e is ever made current. A timer at a date d > e has f(L_d) =
+   f(L_n), the end of the span: it is armed and never fires, since no step of the span reaches that instant, and the
+   runtime refuses every step at it (`outside_date_range`); with a fixed offset e = n − 1, so this is 0.1's guard.
 2. `Clocks` lists the boundaries f(L_i) of each clock (Lemma 2), not a + k·g; its segments, its `at`, `text`,
    `startText` and `parseStart` follow. `startText` writes the instant with its explicit offset when a clock names a
    zone (`@2027-10-31T02:30:00.000+01:00`), and `parseStart` refuses a start without an offset that falls in a gap or
-   an overlap of the first clock (Q6).
+   an overlap of the first clock (Q6). `maxSegments`, which bounds the segments before they are listed (the state
+   budget's test, `limit.date_stretches` in `check/keyed.ts`), counts ⌈span/G⌉ + 1 for each clock, plus one, today,
+   which is a bound only when the boundaries are a + k·g: forward shifts shorten the span by their sizes while every label
+   keeps its boundary (three shifts of +1 h at whole hours, labels at :30, G = 1 h and n = 3,900: 3,900 segments
+   against a count of 3,899). For a clock with a named zone, its term becomes the number of its labels whose first
+   instant lies inside the span, plus one (two binary searches over i, f(L_i) being non-decreasing in i): every
+   boundary of the clock inside the span is the first instant of at least one of them, so the sum stays at least the
+   number of segments. A clock with a fixed offset keeps today's term, so its count, and the budget's test, are 0.1's.
 3. `timeConstants` adds max ℓ_i over the span, not G.
 4. `viz run`'s `advance` (`run/step.ts`), which passes boundaries arithmetically with G, uses the same boundary list.
 5. The runtime's timer at a date (`Semantics.handle` with the `epoch` option, `run/step.ts`) arms the timer at
@@ -341,11 +357,16 @@ The release is the input every proof above takes as given. What VIZ does with it
 
 | Id | Assumption | Side | How it is reported |
 |---|---|---|---|
-| A-TZ1 | The pinned release states the rules the zone's authorities apply for the whole declared range: a government may change its rules after the release, and a range in the future is exactly where this happens | monitored (Q7 (a), always on for a program with a named zone) | breach `tz_rules_differ` when the host's tz data, read only by the monitor, gives the zone another offset at the step's instant, or has no data for the zone (reported at the start) (the verdict, the runtime's clock and every step still use the pinned table) |
+| A-TZ1a | The pinned table agrees with the host's tz data for the zone at every step's instant | monitored (Q7 (a), always on for a program with a named zone) | breach `tz_rules_differ` when the host's tz data, read only by the monitor, gives the zone another offset at the step's instant, or has no data for the zone (reported at the start) (the verdict, the runtime's clock and every step still use the pinned table) |
+| A-TZ1b | The host's tz data states the rules the zone's authorities apply at the step's instant: a government may change its rules after a release, and a range in the future is exactly where this happens | assumed, named | not reported by the monitor: when the host's data carries the same outdated rule as the pinned release, the two agree and no breach is raised; keeping the host's tz data updated, and `viz tz-diff` (O2), narrow it |
 | A-TZ2 | The vendored TZif files are the compilation of the pinned release by its own compiler | assumed, named; checked in CI by recompiling from the archive of pinned SHA-256 | a CI failure, not a runtime breach |
 | A-TZ3 | The runtime's version and its tz release are the module's | monitored | the runtime refuses the module (`runtime.tz_mismatch`, PO17's A3) |
 | A-CLK | The host clock reads POSIX time (UTC without leap seconds) | assumed, named, unchanged from 0.1 | the timer lag and `outside_date_range` breaches of 0.1 see a clock that jumps |
 | A1, A2, A4, A5 of PO17 | the JavaScript engine, the toolchain, the shared built-ins, the interpreter as the reference | unchanged | as in PO17 |
+
+A-TZ1, that the pinned release states the rules the zone's authorities apply for the whole declared range, is the
+conjunction of A-TZ1a and A-TZ1b: the monitor watches its first part, the pinned table against the host's data, and
+the second, the host's data against the authorities, stays a named assumption.
 
 The verdict's ledger (item 10) names the release and the zones for every program with a named zone: a `proved` for
 such a program reads "under the rules of tz 2026c for Europe/Paris", which is exactly what was proved.
@@ -366,13 +387,16 @@ such a program reads "under the rules of tz 2026c for Europe/Paris", which is ex
   transition, M(t) ≥ W(t), with equality outside the repeated stretches; f by the binary search over the peaks
   equals f by a scan of every stretch, including Lemma 3's table, whose stretch ends are not sorted; Lemma 5's
   condition, over the repeated stretches inside the span, exactly characterizes agreement with W, including a span
-  that ends before an overlap whose repeated wall times hold its exclusive end label; with a fixed offset, every
+  that ends before an overlap whose repeated wall times hold its exclusive end label; `maxSegments` at least the
+  number of segments, including a table with three forward shifts and labels off the hours of the shifts (5.2 (2));
+  with a fixed offset, every
   function equals 0.1's.
 - **G3. Conformance cases.** Europe/Paris in March and October 2027 with G = 1d, 1h and 30min; a zone with a 30-minute
   shift (Australia/Lord_Howe); a zone whose clock went back across midnight (the later day starting at the first
   midnight and lasting 25 hours); a zone with a historical offset in seconds; a timer at an empty label; a timer at a
   date armed before a gap and before an overlap for a label after it (5.2 (5)); an hourly range ending at the empty
-  02:00 of a spring transition (5.2 (1)); a window `D[0..2]` across a gap; two clocks in different zones. Each is a
+  02:00 of a spring transition (5.2 (1)), alone and as the later-declared of two clocks, the earlier one with a
+  boundary at its end; a window `D[0..2]` across a gap; two clocks in different zones. Each is a
   trace `viz run` replays and the runtime reproduces, step by step, over HTTP and in process.
 - **G4. No host zone.** The test suite and the corpus run under `TZ=UTC`, `TZ=Pacific/Kiritimati` and
   `TZ=America/St_Johns` with identical output, byte for byte.
@@ -388,12 +412,14 @@ such a program reads "under the rules of tz 2026c for Europe/Paris", which is ex
   instant of an empty label taken as the end of the gap plus its size (G2, G3's timer at an empty label); an empty
   unit not skipped by the boundary step (G2, G5); a unit taken as empty iff M takes no value in its label interval
   (G2, on Lemma 3's example, where the empty unit [2h, 3h) would be kept); the ticker's guard kept at n − 1 instead
-  of the last non-empty unit (G3's range ending in a gap); the footer expanded through the year of B instead of
-  B + G − o_min (G2's range ending on 9999-12-31); M taken as a maximum over whole ms on a run with decimals of ms
-  (G2); the binary search of f run over the stretch ends u_{k+1} + o_k instead of the peaks (G2, on Lemma 3's table
-  with L = 1h); the runtime's timer at a date left at `absStart` + d·G (G3's timer across a transition);
-  `timeConstants` keeping G instead of max ℓ_i (G5, on a program with a guard between 24 h and 25 h); the reader calling `Intl` or
-  the host's zone (G4); the runtime skipping the hash check (G6).
+  of the last non-empty unit, at any one of the sites of 5.2 (1), `tick`'s horizon test on later clocks included
+  (G3's range ending in a gap, alone and as the later-declared of two clocks; G5); `maxSegments` kept at
+  ⌈span/G⌉ + 1 for a clock with a named zone (G2, on the table with three forward shifts); the footer expanded
+  through the year of B instead of B + G − o_min (G2's range ending on 9999-12-31); M taken as a maximum over whole
+  ms on a run with decimals of ms (G2); the binary search of f run over the stretch ends u_{k+1} + o_k instead of
+  the peaks (G2, on Lemma 3's table with L = 1h); the runtime's timer at a date left at `absStart` + d·G (G3's timer
+  across a transition); `timeConstants` keeping G instead of max ℓ_i (G5, on a program with a guard between 24 h and
+  25 h); the reader calling `Intl` or the host's zone (G4); the runtime skipping the hash check (G6).
 
 ## 10. Milestones
 
@@ -413,10 +439,11 @@ M1 is independent of everything else in 0.2. M3 and M4 need M2.
 - **O1. A zone chosen per instance.** A user's own zone, read from a message, is not a static property of a type.
   Proposed: a finite declared type of zones (`type Z = zones { Europe/Paris, America/Sao_Paulo }`) and date types
   parameterized by a value of it; the checker explores each zone, the cost multiplying by their number (Q4, option b).
-- **O2. Watching the world's rules.** Closed by Q7: A-TZ1 is monitored by the runtime monitor of section 8, always on
-  for a program with a named zone (M4). Proposed besides, as a planning aid with no proof obligation: a `viz tz-diff`
-  command that lists, for a program, the transitions of its spans that a newer release changes, so a re-check can be
-  planned before the rules take effect.
+- **O2. Watching the world's rules.** Closed by Q7: A-TZ1's agreement with the host's data (A-TZ1a) is monitored by
+  the runtime monitor of section 8, always on for a program with a named zone (M4); the host data's agreement with
+  the authorities (A-TZ1b) stays a named assumption. Proposed besides, as a planning aid with no proof obligation:
+  a `viz tz-diff` command that lists, for a program, the transitions of its spans that a newer release changes, so
+  a re-check can be planned before the rules take effect.
 - **O3. Instants shown in local time.** Traces show `time` instants from the start of the run (`@5000ms`). Showing
   them in a named zone is presentation only, with no proof obligation, and is left to item 10's renderer.
 
@@ -425,7 +452,9 @@ M1 is independent of everything else in 0.2. M3 and M4 need M2.
 **Decided by the owner (2026-12-19):** Q1 as recommended, (a): the O-mono semantics. **The other questions, decided by the owner (2026-12-19) under the condition that each obeys the principles of the design:** Q2 (b), Q3 (a), Q4 (a) in 0.2, with (b) after under O1, Q5 (a), Q6 (a), Q7 (a, changed under the owner's condition: principle 5 of the design, the closed loop: a monitor off by default leaves A-TZ1, an assumption the verdict rests on and that can be watched, neither proven nor monitored in a default run; the monitor is therefore always on for a program with a named zone, and also reports a host without data for the zone; it reads the host's data in the monitor only, never in the semantics, so no verdict changes), Q8 (a).
 
 - **Q1. Semantics of gaps and overlaps.** (a) **O-mono** (section 3): a unit begins the first time the wall clock
-  reaches its label; gap labels are empty; repeated wall times belong to the unit current at the jump. `now(D)` never
+  reaches its label; a unit is empty exactly when the clock reaches its two endpoint labels at the same instant
+  (Lemma 3), not whenever its label lies in a gap (with G = 2h, the Paris unit 02:00 of 2027-03-28 lasts one hour);
+  repeated wall times belong to the unit current at the jump. `now(D)` never
   goes back. (b) **O-wall**: `now(D)` is the unit of the wall clock; in an overlap it can go back (a day, at a
   midnight jump back), units are no longer intervals, and the window rule, the urgency of the boundary step and the
   monotony that 0.1 programs assume all need new proofs. (c) **Refuse**: only types for which Lemma 5's condition
@@ -451,10 +480,12 @@ M1 is independent of everything else in 0.2. M3 and M4 need M2.
 - **Q6. A trace's `start` without an offset in an ambiguous instant.** (a) Refused, with the two readings (or the gap)
   in the message; (b) the earlier instant. **Recommended: (a)**: the checker always writes the offset, so only a
   hand-written trace meets the case.
-- **Q7. Monitoring A-TZ1.** (a) An opt-in runtime monitor that compares the pinned table with the host's data at
-  each step and reports `tz_rules_differ` through `onBreach` (item 8), never changing the clock; (b) assumed only.
+- **Q7. Monitoring A-TZ1.** (a) A runtime monitor that compares the pinned table with the host's data at each step
+  (A-TZ1a) and reports `tz_rules_differ` through `onBreach` (item 8), never changing the clock; (b) assumed only.
   Impact: (a) makes the assumption visible where it matters, at the cost of reading `Intl` in the monitor only (never
-  in the semantics); (b) is silent when a government changes its rules. **Recommended: (a)**, off by default.
+  in the semantics); (b) is silent when a government changes its rules. **Recommended: (a).** The draft proposed the
+  monitor opt-in, off by default; as decided above, it is always on for a program with a named zone, the one default
+  M4 implements.
 - **Q8. The syntax of a zone name.** (a) The IANA name as a token after `zone` (`zone Europe/Paris`, letters, digits,
   `/`, `_`, `-`, `+`), the fixed offsets keeping their form; (b) a quoted name, which would bring string literals into
   the language. **Recommended: (a).**
