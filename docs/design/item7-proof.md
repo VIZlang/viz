@@ -1,0 +1,329 @@
+# Item 7: acceleration of periodic timers (PO10): the proof
+
+The proof document of item 7 of the 0.2 design (docs/design/0.2-design.md, "Acceleration of periodic timers", obligation
+PO10). It defines when a timer that re-arms itself can be accelerated, proves that the accelerated zone search, explored
+to the end, reaches the same discrete states, and gives the same verdicts as the search of 0.1 whenever both conclude,
+and states exactly what changes in the output and what does not. **Status: draft for review.** No code lands before the
+owner has reviewed it and decided section 14.
+
+## 1. Goal
+
+A component that restarts a timer of the same duration in every period (a heartbeat, a poll) makes the zone search
+walk period after period. docs/limitations.md states the cost: "a timer re-armed periodically inside a long
+deadline costs about deadline / period zones (a 5 s poll inside 24 h is about 17,000); a year of 1 s polls exhausts
+the default budget". `test/time.ts` pins it: for a poll of 5 s inside a deadline of n · 5 s, the states grow as
+a · n + b. Item 7 removes that growth without changing any verdict.
+
+## 2. The obligation
+
+**PO10.** With acceleration, for every program:
+1. explored to the end (neither search stopped by the state budget or by a violation), the search reaches exactly the
+   discrete states the search without acceleration reaches; and the result (`proved`, `violation`,
+   `unreachable_goal`) is the same whenever both searches conclude. The state budget (`--max-states`, the search's
+   only budget: it has no time limit, docs/spec.md, "Search") can stop either one before the end, and then it is
+   `inconclusive`, a resource limit and not a result (section 8); a search stopped early, by the budget or at a
+   violation, has reached only part of those states, and the two parts may differ;
+2. every counterexample is a run of the program that `viz run` replays;
+3. what differs in the output is exactly the list of section 8, and with acceleration off (the default, Q1) nothing
+   differs, byte for byte (PO18).
+
+## 3. Setting
+
+The zone search of 0.1 (docs/spec.md, "What the checker explores with time"; `check/keyed.ts`, `expand`; and
+docs/design/at14-proof.md) stores pairs (s, Z): a discrete state s, with its clock handles in canonical order, and a
+closed, extrapolated zone Z over its clocks. To expand (s, Z), it checks s, lets time pass (`elapse`: every clock
+grows within the invariants of s), checks the alarms of timed properties on the elapsed zone, then runs every
+enabled action; each run is a successor (s′, Z′), split on the atoms of G* (D2) and normalized (restricted,
+extrapolated with M, renamed). A successor whose zone is inside a stored zone of the same discrete state is dropped
+(inclusion, D3). The search is breadth-first in a fixed order.
+
+A timer T with lag L fires at some instant in [deadline, deadline + L] (docs/spec.md, "Time"). `start T after P` in
+T's own handler re-arms it at the step's instant plus P. Write τ for the time since T was last armed: T fires when
+τ ∈ [P, P + L], and τ ≤ P + L is an invariant of every state where T is armed.
+
+**A periodic cycle.** At a discrete state s with T armed, a run ρ of the action "T fires" (with fixed external
+results, watch and order choices) is a *periodic cycle* when:
+- (C1) its successor's discrete part, in canonical form, is s, with T's handle in the same canonical position;
+- (C2) its clock operations (`ZoneClock.log`, the `make` and `bound` records) are exactly: T's due guard, the
+  deactivation of T's old clock, and one `make` of T's new clock at offset P; no other clock is made, reset, guarded
+  or compared, so no time variable, entry instant, property instant, contract timeout or date clock changes;
+- (C3) the split on G* gives one piece (it does by C2: no stored instant changes);
+- (C4) P > 0. A timer re-armed with `start T after 0ms` (allowed by the language) is never a periodic cycle: with P =
+  0 every iterate of Lemma 1 starts at delay 0, the bound M / P of Theorem B's search is not defined (and with L = 0
+  so is n₀ = ⌈P / L⌉), and the cycle is left to the ordinary search, which handles it with inclusion as in 0.1 (with L
+  = 0 the iterate is the zone R itself and is dropped at once; with L > 0 each iterate widens the delay by L, and the
+  search pays about M / L of them, as without acceleration).
+
+In words: the timer fires, re-arms itself for P, and leaves everything else as it was. A heartbeat whose send leaves
+the discrete state unchanged (its protocol state loops) is a cycle; a heartbeat that counts its periods, or appends to
+a queue, is not, since the discrete state grows. The other clocks of s are written y = (y_1, …, y_r).
+
+## 4. Lemma 1: the iterations in closed form
+
+Let R be a set of valuations at s with τ = 0 (just after T was armed) and y ∈ S. Write Post(X) for the valuations
+after one traversal of the cycle from X (time passes, T fires, T re-armed), restricted to the invariants of s; Inv for
+those invariants on y (each of the form y_i ≤ b_i).
+
+**Lemma 1.** Post^j(R) = { (τ = 0, y + d·1) : y ∈ S, jP ≤ d ≤ j(P + L), y + d·1 ∈ Inv }.
+
+*Proof.* By induction on j. One traversal lets time pass by d₁ with τ going from 0 to d₁ ∈ [P, P + L] (the guard and
+the invariant of T; by C2 no other clock is guarded), adds d₁ to every y_i, and resets τ to 0. The sum of j amounts
+each in [P, P + L] ranges over [jP, j(P + L)], every value being reached (the interval sum of intervals). The
+invariants are upper bounds on clocks that only grow during the cycle (C2: none is reset), so if y + d·1 satisfies
+them, every intermediate y + d′·1 with d′ ≤ d does too: checking them at the end is checking them all along. ∎
+
+So the j-th iterate differs from the first only by how much time has passed, an interval of width jL.
+
+## 5. Theorem A: the tail is one zone
+
+**Theorem A.** Let L > 0 and n₀ = ⌈P / L⌉. For every n ≥ n₀,
+⋃_{j ≥ n} Post^j(R) = { (τ = 0, y + d·1) : y ∈ S, d ≥ nP, y + d·1 ∈ Inv },
+which is a zone: R with every clock delayed by at least nP, within Inv, then τ reset to 0.
+
+*Proof.* By Lemma 1 the union is the same set with d ranging over ⋃_{j ≥ n} [jP, j(P + L)]. Consecutive intervals
+overlap or touch iff (j + 1)P ≤ j(P + L), that is iff j ≥ P / L. So for n ≥ n₀ every interval from the n-th on meets
+the next, and the union is [nP, ∞). The set is then the image of a zone by a delay with a lower bound, an
+intersection with Inv and a reset, each of which maps zones to zones (DBM operations: shift by nP, `up`, constrain,
+reset). ∎
+
+**Why not from the first iteration.** For j < n₀ the intervals leave gaps, and the gaps can matter. The accelerated
+search (section 7) computes a tail from R₁, the zone just after T's first firing, so a tail started at n adds the
+iterates from T's (n + 1)-th firing on, at delays d ≥ (n + 1)P from T's first arming; the example must therefore
+place the gap that matters after the second firing. Take P = 10 s, L = 50 ms (the lag of every timer), and a second
+timer Y armed with T, due after 30.16 s, so that Y fires in [30.16, 30.21]. T's third firing comes in [30, 30.15], so
+it always precedes Y: when Y fires, τ ≤ 0.21 s. Y's handler starts a timer Z after 7 s; in that new state, T's
+handler sends `Late` unless Z has fired. Concretely, T fires next at least 9.79 s after Y, while Z fires at most
+7.05 s after Y, so `Late` is never sent. A tail started at n = 1 (the union of Post^j(R₁) for j ≥ 1, the gaps filled:
+d ∈ [2P, ∞) from T's arming, within Y's invariant d ≤ 30.21 s) contains d = 25 s, a firing of T that no run has (the
+real second and third firings lie in [20, 20.1] and [30, 30.15]); from it Y fires at τ ∈ [5.16, 5.21] s, T fires
+again at most 4.89 s later, before Z, and `Late` is sent: a spurious violation. (A gap between the second and the
+third firing exists because 3P > 2(P + L).) Theorem A fills no gap: its tail starts at n₀ = ⌈P / L⌉ = 200, at
+delays d ≥ 201P = 2,010 s, where Y's invariant leaves it empty.
+
+**L = 0.** With no lag the intervals are points jP and never merge: Theorem A gives nothing, and Theorem B is the
+only acceleration (section 6).
+
+## 6. Theorem B: periods where nothing else can happen
+
+**Pass-through.** A stored pair (s, X) is *pass-through* for a cycle ρ when, from the elapsed zone of X: every run of
+every action enabled at s is disabled or is ρ; no alarm of a timed property can pass; and s itself passes its checks
+(it does, or the search has already stopped at its first visit, since the checks of s are discrete).
+
+**Lemma 2 (monotony).** Along Post^j(R), the condition "some action other than ρ, or some alarm, is possible" is
+monotone in j: once it holds, it holds for every larger j for which Post^j(R) is not empty.
+
+*Proof.* At s, the actions other than ρ are either enabled independently of clocks (a message of the environment, a
+fault: then they are possible for every j and s is never pass-through) or guarded by a lower bound on a clock (a
+timer or timeout due, a boundary of a date clock, an alarm x > b). By Lemma 1 the upper bound of each y_i in the
+elapsed zone of Post^j(R) is non-decreasing in j (it grows by P + L per period until an invariant caps it), so a
+lower-bound guard that can hold at j can hold at j + 1. ∎
+
+**Theorem B.** Let R be the successor of a cycle (τ = 0), with (s, R) pass-through, and let m be the least j ≥ 1
+such that (s, Post^j(R)) is not pass-through (m = ∞ if there is none). Then replacing the chain (s, R),
+(s, Post^1(R)), …, (s, Post^{m−1}(R)) by the single successor (s, Post^m(R)) changes no reachable discrete state and
+no verdict.
+
+*Proof.* For 0 ≤ j < m, the only successor of (s, Post^j(R)) is (s, Post^{j+1}(R)) by ρ, and none of these pairs
+fails a check or an alarm. So the discrete states reachable through the chain are s and those reachable from
+(s, Post^m(R)), and every violation through the chain is one from (s, Post^m(R)). If m = ∞, the chain reaches only s,
+and the cycle's successor can be dropped. An empty iterate is pass-through only vacuously, and Lemma 2's monotony
+holds only over non-empty iterates, so m is found by two binary searches over j with Lemma 1's closed form, not by
+walking the chain. First e, the least j ≥ 1 with Post^j(R) empty (e = ∞ if there is none within the search's bound):
+emptiness persists for larger j, since Post^{j+1}(R) = Post(Post^j(R)) and Post(∅) = ∅, so "Post^j(R) is empty" is
+monotone in j and the search for e is exact. Then m, over [1, e − 1] only, where every iterate is non-empty and "not
+pass-through" is monotone (Lemma 2); if no j < e is found, m = ∞: the chain ends at e, which holds no valuation, so
+nothing follows it. Each search takes O(log(M / P)) zone operations (P > 0 by C4). ∎
+
+Theorem B holds for every L, including 0.
+
+## 7. Theorem C: the accelerated search is exact
+
+**The accelerated search.** When the expansion of (s, Z) finds a run ρ that is a periodic cycle, with successor
+(s, R₁) (R₁ has τ = 0), it emits, in this order:
+1. if (s, R₁) is pass-through: (s, Post^m(R₁)) in place of (s, R₁), with m as in Theorem B, and nothing else for ρ
+   (nothing at all if m = ∞);
+2. otherwise (s, R₁) as before and, if L > 0, the tail (s, ⋃_{j ≥ n₀} Post^j(R₁)) right after it (Theorem A).
+
+Either new successor is reached from (s, Z) by ρ's own firing (from Z to R₁, with its delay and guard as in 0.1)
+followed by m further periods (a jump) or by j ≥ n₀ further periods (a tail): j + 1 firings of T in all, which is
+what the expansion of a counterexample (section 8) emits.
+
+Each is normalized (extrapolated with M, renamed) and stored by inclusion, as every successor is. The iterates
+Post^j(R₁) with j < n₀ are found by the ordinary search, one period per level; every later iterate is inside the
+tail and is dropped by inclusion, and so is every tail computed from them.
+
+**Theorem C.** Explored to the end, the accelerated search reaches exactly the discrete states of the search of 0.1;
+and a violation is reachable in one iff it is in the other, so each reports a violation iff the other does whenever
+both conclude (a search stops at its first violation, so the states the two have reached by then may differ).
+
+*Proof.* AT14 proves the search of 0.1 exact with two facts: every concrete run is covered by stored zones
+(soundness), and every valuation of a stored zone is ≈-equivalent to a valuation that a concrete run reaches
+(completeness), where ≈ is AT14's time-abstract bisimulation (regions up to M and the atoms of G*, its Lemma 1).
+Both carry over.
+- *Soundness.* A concrete run that traverses the cycle j times from a valuation of R₁ is at a valuation of
+  Post^j(R₁). If j < n₀ it is covered as in 0.1; if j ≥ n₀ it is in the tail (Theorem A). In case 1, a run in the
+  chain can only continue by ρ until it reaches Post^m(R₁) (pass-through), which is stored. Inclusion drops only
+  zones inside stored ones, which AT14's D3 argument covers (every operation, the new ones included, is monotone for
+  inclusion: a delay with a lower bound, an intersection, a reset).
+- *Completeness.* Let v be in the tail. By Theorem A, v ∈ Post^j(R₁) for some j ≥ n₀, so some u ∈ R₁ reaches v by j
+  traversals of ρ. R₁ is a stored zone, so u ≈ u′ for a valuation u′ a concrete run reaches (AT14). ≈ is a
+  bisimulation for every operation of a step (AT14, Lemma 1), so from u′ the same j traversals reach a v′ ≈ v. The
+  same holds for Post^m(R₁) in case 1, with j = m. After the normalization, AT14's Lemma 2 (the stored zone lies
+  between its piece and the piece's ≈-closure) applies to the tail as to any piece, and ≈ is transitive. So every
+  valuation of a stored zone is ≈ to a concretely reached one, and every discrete successor the search shows from it
+  is shown by a concrete run.
+- *Checks and alarms.* The checks of s are discrete. An alarm can pass from the tail's elapsed zone iff it can from
+  some Post^j(R₁), j ≥ n₀ (the tail is their union, and elapsing distributes over a union).
+- *Termination.* The tail and Post^m(R₁) are normalized with the same M, so there are still finitely many stored zones
+  per discrete state. ∎
+
+## 8. What changes, and what does not (PO18)
+
+**With acceleration off** (the default, Q1): the code path is not entered; every output is 0.1's, byte for byte. The
+regression gate runs the corpus at 0 differences.
+
+**With acceleration on**, for every program:
+
+| | Same | May differ |
+|---|---|---|
+| result | `proved`, `violation`, `unreachable_goal`: the same (Theorem C) | a search that ran out of its budget without acceleration may now finish (`inconclusive` becomes a verdict); in a contrived case near the budget the reverse is possible, since a tail adds one zone per cycle start |
+| violation | it is a violation of the program; `viz run` replays it | which violation is reported, when several are reachable: the first found in the accelerated order, which counts a tail or a jump as one level |
+| counterexample | concrete, in the trace format of 0.1, with every period as its own `timer` step | the run itself, its length, and its instants; with acceleration it is shortest in accelerated levels, not in steps |
+| counts | — | `states` and `transitions` |
+| semantics, `viz run`, the generated code, the runtime | unchanged | — |
+
+**The counterexample, concretely.** The solver of counterexamples (`solveTrace`, `check/timed.ts`) treats a jump or a
+tail as two parts: first ρ's own firing from (s, Z), an ordinary step whose delay d₀ is solved as today, from that
+step's recorded clock operations (T's due guard on its existing deadline, whichever `start` set it, and the invariants
+of s; the window [P, P + L] is not imposed, since the arming before the cycle may be for another duration: started
+after 100 ms and re-armed after 1 ms, T first fires 100 ms after its arming), which reaches R₁; then the periods after
+R₁, one step whose delay d is a variable with the bounds of Lemma 1 measured from R₁ (d ∈ [mP, m(P + L)] for a jump
+past m periods; d ≥ n₀P for a tail). It picks the earliest instants as today. Then the second part is expanded: j = m
+for a jump; for a tail, j is the least integer with j ≥ n₀ and jP ≤ d ≤ j(P + L), which exists by Theorem A; d is
+split into j amounts in [P, P + L] (P each, the remainder spread from the first, each amount staying within its
+bounds). The trace has the first firing's `advance` and `timer` steps, then one `advance` and one `timer` step per
+further period, j + 1 firings in all (from a freshly armed T with P = 1 s, L = 0 and m = 3, the destination is 4 s
+after the arming), so `viz run` replays it as it replays any trace (Q4). A counterexample through a long chain is as
+long as the run it describes: the plain search's would be as well.
+
+**Q2 (b), decided**, keeps counterexamples byte for byte: on a violation, the search is re-run without acceleration
+and its result reported, so the rows "violation" and "counterexample" above differ from 0.1 only when that search
+exceeds the budget, and then the accelerated counterexample is reported, marked as such. A proved program, where
+acceleration saves the most, differs from 0.1 only in its counts.
+
+## 9. Effect on the search and the counts
+
+- **Zones at a cycle's state.** Without acceleration, about min(D, M) / P per starting zone, D the time until
+  something else can happen. With Theorem B (nothing else possible meanwhile): a constant per starting zone. With
+  Theorem A only: at most n₀ + 1 = ⌈P / L⌉ + 1.
+- **Examples.** The poll of `test/time.ts` (5 s inside n · 5 s, lag 0): states a · n + b today; with Theorem B, a
+  constant independent of n (no message can arrive while it waits). A heartbeat of 1 s with a lag of 50 ms inside
+  24 h, with clients sending at any time: 86,400 zones per starting zone today, at most 21 with Theorem A.
+- **The cost of the detection.** Checking C1 to C4 reads the run's clock log and compares the canonical discrete key,
+  which the search computes anyway; the binary search of Theorem B costs O(log(M / P)) zone operations per jump.
+- **Programs without a periodic cycle** take no new path: their states and counts are unchanged even with
+  acceleration on.
+
+## 10. The generated code and the runtime
+
+Acceleration is a way of searching; the semantics does not change. The generated code and the runtime run every
+period: each firing is a step, committed by the durable runtime (item 1) like any visible step, and re-armed after a
+restart from the stored deadline (`reschedule`). PO17 is not touched: it validates the handlers against the
+interpreter, and the interpreter's step function is the one acceleration composes. The trace checker of item 2
+replays the runtime's log period by period. A proved verdict obtained with acceleration rests on exactly the
+assumptions of the same verdict without it.
+
+## 11. The assumption ledger
+
+| Id | Assumption | Side | How it is reported |
+|---|---|---|---|
+| T-LAG | Each firing of T comes within [deadline, deadline + L]: Lemma 1 sums exactly these windows, period after period | monitored, unchanged from 0.1 (timer lag) | the lag breach, through `onBreach` (item 8), at the first late firing |
+| T-ARM | `start T after P` arms T at the step's instant plus P, in the runtime as in the model, so periods add up as in Lemma 1 (no drift correction, no catching up of missed periods) | proven: the runtime runs the generated handler (PO17) and the shared timer code | — |
+| AT14 | The two results AT14 cites from memory (the region closure of Extra_M) | assumed, named, as in AT14, to be checked before the release | — |
+
+Acceleration adds no assumption: T-LAG is the lag every timed verdict of 0.1 already rests on.
+
+## 12. Gates and mutations
+
+- **G1. Differential.** `test/differential/run-timed.ts` gains a generator of periodic programs: a timer re-arming
+  itself (lags from 0 to 3 ms, periods up to 3 ms, first armed for its period or for another duration), other timers,
+  contract timeouts, timed properties, environment messages, and handlers that sometimes break C1, C2 or C4 (counting
+  periods, storing `now`, a period of 0 ms). On 3,000 seeds: the same result with and without acceleration; on proved
+  programs the same reachable discrete states (`opts.discrete`); on violations, both counterexamples replayed by
+  `viz run`.
+- **G2. The gap example of section 5**, scaled to small constants (P > 2L, Y due just after T's latest third
+  firing): proved with and without acceleration; and with Theorem A forced to start at n = 1 from R₁, it must report
+  the spurious `Late` (the gate shows the test can fail).
+- **G3. The cost.** The poll of `test/time.ts`: with acceleration, the same `states` for n = 10, 20 and 40; a 1 s
+  heartbeat with a 50 ms lag over 24 h with a client that may send at any time: at most ⌈P / L⌉ + 1 zones at the
+  cycle's state, and a verdict within the default budget.
+- **G4. Regression.** The corpus at 0 differences with acceleration off; with it on, the same results, and the
+  differences listed by field (counts, counterexamples), for the owner.
+- **G5. Counterexamples.** Every violation of G1 and G3 with acceleration on is replayed by `viz run`, including
+  traces with thousands of periods.
+- **Mutations**, each of which must fail a gate: n₀ computed with ⌊ ⌋ instead of ⌈ ⌉ (G1, G2 at their boundary cases);
+  the tail started at n = 1 (G2); acceleration applied when the cycle also stores `now` in a variable (G1); when an
+  environment message is enabled at s, for Theorem B (G1); the invariants of the other clocks not applied to the tail
+  (G1, with a second timer); Theorem A applied with L = 0 (G1); a cycle with P = 0 accelerated (G1); the alarms not
+  checked on the tail (G1, with a `respond … within`); j chosen below n₀ in the expansion of a counterexample (G5: the
+  replay fails); the first firing (from Z to R₁) left out of the expansion of a jump or a tail (G5: the replay fails
+  or reaches another state); the first firing's delay solved in [P, P + L] instead of from its recorded guard (G5,
+  with a first arming other than P: the solver finds no instants or the replay fails); Theorem B's search for m run
+  over every j, with an empty iterate read as pass-through (G1, with a second timer that can fire only from the first
+  iterate's elapsed zone and whose invariant empties every later iterate: its firing is lost).
+
+## 13. Milestones
+
+| | Milestone | Content |
+|---|---|---|
+| M0 | This document reviewed, section 14 decided (2026-12-19) | — |
+| M1 | Detection and Theorem B | the cycle test (C1 to C4) on the clock log, the pass-through test, the closed form of Lemma 1 and the binary search for m, the option of Q1; G1 (the pass-through part), G3's poll |
+| M2 | Theorem A | the tail, its normalization and its place in the order; G1 complete, G2, G3's heartbeat |
+| M3 | Counterexamples | the solver's delay variable, the expansion into periods, Q2's re-run without acceleration on a violation (and the marked fallback); G5 |
+| M4 | Regression and documentation | G4's list for the owner; docs/spec.md ("What the checker explores with time") and docs/limitations.md (the cost entry rewritten with the new bounds) |
+
+M1 alone removes the growth of every program in which nothing else can happen between periods; M2 adds the programs
+with clients that may send at any time.
+
+## 14. Decisions for the owner
+
+**Decided by the owner (2026-12-19):** Q1 as recommended, (a): an option (`--accelerate`), off by default; turning it on by default later only with a reviewed regression update. **The other questions, decided by the owner (2026-12-19) under the condition that each obeys the principles of the design, each as recommended:** Q2 (b), Q3 (a) in 0.2, with (b) and (c) as the open items O1 and O2, Q4 (a), Q5 (a).
+
+- **Q1. Off or on by default.** (a) An option (`--accelerate`, `accelerate: true`), off by default, as `--max-orders`
+  of item 11, so PO18 holds unchanged with the default options; turning it on by default later is a breaking change
+  with a reviewed regression update (O5). (b) On by default now, with that regression update. Impact: (a) changes no
+  existing output and lets agents opt in where the cost bites; (b) helps every timed program at once and changes
+  counts and some counterexamples in the corpus. **Recommended: (a)** now, (b) after a release of use.
+- **Q2. Counterexamples with acceleration on.** (a) The accelerated search's own counterexample (section 8); (b) on a
+  violation, re-run the search without acceleration and report its result, so a violation is 0.1's byte for byte
+  (falling back to (a), marked, if that search exceeds the budget). Impact: (a) is fast and always replayable, but the
+  trace can differ from 0.1's; (b) keeps violations stable for an agent comparing runs, at the cost of the plain
+  search on violated programs only. **Recommended: (b)**: a proved program, where acceleration matters most, pays
+  nothing, and a violated one gets the shortest trace.
+- **Q3. Which cycles.** (a) One action of one timer (C1 to C3), as here; (b) also cycles of several actions (a poll
+  that sends and is answered), whose delay window is a projection of a zone and still an interval; (c) also cycles
+  that reset other instants (`last = now`). Impact: (b) needs the detection of a cycle along a path and the proof of
+  its window; (c) breaks Lemma 1 (another clock is reset each period) and needs a different argument. **Recommended:
+  (a) in 0.2**, (b) and (c) as open items O1 and O2.
+- **Q4. Long counterexamples.** (a) Every period is a step of the trace (section 8), the format unchanged; (b) a new
+  trace action `repeat` (k periods of T) that `viz run` expands. Impact: (b) shortens traces but changes the trace
+  format, the conformance cases and the replay. **Recommended: (a).**
+- **Q5. Lag 0.** (a) Theorem B only, as written; (b) refuse acceleration when L = 0. **Recommended: (a)**: the poll of
+  `test/time.ts` has lag 0 and Theorem B removes its whole growth.
+
+## 15. Open items
+
+- **O1. Cycles of several actions.** Proposed: detect, at expansion, a path back to s whose clock operations touch
+  only one clock that is reset once; its total delay is an interval (the projection of a zone onto one variable), and
+  Lemma 1 and Theorems A to C hold with [P, P + L] replaced by that interval.
+- **O2. Cycles that reset other instants** (a heartbeat that stores the time of its last beat). Proposed: when every
+  other reset in the cycle is a copy of `now` into a variable not otherwise compared with clocks outside the cycle,
+  the reset clocks are a function of τ, and the cycle's zone stays one shape; this needs its own lemma.
+- **O3. The clocks of dates.** A ticker is a periodic timer (the boundary step), but it changes `now(D)`, so it is not
+  a cycle in the sense of C1. Proposed: treat a run of boundary steps that change nothing but `now(D)` as Theorem B's
+  pass-through, when no program expression reads `now(D)` in that stretch; E4 already handles the clock of dates
+  without `time` by the position in its list of boundary events (docs/design/item5-proof.md, 3.4).
+- **O4. Lag 0 with other actions possible.** Theorem A needs L > 0, and Theorem B needs nothing else possible. A poll
+  with lag 0 while clients may send at any time keeps the cost of 0.1. Proposed research: the exact periodicity of
+  τ makes the other clocks matter only modulo P below M, which suggests a quotient of the iterates by their offset
+  modulo P; it needs a proof that the discrete successors depend only on that offset.
