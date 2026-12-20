@@ -918,6 +918,10 @@ leaves the log unchecked and unreported; with (c) each step's entry is synced be
 asks, at the cost of one `fsync` per step, which may be shared by the steps whose effects wait for it), Q5 (a),
 Q6 (a), Q7 (a), Q8 (b), Q9 (a), Q10 (a), Q11 yes, Q12 (a), Q13 (a), Q14 yes, Q15 yes.
 
+**Decided by the owner (2026-12-20):** the open item "Out-of-order departures on the durable runtime in process" as
+recommended, (a): a test-only publisher mode, set with the test-only transport of Q5 (a), which it extends. The reading
+of Q9 is confirmed: W7's rejections for `protocol`, `late` and `window` are the rejections the gate would make.
+
 - **Q1. What an entry holds.** (a) The full step of 2.2, with `after`, the component part after the step: the
   checker compares the runtime's state with the model's at every step; each record grows by about the size of the
   component part (measured in M6e). (b) The same without `after`, with its SHA-256: the size grows little, but the
