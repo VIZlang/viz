@@ -52,7 +52,7 @@
 // themselves, so that a test can pause a run at any point and resume it later (a pause is a delay, durable-op6.md
 // Lemma D). Everything is synchronous (decision Q13): the store's operations, the step, the checks.
 import { performance } from "node:perf_hooks";
-import { Runtime, RuntimeError, StepError, recordDropped, recordTaken, type Delivery, type Generated, type InstanceData, type Outbound, type RuntimeOptions, type Scheduled, type Value } from "../index.js";
+import { Runtime, RuntimeError, StepError, recordDropped, recordElsewhere, recordTaken, type Delivery, type Generated, type InstanceData, type Outbound, type RuntimeOptions, type Scheduled, type Value } from "../index.js";
 import {
   canonical, check, commitId, commitKey, holdsWait, newNonce, outboxKey, prepare, sha256, stopLifts, type StepSpec,
   type CheckResult, type CommitId, type CommitRecord, type CommitResult, type Json, type OutboxEntry, type Queue, type RecordKey, type Snapshot, type StateRecord, type Store, type Txn,
@@ -929,6 +929,11 @@ export class DurableRuntime {
         const k: Value | null = kind === "keyed" ? (inp.key ?? null) : kind === "inst" ? (P.inst?.state.ik ?? null) : null;
         const gone = pi >= 0 && this.inner.sem.ports[pi].dedup ? inp.ids.filter((id) => recordDropped(P.inst, pi, k, id)) : [];
         if (gone.length) found = yield* this.findingSteps(x, D, r6, P, inp, "record", `a copy of '${gone.join(", ")}' on '${inp.port}', whose dedup record left the retention (${this.opts.recordHorizon ?? 64} records): not run (Q10)`);
+        // Q10 (L4 of durable-proof.md 4.5): on a keyed `dedup` port, a copy of an id taken in another conversation (its
+        // record there, kept or dropped) that finds no record in its own: the model replays a copy only in its
+        // original's conversation, the 0.1 step would run its handler as a new record; not run, reported
+        const astray = !found && pi >= 0 && kind === "keyed" && this.inner.sem.ports[pi].dedup ? inp.ids.filter((id) => recordElsewhere(P.inst, pi, k, id)) : [];
+        if (astray.length) found = yield* this.findingSteps(x, D, r6, P, inp, "record", `a copy of '${astray.join(", ")}' on '${inp.port}' in another conversation than its original, which has no dedup record there: not run (Q10)`);
       }
       if (!fromIndex && !found) ({ answer, shaped, committed, thrown, known, knownId } = yield* this.runSteps(x, D, r6, P, inp, run, shape, unit, cap, ack ? tell : undefined));
     } finally {

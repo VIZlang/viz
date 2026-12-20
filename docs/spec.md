@@ -1314,7 +1314,8 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   the `dedup` records kept beyond the model's (`recordHorizon`: any safe integer of at least 0, by default 64); a
   value of either outside its range (a fraction, a negative number, one beyond 2^53 - 1) is refused when the runtime
   is made; a copy whose record was dropped while its id is kept is a breach, and is
-  not run; beyond the ids kept, a copy cannot be told.
+  not run; so is, on a keyed `dedup` port, a copy of an id taken in another conversation that finds no record in its
+  own (the 0.1 runtime runs it as a new record); beyond the ids kept, a copy cannot be told.
 
 The conformance suite (`npm run test:conformance`) checks the generated code in the runtime against
 `viz run`, in process and over HTTP, on traces that cover every protocol transition and every handler

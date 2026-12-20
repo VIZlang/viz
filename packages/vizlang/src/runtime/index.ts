@@ -534,6 +534,16 @@ export function recordDropped(d: InstanceData | null, i: number, k: Value | null
   return n !== undefined && !!d?.dropped?.includes(ddKey(i, k, n));
 }
 
+/** Q10 (L4 of durable-proof.md 4.5): whether the message `id`, seen on the keyed `dedup` port `i`, was taken there
+ *  in another conversation than the one of key `k` (its record kept or dropped there), and has no record in `k`, kept
+ *  or dropped: a copy of it in `k` finds no record, where the model replays a copy only in its original's conversation */
+export function recordElsewhere(d: InstanceData | null, i: number, k: Value | null, id: string): boolean {
+  const n = d?.seen[i]?.find(([x]) => x === id)?.[1];
+  if (n === undefined || !recordTaken(d, i, id)) return false;
+  const here = (d?.state.dd ?? []).some((r) => r.p === i && strictSame(r.k, k) && r.id === n);
+  return !here && !(d?.dropped ?? []).includes(ddKey(i, k, n));
+}
+
 /** Theorem 1' (4.7): whether the message `id`, seen on the `dedup` port `i`, was taken there before: a delivery of it
  *  made a `dedup` record, kept or dropped beyond the retention (in any conversation). An id whose delivery took nothing
  *  (the protocol rejected it, say: it is seen, and has no record) is not; its later delivery is no copy */

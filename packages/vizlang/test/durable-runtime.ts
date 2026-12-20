@@ -49,7 +49,8 @@
 //             the budget, the counts across a restart), the ids kept bounded; a unit handed again counted by a commit
 //             before its hand-off (beyond the budget, a crash between, a receiver that ignores copies); a copy whose
 //             dedup record left the retention reported, with a finding id the same at every attempt, in every run and
-//             across a crash, also on an exchange port given a key; a retry beyond the horizon on a port without dedup;
+//             across a crash, also on an exchange port given a key, and a copy in another conversation than its
+//             original on a keyed dedup port; a retry beyond the horizon on a port without dedup;
 //             O2 (b) on a lazily settled request, and on holds alone with a stop record written after the run's first
 //             reads; an id repeated within a unit on a requires port counted as a copy; an id the protocol rejected on a
 //             dedup port no copy; one id in many conversations keeping one queue; a new id among many kept numbered;
@@ -534,6 +535,8 @@ const MUTATIONS: Mutation[] = [
     edits: [["const k: Value | null = kind === \"keyed\" ? (inp.key ?? null) : kind === \"inst\" ? (P.inst?.state.ik ?? null) : null;", "const k: Value | null = kind === \"plain\" ? null : kind === \"inst\" ? (P.inst?.state.ik ?? null) : (inp.key ?? null);"]] },
   { name: "occurrences-kept", what: "PO11 (i): the run's memory of the occurrences it reported never pruned (absorbed ones kept)", file: DUR,
     edits: [["      for (const occ of [...m.occ.keys()]) if (this.inner.absorbed(inst, occ)) m.occ.delete(occ);\n", ""]] },
+  { name: "copy-other-conversation-run", what: "Q10 (L4): on a keyed dedup port, a copy in another conversation than its original runs as a new record", file: DUR,
+    edits: [["        if (astray.length) found =", "        if (false) found ="]] },
   { name: "engine-id-per-run", what: "the engine's store id drawn again by each run (R3's fence is keyed by a store id that changes)", file: "runtime/store/engine/engine.ts",
     edits: [["    return this.storeId;\n  }\n  /** the version", "    return `${this.storeId}.${this.g}`;\n  }\n  /** the version"]] },
 ];
@@ -3183,6 +3186,24 @@ async function gateCopies(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const ex = tryIt(() => dx.receive("e", "cli", "Ask", [], { id: "x1", key: "#k", ack: () => {} }));
     f.ok(ex instanceof mod.R.StepError && /record left the retention/.test(ex.message) && JSON.stringify(dx.payload("e")?.inst) === xInst,
       `[${b}] on an exchange port with dedup, a copy given a key whose record left the retention is reported (Q10), and not run (${String(ex)})`);
+    // on a keyed dedup port, a copy of an id taken in another conversation finds no record in its own: reported (Q10,
+    // L4), with a finding id the same at every attempt, and not run as a new record (the 0.1 runtime runs it: gate f1);
+    // the original's conversation still replays it, and a new id in the second conversation is taken
+    const kgenD = await generatedFor(mod, load(KEYED_SVC, KEYED_COMP), "keyed-echo");
+    const kCalls: { breach: string[]; id?: string }[] = [];
+    const dk = new mod.D.DurableRuntime(kgenD, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => 1000, transport: (h) => { h.done("taken"); },
+      onBreach: (_x, br, _d, id) => { kCalls.push({ breach: [...br], ...(id !== undefined ? { id } : {}) }); } });
+    dk.start();
+    const ka = dk.receive("k", "cli", "Req", [1], { id: "r1", key: "#a", ack: () => {} });
+    const kInst = JSON.stringify(dk.payload("k")?.inst);
+    const kb1 = tryIt(() => dk.receive("k", "cli", "Req", [1], { id: "r1", key: "#b", ack: () => {} })) as RtT.StepError | undefined;
+    const kb2 = tryIt(() => dk.receive("k", "cli", "Req", [1], { id: "r1", key: "#b", ack: () => {} })) as RtT.StepError | undefined;
+    f.ok(ka.outcome === "received" && kb1 instanceof mod.R.StepError && /another conversation than its original.*\(Q10\)/.test(kb1.message) && JSON.stringify(dk.payload("k")?.inst) === kInst
+      && kb2?.id === kb1.id && kCalls.length === 1 && kCalls[0].id === kb1.id,
+      `[${b}] on a keyed dedup port, a copy in another conversation than its original is reported once (Q10), under one id, and not run (${String(kb1)}; ${kb2?.id}; ${JSON.stringify(kCalls)})`);
+    const kr = dk.receive("k", "cli", "Req", [1], { id: "r1", key: "#a", ack: () => {} });
+    const kn = dk.receive("k", "cli", "Req", [0], { id: "r2", key: "#b", ack: () => {} });
+    f.ok(kr.outcome === "replayed" && kn.outcome === "received", `[${b}] its original's conversation replays it, and a new id in the other is taken (${kr.outcome}, ${kn.outcome})`);
   }
   // Q10: the number of a new id is one past the highest kept, found by a loop: with a large id retention, ids seen beyond
   // what the engine takes as call arguments do not make a new id's delivery throw (0.1 runtime, retention set)
