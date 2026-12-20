@@ -14,8 +14,9 @@ bits. A range of 10^9 costs its bits, not its values. Today it refuses every pro
 
 - **opaque values** (`type Token = opaque`), in variables, message fields, externals that are not `pure`, and
   properties that bind them;
-- **dates** (F5b): date values in variables and message fields, `d ± n`, `d1 − d2`, the comparisons, `== none`, the
-  calendar functions, and the clock of dates (`now(D)`, the windows `D[a..b]`) in a program without `time`.
+- **dates** (F5b): date values in variables and message fields, `d ± n`, `d1 − d2`, the comparisons, `==` and `!=` with
+  `none`, the calendar functions, and the clock of dates (`now(D)`, the windows `D[a..b]`) in a program without
+  `time`.
 
 The keyed forms (keys, `new`, `per`, maps and sets), `time`, timers at a date, ordered values, timelines, brokers and
 `pure` externals stay outside E4 in 0.2 (section 11).
@@ -65,8 +66,15 @@ alternatives that put them in the BDD.
 
 A date value is its unit index (0 for the first unit, as in 0.1). A date place in the skeleton holds either `none`
 (explicitly, as an opaque place does) or a placeholder `$j` whose value is an integer place of the BDD, with the
-range [0, N − 1] of its type. `d == none` and `d != none` are decided on the skeleton; any other operation on a
-`none` is the runtime error of 0.1, raised explicitly.
+range [0, N − 1] of its type. `==` and `!=` between dates accept `none` on either side, as 0.1 defines them (the
+interpreter returns `l === r` and `l !== r` on the evaluated operands, `check/impl.ts`): two `none`s are equal, a
+`none` and a date are not, and two dates are equal when their unit indices are. Each operand is, on the skeleton,
+either `none` (the literal, or a place holding `none`) or an integer of the BDD (a placeholder, or the result of a
+date operation, which is never `none`), so E4 decides the `none` part on the skeleton: if both operands are `none`,
+`==` is true; if exactly one is, `==` is false; only when neither is, `==` is E4's integer comparison of the two,
+tried both ways under its condition; `!=` is the negation in each case. Any other date operation on a `none`
+(`<`, `<=`, `>`, `>=`, `d ± n`, `d1 − d2`, a calendar function) is the runtime error `runtime.date_none` of 0.1, and sending a `none` date is
+`runtime.none_sent`, each raised explicitly.
 
 ### 3.3 The date operations
 
@@ -236,9 +244,9 @@ placeholder whose BDD value is the unit index) is a bijection onto the skeleton-
 error of 0.1 on the path where it fails.
 
 **Lemma 7 (linear operations).** `d ± n`, `d1 − d2` and the comparisons are E4's integer operations on unit
-indices; 0.1 defines them as exactly these integer operations (docs/spec.md, "Dates": "Inside, a date is its unit
-index"), so the existing exactness of E4's circuits (two's complement on a width that holds the operands'
-intervals) carries over.
+indices (for `==` and `!=`, once 3.2 has decided the cases with a `none` on the skeleton); 0.1 defines them as
+exactly these integer operations (docs/spec.md, "Dates": "Inside, a date is its unit index"), so the existing
+exactness of E4's circuits (two's complement on a width that holds the operands' intervals) carries over.
 
 **Lemma 8 (calendar functions).** For every calendar function F and operand interval [lo, hi], and for `add_months`
 with an integer place n also n's interval [n_lo, n_hi], the paths of the multiplexer of 3.3 are exact: the value paths
@@ -315,8 +323,10 @@ Lemma 5 for the new operations; Theorem 1's induction then applies unchanged. Th
 - **The clock of dates**: one skeleton for every start, where E2 has one state per segment (3.4).
 - **The limits** are E4's: 4,000,000 BDD nodes, 64 integer places, `--max-states` skeletons; dates and `pos` count as
   places. A calendar table is built in time linear in the operand's interval (the exhaustive check), which a program
-  with a wide interval and many calendar calls pays once per call site; beyond the place limit the result is E4's
-  `inconclusive`.
+  with a wide interval and many calendar calls pays once per call site; `add_months(d, n)` with an integer place n
+  builds one table per value of n's interval, so its build checks every pair and costs the product of the two
+  interval sizes (a date interval of ten years of days, about 3,650 units, and n in [−120, 120] are about 880,000
+  calls of `add_months`); beyond the place limit the result is E4's `inconclusive`.
 
 ## 7. The generated code and the runtime
 
@@ -364,8 +374,9 @@ E4 adds no assumption about the world. What its verdicts rest on, beyond E2's ow
   message differ); `!=` on opaque values decided as `==` (G1); a monitor's bound value dropped from the traversal
   (G1); a calendar piece off by one at a month's end (G6, G2); an error piece encoded as a value piece, or dropped
   (G2, on `add_months` near 9999-12; G6); `weekday` with the wrong origin (G2); the `none` flag of a date ignored by
-  `== none` (G2); the range check of a stored date skipped (G2); the start restricted to the first segment (G2, on a
-  program violated only when it starts late); a boundary step allowed after the last event (G2); two boundary events
+  `== none` (G2); `d1 == d2` with both dates `none` decided as false, or with one `none` raising an error (G2); the
+  range check of a stored date skipped (G2); the start restricted to the first segment (G2, on a program violated
+  only when it starts late); a boundary step allowed after the last event (G2); two boundary events
   at one instant taken in one step, or another action allowed between them (G2, with two clocks whose boundaries
   coincide and a property that sees the state between them); a clock's boundaries at one instant (an empty unit of a
   named zone) taken as two events (G2, on an hourly Europe/Paris clock across 2027-03-28).
@@ -417,8 +428,9 @@ Q4 (a), Q5 (a).
 - **Q3. Encoding of the calendar functions.** (a) Piecewise-affine multiplexers with an exhaustive check per table
   (3.3); (b) relational encodings with fresh existential bits (`weekday` as a division with remainder); (c) refusing
   calendar functions in E4. Impact: (a) is exact by an executable check of the shared implementation and costs time
-  linear in the interval once per call site; (b) is smaller for huge intervals but each encoding needs its own proof;
-  (c) is safe and restrictive. **Recommended: (a)**, with (b) only if a measured program needs it.
+  linear in the interval once per call site (for `add_months(d, n)` with an integer place n, the product of the
+  two intervals' sizes); (b) is smaller for huge intervals but each encoding needs its own proof; (c) is safe and
+  restrictive. **Recommended: (a)**, with (b) only if a measured program needs it.
 - **Q4. `none` of a date.** (a) In the skeleton (3.2); (b) as a sentinel value N in the BDD. Impact: (a) keeps every
   `== none` explicit and the BDD range exact; (b) halves nothing measurable and mixes a runtime error into the
   arithmetic. **Recommended: (a).**

@@ -144,6 +144,10 @@ Theorem B holds for every L, including 0.
    (nothing at all if m = ∞);
 2. otherwise (s, R₁) as before and, if L > 0, the tail (s, ⋃_{j ≥ n₀} Post^j(R₁)) right after it (Theorem A).
 
+Either new successor is reached from (s, Z) by ρ's own firing (from Z to R₁, with its delay and guard as in 0.1)
+followed by m further periods (a jump) or by j ≥ n₀ further periods (a tail): j + 1 firings of T in all, which is
+what the expansion of a counterexample (section 8) emits.
+
 Each is normalized (extrapolated with M, renamed) and stored by inclusion, as every successor is. The iterates
 Post^j(R₁) with j < n₀ are found by the ordinary search, one period per level; every later iterate is inside the
 tail and is dropped by inclusion, and so is every tail computed from them.
@@ -189,11 +193,15 @@ regression gate runs the corpus at 0 differences.
 | semantics, `viz run`, the generated code, the runtime | unchanged | — |
 
 **The counterexample, concretely.** The solver of counterexamples (`solveTrace`, `check/timed.ts`) treats a jump or
-a tail as one step whose delay d is a variable with the bounds of Lemma 1 (d ∈ [mP, m(P + L)] for a jump past m
-periods; d ≥ n₀P for a tail), and picks the earliest instants as today. Then the step is expanded: j = m for a jump;
-for a tail, j is the least integer with j ≥ n₀ and jP ≤ d ≤ j(P + L), which exists by Theorem A; d is split into j amounts
-in [P, P + L] (P each, the remainder spread from the first, each amount staying within its bounds). The trace has one
-`advance` and one `timer` step per period, so `viz run` replays it as it replays any trace (Q4). A counterexample
+a tail as two parts: first ρ's own firing from (s, Z), an ordinary step whose delay d₀ is solved as today (T's age
+τ₀ at the start of the step plus d₀ in [P, P + L], within the invariants of s), which reaches R₁; then the periods
+after R₁, one step whose delay d is a variable with the bounds of Lemma 1 measured from R₁ (d ∈ [mP, m(P + L)] for
+a jump past m periods; d ≥ n₀P for a tail). It picks the earliest instants as today. Then the second part is
+expanded: j = m for a jump; for a tail, j is the least integer with j ≥ n₀ and jP ≤ d ≤ j(P + L), which exists by
+Theorem A; d is split into j amounts in [P, P + L] (P each, the remainder spread from the first, each amount
+staying within its bounds). The trace has the first firing's `advance` and `timer` steps, then one `advance` and one
+`timer` step per further period, j + 1 firings in all (from a freshly armed T with P = 1 s, L = 0 and m = 3, the
+destination is 4 s after the arming), so `viz run` replays it as it replays any trace (Q4). A counterexample
 through a long chain is as long as the run it describes: the plain search's would be as well.
 
 **Q2 (b), decided**, keeps counterexamples byte for byte: on a violation, the search is re-run without acceleration
@@ -255,7 +263,8 @@ Acceleration adds no assumption: T-LAG is the lag every timed verdict of 0.1 alr
   environment message is enabled at s, for Theorem B (G1); the invariants of the other clocks not applied to the tail
   (G1, with a second timer); Theorem A applied with L = 0 (G1); a cycle with P = 0 accelerated (G1); the alarms not
   checked on the tail (G1, with a `respond … within`); j chosen below n₀ in the expansion of a counterexample (G5: the
-  replay fails); Theorem B's search for m run over every j, with an empty iterate read as pass-through (G1, with a
+  replay fails); the first firing (from Z to R₁) left out of the expansion of a jump or a tail (G5: the replay fails
+  or reaches another state); Theorem B's search for m run over every j, with an empty iterate read as pass-through (G1, with a
   second timer that can fire only from the first iterate's elapsed zone and whose invariant empties every later
   iterate: its firing is lost).
 
