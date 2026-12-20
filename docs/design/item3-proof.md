@@ -19,7 +19,8 @@ document is reviewed (the design's "How 0.2 is built"), and a proof that does no
   the queue worker with two jobs at once, 209,085 states fall to 11,790 when both are removed.
 - **"Native" is three layers, each with its own theorem** (section 2):
   - **A, a compact broker record** (an injective re-encoding): Theorem A, an isomorphism of the graphs. Everything is
-    byte for byte the same, PO18 included. Built only if a profile shows a gain over item 11's encoding (Q7).
+    byte for byte the same, PO18 included, except the output's mode fields (`search.brokers`, section 10). Built only
+    if a profile shows a gain over item 11's encoding (Q7).
   - **B, unordered conversations** (a symmetry quotient): Theorem B, a strong bisimulation. Same verdict, same length
     of the counterexample, fewer states.
   - **C, the broker takes the component's reply in the step that sends it** (a reduction): Theorem C, the same
@@ -34,10 +35,10 @@ document is reviewed (the design's "How 0.2 is built"), and a proof that does no
 - **Toward 0.4.** The broker machine of section 3.3 is the contract 0.4's native queue must refine (N5); layer B's
   lemma is a step, inside one component, toward N8's per-message-key cutoff; the gate that checks a bisimulation
   mechanically (G3) is the one 0.4's new forms need (section 12).
-- **Open items** (section 16): the reply's take with `loss` or `dup` on the port (OI-2, with a proof sketch), time
-  on a broker port (OI-3), symmetry on every keyed port (OI-4), `Publish` (OI-5), and a question on F9 itself: a real
-  broker redelivers a message whose `Ack` was lost, where the reference offers a reopening of the key instead (OI-1,
-  decided by Q8 (b): F9' in 0.2, before M2).
+- **Open items** (section 16): the reply's take with `loss` or `dup` on the port (OI-2, with a proof sketch), time on
+  a broker port (OI-3), symmetry on every keyed port (OI-4), `Publish` (OI-5), layer C with `pure` externals over
+  opaque values (OI-7), and a question on F9 itself: a real broker redelivers a message whose `Ack` was lost, where
+  the reference offers a reopening of the key instead (OI-1, decided by Q8 (b): F9' in 0.2, before M2).
 
 ## 1. What 0.1 does: the reference broker `R`
 
@@ -63,8 +64,15 @@ The broker's moves are the generic peer's moves on its contract, plus F9's:
   event, and once `ev` is final it resets;
 - `redeliver p[k]`: a copy of `rd` into `ci`, enabled when `rd` is set and both queues of the conversation are empty,
   moving `ev` as a send would;
-- the component's `Ack` clears `rd` and `nk` at its send (`brokerReply`); its `N`-th `Nack` emits `p~DeadLetter`,
-  ends the conversation on the component's side and drops the copies in `ci`;
+- the component's `Ack` clears `rd` and `nk` at its send (`brokerReply`); its `N`-th `Nack` sent by a handler emits
+  `p~DeadLetter`, ends the conversation on the component's side and drops the copies in `ci`;
+- on a `dedup` port, the delivery of a copy whose message id has a record (a redelivered copy carries its message's
+  id) runs no handler: `deliver` pushes the recorded replies into `co` and returns `replayed`, and `brokerReply` is
+  not called for them. So a replayed `Nack` does not count toward the dead letter (`nk` unchanged) and does not clear
+  or move `rd`. A probe of the step function confirms it: on a `dedup` port with `dead_letter 2` and a handler that
+  always sends `Nack`, three redeliveries of the first message are each replayed, `nk` stays 1 and no `p~DeadLetter`
+  happens, while without `dedup` the first redelivery runs the handler and dead-letters. A replayed `Ack` does not
+  arise: the component's `Ack` clears `rd`, so no copy of an acknowledged message is redelivered;
 - after every step, `tidy` removes an entry whose component is out (`o = 0`) and whose queues are empty, and drops
   the `dedup` records no copy can reach.
 
@@ -137,7 +145,14 @@ JSON of section 10). A port that fails a condition is searched by `R`, with no c
   - (c3) *replies only*: every send on `p` is written in a handler of a message of `p` and goes to that handler's own
     conversation (`send p[m]!…` with `m` the handler's key binder, not assigned in the handler); a check on the
     syntax tree;
-  - (c4) the program has no time: no timer, no timeout, no instant, no timeline and no date clock.
+  - (c4) the program has no time: no timer, no timeout, no instant, no timeline and no date clock;
+  - (c5) no `pure` external of the program has an argument of an opaque or ordered type. `tidy` calls `forget`, which
+    drops the memo entries whose opaque or ordered argument is nowhere else in the state, *before* it removes the
+    entries of `cv`; so when a conversation's `last` holds the only reference to `x` and the memo has an entry for
+    `f(x)`, an unrelated step then the take keeps that entry (the take's `tidy` sees `x` before removing the
+    conversation), while the take then the step drops it (the step's `tidy` no longer sees `x`): two different
+    canonical states, and Lemma C1 fails. Under (c5) `forget` drops nothing, so the memo does not depend on the order.
+    The memo case is open item OI-7.
 - **Layer A** applies to every broker port whose contract is `Deliver` up to (c1).
 
 | Broker row of the spec | Declaration | A | B | C |
@@ -149,7 +164,8 @@ JSON of section 10). A port that fails a condition is searched by `R`, with no c
 | the durable profile (`dup` on every port) | | yes | yes | no (c2; OI-2) |
 
 The design's "bisimulation proof per variant" is this table: the variants differ only in the declarations each
-condition reads, so one theorem per layer covers every row it marks.
+condition reads, so one theorem per layer covers every row it marks. (C also needs (c3) to (c5), which are conditions
+on the program, not on the row.)
 
 ## 3. Definitions
 
@@ -180,12 +196,14 @@ of `s`. It is in the orbit of `s` under the permutations and the renamings, and 
 For a conversation of a port under NC, the reachable values of `(mv, ev, ci, co, rd, nk)` follow one small machine,
 which Lemma C0 proves:
 - *ready*: `ev = Ready`, queues empty; the broker may send `Job(v)` (a new message) or, with `rd` set, redeliver `rd`;
-- *offered*: a `Job` (original or copy) in `ci`, `ev = Working`; it is delivered (rule 5), rejected (rule 4) or, for a
-  copy, discarded with the dead letter;
+- *offered*: a `Job` (original or copy) in `ci`, `ev = Working`; it is delivered (rule 5), rejected (rule 4), on a
+  `dedup` port replayed from its record (a copy: to *replied* when the record holds the handler's `Nack`, back to
+  *handling* when it holds no reply) or, for a copy, discarded with the dead letter;
 - *handling*: `mv = Working`, queues empty, the component has not replied (its handler sent nothing); only
-  `redeliver` (a copy the component's protocol rejects) moves it;
-- *replied*: the component's `Ack` or `Nack` in `co`, `ev = Working`, `ci` empty; only the take moves it, to *ready*
-  (after `Nack`) or to the removal of the entry (after `Ack`, or after the dead letter).
+  `redeliver` (a copy the component's protocol rejects, or on a `dedup` port replays with no reply) moves it;
+- *replied*: the component's `Ack` or `Nack` in `co` (sent by its handler, or replayed from a `dedup` record),
+  `ev = Working`, `ci` empty; only the take moves it, to *ready* (after `Nack`) or to the removal of the entry (after
+  `Ack`, or after the dead letter).
 
 Under NC, this is all of `R`'s broker that the component can meet on the port. Section 12 uses it.
 
@@ -217,7 +235,11 @@ of one with an observation there is an edge of the other with the same observati
   its step, with the same observations on its edges and its last node (section 9 builds it);
 - (completeness) for every path of `G_R` there is a path of `G_N` with the same edge observations in the same order,
   ending in the representative of the closure of its last node;
-- every node of `G_R` with a node observation other than none is closed, hence (up to `ρ`) a node of `G_N`.
+- every node of `G_R` whose `checkState` observation (an obligation or a deadlock) is not none is closed, hence (up
+  to `ρ`) a node of `G_N`; and every node of `G_R` has the goal positions of its closure, which is (up to `ρ`) a node
+  of `G_N`. A node with a pending reply can have a completed goal (`goal g: reach jobs!Ack` completes when the handler
+  sends `Ack`, and the reply waits for the take), so goal positions are preserved through the closure, not by
+  closedness.
 
 **PO5 (the corollary for verdicts).** For every program and options, with the native layers on where their conditions
 hold:
@@ -304,15 +326,22 @@ four situations of section 3.3. In particular `|co| ≤ 1`; `ci` holds at most o
 handler; by (c3) every send on `p` in that run goes to `c`, and by `Deliver`'s protocol at most one of them is in the
 protocol (`Ack` or `Nack` from `Working`; a second send is `send_outside_protocol`, which `sendConv` tests before the
 queue, so it ends the run with a violation in `R` and in `N` alike). So the run ends in *replied* or, with no send, in
-*handling*. A delivery the protocol rejects leaves `mv` as it was and empties `ci`. An opening refused beyond `max`
-empties `ci`, leaves `o = 0`, and `tidy` removes the entry. From *handling*, the only moves on
-`c` are `redeliver` (enabled: `rd` set, queues empty; `ev = Working` has no send, so `ev` stays) and the delivery of
-that copy, which `mv = Working` rejects. From *replied*, `env_send` is disabled (`ev = Working` sends nothing),
-`redeliver` is disabled (`co` not empty), `ci` is empty so nothing is delivered on `c`, no fault touches `c` (c2), and
-no other handler sends on `c` (c3): only the take moves `c`. The take of `Nack` moves `ev` to `Ready` (*ready*, `rd`
-kept); the take of `Ack` moves `ev` to `Done`, final, reset to `Ready`, and `tidy` removes the entry, since the
-component's side is final (`o = 0`) and the queues are empty. The dead letter leaves `co = [Nack]` with `o = 0`, and its
-take removes the entry likewise. Without time (c4), no timeout moves `c`. ∎
+*handling*. On a `dedup` port, a delivery from *offered* of a copy whose id has a record is replayed instead
+(`deliver`, before the protocol gate): every redelivered copy has one, since its message was handled and `tidy` keeps
+the record while `rd` is set. No handler runs and `brokerReply` is not called, so `mv`, `rd` and `nk` are unchanged,
+`ci` is empty, `ev = Working` (the redelivery moved it), and `co` receives the recorded replies: `[Nack]` when the
+handler sent `Nack` (the copy was redelivered from *ready*), so the entry is in *replied*; none when the handler sent
+nothing (the copy was redelivered from *handling*), so it is back in *handling*. The record of a handler that sent
+`Ack` is never replayed: `Ack` cleared `rd`, so no copy of its message is redelivered. A delivery the protocol rejects
+leaves `mv` as it was and empties `ci`. An opening refused beyond `max` empties `ci`, leaves `o = 0`, and `tidy`
+removes the entry. From *handling*, the only moves on `c` are `redeliver` (enabled: `rd` set, queues empty; `ev =
+Working` has no send, so `ev` stays) and the delivery of that copy, which `mv = Working` rejects, or which a `dedup`
+port replays with no reply (above): back to *handling* either way. From *replied*, `env_send` is disabled (`ev =
+Working` sends nothing), `redeliver` is disabled (`co` not empty), `ci` is empty so nothing is delivered on `c`, no
+fault touches `c` (c2), and no other handler sends on `c` (c3): only the take moves `c`. The take of `Nack` moves `ev`
+to `Ready` (*ready*, `rd` kept); the take of `Ack` moves `ev` to `Done`, final, reset to `Ready`, and `tidy` removes
+the entry, since the component's side is final (`o = 0`) and the queues are empty. The dead letter leaves `co =
+[Nack]` with `o = 0`, and its take removes the entry likewise. Without time (c4), no timeout moves `c`. ∎
 
 **Lemma C1 (the take commutes and disables nothing).** Let `c` be in *replied* at `s`, and `a` an action enabled at
 `s` other than `τ_c`. Then:
@@ -339,11 +368,16 @@ action:
 - `tidy` is a function of the state before it, and the records it drops after `τ_c` are those of messages of `c`, of
   which no copy can arrive (c2: no `dup`; `redeliver` needs the entry and, after `Ack`, `rd`), so dropping them at
   either point gives the same state after both steps;
-- faults on other ports read their own queues and the budgets, which `τ_c` does not change. ∎
+- faults on other ports read their own queues and the budgets, which `τ_c` does not change;
+- `tidy`'s `forget` keeps every memo entry under (c5): an entry it would drop has an opaque or ordered argument, and
+  no `pure` external has one, so the memo after both steps is the same in either order. ∎
 
-**Lemma C2 (node observations).** A state with a pending reply has the node observation none, and every state whose
-node observation is not none is closed. *Proof.* `checkState` sets `free` and `quiet` when some entry has a message in
-flight, and then reports neither an obligation nor a deadlock. ∎
+**Lemma C2 (node observations).** A state with a pending reply has the `checkState` observation none, and every
+state whose `checkState` observation is not none is closed; the goal positions of a state are those of its closure.
+*Proof.* `checkState` sets `free` and `quiet` when some entry has a message in flight, and then reports neither an
+obligation nor a deadlock. Goal positions move only on events, and a take has none (C1 (iii)), so the closure keeps
+them. (A state with a pending reply may have a completed goal: the goal positions are not covered by the first part,
+and need not be, by the second.) ∎
 
 **Lemma C3 (the closure is a function).** The takes of two conversations act on disjoint entries and commute (C1 with
 `a` a take), and a take enables no other take (Lemma C0: a reply is put only by a handler's run). So `cl(s)` is the
@@ -351,21 +385,22 @@ same for every order and needs one take per pending reply. ∎
 
 *Proof of Theorem C.* Soundness: a native edge from a node `r` is an edge of `R` from `r` followed by the takes of the
 closure, each a step of `R` with no observation (C1 (iii)); B's part carries it back to the concrete state as in
-Theorem B. Completeness: let `x₀ … x_n` be a path of `G_R`. Call it *eager* when every take comes right after the
-step that put its reply, the takes of one step in the closure's order. Move each take, from the first, back over the
-steps between its reply's step and it: each swap is Lemma C1 (i), with the action renamed where (i) says so, and
-keeps every observation and the canonical form after both; the takes of one step are put in the closure's order by
-Lemma C3. The result is an eager path with the same edge observations in the same order, ending in `κ(x_n)` with its
-later takes done, which is `cl(x_n)` up to `κ` (a take still pending at the end is taken by the closure). An eager
-path is a path of `G_N` once each step is grouped with its takes and every node is mapped by `ρ` (Theorem B). Node
-observations: by Lemma C2, every node of `G_R` that has one is closed, so it is the last node of an eager path, hence
-(up to `ρ`) a node of `G_N`; and every node of `G_N` is the representative of a closed node of `G_R` (soundness).
-Goal positions are unchanged by takes (C1 (iii)), so a goal is completed on a path of `G_R` iff on its eager form. ∎
+Theorem B. Completeness: let `x₀ … x_n` be a path of `G_R`. Call it *eager* when every take comes right after the step
+that put its reply, the takes of one step in the closure's order. Move each take, from the first, back over the steps
+between its reply's step and it: each swap is Lemma C1 (i), with the action renamed where (i) says so, and keeps every
+observation and the canonical form after both; the takes of one step are put in the closure's order by Lemma C3. The
+result is an eager path with the same edge observations in the same order, ending in `κ(x_n)` with its later takes
+done, which is `cl(x_n)` up to `κ` (a take still pending at the end is taken by the closure). An eager path is a path
+of `G_N` once each step is grouped with its takes and every node is mapped by `ρ` (Theorem B). Node observations: by
+Lemma C2, every node of `G_R` whose `checkState` observation is not none is closed, so it is the last node of an eager
+path, hence (up to `ρ`) a node of `G_N`; every other node of `G_R` has the goal positions of its closure, which is the
+last node of an eager path; and every node of `G_N` is the representative of a closed node of `G_R` (soundness). Goal
+positions are unchanged by takes (C1 (iii)), so a goal is completed on a path of `G_R` iff on its eager form. ∎
 
-**Corollary C.** By the theorem and Lemma C2, the sets of edge observations, of node observations and of completed
-goals are the same in `G_R` and `G_N`, which is item 1 of PO5. The level of the first violation can only fall: every
-path of `G_R` maps to a path of `G_N` with no more steps. Written out with its takes, a native counterexample is a run
-of `R`, which may be longer than `R`'s first counterexample by its takes.
+**Corollary C.** By the theorem and Lemma C2, the sets of edge observations, of `checkState` observations and of
+completed goals are the same in `G_R` and `G_N`, which is item 1 of PO5. The level of the first violation can only
+fall: every path of `G_R` maps to a path of `G_N` with no more steps. Written out with its takes, a native
+counterexample is a run of `R`, which may be longer than `R`'s first counterexample by its takes.
 
 ## 8. The layers together
 
@@ -487,17 +522,23 @@ Every verdict in native mode carries these rows; the reference mode carries only
   programs of the tests, the families of `scripts/bench.ts`) checked in both modes:
   - the same result and, for a violation, the same kind, and a property that `R` violates (the native
     counterexample, rebuilt as in section 9 and replayed by `viz run`, ends in it);
-  - under A alone, byte-identical output, counts and counterexamples included;
+  - under A alone, byte-identical output, counts and counterexamples included, except the mode's own fields of
+    section 10 (`search.brokers`, `"native"` in one output and `"reference"` in the other, and the per-port layers),
+    which are checked separately against the mode and the layers asked; every other field is compared byte for
+    byte;
   - under B without C, a counterexample of `R`'s length; under any layer, `states(N) ≤ states(R)`;
   - a budget `inconclusive` in one mode only is listed for the reviewer, never a failure (PO5 item 3).
 - **G2, random programs.** The keyed generator of `test/differential` gains broker ports: the contract variants of
-  section 2.2, sends on the port from other handlers and to other conversations, handlers that do not reply,
+  section 2.2, sends on the port from other handlers and to other conversations, handlers that do not reply, `dedup`
+  with `dead_letter` (redeliveries replayed from their records),
   `loss`, `dup`, `reorder`, `order none` and time, so that each condition is met and broken; compared as G1.
 - **G3, the theorem checked.** For every program of the corpus whose graph `G_R` has at most 100,000 nodes, both
   graphs are built in full and compared: for B, the map `κ(s) ↦ ρ(s)` is checked to be a functional bisimulation
   preserving observations (every edge matched both ways, node observations equal); for C, every node of `G_N` is a
-  closed node of `G_R` (mapped by `ρ`), every node of `G_R` with a node observation is closed, and the sets of edge
-  observations, node observations and completed goals are equal.
+  closed node of `G_R` (mapped by `ρ`), every node of `G_R` with a `checkState` observation (an obligation or a
+  deadlock) is closed, every node of `G_R` has the goal positions of its closure, and the sets of edge observations,
+  `checkState` observations and completed goals are equal (goal preservation checked separately from closedness: a
+  node with a completed goal and a pending reply is valid).
 - **G4, the lemmas on the fly.** A self-check (`VIZ_SELFCHECK_BROKERS`, as `VIZ_SELFCHECK_ENCODING`): at every
   expanded state, the successors of `s` and of its reversed conversations agree as Lemma B1 says; at every state with a
   pending reply, each enabled action and the take commute as Lemma C1 says, and Lemma C0's situation holds. Run in
@@ -523,7 +564,9 @@ Every verdict in native mode carries these rows; the reference mode carries only
 11. layer A shares `last` and `rd` without the flag that says they differ (G1 under A: a count or a counterexample
     differs);
 12. layer A drops a copy's mark `d` in `ci` (G1, G4);
-13. the cache key without the mode (G5).
+13. the cache key without the mode (G5);
+14. (c5) not tested: C on a program with a `pure` external over the job's body, with `last` holding the only
+    reference to it (G4: the take and an unrelated `env_send` do not commute; G3).
 
 ## 15. Milestones
 
@@ -532,7 +575,7 @@ Every verdict in native mode carries these rows; the reference mode carries only
 | M0 | this document | owner review; the decisions of section 17 |
 | M1 | the mode flag (`--brokers native`, `reference`), the conditions NB and NC with their reasons in the JSON, the measuring explorer of section 1.3 as a test tool, G3's graph comparison, the whole corpus measured; layer A only if Q7 says so | G0; G3 run on `R` against itself; G6's first numbers |
 | M2 | after F9' has landed (Q8 (b), its own proof note and regression update); layer B: `ρ` with the signature sort, the counterexample's rebuild, the cache key; the regression update of the native counts, reviewed (O5) | G1 to G5 for B; mutations 1, 2, 7, 10, 13 |
-| M3 | layer C: the closure, the takes in the counterexample | G1 to G5 for C; mutations 3 to 6, 8, 9 |
+| M3 | layer C: the closure, the takes in the counterexample | G1 to G5 for C; mutations 3 to 6, 8, 9, 14 |
 | M3b | layer C with `loss` and `dup` on the port (OI-2, Q10), only once its proof closes: Lemma C0 restated with copies of replies in `co`, the closure deciding each reply's fate (the take, a loss, a copy then the take) | G1 to G5 for C on the durable profile and the rows with `loss`; mutations 3 and 4 restated (the take fused without the loss or the copy alternative) |
 | M4 | docs/spec.md "What the checker explores with brokers", the ledger rows, the JSON fields, the design's text (Q1, Q3), the benchmarks | G6 reported; the regression gate at 0 differences in both modes against their baselines |
 
@@ -571,6 +614,14 @@ Every verdict in native mode carries these rows; the reference mode carries only
   meets first (PO5 item 2). Decided by Q5 (a): each mode its own first violation, each replayed through `R` by
   `viz run`, so nothing reported is unproved; Q5's option (b) stays available if the owner later wants the property
   named to be the same in both modes.
+- **OI-7, layer C with `pure` externals over opaque or ordered values.** (c5) keeps C off such programs, because
+  `tidy` forgets memo entries before it removes conversations (Lemma C1 fails on the memo, section 2.2). Proposed:
+  (a) the closure ends with one more `forget` after its removals, and a lemma that a memo entry whose argument is
+  nowhere else in the state changes no observation and no successor up to renaming (the value never comes back as the
+  same value: the environment sends values present or new), so that a state and its forgotten form are bisimilar,
+  checked by G3 and G4 on programs with `pure` externals; (b) `tidy` in `R` forgets after the removals, a change of
+  `R` with its own proof note and a regression update reviewed by a human (O5), as F9'. Recommendation: (a), with M3b,
+  since it leaves `R` unchanged.
 
 ## 17. Decisions for the owner
 
@@ -643,12 +694,14 @@ Every verdict in native mode carries these rows; the reference mode carries only
 
 1. Check Lemma B1's audit against every reader of `cv` in `step.ts` and `keyed.ts`: no rule may read an entry's
    position (`enabled`'s order is allowed: it only orders the list).
-2. Check Lemma C0's induction against `deliver`, `sendConv` (the protocol before the queue), `brokerReply` and `tidy`,
-   in particular the dead letter's `co = [Nack]` with `o = 0`.
+2. Check Lemma C0's induction against `deliver` (its `dedup` replay before the protocol gate, which calls no
+   `brokerReply`), `sendConv` (the protocol before the queue), `brokerReply` and `tidy`, in particular the dead
+   letter's `co = [Nack]` with `o = 0` and a replayed `Nack` reaching *replied* with `nk` unchanged.
 3. Check Lemma C1's case of a value that the take removes from the state: the opening with it, then the take, against
    the take, then the opening with a new value and the `for each` choice false.
 4. Check that (c3) is enough for "handlers do not read `c`": a send from a handler of `p` to another conversation of
    `p` breaks it, and (c3) refuses that.
-5. Check Lemma C2 against `checkState`: `quiet` and `free` are set by any message in flight on a keyed port.
+5. Check Lemma C2 against `checkState`: `quiet` and `free` are set by any message in flight on a keyed port; and
+   that goal positions move only on events, so a take keeps them.
 6. Check section 9's rebuild: the first edge with the right image exists at the concrete state, by Lemma B1 and
    Theorem C, and the takes it writes are enabled there.
