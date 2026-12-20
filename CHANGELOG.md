@@ -10,6 +10,10 @@ breaking changes.
 
 ### Added
 
+- Greptile reviews pull requests too (`greptile.json`), on the same terms as CodeRabbit: pull requests into `main`
+  or a release branch that a maintainer labels `coderabbit`, again on every push, with a status check. A pull
+  request is merged once CodeRabbit or Greptile has reviewed its last commit with nothing left open, so a review
+  no longer waits on one provider.
 - **The HTTP adapter's durable mode, the receivers' rule R3, the operator's stop record and PO11 restated (item 1
   of 0.2, milestone M4b-1), with the durable runtime gated on the storage engine too.** M4b is split: M4b-1 is this
   entry; M4b-2 (the monitors of durable-proof.md 4.7 and Q10, G1's runs for Theorem 1', and O2 (b)'s lift of holds

@@ -1,0 +1,8 @@
+{
+  "autoReview": ["open", "push", "rebase"],
+  "includeBranches": ["main", "release/*"],
+  "labels": ["coderabbit"],
+  "triggerOnDrafts": false,
+  "statusCheck": true,
+  "instructions": "VIZ is a model checker whose verdicts must stay sound: report any change that could make a check accept a program it should refuse, or weaken a proof, a gate or a monitor. Runtime packages take no runtime dependencies. Public text is English. Design documents under docs/design are proofs: check each claim against the code it names."
+}
