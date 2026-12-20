@@ -43,7 +43,8 @@ The code cited is `packages/vizlang/src/run/step.ts` (`Semantics`), `packages/vi
   application code above it and any network answer, is the behavior of the model's free peer, with E1 (it follows its
   contract), E3 (one id per message, kept on retries), D-FT-1 (an unknown outcome leaves the request in flight, or
   delivered with its reply pending, never "not taken") and D-FT-2 (retries make only copies) proved for it instead of
-  assumed.
+  assumed, given that the application's credentials authenticate every attempt of a request as one sender (open item
+  OI-14).
 - **The closed loop.** Every client behavior is inside the model (a generated client by PO19; any client by Theorem
   F and the gate), or is refused with no action of the model (a forbidden sender, a request outside the protocol, a
   stale contract, an Origin not allowed), or is reported as a breach (`client_deviation`, `sender_form`). CORS is
@@ -233,9 +234,13 @@ adds it to `examples/` with its verdict.)
 - **RD3 (names).** Reads and messages share the contract's names; every read of the contract is defined by the
   component, once.
 - **Checks on a state.** The checker evaluates every read at every reachable state, for every value of its
-  parameters (an opaque parameter: each value in the state, and one new value), and reports `runtime_error` with the
-  read's name when one fails (an arithmetic error, a result outside its type). So a read of a proved program never
-  fails in the runtime.
+  parameters, and reports `runtime_error` with the read's name when one fails (an arithmetic error, a result outside
+  its type). The argument lists are chosen as the environment chooses a message's fields (`forEachChoice` in
+  check/domains.ts): an opaque parameter takes each value in the state, each new value an earlier parameter of its
+  type took, and one more new value, so every pattern of equalities among the parameters and the state's values is
+  tried (with two opaque parameters of one type and none in the state: `(#1, #1)` and `(#1, #2)`). A read that fails
+  only on distinct arguments, such as `(a == b) or (1 / zero == 0)` with `zero` 0, is therefore reported. So a read
+  of a proved program never fails in the runtime.
 - **Read events.** `cli@Total(v)` is the event "the client of `cli` read `Total` and got `v`", usable in properties
   where an event is (decision Q7). It is an action of the environment, at any state, that moves monitors and
   nothing else. A program whose properties mention no read event does not explore read actions at all: they change
@@ -583,6 +588,19 @@ of another client from a state the conversation has left is rejected, changes no
 reported by A5; another client whose state happens to agree is not seen). Removing the premise is part of open item
 OI-10.
 
+**One sender per request.** The library stores `(r, m, fields, h)` and re-sends it on every attempt (4.2), but the
+sender is not in what it sends: the adapter derives it at check 5 from the credentials that `auth` gives at each
+attempt, and the application may renew them between attempts (3.6), across a restart of the library too. If an
+attempt of `r` authenticates as another sender than `r`'s first (a user switches accounts after a lost answer, say),
+it is not a copy: check 8 finds `r` with another `h` (3.1: `h` includes the sender) and answers 409 `id_reuse` with
+breach A5, or check 6 refuses it (403); either is an unknown outcome on a retry (3.6), so the library keeps `x =
+waiting(…)` and never takes it as "not taken", but the attempt is no action of the model's peer and the server
+reports a deviation. Excluding the sender from `h` instead would replay `r`'s reply to another identity, so `h`
+keeps the sender. So PO19 has one more premise: **one sender per request**, every attempt of one request id carries
+credentials that `authenticate` maps to the same sender (named; partly monitored: a retry with another sender is refused and
+changes nothing of the instance, and is reported by A5 when it reaches check 8, while one that `allow` refuses at
+check 6 gets 403 with no report). Removing the premise is open item OI-14.
+
 ## 5. The obligations, stated
 
 Let `P` be a program that `viz check` proves, `C` its component, `p` a port of `C`, and `M(P)` its model with the
@@ -629,10 +647,13 @@ requests the adapter accepts" is this equality with the extension rules counted;
 **PO19 (the generated client; proposed, decision Q16).** For every application code calling the library, every sequence
 of answers and failures of the network and the server in which every attempt of a request id arrives while the server
 retains that id (3.6, 3.7; OI-11), on an unkeyed port with no other client sending on the instance's conversation (one
-owner, 4.3; OI-10), and every crash of the client with a storage adapter that returns what it stored: the
+owner, 4.3; OI-10), with an application whose `auth` gives, at every attempt of one request id, credentials that
+`authenticate` maps to one sender (one sender per request, 4.3; OI-14), and every crash of the client with a storage
+adapter that returns what it stored: the
 sequence of requests the client sends on `p`, with the definite answers it takes, is the image of a run of the free peer
 of `p` in `M(P)` in which (i) every new request id is a send that the peer's protocol state allows (E1), (ii) every
-attempt with an id already sent carries the same message, fields, conversation and sender (E3, D-FT-2), (iii) on each
+attempt with an id already sent carries the same message, fields and conversation, and, by the one-sender premise, the
+same sender (E3, D-FT-2), (iii) on each
 conversation at most one request id is not definitely answered (EA3), (iv) each reply is taken at most once (EA4), and
 (v) an attempt whose outcome is unknown leaves its request in the image as it was (in flight, or delivered with its
 reply pending after a 202), never "not taken" (D-FT-1).
@@ -731,7 +752,8 @@ state) is never sent on by a conformant client, which opens a new one. ∎
 
 So on an rr port, a rejection with reason `protocol`, and a request id reused with another content (check 8), are
 observations no conformant client produces. Each is a **breach of E1 or E3 by that client**, or, on an unkeyed port, of
-the one-owner premise by the clients of the conversation together (4.3) (A5, `client_deviation`),
+the one-owner premise by the clients of the conversation together (4.3), or of the one-sender premise by the
+application (a retry whose credentials authenticate as another sender: its `h` differs, 4.3) (A5, `client_deviation`),
 reported exactly once through `onBreach` under PO11's rule, with the occurrence identity `(instance, port,
 conversation, request id, kind)` (no generation: the same id is the same occurrence at every retry; this uses the
 deterministic finding ids approved for item 1's M4b-2). The request is answered 409 and changes nothing, so the
@@ -750,7 +772,9 @@ the parameters whose body is one `return` of an expression image), checked by th
 the lemmas of those rules (docs/design/po17-lemmas.md) the image computes the interpreter's value, with the same
 runtime errors. By RD1 the expression has no external, no clock or counter reading and no `new`; the expression
 forms have no assignment; so the image contains no write and reads only the variables and the parameters. The
-checks on a state (2.3) make every runtime error of a read a `runtime_error` of the checked program, so a proved
+checks on a state (2.3) try every argument list up to a renaming of opaque values, which a read cannot tell apart (it
+compares them only with `==` and `!=`), so they make every runtime error of a read a `runtime_error` of the checked
+program, and a proved
 program's reads return a value.
 
 *(b).* In process, a read is answered outside the instance's exclusive window (3.3), from the instance's committed
@@ -864,8 +888,9 @@ peer's state, so the send is allowed (i); the id is new and stored, with `s`, be
 lose it;
 J2 holds after: J2a if `r` has an action in `ι` (its rule-1 send stands at this first attempt), J2b otherwise (nothing
 of `r` enters `ι`, so J1's facts about the peer carry over). An attempt with `r`: it re-sends the stored `(r, m, fields,
-h)` (ii); it adds nothing to `ι`. A definite taken answer with reply `R` (a 200 `received` or `replayed`, the first that
-brings `R`): `ι_t` holds the delivery and the reply at the server's steps that made them; `R` is a transition from the
+h)` with the credentials `auth` gives at that attempt, which `authenticate` maps to `r`'s first sender by the
+one-sender premise (ii); it adds nothing to `ι`. A definite taken answer with reply `R` (a 200 `received` or
+`replayed`, the first that brings `R`): `ι_t` holds the delivery and the reply at the server's steps that made them; `R` is a transition from the
 pending state `r` entered (by Lemma C the reply is `r`'s), and the library moves `s` by `? m` then `! R`, as the peer
 moved in `ι` at those steps (RR-S), `x = idle`, and the outcome is written with them before the application gets it (J3,
 4.3): J1. A 202: `ι_t` holds the delivery; J2a, in its delivered case (or its replied case, if the reply was sent
@@ -892,7 +917,8 @@ which a free peer may do; and the idle keyed conversations a persisting adapter 
 either. ∎
 
 PO19 is stated for any application code: the library's API refuses every call that would break J, so no sequence of
-calls reaches a wire behavior outside `ι`. What it rests on: the storage adapter returns what it stored (named), the
+calls reaches a wire behavior outside `ι`, given the credentials `auth` returns, which are the application's (the
+one-sender premise, 4.3, OI-14). What it rests on: the storage adapter returns what it stored (named), the
 JavaScript engine and `fetch` report a response only when one was received (named), and `crypto.randomUUID` draws
 distinct ids (named with its bound, as NU is for item 1).
 
@@ -927,7 +953,7 @@ mutation of the gate removes the headers from one status (section 11).
 | each request of an rr port gets exactly one reply, within `D` of model time | proven | Lemma A and the checker's soundness (PO12 (a)) |
 | the adapter answers a request with its own reply, or with no reply when not taken | proven | Lemma C (PO12 (b)); records under SA1 (monitored by PO2) in the durable mode |
 | network faults on an rr port are delays or absorbed copies | proven, given E3 and the horizon | Theorem F |
-| E3 for the client (one id per request, kept on retries) | proven for the generated client (PO19); monitored for others where observable (an id with another content: A5) | |
+| E3 for the client (one id per request, kept on retries) | proven for the generated client (PO19), given one sender per request (OI-14); monitored for others where observable (an id with another content: A5) | |
 | E1 for the client (it follows its contract) | proven for the generated client (PO19); monitored for others where observable (A5: a `protocol` rejection on an rr port); harmless where not (Lemma ET) | |
 | a reply is taken when sent (RR-S) | proven given E1 | Lemma ET |
 | D-FT-1 at the client (an unknown outcome is in flight, or delivered with its reply pending; never "not taken") | proven for the generated client, for attempts that arrive while the server retains their id | PO19 (v); a later arrival is open item OI-11 |
@@ -944,6 +970,7 @@ mutation of the gate removes the headers from one status (section 11).
 | OpenAPI accepts exactly what the adapter accepts | proven | PO15 |
 | an rr exchange's records survive a restart | proven, given SA1 and SA3 (monitored by PO2) | decision Q5 (b): rr ports only on `serveDurable`; `serveHttp` refuses them |
 | the client's storage adapter returns what it stored; `fetch` reports a response only when one was received; `crypto.randomUUID` draws distinct ids | assumed, named | PO19's premises |
+| every attempt of one request id authenticates as one sender (one sender per request) | assumed, named; partly monitored (a retry with another allowed sender meets another `h` at check 8: 409 `id_reuse`, unknown at the client, A5; one `allow` refuses gets 403 with no report) | PO19's premise (4.3); open item OI-14 |
 | on an unkeyed rr port, one client sends on the instance's conversation (one owner) | assumed, named; partly monitored (A5 reports a request of another client from a state the conversation has left) | PO19's premise (4.3); open item OI-10 |
 | the application code above the client | outside, and needs nothing | PO19 holds for every call sequence |
 
@@ -1036,14 +1063,14 @@ providers (the `authenticate` side of A-ID) and databases. They use the publishe
 
 | Gate | What | For |
 |---|---|---|
-| G9-1 | the type rules RR1 to RR5, RD1 to RD3, SN1 to SN3 (each code raised by a program); the generated property on every rr example, with components that do not answer, answer twice, answer late, answer from a timer past `D`; the checks on a state for reads; read events in properties; senders in rule 1; differential tests of RR-S, RR-R and senders against the reference explorer | PO12 (a), PO13 checks, PO14 model |
+| G9-1 | the type rules RR1 to RR5, RD1 to RD3, SN1 to SN3 (each code raised by a program); the generated property on every rr example, with components that do not answer, answer twice, answer late, answer from a timer past `D`; the checks on a state for reads (a read that fails only on distinct opaque arguments included); read events in properties; senders in rule 1; differential tests of RR-S, RR-R and senders against the reference explorer | PO12 (a), PO13 checks, PO14 model |
 | G9-2 | conformance over HTTP on every rr example with `serveDurable` (and `serveHttp`'s refusal of each, Q5): lost requests, lost responses, requests delivered twice, retries before and after the reply, responses held past `hold`, a step or an answer delayed past `S` (the breach `service_time` reported once, A7), crashes at every crash point between the request and the answer; every answer compared with the model's reply for that request | PO12 (b), Theorem F |
 | G9-3 | reads interleaved with steps, with host callbacks reading during a step (refused), durable reads with a fenced run (refused) and a pause before the answer; the instance's state, payload and store bytes compared before and after each read | PO13 |
 | G9-4 | every forbidden sender at every message and read; a retry of an allowed request by a forbidden sender; a sender outside `T` (A6); the store read log empty for every refused request | PO14 |
 | G9-5 | the adapter's checks and an independent JSON Schema 2020-12 evaluator (written in the test, for the subset `viz openapi` prints) on every message and read of the examples, at every boundary value, with each field and header mutated (a wrong `Viz-Contract` included: refused by check 4 and by the `const`), with I-JSON violations and oversized bodies; the date patterns exhaustively (Lemma O3) | PO15 |
-| G9-6 | the client library against a scripted server that answers every class of 3.6 at every attempt, and fails, at a bound (every sequence of at most `n` answers per conversation, `n = 6`, two conversations), with crashes of the client at every point (between an outcome's write and the application's acknowledgement included: the outcome given again after the restart), the application's calls at every point (a `request` on a conversation whose stored outcome is not yet given included: refused, `client.outcome_pending`), both storage adapters (the memory adapter on keyed ports, 4.3), the sequences in which a 202 precedes the reply (held, or a 200 `replayed`), and refusals before the record (401, 403, 409 `contract_mismatch`) on a first attempt and on a retry after a lost answer of a taken request; its wire trace mapped by `ι` and replayed against the model's free peer through `viz run`'s step function; then end to end, the library against `serveDurable` with G9-2's faults | PO19 |
+| G9-6 | the client library against a scripted server that answers every class of 3.6 at every attempt, and fails, at a bound (every sequence of at most `n` answers per conversation, `n = 6`, two conversations), with crashes of the client at every point (between an outcome's write and the application's acknowledgement included: the outcome given again after the restart), the application's calls at every point (a `request` on a conversation whose stored outcome is not yet given included: refused, `client.outcome_pending`), both storage adapters (the memory adapter on keyed ports, 4.3), the sequences in which a 202 precedes the reply (held, or a 200 `replayed`), and refusals before the record (401, 403, 409 `contract_mismatch`) on a first attempt and on a retry after a lost answer of a taken request, and a retry after a lost answer whose `auth` authenticates as another sender (409 `id_reuse` or 403: kept unknown, never "not taken"); its wire trace mapped by `ι` and replayed against the model's free peer through `viz run`'s step function; then end to end, the library against `serveDurable` with G9-2's faults | PO19 |
 | G9-7 | every preflight and every refused `Origin` leaves the runtime's entry log and the store unchanged; every status of 3.6 carries the CORS headers for an allowed `Origin` | Lemma X |
-| G9-8 | scripted deviating clients (a request in a pending state, an id reused with another content, a key reused after its conversation closed): each breach reported once, also across retries and a restart | A5 |
+| G9-8 | scripted deviating clients (a request in a pending state, an id reused with another content, a retry of an id with another sender, a key reused after its conversation closed): each breach reported once, also across retries and a restart | A5 |
 | regression | the corpus at 0 differences: no program of the corpus uses the new forms, and the new rules apply to rr ports only | O5 |
 
 Mutations, each of which must fail a gate: RR2 or RR3 not enforced (G9-1); the generated property not generated, or
@@ -1051,8 +1078,8 @@ without `for each` on a keyed port (G9-1); RR-S removed (the reply queued: G9-2 
 held); RR-R removed (G9-6: the client's restored state is no state of the model); a reply correlated by conversation key
 instead of request id (G9-2, with a key used again); `pend` not moved to `rep` in the reply's commit (G9-2's crash
 points); a retry while pending answered 202 at once instead of held, then never answered with the reply (G9-2); the
-content hash not compared (G9-8); a read whose expression calls an external accepted (G9-1), a read served during a step
-(G9-3), a durable read without the fence (G9-3); the sender check after check 7 (G9-4: a store read for a refused
+content hash not compared (G9-8); a read whose expression calls an external accepted (G9-1), a read's opaque
+parameters checked with one new value shared by all (G9-1), a read served during a step (G9-3), a durable read without the fence (G9-3); the sender check after check 7 (G9-4: a store read for a refused
 request) or after the protocol gate; the schema's `minimum` off by one, a required field dropped, `additionalProperties`
 allowed, `Conversation-Key` optional (G9-5); the client giving a new id to a retry, taking a 5xx or a hidden response as
 not taken, taking a refusal before the record on a retry as not taken, the image mapping a reply after a 202 to no
@@ -1204,6 +1231,22 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
   (a) with its proof (the fencing
   rules R3 and R4 take effect only for an authenticated store) added to durable-op6.md, closes the attack for
   every client. (c) is not recommended: it adds configuration and proves nothing.
+- **OI-14, a retry with other credentials.** The sender of an attempt is what `authenticate` derives from the
+  credentials `auth` gives at that attempt, and the library does not check that they authenticate as `r`'s first
+  sender; an application that renews its credentials for another identity between the attempts of `r` (after a lost
+  answer, or across a restart of the library) makes a retry that is not a copy (4.3), which PO19 now excludes by its
+  one-sender premise. Proposed: (a) the library binds each request to a principal: `auth` returns the credentials
+  with `principal`, the application's stable name of the identity they authenticate as; the library stores
+  `principal` with `(r, m, fields, h)` in the request's one write (J3, so it survives a restart), and before every
+  attempt compares the principal `auth` gives with the stored one: on a difference it sends nothing, keeps `x =
+  waiting(…)` and gives `client.identity_changed` to the application, which renews credentials for the stored
+  principal or gives up (`x = unknown(…)`); PO19's (ii) is then proven for the library, and the residue is that
+  `principal` names the sender `authenticate` derives (part of A-ID, named); (b) the adapter answers a retry whose
+  record differs from `r`'s only by its sender with a code of its own (409 `runtime.sender_changed`: an unknown
+  outcome at the client, as `id_reuse` is on a retry) instead of `id_reuse`, so the breach names the cause; it makes
+  the report precise and proves nothing for the client; (c) the sender left out of `h`, so that a retry with another
+  allowed sender is replayed: it discloses `r`'s reply to another identity, and is not proposed. Recommendation: (a)
+  with M5, its proof added to 6.9 before it is built, and (b) with M3, where check 8 is built.
 
 ## 14. Decisions for the owner
 
