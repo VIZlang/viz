@@ -136,9 +136,14 @@ stretch k, W(t) = t + o_k ≥ L iff t ≥ L − o_k, and t ≥ u_k; the set of s
 ms since u_k, o_k and L are. (For whole numbers, u_{k+1} + o_k > L iff u_{k+1} − 1 + o_k ≥ L: the test a whole-ms
 implementation makes.) ∎
 
-So f costs a binary search over the transitions of the span, and M(t) is max(W(t), P_k) on stretch k, with the
-peaks P_k computed once per table as prefix maxima of u_j + o_{j−1}; on a repeated stretch it is P_k, which no instant
-of the stretch shows. No table of n entries is needed,
+The ends u_{k+1} + o_k are not sorted in k: a jump back can bring a stretch's end below an earlier one (in the
+synthetic table of Lemma 3 they are 2h, −1h, +∞), so the test u_{k+1} + o_k > L is not monotone in k and a binary
+search over it can miss the least k (for L = 1h it is true, false, true). The search runs over their prefix maxima
+instead: some j ≤ k has u_{j+1} + o_j > L iff max over j ≤ k of (u_{j+1} + o_j) > L, and that maximum is the peak
+P_{k+1} of section 3 (with P_{m+1} = +∞), which is non-decreasing in k. So the k of Lemma 2 is the least k with
+P_{k+1} > L, and f costs a binary search over the peaks of the transitions of the span. M(t) is max(W(t), P_k) on
+stretch k, with the peaks P_k computed once per table as prefix maxima of u_j + o_{j−1}; on a repeated stretch it is
+P_k, which no instant of the stretch shows. No table of n entries is needed,
 which matters for fine units (a year of minutes is 525,600 labels).
 
 **Lemma 3 (empty and long units).** U_i is empty iff f(L_i) = f(L_{i+1}): the wall clock reaches the two endpoint
@@ -168,16 +173,24 @@ the end point of a jump, such as an unreached supremum, belongs to the part jump
 **Lemma 4 (fixed offsets are 0.1).** With m = 0, f(L) = L − o_0, so U_i = [A − o_0 + i·G, A − o_0 + (i + 1)·G): the
 unit boundaries of `Clocks` in `lang/dates.ts` (`absStart`, a + k·g). ∎
 
-**Lemma 5 (when the wall clock and O-mono agree).** For every t in the span, floor((W(t) − A)/G) is the unit of t
-(`now(D)` at t) iff, for every k whose repeated stretch R_k is not empty, no label L_i lies in (u_k + o_k, P_k), the
-wall times the clock shows again below its peak (with a single overlap at a time, the overlap's repeated wall times
-(u_k + o_k, u_k + o_{k−1})).
+**Lemma 5 (when the wall clock and O-mono agree).** No first instant f(L) lies in a repeated stretch, so every
+repeated stretch that is not empty lies inside the span or outside it. For every t in the span,
+floor((W(t) − A)/G) is the unit of t (`now(D)` at t) iff, for every k whose repeated stretch R_k is not empty and lies
+inside the span, no label L_i lies in (u_k + o_k, P_k), the wall times the clock shows again below its peak (with a
+single overlap at a time, the overlap's repeated wall times (u_k + o_k, u_k + o_{k−1})). A repeated stretch outside
+the span plays no role: a 30-minute Paris type whose only unit is the 02:00 of 2027-10-31 has the span 00:00Z to
+00:30Z, before the jump back at 01:00Z, and agrees with the wall clock throughout, although its exclusive end label
+02:30 lies in the repeated wall times (02:00, 03:00).
 
-*Proof.* Outside repeated stretches W(t) = M(t) and W(t) is shown, so the unit of t is the i with
-L_i ≤ W(t) < L_{i+1}. Inside R_k, write S = P_k = M(t): the unit of t is the i with L_i < S ≤ L_{i+1}, and
-W(t) < S. W(t) names that unit iff no label lies in (W(t), S). As t runs over R_k, W(t) runs over
-[u_k + o_k, min(S, u_{k+1} + o_k)), whose least value is u_k + o_k, so they agree on the whole of R_k iff no label lies
-in (u_k + o_k, S). ∎
+*Proof.* Let t ∈ R_k. Then W(t) < P_k, the supremum of the wall times shown before u_k, so some t′ < u_k ≤ t shows
+W(t′) > W(t). For any L ≤ W(t), t′ already shows L or later, so f(L) ≤ t′ < t; for any L > W(t), t does not show L
+or later, so f(L) ≠ t. Hence t is no f(L), and in particular neither f(L_0) nor f(L_n). R_k is an interval: if it
+met the span [f(L_0), f(L_n)) without lying inside it, it would contain f(L_0) or f(L_n). So R_k is inside the span
+or disjoint from it, and only the stretches inside it hold instants of the span. Outside repeated stretches
+W(t) = M(t) and W(t) is shown, so the unit of t is the i with L_i ≤ W(t) < L_{i+1}. Inside an R_k that lies in the
+span, write S = P_k = M(t): the unit of t is the i with L_i < S ≤ L_{i+1}, and W(t) < S. W(t) names that unit iff
+no label lies in (W(t), S). As t runs over R_k, W(t) runs over [u_k + o_k, min(S, u_{k+1} + o_k)), whose least value
+is u_k + o_k, so they agree on the whole of R_k iff no label lies in (u_k + o_k, S). ∎
 
 So for G = 1d and transitions away from midnight (the common case), and for G = 1h with whole-hour overlaps aligned
 on hours, O-mono is the wall clock, and only the unit lengths change. They differ where a label boundary falls in a
@@ -350,8 +363,11 @@ such a program reads "under the rules of tz 2026c for Europe/Paris", which is ex
   a non-empty unit; a unit is empty iff f(L_i) = f(L_{i+1}), iff W(f(L_i)) ≥ L_{i+1}, iff its label interval lies in
   [P_k, u_k + o_k) for some k ≥ 1 (Lemma 3), including Lemma 3's example, where an empty unit contains a value of M
   that no instant shows; M(t) = max(W(t), P_k) is non-decreasing over every instant of a fine grid and at every
-  transition, M(t) ≥ W(t), with equality outside the repeated stretches; Lemma 5's condition exactly characterizes agreement with W; with a fixed offset, every function
-  equals 0.1's.
+  transition, M(t) ≥ W(t), with equality outside the repeated stretches; f by the binary search over the peaks
+  equals f by a scan of every stretch, including Lemma 3's table, whose stretch ends are not sorted; Lemma 5's
+  condition, over the repeated stretches inside the span, exactly characterizes agreement with W, including a span
+  that ends before an overlap whose repeated wall times hold its exclusive end label; with a fixed offset, every
+  function equals 0.1's.
 - **G3. Conformance cases.** Europe/Paris in March and October 2027 with G = 1d, 1h and 30min; a zone with a 30-minute
   shift (Australia/Lord_Howe); a zone whose clock went back across midnight (the later day starting at the first
   midnight and lasting 25 hours); a zone with a historical offset in seconds; a timer at an empty label; a timer at a
@@ -374,8 +390,9 @@ such a program reads "under the rules of tz 2026c for Europe/Paris", which is ex
   (G2, on Lemma 3's example, where the empty unit [2h, 3h) would be kept); the ticker's guard kept at n − 1 instead
   of the last non-empty unit (G3's range ending in a gap); the footer expanded through the year of B instead of
   B + G − o_min (G2's range ending on 9999-12-31); M taken as a maximum over whole ms on a run with decimals of ms
-  (G2); the runtime's timer at a date left at `absStart` + d·G (G3's timer across a transition); `timeConstants`
-  keeping G instead of max ℓ_i (G5, on a program with a guard between 24 h and 25 h); the reader calling `Intl` or
+  (G2); the binary search of f run over the stretch ends u_{k+1} + o_k instead of the peaks (G2, on Lemma 3's table
+  with L = 1h); the runtime's timer at a date left at `absStart` + d·G (G3's timer across a transition);
+  `timeConstants` keeping G instead of max ℓ_i (G5, on a program with a guard between 24 h and 25 h); the reader calling `Intl` or
   the host's zone (G4); the runtime skipping the hash check (G6).
 
 ## 10. Milestones

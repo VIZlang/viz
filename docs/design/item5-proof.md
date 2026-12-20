@@ -256,25 +256,45 @@ every n) before the search starts; a table that fails the check stops the build 
 F itself is the function of `lang/dates.ts`, the one implementation shared with the interpreter, `viz run`, the runtime
 and the generated code. ∎
 
-**Lemma 9 (the clock as an event position).** In a program without `time`, every zone the 0.1 search stores at a
-discrete state whose date clocks have taken the first p boundary events is Z_p: at a segment start p, the clocks of
-dates take exactly the values of the instants of the segment that begins there; at a position p inside a group of
-events at one instant b, they take the single instant b. Hence the discrete part of a state determines its zone, and
-the search over (discrete state, event position) has the same reachable discrete states, at the same levels, as the
-zone search.
+**Lemma 9 (the clock as an event position).** In a program without `time`, consider a stored state of the 0.1
+search whose date clocks have taken the first p boundary events. Let Z_p be: at a segment start p, the values the
+clocks of dates take at the instants from b_p, the first instant of the segment that begins there, up to and
+including b', the instant of the next event (time can stand at b' until that boundary step is taken); at a position p
+inside a group of events at one instant b, the single instant b. Then the stored zone z lies between the first instant
+and Z_p ({b_p} ⊆ z ⊆ Z_p; inside a group, z = {b}), and the zone after time passes, elapse(z) (`elapse` in
+`check/timed.ts`: the zone let grow under the invariants of the state), is Z_p. The stored zones of one discrete state
+can differ, but the expansion of a stored state reads only its discrete part and elapse(z), so the search over
+(discrete state, event position) has the same reachable discrete states, at the same first levels, and the same first
+failing level, with its kinds and properties, as the zone search.
 
-*Proof.* By induction on the search (`run/step.ts`). `begin` chooses a segment with the zone of its instants, at the
-segment start p where it begins. Without `time`, no step makes a clock other than a date clock's end and no guard
-reads a clock except the date clocks' `now < end` (every non-boundary step) and `now >= end` (the boundary step). At
-a segment start p, a non-boundary step keeps Z_p: its guard holds on the whole of Z_p (its instants are before every
-end), and it resets nothing; time passing stays inside Z_p (the invariant of each end); the boundary step of the
-first event of the next instant b, taken at the end, gives Z_{p+1}, the single instant b if more events lie at b,
-else the next segment. Inside a group at b, every clock still due has `end = b = now`, so no non-boundary step is
-enabled and time cannot pass (the invariant of that end), and the only step is the next event of the group, in
-declaration order (the guard of `tick` on the clocks before it); it gives Z_{p+1}. So the zone is a function of p,
-and E4's condition "`pos` is a segment start" on the other actions is exactly E2's guard `now < end` of every clock.
-The levels agree because both searches take the same actions (`begin`, boundary steps one event at a time, the other
-actions) in the same breadth-first order; inclusion (D3) merges nothing, since one discrete state has one zone. ∎
+*Proof.* The search stores a successor's zone as the step leaves it, before time passes, and lets time pass when it
+expands the state (`expand` in `check/keyed.ts`: the checks on arrival read the discrete state, then
+ze = elapse(z), and every step and its guards are evaluated on ze). Without `time`, no step makes a clock other than a
+date clock's end, no guard reads a clock except the date clocks' `now < end` (every non-boundary step) and
+`now >= end` (the boundary step), the only invariants are `now <= end` of each date clock, and no property has a time
+bound, so there is no alarm. Every zone with {b_p} ⊆ z ⊆ Z_p has elapse(z) = Z_p: elapse is monotone for inclusion,
+time passing from b_p under the invariants reaches every instant up to b' and no later one, and Z_p is closed under
+it. By induction on the search (`run/step.ts`): `begin` chooses a segment and stores the instants of the whole segment
+(the time left in it any of [0, its length], `begin` in `run/step.ts`), which is Z_p. A non-boundary step at a
+segment start p is taken from elapse(z) = Z_p under `now < end` of every clock, which keeps the instants of Z_p before
+b', b_p among them; it resets nothing, so it stores a zone between {b_p} and Z_p. The boundary step of the first event
+at b', taken at b' (`now >= end`), stores the single instant b' at position p + 1: if more events lie at b', that is
+Z_{p+1}, and every clock still due has `end = b' = now`, so time cannot pass and elapse leaves it; otherwise p + 1 is
+a segment start with b_{p+1} = b', and the stored zone is its first instant. Inside a group at b no non-boundary step
+is enabled, and the only step is the next event of the group, in declaration order (the guard of `tick` on the clocks
+before it), with the same result. So elapse(z) is a function of p, and E4's condition "`pos` is a segment start" on
+the other actions is exactly E2's guard `now < end` of every clock, evaluated on elapse(z).
+
+Several stored zones of one discrete state at a segment start can arrive: a `begin` into the segment stores Z_p, a
+boundary step into it stores {b_p}, a non-boundary step stores the instants before b'. They have the same elapse(z),
+so their expansions give the same successors and the same failures. Inclusion (D3) keeps a zone only if no stored zone
+of the same discrete state contains it. A zone it drops is contained in one stored before it, at the same or an
+earlier level (breadth-first), whose expansion gives the same successors and failures. A zone it keeps beside an
+earlier one is expanded at the same or a later level and adds no successor and no failure that the earlier one did not
+give at an earlier or the same level. So, whichever copies the store keeps, each discrete state is first reached at
+the same level, and the first level at which a failure is found, with its kinds and properties, is the same. Both
+searches take the same actions (`begin`, boundary steps one event at a time, the other actions) in the same
+breadth-first order, so these first levels are those of the search over (discrete state, event position). ∎
 
 **Theorem 2 (PO8).** For every program P in the subset, E4(P) ≡ E2(P).
 
