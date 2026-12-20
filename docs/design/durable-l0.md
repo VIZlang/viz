@@ -152,8 +152,10 @@ returns (or throws), by induction over the entries of section 2.3.
   splices the conversation); `tidy` drops a conversation only when its `co` is empty; `brokerReply` leaves `co` alone.
 - **I4 (ids).** `seen[i]` holds, for a `requires` port and a `dedup` port, every id the port took in a committed step
   (or in an attempt still going on), each with a distinct number. `receiveIn` records a new id with `seen.size + 1`
-  and `forget` removes it again unless the step commits (`att.committed`); since no other entry runs on the instance
-  in between (`exclusive`), the removed id is the last numbered, and the numbers stay distinct.
+  (with the durable runtime's retention, Q10, one past the highest number kept, found by a loop over them: a spread
+  of them as call arguments would throw with many ids kept) and `forget` removes it again unless the step commits
+  (`att.committed`); since no other entry runs on the instance in between (`exclusive`), the removed id is the last
+  numbered, and the numbers stay distinct.
 - **I5 (conversations).** Every conversation of `state` has `o = 1` or a non-empty `co`. `tidy` (called by
   `Semantics.step` after every `ok` step and by `settleIn`) keeps exactly those with `o = 1` or `ci` or `co`
   non-empty, and `ci` is empty (I1).

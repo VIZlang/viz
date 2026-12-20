@@ -39,10 +39,31 @@
 //             store ids `__proto__` and `constructor`; the hand-off's store, generation and echo; a stale answer is no
 //             answer (`unknown`); a hand-off answered `fenced` stops its run; R4's lift by an echo of this store only;
 //   ol        OL (both stores): the operator's stop record, its reason, its log before the record, its mark, a second
-//             command for the same run, the lifts on it counted, and its listing in a breach report (reference store);
+//             command for the same run, the lifts on it counted (of tombstones and of holds, O2 (b)), and its listing
+//             in a breach report (reference store);
 //   f3        PO11 restated (both stores): a committed breach reported at the restart after a crash before its report,
-//             again with the same id after a crash with no commit since, and no more once a run has committed;
+//             again with the same id after a crash with no commit since, and no more once a run has committed; the
+//             breach of a unit refused whole reported once across its retries, with one id from its occurrence, also
+//             after a crash before its report; the run's memory of the occurrences it reported pruned once absorbed;
+//   copies    Theorem 1' and Q10 (both stores): an input copy on a provides port without dedup (out of place, beyond
+//             the budget, the counts across a restart), the ids kept bounded; a unit handed again counted by a commit
+//             before its hand-off (beyond the budget, a crash between, a receiver that ignores copies); a copy whose
+//             dedup record left the retention reported, with a finding id the same at every attempt, in every run and
+//             across a crash, also on an exchange port given a key, and a copy in another conversation than its
+//             original on a keyed dedup port; a retry beyond the horizon on a port without dedup;
+//             O2 (b) on a lazily settled request, and on holds alone with a stop record written after the run's first
+//             reads; an id repeated within a unit on a requires port counted as a copy; an id the protocol rejected on a
+//             dedup port no copy; one id in many conversations keeping one queue; a new id among many kept numbered;
+//             a prune's dropped records, on seeded random instances of two dedup ports, against the check of before;
+//   identity  PO11 (i), the one rule of occurrence identity, explored (reference store): seeded random sequences (1,500
+//             with --quick, 5,000 without) of entries on a service with date clocks, a timeline and a lag (units refused
+//             whole and their retries, refused and taken steps, ticks inside and outside the ranges, restarts with fresh
+//             memory, timeline-window rejections, keyed deferrals, a timer's firings), against an oracle that numbers
+//             each monitor's observations itself: every occurrence found is reported, under one id across every report
+//             and retry, and the payload keeps no occurrence the committed counts have passed;
 //   http      the HTTP adapter's durable mode (both stores), two services over real sockets: the fencing headers, a
+//             breach reported once (the adapter's own onBreach to stderr with its id, never onError as well), `maxBody`
+//             on both adapters, a
 //             unit in one POST, Q8 (a repeated request answered from the commit record, also after a restart), 412
 //             for a stale generation and the stop of the run it answers, a stopped run answering nothing and sending
 //             no further try, a port named `constructor` with no peer URL, a restart that fails or a server that
@@ -59,24 +80,41 @@
 //             (paired; on every trace of a pair with at most 250 traces, on an even sample of 250 of the others); a crashed run restarts on the same store, and the client resends by id until answered
 //             (EA3: a retry answered from the response index); at the end every input committed is retried and must
 //             get the response the step gave, with no commit. G2's converse: no store breach in any of these runs.
-//   g1-engine G1 on the storage engine (one engine per run over one emulated directory), on five pairs.
+//             G1' (Theorem 1', 4.7): the receivers act on copies, and each unit handed again is counted, against the
+//             model's dup budgets, by the commit just before its hand-off (a copy beyond the budget a breach it records);
+//             and ρ', the trace with each counted copy as the model's dup and env_receive, runs in viz run, refused for
+//             want of budget exactly when the runtime reported a budget breach (`extendedRun` of the harness); a run
+//             whose network duplicates a message of the component on a port whose dup budget the runtime's copies
+//             spend is outside EA6, and only such a run is excused (any other refusal fails, with viz run's message).
+//   g1x       G1''s own checks on crafted runs: the copies never delivered left out of ρ' as the model flags them,
+//             a replay taken only when viz run reaches the end of ρ' (or stops at its last action for the violation
+//             the trace ends in), and the verdict on an extended run (which no mutation of src/ reaches; the mutation
+//             of the harness `g1x-replay-short` does).
+//   g1-engine G1 (and G1') on the storage engine (one engine per run over one emulated directory), on six pairs.
 //
-//   tsx test/durable-runtime.ts [--quick] [--gate NAME] [--mutant NAME | --no-mutants] [--pair NAME]
+//   tsx test/durable-runtime.ts [--quick] [--gate NAME] [--mutant NAME | --no-mutants] [--pair NAME] [--jobs N]
 // (--pair: g1 on one example or case only, such as examples/payment/component.viz or cases/time.)
 // With --quick (part of `npm test`), g1 runs a few examples and cases (at most 12 traces each) and its paired crashes on
 // a sample. A mutation stops at the first gate it fails (the gates run in the order above, the cheapest first). The exit
 // code is 1 when a gate fails on the code, or a mutation passes every gate (with --gate, a mutation that survives the one
 // gate is reported, not failed). An unknown --gate, --mutant or --pair, or --mutant with --no-mutants, is an error.
+// --jobs N (default: the cores but one, at most 10) runs the suite on N worker processes: the gates on the code but
+// g1 and g1-engine as one unit, each mutation as one (its gates in order, up to the first it fails), and g1 and
+// g1-engine in parts of each pair's traces (traces are independent). It checks the same and prints the same as --jobs 1, the run
+// on one process, but for the times: the same lines in the same order, tallies, reasons and failures (see
+// mainParallel). --jobs must be a whole number of 1 or more.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { fork, type ChildProcess } from "node:child_process";
 import { generateTs } from "../src/gen/ts.js";
 import type * as DurT from "../src/runtime/durable/index.js";
 import type * as StoreT from "../src/runtime/store/index.js";
 import type * as RtT from "../src/runtime/index.js";
 import type * as EngT from "../src/runtime/store/engine/index.js";
 import type * as HttpT from "../src/runtime/http.js";
+import type * as HarnessT from "../../../test/conformance/harness.js";
 import http from "node:http";
 import { Emu } from "./durable-engine-fs.js";
 import type { Delivery, Generated, Outbound } from "../src/runtime/index.js";
@@ -84,7 +122,7 @@ import type { RecordKey, Txn } from "../src/runtime/store/index.js";
 import type { Value } from "../src/lang/typecheck.js";
 import {
   MODEL_OPTIONS, VirtualTime, compare, dateBase, load, observed, traces, watchSends,
-  type ExtCall, type Pair, type Trace, type Transport,
+  type CopyPlan, type ExtCall, type Extended, type Pair, type Trace, type Transport,
 } from "../../../test/conformance/harness.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -92,12 +130,16 @@ const ROOT = path.resolve(here, "..", "..", "..");
 const srcDir = path.join(here, "..", "src");
 const quick = process.argv.includes("--quick");
 const argOf = (n: string) => { const i = process.argv.indexOf(`--${n}`); return i >= 0 ? process.argv[i + 1] : undefined; };
+/** the `ids` of a StepError, as JSON (a test reads them whatever the error) */
+const idsJson = (e: unknown) => JSON.stringify((e as { ids?: unknown } | undefined)?.ids);
 
 // ---------------------------------------------------------------------------------------------------------------
 // The mutations of G6 that M4a's code carries (section 9). Each replaces texts of src/ in a copy of the directory.
 
 interface Mutation { name: string; what: string; file: string; edits: [string, string][] }
 const DUR = "runtime/durable/index.ts";
+/** a mutation of the conformance harness (test/conformance/harness.ts, G1''s replay), not of src/ */
+const HARNESS = "harness";
 const HTTP = "runtime/http.ts";
 const MUTATIONS: Mutation[] = [
   { name: "no-post-ack-check", what: "no check after the acknowledgement (STEP line 11)", file: DUR,
@@ -147,10 +189,7 @@ const MUTATIONS: Mutation[] = [
   { name: "ack-error-cuts", what: "an acknowledgement that throws cuts the work after the commit (the timers, the publishers)", file: DUR,
     edits: [["const tell = (a: T, replayed = false) => () => { this.guard(errs, () => ack!(json(a), replayed)); };","const tell = (a: T, replayed = false) => () => { ack!(json(a), replayed); };"]] },
   { name: "reserve-after-pi1", what: "the publisher reserves its attempt after π1: a wake nested there hands the unit too", file: DUR,
-    edits: [
-      ["      // the attempt is reserved before π1: a wake nested there finds the publisher busy, and hands nothing\n      p.busy = true;", "      yield \"pi1\";\n      p.busy = true;"],
-      ["      const token = p.token;\n      yield \"pi1\";\n", "      const token = p.token;\n"],
-    ] },
+    edits: [["      // the attempt is reserved before the count and π1: a wake nested there finds the publisher busy, and hands nothing\n      p.busy = true;","      yield \"pi1\";\n      p.busy = true;"],["        if (done) this.guard(errs, () => this.reportCommitted(x, done));\n      }\n      yield \"pi1\";\n","        if (done) this.guard(errs, () => this.reportCommitted(x, done));\n      }\n"]] },
   { name: "busy-any-token", what: "the end of a settlement frees the publisher whatever attempt holds it (a wake nested at π3)", file: DUR,
     edits: [["if (p.token === token) p.busy = false;", "p.busy = false;"]] },
   { name: "lost-after-unknown", what: "a hand-off answered lost settles a unit an earlier attempt left unknown (D-FT-1)", file: DUR,
@@ -162,7 +201,7 @@ const MUTATIONS: Mutation[] = [
   { name: "replay-ref-no-run", what: "F1: a copy's ref without its runtime's run: copies made by two runtimes over one instance share it", file: "runtime/index.ts",
     edits: [["o.ref = `${given}~r${this.run}.${++this.seq}`;", "o.ref = `${given}~r000000000000.${++this.seq}`;"]] },
   { name: "unit-no-horizon", what: "Q10 not applied to a unit: a unit whose ids left the response horizon is run again", file: DUR,
-    edits: [["if (!hit && inp.ids.some((id) => seen.has(id))", "if (!hit && !unit && inp.ids.some((id) => seen.has(id))"]] },
+    edits: [["else if (inp.ids.some((id) => this.seenOn(P, inp.port, id))", "else if (!unit && inp.ids.some((id) => this.seenOn(P, inp.port, id))"]] },
   { name: "unit-of-one-takes-rejected", what: "a unit of one message an ordinary delivery: a rejected one committed and answered taken", file: DUR,
     edits: [["o.ack, true);", "o.ack, msgs.length > 1);"]] },
   { name: "evicted-ignored", what: "Q10 judged by the index's length under this run's horizon only: a larger horizon after a restart runs an evicted retry again", file: DUR,
@@ -193,7 +232,7 @@ const MUTATIONS: Mutation[] = [
   { name: "r3-lost-no-fence", what: "R3: a settlement that takes an answer `lost` does not set the answering store's generation", file: DUR,
     edits: [["settles: open, ...(from ? { took: from } : {}), ...(how", "settles: open, ...(how"]] },
   { name: "r3-lost-names-peer", what: "a store that answered `lost` named the port's receiver (its echo sent on the port)", file: DUR,
-    edits: [["...(how === \"taken\" && from ? { answeredOn:", "...(from ? { answeredOn:"]] },
+    edits: [["...(how === \"taken\" ? { answeredOn:", "...(how === \"taken\" || from ? { answeredOn:"]] },
   { name: "r3-echo-ignored", what: "R4's lift by the echo removed: a VIZ sender's echo lifts no hold", file: DUR,
     edits: [["        ...(took && inp && inp.from !== undefined && inp.echo !== undefined ? { echo: { from: inp.from, of: inp.echo } } : {}),\n",""]] },
   { name: "r3-echo-any-store", what: "R4's lift by an echo of any store, not only of this one", file: DUR,
@@ -220,11 +259,11 @@ const MUTATIONS: Mutation[] = [
   { name: "ol-no-reason", what: "OL: the command taken with no reason", file: DUR,
     edits: [["  if (typeof o.reason !== \"string\" || !o.reason.trim()) throw new Error(\"operatorStop: a reason is required (it is logged and kept in the stop record)\");\n", ""]] },
   { name: "f3-restart-silent", what: "F3: the restart does not report the breaches committed and not reported", file: DUR,
-    edits: [["      if (this.opts.onBreach) for (const b of P.breaches) { m.reported.add(b.id); this.guard(errs, () => this.opts.onBreach!(x, b.breach, undefined, b.id)); }","      for (const b of P.breaches) m.reported.add(b.id);"]] },
+    edits: [["      if (this.opts.onBreach) for (const b of P.breaches) this.guard(errs, () => this.reportCommitted(x, b));","      for (const b of P.breaches) m.reported.add(b.id);"]] },
   { name: "f3-new-id", what: "F3: the restart reports a committed breach under a new id (a host cannot drop the repeat)", file: DUR,
-    edits: [["      if (this.opts.onBreach) for (const b of P.breaches) { m.reported.add(b.id); this.guard(errs, () => this.opts.onBreach!(x, b.breach, undefined, b.id)); }","      if (this.opts.onBreach) for (const b of P.breaches) { m.reported.add(b.id); this.guard(errs, () => this.opts.onBreach!(x, b.breach, undefined, `${b.id}.${this.g}`)); }"]] },
+    edits: [["      if (this.opts.onBreach) for (const b of P.breaches) this.guard(errs, () => this.reportCommitted(x, b));","      if (this.opts.onBreach) for (const b of P.breaches) this.guard(errs, () => this.reportCommitted(x, { ...b, id: `${b.id}.${this.g}` }));"]] },
   { name: "f3-kept-reported", what: "F3: a commit keeps the breaches this run has reported (reported again by every later run)", file: DUR,
-    edits: [["const breaches = [...P.breaches.filter((b) => !m.reported.has(b.id)),", "const breaches = [...P.breaches,"]] },
+    edits: [["const breaches: PendingBreach[] = [...P.breaches.filter((b) => !m.reported.has(b.id)),","const breaches: PendingBreach[] = [...P.breaches,"]] },
   { name: "http-no-idempotency", what: "Q8 off: a repeated request on a provides port is run again, not answered from the commit record", file: HTTP,
     edits: [["retry: id !== undefined && p.provided,", "retry: false,"]] },
   { name: "http-key-not-id", what: "Q8: Idempotency-Key not taken as the message id", file: HTTP,
@@ -236,7 +275,7 @@ const MUTATIONS: Mutation[] = [
   { name: "http-412-not-fenced", what: "a hand-off answered 412 is not taken as the receiver's refusal of the run's generation", file: HTTP,
     edits: [["const how = r.status === 412 ? \"fenced\" : r.status >= 200", "const how = r.status === 0 ? \"fenced\" : r.status >= 200"]] },
   { name: "http-lost-no-from", what: "a unit lost by every try's answer settled without the answering run (its generation not taken)", file: HTTP,
-    edits: [["      if (answered) done(\"lost\", seen[seen.length - 1], seen.slice(0, -1));", "      if (answered) done(\"lost\");"]] },
+    edits: [["      done(\"lost\", seen[seen.length - 1], seen.slice(0, -1));","      done(\"lost\");"]] },
   { name: "http-sender-no-flag", what: "R6: a try of a hand-off sent without testing the run's stop flag", file: HTTP,
     edits: [["if (closed || !h.live()) { end(\"stopped\"); req.destroy(); return; }", "if (closed) { end(\"stopped\"); req.destroy(); return; }"]] },
   { name: "http-stopped-answers", what: "R6: a run that has stopped still answers (an error)", file: HTTP,
@@ -253,7 +292,7 @@ const MUTATIONS: Mutation[] = [
   { name: "f3-schedule-cuts", what: "STEP line 12: a schedule that throws cuts the report of the committed breach", file: DUR,
     edits: [["      for (const s of cap.sched) this.guard(errs, () => (s.un ? this.opts.unschedule : this.opts.schedule)?.(s.t));","      for (const s of cap.sched) (s.un ? this.opts.unschedule : this.opts.schedule)?.(s.t);"]] },
   { name: "f3-restart-drops-unreported", what: "F3: without onBreach, the restart marks the pending breaches reported (the next commit drops them)", file: DUR,
-    edits: [["      if (this.opts.onBreach) for (const b of P.breaches) { m.reported.add(b.id); this.guard(errs, () => this.opts.onBreach!(x, b.breach, undefined, b.id)); }","      for (const b of P.breaches) { m.reported.add(b.id); this.guard(errs, () => this.opts.onBreach?.(x, b.breach, undefined, b.id)); }"]] },
+    edits: [["      if (this.opts.onBreach) for (const b of P.breaches) this.guard(errs, () => this.reportCommitted(x, b));","      for (const b of P.breaches) { m.reported.add(b.id); this.guard(errs, () => this.reportCommitted(x, b)); }"]] },
   { name: "r3-retry-fence-not-raised", what: "R3: a retry answered from the index at a higher generation leaves the fence below it", file: DUR,
     edits: [["            if (had === undefined || inp.generation > had)\n              yield*", "            if (had === undefined && inp.generation < 0)\n              yield*"]] },
   { name: "ol-known-before-read", what: "OL: a stop record marked known before its content is read (one that cannot be read is never found the operator's)", file: DUR,
@@ -272,22 +311,22 @@ const MUTATIONS: Mutation[] = [
     edits: [["    for (const p of pauses) { clearTimeout(p.h); p.go(); }\n", ""]] },
   { name: "http-onerror-rejection", what: "an onError that returns a rejected promise leaves an unhandled rejection", file: HTTP,
     edits: [["=== \"function\")\n        (r as PromiseLike<unknown>).then(undefined,", "=== \"function\" && r === 0)\n        (r as PromiseLike<unknown>).then(undefined,"]] },
-  { name: "http-timer-breach-dropped", what: "a timer's breach, without onBreach, reported to no one", file: HTTP,
-    edits: [["        if (d.breach?.length && !opts.onBreach) {\n          const se = new StepError(d.breach);\n          const id = runtime.commitOf(d);\n          if (id !== undefined) se.id = id;\n          report(se, t);\n        }\n",""]] },
+  { name: "http-timer-breach-dropped", what: "PO11, option (a): serveDurable without the host's onBreach reports a breach to no one (it stays pending, unreported)", file: HTTP,
+    edits: [["    onBreach: opts.onBreach ?? breachToStderr,\n",""]] },
   { name: "http-timer-violation-dropped", what: "a timer's refused step, without onViolation, reported to no one", file: HTTP,
     edits: [["        if (d.outcome === \"violation\" && d.violation && !opts.onViolation) report(new RefusedStep(d.violation), t);\n", ""]] },
   { name: "f3-report-marks-silent", what: "PO11: a commit's breaches marked reported with no onBreach (the next commit drops them)", file: DUR,
-    edits: [["    if (!this.opts.onBreach) return;\n    this.mem(x).reported.add(c);", "    this.mem(x).reported.add(c);\n    if (!this.opts.onBreach) return;"]] },
+    edits: [["    if (!this.opts.onBreach) return;\n    const m = this.mem(x);\n    m.reported.add(b.id);","    const m = this.mem(x);\n    m.reported.add(b.id);\n    if (!this.opts.onBreach) return;"]] },
   { name: "f3-report-cuts", what: "STEP line 13: an onBreach that throws cuts the publishers", file: DUR,
-    edits: [["      this.guard(errs, () => this.reportCommitted(x, done.c, done.breach, done.d));","      this.reportCommitted(x, done.c, done.breach, done.d);"]] },
+    edits: [["      this.guard(errs, () => this.reportCommitted(x, { id: done.id, breach: done.breach, ...(done.occ ? { occ: done.occ } : {}) }, done.d));","      this.reportCommitted(x, { id: done.id, breach: done.breach, ...(done.occ ? { occ: done.occ } : {}) }, done.d);"]] },
   { name: "f3-first-tick-uncommitted", what: "a first tick outside the date ranges on an entity with no stored instance commits nothing (reported again at each tick)", file: DUR,
-    edits: [["|| (!P.inst && inst && cap.breach.length))", "|| false)"]] },
+    edits: [["|| (!P.inst && inst && cap.breach.length) ||", "||"]] },
   { name: "ol-unclassified-lifts-lost", what: "OL: the lifts made before a stop record could be read are not counted once it is", file: DUR,
     edits: [["        this.operatorLifts += this.unclassifiedLifts.get(g) ?? 0;\n", ""]] },
   { name: "index-rejection-taken", what: "a committed rejection answered from the index as a taken unit of one", file: DUR,
     edits: [["{ outcome: takes(a) ? \"taken\" : \"refused\", deliveries: [a] }", "{ outcome: \"taken\", deliveries: [a] }"]] },
   { name: "restart-report-cuts", what: "F3: a restart report that throws cuts the recovery of the other instances", file: DUR,
-    edits: [["this.guard(errs, () => this.opts.onBreach!(x, b.breach, undefined, b.id));","this.opts.onBreach!(x, b.breach, undefined, b.id);"]] },
+    edits: [["for (const b of P.breaches) this.guard(errs, () => this.reportCommitted(x, b));","for (const b of P.breaches) this.reportCommitted(x, b);"]] },
   { name: "restart-schedule-cuts", what: "Q7: a restart schedule that throws cuts the recovery of the other instances", file: DUR,
     edits: [["for (const [, t] of P.inst?.due ?? []) this.guard(errs, () => this.opts.schedule?.(t));","for (const [, t] of P.inst?.due ?? []) this.opts.schedule?.(t);"]] },
   { name: "restart-error-swallowed", what: "a host error at the restart is swallowed, not thrown at its end", file: DUR,
@@ -311,7 +350,7 @@ const MUTATIONS: Mutation[] = [
   { name: "publisher-error-loses-breach", what: "PO11: without onBreach, a transport's error thrown at a step drops the step's breach", file: DUR,
     edits: [["    yield* this.guardSteps(errs, this.pumpAll(x));\n    this.rethrow(errs, done ?? undefined);","    yield* this.pumpAll(x);\n    this.rethrow(errs, done ?? undefined);"]] },
   { name: "transport-throw-wedges", what: "a transport that throws, not having answered, leaves the publisher busy (the unit never handed again)", file: DUR,
-    edits: [["const how = p.answer ?? (errs.first ? \"unknown\" : undefined), from = p.from","const how = p.answer, from = p.from"]] },
+    edits: [["const how = p.answer ?? (threw ? \"unknown\" : undefined), from = p.from","const how = p.answer, from = p.from"]] },
   { name: "restart-transport-cuts", what: "a transport that throws at the restart cuts the other instances' publishers", file: DUR,
     edits: [["    for (const x of healthy) yield* this.guardSteps(errs, this.pumpAll(x));","    for (const x of healthy) yield* this.pumpAll(x);"]] },
   { name: "lost-seen-not-judged", what: "R3: a `lost` answer's earlier answering runs not judged against the fence", file: DUR,
@@ -319,7 +358,7 @@ const MUTATIONS: Mutation[] = [
   { name: "http-seen-dropped", what: "R3: the sender reports only the last try's answering run (an earlier stale one forgotten)", file: HTTP,
     edits: [["done(\"lost\", seen[seen.length - 1], seen.slice(0, -1))", "done(\"lost\", seen[seen.length - 1])"]] },
   { name: "http-unwritten-unknown", what: "a hand-off whose request cannot be built is left unknown, not settled lost", file: HTTP,
-    edits: [["if (r === \"unwritten\") continue;", "if (r === \"unwritten\") { answered = false; continue; }"]] },
+    edits: [["if (r === \"unwritten\") continue;", "if (r === \"unwritten\") { done(\"unknown\"); return; }"]] },
   { name: "http-answer-after-close", what: "rule S: an answer that comes after the shutdown is settled (no try cancelled, no check after the try)", file: HTTP,
     edits: [["if (r === \"stopped\" || closed) return;","if (r === \"stopped\") return;"],["    for (const c of [...trying]) c();\n",""]] },
   { name: "http-listen-throw-leaves-timers", what: "a server whose listen throws at once leaves its run's timers armed", file: HTTP,
@@ -327,7 +366,7 @@ const MUTATIONS: Mutation[] = [
   { name: "pump-queue-cuts", what: "rule H: a transport that throws on one queue cuts the other queues of the instance", file: DUR,
     edits: [["    for (const qk of qs) yield* this.guardSteps(errs, this.publishSteps(x, qk));","    for (const qk of qs) yield* this.publishSteps(x, qk);"]] },
   { name: "steperror-no-id", what: "PO11: the StepError of a step whose breach reached no onBreach lacks its commit's id", file: DUR,
-    edits: [["      se.id = done.c;\n",""]] },
+    edits: [["      se.id = done.id;\n",""]] },
   { name: "peer-stop-lifecycle", what: "rule H: a peer's RunStopped thrown through a transport taken for this run's stop (the publisher left busy)", file: DUR,
     edits: [["(e instanceof RunStopped && this.stopped)","(e instanceof RunStopped)"]] },
   { name: "peer-breach-lifecycle", what: "rule H: a peer's StoreBreach thrown through a transport taken for this run's (the publisher left busy)", file: DUR,
@@ -339,9 +378,9 @@ const MUTATIONS: Mutation[] = [
   { name: "http-close-leaves-tries", what: "rule S: the shutdown leaves the tries in flight (their requests and deadlines)", file: HTTP,
     edits: [["    for (const c of [...trying]) c();\n",""]] },
   { name: "refused-steperror-no-id", what: "PO11: a refused step's StepError, its breach committed by the observation commit, without that commit's id", file: DUR,
-    edits: [[" thrown.id ??= done.c;"," void 0;"]] },
-  { name: "http-timer-breach-no-id", what: "PO11: the adapter reports a timer step's committed breach without its commit's id", file: HTTP,
-    edits: [["            if (e.id !== undefined) se.id = e.id;\n",""]] },
+    edits: [["prior[at + k] ?? (done?.breach.length ? done.id : undefined)", "prior[at + k]"]] },
+  { name: "http-timer-breach-no-id", what: "PO11, option (a): the adapter's own onBreach writes a breach without its id", file: HTTP,
+    edits: [["${id !== undefined ? ` (id ${id})` : \"\"}",""]] },
   { name: "rejected-delivery-fences", what: "R3, R4: a rejected delivery raises the fence and its echo lifts holds", file: DUR,
     edits: [["const took = unit || takes(last);","const took = true;"]] },
   { name: "stale-fenced-stops", what: "R3: a fenced answer of a stale run of the receiver stops the run", file: DUR,
@@ -349,11 +388,11 @@ const MUTATIONS: Mutation[] = [
   { name: "http-no-peer-after-close", what: "rule S: a hand-off with no peer URL settled lost after the shutdown", file: HTTP,
     edits: [["    // rule S: after the shutdown nothing is sent or settled (a hand-off then stays in flight, as at a crash)\n    if (closed) return;\n",""]] },
   { name: "http-body-uncapped", what: "a request body buffered whatever its size", file: HTTP,
-    edits: [["    if (size > MAX_BODY) { refuse(); return; }\n",""]] },
-  { name: "http-timer-delivery-no-id", what: "PO11: a timer step's breach returned with its delivery reported to onError without its commit's id", file: HTTP,
-    edits: [["          if (id !== undefined) se.id = id;\n          report(se, t);","          report(se, t);"]] },
+    edits: [["    if (size > cap) { refuse(); return; }\n",""]] },
+  { name: "http-timer-delivery-no-id", what: "rule of one report: a timer's breach that the adapter's onBreach reported goes to onError as well", file: HTTP,
+    edits: [["        if (d.outcome === \"violation\" && d.violation && !opts.onViolation) report(new RefusedStep(d.violation), t);","        if (d.breach?.length) report(new StepError(d.breach), t);\n        if (d.outcome === \"violation\" && d.violation && !opts.onViolation) report(new RefusedStep(d.violation), t);"]] },
   { name: "commit-of-unrecorded", what: "PO11: the runtime keeps no commit id for the answers it returns (`commitOf` answers none)", file: DUR,
-    edits: [["    if (done && typeof shaped === \"object\" && shaped !== null) this.commitIds.set(shaped, done.c);\n",""]] },
+    edits: [["    if (done && typeof shaped === \"object\" && shaped !== null) this.commitIds.set(shaped, done.id);\n",""]] },
   { name: "steperror-hook-dropped", what: "rule H: a step that threw after a breach drops its onBreach error (no hookError)", file: DUR,
     edits: [["      if (thrown instanceof StepError && errs.first && !thrown.hookFailed) { thrown.hookFailed = true; thrown.hookError = errs.first.e; }\n",""]] },
   { name: "http-uncertain-refused", what: "D-FT-1: a failure past the take point answered as a refusal (500), not by closing the connection", file: HTTP,
@@ -363,43 +402,257 @@ const MUTATIONS: Mutation[] = [
   { name: "index-take-not-counted", what: "D-FT-1: a retry found in the response index not counted past its take point", file: DUR,
     edits: [["          this.takes++; // the take point: the input was committed before (`takesBegun`)\n",""]] },
   { name: "http-5xx-refusal", what: "D-FT-1: a 5xx of a receiver outside VIZ taken for proof the unit was not taken (settled lost)", file: HTTP,
-    edits: [["        if (r.status >= 500 && !r.from) { answered = false; continue; }\n",""]] },
-  { name: "http-steperror-one-report", what: "a timer's step that threw after a breach: reported as one error (its breach lost without onBreach)", file: HTTP,
-    edits: [["          if (!opts.onBreach && e.breach.length) {\n            // with the id of the commit that recorded the breach, when it was committed (PO11: the host matches it with\n            // the report of a later run)\n            const se = new StepError(e.breach);\n            if (e.id !== undefined) se.id = e.id;\n            report(se, t);\n          }\n          report(e.cause, t);","          report(e, t);"]] },
+    edits: [["        if (r.status >= 500 && !r.from) { done(\"unknown\"); return; }\n",""]] },
+  { name: "http-steperror-one-report", what: "rule of one report: a timer's step that threw after a breach goes to onError whole, its breach with it (reported twice)", file: HTTP,
+    edits: [["        if (e instanceof StepError) {\n          report(e.cause, t);","        if (e instanceof StepError) {\n          report(e, t);"]] },
+  { name: "http-retry-copies", what: "Q16: the transport tries a unit again after a try with no answer, handing a copy the publisher did not count", file: HTTP,
+    edits: [["        if (r === null) { done(\"unknown\"); return; }","        if (r === null) continue;"]] },
+  { name: "http-max-body-ignored", what: "the option maxBody ignored: every body is capped at 1 MiB", file: HTTP,
+    edits: [["  if (maxBody === undefined) return MAX_BODY;","  return MAX_BODY;"]] },
+  { name: "copy-input-unmonitored", what: "Theorem 1': an input copy on a provides port without dedup is not monitored", file: DUR,
+    edits: [["      return mon;\n    }\n    const seen = [...(own(mon.seen, inp.port) ?? [])];","      return mon;\n    }\n    return mon;\n    const seen = [...(own(mon.seen, inp.port) ?? [])];"]] },
+  { name: "copy-out-of-place-unchecked", what: "Theorem 1': a copy that is not the queue's last message (no resend makes it) is not a breach", file: DUR,
+    edits: [["        if (own(mon.last, q) !== id) found(k, ","        if (false) found(k, "]] },
+  { name: "copy-budget-unspent", what: "Theorem 1': an input copy spends no dup of its port's budget", file: DUR,
+    edits: [["        if (this.spend(mon, inp.port, 1)) found(k, ","        if (false) found(k, "]] },
+  { name: "monitors-not-stored", what: "Theorem 1': the monitors are not written with the commit (a restart forgets the copies counted)", file: DUR,
+    edits: [["peers, mon: o.mon ?? P.mon, ...(","peers, mon: P.mon, ...("]] },
+  { name: "seen-unbounded", what: "Q10: the ids a port has seen kept without bound", file: DUR,
+    edits: [["    const kept = seen.slice(-(this.opts.idHorizon ?? 4096));","    const kept = seen;"]] },
+  { name: "last-unbounded", what: "Q10: a queue's last id kept after its id left the ids seen (the queues kept without bound)", file: DUR,
+    edits: [["      if (!(own(mon.seen, port) ?? []).includes(mon.last[k])) delete mon.last[k];\n",""]] },
+  { name: "copy-output-uncounted", what: "Theorem 1': a unit handed again is not counted (Q16)", file: DUR,
+    edits: [["    const count = again && (this.opts.copies ?? (() => !learned))(u.queue);","    const count = false;"]] },
+  { name: "copies-default-none", what: "Theorem 1': by default no receiver acts on copies (a peer that does is not monitored)", file: DUR,
+    edits: [["(this.opts.copies ?? (() => !learned))(u.queue)","(this.opts.copies ?? (() => false))(u.queue)"]] },
+  { name: "copies-default-counts-vizpeer", what: "Q16: by default a learned VIZ peer is counted too (its copies spend budgets the model does not spend)", file: DUR,
+    edits: [["(this.opts.copies ?? (() => !learned))(u.queue)","(this.opts.copies ?? (() => true))(u.queue)"]] },
+  { name: "copies-default-skips-unheard", what: "Q16: by default only a receiver known outside VIZ is counted (one not heard from yet is not)", file: DUR,
+    edits: [["const learned = peer !== undefined && p.heard.ok && p.heard.store === peer;","const learned = peer === undefined || (p.heard.ok && p.heard.store === peer);"]] },
+  { name: "copies-peer-by-port", what: "Q16: a unit handed again uncounted whenever the port names a VIZ peer, whatever answered its earlier attempts (a receiver outside VIZ that took it, its answer lost, acts on the copy uncounted)", file: DUR,
+    edits: [["const learned = peer !== undefined && p.heard.ok && p.heard.store === peer;","const learned = peer !== undefined;"]] },
+  { name: "copies-unheaded-answer-vouches", what: "Q16: an attempt answered without fencing headers (`unknown`, a takeover whose answer was lost) leaves the unit vouched for by the learned peer", file: DUR,
+    edits: [["      if (!from || (p.heard.store !== undefined && p.heard.store !== from.store)) p.heard.ok = false;\n      else p.heard.store = from.store;","      if (from) p.heard.store = from.store;"]] },
+  { name: "copies-restart-vouched", what: "Q16: a unit an earlier run handed, its attempts unheard by this run, handed again uncounted to the learned peer", file: DUR,
+    edits: [["p.heard = { unit: u.keys.join(), ok: !again };","p.heard = { unit: u.keys.join(), ok: true };"]] },
+  { name: "copies-peer-kept-outside", what: "Q16: a receiver outside VIZ that takes a unit leaves the port's learned VIZ peer (its hand-offs then uncounted)", file: DUR,
+    edits: [["    else if (o.answeredOn && Object.hasOwn(peers, o.answeredOn.port)) delete peers[o.answeredOn.port];\n",""]] },
+  { name: "id-horizon-zero", what: "Q10: an idHorizon of 0 taken (`slice(-0)` keeps every id: the ids unbounded)", file: DUR,
+    edits: [["    wholeOption(\"idHorizon\", opts.idHorizon, 1);\n",""]] },
+  { name: "occurrences-skip-report", what: "PO11, rule H: an onOccurrences that throws after a step skips its breach report", file: "runtime/index.ts",
+    edits: [["      try { this.identify(entity, fresh); } catch (h) { first ??= { e: h }; }","      this.identify(entity, fresh);"]] },
+  { name: "occurrences-second-error-wins", what: "PO11, rule H: after a step, an onBreach that throws after an onOccurrences that threw replaces the first error", file: "runtime/index.ts",
+    edits: [["      try { this.opts.onBreach?.(entity, r.breach, \"outcome\" in r ? (r as unknown as Delivery) : undefined); } catch (h) { first ??= { e: h }; }","      this.opts.onBreach?.(entity, r.breach, \"outcome\" in r ? (r as unknown as Delivery) : undefined);"]] },
+  { name: "occurrences-replace-steperror", what: "PO11, rule H: an onOccurrences that throws after a step that throws replaces its StepError", file: "runtime/index.ts",
+    edits: [["      try { this.identify(entity, fresh); } catch (h) { fail(h); }","      this.identify(entity, fresh);"]] },
+  { name: "tick-occurrences-unsifted", what: "PO11 (i): a tick reports again, under a new id, an occurrence a refused unit recorded", file: DUR,
+    edits: [["      const sifted = this.sift(x, P, cap.breach, cap.occ);\n      occ = sifted","      const sifted = { breach: [...cap.breach], occ: [] as string[] };\n      occ = sifted"]] },
+  { name: "step-occurrences-unsifted", what: "PO11 (i): a step (refused or taken) reports again, under a new id, an occurrence a refused unit recorded", file: DUR,
+    edits: [["    const sifted = this.sift(x, P, cap.breach, cap.occ);\n    const breach","    const sifted = unit ? this.sift(x, P, cap.breach, cap.occ) : { breach: [...cap.breach], occ: [] as string[], known: false, knownId: undefined };\n    const breach"]] },
+  { name: "redelivery-counted-as-copy", what: "Theorem 1', F9: a broker's redelivery on a port that may act on copies counted as a copy (spending a dup)", file: DUR,
+    edits: [["      else if (!redelivers) {","      else {"]] },
+  { name: "unit-copy-unseen", what: "Theorem 1': on a requires or dedup port, an id repeated within one unit not counted as a copy (no dup spent)", file: DUR,
+    edits: [["        if (!seen.has(id)) seen.add(id);\n        else if (this.spend(mon, inp.port, 1))","        if (seen.has(id) && this.spend(mon, inp.port, 1))"]] },
+  { name: "dead-letter-redelivers", what: "Theorem 1', F9: a port with a dead letter but no redelivery taken for one whose broker redelivers (its copies spend no dup)", file: DUR,
+    edits: [["Object.hasOwn(broker, inp.port) && !!broker[inp.port].redeliver;","Object.hasOwn(broker, inp.port);"]] },
+  { name: "broker-ids-unkept", what: "Q10: a port whose broker redelivers keeps no ids in the monitors (a retry beyond the response horizon runs again)", file: DUR,
+    edits: [["    if (!this.actsOnCopies(inp.port)) {\n      if (redelivers) return mon;","    if (redelivers) return mon;\n    if (!this.actsOnCopies(inp.port)) {"]] },
+  { name: "known-not-kept", what: "PO11 (i): the occurrences recorded not kept past their report (a later run's tick reports one again)", file: DUR,
+    edits: [["[...Object.entries(P.known), ...P.breaches","[...P.breaches"]] },
+  { name: "known-never-dropped", what: "PO11 (i): the occurrences recorded kept once the committed counts have passed them (unbounded)", file: DUR,
+    edits: [["    const kept = this.unabsorbed(known, inst);","    const kept = known;"]] },
+  { name: "known-all-dropped", what: "PO11 (i): a commit of another instance drops every occurrence known, also one its monitors did not observe (reported again later under a new id)", file: DUR,
+    edits: [["    const kept = this.unabsorbed(known, inst);","    const kept = inst === P.inst ? known : {};"]] },
+  { name: "a1-by-count", what: "PO11 (i), A1: an arming past its lag identified by the number of the lag observation that found it (a retry of a refused unit, its clock moved on, finds it on another step and reports it again)", file: "runtime/index.ts",
+    edits: [["  private observeLag(inst: Instance, s: State, now: number, fresh: string[]) {\n","  private observeLag(inst: Instance, s: State, now: number, fresh: string[]) {\n    const n = this.observation(inst, \"A1\" as Monitor);\n"],
+      ["      const a = this.arming(inst.gen, x);","      const a = { name: x.gen ?? x.what, g: n };"],
+      ["    return !held || (d?.lagged ?? []).includes(id);","    return g <= (d?.obs?.[\"A1\" as Monitor] ?? 0);"]] },
+  { name: "a1-absorbed-unobserved", what: "PO11 (i), A1: an arming past its lag absorbed by any commit while it is armed, also one whose lag monitor did not run (a timeline-window rejection, a keyed deferral)", file: "runtime/index.ts",
+    edits: [["    return !held || (d?.lagged ?? []).includes(id);","    return true;"]] },
+  { name: "a1-rearmed-kept", what: "PO11 (i), A1: an arming past its lag kept in the occurrences known after its deadline was armed again or ended", file: "runtime/index.ts",
+    edits: [["    return !held || (d?.lagged ?? []).includes(id);","    return d !== null && (d.lagged ?? []).includes(id);"]] },
+  { name: "tick-ends-no-episode", what: "PO11 (i), A3: a tick that ends an episode a refused unit observed commits nothing (the next episode taken for it)", file: DUR,
+    edits: [[" || (inst && Object.keys(this.unabsorbed(P.known, inst)).length < Object.keys(P.known).length))\n"," )\n"]] },
+  { name: "a2-shared-counter", what: "PO11 (i), A2: a move back numbered by the observations of every monitor (a tick inside the date ranges numbers it apart)", file: "runtime/index.ts",
+    edits: [["    const n = this.observation(inst, \"A2\");","    const n = this.observation(inst, \"A3\");"]] },
+  { name: "a2-count-fallback", what: "PO11 (i), A2: the timelines' count, while the instance has none, taken from the date clocks' (a tick that commits an episode renumbers a move back)", file: "runtime/index.ts",
+    edits: [["    const n = (obs[a] ?? 0) + 1;","    const n = (obs[a] ?? (a === \"A2\" ? obs.A3 ?? 0 : 0)) + 1;"]] },
+  { name: "known-unit-error-no-id", what: "PO11 (i): the StepError of a refused unit's retry, its occurrences recorded before, without their id", file: DUR,
+    edits: [["prior[at + k] ?? (done?.breach.length ? done.id : undefined)", "(prior[at + k] === undefined && done?.breach.length ? done.id : undefined)"]] },
+  { name: "copy-breach-not-answered", what: "Theorem 1': a copy's breach left out of its delivery's answer (and of the response recorded)", file: DUR,
+    edits: [["        if (d) d.breach = [...(d.breach ?? []), t];\n",""]] },
+  { name: "copy-monitor-rejected", what: "Theorem 1': a rejected delivery's id recorded by the copy monitors (its first receipt later taken for a copy out of place)", file: DUR,
+    edits: [["      const mon = inp && took ? this.takeCopies(","      const mon = inp ? this.takeCopies("]] },
+  { name: "copies-option-ignored", what: "Q16: an explicit copies option is ignored for the default", file: DUR,
+    edits: [["(this.opts.copies ?? (() => !learned))(u.queue)","((() => !learned))(u.queue)"]] },
+  { name: "count-not-committed", what: "Theorem 1': the count of a unit handed again is not committed (a later run counts from zero)", file: DUR,
+    edits: [["{ step: \"observation\", breach, mon, trace: { copies: { port, ids } } });","{ step: \"observation\", breach, mon: P.mon, trace: { copies: { port, ids } } });"]] },
+  { name: "count-after-handoff", what: "Theorem 1': a unit handed again is handed before its count is committed (a crash between hands a copy uncounted)", file: DUR,
+    edits: [["      if (count) {\n        const done = yield* this.countSteps(","      yield \"pi1\";\n      if (count) {\n        const done = yield* this.countSteps("],["        if (done) this.guard(errs, () => this.reportCommitted(x, done));\n      }\n      yield \"pi1\";\n","        if (done) this.guard(errs, () => this.reportCommitted(x, done));\n      }\n"]] },
+  { name: "seen-monitor-ignored", what: "Q10: a retry on a provides port without dedup whose commit left the horizon is run again (the monitors' ids not read)", file: DUR,
+    edits: [[" || (own(P.mon.seen, port) ?? []).includes(id);",";"]] },
+  { name: "record-drop-unchecked", what: "Q10: a copy whose dedup record left the retention runs its handler", file: DUR,
+    edits: [["        if (gone.length) found =","        if (false) found ="]] },
+  { name: "records-unbounded", what: "Q10: the dedup records kept beyond the model's are not bounded by the retention", file: "runtime/index.ts",
+    edits: [["      if (n > (keep?.records ?? DEDUP_KEEP)) {","      if (n > DEDUP_KEEP) {"]] },
+  { name: "dropped-set-other-port", what: "Q10: a prune reads the ids seen of the first port it meets for every dropped record (one kept on another port is kept or forgotten by the wrong numbers)", file: "runtime/index.ts",
+    edits: [["        let nums = kept.get(p);\n", "        let nums = kept.values().next().value;\n"]] },
+  { name: "dropped-unrecorded", what: "Q10: a dedup record dropped is forgotten (a copy of it is taken for a new message)", file: "runtime/index.ts",
+    edits: [["        if (keep && [...inst.seen[r.p].values()].includes(r.id)) (inst.dropped ??= new Set()).add(ddKey(r.p, r.k, r.id));\n",""]] },
+  { name: "finding-id-per-run", what: "PO11 (ii): a finding's id carries the run's generation (a later run reports it under another id)", file: DUR,
+    edits: [["const b: PendingBreach = { id: findingId(x, inp.port, inp.conv, inp.ids, kind), breach: [text] };","const b: PendingBreach = { id: `${findingId(x, inp.port, inp.conv, inp.ids, kind)}.${this.g}`, breach: [text] };"]] },
+  { name: "finding-uncommitted", what: "PO11 (ii): a finding before any step is reported with no commit (a crash before the report loses it)", file: DUR,
+    edits: [["    if (!P.breaches.some((e) => e.id === b.id)) yield* this.commitSteps(x, D, r6, P, P.inst, { step: \"observation\", breach: b.breach, id: b.id });\n",""]] },
+  { name: "finding-reported-twice", what: "PO11 (ii): a finding is reported again at each attempt within a run", file: DUR,
+    edits: [["    if (this.mem(x).reported.has(b.id)) return { b, report: false };\n",""]] },
+  { name: "occurrence-id-by-commit", what: "PO11 (i): a refused unit's breach identified by the commit that records it (each retry a new id)", file: DUR,
+    edits: [["        committed = { c, id: id ?? c,","        committed = { c, id: c,"]] },
+  { name: "occurrence-recorded-again", what: "PO11 (i): a retry of a refused unit records and reports again the occurrences already recorded", file: DUR,
+    edits: [["    const keep = all.map((o) => !had.has(o));","    const keep = all.map(() => true);"]] },
+  { name: "occurrence-identity-unstable", what: "PO11 (i): an episode's identity counted from the attempts, not the ledger (a retry observes a new one)", file: "runtime/index.ts",
+    edits: [["    const n = (obs[a] ?? 0) + 1;\n    obs[a] = n;","    const n = (this.attempts = (this.attempts ?? 0) + 1);\n    obs[a] = n;"]] },
+  { name: "a3-episode-by-outside-only", what: "PO11 (i), A3: an episode numbered only by the observations outside the ranges (two episodes a step inside parts share one identity)", file: "runtime/index.ts",
+    edits: [["    const n = this.observation(inst, \"A3\");\n    if (!out) { delete inst.outside; return; }","    if (!out) { delete inst.outside; return; }\n    const n = this.observation(inst, \"A3\");"]] },
+  { name: "a2-identity-by-readings", what: "PO11 (i), A2: a move back identified by its readings alone (a later move between the same readings is taken for a retry)", file: "runtime/index.ts",
+    edits: [["const who = `A2|${l.name}|${from}|${reading[i]}|${n}`;","const who = `A2|${l.name}|${from}|${reading[i]}`;"]] },
+  { name: "o2b-no-lift", what: "O2 (b): the stop records lift no hold (a lazily settled request held forever)", file: "runtime/store/rule.ts",
+    edits: [["  for (const l of stopLifts(s)) { const e = m.get(l.key); if (e) delete e.held; }\n",""]] },
+  { name: "o2b-lift-unread", what: "O2 (b): a hold lifted while a run below it may still act (no stop record found for it)", file: "runtime/store/rule.ts",
+    edits: [["    if (h === undefined || mayAct(s, e.key, h).length) continue;","    if (h === undefined) continue;"]] },
+  { name: "hold-lift-uncounted", what: "OL: the holds lifted on the operator's stop records are not counted", file: DUR,
+    edits: [["        ...holdLifts.flatMap((l) => l.gens),\n",""]] },
+  { name: "g1x-spend-past-budget", what: "Theorem 1': a copy spends a dup past its budget (no breach where the model refuses the copy)", file: DUR,
+    edits: [["(f.n === \"any\" || (mon.dup[j] ?? 0) < f.n)","(f.n === \"any\" || (mon.dup[j] ?? 0) <= f.n)"]] },
+  { name: "g1x-beyond-early", what: "Theorem 1': a copy reported beyond the budget while the model still takes it", file: DUR,
+    edits: [["(f.n === \"any\" || (mon.dup[j] ?? 0) < f.n)","(f.n === \"any\" || (mon.dup[j] ?? 0) < f.n - 1)"]] },
+  { name: "g1x-count-other-port", what: "Theorem 1': a copy spends a dup budget of another port", file: DUR,
+    edits: [["f.kind === \"dup\" && f.ports.includes(i) && (f.n","f.kind === \"dup\" && (f.n"]] },
+  { name: "g1x-copy-counted-not-named", what: "Theorem 1': a copy counted but left out of its count commit's record (not replayed in the model's run)", file: DUR,
+    edits: [["trace: { copies: { port, ids } } });","trace: { copies: { port, ids: ids.slice(1) } } });"]] },
+  { name: "g1x-seen-copy-unspent", what: "Theorem 1': a copy the runtime answers or discards spends no dup (a budget breach not reported where the model refuses dup)", file: DUR,
+    edits: [["        else if (this.spend(mon, inp.port, 1))","        else if (false && this.spend(mon, inp.port, 1))"]] },
+  // review of M4b-2: the retention's numbering, the queues' bound, the hold's listing, a rejected id on a dedup port,
+  // an exchange port's record, the memory of occurrences reported
+  { name: "ids-max-spread", what: "Q10: a new id numbered by a spread of every id seen as call arguments (a RangeError with many ids kept)", file: "runtime/index.ts",
+    edits: [["this.opts.retention ? highest(seen) + 1 : seen.size + 1", "this.opts.retention ? Math.max(0, ...seen.values()) + 1 : seen.size + 1"]] },
+  { name: "queues-per-id-unbounded", what: "Q10: a message the last of several queues (one id in many conversations keeps a queue each)", file: DUR,
+    edits: [["      for (const k of Object.keys(mon.last)) if (k !== q && mon.last[k] === id && (JSON.parse(k) as [string, Json])[0] === inp.port) delete mon.last[k];\n", ""]] },
+  { name: "hold-listing-once", what: "O2 (b): the stop records listed again only while a tombstone waits, not a hold (a later stop record never lifts it)", file: DUR,
+    edits: [[" || holdsWait(D, this.fenced, this.found);", ";"]] },
+  { name: "rejected-id-copy-dedup", what: "Theorem 1': on a dedup port, an id the protocol rejected taken for a copy when its message is taken later", file: DUR,
+    edits: [["dedup ? recordsTaken(P.inst, pi) : ", ""]] },
+  { name: "exchange-record-key", what: "Q10: an exchange port's dropped record looked up by the key the host gives (the 0.1 instance's has none)", file: DUR,
+    edits: [["const k: Value | null = kind === \"keyed\" ? (inp.key ?? null) : kind === \"inst\" ? (P.inst?.state.ik ?? null) : null;", "const k: Value | null = kind === \"plain\" ? null : kind === \"inst\" ? (P.inst?.state.ik ?? null) : (inp.key ?? null);"]] },
+  { name: "occurrences-kept", what: "PO11 (i): the run's memory of the occurrences it reported never pruned (absorbed ones kept)", file: DUR,
+    edits: [["      for (const occ of [...m.occ.keys()]) if (this.inner.absorbed(inst, occ)) m.occ.delete(occ);\n", ""]] },
+  { name: "copy-other-conversation-run", what: "Q10 (L4): on a keyed dedup port, a copy in another conversation than its original runs as a new record", file: DUR,
+    edits: [["        if (astray.length) found =", "        if (false) found ="]] },
+  // review of M4b-2, round 3: Q10 within a unit (its earlier members' reports first); the id of a StepError whose
+  // breaches were recorded under two ids
+  { name: "unit-record-drop-unchecked", what: "Q10: a unit member whose dedup record an earlier member of the same unit dropped runs its handler", file: DUR,
+    edits: [["          if (this.inner.recordDroppedNow(x, port, m.id, o.key)) throw new RecordGone(m.id);\n", ""]] },
+  { name: "unit-finding-drops-earlier", what: "Q10 within a unit: the breaches its earlier members found, committed before the finding, not reported", file: DUR,
+    edits: [["      if (done?.breach.length) this.guard(errs, () => this.reportCommitted(x, { id: done.id, breach: done.breach, ...(done.occ ? { occ: done.occ } : {}) }, done.d));\n      if (f.report) this.guard(errs, () => this.reportCommitted(x, f.b));", "      if (f.report) this.guard(errs, () => this.reportCommitted(x, f.b));"]] },
+  { name: "unit-finding-before-earlier", what: "Q10 within a unit: the finding reported before the breaches its earlier members found (out of the order they were committed in)", file: DUR,
+    edits: [["      if (done?.breach.length) this.guard(errs, () => this.reportCommitted(x, { id: done.id, breach: done.breach, ...(done.occ ? { occ: done.occ } : {}) }, done.d));\n      if (f.report) this.guard(errs, () => this.reportCommitted(x, f.b));", "      if (f.report) this.guard(errs, () => this.reportCommitted(x, f.b));\n      if (done?.breach.length) this.guard(errs, () => this.reportCommitted(x, { id: done.id, breach: done.breach, ...(done.occ ? { occ: done.occ } : {}) }, done.d));"]] },
+  // the owner's decision on round 3: `StepError.ids`, the id of each breach's record, index for index
+  { name: "steperror-ids-misaligned", what: "PO11: a StepError's ids out of line with its breaches (each id given to another breach)", file: DUR,
+    edits: [["        thrown.ids = ids.map((i, k) => had?.[k] ?? i);", "        thrown.ids = [...ids].reverse().map((i, k) => had?.[k] ?? i);"]] },
+  { name: "steperror-ids-left-undefined", what: "PO11: a durable StepError's ids left as the 0.1 runtime made them (undefined), its breaches recorded", file: DUR,
+    edits: [["        thrown.ids = ids.map((i, k) => had?.[k] ?? i);", "        thrown.ids = had;"]] },
+  { name: "finding-ids-missing", what: "PO11 (ii): a finding's StepError without its id in ids", file: DUR,
+    edits: [["      se.ids = f.b.breach.map(() => f.b.id);\n", ""]] },
+  { name: "rethrow-ids-missing", what: "PO11, rule H: the StepError of a host error after a commit with breaches without the commit's id in ids", file: DUR,
+    edits: [["      se.ids = done.breach.map(() => done.id);\n", ""]] },
+  { name: "mixed-steperror-no-id", what: "PO11 (i): a retry's StepError holding an occurrence recorded before and a new one without an id (only one id shared by all its breaches given)", file: DUR,
+    edits: [["if (ids.every((i) => i !== undefined)) thrown.id ??= done && ids.includes(done.id) ? done.id : ids[0];", "if (ids.every((i) => i !== undefined && i === ids[0])) thrown.id ??= ids[0];"]] },
+  // review of M4b-2, round 4: `ids` matched by occurrence, not by text
+  { name: "steperror-ids-by-text", what: "PO11 (i): a StepError's ids matched to the records by the breach's text (an occurrence recorded before given the record of a new one with the same text)", file: DUR,
+    edits: [["        const ids = thrown.breach.map((_s, k) => (at === undefined ? undefined : prior[at + k] ?? (done?.breach.length ? done.id : undefined)));", "        const ids = thrown.breach.map((s) => (done?.breach.includes(s) ? done.id : at === undefined ? undefined : prior[cap.breach.indexOf(s)]));"]] },
+  { name: "mixed-steperror-earlier-id", what: "PO11 (i): a retry's StepError holding an occurrence recorded before and a new one carrying the earlier record's id, not its own commit's (no report of this attempt has it)", file: DUR,
+    edits: [["thrown.id ??= done && ids.includes(done.id) ? done.id : ids[0];", "thrown.id ??= ids.find((i) => i !== done?.id) ?? ids[0];"]] },
   { name: "engine-id-per-run", what: "the engine's store id drawn again by each run (R3's fence is keyed by a store id that changes)", file: "runtime/store/engine/engine.ts",
     edits: [["    return this.storeId;\n  }\n  /** the version", "    return `${this.storeId}.${this.g}`;\n  }\n  /** the version"]] },
+  // review of M4b-2, round 10: G1' takes a replay of ρ' only when it reached the end of ρ'
+  { name: "g1x-replay-short", what: "G1''s replay taken as complete when viz run stops ρ' early (a violation the trace does not end in, or an external result missing), its later copies unchecked", file: HARNESS,
+    edits: [["const short: string | undefined = replayEnd(ir, out.length, lastAt, ofTrace, trace.steps.length);", "const short: string | undefined = undefined;"]] },
 ];
 
 // ---------------------------------------------------------------------------------------------------------------
 // The code under test: the sources, or a copy of src/ with a mutation applied. Each has its own generated modules,
 // which import its runtime (one copy of the runtime per module: `instanceof` must see one class).
 
-interface Mod { name: string; src: string; D: typeof DurT; S: typeof StoreT; R: typeof RtT; E: typeof EngT; H: typeof HttpT; gens: Map<string, Generated> }
+/** `X`: the conformance harness (a copy with the mutation applied, for a mutation of it; its imports of src/ the sources') */
+interface Mod { name: string; src: string; D: typeof DurT; S: typeof StoreT; R: typeof RtT; E: typeof EngT; H: typeof HttpT; X: typeof HarnessT; gens: Map<string, Generated> }
 let tmpRoot: string | null = null; // removed in main's finally
 const tmp = () => (tmpRoot ??= fs.mkdtempSync(path.join(os.tmpdir(), "viz-durable-runtime-")));
 
+/** the edits of `mu` applied to `text` (each text to replace occurs once) */
+function mutated(mu: Mutation, text: string): string {
+  for (const [from, to] of mu.edits) {
+    const n = text.split(from).length - 1;
+    if (n !== 1) throw new Error(`mutation ${mu.name}: the text to replace occurs ${n} times in ${mu.file}`);
+    text = text.replace(from, () => to);
+  }
+  return text;
+}
+
+const harnessFile = path.join(ROOT, "test", "conformance", "harness.ts");
+/** the conformance harness, or a copy of it with `mu` applied, whose relative imports name the same files */
+async function loadHarness(mu?: Mutation): Promise<typeof HarnessT> {
+  if (!mu) return await import(pathToFileURL(harnessFile).href) as typeof HarnessT;
+  const dir = path.join(tmp(), "harness", mu.name);
+  fs.mkdirSync(dir, { recursive: true });
+  const base = path.dirname(harnessFile);
+  const text = mutated(mu, fs.readFileSync(harnessFile, "utf8"))
+    .replace(/from "(\.\.?\/[^"]+)"/g, (_m, rel: string) => `from "${pathToFileURL(path.resolve(base, rel)).href}"`);
+  const f = path.join(dir, "harness.ts");
+  fs.writeFileSync(f, text);
+  return await import(pathToFileURL(f).href) as typeof HarnessT;
+}
+
 async function loadMod(mu?: Mutation): Promise<Mod> {
   let src = srcDir;
-  if (mu) {
+  if (mu && mu.file !== HARNESS) {
     src = path.join(tmp(), "src", mu.name);
     fs.cpSync(srcDir, src, { recursive: true });
     const f = path.join(src, mu.file);
-    let text = fs.readFileSync(f, "utf8");
-    for (const [from, to] of mu.edits) {
-      const n = text.split(from).length - 1;
-      if (n !== 1) throw new Error(`mutation ${mu.name}: the text to replace occurs ${n} times in ${mu.file}`);
-      text = text.replace(from, () => to);
-    }
-    fs.writeFileSync(f, text);
+    fs.writeFileSync(f, mutated(mu, fs.readFileSync(f, "utf8")));
   }
   const url = (p: string) => pathToFileURL(path.join(src, ...p.split("/"))).href;
+  const D = await import(url("runtime/durable/index.ts")) as typeof DurT, R = await import(url("runtime/index.ts")) as typeof RtT;
+  watchStepErrors(D, R);
   return {
     name: mu?.name ?? "code", src,
-    D: await import(url("runtime/durable/index.ts")), S: await import(url("runtime/store/index.ts")), R: await import(url("runtime/index.ts")),
+    D, S: await import(url("runtime/store/index.ts")), R,
     E: await import(url("runtime/store/engine/index.ts")), H: await import(url("runtime/http.ts")),
+    X: await loadHarness(mu?.file === HARNESS ? mu : undefined),
     gens: new Map(),
   };
 }
+
+/** PO11, in every gate: a durable runtime throws a StepError only once each of its breaches is recorded, so each entry
+ *  of its `ids` is defined (the undefined entry is the 0.1 runtime's); every entry of every DurableRuntime is watched
+ *  (`drive`, which each entry runs through), and a StepError with an entry missing fails the gate it was thrown in */
+const stepErrorGaps: string[] = [];
+function watchStepErrors(D: typeof DurT, R: typeof RtT): void {
+  const proto = D.DurableRuntime.prototype as unknown as { drive: (...a: unknown[]) => unknown };
+  const drive = proto.drive;
+  proto.drive = function (this: unknown, ...a: unknown[]) {
+    try { return drive.apply(this, a); } catch (e) {
+      if (e instanceof R.StepError && (e.ids.length !== e.breach.length || e.ids.some((i) => typeof i !== "string")))
+        stepErrorGaps.push(`a durable runtime's StepError with a breach whose record's id its ids lack (${JSON.stringify(e.breach)}; ids ${JSON.stringify(e.ids)})`);
+      throw e;
+    }
+  };
+}
+/** the checks every gate has beyond its own, whatever runs it (`attempt`, or a part of g1 or g1-engine under --jobs):
+ *  PO11's watch of the StepErrors, reset before the gate (or the part) and read after it; its finding fails the gate */
+const gateWatch = {
+  reset(): void { stepErrorGaps.length = 0; },
+  /** the first StepError the watch found with an id missing, if any */
+  found(): string | undefined { return stepErrorGaps[0]; },
+};
 
 let genCount = 0;
 async function generatedFor(mod: Mod, pair: Pair, name: string): Promise<Generated> {
@@ -418,11 +671,24 @@ async function generatedFor(mod: Mod, pair: Pair, name: string): Promise<Generat
   return g;
 }
 
-/** a gate collects its failures; it stops at the first few */
+/** a gate collects its failures. On a mutation it stops at the first few (one is enough to kill it); on the code
+ *  (`all`) it goes on to the end, keeping the first few of each pair (a failure's text starts with its pair), so that
+ *  one run shows every pair that fails */
 class Fails {
   list: string[] = [];
-  ok(cond: boolean, what: string) { if (!cond && this.list.length < 5) this.list.push(what); return cond; }
-  get full() { return this.list.length >= 5; }
+  private per = new Map<string, number>();
+  constructor(private all = false) {}
+  ok(cond: boolean, what: string) {
+    if (cond) return cond;
+    if (!this.all) { if (this.list.length < 5) this.list.push(what); return cond; }
+    const k = /^\S+/.exec(what)?.[0] ?? "";
+    const n = (this.per.get(k) ?? 0) + 1;
+    this.per.set(k, n);
+    if (n <= 3) this.list.push(what);
+    else if (n === 4) this.list.push(`${k}: more failures of it left out`);
+    return cond;
+  }
+  get full() { return !this.all && this.list.length >= 5; }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -506,6 +772,16 @@ interface RunLog {
   retry: string[];
   crashes: number;
   hooks: number;
+  /** Theorem 1' (4.7, G1'): a unit handed again whose copies the commit before the hand-off does not count, or a
+   *  count past a budget */
+  copies: string[];
+  /** the copies handed again, each counted */
+  copied: number;
+  /** the copies the runtime's commits counted (each `dup` of ρ') and those beyond a budget it recorded as breaches */
+  countedCopies: number;
+  beyond: number;
+  /** G1' replay: the copies of ρ' viz run took as model actions (`dup`, then `env_receive`) */
+  replayed: number;
 }
 
 /**
@@ -524,7 +800,14 @@ function durableNet(mod: Mod, generated: Generated, pair: Pair, entity: string, 
   const ext = scripted(pair.service, w.sends);
   const vt = new VirtualTime();
   vt.now = dateBase(generated.component.clocks);
-  const log: RunLog = { breaches: [], order: [], f1: [], replays: 0, replayedIds: 0, retry: [], crashes: 0, hooks: 0 };
+  const log: RunLog = { breaches: [], order: [], f1: [], replays: 0, replayedIds: 0, retry: [], crashes: 0, hooks: 0, copies: [], copied: 0, countedCopies: 0, beyond: 0, replayed: 0 };
+  // G1' replay (Theorem 1'): per step of the trace, the messages the runtime appended; per message, the copies its
+  // commits counted (the count commit's trace entry names them)
+  let curStep = -1;
+  const plan: CopyPlan = { appended: [], copies: new Map() };
+  // G1' (Theorem 1', 4.7): the receivers act on copies (the runtime's default). The last two commits on the entity, to
+  // check that each unit handed again was counted, against the model's dup budgets, by the commit just before it
+  let lastCommits: Txn[] = [];
   let g = 0;
   let dr!: DurT.DurableRuntime;
   let handoffs: DurT.HandOff[] = [];
@@ -544,8 +827,40 @@ function durableNet(mod: Mod, generated: Generated, pair: Pair, entity: string, 
     const what = e.t === "commit" ? `a commit (${e.T.commit.step})` : `an effect (${e.kind})`;
     if (was) log.order.push(`${was.what}, then ${what}, with no check of '${e.x}' between`);
     owed.set(e.x, { what, kind: e.t === "commit" ? "commit" : e.kind });
-    if (e.t === "commit" && e.result === "ok") opCommits.push(e.T);
+    if (e.t === "commit" && e.result === "ok") {
+      opCommits.push(e.T);
+      lastCommits = [...lastCommits.slice(-1), e.T];
+      const raw = e.T.commit.trace;
+      const tr = (typeof raw === "string" ? JSON.parse(raw) : raw) as { copies?: { port: string; ids: string[] } } | null;
+      if (e.T.commit.step === "observation" && tr?.copies) for (const id of tr.copies.ids) { plan.copies.set(id, (plan.copies.get(id) ?? 0) + 1); log.countedCopies++; }
+      for (const b of mod.D.payloadOf(e.T.state)?.breaches ?? []) {
+        if (b.id !== e.T.commit.c) continue;
+        for (const t of b.breach) {
+          const n = /handed again on .*: (\d+) of its/.exec(t);
+          if (n) log.beyond += Number(n[1]);
+          else if (/beyond the port's dup budget/.test(t)) log.beyond++;
+        }
+      }
+    }
     if (e.t === "effect" && e.kind === "retry") retried = true;
+  };
+  /** G1': a unit handed again (`again`) to a receiver that acts on copies: the commit just before is the count, an
+   *  observation commit whose monitors spent, of the dup budgets of the unit's port, one per copy, but for those it
+   *  records as a breach beyond the budget; and no budget is spent past its size (so the run with each counted copy
+   *  as the model's `dup` right after the step that appended it exists, and a copy beyond it is reported) */
+  const counted = (h: DurT.HandOff) => {
+    if (!h.again) return;
+    const [prev, last] = lastCommits.length === 2 ? lastCommits : [undefined, lastCommits[0]];
+    const P = last ? mod.D.payloadOf(last.state) : null, Q = prev ? mod.D.payloadOf(prev.state) : null;
+    const spent = (m: DurT.Monitors | undefined) => (m?.dup ?? []).reduce((a, b) => a + b, 0);
+    const mine = P?.breaches.find((b) => b.id === last!.commit.c && b.breach.some((t) => t.includes(`handed again on '${h.queue.port}'`)));
+    const missed = Number(/: (\d+) of its/.exec(mine?.breach.join(" ") ?? "")?.[1] ?? 0);
+    const delta = spent(P?.mon) - (Q ? spent(Q.mon) : 0);
+    if (!last || last.commit.step !== "observation" || delta + missed !== h.keys.length)
+      log.copies.push(`the unit ${h.keys.join(", ")} handed again on '${h.queue.port}' with no count of its ${h.keys.length} copies by the commit before it (${last?.commit.step ?? "none"}: ${delta} spent, ${missed} beyond)`);
+    const fs = dr.inner.sem.faults;
+    for (const [j, n] of (P?.mon.dup ?? []).entries()) if (fs[j]?.n !== "any" && n > (fs[j]?.n as number)) log.copies.push(`the dup budget ${j} spent ${n} times, past its ${String(fs[j]?.n)}`);
+    log.copied += h.keys.length;
   };
   const hook = (p: DurT.Point) => {
     for (const [x, was] of owed) if (!ALLOWED[was.kind]?.includes(p)) log.order.push(`${was.what}, then the point ${p}, with no check of '${x}' between`);
@@ -592,7 +907,7 @@ function durableNet(mod: Mod, generated: Generated, pair: Pair, entity: string, 
       if (g > 1) store = be.forRun();
       dr = new mod.D.DurableRuntime(w.generated, {
         store, generation: g, externals: ext.externals, ...MODEL_OPTIONS, ...vt.options, counters: vt.counters(generated),
-        transport: (h) => { handoffs.push(h); answer(); },
+        transport: (h) => { counted(h); handoffs.push(h); answer(); },
         hook, observe,
         onStoreBreach: (x, b) => { log.breaches.push(`${x}: ${b.failed.join("; ")}`); },
       });
@@ -690,7 +1005,9 @@ function durableNet(mod: Mod, generated: Generated, pair: Pair, entity: string, 
       const D = store.read(entity);
       const fresh = [...D.records.entries()].filter(([k, r]) => r.kind === "outbox" && !drained.has(k)).sort(([, a], [, b]) => a.v - b.v || (a.kind === "outbox" && b.kind === "outbox" ? a.j - b.j : 0));
       for (const [k] of fresh) drained.add(k);
-      return fresh.map(([, r]) => mod.D.messageOf(r as StoreT.OutboxEntry));
+      const out = fresh.map(([, r]) => mod.D.messageOf(r as StoreT.OutboxEntry));
+      for (const o of out) (plan.appended[curStep] ??= []).push({ id: o.id, port: o.port, ...(o.key !== undefined ? { key: o.key } : {}) });
+      return out;
     },
     async advance(ms) {
       vt.now += ms;
@@ -710,6 +1027,7 @@ function durableNet(mod: Mod, generated: Generated, pair: Pair, entity: string, 
     base: () => dateBase(generated.component.clocks),
     async move(line, delta) { callsOut = []; vt.line.set(line, (vt.line.get(line) ?? 0) + delta); },
     async calls() { return callsOut.splice(0); },
+    step(k) { curStep = k; },
   };
   /** the end of a run: every input committed, retried, gets the response the step gave, with no commit */
   const finish = () => {
@@ -727,7 +1045,7 @@ function durableNet(mod: Mod, generated: Generated, pair: Pair, entity: string, 
       if (opCommits.length) log.retry.push(`the retry of '${c.id}' committed`);
     }
   };
-  return { net, log, finish };
+  return { net, log, finish, plan };
 }
 
 /** one run of a trace on the durable runtime: the first difference with viz run (null: none), or `inapplicable` */
@@ -741,26 +1059,72 @@ async function runTrace(mod: Mod, generated: Generated, pair: Pair, trace: Trace
     if (e instanceof Inapplicable) return { diff: null, inapplicable: e.message, log: d.log };
     diff = `throws: ${(e as Error).stack?.split("\n").slice(0, 3).join(" | ")}`;
   }
+  // G1' (Theorem 1', 4.7): the extended run ρ', the trace with each copy the runtime counted as the model's `dup`
+  // right after the step that appended its message and its delivery to the peer as `env_receive`, run in viz run. A
+  // copy viz run refuses for want of budget must coincide with a budget breach the runtime reported, and a budget
+  // breach with a refusal: the runtime's count is the model's
+  if (!diff && (d.log.countedCopies || d.log.beyond)) {
+    const x = mod.X.extendedRun(pair, trace, d.plan);
+    d.log.replayed = x.replayed;
+    const v = g1xVerdict(x, d.log.beyond, d.plan);
+    if (v.error) d.log.copies.push(v.error);
+    if (v.outside) return { diff: null, inapplicable: v.outside, log: d.log };
+  }
   return { diff, log: d.log };
+}
+
+/**
+ * G1' on the extended run `x` of a run whose runtime reported `beyond` copies past a budget: a failure (`error`), or
+ * the run outside EA6 (`outside`), or neither. viz run must take every copy when the runtime reported no budget
+ * breach, and refuse one for want of budget when it reported one. A run breaks EA6 only when its network duplicated a
+ * message of the component on a port that shares a `dup` budget with a port where the runtime handed a counted copy
+ * (the copies spend that budget together); only such a run is excused, from a
+ * refusal of any kind (a budget, another step refused, a copy a timeout discarded): any other is a failure, with what
+ * viz run said.
+ */
+function g1xVerdict(x: Extended, beyond: number, plan: CopyPlan): { error?: string; outside?: string } {
+  const handed = new Set((plan.appended.flat()).filter((m) => (plan.copies.get(m.id) ?? 0) > 0).map((m) => m.port));
+  const shares = (p: string) => x.networkDups.budgets.some((b) => b.includes(p) && b.some((q) => handed.has(q)));
+  const breaks = x.networkDups.component.filter(shares);
+  const outside = breaks.length ? `outside assumption EA6: the network duplicated a message of the component on '${breaks[0]}', whose dup budget the runtime's copies spend` : undefined;
+  if (x.verdict === "accepted") return beyond > 0 ? { error: `the runtime reported ${beyond} copies beyond a dup budget, and viz run takes every copy of ρ' (${x.injected} injected)` } : {};
+  if (x.verdict === "budget" && beyond > 0) return {};
+  if (outside) return { outside };
+  if (x.verdict === "budget") return { error: `viz run refuses a copy of ρ' for want of budget (${x.message}), and the runtime reported no budget breach` };
+  return { error: `ρ' is not a run of the model (${x.verdict}: ${x.message})` };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
 // gate g1 (with G2's converse), and its parts for order and f1
 
-interface G1Tally { runs: number; traces: number; single: number; paired: number; inapplicable: number; inapplicableCrash: number; replays: number; reasons: Map<string, number> }
+interface G1Tally { runs: number; traces: number; single: number; paired: number; inapplicable: number; inapplicableCrash: number; replays: number; reasons: Map<string, number>; reasonAt: Map<string, number> }
+interface G1Opts { crashes: boolean; pairedK: number; pairedEvery: number; traceEvery?: number; traceCap?: number; pairedTraces?: number; backend?: Backend }
+/** a part of a pair's traces for a worker of --jobs (the `k`-th of every `of` traces it selects), and what a part
+ *  reports back: the trace each check is about (`onTrace`), the runs before each trace (`starts`); `eAt` numbers the
+ *  entities of each trace as the whole run would */
+interface G1Part { k: number; of: number; eAt?: Map<number, number>; onTrace?: (ti: number) => void; starts?: [number, number][]; tally?: G1Tally }
+/** the traces g1 runs of a pair: every `traceStep`-th */
+const traceStep = (n: Named, o: G1Opts) => Math.max(o.traceEvery ?? 1, o.traceCap ? Math.ceil(tracesOf(n).length / o.traceCap) : 1);
+const progressLine = (name: string, traces: number, runs: number, secs: number) => `${name}: ${traces} traces, ${runs} runs (${secs.toFixed(1)} s)`;
 
-async function g1Pairs(mod: Mod, f: Fails, list: Named[], o: { crashes: boolean; pairedK: number; pairedEvery: number; traceEvery?: number; traceCap?: number; pairedTraces?: number; check: (log: RunLog, what: string) => void; progress?: (line: string) => void; backend?: Backend }): Promise<G1Tally> {
-  const t: G1Tally = { runs: 0, traces: 0, single: 0, paired: 0, inapplicable: 0, inapplicableCrash: 0, replays: 0, reasons: new Map() };
-  const why = (r: string) => t.reasons.set(r, (t.reasons.get(r) ?? 0) + 1);
+async function g1Pairs(mod: Mod, f: Fails, list: Named[], o: G1Opts & { check: (log: RunLog, what: string) => void; progress?: (line: string) => void; part?: G1Part }): Promise<G1Tally> {
+  const t: G1Tally = { runs: 0, traces: 0, single: 0, paired: 0, inapplicable: 0, inapplicableCrash: 0, replays: 0, reasons: new Map(), reasonAt: new Map() };
+  if (o.part) o.part.tally = t;
+  let cur = -1;
+  const why = (r: string) => { t.reasons.set(r, (t.reasons.get(r) ?? 0) + 1); if (!t.reasonAt.has(r)) t.reasonAt.set(r, cur); };
   let e = 0;
   for (const n of list) {
     const gen = await generatedFor(mod, n.pair, n.name);
     const t0 = performance.now(), r0 = t.runs;
     // the paired crashes on every trace, or on an even sample of `pairedTraces` of them
     const pairedStep = o.pairedTraces ? Math.max(1, Math.ceil(tracesOf(n).length / o.pairedTraces)) : 1;
+    const step = traceStep(n, o);
+    let sel = 0;
     for (const [ti, tr] of tracesOf(n).entries()) {
-      if (ti % Math.max(o.traceEvery ?? 1, o.traceCap ? Math.ceil(tracesOf(n).length / o.traceCap) : 1)) continue;
+      if (ti % step) continue;
+      if (o.part && sel++ % o.part.of !== o.part.k) continue;
       if (f.full) return t;
+      if (o.part) { cur = ti; e = o.part.eAt?.get(ti) ?? e; o.part.onTrace?.(ti); o.part.starts?.push([ti, t.runs]); }
       t.traces++;
       const what = (c: number[]) => `${n.name} "${tr.target}"${c.length ? ` crashed at ${c.join(", ")}` : ""}`;
       const base = await runTrace(mod, gen, n.pair, tr, [], `t${++e}`, o.backend);
@@ -785,13 +1149,16 @@ async function g1Pairs(mod: Mod, f: Fails, list: Named[], o: { crashes: boolean;
         }
       }
     }
-    o.progress?.(`${n.name}: ${tracesOf(n).length} traces, ${t.runs - r0} runs (${((performance.now() - t0) / 1000).toFixed(1)} s)`);
+    o.progress?.(progressLine(n.name, tracesOf(n).length, t.runs - r0, (performance.now() - t0) / 1000));
   }
   return t;
 }
 
-const checkAll = (f: Fails, t: { breaches: number }) => (log: RunLog, what: string) => {
+const checkAll = (f: Fails, t: { breaches: number; copied?: number; replayed?: number }) => (log: RunLog, what: string) => {
   t.breaches += log.breaches.length;
+  t.copied = (t.copied ?? 0) + log.copied;
+  t.replayed = (t.replayed ?? 0) + log.replayed;
+  f.ok(!log.copies.length, `${what}: ${log.copies[0]}`);
   f.ok(!log.breaches.length, `${what}: a store breach on the honest store (G2's converse): ${log.breaches[0]}`);
   f.ok(!log.order.length, `${what}: ${log.order[0]}`);
   f.ok(!log.f1.length, `${what}: ${log.f1[0]}`);
@@ -806,14 +1173,173 @@ const PAIRED_K = 3;
 /** the paired crashes run on every trace of a pair with at most PAIRED_TRACES traces, and on an even sample of that
  *  many of the others (an example has up to about 11,000 traces; every one of them gets its single crashes) */
 const PAIRED_TRACES = 250;
-async function gateG1(mod: Mod, f: Fails): Promise<void> {
-  const only = argOf("pair");
-  const list = only ? pairs().filter((n) => n.name === only) : quick ? pairs().filter((n) => QUICK_G1.includes(n.name)) : pairs();
-  const tally = { breaches: 0 };
-  const t = await g1Pairs(mod, f, list, { crashes: true, pairedK: quick ? 2 : PAIRED_K, pairedEvery: quick ? 5 : 1, traceEvery: quick ? 6 : 1, ...(quick ? { traceCap: 12 } : {}), pairedTraces: quick ? undefined : PAIRED_TRACES, check: checkAll(f, tally),
-    ...(quick || mod.name !== "code" ? {} : { progress: (l: string) => console.log(`         ${l}`) }) });
-  g1Report = `${list.length} pairs, ${t.traces} traces (${t.inapplicable} not comparable with no crash), ${t.runs} runs: ${t.single} single crashes, ${t.paired} paired; ` +
-    `${t.inapplicableCrash} crashed runs not comparable step by step${t.reasons.size ? ` (${[...t.reasons].map(([r, k]) => `${k}: ${r}`).join("; ")})` : ""}; store breaches ${tally.breaches}`;
+/** a gate of G1's traces (g1, g1-engine): its pairs, its options, and its report and last checks on the tallies of
+ *  every pair (the same whether one process runs the pairs or the workers of --jobs run parts of them) */
+interface G1Spec { list: () => Named[]; opts: G1Opts; progress: boolean; finish: (f: Fails, t: G1Tally, tally: { breaches: number; copied: number; replayed: number }, list: Named[]) => void }
+const G1_SPEC: G1Spec = {
+  list: () => { const only = argOf("pair"); return only ? pairs().filter((n) => n.name === only) : quick ? pairs().filter((n) => QUICK_G1.includes(n.name)) : pairs(); },
+  opts: { crashes: true, pairedK: quick ? 2 : PAIRED_K, pairedEvery: quick ? 5 : 1, traceEvery: quick ? 6 : 1, ...(quick ? { traceCap: 12 } : {}), pairedTraces: quick ? undefined : PAIRED_TRACES },
+  progress: !quick,
+  finish: (f, t, tally, list) => {
+    const only = argOf("pair");
+    g1Report = `${list.length} pairs, ${t.traces} traces (${t.inapplicable} not comparable with no crash), ${t.runs} runs: ${t.single} single crashes, ${t.paired} paired; ` +
+      `${t.inapplicableCrash} crashed runs not comparable step by step${t.reasons.size ? ` (${[...t.reasons].map(([r, k]) => `${k}: ${r}`).join("; ")})` : ""}; store breaches ${tally.breaches}; ` +
+      `copies handed again, each counted first (G1'): ${tally.copied}; copies replayed in viz run as dup and env_receive (ρ'): ${tally.replayed}`;
+    f.ok(!!only || tally.copied > 0, "no run hands a unit again: G1' checks no count");
+    f.ok(!!only || tally.replayed > 0, "no copy is replayed in viz run: G1' checks no extended run");
+  },
+};
+async function g1Gate(s: G1Spec, mod: Mod, f: Fails): Promise<void> {
+  const list = s.list();
+  const tally = { breaches: 0, copied: 0, replayed: 0 };
+  const t = await g1Pairs(mod, f, list, { ...s.opts, check: checkAll(f, tally), ...(s.progress && mod.name === "code" ? { progress: (l: string) => console.log(`         ${l}`) } : {}) });
+  s.finish(f, t, tally, list);
+}
+const gateG1 = (mod: Mod, f: Fails) => g1Gate(G1_SPEC, mod, f);
+
+/** a queue of one to the component, with a copy and a loss */
+const Q1_SVC = `
+contract Q1 {
+  message A
+  message B
+  queue 1
+  protocol { initial I  I ? A -> I  I ? B -> I }
+}
+service S {
+  provides cli: Q1
+  faults { dup 1, loss 1 }
+}
+`;
+const Q1_COMP = `
+component C for S {
+  on cli?A { }
+  on cli?B { }
+}
+`;
+
+/** an unordered queue to the component on a provides port without dedup: the model gives its messages no id */
+const NOID_SVC = `
+contract N {
+  message A
+  queue 2
+  order none
+  protocol { initial I  I ? A -> I }
+}
+service S {
+  provides cli: N
+  faults { dup 2 }
+}
+`;
+const NOID_COMP = `
+component C for S {
+  on cli?A { }
+}
+`;
+
+/** G1''s own checks, on crafted inputs (they are the test's, which no mutation of src/ reaches; they run the
+ *  harness of `mod`, so a mutation of the harness does): the copies to the component never delivered left out of ρ'
+ *  as the model flags them, a replay taken only when it reaches the end of ρ', and the verdict on an extended run */
+async function gateG1x(mod: Mod, f: Fails): Promise<void> {
+  const { extendedRun, withoutUnseen } = mod.X;
+  const pair = load(Q1_SVC, Q1_COMP);
+  const none: CopyPlan = { appended: [], copies: new Map() };
+  const st = (act: Record<string, unknown>) => ({ act: act as unknown as Trace["steps"][number]["act"], externals: [] });
+  // the original lost and its copy delivered: the copy is kept (it does not hold the queue's one place), and the loss
+  const kept: Trace = { target: "t", steps: [st({ type: "env_send", port: "cli", msg: "A", values: [] }), st({ type: "dup", port: "cli", queue: "to_component", index: 0 }),
+    st({ type: "lose", port: "cli", queue: "to_component", index: 0 }), st({ type: "env_send", port: "cli", msg: "B", values: [] }), st({ type: "deliver", port: "cli" }), st({ type: "deliver", port: "cli" })] };
+  const slot = (i: number) => `${i}|`;
+  const r1 = withoutUnseen(kept, pair.service.ports, slot);
+  const x1 = extendedRun(pair, kept, none);
+  f.ok(typeof r1 === "object" && r1.removed === 0 && r1.acts.every((a) => a !== null) && x1.verdict === "accepted",
+    `the original lost and its copy delivered: nothing is left out, and viz run takes the trace (${JSON.stringify(r1)}; ${x1.verdict} ${x1.message ?? ""})`);
+  // the copy lost after its original was delivered: the copy and its loss are left out
+  const left: Trace = { target: "t", steps: [st({ type: "env_send", port: "cli", msg: "A", values: [] }), st({ type: "dup", port: "cli", queue: "to_component", index: 0 }),
+    st({ type: "deliver", port: "cli" }), st({ type: "lose", port: "cli", queue: "to_component", index: 0 }), st({ type: "env_send", port: "cli", msg: "B", values: [] }), st({ type: "deliver", port: "cli" })] };
+  const r2 = withoutUnseen(left, pair.service.ports, slot);
+  const x2 = extendedRun(pair, left, none);
+  f.ok(typeof r2 === "object" && r2.removed === 1 && r2.acts[1] === null && r2.acts[3] === null && r2.acts.filter((a) => a === null).length === 2 && x2.verdict === "accepted",
+    `a copy lost after its original was delivered: the copy and its loss are left out, and viz run takes the rest (${JSON.stringify(r2)}; ${x2.verdict} ${x2.message ?? ""})`);
+  // a message the model gives no id: a copy taken first is not told apart from its original, which stays the original
+  // (so a second copy of it may be made); nothing is left out, and viz run takes the trace
+  const noid = load(NOID_SVC, NOID_COMP);
+  const twice: Trace = { target: "t", steps: [st({ type: "env_send", port: "cli", msg: "A", values: [] }), st({ type: "dup", port: "cli", queue: "to_component", index: 0 }),
+    st({ type: "deliver", port: "cli", index: 1 }), st({ type: "dup", port: "cli", queue: "to_component", index: 0 }), st({ type: "deliver", port: "cli", index: 1 })] };
+  const r3 = withoutUnseen(twice, noid.service.ports, slot);
+  const x3 = extendedRun(noid, twice, none);
+  f.ok(typeof r3 === "object" && r3.removed === 0 && r3.acts.every((a) => a !== null) && x3.verdict === "accepted",
+    `a copy without an id taken first, then a second copy of the same message: nothing is left out, and viz run takes the trace (${JSON.stringify(r3)}; ${x3.verdict} ${x3.message ?? ""})`);
+  // the original lost and its copy delivered, on a port whose dup budget the runtime's copies share (order-lease: one
+  // `dup` on cli and up): the runtime saw one message, so the network's dup and loss are left out where the trace
+  // without them is a run of the model, and the runtime's one copy of Ask fits the budget; without the reduction, the
+  // queue keeps the copy, and the dup is refused
+  const ol = pairs().find((n) => n.name === "examples/order-lease/component.viz")!;
+  const lostOrig: Trace = { target: "t", steps: [st({ type: "env_send", port: "cli", msg: "Open", values: ["#1"] }), st({ type: "dup", port: "cli", queue: "to_component", index: 0 }),
+    st({ type: "lose", port: "cli", queue: "to_component", index: 0 }), st({ type: "deliver", port: "cli" })] };
+  const olPlan: CopyPlan = { appended: [undefined, undefined, undefined, [{ id: "m1", port: "up", key: "#2" }]] as CopyPlan["appended"], copies: new Map([["m1", 1]]) };
+  const r4 = withoutUnseen(lostOrig, ol.pair.service.ports, slot, true);
+  const x4 = extendedRun(ol.pair, lostOrig, olPlan);
+  f.ok(typeof r4 === "object" && r4.removed === 1 && r4.acts[1] === null && r4.acts[2] === null && x4.verdict === "accepted" && x4.injected === 1,
+    `the original lost and its copy delivered, the runtime's copy on a port of the same dup budget: the dup and the loss left out, and viz run takes the runtime's copy (${JSON.stringify(r4)}; ${x4.verdict} ${x4.message ?? ""})`);
+  // a copy whose delivery changes nothing is left out with the dup or resend that made it (the lemma of 4.7), and the
+  // runtime spends no dup for it: a copy the component rejects (payment: one dup on cli and acq, the runtime's copy
+  // of Request on acq), and a copy whose step is refused for a violation (keyed-max: the runtime's copy on be)
+  const pay = pairs().find((n) => n.name === "examples/payment/component.viz")!;
+  const rejCopy: Trace = { target: "t", steps: [st({ type: "env_send", port: "cli", msg: "Authorize", values: [3] }), st({ type: "deliver", port: "cli" }),
+    st({ type: "resend", port: "cli" }), st({ type: "deliver", port: "cli" })] };
+  const x5 = extendedRun(pay.pair, rejCopy, { appended: [undefined, [{ id: "m1", port: "acq" }]] as CopyPlan["appended"], copies: new Map([["m1", 1]]) });
+  f.ok(x5.verdict === "accepted" && x5.injected === 1,
+    `a copy the component rejects, with the runtime's copy on a port of the same dup budget: left out with its resend, and viz run takes the runtime's copy (${x5.verdict} ${x5.message ?? ""})`);
+  const km = pairs().find((n) => n.name === "cases/keyed-max")!;
+  const op = (key: string) => st({ type: "env_send", port: "cli", key, msg: "Open", values: [0] });
+  const dl = (key: string) => st({ type: "deliver", port: "cli", key });
+  const violCopy: Trace = { target: "t", steps: [op("#1"), op("#2"), op("#3"), dl("#1"), dl("#2"), st({ type: "dup", port: "cli", key: "#3", queue: "to_component", index: 0 }), dl("#3"), dl("#3")] };
+  const x6 = extendedRun(km.pair, violCopy, { appended: [undefined, undefined, undefined, [{ id: "m1", port: "be", key: "#1" }], [{ id: "m2", port: "be", key: "#2" }]] as CopyPlan["appended"], copies: new Map([["m1", 1]]) });
+  f.ok(x6.verdict === "accepted" && x6.injected === 1,
+    `a copy whose step is refused for a violation, with the runtime's copy on a port of the same dup budget: left out with its dup, and viz run takes the runtime's copy (${x6.verdict} ${x6.message ?? ""})`);
+  // a replay of ρ' is taken only when it reaches the end of ρ': a trace that ends in a violation (a second refusal on
+  // keyed-max, `at_most 1 cli~Refused`) takes it at its last step, and a copy appended in that step is never replayed,
+  // where it would be refused for want of budget (the runtime's second copy, of a budget of one): not accepted, and
+  // G1' fails with no budget breach reported; the trace's own final violation with nothing after it is accepted
+  const twoRefused: Trace = { target: "t", steps: [op("#1"), op("#2"), op("#3"), dl("#1"), dl("#2"), dl("#3"), op("#3"), dl("#3")] };
+  const m1 = { id: "m1", port: "be", key: "#1" };
+  const late: CopyPlan["appended"] = []; // as the runtime's plan: no entry for a step that appended nothing
+  late[3] = [m1]; late[7] = [{ id: "m3", port: "be", key: "#3" }];
+  const lateCopy: CopyPlan = { appended: late, copies: new Map([["m1", 1], ["m3", 1]]) };
+  const x7 = extendedRun(km.pair, twoRefused, lateCopy);
+  const v7 = g1xVerdict(x7, 0, lateCopy);
+  f.ok(x7.verdict === "refused" && /actions of ρ' follow it/.test(x7.message) && !!v7.error,
+    `a copy appended in the trace's last step, refused for a violation: viz run stops ρ' before the copy, which G1' does not take for a replay (${x7.verdict} ${x7.message ?? ""}; ${JSON.stringify(v7)})`);
+  const x8 = extendedRun(km.pair, twoRefused, { appended: [undefined, undefined, undefined, [m1]] as CopyPlan["appended"], copies: new Map([["m1", 1]]) });
+  f.ok(x8.verdict === "accepted" && x8.injected === 1,
+    `the trace's own final violation, the runtime's copy before it: viz run takes ρ' to its end (${x8.verdict} ${x8.message ?? ""})`);
+  // an external result missing stops the replay before its end: not accepted (externals: the component's predicates)
+  const ext = pairs().find((n) => n.name === "cases/externals")!;
+  const req = st({ type: "env_send", port: "cli", msg: "Req", values: ["#1", "#1"] });
+  const x9 = extendedRun(ext.pair, { target: "t", steps: [req, st({ type: "deliver", port: "cli" })] }, none);
+  const x10 = extendedRun(ext.pair, { target: "t", steps: [req, { ...st({ type: "deliver", port: "cli" }), externals: [true, true] }] }, none);
+  f.ok(x9.verdict === "refused" && /external result needed/.test(x9.message) && x10.verdict === "accepted",
+    `a delivery whose external results are missing: viz run stops ρ' before its end, not a replay; with them, accepted (${x9.verdict} ${x9.message ?? ""}; ${x10.verdict} ${x10.message ?? ""})`);
+  // the verdict: EA6 excuses a run only for a network copy on a port that shares a dup budget with a port where the
+  // runtime handed a counted copy, and a
+  // refusal of another kind is a failure, with viz run's message
+  const plan: CopyPlan = { appended: [[{ id: "m1", port: "a" }]], copies: new Map([["m1", 1]]) };
+  const ex = (verdict: Extended["verdict"], component: string[], message = "step 3: … is not enabled") =>
+    ({ verdict, replayed: 0, injected: 1, message, networkDups: { component, unseen: 0, budgets: [["a", "c"], ["b"]] } }) as Extended;
+  const cases: [string, Extended, number, "error" | "outside" | "ok"][] = [
+    ["a budget refusal, no breach, a network copy on a port of another budget", ex("budget", ["b"]), 0, "error"],
+    ["a budget refusal, no breach, a network copy on the port handed", ex("budget", ["a"]), 0, "outside"],
+    ["a budget refusal, no breach, a network copy on another port of the budget handed on", ex("budget", ["c"]), 0, "outside"],
+    ["a budget refusal with a breach", ex("budget", []), 1, "ok"],
+    ["every copy taken, a breach reported", ex("accepted", []), 1, "error"],
+    ["a copy a timeout discarded, no network copy", ex("dropped", [], "a copy on 'a' discarded by the trace's timeout"), 0, "error"],
+    ["another step refused, no network copy", ex("refused", [], "step 5: deliver … is not enabled"), 0, "error"],
+    ["another step refused, a network copy on the port handed", ex("refused", ["a"]), 0, "outside"],
+  ];
+  for (const [what, x, beyond, want] of cases) {
+    const v = g1xVerdict(x, beyond, plan);
+    const got = v.error ? "error" : v.outside ? "outside" : "ok";
+    f.ok(got === want && (got !== "error" || x.verdict === "accepted" || x.verdict === "budget" || v.error!.includes(x.message!)), `G1' verdict, ${what}: ${want}, not ${got} (${JSON.stringify(v)})`);
+  }
 }
 
 async function gateOrder(mod: Mod, f: Fails): Promise<void> {
@@ -1061,10 +1587,19 @@ async function gateUnit(mod: Mod, f: Fails): Promise<void> {
   try { s.dr.receiveUnit("x", "cli", [{ msg: "Go", values: [3], id: "u3" }, { msg: "Go", values: [7], id: "u4" }], { ack: (x) => { answered = x; } }); } catch { failed = true; }
   f.ok(failed && answered?.outcome !== "taken", "a unit with a message that throws is not answered with success");
   f.ok(s.store.read("x").state?.v === v, "nothing of a refused unit is committed (whole or not at all)");
-  let threw = false;
-  const m2 = s.events.length;
-  try { s.dr.receiveUnit("x", "cli", [{ msg: "Go", values: [1], id: "u2" }, { msg: "Go", values: [1], id: "u5" }], { ack: () => {} }); } catch { threw = true; }
-  f.ok(threw && commitsOf(s.events.slice(m2)).length === 0, "a unit partly taken before is reported, and not run");
+  // a finding before any step (PO11 (ii)): committed by an observation commit that changes no state, with an id from
+  // what was found; reported, and not run; a second attempt commits nothing more and throws the same id
+  const instX = () => JSON.stringify(s.dr.payload("x")?.inst);
+  const i2 = instX();
+  const partial = () => {
+    const m2 = s.events.length;
+    let err: unknown;
+    try { s.dr.receiveUnit("x", "cli", [{ msg: "Go", values: [1], id: "u2" }, { msg: "Go", values: [1], id: "u5" }], { ack: () => {} }); } catch (e) { err = e; }
+    return { err: err as RtT.StepError | undefined, commits: commitsOf(s.events.slice(m2)).length };
+  };
+  const p1 = partial(), p2 = partial();
+  f.ok(p1.err instanceof mod.R.StepError && /partly taken/.test(p1.err.breach.join()) && p1.commits === 1 && instX() === i2, `a unit partly taken before is reported, committed by one observation commit, and not run (${p1.commits} commits)`);
+  f.ok(p2.err instanceof mod.R.StepError && p2.err.id === p1.err?.id && /^f-/.test(p1.err?.id ?? "") && p2.commits === 0, `its retry throws it with the same id, and commits nothing (${p1.err?.id}, ${p2.err?.id}; ${p2.commits} commits)`);
   // Q10 for a unit: with a horizon of one commit, a unit on a `dedup` port whose ids left the index is reported, and
   // not run again
   const echo = pairs().find((n) => n.name === "dedup-reply")!;
@@ -1073,20 +1608,22 @@ async function gateUnit(mod: Mod, f: Fails): Promise<void> {
   hr.start();
   hr.receiveUnit("h", "cli", [{ msg: "Req", values: [1], id: "h1" }, { msg: "Req", values: [0], id: "h2" }], { ack: () => {} });
   hr.receive("h", "cli", "Req", [1], { id: "h3", ack: () => {} });
-  const vh = hstore.read("h").state?.v;
+  const instH = () => JSON.stringify(hr.payload("h")?.inst);
+  const vh = instH();
   let q10 = false;
   try { hr.receiveUnit("h", "cli", [{ msg: "Req", values: [1], id: "h1" }, { msg: "Req", values: [0], id: "h2" }], { ack: () => {} }); } catch (e) { q10 = /Q10/.test((e as Error).message); }
-  f.ok(q10 && hstore.read("h").state?.v === vh, "a unit whose ids left the response horizon is reported (Q10), and not run");
+  f.ok(q10 && instH() === vh, "a unit whose ids left the response horizon is reported (Q10), and not run");
   // a later run with a larger horizon: the index the store holds dropped the unit's entry, which the payload counts
   const wide = new mod.D.DurableRuntime(await generatedFor(mod, echo.pair, echo.name), { store: hstore, generation: 2, clock: () => 1000, horizon: 4, transport: (h) => { h.done("taken"); } });
   wide.start();
-  const vw = hstore.read("h").state?.v;
+  const instW = () => JSON.stringify(wide.payload("h")?.inst);
+  const vw = instW();
   let q10w = 0;
   for (const run of [
     () => wide.receiveUnit("h", "cli", [{ msg: "Req", values: [1], id: "h1" }, { msg: "Req", values: [0], id: "h2" }], { ack: () => {} }),
     () => wide.receive("h", "cli", "Req", [1], { id: "h1", retry: true, ack: () => {} }),
   ]) { try { run(); } catch (e) { if (/Q10/.test((e as Error).message)) q10w++; } }
-  f.ok(q10w === 2 && hstore.read("h").state?.v === vw, `after a restart with a larger horizon, a retry whose entry was dropped is still reported (Q10), and not run (${q10w} of 2 reported)`);
+  f.ok(q10w === 2 && instW() === vw, `after a restart with a larger horizon, a retry whose entry was dropped is still reported (Q10), and not run (${q10w} of 2 reported)`);
   f.ok(!s.breaches.length, `no store breach: ${s.breaches[0]}`);
   // each entry answers in its own shape: a unit of one message is a unit; a retry of a delivery as a unit of one, and
   // of one message of a unit as a delivery
@@ -1182,7 +1719,9 @@ async function gateRestart(mod: Mod, f: Fails): Promise<void> {
   const S0 = s.store.read("z").state!;
   s.dr.receive("z", "cli", "Go", [2], { id: "z2", ack: () => {} });
   s.store.write("z", S0); // a rollback: z's last commit's records are extra (K2)
-  const b = s.run(2);
+  // receivers that ignore copies (EA4): no count commit before a unit handed again, so the takeover's first commit on
+  // x is still to come when a hand-off is answered below
+  const b = s.run(2, { copies: () => false });
   let early = false;
   try { b.dr.wake("x"); } catch { early = true; }
   f.ok(early && !b.dr.quarantined("x") && !b.breaches.length && !b.handed.length, "a wake before the restart is refused, and does nothing");
@@ -1664,6 +2203,28 @@ component C for S {
 }
 `;
 
+/** a timeline with no moves back (every move back an A2 breach), and a message the protocol does not take */
+const TL_SVC = `
+type H = timeline
+contract Front {
+  message Ping
+  message Go
+  message Nope
+  protocol { initial I  I ? Ping -> I  I ? Go -> K  K ? Nope -> I }
+}
+service S {
+  provides cli: Front
+}
+`;
+const TL_COMP = `
+component C for S {
+  var h: H
+  on cli?Ping { h = now(H) }
+  on cli?Go { }
+  on cli?Nope { }
+}
+`;
+
 /** a date clock with a range: a tick after it is outside the date ranges (A3) */
 const DATED_SVC = `
 type Day = date 1d in @2027-01-01 .. @2027-01-04 zone +00:00
@@ -1791,6 +2352,295 @@ async function gateF3(mod: Mod, f: Fails, b: Backend): Promise<void> {
   dr13.start();
   const tk1 = dr13.tick("n"), tk2 = dr13.tick("n");
   f.ok(tk1.breach.length === 1 && tk2.breach.length === 0 && dCalls.length === 1, `[${b}] a first tick outside the date ranges, on an entity with no stored instance, reports the episode once (${JSON.stringify(dCalls)})`);
+  // PO11 (i): a unit refused whole keeps the ledgers before it, so each retry observes the same episode again: it is
+  // identified by the occurrence's identity in the ledger, not by a commit; recorded and reported once, with one id,
+  // which every retry's StepError carries; across a crash before the report, the next run reports it with that id
+  {
+    const refGen = await generatedFor(mod, load(DATED_SVC.replace("message Ping", "message Ping\n  message Go\n  message Nope").replace("I ? Ping -> I", "I ? Ping -> I  I ? Go -> K  K ? Nope -> I"),
+      DATED_COMP.replace("on cli?Ping { d = now(Day) }", "on cli?Ping { d = now(Day) }  on cli?Go { }  on cli?Nope { }")), "dated-nope");
+    const beU = backendOf(mod, b);
+    const uCalls: { breach: string[]; id?: string }[] = [];
+    let uCrash: string | undefined;
+    const runU = (g: number) => {
+      const dr = new mod.D.DurableRuntime(refGen, { store: beU.forRun(), generation: g, clock: () => Date.parse("2027-01-06T00:00:00.000Z"), transport: () => {},
+        onBreach: (_x, br, _d, id) => { uCalls.push({ breach: [...br], ...(id !== undefined ? { id } : {}) }); },
+        hook: (p: string) => { if (p === uCrash) { uCrash = undefined; throw new Crash(); } } });
+      dr.start();
+      return dr;
+    };
+    const u1 = runU(1);
+    const unitOf = (dr: DurT.DurableRuntime) => { let a: DurT.UnitAnswer | undefined; const e = tryIt(() => { a = dr.receiveUnit("u", "cli", [{ msg: "Ping", values: [], id: "p1" }, { msg: "Nope", values: [], id: "p2" }], { ack: () => {} }); }); return { a, e }; };
+    const t1 = unitOf(u1), t2 = unitOf(u1), t3 = unitOf(u1);
+    const ids = uCalls.map((c) => c.id);
+    const pendU = u1.payload("u")?.breaches ?? [];
+    f.ok(uCalls.length === 1 && /^o-/.test(ids[0] ?? "") && uCalls[0].breach.some((t) => /outside_date_range/.test(t)) && [t1, t2, t3].every((t) => t.a?.outcome === "refused" || t.e !== undefined),
+      `[${b}] a unit refused whole: its breach is reported once across its retries, with an id from its occurrence (${JSON.stringify(uCalls)}; ${JSON.stringify([t1, t2, t3].map((t) => t.a?.outcome ?? String(t.e)))})`);
+    f.ok(pendU.length === 1 && pendU[0].id === ids[0] && /^A3\|\d+$/.test(pendU[0].occ?.join() ?? ""), `[${b}] the observation commit records it once, with its occurrence (${JSON.stringify(pendU)})`);
+    // a crash before the report of a first attempt: the next run reports the pending breach with the same id, and the
+    // retries in that run add nothing
+    const beV = backendOf(mod, b);
+    const vCalls: { breach: string[]; id?: string }[] = [];
+    const runV = (g: number, crash?: string) => {
+      let at = crash;
+      const dr = new mod.D.DurableRuntime(refGen, { store: beV.forRun(), generation: g, clock: () => Date.parse("2027-01-06T00:00:00.000Z"), transport: () => {},
+        onBreach: (_x, br, _d, id) => { vCalls.push({ breach: [...br], ...(id !== undefined ? { id } : {}) }); },
+        hook: (p: string) => { if (p === at) { at = undefined; throw new Crash(); } } });
+      dr.start();
+      return dr;
+    };
+    const v1 = runV(1, "chi3");
+    const c1 = unitOf(v1);
+    const v2 = runV(2);
+    unitOf(v2); unitOf(v2);
+    f.ok(c1.e instanceof Crash && vCalls.length === 1 && /^o-/.test(vCalls[0].id ?? "") && (beV.now().read("u").state ? true : false),
+      `[${b}] after a crash before its report, the next run reports it once, with the same id, and its retries report nothing more (${JSON.stringify(vCalls)})`);
+    const v3 = runV(3);
+    const ids3 = new Set([...vCalls.map((c) => c.id)]);
+    void v3;
+    f.ok(ids3.size === 1, `[${b}] every report of it carries one id (${JSON.stringify(vCalls)})`);
+    void uCrash;
+    // a unit refused whole whose onViolation throws: each attempt's StepError carries the one id its occurrence was
+    // recorded under, also the retry's, which records and reports nothing again
+    {
+      const sCalls: (string | undefined)[] = [];
+      const ds = new mod.D.DurableRuntime(refGen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => Date.parse("2027-01-06T00:00:00.000Z"), transport: () => {},
+        onBreach: (_x, _br, _d, id) => { sCalls.push(id); }, onViolation: () => { throw new Error("the host's violation sink is down"); } });
+      ds.start();
+      const unitS = () => tryIt(() => ds.receiveUnit("s", "cli", [{ msg: "Ping", values: [], id: "s1" }, { msg: "Nope", values: [], id: "s2" }], { ack: () => {} })) as RtT.StepError | undefined;
+      const s1 = unitS(), s2 = unitS();
+      f.ok(s1 instanceof mod.R.StepError && s2 instanceof mod.R.StepError && sCalls.length === 1 && typeof s1.id === "string" && s1.id === sCalls[0] && s2.id === s1.id,
+        `[${b}] a unit refused whole whose onViolation throws: the retry's StepError carries the id of the first report (${s1?.id}, ${s2?.id}; ${JSON.stringify(sCalls)})`);
+    }
+    // a retry of a unit refused whole whose member's StepError holds an occurrence recorded before (an episode outside
+    // the date ranges, observed again from the same ledgers) and a new one (a timeline's move back, the counter read
+    // lower this time): it carries the id of the retry's own commit, the one its report has; a further retry, both
+    // recorded before under two ids, carries the id its first one was recorded under (here the retry before it's)
+    {
+      const xgen = await generatedFor(mod, load(IDX_SVC, IDX_COMP), "identity");
+      let t = Date.parse("2027-01-02T00:00:00.000Z");
+      let reads: number[] = [];
+      const xCalls: { breach: string[]; id?: string }[] = [];
+      const dx = new mod.D.DurableRuntime(xgen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => t, counters: { H: () => reads.shift() ?? 20 }, transport: () => {},
+        onBreach: (_x, br, _d, id) => { xCalls.push({ breach: [...br], ...(id !== undefined ? { id } : {}) }); }, onViolation: () => { throw new Error("the host's violation sink is down"); } });
+      dx.start();
+      dx.receive("x", "cli", "Ping", [], { id: "p0", ack: () => {} });
+      t = Date.parse("2027-01-06T00:00:00.000Z");
+      const unitX = (r: number) => { reads = [r]; return tryIt(() => dx.receiveUnit("x", "cli", [{ msg: "Ping", values: [], id: "p1" }], { ack: () => {} })) as RtT.StepError | undefined; };
+      const x1 = unitX(20), x2 = unitX(10), x3 = unitX(10);
+      const mixed = x2 instanceof mod.R.StepError && x2.breach.some((s) => /moved back/.test(s)) && x2.breach.some((s) => /outside_date_range|outside the range/.test(s));
+      f.ok(mixed && x1 instanceof mod.R.StepError && xCalls.length === 2 && x1.id === xCalls[0].id && x2.id !== undefined && x2.id === xCalls[1].id && xCalls[1].breach.every((s) => /moved back/.test(s)),
+        `[${b}] a retry whose StepError holds an occurrence recorded before and a new one carries its own commit's id, the one its report has (${JSON.stringify(x2?.breach)}; ${x1?.id}, ${x2?.id}; ${JSON.stringify(xCalls)})`);
+      f.ok(x3 instanceof mod.R.StepError && xCalls.length === 2 && x3.id !== undefined && x3.id === x2?.id,
+        `[${b}] a further retry, every occurrence recorded before under two ids, carries the id its first one was recorded under (${x3?.id}, ${x2?.id}; ${JSON.stringify(xCalls)})`);
+      // `ids`, the id of each breach's record, index for index: the move back this retry's commit recorded, the episode
+      // the first attempt's
+      f.ok(idsJson(x1) === JSON.stringify([xCalls[0]?.id]) && idsJson(x2) === JSON.stringify(x2?.breach.map((s) => (/moved back/.test(s) ? xCalls[1]?.id : xCalls[0]?.id)))
+        && idsJson(x3) === idsJson(x2) && x2?.breach.length === 2,
+        `[${b}] each StepError's ids give the record of each of its breaches, index for index (${idsJson(x1)}; ${idsJson(x2)}; ${idsJson(x3)}; ${JSON.stringify(xCalls)})`);
+    }
+    // `ids` by occurrence, not by text (PO11 (i)): a unit of four refused whole, its last member's step throwing (its
+    // external), reads the timeline [20, 20, 20, 10]: the last member's move back is recorded. Its retry reads
+    // [20, 10, 20, 10]: a new move back in member two (another observation, another occurrence) and the old one in
+    // member four, with the same text. The retry's StepError holds member four's breach alone: its id is the first
+    // attempt's record, not the retry's, which recorded member two's
+    {
+      const wgen = await generatedFor(mod, load(`
+type H = timeline
+contract Front {
+  message Ping
+  message Run
+  protocol { initial I  I ? Ping -> I  I ? Run -> I }
+}
+service W {
+  provides cli: Front
+  external go(): bool
+}
+`, `
+component C for W {
+  var h: H
+  on cli?Ping { h = now(H) }
+  on cli?Run { if go() { h = now(H) } }
+}
+`), "ids-by-occurrence");
+      let reads: number[] = [];
+      const wCalls: { breach: string[]; id?: string }[] = [];
+      const dw = new mod.D.DurableRuntime(wgen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => Date.parse("2027-01-02T00:00:00.000Z"), counters: { H: () => reads.shift() ?? 20 }, transport: () => {},
+        onBreach: (_x, br, _d, id) => { wCalls.push({ breach: [...br], ...(id !== undefined ? { id } : {}) }); }, externals: { go: () => { throw new Error("the host's external is down"); } } });
+      dw.start();
+      reads = [20];
+      dw.receive("w", "cli", "Ping", [], { id: "q0", ack: () => {} });
+      const unitW = (r: number[]) => { reads = [...r]; return tryIt(() => dw.receiveUnit("w", "cli", [{ msg: "Ping", values: [], id: "q1" }, { msg: "Ping", values: [], id: "q2" }, { msg: "Ping", values: [], id: "q3" }, { msg: "Run", values: [], id: "q4" }], { ack: () => {} })) as RtT.StepError | undefined; };
+      const w1 = unitW([20, 20, 20, 10]), w2 = unitW([20, 10, 20, 10]);
+      const same = w1 instanceof mod.R.StepError && w2 instanceof mod.R.StepError && w1.breach.length === 1 && JSON.stringify(w2.breach) === JSON.stringify(w1.breach)
+        && wCalls.length === 2 && JSON.stringify(wCalls[1].breach) === JSON.stringify(w1.breach) && wCalls[0].id !== wCalls[1].id;
+      f.ok(same && w1.id === wCalls[0].id && idsJson(w1) === JSON.stringify([wCalls[0].id]) && w2.id === wCalls[0].id && idsJson(w2) === JSON.stringify([wCalls[0].id]),
+        `[${b}] a retry's StepError whose breach has the text of a new occurrence of the retry gives the record of its own occurrence, the first attempt's (${JSON.stringify(w2?.breach)}; ${w1?.id} ${idsJson(w1)}, ${w2?.id} ${idsJson(w2)}; ${JSON.stringify(wCalls)})`);
+    }
+    // A3: two episodes outside the ranges, each observed only by a refused unit, with a step inside the ranges
+    // committed between them: two occurrences, each reported (the step inside numbers the next episode apart)
+    {
+      let now = Date.parse("2026-12-31T00:00:00.000Z");
+      const eCalls: { breach: string[]; id?: string }[] = [];
+      const de = new mod.D.DurableRuntime(refGen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => now, transport: () => {},
+        onBreach: (_x, br, _d, id) => { eCalls.push({ breach: [...br], ...(id !== undefined ? { id } : {}) }); } });
+      de.start();
+      const unitE = () => tryIt(() => de.receiveUnit("e", "cli", [{ msg: "Ping", values: [], id: `e${now}` }, { msg: "Nope", values: [], id: `n${now}` }], { ack: () => {} }));
+      unitE(); unitE();
+      now = Date.parse("2027-01-02T00:00:00.000Z");
+      de.receive("e", "cli", "Ping", [], { id: "in1", ack: () => {} });
+      now = Date.parse("2027-01-06T00:00:00.000Z");
+      unitE(); unitE();
+      const outs = eCalls.filter((c) => c.breach.some((t) => /outside_date_range/.test(t)));
+      f.ok(outs.length === 2 && outs[0].id !== outs[1].id, `[${b}] two episodes outside the ranges, refused units both, a step inside committed between them: each reported once (${JSON.stringify(eCalls)})`);
+    }
+    // A3: an episode a refused unit observed (its instance kept, so the episode stays open) is the same one to a tick,
+    // a refused step and a taken step at the same clock after it: reported once, under the unit's id
+    // the occurrence a refused unit recorded stays known after its report has left the payload (a commit that does not
+    // observe drops it there): a later run's tick, from the same instance, reports it no more (`Payload.known`)
+    {
+      let now = Date.parse("2027-01-02T00:00:00.000Z");
+      const kCalls: { breach: string[]; id?: string }[] = [];
+      const beK = backendOf(mod, b);
+      const runK = (g: number) => {
+        const dk = new mod.D.DurableRuntime(refGen, { store: beK.forRun(), generation: g, clock: () => now, transport: () => {},
+          onBreach: (_x, br, _d, id) => { kCalls.push({ breach: [...br], ...(id !== undefined ? { id } : {}) }); } });
+        dk.start();
+        return dk;
+      };
+      const k1 = runK(1);
+      k1.receive("k", "cli", "Ping", [], { id: "p0", ack: () => {} });
+      now = Date.parse("2027-01-06T00:00:00.000Z");
+      tryIt(() => k1.receiveUnit("k", "cli", [{ msg: "Ping", values: [], id: "p1" }, { msg: "Nope", values: [], id: "n1" }], { ack: () => {} }));
+      // the next run reports it again at its start, then a finding (a unit partly taken before) commits without observing
+      const k2 = runK(2);
+      tryIt(() => k2.receiveUnit("k", "cli", [{ msg: "Ping", values: [], id: "p0" }, { msg: "Ping", values: [], id: "p9" }], { ack: () => {} }));
+      const left = (k2.payload("k")?.breaches ?? []).some((x) => x.breach.some((t) => /outside_date_range/.test(t)));
+      const k3 = runK(3);
+      tryIt(() => k3.tick("k"));
+      const outs = kCalls.filter((c) => c.breach.some((t) => /outside_date_range/.test(t)));
+      f.ok(!left && outs.length >= 1 && new Set(outs.map((c) => c.id)).size === 1,
+        `[${b}] an occurrence a refused unit recorded, its report gone from the payload: a later run's tick reports it under no new id (${left}; ${JSON.stringify(kCalls)})`);
+      f.ok(Object.keys(k3.payload("k")?.known ?? {}).length === 0,
+        `[${b}] the tick's commit observed it, and drops what the payload knew (${JSON.stringify(k3.payload("k")?.known)})`);
+    }
+    // an episode a refused unit observed on a new instance, ended by a tick inside the ranges: the tick commits, so the
+    // next episode, again observed only by a refused unit, is a new occurrence, reported under its own id
+    {
+      let now = Date.parse("2026-12-31T00:00:00.000Z");
+      const nCalls: { breach: string[]; id?: string }[] = [];
+      const dn = new mod.D.DurableRuntime(refGen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => now, transport: () => {},
+        onBreach: (_x, br, _d, id) => { nCalls.push({ breach: [...br], ...(id !== undefined ? { id } : {}) }); } });
+      dn.start();
+      const unitN = () => tryIt(() => dn.receiveUnit("n", "cli", [{ msg: "Ping", values: [], id: `p${now}` }, { msg: "Nope", values: [], id: `n${now}` }], { ack: () => {} }));
+      unitN();
+      now = Date.parse("2027-01-02T00:00:00.000Z");
+      tryIt(() => dn.tick("n"));
+      now = Date.parse("2027-01-06T00:00:00.000Z");
+      unitN();
+      const outs = nCalls.filter((c) => c.breach.some((t) => /outside_date_range/.test(t)));
+      f.ok(outs.length === 2 && outs[0].id !== outs[1].id,
+        `[${b}] two episodes on a new instance, each observed only by a refused unit, a tick inside between them: two reports (${JSON.stringify(nCalls)})`);
+    }
+    for (const after of ["tick", "refused", "taken"] as const) {
+      const aCalls: { breach: string[]; id?: string }[] = [];
+      const da = new mod.D.DurableRuntime(refGen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => Date.parse("2027-01-06T00:00:00.000Z"), transport: () => {},
+        onBreach: (_x, br, _d, id) => { aCalls.push({ breach: [...br], ...(id !== undefined ? { id } : {}) }); } });
+      da.start();
+      tryIt(() => da.receiveUnit("a", "cli", [{ msg: "Ping", values: [], id: "a1" }, { msg: "Nope", values: [], id: "a2" }], { ack: () => {} }));
+      if (after === "tick") tryIt(() => da.tick("a"));
+      else tryIt(() => da.receive("a", "cli", after === "refused" ? "Nope" : "Ping", [], { id: "a3", ack: () => {} }));
+      const outs = aCalls.filter((c) => c.breach.some((t) => /outside_date_range/.test(t)));
+      f.ok(outs.length === 1 && typeof outs[0].id === "string",
+        `[${b}] an episode outside the ranges a refused unit reported, then a ${after === "tick" ? "tick" : `${after} step`} at the same clock: reported once, under one id (${JSON.stringify(aCalls)})`);
+    }
+    // A2: two moves back of a timeline between the same readings, each observed only by a refused unit, with steps
+    // committed between them: two occurrences, each reported; the retries of each, from the same committed instance,
+    // report nothing more
+    {
+      const tlGen = await generatedFor(mod, load(TL_SVC, TL_COMP), "timeline-nope");
+      let hv = 20;
+      const tCalls: { breach: string[]; id?: string }[] = [];
+      const dt = new mod.D.DurableRuntime(tlGen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => 1000, counters: { H: () => hv }, transport: () => {},
+        onBreach: (_x, br, _d, id) => { tCalls.push({ breach: [...br], ...(id !== undefined ? { id } : {}) }); } });
+      dt.start();
+      let k = 0;
+      const unitT = () => { k++; return tryIt(() => dt.receiveUnit("t", "cli", [{ msg: "Ping", values: [], id: `p${k}` }, { msg: "Nope", values: [], id: `q${k}` }], { ack: () => {} })); };
+      dt.receive("t", "cli", "Ping", [], { id: "h20", ack: () => {} });
+      hv = 15; unitT(); unitT();
+      hv = 10; dt.receive("t", "cli", "Ping", [], { id: "h10", ack: () => {} });
+      hv = 20; dt.receive("t", "cli", "Ping", [], { id: "h20b", ack: () => {} });
+      hv = 15; unitT(); unitT();
+      const backs = tCalls.filter((c) => c.breach.some((t) => /moved back by 5, from 20 to 15/.test(t)));
+      f.ok(backs.length === 2 && backs[0].id !== backs[1].id, `[${b}] two moves back between the same readings, refused units both: each reported once, under its own id (${JSON.stringify(tCalls)})`);
+    }
+    // the occurrences a run reported are forgotten once the committed instance has absorbed them (the one rule, as the
+    // payload's `known`): recurring moves back, each committed and reported, leave none in the run's memory
+    {
+      const tlGen = await generatedFor(mod, load(TL_SVC, TL_COMP), "timeline-nope");
+      let hv = 20;
+      const tCalls: string[][] = [];
+      const dt = new mod.D.DurableRuntime(tlGen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => 1000, counters: { H: () => hv }, transport: () => {},
+        onBreach: (_x, br) => { tCalls.push([...br]); } });
+      dt.start();
+      for (let k = 0; k < 4; k++) {
+        hv = 20; dt.receive("m", "cli", "Ping", [], { id: `u${k}`, ack: () => {} });
+        hv = 15; dt.receive("m", "cli", "Ping", [], { id: `d${k}`, ack: () => {} });
+      }
+      hv = 15; dt.receive("m", "cli", "Ping", [], { id: "z", ack: () => {} });
+      const memOcc = (dt as unknown as { mems: Map<string, { occ: Map<string, string> }> }).mems.get("m")!.occ;
+      const backs = tCalls.filter((c) => c.some((t) => /moved back by 5, from 20 to 15/.test(t)));
+      f.ok(backs.length === 4 && memOcc.size === 0 && !Object.keys(dt.payload("m")?.known ?? {}).length,
+        `[${b}] recurring moves back, each committed and reported: the run keeps none of the occurrences its committed instance absorbed (${backs.length} reported; ${JSON.stringify([...memOcc])})`);
+    }
+  }
+  // a tick reads no timeline: a move back a refused unit recorded is not absorbed by it, and stays known; after a
+  // restart, a step that observes the same move reports it under no new id
+  {
+    const tlGen = await generatedFor(mod, load(TL_SVC, TL_COMP), "timeline-nope");
+    let hv = 20;
+    const aCalls: { breach: string[]; id?: string }[] = [];
+    const beA = backendOf(mod, b);
+    const runA = (g: number) => {
+      const da = new mod.D.DurableRuntime(tlGen, { store: beA.forRun(), generation: g, clock: () => 1000, counters: { H: () => hv }, transport: () => {},
+        onBreach: (_x, br, _d, id) => { aCalls.push({ breach: [...br], ...(id !== undefined ? { id } : {}) }); } });
+      da.start();
+      return da;
+    };
+    const a1 = runA(1);
+    a1.receive("a", "cli", "Ping", [], { id: "h20", ack: () => {} });
+    hv = 15;
+    tryIt(() => a1.receiveUnit("a", "cli", [{ msg: "Ping", values: [], id: "p1" }, { msg: "Nope", values: [], id: "q1" }], { ack: () => {} }));
+    tryIt(() => a1.tick("a"));
+    const kept = Object.keys(a1.payload("a")?.known ?? {}).some((o) => o.startsWith("A2|"));
+    const a2 = runA(2);
+    tryIt(() => a2.receive("a", "cli", "Ping", [], { id: "h15", ack: () => {} }));
+    const backs = aCalls.filter((c) => c.breach.some((t) => /moved back by 5, from 20 to 15/.test(t)));
+    f.ok(kept && backs.length >= 1 && new Set(backs.map((c) => c.id)).size === 1,
+      `[${b}] a move back a refused unit recorded, a tick, a restart, a step that observes it: one id (${kept}; ${JSON.stringify(aCalls)})`);
+  }
+  // each monitor numbers its own observations: with date clocks and a timeline, a tick inside the ranges observes the
+  // dates only, and numbers no move back apart; a step that observes the move back a refused unit recorded reports it
+  // under no new id
+  {
+    const dtGen = await generatedFor(mod, load(
+      DATED_SVC.replace("contract Front {", "type H = timeline\ncontract Front {").replace("message Ping", "message Ping\n  message Go\n  message Nope")
+        .replace("I ? Ping -> I", "I ? Ping -> I  I ? Go -> K  K ? Nope -> I"),
+      DATED_COMP.replace("var d: Day", "var d: Day\n  var h: H").replace("on cli?Ping { d = now(Day) }", "on cli?Ping { d = now(Day)  h = now(H) }  on cli?Go { }  on cli?Nope { }")), "dated-timeline");
+    let hv = 20;
+    const now = Date.parse("2027-01-02T00:00:00.000Z");
+    const mCalls: { breach: string[]; id?: string }[] = [];
+    const dm = new mod.D.DurableRuntime(dtGen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => now, counters: { H: () => hv }, transport: () => {},
+      onBreach: (_x, br, _d, id) => { mCalls.push({ breach: [...br], ...(id !== undefined ? { id } : {}) }); } });
+    dm.start();
+    dm.receive("m", "cli", "Ping", [], { id: "h20", ack: () => {} });
+    hv = 15;
+    tryIt(() => dm.receiveUnit("m", "cli", [{ msg: "Ping", values: [], id: "p1" }, { msg: "Nope", values: [], id: "q1" }], { ack: () => {} }));
+    tryIt(() => dm.tick("m"));
+    tryIt(() => dm.receive("m", "cli", "Ping", [], { id: "h15", ack: () => {} }));
+    const backs = mCalls.filter((c) => c.breach.some((t) => /moved back by 5, from 20 to 15/.test(t)));
+    f.ok(backs.length >= 1 && new Set(backs.map((c) => c.id)).size === 1,
+      `[${b}] dates and a timeline: a move back a refused unit recorded, a tick inside the ranges, a step that observes it: one id (${JSON.stringify(mCalls)})`);
+  }
   // without onBreach, a host error that escapes a step in place of its answer carries the step's breach (a StepError)
   let tq = 1000, qdown = false;
   const plain = new mod.D.DurableRuntime(gen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => tq, transport: () => {},
@@ -1801,6 +2651,57 @@ async function gateF3(mod: Mod, f: Fails, b: Backend): Promise<void> {
   const errQ = tryIt(() => plain.receive("q", "cli", "Go", [], { id: "q2", ack: () => {} }));
   f.ok(errQ instanceof mod.R.StepError && errQ.breach.some((s) => /lag/.test(s)) && errQ.cause instanceof Error && /scheduler is down/.test(errQ.cause.message),
     `[${b}] without onBreach, a schedule that throws after a commit with a breach throws a StepError with the breach and the cause (${String(errQ)}; ${JSON.stringify((errQ as { breach?: unknown }).breach)})`);
+  // PO11, rule H: an onOccurrences that throws skips no report and replaces no error: after a step that returns, the
+  // breach is reported, then its error thrown; after a step that throws, the StepError keeps its cause and carries the
+  // callback's error as its host error
+  {
+    let to = 1000, down = false;
+    const rep: string[][] = [];
+    const occ = () => { throw new Error("the host's occurrence sink is down"); };
+    const r0 = new mod.R.Runtime(gen, { clock: () => to, onOccurrences: occ, onBreach: (_x, br) => { rep.push([...br]); },
+      schedule: () => { if (down) throw new Error("the host's scheduler is down"); } });
+    r0.receive("o", "cli", "Go", [], { id: "o1" });
+    to = 1300;
+    const e1 = tryIt(() => r0.receive("o", "cli", "Go", [], { id: "o2" }));
+    f.ok(rep.length === 1 && rep[0].some((t) => /lag/.test(t)) && e1 instanceof Error && /occurrence sink/.test(e1.message),
+      `[${b}] an onOccurrences that throws after a step: the breach is reported, then the error thrown (${JSON.stringify(rep)}; ${String(e1)})`);
+    // both throw: both are called, and the first error is the one thrown
+    let tb = 1000, bcalls = 0;
+    const rb = new mod.R.Runtime(gen, { clock: () => tb, onOccurrences: occ, onBreach: () => { bcalls++; throw new Error("the host's breach sink is down"); } });
+    rb.receive("ob", "cli", "Go", [], { id: "b1" });
+    tb = 1300;
+    const eb = tryIt(() => rb.receive("ob", "cli", "Go", [], { id: "b2" }));
+    f.ok(bcalls === 1 && eb instanceof Error && /occurrence sink/.test(eb.message),
+      `[${b}] an onOccurrences and an onBreach that both throw after a step: both are called, the first error thrown (${bcalls}; ${String(eb)})`);
+    const r1 = new mod.R.Runtime(gen, { clock: () => to, onOccurrences: occ, onBreach: (_x, br) => { rep.push([...br]); },
+      schedule: () => { if (down) throw new Error("the host's scheduler is down"); } });
+    to = 1000;
+    r1.receive("p", "cli", "Go", [], { id: "p1" });
+    to = 1300; down = true;
+    const e2 = tryIt(() => r1.receive("p", "cli", "Go", [], { id: "p2" })) as RtT.StepError | undefined;
+    f.ok(rep.length === 2 && e2 instanceof mod.R.StepError && e2.cause instanceof Error && /scheduler is down/.test(e2.cause.message) && e2.hookFailed === true && /occurrence sink/.test(String((e2.hookError as Error)?.message)),
+      `[${b}] an onOccurrences that throws after a step that throws: the breach is reported, the StepError keeps its cause and carries the callback's error (${JSON.stringify(rep)}; ${String(e2)}; ${String(e2?.hookError)})`);
+  }
+  // PO11: a timer's step refused for a violation whose onViolation throws: its StepError carries the id of the
+  // observation commit that recorded its breach, the id onBreach got with it; and `commitOf` gives an answer's commit
+  {
+    const violGen = await generatedFor(mod, load(VIOL_SVC, VIOL_COMP), "viol");
+    let tv = 1000;
+    const got: (string | undefined)[] = [];
+    const timers: RtT.Scheduled[] = [];
+    const rv = new mod.D.DurableRuntime(violGen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => tv, transport: () => {},
+      onBreach: (_x, _br, _d, id) => { got.push(id); }, schedule: (t) => { timers.push(t); },
+      onViolation: () => { throw new Error("the host's violation sink is down"); } });
+    rv.start();
+    const dv = rv.receive("v", "cli", "Go", [], { id: "v1", ack: () => {} });
+    const cv = rv.commitOf(dv);
+    f.ok(typeof cv === "string" && cv.length > 0, `[${b}] commitOf gives the id of the commit that recorded an answer's step (${cv})`);
+    tv = 1300;
+    const tm = timers.find((t) => "timer" in t && t.timer === "T");
+    const ev = tm ? tryIt(() => rv.fire("v", "T", tm.generation)) : new Error("no timer scheduled");
+    f.ok(ev instanceof mod.R.StepError && ev.breach.some((t) => /lag/.test(t)) && got.length === 1 && got[0] !== undefined && ev.id === got[0],
+      `[${b}] a refused timer step's StepError carries its observation commit's id, the one onBreach got (${String(ev)}; ${(ev as { id?: string } | undefined)?.id}; ${JSON.stringify(got)})`);
+  }
   // a restart whose host callbacks throw (each report, each schedule, each hand-off) recovers every instance all the same: each
   // pending breach is reported, each timer scheduled, each head unit handed again; then the first error is thrown
   const beR = backendOf(mod, b);
@@ -1811,12 +2712,847 @@ async function gateF3(mod: Mod, f: Fails, b: Backend): Promise<void> {
   tr = 1300;
   for (const x of ["ra", "rb"]) prev.receive(x, "cli", "Beat", [], { id: `${x}2`, ack: () => {} });
   const reported: string[] = [], scheduled: string[] = [], again: string[] = [];
-  const next = new mod.D.DurableRuntime(sendGen, { store: beR.forRun(), generation: 2, clock: () => tr, transport: (h) => { again.push(h.entity); throw new Error("the host's transport is down"); },
+  // (its receivers ignore copies, EA4: the units handed again are not counted, so the reports are the pending breaches)
+  const next = new mod.D.DurableRuntime(sendGen, { store: beR.forRun(), generation: 2, clock: () => tr, copies: () => false, transport: (h) => { again.push(h.entity); throw new Error("the host's transport is down"); },
     onBreach: (x) => { reported.push(x); throw new Error("the host's breach sink is down"); },
     schedule: (t) => { scheduled.push(t.entity); throw new Error("the host's scheduler is down"); } });
   const errR = tryIt(() => next.start());
   f.ok(errR instanceof Error && /breach sink is down/.test(errR.message) && reported.length === 2 && scheduled.length === 2 && ["ra", "rb"].every((x) => again.includes(x)),
     `[${b}] a restart whose reports and schedules throw recovers every instance, then throws the first error (${String(errR)}; reported ${reported.join(",")}; scheduled ${scheduled.join(",")}; handed ${again.join(",")})`);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// PO11 (i), the one rule of occurrence identity, explored: random sequences on a service with every monitor that
+// places its occurrences (A1, A2, A3), checked against an oracle of the rule that places them itself
+
+/** date clocks (A3), a timeline with no moves back and a message with a window on it (A2), a timer with a lag (A1), a
+ *  message the protocol refuses (a unit refused whole), and a keyed port whose replies are never settled, so that its
+ *  third conversation is deferred */
+const IDX_SVC = `
+type Day = date 1d in @2027-01-01 .. @2027-01-04 zone +00:00
+type H = timeline
+type K = opaque
+contract Front {
+  message Ping
+  message Mark(at: H[0..5])
+  message Arm
+  message Go
+  message Nope
+  protocol { initial I  I ? Ping -> I  I ? Mark -> I  I ? Arm -> I  I ? Go -> G  G ? Nope -> I }
+}
+contract Side {
+  key k: K
+  message Req
+  message Ok
+  protocol { initial Idle  Idle ? Req -> Busy  Busy ! Ok -> Done }
+}
+service S {
+  provides cli: Front
+  provides side: Side max 1
+  time { timer lag 10ms }
+}
+`;
+const IDX_COMP = `
+component C for S {
+  var d: Day
+  var h: H
+  timer T
+  on cli?Ping { d = now(Day)  h = now(H) }
+  on cli?Mark(a) { }
+  on cli?Arm { start T after 100ms }
+  on cli?Go { }
+  on cli?Nope { }
+  on T { }
+  on side[c]?Req { send side[c]!Ok }
+}
+`;
+
+type Mon = "A1" | "A2" | "A3";
+/** an observation of a monitor in the op under way, with what it found (the text, and its identity less its place: an
+ *  A2 or A3 identity less its observation's number, an A1 identity's arming "deadline@handle" alone) */
+interface Seen { k: Mon; found: { text: string; detail: string }[] }
+let observations: Seen[] | null = null;
+let observing: Seen | null = null;
+const watched = new WeakSet<object>();
+/** the oracle's eyes: each call of a monitor of the 0.1 runtime that observes (`observeRange` with date clocks,
+ *  `observeLines` with a reading of the timelines, `observeLag`), and each occurrence it finds. The numbering and the
+ *  armings are the oracle's own, not the runtime's */
+function watchMonitors(mod: Mod): void {
+  const P = mod.R.Runtime.prototype as unknown as Record<string, (...a: unknown[]) => unknown>;
+  if (watched.has(P)) return;
+  watched.add(P);
+  const wrap = (name: string, k: Mon, observes: (self: { sem: { clocks?: unknown } }, a: unknown[]) => boolean) => {
+    const orig = P[name];
+    P[name] = function (this: { sem: { clocks?: unknown } }, ...a: unknown[]) {
+      if (!observations || !observes(this, a)) return orig.apply(this, a);
+      const o: Seen = { k, found: [] };
+      observations.push(o);
+      const was = observing;
+      observing = o;
+      try { return orig.apply(this, a); } finally { observing = was; }
+    };
+  };
+  wrap("observeRange", "A3", (self) => !!self.sem.clocks);
+  wrap("observeLines", "A2", (_s, a) => !!a[1] && !!(a[0] as { state: { tl?: unknown } }).state.tl);
+  wrap("observeLag", "A1", () => true);
+  const found = P.found;
+  P.found = function (this: unknown, ...a: unknown[]) {
+    const [, text, identity] = a as [string[], string, string | null];
+    if (observing && identity) {
+      const detail = identity.startsWith("A1|[") ? String((JSON.parse(identity.slice(3)) as unknown[])[2]) : identity.startsWith("A1|") ? identity.slice(3).replace(/\|\d+$/, "") : identity.slice(3, identity.lastIndexOf("|"));
+      observing.found.push({ text, detail });
+    }
+    return found.apply(this, a);
+  };
+}
+
+/** a seeded generator (mulberry32) */
+const seeded = (seed: number) => () => { seed = (seed + 0x6d2b79f5) | 0; let t = seed; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+
+/** the entries of a sequence, drawn as moves: an arming past its lag (`lag`), a unit refused whole and its retry, a
+ *  commit whose lag monitor does not run (`quiet`: a timeline-window rejection, a keyed deferral), a step, a tick, a
+ *  restart, time passing. A sequence starts with a prelude of units, retries, ticks and time only (an instance whose
+ *  timelines no committed step has read yet), then any move */
+const IDX_MOVES = ["lag", "bad", "bad", "retry", "retry", "quiet", "step", "step", "tick", "restart", "time"] as const;
+const IDX_PRELUDE = ["bad", "retry", "tick", "time", "restart"] as const;
+type IdxOp = "ping" | "nope" | "mark" | "markout" | "arm" | "bad" | "good" | "retry" | "side" | "fire" | "tick" | "wait" | "near" | "leave" | "enter" | "restart";
+
+/**
+ * PO11 (i), the one rule (po11-proof.md section 9), explored: random sequences of entries on one entity of a service
+ * with date clocks, a timeline and a lag (refused units and their retries, refused and taken steps, ticks inside and
+ * outside the ranges, restarts with fresh memory, timeline-window rejections, keyed deferrals, a timer's firings),
+ * the clock moving on between the members of a unit or not, checked against an oracle of the rule: for A2 and A3, it
+ * numbers each monitor's observations itself (one past its monitor's count in the instance committed before the entry,
+ * plus the ones before it in the entry; an entry whose instance is committed, any but a unit refused whole, adds its
+ * observations to the counts), and an occurrence is its monitor, what it found and that number; for A1, an occurrence
+ * is its arming (the deadline and its handle: in this service no two armings share them), absorbed once a committed
+ * entry found it or the timer committed (scheduled) was armed later or ended. After each entry: every occurrence found
+ * has been reported (none suppressed), every occurrence has one id across every report (`onBreach`, and a
+ * `StepError`'s id: a retry's), and the payload's `known` holds no occurrence the committed history has absorbed
+ */
+async function gateIdentity(mod: Mod, f: Fails): Promise<void> {
+  const gen = await generatedFor(mod, load(IDX_SVC, IDX_COMP), "identity");
+  watchMonitors(mod);
+  const SEQS = quick ? 1500 : 5000, LEN = 10;
+  const inside = Date.parse("2027-01-02T00:00:00.000Z"), before = Date.parse("2026-12-31T12:00:00.000Z"), after = Date.parse("2027-01-06T00:00:00.000Z");
+  const tally = { ops: 0, occurrences: 0, retried: 0, deferred: 0, rejected: 0, a1: 0, a2: 0, a3: 0 };
+  for (let s = 0; s < SEQS && !f.full; s++) {
+    const rnd = seeded(0x5eed + s);
+    const pick = <T>(xs: readonly T[]): T => xs[Math.floor(rnd() * xs.length)];
+    const store = new mod.S.MemoryStore();
+    let t = rnd() < 0.5 ? before : inside;
+    let reads: number[] = [];
+    let hv = 20;
+    let gT: number | undefined;
+    let reports: { breach: string[]; id: string }[] = [];
+    let g = 0, sides = 0, drift = 0;
+    // the arming of T the committed history holds (its deadline, as scheduled), and the latest one it ended
+    let armedT: number | undefined, endedT = -Infinity;
+    const start = () => {
+      const dr = new mod.D.DurableRuntime(gen, { store, generation: ++g, clock: () => { const v = t; t += drift; return v; }, counters: { H: () => reads.shift() ?? hv }, transport: () => {},
+        schedule: (x) => { if ("timer" in x && x.timer === "T") { gT = x.generation; if (armedT !== undefined && armedT !== x.at) endedT = Math.max(endedT, armedT); armedT = x.at; } },
+        unschedule: (x) => { if ("timer" in x && x.timer === "T") { endedT = Math.max(endedT, x.at); armedT = undefined; } },
+        onBreach: (_x, breach, _d, id) => { reports.push({ breach: [...breach], id: id ?? "(none)" }); } });
+      dr.start();
+      return dr;
+    };
+    let dr = start();
+    const counts: Record<Mon, number> = { A1: 0, A2: 0, A3: 0 };
+    const foundCommitted = new Set<string>();
+    const ids = new Map<string, Set<string>>();
+    const byText = new Map<string, Set<string>>();
+    let last: { msgs: { msg: string; values: unknown[]; id: string }[]; reads: number[] } | null = null;
+    const log: string[] = [];
+    let n = 0;
+    const prelude = Math.floor(rnd() * 6);
+    const ops: IdxOp[] = [];
+    for (let k = 0; k < LEN; k++) {
+      const mv = k < prelude ? pick(IDX_PRELUDE) : pick(IDX_MOVES);
+      if (mv === "lag") ops.push("arm", pick(["wait", "near"] as const));
+      else if (mv === "quiet") ops.push(pick(["markout", "side"] as const));
+      else if (mv === "step") ops.push(pick(["ping", "good", "nope", "fire", "mark", "side"] as const));
+      else if (mv === "time") ops.push(k < prelude ? pick(["wait", "enter"] as const) : pick(["wait", "enter", "leave"] as const));
+      else ops.push(mv);
+    }
+    for (const op of ops) {
+      if (f.full) break;
+      const v0 = store.read("e").state?.v ?? 0;
+      const base = { ...counts };
+      observations = [];
+      reports = [];
+      let unitAnswer: string | undefined;
+      let err: unknown;
+      const r = () => pick([10, 15, 20]);
+      try {
+        if (op === "ping" || op === "nope" || op === "arm") { reads = [r()]; dr.receive("e", "cli", op === "ping" ? "Ping" : op === "nope" ? "Nope" : "Arm", [], { id: `m${++n}`, ack: () => {} }); }
+        else if (op === "mark" || op === "markout") { const x = r(); reads = [x]; const d = dr.receive("e", "cli", "Mark", [x + pick(op === "mark" ? [-3, 2, 9] : [-3, 9])], { id: `m${++n}`, ack: () => {} }); if (d.outcome === "rejected") tally.rejected++; }
+        else if (op === "side") { reads = [r()]; const d = dr.receive("e", "side", "Req", [], { id: `m${++n}`, key: `#k${sides++}`, ack: () => {} }); if (d.outcome === "deferred") tally.deferred++; }
+        else if (op === "bad" || op === "good" || (op === "retry" && last)) {
+          if (op === "retry") tally.retried++;
+          else last = { msgs: op === "good" ? [{ msg: "Go", values: [], id: `m${++n}` }, { msg: "Nope", values: [], id: `m${++n}` }]
+            : [...(rnd() < 0.5 ? [{ msg: "Ping", values: [], id: `m${++n}` }] : []), { msg: "Ping", values: [], id: `m${++n}` }, { msg: "Nope", values: [], id: `m${++n}` }], reads: [r(), r(), r()] };
+          reads = [...last!.reads];
+          // the clock moves on between the members, or not: a retry may observe on other members than its first attempt
+          drift = pick([0, 0, 25]);
+          try { unitAnswer = dr.receiveUnit("e", "cli", last!.msgs, { ack: () => {} }).outcome; } finally { drift = 0; }
+        }
+        else if (op === "fire" && gT !== undefined) { reads = [r()]; dr.fire("e", "T", gT); }
+        else if (op === "tick") dr.tick("e");
+        else if (op === "wait") t += 120;
+        else if (op === "near") t += 100;
+        else if (op === "leave") t = Math.max(t, after);
+        else if (op === "enter") t = Math.max(t, inside);
+        else if (op === "restart") dr = start();
+      } catch (e) {
+        err = e;
+        if (e instanceof mod.R.StepError && e.id !== undefined) reports.push({ breach: [...e.breach], id: e.id });
+      }
+      const seen = observations;
+      observations = null;
+      reads = [];
+      tally.ops++;
+      // the oracle's numbers, and its counts once the entry's instance is committed
+      const pos: Record<Mon, number> = { A1: 0, A2: 0, A3: 0 };
+      const found: { oid: string; text: string }[] = [];
+      for (const o of seen) {
+        pos[o.k]++;
+        for (const x of o.found) { found.push({ oid: o.k === "A1" ? `A1|${x.detail}` : `${o.k}|${x.detail}|${base[o.k] + pos[o.k]}`, text: x.text }); tally[o.k.toLowerCase() as "a1" | "a2" | "a3"]++; }
+      }
+      const committed = unitAnswer !== undefined ? unitAnswer === "taken" : (store.read("e").state?.v ?? 0) !== v0;
+      if (committed) for (const m of ["A1", "A2", "A3"] as const) counts[m] = base[m] + pos[m];
+      if (committed) for (const x of found) if (x.oid.startsWith("A1|")) foundCommitted.add(x.oid);
+      log.push(`${op}${unitAnswer ? `:${unitAnswer}` : ""}${err ? `!${err instanceof Error ? err.constructor.name : "error"}` : ""} t=${t} ${found.map((x) => x.oid).join(",")} -> ${reports.map((x) => x.id.slice(0, 10)).join(",")} counts=${JSON.stringify(counts)}`);
+      // each text of a report stands for one occurrence of this entry with that text (one already under the report's
+      // id first, then one with no id yet, then any other: a second id); or, with none in this entry, for one of an
+      // earlier entry reported again (the restart's pending breaches): one under that id already, or else each
+      const idsOf = (oid: string) => { let set = ids.get(oid); if (!set) ids.set(oid, (set = new Set())); return set; };
+      for (const rep of reports) {
+        const free = [...found];
+        for (const text of rep.breach) {
+          const mine = free.filter((x) => x.text === text);
+          if (mine.length) {
+            const x = mine.find((y) => ids.get(y.oid)?.has(rep.id)) ?? mine.find((y) => !ids.get(y.oid)?.size) ?? mine[0];
+            free.splice(free.indexOf(x), 1);
+            idsOf(x.oid).add(rep.id);
+            continue;
+          }
+          const earlier = [...(byText.get(text) ?? [])];
+          if (!earlier.some((oid) => ids.get(oid)?.has(rep.id))) for (const oid of earlier) idsOf(oid).add(rep.id);
+        }
+      }
+      for (const x of found) { let set = byText.get(x.text); if (!set) byText.set(x.text, (set = new Set())); set.add(x.oid); }
+      tally.occurrences += found.length;
+      const where = () => `seed ${s}:\n           ${log.join("\n           ")}`;
+      const twice = [...ids].find(([, set]) => set.size > 1);
+      if (!f.ok(!twice, `[identity] an occurrence reported under two ids (${twice?.[0]}: ${[...(twice?.[1] ?? [])].join(", ")}), ${where()}`)) break;
+      const lost = found.find((x) => !ids.get(x.oid)?.size);
+      if (!f.ok(!lost, `[identity] an occurrence found and never reported (${lost?.oid}: ${lost?.text}), ${where()}`)) break;
+      const absorbed = (o: string) => {
+        if (!o.startsWith("A1|")) return Number(o.slice(o.lastIndexOf("|") + 1)) <= counts[o.slice(0, 2) as Mon];
+        const arming = o.startsWith("A1|[") ? String((JSON.parse(o.slice(3)) as unknown[])[2]) : o.slice(3).replace(/\|\d+$/, "");
+        const h = Number(arming.slice(arming.lastIndexOf("@") + 1));
+        return foundCommitted.has(`A1|${arming}`) || (armedT !== undefined && armedT > h) || endedT >= h;
+      };
+      const stale = Object.keys(dr.payload("e")?.known ?? {}).find(absorbed);
+      if (!f.ok(!stale, `[identity] the payload keeps an occurrence the committed history has absorbed (${stale}), ${where()}`)) break;
+    }
+  }
+  // the exploration reaches every kind of entry it is meant to
+  f.ok(f.full || (tally.retried > 0 && tally.deferred > 0 && tally.rejected > 0 && tally.a1 > 0 && tally.a2 > 0 && tally.a3 > 0),
+    `[identity] the exploration misses a kind of entry or occurrence (${JSON.stringify(tally)})`);
+  identityReport = `${SEQS} sequences, ${tally.ops} entries, ${tally.occurrences} occurrences (A1 ${tally.a1}, A2 ${tally.a2}, A3 ${tally.a3}), ${tally.retried} retries, ${tally.deferred} deferrals, ${tally.rejected} rejections`;
+}
+let identityReport = "";
+
+/** Theorem 1' (4.7): a provides port without `dedup` that takes copies, a requires port whose receiver acts on them,
+ *  each with a `dup` budget of one; and a backend whose reply settles its request by a lazy receipt (O2 (b)) */
+const COPY_SVC = `
+type N = int[0..3]
+contract Front {
+  message Go(n: N)
+  message Beat
+  protocol { initial I  I ? Go -> I  I ? Beat -> I }
+}
+contract Log {
+  message Put(n: N)
+  queue 8
+  protocol { initial I  I ? Put -> I }
+}
+contract Back {
+  message Req
+  message Rep
+  protocol { initial I  I ? Req -> W  W ! Rep -> I }
+}
+service S {
+  provides cli: Front
+  requires log: Log
+  requires be: Back
+  faults { dup 1 on cli, dup 1 on log }
+}
+`;
+const COPY_COMP = `
+component C for S {
+  on cli?Go(n) { send log!Put(n) }
+  on cli?Beat { }
+  on be?Rep { }
+}
+`;
+const LAZY_COMP = `
+component C for S {
+  on cli?Go(n) { send be!Req }
+  on cli?Beat { }
+  on be?Rep { }
+}
+`;
+
+/** a protocol that rejects Close before Open */
+const OC_SVC = `
+contract OC {
+  message Open
+  message Close
+  protocol { initial I  I ? Open -> O  O ? Close -> I }
+}
+service S {
+  provides cli: OC
+  faults { dup 1 on cli }
+}
+`;
+const OC_COMP = `
+component C for S {
+  on cli?Open { }
+  on cli?Close { }
+}
+`;
+const KEYED_COPY_SVC = `
+type K = opaque
+contract KFront {
+  key k: K
+  message Go
+  protocol { initial I  I ? Go -> I }
+}
+service S {
+  provides cli: KFront max 3
+  faults { dup 1 on cli }
+}
+`;
+const KEYED_COPY_COMP = `
+component C for S {
+  on cli?Go { }
+}
+`;
+
+/** a provides port with `key exchange` and `dedup` */
+const EXCH_DEDUP_SVC = `
+contract X {
+  key exchange
+  message Ask
+  message Yes
+  protocol { initial Idle  Idle ? Ask -> Wait  Wait ! Yes -> Done }
+}
+service S {
+  provides cli: X dedup
+}
+`;
+const EXCH_DEDUP_COMP = `
+component C for S {
+  on cli?Ask { send cli!Yes }
+}
+`;
+
+/** The monitors of Theorem 1' (4.7), Q10's bounds, and O2 (b)'s lift of a lazily settled hold, on the store `b` */
+async function gateCopies(mod: Mod, f: Fails, b: Backend): Promise<void> {
+  const gen = await generatedFor(mod, load(COPY_SVC, COPY_COMP), "copies");
+  const tryIt = (fn: () => unknown) => { try { fn(); return undefined; } catch (e) { return e as Error; } };
+  // a copy whose delivery changes nothing (the component rejects it) spends no dup (the lemma of 4.7: the run without
+  // it and the resend that made it is a run of the model), so two of them are no breach (payment: one dup)
+  {
+    const pm = pairs().find((n) => n.name === "examples/payment/component.viz")!;
+    const pGen = await generatedFor(mod, pm.pair, pm.name);
+    const calls: string[][] = [];
+    const dp = new mod.D.DurableRuntime(pGen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => 1000, transport: () => {}, copies: () => false,
+      onBreach: (_x, br) => { calls.push([...br]); } });
+    dp.start();
+    const outs = [1, 2, 3].map(() => { try { return dp.receive("p", "cli", "Authorize", [3], { id: "a1", ack: () => {} }).outcome; } catch (e) { return String(e); } });
+    const beyond = calls.filter((c) => c.some((t) => /beyond the port's dup budget/.test(t)));
+    f.ok(outs[0] === "received" && outs[1] === "rejected" && outs[2] === "rejected" && beyond.length === 0 && calls.length === 0 && !(dp.payload("p")?.mon.dup ?? []).some((n) => n > 0),
+      `[${b}] two copies the component rejects, one dup on the port: neither spends it (${JSON.stringify(outs)}; ${JSON.stringify(calls)}; ${JSON.stringify(dp.payload("p")?.mon)})`);
+  }
+  // a broker's redelivery (F9) of a message the component did not acknowledge is no copy, also on a provides port
+  // without dedup: it spends no dup (queue-worker has no dup budget), so it is no breach
+  {
+    const qw = pairs().find((n) => n.name === "examples/queue-worker/component.viz")!;
+    const qGen = await generatedFor(mod, qw.pair, qw.name);
+    const calls: string[][] = [];
+    const dq = new mod.D.DurableRuntime(qGen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => 1000, transport: () => {}, externals: { run: () => false },
+      onBreach: (_x, br) => { calls.push([...br]); } });
+    dq.start();
+    const d1 = dq.receive("w", "jobs", "Job", ["#1"], { id: "j1", key: "#1", ack: () => {} });
+    const d2 = dq.receive("w", "jobs", "Job", ["#1"], { id: "j1", key: "#1", ack: () => {} });
+    f.ok(d1.outcome === "received" && d2.outcome === "received" && calls.length === 0,
+      `[${b}] a broker's redelivery on a provides port without dedup: taken, and no copy beyond the dup budget (${d1.outcome}, ${d2.outcome}; ${JSON.stringify(calls)})`);
+    // its ids are kept all the same: with a response horizon of 1, a retry of a job whose commit left it is not run (Q10)
+    const hq = new mod.D.DurableRuntime(qGen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => 1000, transport: () => {}, externals: { run: () => true }, horizon: 1,
+      onBreach: () => {} });
+    hq.start();
+    hq.receive("h", "jobs", "Job", ["#1"], { id: "j1", key: "#1", ack: () => {} });
+    hq.receive("h", "jobs", "Job", ["#2"], { id: "j2", key: "#2", ack: () => {} });
+    const eh = (() => { try { return hq.receive("h", "jobs", "Job", ["#1"], { id: "j1", key: "#1", retry: true, ack: () => {} }).outcome; } catch (e) { return e as Error; } })();
+    f.ok(eh instanceof Error && /response horizon/.test(eh.message),
+      `[${b}] on a port whose broker redelivers, a retry whose commit left the response horizon is not run (Q10) (${String(eh)})`);
+    // a dead letter alone redelivers nothing: on such a port a copy is a copy, and spends the port's dup
+    const dl = load(fs.readFileSync(path.join(ROOT, "examples", "queue-worker", "service.viz"), "utf8").replace("faults { redeliver on jobs, dead_letter 3 on jobs }", "faults { dead_letter 10 on jobs, dup 1 on jobs }"),
+      fs.readFileSync(path.join(ROOT, "examples", "queue-worker", "component.viz"), "utf8"));
+    const dGen = await generatedFor(mod, dl, "queue-worker-dead-letter");
+    const dCalls: string[][] = [];
+    const dd = new mod.D.DurableRuntime(dGen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => 1000, transport: (h) => h.done("taken"), externals: { run: () => false },
+      onBreach: (_x, br) => { dCalls.push([...br]); } });
+    dd.start();
+    const dOuts = [1, 2, 3].map(() => { try { const r = dd.receive("d", "jobs", "Job", ["#1"], { id: "j1", key: "#1", ack: () => {} }); return r.outcome === "violation" ? `violation ${JSON.stringify(r.violation)}` : r.outcome; } catch (e) { return String(e); } });
+    const dBeyond = dCalls.filter((c) => c.some((t) => /beyond the port's dup budget/.test(t)));
+    f.ok(dOuts.every((o) => o === "received") && dBeyond.length === 1,
+      `[${b}] a port with a dead letter and no redelivery: two copies, one dup, the second beyond it (${JSON.stringify(dOuts)}; ${JSON.stringify(dCalls)})`);
+  }
+  // input copies on a provides port without dedup: the handler runs; the copy of the queue's last id spends the port's
+  // one dup, one out of place is a breach, and one beyond the budget is another
+  {
+    const be = backendOf(mod, b);
+    const calls: { breach: string[]; id?: string }[] = [];
+    const run = (g: number) => {
+      const dr = new mod.D.DurableRuntime(gen, { store: be.forRun(), generation: g, clock: () => 1000, transport: () => {}, copies: () => false,
+        onBreach: (_x, br, _d, id) => { calls.push({ breach: [...br], ...(id !== undefined ? { id } : {}) }); } });
+      dr.start();
+      return dr;
+    };
+    const dr = run(1);
+    dr.receive("x", "cli", "Go", [1], { id: "a1", ack: () => {} });
+    const d1 = dr.receive("x", "cli", "Go", [1], { id: "a1", ack: () => {} });
+    const mon1 = dr.payload("x")?.mon;
+    f.ok(d1.outcome === "received" && !calls.length && mon1?.dup[0] === 1 && mon1.seen.cli?.join() === "a1",
+      `[${b}] a copy of the queue's last message runs the handler and spends the port's dup, with no breach (${d1.outcome}; ${JSON.stringify(mon1)}; ${JSON.stringify(calls)})`);
+    dr.receive("x", "cli", "Go", [2], { id: "a2", ack: () => {} });
+    let acked: RtT.Delivery | undefined;
+    const dOut = dr.receive("x", "cli", "Go", [1], { id: "a1", ack: (d) => { acked = d; } });
+    const out = calls.flatMap((c) => c.breach);
+    // the copy's breaches are the step's: on its delivery, its acknowledgement and the response recorded (a retry of
+    // the request is answered with them)
+    const dRe = dr.receive("x", "cli", "Go", [1], { id: "a1", retry: true, ack: () => {} });
+    f.ok([dOut, acked, dRe].every((d) => (d?.breach ?? []).some((t) => /out of place/.test(t))),
+      `[${b}] a copy's breach is on its delivery, its acknowledgement, and the response recorded (${JSON.stringify([dOut?.breach, acked?.breach, dRe?.breach])})`);
+    f.ok(out.some((t) => /out of place/.test(t)) && out.some((t) => /beyond the port's dup budget/.test(t)) && calls.every((c) => c.id !== undefined),
+      `[${b}] a copy that is not the queue's last message is a copy out of place, and beyond the budget (${JSON.stringify(calls)})`);
+    // the monitors are in the payload: a later run counts on from them
+    const had = new Set(calls.map((c) => c.id));
+    const dr2 = run(2);
+    dr2.receive("x", "cli", "Go", [1], { id: "a1", ack: () => {} });
+    const fresh = calls.filter((c) => !had.has(c.id));
+    f.ok(fresh.length === 1 && fresh[0].breach.some((t) => /beyond the port's dup budget/.test(t)) && !fresh[0].breach.some((t) => /out of place/.test(t)),
+      `[${b}] the monitors survive a restart: the budget spent stays spent, and the queue's last id stays known (${JSON.stringify(fresh)})`);
+    // Q10: the ids kept are bounded by the id horizon
+    const bound = new mod.D.DurableRuntime(gen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => 1000, transport: () => {}, copies: () => false, idHorizon: 2, onBreach: () => {} });
+    bound.start();
+    for (const id of ["b1", "b2", "b3", "b4"]) bound.receive("y", "cli", "Go", [1], { id, ack: () => {} });
+    const monB = bound.payload("y")?.mon;
+    f.ok(monB?.seen.cli?.join() === "b3,b4" && Object.keys(monB.last).length === 1,
+      `[${b}] the ids seen on a port are bounded by the id horizon (Q10), and a queue's last id goes with them (${JSON.stringify(monB)})`);
+    // a delivery the protocol rejects is no receipt: its id is no copy's when the message is taken later
+    {
+      const rgen = await generatedFor(mod, load(OC_SVC, OC_COMP), "open-close");
+      const rr = new mod.D.DurableRuntime(rgen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => 1000, transport: () => {}, onBreach: (_x, br) => { calls.push({ breach: [...br] }); } });
+      rr.start();
+      const n0 = calls.length;
+      const d1 = rr.receive("r", "cli", "Close", [], { id: "b", ack: () => {} });
+      rr.receive("r", "cli", "Open", [], { id: "a", ack: () => {} });
+      const d3 = rr.receive("r", "cli", "Close", [], { id: "b", ack: () => {} });
+      const monR = rr.payload("r")?.mon;
+      f.ok(d1.outcome === "rejected" && d3.outcome === "received" && calls.length === n0 && !(monR?.dup ?? []).some((n) => n > 0),
+        `[${b}] a message first rejected, then taken, is no copy: no breach, no dup spent (${d1.outcome}, ${d3.outcome}; ${JSON.stringify(calls.slice(n0))}; ${JSON.stringify(monR)})`);
+      // the same on a `dedup` port (the 0.1 instance keeps the rejected id, with no record): no copy, no dup spent;
+      // and a copy of a message taken (a replay from its record) spends one, the same id in a unit taken too
+      const dgen = await generatedFor(mod, load(OC_SVC.replace("provides cli: OC", "provides cli: OC dedup"), OC_COMP), "open-close-dedup");
+      const n1 = calls.length;
+      const rd = new mod.D.DurableRuntime(dgen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => 1000, transport: (h) => { h.done("taken"); }, onBreach: (_x, br) => { calls.push({ breach: [...br] }); } });
+      rd.start();
+      const e1 = rd.receive("r", "cli", "Close", [], { id: "b", ack: () => {} });
+      rd.receive("r", "cli", "Open", [], { id: "a", ack: () => {} });
+      const e3 = rd.receive("r", "cli", "Close", [], { id: "b", ack: () => {} });
+      const monD = rd.payload("r")?.mon;
+      f.ok(e1.outcome === "rejected" && e3.outcome === "received" && calls.length === n1 && !(monD?.dup ?? []).some((n) => n > 0),
+        `[${b}] on a dedup port, a message first rejected, then taken, is no copy: no breach, no dup spent (${e1.outcome}, ${e3.outcome}; ${JSON.stringify(calls.slice(n1))}; ${JSON.stringify(monD)})`);
+      const e4 = rd.receive("r", "cli", "Close", [], { id: "b", ack: () => {} });
+      f.ok(e4.outcome === "replayed" && rd.payload("r")?.mon.dup[0] === 1 && calls.length === n1,
+        `[${b}] on a dedup port, a copy of a message taken is replayed and spends the port's dup (${e4.outcome}; ${JSON.stringify(rd.payload("r")?.mon)})`);
+    }
+    // Q10's bounds are whole numbers: no id kept at all (which `slice(-0)` would read as every id) is refused
+    for (const [o, ok] of [[{ idHorizon: 0 }, false], [{ idHorizon: 1.5 }, false], [{ recordHorizon: -1 }, false], [{ recordHorizon: 0 }, true], [{ idHorizon: 1 }, true]] as const) {
+      const e = tryIt(() => new mod.D.DurableRuntime(gen, { store: backendOf(mod, b).forRun(), generation: 1, transport: () => {}, ...o }));
+      f.ok(ok ? e === undefined : e instanceof RangeError, `[${b}] the option ${JSON.stringify(o)} is ${ok ? "taken" : "refused"} (${String(e)})`);
+    }
+    // on a keyed port, one queue per conversation: a queue whose last id left the ids seen is dropped with it
+    const kgen = await generatedFor(mod, load(KEYED_COPY_SVC, KEYED_COPY_COMP), "kcopies");
+    const kb = new mod.D.DurableRuntime(kgen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => 1000, transport: () => {}, copies: () => false, idHorizon: 2, onBreach: () => {} });
+    kb.start();
+    for (const [id, key] of [["k1", "#a"], ["k2", "#b"], ["k3", "#b"]]) kb.receive("w", "cli", "Go", [], { id, key, ack: () => {} });
+    const monK = kb.payload("w")?.mon;
+    f.ok(monK?.seen.cli?.join() === "k2,k3" && Object.keys(monK.last).length === 1 && Object.values(monK.last).join() === "k3",
+      `[${b}] a keyed port's queue whose last id left the ids seen goes with it (Q10: the queues kept are bounded by the ids) (${JSON.stringify(monK)})`);
+    // one id sent in many conversations (each a copy out of place after the first): a message is the last of one queue
+    // only, so the queues kept stay bounded by the ids kept, whatever keys a client chooses
+    const ks = new mod.D.DurableRuntime(kgen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => 1000, transport: () => {}, copies: () => false, onBreach: () => {} });
+    ks.start();
+    const kOuts = ["#a", "#b", "#c", "#d", "#e"].map((key) => { try { return ks.receive("v", "cli", "Go", [], { id: "s", key, ack: () => {} }).outcome; } catch (e) { return String(e); } });
+    const monS = ks.payload("v")?.mon;
+    f.ok(kOuts.filter((o) => o === "received").length >= 2 && monS?.seen.cli?.join() === "s" && Object.keys(monS.last).length === 1 && Object.values(monS.last).join() === "s",
+      `[${b}] one id in many conversations: one queue kept per id kept (${JSON.stringify(kOuts)}; ${JSON.stringify(monS)})`);
+  }
+  // output copies: a unit handed again to a receiver that acts on copies is counted by a commit before its hand-off;
+  // beyond the budget, the count is a breach reported with its commit's id
+  {
+    const be = backendOf(mod, b);
+    const calls: { breach: string[]; id?: string }[] = [];
+    let crashAt: string | undefined;
+    const handed: { again: boolean; v: number; mon: string }[] = [];
+    const run = (g: number, copies?: (q: StoreT.Queue) => boolean) => {
+      const dr: DurT.DurableRuntime = new mod.D.DurableRuntime(gen, { store: be.forRun(), generation: g, clock: () => 1000, ...(copies ? { copies } : {}),
+        transport: (h) => { if (h.queue.port === "log") handed.push({ again: h.again, v: be.now().read("x").state?.v ?? 0, mon: JSON.stringify(dr.payload("x")?.mon.dup) }); },
+        onBreach: (_x, br, _d, id) => { calls.push({ breach: [...br], ...(id !== undefined ? { id } : {}) }); },
+        hook: (p: string) => { if (p === crashAt) { crashAt = undefined; throw new Crash(); } } });
+      tryIt(() => dr.start());
+      return dr;
+    };
+    const r1 = run(1);
+    r1.receive("x", "cli", "Go", [1], { id: "c1", ack: () => {} });
+    const v1 = be.now().read("x").state?.v ?? 0;
+    run(2);
+    const h2 = handed[handed.length - 1];
+    f.ok(handed.length === 2 && h2.again && h2.v === v1 + 1 && h2.mon === "[0,1]" && !calls.length,
+      `[${b}] a unit handed again is counted against its port's budget by a commit before its hand-off (${JSON.stringify(handed)}; ${JSON.stringify(calls)})`);
+    run(3);
+    f.ok(handed.length === 3 && calls.length === 1 && calls[0].breach.some((t) => /handed again on 'log'.*beyond the port's dup budget/.test(t)) && typeof calls[0].id === "string",
+      `[${b}] a unit handed again beyond its port's budget is a breach, reported with its commit's id (${JSON.stringify(calls)})`);
+    // a crash between the count and the hand-off: the next run counts again (an over-count, never a copy uncounted)
+    crashAt = "pi1";
+    const vb4 = be.now().read("x").state?.v ?? 0;
+    run(4);
+    const n4 = handed.length;
+    run(5);
+    f.ok(n4 === 3 && handed.length === 4 && handed[3].v === vb4 + 2, `[${b}] a crash after the count and before the hand-off hands no copy; the next run counts it again (${JSON.stringify(handed)}; v ${vb4})`);
+    // a receiver that ignores copies (EA4) is not counted
+    const vq = be.now().read("x").state?.v;
+    const seen = new Set(calls.map((c) => c.id));
+    run(6, () => false);
+    f.ok(handed.length === 5 && be.now().read("x").state?.v === vq && calls.every((c) => seen.has(c.id)), `[${b}] a receiver that ignores copies (copies: false) is handed the unit again with no count (${handed.length} hand-offs)`);
+    // Q16 (the owner's default): a VIZ peer, learned by its answer with fencing headers, answers a copy from its record:
+    // a unit handed again to it is not counted by default, while every earlier attempt of the unit was handed by this
+    // run and answered with the peer's fencing headers; an explicit copies option still decides
+    const beV = backendOf(mod, b);
+    const vh: { again: boolean; v: number; mon: string }[] = [];
+    let answer: ((h: DurT.HandOff) => void) | undefined = (h) => { h.done("taken", { store: "SV", generation: 1 }); };
+    const runV = (g: number, copies?: (q: StoreT.Queue) => boolean) => {
+      const dr: DurT.DurableRuntime = new mod.D.DurableRuntime(gen, { store: beV.forRun(), generation: g, clock: () => 1000, ...(copies ? { copies } : {}), onBreach: () => {},
+        transport: (h) => { if (h.queue.port !== "log") return; vh.push({ again: h.again, v: beV.now().read("y").state?.v ?? 0, mon: JSON.stringify(dr.payload("y")?.mon.dup) }); answer?.(h); } });
+      dr.start();
+      return dr;
+    };
+    const w1 = runV(1);
+    w1.receive("y", "cli", "Go", [1], { id: "y1", ack: () => {} });
+    const learned = w1.payload("y")?.peers.log;
+    // the peer answers `unknown` with its headers; the unit, handed again at the wake, is not counted
+    answer = (h) => { h.done(h.again ? "taken" : "unknown", { store: "SV", generation: 1 }); };
+    w1.receive("y", "cli", "Go", [2], { id: "y2", ack: () => {} });
+    const vy = beV.now().read("y").state?.v ?? 0;
+    w1.wake("y");
+    const hv = vh[vh.length - 1];
+    f.ok(learned === "SV" && vh.length === 3 && hv.again && hv.v === vy && hv.mon === "[]",
+      `[${b}] by default a unit handed again to a learned VIZ peer is not counted (peer ${learned}; ${JSON.stringify(vh)})`);
+    const w3 = runV(3, () => true);
+    w3.receive("y", "cli", "Go", [3], { id: "y3", ack: () => {} });
+    const vy3 = beV.now().read("y").state?.v ?? 0;
+    w3.wake("y");
+    const hw = vh[vh.length - 1];
+    f.ok(vh.length === 5 && hw.again && hw.v === vy3 + 1 && hw.mon === "[0,1]",
+      `[${b}] an explicit copies option still counts it (${JSON.stringify(vh)})`);
+    // a takeover whose answer is lost: a receiver outside VIZ takes the unit and its answer never comes back (the
+    // transport answers `unknown`, no fencing headers); the port still names the VIZ peer, and every later hand-off of
+    // the unit is counted (the receiver of the copy may be the one that took it), even one the peer answers again
+    const w5 = runV(5);
+    answer = (h) => { if (!h.again) h.done("unknown"); else h.done("unknown", { store: "SV", generation: 1 }); };
+    w5.receive("y", "cli", "Go", [0], { id: "y5", ack: () => {} });
+    const v5 = beV.now().read("y").state?.v ?? 0;
+    w5.wake("y");
+    w5.wake("y");
+    const tk = vh.slice(-3);
+    f.ok(w5.payload("y")?.peers.log === "SV" && tk.length === 3 && !tk[0].again && tk[1].again && tk[2].again && tk[1].v === v5 + 1 && tk[2].v === v5 + 2,
+      `[${b}] after an attempt answered without fencing headers (a takeover whose answer was lost), each later hand-off of the unit is counted (${JSON.stringify(tk)}; v ${v5})`);
+    // and a unit an earlier run handed, unanswered, is counted when this run hands it again (this run heard none of its
+    // attempts)
+    answer = (h) => { h.done("taken", { store: "SV", generation: 1 }); };
+    w5.wake("y");
+    answer = undefined;
+    w5.receive("y", "cli", "Go", [1], { id: "y6", ack: () => {} });
+    const v6 = beV.now().read("y").state?.v ?? 0;
+    // (the peer answers it `unknown` with its headers, and the next hand-off of the unit is counted again)
+    answer = (h) => { h.done("unknown", { store: "SV", generation: 1 }); };
+    const w6 = runV(6);
+    answer = (h) => { h.done("taken", { store: "SV", generation: 1 }); };
+    w6.wake("y");
+    const hr = vh.slice(-2);
+    f.ok(hr.length === 2 && hr[0].again && hr[1].again && hr[0].v === v6 + 1 && hr[1].v === v6 + 2,
+      `[${b}] a unit handed again after a restart, its earlier attempts unheard, is counted at each hand-off (${JSON.stringify(vh.slice(-3))}; v ${v6})`);
+    // a receiver that then takes a unit without fencing headers is outside VIZ: the learned peer is forgotten
+    answer = (h) => { h.done("taken"); };
+    const w4 = runV(7);
+    w4.receive("y", "cli", "Go", [3], { id: "y3", ack: () => {} });
+    f.ok(w4.payload("y")?.peers.log === undefined, `[${b}] a unit taken without fencing headers forgets the port's VIZ peer (${JSON.stringify(w4.payload("y")?.peers)})`);
+  }
+  // Q10: a copy on a dedup port whose record left the retention, its id still seen, is reported and not run; the
+  // finding is committed with an id from what was found (PO11 (ii)): the same at every attempt, in any run
+  {
+    const echo = pairs().find((n) => n.name === "dedup-reply")!;
+    const dgen = await generatedFor(mod, echo.pair, echo.name);
+    const be = backendOf(mod, b);
+    const calls: { breach: string[]; id?: string }[] = [];
+    const run = (g: number) => {
+      const dr = new mod.D.DurableRuntime(dgen, { store: be.forRun(), generation: g, clock: () => 1000, recordHorizon: 0, transport: (h) => { h.done("taken"); },
+        onBreach: (_x, br, _d, id) => { calls.push({ breach: [...br], ...(id !== undefined ? { id } : {}) }); } });
+      dr.start();
+      return dr;
+    };
+    const dr = run(1);
+    for (let i = 1; i <= 6; i++) dr.receive("d", "cli", "Req", [1], { id: `r${i}`, ack: () => {} });
+    const inst = JSON.stringify(dr.payload("d")?.inst);
+    const e1 = tryIt(() => dr.receive("d", "cli", "Req", [1], { id: "r1", ack: () => {} })) as RtT.StepError | undefined;
+    const e2 = tryIt(() => dr.receive("d", "cli", "Req", [1], { id: "r1", ack: () => {} })) as RtT.StepError | undefined;
+    f.ok(e1 instanceof mod.R.StepError && /record left the retention/.test(e1.message) && JSON.stringify(dr.payload("d")?.inst) === inst,
+      `[${b}] a copy whose dedup record left the retention is reported (Q10), and not run (${String(e1)})`);
+    f.ok(calls.length === 1 && e1?.id === calls[0].id && e2?.id === e1?.id && /^f-/.test(e1?.id ?? ""),
+      `[${b}] the finding is reported once within the run, and every attempt throws it with the same id (${JSON.stringify(calls)}; ${e1?.id}; ${e2?.id})`);
+    f.ok(idsJson(e1) === JSON.stringify([e1?.id]) && idsJson(e2) === idsJson(e1), `[${b}] a finding's StepError has its id in ids, for its one breach (${idsJson(e1)}; ${idsJson(e2)})`);
+    const dr2 = run(2);
+    const e3 = tryIt(() => dr2.receive("d", "cli", "Req", [1], { id: "r1", ack: () => {} })) as RtT.StepError | undefined;
+    f.ok(calls.length === 2 && calls[1].id === calls[0].id && e3?.id === e1?.id,
+      `[${b}] a later run reports it again with the same id (no generation in it) (${JSON.stringify(calls)})`);
+    // within a unit: a member whose record an earlier member of the same unit dropped (an id repeated in the unit) is
+    // reported (Q10) and not run, and the unit is refused whole; the finding's id is the same at every attempt (a queue
+    // of 4, so that the handler's replies fit: the member's run is not hidden by a full queue)
+    {
+      const ugen = await generatedFor(mod, load(DEDUP_SVC.replace("queue 2", "queue 4"), DEDUP_COMP), "dedup-reply-q4");
+      const uCalls: { breach: string[]; id?: string }[] = [];
+      const du = new mod.D.DurableRuntime(ugen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => 1000, recordHorizon: 0, transport: (h) => { h.done("taken"); },
+        onBreach: (_x, br, _d, id) => { uCalls.push({ breach: [...br], ...(id !== undefined ? { id } : {}) }); } });
+      du.start();
+      const msgs = [{ msg: "Req", values: [1], id: "u1" }, { msg: "Req", values: [0], id: "u2" }, { msg: "Req", values: [1], id: "u1" }];
+      let ua: DurT.UnitAnswer | undefined;
+      const ue1 = tryIt(() => { ua = du.receiveUnit("u", "cli", msgs, { ack: () => {} }); }) as RtT.StepError | undefined;
+      const ue2 = tryIt(() => du.receiveUnit("u", "cli", msgs, { ack: () => {} })) as RtT.StepError | undefined;
+      f.ok(ue1 instanceof mod.R.StepError && /record left the retention/.test(ue1.message) && (du.payload("u")?.inst ?? null) === null,
+        `[${b}] a unit member whose dedup record an earlier member of the unit dropped is reported (Q10), and the unit is not run (${String(ue1)}; ${JSON.stringify(ua)})`);
+      f.ok(uCalls.filter((c) => c.breach.some((t) => /record left the retention/.test(t))).length === 1 && ue1?.id !== undefined && ue2?.id === ue1?.id && uCalls.some((c) => c.id === ue1?.id),
+        `[${b}] the finding within a unit is reported once, and every attempt throws it with its id (${JSON.stringify(uCalls)}; ${ue1?.id}; ${ue2?.id})`);
+      f.ok(idsJson(ue1) === JSON.stringify([ue1?.id]) && idsJson(ue2) === idsJson(ue1), `[${b}] the finding within a unit has its id in ids (${idsJson(ue1)}; ${idsJson(ue2)})`);
+      // the unit without the repeated member is taken: the finding refuses only the unit that has it
+      const ok = du.receiveUnit("u", "cli", msgs.slice(0, 2), { ack: () => {} });
+      f.ok(ok.outcome === "taken", `[${b}] the same unit without its repeated member is taken (${ok.outcome})`);
+    }
+    // the same with an earlier member that trips a monitor (a timeline's move back, the counter read lower at the
+    // second member): the unit stops at the repeated member, refused whole; the earlier member's breach is committed
+    // and reported first, with its id from its occurrence (`o-…`), then the finding, with its own (`f-…`), and the
+    // StepError carries the finding; a retry reports nothing again and throws the finding with the same id
+    {
+      const tgen = await generatedFor(mod, load(DEDUP_SVC.replace("queue 2", "queue 4").replace("type V = int[0..1]", "type V = int[0..1]\ntype H = timeline"),
+        DEDUP_COMP.replace("var n: V = 0", "var n: V = 0\n  var h: H").replace("on cli?Req(v) { n = v", "on cli?Req(v) { n = v  h = now(H)")), "dedup-reply-timeline");
+      let reads: number[] = [];
+      const tCalls: { breach: string[]; id?: string }[] = [];
+      const dt = new mod.D.DurableRuntime(tgen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => 1000, recordHorizon: 0, counters: { H: () => reads.shift() ?? 20 },
+        transport: (h) => { h.done("taken"); }, onBreach: (_x, br, _d, id) => { tCalls.push({ breach: [...br], ...(id !== undefined ? { id } : {}) }); } });
+      dt.start();
+      const msgs = [{ msg: "Req", values: [1], id: "t1" }, { msg: "Req", values: [0], id: "t2" }, { msg: "Req", values: [1], id: "t1" }];
+      const unitT = () => { reads = [20, 10, 10]; return tryIt(() => dt.receiveUnit("t", "cli", msgs, { ack: () => {} })) as RtT.StepError | undefined; };
+      const te1 = unitT();
+      const after1 = JSON.stringify(tCalls);
+      const te2 = unitT();
+      const pend = dt.payload("t")?.breaches ?? [];
+      f.ok(tCalls.length === 2 && /moved back/.test(tCalls[0].breach.join()) && /^o-/.test(tCalls[0].id ?? "") && /record left the retention/.test(tCalls[1].breach.join()) && /^f-/.test(tCalls[1].id ?? "")
+        && (dt.payload("t")?.inst ?? null) === null,
+        `[${b}] a unit stopped by the finding within it: its earlier member's breach is committed and reported first, with its occurrence's id, then the finding with its own, and the unit is not run (${after1}; ${String(te1)})`);
+      f.ok(te1 instanceof mod.R.StepError && te1.id === tCalls[1]?.id && /record left the retention/.test(te1.breach.join()) && te2 instanceof mod.R.StepError && te2.id === te1.id
+        && JSON.stringify(tCalls) === after1 && pend.length === 2 && pend[0].id === tCalls[0]?.id && pend[1].id === tCalls[1]?.id,
+        `[${b}] its StepError carries the finding and its id; a retry reports and records nothing again (each once in the payload, in order) and throws the same (${te1?.id}, ${te2?.id}; ${JSON.stringify(tCalls)}; pending ${JSON.stringify(pend)})`);
+      f.ok(idsJson(te1) === JSON.stringify([tCalls[1]?.id]) && idsJson(te2) === idsJson(te1), `[${b}] its ids hold the finding's id, not the earlier member's (${idsJson(te1)}; ${idsJson(te2)}; ${JSON.stringify(tCalls)})`);
+    }
+    // at least once across a crash: a crash after the finding's commit and before its report; the restart reports it
+    const beC = backendOf(mod, b);
+    const cCalls: { breach: string[]; id?: string }[] = [];
+    let at: string | undefined;
+    const runC = (g: number) => {
+      const dr = new mod.D.DurableRuntime(dgen, { store: beC.forRun(), generation: g, clock: () => 1000, recordHorizon: 0, transport: (h) => { h.done("taken"); },
+        onBreach: (_x, br, _d, id) => { cCalls.push({ breach: [...br], ...(id !== undefined ? { id } : {}) }); },
+        hook: (p: string) => { if (p === at) { at = undefined; throw new Crash(); } } });
+      dr.start();
+      return dr;
+    };
+    const c1 = runC(1);
+    for (let i = 1; i <= 6; i++) c1.receive("d", "cli", "Req", [1], { id: `r${i}`, ack: () => {} });
+    at = "chi3";
+    const cut = tryIt(() => c1.receive("d", "cli", "Req", [1], { id: "r1", ack: () => {} }));
+    runC(2);
+    f.ok(cut instanceof Crash && cCalls.length === 1 && cCalls[0].id === e1?.id && cCalls[0].breach.some((t) => /record left the retention/.test(t)),
+      `[${b}] a finding committed and not reported before a crash is reported by the restart, with its id (${String(cut)}; ${JSON.stringify(cCalls)})`);
+    // on a provides port with `key exchange` and `dedup`, the record has no key (the 0.1 instance's conversation has
+    // none there): a copy whose record was dropped is reported whatever key the host gives with it
+    const xgen = await generatedFor(mod, load(EXCH_DEDUP_SVC, EXCH_DEDUP_COMP), "exchange-dedup");
+    const dx = new mod.D.DurableRuntime(xgen, { store: be.forRun(), generation: 3, clock: () => 1000, recordHorizon: 0, transport: (h) => { h.done("taken"); }, onBreach: () => {} });
+    dx.start();
+    for (let i = 1; i <= 4; i++) dx.receive("e", "cli", "Ask", [], { id: `x${i}`, key: "#k", ack: () => {} });
+    const xInst = JSON.stringify(dx.payload("e")?.inst);
+    const ex = tryIt(() => dx.receive("e", "cli", "Ask", [], { id: "x1", key: "#k", ack: () => {} }));
+    f.ok(ex instanceof mod.R.StepError && /record left the retention/.test(ex.message) && JSON.stringify(dx.payload("e")?.inst) === xInst,
+      `[${b}] on an exchange port with dedup, a copy given a key whose record left the retention is reported (Q10), and not run (${String(ex)})`);
+    // on a keyed dedup port, a copy of an id taken in another conversation finds no record in its own: reported (Q10,
+    // L4), with a finding id the same at every attempt, and not run as a new record (the 0.1 runtime runs it: gate f1);
+    // the original's conversation still replays it, and a new id in the second conversation is taken
+    const kgenD = await generatedFor(mod, load(KEYED_SVC, KEYED_COMP), "keyed-echo");
+    const kCalls: { breach: string[]; id?: string }[] = [];
+    const dk = new mod.D.DurableRuntime(kgenD, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => 1000, transport: (h) => { h.done("taken"); },
+      onBreach: (_x, br, _d, id) => { kCalls.push({ breach: [...br], ...(id !== undefined ? { id } : {}) }); } });
+    dk.start();
+    const ka = dk.receive("k", "cli", "Req", [1], { id: "r1", key: "#a", ack: () => {} });
+    const kInst = JSON.stringify(dk.payload("k")?.inst);
+    const kb1 = tryIt(() => dk.receive("k", "cli", "Req", [1], { id: "r1", key: "#b", ack: () => {} })) as RtT.StepError | undefined;
+    const kb2 = tryIt(() => dk.receive("k", "cli", "Req", [1], { id: "r1", key: "#b", ack: () => {} })) as RtT.StepError | undefined;
+    f.ok(ka.outcome === "received" && kb1 instanceof mod.R.StepError && /another conversation than its original.*\(Q10\)/.test(kb1.message) && JSON.stringify(dk.payload("k")?.inst) === kInst
+      && kb2?.id === kb1.id && kCalls.length === 1 && kCalls[0].id === kb1.id,
+      `[${b}] on a keyed dedup port, a copy in another conversation than its original is reported once (Q10), under one id, and not run (${String(kb1)}; ${kb2?.id}; ${JSON.stringify(kCalls)})`);
+    const kr = dk.receive("k", "cli", "Req", [1], { id: "r1", key: "#a", ack: () => {} });
+    const kn = dk.receive("k", "cli", "Req", [0], { id: "r2", key: "#b", ack: () => {} });
+    f.ok(kr.outcome === "replayed" && kn.outcome === "received", `[${b}] its original's conversation replays it, and a new id in the other is taken (${kr.outcome}, ${kn.outcome})`);
+  }
+  // Q10: the number of a new id is one past the highest kept, found by a loop: with a large id retention, ids seen beyond
+  // what the engine takes as call arguments do not make a new id's delivery throw (0.1 runtime, retention set)
+  if (b === "memory") {
+    const echo = pairs().find((n) => n.name === "dedup-reply")!;
+    const rt = new mod.R.Runtime(await generatedFor(mod, echo.pair, echo.name), { clock: () => 0, retention: { ids: 1_000_000, records: 64 } });
+    rt.receive("e", "cli", "Req", [1], { id: "r0" });
+    const d0 = rt.exportInstance("e")!;
+    const many = 300_000;
+    d0.seen[0] = Array.from({ length: many }, (_v, k) => [`s${k}`, k + 1] as [string, number]);
+    rt.importInstance("e", d0);
+    const dn = tryIt(() => rt.receive("e", "cli", "Req", [0], { id: "new" }));
+    const top = rt.exportInstance("e")?.seen[0].find(([id]) => id === "new")?.[1];
+    f.ok(dn === undefined && top === many + 1, `[${b}] a new id among ${many} ids seen gets the next number, with no error (${String(dn)}; ${top})`);
+  }
+  // Q10: the dropped records a prune keeps are those whose number its port still keeps among its ids seen, each port's
+  // numbers read once: on seeded random instances of two dedup ports, the dropped records after a prune are, in order,
+  // those of before whose number is among their own port's ids seen after it (the check, one array of the port's
+  // numbers per record, as the runtime did before)
+  if (b === "memory") {
+    const two = load(DEDUP_SVC.replace("provides cli: Api dedup", "provides cli: Api dedup\n  provides adm: Api dedup"),
+      DEDUP_COMP.replace("send cli!Ok(v) }", "send cli!Ok(v) }\n  on adm?Req(v) { n = v  send adm!Ok(v) }"));
+    const g2 = await generatedFor(mod, two, "dedup-two-ports");
+    const rnd = seeded(0x9e10);
+    const pick = (n: number) => Math.floor(rnd() * n);
+    let bad = "";
+    for (let c = 0; c < 200 && !bad; c++) {
+      const ids = 1 + pick(12);
+      const rt = new mod.R.Runtime(g2, { clock: () => 0, retention: { ids, records: 64 } });
+      rt.receive("e", "cli", "Req", [1], { id: "r0" });
+      const d = rt.exportInstance("e")!;
+      d.state.dd = [];
+      d.replies = [];
+      d.seen = [0, 1].map((p) => {
+        const nums = [...Array(16).keys()].map((n) => n + 1).filter(() => rnd() < 0.5);
+        return nums.map((n) => [`p${p}s${n}`, n] as [string, number]);
+      });
+      d.dropped = [...new Set(Array.from({ length: pick(20) }, () => `${pick(2)}|null|${1 + pick(16)}`))];
+      const before = d.dropped;
+      rt.importInstance("e", d);
+      const hidden = rt as unknown as { prune(i: unknown): void; instances: Map<string, unknown> };
+      hidden.prune(hidden.instances.get("e"));
+      const after = rt.exportInstance("e")!;
+      const want = before.filter((k) => {
+        const p = Number(k.slice(0, k.indexOf("|"))), n = Number(k.slice(k.lastIndexOf("|") + 1));
+        return (after.seen[p] ?? []).map(([, x]) => x).includes(n);
+      });
+      if (JSON.stringify(after.dropped ?? []) !== JSON.stringify(want))
+        bad = `case ${c}: ids ${ids}, seen ${JSON.stringify(after.seen)}, dropped before ${JSON.stringify(before)}, after ${JSON.stringify(after.dropped ?? [])}, expected ${JSON.stringify(want)}`;
+    }
+    f.ok(!bad, `[${b}] a prune keeps, in order, the dropped records whose number their own port still keeps among its ids seen (${bad})`);
+  }
+  // Q10 on a provides port without dedup: its ids are the monitors'; a retry whose commit left the response horizon is
+  // reported, and not run
+  {
+    const dr = new mod.D.DurableRuntime(gen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => 1000, horizon: 1, transport: () => {}, copies: () => false, onBreach: () => {} });
+    dr.start();
+    for (const id of ["h1", "h2", "h3"]) dr.receive("z", "cli", "Go", [1], { id, ack: () => {} });
+    const inst = JSON.stringify(dr.payload("z")?.inst);
+    const e = tryIt(() => dr.receive("z", "cli", "Go", [1], { id: "h1", retry: true, ack: () => {} }));
+    f.ok(e instanceof mod.R.StepError && /Q10/.test(e.message) && JSON.stringify(dr.payload("z")?.inst) === inst,
+      `[${b}] a retry on a provides port without dedup whose commit left the horizon is reported (Q10), and not run (${String(e)})`);
+  }
+  // O2 (b): a request settled by a lazy receipt (the backend's reply) keeps the hold R4 put on it, until the stop
+  // record of the run that wrote it lifts it; it is then released
+  {
+    const lgen = await generatedFor(mod, load(COPY_SVC, LAZY_COMP), "copies-lazy");
+    for (const stop of [false, true]) {
+      const be = backendOf(mod, b);
+      const run = (g: number) => {
+        const dr = new mod.D.DurableRuntime(lgen, { store: be.forRun(), generation: g, clock: () => 1000, transport: () => {}, copies: () => false, onBreach: () => {} });
+        dr.start();
+        return dr;
+      };
+      const r1 = run(1); // never stops
+      r1.receive("x", "cli", "Go", [1], { id: "q1", ack: () => {} });
+      const r2 = run(2);
+      // the reply settles the request lazily, in run 2's first commit, which holds run 1's records (R4)
+      r2.receive("x", "be", "Rep", [], { id: "p1", ack: () => {} });
+      const reqs = () => (be.now().read("x").state?.man.live ?? []).filter((e) => e.kind === "outbox" && e.held !== undefined);
+      const keys = reqs().filter((e) => e.kind === "outbox" && e.status === "settled").map((e) => e.key);
+      const before = keys.length;
+      if (stop) mod.D.operatorStop(be.now(), [1], { reason: "run 1's process was killed", log: () => {} });
+      r2.receive("x", "cli", "Beat", [], { id: "q2", ack: () => {} });
+      r2.receive("x", "cli", "Beat", [], { id: "q3", ack: () => {} });
+      const held = reqs();
+      r2.receive("x", "cli", "Beat", [], { id: "q4", ack: () => {} });
+      const live = be.now().read("x").state?.man.live ?? [];
+      if (!stop) f.ok(before > 0 && held.length > 0 && keys.every((k) => live.some((e) => e.key === k)), `[${b}] a request held by R4 and settled by a lazy receipt keeps its hold while run 1 may act (${before} held; ${JSON.stringify(held)})`);
+      else f.ok(before > 0 && !held.length && r2.monitors().operatorLifts > 0 && !keys.some((k) => live.some((e) => e.key === k)),
+        `[${b}] once the operator's stop record of run 1 is found, a commit lifts the hold of the lazily settled request (O2 (b)), and a later one releases it (${JSON.stringify(keys)}; ${JSON.stringify(live)}; ${JSON.stringify(r2.monitors())})`);
+    }
+    // the same with holds only (a VIZ client, receivers that can be fenced: no tombstone keeps the listing going), the
+    // operator's stop record written after run 2's first reads: a hold waiting on a stop record keeps the listing going
+    // before each read, so the next commit finds it and lifts the hold
+    {
+      const be = backendOf(mod, b);
+      const run = (g: number) => {
+        const dr = new mod.D.DurableRuntime(lgen, { store: be.forRun(), generation: g, clock: () => 1000, transport: () => {}, copies: () => false, outside: () => false, onBreach: () => {} });
+        dr.start();
+        return dr;
+      };
+      const viz = { from: "P", generation: 1 };
+      run(1).receive("x", "cli", "Go", [1], { id: "q1", ...viz, ack: () => {} });
+      const r2 = run(2);
+      r2.receive("x", "be", "Rep", [], { id: "p1", ack: () => {} });
+      r2.receive("x", "cli", "Beat", [], { id: "q2", ...viz, ack: () => {} });
+      const held = () => (be.now().read("x").state?.man.live ?? []).filter((e) => e.held !== undefined);
+      const tombs = be.now().read("x").state?.man.tomb ?? [];
+      const before = held().length;
+      mod.D.operatorStop(be.now(), [1], { reason: "run 1's process was killed", log: () => {} });
+      r2.receive("x", "cli", "Beat", [], { id: "q3", ...viz, ack: () => {} });
+      f.ok(before > 0 && !tombs.length && !held().length && r2.monitors().operatorLifts > 0,
+        `[${b}] with holds and no tombstone, an operator's stop record written after the run's first reads is found by the next commit, which lifts the holds (O2 (b)) (${before} held before; ${JSON.stringify(tombs)}; ${JSON.stringify(held())}; ${JSON.stringify(r2.monitors())})`);
+    }
+    // a unit on a requires port (which discards a copy) with an id new to the port twice: the second is a copy the
+    // receiver takes, and spends a dup (the port has none: a breach), as a copy of an id taken before does
+    {
+      const calls: string[][] = [];
+      const dr = new mod.D.DurableRuntime(lgen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => 1000, transport: () => {}, copies: () => false,
+        onBreach: (_x, br) => { calls.push([...br]); } });
+      dr.start();
+      dr.receive("u", "cli", "Go", [1], { id: "g1", ack: () => {} });
+      const a = dr.receiveUnit("u", "be", [{ msg: "Rep", values: [], id: "r1" }, { msg: "Rep", values: [], id: "r1" }], { ack: () => {} });
+      f.ok(a.outcome === "taken" && calls.flat().some((t) => /a copy of 'r1' on 'be' beyond the port's dup budget/.test(t)),
+        `[${b}] an id repeated within a unit on a requires port is a copy, counted against the port's dup budget (${a.outcome}; ${JSON.stringify(calls)})`);
+    }
+  }
 }
 
 async function gateOL(mod: Mod, f: Fails, b: Backend): Promise<void> {
@@ -1847,10 +3583,14 @@ async function gateOL(mod: Mod, f: Fails, b: Backend): Promise<void> {
   const again = mod.D.operatorStop(be.now(), [1], { reason: "again", log: (l) => lines.push(l) });
   f.ok(again.written.length === 0 && again.already.join() === "1" && lines.length === 1, `[${b}] a generation whose stop record is written is left as it is`);
   const marked = tomb().filter((t) => t.gens.includes(1)).length;
+  // O2 (b): the holds of generation 2 on run 1's records, lifted by the same stop record
+  const held = () => (be.now().read("x").state?.man.live ?? []).filter((e) => e.held !== undefined);
+  const holds = held().length;
   B.dr.receive("x", "cli", "Go", [3], { id: "o3", ack: () => {} });
   const mon = B.dr.monitors();
-  f.ok(!tomb().length && marked > 0 && mon.operatorLifts === marked && mon.operatorStops.join() === "1",
-    `[${b}] the next commit lifts the tombstones on the operator's stop record, and the lifts are counted: ${JSON.stringify(mon)}, ${JSON.stringify(tomb())}`);
+  f.ok(!tomb().length && marked > 0 && holds > 0 && mon.operatorLifts === marked + holds && mon.operatorStops.join() === "1",
+    `[${b}] the next commit lifts the tombstones and the holds (O2 (b)) on the operator's stop record, and the lifts are counted: ${JSON.stringify(mon)}, ${marked} tombstones, ${holds} holds, ${JSON.stringify(tomb())}`);
+  f.ok(!held().length, `[${b}] no hold is left on the records of the run the operator stopped (O2 (b)): ${JSON.stringify(held())}`);
   // a stop record that cannot be read (an I/O error) does not stop the restart: a notice, and it is read again at the
   // next listing, where it is found the operator's; when it stays unreadable until after a commit, the commit between lifts the tombstones
   // before the record is read, and its lifts are counted once it is
@@ -1863,7 +3603,13 @@ async function gateOL(mod: Mod, f: Fails, b: Backend): Promise<void> {
     C2.start();
     C2.receive("x", "cli", "Go", [2], { id: "u2", ack: () => {} });
     mod.D.operatorStop(be2.now(), [1], { reason: "run 1's process was killed", log: () => {} });
-    const marked2 = (be2.now().read("x").state?.man.tomb ?? []).filter((t) => t.gens.includes(1)).length;
+    // run 3's commit raises the holds of generation 2 on the unsettled entries to 3 (R4): run 2 has not stopped, so
+    // they stay. The tombstones of run 1 are lifted on the operator's record, and so are the holds of 2 on entries
+    // already settled, which R4 does not raise (only run 1 is below them)
+    const live2 = be2.now().read("x").state?.man.live ?? [];
+    const marked2 = (be2.now().read("x").state?.man.tomb ?? []).filter((t) => t.gens.includes(1)).length
+      + live2.filter((e) => e.held !== undefined && e.kind === "outbox" && e.status === "settled").length;
+    const holds2 = live2.filter((e) => e.held !== undefined && e.kind === "outbox" && e.status === "unsettled").length;
     let failing = fails === 2 ? Infinity : 1; // 2: unreadable until the commit between has lifted the tombstones
     const st = be2.forRun();
     const flaky = new Proxy(st, { get(t, k) {
@@ -1882,6 +3628,8 @@ async function gateOL(mod: Mod, f: Fails, b: Backend): Promise<void> {
     C3.receive("x", "cli", "Go", [3], { id: "u3", ack: () => {} });
     if (fails === 2) { failing = 0; C3.receive("z", "cli", "Go", [2], { id: "z2", ack: () => {} }); }
     const mon3 = C3.monitors();
+    const holds3 = (be2.now().read("x").state?.man.live ?? []).filter((e) => e.held === 3).length;
+    f.ok(holds2 > 0 && holds3 >= holds2, `[${b}] the holds run 3 raises over run 2's (which has not stopped) stay: no stop record lifts them (${holds2} held by 2, ${holds3} by 3)`);
     f.ok(mon3.operatorStops.join() === "1" && mon3.operatorLifts === marked2 && marked2 > 0, `[${b}] it is read again at the next listing: found the operator's, its lifts counted, also those made before it was read (${fails === 2 ? "unreadable through a commit" : "one failed read"}; ${JSON.stringify(mon3)}, ${marked2} marked)`);
   }
   if (b === "memory") {
@@ -1936,7 +3684,13 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
   const beA = backendOf(mod, b), beB = backendOf(mod, b);
   const cli = await recorder(), prox = await recorder();
   const servers: HttpT.DurableHttp[] = [];
-  const serve = async (g: Generated, o: HttpT.DurableHttpOptions) => { const s = await mod.H.serveDurable(g, o); servers.push(s); return s; };
+  // a server whose test does not check the adapter's own onBreach (which writes to stderr) gets a hook that drops
+  // the breaches; `own: true` keeps the adapter's
+  const serve = async (g: Generated, o: HttpT.DurableHttpOptions, own = false) => {
+    const s = await mod.H.serveDurable(g, own || o.onBreach ? o : { ...o, onBreach: () => {} });
+    servers.push(s);
+    return s;
+  };
   try {
     const B = await serve(sink, { store: beB.forRun(), generation: 1, peers: {}, clock: () => 1000 });
     prox.mode = { forward: B.url };
@@ -1986,8 +3740,9 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
     try { await post(A.url, "/v0/x/cli/Go", { n: 3 }, { "message-id": "c4" }); } catch { none = true; }
     f.ok(none, `[${b}] a run that has stopped answers nothing`);
     await A.close({ stop: false });
-    // R6: the stop flag is tested before each try of a hand-off: a try after the stop is not sent
-    prox.mode = { status: 503 };
+    // R6: the stop flag is tested before each try of a hand-off: a try after the stop is not sent (a durable receiver's
+    // 503, with its fencing headers, proves the unit not taken: the transport tries again)
+    prox.mode = { status: 503, headers: { "viz-store": "SR", "viz-generation": "1" } };
     const n0 = prox.reqs.length;
     A = await serve(impl, optsA(3, { retryDelay: 300, attempts: 3 }));
     const first = await until(() => prox.reqs.length > n0);
@@ -2052,8 +3807,9 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
       f.ok(bounded, `[${b}] a try whose answer never ends is cut at its timeout, its outcome unknown (${Math.round(performance.now() - t3)} ms)`);
       await U3.close({ stop: false });
     } finally { trickle.closeAllConnections(); await new Promise<void>((ok) => trickle.close(() => ok())); }
-    // a close during the pause between tries leaves no timer armed, and the hand-off ends
-    prox.mode = { status: 503 };
+    // a close during the pause between tries leaves no timer armed, and the hand-off ends (a 409 proves the unit not
+    // taken, so a try follows after the pause)
+    prox.mode = { status: 409 };
     const U4 = await serve(unitsGen, { store: backendOf(mod, b).forRun(), generation: 1, peers: { constructor: prox.url }, clock: () => 1000, attempts: 3, retryDelay: 5000 });
     const n4 = prox.reqs.length;
     await post(U4.url, "/v0/u/constructor/Ping", {}, { "message-id": "k4" });
@@ -2125,19 +3881,22 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const realError = console.error;
     console.error = (...xs: unknown[]) => { stderr.push(xs.map(String).join(" ")); }; // the rejection's line, expected
     try {
-      const T5 = await serve(lateGen, { store: backendOf(mod, b).forRun(), generation: 1, peers: {}, clock: () => tl,
-        onError: (e) => { errs.push(e); return Promise.reject(new Error("the host's onError rejects")); } });
+      // PO11, option (a): without the host's onBreach, the adapter's own writes each breach to stderr with its id (the
+      // id of the commit that recorded it, the one a later run reports it with), and marks it reported; onError gets
+      // no breach (one report per breach)
+      const T5 = await serve(lateGen, { store: backendOf(mod, b).forRun(), generation: 1, peers: {}, clock: () => tl, onError: (e) => { errs.push(e); } }, true);
       await post(T5.url, "/v0/e/cli/Go", {}, { "message-id": "l5" });
       tl = 1300;
-      await until(() => errs.length > 0, 2000);
+      await until(() => stderr.some((l) => /a breach on 'e'/.test(l)), 2000);
       await new Promise((r) => setTimeout(r, 50));
-      f.ok(errs.some((e) => e instanceof mod.R.StepError && e.breach.some((s) => /lag/.test(s))), `[${b}] a timer's breach, with no onBreach, is reported to onError (${errs.map(String).join("; ")})`);
-      // with the id of the commit that recorded it (the one a later run reports it with, PO11)
       const pend5 = T5.runtime.payload("e")?.breaches ?? [];
-      const se5 = errs.find((e) => e instanceof mod.R.StepError) as RtT.StepError | undefined;
-      f.ok(!!se5 && typeof se5.id === "string" && pend5.some((p) => p.id === se5.id), `[${b}] a timer's breach is reported to onError with its commit's id (${se5?.id}; pending ${JSON.stringify(pend5.map((p) => p.id))})`);
-      f.ok(!unhandled.length, `[${b}] an onError that rejects leaves no unhandled rejection (${unhandled.map(String).join("; ")})`);
-      // a timer's step refused for a violation, with no onViolation, goes to onError too
+      const line5 = stderr.find((l) => /a breach on 'e'/.test(l) && /lag/.test(l)) ?? "";
+      f.ok(pend5.length > 0 && pend5.some((p) => line5.includes(`(id ${p.id})`)), `[${b}] a timer's breach, with no onBreach, is written to stderr with its commit's id (${line5}; pending ${JSON.stringify(pend5.map((p) => p.id))})`);
+      f.ok(!errs.some((e) => e instanceof mod.R.StepError), `[${b}] a breach the adapter's onBreach reported does not also go to onError (${errs.map(String).join("; ")})`);
+      // marked reported: the next commit leaves it out of the payload, so no later run reports it again
+      await post(T5.url, "/v0/e/cli/Go", {}, { "message-id": "l5b" });
+      f.ok(!(T5.runtime.payload("e")?.breaches ?? []).some((p) => line5.includes(`(id ${p.id})`)), `[${b}] the adapter's report marks the breach reported: the next commit drops it (${JSON.stringify(T5.runtime.payload("e")?.breaches)})`);
+      // a timer's step refused for a violation, with no onViolation, goes to onError
       const violGen = await generatedFor(mod, load(VIOL_SVC, VIOL_COMP), "viol");
       let tv = 1000;
       const verrs: unknown[] = [];
@@ -2147,22 +3906,25 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
       await until(() => verrs.length > 0, 2000);
       f.ok(verrs.some((e) => e instanceof mod.H.RefusedStep), `[${b}] a timer's step refused for a violation, with no onViolation, is reported to onError (${verrs.map(String).join("; ")})`);
       // a late timer whose step is refused and whose onViolation throws: the runtime throws a StepError with the breach;
-      // without onBreach the breach and the cause are reported apart
+      // the breach went to the adapter's onBreach (stderr, with the id of its observation commit), the cause to onError
+      // (an onError that rejects: the rejection is written to stderr)
       let tw = 1000;
       const werrs: unknown[] = [];
-      const T7 = await serve(violGen, { store: backendOf(mod, b).forRun(), generation: 1, peers: {}, clock: () => tw, onError: (e) => { werrs.push(e); },
-        onViolation: () => { throw new Error("the host's violation sink is down"); } });
+      const T7 = await serve(violGen, { store: backendOf(mod, b).forRun(), generation: 1, peers: {}, clock: () => tw,
+        onError: (e) => { werrs.push(e); return Promise.reject(new Error("the host's onError rejects")); },
+        onViolation: () => { throw new Error("the host's violation sink is down"); } }, true);
+      const before7 = stderr.length;
       await post(T7.url, "/v0/e/cli/Go", {}, { "message-id": "w1" });
       tw = 1300;
-      await until(() => werrs.length > 1, 2000);
-      f.ok(werrs.some((e) => e instanceof mod.R.StepError && e.breach.some((s) => /lag/.test(s)) && !(e.cause instanceof Error && /sink is down/.test(e.cause.message)))
-        && werrs.some((e) => e instanceof Error && /sink is down/.test(e.message)),
-        `[${b}] a timer's step that throws after a breach: its breach and its cause are reported apart (${werrs.map(String).join("; ")})`);
-      // the breach, committed by the refused step's observation commit, goes with that commit's id (PO11: the id a
-      // later run reports it with)
+      await until(() => werrs.length > 0 && stderr.slice(before7).some((l) => /a breach on 'e'/.test(l)), 2000);
+      await new Promise((r) => setTimeout(r, 50));
+      f.ok(werrs.some((e) => e instanceof Error && /sink is down/.test(e.message)) && !werrs.some((e) => e instanceof mod.R.StepError),
+        `[${b}] a timer's step that throws after a breach: its cause goes to onError, its breach does not (${werrs.map(String).join("; ")})`);
       const pend7 = T7.runtime.payload("e")?.breaches ?? [];
-      const se7 = werrs.find((e) => e instanceof mod.R.StepError && e.cause === undefined) as RtT.StepError | undefined;
-      f.ok(!!se7 && typeof se7.id === "string" && pend7.some((p) => p.id === se7.id), `[${b}] a timer's refused step: its committed breach is reported with its commit's id (${se7?.id}; pending ${JSON.stringify(pend7.map((p) => p.id))})`);
+      const line7 = stderr.slice(before7).find((l) => /a breach on 'e'/.test(l)) ?? "";
+      f.ok(/lag/.test(line7) && /\(id [0-9a-f]+\.\d+\)/.test(line7) && (pend7.length === 0 || pend7.some((p) => line7.includes(`(id ${p.id})`))),
+        `[${b}] a timer's refused step: its committed breach is written to stderr with its commit's id (${line7}; pending ${JSON.stringify(pend7.map((p) => p.id))})`);
+      f.ok(!unhandled.length, `[${b}] an onError that rejects leaves no unhandled rejection (${unhandled.map(String).join("; ")})`);
       // rule H: a step that throws after a breach whose onBreach throws too: both errors reach onError (the step's
       // cause, and the onBreach error as the StepError's hookError)
       let tx = 1000;
@@ -2192,8 +3954,11 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
     // a request body over the cap: 413, not buffered (both adapters)
     {
       const big = JSON.stringify({ v: "x".repeat(mod.H.MAX_BODY + 16) });
-      const plain = await mod.H.serveHttp(unitsGen, {}, { peers: {} });
+      // each adapter a test starts is closed after it, whatever fails: registered as soon as it listens
+      const opened: { close(): Promise<void> }[] = [];
+      const open = async <A extends { close(): Promise<void> }>(a: Promise<A>): Promise<A> => { const s = await a; opened.push(s); return s; };
       try {
+        const plain = await open(mod.H.serveHttp(unitsGen, {}, { peers: {} }));
         for (const [what, url] of [["serveDurable", U.url], ["serveHttp", plain.url]] as const) {
           const r = await fetch(`${url}/v0/w9/cli/Open`, { method: "POST", headers: { "content-type": "application/json", "message-id": "big1" }, body: big });
           const t = await r.text();
@@ -2201,7 +3966,26 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
         }
         const ok = await post(U.url, "/v0/w9/cli/Open", { v: 1 }, { "message-id": "small1" });
         f.ok(ok.status === 200, `[${b}] the server goes on after it (${ok.status})`);
-      } finally { await plain.close(); }
+        // the option maxBody sets the cap, on both adapters: a body under 1 MiB over it is answered 413, a body over
+        // 1 MiB under it is taken; a cap that is not a positive whole number is refused
+        const mid = JSON.stringify({ v: 1, pad: "x".repeat(4096) });
+        const smallD = await open(mod.H.serveDurable(unitsGen, { store: backendOf(mod, b).forRun(), generation: 1, peers: {}, maxBody: 1024, onBreach: () => {} }));
+        const smallH = await open(mod.H.serveHttp(unitsGen, {}, { peers: {}, maxBody: 1024 }));
+        const wideH = await open(mod.H.serveHttp(unitsGen, {}, { peers: {}, maxBody: 2 * mod.H.MAX_BODY }));
+        for (const [what, url] of [["serveDurable", smallD.url], ["serveHttp", smallH.url]] as const) {
+          const r = await fetch(`${url}/v0/w8/cli/Open`, { method: "POST", headers: { "content-type": "application/json", "message-id": "mid1" }, body: mid });
+          await r.text();
+          f.ok(r.status === 413, `[${b}] ${what} with maxBody 1024: a body of ${mid.length} bytes is answered 413 (${r.status})`);
+        }
+        // a valid request padded with white space past 1 MiB: taken (200), so the cap, not the body, is what is tested
+        const wide = JSON.stringify({ v: 1 }) + " ".repeat(mod.H.MAX_BODY + 16);
+        const r2 = await fetch(`${wideH.url}/v0/w8/cli/Open`, { method: "POST", headers: { "content-type": "application/json", "message-id": "big2" }, body: wide });
+        const t2 = await r2.text();
+        f.ok(r2.status === 200, `[${b}] serveHttp with maxBody 2 MiB takes a valid body of ${wide.length} bytes (${r2.status} ${t2.slice(0, 80)})`);
+        let bad = false;
+        try { await open(mod.H.serveHttp(unitsGen, {}, { peers: {}, maxBody: 0 })); } catch { bad = true; }
+        f.ok(bad, `[${b}] a maxBody that is not a positive whole number is refused`);
+      } finally { await Promise.allSettled(opened.map((a) => a.close())); }
     }
     // the sender as a whole: each way a hand-off's tries end
     {
@@ -2313,6 +4097,8 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
       const later = new mod.D.DurableRuntime(sendLate, { store: be5.forRun(), generation: 2, clock: () => tt, transport: () => {}, onBreach: (_x, _br, _d, id) => { ids.push(id); } });
       later.start();
       f.ok(errT instanceof mod.R.StepError && typeof errT.id === "string" && ids.includes(errT.id), `[${b}] the StepError carries the id of the commit that recorded the breach, the one a later run reports it with (${(errT as { id?: string }).id}; ${JSON.stringify(ids)})`);
+      f.ok(errT instanceof mod.R.StepError && errT.breach.length > 0 && idsJson(errT) === JSON.stringify(errT.breach.map(() => errT.id)),
+        `[${b}] its ids give that commit's id for each of its breaches (${idsJson(errT)}; ${errT instanceof mod.R.StepError ? JSON.stringify(errT.breach) : ""})`);
       // rule H: a peer's stop or store breach thrown through a transport is a host error, not this run's: the publisher
       // is freed; and when the unknown settlement's onUnknown throws too, the transport's error is the one thrown
       const breachOf = (): StoreT.CheckResult & { verdict: "breach" } => ({ verdict: "breach", failed: ["a peer's"], named: { outbox: [], inputs: [], missing: [], extra: [], tombs: [], effects: [], operator: [] } });
@@ -2358,7 +4144,7 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const st2 = beT.forRun();
     let armed = 0, refusedStart: unknown;
     try {
-      await mod.H.serveDurable(ctGen, { store: st2, generation: 2, peers: {}, clock: () => 1000, hook: (p) => { if (p === "rho2") st2.fence(3); },
+      await mod.H.serveDurable(ctGen, { store: st2, generation: 2, peers: {}, clock: () => 1000, onBreach: () => {}, hook: (p) => { if (p === "rho2") st2.fence(3); },
         schedule: undefined, observe: () => { armed = timeouts(); } });
     } catch (e) { refusedStart = e; }
     f.ok(refusedStart instanceof mod.D.RunStopped && timeouts() <= before, `[${b}] a restart that fails after arming the timers leaves none armed (${String(refusedStart)}; ${before} timers before, ${timeouts()} after, ${armed} while it ran)`);
@@ -2366,7 +4152,7 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const taken = Number(new URL(U.url).port);
     const before2 = timeouts();
     let listenErr: unknown;
-    try { await mod.H.serveDurable(ctGen, { store: beT.forRun(), generation: 4, peers: {}, clock: () => 1000, port: taken }); } catch (e) { listenErr = e; }
+    try { await mod.H.serveDurable(ctGen, { store: beT.forRun(), generation: 4, peers: {}, clock: () => 1000, port: taken, onBreach: () => {} }); } catch (e) { listenErr = e; }
     f.ok((listenErr as { code?: string } | undefined)?.code === "EADDRINUSE" && timeouts() <= before2, `[${b}] a server whose port is taken is refused, and its run leaves no timer armed (${String(listenErr)}; ${before2} timers before, ${timeouts()} after)`);
   } finally {
     for (const s of servers) await s.close({ stop: false });
@@ -2376,14 +4162,19 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
 }
 
 /** G1 on the engine: the traces of a few pairs, with crashes, on one engine per run over one emulated directory */
-const ENGINE_G1 = ["examples/charge-timeout/component.viz", "examples/queue-worker/component.viz", "cases/keyed-per", "cases/externals", "dedup-reply"];
+const ENGINE_G1 = ["examples/charge-timeout/component.viz", "examples/order-lease/component.viz", "examples/queue-worker/component.viz", "cases/keyed-per", "cases/externals", "dedup-reply"];
 let g1EngineReport = "";
-async function gateG1Engine(mod: Mod, f: Fails): Promise<void> {
-  const list = pairs().filter((n) => (quick ? ENGINE_G1.slice(0, 2) : ENGINE_G1).includes(n.name));
-  const tally = { breaches: 0 };
-  const t = await g1Pairs(mod, f, list, { backend: "engine", crashes: true, pairedK: quick ? 1 : 2, pairedEvery: quick ? 7 : 2, traceEvery: quick ? 8 : 1, traceCap: quick ? 4 : 150, check: checkAll(f, tally) });
-  g1EngineReport = `${list.length} pairs, ${t.traces} traces, ${t.runs} runs: ${t.single} single crashes, ${t.paired} paired; ${t.inapplicable + t.inapplicableCrash} not comparable step by step; store breaches ${tally.breaches}`;
-}
+const G1_ENGINE_SPEC: G1Spec = {
+  list: () => pairs().filter((n) => (quick ? ENGINE_G1.slice(0, 2) : ENGINE_G1).includes(n.name)),
+  opts: { backend: "engine", crashes: true, pairedK: quick ? 1 : 2, pairedEvery: quick ? 7 : 2, traceEvery: quick ? 8 : 1, traceCap: quick ? 4 : 150 },
+  progress: false,
+  finish: (f, t, tally, list) => {
+    g1EngineReport = `${list.length} pairs, ${t.traces} traces, ${t.runs} runs: ${t.single} single crashes, ${t.paired} paired; ${t.inapplicable + t.inapplicableCrash} not comparable step by step; store breaches ${tally.breaches}; copies handed again, each counted first (G1'): ${tally.copied}; replayed in viz run (ρ'): ${tally.replayed}`;
+    f.ok(tally.copied > 0, "no run on the engine hands a unit again: G1' checks no count");
+    f.ok(tally.replayed > 0, "no copy is replayed in viz run on the engine: G1' checks no extended run");
+  },
+};
+const gateG1Engine = (mod: Mod, f: Fails) => g1Gate(G1_ENGINE_SPEC, mod, f);
 
 const both = (g: (mod: Mod, f: Fails, b: Backend) => Promise<void>) => async (mod: Mod, f: Fails) => { await g(mod, f, "memory"); if (!f.list.length) await g(mod, f, "engine"); };
 
@@ -2392,8 +4183,40 @@ const both = (g: (mod: Mod, f: Fails, b: Backend) => Promise<void>) => async (mo
 type Gate = (mod: Mod, f: Fails) => Promise<void>;
 const GATES: [string, Gate][] = [
   ["scenario", gateScenario], ["publish", gatePublish], ["unit", gateUnit], ["restart", gateRestart], ["fence", gateFence], ["r6", gateR6], ["clock", gateClock], ["ack", gateAck],
-  ["r3", both(gateR3)], ["ol", both(gateOL)], ["f3", both(gateF3)], ["http", both(gateHttp)], ["order", gateOrder], ["f1", gateF1], ["g1-engine", gateG1Engine], ["g1", gateG1],
+  ["r3", both(gateR3)], ["ol", both(gateOL)], ["f3", both(gateF3)], ["copies", both(gateCopies)], ["identity", gateIdentity], ["http", both(gateHttp)], ["order", gateOrder], ["g1x", gateG1x], ["f1", gateF1], ["g1-engine", gateG1Engine], ["g1", gateG1],
 ];
+
+
+const reportOf = (n: string) => (n === "g1" ? g1Report : n === "g1-engine" ? g1EngineReport : n === "identity" ? identityReport : "");
+const gateLine = (n: string, fails: string[], secs: number, report: string) =>
+  `  ${fails.length ? "FAIL" : "ok  "} ${n} (${secs.toFixed(1)} s)${report ? `: ${report}` : ""}${fails.map((x) => `\n         ${x}`).join("")}`;
+const throwsText = (e: unknown) => `throws: ${(e as Error).stack?.split("\n").slice(0, 4).join(" | ")}`;
+async function attempt(mod: Mod, g: Gate, all = false): Promise<string[]> {
+  const f = new Fails(all);
+  gateWatch.reset();
+  try { await g(mod, f); } catch (e) { f.list.push(throwsText(e)); }
+  // PO11: every StepError a durable runtime threw in the gate has the id of each of its breaches' records
+  const gap = gateWatch.found();
+  if (gap) f.list.push(gap);
+  return f.list;
+}
+const gateOf = (n: string) => GATES.find(([m]) => m === n)![1];
+type MutantResult = { n: string; fails: string[] } | null;
+/** a mutation stops at the first gate it fails, in the order of the gates */
+async function mutantRun(mu: Mutation, gates: string[]): Promise<MutantResult> {
+  const mod = await loadMod(mu);
+  for (const n of gates) { const fails = await attempt(mod, gateOf(n)); if (fails.length) return { n, fails }; }
+  return null;
+}
+/** prints a mutation's lines; true when it counts as a failure of the suite */
+function mutantLines(mu: Mutation, res: MutantResult, only: string | undefined): boolean {
+  console.log(`  ${res ? "ok  " : only ? "--  " : "FAIL"} ${mu.name}: ${mu.what}: ${res ? `fails ${res.n}` : only ? `survives gate ${only}` : "passes every gate"}`);
+  if (res) console.log(`         ${res.fails[0]}`);
+  // a mutation must fail a gate of the full suite; with --gate, surviving the one gate is reported, not failed
+  return !res && !only;
+}
+const CODE_HEADER = "the durable runtime's code:";
+const MUTANTS_HEADER = "the mutations of G6 that M4a and M4b-1 carry; each must fail a gate (a mutation stops at the first gate it fails):";
 
 async function main(): Promise<number> {
   const only = argOf("gate"), onlyMutant = argOf("mutant");
@@ -2404,35 +4227,280 @@ async function main(): Promise<number> {
   if (onlyMutant && noMutants) throw new Error("--mutant and --no-mutants exclude each other");
   const pair = argOf("pair");
   if (pair && !pairs().some((n) => n.name === pair)) throw new Error(`unknown pair ${pair}; the pairs: ${pairs().map((n) => n.name).join(", ")}`);
+  const jobsArg = argOf("jobs");
+  if (jobsArg !== undefined && !/^[1-9]\d*$/.test(jobsArg)) throw new Error(`--jobs takes a whole number of workers, 1 or more (got ${jobsArg})`);
+  const jobs = jobsArg ? Number(jobsArg) : Math.max(1, Math.min(10, os.availableParallelism() - 1));
   const gates = GATES.filter(([n]) => !only || n === only);
+  const mutants = noMutants ? [] : MUTATIONS.filter((m) => !onlyMutant || m.name === onlyMutant);
+  if (jobs > 1) return mainParallel(jobs, onlyMutant ? [] : gates.map(([n]) => n), gates.map(([n]) => n), mutants, only);
   let failed = 0;
   const t0 = performance.now();
-  const attempt = async (mod: Mod, g: Gate) => { const f = new Fails(); try { await g(mod, f); } catch (e) { f.list.push(`throws: ${(e as Error).stack?.split("\n").slice(0, 4).join(" | ")}`); } return f.list; };
   if (!onlyMutant) {
-    console.log("the durable runtime's code:");
+    console.log(CODE_HEADER);
     const mod = await loadMod();
     for (const [n, g] of gates) {
       const t = performance.now();
-      const fails = await attempt(mod, g);
-      console.log(`  ${fails.length ? "FAIL" : "ok  "} ${n} (${((performance.now() - t) / 1000).toFixed(1)} s)${n === "g1" && g1Report ? `: ${g1Report}` : n === "g1-engine" && g1EngineReport ? `: ${g1EngineReport}` : ""}${fails.map((x) => `\n         ${x}`).join("")}`);
+      const fails = await attempt(mod, g, true);
+      console.log(gateLine(n, fails, (performance.now() - t) / 1000, reportOf(n)));
       if (fails.length) failed++;
     }
   }
   if (!noMutants) {
-    console.log("the mutations of G6 that M4a and M4b-1 carry; each must fail a gate (a mutation stops at the first gate it fails):");
-    for (const mu of MUTATIONS.filter((m) => !onlyMutant || m.name === onlyMutant)) {
-      const mod = await loadMod(mu);
-      let res: { n: string; fails: string[] } | null = null;
-      for (const [n, g] of gates) { const fails = await attempt(mod, g); if (fails.length) { res = { n, fails }; break; } }
-      console.log(`  ${res ? "ok  " : only ? "--  " : "FAIL"} ${mu.name}: ${mu.what}: ${res ? `fails ${res.n}` : only ? `survives gate ${only}` : "passes every gate"}`);
-      if (res) console.log(`         ${res.fails[0]}`);
-      // a mutation must fail a gate of the full suite; with --gate, surviving the one gate is reported, not failed
-      else if (!only) failed++;
-    }
+    console.log(MUTANTS_HEADER);
+    for (const mu of mutants) if (mutantLines(mu, await mutantRun(mu, gates.map(([n]) => n)), only)) failed++;
   }
   console.log(failed ? `durable-runtime: ${failed} FAILED` : `durable-runtime: ${only ? `gate ${only} passes` : "every gate passes, every mutation fails one"} (${((performance.now() - t0) / 1000).toFixed(1)} s)`);
   return failed ? 1 : 0;
 }
-let code = 1;
-try { code = await main(); } finally { if (tmpRoot) fs.rmSync(tmpRoot, { recursive: true, force: true }); }
-process.exit(code);
+
+// ---------------------------------------------------------------------------------------------------------------
+// --jobs N: the same gates and mutations on N worker processes (this file, forked), each unit independent: the gates
+// on the code but g1 and g1-engine (one unit, in their order), each mutation (its gates in their order, up to the
+// first it fails), and g1 and g1-engine in parts of a pair's traces. The results are printed in the order of the run
+// on one process, and a gate's report, tallies and failures are those of that run: the parts' failures and reasons
+// are put back in the order of their traces, and a part with a failure is run again with each trace's entities
+// numbered as on one process (the numbers show in some failures). Each part has the checks `attempt` adds to every
+// gate (`gateWatch`, reset before the part and read after it), and their first finding fails the gate as there.
+
+const WORKER = "VIZ_DURABLE_RUNTIME_WORKER";
+const G1_SPECS: Record<string, G1Spec> = { "g1": G1_SPEC, "g1-engine": G1_ENGINE_SPEC };
+type Unit =
+  | { kind: "code"; gates: string[] }
+  | { kind: "count"; gate: string; pair: number }
+  | { kind: "part"; gate: string; pair: number; k: number; of: number; eAt?: [number, number][] }
+  | { kind: "mutant"; name: string; gates: string[] };
+interface PartResult {
+  kind: "part"; name: string; total: number; secs: number; t: Omit<G1Tally, "reasons" | "reasonAt">; reasons: [string, number, number][];
+  tally: { breaches: number; copied: number; replayed: number }; starts: [number, number][]; fails: [number, string][]; thrown?: [number, string];
+  /** the first finding of the checks every gate has (`gateWatch`), with the trace it was found in */
+  gap?: [number, string];
+}
+type Result =
+  | { kind: "code"; gates: { n: string; fails: string[]; secs: number; report: string }[] }
+  | { kind: "count"; selected: number }
+  | PartResult
+  | { kind: "mutant"; res: MutantResult }
+  | { kind: "error"; text: string };
+
+/** a part's failures, with the trace each is about; the first four of each pair are all the whole gate can print */
+class PartFails extends Fails {
+  cur = -1;
+  recs: [number, string][] = [];
+  private seen = new Map<string, number>();
+  constructor() { super(true); }
+  override ok(cond: boolean, what: string) {
+    if (cond) return cond;
+    const k = /^\S+/.exec(what)?.[0] ?? "";
+    const n = (this.seen.get(k) ?? 0) + 1;
+    this.seen.set(k, n);
+    if (n <= 4) this.recs.push([this.cur, what]);
+    return cond;
+  }
+}
+
+let codeMod: Promise<Mod> | null = null;
+async function runUnit(u: Unit): Promise<Result> {
+  if (u.kind === "mutant") return { kind: "mutant", res: await mutantRun(MUTATIONS.find((m) => m.name === u.name)!, u.gates) };
+  const mod = await (codeMod ??= loadMod());
+  if (u.kind === "code") {
+    const out: { n: string; fails: string[]; secs: number; report: string }[] = [];
+    for (const n of u.gates) {
+      const t = performance.now();
+      const fails = await attempt(mod, gateOf(n), true);
+      out.push({ n, fails, secs: (performance.now() - t) / 1000, report: reportOf(n) });
+    }
+    return { kind: "code", gates: out };
+  }
+  const s = G1_SPECS[u.gate]!, n = s.list()[u.pair]!;
+  // a pair whose traces cannot be found is one part, which throws where the run on one process does
+  if (u.kind === "count") { try { return { kind: "count", selected: Math.ceil(tracesOf(n).length / traceStep(n, s.opts)) }; } catch { return { kind: "count", selected: 0 }; } }
+  const f = new PartFails(), tally = { breaches: 0, copied: 0, replayed: 0 };
+  // the checks `attempt` adds to a gate, on the part: the watch's first finding, with the trace it was found in
+  let gap: [number, string] | undefined;
+  const note = () => { const w = gateWatch.found(); if (w !== undefined && !gap) gap = [f.cur, w]; };
+  const part: G1Part = { k: u.k, of: u.of, ...(u.eAt ? { eAt: new Map(u.eAt) } : {}), onTrace: (ti) => { note(); f.cur = ti; }, starts: [] };
+  const t0 = performance.now();
+  let thrown: [number, string] | undefined;
+  gateWatch.reset();
+  try { await g1Pairs(mod, f, [n], { ...s.opts, check: checkAll(f, tally), part }); } catch (e) { thrown = [f.cur, throwsText(e)]; }
+  note();
+  const t = part.tally!;
+  let total = 0;
+  try { total = tracesOf(n).length; } catch { /* reported by the part that throws */ }
+  const { reasons, reasonAt, ...counts } = t;
+  return {
+    kind: "part", name: n.name, total, secs: (performance.now() - t0) / 1000, t: counts, reasons: [...reasons].map(([r, c]) => [r, c, reasonAt.get(r)!]),
+    tally, starts: part.starts!, fails: f.recs, ...(thrown ? { thrown } : {}), ...(gap ? { gap } : {}),
+  };
+}
+
+async function workerMain(): Promise<void> {
+  const leave = () => { if (tmpRoot) fs.rmSync(tmpRoot, { recursive: true, force: true }); process.exit(0); };
+  process.on("disconnect", leave);
+  process.on("message", (m: { id: number; unit: Unit } | null) => {
+    if (m === null) return leave();
+    runUnit(m.unit).then((r) => r, (e: unknown) => ({ kind: "error", text: String((e as Error)?.stack ?? e) }) as Result)
+      .then((r) => process.send!({ id: m.id, r }));
+  });
+}
+
+/** the workers: a unit goes to a free worker, which takes first a waiting part of a pair it has already loaded (its
+ *  traces and generated module are kept per process) among the next few */
+class Pool {
+  private queue: { id: number; unit: Unit; key?: string; done: (r: Result) => void }[] = [];
+  private workers: { c: ChildProcess; job?: { id: number; unit: Unit; done: (r: Result) => void }; keys: Set<string> }[] = [];
+  private ids = 0;
+  constructor(private size: number, private keyOf: (u: Unit) => string | undefined) {}
+  run(unit: Unit, front = false): Promise<Result> {
+    return new Promise((done) => {
+      const job = { id: ++this.ids, unit, key: this.keyOf(unit), done };
+      if (front) this.queue.unshift(job); else this.queue.push(job);
+      this.pump();
+    });
+  }
+  private spawn() {
+    const c = fork(fileURLToPath(import.meta.url), process.argv.slice(2), { env: { ...process.env, [WORKER]: "1" } });
+    const w: Pool["workers"][number] = { c, keys: new Set() };
+    c.on("message", (m: { id: number; r: Result }) => {
+      const job = w.job!;
+      w.job = undefined;
+      job.done(m.r);
+      this.pump();
+    });
+    c.on("exit", (code, signal) => {
+      this.workers = this.workers.filter((x) => x !== w);
+      if (w.job) { w.job.done({ kind: "error", text: `a worker stopped (${signal ?? `exit code ${code}`}) while it ran ${JSON.stringify(w.job.unit)}` }); w.job = undefined; }
+      this.pump();
+    });
+    this.workers.push(w);
+    return w;
+  }
+  private pump() {
+    while (this.queue.length) {
+      const w = this.workers.find((x) => !x.job) ?? (this.workers.length < this.size ? this.spawn() : undefined);
+      if (!w) return;
+      let i = this.queue.slice(0, 64).findIndex((j) => !j.key || w.keys.has(j.key));
+      if (i < 0) i = 0;
+      const [job] = this.queue.splice(i, 1);
+      if (job!.key) w.keys.add(job!.key);
+      w.job = job;
+      w.c.send({ id: job!.id, unit: job!.unit });
+    }
+  }
+  close() { for (const w of this.workers) { w.c.removeAllListeners("exit"); if (w.c.connected) w.c.disconnect(); } }
+}
+
+const errorOf = (r: Result) => { if (r.kind === "error") throw new Error(`a worker of --jobs: ${r.text}`); return r; };
+
+/** a gate of G1's traces in parts: the parts of every pair, run again with the entity numbers of the run on one process
+ *  when they fail, then put together as that run would have: its progress lines and its gate line */
+async function g1InParts(pool: Pool, gate: string, jobs: number): Promise<{ lines: string[]; failed: boolean }> {
+  const s = G1_SPECS[gate]!, list = s.list();
+  // at most 8 parts per worker of each pair: the largest pairs' parts are short beside the whole run
+  const parts: PartResult[][] = await Promise.all(list.map(async (_, p) => {
+    const c = errorOf(await pool.run({ kind: "count", gate, pair: p }));
+    const of = Math.max(1, Math.min(c.kind === "count" ? c.selected : 1, 8 * jobs));
+    return Promise.all(Array.from({ length: of }, async (__, k) => errorOf(await pool.run({ kind: "part", gate, pair: p, k, of })) as PartResult));
+  }));
+  // the first part to throw (by pair, then trace) ends the gate there, as on one process
+  let stop: [number, number] | undefined;
+  const at = (p: number, ti: number) => !stop || p < stop[0] || (p === stop[0] && ti <= stop[1]);
+  const findStop = () => {
+    stop = undefined;
+    for (const [p, ps] of parts.entries()) for (const r of ps) if (r.thrown && (!stop || p < stop[0] || (p === stop[0] && r.thrown[0] < stop[1]))) stop = [p, r.thrown[0]];
+  };
+  findStop();
+  // the entities of each trace numbered as on one process: the runs of every trace before it
+  const redo: [number, number][] = [];
+  for (const [p, ps] of parts.entries()) for (const [k, r] of ps.entries()) if (r.fails.length || r.thrown || r.gap) redo.push([p, k]);
+  if (redo.length) {
+    const runs: [number, number, number][] = [];
+    for (const [p, ps] of parts.entries()) for (const r of ps) r.starts.forEach(([ti, s0], i) => runs.push([p, ti, (i + 1 < r.starts.length ? r.starts[i + 1]![1] : r.t.runs) - s0]));
+    runs.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const eAt = new Map<string, number>();
+    let e = 0;
+    for (const [p, ti, n] of runs) { eAt.set(`${p} ${ti}`, e); e += n; }
+    await Promise.all(redo.map(async ([p, k]) => {
+      const r = parts[p]![k]!;
+      const mine = r.starts.map(([ti]) => [ti, eAt.get(`${p} ${ti}`)!] as [number, number]);
+      parts[p]![k] = errorOf(await pool.run({ kind: "part", gate, pair: p, k, of: parts[p]!.length, eAt: mine }, true)) as PartResult;
+    }));
+    findStop();
+  }
+  const lines: string[] = [];
+  const f = new Fails(true);
+  const recs: [number, number, string][] = [];
+  for (const [p, ps] of parts.entries()) for (const r of ps) for (const [ti, x] of r.fails) if (at(p, ti)) recs.push([p, ti, x]);
+  recs.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  for (const [, , x] of recs) f.ok(false, x);
+  // the progress lines of the pairs done before the gate ends
+  if (s.progress) for (const [p, ps] of parts.entries()) if (!stop || p < stop[0]) lines.push(`         ${progressLine(list[p]!.name, ps[0]!.total, ps.reduce((a, r) => a + r.t.runs, 0), ps.reduce((a, r) => a + r.secs, 0))}`);
+  if (stop) {
+    const [p, ti] = stop;
+    f.list.push(parts[p]!.find((r) => r.thrown && r.thrown[0] === ti)!.thrown![1]);
+  } else {
+    const t: G1Tally = { runs: 0, traces: 0, single: 0, paired: 0, inapplicable: 0, inapplicableCrash: 0, replays: 0, reasons: new Map(), reasonAt: new Map() };
+    const tally = { breaches: 0, copied: 0, replayed: 0 };
+    const reasons: [number, number, string, number][] = [];
+    for (const [p, ps] of parts.entries()) for (const r of ps) {
+      for (const k of ["runs", "traces", "single", "paired", "inapplicable", "inapplicableCrash", "replays"] as const) t[k] += r.t[k];
+      for (const k of ["breaches", "copied", "replayed"] as const) tally[k] += r.tally[k];
+      for (const [x, c, ti] of r.reasons) reasons.push([p, ti, x, c]);
+    }
+    // the reasons in the order the run on one process first meets them
+    reasons.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    for (const [, , x, c] of reasons) t.reasons.set(x, (t.reasons.get(x) ?? 0) + c);
+    s.finish(f, t, tally, list);
+  }
+  // the checks `attempt` adds to every gate, last as there: the first finding of the watch in the order of the traces,
+  // up to where the gate ends
+  const gaps: [number, number, string][] = [];
+  for (const [p, ps] of parts.entries()) for (const r of ps) if (r.gap && at(p, r.gap[0])) gaps.push([p, ...r.gap]);
+  gaps.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  if (gaps.length) f.list.push(gaps[0]![2]);
+  // its time: the parts' own, summed (the work of the gate, not the time it waited for workers)
+  lines.push(gateLine(gate, f.list, parts.flat().reduce((a, r) => a + r.secs, 0), stop ? "" : reportOf(gate)));
+  return { lines, failed: f.list.length > 0 };
+}
+
+async function mainParallel(jobs: number, codeGates: string[], gates: string[], mutants: Mutation[], only: string | undefined): Promise<number> {
+  const t0 = performance.now();
+  const pool = new Pool(jobs, (u) => (u.kind === "count" || u.kind === "part" ? G1_SPECS[u.gate]!.list()[u.pair]!.name : undefined));
+  try {
+    // queued in this order: the gates on the code, the pairs' counts, the mutations; the parts as the counts come in
+    const plain = codeGates.filter((n) => !G1_SPECS[n]);
+    const code = plain.length ? pool.run({ kind: "code", gates: plain }) : null;
+    const inParts = new Map(codeGates.filter((n) => G1_SPECS[n]).map((n) => [n, g1InParts(pool, n, jobs)] as const));
+    const muts = mutants.map((mu) => pool.run({ kind: "mutant", name: mu.name, gates }));
+    // a promise left unawaited when an earlier one throws must not end the process with its own rejection
+    for (const x of inParts.values()) x.catch(() => {});
+    let failed = 0;
+    if (codeGates.length) {
+      console.log(CODE_HEADER);
+      const done = code ? errorOf(await code) : null;
+      for (const n of codeGates) {
+        const g = done?.kind === "code" ? done.gates.find((x) => x.n === n) : undefined;
+        if (g) { console.log(gateLine(n, g.fails, g.secs, g.report)); if (g.fails.length) failed++; continue; }
+        const r = await inParts.get(n)!;
+        for (const l of r.lines) console.log(l);
+        if (r.failed) failed++;
+      }
+    }
+    if (mutants.length) {
+      console.log(MUTANTS_HEADER);
+      for (const [i, mu] of mutants.entries()) {
+        const r = errorOf(await muts[i]!);
+        if (mutantLines(mu, r.kind === "mutant" ? r.res : null, only)) failed++;
+      }
+    }
+    console.log(failed ? `durable-runtime: ${failed} FAILED` : `durable-runtime: ${only ? `gate ${only} passes` : "every gate passes, every mutation fails one"} (${((performance.now() - t0) / 1000).toFixed(1)} s)`);
+    return failed ? 1 : 0;
+  } finally { pool.close(); }
+}
+
+if (process.env[WORKER] && process.send) await workerMain();
+else {
+  let code = 1;
+  try { code = await main(); } finally { if (tmpRoot) fs.rmSync(tmpRoot, { recursive: true, force: true }); }
+  process.exit(code);
+}

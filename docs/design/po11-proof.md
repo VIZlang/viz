@@ -180,7 +180,7 @@ PO11's test obligation is a test per breach kind and per path:
    `syncDates`, so they never appear as A1 occurrences.
 3. Check that no entry point other than the four runs a monitor.
 
-## 9. PO11 restated for the durable runtime (Q11 of durable-proof.md, milestone M4b-1)
+## 9. PO11 restated for the durable runtime (Q11 of durable-proof.md, milestones M4b-1 and M4b-2)
 
 The theorem of section 5 is about a run of the process. The durable runtime (item 1 of 0.2,
 `packages/vizlang/src/runtime/durable/`) outlives a process, and a hook that is not part of the store's transaction
@@ -189,9 +189,10 @@ records that it did (durable-proof.md OP-3). Following the owner's decision Q11,
 runtime:
 
 **PO11 (durable).** Within a run of the process, every occurrence a monitor observes is reported exactly once, as in
-section 5. Two open items, below, do not meet it yet; they are to be closed, not accepted. Across a crash, every occurrence recorded by a
-commit is reported at least once, and every report of it carries the same id (`onBreach`'s fourth argument: the
-key of the commit that recorded it), so that a host can drop repeats.
+section 5. Across a crash, every occurrence recorded by a commit is reported at least once, and every report of it
+through `onBreach` carries the same id (its fourth argument), so that a host can drop repeats. The id is the key of
+the commit that recorded the occurrence, except in the two cases below where that commit records no step and the id
+is derived from what was found, the same at every attempt that finds it again.
 
 **Why it holds.** A step's breaches are written in the payload with its commit (3.2: `breaches`, each with the
 commit's key), and reported after the check that follows the commit (STEP line 13). A step that is refused (a
@@ -215,12 +216,27 @@ peer's stop or store breach thrown through a transport is a host error. A transp
 answered leaves the unit `unknown` (in flight, handed again at the next wake). (A step the 0.1 runtime
 refused by throwing hands nothing, its state being the one before: its error is its answer, and the publishers run
 at the next entry; a `StepError` it threw whose breaches its observation commit recorded carries that commit's
-`id`, and one whose breaches were not committed has none. The HTTP adapter keeps the `id` when it reports a timer
-step's breach to `onError`: apart from the cause of a step that threw, and, for a step that returned normally, from
-`commitOf(delivery)`, the id of the commit that recorded the returned answer, kept in process only, never written
-to the wire.) The runtime keeps each piece of
+`id`, also when some of them were recorded before (a retry of a unit refused whole that finds an occurrence an
+earlier attempt recorded and a new one: the id of the report this attempt makes); one whose breaches were all
+recorded before carries the id its first one was recorded under, and one some breach of which was not committed has
+none. Its `ids` (the owner's decision) is the exact record: the id each breach was recorded under, index for index
+with `breach`, each matched to its record by its occurrence's identity (the one `sift` judges), never by its text,
+which two occurrences may share, every one defined (a refused step commits its new breaches before it throws, and the others were
+recorded before it; undefined is the 0.1 runtime's), which every gate checks of every `StepError` a durable runtime
+throws; `id` stays for compatibility.) The runtime keeps each piece of
 work's errors in one place (`HostErrors`, with `guard`, `guardSteps` and `rethrow` in
 `packages/vizlang/src/runtime/durable/index.ts`).
+
+*The rule of one report (the HTTP adapter's durable mode, option (a)).* Every breach goes to the runtime's
+`onBreach`: the host's, or, when the host gives none, the adapter's own (`breachToStderr` in
+`packages/vizlang/src/runtime/http.ts`), which writes it to standard error with its id. So every breach a commit
+records is reported and marked reported, none stays pending in the payload for a later run, and none goes to
+`onError` as well: `onError` gets a timer's own errors (a step that threw, the cause of its `StepError`, an
+`onBreach` that threw, as rule H keeps it) and, without `onViolation`, its refusal. Only a report through `onBreach`
+carries an id: a `Delivery`'s `breach`, `tick().breach` and the breach fields of an HTTP answer carry none, and an
+in-process caller finds the id of a returned answer with `commitOf`. Its gate is `http`, on both stores
+(`http-timer-breach-dropped`, `http-timer-breach-no-id`, `http-timer-delivery-no-id` and
+`http-steperror-one-report` each fail it).
 
 *Rule S (the shutdown of the HTTP adapter).* A restart that fails, a server that cannot listen and `close` all end
 the adapter through one function (`quiesce` in `packages/vizlang/src/runtime/http.ts`): it marks the adapter
@@ -249,23 +265,88 @@ other mutations (`pump-queue-cuts`, `steperror-no-id`, `peer-stop-lifecycle`, `p
 rule S's (`http-close-leaves-tries`, `http-answer-after-close`, `http-no-peer-after-close`, `http-listen-leaves-timers`,
 `http-listen-throw-leaves-timers`, `http-pause-not-cut`) fail `http`.
 
-**Open items of the durable runtime (to be closed).** Each is a gap between the statement above and the code as it
-is; neither is a limitation of the design.
+**The two cases where the commit records no step (M4b-2).**
 - *A unit refused whole* (3.7: a member does not take its message). Nothing of the unit is committed, its monitors'
-  ledgers included, but an occurrence its steps found is committed with the ledgers before the unit (an observation
-  commit) and reported with that commit's id. The sender hands the unit again; the retry starts from the ledgers
-  before the unit, observes the same occurrence again, and commits and reports it under a second id. So within a run
-  such an occurrence is reported once per attempt of the unit, each report with its own id, not exactly once. Keeping
-  a refused unit's ledgers as they are would commit part of what the unit did, which the unit receipt forbids; the
-  fix gives the occurrence an identity of its own instead. The approved solution (i), in M4b-2: a breach is
-  identified by its occurrence in the monitor's ledger (as section 3 does for 0.1), not by the commit key, so every
-  retry reports it with the same id (durable-proof.md, the M4 row: open, M4b-2). Until then a host must not
-  deduplicate on the id alone (docs/spec.md, Breaches).
+  ledgers included (keeping them would commit part of what the unit did, which the unit receipt forbids), but an
+  occurrence its steps found is committed with the ledgers before the unit (an observation commit), and the
+  sender's retry starts from those ledgers and observes the same occurrence again. Solution (i), one rule of
+  occurrence identity and absorption:
+  - *Identity.* An occurrence is identified by its monitor, what it found and its place in the committed history.
+    The monitors that number their observations (A2 the timelines' counters, A3 the clock against the ranges of the
+    date clocks) each have their own count in the instance (`Instance.obs`), which moves only when that monitor
+    observes: `observeLines` at every reading of the counters, `observeRange` at every check of the clock against
+    the ranges; their occurrence is placed by the number of the observation that found it (A2: with the timeline and
+    the readings it moved between; A3: nothing more). A1 (the lags) places its occurrence by the deadline's arming:
+    the deadline and its handle, with the name of its generations and the generation the runtime gave it (`arming`;
+    a timer's, an entry timer's, a timeout's; the end of a date unit is its own), which moves only when the deadline
+    is armed again or forgotten, never by an observation: a retry of a refused unit whose clock moved on, finding the
+    lag on another member's step than its first attempt did, identifies it the same. A4, whose identity is its
+    attempt, is always new. The 0.1 runtime gives the identities before `onBreach`
+    (`onOccurrences`; one that throws neither skips the report nor replaces the step's error, and with an `onBreach`
+    that throws too, both are made and the first error is the one thrown, rule H).
+  - *Counts committed.* A count, like a generation, is kept only when the instance is committed: by a step, a
+    refused single step (its observation commit carries its attempt's instance), a timeline-window rejection, a keyed
+    deferral, a tick that commits; never by a unit refused whole, which keeps the instance before it. So a retry
+    starts from the same committed instance and places what it finds as the first attempt did; an observation of the same monitor
+    committed between two attempts numbers the next ones apart (two moves between the same readings, or two episodes
+    outside the ranges, each observed only by a refused unit, are two occurrences); and an observation of another
+    monitor numbers none apart (a tick reads the dates and the lags and no timeline; a timeline-window rejection and
+    a keyed deferral read the timelines and the dates and run no lag monitor).
+  - *Absorption.* An occurrence recorded is kept in the payload (`known`: each identity with its id) until the
+    committed instance has passed its place (`Runtime.absorbed`, applied at every commit by `unabsorbed`): for A2 and
+    A3, its monitor's count has reached its number; for A1, the instance no longer holds the arming (its deadline at
+    that handle and generation: armed again, fired or forgotten), or its lag ledger holds it. No later attempt from
+    that instance finds it again. A payload written before the counts has none, and its instance counts
+    from 0.
+
+  The
+  observation commit records the occurrences with their identities (`occ`) and the id derived from them (`o-…`, from
+  the instance and the sorted identities); a retry records and reports only the occurrences not already recorded
+  (pending in the payload, or reported by this run), so each is reported once within a run, and at least once across
+  a crash with the same id, which the retries' `StepError`s carry (a retry whose occurrences were all recorded before
+  commits nothing, and its `StepError` carries the id they were recorded under, its first one's when they were
+  recorded under several; a retry that also finds a new one carries the id of its own commit, the one its report has;
+  its `ids` give each breach's own record). The one rule of this (`sift`)
+  holds on every path that records or reports occurrences, not only a retry of the unit: a tick, or a refused or
+  taken step, at the same clock after the refused unit starts from the same ledgers and observes the same
+  occurrence again, and records and reports it no more (a refused step's `StepError` carrying the id it was
+  recorded under). By the absorption rule, the occurrences recorded are known after their report has left the pending
+  breaches, also to a later run; and a tick commits when it would drop one, so that an observation inside the ranges
+  that ends an episode only refused units observed numbers the next one apart, even on an instance not yet stored.
+  What `known` holds is bounded by the observations of refused units no committed observation of the same monitor has
+  passed. The run's memory of the occurrences it reported follows the same rule: each commit forgets those its
+  committed instance has absorbed (`Runtime.absorbed`), so it is bounded as `known` is.
 - *What the runtime itself finds about a request, before any step*: a retry whose commit left the response horizon
-  (Q10), or a unit some of whose messages were taken before. These are not occurrences of a step's monitors: the
-  runtime reports them through `onBreach` with no id and commits nothing. The retry names a message already taken, and
-  is not run again: repeating the request reports the finding again, once per request; the step that first took the
-  message, and its own occurrences, are not observed again. A crash before the report loses that report: at most
-  once per request across a crash, not at least once. The approved solution (ii), in M4b-2: the finding is committed
-  in an observation commit with a deterministic finding id (from the instance, the port, the conversation, the
-  sorted message ids and the kind of finding, no generation), reported with it (open, M4b-2).
+  (Q10), a unit some of whose messages were taken before, or a copy whose `dedup` record left the retention while its
+  id is kept (Q10); within a unit, a member whose record an earlier member of the same unit dropped (an id repeated
+  in the unit) is found before it runs, and the unit stops there and is refused whole (what its earlier members'
+  monitors found is committed as for any unit refused whole, with its id from its occurrences, then the finding, and
+  both are reported in that order; the `StepError` carries the finding). These are not occurrences of a step's monitors, and the request is not run. Solution (ii): the
+  finding is committed in an observation commit that changes no state, with a deterministic id (`f-…`, from the
+  instance, the port, the conversation, the sorted message ids and the kind of finding, no generation), unless it is
+  pending in the payload already or this run has reported it; it is reported with that id, and the request is
+  refused with a `StepError` that carries it. So it is reported once within a run, at least once across a crash, and
+  never twice under different ids, whichever run or request finds it.
+
+Their gates are `f3` (a unit refused whole, retried within a run and after a crash before its report, and followed
+by a tick, a refused step and a taken step at the same clock; its report gone from the payload, a later run's tick;
+an episode on a new instance ended by a tick, then another; a timeline's move back a refused unit recorded, a tick,
+a restart, a step that observes it; with date clocks and a timeline, the same with a tick inside the ranges) and
+`copies`
+(a finding, retried within a run, in a later run, and after a crash before its report), on both stores, `unit`, and
+`identity` (on the reference store), which explores the rule: seeded random sequences (1,500 in `npm test`, 5,000 in a full run) of entries on
+one service with date clocks, a timeline and a lag (units refused whole and their retries, refused and taken steps,
+ticks inside and outside the ranges, restarts with fresh memory, timeline-window rejections, keyed deferrals, a
+timer's firings; the clock moving on between the members of a unit or not), checked against an oracle that numbers
+A2's and A3's observations itself, from the calls of the monitors and whether the entry's instance was committed, and
+follows A1's armings from the schedules the commits give: after every entry, every occurrence found has been reported
+(none suppressed), each under one id across every report and every retry's `StepError`, and `known` holds no
+occurrence the committed history has absorbed. Their mutations (`occurrence-id-by-commit`, `occurrence-recorded-again`, `occurrence-identity-unstable`,
+`a3-episode-by-outside-only`, `a2-identity-by-readings`, `known-unit-error-no-id`, `tick-occurrences-unsifted`,
+`known-not-kept`, `known-never-dropped`, `known-all-dropped`, `tick-ends-no-episode`, `a2-shared-counter`,
+`a2-count-fallback`, `a1-by-count`, `a1-absorbed-unobserved`, `a1-rearmed-kept`,
+`step-occurrences-unsifted`, `occurrences-skip-report`, `occurrences-second-error-wins`,
+`occurrences-replace-steperror`, `finding-id-per-run`, `finding-uncommitted`, `finding-reported-twice`,
+`unit-record-drop-unchecked`, `unit-finding-drops-earlier`, `unit-finding-before-earlier`, `mixed-steperror-no-id`,
+`mixed-steperror-earlier-id`, `steperror-ids-misaligned`, `steperror-ids-left-undefined`, `finding-ids-missing`,
+`rethrow-ids-missing`) each fail one.

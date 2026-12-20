@@ -328,6 +328,16 @@ export interface RuntimeOptions {
   /** with timelines (F6b): each timeline's counter, such as a block height, by the timeline type's name; read once
    *  per step, a whole number */
   counters?: Record<string, () => number>;
+  /** Q10 of docs/design/durable-proof.md (the durable runtime sets it; 0.1 keeps every seen id, and 64 `dedup` records
+   *  beyond those the model keeps): `ids`, the ids seen kept per port, the oldest dropped first; `records`, the `dedup`
+   *  records kept per port beyond those the model keeps. A record dropped is remembered while its id is kept
+   *  (`recordDropped`), so that a copy with no record is told from a message that never had one */
+  retention?: { ids: number; records: number };
+  /** PO11: the identity of each occurrence of an attempt's breaches, in the order of its list, given just before
+   *  `onBreach` (docs/design/po11-proof.md, section 2: A1, the deadline's arming; A2, the timeline and the readings it
+   *  moved between; A3, the episode; null for A4, whose identity is its attempt). The durable runtime identifies by it
+   *  a breach that a refused unit's retry observes again */
+  onOccurrences?: (entity: string, identities: (string | null)[]) => void;
 }
 
 /** A message the runtime cannot take: unknown port or message, a value outside its type, or no key on a keyed
@@ -351,13 +361,19 @@ export function describeThrown(v: unknown): string {
 export class StepError extends Error {
   hookError?: unknown;
   hookFailed = false;
-  /** the id of the commit that recorded the breach, when a durable runtime committed it (PO11: the host matches it
-   *  with a later report of the same breach) */
+  /** PO11, a durable runtime's: the id of the attempt's own commit when it recorded any of the breaches, else the id
+   *  the first of them was recorded under, when every one was recorded (none when some breach was not committed);
+   *  the host matches it with a report of the same breach. `ids` is the exact one */
   id?: string;
+  /** PO11: the id each breach was recorded under, index for index with `breach` (the id of the report that has it,
+   *  then or before). A durable runtime throws a StepError only once every breach in it is recorded, so each entry is
+   *  defined there; undefined is the 0.1 runtime's, which records nothing */
+  ids: (string | undefined)[];
   constructor(readonly breach: string[], readonly cause?: unknown) {
     super(cause === undefined ? `assumption broken: ${breach.join("; ")}`
       : cause instanceof Error ? cause.message : `the step threw ${describeThrown(cause)}`);
     this.name = "StepError";
+    this.ids = breach.map(() => undefined);
   }
 }
 
@@ -467,7 +483,25 @@ interface Instance {
    *  identity (`ddKey`: its port, conversation key and id); a replay sends its copies with those ids, so that a receiver
    *  can tell them for copies, as the model does */
   replies: Map<string, string[]>;
+  /** Q10 (with `retention` only): the identities (`ddKey`) of the `dedup` records dropped beyond the retention, while
+   *  their id is still seen */
+  dropped?: Set<string>;
+  /** PO11, the one rule of occurrence identity (po11-proof.md, section 9): an occurrence is identified by its monitor,
+   *  what it found, and its place in the committed history. A2 and A3 each count their own observations of the
+   *  instance (A2 of the timelines' counters, A3 of the clock against the ranges of the date clocks; `observation`), and
+   *  place an occurrence by the number of the observation that found it; A1 places it by its arming (`arming`: the
+   *  generation the runtime gave the deadline). A count moves only when its monitor observes, a generation only when
+   *  the deadline is armed again or forgotten, and both are kept only when the instance is committed: the retry of a
+   *  refused unit, which starts from the same committed instance, places what it finds as the first attempt did,
+   *  whatever steps its observations fall on. (None: no observation yet, each count 0.) */
+  obs?: Counts;
 }
+
+/** PO11: the monitors that count their observations (A1's occurrences are placed by their arming, A4's by their
+ *  attempt) */
+export type Monitor = "A2" | "A3";
+/** PO11: the count of each monitor's observations of an instance (`Instance.obs`) */
+export type Counts = Partial<Record<Monitor, number>>;
 
 /** An instance as the durable runtime persists it (docs/design/durable-proof.md 3.2): every field of `Instance` that a
  *  later step reads, as JSON; a map is the list of its entries, in its order. */
@@ -484,6 +518,55 @@ export interface InstanceData {
   outside: boolean;
   peer: [string, PeerSide][];
   replies: [string, string[]][];
+  /** Q10: the `dedup` records dropped beyond the retention (an instance written before has none) */
+  dropped?: string[];
+  /** PO11: the count of each monitor's observations (`Instance.obs`; an instance written before has none) */
+  obs?: Counts;
+}
+
+/** Q10: the highest number of the ids seen `seen` (0: none), by a loop: a spread of the map as call arguments throws a
+ *  RangeError once it holds more numbers than the engine takes as arguments (a large `retention.ids`) */
+function highest(seen: Map<string, number>): number {
+  let top = 0;
+  for (const n of seen.values()) if (n > top) top = n;
+  return top;
+}
+
+/** Q10 (durable-proof.md 3.7): whether the `dedup` record of the message `id` on port `i`, in the conversation of key
+ *  `k` (null on a port without conversations), was dropped beyond the retention while `id` is still seen: a copy of it
+ *  then has no record, where the model would replay it. A record that never was (a message rejected, say) is not one */
+export function recordDropped(d: InstanceData | null, i: number, k: Value | null, id: string): boolean {
+  const n = d?.seen[i]?.find(([x]) => x === id)?.[1];
+  return n !== undefined && !!d?.dropped?.includes(ddKey(i, k, n));
+}
+
+/** Q10 (L4 of durable-proof.md 4.5): whether the message `id`, seen on the keyed `dedup` port `i`, was taken there
+ *  in another conversation than the one of key `k` (its record kept or dropped there), and has no record in `k`, kept
+ *  or dropped: a copy of it in `k` finds no record, where the model replays a copy only in its original's conversation */
+export function recordElsewhere(d: InstanceData | null, i: number, k: Value | null, id: string): boolean {
+  const n = d?.seen[i]?.find(([x]) => x === id)?.[1];
+  if (n === undefined || !recordTaken(d, i, id)) return false;
+  const here = (d?.state.dd ?? []).some((r) => r.p === i && strictSame(r.k, k) && r.id === n);
+  return !here && !(d?.dropped ?? []).includes(ddKey(i, k, n));
+}
+
+/** Theorem 1' (4.7): whether the message `id`, seen on the `dedup` port `i`, was taken there before: a delivery of it
+ *  made a `dedup` record, kept or dropped beyond the retention (in any conversation). An id whose delivery took nothing
+ *  (the protocol rejected it, say: it is seen, and has no record) is not; its later delivery is no copy */
+/** the ids seen on port `i` whose delivery made a record, kept or dropped (`recordTaken` for every id, in one pass over
+ *  the records: linear in the ids kept and the records, not their product) */
+export function recordsTaken(d: InstanceData | null, i: number): Set<string> {
+  const made = new Set<number>();
+  for (const r of d?.state.dd ?? []) if (r.p === i) made.add(r.id);
+  for (const k of d?.dropped ?? []) if (k.startsWith(`${i}|`)) made.add(Number(k.slice(k.lastIndexOf("|") + 1)));
+  return new Set((d?.seen[i] ?? []).filter(([, n]) => made.has(n)).map(([id]) => id));
+}
+
+export function recordTaken(d: InstanceData | null, i: number, id: string): boolean {
+  const n = d?.seen[i]?.find(([x]) => x === id)?.[1];
+  if (n === undefined) return false;
+  if ((d?.state.dd ?? []).some((r) => r.p === i && r.id === n)) return true;
+  return (d?.dropped ?? []).some((k) => k.startsWith(`${i}|`) && k.slice(k.lastIndexOf("|") + 1) === String(n));
 }
 
 export class Runtime {
@@ -712,7 +795,9 @@ export class Runtime {
     let recorded: string | undefined;
     if (opts.id !== undefined && (!p.provided || p.dedup)) {
       const seen = inst.seen[i];
-      if (!seen.has(opts.id)) { seen.set(opts.id, seen.size + 1); recorded = opts.id; }
+      // Q10: with the retention, the oldest ids go, so the next number is one past the highest kept (without it, the
+      // two are the same: the ids are numbered 1, 2, … and only the last one numbered is ever forgotten)
+      if (!seen.has(opts.id)) { seen.set(opts.id, this.opts.retention ? highest(seen) + 1 : seen.size + 1); recorded = opts.id; }
       else m.d = 1;
       if (p.dedup) m.id = seen.get(opts.id)!;
     }
@@ -761,36 +846,92 @@ export class Runtime {
       if (!fresh.length) throw e;
       const list = [...fresh];
       const err = new StepError(list, e);
-      try { this.opts.onBreach?.(entity, list); } catch (h) { err.hookFailed = true; err.hookError = h; }
+      // rule H: a host callback that throws neither skips the report nor replaces the step's error (the first host
+      // error goes with it)
+      const fail = (h: unknown) => { if (!err.hookFailed) { err.hookFailed = true; err.hookError = h; } };
+      try { this.identify(entity, fresh); } catch (h) { fail(h); }
+      try { this.opts.onBreach?.(entity, list); } catch (h) { fail(h); }
       throw err;
     }
     hold.p = null;
     if (fresh.length) {
+      // both callbacks are made, whichever throws; the first error is thrown after them
+      let first: { e: unknown } | null = null;
+      try { this.identify(entity, fresh); } catch (h) { first ??= { e: h }; }
       r.breach = [...fresh];
-      this.opts.onBreach?.(entity, r.breach, "outcome" in r ? (r as unknown as Delivery) : undefined);
+      try { this.opts.onBreach?.(entity, r.breach, "outcome" in r ? (r as unknown as Delivery) : undefined); } catch (h) { first ??= { e: h }; }
+      if (first) throw first.e;
     }
     return r;
   }
 
+  /** PO11: an occurrence a monitor observed, with its identity (po11-proof.md, section 2; null: its attempt), recorded
+   *  in `fresh` (and its identity beside it, for `onOccurrences`) */
+  private readonly identities = new WeakMap<string[], (string | null)[]>();
+  private found(fresh: string[], text: string, identity: string | null) {
+    fresh.push(text);
+    let ids = this.identities.get(fresh);
+    if (!ids) this.identities.set(fresh, (ids = []));
+    ids.push(identity);
+  }
+  /** PO11: the identities of an attempt's occurrences, given before its report */
+  private identify(entity: string, fresh: string[]) {
+    const ids = this.identities.get(fresh) ?? [];
+    this.opts.onOccurrences?.(entity, fresh.map((_t, k) => ids[k] ?? null));
+  }
+
   /** PO11, A3: an observation of the clock against the ranges of the date clocks; the first one outside starts an
-   *  episode, which is reported once, and one inside ends it. */
+   *  episode, which is reported once, and one inside ends it. The episode is identified by the number of the
+   *  observation that started it: an observation inside, committed, numbers the next episode apart, even when the
+   *  episode before it was observed only by a refused unit, which commits nothing. */
   private observeRange(inst: Instance, out: Violation | null, fresh: string[]) {
+    if (!this.sem.clocks) return;
+    const n = this.observation(inst, "A3");
     if (!out) { delete inst.outside; return; }
     if (inst.outside) return;
     inst.outside = true;
-    fresh.push(`outside_date_range: ${out.message}`);
+    this.found(fresh, `outside_date_range: ${out.message}`, `A3|${n}`);
+  }
+  /** PO11: numbers an observation of the instance by monitor `a`, on its own count (`Instance.obs`, the one rule) */
+  private observation(inst: Instance, a: Monitor): number {
+    const obs = (inst.obs ??= {});
+    const n = (obs[a] ?? 0) + 1;
+    obs[a] = n;
+    return n;
   }
 
   /** PO11, A1: the deadlines past their lag at `now`, each reported once per arming ("deadline@handle"; a keyed
-   *  timeout names its conversation, since two conversations can share the text and the handle). */
+   *  timeout names its conversation, since two conversations can share the text and the handle), identified with its
+   *  arming (`arming`) */
   private observeLag(inst: Instance, s: State, now: number, fresh: string[]) {
     for (const x of this.sem.invariants(s)) {
       if (now - x.h <= x.b) continue;
       const id = `${x.id ?? x.what}@${x.h}`;
       if (inst.lagged.has(id)) continue;
       inst.lagged.add(id);
-      fresh.push(`${x.what} is ${now - x.h - (x.b - this.sem.lag)} ms past its deadline, beyond the lag of ${this.sem.lag} ms`);
+      const a = this.arming(inst.gen, x);
+      this.found(fresh, `${x.what} is ${now - x.h - (x.b - this.sem.lag)} ms past its deadline, beyond the lag of ${this.sem.lag} ms`, `A1|${JSON.stringify([a.name, a.g, id])}`);
     }
+  }
+  /** PO11, A1: the arming of deadline `x`: the name of its generations and the one the runtime gave it (`gen`); a date
+   *  unit's end, which has no generation, is its own (each unit ends later than the one before) */
+  private arming(gen: Map<string, number>, x: { h: number; what: string; gen?: string }): { name: string; g: number } {
+    return x.gen !== undefined ? { name: x.gen, g: gen.get(x.gen) ?? 0 } : { name: x.what, g: x.h };
+  }
+  /**
+   * PO11 (i), the one rule of absorption: whether the instance `d`, committed, has passed the place of occurrence `occ`
+   * in the committed history, so that no attempt from it finds that occurrence again: for A2 and A3, its monitor's count
+   * has reached the number of the observation that found it; for A1, the instance no longer holds the arming (its
+   * deadline at that handle and generation: armed again, fired or forgotten), or its lag ledger holds it. Any other
+   * occurrence (A4's, identified by its attempt) is absorbed at once.
+   */
+  absorbed(d: InstanceData | null, occ: string): boolean {
+    if (occ.startsWith("A2|") || occ.startsWith("A3|")) return Number(occ.slice(occ.lastIndexOf("|") + 1)) <= (d?.obs?.[occ.slice(0, 2) as Monitor] ?? 0);
+    if (!occ.startsWith("A1|")) return true;
+    const [name, g, id] = JSON.parse(occ.slice(3)) as [string, number, string];
+    const gen = new Map(d?.gen ?? []);
+    const held = (d ? this.sem.invariants(d.state) : []).some((x) => `${x.id ?? x.what}@${x.h}` === id && (x.gen ?? x.what) === name && this.arming(gen, x).g === g);
+    return !held || (d?.lagged ?? []).includes(id);
   }
   /** PO11, A1: after a commit, the ledger keeps only the armings still armed; a timer the step fired is forgotten
    *  even if it was armed again with the same handle (a new arming). */
@@ -823,6 +964,9 @@ export class Runtime {
   private observeLines(inst: Instance, reading: number[] | null, breach: string[]) {
     const s = inst.state;
     if (!reading || !s.tl) return;
+    // the observation's number identifies a move back it finds (A2): the same readings in another observation are
+    // another move
+    const n = this.observation(inst, "A2");
     // the first step of an instance starts at the reading: no move (tick and snapshot do not read the counters)
     if (!inst.origin) { inst.origin = [...reading]; s.tl.h = reading.map(() => 0); return; }
     const o = inst.origin;
@@ -837,9 +981,10 @@ export class Runtime {
       const back = s.tl!.h[i] - rel[i];
       const from = s.tl!.h[i] + o[i];
       if (back > 0) {
-        if (l.N === 0) breach.push(`${l.name} moved back by ${back}, from ${from} to ${reading[i]}; the timeline has no moves back`);
-        else if (back > l.R) breach.push(`${l.name} moved back by ${back}, from ${from} to ${reading[i]}, more than the ${l.R} of 'back ${l.R} max ${l.N}'`);
-        else if (s.tl!.r[i] <= 0) breach.push(`${l.name} moved back from ${from} to ${reading[i]}, more than the ${l.N} time(s) of 'back ${l.R} max ${l.N}'`);
+        const who = `A2|${l.name}|${from}|${reading[i]}|${n}`;
+        if (l.N === 0) this.found(breach, `${l.name} moved back by ${back}, from ${from} to ${reading[i]}; the timeline has no moves back`, who);
+        else if (back > l.R) this.found(breach, `${l.name} moved back by ${back}, from ${from} to ${reading[i]}, more than the ${l.R} of 'back ${l.R} max ${l.N}'`, who);
+        else if (s.tl!.r[i] <= 0) this.found(breach, `${l.name} moved back from ${from} to ${reading[i]}, more than the ${l.N} time(s) of 'back ${l.R} max ${l.N}'`, who);
         if (s.tl!.r[i] > 0) s.tl!.r[i]--;
       }
       s.tl!.h[i] = rel[i];
@@ -1040,7 +1185,7 @@ export class Runtime {
         if (typeof got !== "boolean") throw new RuntimeErr(`the external predicate '${name}' returned ${describeThrown(got)}, not a boolean`, undefined, { code: "runtime.adapter_not_boolean", values: { external: name } });
         if (this.opts.checkPure && this.sem.pure.has(name)) {
           const again = f(...args);
-          if (again !== got) fresh.push(`purity: the external predicate '${name}' is declared pure, and answered ${got} then ${describeThrown(again)} for the same arguments`);
+          if (again !== got) this.found(fresh, `purity: the external predicate '${name}' is declared pure, and answered ${got} then ${describeThrown(again)} for the same arguments`, null);
           if (again !== got) throw new RuntimeErr(`the external predicate '${name}' is declared pure, and answered ${got} then ${describeThrown(again)} for the same arguments`, undefined, { code: "runtime.impure_answer", values: { external: name } });
         }
         return got;
@@ -1419,8 +1564,9 @@ export class Runtime {
   /** Drops what closed conversations leave: their exchange ids, and what the runtime knows of their peer. A `dedup`
    *  port keeps every record the model keeps (L0-F4: the record of the last message each conversation's client sent,
    *  `last`, and of the message a broker may redeliver, `rd`, while the conversation lives), and of the others the
-   *  last 64 (per port, whatever their conversation): the runtime cannot see whether a copy is still on the network,
-   *  and a copy may come after its conversation closed. */
+   *  last 64 (per port, whatever their conversation; `retention.records` with the retention): the runtime cannot see
+   *  whether a copy is still on the network, and a copy may come after its conversation closed. With the retention,
+   *  the ids seen are bounded too (`retention.ids`, Q10). */
   private prune(inst: Instance) {
     const s = inst.state;
     // an exchange the component's side has closed: a reply with its id is stale from now on
@@ -1433,6 +1579,29 @@ export class Runtime {
       const k = kind === "keyed" ? JSON.parse(qk.slice(qk.indexOf("|") + 1)) as Value : kind === "inst" ? s.ik : null;
       if (this.sem.convIndex(s, i, k) < 0) inst.peer.delete(qk);
     }
+    const keep = this.opts.retention;
+    if (s.dd) this.pruneRecords(inst, keep);
+    // Q10: with the retention, each port keeps its last `ids` seen ids (the oldest go first), but never the id of a
+    // record it keeps (a copy of it is answered from the record); a dropped record is remembered while its id is kept
+    if (keep) {
+      inst.seen.forEach((seen, p) => {
+        const recs = new Set((s.dd ?? []).filter((r) => r.p === p).map((r) => r.id));
+        let over = seen.size - keep.ids;
+        for (const [id, n] of seen) { if (over <= 0) break; if (!recs.has(n)) { seen.delete(id); over--; } }
+      });
+      // the numbers each port keeps, a set built once per port (not an array of them per dropped record)
+      const kept = new Map<number, Set<number>>();
+      if (inst.dropped) for (const k of [...inst.dropped]) {
+        const p = Number(k.slice(0, k.indexOf("|"))), n = Number(k.slice(k.lastIndexOf("|") + 1));
+        let nums = kept.get(p);
+        if (!nums) kept.set(p, (nums = new Set(inst.seen[p]?.values() ?? [])));
+        if (!nums.has(n)) inst.dropped.delete(k);
+      }
+    }
+  }
+  /** the `dedup` records beyond those the model keeps: the last `retention.records` per port (64 without it) */
+  private pruneRecords(inst: Instance, keep: RuntimeOptions["retention"]) {
+    const s = inst.state;
     if (!s.dd) return;
     const model = (r: Ded) => {
       if (this.sem.kind[r.p] === "plain") return s.last[r.p]?.id === r.id;
@@ -1445,7 +1614,10 @@ export class Runtime {
       if (model(r)) continue;
       const n = (kept.get(r.p) ?? 0) + 1;
       kept.set(r.p, n);
-      if (n > DEDUP_KEEP) s.dd.splice(x, 1);
+      if (n > (keep?.records ?? DEDUP_KEEP)) {
+        s.dd.splice(x, 1);
+        if (keep && [...inst.seen[r.p].values()].includes(r.id)) (inst.dropped ??= new Set()).add(ddKey(r.p, r.k, r.id));
+      }
     }
     // F1: the reply ids of a record that went
     const live = new Set(s.dd.map((r) => ddKey(r.p, r.k, r.id)));
@@ -1507,6 +1679,19 @@ export class Runtime {
     return given;
   }
 
+  /** The durable runtime, Q10 within a unit (durable-proof.md 3.7): whether the `dedup` record of the message `id` on
+   *  `port` was dropped beyond the retention while `id` is still seen, in the instance of `entity` as it is now (after
+   *  the members of a unit run before it), in the conversation a delivery with `key` would take (`receiveIn`'s) */
+  recordDroppedNow(entity: string, port: string, id: string, key?: string): boolean {
+    const inst = this.instances.get(entity);
+    const i = this.sem.ports.findIndex((p) => p.name === port);
+    if (!inst || i < 0 || !inst.dropped) return false;
+    const kind = this.sem.kind[i];
+    const k: Value | null = kind === "keyed" ? (key ?? null) : kind === "inst" ? (inst.state.ik ?? null) : null;
+    const n = inst.seen[i]?.get(id);
+    return n !== undefined && inst.dropped.has(ddKey(i, k, n));
+  }
+
   /** The durable runtime (src/runtime/durable/): the instance of `entity` as JSON (3.2 of
    *  docs/design/durable-proof.md), or null when the runtime holds none. */
   exportInstance(entity: string): InstanceData | null {
@@ -1515,6 +1700,7 @@ export class Runtime {
     return JSON.parse(JSON.stringify({
       state: i.state, inflight: [...i.inflight], seen: i.seen.map((m) => [...m]), exch: i.exch, gen: [...i.gen], due: [...i.due],
       late: [...i.late], origin: i.origin ?? null, lagged: [...i.lagged], outside: !!i.outside, peer: [...i.peer], replies: [...i.replies],
+      ...(i.dropped?.size ? { dropped: [...i.dropped] } : {}), ...(i.obs ? { obs: i.obs } : {}),
     }));
   }
   /** The durable runtime: replaces the instance of `entity` with `d` (none: forgets it, and the next entry starts
@@ -1527,6 +1713,7 @@ export class Runtime {
       state: x.state, inflight: new Map(x.inflight), seen: x.seen.map((e) => new Map(e)), exch: x.exch, gen: new Map(x.gen), due: new Map(x.due),
       late: new Set(x.late), lagged: new Set(x.lagged), peer: new Map(x.peer),
       ...(x.origin ? { origin: x.origin } : {}), ...(x.outside ? { outside: true as const } : {}), replies: new Map(x.replies),
+      ...(x.dropped?.length ? { dropped: new Set(x.dropped) } : {}), ...(x.obs ? { obs: x.obs } : {}),
     };
     this.instances.set(entity, inst);
   }
