@@ -22,11 +22,12 @@ The code cited is `packages/vizlang/src/run/step.ts` (`Semantics`), `packages/vi
 - **Request/response ports (PO12).** A contract declares `request Req -> R1, R2 within D else T`. Type rules make
   its protocol alternate (request, reply, request, reply) per conversation (RR1 to RR4), and the checker proves the
   generated property that each request has its reply within D (O2: the timeout reply `T` is in the contract and the
-  component sends it). In the model a reply is taken by the client in the step that sends it (rule RR-S), and the
-  network's faults on such a port are delays or absorbed copies (Theorem F), so an HTTP frontend's lost requests,
-  lost responses, retries and timeouts spend no fault budget. The adapter correlates a reply to its request by the
-  request's id, never by the conversation key (Lemma C), which also removes the key-reuse hazard of
-  docs/limitations.md ("A reply is matched to its conversation by key only") for these ports.
+  component sends it); in a program with dates, the runtime takes only a request whose bound falls before the end of
+  the range the verdict names (rule RR-H). In the model a reply is taken by the client in the step that sends it
+  (rule RR-S), and the network's faults on such a port are delays or absorbed copies (Theorem F), so an HTTP
+  frontend's lost requests, lost responses, retries and timeouts spend no fault budget. The adapter correlates a
+  reply to its request by the request's id, never by the conversation key (Lemma C), which also removes the
+  key-reuse hazard of docs/limitations.md ("A reply is matched to its conversation by key only") for these ports.
 - **State reads (PO13).** A read is a pure expression over the component's variables, declared in the contract and
   defined in the component, validated by PO17's expression rules, checked for runtime errors at every reachable
   state, answered between steps, and, in the durable mode, linearizable on one node given a fence read (RF).
@@ -180,7 +181,8 @@ after p?Req respond p!R1 or … or p!Rn or p!T within D                         
 The timed `respond` is a safety property (docs/spec.md, "Time"): the checker proves it on every run, with no
 assumption of quiet clients. A component that waits on a `requires` port arms a timer and sends `T` when it fires;
 the checker tells it when the bound can be missed, with the lag counted (a timer fires within `[deadline, deadline +
-lag]`).
+lag]`). In a program with dates the proof covers the runs inside the range it names, and a request whose bound falls
+at or after the range's end is not taken (RR-H, 3.2).
 
 ### 2.2 The model of a request/response port
 
@@ -372,6 +374,25 @@ the adapter's `hold` (default `D + lag + 1s`) passes, then answered **202** `{"o
 held HTTP requests of the same `r` (the original and retries whose connection the client may have abandoned) are all
 answered with the reply.
 
+**The end of a range of dates (rule RR-H).** In a program whose verdict names a range (docs/spec.md, "The clock of
+dates", "The horizon"), let `t_end` be the first instant after the range's last unit (with several clocks, of where
+their ranges overlap). The checker's runs stop at `t_end` and no obligation is reported because of the stop, so the
+generated property says nothing of a request taken at an instant `t` with `t + D ≥ t_end`: no run it explores passes
+that bound, a reply that waits on a timer or a backend may be due after `t_end`, and the runtime refuses every step from
+`t_end` on. (On today's checker, a component whose reply timer fires 48h after the request, with a range of one day and
+`within 72h`, is proved, though no run inside the range has the reply.) So the runtime takes a request of an rr port
+only at a step whose clock reading `t` has `t + D < t_end`, `D` the bound of its clause. A first arrival with `t + D ≥
+t_end` is refused before the step, as a step outside the range is (docs/spec.md, "In the runtime"): the state kept,
+nothing recorded (its retry is not a copy), answered 500 `violation` of kind `outside_date_range`, and the breach
+`outside_date_range` reported once per stretch of such refusals, as for a run that leaves the range. A retry of a taken
+request is answered by check 8, before this rule, as before. In the model the refused attempt is no action: the peer has
+not sent, which a free peer may do, so the runtime's runs stay runs of `M(P)`, and in each of them every request taken
+has its bound before `t_end`. The rule is the runtime's and not the checker's: counting `t_end` as reaching every bound,
+or reporting a request whose bound crosses `t_end`, is sound but fails every program with dates whose rr component ever
+waits (a request can be taken in the last `D` of the range), which is the case O2's timeout reply exists for; RR-H keeps
+every verdict as it is and makes the runtime take only the requests the verdict covers. A program with no dates has no
+`t_end`, and RR-H does nothing.
+
 ### 3.3 Reads over HTTP
 
 `GET {base}/v0/{entity}/{port}/{Read}`, parameters as query fields with the wire form of message fields, answered
@@ -396,7 +417,7 @@ order; each refusal is answered before anything after it runs:
 | 6 | `allow` (PO14) | 403 `runtime.sender_refused` | no |
 | 7 | fencing (durable mode) | 412 | yes (the fence) |
 | 8 | request id (3.2) | 200 replayed, 409 id_reuse, wait | yes |
-| 9 | `receive`: routing, the protocol gate, windows, `max`, the step | today's table | yes |
+| 9 | `receive`: routing, the protocol gate, windows, `max`, the range of dates (RR-H, 3.2), the step | today's table | yes |
 
 Checks 1 to 6 are functions of the request, the port table and the configuration: they read no instance and no
 store. That is what PO14's proof needs (6.7), and what keeps a refused sender from learning anything of an instance,
@@ -432,7 +453,7 @@ it, not at the answer.
 | 503 `deferred` | not taken yet | transient | asks again with the same id, at `Retry-After` | none (a delay) |
 | 400, 401, 403, 404, 405, 413 | this attempt not taken | definite on a first attempt; on a retry, unknown (below) | first attempt: error to the application (a generated client never sends 400, 404, 405 or 413: PO15); retry: as unknown, the code to the application | first attempt: none; retry: as unknown |
 | 412 | a request of a VIZ sender's store at a generation below the instance's fence of that store (R3) | definite | never sent to the generated client, which sends no fencing header (3.7); if seen, unknown (a forged raise of the fence is open item OI-13) | none |
-| 500 `violation` | the step refused | definite | state as before; error to the application | the model's run ends (a proved program has none, but under a breach) |
+| 500 `violation` | the step refused | definite | state as before; error to the application | the model's run ends (a proved program has none, but under a breach); a request refused by RR-H (kind `outside_date_range` before `t_end`): none, the peer has not sent (3.2) |
 | 500 `error`, other 5xx, network error, reset, timeout, a response the browser hides, a response of a lower generation than taken | unknown | unknown | asks again with the same id until a definite answer, or until the application gives up (`client.gave_up`): the conversation is then `unknown` and the client sends nothing more on it | still in flight (D-FT-1) |
 
 **Refusals before the record.** The answers of checks 1 to 7 (400, 401, 403, 404, 405, 409 `contract_mismatch`, 412,
@@ -609,7 +630,9 @@ rules of section 2.
 **PO12 (request/response).**
 - **(a) Model.** If `p` is an rr port, in every run of `M(P)` and every conversation `c` of `p`, every event
   `p[c]?Req` is followed on `c` by exactly one reply event `p[c]!R`, `R` a reply of `Req`'s clause, whose step's
-  clock reading is at most `D` after the request's, and no reply event on `c` is not preceded by its request.
+  clock reading is at most `D` after the request's, and no reply event on `c` is not preceded by its request. In a
+  program whose verdict names a range ending at `t_end` (3.2), "every event" is every event whose clock reading `t` has
+  `t + D < t_end`, and the runtime takes no other request (RR-H), so every request the runtime takes is one of them.
 - **(b) Adapter.** For every HTTP request `q` that carries a request with id `r` on `(x, p, c)`, accepted by the
   checks 1 to 7 of 3.4: if the runtime takes `r` (outcome `received`), every answer the adapter gives to `q`, or to a
   later request with id `r` and the same content hash within the horizon, is a 200 with the reply that (a) pairs with
@@ -711,12 +734,18 @@ after that it is undetectable, OI-11).
 ### 6.3 Theorem PO12 (a)
 
 *Proof.* *At most one reply, and none without its request:* Lemma A. *At least one within `D`:* the property
-`p.Req.answered` of 2.1 is one of `P`'s properties; `viz check` proves it, and the checker is sound for timed
-`respond` (docs/spec.md, "Time"; the exactness of zones, docs/design/at14-proof.md); under Lemma A at most one request
-is open on `c`, so "a B within D of the oldest such A" is "the reply within `D` of this request". ∎
+`p.Req.answered` of 2.1 is one of `P`'s properties; `viz check` proves it, and the checker is sound for timed `respond`
+(docs/spec.md, "Time"; the exactness of zones, docs/design/at14-proof.md); under Lemma A at most one request is open on
+`c`, so "a B within D of the oldest such A" is "the reply within `D` of this request". *The end of a range of dates:*
+the checker proves the property on the runs inside the range, which stop at `t_end`; for a request at `t` with `t + D <
+t_end`, time passes `t + D` inside the range in the runs it explores, and passing it without the reply is a violation
+(docs/spec.md, "Time"), so a proved program sends the reply at most `D` after `t`, before `t_end`. A request at `t` with
+`t + D ≥ t_end` is not taken by the runtime (RR-H, 3.2): in the runtime's run the attempt is no action of `M(P)`, so it
+is no event the claim covers, and its answer is the definite 500 of 3.6 with the breach `outside_date_range`. ∎
 
 The proof is the checker's soundness, as the design's PO12 row says; what item 9 adds is the shape (RR1 to RR3) that
-turns "a reply within `D`" into "exactly one, the right one".
+turns "a reply within `D`" into "exactly one, the right one", and RR-H, which keeps the runtime to the requests whose
+bound the proof covers.
 
 ### 6.4 Lemma C (correlation) and PO12 (b)
 
@@ -943,6 +972,8 @@ mutation of the gate removes the headers from one status (section 11).
   send in flight for ever, which the model allows (D10: no delivery bound).
 - PO12 (c) is model time plus the monitored lag plus the monitored service budget (A7); nothing about the network
   between the adapter and the client (D10).
+- With dates, nothing about a run after the range's end `t_end`: the runtime refuses its steps (docs/spec.md, "In the
+  runtime"), and a request whose bound reaches `t_end` is not taken (RR-H).
 - PO13 is linearizable on one node; replicated reads are 0.5's (D-REP-6).
 - PO15 is about requests; responses are gated (OI-5).
 
@@ -950,7 +981,8 @@ mutation of the gate removes the headers from one status (section 11).
 
 | Item | Side | Monitor or reason |
 |---|---|---|
-| each request of an rr port gets exactly one reply, within `D` of model time | proven | Lemma A and the checker's soundness (PO12 (a)) |
+| each request of an rr port gets exactly one reply, within `D` of model time | proven | Lemma A and the checker's soundness (PO12 (a)); with dates, for the requests the runtime takes (RR-H) |
+| with dates, a request whose bound `t + D` is at or after the range's end `t_end` | refused, reported | RR-H (3.2): not taken, 500 `outside_date_range`, breach `outside_date_range` once per stretch |
 | the adapter answers a request with its own reply, or with no reply when not taken | proven | Lemma C (PO12 (b)); records under SA1 (monitored by PO2) in the durable mode |
 | network faults on an rr port are delays or absorbed copies | proven, given E3 and the horizon | Theorem F |
 | E3 for the client (one id per request, kept on retries) | proven for the generated client (PO19), given one sender per request (OI-14); monitored for others where observable (an id with another content: A5) | |
@@ -1064,7 +1096,7 @@ providers (the `authenticate` side of A-ID) and databases. They use the publishe
 | Gate | What | For |
 |---|---|---|
 | G9-1 | the type rules RR1 to RR5, RD1 to RD3, SN1 to SN3 (each code raised by a program); the generated property on every rr example, with components that do not answer, answer twice, answer late, answer from a timer past `D`; the checks on a state for reads (a read that fails only on distinct opaque arguments included); read events in properties; senders in rule 1; differential tests of RR-S, RR-R and senders against the reference explorer | PO12 (a), PO13 checks, PO14 model |
-| G9-2 | conformance over HTTP on every rr example with `serveDurable` (and `serveHttp`'s refusal of each, Q5): lost requests, lost responses, requests delivered twice, retries before and after the reply, responses held past `hold`, a step or an answer delayed past `S` (the breach `service_time` reported once, A7), crashes at every crash point between the request and the answer; every answer compared with the model's reply for that request | PO12 (b), Theorem F |
+| G9-2 | conformance over HTTP on every rr example with `serveDurable` (and `serveHttp`'s refusal of each, Q5): lost requests, lost responses, requests delivered twice, retries before and after the reply, responses held past `hold`, a step or an answer delayed past `S` (the breach `service_time` reported once, A7), crashes at every crash point between the request and the answer; a dated rr example whose reply waits on a timer and comes at `D`, with requests whose bound `t + D` is 1 ms before the range's end `t_end`, at `t_end` and after it (RR-H: the first taken and answered with its reply before `t_end`; the others 500 `outside_date_range`, nothing recorded, the breach reported once, a retry of the first answered from its record after `t_end`); every answer compared with the model's reply for that request | PO12 (a) with dates (RR-H), PO12 (b), Theorem F |
 | G9-3 | reads interleaved with steps, with host callbacks reading during a step (refused), durable reads with a fenced run (refused) and a pause before the answer; the instance's state, payload and store bytes compared before and after each read | PO13 |
 | G9-4 | every forbidden sender at every message and read; a retry of an allowed request by a forbidden sender; a sender outside `T` (A6); the store read log empty for every refused request | PO14 |
 | G9-5 | the adapter's checks and an independent JSON Schema 2020-12 evaluator (written in the test, for the subset `viz openapi` prints) on every message and read of the examples, at every boundary value, with each field and header mutated (a wrong `Viz-Contract` included: refused by check 4 and by the `const`), with I-JSON violations and oversized bodies; the date patterns exhaustively (Lemma O3) | PO15 |
@@ -1087,8 +1119,9 @@ action, sending on a conversation that is `unknown`, taking a reply twice, an ou
 application acknowledged it, a `request` admitted while an outcome is stored and not yet given to the application,
 skipping the local protocol check, or sending
 before the storage adapter returned (G9-6); A7 not reported, or its budget measured from the step instead of the arrival
-(G9-2); a preflight that creates the instance, a 500 without CORS headers (G9-7); A5 not reported, or reported at every
-retry (G9-8).
+(G9-2); RR-H removed, or its test `t + D < t_end` weakened to `t + D ≤ t_end` (G9-2: the request at `t + D = t_end`
+is taken, its reply's step falls at `t_end` and is refused, and the request gets 202 and never its reply); a preflight
+that creates the instance, a 500 without CORS headers (G9-7); A5 not reported, or reported at every retry (G9-8).
 
 ## 12. Milestones
 
@@ -1096,7 +1129,7 @@ retry (G9-8).
 |---|---|---|---|
 | M0 | This document reviewed; decisions Q1 to Q21 taken | — | — |
 | M1 | The language and the checker: request clauses, reads, `from` and `allow`, the codes, the JSON form; RR-S, RR-R, senders in rule 1, read actions and read events, the checks on a state for reads; `for each` with timed `respond` if absent (OI-9); `serve within S` on rr ports (Q20); `viz check --json`'s additions; G9-1 | M0 | about 900 lines and tests |
-| M2 | The runtime in process: `pend` and `rep`, check 8, reads (R69 in the validator), the sender check, A5 and A6 through `onBreach`; G9-3, G9-4, G9-8 in process | M1 | about 500 lines and tests |
+| M2 | The runtime in process: `pend` and `rep`, check 8, RR-H, reads (R69 in the validator), the sender check, A5 and A6 through `onBreach`; G9-3, G9-4, G9-8 in process | M1 | about 500 lines and tests |
 | M3 | Both HTTP adapters: GET reads, `authenticate`, the order of 3.4, CORS, `Viz-Contract`; the durable mode with the rr exchange (hold, 200, 202; records in the payload, the response index for rr, RF), and `serveHttp`'s refusal of rr ports (Q5); the service-time monitor (Q20); 8.6, a VIZ component as an rr client; G9-2, G9-7 | M2; item 1's M4b-2 for the durable part | about 700 lines and tests |
 | M4 | `viz openapi`: the shape table, the adapter's checks 1, 3 and 4 rewritten to interpret it, the printer, the date patterns, `x-viz-rules` and `x-viz-answers`; G9-5 | M3 | about 600 lines and tests |
 | M5 | `packages/vizlang-client` and `viz gen --target client`; G9-6; the spec, the guide and docs/limitations.md updated (the key-reuse entry gains the rr route) | M3, M4 | about 600 lines and tests |
@@ -1339,3 +1372,7 @@ principal with each request and refuses to send it under another, and (b) with M
    200 `replayed` (the reply, in `ι`, at the component's step that sent it, revealed by the first answer that brings
    it), the 409 rows (RR-R), and the refusals
    before the record on a retry (unknown, not "not taken").
+
+**Decided under the owner's standing approval (2026-12-20):** RR-H (3.2), the runtime takes a request of an rr port
+only when its bound ends before the end of the range of dates, instead of a rule in the checker, which would fail
+every dated program whose rr component waits. It changes no verdict and no model rule.
