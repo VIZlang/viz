@@ -10,6 +10,24 @@ breaking changes.
 
 ### Added
 
+- **The proof document of item 9 of 0.2, the frontend contract (PO12 to PO15, and PO19 proposed; a draft for
+  review).** docs/design/item9-proof.md defines a frontend as the checked peer of a `provides` port and states the
+  language changes: request/response contracts (`request Req -> R1, R2 within D else T`, with type rules that make the
+  protocol alternate per conversation and a generated timed `respond` the checker proves), reads declared in the
+  contract and defined by the component as pure expressions, senders (`from T` on a port and an `allow { … }` block,
+  deny by default), and the contract's hash (`Viz-Contract`). It proves that each request gets exactly one reply
+  within its bound (Lemma A and the checker's soundness), that the adapter answers a request with its own reply,
+  correlated by the request id and never by the conversation key (Lemma C), that a reply can be taken in the step that
+  sends it (Lemma ET) and that an HTTP client's lost requests, lost responses and retries are delays or absorbed copies
+  (Theorem F), that reads change nothing and are linearizable on one node, that a forbidden sender is refused before
+  anything of the instance is read, that the generated OpenAPI description accepts exactly what the adapter accepts
+  (with the rules no OpenAPI parameter can say listed as data), and that a generated client (a fixed library,
+  `packages/vizlang-client`, over generated data) behaves as the model's free peer, with D-FT-1's unknown outcomes never
+  taken for "not taken" (a refusal before the response index on a retry included; a retry that arrives after its id
+  has left the server's retention is an open item). It gives the ledger rows, the composition with item 1's durable
+  mode, fencing and response index, an answer table of every HTTP status with its retry class and model image, gates
+  with mutations, milestones, open items with proposed solutions, and decisions Q1 to Q21 for the owner. No code
+  changes.
 - **The proof document for native brokers (item 3 of 0.2: PO5, D12; a draft for review).** docs/design/item3-proof.md
   takes as its reference the semantics 0.1 already has (the std contracts and F9's freedoms, run by the step
   function's generic peer: there is no broker component in 0.1) and defines the native broker as three layers of
