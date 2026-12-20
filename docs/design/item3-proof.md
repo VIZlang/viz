@@ -721,6 +721,11 @@ Every verdict in native mode carries these rows; the reference mode carries only
 
 **Decided by the owner (2026-12-19):** Q1 (c), all three layers (A, then B, then C), with the design's PO5 row and gate restated; Q2 yes, native by default once M3's gates pass, keeping `--brokers reference`, with one reviewed regression update (O5). **The other questions, decided by the owner (2026-12-19) under the condition that each obeys the principles of the design:** Q3 (a), Q4 (a), with (c) as OI-4 after M3, Q5 (a), Q6 (a), with (c) only if a program of the corpus needs it, Q7 (a), Q8 (b, changed under the owner's condition: principles 4 and 5 of the design, proven and the closed loop: under (a) every 0.2 verdict on a broker port rests on a row assumption that an at-least-once broker is known not to keep after a lost `Ack`, a behavior outside the model that nothing proves or reports until 0.4; with (b) F9' puts that redelivery in `R`, with its own proof note and a reviewed regression update (O5), in 0.2 and before M2, not deferred to 0.4), Q9 (a), Q10 (a), as milestone M3b, built only once its proof closes.
 
+**Decided by the owner (2026-12-20):** OI-7 as recommended: (a) with (i), with M3b: the two simulations of (a), and
+D6 counting every result of a run, memo answers included (a change of `R`: spec rule 5.3, the count in `step.ts` and
+the text of `limit.external_calls`, with its own proof note and a regression update reviewed by a human). (c5) stays
+until it is proved.
+
 - **Q1. What PO5 promises.**
   - (a) An isomorphism only (layer A): counts, order and counterexamples identical; the gain is memory and time per
     state, likely small after item 11.
