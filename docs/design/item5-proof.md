@@ -532,3 +532,8 @@ stated as the product of the two interval sizes (section 6).
 explicit in the skeleton, like an enum, with a G2 generator that assigns and adds them. The table budget and the codes
 `limit.e4_calendar_domain` and `limit.e4_calendar_calls` (3.3) as written; both are bounds of the search, not verdicts.
 O6 is left to the owner: its recommendation changes verdicts of E2.
+
+**Decided by the owner (2026-12-20):** O6 as recommended, (a): the shared calendar raises a 0.1 runtime error with a
+code for every operand outside D, in E2, `viz run`, the runtime and the generated code alike, and E4 encodes D's
+complement as an error piece; in its own change before M2, with the new code in the registry, a conformance case for
+the generated code, and the changed verdicts of E2 reviewed by a human in the regression gate.
