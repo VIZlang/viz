@@ -52,9 +52,9 @@
 // themselves, so that a test can pause a run at any point and resume it later (a pause is a delay, durable-op6.md
 // Lemma D). Everything is synchronous (decision Q13): the store's operations, the step, the checks.
 import { performance } from "node:perf_hooks";
-import { Runtime, RuntimeError, StepError, recordDropped, type Delivery, type Generated, type InstanceData, type Outbound, type RuntimeOptions, type Scheduled, type Value } from "../index.js";
+import { Runtime, RuntimeError, StepError, recordDropped, recordTaken, type Delivery, type Generated, type InstanceData, type Outbound, type RuntimeOptions, type Scheduled, type Value } from "../index.js";
 import {
-  canonical, check, commitId, commitKey, newNonce, outboxKey, prepare, sha256, stopLifts, type StepSpec,
+  canonical, check, commitId, commitKey, holdsWait, newNonce, outboxKey, prepare, sha256, stopLifts, type StepSpec,
   type CheckResult, type CommitId, type CommitRecord, type CommitResult, type Json, type OutboxEntry, type Queue, type RecordKey, type Snapshot, type StateRecord, type Store, type Txn,
 } from "../store/index.js";
 
@@ -311,8 +311,8 @@ interface Mem {
   effects: RecordKey[];
   /** whether this run has committed on x (its first commit marks and holds, 3.4, R4, R6) */
   committed: boolean;
-  /** whether the stop records were listed before this run's first read of x, and whether a tombstone of x waits on a
-   *  generation whose stop record the run has not found */
+  /** whether the stop records were listed before this run's first read of x, and whether a tombstone or a hold of x
+   *  waits on a generation whose stop record the run has not found (the listing is then made again before each read) */
   listed: boolean;
   waits: boolean;
   quarantined: boolean;
@@ -691,7 +691,8 @@ export class DurableRuntime {
       m.expect = result.c;
       m.effects = [];
       m.handed = new Set();
-      m.waits = (D.state?.man.tomb ?? []).some((t) => t.gens.some((h) => !this.found.has(h)));
+      // a hold waits too (O2 (b), `holdsWait`): a stop record found later lifts it, as one lifts a tombstone
+      m.waits = (D.state?.man.tomb ?? []).some((t) => t.gens.some((h) => !this.found.has(h))) || holdsWait(D, this.fenced, this.found);
       return;
     }
     if (result.verdict === "fenced") {
@@ -923,7 +924,9 @@ export class DurableRuntime {
       // from the record, the 0.1 step would run its handler; not run, reported
       if (inp && !fromIndex && !found) {
         const pi = this.inner.sem.ports.findIndex((q) => q.name === inp.port), kind = this.inner.sem.kind[pi];
-        const k: Value | null = kind === "plain" ? null : kind === "inst" ? (P.inst?.state.ik ?? null) : (inp.key ?? null);
+        // the conversation's key as the 0.1 instance gives it (`receiveIn`): the key given on a keyed port, the instance's
+        // on an `inst` port, and null on any other (an exchange port's conversation has no key there, whatever the host gives)
+        const k: Value | null = kind === "keyed" ? (inp.key ?? null) : kind === "inst" ? (P.inst?.state.ik ?? null) : null;
         const gone = pi >= 0 && this.inner.sem.ports[pi].dedup ? inp.ids.filter((id) => recordDropped(P.inst, pi, k, id)) : [];
         if (gone.length) found = yield* this.findingSteps(x, D, r6, P, inp, "record", `a copy of '${gone.join(", ")}' on '${inp.port}', whose dedup record left the retention (${this.opts.recordHorizon ?? 64} records): not run (Q10)`);
       }
@@ -1124,8 +1127,11 @@ export class DurableRuntime {
       // of the port's budget as well, which the copies the runtime hands share
       const pi = this.inner.sem.ports.findIndex((p) => p.name === inp.port);
       if (pi < 0) return mon;
-      // an id taken before, or earlier in the same unit, is a copy
-      const seen = new Set((P.inst?.seen[pi] ?? []).map(([id]) => id));
+      // an id taken before, or earlier in the same unit, is a copy. On a `dedup` port an id seen is taken before only
+      // when its delivery made a record (`recordTaken`): one the protocol rejected is seen with none, and its later
+      // delivery is no copy (as on a provides port without `dedup`, where a committed rejection is no receipt)
+      const dedup = this.inner.sem.ports[pi].dedup;
+      const seen = new Set((P.inst?.seen[pi] ?? []).map(([id]) => id).filter((id) => !dedup || recordTaken(P.inst, pi, id)));
       inp.ids.forEach((id, k) => {
         if (!seen.has(id)) seen.add(id);
         else if (this.spend(mon, inp.port, 1))
@@ -1142,11 +1148,14 @@ export class DurableRuntime {
         if (own(mon.last, q) !== id) found(k, `a copy of '${id}' on '${inp.port}' that is not the last message taken on its queue: no resend of the client makes it (Theorem 1', a copy out of place)`);
         if (this.spend(mon, inp.port, 1)) found(k, `a copy of '${id}' on '${inp.port}' beyond the port's dup budget (Theorem 1': each copy a receiver acts on spends one)`);
       }
+      // a message is the last of one queue only: the queues whose last id this one was (a copy in another
+      // conversation, itself a copy out of place) are dropped, so that the queues kept are at most the ids kept
+      for (const k of Object.keys(mon.last)) if (k !== q && mon.last[k] === id && (JSON.parse(k) as [string, Json])[0] === inp.port) delete mon.last[k];
       setEntries(mon.last, q, id);
     });
     const kept = seen.slice(-(this.opts.idHorizon ?? 4096));
     setEntries(mon.seen, inp.port, kept);
-    // a queue's last id goes with its id (the ids kept bound the queues kept)
+    // a queue's last id goes with its id (the ids kept bound the queues kept: each id is the last of one queue at most)
     for (const k of Object.keys(mon.last)) {
       const port = (JSON.parse(k) as [string, Json])[0];
       if (!(own(mon.seen, port) ?? []).includes(mon.last[k])) delete mon.last[k];
@@ -1240,6 +1249,9 @@ export class DurableRuntime {
       m.expect = c;
       m.committed = true;
       m.acked = new Set();
+      // PO11 (i): the occurrences this run reported that the committed instance has absorbed (the one rule,
+      // `Runtime.absorbed`, as `Payload.known` drops them) are forgotten: no attempt from it finds them again
+      for (const occ of [...m.occ.keys()]) if (this.inner.absorbed(inst, occ)) m.occ.delete(occ);
       // OL: the tombstone generations this commit lifted on an operator's stop record, counted
       const kept = new Map((T.state.man.tomb ?? []).map((t) => [t.key, new Set(t.gens)]));
       // and the holds lifted on one (O2 (b)): each key and generation once

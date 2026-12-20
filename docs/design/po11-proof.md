@@ -305,7 +305,8 @@ rule S's (`http-close-leaves-tries`, `http-answer-after-close`, `http-no-peer-af
   breaches, also to a later run; and a tick commits when it would drop one, so that an observation inside the ranges
   that ends an episode only refused units observed numbers the next one apart, even on an instance not yet stored.
   What `known` holds is bounded by the observations of refused units no committed observation of the same monitor has
-  passed.
+  passed. The run's memory of the occurrences it reported follows the same rule: each commit forgets those its
+  committed instance has absorbed (`Runtime.absorbed`), so it is bounded as `known` is.
 - *What the runtime itself finds about a request, before any step*: a retry whose commit left the response horizon
   (Q10), a unit some of whose messages were taken before, or a copy whose `dedup` record left the retention while its
   id is kept (Q10). These are not occurrences of a step's monitors, and the request is not run. Solution (ii): the

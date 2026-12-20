@@ -68,6 +68,20 @@ function mayAct(s: StepSpec, k: RecordKey, upTo: number): number[] {
 }
 
 /**
+ * O2 (b): whether a hold of `D`'s live set waits on a stop record not found yet: a generation that fenced the store
+ * (`fenced`), from that of the commit that wrote the held key up to below the hold, whose stop record is not in
+ * `stopped`. While one does, the stop records are listed again before each read (a run stopped later, by itself or by
+ * the operator, then lifts the hold at the next commit, as a tombstone's lift does), whatever else the read holds.
+ */
+export function holdsWait(D: Snapshot, fenced: readonly number[], stopped: ReadonlySet<number>): boolean {
+  return (D.state?.man.live ?? []).some((e) => {
+    if (e.held === undefined) return false;
+    const lo = genOf(D, e.key);
+    return fenced.some((h) => h >= lo && h < e.held! && !stopped.has(h));
+  });
+}
+
+/**
  * O2 (b) of durable-op6.md (section 10), with R4: the holds of the read's live set that the stop records lift. A hold
  * of generation `h` keeps a record while a run below `h` may still act on it (R4); once the listing made before the
  * read has found the stop record of every generation below `h` that may have acted on it (`mayAct`: a run's own stop

@@ -44,13 +44,15 @@
 //   f3        PO11 restated (both stores): a committed breach reported at the restart after a crash before its report,
 //             again with the same id after a crash with no commit since, and no more once a run has committed; the
 //             breach of a unit refused whole reported once across its retries, with one id from its occurrence, also
-//             after a crash before its report;
+//             after a crash before its report; the run's memory of the occurrences it reported pruned once absorbed;
 //   copies    Theorem 1' and Q10 (both stores): an input copy on a provides port without dedup (out of place, beyond
 //             the budget, the counts across a restart), the ids kept bounded; a unit handed again counted by a commit
 //             before its hand-off (beyond the budget, a crash between, a receiver that ignores copies); a copy whose
 //             dedup record left the retention reported, with a finding id the same at every attempt, in every run and
-//             across a crash; a retry beyond the horizon on a port without dedup; O2 (b) on a lazily settled request; an
-//             id repeated within a unit on a requires port counted as a copy;
+//             across a crash, also on an exchange port given a key; a retry beyond the horizon on a port without dedup;
+//             O2 (b) on a lazily settled request, and on holds alone with a stop record written after the run's first
+//             reads; an id repeated within a unit on a requires port counted as a copy; an id the protocol rejected on a
+//             dedup port no copy; one id in many conversations keeping one queue; a new id among many kept numbered;
 //   identity  PO11 (i), the one rule of occurrence identity, explored (reference store): seeded random sequences (1,500
 //             with --quick, 5,000 without) of entries on a service with date clocks, a timeline and a lag (units refused
 //             whole and their retries, refused and taken steps, ticks inside and outside the ranges, restarts with fresh
@@ -518,6 +520,20 @@ const MUTATIONS: Mutation[] = [
     edits: [["trace: { copies: { port, ids } } });","trace: { copies: { port, ids: ids.slice(1) } } });"]] },
   { name: "g1x-seen-copy-unspent", what: "Theorem 1': a copy the runtime answers or discards spends no dup (a budget breach not reported where the model refuses dup)", file: DUR,
     edits: [["        else if (this.spend(mon, inp.port, 1))","        else if (false && this.spend(mon, inp.port, 1))"]] },
+  // review of M4b-2: the retention's numbering, the queues' bound, the hold's listing, a rejected id on a dedup port,
+  // an exchange port's record, the memory of occurrences reported
+  { name: "ids-max-spread", what: "Q10: a new id numbered by a spread of every id seen as call arguments (a RangeError with many ids kept)", file: "runtime/index.ts",
+    edits: [["this.opts.retention ? highest(seen) + 1 : seen.size + 1", "this.opts.retention ? Math.max(0, ...seen.values()) + 1 : seen.size + 1"]] },
+  { name: "queues-per-id-unbounded", what: "Q10: a message the last of several queues (one id in many conversations keeps a queue each)", file: DUR,
+    edits: [["      for (const k of Object.keys(mon.last)) if (k !== q && mon.last[k] === id && (JSON.parse(k) as [string, Json])[0] === inp.port) delete mon.last[k];\n", ""]] },
+  { name: "hold-listing-once", what: "O2 (b): the stop records listed again only while a tombstone waits, not a hold (a later stop record never lifts it)", file: DUR,
+    edits: [[" || holdsWait(D, this.fenced, this.found);", ";"]] },
+  { name: "rejected-id-copy-dedup", what: "Theorem 1': on a dedup port, an id the protocol rejected taken for a copy when its message is taken later", file: DUR,
+    edits: [[".filter((id) => !dedup || recordTaken(P.inst, pi, id))", ""]] },
+  { name: "exchange-record-key", what: "Q10: an exchange port's dropped record looked up by the key the host gives (the 0.1 instance's has none)", file: DUR,
+    edits: [["const k: Value | null = kind === \"keyed\" ? (inp.key ?? null) : kind === \"inst\" ? (P.inst?.state.ik ?? null) : null;", "const k: Value | null = kind === \"plain\" ? null : kind === \"inst\" ? (P.inst?.state.ik ?? null) : (inp.key ?? null);"]] },
+  { name: "occurrences-kept", what: "PO11 (i): the run's memory of the occurrences it reported never pruned (absorbed ones kept)", file: DUR,
+    edits: [["      for (const occ of [...m.occ.keys()]) if (this.inner.absorbed(inst, occ)) m.occ.delete(occ);\n", ""]] },
   { name: "engine-id-per-run", what: "the engine's store id drawn again by each run (R3's fence is keyed by a store id that changes)", file: "runtime/store/engine/engine.ts",
     edits: [["    return this.storeId;\n  }\n  /** the version", "    return `${this.storeId}.${this.g}`;\n  }\n  /** the version"]] },
 ];
@@ -2382,6 +2398,25 @@ async function gateF3(mod: Mod, f: Fails, b: Backend): Promise<void> {
       const backs = tCalls.filter((c) => c.breach.some((t) => /moved back by 5, from 20 to 15/.test(t)));
       f.ok(backs.length === 2 && backs[0].id !== backs[1].id, `[${b}] two moves back between the same readings, refused units both: each reported once, under its own id (${JSON.stringify(tCalls)})`);
     }
+    // the occurrences a run reported are forgotten once the committed instance has absorbed them (the one rule, as the
+    // payload's `known`): recurring moves back, each committed and reported, leave none in the run's memory
+    {
+      const tlGen = await generatedFor(mod, load(TL_SVC, TL_COMP), "timeline-nope");
+      let hv = 20;
+      const tCalls: string[][] = [];
+      const dt = new mod.D.DurableRuntime(tlGen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => 1000, counters: { H: () => hv }, transport: () => {},
+        onBreach: (_x, br) => { tCalls.push([...br]); } });
+      dt.start();
+      for (let k = 0; k < 4; k++) {
+        hv = 20; dt.receive("m", "cli", "Ping", [], { id: `u${k}`, ack: () => {} });
+        hv = 15; dt.receive("m", "cli", "Ping", [], { id: `d${k}`, ack: () => {} });
+      }
+      hv = 15; dt.receive("m", "cli", "Ping", [], { id: "z", ack: () => {} });
+      const memOcc = (dt as unknown as { mems: Map<string, { occ: Map<string, string> }> }).mems.get("m")!.occ;
+      const backs = tCalls.filter((c) => c.some((t) => /moved back by 5, from 20 to 15/.test(t)));
+      f.ok(backs.length === 4 && memOcc.size === 0 && !Object.keys(dt.payload("m")?.known ?? {}).length,
+        `[${b}] recurring moves back, each committed and reported: the run keeps none of the occurrences its committed instance absorbed (${backs.length} reported; ${JSON.stringify([...memOcc])})`);
+    }
   }
   // a tick reads no timeline: a move back a refused unit recorded is not absorbed by it, and stays known; after a
   // restart, a step that observes the same move reports it under no new id
@@ -2831,6 +2866,24 @@ component C for S {
 }
 `;
 
+/** a provides port with `key exchange` and `dedup` */
+const EXCH_DEDUP_SVC = `
+contract X {
+  key exchange
+  message Ask
+  message Yes
+  protocol { initial Idle  Idle ? Ask -> Wait  Wait ! Yes -> Done }
+}
+service S {
+  provides cli: X dedup
+}
+`;
+const EXCH_DEDUP_COMP = `
+component C for S {
+  on cli?Ask { send cli!Yes }
+}
+`;
+
 /** The monitors of Theorem 1' (4.7), Q10's bounds, and O2 (b)'s lift of a lazily settled hold, on the store `b` */
 async function gateCopies(mod: Mod, f: Fails, b: Backend): Promise<void> {
   const gen = await generatedFor(mod, load(COPY_SVC, COPY_COMP), "copies");
@@ -2938,6 +2991,21 @@ async function gateCopies(mod: Mod, f: Fails, b: Backend): Promise<void> {
       const monR = rr.payload("r")?.mon;
       f.ok(d1.outcome === "rejected" && d3.outcome === "received" && calls.length === n0 && !(monR?.dup ?? []).some((n) => n > 0),
         `[${b}] a message first rejected, then taken, is no copy: no breach, no dup spent (${d1.outcome}, ${d3.outcome}; ${JSON.stringify(calls.slice(n0))}; ${JSON.stringify(monR)})`);
+      // the same on a `dedup` port (the 0.1 instance keeps the rejected id, with no record): no copy, no dup spent;
+      // and a copy of a message taken (a replay from its record) spends one, the same id in a unit taken too
+      const dgen = await generatedFor(mod, load(OC_SVC.replace("provides cli: OC", "provides cli: OC dedup"), OC_COMP), "open-close-dedup");
+      const n1 = calls.length;
+      const rd = new mod.D.DurableRuntime(dgen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => 1000, transport: (h) => { h.done("taken"); }, onBreach: (_x, br) => { calls.push({ breach: [...br] }); } });
+      rd.start();
+      const e1 = rd.receive("r", "cli", "Close", [], { id: "b", ack: () => {} });
+      rd.receive("r", "cli", "Open", [], { id: "a", ack: () => {} });
+      const e3 = rd.receive("r", "cli", "Close", [], { id: "b", ack: () => {} });
+      const monD = rd.payload("r")?.mon;
+      f.ok(e1.outcome === "rejected" && e3.outcome === "received" && calls.length === n1 && !(monD?.dup ?? []).some((n) => n > 0),
+        `[${b}] on a dedup port, a message first rejected, then taken, is no copy: no breach, no dup spent (${e1.outcome}, ${e3.outcome}; ${JSON.stringify(calls.slice(n1))}; ${JSON.stringify(monD)})`);
+      const e4 = rd.receive("r", "cli", "Close", [], { id: "b", ack: () => {} });
+      f.ok(e4.outcome === "replayed" && rd.payload("r")?.mon.dup[0] === 1 && calls.length === n1,
+        `[${b}] on a dedup port, a copy of a message taken is replayed and spends the port's dup (${e4.outcome}; ${JSON.stringify(rd.payload("r")?.mon)})`);
     }
     // Q10's bounds are whole numbers: no id kept at all (which `slice(-0)` would read as every id) is refused
     for (const [o, ok] of [[{ idHorizon: 0 }, false], [{ idHorizon: 1.5 }, false], [{ recordHorizon: -1 }, false], [{ recordHorizon: 0 }, true], [{ idHorizon: 1 }, true]] as const) {
@@ -2952,6 +3020,14 @@ async function gateCopies(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const monK = kb.payload("w")?.mon;
     f.ok(monK?.seen.cli?.join() === "k2,k3" && Object.keys(monK.last).length === 1 && Object.values(monK.last).join() === "k3",
       `[${b}] a keyed port's queue whose last id left the ids seen goes with it (Q10: the queues kept are bounded by the ids) (${JSON.stringify(monK)})`);
+    // one id sent in many conversations (each a copy out of place after the first): a message is the last of one queue
+    // only, so the queues kept stay bounded by the ids kept, whatever keys a client chooses
+    const ks = new mod.D.DurableRuntime(kgen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => 1000, transport: () => {}, copies: () => false, onBreach: () => {} });
+    ks.start();
+    const kOuts = ["#a", "#b", "#c", "#d", "#e"].map((key) => { try { return ks.receive("v", "cli", "Go", [], { id: "s", key, ack: () => {} }).outcome; } catch (e) { return String(e); } });
+    const monS = ks.payload("v")?.mon;
+    f.ok(kOuts.filter((o) => o === "received").length >= 2 && monS?.seen.cli?.join() === "s" && Object.keys(monS.last).length === 1 && Object.values(monS.last).join() === "s",
+      `[${b}] one id in many conversations: one queue kept per id kept (${JSON.stringify(kOuts)}; ${JSON.stringify(monS)})`);
   }
   // output copies: a unit handed again to a receiver that acts on copies is counted by a commit before its hand-off;
   // beyond the budget, the count is a breach reported with its commit's id
@@ -3097,6 +3173,30 @@ async function gateCopies(mod: Mod, f: Fails, b: Backend): Promise<void> {
     runC(2);
     f.ok(cut instanceof Crash && cCalls.length === 1 && cCalls[0].id === e1?.id && cCalls[0].breach.some((t) => /record left the retention/.test(t)),
       `[${b}] a finding committed and not reported before a crash is reported by the restart, with its id (${String(cut)}; ${JSON.stringify(cCalls)})`);
+    // on a provides port with `key exchange` and `dedup`, the record has no key (the 0.1 instance's conversation has
+    // none there): a copy whose record was dropped is reported whatever key the host gives with it
+    const xgen = await generatedFor(mod, load(EXCH_DEDUP_SVC, EXCH_DEDUP_COMP), "exchange-dedup");
+    const dx = new mod.D.DurableRuntime(xgen, { store: be.forRun(), generation: 3, clock: () => 1000, recordHorizon: 0, transport: (h) => { h.done("taken"); }, onBreach: () => {} });
+    dx.start();
+    for (let i = 1; i <= 4; i++) dx.receive("e", "cli", "Ask", [], { id: `x${i}`, key: "#k", ack: () => {} });
+    const xInst = JSON.stringify(dx.payload("e")?.inst);
+    const ex = tryIt(() => dx.receive("e", "cli", "Ask", [], { id: "x1", key: "#k", ack: () => {} }));
+    f.ok(ex instanceof mod.R.StepError && /record left the retention/.test(ex.message) && JSON.stringify(dx.payload("e")?.inst) === xInst,
+      `[${b}] on an exchange port with dedup, a copy given a key whose record left the retention is reported (Q10), and not run (${String(ex)})`);
+  }
+  // Q10: the number of a new id is one past the highest kept, found by a loop: with a large id retention, ids seen beyond
+  // what the engine takes as call arguments do not make a new id's delivery throw (0.1 runtime, retention set)
+  if (b === "memory") {
+    const echo = pairs().find((n) => n.name === "dedup-reply")!;
+    const rt = new mod.R.Runtime(await generatedFor(mod, echo.pair, echo.name), { clock: () => 0, retention: { ids: 1_000_000, records: 64 } });
+    rt.receive("e", "cli", "Req", [1], { id: "r0" });
+    const d0 = rt.exportInstance("e")!;
+    const many = 300_000;
+    d0.seen[0] = Array.from({ length: many }, (_v, k) => [`s${k}`, k + 1] as [string, number]);
+    rt.importInstance("e", d0);
+    const dn = tryIt(() => rt.receive("e", "cli", "Req", [0], { id: "new" }));
+    const top = rt.exportInstance("e")?.seen[0].find(([id]) => id === "new")?.[1];
+    f.ok(dn === undefined && top === many + 1, `[${b}] a new id among ${many} ids seen gets the next number, with no error (${String(dn)}; ${top})`);
   }
   // Q10 on a provides port without dedup: its ids are the monitors'; a retry whose commit left the response horizon is
   // reported, and not run
@@ -3137,6 +3237,29 @@ async function gateCopies(mod: Mod, f: Fails, b: Backend): Promise<void> {
       if (!stop) f.ok(before > 0 && held.length > 0 && keys.every((k) => live.some((e) => e.key === k)), `[${b}] a request held by R4 and settled by a lazy receipt keeps its hold while run 1 may act (${before} held; ${JSON.stringify(held)})`);
       else f.ok(before > 0 && !held.length && r2.monitors().operatorLifts > 0 && !keys.some((k) => live.some((e) => e.key === k)),
         `[${b}] once the operator's stop record of run 1 is found, a commit lifts the hold of the lazily settled request (O2 (b)), and a later one releases it (${JSON.stringify(keys)}; ${JSON.stringify(live)}; ${JSON.stringify(r2.monitors())})`);
+    }
+    // the same with holds only (a VIZ client, receivers that can be fenced: no tombstone keeps the listing going), the
+    // operator's stop record written after run 2's first reads: a hold waiting on a stop record keeps the listing going
+    // before each read, so the next commit finds it and lifts the hold
+    {
+      const be = backendOf(mod, b);
+      const run = (g: number) => {
+        const dr = new mod.D.DurableRuntime(lgen, { store: be.forRun(), generation: g, clock: () => 1000, transport: () => {}, copies: () => false, outside: () => false, onBreach: () => {} });
+        dr.start();
+        return dr;
+      };
+      const viz = { from: "P", generation: 1 };
+      run(1).receive("x", "cli", "Go", [1], { id: "q1", ...viz, ack: () => {} });
+      const r2 = run(2);
+      r2.receive("x", "be", "Rep", [], { id: "p1", ack: () => {} });
+      r2.receive("x", "cli", "Beat", [], { id: "q2", ...viz, ack: () => {} });
+      const held = () => (be.now().read("x").state?.man.live ?? []).filter((e) => e.held !== undefined);
+      const tombs = be.now().read("x").state?.man.tomb ?? [];
+      const before = held().length;
+      mod.D.operatorStop(be.now(), [1], { reason: "run 1's process was killed", log: () => {} });
+      r2.receive("x", "cli", "Beat", [], { id: "q3", ...viz, ack: () => {} });
+      f.ok(before > 0 && !tombs.length && !held().length && r2.monitors().operatorLifts > 0,
+        `[${b}] with holds and no tombstone, an operator's stop record written after the run's first reads is found by the next commit, which lifts the holds (O2 (b)) (${before} held before; ${JSON.stringify(tombs)}; ${JSON.stringify(held())}; ${JSON.stringify(r2.monitors())})`);
     }
     // a unit on a requires port (which discards a copy) with an id new to the port twice: the second is a copy the
     // receiver takes, and spends a dup (the port has none: a breach), as a copy of an id taken before does

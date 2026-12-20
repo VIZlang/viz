@@ -1294,7 +1294,9 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   `dup` budget of its port is left (each copy spends one; so does a copy the runtime answers from a `dedup` record
   or discards on a requires port, its id taken before or earlier in the same unit, but not a broker's redelivery on a port whose broker redelivers, nor a copy whose delivery changes
   nothing: rejected, or refused for a violation). Such a breach is in the copy's delivery (`breach`), as any other of
-  its step; a message the protocol rejected was not taken, so it is no copy when it comes again. A unit handed again (after a restart, or after an
+  its step; a message the protocol rejected was not taken, so it is no copy when it comes again (on a `dedup` port
+  too). A message is the last of one queue only: the same id in another conversation (itself a copy out of place)
+  takes that place from the queue it was the last of, so the queues kept are at most the ids kept. A unit handed again (after a restart, or after an
   attempt whose outcome is not known) to a receiver that may act on copies is counted, one `dup` of its port per
   message, by a commit before it is handed; a copy beyond the budget is a breach. Which receivers may act on copies
   is the option `copies`; by default (decision Q16) every receiver but a VIZ peer, one that has answered a hand-off on

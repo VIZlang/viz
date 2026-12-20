@@ -518,12 +518,30 @@ export interface InstanceData {
   obs?: Counts;
 }
 
+/** Q10: the highest number of the ids seen `seen` (0: none), by a loop: a spread of the map as call arguments throws a
+ *  RangeError once it holds more numbers than the engine takes as arguments (a large `retention.ids`) */
+function highest(seen: Map<string, number>): number {
+  let top = 0;
+  for (const n of seen.values()) if (n > top) top = n;
+  return top;
+}
+
 /** Q10 (durable-proof.md 3.7): whether the `dedup` record of the message `id` on port `i`, in the conversation of key
  *  `k` (null on a port without conversations), was dropped beyond the retention while `id` is still seen: a copy of it
  *  then has no record, where the model would replay it. A record that never was (a message rejected, say) is not one */
 export function recordDropped(d: InstanceData | null, i: number, k: Value | null, id: string): boolean {
   const n = d?.seen[i]?.find(([x]) => x === id)?.[1];
   return n !== undefined && !!d?.dropped?.includes(ddKey(i, k, n));
+}
+
+/** Theorem 1' (4.7): whether the message `id`, seen on the `dedup` port `i`, was taken there before: a delivery of it
+ *  made a `dedup` record, kept or dropped beyond the retention (in any conversation). An id whose delivery took nothing
+ *  (the protocol rejected it, say: it is seen, and has no record) is not; its later delivery is no copy */
+export function recordTaken(d: InstanceData | null, i: number, id: string): boolean {
+  const n = d?.seen[i]?.find(([x]) => x === id)?.[1];
+  if (n === undefined) return false;
+  if ((d?.state.dd ?? []).some((r) => r.p === i && r.id === n)) return true;
+  return (d?.dropped ?? []).some((k) => k.startsWith(`${i}|`) && k.slice(k.lastIndexOf("|") + 1) === String(n));
 }
 
 export class Runtime {
@@ -754,7 +772,7 @@ export class Runtime {
       const seen = inst.seen[i];
       // Q10: with the retention, the oldest ids go, so the next number is one past the highest kept (without it, the
       // two are the same: the ids are numbered 1, 2, … and only the last one numbered is ever forgotten)
-      if (!seen.has(opts.id)) { seen.set(opts.id, this.opts.retention ? Math.max(0, ...seen.values()) + 1 : seen.size + 1); recorded = opts.id; }
+      if (!seen.has(opts.id)) { seen.set(opts.id, this.opts.retention ? highest(seen) + 1 : seen.size + 1); recorded = opts.id; }
       else m.d = 1;
       if (p.dedup) m.id = seen.get(opts.id)!;
     }

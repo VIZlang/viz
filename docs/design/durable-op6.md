@@ -981,7 +981,10 @@ waits for (a choice where this section is silent; the run's own is as sound as f
 lift of a hold that needs no answer of the record's receiver, so it also lifts the hold of an outbox entry a lazy
 receipt settled. The hold judged is the one the commit keeps: the read's, raised by the commit's own R4 (a commit of
 a higher generation raises it to its own, and a run between them that has not stopped keeps it held). The lifts on an
-operator's stop record are counted with its tombstones' (OL).
+operator's stop record are counted with its tombstones' (OL). While a hold of an instance waits on a stop record its
+run has not found (a generation that fenced the store, from the one that wrote the record up to below the hold), the
+stop records are listed again before each read of the instance, as while a tombstone waits (`holdsWait`): a run
+stopped later, by itself or by the operator, lifts the hold at the next commit, not only after a restart.
 
 The owner then asked (2026-12-17) to close W-ext with no assumption on timing. Section 6 does it, and the owner decided its one point:
 - **O5. Tombstones for receivers that cannot be fenced (R6).** (a) Adopt R6: the first commit of a run leaves a

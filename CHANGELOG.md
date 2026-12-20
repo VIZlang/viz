@@ -34,14 +34,20 @@ breaking changes.
   - *Q10's bounds*: the new options `idHorizon` (the ids kept per port, default 4,096, the oldest dropped first, never
     the id of a record kept) and `recordHorizon` (the `dedup` records kept per port beyond the model's, default 64,
     as before); a value that is not a whole number, or an `idHorizon` below 1, is refused. A record dropped is remembered while its id is kept: a copy of it is a breach, and is not run (the
-    model would replay it). A retry beyond the response horizon is found on a `provides` port without `dedup` too.
+    model would replay it), also on a `key exchange` port with `dedup`, whose record has no key whatever key the host
+    gives. A retry beyond the response horizon is found on a `provides` port without `dedup` too. A new id is numbered
+    one past the highest kept by a loop (a spread of many ids as call arguments threw a `RangeError`); and an id is the
+    last of one queue at most (the same id in another conversation, a copy out of place, takes that place), so the
+    queues kept are at most the ids kept, whatever conversation keys a client sends.
     The 0.1 runtime gains the options behind them (`retention`, unset in 0.1, which keeps its behaviour, and
     `onOccurrences`) and `recordDropped`.
   - *O2 (b)* (`stopLifts` in `packages/vizlang/src/runtime/store/rule.ts`): a hold none of whose lower runs may
     still act (each one's stop record found by the listing before the read: the operator's, OL, or the run's own,
     Fact S) is lifted by a commit, also on an outbox entry a lazy receipt settled, and released by a later one (the
     hold judged is the one the commit keeps, as its own R4 raises it: R4 is stated once, `heldAfterR4`); the
-    lifts on an operator's record are counted with its tombstones' (`monitors().operatorLifts`).
+    lifts on an operator's record are counted with its tombstones' (`monitors().operatorLifts`). While a hold waits on
+    a stop record not found, the stop records are listed again before each read (`holdsWait`), as while a tombstone
+    waits, so a run stopped later lifts the hold at the next commit, not only after a restart.
   - *PO11 met in full* (po11-proof.md section 9): an occurrence a unit refused whole found is identified by its
     identity in the monitors' ledger, so each retry of the unit has the same id (`o-...`) and reports nothing again;
     what the runtime finds about a request before any step (a retry beyond the response horizon, a unit partly taken
@@ -68,18 +74,20 @@ breaking changes.
     `extendedRun`, `withoutUnseen` and the per-step hook `Transport.step` in test/conformance/harness.ts), and
     `g1x`, G1''s own checks on crafted runs; `f3`, `unit`, `ol` and `http` extended; `g1-engine` gains order-lease, a
     pair with a `dup` budget (six pairs; quick: charge-timeout and order-lease); `identity`, new: the rule of
-    occurrence identity explored on seeded random sequences against an oracle of it; 61 more mutations of G6, each
+    occurrence identity explored on seeded random sequences against an oracle of it; 67 more mutations of G6, each
     failing a gate, and one of the store's (`o2b-read-hold`). A copy the runtime answers from a `dedup` record or
     discards on a requires port spends a `dup` too (a broker's redelivery none, on any port whose broker redelivers;
     a copy whose delivery changes nothing, rejected or refused for a violation, none: Lemma N of durable-proof.md
-    4.7, the owner's decision, and G1' replays the run without it and the `dup` or `resend` that made it), and the
-    count commit's record names the copies it counted, and an id repeated within one unit is a copy as well. PO11 (i)
+    4.7, the owner's decision, and G1' replays the run without it and the `dup` or `resend` that made it; nor a
+    message the protocol rejected before, on a `dedup` port too, where an id is taken before only when its delivery
+    made a record), and the count commit's record names the copies it counted, and an id repeated within one unit is a copy as well. PO11 (i)
     has one rule of occurrence identity: A2 (the timelines) and A3 (the date clocks) each count their own
     observations in the instance (`InstanceData.obs`), and A1 (the lags) places an occurrence by the deadline's arming
     and its generation, both kept only when the instance is committed; an occurrence is identified by that place, and
     kept in the payload (`known`) until the committed instance has passed it (`Runtime.absorbed`), a tick committing
     when it would drop one. So a tick, a timeline-window rejection or a keyed deferral numbers apart no occurrence of
-    a monitor it did not run, and a retry of a refused unit whose clock moved on reports an overdue arming once.
+    a monitor it did not run, and a retry of a refused unit whose clock moved on reports an overdue arming once. The
+    run's memory of the occurrences it reported drops, at each commit, those the committed instance has absorbed.
   - *Changed, with their upgrade impact*: a host of `serveDurable` without `onBreach` now finds the breaches on
     standard error, with their ids, and no longer in `onError` (one report per breach); a host that has `onBreach`
     sees no change. A unit whose try had no answer is handed again by the publisher after `retryDelay`, not by the
