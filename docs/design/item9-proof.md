@@ -1259,6 +1259,10 @@ that carries `Origin`, not on rr ports outright, since 8.6's VIZ callers of rr p
 M3, covers those callers. OI-10 as recommended: (a) and (c) with M5 (one owner per
 conversation enforced by the resynchronization read with an epoch, and an exclusive storage lock).
 
+**Decided by the owner (2026-12-20), later the same day:** OI-14 as recommended: (a) with M5, the library stores a
+principal with each request and refuses to send it under another, and (b) with M3, the code `runtime.sender_changed`
+(409).
+
 - **Q1. The timeout reply (O2).** (a) Server-decided: `within D else T` is a property the checker proves; the
   component sends `T` itself (from a timer) when it cannot answer in time; the client always learns the server's
   decision. (b) Client-decided, as 0.1's contract timeouts: the client gives itself `T` after `D` and ignores a later
