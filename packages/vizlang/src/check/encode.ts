@@ -93,6 +93,38 @@ class SmallCol<A extends Uint8Array | Uint16Array> {
   bytes(): number { return this.col.bytes() + this.big.size * 32; }
   escapes(): number { return this.big.size; }
 }
+// The columns of an exact table, read at every look-up, have classes of their own (item 11,
+// docs/design/item11-target.md, 2.4): `Col` and `SmallCol` above, one class over four kinds of typed array, made each
+// of their reads a megamorphic access. `U32Col` is `Col` over Uint32Array and `U8Col` is `SmallCol` over Uint8Array
+// with the escape 255, line for line; they store and return the same numbers.
+class U32Col {
+  pages: Uint32Array[] = [new Uint32Array(64)];
+  private cap = 64;
+  get(i: number): number { return this.pages[i >>> PAGE_BITS][i & PMASK]; }
+  set(i: number, v: number): void {
+    if (i >= this.cap) {
+      if (this.cap < PAGE) { const x = new Uint32Array(this.cap * 2); x.set(this.pages[0]); this.pages[0] = x; this.cap *= 2; }
+      else { this.pages.push(new Uint32Array(PAGE)); this.cap += PAGE; }
+    }
+    this.pages[i >>> PAGE_BITS][i & PMASK] = v;
+  }
+  bytes(): number { let n = 0; for (const p of this.pages) n += p.byteLength; return n; }
+}
+class U8Col {
+  pages: Uint8Array[] = [new Uint8Array(64)];
+  private cap = 64;
+  private readonly big = new Map<number, number>();
+  get(i: number): number { const x = this.pages[i >>> PAGE_BITS][i & PMASK]; return x < 255 ? x : this.big.get(i)!; }
+  set(i: number, v: number): void {
+    if (i >= this.cap) {
+      if (this.cap < PAGE) { const x = new Uint8Array(this.cap * 2); x.set(this.pages[0]); this.pages[0] = x; this.cap *= 2; }
+      else { this.pages.push(new Uint8Array(PAGE)); this.cap += PAGE; }
+    }
+    this.pages[i >>> PAGE_BITS][i & PMASK] = v < 255 ? v : 255;
+    if (v >= 255) this.big.set(i, v);
+  }
+  bytes(): number { let n = 0; for (const p of this.pages) n += p.byteLength; return n + this.big.size * 32; }
+}
 
 /** The hash of the bytes b[a .. e) that the tables use: FNV-1a, then a final mix. Any function is exact (it only
  *  skips comparisons), as long as every look-up in one table uses the same one. */
@@ -113,9 +145,9 @@ export class ExactTable {
   private readonly chunks: Uint8Array[] = [];
   private cur: Uint8Array = new Uint8Array(0);
   private used = 0;
-  private readonly posOf = new Col((n) => new Uint32Array(n));
-  private readonly lenOf = new SmallCol((n) => new Uint8Array(n), 255);
-  private readonly hashOf = new Col((n) => new Uint32Array(n));
+  private readonly posOf = new U32Col();
+  private readonly lenOf = new U8Col();
+  private readonly hashOf = new U32Col();
   private table = new Int32Array(128);
   /** the number of strings */
   size = 0;
@@ -405,10 +437,24 @@ export class StateStore {
   private readonly fieldTable = new Map<string, number>();
   /** the id of each field of the state last decoded, or -1: the first candidate of `field` */
   private readonly hint = new Int32Array(SUBTABLES).fill(-1);
+  // where the bytes of each hinted field are (item 11, docs/design/item11-target.md, 2.4): its chunk, its offset and its
+  // length in its sub-table, read when it was decoded; a stored record never moves or changes, so they stay its bytes
+  private readonly hintChunk: Uint8Array[] = new Array<Uint8Array>(SUBTABLES).fill(new Uint8Array(0));
+  private readonly hintStart = new Int32Array(SUBTABLES);
+  private readonly hintLen = new Int32Array(SUBTABLES);
   /** The keys a state may have, in order; the field of key `keys[i]` is stored in sub-table `i`. */
   fields(keys: readonly string[]): void {
     if (keys.length > SUBTABLES) throw new Error(`internal error: ${keys.length} fields, more than the ${SUBTABLES} sub-tables a reference byte can name`);
     keys.forEach((k, i) => this.fieldTable.set(k, i));
+  }
+  /** Whether buf[a .. p) equals the stored record of the hint of sub-table `t`, byte for byte: `sub.equals(hint)`,
+   *  with the place and the length of the record read at its decoding. */
+  private sameHint(t: number, a: number): boolean {
+    const L = this.p - a;
+    if (this.hintLen[t] !== L) return false;
+    const c = this.hintChunk[t], o = this.hintStart[t], b = this.buf;
+    for (let j = 0; j < L; j++) if (c[o + j] !== b[a + j]) return false;
+    return true;
   }
   /** Where the value written next starts: give it to `share` or `field` once the value is written. */
   mark(): number { return this.p; }
@@ -421,7 +467,7 @@ export class StateStore {
     // most fields of a successor are those of the state expanded (the last one decoded): its field's id is tried
     // first, by comparing every byte, before the table is looked up; either way the id is that of equal bytes
     const h = this.hint[t];
-    const id = h >= 0 && sub.equals(h, this.buf, a, this.p) ? h : sub.intern(this.buf, a, this.p);
+    const id = h >= 0 && this.sameHint(t, a) ? h : sub.intern(this.buf, a, this.p);
     this.p = a;
     this.varint(id);
     return id;
@@ -543,6 +589,7 @@ export class StateStore {
       this.hint[t] = id;
       const rb = this.rb, rp = this.rp;
       this.rb = s.chunk(id); this.rp = s.start(id);
+      this.hintChunk[t] = this.rb; this.hintStart[t] = this.rp; this.hintLen[t] = s.length(id);
       const y = this.read();
       this.rb = rb; this.rp = rp;
       if (k === "__proto__") Object.defineProperty(o, k, { value: y, writable: true, enumerable: true, configurable: true });

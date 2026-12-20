@@ -317,8 +317,73 @@ export const copyJson = (x: unknown): unknown => {
  *  (`share`), so it holds what the copy of the whole state, which JSON made of each state, would hold. Every message
  *  of a state is made with it (the runtime's `receive` normalizes the same way). */
 export const zeroed = (xs: readonly Value[]): Value[] => { const n = xs.length, a = new Array<Value>(n); for (let k = 0; k < n; k++) { const y = xs[k]; a[k] = y === 0 ? 0 : y; } return a; };
+/** A value JSON writes as itself without calling anything (no toJSON is looked up on a primitive): null, a boolean, a
+ *  string, a finite number. Two such values have the same JSON text exactly when they are `===` (-0 and 0 are both
+ *  written 0; a string, a number and a literal never share a text). */
+const plainPrim = (y: unknown): boolean => y === null || typeof y === "string" || typeof y === "boolean" || (typeof y === "number" && Number.isFinite(y));
+/** A value JSON writes without calling anything, and so that equal texts are equal values: a plain primitive, or an
+ *  array (as the semantics makes them, data only) whose elements are all plain primitives (a hole is undefined: not). */
+const plainValue = (v: unknown): boolean => {
+  if (!Array.isArray(v)) return plainPrim(v);
+  for (let j = 0; j < v.length; j++) if (!plainPrim(v[j])) return false;
+  return true;
+};
+/** Two plain values (`plainValue`) with the same JSON text. */
+const samePlain = (a: unknown, b: unknown): boolean => {
+  const aa = Array.isArray(a), ba = Array.isArray(b);
+  if (!aa || !ba) return !aa && !ba && a === b;
+  const x = a as unknown[], y = b as unknown[];
+  if (x.length !== y.length) return false;
+  for (let j = 0; j < x.length; j++) if (x[j] !== y[j]) return false;
+  return true;
+};
+/** The keys JSON writes for a message, when every value it holds is plain (`plainValue`): its own keys, in
+ *  `Object.keys` order, none left out. Otherwise null. A message of a state is an object the semantics or the decoder
+ *  made, with data properties only. */
+const plainKeys = (x: Msg): string[] | null => {
+  const ks = Object.keys(x);
+  for (const k of ks) if (!plainValue((x as unknown as Record<string, unknown>)[k])) return null;
+  return ks;
+};
+/** The longest queue `newTexts` compares pair by pair: measured, a queue of 32 distinct messages takes 0.75 times the
+ *  time of the set of texts, and one of 48 takes 1.2 times (docs/design/item11-target.md, 2.2). */
+export const NEW_TEXTS_PAIRWISE = 32;
+/** Calls `f` on each index from 1 of a message of queue `qu` whose JSON text is not the text of an earlier message
+ *  of the queue, in order (item 11, docs/design/item11-target.md, 2.2): what a set of the texts seen so far gives,
+ *  with the text of the first message in it at the start. Two messages whose values are all plain (`plainKeys`) have
+ *  the same text exactly when they have the same keys in the same order and their values are pairwise
+ *  `samePlain`, since each text lists every key with its value. Any other pair is compared by its texts. A queue of
+ *  more than `NEW_TEXTS_PAIRWISE` messages is decided by the set of texts itself, as before: the pairs grow as the
+ *  square of the length (the same indexes either way). */
+export const newTexts = (qu: Msg[], f: (index: number) => void): void => {
+  const n = qu.length;
+  if (n < 2) return;
+  if (n > NEW_TEXTS_PAIRWISE) {
+    const seen = new Set([JSON.stringify(qu[0])]);
+    for (let j = 1; j < n; j++) { const t = JSON.stringify(qu[j]); if (!seen.has(t)) { seen.add(t); f(j); } }
+    return;
+  }
+  const keys: (string[] | null)[] = new Array(n), texts: (string | undefined)[] = new Array(n);
+  for (let i = 0; i < n; i++) keys[i] = plainKeys(qu[i]);
+  const text = (i: number): string | undefined => (texts[i] ??= JSON.stringify(qu[i]));
+  const same = (i: number, j: number): boolean => {
+    const ki = keys[i], kj = keys[j];
+    if (!ki || !kj) return text(i) === text(j);
+    if (ki.length !== kj.length) return false;
+    const x = qu[i] as unknown as Record<string, unknown>, y = qu[j] as unknown as Record<string, unknown>;
+    for (let k = 0; k < ki.length; k++) if (ki[k] !== kj[k] || !samePlain(x[ki[k]], y[kj[k]])) return false;
+    return true;
+  };
+  for (let j = 1; j < n; j++) {
+    let dup = false;
+    for (let i = 0; i < j && !dup; i++) dup = same(i, j);
+    if (!dup) f(j);
+  }
+};
 /** The messages of a queue, in a new array: the Msg objects are shared (never written in place, see `share`). */
 const queue = (q: Msg[]): Msg[] => { const n = q.length, a = new Array<Msg>(n); for (let i = 0; i < n; i++) a[i] = q[i]; return a; };
+/** The queues of every port, each in a new array (`queue`). */
+const queues = (qs: Msg[][]): Msg[][] => { const n = qs.length, a = new Array<Msg[]>(n); for (let i = 0; i < n; i++) a[i] = queue(qs[i]); return a; };
 /** A conversation with new queues; its messages (`last`, `rd` and those of the queues) shared. Its keys in their order,
  *  an undefined one left out, as copyJson does. */
 const conv = (c: Conv): Conv => {
@@ -340,18 +405,22 @@ const conv = (c: Conv): Conv => {
 const share = (s: State, ownVars: boolean): State => {
   if (shareHooks.freeze) freezeLeaves(s, ownVars);
   const o: Record<string, unknown> = {};
+  // each known key read and assigned by its name, not by `s[k]` and `o[k]` (item 11: the same properties, made
+  // faster); a key whose value is undefined is left out
   for (const k of Object.keys(s)) {
-    const y = (s as unknown as Record<string, unknown>)[k];
-    if (y === undefined) continue;
     switch (k) {
-      case "v": o.v = ownVars ? y : copyJson(y); break;
-      case "mv": case "ev": case "fb": case "goal": o[k] = prims(y as unknown[]); break;
-      case "mon": o.mon = monitors(y as (number | Value[])[]); break;
-      case "ci": case "co": { const qs = y as Msg[][], n = qs.length, a = new Array<Msg[]>(n); for (let i = 0; i < n; i++) a[i] = queue(qs[i]); o[k] = a; break; }
-      case "last": o.last = queue(y as Msg[]); break;
-      case "cv": o.cv = (y as Conv[][]).map((cs) => cs.map(conv)); break;
-      case "dd": o.dd = queue(y as unknown as Msg[]); break;
-      default: o[k] = copyJson(y);
+      case "v": if (s.v !== undefined) o.v = ownVars ? s.v : copyJson(s.v); break;
+      case "mv": if (s.mv !== undefined) o.mv = prims(s.mv); break;
+      case "ev": if (s.ev !== undefined) o.ev = prims(s.ev); break;
+      case "fb": if (s.fb !== undefined) o.fb = prims(s.fb); break;
+      case "goal": if (s.goal !== undefined) o.goal = prims(s.goal); break;
+      case "mon": if (s.mon !== undefined) o.mon = monitors(s.mon); break;
+      case "ci": if (s.ci !== undefined) o.ci = queues(s.ci); break;
+      case "co": if (s.co !== undefined) o.co = queues(s.co); break;
+      case "last": if (s.last !== undefined) o.last = queue(s.last as Msg[]); break;
+      case "cv": if (s.cv !== undefined) o.cv = s.cv.map((cs) => cs.map(conv)); break;
+      case "dd": if (s.dd !== undefined) o.dd = queue(s.dd as unknown as Msg[]); break;
+      default: { const y = (s as unknown as Record<string, unknown>)[k]; if (y !== undefined) o[k] = copyJson(y); }
     }
   }
   return o as unknown as State;
@@ -765,15 +834,9 @@ export class Semantics {
   private unordered(s: State, i: number, toComp: Msg[], fromComp: Msg[], key: { key?: Value }, out: Action[]) {
     if (!this.outOfOrder(s, i)) return;
     const port = this.ports[i].name;
-    const each = (qu: Msg[], f: (index: number) => void) => {
-      const seen = new Set([JSON.stringify(qu[0])]);
-      for (let index = 1; index < qu.length; index++) {
-        const t = JSON.stringify(qu[index]);
-        if (!seen.has(t)) { seen.add(t); f(index); }
-      }
-    };
-    each(fromComp, (index) => out.push({ type: "env_receive", port, ...key, index }));
-    each(toComp, (index) => this.delivers(i, toComp[index], { type: "deliver", port, ...key, index }, out));
+    // a message whose text is that of an earlier one in its queue gives the same state: skipped (newTexts)
+    newTexts(fromComp, (index) => out.push({ type: "env_receive", port, ...key, index }));
+    newTexts(toComp, (index) => this.delivers(i, toComp[index], { type: "deliver", port, ...key, index }, out));
   }
 
   /** The actions of a keyed port: the peer's sends in each open conversation, then its openings (on a keyed port,
