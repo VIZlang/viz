@@ -361,13 +361,19 @@ export function describeThrown(v: unknown): string {
 export class StepError extends Error {
   hookError?: unknown;
   hookFailed = false;
-  /** the id of the commit that recorded the breach, when a durable runtime committed it (PO11: the host matches it
-   *  with a later report of the same breach) */
+  /** PO11, a durable runtime's: the id of the attempt's own commit when it recorded any of the breaches, else the id
+   *  the first of them was recorded under, when every one was recorded (none when some breach was not committed);
+   *  the host matches it with a report of the same breach. `ids` is the exact one */
   id?: string;
+  /** PO11: the id each breach was recorded under, index for index with `breach` (the id of the report that has it,
+   *  then or before). A durable runtime throws a StepError only once every breach in it is recorded, so each entry is
+   *  defined there; undefined is the 0.1 runtime's, which records nothing */
+  ids: (string | undefined)[];
   constructor(readonly breach: string[], readonly cause?: unknown) {
     super(cause === undefined ? `assumption broken: ${breach.join("; ")}`
       : cause instanceof Error ? cause.message : `the step threw ${describeThrown(cause)}`);
     this.name = "StepError";
+    this.ids = breach.map(() => undefined);
   }
 }
 

@@ -62,7 +62,10 @@ breaking changes.
     answer's `breach` carry none (`commitOf` and `StepError.id` give it in process). A `StepError` whose breaches
     are all recorded carries the id of their record: its step's own commit's when that commit recorded any of them
     (also a retry that finds an occurrence recorded before and a new one), else the id its first breach was recorded
-    under (a retry that commits nothing).
+    under (a retry that commits nothing). New on `StepError` (an API addition, the owner's decision): `ids`, the id
+    each breach was recorded under, index for index with `breach`, every one defined (the durable runtime throws a
+    `StepError` only once each of its breaches is recorded, which every gate checks; undefined is the 0.1 runtime's);
+    `id` stays for compatibility.
   - *The HTTP adapter*: `serveDurable` gives the runtime an `onBreach` of its own when the host gives none
     (`breachToStderr`: each breach to standard error, with its id), so every breach is reported and marked reported
     and none waits in the payload; a breach never also goes to `onError` (the rule of one report). Its transport ends
@@ -81,7 +84,7 @@ breaking changes.
     `extendedRun`, `withoutUnseen` and the per-step hook `Transport.step` in test/conformance/harness.ts), and
     `g1x`, G1''s own checks on crafted runs; `f3`, `unit`, `ol` and `http` extended; `g1-engine` gains order-lease, a
     pair with a `dup` budget (six pairs; quick: charge-timeout and order-lease); `identity`, new: the rule of
-    occurrence identity explored on seeded random sequences against an oracle of it; 73 more mutations of G6, each
+    occurrence identity explored on seeded random sequences against an oracle of it; 77 more mutations of G6, each
     failing a gate, and one of the store's (`o2b-read-hold`). A copy the runtime answers from a `dedup` record or
     discards on a requires port spends a `dup` too (a broker's redelivery none, on any port whose broker redelivers;
     a copy whose delivery changes nothing, rejected or refused for a violation, none: Lemma N of durable-proof.md

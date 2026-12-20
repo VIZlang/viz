@@ -219,7 +219,10 @@ at the next entry; a `StepError` it threw whose breaches its observation commit 
 `id`, also when some of them were recorded before (a retry of a unit refused whole that finds an occurrence an
 earlier attempt recorded and a new one: the id of the report this attempt makes); one whose breaches were all
 recorded before carries the id its first one was recorded under, and one some breach of which was not committed has
-none.) The runtime keeps each piece of
+none. Its `ids` (the owner's decision) is the exact record: the id each breach was recorded under, index for index
+with `breach`, every one defined (a refused step commits its new breaches before it throws, and the others were
+recorded before it; undefined is the 0.1 runtime's), which every gate checks of every `StepError` a durable runtime
+throws; `id` stays for compatibility.) The runtime keeps each piece of
 work's errors in one place (`HostErrors`, with `guard`, `guardSteps` and `rethrow` in
 `packages/vizlang/src/runtime/durable/index.ts`).
 
@@ -301,7 +304,8 @@ rule S's (`http-close-leaves-tries`, `http-answer-after-close`, `http-no-peer-af
   (pending in the payload, or reported by this run), so each is reported once within a run, and at least once across
   a crash with the same id, which the retries' `StepError`s carry (a retry whose occurrences were all recorded before
   commits nothing, and its `StepError` carries the id they were recorded under, its first one's when they were
-  recorded under several; a retry that also finds a new one carries the id of its own commit, the one its report has). The one rule of this (`sift`)
+  recorded under several; a retry that also finds a new one carries the id of its own commit, the one its report has;
+  its `ids` give each breach's own record). The one rule of this (`sift`)
   holds on every path that records or reports occurrences, not only a retry of the unit: a tick, or a refused or
   taken step, at the same clock after the refused unit starts from the same ledgers and observes the same
   occurrence again, and records and reports it no more (a refused step's `StepError` carrying the id it was
@@ -343,4 +347,5 @@ occurrence the committed history has absorbed. Their mutations (`occurrence-id-b
 `step-occurrences-unsifted`, `occurrences-skip-report`, `occurrences-second-error-wins`,
 `occurrences-replace-steperror`, `finding-id-per-run`, `finding-uncommitted`, `finding-reported-twice`,
 `unit-record-drop-unchecked`, `unit-finding-drops-earlier`, `unit-finding-before-earlier`, `mixed-steperror-no-id`,
-`mixed-steperror-earlier-id`) each fail one.
+`mixed-steperror-earlier-id`, `steperror-ids-misaligned`, `steperror-ids-left-undefined`, `finding-ids-missing`,
+`rethrow-ids-missing`) each fail one.

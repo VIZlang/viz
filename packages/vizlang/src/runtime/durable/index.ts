@@ -735,6 +735,7 @@ export class DurableRuntime {
     if (done?.breach.length && !this.opts.onBreach) {
       const se = new StepError(done.breach, e);
       se.id = done.id;
+      se.ids = done.breach.map(() => done.id);
       throw se;
     }
     throw e;
@@ -968,6 +969,7 @@ export class DurableRuntime {
       if (f.report) this.guard(errs, () => this.reportCommitted(x, f.b));
       const se = new StepError(f.b.breach, new Error(f.b.breach[0]));
       se.id = f.b.id;
+      se.ids = f.b.breach.map(() => f.b.id);
       if (errs.first) { se.hookFailed = true; se.hookError = errs.first.e; }
       throw se;
     }
@@ -1000,9 +1002,12 @@ export class DurableRuntime {
       // of them, also when the others were recorded before (a retry of a unit refused whole that finds an occurrence
       // recorded by an earlier attempt and a new one); else, every one recorded before (a retry that commits nothing),
       // the id its first one was recorded under (the one id they share, when they do). One some breach of which was
-      // not committed has none
+      // not committed has none. `ids`, the exact one: the id each breach was recorded under, index for index (every one
+      // is: a refused step commits its new breaches before this, and the others were recorded before it)
       if (thrown instanceof StepError && thrown.breach.length) {
         const ids = thrown.breach.map((s) => (done?.breach.includes(s) ? done.id : prior.get(s)));
+        const had = thrown.ids;
+        thrown.ids = ids.map((i, k) => had?.[k] ?? i);
         if (ids.every((i) => i !== undefined)) thrown.id ??= done && ids.includes(done.id) ? done.id : ids[0];
       }
       // rule H: a host error of its report (an onBreach that threw) goes with it, as the 0.1 runtime keeps it

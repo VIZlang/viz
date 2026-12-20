@@ -126,6 +126,8 @@ const ROOT = path.resolve(here, "..", "..", "..");
 const srcDir = path.join(here, "..", "src");
 const quick = process.argv.includes("--quick");
 const argOf = (n: string) => { const i = process.argv.indexOf(`--${n}`); return i >= 0 ? process.argv[i + 1] : undefined; };
+/** the `ids` of a StepError, as JSON (a test reads them whatever the error) */
+const idsJson = (e: unknown) => JSON.stringify((e as { ids?: unknown } | undefined)?.ids);
 
 // ---------------------------------------------------------------------------------------------------------------
 // The mutations of G6 that M4a's code carries (section 9). Each replaces texts of src/ in a copy of the directory.
@@ -545,6 +547,15 @@ const MUTATIONS: Mutation[] = [
     edits: [["      if (done?.breach.length) this.guard(errs, () => this.reportCommitted(x, { id: done.id, breach: done.breach, ...(done.occ ? { occ: done.occ } : {}) }, done.d));\n      if (f.report) this.guard(errs, () => this.reportCommitted(x, f.b));", "      if (f.report) this.guard(errs, () => this.reportCommitted(x, f.b));"]] },
   { name: "unit-finding-before-earlier", what: "Q10 within a unit: the finding reported before the breaches its earlier members found (out of the order they were committed in)", file: DUR,
     edits: [["      if (done?.breach.length) this.guard(errs, () => this.reportCommitted(x, { id: done.id, breach: done.breach, ...(done.occ ? { occ: done.occ } : {}) }, done.d));\n      if (f.report) this.guard(errs, () => this.reportCommitted(x, f.b));", "      if (f.report) this.guard(errs, () => this.reportCommitted(x, f.b));\n      if (done?.breach.length) this.guard(errs, () => this.reportCommitted(x, { id: done.id, breach: done.breach, ...(done.occ ? { occ: done.occ } : {}) }, done.d));"]] },
+  // the owner's decision on round 3: `StepError.ids`, the id of each breach's record, index for index
+  { name: "steperror-ids-misaligned", what: "PO11: a StepError's ids out of line with its breaches (each id given to another breach)", file: DUR,
+    edits: [["        thrown.ids = ids.map((i, k) => had?.[k] ?? i);", "        thrown.ids = [...ids].reverse().map((i, k) => had?.[k] ?? i);"]] },
+  { name: "steperror-ids-left-undefined", what: "PO11: a durable StepError's ids left as the 0.1 runtime made them (undefined), its breaches recorded", file: DUR,
+    edits: [["        thrown.ids = ids.map((i, k) => had?.[k] ?? i);", "        thrown.ids = had;"]] },
+  { name: "finding-ids-missing", what: "PO11 (ii): a finding's StepError without its id in ids", file: DUR,
+    edits: [["      se.ids = f.b.breach.map(() => f.b.id);\n", ""]] },
+  { name: "rethrow-ids-missing", what: "PO11, rule H: the StepError of a host error after a commit with breaches without the commit's id in ids", file: DUR,
+    edits: [["      se.ids = done.breach.map(() => done.id);\n", ""]] },
   { name: "mixed-steperror-no-id", what: "PO11 (i): a retry's StepError holding an occurrence recorded before and a new one without an id (only one id shared by all its breaches given)", file: DUR,
     edits: [["if (ids.every((i) => i !== undefined)) thrown.id ??= done && ids.includes(done.id) ? done.id : ids[0];", "if (ids.every((i) => i !== undefined && i === ids[0])) thrown.id ??= ids[0];"]] },
   { name: "mixed-steperror-earlier-id", what: "PO11 (i): a retry's StepError holding an occurrence recorded before and a new one carrying the earlier record's id, not its own commit's (no report of this attempt has it)", file: DUR,
@@ -576,11 +587,29 @@ async function loadMod(mu?: Mutation): Promise<Mod> {
     fs.writeFileSync(f, text);
   }
   const url = (p: string) => pathToFileURL(path.join(src, ...p.split("/"))).href;
+  const D = await import(url("runtime/durable/index.ts")) as typeof DurT, R = await import(url("runtime/index.ts")) as typeof RtT;
+  watchStepErrors(D, R);
   return {
     name: mu?.name ?? "code", src,
-    D: await import(url("runtime/durable/index.ts")), S: await import(url("runtime/store/index.ts")), R: await import(url("runtime/index.ts")),
+    D, S: await import(url("runtime/store/index.ts")), R,
     E: await import(url("runtime/store/engine/index.ts")), H: await import(url("runtime/http.ts")),
     gens: new Map(),
+  };
+}
+
+/** PO11, in every gate: a durable runtime throws a StepError only once each of its breaches is recorded, so each entry
+ *  of its `ids` is defined (the undefined entry is the 0.1 runtime's); every entry of every DurableRuntime is watched
+ *  (`drive`, which each entry runs through), and a StepError with an entry missing fails the gate it was thrown in */
+const stepErrorGaps: string[] = [];
+function watchStepErrors(D: typeof DurT, R: typeof RtT): void {
+  const proto = D.DurableRuntime.prototype as unknown as { drive: (...a: unknown[]) => unknown };
+  const drive = proto.drive;
+  proto.drive = function (this: unknown, ...a: unknown[]) {
+    try { return drive.apply(this, a); } catch (e) {
+      if (e instanceof R.StepError && (e.ids.length !== e.breach.length || e.ids.some((i) => typeof i !== "string")))
+        stepErrorGaps.push(`a durable runtime's StepError with a breach whose record's id its ids lack (${JSON.stringify(e.breach)}; ids ${JSON.stringify(e.ids)})`);
+      throw e;
+    }
   };
 }
 
@@ -2337,6 +2366,11 @@ async function gateF3(mod: Mod, f: Fails, b: Backend): Promise<void> {
         `[${b}] a retry whose StepError holds an occurrence recorded before and a new one carries its own commit's id, the one its report has (${JSON.stringify(x2?.breach)}; ${x1?.id}, ${x2?.id}; ${JSON.stringify(xCalls)})`);
       f.ok(x3 instanceof mod.R.StepError && xCalls.length === 2 && x3.id !== undefined && x3.id === x2?.id,
         `[${b}] a further retry, every occurrence recorded before under two ids, carries the id its first one was recorded under (${x3?.id}, ${x2?.id}; ${JSON.stringify(xCalls)})`);
+      // `ids`, the id of each breach's record, index for index: the move back this retry's commit recorded, the episode
+      // the first attempt's
+      f.ok(idsJson(x1) === JSON.stringify([xCalls[0]?.id]) && idsJson(x2) === JSON.stringify(x2?.breach.map((s) => (/moved back/.test(s) ? xCalls[1]?.id : xCalls[0]?.id)))
+        && idsJson(x3) === idsJson(x2) && x2?.breach.length === 2,
+        `[${b}] each StepError's ids give the record of each of its breaches, index for index (${idsJson(x1)}; ${idsJson(x2)}; ${idsJson(x3)}; ${JSON.stringify(xCalls)})`);
     }
     // A3: two episodes outside the ranges, each observed only by a refused unit, with a step inside the ranges
     // committed between them: two occurrences, each reported (the step inside numbers the next episode apart)
@@ -3188,6 +3222,7 @@ async function gateCopies(mod: Mod, f: Fails, b: Backend): Promise<void> {
       `[${b}] a copy whose dedup record left the retention is reported (Q10), and not run (${String(e1)})`);
     f.ok(calls.length === 1 && e1?.id === calls[0].id && e2?.id === e1?.id && /^f-/.test(e1?.id ?? ""),
       `[${b}] the finding is reported once within the run, and every attempt throws it with the same id (${JSON.stringify(calls)}; ${e1?.id}; ${e2?.id})`);
+    f.ok(idsJson(e1) === JSON.stringify([e1?.id]) && idsJson(e2) === idsJson(e1), `[${b}] a finding's StepError has its id in ids, for its one breach (${idsJson(e1)}; ${idsJson(e2)})`);
     const dr2 = run(2);
     const e3 = tryIt(() => dr2.receive("d", "cli", "Req", [1], { id: "r1", ack: () => {} })) as RtT.StepError | undefined;
     f.ok(calls.length === 2 && calls[1].id === calls[0].id && e3?.id === e1?.id,
@@ -3209,6 +3244,7 @@ async function gateCopies(mod: Mod, f: Fails, b: Backend): Promise<void> {
         `[${b}] a unit member whose dedup record an earlier member of the unit dropped is reported (Q10), and the unit is not run (${String(ue1)}; ${JSON.stringify(ua)})`);
       f.ok(uCalls.filter((c) => c.breach.some((t) => /record left the retention/.test(t))).length === 1 && ue1?.id !== undefined && ue2?.id === ue1?.id && uCalls.some((c) => c.id === ue1?.id),
         `[${b}] the finding within a unit is reported once, and every attempt throws it with its id (${JSON.stringify(uCalls)}; ${ue1?.id}; ${ue2?.id})`);
+      f.ok(idsJson(ue1) === JSON.stringify([ue1?.id]) && idsJson(ue2) === idsJson(ue1), `[${b}] the finding within a unit has its id in ids (${idsJson(ue1)}; ${idsJson(ue2)})`);
       // the unit without the repeated member is taken: the finding refuses only the unit that has it
       const ok = du.receiveUnit("u", "cli", msgs.slice(0, 2), { ack: () => {} });
       f.ok(ok.outcome === "taken", `[${b}] the same unit without its repeated member is taken (${ok.outcome})`);
@@ -3237,6 +3273,7 @@ async function gateCopies(mod: Mod, f: Fails, b: Backend): Promise<void> {
       f.ok(te1 instanceof mod.R.StepError && te1.id === tCalls[1]?.id && /record left the retention/.test(te1.breach.join()) && te2 instanceof mod.R.StepError && te2.id === te1.id
         && JSON.stringify(tCalls) === after1 && pend.length === 2 && pend[0].id === tCalls[0]?.id && pend[1].id === tCalls[1]?.id,
         `[${b}] its StepError carries the finding and its id; a retry reports and records nothing again (each once in the payload, in order) and throws the same (${te1?.id}, ${te2?.id}; ${JSON.stringify(tCalls)}; pending ${JSON.stringify(pend)})`);
+      f.ok(idsJson(te1) === JSON.stringify([tCalls[1]?.id]) && idsJson(te2) === idsJson(te1), `[${b}] its ids hold the finding's id, not the earlier member's (${idsJson(te1)}; ${idsJson(te2)}; ${JSON.stringify(tCalls)})`);
     }
     // at least once across a crash: a crash after the finding's commit and before its report; the restart reports it
     const beC = backendOf(mod, b);
@@ -3919,6 +3956,8 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
       const later = new mod.D.DurableRuntime(sendLate, { store: be5.forRun(), generation: 2, clock: () => tt, transport: () => {}, onBreach: (_x, _br, _d, id) => { ids.push(id); } });
       later.start();
       f.ok(errT instanceof mod.R.StepError && typeof errT.id === "string" && ids.includes(errT.id), `[${b}] the StepError carries the id of the commit that recorded the breach, the one a later run reports it with (${(errT as { id?: string }).id}; ${JSON.stringify(ids)})`);
+      f.ok(errT instanceof mod.R.StepError && errT.breach.length > 0 && idsJson(errT) === JSON.stringify(errT.breach.map(() => errT.id)),
+        `[${b}] its ids give that commit's id for each of its breaches (${idsJson(errT)}; ${errT instanceof mod.R.StepError ? JSON.stringify(errT.breach) : ""})`);
       // rule H: a peer's stop or store breach thrown through a transport is a host error, not this run's: the publisher
       // is freed; and when the unknown settlement's onUnknown throws too, the transport's error is the one thrown
       const breachOf = (): StoreT.CheckResult & { verdict: "breach" } => ({ verdict: "breach", failed: ["a peer's"], named: { outbox: [], inputs: [], missing: [], extra: [], tombs: [], effects: [], operator: [] } });
@@ -4013,7 +4052,10 @@ const gateLine = (n: string, fails: string[], secs: number, report: string) =>
 const throwsText = (e: unknown) => `throws: ${(e as Error).stack?.split("\n").slice(0, 4).join(" | ")}`;
 async function attempt(mod: Mod, g: Gate, all = false): Promise<string[]> {
   const f = new Fails(all);
+  stepErrorGaps.length = 0;
   try { await g(mod, f); } catch (e) { f.list.push(throwsText(e)); }
+  // PO11: every StepError a durable runtime threw in the gate has the id of each of its breaches' records
+  if (stepErrorGaps.length) f.list.push(stepErrorGaps[0]);
   return f.list;
 }
 const gateOf = (n: string) => GATES.find(([m]) => m === n)![1];
