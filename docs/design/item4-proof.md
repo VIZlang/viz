@@ -35,7 +35,8 @@ five claims, each proved in section 4 or 5:
   else: no host time zone, no host tz data, no library that carries its own.
 - **Z2 (a proven semantics for gaps and overlaps).** For every zone table, the units of a date type are consecutive
   intervals of instants that partition its span; `now(D)` is a non-decreasing function of the instant; a unit is
-  empty exactly when its labels fall in a gap; and with a fixed offset the definition is 0.1's, value for value.
+  empty exactly when the clock reaches its two endpoint labels at the same instant (its labels fall in a gap, above
+  every wall time shown before); and with a fixed offset the definition is 0.1's, value for value.
 - **Z3 (finite and total).** The transitions inside the span of a date type are finite, every unit has a first
   instant, and the calendar functions are total on the range, as in 0.1.
 - **Z4 (the check stays exact).** The search of 0.1 (zones for the clocks of dates, F5b's start choices), with the
@@ -100,9 +101,9 @@ a supremum no instant shows, the t with L_i < M(t) ≤ L_{i+1}, the unit that he
 f(L_d), within the lag, as 0.1's "first instant of unit d".
 
 In words: a unit begins the first time the wall clock reaches its label, and lasts until the wall clock first reaches
-the next label. In a gap, the labels the clock jumps over get no instant. In an overlap, the repeated wall times
-belong to the unit that was current when the clock jumped back, which therefore lasts longer: until the clock regains
-the highest wall time it had shown, through any later transition.
+the next label. In a gap, the labels the clock jumps over above every wall time it has shown get no instant. In an
+overlap, the repeated wall times belong to the unit that was current when the clock jumped back, which therefore
+lasts longer: until the clock regains the highest wall time it had shown, through any later transition.
 
 **Example** (Europe/Paris, 2027). On 2027-03-28 at 01:00Z the offset goes from +01:00 to +02:00; on 2027-10-31 at
 01:00Z it goes back.
@@ -140,15 +141,29 @@ peaks P_k computed once per table as prefix maxima of u_j + o_{j−1}; on a repe
 of the stretch shows. No table of n entries is needed,
 which matters for fine units (a year of minutes is 525,600 labels).
 
-**Lemma 3 (empty and long units).** U_i is empty iff f(L_i) = f(L_{i+1}) iff M takes no value in [L_i, L_{i+1}),
-that is, the label interval lies inside the values M jumps over (a gap, where the clock jumps forward above its peak;
-a wall time of such a gap that the clock shows again after a later jump back is still skipped by M). The length of a
-non-empty unit is ℓ_i = f(L_{i+1}) − f(L_i) = G − (the part of [L_i, L_{i+1}) that M jumps over) + (the time of
-unit i that lies in repeated stretches, where M is flat), and ℓ_i ≥ 0.
+**Lemma 3 (empty and long units).** U_i is empty iff f(L_i) = f(L_{i+1}): the wall clock reaches the two endpoint
+labels of the unit at the same instant. Equivalently, W(f(L_i)) ≥ L_{i+1}: the first wall time at or above L_i is
+already at or above L_{i+1}. Then f(L_i) is a transition u_k with k ≥ 1, P_k ≤ L_i, and
+[L_i, L_{i+1}) ⊆ [P_k, u_k + o_k): the label interval lies in the wall times the jump at u_k passes over at or above
+the peak (a gap above the peak; a wall time of such a gap that the clock shows again after a later jump back is
+still skipped); conversely, a label interval inside [P_k, u_k + o_k) for some k ≥ 1 is an empty unit. The
+characterization is by reached labels, not by the values of M: M is a supremum, which need not be reached, so an
+empty unit may contain a value of M that no instant shows. For example, with the offset +2h before t = 0, −2h from
+t = 0 and +2h from t = 1h, and G = 1h: f(2h) = f(3h) = 1h, so the unit [2h, 3h) is empty, yet M(t) = P_1 = 2h on
+R_1 = [0, 1h); those instants belong to the unit [1h, 2h) (section 3). The length of a non-empty unit is
+ℓ_i = f(L_{i+1}) − f(L_i) = G − (the length of the part of [L_i, L_{i+1}) that M jumps over) + (the time of unit i
+that lies in repeated stretches, where M is flat), and ℓ_i ≥ 0.
 
-*Proof.* The first part is Lemma 1, with M non-decreasing: M(f(L_i)) ≥ L_i, and U_i is empty iff it is already
-≥ L_{i+1}. For the length, M increases at rate 1 outside the repeated stretches, is flat on them, and jumps where the
-clock jumps forward above its peak; integrating over [f(L_i), f(L_{i+1})) gives the formula. ∎
+*Proof.* By Lemma 1, U_i = [f(L_i), f(L_{i+1})), which is empty iff f(L_{i+1}) ≤ f(L_i), that is (f being
+non-decreasing) iff f(L_i) = f(L_{i+1}). f(L_{i+1}) ≤ f(L_i) iff the wall clock has reached L_{i+1} by f(L_i), iff
+some t′ ≤ f(L_i) has W(t′) ≥ L_{i+1}; every t′ < f(L_i) has W(t′) < L_i < L_{i+1} (definition of f), so iff
+W(f(L_i)) ≥ L_{i+1}. If so, W(f(L_i)) > L_i, and by Lemma 2 f(L_i) = max(u_k, L_i − o_k) with W(L_i − o_k) = L_i, so
+f(L_i) = u_k, and k ≥ 1 since u_0 = −∞ is no instant. Every wall time shown before u_k is below L_i, so their
+supremum P_k ≤ L_i, and W(u_k) = u_k + o_k ≥ L_{i+1}. Conversely, if [L_i, L_{i+1}) ⊆ [P_k, u_k + o_k) with k ≥ 1,
+every instant before u_k shows a wall time below P_k ≤ L_i, and u_k shows u_k + o_k ≥ L_{i+1}, so
+f(L_i) = f(L_{i+1}) = u_k. For the length, M increases at rate 1 outside the repeated stretches, is flat on them, and
+jumps where the clock jumps forward above its peak; integrating over [f(L_i), f(L_{i+1})) gives the formula (whether
+the end point of a jump, such as an unreached supremum, belongs to the part jumped over changes no length). ∎
 
 **Lemma 4 (fixed offsets are 0.1).** With m = 0, f(L) = L − o_0, so U_i = [A − o_0 + i·G, A − o_0 + (i + 1)·G): the
 unit boundaries of `Clocks` in `lang/dates.ts` (`absStart`, a + k·g). ∎
@@ -332,9 +347,10 @@ such a program reads "under the rules of tz 2026c for Europe/Paris", which is ex
   regains its peak), and for G in {1 ms, 1 s, 1 min, 15 min, 30 min, 1 h, 1 d, 7 d}, over random spans (spans ending
   in a gap; spans at the ends of the literal range, a daily range ending on 9999-12-31 and one starting on 0001-01-01;
   instants with decimals of ms): f non-decreasing; the units partition the span (Lemma 1); `now(D)` at f(L_i) is i for
-  a non-empty unit; an empty unit's labels lie in the values M jumps over (Lemma 3); M(t) = max(W(t), P_k) is
-  non-decreasing over every instant of a fine grid and at every transition, M(t) ≥ W(t), with equality outside the
-  repeated stretches; Lemma 5's condition exactly characterizes agreement with W; with a fixed offset, every function
+  a non-empty unit; a unit is empty iff f(L_i) = f(L_{i+1}), iff W(f(L_i)) ≥ L_{i+1}, iff its label interval lies in
+  [P_k, u_k + o_k) for some k ≥ 1 (Lemma 3), including Lemma 3's example, where an empty unit contains a value of M
+  that no instant shows; M(t) = max(W(t), P_k) is non-decreasing over every instant of a fine grid and at every
+  transition, M(t) ≥ W(t), with equality outside the repeated stretches; Lemma 5's condition exactly characterizes agreement with W; with a fixed offset, every function
   equals 0.1's.
 - **G3. Conformance cases.** Europe/Paris in March and October 2027 with G = 1d, 1h and 30min; a zone with a 30-minute
   shift (Australia/Lord_Howe); a zone whose clock went back across midnight (the later day starting at the first
@@ -354,12 +370,13 @@ such a program reads "under the rules of tz 2026c for Europe/Paris", which is ex
   (G1, for years after the explicit list); the sign of an offset flipped (G1); offsets in seconds rounded to minutes
   (G1, G3); M replaced by W, the wall-clock semantics (G2's monotony, G3's 30-minute and midnight cases); the first
   instant of an empty label taken as the end of the gap plus its size (G2, G3's timer at an empty label); an empty
-  unit not skipped by the boundary step (G2, G5); the ticker's guard kept at n − 1 instead of the last non-empty unit
-  (G3's range ending in a gap); the footer expanded through the year of B instead of B + G − o_min (G2's range ending
-  on 9999-12-31); M taken as a maximum over whole ms on a run with decimals of ms (G2); the runtime's timer at a date
-  left at `absStart` + d·G (G3's timer across a transition); `timeConstants` keeping G instead of max ℓ_i (G5, on a
-  program with a guard between 24 h and 25 h); the reader calling `Intl` or the host's zone (G4); the runtime skipping
-  the hash check (G6).
+  unit not skipped by the boundary step (G2, G5); a unit taken as empty iff M takes no value in its label interval
+  (G2, on Lemma 3's example, where the empty unit [2h, 3h) would be kept); the ticker's guard kept at n − 1 instead
+  of the last non-empty unit (G3's range ending in a gap); the footer expanded through the year of B instead of
+  B + G − o_min (G2's range ending on 9999-12-31); M taken as a maximum over whole ms on a run with decimals of ms
+  (G2); the runtime's timer at a date left at `absStart` + d·G (G3's timer across a transition); `timeConstants`
+  keeping G instead of max ℓ_i (G5, on a program with a guard between 24 h and 25 h); the reader calling `Intl` or
+  the host's zone (G4); the runtime skipping the hash check (G6).
 
 ## 10. Milestones
 
