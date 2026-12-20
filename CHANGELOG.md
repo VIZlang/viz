@@ -86,7 +86,10 @@ breaking changes.
     copies to the component the network made and never delivered left out, and an original it lost whose copy was
     delivered where the trace without it is a run of the model, a run outside EA6 excused, no other);
     `extendedRun`, `withoutUnseen` and the per-step hook `Transport.step` in test/conformance/harness.ts), and
-    `g1x`, G1''s own checks on crafted runs; `f3`, `unit`, `ol` and `http` extended; `g1-engine` gains order-lease, a
+    `g1x`, G1''s own checks on crafted runs (a replay is taken only when it reaches the end of the extended run:
+    `viz run` stopping it before, for a violation other than the one the trace ends in at its last step, or for an
+    external result missing, fails G1'; `replayEnd`), with a mutation of the harness that takes such a replay as
+    complete (`g1x-replay-short`); `f3`, `unit`, `ol` and `http` extended; `g1-engine` gains order-lease, a
     pair with a `dup` budget (six pairs; quick: charge-timeout and order-lease); `identity`, new: the rule of
     occurrence identity explored on seeded random sequences against an oracle of it; 79 more mutations of G6, each
     failing a gate, and one of the store's (`o2b-read-hold`). A copy the runtime answers from a `dedup` record or

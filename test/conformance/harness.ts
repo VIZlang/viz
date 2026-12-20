@@ -27,7 +27,7 @@ import { parse } from "../../packages/vizlang/src/lang/parser.js";
 import { RComponent, RService, RType, Value, buildModel } from "../../packages/vizlang/src/lang/typecheck.js";
 import { DslComponent } from "../../packages/vizlang/src/check/impl.js";
 import { Action, Msg, Semantics, State, StepResult, entryTimersOf } from "../../packages/vizlang/src/run/step.js";
-import { run } from "../../packages/vizlang/src/run/run.js";
+import { RunResult, run } from "../../packages/vizlang/src/run/run.js";
 import { generateTs } from "../../packages/vizlang/src/gen/ts.js";
 import { Delivery, Generated, Outbound, Runtime, Scheduled } from "../../packages/vizlang/src/runtime/index.js";
 import { REPO_ROOT } from "../lib/run.js";
@@ -721,10 +721,12 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
  *  to a receiver that acts on copies, each counted. */
 export interface CopyPlan { appended: { id: string; port: string; key?: Value }[][]; copies: Map<string, number> }
 
-/** The extended run ρ' and how viz run takes it. `accepted`: viz run takes every step (the copies are model actions);
+/** The extended run ρ' and how viz run takes it. `accepted`: viz run runs every step to the end of ρ' (the copies are
+ *  model actions), the last one refused only for the violation the trace itself ends in (`replayEnd`);
  *  `budget`: it refuses a `dup` or a `resend` as not enabled (a fault budget spent: the copy injected, or one of the
  *  trace's own, that the copies left no budget for); `refused`: it refuses another step (the peer's reaction to a copy
- *  changes what the rest of the trace may do), with the message; `dropped`: a copy the trace's timeout discarded
+ *  changes what the rest of the trace may do), or stops before the end of ρ' (a violation the trace does not end in, or
+ *  an external result missing), with the message; `dropped`: a copy the trace's timeout discarded
  *  before it reached the head of its queue. `replayed`: the copies injected as `dup` and received before the end or
  *  the refusal. */
 /** the trace's own copies a runtime cannot see: `component`, the network's `dup`s of the component's messages (rule 7
@@ -865,6 +867,26 @@ export function extendedRun(pair: Pair, trace: Trace, plan: CopyPlan): Extended 
   return x.verdict === "accepted" || x.verdict === "budget" ? x : extendedOnce(pair, trace, plan, false);
 }
 
+/**
+ * Whether the replay of ρ' (`ir`, of `n` actions) reached its end: undefined when viz run ran every action and stopped
+ * at the end of the trace, or refused the last action of ρ' for the violation the trace itself ends in (`ofTrace`, of
+ * `len` actions, refused at its last), that action being the trace's last step (`lastAt`) and the violation the same
+ * (kind, property, message); else what stopped it early (a violation, an external result missing), with the actions
+ * of ρ' left unrun, whose copies G1' would not check.
+ */
+export function replayEnd(ir: Exclude<RunResult, { result: "error" }>, n: number, lastAt: number, ofTrace: RunResult, len: number): string | undefined {
+  const ran = ir.steps.length - 1; // the actions viz run ran (a violation's step included)
+  if (ir.result === "stopped") {
+    return ir.reason === "end of trace" && ran === n ? undefined
+      : `viz run stops ρ' after ${ran} of its ${n} actions (${ir.reason}${ir.needs ? `: ${ir.needs.call} at step ${ir.needs.step}` : ""})`;
+  }
+  const what = `${ir.kind}${ir.property !== undefined ? ` '${ir.property}'` : ""}${ir.message !== undefined ? `: ${ir.message}` : ""}`;
+  const final = ofTrace.result === "violation" && ofTrace.steps.length - 1 === len;
+  const same = final && ofTrace.kind === ir.kind && ofTrace.property === ir.property && ofTrace.message === ir.message;
+  if (ran === n && lastAt === n - 1 && same) return undefined;
+  return `viz run refuses step ${ran} of the ${n} actions of ρ' for a violation (${what}), ${same && ran === lastAt + 1 ? "and actions of ρ' follow it" : "which is not the violation the trace ends in"}`;
+}
+
 /** an action of a trace as viz run takes it (a sent instant written as a date) */
 const writtenOf = (pair: Pair, a: Action): Action => (a.type === "env_send"
   ? { ...a, values: datesOf(pair.service.portByName.get(a.port)!.contract.messages.get(a.msg)!.fields, a.values, "out") as Value[] }
@@ -883,6 +905,7 @@ function extendedOnce(pair: Pair, trace: Trace, plan: CopyPlan, lost: boolean): 
   const componentDups: string[] = [];
   let injected = 0, unseenDups = 0, dropped: string | undefined;
   const received: number[] = []; // the index in ρ' of each injected copy's env_receive
+  let lastAt = -1; // the index in ρ' of the trace's last step (-1: left out)
   /** the copies first in their queue are received by the peer */
   const flush = () => {
     for (const [k, l] of lists) {
@@ -940,7 +963,7 @@ function extendedOnce(pair: Pair, trace: Trace, plan: CopyPlan, lost: boolean): 
         lists.delete(k2);
       }
     }
-    if (act) out.push({ act, externals: st.externals });
+    if (act) { if (k === trace.steps.length - 1) lastAt = out.length; out.push({ act, externals: st.externals }); }
     // the step's messages, then the copies of each, right after it
     for (const m of plan.appended[k] ?? []) {
       const j = ports.findIndex((p) => p.name === m.port);
@@ -964,6 +987,8 @@ function extendedOnce(pair: Pair, trace: Trace, plan: CopyPlan, lost: boolean): 
   const ir = run(pair.service, impl, { trace: out.map((s) => ({ act: writtenOf(pair, s.act), externals: s.externals.map((result) => ({ result })) })) });
   const counted = (upTo: number) => received.filter((r) => r < upTo).length;
   if (ir.result !== "error") {
+    const short: string | undefined = replayEnd(ir, out.length, lastAt, ofTrace, trace.steps.length);
+    if (short) return { verdict: "refused", replayed: counted(ir.steps.length - 1), injected, message: short, networkDups };
     if (dropped) return { verdict: "dropped", replayed: counted(out.length), injected, message: dropped, networkDups };
     return { verdict: "accepted", replayed: counted(out.length), injected, networkDups };
   }

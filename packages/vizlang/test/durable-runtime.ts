@@ -87,7 +87,9 @@
 //             whose network duplicates a message of the component on a port whose dup budget the runtime's copies
 //             spend is outside EA6, and only such a run is excused (any other refusal fails, with viz run's message).
 //   g1x       G1''s own checks on crafted runs: the copies never delivered left out of ρ' as the model flags them,
-//             and the verdict on an extended run (which no mutation of src/ reaches).
+//             a replay taken only when viz run reaches the end of ρ' (or stops at its last action for the violation
+//             the trace ends in), and the verdict on an extended run (which no mutation of src/ reaches; the mutation
+//             of the harness `g1x-replay-short` does).
 //   g1-engine G1 (and G1') on the storage engine (one engine per run over one emulated directory), on six pairs.
 //
 //   tsx test/durable-runtime.ts [--quick] [--gate NAME] [--mutant NAME | --no-mutants] [--pair NAME] [--jobs N]
@@ -112,13 +114,14 @@ import type * as StoreT from "../src/runtime/store/index.js";
 import type * as RtT from "../src/runtime/index.js";
 import type * as EngT from "../src/runtime/store/engine/index.js";
 import type * as HttpT from "../src/runtime/http.js";
+import type * as HarnessT from "../../../test/conformance/harness.js";
 import http from "node:http";
 import { Emu } from "./durable-engine-fs.js";
 import type { Delivery, Generated, Outbound } from "../src/runtime/index.js";
 import type { RecordKey, Txn } from "../src/runtime/store/index.js";
 import type { Value } from "../src/lang/typecheck.js";
 import {
-  MODEL_OPTIONS, VirtualTime, compare, dateBase, extendedRun, load, observed, traces, watchSends, withoutUnseen,
+  MODEL_OPTIONS, VirtualTime, compare, dateBase, load, observed, traces, watchSends,
   type CopyPlan, type ExtCall, type Extended, type Pair, type Trace, type Transport,
 } from "../../../test/conformance/harness.js";
 
@@ -135,6 +138,8 @@ const idsJson = (e: unknown) => JSON.stringify((e as { ids?: unknown } | undefin
 
 interface Mutation { name: string; what: string; file: string; edits: [string, string][] }
 const DUR = "runtime/durable/index.ts";
+/** a mutation of the conformance harness (test/conformance/harness.ts, G1''s replay), not of src/ */
+const HARNESS = "harness";
 const HTTP = "runtime/http.ts";
 const MUTATIONS: Mutation[] = [
   { name: "no-post-ack-check", what: "no check after the acknowledgement (STEP line 11)", file: DUR,
@@ -568,29 +573,51 @@ const MUTATIONS: Mutation[] = [
     edits: [["thrown.id ??= done && ids.includes(done.id) ? done.id : ids[0];", "thrown.id ??= ids.find((i) => i !== done?.id) ?? ids[0];"]] },
   { name: "engine-id-per-run", what: "the engine's store id drawn again by each run (R3's fence is keyed by a store id that changes)", file: "runtime/store/engine/engine.ts",
     edits: [["    return this.storeId;\n  }\n  /** the version", "    return `${this.storeId}.${this.g}`;\n  }\n  /** the version"]] },
+  // review of M4b-2, round 10: G1' takes a replay of ρ' only when it reached the end of ρ'
+  { name: "g1x-replay-short", what: "G1''s replay taken as complete when viz run stops ρ' early (a violation the trace does not end in, or an external result missing), its later copies unchecked", file: HARNESS,
+    edits: [["const short: string | undefined = replayEnd(ir, out.length, lastAt, ofTrace, trace.steps.length);", "const short: string | undefined = undefined;"]] },
 ];
 
 // ---------------------------------------------------------------------------------------------------------------
 // The code under test: the sources, or a copy of src/ with a mutation applied. Each has its own generated modules,
 // which import its runtime (one copy of the runtime per module: `instanceof` must see one class).
 
-interface Mod { name: string; src: string; D: typeof DurT; S: typeof StoreT; R: typeof RtT; E: typeof EngT; H: typeof HttpT; gens: Map<string, Generated> }
+/** `X`: the conformance harness (a copy with the mutation applied, for a mutation of it; its imports of src/ the sources') */
+interface Mod { name: string; src: string; D: typeof DurT; S: typeof StoreT; R: typeof RtT; E: typeof EngT; H: typeof HttpT; X: typeof HarnessT; gens: Map<string, Generated> }
 let tmpRoot: string | null = null; // removed in main's finally
 const tmp = () => (tmpRoot ??= fs.mkdtempSync(path.join(os.tmpdir(), "viz-durable-runtime-")));
 
+/** the edits of `mu` applied to `text` (each text to replace occurs once) */
+function mutated(mu: Mutation, text: string): string {
+  for (const [from, to] of mu.edits) {
+    const n = text.split(from).length - 1;
+    if (n !== 1) throw new Error(`mutation ${mu.name}: the text to replace occurs ${n} times in ${mu.file}`);
+    text = text.replace(from, () => to);
+  }
+  return text;
+}
+
+const harnessFile = path.join(ROOT, "test", "conformance", "harness.ts");
+/** the conformance harness, or a copy of it with `mu` applied, whose relative imports name the same files */
+async function loadHarness(mu?: Mutation): Promise<typeof HarnessT> {
+  if (!mu) return await import(pathToFileURL(harnessFile).href) as typeof HarnessT;
+  const dir = path.join(tmp(), "harness", mu.name);
+  fs.mkdirSync(dir, { recursive: true });
+  const base = path.dirname(harnessFile);
+  const text = mutated(mu, fs.readFileSync(harnessFile, "utf8"))
+    .replace(/from "(\.\.?\/[^"]+)"/g, (_m, rel: string) => `from "${pathToFileURL(path.resolve(base, rel)).href}"`);
+  const f = path.join(dir, "harness.ts");
+  fs.writeFileSync(f, text);
+  return await import(pathToFileURL(f).href) as typeof HarnessT;
+}
+
 async function loadMod(mu?: Mutation): Promise<Mod> {
   let src = srcDir;
-  if (mu) {
+  if (mu && mu.file !== HARNESS) {
     src = path.join(tmp(), "src", mu.name);
     fs.cpSync(srcDir, src, { recursive: true });
     const f = path.join(src, mu.file);
-    let text = fs.readFileSync(f, "utf8");
-    for (const [from, to] of mu.edits) {
-      const n = text.split(from).length - 1;
-      if (n !== 1) throw new Error(`mutation ${mu.name}: the text to replace occurs ${n} times in ${mu.file}`);
-      text = text.replace(from, () => to);
-    }
-    fs.writeFileSync(f, text);
+    fs.writeFileSync(f, mutated(mu, fs.readFileSync(f, "utf8")));
   }
   const url = (p: string) => pathToFileURL(path.join(src, ...p.split("/"))).href;
   const D = await import(url("runtime/durable/index.ts")) as typeof DurT, R = await import(url("runtime/index.ts")) as typeof RtT;
@@ -599,6 +626,7 @@ async function loadMod(mu?: Mutation): Promise<Mod> {
     name: mu?.name ?? "code", src,
     D, S: await import(url("runtime/store/index.ts")), R,
     E: await import(url("runtime/store/engine/index.ts")), H: await import(url("runtime/http.ts")),
+    X: await loadHarness(mu?.file === HARNESS ? mu : undefined),
     gens: new Map(),
   };
 }
@@ -1036,7 +1064,7 @@ async function runTrace(mod: Mod, generated: Generated, pair: Pair, trace: Trace
   // copy viz run refuses for want of budget must coincide with a budget breach the runtime reported, and a budget
   // breach with a refusal: the runtime's count is the model's
   if (!diff && (d.log.countedCopies || d.log.beyond)) {
-    const x = extendedRun(pair, trace, d.plan);
+    const x = mod.X.extendedRun(pair, trace, d.plan);
     d.log.replayed = x.replayed;
     const v = g1xVerdict(x, d.log.beyond, d.plan);
     if (v.error) d.log.copies.push(v.error);
@@ -1208,9 +1236,11 @@ component C for S {
 }
 `;
 
-/** G1''s own checks, on crafted inputs (they are the test's, which no mutation of src/ reaches): the copies to the
- *  component never delivered left out of ρ' as the model flags them, and the verdict on an extended run */
-async function gateG1x(_mod: Mod, f: Fails): Promise<void> {
+/** G1''s own checks, on crafted inputs (they are the test's, which no mutation of src/ reaches; they run the
+ *  harness of `mod`, so a mutation of the harness does): the copies to the component never delivered left out of ρ'
+ *  as the model flags them, a replay taken only when it reaches the end of ρ', and the verdict on an extended run */
+async function gateG1x(mod: Mod, f: Fails): Promise<void> {
+  const { extendedRun, withoutUnseen } = mod.X;
   const pair = load(Q1_SVC, Q1_COMP);
   const none: CopyPlan = { appended: [], copies: new Map() };
   const st = (act: Record<string, unknown>) => ({ act: act as unknown as Trace["steps"][number]["act"], externals: [] });
@@ -1266,6 +1296,29 @@ async function gateG1x(_mod: Mod, f: Fails): Promise<void> {
   const x6 = extendedRun(km.pair, violCopy, { appended: [undefined, undefined, undefined, [{ id: "m1", port: "be", key: "#1" }], [{ id: "m2", port: "be", key: "#2" }]] as CopyPlan["appended"], copies: new Map([["m1", 1]]) });
   f.ok(x6.verdict === "accepted" && x6.injected === 1,
     `a copy whose step is refused for a violation, with the runtime's copy on a port of the same dup budget: left out with its dup, and viz run takes the runtime's copy (${x6.verdict} ${x6.message ?? ""})`);
+  // a replay of ρ' is taken only when it reaches the end of ρ': a trace that ends in a violation (a second refusal on
+  // keyed-max, `at_most 1 cli~Refused`) takes it at its last step, and a copy appended in that step is never replayed,
+  // where it would be refused for want of budget (the runtime's second copy, of a budget of one): not accepted, and
+  // G1' fails with no budget breach reported; the trace's own final violation with nothing after it is accepted
+  const twoRefused: Trace = { target: "t", steps: [op("#1"), op("#2"), op("#3"), dl("#1"), dl("#2"), dl("#3"), op("#3"), dl("#3")] };
+  const m1 = { id: "m1", port: "be", key: "#1" };
+  const late: CopyPlan["appended"] = []; // as the runtime's plan: no entry for a step that appended nothing
+  late[3] = [m1]; late[7] = [{ id: "m3", port: "be", key: "#3" }];
+  const lateCopy: CopyPlan = { appended: late, copies: new Map([["m1", 1], ["m3", 1]]) };
+  const x7 = extendedRun(km.pair, twoRefused, lateCopy);
+  const v7 = g1xVerdict(x7, 0, lateCopy);
+  f.ok(x7.verdict === "refused" && /actions of ρ' follow it/.test(x7.message) && !!v7.error,
+    `a copy appended in the trace's last step, refused for a violation: viz run stops ρ' before the copy, which G1' does not take for a replay (${x7.verdict} ${x7.message ?? ""}; ${JSON.stringify(v7)})`);
+  const x8 = extendedRun(km.pair, twoRefused, { appended: [undefined, undefined, undefined, [m1]] as CopyPlan["appended"], copies: new Map([["m1", 1]]) });
+  f.ok(x8.verdict === "accepted" && x8.injected === 1,
+    `the trace's own final violation, the runtime's copy before it: viz run takes ρ' to its end (${x8.verdict} ${x8.message ?? ""})`);
+  // an external result missing stops the replay before its end: not accepted (externals: the component's predicates)
+  const ext = pairs().find((n) => n.name === "cases/externals")!;
+  const req = st({ type: "env_send", port: "cli", msg: "Req", values: ["#1", "#1"] });
+  const x9 = extendedRun(ext.pair, { target: "t", steps: [req, st({ type: "deliver", port: "cli" })] }, none);
+  const x10 = extendedRun(ext.pair, { target: "t", steps: [req, { ...st({ type: "deliver", port: "cli" }), externals: [true, true] }] }, none);
+  f.ok(x9.verdict === "refused" && /external result needed/.test(x9.message) && x10.verdict === "accepted",
+    `a delivery whose external results are missing: viz run stops ρ' before its end, not a replay; with them, accepted (${x9.verdict} ${x9.message ?? ""}; ${x10.verdict} ${x10.message ?? ""})`);
   // the verdict: EA6 excuses a run only for a network copy on a port that shares a dup budget with a port where the
   // runtime handed a counted copy, and a
   // refusal of another kind is a failure, with viz run's message
