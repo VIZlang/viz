@@ -42,10 +42,10 @@ The code cited is `packages/vizlang/src/run/step.ts` (`Semantics`), `packages/vi
 - **The generated client (PO19, proposed).** A fixed library (`packages/vizlang-client`) interprets the contract's
   tables; the generator writes data and types only. Its theorem: every wire behavior of the client, for any
   application code above it and any network answer, is the behavior of the model's free peer, with E1 (it follows its
-  contract), E3 (one id per message, kept on retries), D-FT-1 (an unknown outcome leaves the request in flight, or
-  delivered with its reply pending, never "not taken") and D-FT-2 (retries make only copies) proved for it instead of
-  assumed, given that the application's credentials authenticate every attempt of a request as one sender (open item
-  OI-14).
+  contract), E3 (one id per message, kept on retries), D-FT-1 (an unknown outcome is never taken as "not taken": the
+  request keeps its send in the model, in flight, delivered, replied or refused as the server left it) and D-FT-2
+  (retries make only copies) proved for it instead of assumed, given that the application's credentials
+  authenticate every attempt of a request as one sender (open item OI-14).
 - **The closed loop.** Every client behavior is inside the model (a generated client by PO19; any client by Theorem
   F and the gate), or is refused with no action of the model (a forbidden sender, a request outside the protocol, a
   stale contract, an Origin not allowed), or is reported as a breach (`client_deviation`, `sender_form`). CORS is
@@ -456,7 +456,7 @@ it, not at the answer.
 | 400, 401, 403, 404, 405, 413 | this attempt not taken | definite on a first attempt; on a retry, unknown (below) | first attempt: error to the application (a generated client never sends 400, 404, 405 or 413: PO15); retry: as unknown, the code to the application | first attempt: none; retry: as unknown |
 | 412 | a request of a VIZ sender's store at a generation below the instance's fence of that store (R3) | definite | never sent to the generated client, which sends no fencing header (3.7); if seen, unknown (a forged raise of the fence is open item OI-13) | none |
 | 500 `violation` | the step refused | definite | state as before; error to the application | the model's run ends (a proved program has none, but under a breach); a request refused by RR-H (kind `outside_date_range` before `t_end`), at a first attempt or at a retry: none, the peer has not sent (3.2, 6.9; a retry of a taken request meets its record at check 8, before RR-H) |
-| 500 `error`, other 5xx, network error, reset, timeout, a response the browser hides, a response of a lower generation than taken | unknown | unknown | asks again with the same id until a definite answer, or until the application gives up (`client.gave_up`): the conversation is then `unknown` and the client sends no new request on it (only `resolve()`, 4.2, or a resume after a restart, 4.3, asks again with the same id) | still in flight (D-FT-1) |
+| 500 `error`, other 5xx, network error, reset, timeout, a response the browser hides, a response of a lower generation than taken | unknown | unknown | asks again with the same id until a definite answer, or until the application gives up (`client.gave_up`): the conversation is then `unknown` and the client sends no new request on it (only `resolve()`, 4.2, or a resume after a restart, 4.3, asks again with the same id) | none: the request stays as the server left it, in flight, delivered, replied (the peer took the reply, RR-S) or refused by the gate (D-FT-1, PO19 (v)) |
 
 **Refusals before the record.** The answers of checks 1 to 7 (400, 401, 403, 404, 405, 409 `contract_mismatch`, 412,
 413) are given before check 8 reads the record of `r`, and 409 `id_reuse` says that a record of `r` exists with
@@ -681,11 +681,18 @@ of `p` in `M(P)` in which (i) every new request id is a send that the peer's pro
 attempt with an id already sent carries the same message, fields and conversation, and, by the one-sender premise, the
 same sender (E3, D-FT-2), (iii) on each
 conversation at most one request id is not definitely answered (EA3), (iv) each reply is taken at most once (EA4), and
-(v) an attempt whose outcome is unknown leaves its request in the image as it was (in flight, or delivered with its
-reply pending after a 202), never "not taken" (D-FT-1). The image is built with hindsight (6.9), so (v) is stated of
-every prefix of the execution: in the image of a prefix that ends while the outcome is unknown, the request is in
-flight or delivered with its reply pending; only a definite answer the library takes later (after `resolve()`, 4.2, or
-a resume, 4.3) can place it otherwise in the image of a longer prefix (6.9, case NS2).
+(v) an attempt whose outcome is unknown is never taken by the client as "not taken" (D-FT-1): the client keeps the
+conversation's `s` and `x` (`waiting`, or `unknown` once the application gives up) and sends no new request on it, and
+the request keeps its send in the image. The image is built with hindsight (6.9), so (v) is stated of every prefix of
+the execution: in the image of a prefix that ends while the outcome is unknown, the request's send stands, with what
+the server did with it by the prefix's end, which is one of: (a) nothing, the send in flight; (b) delivered, its reply
+not yet sent (after a 202, or with its answer lost); (c) delivered and replied, the peer having taken the reply at its
+send (RR-S), while every answer that carried the reply was lost, so the client holds the outcome as unknown and its
+`s` as the state before the send; (d) refused at a step of the gate (rule 4, `~Refused`, `~Parked`), RR-R returning
+the peer to the client's `s`, while the refusal's answer was lost. In none of them does the client treat the outcome
+as known: it moves `s` or `x` only on a definite answer it takes. Only such an answer, taken later (after `resolve()`,
+4.2, or a resume, 4.3), can remove the send from the image of a longer prefix (6.9, case NS2, possible from (a) only);
+in (b) to (d) a later answer reveals actions already in the image.
 
 ## 6. The proofs
 
@@ -853,7 +860,7 @@ constructor to a schema fragment:
 | `date U in A..B zone Z` | the date's wire form, in range, valid in the calendar | `{"type": "string", "pattern": π(U, A, B, Z)}` |
 | `time[A..B]` | a whole number of ms (the window is checked at arrival: 409, not 400) | `{"type": "integer", "minimum": 0, "maximum": 2^53 - 1}` |
 | timeline value | a whole number below 2^53 | the same |
-| `ordered` | its exact decimal wire form | `{"type": "string", "pattern": δ}` |
+| `ordered` | both wire forms `ordOf` reads (F6): a JSON number that `JSON.parse` reads as finite, so of magnitude below `L = 2^1024 - 2^970` (from `L` on it reads `±Infinity`, which `ordOf` refuses; below it, the nearest double, `1e-400` included as 0), or a string matching δ = `^-?(0\|[1-9][0-9]*)(\.[0-9]+)?$` (`ordOf`'s `DECIMAL`; its rewrite of `"-0"` and `"-0.0…"` to `"0"` changes no answer, since `DECIMAL` matches them) | `{"type": ["number", "string"], "exclusiveMinimum": -L, "exclusiveMaximum": L, "pattern": δ}`, `L` written as its exact integer |
 | message body | an object with exactly the fields | `{"type": "object", "required": [all], "properties": {…}, "additionalProperties": false}` |
 | keyed port | `Conversation-Key` present | a required header parameter |
 | rr port | `Idempotency-Key` present | a required header parameter |
@@ -865,8 +872,14 @@ of the parts changes which 4xx is answered, never whether the request is accepte
 JSON Schema 2020-12's definitions: each fragment accepts exactly the values its row's middle column accepts. The
 `integer` row needs I-JSON: JSON Schema's `integer` takes any number with a zero fraction (`1.0`), which the adapter
 takes as well (it reads numbers as their values), and an integer written beyond 2^53 is not I-JSON, refused by the
-adapter (400) and named in `x-viz-rules`. *Lemma O3 (dates)*: `π(U, A, B, Z)` is a regular expression, built by
-`viz openapi`, whose language is exactly the wire forms of the dates of the type (a finite language, so one exists);
+adapter (400) and named in `x-viz-rules`. The `ordered` row has two forms in one fragment: in JSON Schema
+2020-12 `pattern` applies to strings only and `exclusiveMinimum`, `exclusiveMaximum` to numbers only, so a number
+passes iff `-L < v < L` (its mathematical value, which JSON Schema compares, and G9-5's evaluator exactly), which
+is exactly when `JSON.parse` gives a finite double and `ordOf` a value, and a string passes iff it matches δ, which is exactly
+`ordOf`'s string test (δ is anchored, and its `$` does not match before a final newline, as in `DECIMAL`). A number
+written as an integer beyond 2^53 (`18446744073709551616`, `1e21`) passes the fragment and `ordOf`, and is refused by
+the I-JSON rule (check 3, `x-viz-rules`) on both sides, so the value is sent as a string. *Lemma O3 (dates)*:
+`π(U, A, B, Z)` is a regular expression, built by `viz openapi`, whose language is exactly the wire forms of the dates of the type (a finite language, so one exists);
 the gate checks it exhaustively over every unit of `[A, B]` and one unit beyond each end, and over the malformed forms
 of the date grammar. *Lemma O4 (the rules no parameter can say).* The body cap (`MAX_BODY`), I-JSON (no duplicate
 key, no integer beyond 2^53 written), "the fencing headers go together", "`Message-Id` equals `Idempotency-Key`
@@ -877,7 +890,13 @@ validation and must be ignored by the adapter: O4's list is the only place where
 the listed ones. ∎
 
 Responses are described as well (each status of 3.6, its body schema): that every answer the adapter gives
-validates against them is a gate over the conformance suites, not a theorem of item 9 (OI-5).
+validates against them is a gate over the conformance suites, not a theorem of item 9 (OI-5). An `ordered` field of a
+reply or a read's answer has the same fragment, and its form is `ordOut`'s, as the runtime writes it today: a number
+when the number reads back to the same value (`12.5`, `0.1`), else the decimal string (`"18446744073709551617"`,
+`"0.10000000000000001"`). `ordOut` also writes some integers beyond 2^53 as numbers (`9007199254740994`, `1e21`),
+which the I-JSON rule refuses in a request; so the generated client sends an ordered value as `ordOut` writes it
+except that such an integer is sent as its string, which the fragment and `ordOf` take (M5); a response carrying
+one still validates against the fragment, and its I-JSON form is part of OI-5.
 
 ### 6.9 PO19
 
@@ -961,10 +980,13 @@ after a restart (4.3), each re-sending the stored `(r, m, fields, h)` as any att
 answer by the branches above: a 500 `outside_date_range` it takes makes NS2 hold, so J2b held from `r`'s first attempt
 on, the interval after the give-up included (the peer at `s`, nothing in flight on `c`); a definite taken answer, a
 202 or a refusal of the gate reveals an action of `r`, so J2a held throughout; and if no definite answer of `r` is ever
-taken, J2a, `r`'s send in flight in `ι` (or delivered with its reply pending after a 202), (v). The image of a
-**prefix** of the execution that ends while `x = unknown` is built with hindsight over that prefix, in which no answer
-of NS1 or NS2 is taken, so it has `r`'s send in flight (or delivered with its reply pending): J2a, and (v), at every
-point; the image of the whole execution may omit that send (NS2 later), and the two differ in that send only, never
+taken, J2a, with `r`'s send in `ι` followed by what the server did with it: in flight, delivered with its reply not
+yet sent, delivered and replied (the server took `r` and committed its reply, every answer carrying it lost: the peer
+took the reply at its send, RR-S, and the library, holding the outcome as unknown, keeps the `s` before the send and
+sends nothing more on `c`), or refused at a step of the gate (RR-R, the answer lost), (v) in its cases (a) to (d).
+The image of a **prefix** of the execution that ends while `x = unknown` is built with hindsight over that prefix, in
+which no answer of NS1 or NS2 is taken, so it has `r`'s send, in one of those four cases by the server's steps in
+the prefix: J2a, and (v), at every point; the image of the whole execution may omit that send (NS2 later, only from case (a)), and the two differ in that send only, never
 delivered in the first and followed there by no send on `c`, so each is a run of the free peer and each satisfies J
 for its own case. `request` refuses on `c` while `unknown`, so (iii) holds: no second id on `c` while one is not definitely
 answered. A reply id already taken is not taken again (iv), nor given again to the application within a run (J4). An
@@ -977,8 +999,8 @@ state before the crash (a reply or refusal not yet written is answered again fro
 one written and not yet acknowledged is given to the application again from the entry, with no
 attempt and no take, so no wire action and J4), whose next attempts re-send the stored request (ii); with the memory
 adapter, which the library takes on keyed ports only (4.3), the lost conversations are never sent on again (the client
-opens fresh keys only), so their sends stay in flight in `ι` forever (or delivered with their replies never taken),
-which a free peer may do; and the idle keyed conversations a persisting adapter does not keep are never sent on again
+opens fresh keys only), so their sends stay in `ι` as the server left them (in flight, delivered, replied or refused,
+(v)'s cases (a) to (d)), followed by no send on those conversations, which a free peer may do; and the idle keyed conversations a persisting adapter does not keep are never sent on again
 either. ∎
 
 PO19 is stated for any application code: the library's API refuses every call that would break J, so no sequence of
@@ -1024,7 +1046,7 @@ mutation of the gate removes the headers from one status (section 11).
 | E3 for the client (one id per request, kept on retries) | proven for the generated client (PO19), given one sender per request (OI-14); monitored for others where observable (an id with another content: A5) | |
 | E1 for the client (it follows its contract) | proven for the generated client (PO19); monitored for others where observable (A5: a `protocol` rejection on an rr port); harmless where not (Lemma ET) | |
 | a reply is taken when sent (RR-S) | proven given E1 | Lemma ET |
-| D-FT-1 at the client (an unknown outcome is in flight, or delivered with its reply pending; never "not taken") | proven for the generated client, for attempts that arrive while the server retains their id | PO19 (v); a later arrival is open item OI-11 |
+| D-FT-1 at the client (an unknown outcome is never taken as "not taken"; in the model the request is in flight, delivered, replied or refused by the gate, as the server left it) | proven for the generated client, for attempts that arrive while the server retains their id | PO19 (v); a later arrival is open item OI-11 |
 | the reply records cover every retry | monitored while the retry's id is in `seen` (Q10's breach, item 1, extended to `rep`; under count pressure a recent record can leave the index first: open item OI-12); beyond it, undetectable: open item OI-11 | 3.7 |
 | a reply's real time | `D` proven in model time; the lag monitored (A1); the service time monitored against `S` (A7) | PO12 (c), decision Q20 (b): breach `service_time` |
 | a read is side-effect free and a function of the state | proven | PO13 (a): PO17's expression rules, R69 |
@@ -1065,8 +1087,10 @@ Q11).
 ### 8.3 D-FT-1, unknown outcomes
 
 At the client: every ending that is not a definite answer (a refusal before the record on a retry included, 3.6) is
-unknown and leaves the request as it was in the image of every prefix that ends while it is unknown, in flight or
-delivered with its reply pending, until a later definite answer (after `resolve()` or a resume) decides it (PO19 (v), for
+unknown and leaves the request as the server left it in the image of every prefix that ends while it is unknown: in
+flight, delivered with its reply not yet sent, delivered and replied (the server took it and committed its reply, every
+answer carrying the reply lost, so the peer took the reply at its send, RR-S, while the client holds the outcome as
+unknown), or refused by the gate (the answer lost); never taken by the client as "not taken", until a later definite answer (after `resolve()` or a resume) decides it (PO19 (v), for
 attempts that arrive while the server retains their id: OI-11). At the server: an rr reply is never settled `lost` (RR-S
 settles it taken at its commit), so the transport's report of a loss, which D-FT-1 restricts, never concerns an rr
 reply. A crash between the reply's commit and the HTTP answer, a reset, a proxy's 5xx and a response the browser hides
@@ -1136,8 +1160,8 @@ providers (the `authenticate` side of A-ID) and databases. They use the publishe
 | G9-2 | conformance over HTTP on every rr example with `serveDurable` (and `serveHttp`'s refusal of each, Q5): lost requests, lost responses, requests delivered twice, retries before and after the reply, responses held past `hold`, a step or an answer delayed past `S` (the breach `service_time` reported once, A7), crashes at every crash point between the request and the answer; a dated rr example whose reply waits on a timer and comes at `D`, with requests whose bound `t + D` is 1 ms before the range's end `t_end`, at `t_end` and after it (RR-H: the first taken and answered with its reply before `t_end`; the others 500 `outside_date_range`, nothing recorded, the breach reported once, a retry of the first answered from its record after `t_end`); every answer compared with the model's reply for that request | PO12 (a) with dates (RR-H), PO12 (b), Theorem F |
 | G9-3 | reads interleaved with steps, with host callbacks reading during a step (refused), durable reads with a fenced run (refused) and a pause before the answer; the instance's state, payload and store bytes compared before and after each read | PO13 |
 | G9-4 | every forbidden sender at every message and read; a retry of an allowed request by a forbidden sender; a sender outside `T` (A6); the store read log empty for every refused request | PO14 |
-| G9-5 | the adapter's checks and an independent JSON Schema 2020-12 evaluator (written in the test, for the subset `viz openapi` prints) on every message and read of the examples, at every boundary value, with each field and header mutated (a wrong `Viz-Contract` included: refused by check 4 and by the `const`), with I-JSON violations and oversized bodies; the date patterns exhaustively (Lemma O3) | PO15 |
-| G9-6 | the client library against a scripted server that answers every class of 3.6 at every attempt, and fails, at a bound (every sequence of at most `n` answers per conversation, `n = 6`, two conversations), with crashes of the client at every point (between an outcome's write and the application's acknowledgement included: the outcome given again after the restart), the application's calls at every point (a `request` on a conversation whose stored outcome is not yet given included: refused, `client.outcome_pending`), both storage adapters (the memory adapter on keyed ports, 4.3), the sequences in which a 202 precedes the reply (held, or a 200 `replayed`), and refusals before the record (401, 403, 409 `contract_mismatch`) on a first attempt and on a retry after a lost answer of a taken request, and a retry after a lost answer whose `auth` authenticates as another sender (409 `id_reuse` or 403: kept unknown, never "not taken"), a 500 `outside_date_range` (RR-H) on a first attempt and on a retry after a lost answer of an attempt RR-H refused, each followed by a request with a shorter bound on the same conversation, and a retry after a lost answer of a taken request answered 200 `replayed` from its record (check 8, before RR-H), every attempt of a request lost before the server and the application giving up (its send in flight in the image, `x = unknown`), and a first attempt lost before the server followed by a retry refused by RR-H, with that answer taken (no action in the image, case NS2 of 6.9, and the next request on the conversation a transition of the peer) and with that answer lost and the application giving up (its send in flight in the image), every attempt of a request lost before the server and the application giving up, then a retry sent by a resume after a restart (4.3) and, separately, by `resolve()` (4.2), refused by RR-H with that answer taken (no action in the image of the whole execution, case NS2 of 6.9, while the image of every prefix that ends during the give-up has its send in flight; the next request on the conversation a transition of the peer) and answered 200 `received` with its reply taken (its send, delivery and reply in the image, J2a throughout); its wire trace mapped by `ι` and replayed against the model's free peer through `viz run`'s step function, for the whole execution and for every prefix of it (each image built with hindsight over its own prefix), and, in the image of every prefix, every request whose outcome the client holds as unknown at the prefix's end checked to be in flight or delivered with its reply pending (PO19 (v)); then end to end, the library against `serveDurable` with G9-2's faults | PO19 |
+| G9-5 | the adapter's checks and an independent JSON Schema 2020-12 evaluator (written in the test, for the subset `viz openapi` prints) on every message and read of the examples, at every boundary value, with each field and header mutated (a wrong `Viz-Contract` included: refused by check 4 and by the `const`), with I-JSON violations and oversized bodies; the date patterns exhaustively (Lemma O3); an `ordered` field in both forms (Lemma O2): the numbers `12.5`, `0`, `-0`, `1e-400`, `0.10000000000000001`, `±(L - 1)` written as integers, `±L` and `±1e400` (refused by both sides), an integer beyond 2^53 written as a number (refused by the I-JSON rule on both sides), the strings `"12.5"`, `"-0.0"`, `"18446744073709551617"`, and the strings δ refuses (`"01"`, `"1."`, `".5"`, `"+1"`, `"1e3"`, `" 1"`, `"1\n"`, `"-"`), each against `Runtime.message`'s `ordOf` and the printed fragment | PO15 |
+| G9-6 | the client library against a scripted server that answers every class of 3.6 at every attempt, and fails, at a bound (every sequence of at most `n` answers per conversation, `n = 6`, two conversations), with crashes of the client at every point (between an outcome's write and the application's acknowledgement included: the outcome given again after the restart), the application's calls at every point (a `request` on a conversation whose stored outcome is not yet given included: refused, `client.outcome_pending`), both storage adapters (the memory adapter on keyed ports, 4.3), the sequences in which a 202 precedes the reply (held, or a 200 `replayed`), and refusals before the record (401, 403, 409 `contract_mismatch`) on a first attempt and on a retry after a lost answer of a taken request, and a retry after a lost answer whose `auth` authenticates as another sender (409 `id_reuse` or 403: kept unknown, never "not taken"), a 500 `outside_date_range` (RR-H) on a first attempt and on a retry after a lost answer of an attempt RR-H refused, each followed by a request with a shorter bound on the same conversation, and a retry after a lost answer of a taken request answered 200 `replayed` from its record (check 8, before RR-H), every attempt of a request lost before the server and the application giving up (its send in flight in the image, `x = unknown`), and a first attempt lost before the server followed by a retry refused by RR-H, with that answer taken (no action in the image, case NS2 of 6.9, and the next request on the conversation a transition of the peer) and with that answer lost and the application giving up (its send in flight in the image), every attempt of a request lost before the server and the application giving up, then a retry sent by a resume after a restart (4.3) and, separately, by `resolve()` (4.2), refused by RR-H with that answer taken (no action in the image of the whole execution, case NS2 of 6.9, while the image of every prefix that ends during the give-up has its send in flight; the next request on the conversation a transition of the peer) and answered 200 `received` with its reply taken (its send, delivery and reply in the image, J2a throughout), a request taken and answered with its reply committed (200 `received`), that answer and the answer of every retry (200 `replayed`) lost, then the application giving up (its send, delivery and reply in the image of every prefix from the reply's step on, the peer past the reply by RR-S, while the client holds `x = unknown` with the `s` before the send and sends nothing more on the conversation; case (c) of PO19 (v)), the same after a 202 whose later answers are lost (case (b), then (c) once the reply is sent), and a request refused by the gate (409 `rejected` `late`) with that answer and every retry's answer lost, then the application giving up (case (d)), each also followed by `resolve()` whose answer is taken (the reply, or the refusal, given then, and the next request a transition of the peer); its wire trace mapped by `ι` and replayed against the model's free peer through `viz run`'s step function, for the whole execution and for every prefix of it (each image built with hindsight over its own prefix), and, in the image of every prefix, every request whose outcome the client holds as unknown at the prefix's end checked to have its send in the image, in flight, delivered with its reply not yet sent, delivered and replied, or refused by the gate, with the client's `s` the state before the send and no new request on the conversation (PO19 (v), cases (a) to (d)); then end to end, the library against `serveDurable` with G9-2's faults | PO19 |
 | G9-7 | every preflight and every refused `Origin` leaves the runtime's entry log and the store unchanged; every status of 3.6 carries the CORS headers for an allowed `Origin` | Lemma X |
 | G9-8 | scripted deviating clients (a request in a pending state, an id reused with another content, a retry of an id with another sender, a key reused after its conversation closed): each breach reported once, also across retries and a restart | A5 |
 | regression | the corpus at 0 differences: no program of the corpus uses the new forms, and the new rules apply to rr ports only | O5 |
@@ -1150,10 +1174,10 @@ points); a retry while pending answered 202 at once instead of held, then never 
 content hash not compared (G9-8); a read whose expression calls an external accepted (G9-1), a read's opaque
 parameters checked with one new value shared by all (G9-1), a read served during a step (G9-3), a durable read without the fence (G9-3); the sender check after check 7 (G9-4: a store read for a refused
 request) or after the protocol gate; the schema's `minimum` off by one, a required field dropped, `additionalProperties`
-allowed, `Conversation-Key` optional (G9-5); the client giving a new id to a retry, taking a 5xx or a hidden response as
+allowed, `Conversation-Key` optional, the `ordered` fragment string-only (`12.5` as a number taken by the adapter, refused by the schema) or number-only (`"12.5"`), δ unanchored (`"x1"`), or the bound `L` inclusive or dropped (`1e400`) (G9-5); the client giving a new id to a retry, taking a 5xx or a hidden response as
 not taken, taking a refusal before the record on a retry as not taken, the image mapping a reply after a 202 to no
 action, the image mapping a request RR-H refused, its answer taken (case NS2 of 6.9), to a send left in flight (the next request on the conversation is no
-transition of the model's peer), the image omitting the send of a request with no attempt taken or refused by the gate outside cases NS1 and NS2 of 6.9 (every attempt lost before the server, or an RR-H answer lost, then the application giving up: an unknown outcome with no send in the image, against (v)), the image fixing a request's case at its give-up (a request given up on mapped to a send in flight whatever its later answer: after an RR-H answer taken by `resolve()` or by a resume, the next request on the conversation is no transition of the model's peer), sending on a conversation that is `unknown`, taking a reply twice, an outcome dropped from the entry before the
+transition of the model's peer), the check of (v) accepting only a send in flight or delivered with its reply pending (it fails on case (c), the lost answer of a taken and replied request followed by a give-up, which the image has replied), the client treating an unknown outcome whose request the server took and replied to as known (moving `s` past the reply, or admitting a new `request` on the conversation, before a definite answer), the image omitting the send of a request with no attempt taken or refused by the gate outside cases NS1 and NS2 of 6.9 (every attempt lost before the server, or an RR-H answer lost, then the application giving up: an unknown outcome with no send in the image, against (v)), the image fixing a request's case at its give-up (a request given up on mapped to a send in flight whatever its later answer: after an RR-H answer taken by `resolve()` or by a resume, the next request on the conversation is no transition of the model's peer), sending on a conversation that is `unknown`, taking a reply twice, an outcome dropped from the entry before the
 application acknowledged it, a `request` admitted while an outcome is stored and not yet given to the application,
 skipping the local protocol check, or sending
 before the storage adapter returned (G9-6); A7 not reported, or its budget measured from the step instead of the arrival
@@ -1193,7 +1217,8 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
   `serve within S`, or the adapter's configured default), monitored as the breach `service_time` (A7) like the lag,
   built with M1 (the declaration) and M3 (the monitor); the measured distribution stays reported.
 - **OI-5, response descriptions.** PO15 proves requests; responses are gated. Proposed: PO15' by the same one-table
-  construction for every status of 3.6.
+  construction for every status of 3.6, with an `ordered` integer beyond 2^53 that `ordOut` writes as a number (6.8)
+  written as its string.
 - **OI-6, exactly once across a restart of the in-process adapter.** Closed by decision Q5 (b): an rr port is served
   by `serveDurable` only, and `serveHttp` refuses it, so no rr reply record is ever in memory only.
 - **OI-7, overload.** A public endpoint needs rate limits (D-OPS-2, D-OPS-4). Proposed: a rate refusal as a cause of
