@@ -10,6 +10,19 @@ breaking changes.
 
 ### Added
 
+- **The proof document for native brokers (item 3 of 0.2: PO5, D12; a draft for review).** docs/design/item3-proof.md
+  takes as its reference the semantics 0.1 already has (the std contracts and F9's freedoms, run by the step
+  function's generic peer: there is no broker component in 0.1) and defines the native broker as three layers of
+  `viz check`'s search, each with its theorem: a compact broker record (an isomorphism, so PO18 holds byte for byte),
+  unordered conversations of a broker port (a strong bisimulation: the same verdict and counterexample length), and
+  the broker's take of the component's `Ack` or `Nack` made in the step that sends it (a reduction that keeps the
+  verdict, under conditions the checker tests per port). PO5 is stated for verdicts (the counts fall: on the queue
+  worker with two jobs at once, measured from 209,085 states to 11,790), every native counterexample is rebuilt as a
+  run of the reference that `viz run` replays, and nothing outside `viz check` changes, so the runtime's and the
+  durable runtime's proofs stand as they are. It adds the ledger rows, the gates with their mutations, the
+  milestones, the open items (among them a redelivery after a lost `Ack`, which the reference offers only as a
+  reopening of the key, and a message that always fails on a `dedup` port, redelivered without end since a replayed
+  `Nack` does not count toward `dead_letter`) and the owner's decisions Q1 to Q10. No code changes.
 - **The proof document for named zones with daylight saving (item 4 of 0.2: D16, PO6; for review).**
   docs/design/item4-proof.md defines a date type with an IANA zone (`zone Europe/Paris`, the release pinned by the
   program), its units as labels of the wall clock with a monotone semantics for gaps and overlaps (a unit begins the
