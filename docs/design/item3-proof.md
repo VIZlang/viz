@@ -27,9 +27,10 @@ document is reviewed (the design's "How 0.2 is built"), and a proof that does no
     verdict with fewer states and a shorter counterexample, under conditions the checker tests (section 2.2).
 - **PO5, restated** (section 4): with the native search on, `proved`, `unreachable_goal`, a violation and a cut's
   `inconclusive` are each reported exactly when the reference reports them, and every counterexample is a run of the
-  reference, which `viz run` replays. The state count is at most the reference's, and equal only under A. The design's
-  gate "identical verdicts and counts" holds for A; for B and C the counts differ by design, and the design's row is
-  restated (Q1).
+  reference, which `viz run` replays. The searched graph has at most the reference's nodes, and as many only under A,
+  so the state count of a search that explores the whole graph is at most the reference's; a search that stops at a
+  violation is compared by its verdict and its replay, not its count. The design's gate "identical verdicts and
+  counts" holds for A; for B and C the counts differ by design, and the design's row is restated (Q1).
 - **Nothing outside `viz check` changes.** `viz run`, the generator, the runtime and the durable runtime run the
   reference; every other obligation of 0.2 is stated against it, so none of their proofs moves (section 11).
 - **Toward 0.4.** The broker machine of section 3.3 is the contract 0.4's native queue must refine (N5); layer B's
@@ -257,9 +258,13 @@ hold:
 2. The violation the native search reports is one `R` has (the counterexample proves it, item 4); with B and without
    C, it is at the same level as `R`'s first violation. Which violation is reported, when several share the first
    level, follows each search's order (Q5).
-3. `states(N) ≤ states(R)`, with equality under A alone. If the native search exhausts its state budget, `R` has more
-   reachable states than the budget; the converse does not hold, so a reference `inconclusive` of the budget may
-   become a verdict in native mode.
+3. `|G_N| ≤ |G_R|` (the nodes of the reachable graphs), with equality under A alone. The checker's `states` is the
+   number of nodes stored when the search stops: a search that ends in `proved`, `unreachable_goal` or a cut's
+   `inconclusive` has stored the whole graph, so there `states(N) ≤ states(R)`. A search that stops at its first
+   violation has stored a prefix of its order, which B and C change, so no bound holds between the two prefixes and
+   none is promised (under A alone the orders are the same, and so are the counts). If the native search exhausts its
+   state budget, `R` has more reachable states than the budget; the converse does not hold, so a reference
+   `inconclusive` of the budget may become a verdict in native mode.
 4. Every native counterexample, expanded (section 9), is a run of `R` that ends in the reported violation, and `viz
    run` replays it.
 
@@ -318,8 +323,8 @@ The relation contains the pair of initial nodes. ∎
 
 **Corollary B.** Bisimilar nodes have paths of the same lengths to the same observations, so the first level at
 which each violation, cut, obligation, deadlock or completed goal is met is the same in both graphs. `G_N` has one
-node per orbit of reachable states, so `states(N) ≤ states(R)`, with equality iff no two reachable states are in one
-orbit.
+node per orbit of reachable states, so `|G_N| ≤ |G_R|`, with equality iff no two reachable states are in one orbit.
+A search that stops at a violation stores a prefix of each order; the bound is on the whole graphs (PO5 item 3).
 
 ## 7. Proof of Theorem C
 
@@ -435,8 +440,10 @@ non-take steps are fewer.
 
 ## 10. The effect on the search
 
-- **State count.** Under A, equal. Under B, the number of orbits. Under C, the closed states only (mapped by `ρ` with
-  B). Section 1.3 gives the measured ratios: 1.8 to 5.5 for B, 1.6 to 5.5 for C, 2.7 to 21 for both.
+- **State count.** Of the whole graph: under A, equal; under B, the number of orbits; under C, the closed states only
+  (mapped by `ρ` with B). A search that stops at its first violation counts the nodes stored up to it, in its own
+  order: equal under A, and not bounded by the reference's under B or C (PO5 item 3). Section 1.3 gives the measured
+  ratios: 1.8 to 5.5 for B, 1.6 to 5.5 for C, 2.7 to 21 for both.
 - **Order.** Under A, `R`'s order. Under B and C, `G_N`'s breadth-first order of section 3.5: deterministic, since `ν`
   is a function of the state and `R`'s successor lists are ordered. The same input gives the same output byte for
   byte (principle 2).
@@ -457,7 +464,8 @@ non-take steps are fewer.
   permutations inside classes of equal signature; Q6 sets how a large class is handled.
 - **The output.** `viz check --json` gains, in the versioned verdict, `search.brokers` (`"native"` or
   `"reference"`), per broker port the layers on, or the condition that failed, and the ledger rows of section 13 that
-  the mode carries (Q9 (a)). `states` counts `G_N`'s nodes.
+  the mode carries (Q9 (a)). `states` counts the nodes of `G_N` stored when the search stops (all of them when it
+  explores the whole graph).
 - **The engines.** Brokers are keyed, so only the keyed checker changes. E2 and E4 do not take keyed programs. 0.3's
   symbolic backend is measured against the native mode by time to the same verdict.
 
@@ -529,14 +537,17 @@ Every verdict in native mode carries these rows; the reference mode carries only
   must search the failing port by `R` and say which condition failed, in the JSON of section 10.
 - **G1, the design's differential gate.** Every program of the corpus (the examples, the conformance cases, the
   programs of the tests, the families of `scripts/bench.ts`) checked in both modes:
-  - the same result and, for a violation, the same kind, and a property that `R` violates (the native
-    counterexample, rebuilt as in section 9 and replayed by `viz run`, ends in it);
+  - the same result and, for a violation, a `(kind, property)` that `R` has: the native counterexample, rebuilt as in
+    section 9 and replayed by `viz run`, ends in it. The kind and the property may differ from the reference's report
+    (Q5 (a): each mode reports its own first violation, and several of different kinds can share the first level);
   - under A alone, byte-identical output, counts and counterexamples included, except the mode's own fields of
     section 10 (`search.brokers`, `"native"` in one output and `"reference"` in the other, the per-port layers, and
     the ledger rows, all five of section 13 in a native verdict and the third and fourth in a reference one), which
     are checked separately against the mode, the layers asked and the mode's rows; every other field is compared byte
     for byte;
-  - under B without C, a counterexample of `R`'s length; under any layer, `states(N) ≤ states(R)`;
+  - under B without C, a counterexample of `R`'s length; under any layer, `states(N) ≤ states(R)` when both searches
+    explore the whole graph (`proved`, `unreachable_goal`, a cut's `inconclusive`, PO5 item 3); the counts of a search
+    that stops at a violation are reported as measurements, never compared;
   - a budget `inconclusive` in one mode only is listed for the reviewer, never a failure (PO5 item 3).
 - **G2, random programs.** The keyed generator of `test/differential` gains broker ports: the contract variants of
   section 2.2, sends on the port from other handlers and to other conversations, handlers that do not reply, `dedup`
@@ -697,8 +708,8 @@ Every verdict in native mode carries these rows; the reference mode carries only
   - (b) A strong bisimulation (A and B): the verdict and the counterexample's length identical, counts smaller (1.8
     to 5.5 times on the measured programs).
   - (c) (b) and the reduction C: the verdict identical, counterexamples shorter, counts 2.7 to 21 times smaller.
-  - Impact: (b) and (c) restate the design's PO5 row as section 4 (gate: "identical verdicts; counts at most the
-    reference's, and identical in the reference mode") and need the regression update of Q2.
+  - Impact: (b) and (c) restate the design's PO5 row as section 4 (gate: "identical verdicts; counts of a whole
+    graph at most the reference's, and identical in the reference mode") and need the regression update of Q2.
   - **Recommended: (c)**, B before C (M2, M3), each layer on only once its gates pass.
 - **Q2. The default mode.**
   - (a) Native opt-in, the reference by default: PO18 untouched for the default; agents get the gain only if they ask.
