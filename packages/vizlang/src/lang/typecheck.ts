@@ -233,6 +233,9 @@ export function newForms(service: RService, component: RComponent | null): boole
   // dates (F5b), in a variable, an entry or a message
   const hasDate = (t: RType): boolean => t.k === "date" || (t.k === "map" && (t.key.k === "date" || t.fields.some((f) => f.type.k === "date"))) || (t.k === "set" && t.key.k === "date");
   if (component.vars.some((v) => hasDate(v.type))) return true;
+  // a date clock (F5b): now(D) read, a timer at a date or a window of a received field, also with no date place;
+  // the 0.x checker has no date clock
+  if (component.clocks?.length) return true;
   // ordered values (F6)
   const hasOrd = (t: RType): boolean => t.k === "ordered" || (t.k === "map" && (t.key.k === "ordered" || t.fields.some((f) => f.type.k === "ordered"))) || (t.k === "set" && t.key.k === "ordered");
   if (component.vars.some((v) => hasOrd(v.type))) return true;
