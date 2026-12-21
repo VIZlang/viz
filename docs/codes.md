@@ -289,6 +289,7 @@ In `"result": "violation"` with `"kind": "runtime_error"`, in viz check, viz run
 | `runtime.peer_unauthenticated` | A request to the durable HTTP adapter that carries fencing headers (Viz-Store, Viz-Generation, Viz-Fence) without a signature that verifies with the key peerAuth binds to its store, or to an adapter with no peerAuth keys; refused with 403, nothing read or recorded. |  | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `runtime.reentrant_delivery` | A delivery (or another entry that runs a step or changes the state) to an instance while a step of that instance is going on, from a host callback; refused, nothing changes. | `entity`, `entry` | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `runtime.timeline_none` | A timeline value that is none, compared. |  | [timelines-01](spec.md#timelines-01) |
+| `runtime.unit_over_capacity` | A unit of messages to the durable HTTP adapter, none of whose ids the instance has recorded, with more ids than the capacity of a port with retention by age: it can never be taken, so it is refused with 422, nothing committed or recorded. |  | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 
 ## Limits
 

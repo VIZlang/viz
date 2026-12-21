@@ -222,6 +222,12 @@
       "summary": "A timeline value that is none, compared."
     },
     {
+      "code": "runtime.unit_over_capacity",
+      "area": "runtime",
+      "rule": "spec.md#generating-code-and-running-it",
+      "summary": "A unit of messages to the durable HTTP adapter, none of whose ids the instance has recorded, with more ids than the capacity of a port with retention by age: it can never be taken, so it is refused with 422, nothing committed or recorded."
+    },
+    {
       "code": "stop.end_of_trace",
       "area": "stop",
       "rule": "spec.md#running-a-component",
