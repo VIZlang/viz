@@ -145,7 +145,8 @@ finds a live owner refuses, so that two processes do not fence each other in tur
   settlement that takes the message or the answer.
 - **The wire** (the HTTP adapter): every hand-off and every answer carries `Viz-Store` (the sending store's id) and
   `Viz-Generation` (the generation of the run that hands or answers, not of the run that committed: an outbox entry
-  is handed with the handing run's generation); every request from a VIZ sender also carries `Viz-Fence`, the
+  is handed with the handing run's generation; with `peerAuth` keys, M4c, the answers sent before the body is read
+  whole carry neither, 11.2); every request from a VIZ sender also carries `Viz-Fence`, the
   generation of the receiving store that the sending instance holds in `fence` (its **echo**). (Built with M4b-1,
   with one choice where this text is silent: the echo travels with `Viz-Fence-Store`, the id of the store it is of,
   and a receiver uses an echo only when that id is its own, so an echo of an earlier peer of the port lifts no hold;
@@ -1043,7 +1044,9 @@ of the store they name, and nothing checks that the request comes from that stor
   this section makes that premise one that holds against any party, under two named assumptions (11.3);
 - **on the sender's side**, answer a VIZ sender's hand-off (a party on the network path, or one that the peer URL
   reaches) with `Viz-Store: S`: the sender raises its own `fence[S]` from the answer (R3), learns `S` as the port's VIZ
-  peer (decision Q16 of durable-proof.md: its later copies go uncounted, 4.7), or, on a 412, stops its run.
+  peer (decision Q16 of durable-proof.md: its later copies go uncounted, 4.7), or, on a 412, stops its run; or answer
+  it 2xx with no fencing header at all: the transport (`transport` in `serveDurable`) takes every 2xx as `taken`, so
+  the unit is settled although the VIZ receiver never got it.
 
 ### 11.2 The mechanism
 
@@ -1052,11 +1055,15 @@ of the store they name, and nothing checks that the request comes from that stor
 `serveDurable` takes the option
 
 ```
-peerAuth?: { key: <this store's private key>, peers: { [storeId: string]: <that store's public key> } } | "none"
+peerAuth?: { key: <this store's private key>, peers: { [storeId: string]: <that store's public key> },
+             ports?: { [port: string]: storeId | "outside" } } | "none"
 ```
 
 `key` is this store's private key, `peers` binds each peer store's id (its `Viz-Store`, the 128-bit id of 2.2) to
-that store's public key: a signature is checked only with the key bound to the store id the request names. Keys are
+that store's public key: a signature is checked only with the key bound to the store id the request names. `ports`
+binds a port of this service (one it hands units on) to the store its peer URL reaches, which must be in `peers`: the
+port is then **bound** to that VIZ peer from its first hand-off (the sender rule below); `"outside"` declares the
+port's receiver outside VIZ, so the port is never bound, whatever the instance has learned. Keys are
 anything `createPrivateKey` and `createPublicKey` take (a `KeyObject`, PEM or DER). A choice where the decision is
 silent: the adapter writes its own store id and public key in a notice at its start (`onNotice`), so that an operator
 can configure the peers of the other side.
@@ -1093,22 +1100,42 @@ record (item9-proof.md 3.6) and a later request with the same id is not a copy.
 
 **Answers.** Every answer of `serveDurable` carries `Viz-Store` and `Viz-Generation` (built), so with keys every answer
 is signed, over `a(q, r)`, also an answer to a client outside VIZ (one signature per answer; a client that does not
-read it loses nothing). Without keys an answer carries no signature.
+read it loses nothing), except the answers sent before the body is read whole (404 and 405, sent before it is read;
+413, sent once it passes `maxBody`, 11.6 steps 1 and 2): `m(q)` holds the whole body, so none can be signed over it,
+and with keys they carry **no fencing header and no signature**. They assert nothing a sender may act on: on a
+bound port the sender takes them as no answer (below), on another as a receiver outside VIZ's, as built. A signature
+over the request line and headers alone is not used, since it would assert something false: a party that sends the
+receiver a request with the headers of `S`'s hand-off (they travel in the clear without `https:`, and none is secret)
+and a body over `maxBody` gets a 413 signed over those headers, and returns it to `S`'s own hand-off of the same
+headers, whose body the receiver would have taken; `S` would verify it and take the unit as refused (D-FT-1), then
+`lost`. A unit whose body passes a bound receiver's `maxBody` is then handed again and reported at each try, a
+mismatch of the two sides' configuration, as a 403 is of their keys (11.5). Without keys an answer carries no
+signature (and the early ones keep their fencing headers, as built).
 
 **The sender.** The transport (`post` in `http.ts`) signs each hand-off over `m(q)` of the request it sends (it always
 carries `Viz-Store` and `Viz-Generation`, and the echo when the instance has one), and checks each answer that carries
-`Viz-Store` against `peers` of that store, over `a(q, r)` with `q` the request of that very try. Only an answer that
-verifies is an answer of a VIZ receiver: its `Viz-Store` and `Viz-Generation` are passed to the runtime (R3's fence,
-Q16's peer), a 412 stops the run, and the rule of 11.5 applies to a 503 or a 403. An answer that carries fencing
-headers and does not verify (no signature, a store not in `peers`, a bad signature), or any answer with fencing headers
-when the sender has no keys and is not `"none"`, is taken as **no answer**: the try's outcome is `unknown`, the unit
-stays in flight and is handed again after `retryDelay`, counted as a copy (Q16: that attempt was not answered with the
-peer's verified headers), nothing is raised, learned or stopped, and the adapter reports it (`onNotice`). It is the
-answer that asserts nothing (D-FT-1): taking it as a refusal would settle a unit `lost` on a forgery, taking it as an
-answer would raise a fence or stop the run on one. An answer without fencing headers is a receiver outside VIZ's, as
-built. A choice where the decision is silent: the sender sends its fencing headers in every mode, signed when it has a
-key; without keys a VIZ receiver refuses them (403), and the misconfiguration is reported on both sides rather than the
-sender being taken silently for a client outside VIZ.
+`Viz-Store` against `peers` of that store, over `a(q, r)` with `q` the request of that very try. A port is **bound**
+when `ports` names its store, or, unless `ports` declares it `"outside"`, when the instance has learned a VIZ peer for
+it (`peers` of the payload, 2.2, set with keys only by an answer that verified, kept across a restart); on a bound port
+every answer must verify, and with a store named in `ports`, with that store's key. Only an answer that verifies is an
+answer of a VIZ receiver: its `Viz-Store` and `Viz-Generation` are passed to the runtime (R3's fence, Q16's peer), a 412
+stops the run, and the rule of 11.5 applies to a 503 or a 403. An answer that carries fencing headers and does not
+verify (no signature, a store not in `peers`, a bad signature), or any answer with fencing headers when the sender has
+no keys and is not `"none"`, and, on a bound port, any answer without fencing headers (the 404, 405 and 413 above
+included) or verified with the key of a store other than the one `ports` names, is taken as **no answer**: the try's
+outcome is `unknown`, the unit stays in flight and is handed again after `retryDelay`, counted as a copy (Q16: that
+attempt was not answered with the peer's verified headers), nothing is raised, learned, forgotten or stopped, and the
+adapter reports it (`onNotice`). It is the answer that asserts nothing (D-FT-1): taking it as a refusal would settle a
+unit `lost` on a forgery, taking it as an answer would raise a fence, stop the run or settle the unit `taken` on one
+(the run: the port has learned `S`; a party at the peer URL or on the path answers a hand-off 200 with no fencing
+header; as built the unit is settled `taken` and `S` forgotten, although `S` never got it; with this rule the try is
+`unknown`, the unit stays in flight, `S` stays learned, and the unit is handed again). On a port that is not bound (no
+store in `ports`, none learned), an answer without fencing headers is a receiver outside VIZ's, as built, under the
+assumption PD (11.3). A bound port whose receiver is replaced by one outside VIZ is reported at every hand-off and
+settles nothing until the operator declares it `"outside"` in `ports` (under PD from then on), as a held unit waits for
+its receiver (O3). A choice where the decision is silent: the sender sends its fencing headers in every mode, signed
+when it has a key; without keys a VIZ receiver refuses them (403), and the misconfiguration is reported on both sides
+rather than the sender being taken silently for a client outside VIZ.
 
 **In process.** `DurableRuntime.receive` and `receiveUnit` take the sender's fields (`from`, `generation`, `echo`) from
 their host, who is trusted: the check is the adapter's, as the wire is.
@@ -1121,6 +1148,7 @@ The rows this section adds to the ledger (durable-proof.md 1.3):
 |---|---|---|
 | PK, the private key of a store is known only to that store's runs, and `peers` binds each store id to that store's public key | assumed, named | the operator's, as OL is; a key that leaks lets its holder forge that store's fencing headers, and only that store's (each id is checked with its own key) |
 | EU, Ed25519 signatures cannot be forged (existential unforgeability under chosen messages); the signed strings carry the bodies and the request themselves, not a digest, so no hash function is assumed | assumed, named | `node:crypto`; a cryptographic assumption, as NU (durable-proof.md 5.6) is |
+| PD, on a port not bound to a VIZ peer (no store in `peerAuth.ports`, none learned yet, or declared `"outside"`), an answer at the port's peer URL is the receiver's that the operator chose there | assumed, named | the transport and destination assumption of an unbound port: the peer URL is the operator's (whoever controls it is the receiver the operator chose), and `https:` keeps a party on the path from answering in its place; on a bound port it is not needed (Lemma AP (c)), so a port whose receiver is VIZ is best bound in `ports` from the start, before its first verified answer |
 | the receivers refuse a stale generation, against any sender | proven for VIZ receivers with `peerAuth` keys (R3 with Lemma AP), given PK and EU | Lemma AP, 11.4; with `"none"` the row of R3 as before, OI-13 open |
 
 No nonce, no timestamp and no clock enter: Lemma AR (11.4) shows that a replayed signed request is a copy, which the
@@ -1134,7 +1162,10 @@ request whose signature verified with the key `peers` binds to `S`; its `Viz-Gen
 `Viz-Fence-Store` are then values that a run of `S` put in a request it handed. (b) A sender raises `fence[S]` from an
 answer, learns `S` as the VIZ peer of a port, or stops on a 412, only on an answer whose signature verified with `S`'s
 key over `a(q, r)` with `q` the request of that try; its status and generation are then those a run of `S` gave to a
-request with the same string `m(q)`.
+request with the same string `m(q)`. (c) On a port bound to `S` (11.2), the sender settles a unit (`taken`, or `lost`
+after refusals) or forgets `S` only on answers whose signature verified with `S`'s key (with a store named in
+`ports`; with a learned binding, with the key of the store the answer names, which it then learns); so a unit is
+settled `taken` only when a run of `S` answered 2xx to a request with that unit's string, that is, took it.
 
 *Proof.* (a) The runtime changes `fence` only in its commit (`commitSteps` in `runtime/durable/index.ts`), from `took`
 and `answeredOn.by`, and lifts holds by an echo only from `echo`; `took` and `echo` come from the input's sender
@@ -1146,7 +1177,11 @@ its own generation (`HandOff.generation`) and its instance's echo (`HandOff.echo
 body's bytes (the string determines the request: 11.2). (b) The transport passes an answering run to the runtime
 (`done(how, from, seen)`) and stops the run on a 412 only after the answer verified; `a(q, r)` holds this try's `m(q)`
 itself, so by EU the answer was signed by a run of `S` for a request with exactly that string, the status and
-generation in it. ∎
+generation in it. (c) On a bound port the transport gives an outcome other than `unknown` only for an answer that
+verified (11.2: an answer without fencing headers, an unsigned early answer, a bad signature, and on a port named in
+`ports` a signature of another store, are all `unknown`, which settles nothing and forgets nothing); by (b) such an
+answer is one a run of `S` gave to this try's string, and `S` answers 2xx only after the commit that took the unit
+(3.7 of durable-proof.md). ∎
 
 So R3's premise (a generation of `S` that a receiver takes is one a run of `S` had) and G5's (an echo of this store at
 least `h` was sent by `S` after it took an answer of generation at least `h`, so `S` refuses every lower one) hold
@@ -1206,12 +1241,16 @@ either, and the notice is the one whose signature fits). For decision Q16 such a
 peer's verified headers, and nothing more: it enters the publisher's `heard` as any such answer does, and the next
 hand-off of the unit goes uncounted only under 4.7's one rule, when **every** earlier attempt of the unit was handed by
 this run and answered with the learned peer's verified headers. An earlier attempt answered `unknown` without them, one
-whose transport threw, or one of an earlier run (before a restart or takeover, never heard by this run) may have
-reached a receiver outside VIZ that took the unit; a later verified deferral says nothing of that receiver, so every
-later hand-off of the unit stays counted against the port's `dup` budget (the run: attempt 1 answered `unknown` after
-a receiver outside VIZ took the unit, attempt 2 answered 503 by the verified peer, attempt 3 routed to the first
-receiver again, which acts on a copy: counted, as 4.7 requires). A 403 of a receiver outside VIZ (no fencing headers) is a
-refusal as built (the unit handed again, then `lost`), and a 503 of one is `unknown` (5xx, D-FT-1).
+whose transport threw, or one of an earlier run (before a restart or takeover, never heard by this run) may have reached
+a receiver outside VIZ that took the unit; a later verified deferral says nothing of that receiver, so every later
+hand-off of the unit stays counted against the port's `dup` budget (the run: attempt 1 answered `unknown` after a
+receiver outside VIZ took the unit, attempt 2 answered 503 by the verified peer, attempt 3 routed to the first receiver
+again, which acts on a copy: counted, as 4.7 requires). A 403 of a receiver outside VIZ (no fencing headers, on a port
+that is not bound, 11.2) is a refusal as built (the unit handed again, then `lost`), and a 503 of one is `unknown` (5xx,
+D-FT-1). Every other 4xx of a VIZ receiver is a refusal as built too, among them the 422 `runtime.unit_over_capacity` of
+a unit with more ids than an aged port's capacity (durable-proof.md 3.7): it proves the unit not taken, so the unit is
+handed again, then settled `lost` (3.5 of durable-proof.md), and the next unit of its queue goes on, where a deferral
+would hold the queue for ever (the unit never fits).
 
 *In the model.* A unit in flight is a message in its queue that the peer has not taken: a delay, as refusal-policy.md's
 lemma W says of a deferral and as R4 says of a held unit (decision O3). Before this rule, a deferral of a VIZ receiver
@@ -1236,12 +1275,15 @@ In `serveDurable`, with the check:
 4. the fencing headers well formed (`senderHeaders`, 400);
 5. **the peer's signature (403 `runtime.peer_unauthenticated`)**, for a request with a fencing header;
 6. the body as JSON, the fields (`fieldsOf`), `Message-Id` equal to `Idempotency-Key` (400);
-7. the runtime's entry: its read, R3's refusal (412) before the response index, then the index (3.7), then the step.
+7. on a port with retention by age, a unit with more ids than its capacity (422 `runtime.unit_over_capacity`,
+   durable-proof.md 3.7);
+8. the runtime's entry: its read, R3's refusal (412) before the response index, then the index (3.7), then the step.
 
-Steps 1 to 6 read no instance and no store. In item 9's order (item9-proof.md 3.4) the check is part (a) of check 7,
-before the fence is read: a function of the request and the configuration, as checks 1 to 6 are, so PO14's proof and
-the reading of check 7 (b), R3, are unchanged; item 9's form (b) (a fencing header with `Origin`, refused) is a check of
-the same kind, built with M3.
+Steps 1 to 7 read no instance and no store. With keys, the answers of steps 1 and 2 are sent before the body is read
+whole, so they carry no fencing header and no signature (11.2); every later answer is signed over `a(q, r)`. In item 9's
+order (item9-proof.md 3.4) the check is part (a) of check 7, before the fence is read: a function of the request and the
+configuration, as checks 1 to 7 are, so PO14's proof and the reading of check 7 (b), R3, are unchanged; item 9's form
+(b) (a fencing header with `Origin`, refused) is a check of the same kind, built with M3.
 
 ### 11.7 Gates and mutations
 
@@ -1260,6 +1302,15 @@ durable services and a scripted client:
 - a fake receiver at the peer URL that answers 412 or 2xx with the real peer's `Viz-Store`, unsigned or signed with
   another key: the sender does not stop, raises no fence, learns no peer; the unit is `unknown`, handed again and
   counted;
+- a port whose VIZ peer `S` is learned (and, in a second run, one bound to `S` in `peerAuth.ports` before any answer):
+  a fake receiver at the peer URL that answers 2xx, 4xx or 412 with no fencing header: the unit is `unknown`, never
+  settled `taken` or `lost`, `S` stays learned, the answer is reported through `onNotice`, and the unit is handed again
+  and counted; the real `S` then takes it; on a port declared `"outside"`, the same 2xx settles the unit `taken` (PD);
+- with keys, a 404, a 405 and a 413 (a body over `maxBody`) of `serveDurable`: no fencing header and no
+  `Viz-Signature`; a 413 to a sender on a bound port: `unknown`, reported, handed again, never `lost`;
+- an aged port of capacity 1 handed a unit of two messages by a VIZ sender: 422 `runtime.unit_over_capacity`, signed,
+  nothing read or committed at the receiver; the sender settles it as a refusal (`lost` after its tries) and hands the
+  next unit of the queue, which is taken;
 - a 503 `deferred` of a verified receiver: the unit in flight, handed again at `Retry-After`, not `lost` after
   `attempts` answers, not counted as a copy when every earlier attempt of the unit was answered by that peer; a 403
   `runtime.peer_unauthenticated`: in flight, reported through `onNotice`, never `lost`;
@@ -1268,11 +1319,15 @@ durable services and a scripted client:
   budget spent, and a breach beyond it); likewise after a takeover, where the run's first hand-off of a unit an
   earlier run handed is deferred by the verified peer: the next hand-off counted.
 
-**Mutations**, each of which must fail the gate: the verification skipped (every signature taken); the body left out
-of the signed string (or its length prefix left out); the request's string left out of the answer's; the generation
-left out of it; the echo (`Viz-Fence`, `Viz-Fence-Store`) left out of it; any trusted key accepted for any store id;
-the check made after the instance is read; the opt-out on by default (no `peerAuth` read as `"none"`); the sender not
-signing its hand-offs; the answer's signature not verified by the sender; and, for 11.5, a deferral of a VIZ receiver
+**Mutations**, each of which must fail the gate: the verification skipped (every signature taken); the body left out of
+the signed string (or its length prefix left out); the request's string left out of the answer's; the generation left
+out of it; the echo (`Viz-Fence`, `Viz-Fence-Store`) left out of it; any trusted key accepted for any store id; the
+check made after the instance is read; the opt-out on by default (no `peerAuth` read as `"none"`); the sender not
+signing its hand-offs; the answer's signature not verified by the sender; an answer without fencing headers on a bound
+port taken as one of a receiver outside VIZ (the fake 2xx settles the unit `taken` and forgets `S`); the binding of
+`peerAuth.ports` not read (the fake 2xx before the first verified answer settles the unit); the early answers (404, 405,
+413) signed over the request line and headers (the replayed 413 refuses a unit the receiver would take); a unit over the
+capacity deferred (503) in place of refused (the queue never moves on); and, for 11.5, a deferral of a VIZ receiver
 settled `lost` after `attempts`, a 403 `runtime.peer_unauthenticated` settled `lost`, and a verified deferral that
 resets the publisher's `heard` (the hand-off after an `unknown` attempt and a deferral left uncounted).
 
@@ -1280,11 +1335,12 @@ resets the publisher's `heard` (the hand-off after an `unknown` attempt and a de
 
 Built with milestone **M4c** of durable-proof.md (section 9), its part on authenticated peers, after M4b-2 and before
 item 9's M3 (where 8.6's VIZ callers of rr ports first send fencing headers to an rr port): the option `peerAuth`, the
-signed strings, the receiver's check and its code, the signed answers, the sender's signing and verifying, the rule of
-11.5, the gate `peer-auth` and its mutations; about 250 lines and tests. The CHANGELOG entry of the build marks the
-default as a breaking change. Into durable-proof.md: the ledger rows PK and EU and the receivers' row (1.3, as 11.3),
-the VIZ peer of 4.7 and decision Q16 read as one whose headers verified, PUBLISH's line 6 (3.5) with 11.5, and M4c
-(section 9).
+signed strings, the receiver's check and its code, the signed answers (the early ones unsigned, with no fencing header),
+the sender's signing and verifying, the bound ports (`ports`, and those learned) on which an answer that does not verify
+settles nothing, the rule of 11.5, the gate `peer-auth` and its mutations; about 250 lines and tests. The CHANGELOG
+entry of the build marks the default as a breaking change. Into durable-proof.md: the ledger rows PK, EU and PD and the
+receivers' row (1.3, as 11.3), the VIZ peer of 4.7 and decision Q16 read as one whose headers verified, PUBLISH's line 6
+(3.5) with 11.5, and M4c (section 9).
 
 ### 11.9 Decisions
 
@@ -1323,3 +1379,21 @@ signature would also need that no signature verifies for two strings); (2) RR5 s
 item9-proof.md's OI-12 is allowed on `dedup` ports and refused only on `requires` ports, covering there the 0.1
 instance's `seen`, its `dedup` records and the response index (durable-proof.md Q10 amended, 3.2 and L9a), the option
 internal to the durable runtime until item 9's M3 turns it on together with its expiry check.
+
+**Found in the second review of this design and decided under the owner's standing approval (2026-12-21)**, (3) to
+(5), each checked against a concrete run and reported for the owner's veto: (3) the answers sent before the body is
+read whole (404, 405, 413 over `maxBody`) cannot be signed over `m(q)`, which holds the whole body: with keys they carry
+no fencing header and no signature, and a sender takes them as it takes any answer without fencing headers (11.2,
+11.6); a signature over the request line and headers alone was not taken, since a party could obtain a signed 413 for
+the headers of a real hand-off and return it to that hand-off, which the receiver would have taken (11.2); (4) a party
+at the peer URL or on the path could answer a hand-off 2xx with no fencing header and have the unit settled `taken`,
+the learned peer forgotten, although the VIZ receiver never got it (`transport` in `serveDurable` takes every 2xx as
+`taken`): a port is now **bound** when `peerAuth.ports` names its store (from the start, before any answer) or when
+the instance has learned its VIZ peer from a verified answer (`peers` of the payload, across restarts), and on a bound
+port every answer that does not verify, one without fencing headers included, is no answer (`unknown`), settling and
+forgetting nothing (Lemma AP (c)); `"outside"` in `ports` declares a port's receiver outside VIZ; on an unbound port the
+assumption PD is named (11.3), the URL the operator's and `https:` against a party on the path; (5) a unit with more
+ids than an aged port's capacity, deferred for ever as written, is refused before the instance is read (422
+`runtime.unit_over_capacity`, a new code), which a VIZ sender takes as a refusal, so its queue goes on (11.5, 11.6;
+durable-proof.md 3.7 and L9a (ii)); refusing the option for a capacity below the largest unit was not taken, since the
+unit's size is the sending program's, which the receiver cannot see. Each with its gate case and mutation (11.7).

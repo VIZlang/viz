@@ -616,7 +616,7 @@ to every fault edge: decision Q6), and, for each, the delay directives up to the
 | `dup(p, to_component, i)` | the proxy keeps the request's bytes and forwards them again, with the same id, at the place the copy holds in the queue | a discard, a replay, or a step (a provides port without `dedup`) |
 | `resend(p)` | the peer posts its last message again, same id | as `dup` |
 | `env_receive(p)` | the proxy forwards the head unit's hand-off to the peer, which takes it (2xx) | the settlement commit, `taken` |
-| `lose(p, from_component, 0)` | the proxy answers every try of the head unit with an answer that proves it not taken (a refused connection, or a 4xx without fencing headers) | the settlement commit, `lost` (only when no try may have reached the peer, 3.5) |
+| `lose(p, from_component, 0)` | the proxy answers every try of the head unit with an answer that proves it not taken (a refused connection, or a 4xx without fencing headers, on a port not bound to a VIZ peer: durable-op6.md 11.2) | the settlement commit, `lost` (only when no try may have reached the peer, 3.5) |
 | `dup(p, from_component, i)` | the proxy sends the message to the peer again, alone, with its id (to a VIZ peer: see below the table) | the peer's affair (EA4), or a copy it acts on; excluded on a port where the runtime counts its own copies (EA6, 4.7) |
 
 With a VIZ peer, a copy from the component is a copy of a whole unit: a request with part of a unit some of whose
