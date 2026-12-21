@@ -1314,6 +1314,12 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   (a forged one can raise a fence or lift a hold) and says so in a notice at the start. With keys, the store's id and
   public key are written in a notice at the start (`onNotice`, or standard error without it), for the peers'
   configuration.
+- Retention by age (docs/design/durable-proof.md 3.2, 3.7, L9a) is built in the durable runtime as an internal option
+  that no host sets before item 9's milestone M3 (`serveDurable` refuses an option `aged` with a TypeError). On a
+  port that has it, a new id that finds the port full of entries not past their expiry is answered 503
+  (`"outcome": "deferred"`, `"reason": "retention"`, `retry_in` in ms, `Retry-After` in whole seconds), nothing
+  committed or recorded, and a unit with more ids than the port's capacity, none of them recorded, gets 422
+  (`"outcome": "refused"`, `"code": "runtime.unit_over_capacity"`), which a VIZ sender takes as a refusal.
 - A timer's step has no caller: its breaches go to `onBreach` (the host's, or the adapter's own, see "Breaches"),
   never to `onError` as well; without `onViolation`, its refusal goes to `onError` (or standard error), as with
   `serveHttp`.

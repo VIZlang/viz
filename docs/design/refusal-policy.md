@@ -293,7 +293,7 @@ into a loss: that is a named assumption, **EW** (a sender honors a deferral), on
 L0. A plain 503 (any other body, for instance a proxy's) stays a 5xx: retried after `retryDelay`, counted against
 `attempts`, then lost (`onLost`).
 
-**The durable sender (decided 2026-12-21; durable-op6.md 11.5; to be built with item 1's M4c).** The paragraph above was
+**The durable sender (decided 2026-12-21; durable-op6.md 11.5; built with item 1's M4c).** The paragraph above was
 written for `serveHttp`'s `send`. The durable mode's sender (`serveDurable`'s transport) gets the same rule first, ahead
 of RP-M3: a 503 `deferred` from a VIZ receiver keeps the unit in flight, never settled `lost`, outside `attempts`,
 handed again at `Retry-After` (or the body's `retry_in`), with the next unit of its queue behind it (the sequential

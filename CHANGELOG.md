@@ -10,6 +10,22 @@ breaking changes.
 
 ### Added
 
+- **Retention by age in the durable runtime (item 1 of 0.2, milestone M4c's part on OI-12 (b); docs/design/durable-proof.md
+  Q10 amended, 3.2, 3.7, L9a).** Built as an option internal to the durable runtime (`aged`, per provides port:
+  `expiry`, `skew`, both required, and `capacity`, by default the id horizon), which no host can set before item 9's
+  milestone M3 builds the expiry check it is combined with: it is not part of `DurableOptions` or
+  `DurableHttpOptions`, the `runtime/durable` module stays outside the package's exports, and `serveDurable` refuses
+  an option `aged` with a TypeError (as the 0.1 `Runtime` refuses a key `age` in its option `retention`). On a port that has it, each commit's ids, response index entry and `dedup`
+  records stay until the first reading of the port's clock past the commit's stored expiry instant (its instant plus
+  the run's `expiry` and the largest skew any run used), never dropped by count, and leave together once the model
+  keeps none of the records; the clock never goes back (a step back of the host's clock is reported through
+  `onNotice`); a new id that finds the port full, or that arrives while an id an earlier run dropped could still be
+  let through after a raise of `expiry`, is deferred (503 `deferred`, reason `retention`, `retry_in` and
+  `Retry-After`), nothing committed or recorded; a unit with more ids than the capacity, none of them recorded, is
+  refused with 422 and the new code `runtime.unit_over_capacity`, which a VIZ sender takes as a refusal. Ports
+  without the option are unchanged. The gate `retention` of `test/durable-runtime.ts` (on the reference store and on
+  the engine) and 32 mutations, each failing it.
+
 - **Authenticated peers in the durable HTTP adapter (item 1 of 0.2, milestone M4c's part on OI-13 (a);
   docs/design/durable-op6.md section 11).** **Breaking: by default `serveDurable` refuses the fencing headers.** A
   request that carries `Viz-Store`, `Viz-Generation`, `Viz-Fence` or `Viz-Fence-Store` is answered 403 with the new
