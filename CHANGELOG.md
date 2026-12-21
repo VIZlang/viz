@@ -30,8 +30,10 @@ breaking changes.
   handed again at the body's `retry_in` or `Retry-After` (a 503), or after `retryDelay` (a 403, reported); before,
   a deferral answered at every try ended `lost`. The durable runtime gains the transport's answer `deferred`, the
   option `onDeferred` (the host releases a deferred unit), and `HandOff.peer` (the port's learned VIZ peer). A
-  `Viz-Signature` without fencing headers is answered 400. The gate `peer-auth` of `test/durable-runtime.ts` (both
-  stores) and 25 mutations of G6; the gate `http` runs M4b-1's wire under `peerAuth: "none"`.
+  `Viz-Signature` without fencing headers is answered 400. A sender keeps an answer's body up to its `maxBody` to
+  verify it; a hand-off with a signed value that HTTP does not carry as it is (a `Conversation-Key` with a space at an
+  end) is never sent, and `serveDurable` does not start with such a store id. The gate `peer-auth` of
+  `test/durable-runtime.ts` (both stores) and 32 mutations of G6; the gate `http` runs M4b-1's wire under `peerAuth: "none"`.
   docs/design/durable-proof.md (1.3, 3.5, M4c) and durable-op6.md section 11 mark the part built; the 422
   `runtime.unit_over_capacity` and the 503 of retention by age come with that retention.
 - **Retention by age and authenticated peers: the design of item 1's M4c (design amendment, no code changes).** The

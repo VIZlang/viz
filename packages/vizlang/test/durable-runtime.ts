@@ -83,7 +83,11 @@
 //             2xx with the peer's Viz-Store, unsigned or with another key) no answer; a 413 obtained for the
 //             hand-off's headers no answer; 503 and 403 of a verified peer kept in flight (handed again at retry_in,
 //             a step's wake held, uncounted only under 4.7's one rule, after an unknown attempt or a takeover counted);
-//             a sender without keys; a 412 without fencing headers on an unbound port no stop;
+//             a sender without keys; a 412 without fencing headers on an unbound port no stop; a signed answer over
+//             the sender's maxBody no answer; a Conversation-Key or a store id that HTTP does not carry as it is
+//             (a space at an end) never sent; a retry_in beyond the longest timer kept; a late release that ends no
+//             newer hold; a stale run's deferral unknown; a bare answer after a concurrent hand-off learned the peer
+//             no answer;
 //   f1        F1: the replay of a `dedup` copy sends the replies with the ids they were first sent with, on the traces
 //             of the examples and cases that have a `dedup` port; on the 0.1 runtime, a copy is settled by its own
 //             identity (a late settlement of its original changes nothing of it), and a record's ids are its own in
@@ -646,9 +650,24 @@ const MUTATIONS: Mutation[] = [
   { name: "deferral-at-retry-delay", what: "11.5: a deferred unit handed again after retryDelay, not at the deferral's instant", file: HTTP,
     edits: [["deferrals.set(h, r.status === 503 ? deferralDelay(r) : retryDelay);", "deferrals.set(h, retryDelay);"]] },
   { name: "deferral-hold-ignored", what: "11.5: a deferred unit handed again at the next wake (a step's), before the deferral's instant", file: DUR,
-    edits: [["        if (p.hold === u.keys.join()) return;\n", ""]] },
+    edits: [["        if (p.hold.unit === u.keys.join()) return;\n", ""]] },
   { name: "deferral-resets-heard", what: "11.5, Q16: a verified deferral resets the publisher's heard (the hand-off after an unknown attempt and a deferral left uncounted)", file: DUR,
     edits: [["      p.busy = false;\n      if (p.h && this.opts.onDeferred) {", "      p.busy = false;\n      p.heard = { unit: p.unit.join(), ok: true, ...(from ? { store: from.store } : {}) };\n      if (p.h && this.opts.onDeferred) {"]] },
+  // review of M4c's code (PR #87, round 1): each fails the gate peer-auth
+  { name: "peer-answer-cap-16mib", what: "11.2: the sender keeps an answer of up to 16 MiB to verify (a signed 2 MiB answer, over its maxBody, taken)", file: HTTP,
+    edits: [["  const answerCap = maxBody;\n", "  const answerCap = 16 << 20;\n"]] },
+  { name: "peer-header-untravelled", what: "11.2: a signed header value HTTP does not carry as it is sent (a Conversation-Key with a trailing space: read trimmed, 403, handed again for ever)", file: HTTP,
+    edits: [["    if (odd) {\n      notice(", "    if (odd && false) {\n      notice("]] },
+  { name: "peer-storeid-untravelled", what: "11.2: serveDurable started with a store id HTTP does not carry as it is (no answer of it verifies)", file: HTTP,
+    edits: [["  if (!travels(runtime.storeId)) { quiesce();", "  if (false) { quiesce();"]] },
+  { name: "deferral-release-by-unit", what: "11.5: a release matches a hold by its unit's keys (an earlier hold's late release ends a newer hold)", file: DUR,
+    edits: [["() => { if (p.hold === hold) p.hold = undefined; }", "() => { if (p.hold?.unit === hold.unit) p.hold = undefined; }"]] },
+  { name: "deferral-stale-held", what: "R3, 11.5: a deferral of a stale run of the receiver taken as a deferral (a hold), not as unknown", file: DUR,
+    edits: [["if ((how === \"fenced\" || how === \"deferred\") && from) {", "if (how === \"fenced\" && from) {"]] },
+  { name: "deferral-wait-truncated", what: "11.5: a deferral's wait cut at the longest timer (2^31 - 1 ms): the unit handed again early", file: HTTP,
+    edits: [["        if (left - step > 0) { part(left - step); return; }\n", ""]] },
+  { name: "peer-bound-at-start", what: "11.2: the port's binding judged only when the hand-off starts (a bare 200 after a concurrent hand-off learned the peer settles the unit taken and forgets the peer)", file: DUR,
+    edits: [["const unbound = !from && p.h?.peer === undefined && own(P.peers, p.queue.port) !== undefined;", "const unbound = false;"]] },
 ];
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -2118,6 +2137,55 @@ component Keep for Sink {
 let sinkPair: Pair | null = null;
 const sinkGen = (mod: Mod) => generatedFor(mod, (sinkPair ??= load(SINK_SVC, SINK_COMP)), "sink");
 const implGen = (mod: Mod) => generatedFor(mod, (scenarioPair ??= load(SVC, COMP)), "scenario");
+// a keyed port (gate peer-auth): a sender that opens a conversation under a fresh key per Go, and its receiver
+const KLOG = `
+contract KLog {
+  key c: K
+  message Put(n: N)
+  queue 4
+  protocol {
+    initial Idle
+    Idle ? Put -> Idle
+  }
+}`;
+const KSVC = `
+type N = int[0..3]
+type K = opaque
+contract Api {
+  message Go(n: N)
+  queue 2
+  protocol {
+    initial Idle
+    Idle ? Go -> Idle
+  }
+}${KLOG}
+service KSvc {
+  provides cli: Api
+  requires log: KLog max 2
+}
+`;
+const KCOMP = `
+component KImpl for KSvc {
+  var k: K
+  on cli?Go(n) { k = new  send log[k]!Put(n) }
+}
+`;
+const KSINK_SVC = `
+type N = int[0..3]
+type K = opaque${KLOG}
+service KSink {
+  provides log: KLog max 2
+}
+`;
+const KSINK_COMP = `
+component KKeep for KSink {
+  var n: N = 0
+  on log[c]?Put(v) { n = v }
+}
+`;
+let kImplPair: Pair | null = null, kSinkPair: Pair | null = null;
+const kImplGen = (mod: Mod) => generatedFor(mod, (kImplPair ??= load(KSVC, KCOMP)), "kimpl");
+const kSinkGen = (mod: Mod) => generatedFor(mod, (kSinkPair ??= load(KSINK_SVC, KSINK_COMP)), "ksink");
 
 /** R3 (durable-op6.md 2.3) and the hand-off's fencing fields (2.2), on the runtime, on the store `b` */
 async function gateR3(mod: Mod, f: Fails, b: Backend): Promise<void> {
@@ -4322,8 +4390,11 @@ async function fakeServer(): Promise<Fake> {
       const e = decodeURIComponent(p.split("/")[2] ?? "");
       const q: FakeReq = { method: req.method ?? "", path: p, headers: flatHeaders(req.headers), body: Buffer.concat(cs), e, n: fk.reqs.filter((r) => r.e === e).length + 1, at: performance.now() };
       fk.reqs.push(q);
-      const h = fk.by.get(e);
-      if (h) h(q, res); else void forwardTo(fk.target, q, res);
+      // the entity's handler is chosen by comparing names with the test's own, never looked up by the request's text,
+      // and called only when it is a function
+      let h: ((q: FakeReq, res: http.ServerResponse) => void) | undefined;
+      for (const [name, fn] of fk.by) if (name === e) h = fn;
+      if (typeof h === "function") h(q, res); else void forwardTo(fk.target, q, res);
     });
   });
   await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
@@ -4634,6 +4705,122 @@ async function gatePeerAuth(mod: Mod, f: Fails, b: Backend): Promise<void> {
     await go(A, "Z");
     const okZ = await until(() => reqsOf("Z").length >= 2 && logOpen(beA, "Z") === 0);
     f.ok(okZ && !A.runtime.isStopped, `[${b}] a 412 without fencing headers on an unbound port: a refusal (the unit lost after its tries), the run not stopped (${okZ}; stopped ${A.runtime.isStopped})`);
+
+    // ---- found in review of the code (PR #87), each run on the code before its fix
+    // the answer's body the sender keeps to verify is capped at its maxBody (1 MiB by default): a larger answer, signed
+    // by the peer, cannot be verified, so it is no answer (unknown, reported), and the unit is handed again
+    fake.by.set("Big", (q, res) => {
+      if (q.n === 1) { answerAs(res, q, kB.privateKey, 200, { "viz-store": sidB, "viz-generation": String(B.runtime.g) }, { outcome: "taken", pad: "x".repeat(2 << 20) }); return; }
+      void forwardTo(fake.target, q, res);
+    });
+    await go(A, "Big");
+    const okBig = await until(() => reqsOf("Big").length >= 2 && logOpen(beA, "Big") === 0);
+    f.ok(okBig && noted("Big", /larger than 1048576 bytes/), `[${b}] a signed 2xx of 2 MiB, over the sender's maxBody: not verified, no answer (unknown, reported), handed again (${okBig}; ${reqsOf("Big").length} hand-offs)`);
+    // a store id HTTP does not carry as it is: serveDurable does not start (each answer's Viz-Store would be read
+    // trimmed, and no answer would verify)
+    let threwW: unknown, wGot = "";
+    try {
+      const sw = await mod.H.serveDurable(sink, { store: new mod.S.MemoryStore({ id: "SW " }), generation: 1, peers: {}, clock: () => 1000, onBreach: () => {}, onNotice: () => {}, peerAuth: { key: kB.privateKey, peers: { SA: kS.publicKey } } });
+      servers.push(sw);
+      const qw = sreq("/v0/x/log/Put", { store: "SA", gen: 1, key: kS.privateKey, id: "w1", body: { n: 1 } });
+      const rw = await sendS(sw.url, qw);
+      wGot = `started; answered ${rw.status}, its signature ${answerVerifies(rw, { method: "POST", ...qw }, kB.publicKey) ? "verifies" : "does not verify"}`;
+    } catch (e) { threwW = e; }
+    f.ok(threwW instanceof Error && threwW.message.includes("\"SW \""), `[${b}] a store id with trailing whitespace: serveDurable refuses to start (${threwW instanceof Error ? threwW.message : wGot})`);
+    // 11.5: a retry_in beyond the longest timer (2^31 - 1 ms) is kept: the unit is released at the instant asked for, the
+    // wait armed in bounded parts. Timers of at least 2^30 ms fire at once here, their delay counted in `warp`
+    const LONG = 2 ** 31 - 1 + 1000;
+    let warp = 0, t503 = 0, lateLw = -1, okLw = false;
+    fake.by.set("Lw", (q, res) => {
+      if (q.n === 1) { t503 = performance.now(); answerAs(res, q, kB.privateKey, 503, { "viz-store": sidB, "viz-generation": String(B.runtime.g) }, { outcome: "deferred", retry_in: LONG }); return; }
+      if (q.n === 2) lateLw = Math.round(warp + performance.now() - t503);
+      void forwardTo(fake.target, q, res);
+    });
+    const realSetTimeout = globalThis.setTimeout;
+    globalThis.setTimeout = ((fn: (...a: unknown[]) => void, ms?: number, ...a: unknown[]) => {
+      if ((ms ?? 0) >= 2 ** 30) { warp += ms!; return realSetTimeout(fn, 0, ...a); }
+      return realSetTimeout(fn, ms, ...a);
+    }) as unknown as typeof setTimeout;
+    try {
+      await go(A, "Lw");
+      okLw = await until(() => reqsOf("Lw").length >= 2 && logOpen(beA, "Lw") === 0, 6000);
+    } finally { globalThis.setTimeout = realSetTimeout; }
+    f.ok(okLw && lateLw >= LONG, `[${b}] a 503 with retry_in ${LONG} ms (over the longest timer): handed again no earlier than asked (${okLw}; after ${lateLw} ms)`);
+    // in the runtime, with a scripted transport: a release ends only its own hold, and a stale deferral is no answer
+    {
+      const be = backendOf(mod, b);
+      const handed: DurT.HandOff[] = [], releases: (() => void)[] = [];
+      let deferredN = 0, unknownN = 0;
+      const dr = new mod.D.DurableRuntime(impl, {
+        store: be.forRun(), generation: 1, clock: () => 1000, onBreach: () => {},
+        transport: (h) => { if (h.queue.port === "log") handed.push(h); else h.done("taken"); },
+        onDeferred: (_x, _h, r) => { deferredN++; releases.push(r); },
+        onUnknown: () => { unknownN++; },
+      });
+      dr.start();
+      // a release that comes late (the adapter's timer of the first hold, after the host released it early and the unit
+      // was deferred again) does not end the second hold
+      dr.receive("H", "cli", "Go", [1], { id: "h1" });
+      handed[0]?.done("deferred", { store: "SB", generation: 1 });
+      releases[0]?.();
+      dr.wake("H");
+      handed[1]?.done("deferred", { store: "SB", generation: 1 });
+      const before = handed.length;
+      releases[0]?.();
+      dr.wake("H");
+      f.ok(before === 2 && deferredN === 2 && handed.length === 2, `[${b}] an earlier hold's release, late, does not end a newer hold of the same unit (${before} hand-offs before it, ${handed.length} after; ${deferredN} deferrals)`);
+      // R3: a deferral of a run of the receiver at a generation below the one the instance has taken of it is no answer:
+      // unknown, never a hold
+      dr.receive("S5", "cli", "Go", [1], { id: "s1" });
+      const h5 = handed[handed.length - 1];
+      dr.receive("S5", "cli", "Go", [1], { id: "s2", from: "SB", generation: 2 });
+      const d0 = deferredN, u0 = unknownN;
+      h5?.done("deferred", { store: "SB", generation: 1 });
+      f.ok(h5?.entity === "S5" && dr.payload("S5")?.fence.SB === 2 && deferredN === d0 && unknownN === u0 + 1,
+        `[${b}] a deferral of a stale run of the receiver (generation 1, the instance's fence at 2): unknown, not a hold (${deferredN - d0} deferrals, ${unknownN - u0} unknown; fence ${JSON.stringify(dr.payload("S5")?.fence)})`);
+    }
+    // a keyed port: two conversations of one instance, two hand-offs in flight on one port
+    const kimpl = await kImplGen(mod), ksink = await kSinkGen(mod);
+    const beK = backendOf(mod, b), beKB = backendOf(mod, b);
+    const sidK = await idOf(kimpl, beK), sidKB = await idOf(ksink, beKB);
+    const BK = await run(ksink, beKB, { peerAuth: { key: kB.privateKey, peers: { [sidK]: kA.publicKey } } });
+    let kn = 0, keyEnd = "";
+    const AK = await run(kimpl, beK, {
+      peers: { log: fake.url }, retryDelay: 40, attempts: 2, timeout: 2000, onNotice: (n) => { notesA.push(n); }, onBreach,
+      peerAuth: { key: kA.privateKey, peers: { [sidKB]: kB.publicKey } }, fresh: () => `#k${++kn}${keyEnd}`,
+    });
+    const kOpen = (x: string) => { const D = beK.now().read(x); return (D.state?.man.live ?? []).filter((e) => e.kind === "outbox" && e.status === "unsettled").length; };
+    // a Conversation-Key with trailing whitespace: never written (it would be read trimmed: another conversation, and a
+    // signature that does not verify); one with a space inside goes as it is, verified and taken
+    keyEnd = " ";
+    fake.by.set("Kw", (q, res) => { void forwardTo(BK.url, q, res); });
+    await go(AK, "Kw");
+    keyEnd = "";
+    const okKw = await until(() => kOpen("Kw") === 0);
+    f.ok(okKw && reqsOf("Kw").length === 0 && noted("Kw", /Conversation-Key/), `[${b}] a Conversation-Key with trailing whitespace: the hand-off never written (the receiver gets nothing), the unit settled lost, reported (${okKw}; ${reqsOf("Kw").length} requests; open ${kOpen("Kw")})`);
+    keyEnd = " x";
+    fake.by.set("Ki", (q, res) => { void forwardTo(BK.url, q, res); });
+    await go(AK, "Ki");
+    keyEnd = "";
+    const okKi = await until(() => kOpen("Ki") === 0);
+    const kiKey = reqsOf("Ki")[0]?.headers["conversation-key"];
+    f.ok(okKi && /^#k\d+ x$/.test(kiKey ?? "") && reqsOf("Ki").length === 1 && AK.runtime.payload("Ki")?.peers.log === sidKB,
+      `[${b}] a Conversation-Key with a space inside: sent as it is, signed, verified and taken (${okKi}; ${JSON.stringify(kiKey)}; ${reqsOf("Ki").length} requests)`);
+    // 11.2: a port's binding as it is when the answer comes: the first conversation's answer held, the second's taken by
+    // the verified peer (learned), then the first answered 200 without fencing headers: no answer, the peer kept
+    const held9: { res?: http.ServerResponse } = {};
+    fake.by.set("K9", (q, res) => {
+      if (q.n === 1) { held9.res = res; fake.hung.push(res); return; }
+      void forwardTo(BK.url, q, res);
+    });
+    await go(AK, "K9");
+    await until(() => reqsOf("K9").length >= 1);
+    await go(AK, "K9");
+    const learnt9 = await until(() => AK.runtime.payload("K9")?.peers.log === sidKB);
+    if (held9.res) bare(held9.res, 200);
+    const ok9 = await until(() => reqsOf("K9").length >= 3 && kOpen("K9") === 0);
+    f.ok(learnt9 && ok9 && AK.runtime.payload("K9")?.peers.log === sidKB,
+      `[${b}] a bare 200 to a hand-off made before the port's peer was learned, answered after: no answer, the peer kept, handed again and taken (${learnt9} ${ok9}; ${reqsOf("K9").length} requests; peer ${AK.runtime.payload("K9")?.peers.log})`);
   } finally {
     for (const s of servers) await s.close({ stop: false });
     await fake.close();

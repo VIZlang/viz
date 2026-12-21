@@ -590,9 +590,10 @@ function verifies(data: Buffer, key: KeyObject, sig: string | undefined): boolea
   try { return edVerify(null, data, key, raw); } catch { return false; }
 }
 
-/** the largest answer body the sender keeps to verify its signature, in bytes (16 MiB): a larger answer cannot be
- *  verified, and is taken as one whose signature does not verify (a choice where the design is silent) */
-const MAX_ANSWER = 16 << 20;
+/** whether a header value travels as it is: HTTP drops the spaces and tabs at either end of a value, and Node refuses
+ *  a control character or one beyond latin1. A signed value that does not travel as it is would be read otherwise by
+ *  the receiver (another conversation, and a signature that does not verify), so it is never sent */
+const travels = (v: string): boolean => /^(?:[\x21-\x7e\x80-\xff](?:[\t\x20-\x7e\x80-\xff]*[\x21-\x7e\x80-\xff])?)?$/.test(v);
 
 /** the fencing headers of a request or an answer (any of them present) */
 const FENCING = ["viz-store", "viz-generation", "viz-fence", "viz-fence-store"];
@@ -638,6 +639,9 @@ export function breachToStderr(entity: string, breach: string[], _d?: Delivery, 
  *  fence, check every instance, re-arm the timers, start the publishers) before the server accepts a request. */
 export async function serveDurable(generated: Generated, opts: DurableHttpOptions): Promise<DurableHttp> {
   const attempts = opts.attempts ?? 3, retryDelay = opts.retryDelay ?? 200, timeout = opts.timeout ?? 10_000, maxBody = bodyCap(opts.maxBody);
+  /** the largest answer body the sender keeps to verify its signature: its own maxBody, as for a request's body (a
+   *  VIZ answer is small); a larger answer cannot be verified, and is taken as one whose signature does not verify */
+  const answerCap = maxBody;
   let closed = false;
   /** the hand-offs being tried */
   const sending = new Set<Promise<void>>();
@@ -677,6 +681,14 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       ...(one ? { "message-id": o.id, "idempotency-key": o.id } : {}),
       ...(o.key !== undefined && o.key !== null ? { "conversation-key": String(o.key) } : {}),
     };
+    // 11.2: a signed value the receiver would read otherwise (a Conversation-Key with a space at its end, say) is never
+    // sent: the try is unwritten, and reported
+    const odd = Object.entries(headers).find(([, v]) => !travels(v));
+    if (odd) {
+      notice(`a hand-off of '${h.entity}' on '${h.queue.port}': its ${odd[0] === "conversation-key" ? "Conversation-Key" : odd[0]} ${JSON.stringify(odd[1])} does not travel as it is in an HTTP header (a space or tab at an end, or a control character): the hand-off is never written`);
+      resolve("unwritten");
+      return;
+    }
     let req: http.ClientRequest;
     // 11.2: the request's string m(q), over the path as it goes on the wire and the body's bytes; signed with keys (the
     // fencing headers are sent in every mode: without keys a VIZ receiver refuses them, and both sides report it)
@@ -698,16 +710,16 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     trying.add(cancel);
     req.on("error", () => end(null));
     req.on("response", (res) => {
-      // the body is kept up to MAX_ANSWER (its signature covers it), then drained; a response cut before its end is no
+      // the body is kept up to answerCap (its signature covers it), then drained; a response cut before its end is no
       // answer
       const chunks: Buffer[] = [];
       let size = 0;
-      res.on("data", (c: Buffer) => { size += c.length; if (size <= MAX_ANSWER) chunks.push(c); else chunks.length = 0; });
+      res.on("data", (c: Buffer) => { size += c.length; if (size <= answerCap) chunks.push(c); else chunks.length = 0; });
       res.on("error", () => end(null));
       res.on("aborted", () => end(null));
       res.on("close", () => { if (!res.complete) end(null); });
       res.on("end", () => {
-        const status = res.statusCode ?? 0, body = size <= MAX_ANSWER ? Buffer.concat(chunks) : null;
+        const status = res.statusCode ?? 0, body = size <= answerCap ? Buffer.concat(chunks) : null;
         const s = senderHeaders(res.headers);
         const from = typeof s === "object" && s.from !== undefined && s.generation !== undefined ? { store: s.from, generation: s.generation } : undefined;
         const ra = res.headers["retry-after"], retryAfter = typeof ra === "string" ? { retryAfter: ra } : {};
@@ -720,7 +732,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         if (!from) { bad("its fencing headers are malformed"); return; }
         const key = auth.peers.get(from.store);
         if (!key) { bad(`its store '${from.store}' is not in peerAuth.peers`); return; }
-        if (!body) { bad(`its body is larger than ${MAX_ANSWER} bytes, so its signature cannot be verified`); return; }
+        if (!body) { bad(`its body is larger than ${answerCap} bytes, so its signature cannot be verified`); return; }
         const sig = res.headers["viz-signature"];
         if (!verifies(answerString(status, headerOf(res.headers), mq, body), key, typeof sig === "string" ? sig : undefined)) {
           bad(sig === undefined ? "it is not signed" : `its signature does not verify with the key of store '${from.store}'`);
@@ -762,7 +774,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       if (/^\d+$/.test(r.retryAfter.trim())) ms = Number(r.retryAfter.trim()) * 1000;
       else { const t = Date.parse(r.retryAfter); if (Number.isFinite(t)) ms = Math.max(0, t - Date.now()); }
     }
-    return Math.min(MAX_WAIT, ms ?? retryDelay);
+    return ms ?? retryDelay;
   };
   /** the `code` of an answer's JSON body, if any */
   const codeOf = (r: Got): unknown => { try { return r.body ? (JSON.parse(r.body.toString("utf8")) as { code?: unknown }).code : undefined; } catch { return undefined; } };
@@ -888,15 +900,22 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     }, wait));
   };
   const unarm = (t: Scheduled) => { const h = timers.get(scheduledName(t)); if (h) { clearTimeout(h); timers.delete(scheduledName(t)); } };
+  // a wait longer than a timer's longest (MAX_WAIT) is armed in parts, each at most MAX_WAIT, so that the wake comes no
+  // earlier than `ms` after it is armed (11.5: a deferral's instant is kept, whatever its length)
   const wake = (entity: string, ms = retryDelay, before?: () => void) => {
-    if (closed) return;
-    const h = setTimeout(() => {
-      wakes.delete(h);
+    const part = (left: number) => {
       if (closed) return;
-      before?.();
-      try { runtime.wake(entity); } catch (e) { if (!(e instanceof RunStopped)) console.error(`viz runtime: a wake of '${entity}': ${say(e)}`); }
-    }, ms);
-    wakes.add(h);
+      const step = Math.min(MAX_WAIT, left);
+      const h = setTimeout(() => {
+        wakes.delete(h);
+        if (closed) return;
+        if (left - step > 0) { part(left - step); return; }
+        before?.();
+        try { runtime.wake(entity); } catch (e) { if (!(e instanceof RunStopped)) console.error(`viz runtime: a wake of '${entity}': ${say(e)}`); }
+      }, step);
+      wakes.add(h);
+    };
+    part(ms);
   };
 
   const { port: _p, host: _h, peers: _pe, attempts: _a, retryDelay: _r, timeout: _t, onError: _e, maxBody: _m, peerAuth: _pa, ...rest } = opts;
@@ -930,6 +949,9 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
   };
   // a restart that fails (fenced at its fence, or by a later check) leaves nothing armed
   try { runtime.start(); } catch (e) { quiesce(); throw e; }
+  // 11.2: the store's id goes in every answer's Viz-Store, signed; one that does not travel as it is would be read
+  // otherwise by every peer (no answer would verify, and R3's fence and R4's echo would name another store)
+  if (!travels(runtime.storeId)) { quiesce(); throw new Error(`the store's id ${JSON.stringify(runtime.storeId)} does not travel as it is in an HTTP header (a space or tab at an end, or a control character): serveDurable does not start`); }
   // 11.2: the store's id and public key, for the peers' configuration; or the opt-out, which leaves OI-13 open
   if (auth.mode === "keys") notice(`peerAuth: this store's id is '${runtime.storeId}', and its public key (Ed25519) is\n${String(auth.pub!.export({ type: "spki", format: "pem" })).trim()}`);
   else if (auth.mode === "none") notice("peerAuth is \"none\": the fencing headers are taken from any client, unauthenticated, so a forged one can raise a fence or lift a hold (OI-13 of item9-proof.md open; durable-op6.md 11)");

@@ -1137,7 +1137,14 @@ assumption PD (11.3). A bound port whose receiver is replaced by one outside VIZ
 settles nothing until the operator declares it `"outside"` in `ports` (under PD from then on), as a held unit waits for
 its receiver (O3). A choice where the decision is silent: the sender sends its fencing headers in every mode, signed
 when it has a key; without keys a VIZ receiver refuses them (403), and the misconfiguration is reported on both sides
-rather than the sender being taken silently for a client outside VIZ.
+rather than the sender being taken silently for a client outside VIZ. The sender keeps an answer's body up to its own
+`maxBody` to verify it (a VIZ answer is small); a larger one cannot be verified, and is taken as one whose signature
+does not verify. A signed value that HTTP does not carry as it is (a space or a tab at either end, which the receiver's
+parser drops, or a control character) is never sent: a `Conversation-Key` read trimmed would be another conversation,
+and its signature would not verify, so the hand-off is not written (the try is unwritten, as one whose request cannot
+be built, and reported); `serveDurable` does not start with a store id that HTTP does not carry as it is. The binding
+of a port is judged again when the answer is settled: an answer without fencing headers to a hand-off made before the
+port's peer was learned, settled after another conversation's settlement on the port learned it, is no answer.
 
 **In process.** `DurableRuntime.receive` and `receiveUnit` take the sender's fields (`from`, `generation`, `echo`) from
 their host, who is trusted: the check is the adapter's, as the wire is.
@@ -1234,10 +1241,12 @@ cost of a nonce cache in the payload or of an assumption on the peers' clocks. â
 
 A **503** answer (`deferred`; `serveDurable` answers 503 only for a deferral) and a **403** answer with the code
 `runtime.peer_unauthenticated`, each from a VIZ receiver (an answer whose fencing headers verified; under `"none"`,
-whose fencing headers are present), **keep the unit in flight: it is never settled `lost`**, and neither answer counts
+whose fencing headers are present, and of a generation of that store not below the one the instance has taken: a stale
+run's 503 is `unknown`, as R3 makes its 412), **keep the unit in flight: it is never settled `lost`**, and neither answer counts
 against `attempts`. The transport answers the hand-off with a new answer, `deferred`, carrying the instant at which to
 hand it again: for a 503, `Retry-After` (and `retry_in`, in milliseconds, from the body when present, as
-refusal-policy.md 4.2 asks), at which the publisher is woken (not after `retryDelay`); for a 403, `retryDelay`, and the
+refusal-policy.md 4.2 asks), at which the publisher is woken (not after `retryDelay`; a wait longer than a timer's
+longest is armed in parts, never cut short, and only the release of a hold ends that hold); for a 403, `retryDelay`, and the
 adapter reports the answer through `onNotice` (`onError`'s signature names a timer, `Scheduled`; the decision allows
 either, and the notice is the one whose signature fits). For decision Q16 such an attempt is one answered with the
 peer's verified headers, and nothing more: it enters the publisher's `heard` as any such answer does, and the next
@@ -1328,7 +1337,13 @@ durable services and a scripted client:
 - an attempt answered `unknown` (the scripted transport takes the unit at a receiver outside VIZ and returns no
   answer), then a 503 `deferred` of the verified peer: the next hand-off counted as a copy (one `dup` of the port's
   budget spent, and a breach beyond it); likewise after a takeover, where the run's first hand-off of a unit an
-  earlier run handed is deferred by the verified peer: the next hand-off counted.
+  earlier run handed is deferred by the verified peer: the next hand-off counted;
+- found in review of the code: a signed 2xx over the sender's `maxBody`: no answer, handed again; a `Conversation-Key`
+  with a space at its end: never sent, the unit settled `lost` after its tries, reported, and one with a space inside
+  sent as it is and taken; a store id with a space at its end: `serveDurable` does not start; a `retry_in` beyond the
+  longest timer: handed again no earlier than asked; a release of an earlier hold of a unit, late: the newer hold kept;
+  a 503 of a stale run of the receiver: `unknown`, no hold; on a keyed port, a bare 2xx to a hand-off made before a
+  concurrent hand-off learned the peer: no answer, the peer kept.
 
 **Mutations**, each of which must fail the gate: the verification skipped (every signature taken); the body left out of
 the signed string (or its length prefix left out); the request's string left out of the answer's; the generation left
@@ -1342,7 +1357,10 @@ capacity deferred (503) in place of refused (the queue never moves on); the capa
 (the unit taken under capacity 2 refused 422 after the restart with capacity 1, and settled `lost` although taken);
 and, for 11.5, a deferral of a VIZ receiver
 settled `lost` after `attempts`, a 403 `runtime.peer_unauthenticated` settled `lost`, and a verified deferral that
-resets the publisher's `heard` (the hand-off after an `unknown` attempt and a deferral left uncounted).
+resets the publisher's `heard` (the hand-off after an `unknown` attempt and a deferral left uncounted); and, found in
+review of the code, the answer's cap at 16 MiB, a value HTTP does not carry as it is sent, `serveDurable` started with
+such a store id, a release that ends any hold of its unit, a stale run's deferral taken as one, a deferral's wait cut at
+the longest timer, and the binding judged only when the hand-off starts.
 
 ### 11.8 Milestone, and what goes into durable-proof.md
 
@@ -1423,3 +1441,11 @@ rule) or an id is in `seen` with no entry (Q10), whatever the capacity; the 422 
 ids is recorded, and after the deferral at a reading at most `B + E`, so that a unit an earlier run took and dropped
 before a restart that lowered the capacity and raised `E` is deferred, not refused (durable-proof.md 3.7, L9a (i) to
 (iii)). Its gate case and mutation in 11.7 and in the gate `retention` (durable-proof.md section 9).
+
+**Found in review of the code and decided under the owner's standing approval (2026-12-21)**, each reproduced by a gate
+case on the code before its fix and reported for the owner's veto: (7) the sender keeps an answer's body up to its own
+`maxBody` (it kept up to 16 MiB per hand-off in flight); (8) a signed value that HTTP does not carry as it is is never
+sent: refused, not normalized, since a `Conversation-Key` trimmed by the sender would merge two conversations; a store
+id that does not travel as it is stops `serveDurable` at its start; (9) the binding of a port is judged again when the
+answer is settled (11.2); (10) a deferral of a stale run of the receiver is `unknown` (R3), a deferral's wait is never
+cut at the longest timer, and a release ends only its own hold (11.5).

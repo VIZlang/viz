@@ -363,8 +363,9 @@ interface Pub {
   /** Q16: what this run heard of the attempts of the unit `unit` (its keys): `ok` while every attempt of it was handed
    *  by this run and answered with the fencing headers of one store, `store` (the first answer names it) */
   heard?: { unit: string; ok: boolean; store?: string };
-  /** durable-op6.md 11.5: the unit (its keys) its receiver deferred, not handed again until the host releases it */
-  hold?: string;
+  /** durable-op6.md 11.5: the unit (its keys) its receiver deferred, not handed again until the host releases it; each
+   *  hold its own object, which only its own release ends (a late release of an earlier hold of the unit ends nothing) */
+  hold?: { unit: string };
 }
 
 /** A step's commit: its id, the breaches it records with the id of their report (`PendingBreach`), and (a delivery's)
@@ -1493,7 +1494,7 @@ export class DurableRuntime {
       // 11.5: a unit its receiver deferred waits for the host's release (the instant the receiver asked for); a hold of
       // a unit no longer at the head (settled since) holds nothing
       if (p.hold !== undefined) {
-        if (p.hold === u.keys.join()) return;
+        if (p.hold.unit === u.keys.join()) return;
         p.hold = undefined;
       }
       const again = m.again.has(qk) || (p.unit.length > 0 && p.unit.join() === u.keys.join());
@@ -1612,9 +1613,9 @@ export class DurableRuntime {
       if (!from || (p.heard.store !== undefined && p.heard.store !== from.store)) p.heard.ok = false;
       else p.heard.store = from.store;
     }
-    // R3 first: a `fenced` answer of a run of the receiver at a generation below the one this instance has taken of
-    // it is no answer (a stale run gave it): it stops nothing, and the unit's outcome is unknown
-    if (how === "fenced" && from) {
+    // R3 first: a `fenced` or `deferred` answer of a run of the receiver at a generation below the one this instance
+    // has taken of it is no answer (a stale run gave it): it stops and holds nothing, and the unit's outcome is unknown
+    if ((how === "fenced" || how === "deferred") && from) {
       const had = own(this.payloadOf(this.store.read(x)).fence, from.store);
       if (had !== undefined && from.generation < had) how = "unknown";
     }
@@ -1625,9 +1626,9 @@ export class DurableRuntime {
       // as any answer with the peer's fencing headers does (Q16's one rule, 4.7: it vouches for this attempt only)
       p.busy = false;
       if (p.h && this.opts.onDeferred) {
-        const unit = p.unit.join();
-        p.hold = unit;
-        try { this.opts.onDeferred(x, p.h, () => { if (p.hold === unit) p.hold = undefined; }); } catch (e) { if (p.hold === unit) p.hold = undefined; throw e; }
+        const hold = { unit: p.unit.join() };
+        p.hold = hold;
+        try { this.opts.onDeferred(x, p.h, () => { if (p.hold === hold) p.hold = undefined; }); } catch (e) { if (p.hold === hold) p.hold = undefined; throw e; }
       }
       return;
     }
@@ -1667,7 +1668,16 @@ export class DurableRuntime {
       // (with `lost`, the earlier tries' answering runs too: an answer that is no answer cannot show the unit was not
       // taken; with `taken`, the answer that took it decides)
       const stale = (a: Peer) => { const had = own(P.fence, a.store); return had !== undefined && a.generation < had; };
+      // durable-op6.md 11.2: a port is bound once its VIZ peer is learned, and on a bound port an answer without the
+      // peer's fencing headers is no answer. The transport judged the binding when the hand-off started; an answer
+      // without them to a hand-off made before the peer was learned (by another conversation's settlement on the port
+      // since) is no answer either: it settles nothing and forgets no peer
+      const unbound = !from && p.h?.peer === undefined && own(P.peers, p.queue.port) !== undefined;
       if (open.length && [...(from ? [from] : []), ...(how === "lost" ? seen : [])].some(stale)) {
+        for (const k of open) m.unknown.add(k);
+        p.busy = false;
+        unknown = true;
+      } else if (open.length && unbound) {
         for (const k of open) m.unknown.add(k);
         p.busy = false;
         unknown = true;
