@@ -4893,8 +4893,9 @@ async function gatePeerAuth(mod: Mod, f: Fails, b: Backend): Promise<void> {
       const lateRun = (x: string, wakeOnNotice: boolean) => {
         const handed: DurT.HandOff[] = [], unknownOf: DurT.HandOff[] = [], notes: string[] = [];
         let kn2 = 0, retryTaken = false;
+        const be = backendOf(mod, b);
         const dr: DurT.DurableRuntime = new mod.D.DurableRuntime(kimpl, {
-          store: backendOf(mod, b).forRun(), generation: 1, clock: () => 1000, onBreach: () => {}, fresh: () => `#r${++kn2}`, binds: () => true,
+          store: be.forRun(), generation: 1, clock: () => 1000, onBreach: () => {}, fresh: () => `#r${++kn2}`, binds: () => true,
           transport: (h) => { handed.push(h); if (handed.length > 2) { retryTaken = true; h.done("taken", { store: "SB", generation: 2 }); } },
           onUnknown: (_x, h) => { unknownOf.push(h); },
           onNotice: (n) => { notes.push(n); if (wakeOnNotice) dr.wake(x); },
@@ -4903,7 +4904,8 @@ async function gatePeerAuth(mod: Mod, f: Fails, b: Backend): Promise<void> {
         dr.receive(x, "cli", "Go", [1], { id: `${x}1` });
         dr.receive(x, "cli", "Go", [1], { id: `${x}2` });
         handed[1]?.done("taken", { store: "SB", generation: 2 });
-        return { dr, handed, unknownOf, notes, retried: () => retryTaken };
+        const open = () => { const D = be.now().read(x); return (D.state?.man.live ?? []).filter((r) => r.kind === "outbox" && r.status === "unsettled").length; };
+        return { dr, handed, unknownOf, notes, retried: () => retryTaken, open };
       };
       // the first's last try answered without fencing headers, an earlier try's verified answer of a stale run (SB at
       // generation 1): no answer (R3), and reported as the binding at settlement reports such an answer
@@ -4916,8 +4918,8 @@ async function gatePeerAuth(mod: Mod, f: Fails, b: Backend): Promise<void> {
       const w = lateRun("LW", true);
       const first = w.handed[0];
       first?.done("taken", undefined, undefined, true);
-      f.ok(w.retried() && w.unknownOf.length === 1 && w.unknownOf[0] === first,
-        `[${b}] a host's wake from the notice hands the unit again, taken at once: the unit reported unknown is the first attempt's (${w.retried()}; ${w.unknownOf.length} unknown; ${w.unknownOf.map((h) => h === first ? "the first attempt" : "the retry").join(", ")})`);
+      f.ok(w.retried() && w.open() === 0 && w.unknownOf.length === 1 && w.unknownOf[0] === first,
+        `[${b}] a host's wake from the notice hands the unit again, taken at once: settled in the store, and the unit reported unknown is the first attempt's (${w.retried()}; open ${w.open()}; ${w.unknownOf.length} unknown; ${w.unknownOf.map((h) => h === first ? "the first attempt" : "the retry").join(", ")})`);
     }
   } finally {
     for (const s of servers) await s.close({ stop: false });
