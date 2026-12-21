@@ -53,6 +53,7 @@ import { Action, AnswerStop, Conv, Ded, Event, Msg, Semantics, State, StepResult
 import { isFinal } from "../lang/typecheck.js";
 import { Renderer } from "../run/render.js";
 import { serviceFromData } from "../gen/model.js";
+import { ageOf, type AgeOf } from "./age.js";
 import { VERSION } from "../version.js";
 
 export type { RType, Value } from "../lang/typecheck.js";
@@ -284,8 +285,13 @@ export interface Delivery {
   /** for rejected: why. "protocol": outside the protocol in `state`; "late": an instant of the message is outside
    *  its window after arrival; "window": a date of the message is outside its window of units from now(D) (F5b), or
    *  a timeline value outside its window H[A..B] from the step's reading of the counter (F6b). For deferred:
-   *  "receipt" when it waits for settlements (C4r), none for an opening beyond `max + 1` entries */
-  reason?: "protocol" | "late" | "window" | "receipt";
+   *  "receipt" when it waits for settlements (C4r), "retention" when the durable runtime defers a new id on a port
+   *  with retention by age (durable-proof.md 3.7; an internal option until item 9's M3), none for an opening beyond
+   *  `max + 1` entries */
+  reason?: "protocol" | "late" | "window" | "receipt" | "retention";
+  /** for deferred with `reason` "retention": the ms after which the request may be taken (the first instant past the
+   *  expiry, or the drop bound, that holds it back: durable-proof.md 3.7) */
+  retryIn?: number;
 }
 
 /** A timer or a contract timeout the runtime asks the host to fire at `at` (ms of the runtime's clock): the host
@@ -331,7 +337,9 @@ export interface RuntimeOptions {
   /** Q10 of docs/design/durable-proof.md (the durable runtime sets it; 0.1 keeps every seen id, and 64 `dedup` records
    *  beyond those the model keeps): `ids`, the ids seen kept per port, the oldest dropped first; `records`, the `dedup`
    *  records kept per port beyond those the model keeps. A record dropped is remembered while its id is kept
-   *  (`recordDropped`), so that a copy with no record is told from a message that never had one */
+   *  (`recordDropped`), so that a copy with no record is told from a message that never had one. Retention by age
+   *  (durable-proof.md 3.2) is not an option of this runtime: it is internal to the durable runtime until item 9's M3
+   *  (`./age.ts`), and a key `age` here is refused (a TypeError) */
   retention?: { ids: number; records: number };
   /** PO11: the identity of each occurrence of an attempt's breaches, in the order of its list, given just before
    *  `onBreach` (docs/design/po11-proof.md, section 2: A1, the deadline's arming; A2, the timeline and the readings it
@@ -524,6 +532,25 @@ export interface InstanceData {
   obs?: Counts;
 }
 
+/** an instance as JSON (`InstanceData`), a copy */
+function dataOf(i: Instance): InstanceData {
+  return JSON.parse(JSON.stringify({
+    state: i.state, inflight: [...i.inflight], seen: i.seen.map((m) => [...m]), exch: i.exch, gen: [...i.gen], due: [...i.due],
+    late: [...i.late], origin: i.origin ?? null, lagged: [...i.lagged], outside: !!i.outside, peer: [...i.peer], replies: [...i.replies],
+    ...(i.dropped?.size ? { dropped: [...i.dropped] } : {}), ...(i.obs ? { obs: i.obs } : {}),
+  })) as InstanceData;
+}
+/** an instance from its JSON (`InstanceData`), a copy */
+function instanceOf(d: InstanceData): Instance {
+  const x = JSON.parse(JSON.stringify(d)) as InstanceData;
+  return {
+    state: x.state, inflight: new Map(x.inflight), seen: x.seen.map((e) => new Map(e)), exch: x.exch, gen: new Map(x.gen), due: new Map(x.due),
+    late: new Set(x.late), lagged: new Set(x.lagged), peer: new Map(x.peer),
+    ...(x.origin ? { origin: x.origin } : {}), ...(x.outside ? { outside: true as const } : {}), replies: new Map(x.replies),
+    ...(x.dropped?.length ? { dropped: new Set(x.dropped) } : {}), ...(x.obs ? { obs: x.obs } : {}),
+  };
+}
+
 /** Q10: the highest number of the ids seen `seen` (0: none), by a loop: a spread of the map as call arguments throws a
  *  RangeError once it holds more numbers than the engine takes as arguments (a large `retention.ids`) */
 function highest(seen: Map<string, number>): number {
@@ -585,7 +612,12 @@ export class Runtime {
   /** the entry going on for each entity, if any (see `exclusive`) */
   private holds = new Map<string, Hold>();
 
+  /** retention by age (durable-proof.md 3.2): given by the durable runtime only, through `ageOf` (./age.ts) */
+  private readonly ageFn: AgeOf | undefined;
   constructor(readonly generated: Generated, readonly opts: RuntimeOptions = {}) {
+    // retention by age is internal until item 9's M3: a host's key `age` in `retention` is refused
+    if (opts.retention && typeof opts.retention === "object" && "age" in opts.retention) throw new TypeError("retention takes no key 'age': retention by age is internal to the durable runtime until item 9's M3 (durable-proof.md 3.2)");
+    this.ageFn = ageOf.get(opts);
     const per = generated.component.per;
     const f = opts.fresh;
     // `made` and `current` are this step's, taken before any host code runs: `avoid` may deliver to another entity,
@@ -1278,7 +1310,7 @@ export class Runtime {
     inst.state = r.state;
     if (att) att.committed = true;
     this.forgetLag(inst, act);
-    this.prune(inst);
+    this.prune(inst, entity);
     this.peerRestarts(inst);
     this.reschedule(entity, inst, act);
     // the state is final: from here on, only `settle` and `tick` are taken on this instance until the messages are
@@ -1566,8 +1598,10 @@ export class Runtime {
    *  `last`, and of the message a broker may redeliver, `rd`, while the conversation lives), and of the others the
    *  last 64 (per port, whatever their conversation; `retention.records` with the retention): the runtime cannot see
    *  whether a copy is still on the network, and a copy may come after its conversation closed. With the retention,
-   *  the ids seen are bounded too (`retention.ids`, Q10). */
-  private prune(inst: Instance) {
+   *  the ids seen are bounded too (`retention.ids`, Q10). On a port with retention by age (given by the durable runtime through `ageOf`), neither
+   *  is dropped by count: the ids and records of a commit past its expiry instant leave together, once the model keeps
+   *  none of those records (`ageGroups`). */
+  private prune(inst: Instance, entity: string) {
     const s = inst.state;
     // an exchange the component's side has closed: a reply with its id is stale from now on
     this.sem.ports.forEach((_p, i) => {
@@ -1580,11 +1614,15 @@ export class Runtime {
       if (this.sem.convIndex(s, i, k) < 0) inst.peer.delete(qk);
     }
     const keep = this.opts.retention;
-    if (s.dd) this.pruneRecords(inst, keep);
+    // retention by age: the groups of each port that has it (null: the counts apply)
+    const aged = this.sem.ports.map((_p, i) => this.ageFn?.(entity, i) ?? null);
+    if (s.dd) this.pruneRecords(inst, keep, aged);
+    aged.forEach((groups, p) => { if (groups) this.ageGroups(inst, p, groups); });
     // Q10: with the retention, each port keeps its last `ids` seen ids (the oldest go first), but never the id of a
     // record it keeps (a copy of it is answered from the record); a dropped record is remembered while its id is kept
     if (keep) {
       inst.seen.forEach((seen, p) => {
+        if (aged[p]) return;
         const recs = new Set((s.dd ?? []).filter((r) => r.p === p).map((r) => r.id));
         let over = seen.size - keep.ids;
         for (const [id, n] of seen) { if (over <= 0) break; if (!recs.has(n)) { seen.delete(id); over--; } }
@@ -1600,18 +1638,14 @@ export class Runtime {
     }
   }
   /** the `dedup` records beyond those the model keeps: the last `retention.records` per port (64 without it) */
-  private pruneRecords(inst: Instance, keep: RuntimeOptions["retention"]) {
+  private pruneRecords(inst: Instance, keep: RuntimeOptions["retention"], aged: (string[][] | null)[]) {
     const s = inst.state;
     if (!s.dd) return;
-    const model = (r: Ded) => {
-      if (this.sem.kind[r.p] === "plain") return s.last[r.p]?.id === r.id;
-      const c = s.cv![r.p][this.sem.convIndex(s, r.p, r.k)];
-      return !!c && (c.last?.id === r.id || c.rd?.id === r.id);
-    };
     const kept = new Map<number, number>();
     for (let x = s.dd.length - 1; x >= 0; x--) {
       const r = s.dd[x];
-      if (model(r)) continue;
+      // a port with retention by age drops no record by count (`ageGroups`)
+      if (aged[r.p] || this.modelKeeps(s, r)) continue;
       const n = (kept.get(r.p) ?? 0) + 1;
       kept.set(r.p, n);
       if (n > (keep?.records ?? DEDUP_KEEP)) {
@@ -1622,6 +1656,32 @@ export class Runtime {
     // F1: the reply ids of a record that went
     const live = new Set(s.dd.map((r) => ddKey(r.p, r.k, r.id)));
     for (const k of [...inst.replies.keys()]) if (!live.has(k)) inst.replies.delete(k);
+  }
+  /** L0-F4: whether the model keeps the `dedup` record `r` in `s`: the record of the last message the client of its
+   *  conversation sent (`last`), or of the message a broker may redeliver (`rd`) while its conversation lives */
+  private modelKeeps(s: State, r: Ded): boolean {
+    if (this.sem.kind[r.p] === "plain") return s.last[r.p]?.id === r.id;
+    const c = s.cv![r.p][this.sem.convIndex(s, r.p, r.k)];
+    return !!c && (c.last?.id === r.id || c.rd?.id === r.id);
+  }
+  /** Retention by age (durable-proof.md 3.2, Q10 amended, L9a) on port `p`: each group of `groups` (what one commit
+   *  past its expiry instant added: its ids, with their `dedup` records) leaves whole, its ids from `seen`, their
+   *  records and the records' reply ids, unless the model keeps one of its records (L0-F4), which keeps the whole
+   *  group (the take that replaces the model's record lets it leave). Never by count */
+  private ageGroups(inst: Instance, p: number, groups: string[][]): void {
+    const s = inst.state, seen = inst.seen[p];
+    if (!seen) return;
+    for (const g of groups) {
+      const nums = new Set(g.flatMap((id) => (seen.has(id) ? [seen.get(id)!] : [])));
+      if (!nums.size) continue;
+      if ((s.dd ?? []).some((r) => r.p === p && nums.has(r.id) && this.modelKeeps(s, r))) continue;
+      for (const id of g) seen.delete(id);
+      if (s.dd) s.dd = s.dd.filter((r) => !(r.p === p && nums.has(r.id)));
+      for (const k of [...inst.replies.keys()]) {
+        const kp = Number(k.slice(0, k.indexOf("|"))), n = Number(k.slice(k.lastIndexOf("|") + 1));
+        if (kp === p && nums.has(n)) inst.replies.delete(k);
+      }
+    }
   }
 
   /** The transport is done with a sent message: the peer took it (`how`, by default), or it was lost. It is no longer
@@ -1665,7 +1725,7 @@ export class Runtime {
       for (const x of [k, ...earlier].sort((a, b) => b - a)) { q.splice(x, 1); ids.splice(x, 1); }
       this.sem.tidy(s);
       inst.state = s;
-      this.prune(inst);
+      this.prune(inst, entity);
       this.peerRestarts(inst);
       return;
     }
@@ -1697,25 +1757,21 @@ export class Runtime {
   exportInstance(entity: string): InstanceData | null {
     const i = this.instances.get(entity);
     if (!i) return null;
-    return JSON.parse(JSON.stringify({
-      state: i.state, inflight: [...i.inflight], seen: i.seen.map((m) => [...m]), exch: i.exch, gen: [...i.gen], due: [...i.due],
-      late: [...i.late], origin: i.origin ?? null, lagged: [...i.lagged], outside: !!i.outside, peer: [...i.peer], replies: [...i.replies],
-      ...(i.dropped?.size ? { dropped: [...i.dropped] } : {}), ...(i.obs ? { obs: i.obs } : {}),
-    }));
+    return dataOf(i);
   }
   /** The durable runtime: replaces the instance of `entity` with `d` (none: forgets it, and the next entry starts
    *  from the initial instance). Not while an entry on `entity` is going on. */
   importInstance(entity: string, d: InstanceData | null): void {
     if (this.holds.has(entity)) throw new Error(`internal error: an instance replaced while an entry on '${entity}' is going on`);
     if (!d) { this.instances.delete(entity); return; }
-    const x = JSON.parse(JSON.stringify(d)) as InstanceData;
-    const inst: Instance = {
-      state: x.state, inflight: new Map(x.inflight), seen: x.seen.map((e) => new Map(e)), exch: x.exch, gen: new Map(x.gen), due: new Map(x.due),
-      late: new Set(x.late), lagged: new Set(x.lagged), peer: new Map(x.peer),
-      ...(x.origin ? { origin: x.origin } : {}), ...(x.outside ? { outside: true as const } : {}), replies: new Map(x.replies),
-      ...(x.dropped?.length ? { dropped: new Set(x.dropped) } : {}), ...(x.obs ? { obs: x.obs } : {}),
-    };
-    this.instances.set(entity, inst);
+    this.instances.set(entity, instanceOf(d));
+  }
+  /** The durable runtime's retention by age (durable-proof.md 3.2), at a commit: the instance `d` (unchanged) with each
+   *  group of `groups` on port `p` dropped as `prune` drops it (whole, unless the model keeps one of its records) */
+  ageOut(d: InstanceData, p: number, groups: string[][]): InstanceData {
+    const inst = instanceOf(d);
+    this.ageGroups(inst, p, groups);
+    return dataOf(inst);
   }
 
   /** The state of an instance: variables in declaration order, the component's protocol state of each port (of

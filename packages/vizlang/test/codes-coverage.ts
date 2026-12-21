@@ -551,6 +551,23 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
       } finally { await s.close(); }
     }
   }
+  // the durable HTTP adapter with retention by age on a port (docs/design/durable-proof.md 3.7; the option is internal,
+  // given through `internalOf`): a unit of two messages, none recorded, on a port of capacity 1 is refused with 422
+  {
+    const g = await loadGenerated(load(svc(), comp(h("x = n"), "  var x: int[0..3]")), dir, `case${++k}`);
+    const { serveDurable } = await import("../src/runtime/http.js");
+    const { internalOf } = await import("../src/runtime/durable/index.js");
+    const { MemoryStore } = await import("../src/runtime/store/index.js");
+    const opts = { store: new MemoryStore(), generation: 1, peers: {}, peerAuth: "none" as const, onBreach: () => {}, onNotice: () => {} };
+    internalOf.set(opts, { aged: { cli: { expiry: 60_000, skew: 5_000, capacity: 1 } } });
+    const s = await serveDurable(g, opts);
+    try {
+      const r = await fetch(`${s.url}/v0/e/cli`, { method: "POST", body: JSON.stringify({ messages: [{ message: "Ping", id: "u1", fields: { n: 1 } }, { message: "Ping", id: "u2", fields: { n: 1 } }] }),
+        headers: { "content-type": "application/json", "viz-store": "SQ", "viz-generation": "1" } });
+      const b = await r.json() as { code?: unknown; values?: unknown };
+      expect("runtime.unit_over_capacity", `serveDurable, a unit of 2 on an aged port of capacity 1 (${r.status})`, r.status === 422 ? b : { code: `HTTP ${r.status}` });
+    } finally { await s.close(); }
+  }
 }
 
 // ---------------------------------------------------------------------------------------------------------------

@@ -22,7 +22,7 @@ RD2 are durable-p5.md's. **Status: accepted by the owner as reviewed (2026-12-17
 implements the owner's decision Q2 of roadmap-1.0.md; four points of detail that the decision does not settle (O1 to
 O4) were decided by the owner, and the owner adopted the closure of W-ext and W-peer by R6, added after M1 (decision
 O5, 2026-12-17; section 10). Section 11 (2026-12-21, the owner's decision on OI-13 (a) of item9-proof.md) takes the
-fencing headers only from authenticated VIZ peers; it is designed, to be built with durable-proof.md's M4c.**
+fencing headers only from authenticated VIZ peers; it is built with durable-proof.md's M4c.**
 
 **Result.**
 - **The mechanism has six rules** (section 2). R1: a commit applies only if both its version and its generation are
@@ -1025,8 +1025,8 @@ of generations misses no run that may still act on a key (a run that fenced and 
 
 **Status: designed (2026-12-21), built with milestone M4c of durable-proof.md (section 9), its part on authenticated
 peers (`packages/vizlang/src/runtime/http.ts`, the gate `peer-auth` of `test/durable-runtime.ts`); the cases and
-mutations of 11.7 on an aged port's capacity (422 `runtime.unit_over_capacity`) and the 503 of retention by age come
-with that retention, not built yet.** It closes open item OI-13 of item9-proof.md (section 13) in the form (a) the owner decided: the
+mutations of 11.7 on an aged port's capacity (422 `runtime.unit_over_capacity`) and the 503 of retention by age are
+built with that retention, M4c's other part (the gate `retention`: durable-proof.md section 9).** It closes open item OI-13 of item9-proof.md (section 13) in the form (a) the owner decided: the
 fencing headers are taken only from an authenticated VIZ peer. Item 9's form (b) (no fencing header on a request that
 carries `Origin`) stays with item 9's M3 and is independent of this section.
 
@@ -1391,7 +1391,10 @@ the sender's signing and verifying, the bound ports (`ports`, and those learned)
 settles nothing, the rule of 11.5, the gate `peer-auth` and its mutations; about 250 lines and tests. The CHANGELOG
 entry of the build marks the default as a breaking change. Into durable-proof.md: the ledger rows PK, EU and PD and the
 receivers' row (1.3, as 11.3), the VIZ peer of 4.7 and decision Q16 read as one whose headers verified, PUBLISH's line 6
-(3.5) with 11.5, and M4c (section 9).
+(3.5) with 11.5, and M4c (section 9). The cases and mutations of 11.7 on an aged port's capacity (the 422 a VIZ sender
+settles as a refusal, its queue going on; the unit taken under capacity 2, its answer lost, answered from its record
+after a restart with capacity 1 and settled `taken`; a unit over the capacity deferred in place of refused; the capacity
+checked before the response index) are built with M4c's retention by age, in its gate `retention`.
 
 ### 11.9 Decisions
 
