@@ -1267,7 +1267,8 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   its commit record, with `Idempotent-Replayed: true`; nothing is run or committed. A retry whose commit left the
   response horizon gets a 500, and is not run.
 - Every request and every response carries `Viz-Store` (the store's id) and `Viz-Generation` (the generation of the
-  run that sends or answers); a request from a durable runtime also carries `Viz-Fence` and `Viz-Fence-Store`, the
+  run that sends or answers; with `peerAuth` keys, below, the 404, 405 and 413 written before the body is read carry
+  neither); a request from a durable runtime also carries `Viz-Fence` and `Viz-Fence-Store`, the
   generation of the receiving store its instance has taken and that store's id. The headers of a pair go together,
   and a generation is a positive integer, else 400. A request of a store at a generation below the one the instance
   has taken of that store gets 412 (`"outcome": "fenced"`), and changes nothing; a sender that gets 412 stops its run,
@@ -1281,7 +1282,8 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   taken whole in one step (200, `"outcome": "taken"`, with each message's delivery) or not at all (`"outcome":
   "refused"`, with the status of the first message not taken). A unit is taken only on a 2xx answer (a redirect is
   not followed, and takes nothing); it is tried up to 3 times, each try bounded by the timeout from its start, the
-  connection included; a unit whose tries all had an answer that does not take it is lost, and at the first try
+  connection included; a unit whose tries all had an answer that does not take it is lost (but for the answers of a
+  VIZ receiver that keep it in flight, below), and at the first try
   with no such answer its outcome is not known: it stays in flight, and the runtime hands it again after
   `retryDelay`. The adapter never tries a unit again after a try with no answer itself, since the receiver may have
   taken it: a unit handed again is a copy, which the runtime counts first (below). An answer counts as one that does not take the unit only
@@ -1290,6 +1292,28 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   input past its take point (the commit of the input begun, or the input found in its response index): there only
   the step's own answer is written, and any other failure (a check after the commit, say) closes the connection, so
   that its sender sees no answer.
+- Authenticated peers (docs/design/durable-op6.md section 11). The fencing headers are taken only from a VIZ peer
+  that signs its request. The option `peerAuth: { key, peers, ports? }` gives this store's Ed25519 private key, each
+  peer store's public key by its store id (`Viz-Store`), and optionally, per port, the store its peer URL reaches (the
+  port is then bound to it) or `"outside"` (never bound). A request with a fencing header passes only if its
+  `Viz-Signature` (64 bytes in base64) verifies with the key bound to its `Viz-Store` over the request's string
+  (`requestString`: the method, the path as sent, the four fencing headers, `Message-Id`, `Idempotency-Key`,
+  `Conversation-Key` and the body's bytes, length-prefixed); else it gets 403 (`"outcome": "refused"`, `"code":
+  "runtime.peer_unauthenticated"`), checked before the body is parsed and before anything of the instance is read,
+  and nothing is recorded. A `Viz-Signature` without fencing headers gets 400. With keys every answer written once the
+  body is read is signed over the answer's string (`answerString`: its status, `Viz-Store`, `Viz-Generation`,
+  `Retry-After`, `Idempotent-Replayed`, the request's string and the body). The sender signs its hand-offs and
+  verifies each answer that carries fencing headers; one that does not verify, or, on a port bound to a VIZ peer
+  (named in `ports`, or learned from a verified answer), any answer not verified, one without fencing headers
+  included, is no answer: the unit's outcome is unknown, it is handed again (counted as a copy), and the adapter
+  reports it through `onNotice`. A 503 or a 403 `runtime.peer_unauthenticated` of a VIZ receiver (verified; under
+  `"none"`, with its fencing headers) keeps the unit in flight, outside the tries, never lost: it is handed again at
+  the body's `retry_in` (ms) or `Retry-After` (a 503), or after `retryDelay` (a 403, reported). **Without `peerAuth`
+  every request with a fencing header gets 403, and the sender takes no answer with fencing headers**: two durable
+  services that exchange hand-offs configure keys, or `peerAuth: "none"`, which takes the fencing headers from anyone
+  (a forged one can raise a fence or lift a hold) and says so in a notice at the start. With keys, the store's id and
+  public key are written in a notice at the start (`onNotice`, or standard error without it), for the peers'
+  configuration.
 - A timer's step has no caller: its breaches go to `onBreach` (the host's, or the adapter's own, see "Breaches"),
   never to `onError` as well; without `onViolation`, its refusal goes to `onError` (or standard error), as with
   `serveHttp`.

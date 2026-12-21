@@ -1023,8 +1023,10 @@ of generations misses no run that may still act on a key (a run that fenced and 
 
 ## 11. Authenticated peers (OI-13 (a))
 
-**Status: designed (2026-12-21), to be built with milestone M4c of durable-proof.md (section 9); nothing of this
-section is built.** It closes open item OI-13 of item9-proof.md (section 13) in the form (a) the owner decided: the
+**Status: designed (2026-12-21), built with milestone M4c of durable-proof.md (section 9), its part on authenticated
+peers (`packages/vizlang/src/runtime/http.ts`, the gate `peer-auth` of `test/durable-runtime.ts`); the cases and
+mutations of 11.7 on an aged port's capacity (422 `runtime.unit_over_capacity`) and the 503 of retention by age come
+with that retention, not built yet.** It closes open item OI-13 of item9-proof.md (section 13) in the form (a) the owner decided: the
 fencing headers are taken only from an authenticated VIZ peer. Item 9's form (b) (no fencing header on a request that
 carries `Origin`) stays with item 9's M3 and is independent of this section.
 

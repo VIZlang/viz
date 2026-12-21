@@ -531,6 +531,25 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
     line(!threw && d?.outcome === "violation" && d.violation?.kind === "runtime_error" && d.violation.code === undefined && seen.length === 1,
       `a throwing 'coded' getter from ${what}: a violation with no code, onViolation told (${threw || `${d?.outcome}/${d?.violation?.kind}`})`);
   }
+
+  // the durable HTTP adapter (docs/design/durable-op6.md 11.2): a request with fencing headers to an adapter with no
+  // peerAuth keys, and one whose signature does not verify, are refused with 403 and the code
+  {
+    const g = await loadGenerated(load(svc(), comp(h("x = n"), "  var x: int[0..3]")), dir, `case${++k}`);
+    const { serveDurable } = await import("../src/runtime/http.js");
+    const { MemoryStore } = await import("../src/runtime/store/index.js");
+    const { generateKeyPairSync } = await import("node:crypto");
+    const peer = generateKeyPairSync("ed25519"), own = generateKeyPairSync("ed25519");
+    for (const [what, peerAuth] of [["no peerAuth", undefined], ["peerAuth keys, a bad signature", { key: own.privateKey, peers: { SQ: peer.publicKey } }]] as const) {
+      const s = await serveDurable(g, { store: new MemoryStore(), generation: 1, peers: {}, onBreach: () => {}, onNotice: () => {}, ...(peerAuth ? { peerAuth } : {}) });
+      try {
+        const r = await fetch(`${s.url}/v0/e/cli/Ping`, { method: "POST", body: JSON.stringify({ n: 1 }),
+          headers: { "content-type": "application/json", "message-id": "m1", "viz-store": "SQ", "viz-generation": "1", "viz-signature": `${"A".repeat(86)}==` } });
+        const b = await r.json() as { code?: unknown; values?: unknown };
+        expect("runtime.peer_unauthenticated", `serveDurable with ${what}, a request with fencing headers (${r.status})`, r.status === 403 ? b : { code: `HTTP ${r.status}` });
+      } finally { await s.close(); }
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------------------------------------------

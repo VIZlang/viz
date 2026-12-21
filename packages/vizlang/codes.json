@@ -200,6 +200,12 @@
       "summary": "An integer assigned, stored or sent outside the range of its type."
     },
     {
+      "code": "runtime.peer_unauthenticated",
+      "area": "runtime",
+      "rule": "spec.md#generating-code-and-running-it",
+      "summary": "A request to the durable HTTP adapter that carries fencing headers (Viz-Store, Viz-Generation, Viz-Fence) without a signature that verifies with the key peerAuth binds to its store, or to an adapter with no peerAuth keys; refused with 403, nothing read or recorded."
+    },
+    {
       "code": "runtime.reentrant_delivery",
       "area": "runtime",
       "rule": "spec.md#generating-code-and-running-it",

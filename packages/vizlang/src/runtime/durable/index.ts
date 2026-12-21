@@ -150,6 +150,10 @@ export interface HandOff {
   /** the echo (`Viz-Fence`, R3): the generation of the receiving store that the instance holds, with that store's id,
    *  when it has taken an answer of that port's receiver; none before */
   echo?: Peer;
+  /** the store this port's receiver was learned to be, from an answer that took a unit with its fencing headers (the
+   *  instance's `peers`, 2.2; with `peerAuth` keys, headers whose signature verified: durable-op6.md 11.2, where it
+   *  binds the port); none before */
+  peer?: string;
   /** the unit was at the head of its queue when an earlier run stopped, or was handed before by this run: its
    *  receiver may have taken it already. To a receiver that acts on copies (`DurableOptions.copies`) it is handed only
    *  once a commit has counted its copies against the `dup` budgets (4.7) */
@@ -164,11 +168,14 @@ export interface HandOff {
    *  run's store and generation when the answer carried them (R3: an answer of a generation below the instance's
    *  fence for that store is no answer, and the unit's outcome is unknown); with a `lost` answer, `seen`: the answering
    *  runs of the earlier tries of this hand-off, each judged as `from` is (a stale one, at any try, makes the outcome
-   *  unknown). A transport that throws, not having answered, leaves the outcome unknown: the unit stays in flight */
+   *  unknown); or `deferred` (durable-op6.md 11.5: a VIZ receiver, its answer `from`, deferred the unit or could not
+   *  authenticate the sender: the unit stays in flight, never settled `lost`, and is handed again once the host
+   *  releases it, `onDeferred`). A transport that throws, not having answered, leaves the outcome unknown: the unit
+   *  stays in flight */
   done(how: Answer, from?: Peer, seen?: Peer[]): void;
 }
 /** the transport's answers to a hand-off */
-export type Answer = "taken" | "lost" | "unknown" | "fenced";
+export type Answer = "taken" | "lost" | "unknown" | "fenced" | "deferred";
 
 /** What a unit receipt answers (3.7): the deliveries in order, and whether the unit was taken (whole) or refused (none
  *  of it committed). */
@@ -230,6 +237,11 @@ export interface DurableOptions extends Omit<RuntimeOptions, "output" | "onBreac
   onStoreBreach?: (entity: string, b: Extract<CheckResult, { verdict: "breach" }>) => void;
   /** a unit whose outcome the transport could not establish: it stays in flight, reported `unknown` */
   onUnknown?: (entity: string, h: HandOff) => void;
+  /** a unit its receiver deferred (the transport's answer `deferred`, durable-op6.md 11.5): it stays in flight, and its
+   *  publisher does not hand it again until `release` is called (the host calls it at the instant the receiver asked
+   *  for, then wakes the entity). Without it, the unit is handed again at the next wake. One that throws leaves the
+   *  unit unheld, and its error is thrown as `onUnknown`'s is */
+  onDeferred?: (entity: string, h: HandOff, release: () => void) => void;
   /** notices of the run: the wall clock went back (the monotonic clock goes on); one that throws is ignored */
   onNotice?: (notice: string) => void;
   /** a test's hook at each crash point; a hook that throws crashes the run there */
@@ -351,6 +363,8 @@ interface Pub {
   /** Q16: what this run heard of the attempts of the unit `unit` (its keys): `ok` while every attempt of it was handed
    *  by this run and answered with the fencing headers of one store, `store` (the first answer names it) */
   heard?: { unit: string; ok: boolean; store?: string };
+  /** durable-op6.md 11.5: the unit (its keys) its receiver deferred, not handed again until the host releases it */
+  hold?: string;
 }
 
 /** A step's commit: its id, the breaches it records with the id of their report (`PendingBreach`), and (a delivery's)
@@ -483,7 +497,7 @@ export class DurableRuntime {
    *  choice where the design is silent: the dates of a date clock come from this model time, as in 0.1; D-FT-3's wall
    *  clock for dates only is not applied */
   private innerOptions(): RuntimeOptions {
-    const { store: _s, generation: _g, horizon: _h, idHorizon: _ih, recordHorizon: _rh, copies: _c, transport: _t, outside: _o, onBreach: _b, onStoreBreach: _sb, onUnknown: _u, onNotice: _n, hook: _k, observe: _v, schedule: _sc, unschedule: _us, ...rest } = this.opts;
+    const { store: _s, generation: _g, horizon: _h, idHorizon: _ih, recordHorizon: _rh, copies: _c, transport: _t, outside: _o, onBreach: _b, onStoreBreach: _sb, onUnknown: _u, onDeferred: _df, onNotice: _n, hook: _k, observe: _v, schedule: _sc, unschedule: _us, ...rest } = this.opts;
     // Q10: the seen ids and the `dedup` records kept, and the records dropped remembered
     return { ...rest, clock: this.opts.clock ?? (() => this.monotonic()), retention: { ids: this.opts.idHorizon ?? 4096, records: this.opts.recordHorizon ?? 64 } };
   }
@@ -1476,6 +1490,12 @@ export class DurableRuntime {
       }
       const u = this.headUnit(D, qk);
       if (!u) return;
+      // 11.5: a unit its receiver deferred waits for the host's release (the instant the receiver asked for); a hold of
+      // a unit no longer at the head (settled since) holds nothing
+      if (p.hold !== undefined) {
+        if (p.hold === u.keys.join()) return;
+        p.hold = undefined;
+      }
       const again = m.again.has(qk) || (p.unit.length > 0 && p.unit.join() === u.keys.join());
       // PUBLISH line 3 (4.7, Q16): a unit that may have been handed before is, to a receiver that acts on copies, a copy
       // of each of its messages; they are counted against the port's `dup` budgets by a commit before the hand-off, so
@@ -1516,6 +1536,7 @@ export class DurableRuntime {
       const h: HandOff = {
         entity: x, queue: u.queue, messages: u.entries.map(messageOf), keys: [...u.keys], generation: this.g, store: this.sid, again,
         ...(to !== undefined && echo !== undefined ? { echo: { store: to, generation: echo } } : {}),
+        ...(to !== undefined ? { peer: to } : {}),
         live: () => !this.stopped,
         done: (how, from, seen) => this.answered(x, qk, token, how, from, seen),
       };
@@ -1596,6 +1617,19 @@ export class DurableRuntime {
     if (how === "fenced" && from) {
       const had = own(this.payloadOf(this.store.read(x)).fence, from.store);
       if (had !== undefined && from.generation < had) how = "unknown";
+    }
+    if (how === "deferred") {
+      // durable-op6.md 11.5: a VIZ receiver deferred the unit (a 503), or could not authenticate this sender (a 403
+      // `runtime.peer_unauthenticated`): it is neither taken nor lost. It stays in flight, outside the transport's
+      // tries, and is handed again once the host releases it; nothing is committed. The attempt entered `heard` above
+      // as any answer with the peer's fencing headers does (Q16's one rule, 4.7: it vouches for this attempt only)
+      p.busy = false;
+      if (p.h && this.opts.onDeferred) {
+        const unit = p.unit.join();
+        p.hold = unit;
+        try { this.opts.onDeferred(x, p.h, () => { if (p.hold === unit) p.hold = undefined; }); } catch (e) { if (p.hold === unit) p.hold = undefined; throw e; }
+      }
+      return;
     }
     if (how === "fenced") {
       // durable-op6.md 2.4, PUBLISH line 6: the receiver holds a higher generation of this store, so this run is fenced
