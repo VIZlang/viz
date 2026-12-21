@@ -53,8 +53,9 @@ The code cited is `packages/vizlang/src/run/step.ts` (`Semantics`), `packages/vi
 - **Durable mode.** A reply is recorded in the commit that sends it; the response index answers a retry with the
   reply, or with `202 pending` before it; replies are never settled `lost`; a crash between the reply's commit and
   the HTTP response is an unknown outcome at the client, resolved by its retry while the server retains the request's
-  id (D-FT-1; open items OI-11 and OI-12). Item 9's durable part needs
-  item 1's M4b-2 (finding ids, Q10's monitors) first.
+  id (D-FT-1; open item OI-11, and OI-12, decided: retention by age on rr ports, durable-proof.md L9a). Item 9's
+  durable part needs item 1's M4b-2 (finding ids, Q10's monitors, built) and M4c (retention by age, OI-12 (b), and
+  authenticated peers, OI-13 (a); designed) first.
 - **Twenty-one questions** for the owner (section 14), each with options, impacts and a recommendation.
 
 ## 1. Scope
@@ -341,8 +342,11 @@ For an rr port `p`, the runtime keeps per instance:
 `h` is the SHA-256 of the canonical form of (message, fields, conversation key, sender). When a step sends `p[c]!R`
 (by RR3 it is the reply to `pend[p, c]`), the same commit moves the entry from `pend` to `rep` (in the durable mode,
 in the payload, one transaction with the step: SA1). `rep` and `ref` keep an entry within the response horizon of
-item 1 (Q10: the last `R` commits that took inputs on the port, all conversations together, so a count and not an age; a
-lower bound in time is open item OI-12, and D-E2E-4 adds time later), and the runtime's own replies on an rr port are
+item 1 (Q10: the last `R` commits that took inputs on the port, all conversations together, so a count and not an age;
+by the owner's decision on OI-12 ((b), 2026-12-20; its details, 2026-12-21), an rr port has retention by age
+instead, which item 9's M3 turns on:
+each entry kept until its commit's instant plus `E + σ`, never dropped by count, a full port deferring a new id,
+durable-proof.md Q10 amended and L9a, to be built with item 1's M4c), and the runtime's own replies on an rr port are
 settled taken at their commit (RR-S): no publisher, no settlement, no `lost`.
 
 ### 3.2 The HTTP exchange of an rr port
@@ -357,7 +361,8 @@ A request is `POST {base}/v0/{entity}/{port}/{Req}` with the fields as today, an
 - `Conversation-Key` on a keyed port, as today.
 - Optional: `Viz-Contract` (section 2.5), the fencing headers of a VIZ sender (`Viz-Store` with `Viz-Generation`, and
   the echo `Viz-Fence` with `Viz-Fence-Store`, as item 1 built them; the generated client sends none of them: 3.7;
-  that the adapter takes them from any client is open item OI-13),
+  that the adapter takes them from any client is open item OI-13, closed by its form (a), decided: from item 1's M4c
+  they are taken only with a `Viz-Signature` of the store they name, durable-op6.md section 11),
   and whatever the host's `authenticate` reads (typically `Authorization`).
 
 The adapter answers, after the checks of 3.4:
@@ -427,13 +432,13 @@ order; each refusal is answered before anything after it runs:
 | 4 | `Viz-Contract` | 409 `runtime.contract_mismatch` | no |
 | 5 | `authenticate` | 401 `runtime.unauthenticated`; a sender outside `T`: 500 and breach A6 | no |
 | 6 | `allow` (PO14) | 403 `runtime.sender_refused` | no |
-| 7 | fencing (durable mode) | 412 | yes (the fence) |
+| 7 | fencing (durable mode): (a) a request with a fencing header carries a `Viz-Signature` of the store it names (OI-13 (a), durable-op6.md 11; from item 1's M4c); (b) R3, its generation not below the instance's fence of that store | (a) 403 `runtime.peer_unauthenticated`; (b) 412 | (a) no; (b) yes (the fence) |
 | 8 | request id (3.2) | 200 replayed, the recorded refusal, 409 id_reuse, wait | yes |
 | 9 | `receive`: routing, the protocol gate, windows, `max`, the range of dates (RR-H, 3.2), the step | today's table | yes |
 
-Checks 1 to 6 are functions of the request, the port table and the configuration: they read no instance and no
-store. That is what PO14's proof needs (6.7), and what keeps a refused sender from learning anything of an instance,
-a reply record included.
+Checks 1 to 6, and check 7 (a), are functions of the request, the port table and the configuration: they read no
+instance and no store. That is what PO14's proof needs (6.7), and what keeps a refused sender from learning anything
+of an instance, a reply record included.
 
 ### 3.5 CORS
 
@@ -462,9 +467,9 @@ it, not at the answer.
 | 409 `rejected`, `reason` `late`, `early`, `window` | not taken | definite | state as before; the reason to the application | rule 4, RR-R |
 | 409 `id_reuse`, `contract_mismatch` | this attempt not taken | definite on a first attempt, a client fault; on a retry, unknown (below) | first attempt: error to the application; retry: as unknown, the code to the application | first attempt: none; retry: as unknown |
 | 429 `refused` | an opening beyond `max`, not taken | definite | the conversation is not open | `~Refused`, RR-R |
-| 503 `deferred` | not taken yet | transient | asks again with the same id, at `Retry-After` | none (a delay) |
+| 503 `deferred` | not taken yet (also a new id on an rr port whose retention is full, reason `retention`: OI-12 (b), durable-proof.md 3.7) | transient | asks again with the same id, at `Retry-After` | none (a delay) |
 | 400, 401, 403, 404, 405, 413 | this attempt not taken | definite on a first attempt; on a retry, unknown (below) | first attempt: error to the application (a generated client never sends 400, 404, 405 or 413: PO15); retry: as unknown, the code to the application | first attempt: none; retry: as unknown |
-| 412 | a request of a VIZ sender's store at a generation below the instance's fence of that store (R3) | definite | never sent to the generated client, which sends no fencing header (3.7); if seen, unknown (a forged raise of the fence is open item OI-13) | none |
+| 412 | a request of a VIZ sender's store at a generation below the instance's fence of that store (R3) | definite | never sent to the generated client, which sends no fencing header (3.7); if seen, unknown (a forged raise of the fence was open item OI-13, closed by its form (a): from item 1's M4c a raise needs the store's signature, durable-op6.md 11) | none |
 | 500 `violation` | the step refused | definite | state as before; error to the application | the model's run ends (a proved program has none, but under a breach); a request refused by RR-H (kind `outside_date_range` before `t_end`), at a first attempt or at a retry: none, the peer has not sent (3.2, 6.9; a retry of a taken request, or of one the gate refused, meets its record at check 8, before RR-H) |
 | 500 `error`, other 5xx, network error, reset, timeout, a response the browser hides, a response of a lower generation than taken | unknown | unknown | asks again with the same id until a definite answer, or until the application gives up (`client.gave_up`): the conversation is then `unknown` and the client sends no new request on it (only `resolve()`, 4.2, or a resume after a restart, 4.3, asks again with the same id) | none: the request stays as the server left it, in flight, delivered, replied (the peer took the reply, RR-S) or refused by the gate (D-FT-1, PO19 (v)) |
 
@@ -486,9 +491,11 @@ the retry (a window that has opened since included), and the gate never sees tha
 exchange has left the response index while its id is in `seen` gets Q10's breach, a 500
 `error` (3.7): the row "unknown" of the table, so the generated client keeps `x = waiting(…)` and asks again, each
 attempt gets the same 500 while the record is missing, and the application ends it by giving up (`x = unknown(…)`,
-`client.gave_up`); it is never taken as "not taken". A retry that arrives after `r`'s id has left `seen` (which the
-runtime as built never does for a committed id, and Q10's count will from M4b-2: 3.7) reaches check 9 as a new
-request, and its
+`client.gave_up`); it is never taken as "not taken". On an rr port, with retention by age (OI-12 (b), item 1's M4c),
+the response index and `seen` keep `r` until its commit's instant plus `E + σ` (durable-proof.md L9a), so within that
+time this 500 does not arise. A retry that arrives after `r`'s id has left `seen` (by Q10's count since M4b-2 on a
+port without retention by age; on an rr port only once the reading is past `E + σ` after its commit: 3.7) reaches
+check 9 as a new request, and its
 answer says nothing of an earlier attempt: a `protocol` rejection there may follow an earlier attempt that was taken,
 and the client would reset to `idle` while `r` was taken. That is part of open item OI-11.
 
@@ -510,20 +517,28 @@ library reads it.
   is still in `seen`** (durable-proof.md L9; the client's outcome is unknown, 3.6). The response index keeps the last
   `R` commits that took inputs on the port, all conversations together (default 64, durable-proof.md 3.2), so a reply
   record leaves it after `R` later commits on its port, whatever its age: under load, a retry of a recent request can
-  meet this answer (open item OI-12).
-- What the runtime does with `seen` today (M4b-1): a committed id never leaves it. An id leaves `seen` only when the
-  step that recorded it is refused or throws before its commit (`forget` in `runtime/index.ts`), and the durable
-  commit writes the whole instance, `seen` included, in the payload of every commit. So today, on a port whose ids
-  `seen` records (requires and `dedup` ports; every provides port from M4b-2, durable-proof.md 3.2), a retry beyond
-  the response index is always reported and never taken again, and `seen`, with every payload, grows with every id the
-  instance ever took (OI-12). Q10's bound on `seen` (a count, default 4,096 ids per port, durable-proof.md Q10) is
-  part of item 1's M4b-2, which item 9's durable part follows (8.4); from then an id leaves `seen` after that many
-  later ids on its port, whatever its age. A retry that arrives after its id has left `seen` cannot be told from a new
+  meet this answer. That was open item OI-12; by its decision ((b), 2026-12-20; its details, 2026-12-21) M3 turns
+  on retention by age on every rr port (durable-proof.md Q10 amended, built with item 1's M4c): `seen` and the response index keep each entry until
+  the reading is past its commit's instant plus `E + σ`, never by count, and a new request id that finds the port full
+  is deferred (503 `deferred`, reason `retention`, `Retry-After`; nothing committed, the id not recorded) instead of an
+  entry being dropped, so within `E + σ` of its commit a retry is always answered from its record (L9a, a theorem on
+  such ports; after a restart that raised `E`, a retry whose record the earlier run dropped is deferred instead, never
+  run as new: durable-proof.md 3.7), and this 500 is left as L9a's monitor.
+- What the runtime does with `seen`. Up to M4b-1 a committed id never left it: an id leaves `seen` by a step only when
+  that step is refused or throws before its commit (`forget` in `runtime/index.ts`), and the durable commit writes the
+  whole instance, `seen` included, in the payload of every commit; so a retry beyond the response index was always
+  reported and never taken again, and `seen`, with every payload, grew with every id the instance ever took (OI-12).
+  M4b-2 (built) bounds `seen` by Q10's count (`idHorizon`, default 4,096 ids per port, durable-proof.md Q10; on every
+  port whose ids it records, requires and `dedup` ports and, since M4b-2, every provides port, 3.2 there): an id
+  leaves it after that many later ids on its port, whatever its age. On an rr port,
+  with retention by age (OI-12 (b), M4c), it leaves only once the reading is past `E + σ` after its commit, never by
+  count. A retry that arrives after its id has left `seen` cannot be told from a new
   request: it reaches `receive` as one, and if the protocol state allows it, it is taken a second time with no breach.
   The guarantee holds for a retry that arrives while its id is in `seen` (its reply while its record is in the index
   too), and the retention this needs covers the latest arrival of a retry of one id (not only its sending: a retry
-  can stay in the network). Neither retention has a lower bound in time (OI-12), and that every retry arrives within
-  them is not proven nor monitored: open item OI-11.
+  can stay in the network). On a port without retention by age neither retention has a lower bound in time; on an rr
+  port, with it (OI-12 (b)), both last until `E + σ` after the commit (L9a), and what is left is that every retry
+  arrives within that time, which OI-11's expiry check makes a refusal at arrival instead of a second take.
 - **Reads (RF, decision Q6).** A read takes the instance's records and the store's fence in one snapshot read (SA4),
   answers only if the fence is the run's generation and the check of the instance passes, and tests the stop flag
   (R6) in the same turn as it hands the answer's bytes to the socket. Its linearization point is the snapshot read.
@@ -532,7 +547,8 @@ library reads it.
   held (R4), and the window W-ext of a late answer to it is closed by R6's tombstones (durable-op6.md section 6,
   decision O5, built with M4b-1). It is not a VIZ sender because that would need more than the echo: the adapter takes
   `Viz-Fence` only with its `Viz-Fence-Store` and the sender's own `Viz-Store` and `Viz-Generation` (`senderHeaders`
-  in `runtime/http.ts` answers 400 otherwise), so the client would need an identity and a generation of its own;
+  in `runtime/http.ts` answers 400 otherwise), so the client would need an identity and a generation of its own (and,
+  from item 1's M4c, a private key that every receiver's `peerAuth` binds to that identity: durable-op6.md 11);
   R4's promise (a sender that echoed a generation refuses every lower one) would need the highest generation it took
   kept across its restarts, which the memory adapter cannot do; and R4 would hold its records until its next echo,
   which a client that never comes back never sends. A client that honors the generation stays the later option
@@ -1106,7 +1122,7 @@ mutation of the gate removes the headers from one status (section 11).
 | E1 for the client (it follows its contract) | proven for the generated client (PO19); monitored for others where observable (A5: a `protocol` rejection on an rr port); harmless where not (Lemma ET) | |
 | a reply is taken when sent (RR-S) | proven given E1 | Lemma ET |
 | D-FT-1 at the client (an unknown outcome is never taken as "not taken"; in the model the request is in flight, delivered, replied or refused by the gate, as the server left it) | proven for the generated client, for attempts that arrive while the server retains their id | PO19 (v); a later arrival is open item OI-11 |
-| the reply records cover every retry | monitored while the retry's id is in `seen` (Q10's breach, item 1, extended to `rep`; under count pressure a recent record can leave the index first: open item OI-12); beyond it, undetectable: open item OI-11 | 3.7 |
+| the reply records cover every retry | proven up to `E + σ` after the commit on rr ports, which have retention by age (OI-12 (b), decided 2026-12-21: durable-proof.md L9a, item 1's M4c), Q10's breach staying as its monitor; beyond it, undetectable without OI-11's expiry check: open item OI-11 | 3.7 |
 | a reply's real time | `D` proven in model time; the lag monitored (A1); the service time monitored against `S` (A7) | PO12 (c), decision Q20 (b): breach `service_time` |
 | a read is side-effect free and a function of the state | proven | PO13 (a): PO17's expression rules, R69 |
 | a read is linearizable with respect to steps, on one node | proven in process; in the durable mode given RF and SA4 | PO13 (b) |
@@ -1153,15 +1169,17 @@ unknown), or refused by the gate (the answer lost); never taken by the client as
 attempts that arrive while the server retains their id: OI-11). At the server: an rr reply is never settled `lost` (RR-S
 settles it taken at its commit), so the transport's report of a loss, which D-FT-1 restricts, never concerns an rr
 reply. A crash between the reply's commit and the HTTP answer, a reset, a proxy's 5xx and a response the browser hides
-are all unknown at the client and resolved by the retry while the server retains `r` (3.7; after that the outcome
-stays unknown: OI-11, OI-12).
+are all unknown at the client and resolved by the retry while the server retains `r` (3.7; on an rr port at least
+until `E + σ` after its commit, OI-12 (b) and durable-proof.md L9a; after that the outcome stays unknown: OI-11).
 
 ### 8.4 The durable runtime
 
 Section 3.7. What item 9 needs of item 1: the response index keyed by message id (Q8, built), the horizon (Q10),
 fencing (R3, R4) and R6's tombstones, which close W-ext for the generated client as for every HTTP client outside VIZ
 (3.7; built), and the deterministic finding ids and occurrence identities of
-M4b-2 (A5's identity uses them). Item 9's durable part therefore follows M4b-2 (section 12). The reply's commit is a
+M4b-2 (A5's identity uses them), and M4c: retention by age, which M3 turns on for every rr port (OI-12 (b)), and the
+fencing headers taken only from authenticated VIZ peers (OI-13 (a), durable-op6.md section 11). Item 9's durable
+part therefore follows M4b-2 and M4c (section 12). The reply's commit is a
 commit like any other: the crash points of durable-proof.md 3.8 are unchanged, and G1 gains the conformance traces of
 the rr examples.
 
@@ -1216,7 +1234,7 @@ providers (the `authenticate` side of A-ID) and databases. They use the publishe
 | Gate | What | For |
 |---|---|---|
 | G9-1 | the type rules RR1 to RR5, RD1 to RD3, SN1 to SN3 (each code raised by a program); the generated property on every rr example, with components that do not answer, answer twice, answer late, answer from a timer past `D`; the checks on a state for reads (a read that fails only on distinct opaque arguments included); read events in properties; senders in rule 1; differential tests of RR-S, RR-R and senders against the reference explorer | PO12 (a), PO13 checks, PO14 model |
-| G9-2 | conformance over HTTP on every rr example with `serveDurable` (and `serveHttp`'s refusal of each, Q5): lost requests, lost responses, requests delivered twice, retries before and after the reply, responses held past `hold`, a step or an answer delayed past `S` (the breach `service_time` reported once, A7), crashes at every crash point between the request and the answer; a dated rr example whose reply waits on a timer and comes at `D`, with requests whose bound `t + D` is 1 ms before the range's end `t_end`, at `t_end` and after it (RR-H: the first taken and answered with its reply before `t_end`; the others 500 `outside_date_range`, nothing recorded, the breach reported once, a retry of the first answered from its record after `t_end`); a request with a date window rejected at its first attempt because its window has not opened yet (409 `rejected` `window`), then a retry with the same id after the window has opened, and another at `t_end` or after it: each answered 409 `rejected` `window` from `ref` with `Idempotent-Replayed: true`, nothing run and the instance's state unchanged (a new id with the same content, after the window has opened, is taken); every answer compared with the model's reply for that request | PO12 (a) with dates (RR-H), PO12 (b), Theorem F |
+| G9-2 | conformance over HTTP on every rr example with `serveDurable` (and `serveHttp`'s refusal of each, Q5): lost requests, lost responses, requests delivered twice, retries before and after the reply, responses held past `hold`, a step or an answer delayed past `S` (the breach `service_time` reported once, A7), crashes at every crash point between the request and the answer; a dated rr example whose reply waits on a timer and comes at `D`, with requests whose bound `t + D` is 1 ms before the range's end `t_end`, at `t_end` and after it (RR-H: the first taken and answered with its reply before `t_end`; the others 500 `outside_date_range`, nothing recorded, the breach reported once, a retry of the first answered from its record after `t_end`); a request with a date window rejected at its first attempt because its window has not opened yet (409 `rejected` `window`), then a retry with the same id after the window has opened, and another at `t_end` or after it: each answered 409 `rejected` `window` from `ref` with `Idempotent-Replayed: true`, nothing run and the instance's state unchanged (a new id with the same content, after the window has opened, is taken); on an aged rr port, OI-11 (b)'s expiry check with a host clock that goes back: a mark of 50, `E` = 10, an unseen request with `t0` = 50 refused at a reading of 100, then the host clock set back to 50: the same request refused again in the run, and again after a crash and a restart (the refusal's reading stored by its observation commit before the answer); after a restart that raises `E` to 60, the same request taken at the reading 100 as a first delivery (it was never taken or recorded: a delay in the model), its reply the model's; every answer compared with the model's reply for that request | PO12 (a) with dates (RR-H), PO12 (b), Theorem F |
 | G9-3 | reads interleaved with steps, with host callbacks reading during a step (refused), durable reads with a fenced run (refused) and a pause before the answer; the instance's state, payload and store bytes compared before and after each read | PO13 |
 | G9-4 | every forbidden sender at every message and read; a retry of an allowed request by a forbidden sender; a sender outside `T` (A6); the store read log empty for every refused request | PO14 |
 | G9-5 | the adapter's checks and an independent JSON Schema 2020-12 evaluator (written in the test, for the subset `viz openapi` prints) on every message and read of the examples, at every boundary value, with each field and header mutated (a wrong `Viz-Contract` included: refused by check 4 and by the `const`), with I-JSON violations and oversized bodies; the date patterns exhaustively (Lemma O3); an `ordered` field in both forms (Lemma O2): the numbers `12.5`, `0`, `-0`, `1e-400`, `0.10000000000000001`, `±(L - 1)` written as integers, `±L` and `±1e400` (refused by both sides), an integer beyond 2^53 written as a number (refused by the I-JSON rule on both sides), the strings `"12.5"`, `"-0.0"`, `"18446744073709551617"`, and the strings δ refuses (`"01"`, `"1."`, `".5"`, `"+1"`, `"1e3"`, `" 1"`, `"1\n"`, `"-"`), each against `Runtime.message`'s `ordOf` and the printed fragment; `time` and timeline fields at negative values (a counter reading `-10` with `-9` in `H[1..1]`, taken; `-10` and `-8`, accepted by checks 1, 3 and 4 and by the schema, then 409 at the window; a negative instant, 409 at its window) and at `±(2^53 - 1)` (accepted) and `±2^53` (refused by both sides); raw number tokens sent as request text, the evaluator given `JSON.parse`'s value of the same text (rule N, Lemma O2): for `int[0..1]` the tokens `1.00000000000000001`, `0.99999999999999999`, `1e-400`, `-1e-400` (taken by both sides as 1, 1, 0, `-0`) and `-0.00000000000000001`, `1.0000000000000002` (refused by both), for a `time` or timeline field `9007199254740991.4` (taken) and `9007199254740991.5` (2^53: refused), for an `ordered` field `9007199254740991.5` (refused by the I-JSON rule on both sides); the printed description carries `x-viz-numbers` | PO15 |
@@ -1242,7 +1260,9 @@ transition of the model's peer), the check of (v) accepting only a send in fligh
 application acknowledged it, a `request` admitted while an outcome is stored and not yet given to the application,
 skipping the local protocol check, or sending
 before the storage adapter returned (G9-6); A7 not reported, or its budget measured from the step instead of the arrival
-(G9-2); RR-H removed, or its test `t + D < t_end` weakened to `t + D ≤ t_end` (G9-2: the request at `t + D = t_end`
+(G9-2); an expiry refusal's reading not raising the port's floor, or answered before the observation commit that
+stores it (G9-2: the refused request taken at the host's reading of 50, in the run or after the restart);
+RR-H removed, or its test `t + D < t_end` weakened to `t + D ≤ t_end` (G9-2: the request at `t + D = t_end`
 is taken, its reply's step falls at `t_end` and is refused, and the request gets 202 and never its reply); a preflight
 that creates the instance, a 500 without CORS headers (G9-7); A5 not reported, or reported at every retry (G9-8).
 
@@ -1253,7 +1273,7 @@ that creates the instance, a 500 without CORS headers (G9-7); A5 not reported, o
 | M0 | This document reviewed; decisions Q1 to Q21 taken | — | — |
 | M1 | The language and the checker: request clauses, reads, `from` and `allow`, the codes, the JSON form; RR-S, RR-R, senders in rule 1, read actions and read events, the checks on a state for reads; `for each` with timed `respond` if absent (OI-9); `serve within S` on rr ports (Q20); `viz check --json`'s additions; G9-1 | M0 | about 900 lines and tests |
 | M2 | The runtime in process: `pend` and `rep`, check 8, RR-H, reads (R69 in the validator), the sender check, A5 and A6 through `onBreach`; G9-3, G9-4, G9-8 in process | M1 | about 500 lines and tests |
-| M3 | Both HTTP adapters: GET reads, `authenticate`, the order of 3.4, CORS, `Viz-Contract`; the durable mode with the rr exchange (hold, 200, 202; records in the payload, the response index for rr, RF), and `serveHttp`'s refusal of rr ports (Q5); the service-time monitor (Q20); 8.6, a VIZ component as an rr client; G9-2, G9-7 | M2; item 1's M4b-2 for the durable part | about 700 lines and tests |
+| M3 | Both HTTP adapters: GET reads, `authenticate`, the order of 3.4, CORS, `Viz-Contract`; the durable mode with the rr exchange (hold, 200, 202; records in the payload, the response index for rr, RF), and `serveHttp`'s refusal of rr ports (Q5); the service-time monitor (Q20); 8.6, a VIZ component as an rr client; retention by age turned on for every rr port (`aged`, OI-12 (b)), together with the expiry check of OI-11 (b): `aged` is internal to the durable runtime until then (no host can set it), and M3 sets it only with the check, so a late copy on an aged port is refused, never run; G9-2, G9-7 | M2; item 1's M4b-2 and M4c for the durable part | about 700 lines and tests |
 | M4 | `viz openapi`: the shape table, the adapter's checks 1, 3 and 4 rewritten to interpret it, the printer, the date patterns, `x-viz-rules`, `x-viz-numbers` and `x-viz-answers`; G9-5 | M3 | about 600 lines and tests |
 | M5 | `packages/vizlang-client` and `viz gen --target client`; G9-6; the spec, the guide and docs/limitations.md updated (the key-reuse entry gains the rr route) | M3, M4 | about 600 lines and tests |
 
@@ -1311,8 +1331,9 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
   and closes the commonest case before (a) is proven; (d) only if (a) is not ready when M5 ships.
 - **OI-11, retries after the retention of ids.** A retry that arrives after its id has left `seen` is undetectable
   (durable-proof.md L9): it may be taken again (3.7), or refused by check 9 as a new request, which the client takes
-  as definite while its first attempt was taken (3.6). In the runtime as built a committed id never leaves `seen`
-  (3.7), so this arises from item 1's M4b-2 on, when Q10's count bounds `seen`; OI-12 is the retention it then needs.
+  as definite while its first attempt was taken (3.6). Up to M4b-1 a committed id never left `seen` (3.7); since item
+  1's M4b-2 (built) Q10's count bounds `seen`, so this arises; OI-12 is the retention it needs, decided as (b):
+  retention by age on rr ports, from the commit's instant (durable-proof.md Q10 amended, L9a; item 1's M4c).
   What must be bounded is the retry's **arrival**, not its sending: an attempt sent before the client stops can stay
   in the network until after its id has left `seen`. Proposed: (a) the generated client stops sending attempts of an
   id at a bound `B` the contract's data carries (the client measures `B` from its first attempt, with its monotonic
@@ -1325,69 +1346,103 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
   `t0 < now − E` that the server no longer holds is refused, each with an answer of its own (neither taken nor a
   check-9 refusal, so the client keeps the outcome unknown) and as a reported breach; an id the server still holds is
   answered by check 8 whatever its age. `now` is one non-decreasing reading of the server's clock, the same reading
-  the retention below uses (a step back of the clock would otherwise accept an id already dropped). The retention
-  rule this needs, exactly: the server keeps `r` in `seen`, and its reply record in the response index, until `now`
-  is past `t0 + E`, `r`'s own timestamp, that is, for every `now` at which an arrival of `r` can pass the check; the
-  skew is inside this rule, since the check and the retention read the same `t0`. Measured from the record's commit
-  instead, the retention must be at least `E + σ`: the commit is at or after the first attempt's arrival, and `t0`
-  can be up to `σ` later than that arrival on the server's clock (a client clock ahead by `σ`), so an attempt of `r`
-  passes the check until `commit + E + σ` at most; a retention of `E` from the commit would drop `r` while a retry
+  the retention below uses (a step back of the clock would otherwise accept an id already dropped; durable-proof.md
+  L9a takes the reading as the larger of `runtime.now()` and the port's floor: the newest reading the port's payload
+  holds and, within the run, every reading taken on the port; a refusal by this check on an instance with a record
+  is answered only after an observation commit stores its reading, so a step back of the host clock, even across a
+  restart, never lets through a request the check refused while `E` is not raised; a restart that raises `E` can
+  admit it, soundly, since the refused request was neither taken nor recorded and its take is a first delivery of a
+  delayed message: durable-proof.md 3.7, L9a, section 11 (6)). What the
+  retention must cover: every `now` at which an arrival of `r` can pass the check, that is, every `now` not past
+  `t0 + E`, `r`'s own timestamp. The server does not keep `t0` with the record; **the rule, as decided (OI-12 (b),
+  2026-12-21), is measured from the record's commit: the server keeps `r` in `seen`, and its record in the response
+  index, until `now` is past `commit + E + σ`.** It covers what the check lets through: the commit is at or after the
+  arrival of the attempt it took, which is after the first attempt was sent, and `t0` can be up to `σ` later than that
+  sending on the server's clock (a client clock ahead by `σ`), so an attempt of `r` passes the check until `commit +
+  E + σ` at most (durable-proof.md L9a proves it); a retention of `E` from the commit would drop `r` while a retry
   dated `σ` ahead still passes the check and is taken as new. Setting the retention above the client's sending bound
   `B` does not suffice, since a retry delayed in transit arrives after it. The residue is the client's clock (`σ`
   declared, an id beyond it refused as a breach) and the server's non-decreasing reading (named). Recommendation: (b)
   with M3, which closes OI-11 at arrival given OI-12's retention, and (a) with M5, `B` set below `E − σ` on the
   client's clock, so that the generated client meets (b)'s refusal only for an attempt held in transit beyond the
   margin `E − σ − B` (an unknown outcome, never "not taken").
-- **OI-12, the retention of ids and reply records has no lower bound in time.** The runtime as built keeps every
+- **OI-12, the retention of ids and reply records has no lower bound in time.** Up to M4b-1 the runtime kept every
   committed id in `seen` (an id leaves it only when its step is refused or throws: `forget`, 3.7), and the durable
-  commit writes the whole instance in every payload, so `seen` and each payload grow with every id an instance ever took
-  (the growth durable-proof.md F2 names for 0.1, which the durable runtime keeps until M4b-2). Item 1's bounds are
-  counts: M4b-2 bounds `seen` by Q10's count (default 4,096 ids per port), and the response index keeps the last `R`
-  commits per port (default 64, built); each drops its oldest entry under count pressure whatever its age. OI-11's (b)
-  needs the reverse on rr ports: no id and no reply record dropped while an arrival of it can pass the expiry check
-  (`now` not past `t0 + E`). Under count pressure a recent record is dropped, and its retry gets Q10's 500 (3.6, unknown
-  at the client) or, once its id has left `seen` too, is taken a second time with no breach. Proposed: (a) an item 1
-  runtime change: on rr ports, `seen` and the response index drop an entry by age only, when `now` is past `t0 + E` of
-  every id it holds, never by count; storage is then the requests of one window `E`, bounded only by overload control
-  (OI-7); (b) the same age rule, with Q10's counts kept as a capacity: when a port's `seen` or response index is full of
-  entries not yet past their `t0 + E`, a new request id is deferred (503 `deferred` with `Retry-After`, a delay in the
-  model, 3.6) instead of an entry being dropped, so storage stays bounded by the counts and no record an accepted
-  arrival can need is ever dropped; (c) the counts as they are, and the guarantee qualified: a retry whose record was
-  dropped under count pressure gets Q10's 500, a reported breach, and its outcome stays unknown at the client.
-  Recommendation: (b), built in item 1 with M4b-2 (where Q10's count on `seen` lands), before item 9's M3 builds OI-11's
-  expiry check, with its proof added to durable-proof.md L9, which for rr ports then becomes a theorem (every arrival
-  the check accepts of an id the server has recorded, that is, whose step committed, finds that id in `seen` and its
+  commit writes the whole instance in every payload, so `seen` and each payload grew with every id an instance ever
+  took (the growth durable-proof.md F2 names for 0.1). Item 1's bounds are counts: M4b-2 (built) bounds `seen` by
+  Q10's count (default 4,096 ids per port), and the response index keeps the last `R` commits per port (default 64,
+  built); each drops its oldest entry under count pressure whatever its age. OI-11's (b) needs the reverse on rr
+  ports: no id and no reply record dropped while an arrival of it can pass the expiry check (`now` not past `t0 + E`,
+  so, measured from the record's commit, `now` not past `commit + E + σ`: OI-11). Under count pressure a recent record
+  is dropped, and its retry gets Q10's 500 (3.6, unknown at the client) or, once its id has left `seen` too, is taken
+  a second time with no breach. Proposed: (a) an item 1 runtime change: on rr ports, `seen` and the response index
+  drop an entry by age only, once `now` is past its commit's instant plus `E + σ`, never by count; storage is then the
+  requests of one window `E + σ`, bounded only by overload control (OI-7); (b) the same age rule, with Q10's counts
+  kept as a capacity: when a port's `seen` or response index is full of entries not yet past their commit's instant
+  plus `E + σ`, a new request id is deferred (503 `deferred` with `Retry-After`, a delay in the model, 3.6) instead of
+  an entry being dropped, so storage stays bounded by the counts and no record an accepted arrival can need is ever
+  dropped; (c) the counts as they are, and the guarantee qualified: a retry whose record was dropped under count
+  pressure gets Q10's 500, a reported breach, and its outcome stays unknown at the client. Recommendation: (b), built
+  in item 1 as a follow-up to M4b-2 (where Q10's count on `seen` landed), before item 9's M3 builds OI-11's expiry
+  check, with its proof added to durable-proof.md L9, which for rr ports then becomes a theorem (every arrival the
+  check accepts of an id the server has recorded, that is, whose step committed, finds that id in `seen` and its
   record in the index: its committed rejection, its entry of `pend` while its reply is not sent, or its reply record
-  once it is; an arrival of an id never recorded, a first arrival, finds neither, as before) instead of a condition. (a)
-  leaves storage
-  unbounded without OI-7; (c) leaves a breach that a correct client meets under load. (b) amends item 1's Q10 on rr
-  ports. **Decided by the owner (2026-12-20): (b)**, built in item 1 as a follow-up to M4b-2, before item 9's M3.
+  once it is; an arrival of an id never recorded, a first arrival, finds neither, as before) instead of a condition.
+  (a) leaves storage unbounded without OI-7; (c) leaves a breach that a correct client meets under load. (b) amends
+  item 1's Q10 on rr ports. **Decided by the owner (2026-12-20): (b)**, built in item 1 as a follow-up to M4b-2,
+  before item 9's M3. **Its details, decided by the owner (2026-12-21):** the age is measured from the record's commit
+  instant, an entry of `seen` or of the response index kept until `commit + E + σ` (OI-11's argument above shows that
+  this retention suffices), never dropped by count, `evicted` never counted; Q10's counts a capacity, by default the
+  id horizon for both, a unit taking one slot per id; a new id that finds the port full (the expired entries set
+  aside) deferred with 503 `deferred` and `Retry-After` from the oldest entry's expiry, nothing committed, the id not
+  recorded; an option per port in item 1's `DurableOptions` (`E` and `σ` required, no defaults), which M3 turns on for
+  every rr port; the clock `runtime.now()`, taken with the newest stored instant as its floor, a step back reported
+  through `onNotice`. **Decided under the owner's standing approval (2026-12-21):** RR5 stays, so an rr provides port
+  is a `dedup` port and the option is allowed on `dedup` ports, refused only on `requires` ports; on an aged `dedup`
+  port the age rule covers the 0.1 instance's `seen`, its `dedup` records and the response index alike, each kept
+  until its commit's instant plus `E + σ` (a record the model keeps staying, with its id and its commit's entry),
+  never dropped by count, the id horizon, the record horizon and `R` becoming capacities, and a new id that finds any
+  of them full deferred (503 `deferred`, nothing committed). Dropping a record by age is sound because, past `commit +
+  E + σ`, no arrival of its id passes the expiry check of OI-11 (b), so no copy can need it (durable-proof.md L9a).
+  And until M3 builds that check, `aged` is internal to the durable runtime, not one of its public options (built and
+  gated with M4c, through an internal entry, settable by no host); M3 turns it on for rr ports together with the
+  check, so no deployment runs an aged port that runs a late copy as new. Stated and proved in durable-proof.md: Q10
+  amended, 3.2, 3.7, L9a (the theorem), the gate `retention` and milestone M4c (designed, not built).
 - **OI-13, fencing headers are accepted from any HTTP client.** The durable adapter reads `Viz-Store`,
   `Viz-Generation`, `Viz-Fence` and `Viz-Fence-Store` from every request that carries them (`senderHeaders` in
-  `runtime/http.ts`), and nothing checks that the sender is the VIZ store it names. The attack: a client sends a request
-  with the `Viz-Store` of a real peer store `S` and a very high `Viz-Generation` (2^53 − 1, say); once a step takes it,
-  R3 sets the instance's `fence[S]` to that generation, so the instance answers every later hand-off of the real `S`
-  with 412 (its generation is now below the fence), and the real peer, which takes a 412 as "fenced" (durable-op6.md
-  2.4), stops its run. Its messages to the instance then wait until an operator acts: a denial of service against a
-  peer, from a client that needs only the store's id (sent on every answer, and exposed to browsers by 3.5). A forged
-  `Viz-Fence` can also lift R4's holds of `S`'s records early. This predates item 9 (it holds for any HTTP client of a
-  durable service built with M4b-1) and grows with it, since rr ports face browsers and any party on the Internet.
-  Proposed: (a) the adapter takes the fencing headers only from authenticated VIZ peers: mutual TLS, or a signed peer
-  token naming the store id, checked by `serveDurable` before check 7 (a function of the request and the
-  configuration, so 3.4's order and PO14's proof are kept), and a request with fencing headers from anyone else is
+  `runtime/http.ts`), and nothing checks that the sender is the VIZ store it names. The attack: a client sends a
+  request with the `Viz-Store` of a real peer store `S` and a very high `Viz-Generation` (2^53 − 1, say); once a step
+  takes it, R3 sets the instance's `fence[S]` to that generation, so the instance answers every later hand-off of the
+  real `S` with 412 (its generation is now below the fence), and the real peer, which takes a 412 as "fenced"
+  (durable-op6.md 2.4), stops its run. Its messages to the instance then wait until an operator acts: a denial of
+  service against a peer, from a client that needs only the store's id (sent on every answer, and exposed to browsers
+  by 3.5). A forged `Viz-Fence` can also lift R4's holds of `S`'s records early. This predates item 9 (it holds for
+  any HTTP client of a durable service built with M4b-1) and grows with it, since rr ports face browsers and any party
+  on the Internet. Proposed: (a) the adapter takes the fencing headers only from authenticated VIZ peers: mutual TLS,
+  or a signed peer token naming the store id, checked by `serveDurable` before check 7 (a function of the request and
+  the configuration, so 3.4's order and PO14's proof are kept), and a request with fencing headers from anyone else is
   refused (400 or 403) before anything of the instance is read; (b) the adapter refuses the fencing headers on every
   request that carries an `Origin` (a browser), which no VIZ peer sends, since the generated client sends none (3.7)
   and a VIZ component calling an rr port (8.6) is a server-side runtime; this closes the browser route at no cost, and
   leaves a non-browser client able to attack, on rr ports too, since a VIZ component calling an rr port (8.6) sends
-  `Viz-Store` and `Viz-Generation` on every request and so they cannot be refused there outright; (c) a bound on the generation jump per store (a generation at most a configured step above the instance's
-  fence of the store), and a store id accepted only if the instance has taken a hand-off from it before: this narrows
-  the attack (a forger must know a real store id and raise it step by step) and closes nothing, so it is a mitigation
-  only. Recommendation: (a) in item 1, as a follow-up to M4b-2 beside OI-12's, so it is built before M3, where 8.6's VIZ
-  callers of rr ports first send fencing headers to an rr port; and (b) with M3, where the adapter's `Origin`
-  handling is built, so that no browser can fence a peer even on a service configured without peer authentication.
-  (a) with its proof (the fencing
-  rules R3 and R4 take effect only for an authenticated store) added to durable-op6.md, closes the attack for
-  every client. (c) is not recommended: it adds configuration and proves nothing.
+  `Viz-Store` and `Viz-Generation` on every request and so they cannot be refused there outright; (c) a bound on the
+  generation jump per store (a generation at most a configured step above the instance's fence of the store), and a
+  store id accepted only if the instance has taken a hand-off from it before: this narrows the attack (a forger must
+  know a real store id and raise it step by step) and closes nothing, so it is a mitigation only. Recommendation: (a)
+  in item 1, as a follow-up to M4b-2 beside OI-12's, so it is built before M3, where 8.6's VIZ callers of rr ports
+  first send fencing headers to an rr port; and (b) with M3, where the adapter's `Origin` handling is built, so that
+  no browser can fence a peer even on a service configured without peer authentication. (a) with its proof (the
+  fencing rules R3 and R4 take effect only for an authenticated store) added to durable-op6.md, closes the attack for
+  every client. (c) is not recommended: it adds configuration and proves nothing. **(a) as designed (decided by the
+  owner, 2026-12-21; durable-op6.md section 11, built with item 1's M4c):** an Ed25519 signature (`node:crypto`) in
+  `Viz-Signature` over a canonical string of the method, the path, the four fencing headers, `Message-Id`,
+  `Idempotency-Key`, `Conversation-Key` and the body itself (length-prefixed), checked with the key `peerAuth.peers`
+  binds to the `Viz-Store` named, after the body is read and before anything of the instance is read (check 7 (a) of
+  3.4), refused with 403 `runtime.peer_unauthenticated`; fencing headers refused when no keys are configured,
+  `peerAuth: "none"` keeping the old behavior with a notice (a breaking change); answers signed too, over a string
+  that carries the request's string itself, and verified by the sender before it raises a fence, learns a peer or
+  stops on a 412; a replayed signed request a network copy, with no nonce or timestamp (Lemma AR); PK and EU named.
+  The proof that R3 and R4 take effect only for an authenticated store is its Lemma AP.
 - **OI-14, a retry with other credentials.** The sender of an attempt is what `authenticate` derives from the
   credentials `auth` gives at that attempt, and the library does not check that they authenticate as `r`'s first
   sender; an application that renews its credentials for another identity between the attempts of `r` (after a lost
@@ -1419,6 +1474,34 @@ conversation enforced by the resynchronization read with an epoch, and an exclus
 **Decided by the owner (2026-12-20), later the same day:** OI-14 as recommended: (a) with M5, the library stores a
 principal with each request and refuses to send it under another, and (b) with M3, the code `runtime.sender_changed`
 (409).
+
+**Decided by the owner (2026-12-21):** OI-12 (b)'s details: the age measured from the record's commit instant, an
+entry of `seen` or of the response index kept until `commit + E + σ`, never dropped by count, `evicted` never counted,
+Q10's counts a capacity (by default the id horizon, for both; a unit one slot per id), a new id on a full port
+deferred (503 `deferred`, `Retry-After` from the oldest entry's expiry, nothing committed, the id not recorded), opt-in
+per port in item 1's `DurableOptions` (`E` and `σ` required with no defaults),
+turned on by M3 for every rr port, the clock `runtime.now()` with the newest stored instant as its floor and a step
+back reported through `onNotice`, and L9 a theorem on such ports (durable-proof.md Q10 amended and L9a; OI-12 above).
+
+**Decided by the owner (2026-12-21):** OI-13 (a)'s design: Ed25519 signatures over a canonical string of the fencing
+headers, the ids and the body, `peerAuth` binding each store id to its key, the check before anything of the instance
+is read (403 `runtime.peer_unauthenticated`), fencing headers refused by default and `"none"` as the opt-out (a
+breaking change), answers signed and verified, replays handled as network copies with no nonce or timestamp, PK and EU
+named (durable-op6.md section 11; OI-13 above).
+
+**Decided under the owner's standing approval (2026-12-21):** a 503 `deferred` and a 403
+`runtime.peer_unauthenticated` from a VIZ receiver keep the sender's unit in flight, never settled `lost`; the
+publisher waits for `Retry-After` on a deferral and reports a 403 (durable-op6.md 11.5; refusal-policy.md 4.2). Under
+the same approval, the same day, two conflicts found in review of the design: (1) RR5 stays, so the option of OI-12 is
+allowed on `dedup` ports (every rr provides port) and refused only on `requires` ports; on an aged `dedup` port the
+0.1 instance's `seen`, its `dedup` records and the response index are each kept until `commit + E + σ`, never dropped
+by count, their counts becoming capacities, a new id that finds any of them full deferred (503 `deferred`, nothing
+committed), and a record dropped by age is sound because no later arrival of its id passes OI-11's expiry check
+(durable-proof.md L9a); (2) the signed strings carry the body's bytes themselves, length-prefixed, in place of their
+SHA-256, and an answer's string carries the request's string, so no hash function is assumed (EU stays; durable-op6.md
+11.2); and `aged` internal to the durable runtime until M3, which turns it on for rr ports together with OI-11's
+expiry check, so that no deployment runs an aged port without it (durable-proof.md 3.2, L9a). The choices made where
+these decisions are silent are listed, for the owner's veto, in durable-proof.md section 11 and durable-op6.md 11.9.
 
 - **Q1. The timeout reply (O2).** (a) Server-decided: `within D else T` is a property the checker proves; the
   component sends `T` itself (from a timer) when it cannot answer in time; the client always learns the server's

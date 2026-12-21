@@ -10,6 +10,24 @@ breaking changes.
 
 ### Added
 
+- **Retention by age and authenticated peers: the design of item 1's M4c (design amendment, no code changes).** The
+  owner's decisions of 2026-12-21 on item 9's open items OI-12 (b) and OI-13 (a), the follow-ups of M4b-2, written
+  into the design documents before anything is built. docs/design/durable-proof.md: Q10 amended (a port may opt in to
+  retention by age, also a `dedup` port, as every rr provides port is: each entry of `seen`, of the response index and
+  of the `dedup` records kept until its commit's instant plus `E + σ`, never dropped by count, an internal option
+  until item 9's M3 turns it on with its expiry check; the counts a capacity; a new id on a full port deferred, 503
+  `deferred` with `Retry-After`, nothing committed), L9a (L9 as a theorem on such ports, with its proof), the ledger,
+  3.2, 3.4, 3.5 and 3.7, the gate `retention` and its mutations, and milestone M4c. docs/design/durable-op6.md section
+  11: the fencing headers taken only from an authenticated VIZ peer (an Ed25519 signature, `Viz-Signature`, over the
+  method, the path, the fencing headers, the ids, the conversation key and the body itself, length-prefixed, an
+  answer's string carrying the request's; `peerAuth` binding each store id to its key; 403
+  `runtime.peer_unauthenticated` before anything of the instance is read; refused by default, `peerAuth: "none"` as
+  the opt-out, a breaking change once built; answers signed and verified by the sender), Lemmas AP and AR (a replayed
+  signed request is a network copy, no nonce needed), the named assumptions PK and EU, the gate `peer-auth` and its
+  mutations; and the senders' rule: a 503 `deferred` or a 403 `runtime.peer_unauthenticated` of a VIZ receiver keeps
+  the unit in flight, never settled `lost`. docs/design/item9-proof.md: OI-11, OI-12 and OI-13 and their restatements
+  point to these, and section 14 records the decisions. docs/design/refusal-policy.md 4.2 and section 7: the durable
+  sender's handling of a deferral, checked against `wait`.
 - **The monitors of Theorem 1', Q10's bounds, O2 (b) and PO11 met in full in the durable runtime (item 1 of 0.2,
   milestone M4b-2).** docs/design/durable-proof.md 4.7, 3.2 and Q10; durable-op6.md section 10 (O2 (b));
   po11-proof.md section 9.
