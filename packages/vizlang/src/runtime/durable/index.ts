@@ -91,8 +91,14 @@ export interface Monitors {
 /** Retention by age on one port (3.2, Q10 amended, L9a; item9-proof.md OI-12 (b)): `expiry` (`E`) and `skew` (`σ`),
  *  whole ms, required, and `capacity` (a whole number of at least 1; by default the id horizon), which bounds the
  *  port's ids, its response index (in ids) and, on a `dedup` port, its records, counting the entries whose stored
- *  expiry instant the reading has not passed. Internal until item 9's M3 (`InternalOptions`) */
+ *  expiry instant the reading has not passed. `expiry + skew` is at most `AGED_MAX` ms, so that an expiry instant
+ *  and a drop bound plus `E` (at most the expiry instant) stay safe integers for any reading up to
+ *  `Number.MAX_SAFE_INTEGER - 2 * AGED_MAX` (`E` and σ̂, the largest skew of any run, each at most `AGED_MAX`); a
+ *  reading that would make them unsafe is refused before the step (a RangeError, `agedAt`). Internal until item 9's
+ *  M3 (`InternalOptions`) */
 export interface AgedPort { expiry: number; skew: number; capacity?: number }
+/** the largest `expiry + skew` of an aged port, in ms (2^48 ms, about 8,900 years) */
+export const AGED_MAX = 2 ** 48;
 /** The internal options of the durable runtime, taken by its constructor beside `DurableOptions` (3.2). Not part of
  *  `DurableOptions` (nor of `DurableHttpOptions`), and this module is reached by no export path of the package: until
  *  item 9's M3 builds OI-11's expiry check, retention by age is set by the gate `retention` alone, never by a host.
@@ -302,6 +308,8 @@ class RecordGone extends Error {
  *  at a reading past the drop bound plus `E`: it could never find room, so it is refused before any step, nothing
  *  committed or recorded (the HTTP adapter's 422 `runtime.unit_over_capacity`), and reported through `onNotice` */
 export class OverCapacity extends Error {
+  /** a host error of the settlements run once its window was released (rule H), if any */
+  hostError?: unknown;
   constructor(readonly entity: string, readonly port: string, readonly ids: number, readonly capacity: number) {
     super(`a unit of ${ids} messages on '${port}' of '${entity}', none of them recorded, is more than the port's capacity of ${capacity} ids (retention by age): it can never be taken, and is refused`);
     this.name = "OverCapacity";
@@ -560,6 +568,7 @@ export class DurableRuntime {
           wholeOption(`aged.${port}.${k}`, a[k], 0);
         }
         wholeOption(`aged.${port}.capacity`, a.capacity, 1);
+        if (a.expiry + a.skew > AGED_MAX) throw new RangeError(`aged.${port}: expiry + skew is at most ${AGED_MAX} ms (2^48), not ${a.expiry + a.skew}`);
         this.agedPorts.set(port, { E: a.expiry, skew: a.skew, C: a.capacity ?? opts.idHorizon ?? 4096, pi, dedup: !!this.inner.sem.ports[pi].dedup });
       }
     }
@@ -974,6 +983,8 @@ export class DurableRuntime {
     let fromIndex = false;
     /** 3.7: a new id deferred on a port with retention by age (nothing committed, no id recorded) */
     let deferred = false;
+    /** 3.7: a unit over the capacity of a port with retention by age, refused once the window is released */
+    let over: OverCapacity | null = null;
     /** a finding about the request before any step (PO11 (ii)): reported, and the request is not run */
     let found: { b: PendingBreach; report: boolean } | null = null;
     const errs: HostErrors = { first: null };
@@ -982,10 +993,10 @@ export class DurableRuntime {
     const cap = this.capture(x);
     try {
       // lines 1 and 2: read, and check before acting
-      const { D, r6 } = this.readFor(x);
+      let { D, r6 } = this.readFor(x);
       this.checkX(x, D);
       yield "chi0";
-      const P = this.payloadOf(D);
+      let P = this.payloadOf(D);
       // R3: a message of a store at a generation below the one this instance has taken of it is refused before
       // anything else (a retry included: a stale run's request is not answered from the index either); nothing changes
       if (inp && inp.from !== undefined && inp.generation !== undefined) {
@@ -1047,13 +1058,21 @@ export class DurableRuntime {
       // B + E, or when a store has no room for a unit that fits the capacity (nothing committed, no id recorded: its
       // retry is the request, not a copy); else refused when the unit has more ids than the capacity; else the step
       if (inp && ag && !fromIndex && !found && inp.ids.length) {
+        // what a run without the option left on the port (an entry with no stored ξ, ids seen with no entry) is stamped
+        // first, at this reading, by an observation commit (3.2): its ξ is then fixed, so a deferral, which commits
+        // nothing, never counts it from a reading that moves with each retry
+        if (this.unstamped(P, inp.port)) {
+          yield* this.commitSteps(x, D, r6, P, P.inst, { step: "observation", breach: [] });
+          ({ D, r6 } = this.readFor(x));
+          this.checkX(x, D);
+          P = this.payloadOf(D);
+          this.ageCtx.get(x)!.P = P;
+        }
         const adm = this.admission(x, P, inp.port, inp.ids.length);
         if (adm === "over") {
-          const e = new OverCapacity(x, inp.port, inp.ids.length, ag.C);
-          try { this.opts.onNotice?.(e.message); } catch { /* a notice only */ }
-          throw e;
-        }
-        if (adm) {
+          over = new OverCapacity(x, inp.port, inp.ids.length, ag.C);
+          try { this.opts.onNotice?.(over.message); } catch { /* a notice only */ }
+        } else if (adm) {
           const d: Delivery = { outcome: "deferred", reason: "retention", retryIn: adm.wait, events: [], sent: [] };
           answer = unit ? { outcome: "refused", deliveries: [d] } : d;
           shaped = shape(answer, null);
@@ -1063,7 +1082,7 @@ export class DurableRuntime {
       }
       // Q10: a copy on a `dedup` port whose record left the retention (its id still seen): the model would replay it
       // from the record, the 0.1 step would run its handler; not run, reported
-      if (inp && !fromIndex && !found && !deferred) {
+      if (inp && !fromIndex && !found && !deferred && !over) {
         const pi = this.inner.sem.ports.findIndex((q) => q.name === inp.port), kind = this.inner.sem.kind[pi];
         // the conversation's key as the 0.1 instance gives it (`receiveIn`): the key given on a keyed port, the instance's
         // on an `inst` port, and null on any other (an exchange port's conversation has no key there, whatever the host gives)
@@ -1076,7 +1095,7 @@ export class DurableRuntime {
         const astray = !found && pi >= 0 && kind === "keyed" && this.inner.sem.ports[pi].dedup ? inp.ids.filter((id) => recordElsewhere(P.inst, pi, k, id)) : [];
         if (astray.length) found = yield* this.findingSteps(x, D, r6, P, inp, "record", `a copy of '${astray.join(", ")}' on '${inp.port}' in another conversation than its original, which has no dedup record there: not run (Q10)`);
       }
-      if (!fromIndex && !found && !deferred) ({ answer, shaped, committed, thrown, known, prior } = yield* this.runSteps(x, D, r6, P, inp, run, shape, unit, cap, ack ? tell : undefined));
+      if (!fromIndex && !found && !deferred && !over) ({ answer, shaped, committed, thrown, known, prior } = yield* this.runSteps(x, D, r6, P, inp, run, shape, unit, cap, ack ? tell : undefined));
       // Q10 within a unit: a member whose record an earlier member dropped stopped the unit before it ran; the unit is
       // refused whole (what its earlier members' monitors found is committed as for any unit refused whole), and the
       // finding is committed (on a read after that commit) and reported, as the one before any step is
@@ -1088,6 +1107,14 @@ export class DurableRuntime {
     } finally {
       this.cap.delete(x);
       release();
+    }
+    if (over) {
+      // no step, nothing committed: the settlements that waited for the window (one the notice answered, say) are run
+      // now (rule H: a host error of theirs goes with the refusal, as its hostError), then the refusal
+      const e = over as OverCapacity;
+      yield* this.guardSteps(errs, this.drainWaiting(x));
+      if (errs.first) e.hostError = errs.first.e;
+      throw e;
     }
     if (found) {
       // no step: the settlements that waited for the window are run now (rule H), then the finding's report, then its
@@ -1281,7 +1308,16 @@ export class DurableRuntime {
     let c = this.ageCtx.get(x);
     if (!c) {
       const at = new Map<string, number>();
-      for (const port of this.agedPorts.keys()) at.set(port, this.readPort(x, port, P));
+      for (const [port, a] of this.agedPorts) {
+        const r = this.readPort(x, port, P), st = own(P.aged, port);
+        // the expiry instant a commit at this reading would store: a safe integer, else refused here, before the step
+        // (the payload's canonical form takes no other number). It bounds the drop bound plus E the admission reads too:
+        // B is a dropped commit's τ + σ̂_c, its τ a reading on the port (at most this one, the floor never going down)
+        // and its σ̂_c at most σ̂ (never lowered), so B + E is at most ξ
+        const xi = r + a.E + Math.max(st?.sh ?? a.skew, a.skew);
+        if (!Number.isSafeInteger(xi)) throw new RangeError(`retention by age on '${port}' of '${x}': the expiry instant ξ at the reading ${r} (${xi}) is not a safe integer; refused before the step`);
+        at.set(port, r);
+      }
       this.ageCtx.set(x, (c = { P, at }));
     }
     return c.at;
@@ -1293,6 +1329,15 @@ export class DurableRuntime {
     const pre = own(P.aged, port)?.pre;
     if (pre && past(r, pre.x)) out.push({ ids: pre.ids, t: pre.t, s: pre.s });
     return out;
+  }
+  /** whether the aged port `port` holds what a run without the option left: an entry of the index with no stored ξ, or
+   *  an id seen with no entry that no stamp holds (3.2) */
+  private unstamped(P: Payload, port: string): boolean {
+    const a = this.agedPorts.get(port)!, pre = own(P.aged, port)?.pre;
+    const es = entriesOf(P.index, port);
+    if (es.some((e) => e.x === undefined)) return true;
+    const inEntries = new Set(es.flatMap((e) => e.ids));
+    return [...this.seenIds(P.inst, P.mon, port, a.pi)].some((id) => !inEntries.has(id) && !(pre?.ids.includes(id) ?? false));
   }
   /** the ids seen on the port `port` (index `pi`): the 0.1 instance's (a `dedup` port), or the monitors' (without) */
   private seenIds(inst: InstanceData | null, mon: Monitors, port: string, pi: number): Set<string> {
@@ -1457,7 +1502,9 @@ export class DurableRuntime {
     if (o.input) {
       const es = [...entriesOf(index, o.input.port), { conv: o.conv ?? null, ids: [...o.input.ids], key: ck }];
       // on a port with retention by age, no horizon `R` and nothing counted in `evicted`: an entry leaves by age (below)
-      if (this.agedPorts.has(o.input.port)) setEntries(index, o.input.port, es);
+      // and an input with no id adds no entry there: no retry can name it (the index is read by ids), and only an entry
+      // with ids is bounded by the capacity
+      if (this.agedPorts.has(o.input.port)) { if (o.input.ids.length) setEntries(index, o.input.port, es); }
       else {
         if (es.length > this.R) setEntries(evicted, o.input.port, evictedOf(evicted, o.input.port) + es.length - this.R);
         setEntries(index, o.input.port, es.slice(-this.R));

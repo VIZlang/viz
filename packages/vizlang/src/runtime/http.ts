@@ -446,9 +446,10 @@ export function scheduledName(t: Scheduled): string {
 //     an id is always looked up in the response index first; one none of whose ids is recorded, on a port full of
 //     entries not past their expiry, or at a reading at most the drop bound plus E, is answered 503 {"outcome":
 //     "deferred", "reason": "retention", "retry_in"} (ms) with Retry-After (whole seconds, rounded down), nothing
-//     committed or recorded; a unit of more ids than the capacity, none of them recorded, is answered 422 {"outcome":
-//     "refused", "code": "runtime.unit_over_capacity"}, nothing committed or recorded (a VIZ sender takes it as a
-//     refusal: handed again within its tries, then lost).
+//     committed or recorded (a unit of several messages: {"outcome": "refused", "retry_in", "deliveries"}, its
+//     deferred delivery in the shape above); past that drop bound plus E, a unit of more ids than the capacity, none
+//     of them recorded, is answered 422 {"outcome": "refused", "code": "runtime.unit_over_capacity"}, nothing
+//     committed or recorded (a VIZ sender takes it as a refusal: handed again within its tries, then lost).
 //   - Units (Q1, EA5). The publisher hands each commit's messages of a queue as one unit. A unit of one message is POSTed
 //     on the message's path (so that a peer outside VIZ takes it); a receiver in durable mode takes a request there
 //     that carries the fencing headers and an id as a unit of one, whole or not at all (a message its step does not

@@ -704,7 +704,7 @@ const MUTATIONS: Mutation[] = [
   { name: "aged-records-by-count", what: "Q10 amended: an aged port's dedup records dropped by count (the record horizon)", file: "runtime/index.ts",
     edits: [["if (aged[r.p] || this.modelKeeps(s, r)) continue;", "if (this.modelKeeps(s, r)) continue;"]] },
   { name: "aged-evicted-counted", what: "Q10 amended: the index of an aged port cut at R, the entries cut counted in evicted", file: DUR,
-    edits: [["      if (this.agedPorts.has(o.input.port)) setEntries(index, o.input.port, es);\n      else {", "      {"]] },
+    edits: [["      if (this.agedPorts.has(o.input.port)) { if (o.input.ids.length) setEntries(index, o.input.port, es); }\n      else {", "      {"]] },
   { name: "aged-expiry-at-xi", what: "3.2: an entry past its expiry at the reading equal to its stored ξ (>= in place of >)", file: DUR,
     edits: [["const past = (r: number, x: number): boolean => r > x;", "const past = (r: number, x: number): boolean => r >= x;"]] },
   { name: "aged-xi-without-skew", what: "3.2: σ left out of ξ (an entry dropped before τ + E + σ)", file: DUR,
@@ -766,6 +766,17 @@ const MUTATIONS: Mutation[] = [
     edits: [["reply(422, { outcome: \"refused\", code: UNIT_OVER_CAPACITY, error: e.message });", "reply(429, { outcome: \"refused\", error: e.message });"]] },
   { name: "aged-retry-after-one", what: "refusal-policy.md 4.2: a retention deferral's Retry-After not from its retry instant", file: HTTP,
     edits: [["  return { \"retry-after\": d.reason === \"retention\" ? String(Math.floor((d.retryIn ?? 0) / 1000)) : \"1\" };", "  return { \"retry-after\": \"1\" };"]] },
+  // review of M4c's retention by age (PR #88): each fails the gate retention
+  { name: "aged-unstamped-left", what: "3.2: what a run without the option left not stamped before the admission (a new id it defers, retried alone, deferred for ever)", file: DUR,
+    edits: [["        if (this.unstamped(P, inp.port)) {\n", "        if (inp.ids.length < 0 && this.unstamped(P, inp.port)) {\n"]] },
+  { name: "aged-over-no-drain", what: "3.7, rule H: a unit over the capacity thrown with the settlements that waited for its window left waiting", file: DUR,
+    edits: [["      const e = over as OverCapacity;\n      yield* this.guardSteps(errs, this.drainWaiting(x));\n", "      const e = over as OverCapacity;\n"]] },
+  { name: "aged-entry-without-id", what: "3.2: an input with no id on an aged port given an entry of the response index (kept to its ξ, outside the capacity)", file: DUR,
+    edits: [["{ if (o.input.ids.length) setEntries(index, o.input.port, es); }", "setEntries(index, o.input.port, es);"]] },
+  { name: "aged-xi-unchecked", what: "3.2: an expiry instant that is not a safe integer not refused before the step (the commit throws after the handler ran)", file: DUR,
+    edits: [["        if (!Number.isSafeInteger(xi)) throw new RangeError(", "        if (xi !== xi) throw new RangeError("]] },
+  { name: "aged-max-unchecked", what: "3.2: expiry + skew beyond AGED_MAX taken when the runtime is made", file: DUR,
+    edits: [["        if (a.expiry + a.skew > AGED_MAX) throw new RangeError(", "        if (a.expiry < 0) throw new RangeError("]] },
 ];
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -5220,9 +5231,9 @@ async function gateRetention(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const n3 = one(r, "x", "cli", "Go", [1], "n3");
     const Q = r.dr.payload("x")!;
     f.ok(n1.out === "deferred" && n1.wait === 65_001 && l1.out === "error" && /not run \(Q10/.test(l1.err?.message ?? "") && r.breaches.length === 1
-      && JSON.stringify(P.aged.cli?.pre?.ids) === '["l1"]' && P.index.cli?.[0]?.x === 65_030 && n2.out === "deferred" && n2.wait === 64_991
-      && n3.out === "received" && JSON.stringify(Q.mon.seen.cli) === '["n3"]' && Q.aged.cli?.pre === undefined && Q.aged.cli?.B === 5030 && !r.bad.length,
-      `${tag} ids seen with no entry (a run without the option): counted, a new id deferred while they fill the ids (not the index), the old id reported, stamped at the first commit, and leaving together past their ξ (${show(n1)}, ${show(l1)}, ${show(n2)}, ${show(n3)}; ${JSON.stringify(P.aged)}; ${JSON.stringify(Q.aged)}; ${r.bad[0]})`);
+      && JSON.stringify(P.aged.cli?.pre?.ids) === '["l1"]' && P.aged.cli.pre?.t === 20 && P.index.cli?.[0]?.x === 65_020 && n2.out === "deferred" && n2.wait === 64_981
+      && n3.out === "received" && JSON.stringify(Q.mon.seen.cli) === '["n3"]' && Q.aged.cli?.pre === undefined && Q.aged.cli?.B === 5020 && !r.bad.length,
+      `${tag} ids seen with no entry (a run without the option): counted, a new id deferred while they fill the ids (not the index), the old id reported, stamped at the first request's reading (an observation commit before its admission), and leaving together past their ξ (${show(n1)}, ${show(l1)}, ${show(n2)}, ${show(n3)}; ${JSON.stringify(P.aged)}; ${JSON.stringify(Q.aged)}; ${r.bad[0]})`);
   }
   // ---- a unit of k messages takes k slots in each store; a unit over the capacity is refused (nothing committed or
   // recorded, reported); a unit two of whose ids are in the index is a breach, not run, never refused
@@ -5485,6 +5496,74 @@ async function gateRetention(mod: Mod, f: Fails, b: Backend): Promise<void> {
       if (!ok && !bad) bad = `crash at point ${k}: ${show(again)}, ${show(nw)}; ${JSON.stringify(P.index.cli)}; ${JSON.stringify(P.aged)}; ${t.bad[0]}`;
     }
     f.ok(points > 0 && !bad, `${tag} a crash at each of ${points} points of a commit on an aged port, then a takeover: the instants, the mark, B and the deferrals consistent (${bad})`);
+  }
+  // ---- what a run without the option left (an entry with no stored ξ; ids seen with no entry) stamped once, by an
+  // observation commit at the first request under the option that meets it: a new id it defers, retried alone, waits
+  // for a fixed instant and is taken at the first reading past it (review of PR #88)
+  for (const [what, R0, cap] of [["an entry", 64, 1], ["an entry and an id seen with none", 1, 2]] as const) {
+    now = 0;
+    const be = backendOf(mod, b);
+    const r0 = new mod.D.DurableRuntime(front, { store: be.forRun(), generation: 1, clock: () => now, transport: () => {}, horizon: R0, onBreach: () => {} });
+    r0.start();
+    for (const id of cap === 1 ? ["o1"] : ["o1", "o2"]) r0.receive("x", "cli", "Go", [1], { id, retry: true, ack: () => {} });
+    now = 10;
+    const r = mk(front, be, 2, A(cap), { ev0: 1 });
+    const v0 = ver(r, "x");
+    const n1 = one(r, "x", "cli", "Go", [1], "n1");
+    const v1 = ver(r, "x");
+    now = 40_000;
+    const n2 = one(r, "x", "cli", "Go", [1], "n1");
+    const v2 = ver(r, "x");
+    now = 65_011;
+    const n3 = one(r, "x", "cli", "Go", [1], "n1");
+    const P = r.dr.payload("x")!;
+    f.ok(n1.out === "deferred" && n1.wait === 65_001 && v1 === v0 + 1 && n2.out === "deferred" && n2.wait === 25_011 && v2 === v1 && n3.out === "received" && !n3.replayed
+      && ids(r, "x", "cli").join() === "n1" && P.aged.cli?.B === 5010 && P.aged.cli.pre === undefined,
+      `${tag} ${what} of a run without the option, on a port of capacity ${cap}: stamped at the first request's reading by one observation commit, a new id deferred to a fixed instant (65,011), taken at the first reading past it (${[n1, n2, n3].map(show).join(", ")}; v ${v0}, ${v1}, ${v2}; ${JSON.stringify(P.aged)})`);
+    clean(r, `${what} of a run without the option`);
+  }
+  // ---- a settlement that comes in while the window of a unit over the capacity is held (the host's onNotice answers
+  // an outstanding hand-off): run once the window is released, the OverCapacity still thrown (review of PR #88)
+  {
+    now = 0;
+    const r: Run = mk(echo, backendOf(mod, b), 1, A(1), { keep: true, onNotice: (n) => { r.notes.push(n); for (const h of r.handed.splice(0)) h.done("taken"); } });
+    const e1 = one(r, "e", "cli", "Req", [1], "e1");
+    const handed = r.handed.length, open0 = openOf(r.store, "e");
+    let err: unknown;
+    try { r.dr.receiveUnit("e", "cli", [{ msg: "Req", values: [1], id: "u1" }, { msg: "Req", values: [1], id: "u2" }], { ack: () => {} }); } catch (e) { err = e; }
+    const open1 = openOf(r.store, "e");
+    f.ok(e1.out === "received" && handed === 1 && open0 === 1 && err instanceof mod.D.OverCapacity && open1 === 0,
+      `${tag} a hand-off answered from onNotice while a unit over the capacity holds the window: settled once the window is released, the OverCapacity thrown (${show(e1)}; ${handed} handed; open ${open0} then ${open1}; ${String(err)})`);
+  }
+  // ---- requests with no id on an aged port: committed, and no entry of the response index (no retry can name one; the
+  // index stays bounded by the capacity) (review of PR #88)
+  {
+    now = 0;
+    const r = mk(front, backendOf(mod, b), 1, A(1));
+    const outs: string[] = [];
+    for (let i = 0; i < 3; i++) { now = i * 10; outs.push(r.dr.receive("x", "cli", "Go", [1], { ack: () => {} }).outcome); }
+    const v = ver(r, "x");
+    now = 40;
+    const a1 = one(r, "x", "cli", "Go", [1], "a1");
+    f.ok(outs.join() === "received,received,received" && v === 3 && (r.dr.payload("x")?.index.cli ?? []).length === 1 && ids(r, "x", "cli").join() === "a1" && a1.out === "received",
+      `${tag} three requests with no id on a port of capacity 1: each committed, none in the response index; a new id then taken (${outs.join()}; v ${v}; ${JSON.stringify(r.dr.payload("x")?.index.cli)}; ${show(a1)})`);
+    clean(r, "requests with no id");
+  }
+  // ---- an expiry instant ξ or a drop bound plus E that is not a safe integer: E + σ bounded when the runtime is made,
+  // and a reading that would make either unsafe refused (a RangeError) before the step, nothing run or committed
+  // (review of PR #88)
+  {
+    let err: unknown;
+    try { new mod.D.DurableRuntime(front, { store: backendOf(mod, b).forRun(), generation: 1 }, { aged: { cli: { expiry: Number.MAX_SAFE_INTEGER - 1000, skew: S5 } } }); } catch (e) { err = e; }
+    f.ok(err instanceof RangeError && /expiry \+ skew/.test(err.message), `${tag} an expiry plus skew beyond the documented maximum: refused when the runtime is made (${String(err)})`);
+    now = Number.MAX_SAFE_INTEGER - 10;
+    let ran = 0;
+    const r = mk(front, backendOf(mod, b), 1, A(1), { hook: (p) => { if (p === "chi1") ran++; } });
+    const v0 = ver(r, "x");
+    const h1 = one(r, "x", "cli", "Go", [1], "h1");
+    f.ok(h1.out === "error" && h1.err instanceof RangeError && /not a safe integer/.test(h1.err.message) && /ξ|expiry/.test(h1.err.message) && ran === 0 && ver(r, "x") === v0,
+      `${tag} a reading that makes ξ unsafe: a RangeError before the step, nothing committed (${show(h1)}; ${ran} commits begun)`);
+    now = 0;
   }
   // ---- the option: set only through the internal entry; refused on a requires port, an unknown port, without E or σ,
   // with a capacity not a whole number of at least 1; a port without it unchanged

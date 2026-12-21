@@ -1316,10 +1316,14 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   configuration.
 - Retention by age (docs/design/durable-proof.md 3.2, 3.7, L9a) is built in the durable runtime as an internal option
   that no host sets before item 9's milestone M3 (`serveDurable` refuses an option `aged` with a TypeError). On a
-  port that has it, a new id that finds the port full of entries not past their expiry is answered 503
-  (`"outcome": "deferred"`, `"reason": "retention"`, `retry_in` in ms, `Retry-After` in whole seconds), nothing
-  committed or recorded, and a unit with more ids than the port's capacity, none of them recorded, gets 422
-  (`"outcome": "refused"`, `"code": "runtime.unit_over_capacity"`), which a VIZ sender takes as a refusal.
+  port that has it, a request none of whose ids is recorded is answered 503, nothing committed or recorded, when it
+  finds the port full of entries not past their expiry, or while the reading is at most the port's drop bound plus
+  its expiry (`B + E`: an id the port dropped may still arrive). A single message gets `{"outcome": "deferred",
+  "reason": "retention", "retry_in": ms}`; a unit of several messages gets `{"outcome": "refused", "retry_in": ms,
+  "deliveries": [...]}`, its deferred delivery `{"outcome": "deferred", "reason": "retention", "retry_in": ms}`; both
+  with `Retry-After` in whole seconds, rounded down. A unit with more ids than the port's capacity, none of them
+  recorded, gets 422 (`"outcome": "refused"`, `"code": "runtime.unit_over_capacity"`), which a VIZ sender takes as
+  a refusal, but only once the reading is past `B + E`: until then it is deferred (503) as above.
 - A timer's step has no caller: its breaches go to `onBreach` (the host's, or the adapter's own, see "Breaches"),
   never to `onError` as well; without `onViolation`, its refusal goes to `onError` (or standard error), as with
   `serveHttp`.
