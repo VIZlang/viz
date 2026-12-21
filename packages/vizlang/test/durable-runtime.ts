@@ -774,7 +774,11 @@ const MUTATIONS: Mutation[] = [
   { name: "aged-entry-without-id", what: "3.2: an input with no id on an aged port given an entry of the response index (kept to its ξ, outside the capacity)", file: DUR,
     edits: [["{ if (o.input.ids.length) setEntries(index, o.input.port, es); }", "setEntries(index, o.input.port, es);"]] },
   { name: "aged-xi-unchecked", what: "3.2: an expiry instant that is not a safe integer not refused before the step (the commit throws after the handler ran)", file: DUR,
-    edits: [["        if (!Number.isSafeInteger(xi)) throw new RangeError(", "        if (xi !== xi) throw new RangeError("]] },
+    edits: [["      if (!Number.isSafeInteger(xi)) throw new RangeError(", "      if (xi !== xi) throw new RangeError("]] },
+  { name: "aged-xi-before-index", what: "3.2: an expiry instant that is not a safe integer refused before the response index is read (a retry the index answers, which stores no ξ, refused)", file: DUR,
+    edits: [["      if (this.agedPorts.size) this.agedAt(x, P);\n      // a retry of an acknowledged input", "      if (this.agedPorts.size) this.agedSafe(x, P);\n      // a retry of an acknowledged input"]] },
+  { name: "aged-xi-unchecked-step", what: "3.2: an expiry instant that is not a safe integer not refused before the step (the handler runs, then its commit is refused)", file: DUR,
+    edits: [["      if (this.agedPorts.size && !fromIndex && !found) this.agedSafe(x, P);\n", ""]] },
   { name: "aged-max-unchecked", what: "3.2: expiry + skew beyond AGED_MAX taken when the runtime is made", file: DUR,
     edits: [["        if (a.expiry + a.skew > AGED_MAX) throw new RangeError(", "        if (a.expiry < 0) throw new RangeError("]] },
 ];
@@ -5165,6 +5169,14 @@ async function gateRetention(mod: Mod, f: Fails, b: Backend): Promise<void> {
     f.ok(!r.breaches.length, `${tag} ${what}: no breach from the port's own commits (${r.breaches[0]})`);
   };
   const A = (capacity: number, expiry = S60, skew = S5) => ({ cli: { expiry, skew, capacity } });
+  /** a counter of the 0.1 handler runs of `r` (each message its 0.1 runtime receives, alone or in a unit) */
+  const handlerRuns = (r: Run): (() => number) => {
+    let n = 0;
+    const inner = r.dr.inner as unknown as { receive: (...a: unknown[]) => unknown };
+    const orig = inner.receive.bind(inner);
+    inner.receive = (...a: unknown[]) => { n++; return orig(...a); };
+    return () => n;
+  };
 
   // ---- a full port (its ids and its index) defers a new id: 503's answer in the runtime, nothing committed and the id
   // not recorded; a retry within E + σ answered from the index; taken at the first reading past the stored ξ, not at it
@@ -5559,10 +5571,31 @@ async function gateRetention(mod: Mod, f: Fails, b: Backend): Promise<void> {
     now = Number.MAX_SAFE_INTEGER - 10;
     let ran = 0;
     const r = mk(front, backendOf(mod, b), 1, A(1), { hook: (p) => { if (p === "chi1") ran++; } });
+    const handled = handlerRuns(r);
     const v0 = ver(r, "x");
     const h1 = one(r, "x", "cli", "Go", [1], "h1");
-    f.ok(h1.out === "error" && h1.err instanceof RangeError && /not a safe integer/.test(h1.err.message) && /ξ|expiry/.test(h1.err.message) && ran === 0 && ver(r, "x") === v0,
-      `${tag} a reading that makes ξ unsafe: a RangeError before the step, nothing committed (${show(h1)}; ${ran} commits begun)`);
+    f.ok(h1.out === "error" && h1.err instanceof RangeError && /not a safe integer/.test(h1.err.message) && /ξ|expiry/.test(h1.err.message) && ran === 0 && handled() === 0 && ver(r, "x") === v0,
+      `${tag} a reading that makes ξ unsafe: a RangeError before the step (no handler run), nothing committed (${show(h1)}; ${ran} commits begun; ${handled()} handler runs)`);
+    now = 0;
+  }
+  // ---- a retry answered from the response index at a reading that would make ξ unsafe: answered from its record
+  // (no step, no commit, so no ξ stored), the reading still raising the floor, so that a new id after it is refused
+  // before its step (review of PR #88)
+  {
+    now = 0;
+    let ran = 0;
+    const r = mk(front, backendOf(mod, b), 1, A(1), { hook: (p) => { if (p === "chi1") ran++; } });
+    const handled = handlerRuns(r);
+    const u1 = unit(r, "x", "cli", ["u1"]);
+    const v0 = ver(r, "x"), ran0 = ran, h0 = handled();
+    now = Number.MAX_SAFE_INTEGER - 10;
+    const again = unit(r, "x", "cli", ["u1"]);
+    const v1 = ver(r, "x");
+    now = 100;
+    const n1 = one(r, "x", "cli", "Go", [1], "n1");
+    f.ok(u1.out === "taken" && h0 === 1 && again.out === "taken" && again.replayed && v1 === v0
+      && n1.out === "error" && n1.err instanceof RangeError && /not a safe integer/.test(n1.err.message) && ver(r, "x") === v0 && ran === ran0 && handled() === h0,
+      `${tag} a retry of a committed unit at a reading that would make ξ unsafe: answered from the response index, nothing run or committed; the reading raises the floor, a new id after it refused before its step (${show(u1)}, ${show(again)}, ${show(n1)}; v ${v0}, ${v1}; ${ran - ran0} commits begun; ${handled() - h0} handler runs)`);
     now = 0;
   }
   // ---- the option: set only through the internal entry; refused on a requires port, an unknown port, without E or σ,

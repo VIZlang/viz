@@ -94,8 +94,9 @@ export interface Monitors {
  *  expiry instant the reading has not passed. `expiry + skew` is at most `AGED_MAX` ms, so that an expiry instant
  *  and a drop bound plus `E` (at most the expiry instant) stay safe integers for any reading up to
  *  `Number.MAX_SAFE_INTEGER - 2 * AGED_MAX` (`E` and σ̂, the largest skew of any run, each at most `AGED_MAX`); a
- *  reading that would make them unsafe is refused before the step (a RangeError, `agedAt`). Internal until item 9's
- *  M3 (`InternalOptions`) */
+ *  reading that would make them unsafe is refused before any step or commit (a RangeError, `agedSafe`); a retry
+ *  answered from the response index needs no expiry instant and is answered. Internal until item 9's M3
+ *  (`InternalOptions`) */
 export interface AgedPort { expiry: number; skew: number; capacity?: number }
 /** the largest `expiry + skew` of an aged port, in ms (2^48 ms, about 8,900 years) */
 export const AGED_MAX = 2 ** 48;
@@ -1054,6 +1055,10 @@ export class DurableRuntime {
         else if (!ag && inp.ids.some((id) => this.seenOn(P, inp.port, id)) && (evictedOf(P.evicted, inp.port) > 0 || entriesOf(P.index, inp.port).length >= this.R))
           found = yield* this.findingSteps(x, D, r6, P, inp, "horizon", `a retry of '${inp.ids.join(", ")}' on '${inp.port}', whose commit left the response horizon (${this.R}): not run (Q10)`);
       }
+      // retention by age (3.2): from here a step may run or a commit store an expiry instant (the stamping observation
+      // commit, a deferral's reading, the step's commit): a reading whose ξ is not a safe integer is refused here, before
+      // any of them; a retry answered from the index above needs none (a finding there is refused at its commit)
+      if (this.agedPorts.size && !fromIndex && !found) this.agedSafe(x, P);
       // 3.7: a request none of whose ids is recorded, on a port with retention by age: deferred at a reading at most
       // B + E, or when a store has no room for a unit that fits the capacity (nothing committed, no id recorded: its
       // retry is the request, not a copy); else refused when the unit has more ids than the capacity; else the step
@@ -1303,24 +1308,31 @@ export class DurableRuntime {
     return r;
   }
   /** the readings of the aged ports of `x` in its exclusive window: taken at the first need (the admission, the step's
-   *  prune, a commit), then the same for the rest of the window */
+   *  prune, a commit), then the same for the rest of the window. Each raises the port's floor, also one whose ξ would
+   *  not be a safe integer: that is refused only where an expiry instant is needed (`agedSafe`) */
   private agedAt(x: string, P: Payload): Map<string, number> {
     let c = this.ageCtx.get(x);
     if (!c) {
       const at = new Map<string, number>();
-      for (const [port, a] of this.agedPorts) {
-        const r = this.readPort(x, port, P), st = own(P.aged, port);
-        // the expiry instant a commit at this reading would store: a safe integer, else refused here, before the step
-        // (the payload's canonical form takes no other number). It bounds the drop bound plus E the admission reads too:
-        // B is a dropped commit's τ + σ̂_c, its τ a reading on the port (at most this one, the floor never going down)
-        // and its σ̂_c at most σ̂ (never lowered), so B + E is at most ξ
-        const xi = r + a.E + Math.max(st?.sh ?? a.skew, a.skew);
-        if (!Number.isSafeInteger(xi)) throw new RangeError(`retention by age on '${port}' of '${x}': the expiry instant ξ at the reading ${r} (${xi}) is not a safe integer; refused before the step`);
-        at.set(port, r);
-      }
+      for (const port of this.agedPorts.keys()) at.set(port, this.readPort(x, port, P));
       this.ageCtx.set(x, (c = { P, at }));
     }
     return c.at;
+  }
+  /** the readings of `agedAt`, where a step may run or a commit may store an expiry instant: before any handler runs
+   *  (a step, a tick, a settlement) and at every commit (the stamping observation commit included). The expiry instant
+   *  a commit at the reading would store must be a safe integer, else it is refused here, before the step (the
+   *  payload's canonical form takes no other number); a retry answered from the response index needs none, and is
+   *  answered. It bounds the drop bound plus E the admission reads too: B is a dropped commit's τ + σ̂_c, its τ a
+   *  reading on the port (at most this one, the floor never going down) and its σ̂_c at most σ̂ (never lowered), so
+   *  B + E is at most ξ */
+  private agedSafe(x: string, P: Payload): Map<string, number> {
+    const at = this.agedAt(x, P);
+    for (const [port, a] of this.agedPorts) {
+      const r = at.get(port)!, xi = r + a.E + Math.max(own(P.aged, port)?.sh ?? a.skew, a.skew);
+      if (!Number.isSafeInteger(xi)) throw new RangeError(`retention by age on '${port}' of '${x}': the expiry instant ξ at the reading ${r} (${xi}) is not a safe integer; refused before the step`);
+    }
+    return at;
   }
   /** what each commit on the aged port `port` past its stored ξ at the reading `r` added (its ids), with its τ and σ̂_c:
    *  the groups that leave once the model keeps none of their records (3.2) */
@@ -1518,7 +1530,7 @@ export class DurableRuntime {
     const aged: Record<string, AgedState> = json(P.aged);
     let mon = o.mon ?? P.mon;
     if (this.agedPorts.size) {
-      const at = this.agedAt(x, P);
+      const at = this.agedSafe(x, P);
       mon = json(mon);
       for (const [port, a] of this.agedPorts) {
         const r = at.get(port)!, was = own(aged, port);
@@ -1683,7 +1695,7 @@ export class DurableRuntime {
       const { D, r6 } = this.readFor(x);
       this.checkX(x, D);
       const P = this.payloadOf(D);
-      if (this.agedPorts.size) this.agedAt(x, P);
+      if (this.agedPorts.size) this.agedSafe(x, P);
       this.inner.importInstance(x, P.inst);
       out = this.inner.tick(x);
       // PO11 (i): an occurrence recorded already (by a unit refused whole at the same clock, say) is not again
@@ -1995,7 +2007,7 @@ export class DurableRuntime {
         p.busy = false;
         unknown = true; // reported once the window is released: the host may wake the publisher from it
       } else if (open.length) {
-        if (this.agedPorts.size) this.agedAt(x, P);
+        if (this.agedPorts.size) this.agedSafe(x, P);
         this.inner.importInstance(x, P.inst);
         for (const k of open) {
           const o = messageOf(D.records.get(k) as OutboxEntry);
