@@ -312,8 +312,10 @@ nothing committed and the id not recorded, so at the receiver that deferred it i
 the sender, a later hand-off of the unit is still counted as a copy unless durable-proof.md
 4.7's rule exempts it: an earlier attempt
 answered `unknown` may have reached a receiver outside VIZ that took the unit; durable-op6.md 11.5). A unit with more
-ids than the port's capacity, which could never fit, is not deferred but refused (422 `runtime.unit_over_capacity`,
-durable-proof.md 3.7), a refusal the sender settles as any, so its queue goes on. As built (M4b-2), the durable sender
+ids than the port's capacity, none of them recorded, which could never fit, is not deferred but refused (422
+`runtime.unit_over_capacity`, durable-proof.md 3.7, after the response index is read: a retry of a recorded unit is
+answered from its record whatever the capacity), a refusal the sender settles as any, so its queue goes on. As built
+(M4b-2), the durable sender
 takes a 503 of a VIZ receiver as an answer that proves the unit not taken, tries again within `attempts`, and then
 settles it `lost` ("a deferral … take nothing; the unit is handed again, then lost", `http.ts`): a loss the port's model
 may not budget, which the rule above removes. EW is then met by construction by VIZ durable senders, and stays named for

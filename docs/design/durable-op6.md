@@ -1248,9 +1248,11 @@ receiver outside VIZ took the unit, attempt 2 answered 503 by the verified peer,
 again, which acts on a copy: counted, as 4.7 requires). A 403 of a receiver outside VIZ (no fencing headers, on a port
 that is not bound, 11.2) is a refusal as built (the unit handed again, then `lost`), and a 503 of one is `unknown` (5xx,
 D-FT-1). Every other 4xx of a VIZ receiver is a refusal as built too, among them the 422 `runtime.unit_over_capacity` of
-a unit with more ids than an aged port's capacity (durable-proof.md 3.7): it proves the unit not taken, so the unit is
-handed again, then settled `lost` (3.5 of durable-proof.md), and the next unit of its queue goes on, where a deferral
-would hold the queue for ever (the unit never fits).
+a unit with more ids than an aged port's capacity (durable-proof.md 3.7): given only to a unit none of whose ids the
+receiver has recorded, after its response index is read (a retry of a recorded unit is answered from its record
+whatever the capacity, so a unit taken under a larger capacity before a restart that lowered it is never refused), it
+proves the unit not taken, so the unit is handed again, then settled `lost` (3.5 of durable-proof.md), and the next
+unit of its queue goes on, where a deferral would hold the queue for ever (the unit never fits).
 
 *In the model.* A unit in flight is a message in its queue that the peer has not taken: a delay, as refusal-policy.md's
 lemma W says of a deferral and as R4 says of a held unit (decision O3). Before this rule, a deferral of a VIZ receiver
@@ -1275,11 +1277,16 @@ In `serveDurable`, with the check:
 4. the fencing headers well formed (`senderHeaders`, 400);
 5. **the peer's signature (403 `runtime.peer_unauthenticated`)**, for a request with a fencing header;
 6. the body as JSON, the fields (`fieldsOf`), `Message-Id` equal to `Idempotency-Key` (400);
-7. on a port with retention by age, a unit with more ids than its capacity (422 `runtime.unit_over_capacity`,
-   durable-proof.md 3.7);
-8. the runtime's entry: its read, R3's refusal (412) before the response index, then the index (3.7), then the step.
+7. the runtime's entry: its read, R3's refusal (412) before the response index, then the index (3.7: a retry of a
+   recorded unit answered from its record, a partly recorded unit reported as a breach), then, on a port with
+   retention by age and for a request none of whose ids is recorded, the deferral at a reading at most `B + E` (503),
+   a unit with more ids than the capacity (422 `runtime.unit_over_capacity`), a full port (503), and the step
+   (durable-proof.md 3.7).
 
-Steps 1 to 7 read no instance and no store. With keys, the answers of steps 1 and 2 are sent before the body is read
+Steps 1 to 6 read no instance and no store. The capacity is applied after the index, not before the instance is read:
+a unit committed under a larger capacity, whose answer was lost, is answered from its record after a restart that
+lowered the capacity, where a check of the request and the configuration alone would refuse it (422) and the sender
+would settle `lost` a unit that was taken. With keys, the answers of steps 1 and 2 are sent before the body is read
 whole, so they carry no fencing header and no signature (11.2); every later answer is signed over `a(q, r)`. In item 9's
 order (item9-proof.md 3.4) the check is part (a) of check 7, before the fence is read: a function of the request and the
 configuration, as checks 1 to 7 are, so PO14's proof and the reading of check 7 (b), R3, are unchanged; item 9's form
@@ -1309,8 +1316,10 @@ durable services and a scripted client:
 - with keys, a 404, a 405 and a 413 (a body over `maxBody`) of `serveDurable`: no fencing header and no
   `Viz-Signature`; a 413 to a sender on a bound port: `unknown`, reported, handed again, never `lost`;
 - an aged port of capacity 1 handed a unit of two messages by a VIZ sender: 422 `runtime.unit_over_capacity`, signed,
-  nothing read or committed at the receiver; the sender settles it as a refusal (`lost` after its tries) and hands the
-  next unit of the queue, which is taken;
+  nothing committed or recorded at the receiver; the sender settles it as a refusal (`lost` after its tries) and hands
+  the next unit of the queue, which is taken; the same unit taken by the port under capacity 2, its answer lost (the
+  attempt `unknown`), then the receiver restarted with capacity 1: the sender's next hand-off answered from the unit's
+  record, signed, and the unit settled `taken`, never 422;
 - a 503 `deferred` of a verified receiver: the unit in flight, handed again at `Retry-After`, not `lost` after
   `attempts` answers, not counted as a copy when every earlier attempt of the unit was answered by that peer; a 403
   `runtime.peer_unauthenticated`: in flight, reported through `onNotice`, never `lost`;
@@ -1327,7 +1336,9 @@ signing its hand-offs; the answer's signature not verified by the sender; an ans
 port taken as one of a receiver outside VIZ (the fake 2xx settles the unit `taken` and forgets `S`); the binding of
 `peerAuth.ports` not read (the fake 2xx before the first verified answer settles the unit); the early answers (404, 405,
 413) signed over the request line and headers (the replayed 413 refuses a unit the receiver would take); a unit over the
-capacity deferred (503) in place of refused (the queue never moves on); and, for 11.5, a deferral of a VIZ receiver
+capacity deferred (503) in place of refused (the queue never moves on); the capacity checked before the response index
+(the unit taken under capacity 2 refused 422 after the restart with capacity 1, and settled `lost` although taken);
+and, for 11.5, a deferral of a VIZ receiver
 settled `lost` after `attempts`, a 403 `runtime.peer_unauthenticated` settled `lost`, and a verified deferral that
 resets the publisher's `heard` (the hand-off after an `unknown` attempt and a deferral left uncounted).
 
@@ -1393,7 +1404,20 @@ the instance has learned its VIZ peer from a verified answer (`peers` of the pay
 port every answer that does not verify, one without fencing headers included, is no answer (`unknown`), settling and
 forgetting nothing (Lemma AP (c)); `"outside"` in `ports` declares a port's receiver outside VIZ; on an unbound port the
 assumption PD is named (11.3), the URL the operator's and `https:` against a party on the path; (5) a unit with more
-ids than an aged port's capacity, deferred for ever as written, is refused before the instance is read (422
-`runtime.unit_over_capacity`, a new code), which a VIZ sender takes as a refusal, so its queue goes on (11.5, 11.6;
-durable-proof.md 3.7 and L9a (ii)); refusing the option for a capacity below the largest unit was not taken, since the
-unit's size is the sending program's, which the receiver cannot see. Each with its gate case and mutation (11.7).
+ids than an aged port's capacity, deferred for ever as written, is refused (422 `runtime.unit_over_capacity`, a new
+code; after the response index is read, for a unit none of whose ids is recorded, as amended by (6) below), which a
+VIZ sender takes as a refusal, so its queue goes on (11.5, 11.6; durable-proof.md 3.7 and L9a (ii)); refusing the
+option for a capacity below the largest unit was not taken, since the unit's size is the sending program's, which the
+receiver cannot see. Each with its gate case and mutation (11.7).
+
+**Found in the third review of this design and decided under the owner's standing approval (2026-12-21)**, checked
+against a concrete run and reported for the owner's veto: (6) the 422 of (5), checked before the instance was read,
+refused a retry of a unit the receiver had taken (capacity 2, a unit of two messages committed, its answer lost and
+the sender's attempt `unknown`; a restart with capacity 1: the retry refused 422 before its retained success was read,
+and the sender, taking a 4xx as a proof that the unit was not taken, settles `lost` a unit that was taken). The
+capacity is now applied after the response index is read (11.6): a request any of whose ids is recorded is answered
+from its record, or reported as a breach when only some of a unit's ids are in the index (durable-proof.md 3.7's unit
+rule) or an id is in `seen` with no entry (Q10), whatever the capacity; the 422 is given only to a unit none of whose
+ids is recorded, and after the deferral at a reading at most `B + E`, so that a unit an earlier run took and dropped
+before a restart that lowered the capacity and raised `E` is deferred, not refused (durable-proof.md 3.7, L9a (i) to
+(iii)). Its gate case and mutation in 11.7 and in the gate `retention` (durable-proof.md section 9).
