@@ -642,6 +642,13 @@ send cli!Due(add_months(d, 1), weekday(d))
     day n months later, clamped to that month's last day, with the time of day kept (Jan 31 plus one month is
     Feb 28, or Feb 29 in a leap year); `month_start(d)` and `day_start(d)`, the first unit of d's month or day;
     `weekday(d)`, an integer, 0 for Monday to 6 for Sunday.
+  - The calendar covers more than the years 0001 to 9999 for its operand, so that intermediate dates have a value: the
+    units whose wall time is from -271821-05-21T00:00 up to, not including, +275760-09-13T00:00 (the instants a
+    JavaScript `Date` holds, less 31 days at the start). A calendar function of a date outside them is the runtime
+    error `runtime.calendar_out_of_range`, whatever reads the result, in the checker, `viz run`, the runtime and the
+    generated code. It comes after both arguments are evaluated and after the test of none, and before the result of
+    `add_months` is looked at: that result is in the years 0001 to 9999, or the error is
+    `runtime.months_out_of_range`.
   - Intermediate dates may lie outside the range (`add_months(d, 1) - d`); the range is checked where a date is
     stored or sent. Arithmetic on the integer results is the arithmetic of "Arithmetic".
 - **In traces and on the wire.** A trace writes a date as its literal, `"@2027-01-31"` (or `"@2027-01-31T09:30"` when
@@ -1319,6 +1326,16 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   (a forged one can raise a fence or lift a hold) and says so in a notice at the start. With keys, the store's id and
   public key are written in a notice at the start (`onNotice`, or standard error without it), for the peers'
   configuration.
+- Retention by age (docs/design/durable-proof.md 3.2, 3.7, L9a) is built in the durable runtime as an internal option
+  that no host sets before item 9's milestone M3 (`serveDurable` refuses an option `aged` with a TypeError). On a
+  port that has it, a request none of whose ids is recorded is answered 503, nothing committed or recorded, when it
+  finds the port full of entries not past their expiry, or while the reading is at most the port's drop bound plus
+  its expiry (`B + E`: an id the port dropped may still arrive). A single message gets `{"outcome": "deferred",
+  "reason": "retention", "retry_in": ms}`; a unit of several messages gets `{"outcome": "refused", "retry_in": ms,
+  "deliveries": [...]}`, its deferred delivery `{"outcome": "deferred", "reason": "retention", "retry_in": ms}`; both
+  with `Retry-After` in whole seconds, rounded down. A unit with more ids than the port's capacity, none of them
+  recorded, gets 422 (`"outcome": "refused"`, `"code": "runtime.unit_over_capacity"`), which a VIZ sender takes as
+  a refusal, but only once the reading is past `B + E`: until then it is deferred (503) as above.
 - A timer's step has no caller: its breaches go to `onBreach` (the host's, or the adapter's own, see "Breaches"),
   never to `onError` as well; without `onViolation`, its refusal goes to `onError` (or standard error), as with
   `serveHttp`.

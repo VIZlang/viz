@@ -284,3 +284,5 @@ type.reserved_name
 runtime.module_version
 runtime.reentrant_delivery
 runtime.peer_unauthenticated
+runtime.unit_over_capacity
+runtime.calendar_out_of_range

@@ -53,6 +53,7 @@
 // Lemma D). Everything is synchronous (decision Q13): the store's operations, the step, the checks.
 import { performance } from "node:perf_hooks";
 import { Runtime, RuntimeError, StepError, recordDropped, recordElsewhere, recordsTaken, type Delivery, type Generated, type InstanceData, type Outbound, type RuntimeOptions, type Scheduled, type Value } from "../index.js";
+import { ageOf, type AgeOf } from "../age.js";
 import {
   canonical, check, commitId, commitKey, holdsWait, newNonce, outboxKey, prepare, sha256, stopLifts, type StepSpec,
   type CheckResult, type CommitId, type CommitRecord, type CommitResult, type Json, type OutboxEntry, type Queue, type RecordKey, type Snapshot, type StateRecord, type Store, type Txn,
@@ -65,8 +66,11 @@ export const POINTS: readonly Point[] = ["chi0", "chi1", "chi3", "chi4", "chi5",
 type Gen<T> = Generator<Point, T, void>;
 
 /** An entry of the response index (3.2): the commit that took the inputs `ids` on one port, in conversation `conv`,
- *  and the key of its commit record. */
-export interface IndexEntry { conv: Json; ids: string[]; key: RecordKey }
+ *  and the key of its commit record. On a port with retention by age (`AgedPort`, 3.2), also the commit's reading
+ *  `t` (its instant τ), its expiry instant `x` (ξ = τ + E + σ̂, from the `E` of its run and the port's σ̂ at the commit)
+ *  and that σ̂ (`s`, σ̂_c): what the commit added (its ids, this entry, and on a `dedup` port its records) leaves
+ *  together, at a commit whose reading is past `x` and at which the model keeps none of those records */
+export interface IndexEntry { conv: Json; ids: string[]; key: RecordKey; t?: number; x?: number; s?: number }
 /** A breach a commit recorded and not yet reported (F3), with the id every report of it carries (PO11, po11-proof.md
  *  section 9): the key of the commit that recorded it; or, where that commit records no step, an id derived from what
  *  was found, the same at every attempt that finds it again: for a unit refused whole, from the occurrences' identities
@@ -84,6 +88,33 @@ export interface Monitors {
    *  every unit handed again to a receiver that acts on copies, and every copy taken on such a port (Q16) */
   dup: number[];
 }
+/** Retention by age on one port (3.2, Q10 amended, L9a; item9-proof.md OI-12 (b)): `expiry` (`E`) and `skew` (`σ`),
+ *  whole ms, required, and `capacity` (a whole number of at least 1; by default the id horizon), which bounds the
+ *  port's ids, its response index (in ids) and, on a `dedup` port, its records, counting the entries whose stored
+ *  expiry instant the reading has not passed. `expiry + skew` is at most `AGED_MAX` ms, so that an expiry instant
+ *  and a drop bound plus `E` (at most the expiry instant) stay safe integers for any reading up to
+ *  `Number.MAX_SAFE_INTEGER - 2 * AGED_MAX` (`E` and σ̂, the largest skew of any run, each at most `AGED_MAX`); a
+ *  reading that would make them unsafe is refused before any step or commit (a RangeError, `agedSafe`); a retry
+ *  answered from the response index needs no expiry instant and is answered. Internal until item 9's M3
+ *  (`InternalOptions`) */
+export interface AgedPort { expiry: number; skew: number; capacity?: number }
+/** the largest `expiry + skew` of an aged port, in ms (2^48 ms, about 8,900 years) */
+export const AGED_MAX = 2 ** 48;
+/** The internal options of the durable runtime, taken by its constructor beside `DurableOptions` (3.2). Not part of
+ *  `DurableOptions` (nor of `DurableHttpOptions`), and this module is reached by no export path of the package: until
+ *  item 9's M3 builds OI-11's expiry check, retention by age is set by the gate `retention` alone, never by a host.
+ *  `aged`: the ports with retention by age (provides ports, with or without `dedup`) */
+export interface InternalOptions { aged?: Record<string, AgedPort> }
+/** The internal entry of `serveDurable` (../http.ts): the internal options of the runtime it makes for the options
+ *  object `opts` it is given, when this map holds them (the gate `retention` sets it; a host has no way to it) */
+export const internalOf = new WeakMap<object, InternalOptions>();
+/** What the payload keeps per port with retention by age (3.2): `mark`, the newest reading stored for the port (every
+ *  commit's on the instance); `sh`, σ̂, the largest skew any run used on it, never lowered; `B`, the drop bound, the
+ *  largest `t + s` (τ + σ̂_c) of the commits whose entries the port dropped by age (null: none yet); `pre`, the ids the
+ *  port had seen with no entry of the index when the option met them (written by a run without it), stamped as one
+ *  commit at the first commit that met them (a choice where the design is silent: their own instant is not known, and
+ *  that reading is at least it), to leave together as a commit's ids do */
+export interface AgedState { mark: number; sh: number; B: number | null; pre?: { ids: string[]; t: number; x: number; s: number } }
 /** The payload of a state record (3.2). */
 export interface Payload {
   /** the 0.1 instance: the state, `seen`, `exch`, the timers' generations, what is in flight, the ledgers of PO11 */
@@ -110,12 +141,14 @@ export interface Payload {
    *  its report has left `breaches`; once the instance has passed it, no attempt finds it again. A tick commits when it
    *  would drop one (`tickSteps`) */
   known: Record<string, string>;
+  /** retention by age (3.2): per port that has had it, its mark, σ̂, drop bound and the ids it stamped (`AgedState`) */
+  aged: Record<string, AgedState>;
 }
 
 /** The store keeps every value in a canonical form, objects with their keys sorted (../store/canonical.ts), while a
  *  record value of VIZ has its fields in declaration order. So what the runtime must read back as it wrote it is kept
  *  as JSON text: the payload's instance, a commit record's response and trace, and an outbox entry's message. */
-interface StoredPayload { inst: string | null; index: Record<string, IndexEntry[]>; breaches: PendingBreach[]; evicted?: Record<string, number>; fence?: Record<string, number>; peers?: Record<string, string>; mon?: Monitors; known?: Record<string, string> }
+interface StoredPayload { inst: string | null; index: Record<string, IndexEntry[]>; breaches: PendingBreach[]; evicted?: Record<string, number>; fence?: Record<string, number>; peers?: Record<string, string>; mon?: Monitors; known?: Record<string, string>; aged?: Record<string, AgedState> }
 /** the message of an outbox entry the durable runtime wrote */
 export const messageOf = (e: OutboxEntry): Outbound => JSON.parse(e.message as string) as Outbound;
 /** the response of a commit record the durable runtime wrote (a delivery's, or a unit's) */
@@ -128,7 +161,7 @@ export function payloadOf(S: StateRecord | null): Payload | null {
   // monitors of 4.7 (M4b-2) has counted no copy
   return {
     inst: p.inst === null ? null : JSON.parse(p.inst) as InstanceData, index: json(p.index), breaches: json(p.breaches), evicted: json(p.evicted ?? {}),
-    fence: json(p.fence ?? {}), peers: json(p.peers ?? {}), mon: json(p.mon ?? emptyMon()), known: json(p.known ?? {}),
+    fence: json(p.fence ?? {}), peers: json(p.peers ?? {}), mon: json(p.mon ?? emptyMon()), known: json(p.known ?? {}), aged: json(p.aged ?? {}),
   };
 }
 
@@ -272,6 +305,17 @@ export class StaleGeneration extends Error {
 class RecordGone extends Error {
   constructor(readonly id: string) { super(`internal: the dedup record of '${id}' left the retention within its unit`); }
 }
+/** 3.7: a unit none of whose ids is recorded, on a port with retention by age, with more ids than the port's capacity,
+ *  at a reading past the drop bound plus `E`: it could never find room, so it is refused before any step, nothing
+ *  committed or recorded (the HTTP adapter's 422 `runtime.unit_over_capacity`), and reported through `onNotice` */
+export class OverCapacity extends Error {
+  /** a host error of the settlements run once its window was released (rule H), if any */
+  hostError?: unknown;
+  constructor(readonly entity: string, readonly port: string, readonly ids: number, readonly capacity: number) {
+    super(`a unit of ${ids} messages on '${port}' of '${entity}', none of them recorded, is more than the port's capacity of ${capacity} ids (retention by age): it can never be taken, and is refused`);
+    this.name = "OverCapacity";
+  }
+}
 /** whether a stop record's notice is an operator's (OL) */
 export const byOperator = (notice: Json | undefined): boolean =>
   notice !== null && typeof notice === "object" && !Array.isArray(notice) && Object.prototype.hasOwnProperty.call(notice, "operator") && notice.operator === true;
@@ -389,7 +433,7 @@ interface Capture { out: Outbound[]; sched: { t: Scheduled; un: boolean }[]; bre
 /** The 0.1 runtime's queue of an outbound message: its port and, on a keyed port, its conversation. */
 const queueKey = (q: Queue) => canonical(q as unknown as Json);
 const emptyMon = (): Monitors => ({ seen: {}, last: {}, dup: [] });
-const emptyPayload = (): Payload => ({ inst: null, index: {}, breaches: [], evicted: {}, fence: {}, peers: {}, mon: emptyMon(), known: {} });
+const emptyPayload = (): Payload => ({ inst: null, index: {}, breaches: [], evicted: {}, fence: {}, peers: {}, mon: emptyMon(), known: {}, aged: {} });
 /** an option that is a whole number of at least `min`, when given; throws otherwise */
 function wholeOption(name: string, v: number | undefined, min: number): void {
   if (v !== undefined && (!Number.isSafeInteger(v) || v < min)) throw new RangeError(`${name} is a whole number of at least ${min}, not ${String(v)}`);
@@ -415,6 +459,8 @@ function entriesOf(index: Record<string, IndexEntry[]>, port: string): IndexEntr
 function setEntries<T>(index: Record<string, T>, port: string, es: T): void {
   Object.defineProperty(index, port, { value: es, enumerable: true, writable: true, configurable: true });
 }
+/** retention by age (3.2): whether the reading `r` is past the expiry instant `x` (strictly: an entry is kept at `x`) */
+const past = (r: number, x: number): boolean => r > x;
 /** Q10: how many entries the response index of a port has dropped */
 const evictedOf = (evicted: Record<string, number>, port: string): number => (Object.prototype.hasOwnProperty.call(evicted, port) ? evicted[port] : 0);
 /** whether a delivery took its message: it ran the handler, or it is a copy the model takes as one (a replay, a
@@ -483,8 +529,15 @@ export class DurableRuntime {
   private base = 0;
   private t0 = 0;
   private lastWall = -Infinity;
+  /** retention by age (3.2): this run's ports that have it, with their `E`, `σ`, capacity, index and kind */
+  private readonly agedPorts = new Map<string, { E: number; skew: number; C: number; pi: number; dedup: boolean }>();
+  /** retention by age: the newest reading this run has taken on each port of each instance (with the mark, the floor) */
+  private readonly floors = new Map<string, number>();
+  /** retention by age: per instance, while its exclusive window is held, the payload read and the reading of each aged
+   *  port (one per port in a window: the admission's, the step's prune and the commit's are the same) */
+  private readonly ageCtx = new Map<string, { P: Payload; at: Map<string, number> }>();
 
-  constructor(readonly generated: Generated, readonly opts: DurableOptions) {
+  constructor(readonly generated: Generated, readonly opts: DurableOptions, internal: InternalOptions = {}) {
     this.store = opts.store;
     this.g = opts.generation;
     this.R = opts.horizon ?? 64;
@@ -493,7 +546,7 @@ export class DurableRuntime {
     wholeOption("idHorizon", opts.idHorizon, 1);
     wholeOption("recordHorizon", opts.recordHorizon, 0);
     const capOf = (e: string) => { let c = this.cap.get(e); if (!c) this.cap.set(e, (c = { out: [], sched: [], breach: [], occ: [], at: new Map() })); return c; };
-    this.inner = new Runtime(generated, {
+    this.inner = this.runtimeOf({
       ...this.innerOptions(),
       output: (o) => { capOf(o.entity).out.push(o); },
       schedule: (t) => { capOf(t.entity).sched.push({ t, un: false }); },
@@ -501,6 +554,25 @@ export class DurableRuntime {
       onBreach: (e, b) => { const c = capOf(e); c.at.set(b, c.breach.length); c.breach.push(...b); },
       onOccurrences: (e, ids) => { capOf(e).occ.push(...ids); },
     });
+    // retention by age (3.2): a provides port, with or without `dedup`, with `E` and `σ` (no defaults) and a capacity
+    // of at least 1; anything else is refused when the runtime is made
+    const aged = internal.aged;
+    if (aged !== undefined) {
+      if (!aged || typeof aged !== "object" || Array.isArray(aged)) throw new TypeError("aged is an object of ports, each { expiry, skew, capacity? }");
+      for (const port of Object.keys(aged)) {
+        const pi = this.inner.sem.ports.findIndex((q) => q.name === port), a = aged[port];
+        if (pi < 0) throw new TypeError(`aged names '${port}', which is not a port of the service`);
+        if (!this.inner.sem.ports[pi].provided) throw new TypeError(`aged names '${port}', a requires port: retention by age is for provides ports`);
+        if (!a || typeof a !== "object") throw new TypeError(`aged.${port} is { expiry, skew, capacity? }`);
+        for (const k of ["expiry", "skew"] as const) {
+          if (a[k] === undefined) throw new TypeError(`aged.${port}.${k} is required (no default)`);
+          wholeOption(`aged.${port}.${k}`, a[k], 0);
+        }
+        wholeOption(`aged.${port}.capacity`, a.capacity, 1);
+        if (a.expiry + a.skew > AGED_MAX) throw new RangeError(`aged.${port}: expiry + skew is at most ${AGED_MAX} ms (2^48), not ${a.expiry + a.skew}`);
+        this.agedPorts.set(port, { E: a.expiry, skew: a.skew, C: a.capacity ?? opts.idHorizon ?? 4096, pi, dedup: !!this.inner.sem.ports[pi].dedup });
+      }
+    }
   }
 
   /** the options of a 0.1 runtime over the payload: the host's, with the clock of Q7 when the host gives none. A
@@ -509,7 +581,21 @@ export class DurableRuntime {
   private innerOptions(): RuntimeOptions {
     const { store: _s, generation: _g, horizon: _h, idHorizon: _ih, recordHorizon: _rh, copies: _c, transport: _t, outside: _o, onBreach: _b, onStoreBreach: _sb, onUnknown: _u, onDeferred: _df, onNotice: _n, hook: _k, observe: _v, schedule: _sc, unschedule: _us, ...rest } = this.opts;
     // Q10: the seen ids and the `dedup` records kept, and the records dropped remembered
+    // and, on a port with retention by age, the groups of the commits past their expiry instant (3.2; none outside
+    // an entry on the instance: a view drops nothing)
     return { ...rest, clock: this.opts.clock ?? (() => this.monotonic()), retention: { ids: this.opts.idHorizon ?? 4096, records: this.opts.recordHorizon ?? 64 } };
+  }
+  /** retention by age's rule for the 0.1 runtime (`ageOf`, internal: ../age.ts) */
+  private readonly ageRule: AgeOf = (e, i) => {
+    const port = this.inner.sem.ports[i]?.name;
+    if (port === undefined || !this.agedPorts.has(port)) return null;
+    const ctx = this.ageCtx.get(e);
+    return ctx ? this.expired(ctx.P, port, ctx.at.get(port)!).map((g) => g.ids) : [];
+  };
+  /** a 0.1 runtime over `opts`, with retention by age's rule registered for it */
+  private runtimeOf(opts: RuntimeOptions): Runtime {
+    ageOf.set(opts, this.ageRule);
+    return new Runtime(this.generated, opts);
   }
 
   /** Q7 (D-FT-3): model time on a monotonic source, from the larger of the wall clock at the start and the largest
@@ -583,7 +669,7 @@ export class DurableRuntime {
   /** The state of an instance as `Runtime.snapshot` gives it, from its committed payload, with time passed to the
    *  clock's now as the next step would pass it (a `tick` commits only what its monitors record, 3.7). */
   snapshot(entity: string): ReturnType<Runtime["snapshot"]> {
-    const view = new Runtime(this.generated, { ...this.innerOptions(), onViolation: undefined });
+    const view = this.runtimeOf({ ...this.innerOptions(), onViolation: undefined });
     view.importInstance(entity, this.payload(entity)?.inst ?? null);
     try { view.tick(entity); } catch { /* a clock outside the date ranges, say: the state as committed */ }
     return view.snapshot(entity);
@@ -625,7 +711,7 @@ export class DurableRuntime {
         undefined, { code: "runtime.reentrant_delivery", values: { entity: x, entry: "durable" } });
     }
     this.held.add(x);
-    return () => { this.held.delete(x); };
+    return () => { this.held.delete(x); this.ageCtx.delete(x); };
   }
 
   /** R6: lists the stop records (and the generations that fenced the store) */
@@ -896,6 +982,10 @@ export class DurableRuntime {
     let known = false;
     let prior: (string | undefined)[] = [];
     let fromIndex = false;
+    /** 3.7: a new id deferred on a port with retention by age (nothing committed, no id recorded) */
+    let deferred = false;
+    /** 3.7: a unit over the capacity of a port with retention by age, refused once the window is released */
+    let over: OverCapacity | null = null;
     /** a finding about the request before any step (PO11 (ii)): reported, and the request is not run */
     let found: { b: PendingBreach; report: boolean } | null = null;
     const errs: HostErrors = { first: null };
@@ -904,19 +994,24 @@ export class DurableRuntime {
     const cap = this.capture(x);
     try {
       // lines 1 and 2: read, and check before acting
-      const { D, r6 } = this.readFor(x);
+      let { D, r6 } = this.readFor(x);
       this.checkX(x, D);
       yield "chi0";
-      const P = this.payloadOf(D);
+      let P = this.payloadOf(D);
       // R3: a message of a store at a generation below the one this instance has taken of it is refused before
       // anything else (a retry included: a stale run's request is not answered from the index either); nothing changes
       if (inp && inp.from !== undefined && inp.generation !== undefined) {
         const had = own(P.fence, inp.from);
         if (had !== undefined && inp.generation < had) throw new StaleGeneration(x, inp.from, inp.generation, had);
       }
+      // retention by age (3.2): the reading of each aged port, once in the window (the admission's, the step's and the
+      // commit's)
+      const ag = inp ? this.agedPorts.get(inp.port) : undefined;
+      if (this.agedPorts.size) this.agedAt(x, P);
       // a retry of an acknowledged input (3.7): answered from the commit record the response index names. A unit is
-      // always one (its sending publisher hands it again until it is answered)
-      if (inp && inp.retry && inp.ids.length) {
+      // always one (its sending publisher hands it again until it is answered); so is every input with ids on a port
+      // with retention by age (the index is read before anything of the admission, 3.7, L9a)
+      if (inp && (inp.retry || ag) && inp.ids.length) {
         const mine = entriesOf(P.index, inp.port).filter((e) => canonical(e.conv) === canonical(inp.conv));
         // the last commit that took them: a copy of a message (the same id) committed after it answers for it
         const hit = [...mine].reverse().find((e) => inp.ids.every((id) => e.ids.includes(id)));
@@ -947,16 +1042,52 @@ export class DurableRuntime {
         // a unit whose ids are partly in the index is not one a sending publisher makes: a breach, not run
         else if (unit && mine.some((e) => inp.ids.some((id) => e.ids.includes(id))))
           found = yield* this.findingSteps(x, D, r6, P, inp, "partial", `a unit on '${inp.port}' whose messages were partly taken before (${inp.ids.join(", ")}): not one a sending publisher makes; not run`);
+        // Q10 on a port with retention by age (3.7): a request any of whose ids is recorded (seen, or in an entry of
+        // another conversation) with no entry of its own: not run, reported, whatever `evicted` holds. What one commit
+        // added leaves together (3.2), so this never arises from the port's own commits: it is L9a's monitor (it also
+        // covers the ids a run without the option dropped by count)
+        else if (ag && inp.ids.some((id) => this.seenOn(P, inp.port, id) || entriesOf(P.index, inp.port).some((e) => e.ids.includes(id))))
+          found = yield* this.findingSteps(x, D, r6, P, inp, "horizon", `a request of '${inp.ids.join(", ")}' on '${inp.port}', recorded (seen, or taken in another conversation) with no entry of its conversation in the response index: not run (Q10; on a port with retention by age, L9a's monitor)`);
         // Q10: an id the instance has seen whose commit left the horizon (a single message, or any of a unit's): not
         // run, reported. The index has left one when it has dropped an entry, under this run's horizon or an earlier
         // run's (the payload counts them), or (a payload from before that count) when it is full. The ids seen are
         // the 0.1 instance's on a port where 0.1 keeps them, and the monitors' on a provides port without `dedup`
-        else if (inp.ids.some((id) => this.seenOn(P, inp.port, id)) && (evictedOf(P.evicted, inp.port) > 0 || entriesOf(P.index, inp.port).length >= this.R))
+        else if (!ag && inp.ids.some((id) => this.seenOn(P, inp.port, id)) && (evictedOf(P.evicted, inp.port) > 0 || entriesOf(P.index, inp.port).length >= this.R))
           found = yield* this.findingSteps(x, D, r6, P, inp, "horizon", `a retry of '${inp.ids.join(", ")}' on '${inp.port}', whose commit left the response horizon (${this.R}): not run (Q10)`);
+      }
+      // retention by age (3.2): from here a step may run or a commit store an expiry instant (the stamping observation
+      // commit, a deferral's reading, the step's commit): a reading whose ξ is not a safe integer is refused here, before
+      // any of them; a retry answered from the index above needs none (a finding there is refused at its commit)
+      if (this.agedPorts.size && !fromIndex && !found) this.agedSafe(x, P);
+      // 3.7: a request none of whose ids is recorded, on a port with retention by age: deferred at a reading at most
+      // B + E, or when a store has no room for a unit that fits the capacity (nothing committed, no id recorded: its
+      // retry is the request, not a copy); else refused when the unit has more ids than the capacity; else the step
+      if (inp && ag && !fromIndex && !found && inp.ids.length) {
+        // what a run without the option left on the port (an entry with no stored ξ, ids seen with no entry) is stamped
+        // first, at this reading, by an observation commit (3.2): its ξ is then fixed, so a deferral, which commits
+        // nothing, never counts it from a reading that moves with each retry
+        if (this.unstamped(P, inp.port)) {
+          yield* this.commitSteps(x, D, r6, P, P.inst, { step: "observation", breach: [] });
+          ({ D, r6 } = this.readFor(x));
+          this.checkX(x, D);
+          P = this.payloadOf(D);
+          this.ageCtx.get(x)!.P = P;
+        }
+        const adm = this.admission(x, P, inp.port, inp.ids.length);
+        if (adm === "over") {
+          over = new OverCapacity(x, inp.port, inp.ids.length, ag.C);
+          try { this.opts.onNotice?.(over.message); } catch { /* a notice only */ }
+        } else if (adm) {
+          const d: Delivery = { outcome: "deferred", reason: "retention", retryIn: adm.wait, events: [], sent: [] };
+          answer = unit ? { outcome: "refused", deliveries: [d] } : d;
+          shaped = shape(answer, null);
+          deferred = true;
+          if (ack) this.effect(x, "refusal", [], tell(shaped));
+        }
       }
       // Q10: a copy on a `dedup` port whose record left the retention (its id still seen): the model would replay it
       // from the record, the 0.1 step would run its handler; not run, reported
-      if (inp && !fromIndex && !found) {
+      if (inp && !fromIndex && !found && !deferred && !over) {
         const pi = this.inner.sem.ports.findIndex((q) => q.name === inp.port), kind = this.inner.sem.kind[pi];
         // the conversation's key as the 0.1 instance gives it (`receiveIn`): the key given on a keyed port, the instance's
         // on an `inst` port, and null on any other (an exchange port's conversation has no key there, whatever the host gives)
@@ -969,7 +1100,7 @@ export class DurableRuntime {
         const astray = !found && pi >= 0 && kind === "keyed" && this.inner.sem.ports[pi].dedup ? inp.ids.filter((id) => recordElsewhere(P.inst, pi, k, id)) : [];
         if (astray.length) found = yield* this.findingSteps(x, D, r6, P, inp, "record", `a copy of '${astray.join(", ")}' on '${inp.port}' in another conversation than its original, which has no dedup record there: not run (Q10)`);
       }
-      if (!fromIndex && !found) ({ answer, shaped, committed, thrown, known, prior } = yield* this.runSteps(x, D, r6, P, inp, run, shape, unit, cap, ack ? tell : undefined));
+      if (!fromIndex && !found && !deferred && !over) ({ answer, shaped, committed, thrown, known, prior } = yield* this.runSteps(x, D, r6, P, inp, run, shape, unit, cap, ack ? tell : undefined));
       // Q10 within a unit: a member whose record an earlier member dropped stopped the unit before it ran; the unit is
       // refused whole (what its earlier members' monitors found is committed as for any unit refused whole), and the
       // finding is committed (on a read after that commit) and reported, as the one before any step is
@@ -981,6 +1112,14 @@ export class DurableRuntime {
     } finally {
       this.cap.delete(x);
       release();
+    }
+    if (over) {
+      // no step, nothing committed: the settlements that waited for the window (one the notice answered, say) are run
+      // now (rule H: a host error of theirs goes with the refusal, as its hostError), then the refusal
+      const e = over as OverCapacity;
+      yield* this.guardSteps(errs, this.drainWaiting(x));
+      if (errs.first) e.hostError = errs.first.e;
+      throw e;
     }
     if (found) {
       // no step: the settlements that waited for the window are run now (rule H), then the finding's report, then its
@@ -998,8 +1137,8 @@ export class DurableRuntime {
       if (errs.first) { se.hookFailed = true; se.hookError = errs.first.e; }
       throw se;
     }
-    if (fromIndex) {
-      // no commit for the retry; the settlements that waited for the window are run now
+    if (fromIndex || deferred) {
+      // no commit for the retry, or the deferral; the settlements that waited for the window are run now
       yield* this.guardSteps(errs, this.drainWaiting(x));
       this.rethrow(errs);
       return shaped;
@@ -1153,6 +1292,120 @@ export class DurableRuntime {
     return { b, report: true };
   }
 
+  // -----------------------------------------------------------------------------------------------------------------
+  // Retention by age (3.2, 3.7, L9a; item9-proof.md OI-12 (b))
+
+  /** The reading of the clock of the aged port `port` on `x` (L9a): the larger of `runtime.now()` and the port's floor
+   *  (its mark in the payload, and the newest reading this run has taken on it). A step back is reported through
+   *  `onNotice`, not honored; every reading raises the floor, also one that commits nothing (a deferral) */
+  private readPort(x: string, port: string, P: Payload): number {
+    const k = `${x}\u0000${port}`;
+    const floor = Math.max(own(P.aged, port)?.mark ?? -Infinity, this.floors.get(k) ?? -Infinity);
+    const h = this.now();
+    if (h < floor) { try { this.opts.onNotice?.(`the clock read ${h} on '${port}' of '${x}', below the port's floor ${floor}: a step back, not honored; the reading is ${floor} (retention by age, L9a)`); } catch { /* a notice only: the reading stands */ } }
+    const r = Math.max(h, floor);
+    this.floors.set(k, r);
+    return r;
+  }
+  /** the readings of the aged ports of `x` in its exclusive window: taken at the first need (the admission, the step's
+   *  prune, a commit), then the same for the rest of the window. Each raises the port's floor, also one whose ξ would
+   *  not be a safe integer: that is refused only where an expiry instant is needed (`agedSafe`) */
+  private agedAt(x: string, P: Payload): Map<string, number> {
+    let c = this.ageCtx.get(x);
+    if (!c) {
+      const at = new Map<string, number>();
+      for (const port of this.agedPorts.keys()) at.set(port, this.readPort(x, port, P));
+      this.ageCtx.set(x, (c = { P, at }));
+    }
+    return c.at;
+  }
+  /** the readings of `agedAt`, where a step may run or a commit may store an expiry instant: before any handler runs
+   *  (a step, a tick, a settlement) and at every commit (the stamping observation commit included). The expiry instant
+   *  a commit at the reading would store must be a safe integer, else it is refused here, before the step (the
+   *  payload's canonical form takes no other number); a retry answered from the response index needs none, and is
+   *  answered. It bounds the drop bound plus E the admission reads too: B is a dropped commit's τ + σ̂_c, its τ a
+   *  reading on the port (at most this one, the floor never going down) and its σ̂_c at most σ̂ (never lowered), so
+   *  B + E is at most ξ */
+  private agedSafe(x: string, P: Payload): Map<string, number> {
+    const at = this.agedAt(x, P);
+    for (const [port, a] of this.agedPorts) {
+      const r = at.get(port)!, xi = r + a.E + Math.max(own(P.aged, port)?.sh ?? a.skew, a.skew);
+      if (!Number.isSafeInteger(xi)) throw new RangeError(`retention by age on '${port}' of '${x}': the expiry instant ξ at the reading ${r} (${xi}) is not a safe integer; refused before the step`);
+    }
+    return at;
+  }
+  /** what each commit on the aged port `port` past its stored ξ at the reading `r` added (its ids), with its τ and σ̂_c:
+   *  the groups that leave once the model keeps none of their records (3.2) */
+  private expired(P: Payload, port: string, r: number): { ids: string[]; t: number; s: number }[] {
+    const out = entriesOf(P.index, port).filter((e) => e.x !== undefined && past(r, e.x)).map((e) => ({ ids: e.ids, t: e.t!, s: e.s! }));
+    const pre = own(P.aged, port)?.pre;
+    if (pre && past(r, pre.x)) out.push({ ids: pre.ids, t: pre.t, s: pre.s });
+    return out;
+  }
+  /** whether the aged port `port` holds what a run without the option left: an entry of the index with no stored ξ, or
+   *  an id seen with no entry that no stamp holds (3.2) */
+  private unstamped(P: Payload, port: string): boolean {
+    const a = this.agedPorts.get(port)!, pre = own(P.aged, port)?.pre;
+    const es = entriesOf(P.index, port);
+    if (es.some((e) => e.x === undefined)) return true;
+    const inEntries = new Set(es.flatMap((e) => e.ids));
+    return [...this.seenIds(P.inst, P.mon, port, a.pi)].some((id) => !inEntries.has(id) && !(pre?.ids.includes(id) ?? false));
+  }
+  /** the ids seen on the port `port` (index `pi`): the 0.1 instance's (a `dedup` port), or the monitors' (without) */
+  private seenIds(inst: InstanceData | null, mon: Monitors, port: string, pi: number): Set<string> {
+    return new Set([...(inst?.seen[pi] ?? []).map(([id]) => id), ...(own(mon.seen, port) ?? [])]);
+  }
+  /**
+   * The stores of the aged port `port` at the reading `r` (3.2): its ids, its index (in ids) and, on a `dedup` port,
+   * its records, each with the count of its counted entries (those whose stored ξ the reading has not passed; one not
+   * stamped yet as if stamped at `r`) and the earliest ξ among the counted entries that hold a slot of it.
+   */
+  private occupancy(P: Payload, port: string, r: number): { count: number; first: number }[] {
+    const a = this.agedPorts.get(port)!, st = own(P.aged, port);
+    const fresh = r + a.E + Math.max(st?.sh ?? a.skew, a.skew);
+    const seen = this.seenIds(P.inst, P.mon, port, a.pi);
+    const es = entriesOf(P.index, port), inEntries = new Set(es.flatMap((e) => e.ids));
+    const loose = [...seen].filter((id) => !inEntries.has(id) && !(st?.pre?.ids.includes(id) ?? false));
+    const every: { ids: string[]; x: number; entry: boolean }[] = [
+      ...es.map((e) => ({ ids: e.ids, x: e.x ?? fresh, entry: true })),
+      ...(st?.pre ? [{ ids: st.pre.ids, x: st.pre.x, entry: false }] : []),
+      ...(loose.length ? [{ ids: loose, x: fresh, entry: false }] : []),
+    ];
+    const counted = every.filter((g) => !past(r, g.x));
+    const nums = new Map(P.inst?.seen[a.pi] ?? []);
+    const recs = (P.inst?.state.dd ?? []).filter((d) => d.p === a.pi);
+    const recsOf = (g: { ids: string[] }) => { const ns = new Set(g.ids.flatMap((id) => (nums.has(id) ? [nums.get(id)!] : []))); return recs.filter((d) => ns.has(d.id)).length; };
+    const tally = (gs: typeof every, n: (g: (typeof every)[number]) => number) => {
+      let count = 0, first = Infinity;
+      for (const g of gs) { const k = n(g); if (k > 0) { count += k; first = Math.min(first, g.x); } }
+      return { count, first };
+    };
+    const ids = tally(counted, (g) => g.ids.filter((id) => seen.has(id)).length);
+    const index = tally(counted, (g) => (g.entry ? g.ids.length : 0));
+    const records = tally(counted, recsOf);
+    return a.dedup ? [ids, index, records] : [ids, index];
+  }
+  /**
+   * 3.7, the admission of a request with `k` ids none of which is recorded, on the aged port `port`: null (room in each
+   * store: the step runs), a deferral (`wait`: the ms to the first instant past the drop bound plus `E`, when the
+   * reading is at most that, and past the earliest stored ξ of each store that is full, of those the latest), or
+   * "over" (a unit with more ids than the capacity, at a reading past B + E: it never finds room, even on an empty port).
+   */
+  private admission(x: string, P: Payload, port: string, k: number): { wait: number } | "over" | null {
+    const a = this.agedPorts.get(port)!;
+    const r = this.agedAt(x, P).get(port)!;
+    const B = own(P.aged, port)?.B ?? null;
+    const until: number[] = [];
+    // (iii) of L9a: a new id at a reading at most B + E (an id an earlier run of smaller E dropped may still pass item
+    // 9's check), whatever its unit's size
+    if (B !== null && r <= B + a.E) until.push(B + a.E + 1);
+    // room for each of its ids, one slot per id, in each store (all are asked: the step's outcome is not known yet)
+    const need = k;
+    if (k <= a.C) for (const st of this.occupancy(P, port, r)) if (st.count + need > a.C) until.push(st.first + 1);
+    if (until.length) return { wait: Math.max(...until) - r };
+    return k > a.C ? "over" : null;
+  }
+
   /** the ids seen on `port` (Q10): the 0.1 instance's where 0.1 keeps them (a requires port, a `dedup` port), the
    *  monitors' on a provides port without `dedup` */
   private seenOn(P: Payload, port: string, id: string): boolean {
@@ -1214,7 +1467,8 @@ export class DurableRuntime {
       for (const k of Object.keys(mon.last)) if (k !== q && mon.last[k] === id && (JSON.parse(k) as [string, Json])[0] === inp.port) delete mon.last[k];
       setEntries(mon.last, q, id);
     });
-    const kept = seen.slice(-(this.opts.idHorizon ?? 4096));
+    // (on a port with retention by age, no count: its ids leave with their commit, 3.2)
+    const kept = this.agedPorts.has(inp.port) ? seen : seen.slice(-(this.opts.idHorizon ?? 4096));
     setEntries(mon.seen, inp.port, kept);
     // a queue's last id goes with its id (the ids kept bound the queues kept: each id is the last of one queue at most)
     for (const k of Object.keys(mon.last)) {
@@ -1259,8 +1513,53 @@ export class DurableRuntime {
     const evicted: Record<string, number> = json(P.evicted);
     if (o.input) {
       const es = [...entriesOf(index, o.input.port), { conv: o.conv ?? null, ids: [...o.input.ids], key: ck }];
-      if (es.length > this.R) setEntries(evicted, o.input.port, evictedOf(evicted, o.input.port) + es.length - this.R);
-      setEntries(index, o.input.port, es.slice(-this.R));
+      // on a port with retention by age, no horizon `R` and nothing counted in `evicted`: an entry leaves by age (below)
+      // and an input with no id adds no entry there: no retry can name it (the index is read by ids), and only an entry
+      // with ids is bounded by the capacity
+      if (this.agedPorts.has(o.input.port)) { if (o.input.ids.length) setEntries(index, o.input.port, es); }
+      else {
+        if (es.length > this.R) setEntries(evicted, o.input.port, evictedOf(evicted, o.input.port) + es.length - this.R);
+        setEntries(index, o.input.port, es.slice(-this.R));
+      }
+    }
+    // retention by age (3.2, L9a), at every commit on the instance, on each aged port at this window's reading: the mark
+    // and σ̂ raised; this commit's entry (and any not stamped, of a run without the option) stamped with its reading,
+    // ξ and σ̂_c, and the ids seen with no entry stamped as one commit; then what each commit past its stored ξ added
+    // leaves together (its entry, its ids, its records), unless the model keeps one of its records, and the drop bound
+    // B is raised to its τ + σ̂_c
+    const aged: Record<string, AgedState> = json(P.aged);
+    let mon = o.mon ?? P.mon;
+    if (this.agedPorts.size) {
+      const at = this.agedSafe(x, P);
+      mon = json(mon);
+      for (const [port, a] of this.agedPorts) {
+        const r = at.get(port)!, was = own(aged, port);
+        const st: AgedState = { mark: Math.max(was?.mark ?? r, r), sh: Math.max(was?.sh ?? a.skew, a.skew), B: was?.B ?? null, ...(was?.pre ? { pre: was.pre } : {}) };
+        const xi = r + a.E + st.sh;
+        let es = entriesOf(index, port).map((e) => (e.x === undefined ? { ...e, t: r, x: xi, s: st.sh } : e));
+        const inEntries = new Set(es.flatMap((e) => e.ids));
+        const loose = [...this.seenIds(inst, mon, port, a.pi)].filter((id) => !inEntries.has(id) && !(st.pre?.ids.includes(id) ?? false));
+        if (loose.length) st.pre = st.pre ? { ids: [...st.pre.ids, ...loose], t: Math.max(st.pre.t, r), x: Math.max(st.pre.x, xi), s: Math.max(st.pre.s, st.sh) } : { ids: loose, t: r, x: xi, s: st.sh };
+        const groups: { ids: string[]; t: number; s: number; key?: RecordKey }[] = [
+          ...es.filter((e) => past(r, e.x!)).map((e) => ({ ids: e.ids, t: e.t!, s: e.s!, key: e.key })),
+          ...(st.pre && past(r, st.pre.x) ? [{ ids: st.pre.ids, t: st.pre.t, s: st.pre.s }] : []),
+        ];
+        if (!groups.length) { setEntries(index, port, es); setEntries(aged, port, st); continue; }
+        // the 0.1 instance's ids and records (a `dedup` port), dropped as its prune drops them
+        if (inst) inst = this.inner.ageOut(inst, a.pi, groups.map((g) => g.ids));
+        const left = new Set((inst?.seen[a.pi] ?? []).map(([id]) => id));
+        const gone = groups.filter((g) => !g.ids.some((id) => left.has(id)));
+        const goneIds = new Set(gone.flatMap((g) => g.ids)), goneKeys = new Set(gone.flatMap((g) => (g.key !== undefined ? [g.key] : [])));
+        for (const g of gone) st.B = Math.max(st.B ?? -Infinity, g.t + g.s);
+        es = es.filter((e) => !goneKeys.has(e.key));
+        if (st.pre && gone.some((g) => g.key === undefined)) delete st.pre;
+        // the monitors' ids (a provides port without `dedup`), and the queues whose last id went with them
+        const ms = own(mon.seen, port);
+        if (ms) setEntries(mon.seen, port, ms.filter((id) => !goneIds.has(id)));
+        for (const k of Object.keys(mon.last)) if ((JSON.parse(k) as [string, Json])[0] === port && goneIds.has(mon.last[k])) delete mon.last[k];
+        setEntries(index, port, es);
+        setEntries(aged, port, st);
+      }
     }
     // F3: the breaches not reported by this run, and the step's (with the id of their report: the commit's, or the one
     // derived from what was found, `PendingBreach`)
@@ -1281,7 +1580,7 @@ export class DurableRuntime {
     const known: Record<string, string> = json(P.known);
     for (const occ of o.occ ?? []) setEntries(known, occ, o.id ?? c);
     const kept = this.unabsorbed(known, inst);
-    const payload: StoredPayload = { inst: inst === null ? null : JSON.stringify(inst), index, breaches, evicted, fence, peers, mon: o.mon ?? P.mon, ...(Object.keys(kept).length ? { known: kept } : {}) };
+    const payload: StoredPayload = { inst: inst === null ? null : JSON.stringify(inst), index, breaches, evicted, fence, peers, mon, ...(Object.keys(kept).length ? { known: kept } : {}), ...(Object.keys(aged).length ? { aged } : {}) };
     // the outbox entries the step found taken (its lazy receipts), or a timeout dropped: settled in this commit. A held
     // unit settled so keeps its hold (R4), and so is kept (D2): a lazy receipt is not an answer of the receiver's store,
     // and R4's answered lifts (its own answered hand-off's settlement, an echo, which lifts commit records) do not reach
@@ -1396,6 +1695,7 @@ export class DurableRuntime {
       const { D, r6 } = this.readFor(x);
       this.checkX(x, D);
       const P = this.payloadOf(D);
+      if (this.agedPorts.size) this.agedSafe(x, P);
       this.inner.importInstance(x, P.inst);
       out = this.inner.tick(x);
       // PO11 (i): an occurrence recorded already (by a unit refused whole at the same clock, say) is not again
@@ -1707,6 +2007,7 @@ export class DurableRuntime {
         p.busy = false;
         unknown = true; // reported once the window is released: the host may wake the publisher from it
       } else if (open.length) {
+        if (this.agedPorts.size) this.agedSafe(x, P);
         this.inner.importInstance(x, P.inst);
         for (const k of open) {
           const o = messageOf(D.records.get(k) as OutboxEntry);

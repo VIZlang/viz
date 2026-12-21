@@ -115,7 +115,10 @@ tried both ways under its condition; `!=` is the negation in each case. Any othe
   is about the number of months (for `add_months` and `month_start`), of days (`day_start`) or of weeks times 7
   (`weekday`) in the interval.
 
-  **The calendar's domain.** An operand is an intermediate date, which no range check bounds (`d + k` with k up to the
+  **The calendar's domain.** (What this paragraph says of 0.1 is how it was before O6 was built: since then `calendar`
+  raises `runtime.calendar_out_of_range` for every operand outside D, `inCalendar` in `lang/dates.ts` is D, and M2
+  encodes D's complement as an error piece with that code in place of the stop `limit.e4_calendar_domain`; section
+  12.) An operand is an intermediate date, which no range check bounds (`d + k` with k up to the
   bounds of an integer type), and F returns an integer or raises a 0.1 error only inside the range of JavaScript's
   `Date` (|t| ≤ 8.64·10^15 ms, less a month at its start, where `month_start` would leave it). Beyond it, `add_months`,
   `month_start` and `weekday` return NaN today (with G = 1d, the unit 10^8 days after 2027-01-01 already does), which
@@ -458,6 +461,7 @@ E4 adds no assumption about the world. What its verdicts rest on, beyond E2's ow
 |---|---|---|
 | M0 | This document reviewed, section 12 decided (2026-12-19) | — |
 | M1 | Opaque values (built 2026-12-21) | canonical skeletons, the opaque domain of the environment, the replay with fresh names; G1, G3, G4. In `check/e4.ts` (`Places`, `choices`, `nameValues`); G1 and G3 in `test/differential/run-e4.ts --opaque` (3,000 seeds, in `npm test`), G3 and the mutations on opaque values also in `test/e4-opaque.ts` with the corpus, G4 in `run-e4.ts`, `test/e4.ts` and `test/e4-opaque.ts` against `test/differential/e4-golden.json`, recorded with E4 as it was |
+| O6 | The calendar's domain in 0.1 (built) | `runtime.calendar_out_of_range` for an operand of a calendar function outside D, in every engine, before M2 (section 12) |
 | M2 | Date values | `none` in the skeleton, the range check, the linear operations (duration literals and values of `duration` types in units); the calendar tables, their check, the calendar's domain and the table budget (`limit.e4_calendar_domain`, `limit.e4_calendar_calls`); G2 (without the clock), G6 |
 | M3 | The clock of dates | the event list and `pos`, `begin`, the boundary step, `now(D)` as a table, windows, the witness's `start` and `advance`; G2 complete, G5 |
 | M4 | Documentation | docs/spec.md "Engine E4" (the subset), the refusal messages |
@@ -549,3 +553,10 @@ O6 is left to the owner: its recommendation changes verdicts of E2.
 code for every operand outside D, in E2, `viz run`, the runtime and the generated code alike, and E4 encodes D's
 complement as an error piece; in its own change before M2, with the new code in the registry, a conformance case for
 the generated code, and the changed verdicts of E2 reviewed by a human in the regression gate.
+
+**Built (O6):** the code is `runtime.calendar_out_of_range`, raised by `calendar` (`check/impl.ts`) after the none test
+and before `add_months` looks at its months, with the call's line, for all four functions (`day_start` too, whose value
+outside D was still an integer) and for an operand beyond 2^53 units. D is `inCalendar` (`lang/dates.ts`). Gates:
+`test/dates.ts` (both ends of D on seven date types, 13 mutations of the check, and `viz check` with `viz run`), the
+lemma checks `date.domain` (`test/po17-lemmas.ts`) and the conformance case `calendar-domain`. No example, conformance
+or exactness case that existed before changes its verdict: none reaches a date outside D.
