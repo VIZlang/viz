@@ -1023,8 +1023,10 @@ of generations misses no run that may still act on a key (a run that fenced and 
 
 ## 11. Authenticated peers (OI-13 (a))
 
-**Status: designed (2026-12-21), to be built with milestone M4c of durable-proof.md (section 9); nothing of this
-section is built.** It closes open item OI-13 of item9-proof.md (section 13) in the form (a) the owner decided: the
+**Status: designed (2026-12-21), built with milestone M4c of durable-proof.md (section 9), its part on authenticated
+peers (`packages/vizlang/src/runtime/http.ts`, the gate `peer-auth` of `test/durable-runtime.ts`); the cases and
+mutations of 11.7 on an aged port's capacity (422 `runtime.unit_over_capacity`) and the 503 of retention by age come
+with that retention, not built yet.** It closes open item OI-13 of item9-proof.md (section 13) in the form (a) the owner decided: the
 fencing headers are taken only from an authenticated VIZ peer. Item 9's form (b) (no fencing header on a request that
 carries `Origin`) stays with item 9's M3 and is independent of this section.
 
@@ -1135,7 +1137,22 @@ assumption PD (11.3). A bound port whose receiver is replaced by one outside VIZ
 settles nothing until the operator declares it `"outside"` in `ports` (under PD from then on), as a held unit waits for
 its receiver (O3). A choice where the decision is silent: the sender sends its fencing headers in every mode, signed
 when it has a key; without keys a VIZ receiver refuses them (403), and the misconfiguration is reported on both sides
-rather than the sender being taken silently for a client outside VIZ.
+rather than the sender being taken silently for a client outside VIZ. The sender keeps an answer's body up to its own
+`maxBody` to verify it (a VIZ answer is small); a larger one cannot be verified, and is taken as one whose signature
+does not verify. A signed value that HTTP does not carry as it is (a space or a tab at either end, which the receiver's
+parser drops, or a control character) is never sent: a `Conversation-Key` read trimmed would be another conversation,
+and its signature would not verify, so the hand-off is not written (the try is unwritten, as one whose request cannot
+be built, and reported); `serveDurable` does not start with a store id that HTTP does not carry as it is. The binding
+of a port is judged again when the answer is settled, by the same rule: where a learned peer binds the port (not under
+`"none"`, not on a port declared `"outside"`; the adapter gives the runtime this rule), an answer without verified
+fencing headers to a hand-off made before the port's peer was learned, settled after another conversation's settlement
+on the port learned it, is no answer, and it is reported (`onNotice`) as the same answer on a port bound before the
+hand-off is. The answer judged is the one that decides the hand-off, by its own headers: with `lost`, the last try's
+(a 404 without fencing headers after a verified 409 is no answer, though the 409 named the peer); the earlier tries'
+verified answers are still judged by R3 (a stale one makes the outcome unknown). Such an attempt was not answered with
+the peer's verified headers, so the next hand-off of the unit is counted (Q16). Under `"none"` and on a port declared
+`"outside"` the answer stays the receiver's (a bare 2xx settles the unit `taken`), as it would have when the hand-off
+started.
 
 **In process.** `DurableRuntime.receive` and `receiveUnit` take the sender's fields (`from`, `generation`, `echo`) from
 their host, who is trusted: the check is the adapter's, as the wire is.
@@ -1175,11 +1192,12 @@ signature does not verify with the key bound to its `Viz-Store`. By EU the signa
 key, by PK by a run of `S`; a run of `S` signs only the requests its transport hands, and writes in them its store's id,
 its own generation (`HandOff.generation`) and its instance's echo (`HandOff.echo`), all of which `m(q)` holds, with the
 body's bytes (the string determines the request: 11.2). (b) The transport passes an answering run to the runtime
-(`done(how, from, seen)`) and stops the run on a 412 only after the answer verified; `a(q, r)` holds this try's `m(q)`
+(`done(how, from, seen, bare)`, `bare` saying whether the answer that decides carried no verified fencing headers) and stops the run on a 412 only after the answer verified; `a(q, r)` holds this try's `m(q)`
 itself, so by EU the answer was signed by a run of `S` for a request with exactly that string, the status and
 generation in it. (c) On a bound port the transport gives an outcome other than `unknown` only for an answer that
 verified (11.2: an answer without fencing headers, an unsigned early answer, a bad signature, and on a port named in
-`ports` a signature of another store, are all `unknown`, which settles nothing and forgets nothing); by (b) such an
+`ports` a signature of another store, are all `unknown`, which settles nothing and forgets nothing; on a port bound
+since the hand-off started, the runtime makes such an answer `unknown` at its settlement, by `bare`); by (b) such an
 answer is one a run of `S` gave to this try's string, and `S` answers 2xx only after the commit that took the unit
 (3.7 of durable-proof.md). âˆŽ
 
@@ -1232,10 +1250,12 @@ cost of a nonce cache in the payload or of an assumption on the peers' clocks. â
 
 A **503** answer (`deferred`; `serveDurable` answers 503 only for a deferral) and a **403** answer with the code
 `runtime.peer_unauthenticated`, each from a VIZ receiver (an answer whose fencing headers verified; under `"none"`,
-whose fencing headers are present), **keep the unit in flight: it is never settled `lost`**, and neither answer counts
+whose fencing headers are present, and of a generation of that store not below the one the instance has taken: a stale
+run's 503 is `unknown`, as R3 makes its 412), **keep the unit in flight: it is never settled `lost`**, and neither answer counts
 against `attempts`. The transport answers the hand-off with a new answer, `deferred`, carrying the instant at which to
 hand it again: for a 503, `Retry-After` (and `retry_in`, in milliseconds, from the body when present, as
-refusal-policy.md 4.2 asks), at which the publisher is woken (not after `retryDelay`); for a 403, `retryDelay`, and the
+refusal-policy.md 4.2 asks), at which the publisher is woken (not after `retryDelay`; a wait longer than a timer's
+longest is armed in parts, never cut short, and only the release of a hold ends that hold); for a 403, `retryDelay`, and the
 adapter reports the answer through `onNotice` (`onError`'s signature names a timer, `Scheduled`; the decision allows
 either, and the notice is the one whose signature fits). For decision Q16 such an attempt is one answered with the
 peer's verified headers, and nothing more: it enters the publisher's `heard` as any such answer does, and the next
@@ -1326,7 +1346,19 @@ durable services and a scripted client:
 - an attempt answered `unknown` (the scripted transport takes the unit at a receiver outside VIZ and returns no
   answer), then a 503 `deferred` of the verified peer: the next hand-off counted as a copy (one `dup` of the port's
   budget spent, and a breach beyond it); likewise after a takeover, where the run's first hand-off of a unit an
-  earlier run handed is deferred by the verified peer: the next hand-off counted.
+  earlier run handed is deferred by the verified peer: the next hand-off counted;
+- found in review of the code: a signed 2xx over the sender's `maxBody`: no answer, handed again; a `Conversation-Key`
+  with a space at its end: never sent, the unit settled `lost` after its tries, reported, and one with a space inside
+  sent as it is and taken; a store id with a space at its end: `serveDurable` does not start; a `retry_in` beyond the
+  longest timer: handed again no earlier than asked; a release of an earlier hold of a unit, late: the newer hold kept;
+  a 503 of a stale run of the receiver: `unknown`, no hold; on a keyed port, a bare 2xx to a hand-off made before a
+  concurrent hand-off learned the peer: no answer, the peer kept, reported through `onNotice`; a verified 409, the
+  peer learned by another conversation, then a 404 without fencing headers: no answer (never `lost`), reported, handed
+  again and counted; under `"none"` and on a port declared `"outside"`, the same bare 2xx settles the unit `taken`,
+  never handed again; in the runtime, with a scripted transport, a bare last answer after an earlier try's verified
+  answer of a stale run, settled after the peer was learned: `unknown` (R3), and reported through `onNotice`; a host
+  that wakes the instance from that notice, the unit handed again and taken at once: the unit reported `unknown` is the
+  attempt the notice is of, never the retry.
 
 **Mutations**, each of which must fail the gate: the verification skipped (every signature taken); the body left out of
 the signed string (or its length prefix left out); the request's string left out of the answer's; the generation left
@@ -1340,7 +1372,15 @@ capacity deferred (503) in place of refused (the queue never moves on); the capa
 (the unit taken under capacity 2 refused 422 after the restart with capacity 1, and settled `lost` although taken);
 and, for 11.5, a deferral of a VIZ receiver
 settled `lost` after `attempts`, a 403 `runtime.peer_unauthenticated` settled `lost`, and a verified deferral that
-resets the publisher's `heard` (the hand-off after an `unknown` attempt and a deferral left uncounted).
+resets the publisher's `heard` (the hand-off after an `unknown` attempt and a deferral left uncounted); and, found in
+review of the code, the answer's cap at 16 MiB, a value HTTP does not carry as it is sent, `serveDurable` started with
+such a store id, a release that ends any hold of its unit, a stale run's deferral taken as one, a deferral's wait cut at
+the longest timer, and the binding judged only when the hand-off starts; and, in its second review, the binding at
+settlement judged whatever the adapter's rule (under `"none"` or `"outside"`), judged by an earlier try's `from` in the
+runtime, the last answer's verification not passed by the transport, the late rejection not reported, and Q16's count
+judged by an earlier try's `from`; and, in its third review, the late rejection not reported when an earlier try's stale
+answer made the outcome unknown, and the attempt reported `unknown` read after the notice (the retry a wake from it
+handed and that was taken reported `unknown`).
 
 ### 11.8 Milestone, and what goes into durable-proof.md
 
@@ -1421,3 +1461,22 @@ rule) or an id is in `seen` with no entry (Q10), whatever the capacity; the 422 
 ids is recorded, and after the deferral at a reading at most `B + E`, so that a unit an earlier run took and dropped
 before a restart that lowered the capacity and raised `E` is deferred, not refused (durable-proof.md 3.7, L9a (i) to
 (iii)). Its gate case and mutation in 11.7 and in the gate `retention` (durable-proof.md section 9).
+
+**Found in review of the code and decided under the owner's standing approval (2026-12-21)**, each reproduced by a gate
+case on the code before its fix and reported for the owner's veto: (7) the sender keeps an answer's body up to its own
+`maxBody` (it kept up to 16 MiB per hand-off in flight); (8) a signed value that HTTP does not carry as it is is never
+sent: refused, not normalized, since a `Conversation-Key` trimmed by the sender would merge two conversations; a store
+id that does not travel as it is stops `serveDurable` at its start; (9) the binding of a port is judged again when the
+answer is settled (11.2); (10) a deferral of a stale run of the receiver is `unknown` (R3), a deferral's wait is never
+cut at the longest timer, and a release ends only its own hold (11.5).
+
+**Found in the second review of the code and decided under the owner's standing approval (2026-12-21)**, each reproduced
+by a gate case on the code before its fix and reported for the owner's veto: (11) the binding at settlement of (9)
+follows the adapter's rule, which the adapter gives the runtime: it applies only where a learned peer binds the port,
+never under `"none"` or on a port declared `"outside"`, where a bare 2xx stays the receiver's answer (it had made such a
+unit `unknown`, and handed it again after it was taken); (12) it judges the answer that decides the hand-off by that
+answer's own headers, with `lost` the last try's, which the transport passes, not by `from`, the last verified answer of
+the tries (a verified 409, then the peer learned, then a 404 without fencing headers had settled the unit `lost`); R3's
+check of the earlier tries is unchanged, and Q16 judges the attempt by the same answer (the next hand-off counted); (13)
+an answer it rejects is reported through `onNotice`, as the transport reports the same answer on a port bound before
+the hand-off (11.2).

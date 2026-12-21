@@ -10,6 +10,32 @@ breaking changes.
 
 ### Added
 
+- **Authenticated peers in the durable HTTP adapter (item 1 of 0.2, milestone M4c's part on OI-13 (a);
+  docs/design/durable-op6.md section 11).** **Breaking: by default `serveDurable` refuses the fencing headers.** A
+  request that carries `Viz-Store`, `Viz-Generation`, `Viz-Fence` or `Viz-Fence-Store` is answered 403 with the new
+  code `runtime.peer_unauthenticated` unless it is signed by a peer the service knows, and a sender takes no answer
+  with fencing headers it cannot verify. Two durable services that exchange hand-offs must configure the new option
+  `peerAuth: { key, peers, ports? }` (an Ed25519 private key, `node:crypto`'s `generateKeyPairSync("ed25519")`, and
+  each peer store's public key by its store id; optionally the ports bound to a peer store, or declared `"outside"`),
+  or opt out with `peerAuth: "none"`, which keeps the behavior of M4b-1 (the fencing headers taken from anyone) and
+  says so in a notice at the start. With keys: each hand-off carries `Viz-Signature`, an Ed25519 signature over the
+  request's string (`requestString`: the method, the path, the fencing headers, the ids, `Conversation-Key` and the
+  body's bytes, length-prefixed); the receiver checks it after the fencing headers' form and before the body is
+  parsed or the instance read, and records nothing for a request it refuses; every answer written once the body is
+  read is signed over the answer's string (`answerString`, which holds the request's), while the 404, 405 and 413
+  written before carry no fencing header and no signature; on a port bound to a VIZ peer (in `ports`, or learned from
+  a verified answer) an answer that does not verify, one without fencing headers included, is no answer (`unknown`,
+  handed again, reported through `onNotice`); the store's id and public key are written in a notice at the start. A
+  503 or a 403 `runtime.peer_unauthenticated` of a VIZ receiver keeps the unit in flight, never settled `lost`: it is
+  handed again at the body's `retry_in` or `Retry-After` (a 503), or after `retryDelay` (a 403, reported); before,
+  a deferral answered at every try ended `lost`. The durable runtime gains the transport's answer `deferred`, the
+  option `onDeferred` (the host releases a deferred unit), and `HandOff.peer` (the port's learned VIZ peer). A
+  `Viz-Signature` without fencing headers is answered 400. A sender keeps an answer's body up to its `maxBody` to
+  verify it; a hand-off with a signed value that HTTP does not carry as it is (a `Conversation-Key` with a space at an
+  end) is never sent, and `serveDurable` does not start with such a store id. The gate `peer-auth` of
+  `test/durable-runtime.ts` (both stores) and 32 mutations of G6; the gate `http` runs M4b-1's wire under `peerAuth: "none"`.
+  docs/design/durable-proof.md (1.3, 3.5, M4c) and durable-op6.md section 11 mark the part built; the 422
+  `runtime.unit_over_capacity` and the 503 of retention by age come with that retention.
 - **Retention by age and authenticated peers: the design of item 1's M4c (design amendment, no code changes).** The
   owner's decisions of 2026-12-21 on item 9's open items OI-12 (b) and OI-13 (a), the follow-ups of M4b-2, written
   into the design documents before anything is built. docs/design/durable-proof.md: Q10 amended (a port may opt in to

@@ -283,3 +283,4 @@ warning.durable_no_idempotent
 type.reserved_name
 runtime.module_version
 runtime.reentrant_delivery
+runtime.peer_unauthenticated

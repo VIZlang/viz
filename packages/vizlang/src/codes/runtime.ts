@@ -24,4 +24,7 @@ export const RUNTIME = {
   // not a step's error either: the entry (receive, fire, timeout, tick or settle) throws it before it changes
   // anything; an adapter's answer that throws it refuses that adapter's step as any adapter's error does
   "runtime.reentrant_delivery": { rule: "spec.md#generating-code-and-running-it", summary: "A delivery (or another entry that runs a step or changes the state) to an instance while a step of that instance is going on, from a host callback; refused, nothing changes.", values: ["entity", "entry"] },
+  // not a step's error: the durable HTTP adapter's answer (403) to a request whose fencing headers it cannot
+  // authenticate (docs/design/durable-op6.md 11.2), before anything of the instance is read
+  "runtime.peer_unauthenticated": { rule: "spec.md#generating-code-and-running-it", summary: "A request to the durable HTTP adapter that carries fencing headers (Viz-Store, Viz-Generation, Viz-Fence) without a signature that verifies with the key peerAuth binds to its store, or to an adapter with no peerAuth keys; refused with 403, nothing read or recorded." },
 } as const satisfies Record<string, CodeInfo>;
