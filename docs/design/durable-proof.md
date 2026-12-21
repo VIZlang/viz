@@ -24,7 +24,9 @@ reference store, opt-in, with G1 and the mutations of G6 it carries. M4b is spli
 adapter's durable mode (F4, Q8), its fencing headers and the receivers' rule R3, the operator's stop record (OL), PO11
 restated (F3), and the durable runtime gated on the storage engine as well as on the reference store. M4b-2 is built:
 the monitors of 4.7 and Q10's bounds, G1's runs for Theorem 1', O2 (b)'s lift of holds by the stop records, and PO11
-met in the two cases M4b-1 left open (po11-proof.md section 9).
+met in the two cases M4b-1 left open (po11-proof.md section 9). M4c, the two follow-ups of M4b-2 the owner decided
+(2026-12-21) on item9-proof.md's open items, is designed and not built: retention by age on the ports that opt in
+(OI-12 (b): Q10 amended, L9a in 4.5) and authenticated peers (OI-13 (a): durable-op6.md section 11).
 Milestone M5 is built (section 9): the storage engine, argued case by case and gated (6.7); by the owner's decisions
 of 2026-12-17 ((a), then also (b)), no crash stops recovery (no frame header crosses a sector), and EO admits only
 OP-7's false alarm of a quarantine.**
@@ -123,7 +125,9 @@ The rows item 1 adds to the assumption ledger (the design's "The closed loop"):
 | SA2, the version check is honored | monitored | PO2 |
 | SA2g, no commit of generation `g` applies once the store is fenced above `g` (SA2's generation part, durable-op6.md 3.2) | by construction in VIZ's engine (the seal, durable-op6.md 4); monitored by K0 of the fencing run until its first commit; assumed for P4 | P5 and Theorem 2 (a), (b) do not need it; P4F does, and so Theorem 2 (c) under fencing |
 | one generation per run, unique | proven | durable-op6.md Lemma G0 (exclusive link, section 7) |
-| the receivers refuse a stale generation | proven for VIZ receivers (R3); EF named for peers outside VIZ | durable-op6.md 2.3, 2.6 |
+| the receivers refuse a stale generation | proven for VIZ receivers (R3); EF named for peers outside VIZ; against a sender that forges the fencing headers, proven with `peerAuth` keys given PK and EU (to be built, M4c) | durable-op6.md 2.3, 2.6; 11 (Lemmas AP and AR); with `peerAuth: "none"` a forged raise or echo is not refused (item9-proof.md OI-13) |
+| PK, the private key of a store is known only to that store's runs, and `peerAuth.peers` binds each store id to that store's public key | assumed, named | durable-op6.md 11.3; a leaked key exposes only its own store's fencing headers |
+| EU, Ed25519 signatures cannot be forged (the signed strings carry the bodies and the request themselves, so no hash function is assumed) | assumed, named | `node:crypto`; durable-op6.md 11.3 |
 | W-ext, an HTTP response to a client outside VIZ sent by a fenced run after its last check (and W-peer, a hand-off to a peer outside VIZ without EF) | proven with R6 (decision O5); named, not covered by P4, without it | durable-op6.md 6: a tombstone outlives the record, a breach names it (Lemma T), and only the stop records of the runs that may still act on it lift it |
 | OL, an operator writes a run's stop record only after its process has ended | assumed, named | durable-op6.md 6.4 (O5 (b)), the same assertion as O2 (b) for holds; the command is logged, counted, and listed in every breach report (`operatorStop`, built with M4b-1); O2 (b)'s lift of holds by it, and by a run's own stop record, built with M4b-2 |
 | FS1, FS2, the local file system's operations are linearizable and an unlinked open file has no links; FS3, `fsync` of a file and of its directory make its content and entry durable (the fence's, as SA3 for commits) | assumed, named | with EO (durable-op6.md 4.6); FS2 observed on Windows in M5, where a name deleted while open stays listed until it is closed (section 6.7) |
@@ -136,7 +140,8 @@ The rows item 1 adds to the assumption ledger (the design's "The closed loop"):
 | EA5, a receiver that acts on copies takes a unit of several messages whole or not at all | assumed, named for peers outside VIZ; proven for VIZ receivers | Theorem 1' only; VIZ receivers take a unit in one commit (section 3.7) |
 | EA6, on a port whose `dup` budget is also a port's where the runtime hands copies, the network does not duplicate the component's messages: the runtime is the only source of their copies | assumed, named; by construction for the HTTP adapter | Theorem 1' only (section 4.2); the host's with any other transport |
 | the fault budgets, for copies that receivers act on | monitored | Theorem 1' only: copies counted, conservatively (section 4.7) |
-| the `dedup`, seen-id and response retention covers every copy and every retry | monitored within the horizon, assumed beyond it | a copy whose id was seen but has no record, and a retry whose response left the horizon, are breaches (Q10, section 3.4) |
+| the `dedup`, seen-id and response retention covers every copy and every retry | monitored within the horizon, assumed beyond it; on a port with retention by age (Q10 amended, to be built, M4c), proven for every arrival up to its commit's instant plus `E + σ` (L9a; on a `dedup` port the `dedup` records too), and a full port defers a new id instead of dropping an entry | a copy whose id was seen but has no record, and a retry whose response left the horizon, are breaches (Q10, section 3.4); on an aged port both are the monitor of L9a, and an arrival after `E + σ` is refused by item 9's expiry check (item9-proof.md OI-11); until that check is built the option is internal, set by the gate alone and by no host (3.2), and item 9's M3 turns it on only together with the check, so the case of such an arrival run as new arises in the gate only, never in a deployment |
+| on a port with retention by age, the clock's readings do not go back | by construction | the reading is the larger of `runtime.now()` and the newest instant the payload holds for the port (L9a); a step back is reported (`onNotice`), not honored |
 | a timer fires within its lag, also after a restart | monitored | A1 of PO11, unchanged |
 | the clock does not go back across a restart | monitored | the step refuses (`passTime`), as in 0.1 |
 | record integrity beyond SA3 (checksums, content hashes) | monitored | SHA-256 per frame and per record (sections 5.6, 6.3) |
@@ -246,12 +251,30 @@ The payload of a state record is everything of the 0.1 `Instance` that a later s
 rebuild it (lemma L2):
 - `state`: the `State` of `step.ts`, as JSON (it is already copied that way, `JSON.parse(JSON.stringify(...))`; no
   bigint reaches it, and `-0` is normalized: po17-proof.md, 1.3);
-- `seen`: per port, the ids received with their numbers (requires ports and `dedup` ports in 0.1; every provides
-  port in durable mode, for the monitors of 4.7: on a provides port without `dedup` they are kept beside the 0.1
-  instance, with `lastId` and the copies counted, so that the 0.1 step is unchanged; each port keeps its last ids up
-  to the id horizon, default 4,096, and its `dedup` records beyond the model's up to the record horizon, default 64,
-  remembering a dropped record while its id is kept, Q10; an id is the `lastId` of one queue at most, the queue that
-  last took it, so the queues kept are at most the ids kept);
+- `seen`: per port, the ids received with their numbers (requires ports and `dedup` ports in 0.1; every provides port
+  in durable mode, for the monitors of 4.7: on a provides port without `dedup` they are kept beside the 0.1 instance,
+  with `lastId` and the copies counted, so that the 0.1 step is unchanged; each port keeps its last ids up to the id
+  horizon, default 4,096, and its `dedup` records beyond the model's up to the record horizon, default 64, remembering
+  a dropped record while its id is kept, Q10; an id is the `lastId` of one queue at most, the queue that last took it,
+  so the queues kept are at most the ids kept). **On a port with retention by age** (the option `aged`, allowed on a
+  provides port with or without `dedup`, Q10 amended; to be built with M4c), each id is kept with the instant `τ` of
+  the commit that recorded it, and, on a `dedup` port, each `dedup` record with the instant of the commit that made
+  it; nothing is dropped by count. What one commit added (its ids, its entry in the response index below, and on a
+  `dedup` port the records it made) leaves together, at the first reading past `τ + E + σ` at which the model keeps
+  none of those records (L0-F4: a record the model keeps stays, as now, and with it its id and its commit's entry).
+  The id horizon, the record horizon and `R` are then one capacity, which bounds the port's ids, its index (in ids)
+  and, on a `dedup` port, its records (all of them, the model's included, so that each id takes one slot in each), and
+  which a new id that finds the port full is deferred by (3.7, L9a). On a `dedup` port the ids and the records are the
+  0.1 instance's, so the 0.1 runtime's retention (`prune` and `pruneRecords` in `runtime/index.ts`, by count today)
+  gains this rule by age, and the instance keeps each id's and record's instant: to be built with M4c. Until item 9's
+  M3 builds OI-11's arrival expiry check, `aged` is an internal option of the durable runtime, not one of its public
+  options: a field of an internal options type that the `DurableRuntime` constructor takes beside `DurableOptions` (in
+  `runtime/durable/index.ts`, which no export path of the package reaches: `package.json` exports `./runtime` and
+  `./runtime/http` only), absent from `DurableOptions` and so from `DurableHttpOptions`, and refused by `serveDurable`
+  when a host passes it anyway (a TypeError at its start); M4c builds it and its gate `retention` drives it through
+  that internal entry, but no host can turn it on. M3 turns it on for the rr ports together with the expiry check,
+  which is what makes a late copy refused (monitored) instead of run, so no deployment runs an aged port without the
+  check (decided under the owner's standing approval, 2026-12-21; all to be built);
 - `exch`: the exchange id of each `key exchange` port;
 - `gen`: the generation of each timer and timeout (`due` is rebuilt from `state` and `gen` by `reschedule`);
 - `inflight`: per queue, the outbox keys of the unsettled messages, in queue order;
@@ -265,7 +288,13 @@ rebuild it (lemma L2):
   index counts commits, not inputs or conversations: a unit is one entry whatever its size, and the retention is at
   most `R` commit records per port however many conversations there are. It is what lets a retry be answered from
   its commit record (3.7) across a restart, and what the deletion rule (3.4) reads. With it, per port, the payload
-  counts the entries the index has dropped (`evicted`), which keeps Q10 across a change of `R` (3.7).
+  counts the entries the index has dropped (`evicted`), which keeps Q10 across a change of `R` (3.7). **On a port with
+  retention by age** (to be built with M4c) the index keeps each entry with its commit's instant `τ` until it
+  leaves with its commit's ids by the rule above (past `τ + E + σ`, and on a `dedup` port once the model keeps none of
+  its commit's records), never by count, and `R` is not applied there: the capacity bounds the ids its entries
+  hold (a unit takes one slot per id), and a drop by expiry is not counted in `evicted` (it drops nothing that an
+  accepted arrival can need, L9a); the payload keeps, per such port, the newest instant it has used (its mark), so
+  that the reading never goes back, also across a restart and once every entry has expired.
 
 The executor also keeps, in memory only, per instance, `acked(x)`: the keys of the commit records whose input it
 acknowledged (first or again) since its last commit on `x`. It is lost at a crash; the restart stands in for it (3.4).
@@ -331,8 +360,9 @@ effects (section 5.5). After a store breach the instance is quarantined: the run
   later state record can delete, and it is what keeps two faulty commits from cancelling each other's witnesses
   (P5, docs/design/durable-p5.md, which shows the cancellation without it);
 - a commit record with an input that is marked `acknowledged` and whose entry has left the response index (`R` later
-  commits took inputs on its port, in any conversation). It is marked by the first commit, after the acknowledgement, of the executor that
-  gave it (`acked(x)`, 3.3); a record of an earlier run is marked by the first commit on `x` after a restart, whose
+  commits took inputs on its port, in any conversation; on a port with retention by age, the entry left by the age
+  rule of 3.2, Q10 amended). It is marked by the first commit, after the acknowledgement, of the
+  executor that gave it (`acked(x)`, 3.3); a record of an earlier run is marked by the first commit on `x` after a restart, whose
   check passed after that run's generation was fenced (section 7).
 
 A key held by a later run (durable-op6.md, R4) is not released (**D2**): the first commit of a run holds every
@@ -350,7 +380,10 @@ store, the index in the payload), so a retry can be answered from it (3.7, Q8): 
 in which the next commit (a timer, a settlement) deleted the record of a step whose acknowledgement was lost, and
 the retry could not be answered as the step had answered. The cost: up to `R` commit records per port stay live,
 and the commit record of the previous state record (D1), and their keys are in every manifest (`live`), which grows
-with `R` and the number of ports.
+with `R` and the number of ports. On a port with retention by age the bound is the capacity instead (by default the
+id horizon, 4,096): up to that many commit records of the port live, and their keys in every manifest of the
+instance, while they are within `E + σ` of their commit (on a `dedup` port, or while the model keeps a record their
+commit made).
 
 ### 3.5 The publisher
 
@@ -379,7 +412,11 @@ line 7 settles `u` lost (rule 6) only when no other attempt may have reached the
 answered `unknown`, not for a held unit (R4, O3), and not before the run's first commit on `x` after a takeover (the
 state record read is of a lower generation, whose run may have handed `u`; that commit holds it, R4). Otherwise `u`
 stays unsettled, its outcome unknown, and is handed again. An `unknown` answer need not be committed: after a crash,
-the next run is in the takeover case, then holds `u`.
+the next run is in the takeover case, then holds `u`. A 503 (`deferred`) or a 403 `runtime.peer_unauthenticated` of
+a VIZ receiver (its answer's fencing headers verified, durable-op6.md 11) is neither `taken` nor `lost`: `u` stays in
+flight, outside the transport's `attempts`, and is handed again at the answer's `Retry-After` (a deferral) or after
+`retryDelay` (the 403, reported through `onNotice`); it is never settled `lost` (decided 2026-12-21, durable-op6.md
+11.5; to be built with M4c; as built, a deferral answered at every one of the transport's `attempts` ends `lost`).
 
 ### 3.6 Restart
 
@@ -409,18 +446,33 @@ instance that only a partial first commit created: `list` returns it by the reco
 - **An observation commit** keeps what a monitor recorded in an attempt that commits no step: the counters' readings
   of a timeline (`observeLines` keeps them at once, even for a refused step), the ledgers. It has no input and no
   outbox entries (decision Q17).
-- **A retry of an acknowledged input** (the HTTP adapter, Q8: a request whose `Idempotency-Key`, the message id, is
-  in an entry of the response index of its port, with its conversation). Inside the exclusive window: read, check,
-  answer with the response of the
-  commit record the index names, add that record to `acked(x)`, check (the answer is an effect: 5.4). No step runs
-  and nothing is committed. A retry of any input of a committed unit finds the unit's
-  entry, which holds all its ids, and gets the unit's recorded response, for every unit size and every `R`. A
-  request whose id (or any of a unit's ids) is in `seen` but no longer in the index (its commit left the horizon
-  `R`) is not run either: it is reported as a breach of the retention (Q10) and answered with an error that says so.
-  This holds across a change of `R`: the payload counts, per port, the entries the index has dropped (`evicted`), and
-  a port that has dropped one reports such a request whatever the horizon of the run that reads it, so a restart with
-  a larger `R` does not run again a unit whose entry an earlier, smaller `R` dropped. (A payload written before that
-  count is judged by its index being full, as before.)
+- **A retry of an acknowledged input** (the HTTP adapter, Q8: a request whose `Idempotency-Key`, the message id, is in
+  an entry of the response index of its port, with its conversation). Inside the exclusive window: read, check, answer
+  with the response of the commit record the index names, add that record to `acked(x)`, check (the answer is an
+  effect: 5.4). No step runs and nothing is committed. A retry of any input of a committed unit finds the unit's
+  entry, which holds all its ids, and gets the unit's recorded response, for every unit size and every `R`. A request
+  whose id (or any of a unit's ids) is in `seen` but no longer in the index (its commit left the horizon `R`) is not
+  run either: it is reported as a breach of the retention (Q10) and answered with an error that says so. This holds
+  across a change of `R`: the payload counts, per port, the entries the index has dropped (`evicted`), and a port that
+  has dropped one reports such a request whatever the horizon of the run that reads it, so a restart with a larger `R`
+  does not run again a unit whose entry an earlier, smaller `R` dropped. (A payload written before that count is
+  judged by its index being full, as before.) On a port with retention by age (Q10 amended, to be built with M4c) an
+  id in `seen` and in no entry of the index is reported whatever `evicted` holds: by L9a it never arises from the
+  port's own entries (what one commit added leaves together, 3.2), so the report is L9a's monitor, and it also covers
+  the ids an earlier run dropped by count before the option was set. The same holds, on an aged `dedup` port, of a
+  copy whose `dedup` record was dropped while its id is kept (Q10's finding on a dropped record, 3.2): a record and
+  its id leave together, so that finding too is L9a's monitor there.
+- **A new id on a port with retention by age** (Q10 amended, OI-12 (b) of item9-proof.md; to be built with M4c). Before
+  any step, inside the exclusive window, the runtime reads the port's clock (the larger of `runtime.now()` and the
+  port's mark, 3.2; a reading below the mark is reported through `onNotice`), takes the entries past `τ + E + σ` as
+  gone, and asks for room for the request's ids, one slot per id, in `seen`, in the response index and, on a `dedup`
+  port, in its `dedup` records, each bounded by the capacity (all are asked, since the step's outcome is not known
+  before it runs: a committed rejection takes an index slot, a taken input a slot in each). If any has no room, the
+  request is **deferred**: no step runs, nothing
+  is committed, no id is recorded, and it is answered `deferred` (reason `retention`), over HTTP 503 with `Retry-After`
+  and `retry_in` (milliseconds) up to the first instant past the expiry of the oldest entry of each store that is full
+  (of those, the latest), so its retry is the request, not a copy (a delay in the model: refusal-policy.md's lemma W).
+  Otherwise the step runs as before, and its commit drops the expired entries and adds its own at its reading.
 - **A unit receipt** (decision Q1, EA5). A request that carries a unit of several messages of one queue (the sending
   publisher's unit, 3.5) is taken as one STEP: the deliveries run in order inside one exclusive window, each through
   `Semantics.step` as line 4 runs one, and one commit holds the state after the last, one commit record (each
@@ -687,7 +739,59 @@ crash. That is the whole reason a crash is a delay.
   `dedup` port, its record in the payload; while a retry's id is within the response horizon `R`, its commit record
   is in the store (the deletion rule, 3.4) and the retry is answered from it. Beyond them, a copy or a retry is
   reported if its id is still in `seen`, and undetectable otherwise (assumed). This is a condition on Q10's horizons,
-  not a theorem.
+  not a theorem, on every port without retention by age; on a port with it, L9a is a theorem.
+- **L9a (retention by age; a theorem on the ports that opt in).** *To be built with M4c (Q10 amended).* Let port `p`
+  (a provides port, with or without `dedup`) have the option `aged` with expiry `E`, skew `σ` and capacity `C`, and
+  let its clock be read as `now(p)`, the larger of `runtime.now()` and `p`'s mark (the newest instant the payload
+  holds for `p`, 3.2), every commit on the instance storing the reading it used as the new mark. Let a commit `c` take
+  inputs with ids `I` on `p` at the reading `τ` of its step. Then: (i) at every later entry on the instance whose
+  reading is at most `τ + E + σ`, `c`'s entry is in `p`'s response index and its commit record is in the store, each
+  id of `I` that `c` took is in `p`'s `seen`, and, on a `dedup` port, each record `c` made is in the payload; so a
+  retry of any id of `I` is answered from `c`'s record (3.7), never run again and never reported by Q10, and a copy of
+  it is told by `seen` (4.7) and, on a `dedup` port, answered from its record as the model answers it; past that
+  reading they stay together while the model keeps a record `c` made, and leave together; (ii) after every commit,
+  `p`'s `seen` holds at most `C` ids, its index at most `C` ids in all its entries, and, on a `dedup` port, the
+  payload at most `C` records of `p`; (iii) (i) and (ii) hold across restarts and takeovers. With item 9's expiry
+  check (item9-proof.md OI-11 (b)), reading the same `now(p)`: every arrival of an id the server has recorded that the
+  check lets through finds that id in `seen`, its entry in the index and, on a `dedup` port, its record. *Proof.* An
+  entry of `p`'s `seen`, index or records changes only with the payload, that is, only by a commit (SA1, SA3), and a
+  restart reads the payload as it was written, the instants and the mark with it (L2; a takeover reads the same state
+  record, R5). On an aged port a commit removes what `c` added for one reason only: its reading is past `τ + E + σ`
+  and the model keeps none of `c`'s records (3.2); and it removes all of it at once. Not by count: a new id is taken
+  only when, what has left set aside, `seen`, the index and (on a `dedup` port) the records all have room for its ids,
+  one slot per id in each, and is deferred otherwise with nothing committed (3.7); so no admission needs a drop, and
+  (ii) holds by induction over the commits. Not by a refused step: on a port without `dedup` the ids are the monitors'
+  (3.2), changed only by the commit of a step that takes its input (`takeCopies` in `runtime/durable/index.ts`); on a
+  `dedup` port the ids and the records are the 0.1 instance's, which is in the payload and is written only by the
+  commit of the step that changed it; a step refused, deferred or thrown commits none of it. The readings are
+  non-decreasing: each is at least the mark, and the mark is the largest reading any commit used, so once a commit has
+  removed `c`'s entries at a reading past `τ + E + σ`, every later reading is past it too; contrapositively, at a
+  reading at most `τ + E + σ`, `c`'s entries are there. The commit record that `c`'s index entry names is live while
+  the entry is in the index: the deletion rule releases a commit record with an input only after its entry has left
+  the index (3.4), and D2 only delays a release; so the record is in the read (K2) and the retry is answered from it.
+  Since what `c` added leaves together, an id in `seen` with no entry, or with its `dedup` record gone, never arises
+  from the port's own commits, which is why Q10's reports of both are L9a's monitor on an aged port (3.7). For the
+  corollary: the check lets an attempt of `r` through only when its timestamp `t0` is at least `now(p) − E`, so only
+  when `now(p) ≤ t0 + E`; the first attempt of `r` was sent before any attempt of it arrived, so `t0` is at most the
+  server's reading at that sending plus `σ` (the declared skew), at most the reading at the arrival of the attempt `c`
+  took plus `σ`, at most `τ + σ`; hence `now(p) ≤ τ + E + σ`, and (i) applies. The comparison is strict: an entry is
+  kept at `now(p) = τ + E + σ`, where an attempt with `t0 = τ + σ` still passes the check. ∎ *Why dropping a `dedup`
+  record by age is sound.* The model keeps a record only while L0-F4 needs it (each conversation's client's last
+  message, and the message a broker may redeliver), and the age rule never drops one of those (3.2); the records
+  beyond them are kept by 0.1 only because the runtime cannot see whether a copy is still on the network, and that is
+  the time the age rule bounds. With item 9's expiry check (built with item 9's M3, which turns the option on for
+  every rr port), a copy of an id passes the check only at a reading at most `τ + E + σ` (the corollary), where its
+  record is there by (i); past it no arrival of that id passes the check (it is refused as expired, before any step:
+  item9-proof.md OI-11 (b)), so no copy can need the record, and dropping it changes no answer the model gives.
+  Without the check, a copy that arrives while its id is kept is answered from its record as before, and a copy whose
+  record left while its id is kept would be reported by Q10's existing monitor (the `record` finding), which by (i)
+  the age rule never makes; a copy that arrives after its id and record have both left finds neither and runs as a new
+  message, the case L9 names beyond Q10's horizons on the other ports. That case exists only in the gate, never in a
+  host: until item 9's M3 the option is internal (3.2), set by the gate `retention` alone, and M3 sets it only
+  together with the check, so no deployment runs an aged port where a late copy is run rather than refused. What it
+  rests on, named: the client's skew `σ` (declared, an id beyond it refused by item 9's check), and the server's
+  readings tracking real time apart from the steps back that the mark makes up for (as item9-proof.md OI-11 names it).
+  Its gate is `retention` (section 9).
 
 ### 4.6 The proof of Theorem 1
 
@@ -769,8 +873,8 @@ runtime would show is one of a run of `M(P)`: the claim on proved properties hol
 
 Theorem 1 holds given L0, which durable-l0.md proves in an environment that satisfies E1 to E5, with the residue C4f
 on the ports whose network faults the runtime cannot see (4.5); L1 to L9 are proved above (L4 (c) after the fix of
-F1, L9 as a condition). The conditions C1 to C5 of L0's first statement were removed by the fixes of L0-F1, L0-F3 to
-L0-F5 and L0-F7 (10.1, OP-0), so Theorem 1 carries C4f.
+F1, L9 as a condition, a theorem, L9a, on the ports with retention by age once M4c is built). The conditions C1 to
+C5 of L0's first statement were removed by the fixes of L0-F1, L0-F3 to L0-F5 and L0-F7 (10.1, OP-0), so Theorem 1 carries C4f.
 
 **Concurrent executors.** With two executors on one instance (the lock of section 7 failed) and a store that
 satisfies SA1 to SA4, every `ok` commit expected the version it read (SA2), so L7 still holds: the chain is one, and a
@@ -808,8 +912,9 @@ model action:
   unit before a crash, so it counts every unit it hands again after a restart, and every retry of the transport, as
   copies, to every receiver but a VIZ peer (decision Q16, the owner's choice: "learn VIZ peers"). A VIZ peer is a
   receiver that has answered a hand-off on the port with its fencing headers (the instance's `peers`, 2.2 of
-  durable-op6.md); a receiver not heard from yet is counted, and one that takes a unit without fencing headers is
-  forgotten as a VIZ peer, so it is counted again. The one rule of the default: a unit handed again goes uncounted
+  durable-op6.md; with `peerAuth` keys, M4c, only headers whose signature verified count, durable-op6.md 11, so that no
+  party without the peer's key can make a receiver outside VIZ look like one); a receiver not heard from yet is
+  counted, and one that takes a unit without fencing headers is forgotten as a VIZ peer, so it is counted again. The one rule of the default: a unit handed again goes uncounted
   only when every earlier attempt of it was handed by this run and answered with the fencing headers of the port's
   learned VIZ peer (the publisher's `heard`), since only then is every receiver the unit reached known to be that
   peer. An attempt with no such answer (an answer lost: `unknown` without the headers, a transport that threw; an
@@ -1549,6 +1654,8 @@ amplification. Reported, not promised (the design's step 9).
 | G6 | mutations that must fail a gate: no post-ack check; no version check in the engine; the deletion rule removed, or without the `acknowledged` mark or the response horizon; replay with new ids (F1 unfixed); the restart acting before checking every instance; the publisher not sequential (with Q1, units split); a unit receipt in one commit per message; no directory `fsync` after a new segment; the lock taken over by rename; D1 removed (a commit deletes the commit record of the state record it read), which G2 must catch by the run of durable-p5.md section 3.1; each fencing rule of durable-op6.md removed (R1 to R5), and the writer's check of its next segment removed | all |
 | G8 | the lock: many starters racing on a stale `LOCK-g`, with every interleaving of their file operations up to a bound (on an emulated directory) and real processes on Linux and Windows: no two hold one generation (Lemma G0); with fencing, a writer paused at every file operation of the commit path, the roll and compaction while a new run fences and seals: every frame it appends is either within a seal or answered `fenced` (durable-op6.md, Lemmas E1 to E3) | section 7 |
 | G7 | L0's bounded check (`packages/vizlang/test/durable-l0.ts`, `npm run test:durable-l0 --workspace vizlang`; `npm test` runs it reduced, with `--late-settle` and `--findings`): the reference explorer's runs on every example and conformance case, played on the model and on the runtime side by side (late sends, settlements, the virtual clock and counters, the firings), `α` compared strictly after every action the runtime sees, and every external call matched with the model's by external and arguments, also with `viz run`'s step function; with `--late-settle`, every settlement after the runtime's next step, `α` compared up to `G` while they are held back; with `--findings`, the reproductions of L0-F1 to L0-F7, CX1 and CX2 as checks of their fixes (durable-l0.md, section 8) | L0 |
+| `retention` | retention by age (Q10 amended, L9a), in `test/durable-runtime.ts`, on the reference store and on the engine: a port with the option `aged`, its retries within `E + σ` of their commit answered from the response index (a single message and a unit), never run again and never reported; a full port (in `seen`, in the index, in the `dedup` records, and in all of them) deferring a new id, 503 `deferred` with `Retry-After` and `retry_in` from the oldest entry's expiry, nothing committed and the id not recorded (its retry a first delivery, not a copy); new ids taken once entries have expired, at the first reading past `τ + E + σ` and not at it; the payload bounded by the capacity at every commit; the instants, the mark and the deferrals the same across a restart (a crash at every crash point of a step that drops expired entries); a host clock (`clock`) stepping back: reported through `onNotice`, no entry kept for a shorter time, none dropped early; a unit of `k` messages taking `k` slots in each store; on a `dedup` port with the option, a copy within `E + σ` answered from its record as the model answers it, a record the model keeps staying past `τ + E + σ` with its id and its commit's entry, the records beyond the model's leaving with their ids and entries at the first reading past it and never by count (`recordHorizon` not applied), and no Q10 `record` or horizon finding from the port's own commits; the option set through the internal entry only, `serveDurable` refusing it and the public option types without it; the option refused on a `requires` port, an unknown port, without `E` or `σ`, and with a capacity that is not a whole number of at least 1; the ports without the option judged as before (`idHorizon`, `R`, `evicted`), the existing gates of Q10 unchanged | L9a, Q10 amended |
+| `peer-auth` | authenticated peers, durable-op6.md 11.7 | OI-13 (a), Lemmas AP and AR |
 
 | | Milestone | Size |
 |---|---|---|
@@ -1558,10 +1665,12 @@ amplification. Reported, not promised (the design's step 9).
 | M4 | The durable runtime on the reference store: payload, STEP, PUBLISH, RESTART, observation commits, the response index and the `acknowledged` marks, the unit receipt, the monitors of 4.7 and Q10, PO11 restated (F3), the HTTP adapter's durable mode (F4, Q8), its fencing headers and the receivers' rule (durable-op6.md R3); G1, G6. **M4a built:** `packages/vizlang/src/runtime/durable/` (`DurableRuntime`, opt-in; of the 0.1 runtime it changes only F1, below, and adds `exportInstance` and `importInstance`), on the store of M3: the payload (3.2: the 0.1 instance, the response index and the count of entries it has dropped, the breaches not yet reported), STEP with the checks after the commit and after the acknowledgement, the sequential publisher with Q1's units and Q3's `unknown` (kept in flight, never settled `lost`, nor by a later attempt answered `lost`, nor after a takeover: 3.5), RESTART (R5, every instance checked before any is acted on, the reports of F3, the timers re-armed), observation commits, the retry answered from the response index (in the shape of the entry asked: a delivery, or a unit), the unit receipt in one commit (refused whole if a member does not take its message, a unit of one message included); fencing in the runtime (the generation on every commit, K6 and a commit answered `fenced` stop the run as a crash, R6's stop flag tested at every effect, its stop record, its tombstones and its listing of the stop records before the read); Q7's monotonic clock; and F1's fix, in the runtime itself, so for the 0.1 runtime and the durable one alike (`Instance.replies`, by the record's port, conversation key and id: a replay keeps the replies' ids, and each copy is settled by an identity of its own, `Outbound.ref`; the M2 row had listed it as done before it was). Where the design is silent, M4a chooses, each choice stated at the code that makes it and listed in the CHANGELOG. Its gates are in `packages/vizlang/test/durable-runtime.ts` (`npm run test:durable-runtime --workspace vizlang`; `npm test` runs it reduced): G1 on every conformance trace of every example and conformance case, compared with `viz run` after every step (a crash at every crash point reached; a second crash at each of the next three points, on every trace of a pair with at most 250 traces and on an even sample of 250 of the others; the runs a crash takes outside a step-by-step comparison, a copy answered from the response index after a crash being the model's run without the copy, are counted), G2's converse on those runs, the order of checks and effects, PUBLISH (with wakes nested at π1 and π3), the unit receipt and the answers' shapes, RESTART (no wake before it; a loss after the takeover; a unit answered `unknown` to a run that crashed, at every crash point of its script, and `lost` to the next run, at the takeover or after its first commit), R2, R5, R6, Q7, an acknowledgement that throws, and F1 on small components (the 0.1 runtime's included), and the mutations of G6 that M4a's code carries (no post-ack check; replay with new ids; the restart acting before checking every instance; the publisher not sequential; units split; a unit receipt in one commit per message; R5 removed; R2's stop removed in the runtime; R6's mark, flag, stop record and listing, each removed or moved; a wake before the restart; a unit with a rejected member committed; a unit of one message an ordinary delivery; an answer in the index's shape; the index read through the prototype; a retry that leaves waiting settlements waiting; an acknowledgement's error that cuts the work after the commit; the publisher's attempt reserved after π1, or freed by another attempt's settlement; a loss settled after `unknown`, or after a takeover, or on a held unit; a copy settled by its shared id; reply ids kept without the conversation; a copy's ref without its runtime's run; Q10 not applied to a unit; Q10 judged by the index's length under the current horizon only; the waiting settlements taken off all at once; the memory of `unknown` answers never pruned; a loss reported inside the window), each of which fails a gate. **M4b-1 built:** the receivers' rule R3 in the runtime (the payload's `fence`, per sending store, raised by the step that takes a message and by the settlement that takes an answer; a message of a lower generation refused with `StaleGeneration` before the response index is read, so a stale retry too; an answer of a lower generation no answer, the unit `unknown`; a hand-off answered `fenced` stops the run, 2.4), each hand-off carrying the store's id, the handing run's generation and the echo of the receiving store's generation (R4's lift by the echo, for an echo of this store only); the store's id at the store interface (`id`, the same for every run on a store); the HTTP adapter's durable mode (`serveDurable` in `http.ts`: the fencing headers `Viz-Store`, `Viz-Generation`, `Viz-Fence` and `Viz-Fence-Store`, 412 for a refused generation, `Idempotency-Key` as the message id answered from the commit record (F4, Q8), units of several messages in one POST and a VIZ sender's single-message hand-off received as a unit of one, a unit taken only on a 2xx answer, the stop flag tested in the same turn as each request's bytes are handed to the socket, each try bounded by its timeout from its start, a stopped run answering nothing, a timer's breach or refusal reported to `onError` without the host's hook); OL (`operatorStop`: a reason required, the command logged before the record is written, each record read once and marked as the operator's, the lifts on it counted, every operator record listed in a breach report); PO11 restated (po11-proof.md section 9); and the gates on the storage engine as well as on the reference store (R3, OL and the HTTP adapter on both, and G1 on the engine for five pairs, a crash at every crash point reached and a second at the next ones). Its gates: `r3`, `ol`, `f3`, `http` and `g1-engine` in `test/durable-runtime.ts`, and 92 more mutations of G6, each failing a gate (F3's report at the restart, its id, its end at the next commit, a `schedule` or an `onBreach` that throws (at a step, and at the restart, whose recovery goes on, a transport that throws included, and throws the first error at its end), a run without `onBreach` (its restart, its steps, a host error, a transport's included, thrown in place of the answer without its breaches), a first tick outside the date ranges, a store breach's report or a wall clock notice that throws; R3's refusal, fence, `__proto__`-safe fence, refusal of a retry, a retry answered from the index at a higher generation, an indexed rejection that raises the fence, stale answer, `fenced` answer, a `lost` answer's generation not taken or its store named the receiver, echo ignored or of any store or not sent; the hand-off's generation; OL's log, its order, its mark, its listing, its count, a rewrite, no reason, a record that cannot be read (marked known, aborting, not read again, its earlier lifts not counted); the adapter's Q8, `Idempotency-Key` as id, answer headers, `Viz-Fence`, 412, a lost unit's answering run, stop flag, answers after the stop, peer URL through the prototype, timers left by a failed restart or a failed listen, a unit of one received or taken as a 0.1 delivery, a try bounded only once connected, a pause not cut by a close, `onError`'s rejection, a timer's breach or refusal dropped, a timer step's error reported as one, a host clock that closes the adapter (a step dispatched, a timer armed after the close) or that throws in a timer's callback (not reported), a transport that throws leaving the publisher busy, a `lost` answer whose earlier tries' stale answers are forgotten (by the sender, or by the runtime), a request that cannot be built left `unknown`, an answer after the close settled, a `listen` that throws at once leaving timers armed; rule H of po11-proof.md section 9 (one queue's transport error cutting the others, a waiting settlement's cutting the ones after it, a StepError without its commit's id, a peer's stop or store breach taken for the run's own, an `onUnknown` error replacing the transport's) and rule S (a try in flight left by the shutdown, a hand-off with no peer URL settled after it); a refused step's StepError or the adapter's timer breach report (of a step that threw, or that returned) without the commit's id, or no commit id kept for a returned answer; a rejected delivery that fences or lifts holds; a stale `fenced` answer that stops the run; a request body buffered whatever its size; a step's own StepError dropping its onBreach error; D-FT-1's take point (a failure past it answered as a refusal, a step's commit or an indexed retry not counted past it, a 5xx of a receiver outside VIZ taken for a refusal), an indexed rejection answered as a taken unit; the engine's store id per run). **M4b-2 built:** the monitors of 4.7 in the payload (`mon`: on each provides port without `dedup`, the ids taken and each queue's `lastId`; the copies counted against each `dup` budget): an input copy runs the handler and is a breach when its id is not its queue's last (a copy out of place) or when no budget of its port is left, and a copy the runtime answers from a `dedup` record or discards on a requires port spends a `dup` too (a broker's redelivery none, on any port whose broker redelivers, `redeliver`; a copy whose delivery changes nothing none, Lemma N, the owner's decision); one rule of occurrence identity and absorption (po11-proof.md section 9): A2 and A3 each count their own observations in the instance and A1 places an occurrence by the deadline's arming and its generation, both kept only when the instance is committed, an occurrence identified by that place, and kept in the payload (`known`) until the committed instance has passed it (`Runtime.absorbed`), a tick committing when it would drop one; a unit handed again to a receiver that may act on copies (`copies`; by default every receiver but a learned VIZ peer, Q16, the owner's choice, and that peer too for a unit an earlier attempt of which it did not answer with its fencing headers in this run) is counted by an observation commit before it is handed (PUBLISH line 3), a copy beyond the budget a breach that commit records, and the HTTP adapter's transport no longer tries a unit again after a try with no answer, which would be a copy uncounted (the unit is `unknown`, and the publisher hands it again, counted, after `retryDelay`); Q10's bounds (`idHorizon`, at least 1, default 4,096 ids per port, the oldest dropped first but never the id of a record kept; `recordHorizon`, default 64 `dedup` records beyond the model's per port) and its breach for a copy whose record was dropped while its id is kept, and a retry beyond the response horizon on a provides port without `dedup` (its ids are the monitors'); G1's runs for Theorem 1' (G1'), on both stores: in every run of `g1` and `g1-engine` the receivers act on copies, each unit handed again must be counted, by the commit just before its hand-off, one `dup` of its port per copy or a breach for those beyond the budget, no budget spent past its size, and the extended run `ρ'` (4.7, as built) is run in `viz run`, its refusal for want of budget coinciding with a budget breach reported and the converse (quick: 371 copies replayed on the reference store, 48 on the engine, where `g1-engine` gains order-lease, a pair with a `dup` budget; the gate fails if none is); O2 (b) (`stopLifts` in `store/rule.ts`): a hold none of whose lower runs may still act (the stop record of each, its own after its last effect, Fact S, or the operator's, OL, found by the listing before the read) is lifted, also on an entry a lazy receipt settled, and released by a later commit, the hold judged being the one the commit keeps (raised by its own R4, `heldAfterR4`), the lifts on an operator's record counted; PO11 met in the two cases M4b-1 left open (po11-proof.md section 9): a breach of a unit refused whole identified by its occurrences in the monitors' ledgers (its id the same at every retry, recorded and reported once), and a finding before any step committed with a deterministic id; the HTTP adapter's durable mode reporting each breach through `onBreach`, its own writing to stderr with the id when the host gives none, never to `onError` as well; `maxBody` on both adapters. Its gates: `identity` (the rule explored: seeded random sequences of entries on a service with date clocks, a timeline and a lag, the clock moving on between a unit's members or not, against an oracle that numbers A2's and A3's observations and follows A1's armings itself: every occurrence reported, under one id across every report and retry, and none kept past its absorption), `copies` (both stores; an id repeated within a unit on a requires port counted as a copy; the queues' last ids of a keyed port bounded; Q16's default: a learned VIZ peer not counted, an explicit option still counting it, a receiver outside VIZ that takes a unit forgetting it, one whose answer was lost leaving every later hand-off of the unit counted, as a unit an earlier run handed), `f3` (a refused step's `StepError` with its observation commit's id; `commitOf`) and `http` extended (its servers' breaches dropped where a test does not check the default hook, so that no gate is failed by another test's report), `ol` with the holds (a hold run 3's R4 raises over a run 2 that has not stopped kept), the store's `ref` with O2 (b) judged on the hold R4 raises in the same commit (mutation `o2b-read-hold`), G1' in `g1` and `g1-engine` and its own checks on crafted runs in `g1x` (the reduction of `ρ'`, a replay taken only when it reaches the end of `ρ'`, and the verdict, which no mutation of src/ reaches, and one mutation of the harness does: `g1x-replay-short`, a replay that `viz run` stops early taken as complete), and 79 more mutations of G6, each failing a gate (a copy's breach left out of its answer; an id repeated within a unit uncounted; A2's observations numbered on another monitor's count, or taken from A3's while it has none; an A1 identity by its observation's number, absorbed by a commit whose lag monitor did not run, or kept after its deadline was armed again; a rejected delivery's id monitored; `idHorizon` 0 taken; an `onOccurrences` that throws skipping the report or replacing the `StepError`; A3 episodes numbered by the observations outside only; A2 moves identified by their readings only; a refused unit's retry without its id; Q16's default counting a learned VIZ peer, skipping an unheard receiver, ignoring the explicit option, keeping a VIZ peer a receiver outside VIZ replaced, or skipping a unit by the port's peer alone, after an answer without fencing headers, or after a restart; an input copy unmonitored, out of place unchecked, spending nothing; the monitors not stored; `seen` or the queues' last ids unbounded; a unit handed again uncounted, counted by default for no receiver, counted with no commit, or handed before its count; the transport trying a unit again itself; the monitors' ids not read for Q10; a dropped record unchecked, unbounded or unremembered; a finding's id per run, uncommitted, or reported twice; a refused unit's breach identified by its commit, recorded again, or its occurrence's identity unstable; no lift of a hold by the stop records, a lift while a lower run may act, its count lost; `maxBody` ignored; G1''s replay: a copy spending past its budget, reported beyond it early, spending another port's budget, left out of its count's record, or a copy the runtime answers or discards spending nothing; and, from the review of M4b-2, a new id numbered by a spread of every id kept, a prune reading the ids seen of another port for a dropped record, one id kept as the last of many queues, a hold's listing not repeated while it waits on a stop record, a rejected id on a `dedup` port taken for a copy, an exchange port's dropped record looked up by the host's key, the run's memory of reported occurrences never pruned, a copy in another conversation than its original run as a new record, a unit member whose record an earlier member of the same unit dropped run, the breaches its earlier members found then not reported or reported after the finding, a retry's `StepError` holding an occurrence recorded before and a new one without an id or with the earlier record's, a `StepError`'s `ids` out of line with its breaches, left undefined, matched to the records by text, or missing for a finding or for a host error after a commit), and 4 of M4b-1's retargeted where the rule of one report changed what they break (`http-timer-breach-dropped`, `http-timer-breach-no-id`, `http-timer-delivery-no-id`, `http-steperror-one-report`). **Owner decisions on M4b-1:** the echo's own header `Viz-Fence-Store` is approved (durable-op6.md 2.2); a held outbox entry that a lazy receipt settles keeps its hold until the stop records lift it (O2 (b), built in M4b-2). **Owner decisions on M4b-2:** PO11's solutions (i) and (ii) (po11-proof.md section 9), and option (a), the adapter's own `onBreach` when the host gives none (a cap on the pending breaches rejected); a copy
 to the component whose delivery changes nothing (rejected, or refused for a violation) spends no `dup`, and G1' replays
 the run without it and the step that made it (Lemma N, 4.7). EA6 named (the owner's decision): on a port whose `dup` budget the runtime's copies spend, the network does not duplicate the component's messages, by construction for the HTTP adapter (one request per try on one connection, nothing below the runtime sending again; a proxy that replays requests breaks it), the host's with any other transport; G1' leaves out of `ρ'` the copies to the component the network made and never delivered, excuses a run whose network duplicated a message of the component on such a port (outside EA6; 40 of the quick `g1`'s crashed runs, on order-lease, whose one `dup` budget covers every port) and fails any other refusal, of any kind (the verdict and the reduction checked on crafted runs by the gate `g1x`) | the largest part: about 1,500 lines and tests (M4a: about 985 lines, and 1,270 of tests; M4b-1: about 540 more lines of code, and 390 of tests; M4b-2: about 310 more lines of code, and 390 of tests) |
+| M4c | The follow-ups of M4b-2 the owner decided (2026-12-21) on item9-proof.md's OI-12 and OI-13, before item 9's M3. **Retention by age** (OI-12 (b), Q10 amended, L9a): the option `aged`, internal until item 9's M3 (3.2: taken by the `DurableRuntime` constructor beside `DurableOptions`, absent from `DurableOptions` and `DurableHttpOptions`, refused by `serveDurable`, driven by the gate alone) (per port: `expiry` `E` and `skew` `σ`, required, no defaults, and `capacity`, by default the id horizon, for `seen`, the response index and the `dedup` records alike; allowed on `dedup` ports, refused on `requires` ports), each id of `seen`, each entry of the index and each `dedup` record with its commit's instant (on a `dedup` port the 0.1 runtime's `prune` and `pruneRecords` by age), the port's mark, the reading `max(runtime.now(), mark)` with a step back reported through `onNotice`, the drop by expiry only (strictly past `τ + E + σ`, what one commit added leaving together, once the model keeps none of its records), the deferral of a new id on a full port before any step (3.7), `evicted` never counted on such a port, and Q10's breach on it for an id in `seen` with no entry; item 9's M3 turns the option on for every rr port. **Authenticated peers** (OI-13 (a), durable-op6.md section 11): `peerAuth`, `Viz-Signature` on hand-offs and answers, the receiver's check before anything of the instance is read (403 `runtime.peer_unauthenticated`), fencing headers refused by default and `"none"` as the opt-out with a notice (a breaking change), the sender's verification of answers; and the senders' rule for a 503 `deferred` and a 403 `runtime.peer_unauthenticated` of a VIZ receiver: the unit kept in flight, never settled `lost`, handed again at `Retry-After` (durable-op6.md 11.5). Gates `retention` and `peer-auth`, and the mutations of G6 they carry: an aged port dropping by count; `≥` in place of `>` in the expiry test; `σ` left out of it; a deferral that records the id or commits; a deferral while the port is not full; the capacity applied to `seen` only, or to the index only; a unit counted as one id; the expiry computed from the reading at which the entry is read in place of its stored instant; a host clock that goes back honored; `evicted` counted on an aged port; a `dedup` record dropped by count on an aged port; `aged` reachable from the public options before item 9's M3 (a type test that `DurableHttpOptions` has no `aged`, and a test that `serveDurable` refuses it); a record dropped before `τ + E + σ`, or while the model keeps it; a record left behind by its id or its id by it; the capacity not applied to the records; and those of durable-op6.md 11.7 | about 550 lines and tests (designed, not built) |
 | M5 | The engine: framing, commit path, recovery, compaction, lock, with the fencing layout of durable-op6.md section 4; the written argument of EO completed; G3, G4, G5, G8. **Built:** `packages/vizlang/src/runtime/store/engine/` (the engine on a small file-system interface, the real one and an emulated one in the tests; the lock by generation; frames); the argument of EO written case by case (6.7), with the owner's decisions of 2026-12-17 ((a), then also (b)): no frame header crosses a sector, so no crash stops recovery, and EO admits only the quarantine of the instance of a torn last `COMMIT` frame of an unacknowledged commit; `packages/vizlang/test/durable-engine.ts` (`npm run test:durable-engine --workspace vizlang`; `npm test` runs it reduced) holds G3, G4 and G8 on the emulated file system and G3 also on the real one, and the mutations of G6 that M5's code carries (no version check, no directory `fsync` after a new segment, the lock taken over by rename, the writer's check of its next segment removed, R1 in the commit and in recovery, R2's read of the fence, R5), with eleven beyond G6 (among them a header that may cross a sector boundary, which fails G4 by a stop, and a new segment linked with no directory `fsync` before it, which fails G8), each failing a gate; G5 and G8 on real processes run with `--real` (killed writers, racing lockers, a takeover that fences a live writer), on Windows in M5, not in CI | about 900 lines and tests (built) |
 | M6 | Item 2's proof document (PO3, PO4, the log export), then its code; measurement | separate |
 
 M2 and M3 are independent. M4 needs both. M5 needs M3 only (the reference model) and can run in parallel with M4.
+M4c needs M4b-2, and item 9's M3 needs M4c.
 
 ## 10. Open problems and findings
 
@@ -1604,7 +1713,9 @@ M2 and M3 are independent. M4 needs both. M5 needs M3 only (the reference model)
   port in 0.1, `DEDUP_KEEP`) cannot be recognized. Within the horizon the runtime detects a copy without a record
   (its id is in `seen`) and reports a breach instead of running the handler (Q10), and answers a retry from its
   commit record while the input is within the response horizon `R` (3.4); beyond them, the assumption is named.
-  0.4's M2 ties the retention to the redelivery horizon (roadmap).
+  0.4's M2 ties the retention to the redelivery horizon (roadmap). On a port with retention by age (Q10 amended, M4c)
+  the retention is a theorem up to `E + σ` after each commit (L9a), and what arrives later is refused by item 9's
+  expiry check where it is built (item9-proof.md OI-11 (b)), so the assumption is left only on the other ports.
 - **OP-5, several faults between two checks: closed** (docs/design/durable-p5.md). As first written, the deletion rule
   let two faulty commits cancel each other's witnesses (a counterexample with one executor and two crashes). With D1
   (3.4), P5 is proved for any number of faulty commits, crashes and executors, and P4 for any number of faults with
@@ -1736,6 +1847,38 @@ window of a response to a client outside VIZ; durable-op6.md proves it (Theorem 
 OP-6. The owner then asked (2026-12-17) to close that window too: durable-op6.md section 6 closes it, and W-peer, by
 tombstones (R6), with no assumption on timing, as it decided (2026-12-17, O5).
 
+**Decided by the owner (2026-12-21), the follow-ups of M4b-2 (milestone M4c, designed, not built):** OI-12 (b) of
+item9-proof.md as Q10's amendment states it (retention by age from the commit's instant, kept until `E + σ` after it,
+never dropped by count, `evicted` never counted; the counts a capacity, by default the id horizon for `seen` and the
+response index both, a unit taking one slot per id; a new id on a full port deferred, 503 `deferred` with
+`Retry-After` from the oldest entry's expiry, nothing committed, the id not recorded; opt-in per port in
+`DurableOptions`, `E` and `σ` required with no defaults; item 9's M3 turning it on for every rr port; the clock
+`runtime.now()` with the newest stored instant as its floor and a step back reported through `onNotice`; L9 a theorem
+on such ports, L9a); and OI-13 (a), authenticated peers, as durable-op6.md section 11 states it (its 11.9). **Decided
+under the owner's standing approval (2026-12-21):** a 503 `deferred` and a 403 `runtime.peer_unauthenticated` of a VIZ
+receiver keep the unit in flight, never settled `lost`; the publisher waits for `Retry-After` on a deferral and
+reports a 403 (3.5; durable-op6.md 11.5, checked against refusal-policy.md's `wait`). Two conflicts the review of this
+amendment found, resolved the same day under the same approval: (1) RR5 stays (an rr provides port is a `dedup` port),
+so the option `aged` is allowed on `dedup` ports and refused only on `requires` ports; on an aged `dedup` port the age
+rule covers the 0.1 instance's `seen`, its `dedup` records and the response index alike, each kept until its commit's
+instant plus `E + σ` and never dropped by count, the id horizon, the record horizon and `R` becoming capacities, and a
+new id that finds any of them full deferred (503 `deferred`, nothing committed); L9a argues why dropping a record by
+age is sound; (2) the signed strings carry the bodies themselves, length-prefixed, in place of their SHA-256, and an
+answer's string carries the request's string itself in place of its digest, so no hash function is assumed (EU stays:
+Ed25519 is unforgeable; durable-op6.md 11.2). And, to close the case in which an aged port runs a late copy as new:
+until item 9's M3 builds OI-11's expiry check, `aged` is an internal option of the durable runtime, not a public one,
+built and gated in M4c (the gate `retention` drives it through the internal entry) but not settable by a host; M3
+turns it on for rr ports together with the check, so no deployment runs in the assumed case (3.2, L9a). Choices made
+where the decisions are silent, reported for the owner's veto: the option's name `aged` and its fields `expiry`,
+`skew` and `capacity`; the port's mark kept in the payload so that the floor of the clock survives the expiry of every
+entry and a restart; room asked of every store before the step (its outcome not yet known); the `Retry-After` of a
+deferral from the oldest entry of each store that is full (of those, the latest), with `retry_in` in the body as
+refusal-policy.md asks; an id in `seen` with no index entry reported on an aged port whatever `evicted` holds (L9a's
+monitor, which also covers ids an earlier run dropped by count before the option was set); on a `dedup` port, one
+capacity for the three stores (the records counted whole, the model's included, so that each id takes one slot) and
+what one commit added leaving together, its ids and entry staying while the model keeps a record it made; and those of
+durable-op6.md 11.9.
+
 - **Q1. OP-1: copies of several messages of one commit on one queue.** (a) A unit hand-off per commit and queue;
   (b) a static restriction with a warning; (c) a semantics in which copies may arrive late. **Recommended: (a)**: it
   changes the transport only, not the language, and closes L5. It matters only for Theorem 1'. *Amended:* (a) also
@@ -1771,11 +1914,22 @@ tombstones (R6), with no assumption on timing, as it decided (2026-12-17, O5).
   committed. Costs throughput per conversation (not per instance or overall). **Recommended: yes** (needed by Theorem
   1'; Theorem 1 does not need it, so it could become an option for programs that rely on Theorem 1 only).
 - **Q10. Retention, and a copy without a record.** Keep the `dedup` records and the seen ids up to a horizon (a count
-  per port, configurable, default 64 records and 4,096 ids), and report a copy whose id is seen but has no record as
-  a breach instead of running its handler (0.1 runs it). **Recommended: yes**: the change of behavior turns an unseen
+  per port, configurable, default 64 records and 4,096 ids), and report a copy whose id is seen but has no record as a
+  breach instead of running its handler (0.1 runs it). **Recommended: yes**: the change of behavior turns an unseen
   divergence from the model into a reported one. *Amended:* a third horizon, the last `R` commits that took inputs on
   a port (default 64; a unit counts once, all conversations together), keeps the commit records that answer retries
-  (3.2, 3.4).
+  (3.2, 3.4). *Amended for ports with retention by age (the owner's decision on item9-proof.md's OI-12 (b),
+  2026-12-21; to be built with M4c):* on a port that opts in (`aged`, per port, internal until item 9's M3 and then
+  set with its expiry check, 3.2; allowed on `dedup` ports and refused on `requires` ports, with `E` and `σ` required
+  and no defaults), an entry of `seen`, of the response index and, on a `dedup` port, each `dedup` record is kept
+  until the reading is past its commit's instant plus `E + σ` (item 9's OI-11 shows that this retention from the
+  commit suffices; a record the model keeps stays, and what one commit added leaves together), never dropped by count,
+  and `evicted` is never counted there; the counts (the id horizon, the record horizon and `R`) become one capacity
+  (by default the id horizon, for `seen`, the index and the records alike, a unit taking one slot per id), and a new
+  id that finds any of them full once the expired entries are set aside is deferred: 503 `deferred` with `Retry-After`
+  from the oldest entry's expiry, nothing committed, the id not recorded (3.7). The clock is `runtime.now()`, taken
+  with the newest instant stored as its floor, a step back reported through `onNotice`. L9 becomes a theorem on such
+  ports (L9a). Item 9's M3 turns the option on for every rr port.
 - **Q11. PO11 across a crash** (OP-3): exactly once within a run, at least once across a crash, stable ids.
   **Recommended: yes**, with po11-proof.md amended (done with M4b-1, its section 9).
 - **Q12. After a store breach.** (a) Quarantine the instance: no further step or send until an operator acts; (b) go on
@@ -1790,7 +1944,8 @@ tombstones (R6), with no assumption on timing, as it decided (2026-12-17, O5).
   SA3 assumed, and proved in 0.4 (N4), as the roadmap set. **Recommended: confirm.**
 - **Q16. Counting copies for Theorem 1'.** Count every unit handed again after a restart and every transport retry as
   a copy, misses not possible. **Decided (owner): "learn VIZ peers"**: by default every receiver is counted but a
-  VIZ peer, one that has answered a hand-off on the port with its fencing headers (it acts on no copy, 4.7); a
+  VIZ peer, one that has answered a hand-off on the port with its fencing headers (verified with `peerAuth` keys from
+  M4c, durable-op6.md 11; it acts on no copy, 4.7); a
   receiver not heard from yet is counted, and so is a unit any earlier attempt of which was not answered with the
   peer's fencing headers in this run (4.7, the budgets); an explicit `copies` option overrides. Until N7.
 - **Q17. Observation commits.** Commit the monitors' records of an attempt that commits no step, only when they

@@ -293,6 +293,25 @@ into a loss: that is a named assumption, **EW** (a sender honors a deferral), on
 L0. A plain 503 (any other body, for instance a proxy's) stays a 5xx: retried after `retryDelay`, counted against
 `attempts`, then lost (`onLost`).
 
+**The durable sender (decided 2026-12-21; durable-op6.md 11.5; to be built with item 1's M4c).** The paragraph above
+was written for `serveHttp`'s `send`. The durable mode's sender (`serveDurable`'s transport) gets the same rule first,
+ahead of RP-M3: a 503 `deferred` from a VIZ receiver keeps the unit in flight, never settled `lost`, outside
+`attempts`, handed again at `Retry-After` (or the body's `retry_in`), with the next unit of its queue behind it (the
+sequential publisher); Q11's "until the adapter closes" holds as it is. Three things differ from the paragraph above.
+(1) In durable mode a deferral is recognized by the receiver being a VIZ receiver (its answer's fencing headers, and,
+with `peerAuth` keys, their signature verified: durable-op6.md 11) and its status (`serveDurable` answers 503 only for
+a deferral), not by the body alone; a 503 of a receiver outside VIZ stays `unknown` (D-FT-1: it may come after a take),
+so its unit stays in flight and is handed again, counted as a copy. (2) A second answer keeps a unit in flight: a 403
+`runtime.peer_unauthenticated` (the receiver could not authenticate the sender's fencing headers), reported to the host
+(`onNotice`) and handed again after `retryDelay`, a delay until the two sides' keys agree. (3) A third cause of a
+deferral, under every policy like L0-F3's: a new id on a port with retention by age whose `seen` or response index is
+full (reason `retention`; durable-proof.md Q10 amended and 3.7), answered 503 with `Retry-After` and `retry_in` up to
+the oldest entry's expiry, nothing committed and the id not recorded, so its retry is the message, not a copy. As built
+(M4b-2), the durable sender takes a 503 of a VIZ receiver as an answer that proves the unit not taken, tries again
+within `attempts`, and then settles it `lost` ("a deferral … take nothing; the unit is handed again, then lost",
+`http.ts`): a loss the port's model may not budget, which the rule above removes. EW is then met by construction by
+VIZ durable senders, and stays named for the others.
+
 **What `wait` does not promise: hitting the window.** The runtime does not hold the message (Timers, above), so a
 deferred `early` message is taken only if the sender's retry arrives while it is inside its common window. The
 retry's time is the sender's and the network's, not the runtime's: with `time[2ms..4ms]` the window is 2 ms wide,
@@ -520,6 +539,12 @@ Q8 `capacity` defaults to `reject`, with L0-F3's fix applied whatever the policy
 `wait_forever` for programs that declare `wait`; Q10 `warning.refusal_broker_reject`, `park` on HTTP push ports and on
 `Ack`-protocol brokers after 0.4's `Reject`; Q11 a VIZ sender honors a deferral until the adapter closes; Q12 no bound
 on waiting in 0.2; Q13 the placement of section 10.
+
+**Decided under the owner's standing approval (2026-12-21)** (with item 1's follow-ups of M4b-2, durable-op6.md
+11.5): a 503 `deferred` and a 403 `runtime.peer_unauthenticated` from a VIZ receiver keep the durable sender's unit in
+flight, never settled `lost`; the publisher waits for `Retry-After` on a deferral and reports a 403. This is Q11 applied
+to the durable sender ahead of RP-M3, with the differences 4.2 lists ("The durable sender"); no decision of the table
+changes.
 
 **Refinements after review** (clarifications and narrowings; no decision changes). (1) With several window fields the
 cause is the message's: it is `early` only if every field outside its window can still enter it at a time common to
