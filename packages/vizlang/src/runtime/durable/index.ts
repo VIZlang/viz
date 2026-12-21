@@ -170,9 +170,11 @@ export interface HandOff {
    *  runs of the earlier tries of this hand-off, each judged as `from` is (a stale one, at any try, makes the outcome
    *  unknown); or `deferred` (durable-op6.md 11.5: a VIZ receiver, its answer `from`, deferred the unit or could not
    *  authenticate the sender: the unit stays in flight, never settled `lost`, and is handed again once the host
-   *  releases it, `onDeferred`). A transport that throws, not having answered, leaves the outcome unknown: the unit
-   *  stays in flight */
-  done(how: Answer, from?: Peer, seen?: Peer[]): void;
+   *  releases it, `onDeferred`). With `bare`, whether the answer that decided it (the last try's, with `lost`) carried
+   *  no verified fencing headers (by default, when `from` is not given): on a port a learned peer binds
+   *  (`DurableOptions.binds`), bound since the hand-off started, such an answer is no answer (durable-op6.md 11.2). A
+   *  transport that throws, not having answered, leaves the outcome unknown: the unit stays in flight */
+  done(how: Answer, from?: Peer, seen?: Peer[], bare?: boolean): void;
 }
 /** the transport's answers to a hand-off */
 export type Answer = "taken" | "lost" | "unknown" | "fenced" | "deferred";
@@ -242,7 +244,13 @@ export interface DurableOptions extends Omit<RuntimeOptions, "output" | "onBreac
    *  for, then wakes the entity). Without it, the unit is handed again at the next wake. One that throws leaves the
    *  unit unheld, and its error is thrown as `onUnknown`'s is */
   onDeferred?: (entity: string, h: HandOff, release: () => void) => void;
-  /** notices of the run: the wall clock went back (the monotonic clock goes on); one that throws is ignored */
+  /** durable-op6.md 11.2: whether a VIZ peer learned on a port binds it (the HTTP adapter's: with `peerAuth` other than
+   *  "none", a port not declared "outside"). On such a port, an answer without verified fencing headers (`bare`) to a
+   *  hand-off made before the peer was learned is no answer when it is settled after: its outcome is unknown, and it is
+   *  reported (`onNotice`). By default no port is bound so */
+  binds?: (port: string) => boolean;
+  /** notices of the run: the wall clock went back (the monotonic clock goes on), an answer a port's binding made no
+   *  answer at its settlement (11.2); one that throws is ignored */
   onNotice?: (notice: string) => void;
   /** a test's hook at each crash point; a hook that throws crashes the run there */
   hook?: (p: Point, entity: string) => void;
@@ -358,6 +366,7 @@ interface Pub {
   answer?: Answer;
   from?: Peer;
   seen?: Peer[];
+  bare?: boolean;
   /** the hand-off of the unit in flight */
   h?: HandOff;
   /** Q16: what this run heard of the attempts of the unit `unit` (its keys): `ok` while every attempt of it was handed
@@ -1524,6 +1533,7 @@ export class DurableRuntime {
       p.answer = undefined;
       p.from = undefined;
       p.seen = undefined;
+      p.bare = undefined;
       const token = p.token;
       const errs: HostErrors = { first: null };
       if (count) {
@@ -1539,7 +1549,7 @@ export class DurableRuntime {
         ...(to !== undefined && echo !== undefined ? { echo: { store: to, generation: echo } } : {}),
         ...(to !== undefined ? { peer: to } : {}),
         live: () => !this.stopped,
-        done: (how, from, seen) => this.answered(x, qk, token, how, from, seen),
+        done: (how, from, seen, bare) => this.answered(x, qk, token, how, from, seen, bare),
       };
       p.h = h;
       // a transport that throws may have sent the unit or not: unless it answered first, the outcome is unknown (the
@@ -1553,12 +1563,13 @@ export class DurableRuntime {
       // line 5: the check after every send
       this.checkX(x, this.store.read(x));
       p.handing = false;
-      const how = p.answer ?? (threw ? "unknown" : undefined), from = p.from, seen = p.seen;
+      const how = p.answer ?? (threw ? "unknown" : undefined), from = p.from, seen = p.seen, bare = p.bare;
       if (how === undefined) { this.rethrow(errs); return; } // line 6: wait for the transport
       p.answer = undefined;
       p.from = undefined;
       p.seen = undefined;
-      yield* this.guardSteps(errs, this.settleSteps(x, qk, token, how, from, seen));
+      p.bare = undefined;
+      yield* this.guardSteps(errs, this.settleSteps(x, qk, token, how, from, seen, bare));
       this.rethrow(errs);
       return;
     }
@@ -1585,15 +1596,17 @@ export class DurableRuntime {
   }
 
   /** the transport's answer for the unit handed with `token` */
-  private answered(x: string, qk: string, token: number, how: Answer, from?: Peer, seen?: Peer[]): void {
+  private answered(x: string, qk: string, token: number, how: Answer, from?: Peer, seen?: Peer[], bare?: boolean): void {
     const p = this.pub(x, qk);
     if (this.stopped || p.token !== token || !p.busy) return; // an answer to a hand-off of an earlier attempt
     // the answering run, kept as the transport gave it (a copy: the transport's object is the host's)
     const copy = (a: Peer | undefined) => (a && typeof a.store === "string" && Number.isSafeInteger(a.generation) ? { store: a.store, generation: a.generation } : undefined);
     const by = copy(from);
     const also = Array.isArray(seen) ? seen.flatMap((a) => { const c = copy(a); return c ? [c] : []; }) : [];
-    if (p.handing) { p.answer = how; p.from = by; p.seen = also; return; } // the check after the hand-off comes first
-    const go = () => this.settleSteps(x, qk, token, how, by, also);
+    // whether the deciding answer carried no verified fencing headers: the transport's word, else no `from`
+    const nak = typeof bare === "boolean" ? bare : by === undefined;
+    if (p.handing) { p.answer = how; p.from = by; p.seen = also; p.bare = nak; return; } // the check after the hand-off comes first
+    const go = () => this.settleSteps(x, qk, token, how, by, also, nak);
     if (this.held.has(x)) { // the instance's window is held: the settlement waits for it
       if (!this.waiting.has(x)) this.waiting.set(x, []);
       this.waiting.get(x)!.push(go);
@@ -1603,14 +1616,15 @@ export class DurableRuntime {
   }
 
   /** PUBLISH lines 6 to 8: the settlement commit of the unit (rule 2 or 6), then the next unit */
-  private *settleSteps(x: string, qk: string, token: number, how: Answer, from?: Peer, seen: Peer[] = []): Gen<void> {
+  private *settleSteps(x: string, qk: string, token: number, how: Answer, from?: Peer, seen: Peer[] = [], bare = from === undefined): Gen<void> {
     const p = this.pub(x, qk);
     if (this.stopped || p.token !== token || !p.busy) return;
     const m = this.mem(x);
     if (m.quarantined) return;
-    // Q16: an attempt answered without fencing headers, or with another store's, leaves its unit unvouched for
+    // Q16: an attempt answered without fencing headers, or with another store's, leaves its unit unvouched for (the
+    // answer that decided it judged by its own headers, `bare`: with `lost`, the last try's, not an earlier one's `from`)
     if (p.heard?.unit === p.unit.join() && p.heard.ok) {
-      if (!from || (p.heard.store !== undefined && p.heard.store !== from.store)) p.heard.ok = false;
+      if (!from || bare || (p.heard.store !== undefined && p.heard.store !== from.store)) p.heard.ok = false;
       else p.heard.store = from.store;
     }
     // R3 first: a `fenced` or `deferred` answer of a run of the receiver at a generation below the one this instance
@@ -1649,6 +1663,7 @@ export class DurableRuntime {
     const cap = this.capture(x);
     let c: CommitId | null = null;
     let unknown = false;
+    let late: string | undefined;
     try {
       const { D, r6 } = this.readFor(x);
       this.checkX(x, D);
@@ -1668,11 +1683,14 @@ export class DurableRuntime {
       // (with `lost`, the earlier tries' answering runs too: an answer that is no answer cannot show the unit was not
       // taken; with `taken`, the answer that took it decides)
       const stale = (a: Peer) => { const had = own(P.fence, a.store); return had !== undefined && a.generation < had; };
-      // durable-op6.md 11.2: a port is bound once its VIZ peer is learned, and on a bound port an answer without the
-      // peer's fencing headers is no answer. The transport judged the binding when the hand-off started; an answer
-      // without them to a hand-off made before the peer was learned (by another conversation's settlement on the port
-      // since) is no answer either: it settles nothing and forgets no peer
-      const unbound = !from && p.h?.peer === undefined && own(P.peers, p.queue.port) !== undefined;
+      // durable-op6.md 11.2: where a learned VIZ peer binds the port (`binds`: not under "none", not a port declared
+      // "outside"), on a bound port an answer without the peer's verified fencing headers is no answer. The transport
+      // judged the binding when the hand-off started; the answer that decided this one (the last try's, with `lost`:
+      // `bare`, its own headers, not `from`, an earlier try's), without them, to a hand-off made before the peer was
+      // learned (by another conversation's settlement on the port since) is no answer either: it settles nothing and
+      // forgets no peer, and it is reported
+      const learnt = own(P.peers, p.queue.port);
+      const unbound = bare && p.h?.peer === undefined && learnt !== undefined && this.opts.binds?.(p.queue.port) === true;
       if (open.length && [...(from ? [from] : []), ...(how === "lost" ? seen : [])].some(stale)) {
         for (const k of open) m.unknown.add(k);
         p.busy = false;
@@ -1681,6 +1699,7 @@ export class DurableRuntime {
         for (const k of open) m.unknown.add(k);
         p.busy = false;
         unknown = true;
+        late = `a hand-off of '${x}' on '${p.queue.port}' got an answer (${how}) without verified fencing headers, settled after the port was bound to its VIZ peer '${learnt}', learned since the hand-off started: it asserts nothing; its outcome is unknown, and it is handed again`;
       } else if (how === "lost" && open.length && (lower || open.some((k) => live.get(k)?.held !== undefined || m.unknown.has(k)))) {
         p.busy = false;
         unknown = true; // reported once the window is released: the host may wake the publisher from it
@@ -1701,6 +1720,8 @@ export class DurableRuntime {
       release();
     }
     if (unknown) {
+      // 11.2: reported as the transport reports such an answer on a port bound before the hand-off (a notice only)
+      if (late !== undefined) { try { this.opts.onNotice?.(late); } catch { /* a notice never cuts the settlement */ } }
       if (p.h) this.opts.onUnknown?.(x, p.h);
       return;
     }

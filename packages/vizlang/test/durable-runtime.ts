@@ -87,7 +87,8 @@
 //             the sender's maxBody no answer; a Conversation-Key or a store id that HTTP does not carry as it is
 //             (a space at an end) never sent; a retry_in beyond the longest timer kept; a late release that ends no
 //             newer hold; a stale run's deferral unknown; a bare answer after a concurrent hand-off learned the peer
-//             no answer;
+//             no answer, reported (also a bare 404 after a signed 409, the next hand-off counted), and under "none"
+//             or on a port declared "outside" taken;
 //   f1        F1: the replay of a `dedup` copy sends the replies with the ids they were first sent with, on the traces
 //             of the examples and cases that have a `dedup` port; on the 0.1 runtime, a copy is settled by its own
 //             identity (a late settlement of its original changes nothing of it), and a record's ids are its own in
@@ -295,7 +296,7 @@ const MUTATIONS: Mutation[] = [
   { name: "http-412-not-fenced", what: "a hand-off answered 412 is not taken as the receiver's refusal of the run's generation", file: HTTP,
     edits: [["const how = r.status === 412 && (r.from || auth.mode === \"none\") ? \"fenced\" : r.status >= 200", "const how = r.status === 0 ? \"fenced\" : r.status >= 200"]] },
   { name: "http-lost-no-from", what: "a unit lost by every try's answer settled without the answering run (its generation not taken)", file: HTTP,
-    edits: [["      done(\"lost\", seen[seen.length - 1], seen.slice(0, -1));","      done(\"lost\");"]] },
+    edits: [["      done(\"lost\", seen[seen.length - 1], seen.slice(0, -1), lastBare);","      done(\"lost\", undefined, undefined, lastBare);"]] },
   { name: "http-sender-no-flag", what: "R6: a try of a hand-off sent without testing the run's stop flag", file: HTTP,
     edits: [["if (closed || !h.live()) { end(\"stopped\"); req.destroy(); return; }", "if (closed) { end(\"stopped\"); req.destroy(); return; }"]] },
   { name: "http-stopped-answers", what: "R6: a run that has stopped still answers (an error)", file: HTTP,
@@ -376,7 +377,7 @@ const MUTATIONS: Mutation[] = [
   { name: "lost-seen-not-judged", what: "R3: a `lost` answer's earlier answering runs not judged against the fence", file: DUR,
     edits: [["...(how === \"lost\" ? seen : [])", "...([] as Peer[])"]] },
   { name: "http-seen-dropped", what: "R3: the sender reports only the last try's answering run (an earlier stale one forgotten)", file: HTTP,
-    edits: [["done(\"lost\", seen[seen.length - 1], seen.slice(0, -1))", "done(\"lost\", seen[seen.length - 1])"]] },
+    edits: [["done(\"lost\", seen[seen.length - 1], seen.slice(0, -1), lastBare)", "done(\"lost\", seen[seen.length - 1], undefined, lastBare)"]] },
   { name: "http-unwritten-unknown", what: "a hand-off whose request cannot be built is left unknown, not settled lost", file: HTTP,
     edits: [["if (r === \"unwritten\") continue;", "if (r === \"unwritten\") { done(\"unknown\"); return; }"]] },
   { name: "http-answer-after-close", what: "rule S: an answer that comes after the shutdown is settled (no try cancelled, no check after the try)", file: HTTP,
@@ -392,7 +393,7 @@ const MUTATIONS: Mutation[] = [
   { name: "peer-breach-lifecycle", what: "rule H: a peer's StoreBreach thrown through a transport taken for this run's (the publisher left busy)", file: DUR,
     edits: [["(e instanceof StoreBreach && this.ownBreaches.has(e))","(e instanceof StoreBreach)"]] },
   { name: "unknown-error-replaces-transport", what: "rule H: an onUnknown that throws at the unknown settlement replaces the transport's error", file: DUR,
-    edits: [["      yield* this.guardSteps(errs, this.settleSteps(x, qk, token, how, from, seen));","      yield* this.settleSteps(x, qk, token, how, from, seen);"]] },
+    edits: [["      yield* this.guardSteps(errs, this.settleSteps(x, qk, token, how, from, seen, bare));","      yield* this.settleSteps(x, qk, token, how, from, seen, bare);"]] },
   { name: "drain-settlement-cuts", what: "rule H: a waiting settlement that throws cuts the ones after it (left for a later drain)", file: DUR,
     edits: [["      yield* this.guardSteps(errs, f());","      yield* f();"]] },
   { name: "http-close-leaves-tries", what: "rule S: the shutdown leaves the tries in flight (their requests and deadlines)", file: HTTP,
@@ -452,7 +453,7 @@ const MUTATIONS: Mutation[] = [
   { name: "copies-peer-by-port", what: "Q16: a unit handed again uncounted whenever the port names a VIZ peer, whatever answered its earlier attempts (a receiver outside VIZ that took it, its answer lost, acts on the copy uncounted)", file: DUR,
     edits: [["const learned = peer !== undefined && p.heard.ok && p.heard.store === peer;","const learned = peer !== undefined;"]] },
   { name: "copies-unheaded-answer-vouches", what: "Q16: an attempt answered without fencing headers (`unknown`, a takeover whose answer was lost) leaves the unit vouched for by the learned peer", file: DUR,
-    edits: [["      if (!from || (p.heard.store !== undefined && p.heard.store !== from.store)) p.heard.ok = false;\n      else p.heard.store = from.store;","      if (from) p.heard.store = from.store;"]] },
+    edits: [["      if (!from || bare || (p.heard.store !== undefined && p.heard.store !== from.store)) p.heard.ok = false;\n      else p.heard.store = from.store;","      if (from) p.heard.store = from.store;"]] },
   { name: "copies-restart-vouched", what: "Q16: a unit an earlier run handed, its attempts unheard by this run, handed again uncounted to the learned peer", file: DUR,
     edits: [["p.heard = { unit: u.keys.join(), ok: !again };","p.heard = { unit: u.keys.join(), ok: true };"]] },
   { name: "copies-peer-kept-outside", what: "Q16: a receiver outside VIZ that takes a unit leaves the port's learned VIZ peer (its hand-offs then uncounted)", file: DUR,
@@ -667,7 +668,18 @@ const MUTATIONS: Mutation[] = [
   { name: "deferral-wait-truncated", what: "11.5: a deferral's wait cut at the longest timer (2^31 - 1 ms): the unit handed again early", file: HTTP,
     edits: [["        if (left - step > 0) { part(left - step); return; }\n", ""]] },
   { name: "peer-bound-at-start", what: "11.2: the port's binding judged only when the hand-off starts (a bare 200 after a concurrent hand-off learned the peer settles the unit taken and forgets the peer)", file: DUR,
-    edits: [["const unbound = !from && p.h?.peer === undefined && own(P.peers, p.queue.port) !== undefined;", "const unbound = false;"]] },
+    edits: [["const unbound = bare && p.h?.peer === undefined && learnt !== undefined && this.opts.binds?.(p.queue.port) === true;", "const unbound = false;"]] },
+  // review of M4c's code (PR #87, round 2): each fails the gate peer-auth
+  { name: "peer-bound-binds-ignored", what: "11.2: the binding judged at settlement whatever the adapter's binding rule (under \"none\" or on a port declared \"outside\", a bare 2xx after the peer was learned handed again)", file: DUR,
+    edits: [["learnt !== undefined && this.opts.binds?.(p.queue.port) === true;", "learnt !== undefined;"]] },
+  { name: "peer-bound-judged-by-from", what: "11.2: the binding at settlement judged by `from`, an earlier try's verified answer (a 404 without fencing headers after a signed 409 settles the unit lost)", file: DUR,
+    edits: [["const unbound = bare && p.h?.peer === undefined", "const unbound = !from && p.h?.peer === undefined"]] },
+  { name: "peer-bound-last-unsaid", what: "11.2: the transport does not say whether a lost hand-off's last answer was verified (a 404 without fencing headers after a signed 409 settles the unit lost)", file: HTTP,
+    edits: [["      done(\"lost\", seen[seen.length - 1], seen.slice(0, -1), lastBare);", "      done(\"lost\", seen[seen.length - 1], seen.slice(0, -1));"]] },
+  { name: "peer-bound-late-silent", what: "11.2: an answer the binding at settlement made no answer not reported (no notice)", file: DUR,
+    edits: [["      if (late !== undefined) { try {", "      if (late === \"never\") { try {"]] },
+  { name: "heard-by-from", what: "Q16: the attempt judged by `from`, an earlier try's verified answer (the hand-off after a lost attempt whose last answer had no fencing headers left uncounted)", file: DUR,
+    edits: [["      if (!from || bare || (p.heard.store", "      if (!from || (p.heard.store"]] },
 ];
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -4819,8 +4831,57 @@ async function gatePeerAuth(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const learnt9 = await until(() => AK.runtime.payload("K9")?.peers.log === sidKB);
     if (held9.res) bare(held9.res, 200);
     const ok9 = await until(() => reqsOf("K9").length >= 3 && kOpen("K9") === 0);
-    f.ok(learnt9 && ok9 && AK.runtime.payload("K9")?.peers.log === sidKB,
-      `[${b}] a bare 200 to a hand-off made before the port's peer was learned, answered after: no answer, the peer kept, handed again and taken (${learnt9} ${ok9}; ${reqsOf("K9").length} requests; peer ${AK.runtime.payload("K9")?.peers.log})`);
+    f.ok(learnt9 && ok9 && AK.runtime.payload("K9")?.peers.log === sidKB && noted("K9", /learned since the hand-off started/),
+      `[${b}] a bare 200 to a hand-off made before the port's peer was learned, answered after: no answer, the peer kept, reported, handed again and taken (${learnt9} ${ok9}; ${reqsOf("K9").length} requests; peer ${AK.runtime.payload("K9")?.peers.log}; notices ${JSON.stringify(notesA.filter((n) => n.includes("'K9'")))})`);
+    // 11.2: the binding judged at settlement on the final answer's own headers: try 1 answered 409 by the verified peer
+    // (the port not bound when the hand-off started), the peer learned by another conversation's settlement, try 2
+    // answered 404 without fencing headers: no answer (never `lost`), reported, handed again and taken
+    const ckOf = (q: FakeReq) => q.headers["conversation-key"];
+    let ck8: string | undefined, learnt8 = false;
+    fake.by.set("K8", (q, res) => {
+      ck8 ??= ckOf(q);
+      if (ckOf(q) !== ck8) { void forwardTo(BK.url, q, res); return; }
+      const t = reqsOf("K8").filter((r) => ckOf(r) === ck8).length;
+      if (t === 1) { answerAs(res, q, kB.privateKey, 409, { "viz-store": sidKB, "viz-generation": String(BK.runtime.g) }, { outcome: "refused" }); void go(AK, "K8"); return; }
+      if (t === 2) { void until(() => AK.runtime.payload("K8")?.peers.log === sidKB).then((ok) => { learnt8 = ok; bare(res, 404); }); return; }
+      void forwardTo(BK.url, q, res);
+    });
+    await go(AK, "K8");
+    const ok8 = await until(() => reqsOf("K8").length >= 3 && kOpen("K8") === 0);
+    await new Promise((r) => setTimeout(r, 200));
+    const tries8 = reqsOf("K8").filter((r) => ckOf(r) === ck8).length;
+    f.ok(learnt8 && ok8 && tries8 === 3 && kOpen("K8") === 0 && noted("K8", /learned since the hand-off started/),
+      `[${b}] a signed 409, the peer learned by another conversation, then a 404 without fencing headers: no answer (never lost), reported, handed again and taken (${learnt8} ${ok8}; ${tries8} tries of the first conversation, 3 expected; open ${kOpen("K8")}; notices ${JSON.stringify(notesA.filter((n) => n.includes("'K8'")))})`);
+    // Q16 on the same answer: the attempt's last answer carried no verified fencing headers, so the hand-off after it
+    // is counted (its receiver may be another than the peer)
+    f.ok(copiesOf("K8") === 1, `[${b}] after an attempt whose last answer, without fencing headers, was no answer, the next hand-off is counted (${copiesOf("K8")} copies counted, 1 expected)`);
+    // 11.2: the binding at settlement only where a learned peer binds the port: under "none" and on a port declared
+    // "outside", a bare 200 to a hand-off made before the peer was learned is the receiver's answer, as when it started
+    // (settled taken, never handed again)
+    for (const [mode, e] of [["peerAuth \"none\"", "Kn"], ["a port declared \"outside\"", "Ko"]] as const) {
+      const beS = backendOf(mod, b), beR = backendOf(mod, b);
+      const sidS = await idOf(kimpl, beS), sidR = await idOf(ksink, beR);
+      const R = await run(ksink, beR, { peerAuth: e === "Kn" ? "none" : { key: kB.privateKey, peers: { [sidS]: kA.publicKey } } });
+      const S = await run(kimpl, beS, {
+        peers: { log: fake.url }, retryDelay: 40, attempts: 2, timeout: 2000, onNotice: (n) => { notesA.push(n); }, onBreach, fresh: () => `#k${++kn}`,
+        peerAuth: e === "Kn" ? "none" : { key: kA.privateKey, peers: { [sidR]: kB.publicKey }, ports: { log: "outside" } },
+      });
+      const sOpen = (x: string) => { const D = beS.now().read(x); return (D.state?.man.live ?? []).filter((r) => r.kind === "outbox" && r.status === "unsettled").length; };
+      const heldE: { res?: http.ServerResponse } = {};
+      fake.by.set(e, (q, res) => {
+        if (q.n === 1) { heldE.res = res; fake.hung.push(res); return; }
+        void forwardTo(R.url, q, res);
+      });
+      await go(S, e);
+      await until(() => reqsOf(e).length >= 1);
+      await go(S, e);
+      const learntE = await until(() => S.runtime.payload(e)?.peers.log === sidR);
+      if (heldE.res) bare(heldE.res, 200);
+      const okE = await until(() => sOpen(e) === 0);
+      await new Promise((r) => setTimeout(r, 200));
+      f.ok(learntE && okE && reqsOf(e).length === 2,
+        `[${b}] under ${mode}, a bare 200 to a hand-off made before the peer was learned, answered after: taken, not handed again (${learntE} ${okE}; ${reqsOf(e).length} requests, 2 expected; open ${sOpen(e)})`);
+    }
   } finally {
     for (const s of servers) await s.close({ stop: false });
     await fake.close();

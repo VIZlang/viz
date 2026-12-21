@@ -655,6 +655,10 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     if (!opts.onNotice) { console.error(`viz runtime: ${text}`); return; }
     try { opts.onNotice(text); } catch { /* a notice only */ }
   };
+  /** 11.2: whether a VIZ peer learned on `port` binds it: not under "none", and not on a port `ports` declares
+   *  "outside" (one `ports` binds to a store is bound whatever is learned); the transport judges it when a hand-off
+   *  starts, the runtime again when its answer is settled */
+  const binds = (port: string): boolean => auth.mode !== "none" && auth.ports.get(port) !== "outside";
 
   /**
    * One try's answer, judged (durable-op6.md 11.2): its status, its body, and its answering run `from` when its fencing
@@ -788,15 +792,19 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     if (!base) { h.done("lost"); return; }
     // the transport answers each hand-off once, at the end of its tries: a try without an answer leaves the outcome
     // unknown, the answering run of every try is kept (R3 judges each), a request that cannot be built is never written
-    const done = (how: Answer, from?: Peer, seen?: Peer[]) => { h.done(how, from, seen); };
-    // 11.2: the port is bound to a VIZ peer when `peerAuth.ports` names its store, or, unless it declares the port
-    // "outside", when the instance has learned its VIZ peer (`HandOff.peer`, from a verified answer); under "none" no
-    // port is bound (as built)
+    // with `bare`, whether the answer that decides carried no verified fencing headers (the runtime judges the
+    // binding again with it at the settlement, 11.2)
+    const done = (how: Answer, from?: Peer, seen?: Peer[], bare?: boolean) => { h.done(how, from, seen, bare); };
+    // 11.2: the port is bound to a VIZ peer when `peerAuth.ports` names its store, or, where a learned peer binds it
+    // (`binds`: not under "none", not a port declared "outside"), when the instance has learned its VIZ peer
+    // (`HandOff.peer`, from a verified answer); under "none" no port is bound (as built)
     const decl = auth.ports.get(h.queue.port), named = decl !== undefined && decl !== "outside" ? decl : undefined;
-    const bound = auth.mode !== "none" && (named !== undefined || (decl === undefined && h.peer !== undefined));
+    const bound = (auth.mode !== "none" && named !== undefined) || (h.peer !== undefined && binds(h.queue.port));
     const where = `a hand-off of '${h.entity}' on '${h.queue.port}'`;
     const run = (async () => {
       const seen: Peer[] = [];
+      // whether the last answer that refused the unit carried no verified fencing headers (none yet)
+      let lastBare = false;
       for (let k = 0; k < attempts; k++) {
         if (k) await pause(retryDelay);
         if (closed) return; // the adapter closed during the pause: no answer is given (nothing settles)
@@ -834,16 +842,18 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         // only from a VIZ receiver (Lemma AP (b): with keys, a verified answer); without fencing headers, outside
         // "none", it is a receiver outside VIZ's refusal
         const how = r.status === 412 && (r.from || auth.mode === "none") ? "fenced" : r.status >= 200 && r.status < 300 ? "taken" : null;
-        if (how) { done(how, r.from); return; }
+        if (how) { done(how, r.from, undefined, !r.from); return; }
         // D-FT-1: only an answer that proves the unit not taken is a refusal: a 3xx or 4xx, or any answer of a durable
         // receiver (its fencing headers: it never refuses past its take point, it closes the connection instead); a
         // 5xx of a receiver outside VIZ may come after it took the unit, so it counts as no answer (outcome unknown)
         if (r.status >= 500 && !r.from) { done("unknown"); return; }
         if (r.from) seen.push(r.from);
+        lastBare = !r.from;
       }
       // `lost` carries the last answering run (R3: its store's generation is taken) and every earlier one: an answer of
       // a stale generation, at any try, makes the outcome unknown
-      done("lost", seen[seen.length - 1], seen.slice(0, -1));
+      // (and whether the last answer itself carried no verified fencing headers: the binding judged again, 11.2)
+      done("lost", seen[seen.length - 1], seen.slice(0, -1), lastBare);
     })().catch((e: unknown) => {
       // a try resolves, it never rejects: an error here is the settlement's, thrown by `done` once the answer was given
       if (!(e instanceof RunStopped)) console.error(`viz runtime: a hand-off of '${h.entity}' on '${h.queue.port}': ${say(e)}`);
@@ -927,6 +937,9 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     schedule: opts.schedule ?? arm,
     unschedule: opts.unschedule ?? (opts.schedule ? undefined : unarm),
     onUnknown: (x, h) => { wake(x); opts.onUnknown?.(x, h); },
+    // 11.2: the binding of a port a learned peer binds, judged again at the settlement, and its notice
+    binds,
+    onNotice: notice,
     // 11.5: a deferred unit is released, and its publisher woken, at the instant its receiver asked for
     onDeferred: (x, h, release) => { wake(x, deferrals.get(h) ?? retryDelay, release); opts.onDeferred?.(x, h, release); },
   });
