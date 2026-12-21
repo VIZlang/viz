@@ -10,6 +10,17 @@ breaking changes.
 
 ### Added
 
+- **A coded error for the calendar outside its domain (item 5 of 0.2, owner decision O6 (a);
+  docs/design/item5-proof.md section 12).** **Verdicts change for programs that reach it.** `add_months`,
+  `month_start`, `day_start` and `weekday` of an intermediate date outside the instants the calendar covers (wall time
+  before -271821-05-21 or from +275760-09-13 on, for example `d + 100000000` days) are now the runtime error
+  `runtime.calendar_out_of_range`, with the call's line, in `viz check`, `viz run`, the runtime and the generated code.
+  Before, all but `day_start` gave NaN: a comparison with it was silently false, so a program could be proved, or
+  refuted on a property, on a value that is no date, and an integer operation on it failed with the JavaScript
+  engine's own message. `day_start` still gave a right value there, and so did some calls of the others within 31 days
+  of the lower end; they are the same error now, so that the domain is one for all. No example, conformance or exactness
+  case that existed before changes. New: the code, the conformance case `calendar-domain`, the lemma checks
+  `date.domain`, and in `test/dates.ts` both ends of the domain with 13 mutations of the check.
 - **Retention by age in the durable runtime (item 1 of 0.2, milestone M4c's part on OI-12 (b); docs/design/durable-proof.md
   Q10 amended, 3.2, 3.7, L9a).** Built as an option internal to the durable runtime (`aged`, per provides port:
   `expiry`, `skew`, both required, and `capacity`, by default the id horizon), which no host can set before item 9's
