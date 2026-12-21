@@ -8,7 +8,7 @@
 //   tsx packages/vizlang/test/differential/run-e4.ts [--opaque] [--count N] [--from SEED] [--verbose] [--record]
 import { check } from "../../src/check/oracle.js";
 import { compareE4, showResult as show } from "./compare-e4.js";
-import { digestOf, golden, goldenText, record } from "./e4-golden.js";
+import { digestOf, golden, goldenText, mergeSeeds, record } from "./e4-golden.js";
 import { generateInts } from "./generate-ints.js";
 import { generateOpaque } from "./generate-opaque.js";
 import { endOfSeeds, shardOf } from "./shard.js";
@@ -50,7 +50,7 @@ for (const seed of sh.seeds) {
   else if (e2.result === "proved") bump("G3 not compared: copies with ids on a requires port (open item O7)");
   bump(c.replayed ? "agree, counterexample replayed" : "agree");
 }
-if (args.includes("--record") && !opaque && from === 1 && sh.mode === "all") record({ seeds: digests });
+if (args.includes("--record") && !opaque && from === 1 && sh.mode === "all") record({ seeds: mergeSeeds(old, digests) });
 ({ disagreements } = endOfSeeds(sh, { disagreements, tally }));
 console.log(`E4 differential test${opaque ? ", opaque values" : ""}: ${count} random programs (seeds ${from}..${from + count - 1}) in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
 for (const [k, v] of [...tally].sort()) console.log(`  ${k}: ${v}`);

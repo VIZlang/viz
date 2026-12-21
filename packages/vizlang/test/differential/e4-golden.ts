@@ -15,6 +15,15 @@ export interface Golden { seeds: string[]; programs: Record<string, string>; cor
 export const goldenText = (): string => (fs.existsSync(FILE) ? fs.readFileSync(FILE, "utf8") : '{"seeds":[],"programs":{},"corpus":{}}');
 export const golden = (): Golden => ({ seeds: [], programs: {}, corpus: {}, ...JSON.parse(goldenText()) }) as Golden;
 export const digestOf = (x: unknown): string => createHash("sha256").update(JSON.stringify(x)).digest("hex").slice(0, 16);
+/** The digests of the seeds with those of a run in their places (`run[seed - 1]`): a seed the run did not cover keeps
+ *  its digest, so recording a few seeds never drops the others from the gate. A seed without a digest is an error. */
+export function mergeSeeds(old: string[], run: string[]): string[] {
+  return Array.from({ length: Math.max(old.length, run.length) }, (_, i) => {
+    const d = run[i] ?? old[i];
+    if (d === undefined) throw new Error(`seed ${i + 1} has no digest: record every seed from 1`);
+    return d;
+  });
+}
 export function record(part: Partial<Golden>) {
   const g = { ...golden(), ...part };
   const list = (xs: string[]) => (xs.length ? `\n${xs.map((x) => `    ${x}`).join(",\n")}\n  ` : "");

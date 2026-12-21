@@ -8,7 +8,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { check, runComponent } from "../src/check/oracle.js";
 import { compareE4, showResult, type E4Result } from "./differential/compare-e4.js";
-import { digestOf, golden, record } from "./differential/e4-golden.js";
+import { digestOf, golden, mergeSeeds, record } from "./differential/e4-golden.js";
 import { generate } from "./differential/generate.js";
 import { generateOpaque } from "./differential/generate-opaque.js";
 import { corpusPrograms, gatePrograms } from "./po17-programs.js";
@@ -195,6 +195,17 @@ console.log("[the mutations of section 9 on opaque values]");
       line(mu.gates.every((x) => caught[x] > 0), `${mu.name} (${mu.what}): fails G1 on ${caught.G1} and G3 on ${caught.G3} of ${SEEDS} programs, and ${caught.directed} of ${DIRECTED.length} directed ones (must fail: ${mu.gates.join(", ")})`);
     }
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+}
+
+// recording a part of the seeds keeps the digests of the others
+{
+  const same = (a: string[], b: string[]) => JSON.stringify(a) === JSON.stringify(b);
+  const later: string[] = [];
+  later[3] = "D";
+  const refused = (() => { try { mergeSeeds(["a"], later); return false; } catch { return true; } })();
+  line(same(mergeSeeds(["a", "b", "c"], ["A"]), ["A", "b", "c"]) && same(mergeSeeds(["a", "b", "c"], later), ["a", "b", "c", "D"]) && refused,
+    "--record of a few seeds changes only their digests, and refuses to leave a seed without one");
+  line(golden().seeds.length === 1000, `the recorded baseline covers seeds 1..1000 (${golden().seeds.length})`);
 }
 
 console.log("");
