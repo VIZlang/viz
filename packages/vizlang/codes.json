@@ -26,6 +26,12 @@
       "summary": "viz gen refused to write a module its validator rejects (PO17): a bug of viz gen, not of the component."
     },
     {
+      "code": "limit.accelerated_trace",
+      "area": "limit",
+      "rule": "spec.md#what-the-checker-explores-with-time",
+      "summary": "With --accelerate, a violation was found, and the search without acceleration, which gives its counterexample, reached a limit first."
+    },
+    {
       "code": "limit.date_stretches",
       "area": "limit",
       "rule": "spec.md#the-clock-of-dates",

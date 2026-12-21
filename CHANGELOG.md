@@ -10,6 +10,16 @@ breaking changes.
 
 ### Added
 
+- **Acceleration of periodic timers: `viz check --accelerate` (item 7 of 0.2, milestone M1; docs/design/item7-proof.md).**
+  Off by default; without it every output is as before, byte for byte. With it (`accelerate: true` in the library), the
+  search with time skips the whole periods of a timer that re-arms itself in which nothing else can happen (Theorem B):
+  the 5 s poll of `test/time.ts` takes 6 states whatever its deadline, against one per period. The result is the same
+  whenever both searches conclude, the counts differ, and a violation found after a skip is reported by the search
+  without acceleration, counterexample included; when that search reaches a limit first, the result is `inconclusive`
+  with the new code `limit.accelerated_trace`. The new key `acceleration` (`jumps`, `stepped`, `note`), only with the
+  option and only when the search met such a timer, says what was skipped and what is not accelerated yet: periods in
+  which something else can happen (milestone M2). `test/accelerate.ts`, with 12 mutations, and
+  `test/differential/run-timed.ts --periodic`.
 - **Authenticated peers in the durable HTTP adapter (item 1 of 0.2, milestone M4c's part on OI-13 (a);
   docs/design/durable-op6.md section 11).** **Breaking: by default `serveDurable` refuses the fencing headers.** A
   request that carries `Viz-Store`, `Viz-Generation`, `Viz-Fence` or `Viz-Fence-Store` is answered 403 with the new

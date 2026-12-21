@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// viz check [--max-states N] [--timing] [--engine bdd] [--workers N] <service.viz> <component.viz>   -> JSON result on stdout
+// viz check [--max-states N] [--timing] [--engine bdd] [--workers N] [--accelerate] <service.viz> <component.viz>   -> JSON result on stdout
 // viz run [--trace FILE] [--seed S] [--steps N] <service.viz> <component.viz>   -> JSON run on stdout
 // viz gen [--out FILE] [--runtime MODULE] <service.viz> <component.viz>   -> TypeScript module
 // Exit codes: 0 proved (check) or stopped (run), 1 violation, 2 error (syntax or type error, unreadable file, bad
@@ -11,7 +11,7 @@ import { check, generate, runComponent } from "./check/oracle.js";
 import { renderText, safe } from "./text.js";
 import { VERSION } from "./version.js";
 
-const USAGE = `Usage: viz check [--max-states N] [--timing] [--engine bdd] [--workers N] [--text] <service.viz> <component.viz>
+const USAGE = `Usage: viz check [--max-states N] [--timing] [--engine bdd] [--workers N] [--accelerate] [--text] <service.viz> <component.viz>
        viz run [--trace FILE] [--seed S] [--steps N] [--text] <service.viz> <component.viz>
        viz gen [--out FILE] [--runtime MODULE] [--json | --text] <service.viz> <component.viz>
        viz --help
@@ -40,6 +40,13 @@ Options:
                    memory change (except where an expansion is at the edge of the
                    stack: docs/limitations.md). It applies to the search without time; other
                    checks (with time, the forms of 0.x, --engine bdd) are serial.
+  --accelerate     skip whole periods of a timer that re-arms itself (a poll, a
+                   heartbeat) while nothing else can happen. The result is the same
+                   whenever both searches conclude; the counts differ. A period in
+                   which something else can happen (a message, another timer) is not
+                   accelerated yet: "acceleration" in the output counts both. A
+                   counterexample is the one found without the option, which runs
+                   the search again without it.
 
 viz run runs the component, one step at a time, and prints the run in the same
 format as a counterexample. It replays the steps of FILE (a counterexample of viz
@@ -113,15 +120,16 @@ function usage(problem: string | undefined, code: "usage.unknown_option" | "usag
 }
 
 /** `check` arguments: options may come before, between or after the two files. */
-function checkArgs(args: string[]): { files: string[]; maxStates?: number; timing: boolean; engine?: "bdd"; workers?: number } {
+function checkArgs(args: string[]): { files: string[]; maxStates?: number; timing: boolean; engine?: "bdd"; workers?: number; accelerate: boolean } {
   const files: string[] = [];
   let maxStates: number | undefined, workers: number | undefined;
-  let timing = false;
+  let timing = false, accelerate = false;
   let engine: "bdd" | undefined;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "--timing") timing = true;
     else if (a === "--text") textMode = true;
+    else if (a === "--accelerate") accelerate = true;
     else if (a === "--engine" || a.startsWith("--engine=")) {
       const v = a.includes("=") ? a.slice(a.indexOf("=") + 1) : args[++i];
       if (v !== "bdd") usage(`--engine takes 'bdd' (engine E4), got ${v === undefined ? "nothing" : `'${v}'`}`, "usage.bad_value");
@@ -144,7 +152,7 @@ function checkArgs(args: string[]): { files: string[]; maxStates?: number; timin
   }
   if (files.length !== 2) usage(undefined, "usage.arguments");
   // one thread is the serial search: the option is given only for two or more
-  return { files, maxStates, timing, ...(engine ? { engine } : {}), ...(workers !== undefined && workers > 1 ? { workers } : {}) };
+  return { files, maxStates, timing, accelerate, ...(engine ? { engine } : {}), ...(workers !== undefined && workers > 1 ? { workers } : {}) };
 }
 
 /** The exit code of each result. */
@@ -215,9 +223,9 @@ function textAsked(args: string[]): boolean {
 function main(cmd: string | undefined, args: string[]): number {
   if (cmd === "check" || cmd === "run" || cmd === "gen") textMode = textAsked(args);
   if (cmd === "check") {
-    const { files: [svc, comp], maxStates, timing, engine, workers } = checkArgs(args);
+    const { files: [svc, comp], maxStates, timing, engine, workers, accelerate } = checkArgs(args);
     // with --workers, `check` gives the workers the two texts read here
-    const r = check(read(svc), read(comp), { maxStates, timing, ...(engine ? { engine } : {}), ...(workers ? { workers } : {}) });
+    const r = check(read(svc), read(comp), { maxStates, timing, ...(engine ? { engine } : {}), ...(workers ? { workers } : {}), ...(accelerate ? { accelerate } : {}) });
     emit(r);
     return EXIT[r.result];
   }

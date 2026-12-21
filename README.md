@@ -172,6 +172,8 @@ without asking the acquirer.
 - **Parallel search:** `viz check --workers N` spreads the search without time over N threads, with the same output,
   byte for byte, except where an expansion is at the edge of the main thread's stack
   ([docs/limitations.md](docs/limitations.md)).
+- **Periodic timers:** `viz check --accelerate` skips the periods of a poll or a heartbeat in which nothing else can
+  happen, with the same result.
 
 The [language reference](docs/spec.md) defines each of them, and [docs/limitations.md](docs/limitations.md) lists
 what 0.1 does not cover.

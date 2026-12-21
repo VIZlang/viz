@@ -605,6 +605,28 @@ component K for S {
 }
 `, { maxStates: 100 });
 }
+// item 7: the accelerated search finds a violation after 40 periods; the search that gives its trace has 20 states
+limit("limit.accelerated_trace", `
+contract C {
+  message Open
+  message Done
+  queue 1
+  protocol { initial I  I ? Open -> W  W ! Done -> F }
+}
+service S {
+  provides cli: C
+  time { timer lag 0ms }
+  property soon: after cli?Open respond cli!Done within 199s
+}
+`, `
+component K for S {
+  timer poll
+  timer end
+  on cli?Open { start poll after 5s  start end after 200s }
+  on poll { start poll after 5s }
+  on end { cancel poll  send cli!Done }
+}
+`, { accelerate: true, maxStates: 20 });
 {
   // engine E4: more integer places than it takes (test/e4.ts)
   const big = `
