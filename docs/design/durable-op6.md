@@ -1355,7 +1355,10 @@ durable services and a scripted client:
   concurrent hand-off learned the peer: no answer, the peer kept, reported through `onNotice`; a verified 409, the
   peer learned by another conversation, then a 404 without fencing headers: no answer (never `lost`), reported, handed
   again and counted; under `"none"` and on a port declared `"outside"`, the same bare 2xx settles the unit `taken`,
-  never handed again.
+  never handed again; in the runtime, with a scripted transport, a bare last answer after an earlier try's verified
+  answer of a stale run, settled after the peer was learned: `unknown` (R3), and reported through `onNotice`; a host
+  that wakes the instance from that notice, the unit handed again and taken at once: the unit reported `unknown` is the
+  attempt the notice is of, never the retry.
 
 **Mutations**, each of which must fail the gate: the verification skipped (every signature taken); the body left out of
 the signed string (or its length prefix left out); the request's string left out of the answer's; the generation left
@@ -1375,7 +1378,9 @@ such a store id, a release that ends any hold of its unit, a stale run's deferra
 the longest timer, and the binding judged only when the hand-off starts; and, in its second review, the binding at
 settlement judged whatever the adapter's rule (under `"none"` or `"outside"`), judged by an earlier try's `from` in the
 runtime, the last answer's verification not passed by the transport, the late rejection not reported, and Q16's count
-judged by an earlier try's `from`.
+judged by an earlier try's `from`; and, in its third review, the late rejection not reported when an earlier try's stale
+answer made the outcome unknown, and the attempt reported `unknown` read after the notice (the retry a wake from it
+handed and that was taken reported `unknown`).
 
 ### 11.8 Milestone, and what goes into durable-proof.md
 

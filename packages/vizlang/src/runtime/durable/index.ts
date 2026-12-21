@@ -1691,15 +1691,18 @@ export class DurableRuntime {
       // forgets no peer, and it is reported
       const learnt = own(P.peers, p.queue.port);
       const unbound = bare && p.h?.peer === undefined && learnt !== undefined && this.opts.binds?.(p.queue.port) === true;
+      // (reported whichever rule makes the outcome unknown: R3 for an earlier try's stale answer, or this binding)
+      const lateOf = () => `a hand-off of '${x}' on '${p.queue.port}' got an answer (${how}) without verified fencing headers, settled after the port was bound to its VIZ peer '${learnt}', learned since the hand-off started: it asserts nothing; its outcome is unknown, and it is handed again`;
       if (open.length && [...(from ? [from] : []), ...(how === "lost" ? seen : [])].some(stale)) {
         for (const k of open) m.unknown.add(k);
         p.busy = false;
         unknown = true;
+        if (unbound) late = lateOf();
       } else if (open.length && unbound) {
         for (const k of open) m.unknown.add(k);
         p.busy = false;
         unknown = true;
-        late = `a hand-off of '${x}' on '${p.queue.port}' got an answer (${how}) without verified fencing headers, settled after the port was bound to its VIZ peer '${learnt}', learned since the hand-off started: it asserts nothing; its outcome is unknown, and it is handed again`;
+        late = lateOf();
       } else if (how === "lost" && open.length && (lower || open.some((k) => live.get(k)?.held !== undefined || m.unknown.has(k)))) {
         p.busy = false;
         unknown = true; // reported once the window is released: the host may wake the publisher from it
@@ -1720,9 +1723,11 @@ export class DurableRuntime {
       release();
     }
     if (unknown) {
+      // the attempt reported is this one: a host's wake from the notice may hand the unit again (a new `p.h`)
+      const h = p.h;
       // 11.2: reported as the transport reports such an answer on a port bound before the hand-off (a notice only)
       if (late !== undefined) { try { this.opts.onNotice?.(late); } catch { /* a notice never cuts the settlement */ } }
-      if (p.h) this.opts.onUnknown?.(x, p.h);
+      if (h) this.opts.onUnknown?.(x, h);
       return;
     }
     // as STEP lines 12 and 13: the timers of the committed state, and the reports (the 0.1 settle runs no monitor and

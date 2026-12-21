@@ -680,6 +680,11 @@ const MUTATIONS: Mutation[] = [
     edits: [["      if (late !== undefined) { try {", "      if (late === \"never\") { try {"]] },
   { name: "heard-by-from", what: "Q16: the attempt judged by `from`, an earlier try's verified answer (the hand-off after a lost attempt whose last answer had no fencing headers left uncounted)", file: DUR,
     edits: [["      if (!from || bare || (p.heard.store", "      if (!from || (p.heard.store"]] },
+  // review of M4c's code (PR #87, round 3): each fails the gate peer-auth
+  { name: "peer-bound-stale-silent", what: "11.2: an answer the binding at settlement made no answer not reported when an earlier try's stale answer (R3) made the outcome unknown (no notice)", file: DUR,
+    edits: [["        if (unbound) late = lateOf();\n", ""]] },
+  { name: "peer-bound-unknown-retry", what: "11.2: the attempt reported unknown read after the notice (a host's wake from it hands the unit again, taken at once: the retry reported unknown)", file: DUR,
+    edits: [["      if (h) this.opts.onUnknown?.(x, h);", "      if (p.h) this.opts.onUnknown?.(x, p.h);"]] },
 ];
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -4881,6 +4886,38 @@ async function gatePeerAuth(mod: Mod, f: Fails, b: Backend): Promise<void> {
       await new Promise((r) => setTimeout(r, 200));
       f.ok(learntE && okE && reqsOf(e).length === 2,
         `[${b}] under ${mode}, a bare 200 to a hand-off made before the peer was learned, answered after: taken, not handed again (${learntE} ${okE}; ${reqsOf(e).length} requests, 2 expected; open ${sOpen(e)})`);
+    }
+    // 11.2 in the runtime, with a scripted transport on a bound port: two conversations of one instance, the second's
+    // hand-off taken by the peer SB at generation 2 (learned, fence 2), then the first's answered
+    {
+      const lateRun = (x: string, wakeOnNotice: boolean) => {
+        const handed: DurT.HandOff[] = [], unknownOf: DurT.HandOff[] = [], notes: string[] = [];
+        let kn2 = 0, retryTaken = false;
+        const dr: DurT.DurableRuntime = new mod.D.DurableRuntime(kimpl, {
+          store: backendOf(mod, b).forRun(), generation: 1, clock: () => 1000, onBreach: () => {}, fresh: () => `#r${++kn2}`, binds: () => true,
+          transport: (h) => { handed.push(h); if (handed.length > 2) { retryTaken = true; h.done("taken", { store: "SB", generation: 2 }); } },
+          onUnknown: (_x, h) => { unknownOf.push(h); },
+          onNotice: (n) => { notes.push(n); if (wakeOnNotice) dr.wake(x); },
+        });
+        dr.start();
+        dr.receive(x, "cli", "Go", [1], { id: `${x}1` });
+        dr.receive(x, "cli", "Go", [1], { id: `${x}2` });
+        handed[1]?.done("taken", { store: "SB", generation: 2 });
+        return { dr, handed, unknownOf, notes, retried: () => retryTaken };
+      };
+      // the first's last try answered without fencing headers, an earlier try's verified answer of a stale run (SB at
+      // generation 1): no answer (R3), and reported as the binding at settlement reports such an answer
+      const s = lateRun("LS", false);
+      s.handed[0]?.done("lost", { store: "SB", generation: 1 }, [], true);
+      f.ok(s.handed.length === 2 && s.dr.payload("LS")?.peers.log === "SB" && s.unknownOf.length === 1 && s.notes.some((n) => /learned since the hand-off started/.test(n)),
+        `[${b}] a bare last answer after a stale verified one, settled after the port's peer was learned: unknown, and reported (${s.handed.length} hand-offs; peer ${s.dr.payload("LS")?.peers.log}; ${s.unknownOf.length} unknown; notices ${JSON.stringify(s.notes)})`);
+      // a host that wakes the instance from the notice: the unit is handed again and taken at once; the unit reported
+      // unknown is the attempt the notice is of, never the retry that was taken
+      const w = lateRun("LW", true);
+      const first = w.handed[0];
+      first?.done("taken", undefined, undefined, true);
+      f.ok(w.retried() && w.unknownOf.length === 1 && w.unknownOf[0] === first,
+        `[${b}] a host's wake from the notice hands the unit again, taken at once: the unit reported unknown is the first attempt's (${w.retried()}; ${w.unknownOf.length} unknown; ${w.unknownOf.map((h) => h === first ? "the first attempt" : "the retry").join(", ")})`);
     }
   } finally {
     for (const s of servers) await s.close({ stop: false });
