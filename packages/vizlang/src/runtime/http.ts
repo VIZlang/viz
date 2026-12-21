@@ -47,7 +47,7 @@ import { KeyObject, createPrivateKey, createPublicKey, sign as edSign, verify as
 import http from "node:http";
 import https from "node:https";
 import { Value } from "../lang/typecheck.js";
-import { DurableRuntime, RunStopped, StaleGeneration, StoreBreach, type DurableOptions, type Answer, type HandOff, type Peer, type UnitAnswer } from "./durable/index.js";
+import { DurableRuntime, OverCapacity, RunStopped, StaleGeneration, StoreBreach, internalOf, type DurableOptions, type Answer, type HandOff, type Peer, type UnitAnswer } from "./durable/index.js";
 import { BadMessage, Delivery, Generated, Outbound, Runtime, RuntimeOptions, Scheduled, StepError, Violation, describeThrown } from "./index.js";
 
 export interface HttpOptions {
@@ -373,6 +373,13 @@ function statusOf(d: Delivery): number {
   return d.outcome === "rejected" ? 409 : d.outcome === "refused" ? 429 : d.outcome === "violation" ? 500 : d.outcome === "deferred" ? 503 : 200;
 }
 
+/** The Retry-After of a deferral (see the header): for retention by age (durable-proof.md 3.7), its `retryIn` in whole
+ *  seconds, rounded down (the body's `retry_in` has the ms, refusal-policy.md 4.2); otherwise 1 */
+function retryAfterOf(d: Delivery): Record<string, string> {
+  if (d.outcome !== "deferred") return {};
+  return { "retry-after": d.reason === "retention" ? String(Math.floor((d.retryIn ?? 0) / 1000)) : "1" };
+}
+
 /** The body of the answer to a delivery (see the header). */
 function deliveryBody(d: Delivery, port: string, msg: string): Record<string, unknown> {
   return {
@@ -386,7 +393,12 @@ function deliveryBody(d: Delivery, port: string, msg: string): Record<string, un
       error: `${port}?${msg}: the message may follow a receipt of a message still in flight whose settlement `
         + "has not arrived; retry later",
     } : {}),
-    ...(d.outcome === "deferred" && d.reason !== "receipt" ? {
+    ...(d.outcome === "deferred" && d.reason === "retention" ? {
+      reason: "retention", retry_in: d.retryIn,
+      error: `${port}?${msg}: '${port}' keeps its ids by age, and has no room for this request's (or may still take a `
+        + "copy of an id it dropped); retry at retry_in",
+    } : {}),
+    ...(d.outcome === "deferred" && d.reason !== "receipt" && d.reason !== "retention" ? {
       error: `${port}?${msg}: '${port}' has as many conversations as it can hold, closed ones whose replies are `
         + "still in flight included; retry later",
     } : {}),
@@ -429,6 +441,15 @@ export function scheduledName(t: Scheduled): string {
 //     earlier run of the store, is answered from its commit record with the step's response and
 //     Idempotent-Replayed: true, nothing run and nothing committed. Nothing of the adapter is kept in memory for it. A
 //     retry whose commit left the response horizon is answered 500 (Q10), not run.
+//   - Retention by age (durable-proof.md 3.2, 3.7, L9a), on a port that has it: an option internal to the durable
+//     runtime until item 9's M3 (`serveDurable` refuses `aged`; the gate gives it through `internalOf`). A request with
+//     an id is always looked up in the response index first; one none of whose ids is recorded, on a port full of
+//     entries not past their expiry, or at a reading at most the drop bound plus E, is answered 503 {"outcome":
+//     "deferred", "reason": "retention", "retry_in"} (ms) with Retry-After (whole seconds, rounded down), nothing
+//     committed or recorded (a unit of several messages: {"outcome": "refused", "retry_in", "deliveries"}, its
+//     deferred delivery in the shape above); past that drop bound plus E, a unit of more ids than the capacity, none
+//     of them recorded, is answered 422 {"outcome": "refused", "code": "runtime.unit_over_capacity"}, nothing
+//     committed or recorded (a VIZ sender takes it as a refusal: handed again within its tries, then lost).
 //   - Units (Q1, EA5). The publisher hands each commit's messages of a queue as one unit. A unit of one message is POSTed
 //     on the message's path (so that a peer outside VIZ takes it); a receiver in durable mode takes a request there
 //     that carries the fencing headers and an id as a unit of one, whole or not at all (a message its step does not
@@ -507,6 +528,10 @@ export type PrivateKeyLike = KeyObject | Parameters<typeof createPrivateKey>[0];
 export type PublicKeyLike = KeyObject | Parameters<typeof createPublicKey>[0];
 /** `serveDurable`'s option `peerAuth` (durable-op6.md 11.2) */
 export type PeerAuth = { key: PrivateKeyLike; peers: Record<string, PublicKeyLike>; ports?: Record<string, string> } | "none";
+
+/** the code of the 422 to a unit with more ids than an aged port's capacity, none of them recorded (durable-proof.md
+ *  3.7; retention by age, internal until item 9's M3) */
+export const UNIT_OVER_CAPACITY = "runtime.unit_over_capacity";
 
 /** the code of the 403 to a request whose fencing headers are not authenticated (durable-op6.md 11.2) */
 export const PEER_UNAUTHENTICATED = "runtime.peer_unauthenticated";
@@ -638,6 +663,9 @@ export function breachToStderr(entity: string, breach: string[], _d?: Delivery, 
 /** Serves `generated` with the durable runtime over HTTP (the durable mode above). The runtime restarts (RESTART:
  *  fence, check every instance, re-arm the timers, start the publishers) before the server accepts a request. */
 export async function serveDurable(generated: Generated, opts: DurableHttpOptions): Promise<DurableHttp> {
+  // durable-proof.md 3.2: retention by age is internal until item 9's M3 builds OI-11's expiry check; a host that
+  // passes it anyway is refused at the start
+  if (opts && typeof opts === "object" && "aged" in opts) throw new TypeError("serveDurable takes no option 'aged': retention by age is internal to the durable runtime until item 9's M3 (durable-proof.md 3.2)");
   const attempts = opts.attempts ?? 3, retryDelay = opts.retryDelay ?? 200, timeout = opts.timeout ?? 10_000, maxBody = bodyCap(opts.maxBody);
   /** the largest answer body the sender keeps to verify its signature: its own maxBody, as for a request's body (a
    *  VIZ answer is small); a larger answer cannot be verified, and is taken as one whose signature does not verify */
@@ -942,7 +970,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     onNotice: notice,
     // 11.5: a deferred unit is released, and its publisher woken, at the instant its receiver asked for
     onDeferred: (x, h, release) => { wake(x, deferrals.get(h) ?? retryDelay, release); opts.onDeferred?.(x, h, release); },
-  });
+  }, internalOf.get(opts) ?? {});
   auth = authOf(opts.peerAuth, (p) => runtime.inner.service.portByName.has(p));
   /**
    * Rule S, the shutdown (a restart that fails, a server that cannot listen, `close`), here and only here: `closed` is
@@ -1034,6 +1062,9 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         if (answered) return;
         if (e instanceof RunStopped) { answered = true; req.socket.destroy(); return; } // R6: nothing is sent after the stop
         if (e instanceof StaleGeneration) { reply(412, { outcome: "fenced", error: e.message }); return; }
+        // durable-proof.md 3.7: a unit none of whose ids is recorded, with more ids than an aged port's capacity, after
+        // the response index is read: refused, nothing committed or recorded (a refusal before the record)
+        if (e instanceof OverCapacity) { reply(422, { outcome: "refused", code: UNIT_OVER_CAPACITY, error: e.message }); return; }
         const cause = e instanceof StepError ? e.cause : e;
         const breach = e instanceof StepError ? { breach: e.breach } : {};
         if (cause instanceof BadMessage) { reply(400, { error: cause.message, ...breach }); return; }
@@ -1057,7 +1088,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
                 const d = a.deliveries[0];
                 if (!d) { reply(500, { outcome: "error", error: "the unit was not answered" }); return; }
                 reply(a.outcome === "taken" ? 200 : statusOf(d) === 200 ? 500 : statusOf(d), deliveryBody(d, port, msg),
-                  { ...(d.outcome === "deferred" ? { "retry-after": "1" } : {}), ...(replayed ? { "idempotent-replayed": "true" } : {}) }, true);
+                  { ...retryAfterOf(d), ...(replayed ? { "idempotent-replayed": "true" } : {}) }, true);
               },
             });
           } catch (e) { fail(e); }
@@ -1071,7 +1102,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
             // of a reply is discarded by the step (rule 3), as in 0.1
             retry: id !== undefined && p.provided,
             ack: (d, replayed) => {
-              reply(statusOf(d), deliveryBody(d, port, msg), { ...(d.outcome === "deferred" ? { "retry-after": "1" } : {}), ...(replayed ? { "idempotent-replayed": "true" } : {}) }, true);
+              reply(statusOf(d), deliveryBody(d, port, msg), { ...retryAfterOf(d), ...(replayed ? { "idempotent-replayed": "true" } : {}) }, true);
             },
           });
         } catch (e) { fail(e); }
@@ -1096,7 +1127,10 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
           ack: (a: UnitAnswer, replayed) => {
             const bad = a.deliveries.find((d) => statusOf(d) !== 200);
             const status = a.outcome === "taken" ? 200 : bad ? statusOf(bad) : 500;
-            reply(status, { outcome: a.outcome, deliveries: a.deliveries.map((d, k) => deliveryBody(d, port, msgs[k]?.msg ?? "")) }, replayed ? { "idempotent-replayed": "true" } : {}, true);
+            // a unit deferred by retention by age: its retry_in in the body too, where a VIZ sender reads it (11.5)
+            const wait = a.outcome !== "taken" && bad?.reason === "retention" ? bad : undefined;
+            reply(status, { outcome: a.outcome, ...(wait ? { retry_in: wait.retryIn } : {}), deliveries: a.deliveries.map((d, k) => deliveryBody(d, port, msgs[k]?.msg ?? "")) },
+              { ...(wait ? retryAfterOf(wait) : {}), ...(replayed ? { "idempotent-replayed": "true" } : {}) }, true);
           },
         });
       } catch (e) { fail(e); }
