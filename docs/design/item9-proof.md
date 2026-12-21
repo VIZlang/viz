@@ -522,7 +522,8 @@ library reads it.
   the reading is past its commit's instant plus `E + σ`, never by count, and a new request id that finds the port full
   is deferred (503 `deferred`, reason `retention`, `Retry-After`; nothing committed, the id not recorded) instead of an
   entry being dropped, so within `E + σ` of its commit a retry is always answered from its record (L9a, a theorem on
-  such ports), and this 500 is left as L9a's monitor.
+  such ports; after a restart that raised `E`, a retry whose record the earlier run dropped is deferred instead, never
+  run as new: durable-proof.md 3.7), and this 500 is left as L9a's monitor.
 - What the runtime does with `seen`. Up to M4b-1 a committed id never left it: an id leaves `seen` by a step only when
   that step is refused or throws before its commit (`forget` in `runtime/index.ts`), and the durable commit writes the
   whole instance, `seen` included, in the payload of every commit; so a retry beyond the response index was always

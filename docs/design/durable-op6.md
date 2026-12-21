@@ -1176,8 +1176,10 @@ signature), so it is `q` itself, a copy in the sense of 1.2 of durable-proof.md 
   answered from the response index while its entry is there (no step, no commit), reported (Q10) when its id is in
   `seen` and its entry is gone, and is the unit's first receipt when no copy of it was taken before ("a copy that arrives
   before its original is the message"). On a port with retention by age (durable-proof.md Q10 amended, L9a) the first
-  case holds for every arrival up to the commit's instant plus `E + σ`. Beyond the retention a replay is undetectable,
-  as every network copy is (OP-4, named). Where the receiver acts on copies, Theorem 1''s copy monitor counts it against
+  case holds for every arrival up to the commit's instant plus `E + σ` (after a restart that raised `E`, an arrival
+  whose entry the earlier run dropped is deferred instead, not run, until no such id can pass item 9's expiry check:
+  durable-proof.md 3.7 and L9a). Beyond the retention a replay is undetectable, as every network copy is (OP-4,
+  named). Where the receiver acts on copies, Theorem 1''s copy monitor counts it against
   the port's `dup` budget and reports one beyond it (4.7 of durable-proof.md); the copy is the receiver's to account
   for, in its own model, as 4.7 says of every copy a VIZ peer receives. To another receiver, the message is any
   client's to send: its admission is item 9's `authenticate` and `allow`, not fencing.
@@ -1200,8 +1202,15 @@ against `attempts`. The transport answers the hand-off with a new answer, `defer
 hand it again: for a 503, `Retry-After` (and `retry_in`, in milliseconds, from the body when present, as
 refusal-policy.md 4.2 asks), at which the publisher is woken (not after `retryDelay`); for a 403, `retryDelay`, and the
 adapter reports the answer through `onNotice` (`onError`'s signature names a timer, `Scheduled`; the decision allows
-either, and the notice is the one whose signature fits). The next hand-off of the unit is not a copy for decision Q16:
-the attempt was answered with the peer's verified headers. A 403 of a receiver outside VIZ (no fencing headers) is a
+either, and the notice is the one whose signature fits). For decision Q16 such an attempt is one answered with the
+peer's verified headers, and nothing more: it enters the publisher's `heard` as any such answer does, and the next
+hand-off of the unit goes uncounted only under 4.7's one rule, when **every** earlier attempt of the unit was handed by
+this run and answered with the learned peer's verified headers. An earlier attempt answered `unknown` without them, one
+whose transport threw, or one of an earlier run (before a restart or takeover, never heard by this run) may have
+reached a receiver outside VIZ that took the unit; a later verified deferral says nothing of that receiver, so every
+later hand-off of the unit stays counted against the port's `dup` budget (the run: attempt 1 answered `unknown` after
+a receiver outside VIZ took the unit, attempt 2 answered 503 by the verified peer, attempt 3 routed to the first
+receiver again, which acts on a copy: counted, as 4.7 requires). A 403 of a receiver outside VIZ (no fencing headers) is a
 refusal as built (the unit handed again, then `lost`), and a 503 of one is `unknown` (5xx, D-FT-1).
 
 *In the model.* A unit in flight is a message in its queue that the peer has not taken: a delay, as refusal-policy.md's
@@ -1252,15 +1261,20 @@ durable services and a scripted client:
   another key: the sender does not stop, raises no fence, learns no peer; the unit is `unknown`, handed again and
   counted;
 - a 503 `deferred` of a verified receiver: the unit in flight, handed again at `Retry-After`, not `lost` after
-  `attempts` answers, not counted as a copy; a 403 `runtime.peer_unauthenticated`: in flight, reported through
-  `onNotice`, never `lost`.
+  `attempts` answers, not counted as a copy when every earlier attempt of the unit was answered by that peer; a 403
+  `runtime.peer_unauthenticated`: in flight, reported through `onNotice`, never `lost`;
+- an attempt answered `unknown` (the scripted transport takes the unit at a receiver outside VIZ and returns no
+  answer), then a 503 `deferred` of the verified peer: the next hand-off counted as a copy (one `dup` of the port's
+  budget spent, and a breach beyond it); likewise after a takeover, where the run's first hand-off of a unit an
+  earlier run handed is deferred by the verified peer: the next hand-off counted.
 
 **Mutations**, each of which must fail the gate: the verification skipped (every signature taken); the body left out
 of the signed string (or its length prefix left out); the request's string left out of the answer's; the generation
 left out of it; the echo (`Viz-Fence`, `Viz-Fence-Store`) left out of it; any trusted key accepted for any store id;
 the check made after the instance is read; the opt-out on by default (no `peerAuth` read as `"none"`); the sender not
 signing its hand-offs; the answer's signature not verified by the sender; and, for 11.5, a deferral of a VIZ receiver
-settled `lost` after `attempts`, and a 403 `runtime.peer_unauthenticated` settled `lost`.
+settled `lost` after `attempts`, a 403 `runtime.peer_unauthenticated` settled `lost`, and a verified deferral that
+resets the publisher's `heard` (the hand-off after an `unknown` attempt and a deferral left uncounted).
 
 ### 11.8 Milestone, and what goes into durable-proof.md
 
@@ -1287,7 +1301,11 @@ named assumptions PK (private keys are secret) and EU (Ed25519 is unforgeable).
 
 **Decided under the owner's standing approval (2026-12-21):** a 503 `deferred` and a 403
 `runtime.peer_unauthenticated` from a VIZ receiver keep the unit in flight, never settled `lost`; the publisher waits
-for `Retry-After` on a deferral and reports a 403 (11.5, checked against refusal-policy.md's `wait`). And the choices
+for `Retry-After` on a deferral and reports a 403 (11.5, checked against refusal-policy.md's `wait`). Found in review
+and decided under the same approval (2026-12-21): such an answer exempts the next hand-off from the count of Q16 only
+under 4.7's one rule (every earlier attempt of the unit handed by this run and answered with the learned peer's verified
+headers, the publisher's `heard`), never by itself; an earlier `unknown` attempt, or one of an earlier run, keeps the
+unit's later hand-offs counted (11.5, with its gate case and mutation in 11.7). And the choices
 this section makes where the decisions are silent, each reported for the owner's veto: the store id and public key
 written in a notice at the start; the strings' first lines `viz-request-1` and `viz-answer-1`, absent headers written
 `-` and present ones `+value`, and the answer's string carrying the request's string itself (with `Retry-After`

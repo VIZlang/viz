@@ -305,9 +305,11 @@ so its unit stays in flight and is handed again, counted as a copy. (2) A second
 `runtime.peer_unauthenticated` (the receiver could not authenticate the sender's fencing headers), reported to the host
 (`onNotice`) and handed again after `retryDelay`, a delay until the two sides' keys agree. (3) A third cause of a
 deferral, under every policy like L0-F3's: a new id on a port with retention by age whose `seen` or response index is
-full (reason `retention`; durable-proof.md Q10 amended and 3.7), answered 503 with `Retry-After` and `retry_in` up to
-the oldest entry's expiry, nothing committed and the id not recorded, so its retry is the message, not a copy. As built
-(M4b-2), the durable sender takes a 503 of a VIZ receiver as an answer that proves the unit not taken, tries again
+full of entries not past their expiry, or that arrives after a restart that raised `E` while an id the earlier run
+dropped could still pass item 9's expiry check (reason `retention`; durable-proof.md Q10 amended and 3.7), answered
+503 with `Retry-After` and `retry_in` up to the oldest counted entry's expiry (or the end of that window), nothing
+committed and the id not recorded, so its retry is the message, not a copy. As built (M4b-2), the durable sender takes
+a 503 of a VIZ receiver as an answer that proves the unit not taken, tries again
 within `attempts`, and then settles it `lost` ("a deferral … take nothing; the unit is handed again, then lost",
 `http.ts`): a loss the port's model may not budget, which the rule above removes. EW is then met by construction by
 VIZ durable senders, and stays named for the others.
