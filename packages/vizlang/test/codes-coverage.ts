@@ -464,6 +464,7 @@ viol("runtime.division_by_zero", svc(), comp(h("x = 3 / n"), "  var x: int[0..3]
 viol("runtime.beyond_exact", svc("  external ok(x: int[0..3]): bool"), comp(h("if ok(big * big) { }"), "  var big: int[0..9007199254740991] = 9007199254740991"));
 viol("runtime.date_none", svc("", DAY), comp(h("if d < d { }"), "  var d: Day"));
 viol("runtime.months_out_of_range", svc("", "type Y = date 1d in @9999-01-01 .. @9999-12-31 zone +00:00"), comp(h("d = @9999-12-01  d = add_months(d, 1)"), "  var d: Y"));
+viol("runtime.calendar_out_of_range", svc("", DAY), comp(h("d = @2026-01-01  if month_start(d + 100000000) > d { }"), "  var d: Day"));
 viol("runtime.instant_none", svc(TIME), comp(`${h("start T at t")}\n  on T { }`, "  timer T\n  var t: time"));
 viol("runtime.date_out_of_range", svc("", DAY), comp(h("d = @2026-12-01  d = d + 60"), "  var d: Day"));
 viol("runtime.timeline_none", svc("", HLINE), comp(h("if a < now(H) { }"), "  var a: H"));

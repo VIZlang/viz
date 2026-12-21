@@ -1,0 +1,15 @@
+component X for S {
+  var b: bool = false
+  var w: int[0..6] = 0
+  on cli?Go(d, f) {
+    if f == 0 { w = weekday(d + 99979180) }
+    if f == 1 { b = month_start(d + 99979180) > d }
+    if f == 2 { b = day_start(d + 99979180) == d + 99979180 }
+    if f == 3 { b = add_months(d + 99979180, -3240000) > d }
+    if f == 4 { w = weekday(d - 100020789) }
+    if f == 5 { b = month_start(d - 100020789) < d }
+    if f == 6 { b = day_start(d - 100020789) == d - 100020789 }
+    if f == 7 { b = add_months(d - 100020789, 3280000) > d }
+    send cli!Ok(w, b)
+  }
+}

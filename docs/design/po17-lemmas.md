@@ -498,13 +498,16 @@ always); if `a === null`, `RuntimeErr("'name' of a date that is none", "line N",
 `calendar(name, a, b, e.spec, "line N")`. G (M2): `calendar(q(name), [[d]], [[n]] or 0, {g, a, n, off}, "line N")`.
 By LR both arguments are evaluated first (divergence B fixed by M2); `calendar` begins with `dateArg(i, name,
 where)`, which refuses `null` or `undefined` with the message `'name' of a date that is none` (`name` starts with a
-lower-case letter for every calendar function, so `dateArg` takes that form), the same `where` and code. Then
+lower-case letter for every calendar function, so `dateArg` takes that form), the same `where` and code. Then it
+refuses a date outside the calendar's domain (`inCalendar`, item5-proof.md O6: `runtime.calendar_out_of_range`), a test
+of the date, `spec.g` and `spec.a` made in the helper both sides call, with the same `where`. Then
 `calendar` calls `addMonths(d, n, spec)`, `monthStart`, `dayStart` or `weekday`, which read only `spec.g` and `spec.a`
 (their parameter type is `Pick<DateSpec, "g" | "a">`, and their bodies read nothing else), so the literal with the four
 fields and I's whole date type give the same result; the second argument is read only by `addMonths`, which gets the
 same value on both sides (I's `b`, G's `[[n]]`); a one-argument function ignores it (I passes `undefined`, G `0`).
 `add_months` beyond the years 0001 to 9999 is `runtime.months_out_of_range` inside `calendar` on both sides. ∎
-*Checks:* `date.arith`, `date.compare`, `date.calendar`, and `date.form: …`, one check per form so that an earlier
+*Checks:* `date.arith`, `date.compare`, `date.calendar`, `date.domain: …` (each function on both sides of the domain's
+ends, with `d` none and a failing second argument), and `date.form: …`, one check per form so that an earlier
 statement's error cannot hide a later form's order (B: `add_months(d, 1 / z)`, C: `d < add_months(e, 1 / z)`).
 
 ### Instants (F5)
@@ -774,7 +777,7 @@ the typechecker's.
 | R30–R33 | §2 V7 | `bounds.*` ×9 and the F1 checks (30, 9, 18, 130) |
 | R34 | §3 R34 | `ordered <` … `>=` (48) |
 | R35, R36, R43 | §3 R35, R36 | `date.arith`, `date.compare`, `date.form: …` ×16 (≈400 each) |
-| R37, R44 | §3 R37 | `date.calendar`, `date.form: …` ×16 (402) |
+| R37, R44 | §3 R37 | `date.calendar`, `date.form: …` ×16, `date.domain: …` ×8 (466) |
 | R38, R39 | §3 R38–R39 | `time.compare`, `time.form: …` ×10 (366) |
 | R40, R41 | §3 R40–R41 | `timeline.compare`, `timeline.form: …` ×9 (228) |
 | R45 | §3 R45 | the time, timeline and entry-timer checks (636) |
@@ -814,7 +817,8 @@ the typechecker's.
   `call.beyond` with `x.arg` taken out, so that this revert fails a check too.
 
 The script is part of `npm test` (and so of `npm run check`) since M2 (#51) and the F1 fix (#54) are on the release:
-all 156 checks pass there, in about a second (157 since M5 added `call.helper`). Before them it failed by design (7
+all 156 checks pass there, in about a second (157 since M5 added `call.helper`, 165 since O6 of
+item5-proof.md added `date.domain`). Before them it failed by design (7
 checks, the F1 probes, on the M2 code; 29 on the release before M2). `npm run test:po17-lemmas -w vizlang` runs it
 alone.
 
