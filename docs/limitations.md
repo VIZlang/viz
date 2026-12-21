@@ -72,8 +72,8 @@ suggests. The language reference is [spec.md](spec.md).
   value of its range, and a wide range multiplies the states by its size. Integers that are only stored,
   forwarded and compared with `==` and `!=` cost no more than opaque values (see "Values" in
   [spec.md](spec.md)). When the budget runs out, the `inconclusive` reason names the fields sent in full.
-  Engine E4 (`--engine bdd`) keeps them as sets instead, for programs without opaque values or 0.1 forms (see
-  "Engine E4" in [spec.md](spec.md)).
+  Engine E4 (`--engine bdd`) keeps them as sets instead, for programs without 0.1 forms (see "Engine E4" in
+  [spec.md](spec.md)).
 - **State budget.** The search stops when it has found more states than its budget (`--max-states`,
   10,000,000 by default) and returns `inconclusive`, with the budget in `max_states` and the variables
   that keep growing. This is a resource limit, not a limit of the language: with a larger budget the same
@@ -190,9 +190,8 @@ suggests. The language reference is [spec.md](spec.md).
   - The generated code runs a `for` in the collection's order only. That order is one the checker explores, so every
     run of the code is a run of the model; but a trace of `viz run` that gives another `order` for a loop whose body
     does not commute cannot be reproduced by the runtime.
-- **Engine E4 (0.1).** `--engine bdd` takes the forms of 0.x without opaque values and properties that bind no
-  integer field; a state has at most 64 integer places, and the search stops as `inconclusive` beyond 4,000,000
-  BDD nodes.
+- **Engine E4 (0.1).** `--engine bdd` takes the forms of 0.x, with properties that bind no integer field; a state
+  has at most 64 integer places, and the search stops as `inconclusive` beyond 4,000,000 BDD nodes.
 - **Maps and sets (0.1).**
   - An entry's instant is stored as a time variable's is: `t + D` is not, and a timer starts at `now ± D` or at a
     stored instant without an offset.

@@ -10,6 +10,17 @@ breaking changes.
 
 ### Added
 
+- **Engine E4 takes opaque values (item 5 of 0.2, milestone M1; docs/design/item5-proof.md, PO7).** `viz check
+  --engine bdd` accepts opaque types in variables, message fields and the arguments of externals that are not `pure`,
+  and properties that bind opaque fields; it refused such programs before (`type.outside_e4`). An opaque value stays in
+  the skeleton, in the default search's canonical names; a peer's message takes its opaque fields one after the other
+  (a value of the state, one a field before it took new, or one more new one); a counterexample gives each new value a
+  name not used before, and is replayed by `viz run`. Dates, durations beside opaque values, and the other forms of 0.1
+  are still refused. No result of a program E4 took before changes (gate G4: 1,000 random programs, those of
+  `test/e4.ts` and the corpus, byte for byte against outputs recorded with the engine as it was). New gates:
+  `test/differential/run-e4.ts --opaque` (G1 and G3: 3,000 random programs of `generate-opaque.ts` against the default
+  engine) and `test/e4-opaque.ts` (the corpus, directed programs and nine mutations). Open item O7: the ids of copied
+  messages on a requires port can give E4 more skeletons than the default search has states.
 - **Authenticated peers in the durable HTTP adapter (item 1 of 0.2, milestone M4c's part on OI-13 (a);
   docs/design/durable-op6.md section 11).** **Breaking: by default `serveDurable` refuses the fencing headers.** A
   request that carries `Viz-Store`, `Viz-Generation`, `Viz-Fence` or `Viz-Fence-Store` is answered 403 with the new

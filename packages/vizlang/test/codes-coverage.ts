@@ -436,7 +436,7 @@ for (const [code, s, c] of E) {
 }
 // a program outside engine E4, with --engine bdd (test/e4.ts)
 {
-  const r = check(svc("", "type Id = opaque", echo({ ping: "i: Id" })), comp("on cli?Ping(i) { send cli!Pong(1) }"), { engine: "bdd" });
+  const r = check(svc("", "type Rank = ordered", echo({ ping: "i: Rank" })), comp("on cli?Ping(i) { send cli!Pong(1) }"), { engine: "bdd" });
   expect("type.outside_e4", "check --engine bdd", (r.result === "error" ? r.errors[0] : { code: r.result }) as ErrJSON);
 }
 // the same errors from generate as from check
