@@ -186,7 +186,7 @@ import type { Delivery, Generated, Outbound } from "../src/runtime/index.js";
 import type { RecordKey, Txn } from "../src/runtime/store/index.js";
 import type { Value } from "../src/lang/typecheck.js";
 import {
-  MODEL_OPTIONS, VirtualTime, compare, dateBase, load, observed, traces, watchSends,
+  MODEL_OPTIONS, VirtualTime, compare, dateBase, load, notRunYet, observed, traces, watchSends,
   type CopyPlan, type ExtCall, type Extended, type Pair, type Trace, type Transport,
 } from "../../../test/conformance/harness.js";
 
@@ -392,7 +392,7 @@ const MUTATIONS: Mutation[] = [
     edits: [["        this.operatorLifts += this.unclassifiedLifts.get(g) ?? 0;\n", ""]] },
   { name: "index-rejection-taken", what: "a committed rejection answered from the index as a taken unit of one", file: DUR,
     edits: [["{ outcome: takes(a) ? \"taken\" : \"refused\", deliveries: [a] }", "{ outcome: \"taken\", deliveries: [a] }"]] },
-  { name: "restart-report-cuts", what: "F3: a restart report that throws cuts the recovery of the other instances", file: DUR,
+  { name: "restart-report-cuts", what: "F3: a restart report that throws cuts the other pending reports of its instance", file: DUR,
     edits: [["for (const b of P.breaches) this.guard(errs, () => this.reportCommitted(x, b));","for (const b of P.breaches) this.reportCommitted(x, b);"]] },
   { name: "restart-schedule-cuts", what: "Q7: a restart schedule that throws cuts the recovery of the other instances", file: DUR,
     edits: [["for (const [, t] of P.inst?.due ?? []) this.guard(errs, () => this.opts.schedule?.(t));","for (const [, t] of P.inst?.due ?? []) this.opts.schedule?.(t);"]] },
@@ -1163,7 +1163,7 @@ function allPairs(): Named[] {
     const dir = path.join(ex, d);
     if (!fs.existsSync(path.join(dir, "service.viz"))) continue;
     for (const f of fs.readdirSync(dir).sort()) {
-      if (!f.endsWith(".viz") || f === "service.viz") continue;
+      if (!f.endsWith(".viz") || f === "service.viz" || notRunYet(`examples/${d}/${f}`, read(path.join(dir, "service.viz")), read(path.join(dir, f)))) continue;
       out.push({ name: `examples/${d}/${f}`, pair: load(read(path.join(dir, "service.viz")), read(path.join(dir, f))) });
     }
   }
@@ -3407,21 +3407,24 @@ component C for W {
       `[${b}] a refused timer step's StepError carries its observation commit's id, the one onBreach got (${String(ev)}; ${(ev as { id?: string } | undefined)?.id}; ${JSON.stringify(got)})`);
   }
   // a restart whose host callbacks throw (each report, each schedule, each hand-off) recovers every instance all the same: each
-  // pending breach is reported, each timer scheduled, each head unit handed again; then the first error is thrown
+  // pending breach is reported, every one of an instance too, each timer scheduled, each head unit handed again; then the first error is thrown
   const beR = backendOf(mod, b);
   let tr = 1000;
   const prev = new mod.D.DurableRuntime(sendGen, { store: beR.forRun(), generation: 1, clock: () => tr, transport: () => {} });
   prev.start();
-  for (const x of ["ra", "rb"]) prev.receive(x, "cli", "Go", [], { id: `${x}1`, ack: () => {} });
-  tr = 1300;
-  for (const x of ["ra", "rb"]) prev.receive(x, "cli", "Beat", [], { id: `${x}2`, ack: () => {} });
+  // (two breaches of each instance stay pending: a report that throws cuts neither the other instance nor the second one)
+  for (const n of [1, 2]) {
+    for (const x of ["ra", "rb"]) prev.receive(x, "cli", "Go", [], { id: `${x}g${n}`, ack: () => {} });
+    tr += 300;
+    for (const x of ["ra", "rb"]) prev.receive(x, "cli", "Beat", [], { id: `${x}b${n}`, ack: () => {} });
+  }
   const reported: string[] = [], scheduled: string[] = [], again: string[] = [];
   // (its receivers ignore copies, EA4: the units handed again are not counted, so the reports are the pending breaches)
   const next = new mod.D.DurableRuntime(sendGen, { store: beR.forRun(), generation: 2, clock: () => tr, copies: () => false, transport: (h) => { again.push(h.entity); throw new Error("the host's transport is down"); },
     onBreach: (x) => { reported.push(x); throw new Error("the host's breach sink is down"); },
     schedule: (t) => { scheduled.push(t.entity); throw new Error("the host's scheduler is down"); } });
   const errR = tryIt(() => next.start());
-  f.ok(errR instanceof Error && /scheduler is down/.test(errR.message) && reported.length === 2 && scheduled.length === 2 && ["ra", "rb"].every((x) => again.includes(x)),
+  f.ok(errR instanceof Error && /scheduler is down/.test(errR.message) && reported.join() === "ra,ra,rb,rb" && scheduled.length === 2 && ["ra", "rb"].every((x) => again.includes(x)),
     `[${b}] a restart whose reports and schedules throw recovers every instance, then throws the first error (${String(errR)}; reported ${reported.join(",")}; scheduled ${scheduled.join(",")}; handed ${again.join(",")})`);
 }
 

@@ -168,7 +168,9 @@ for (const [name, run] of runners) {
     `run with a trace that is not JSON: "result": "error", "code": "trace.invalid" on stdout without the parser's text, which stays on stderr, exit 2 (${notJson.stderr.trim().slice(0, 60)})`);
   const wrong = run(["run", "--trace", file(`wrong-${name}.json`, JSON.stringify([{ step: 1, act: { type: "deliver", port: "cli" } }])), service, good]);
   line(wrong.status === 2 && JSON.parse(wrong.stdout).result === "error", `run with an action that is not enabled: "result": "error", exit 2`);
-  for (const bad of [["--seed"], ["--seed", "-1"], ["--steps", "5"], ["--trace"]]) {
+  const budget = run(["run", "--max-states", "5", service, good]);
+  line(budget.status === 0 && JSON.parse(budget.stdout).result === "stopped", "run --max-states 5: a budget of the reads of a state, and this program has none");
+  for (const bad of [["--seed"], ["--seed", "-1"], ["--steps", "5"], ["--trace"], ["--max-states", "0"]]) {
     const r = run(["run", service, good, ...bad]);
     line(r.status === 2 && usageError(r.stdout) && r.stderr.includes("Usage: viz check"), `run '${bad.join(" ")}': usage error, exit 2`);
   }

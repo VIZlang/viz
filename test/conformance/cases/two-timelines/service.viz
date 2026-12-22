@@ -1,0 +1,25 @@
+// Two timelines in one program: a block height and an epoch, which move apart. Each comparison and each stored value
+// reads the counter of its own timeline: the lock expires on the height, the lease on the epoch.
+type Height = timeline
+type Epoch = timeline
+contract Vault {
+  message Hold(lock: Height[1..1], lease: Epoch[1..1])
+  message Ask
+  message Both
+  message Locked
+  message Leased
+  message Free
+  queue 1
+  protocol {
+    initial Idle
+    Idle ? Hold    -> Held
+    Held ? Ask     -> Check
+    Check ! Both   -> Done
+    Check ! Locked -> Done
+    Check ! Leased -> Done
+    Check ! Free   -> Done
+  }
+}
+service Vaults {
+  provides cli: Vault
+}

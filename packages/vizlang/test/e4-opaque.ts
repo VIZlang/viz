@@ -7,8 +7,9 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { check, runComponent } from "../src/check/oracle.js";
+import { generateInts } from "./differential/generate-ints.js";
 import { compareE4, showResult, type E4Result } from "./differential/compare-e4.js";
-import { digestOf, golden, mergeSeeds, record } from "./differential/e4-golden.js";
+import { RECORDED_SEEDS, digestOf, golden, mergeSeeds, record, wholeRecord } from "./differential/e4-golden.js";
 import { generate } from "./differential/generate.js";
 import { generateOpaque } from "./differential/generate-opaque.js";
 import { corpusPrograms, gatePrograms } from "./po17-programs.js";
@@ -82,7 +83,26 @@ ${extra}  property safe: never cli!Err
 }
 `;
 const impl = (vars: string, params: string, body: string) => `component C for S {\n  ${vars}\n  on cli?Put(${params}) { ${body} }\n}\n`;
-const DIRECTED: { name: string; svc: string; comp: string; want: string; puts?: string[] }[] = [
+/** a provider that sends Ev in a loop, with copies: their ids split E4's skeletons (open item O7), so the count bound is
+ *  not compared; `states` holds E4's count and E2's, as the document gives them */
+const feed = (queue: number, dup: number, field = "") => `type T = opaque
+contract Front {
+  message Go
+  message Ok
+  queue 1
+  protocol { initial I  I ? Go -> W  W ! Ok -> I }
+}
+contract Feed {
+  message Ev${field}
+  queue ${queue}
+  protocol { initial R  R ! Ev -> R }
+}
+service S {
+  requires feed: Feed
+  faults { dup ${dup} }
+}
+`;
+const DIRECTED: { name: string; svc: string; comp: string; want: string; puts?: string[]; states?: [number, number] }[] = [
   { name: "two fields of one message that differ", svc: front("x: T, y: T"), comp: impl("var a: T", "x, y", "if x != y { send cli!Err } else { send cli!Ok }"),
     want: "violation property/safe in 3 steps", puts: ['x="#1", y="#2"'] },
   { name: "three fields, each different from the others", svc: front("x: T, y: T, z: T"), comp: impl("var a: T", "x, y, z", "if x != y and y != z and x != z { send cli!Err } else { send cli!Ok }"),
@@ -109,6 +129,25 @@ service S {
   property same: cli?Put(v) precedes each cli?Give(v)
 }
 `, comp: "component C for S {\n  on cli?Put(x) { }\n  on cli?Go { }\n  on cli?Give(x) { }\n}\n", want: "violation property/same in 7 steps" },
+  { name: "a monitor that binds two values, which the component stores the other way round", svc: `type T = opaque
+contract Front {
+  message Put(x: T, y: T)
+  message Go
+  message Ok(x: T, y: T)
+  queue 1
+  protocol { initial I  I ? Put -> A  A ? Go -> W  W ! Ok -> I }
+}
+service S {
+  provides cli: Front
+  property both: cli?Put(v, w) precedes each cli!Ok(v, w)
+}
+`, comp: "component C for S {\n  var a: T\n  var b: T\n  on cli?Put(x, y) { a = y  b = x }\n  on cli?Go { send cli!Ok(b, a) }\n}\n", want: "proved" },
+  { name: "a third value of the second type: a name not used before", svc: front("u: U"),
+    comp: impl("var a: T\n  var b: U\n  var n: int[0..3] = 0", "u", "if u != b and n == 2 { send cli!Err } else { if u != b { b = u  n = n + 1 }  send cli!Ok }"),
+    want: "violation property/safe in 9 steps", puts: ['u="#1"', 'u="#2"', 'u="#3"'] },
+  { name: "a proof with a copy of one of two messages", svc: feed(2, 1), comp: "component C for S { on feed?Ev { } }", want: "proved", states: [15, 12] },
+  { name: "a proof with a copy of one of two messages that carry a value", svc: feed(2, 1, "(t: T)"), comp: "component C for S { on feed?Ev(x) { } }", want: "proved", states: [30, 26] },
+  { name: "a proof with two copies of one message", svc: feed(1, 2), comp: "component C for S { on feed?Ev { } }", want: "proved", states: [19, 16] },
   { name: "a stored value that arrives again, with an integer of range 10^9 beside it", svc: front("x: T, n: Big", "", "type Big = int[0..1000000000]"),
     comp: impl("var a: T\n  var m: Big = 0", "x, n", "if a == x and m + n == 1234567890 { send cli!Err } else { a = x  m = n  send cli!Ok }"), want: "violation property/safe in 6 steps" },
 ];
@@ -116,6 +155,7 @@ service S {
 const puts = (r: E4Result) => actions(r).flatMap((a) => { const m = /sends Put\((.*)\)$/.exec(a); return m ? [m[1]] : []; });
 const directedOk = (d: (typeof DIRECTED)[number], e4: E4Result): string | null => {
   if (showResult(e4) !== d.want) return `E4 ${showResult(e4)}, expected ${d.want}`;
+  if (d.states && (e4 as { states: number }).states !== d.states[0]) return `E4 has ${(e4 as { states: number }).states} skeletons, expected ${d.states[0]}`;
   if (d.puts && JSON.stringify(puts(e4)) !== JSON.stringify(d.puts)) return `E4 sends ${JSON.stringify(puts(e4))}`;
   return null;
 };
@@ -125,9 +165,9 @@ for (const d of DIRECTED) {
   // E2 would list 10^9 values: that program is compared with its replay only
   const e2 = d.name.includes(WIDE) ? null : check(d.svc, d.comp);
   const e4 = check(d.svc, d.comp, { engine: "bdd" });
-  const c = e2 ? compareE4(d.svc, d.comp, e2).bad?.why : (() => { const r = runComponent(d.svc, d.comp, { trace: (e4 as { steps: unknown[] }).steps }); return r.result === "violation" && JSON.stringify(r.steps) === JSON.stringify((e4 as { steps: unknown[] }).steps) ? undefined : "viz run does not reproduce it"; })();
+  const c = e2 ? d.states && (e2 as { states: number }).states !== d.states[1] ? `E2 has ${(e2 as { states: number }).states} states, expected ${d.states[1]}` : compareE4(d.svc, d.comp, e2, check, !d.states).bad?.why : (() => { const r = runComponent(d.svc, d.comp, { trace: (e4 as { steps: unknown[] }).steps }); return r.result === "violation" && JSON.stringify(r.steps) === JSON.stringify((e4 as { steps: unknown[] }).steps) ? undefined : "viz run does not reproduce it"; })();
   const why = c ?? directedOk(d, e4);
-  line(!why, `${d.name}: ${showResult(e4)}${puts(e4).length ? `, ${puts(e4).map((x) => `(${x})`).join(" ")}` : ""}${why ? `: ${why}` : ""}`);
+  line(!why, `${d.name}: ${showResult(e4)}${d.states ? `; E4 ${d.states[0]}, E2 ${d.states[1]} states` : ""}${puts(e4).length ? `, ${puts(e4).map((x) => `(${x})`).join(" ")}` : ""}${why ? `: ${why}` : ""}`);
 }
 
 console.log("[the programs still outside E4]");
@@ -142,7 +182,8 @@ console.log("[the programs still outside E4]");
 // The mutations: a copy of src/ with one edit of check/e4.ts, whose verdicts are compared with E2's (the unmodified
 // checker's). Each must fail the gates named: G1 (the verdicts, the levels, the replay), G3 (the count bound) on the
 // random programs, or a directed program.
-interface Mutation { name: string; what: string; edits: [string, string][]; gates: ("G1" | "G3" | "directed")[] }
+// `seeds`: how many of the random programs it is tried on, for one that a few of them, or a directed program, tell.
+interface Mutation { name: string; what: string; edits: [string, string][]; gates: ("G1" | "G3" | "directed")[]; seeds?: number }
 const MUTATIONS: Mutation[] = [
   { name: "renaming-skipped", what: "the canonical renaming skipped", gates: ["G1", "G3"],
     edits: [["canon(places.opaque.length ? places.rename(s).state : s)", "canon(s)"], ["const c = canon(places.map(places.rename(s).state, ", "const c = canon(places.map(s, "]] },
@@ -154,12 +195,20 @@ const MUTATIONS: Mutation[] = [
     edits: [["return e.op === \"==\" ? l === r : l !== r;", "return l === r;"]] },
   { name: "monitor-dropped", what: "a monitor's bound value dropped from the traversal", gates: ["G1", "directed"],
     edits: [["return ts ? (m as Value[]).map((x, k) => (ts[k] ? f(ts[k]!, x) : x)) : m; });", "return m; });"]] },
+  { name: "monitor-second-kept", what: "a monitor's second bound value left out of the renaming", gates: ["directed"], seeds: 30,
+    edits: [["(ts[k] ? f(ts[k]!, x) : x)", "(ts[k] && k < 2 ? f(ts[k]!, x) : x)"]] },
   { name: "last-dropped", what: "a client's last message dropped from the traversal (a resend carries it)", gates: ["G1"],
     edits: [["const last = s.last.map((m, i) => m && msg(i, m));", "const last = s.last;"]] },
   { name: "types-shared", what: "the fresh values of one type counted among those of another", gates: ["directed"],
     edits: [["        const c = places.opaque.indexOf(t.name);\n        for (let j", "        const c = 0;\n        for (let j"]] },
   { name: "trace-name-reused", what: "a new value of the counterexample given a name used before in it", gates: ["directed"],
     edits: [["      names.saw(now.map((m) => [...m.keys()]));\n", ""]] },
+  { name: "trace-types-shared", what: "a new value of the counterexample named among those of the first type", gates: ["directed"], seeds: 30,
+    edits: [["names.opaque(c, new Set", "names.opaque(0, new Set"]] },
+  { name: "code-dropped", what: "a counterexample without the code of its error", gates: ["G1", "directed"], seeds: 30,
+    edits: [["...errorCode(r.result === \"violation\" ? r : undefined) };", "};"]] },
+  { name: "detail-wrong", what: "a detail that is not that of the failure", gates: ["G1", "directed"], seeds: 30,
+    edits: [["detail: detailOf(dsl, steps, f),", "detail: \"a failure\","]] },
   { name: "none-refused", what: "none assigned to an opaque variable raises the error of sending it", gates: ["G1", "directed"],
     edits: [["st[s.name] = t.k === \"opaque\" && (v === null || v === undefined) ? null : this.checked(", "st[s.name] = this.checked("]] },
 ];
@@ -183,7 +232,8 @@ console.log("[the mutations of section 9 on opaque values]");
       fs.writeFileSync(path.join(dir, e4File), text);
       const m = (await import(pathToFileURL(path.join(dir, "check", "oracle.ts")).href)) as { check: typeof check };
       const caught = { G1: 0, G3: 0, directed: 0 };
-      for (const { g, e2 } of programs) {
+      const seeds = mu.seeds ?? SEEDS;
+      for (const { g, e2 } of programs.slice(0, seeds)) {
         const c = compareE4(g.service, g.component, e2, m.check, !g.copies);
         if (c.bad) caught[c.bad.gate]++;
       }
@@ -191,8 +241,10 @@ console.log("[the mutations of section 9 on opaque values]");
         let e4: E4Result;
         try { e4 = m.check(d.svc, d.comp, { engine: "bdd" }); } catch { caught.directed++; continue; }
         if (directedOk(d, e4)) caught.directed++;
+        // what a counterexample says of its failure is what its replay says
+        else if (e4.result === "violation") { const r = runComponent(d.svc, d.comp, { trace: e4.steps }); if (r.result !== "violation" || r.code !== e4.code || !e4.detail.includes((r as { message?: string }).message ?? r.property ?? "")) caught.directed++; }
       }
-      line(mu.gates.every((x) => caught[x] > 0), `${mu.name} (${mu.what}): fails G1 on ${caught.G1} and G3 on ${caught.G3} of ${SEEDS} programs, and ${caught.directed} of ${DIRECTED.length} directed ones (must fail: ${mu.gates.join(", ")})`);
+      line(mu.gates.every((x) => caught[x] > 0), `${mu.name} (${mu.what}): fails G1 on ${caught.G1} and G3 on ${caught.G3} of ${seeds} programs, and ${caught.directed} of ${DIRECTED.length} directed ones (must fail: ${mu.gates.join(", ")})`);
     }
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 }
@@ -205,7 +257,31 @@ console.log("[the mutations of section 9 on opaque values]");
   const refused = (() => { try { mergeSeeds(["a"], later); return false; } catch { return true; } })();
   line(same(mergeSeeds(["a", "b", "c"], ["A"]), ["A", "b", "c"]) && same(mergeSeeds(["a", "b", "c"], later), ["a", "b", "c", "D"]) && refused,
     "--record of a few seeds changes only their digests, and refuses to leave a seed without one");
-  line(golden().seeds.length === 1000, `the recorded baseline covers seeds 1..1000 (${golden().seeds.length})`);
+  const holds = (seeds: string[]) => { try { return wholeRecord(seeds).length === seeds.length; } catch { return false; } };
+  const seeds = golden().seeds, holed = seeds.slice();
+  delete holed[RECORDED_SEEDS / 2];
+  line(holds(seeds), `the recorded baseline covers seeds 1..${RECORDED_SEEDS} (${seeds.length})`);
+  line(!holds(golden('{"seeds":[]}').seeds) && !holds(seeds.slice(0, RECORDED_SEEDS - 1)) && !holds(holed), "a baseline that is missing, short or with a hole is refused, not compared in part");
+}
+
+{ // a wrong detail on a counterexample with other steps than E2's, which the replay gives no message for
+  let other = 0, missed = 0;
+  for (let seed = 1; seed <= 120; seed++) {
+    const g = generateInts(seed), e2 = check(g.service, g.component), e4 = check(g.service, g.component, { engine: "bdd" });
+    if (e2.result !== "violation" || e4.result !== "violation" || e4.kind === "unreachable_goal" || e4.kind === "runtime_error" || JSON.stringify(e2.steps) === JSON.stringify(e4.steps)) continue;
+    other++;
+    const bad = (say: (d: string) => string) => compareE4(g.service, g.component, e2, (v, c, o) => { const r = check(v, c, o); return r.result === "violation" ? { ...r, detail: say(r.detail) } : r; }).bad;
+    if (bad((d) => d) || !bad(() => "a failure") || !bad((d) => d.replace(/\w+/, "x")) || !bad((d) => `${d}x`)) missed++;
+  }
+  line(other >= 5 && missed === 0, `a wrong detail is found also where the engines give other steps (${other} programs, ${missed} missed)`);
+}
+
+// a result of both engines that says nothing of the program is no agreement
+{
+  const p = generateOpaque(1);
+  const cut = compareE4(p.service, p.component, check(p.service, p.component, { maxStates: 1 }), (s, c, o) => check(s, c, { ...o, maxStates: 1 }));
+  const broken = compareE4(p.service, "component", check(p.service, "component"));
+  line(!!cut.bad && !!broken.bad, `two results inconclusive (${cut.bad?.why}), or two errors (${broken.bad?.why}), are not counted as agreement`);
 }
 
 console.log("");

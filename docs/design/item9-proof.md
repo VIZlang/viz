@@ -4,8 +4,9 @@ The proof gate of item 9 of the 0.2 design (docs/design/0.2-design.md, "9. The f
 to PO15, decisions O2 and O3). It defines what a frontend contract is in VIZ, states the language changes, the
 runtime's and the adapters' behavior, and a generated client, states each obligation precisely, proves it, places
 every assumption on a side of the closed loop, and plans gates and milestones. **Status: draft for review
-(2026-12-19).** Nothing of item 9 is built; its code lands only after this document is reviewed and the decisions of
-section 14 are taken (the design's "How 0.2 is built"). A proof that does not close stops its item; section 13 lists
+(2026-12-19); the decisions of section 14 are taken, and milestone M1 (the language and the checker) is built
+(section 12).** The runtime's part (M2) and the adapters' (M3) are not: until then `viz gen` and the runtime refuse a
+program with a request clause, a read or a sender (`gen.frontend_forms`, `runtime.frontend_forms`). A proof that does not close stops its item; section 13 lists
 what is open, each with proposed solutions.
 
 The code cited is `packages/vizlang/src/run/step.ts` (`Semantics`), `packages/vizlang/src/runtime/index.ts`
@@ -279,6 +280,13 @@ component CartImpl for Shop per c: CartId {
   `T`: the sender is authenticated, and the component decides with it).
 - **SN3.** A handler may bind the sender (`from who`); an event may match it (`cli?Pay from Customer`, `cli?Pay
   from who` binding `who` in `precedes each`, `respond`, `only if` and the amounts of `always`, as fields are).
+  A name that is no value of `T` must be compared: some event on the other side of the property uses it. Otherwise
+  `from Custmer` would bind a name nobody reads and match every sender, and a goal or a property about one sender would
+  be judged for all of them; it is `type.sender_value`. The names a goal or an amount binds are compared with nothing,
+  so there the sender is always a value of `T`. An enum with a value `any`, which `allow` could not tell from `any`, is
+  `type.sender_type`, and a message received or a read with a field named `from`, the sender's name in a trace, is
+  `type.name_hidden`. **Decided under the owner's standing approval (2026-12-22).** It refuses programs that this
+  milestone accepted before its release; no released program has `from`.
 - **Model.** Rule 1 on such a port chooses the sender with the message: an enum among the allowed values, an opaque
   identity as an opaque field (a value of the state or one new value, renamed canonically). The client's last
   message (rule 8) and a `dedup` record keep the sender with the message.
@@ -315,6 +323,11 @@ New codes, in the registry's areas (`src/codes/`), never renamed once released:
 | `type.read_definition` | RD3: a read undefined, defined twice, or clashing with a message (`read`) |
 | `type.sender_unlisted` | SN2 (`port`, `event`) |
 | `type.sender_value` | a value in `by` that is not of the port's sender type, or `by` on a port without `from` |
+| `type.sender_type` | SN1: a sender type that is neither an enum nor an opaque type, or `from` on a `requires` port (`port`, `type`) (M1) |
+| `type.read_key` | a read event written with a conversation's key (`port`, `read`) (M1) |
+| `syntax.request_clause_form`, `syntax.allow_form` | a clause without `within` or `else`; an entry of `allow` without `by` (`found`) (M1) |
+| `limit.read_arguments` | a read with more combinations of arguments than the state budget, in a state the search or `viz run` reaches, or the reads the properties and goals name with more choices together (M1) |
+| `gen.frontend_forms`, `runtime.frontend_forms` | `viz gen`, and the runtime's constructor, given a program with these forms, until M2 and M3 run their rules (`port`) (M1) |
 | `runtime.sender_refused` | 403, PO14 |
 | `runtime.unauthenticated` | 401: the host's `authenticate` refused the request |
 | `runtime.id_reuse` | 409: a request id seen with another content (section 3.2) |
@@ -1278,7 +1291,7 @@ that creates the instance, a 500 without CORS headers (G9-7); A5 not reported, o
 | | Milestone | Needs | Size |
 |---|---|---|---|
 | M0 | This document reviewed; decisions Q1 to Q21 taken | — | — |
-| M1 | The language and the checker: request clauses, reads, `from` and `allow`, the codes, the JSON form; RR-S, RR-R, senders in rule 1, read actions and read events, the checks on a state for reads; `for each` with timed `respond` if absent (OI-9); `serve within S` on rr ports (Q20); `viz check --json`'s additions; G9-1 | M0 | about 900 lines and tests |
+| M1 | The language and the checker: request clauses, reads, `from` and `allow`, the codes, the JSON form; RR-S, RR-R, senders in rule 1, read actions and read events, the checks on a state for reads; `for each` with timed `respond` if absent (OI-9); `serve within S` on rr ports (Q20); `viz check --json`'s additions; G9-1. **Built**, but for two parts that have no place yet: the ledger rows of 2.6 (item 10's ledger is not built) and the clauses in O4's JSON form of a program (not built either). As built: a sender is the last value of its message or read; `redeliver` and `dead_letter` on an rr port are refused; an rr contract on a `requires` port keeps the ordinary rules until M3's 8.6; G9-1 is `test/frontend.ts` and `run-timed.ts --frontend` | M0 | about 900 lines and tests |
 | M2 | The runtime in process: `pend` and `rep`, check 8, RR-H, reads (R69 in the validator), the sender check, A5 and A6 through `onBreach`; G9-3, G9-4, G9-8 in process | M1 | about 500 lines and tests |
 | M3 | Both HTTP adapters: GET reads, `authenticate`, the order of 3.4, CORS, `Viz-Contract`; the durable mode with the rr exchange (hold, 200, 202; records in the payload, the response index for rr, RF), and `serveHttp`'s refusal of rr ports (Q5); the service-time monitor (Q20); 8.6, a VIZ component as an rr client; retention by age turned on for every rr port (`aged`, OI-12 (b)), together with the expiry check of OI-11 (b): `aged` is internal to the durable runtime until then (no host can set it), and M3 sets it only with the check, so a late copy on an aged port is refused, never run; G9-2, G9-7 | M2; item 1's M4b-2 and M4c for the durable part | about 700 lines and tests |
 | M4 | `viz openapi`: the shape table, the adapter's checks 1, 3 and 4 rewritten to interpret it, the printer, the date patterns, `x-viz-rules`, `x-viz-numbers` and `x-viz-answers`; G9-5 | M3 | about 600 lines and tests |
@@ -1313,7 +1326,8 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
   the refusal policy (`capacity`, a 503 with `Retry-After`), which is a delay in the model.
 - **OI-8, cookies.** If `authenticate` reads a cookie, check 2 protects browsers that send `Origin`; proposed: the
   generated client uses a bearer token from `auth`, and the guide says so.
-- **OI-9, `for each` with a timed `respond`.** If the checker of 0.1 refuses the combination on keyed ports, M1 adds
+- **OI-9, `for each` with a timed `respond`.** Closed by M1: the checker takes the combination, tested against the
+  region-graph reference (`run-timed.ts --frontend`). As it was: if the checker of 0.1 refuses the combination on keyed ports, M1 adds
   it with a differential test against the reference explorer (PO12 (a) needs it on keyed rr ports; a `per` component
   does not).
 - **OI-10, an unkeyed rr port with a client that loses its state, or with several clients.** A client restarted with
@@ -1467,6 +1481,14 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
   the report precise and proves nothing for the client; (c) the sender left out of `h`, so that a retry with another
   allowed sender is replayed: it discloses `r`'s reply to another identity, and is not proposed. Recommendation: (a)
   with M5, its proof added to 6.9 before it is built, and (b) with M3, where check 8 is built.
+- **OI-15, `viz run` evaluated the reads of a state without a budget. Closed in M1** (decided under the owner's standing
+  approval, 2026-12-22). The checker counts the combinations of a read's arguments before it evaluates them, and answers
+  `limit.read_arguments` past the state budget; `viz run` evaluated them all, so a read of `int[0..4294967295]` ended it
+  with an internal error, and a smaller one could keep it busy. It has the checker's default budget and `--max-states`
+  now, and a run past it ends as `inconclusive` with `limit.read_arguments`. A budget may be larger than any list: the
+  values are taken one at a time, the choices of a client's reads stop at 2^26 whatever the budget, and the replay of a
+  counterexample has the budget of its search. Not taken: evaluating only the reads the
+  trace names, which would make a run accept a state the checker refuses.
 
 ## 14. Decisions for the owner
 

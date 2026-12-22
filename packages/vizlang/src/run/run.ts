@@ -6,10 +6,10 @@
 // its output is again a valid input, and replaying a counterexample of `viz check` prints that counterexample's steps.
 import { errorCode, type RuntimeCode, type StopCode, type TraceCode } from "../codes/index.js";
 import { RPort, RService, RType, Value, typeName } from "../lang/typecheck.js";
-import type { Step } from "../check/explore.js";
+import { DEFAULT_MAX_STATES, type Step } from "../check/explore.js";
 import { ComponentImpl, checkValue } from "../check/impl.js";
 import { Renderer } from "./render.js";
-import { Action, AnswerStop, Call, Semantics, State, StepResult, entryTimersOf } from "./step.js";
+import { Action, AnswerStop, Call, Semantics, State, StepResult, entryTimersOf, readLimitText } from "./step.js";
 import { Clocks, parseUnit } from "../lang/dates.js";
 import { gaps, ordOf, orderedIn } from "../lang/ordered.js";
 
@@ -27,13 +27,18 @@ export interface RunOptions {
    *  (or with its own, "…+01:00"), or ms after the first instant where the clocks' ranges overlap. Default: the
    *  trace's first step's `start`, else that first instant */
   start?: string | number;
+  /** item 9: the most combinations of arguments of a read that a state evaluates, as `maxStates` of `check`
+   *  (default 10,000,000): beyond it the run ends `inconclusive` */
+  maxStates?: number;
 }
 
 /** An action that can happen next. A peer's send lists the fields to fill in rather than every value; on a keyed
  *  port, it names its conversation's key, or says it opens a conversation (`opens`, with a key of your choice). */
 export type Enabled =
-  | Exclude<Action, { type: "env_send" }>
-  | { type: "env_send"; port: string; key?: Value; opens?: true; msg: string; fields: { name: string; type: string }[] };
+  | Exclude<Action, { type: "env_send" | "read" }>
+  | { type: "read"; port: string; read: string; fields: { name: string; type: string; allow?: string[] }[] }
+  /** `allow`: item 9, the senders `allow` lists, on the field of the sender */
+  | { type: "env_send"; port: string; key?: Value; opens?: true; msg: string; fields: { name: string; type: string; allow?: string[] }[] };
 
 export type RunResult =
   | {
@@ -62,6 +67,9 @@ export type RunResult =
       /** why, as a code (item 10) */
       code: StopCode;
     }
+  /** item 9: the reads of a state take more combinations of arguments than the budget: the run ends at that state, and
+   *  says nothing of it */
+  | { result: "inconclusive"; reason: string; steps: Step[]; max_states: number; code: "limit.read_arguments" }
   | { result: "error"; message: string; steps?: Step[]; code: TraceCode };
 
 const DEFAULT_SEED_STEPS = 100;
@@ -168,6 +176,7 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
     begin: ["unit"],
     tick: [],
     move: ["line", "delta"],
+    read: ["port", "read", "values"],
   };
   /** `order` (F3): the choices of the `for` loops whose body does not commute, whole numbers 0 or more */
   const readAction = (x: unknown): Action => {
@@ -212,7 +221,8 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
       return { type, timer: String(o.timer), ...watch };
     }
     const [p, pi] = portOf(String(o.port));
-    const keyed = sem.kind[pi] === "keyed";
+    // item 9: a read is of the whole instance, so it names no conversation
+    const keyed = sem.kind[pi] === "keyed" && type !== "read";
     for (const k of Object.keys(o)) {
       const out = (k === "index" && (type === "deliver" || type === "env_receive")) || ((k === "times" || k === "late" || k === "lines") && type === "deliver");
       if (k !== "type" && k !== "watch" && k !== "order" && !(k === "key" && keyed) && !out && !KEYS[type].includes(k)) throw new BadInput(`action '${type}' has no '${k}'`);
@@ -227,8 +237,10 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
       if (!Array.isArray(o.watch) || o.watch.some((w) => typeof w !== "boolean")) throw new BadInput(`'watch' must be a list of true and false`);
       extra.watch = o.watch as boolean[];
     }
-    if (type === "env_send") {
-      const msg = p.contract.messages.get(String(o.msg));
+    if (type === "env_send" || type === "read") {
+      const rd = type === "read" ? p.contract.reads?.find((r) => r.name === o.read) : undefined;
+      if (type === "read" && !(rd && p.provided)) throw new BadInput(`port '${p.name}' has no read ${JSON.stringify(o.read)}`);
+      const msg = rd ? { name: rd.name, fields: sem.readSent(p, rd.name) } : p.contract.messages.get(String(o.msg));
       if (!msg) throw new BadInput(`port '${p.name}' has no message '${String(o.msg)}'`);
       if (!Array.isArray(o.values) || o.values.length !== msg.fields.length) {
         throw new BadInput(`${msg.name} has ${msg.fields.length} field(s); 'values' must list one value for each`);
@@ -250,6 +262,7 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
         }
         try { return checkValue(t, v, `field '${msg.fields[k].name}'`); } catch (e) { throw new BadInput((e as Error).message); }
       });
+      if (type === "read") return { type, port: p.name, read: msg.name, values, ...(extra.watch ? { watch: extra.watch } : {}) };
       return { type, port: p.name, ...(keyed ? { key: extra.key } : {}), msg: msg.name, values, ...(extra.watch ? { watch: extra.watch } : {}) };
     }
     if (type === "timeout") {
@@ -295,8 +308,13 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
     if (a.type === "advance" || a.type === "timer" || a.type === "timeout" || (a.type === "deliver" && (a.times || a.late))) {
       try { const r = sem.step(s, { ...a, watch: a.watch ?? [] }); return r.k !== "disabled"; } catch { return false; }
     }
+    if (a.type === "read") {
+      // the checks of the action's form are done: what is left is its sender (a read that fails is a violation)
+      return sem.allowed(portOf(a.port)[0], `@${a.read}`, a.values);
+    }
     if (a.type === "env_send") {
       const [p, i] = portOf(a.port);
+      if (!sem.allowed(p, `?${a.msg}`, a.values)) return false;
       if (sem.kind[i] !== "plain") {
         try { sem.step(s, { ...a, watch: [] }); return true; } catch { return false; }
       }
@@ -314,11 +332,20 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
   });
   /** a timer or timeout is listed once it is due */
   const due = (s: State, a: Action) => (a.type !== "timer" && a.type !== "timeout") || enabledIn(s, a);
-  const listEnabled = (s: State): Enabled[] => [...sem.enabled(s, () => [null]).filter((a) => due(s, a)), ...openings(s)].flatMap((a): Enabled[] => {
-    if (a.type !== "env_send") return [a];
-    const fields = portOf(a.port)[0].contract.messages.get(a.msg)!.fields;
+  /** item 9: the reads no property or goal names, which the search does not explore (they change nothing) */
+  const unnamed = sem.ports.flatMap((p, i): Action[] => (p.provided ? p.contract.reads ?? [] : []).filter((r) => !sem.readNames[i].includes(r.name)).map((r) => ({ type: "read", port: p.name, read: r.name, values: [] })));
+  const listEnabled = (s: State): Enabled[] => [...sem.enabled(s, () => [null]).filter((a) => due(s, a)), ...openings(s), ...unnamed].flatMap((a): Enabled[] => {
+    if (a.type !== "env_send" && a.type !== "read") return [a];
+    const p = portOf(a.port)[0];
+    /** each field with its type, and the sender (item 9) with the values `allow` lists */
+    const typed = (fields: { name: string; type: RType }[], ev: string) => {
+      const by = p.from?.allow.find((x) => x.ev === ev)?.by;
+      return fields.map((f, k) => ({ name: f.name, type: typeName(f.type), ...(Array.isArray(by) && k === fields.length - 1 ? { allow: by } : {}) }));
+    };
+    if (a.type === "read") return [{ type: "read", port: a.port, read: a.read, fields: typed(sem.readSent(p, a.read), `@${a.read}`) }];
+    const fields = p.contract.messages.get(a.msg)!.fields;
     const key = a.key === null ? { opens: true as const } : a.key !== undefined ? { key: a.key } : {};
-    return [{ type: "env_send", port: a.port, ...key, msg: a.msg, fields: fields.map((f) => ({ name: f.name, type: typeName(f.type) })) }];
+    return [{ type: "env_send", port: a.port, ...key, msg: a.msg, fields: typed(fields, `?${a.msg}`) }];
   });
 
   // ---- the run
@@ -327,9 +354,16 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
   let s = start.state;
   const steps: Step[] = [render(s, 0, "initial state")];
   if (dateStart !== undefined) steps[0] = { ...steps[0], start: clocks!.startText(dateStart) };
+  const maxStates = opts.maxStates ?? DEFAULT_MAX_STATES;
+  const wide = sem.readsFixedOver(maxStates);
   const stateCheck = (): RunResult | null => {
+    // item 9: a read with more combinations than viz check would evaluate is not evaluated here either
+    const over = wide ?? sem.readsOver(s, maxStates);
+    if (over) return { result: "inconclusive", reason: readLimitText(over, maxStates), steps, max_states: maxStates, code: "limit.read_arguments" };
     const c = sem.checkState(s);
     if (!c) return null;
+    // item 9: a read that has no value in this state
+    if (c.kind === "runtime_error") return { result: "violation", kind: c.kind, message: c.message, ...(c.where !== undefined ? { where: c.where } : {}), steps, ...errorCode(c) };
     return c.kind === "obligation"
       ? { result: "violation", kind: c.kind, property: c.property, steps }
       : { result: "violation", kind: c.kind, steps };
@@ -452,10 +486,10 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
         const ws = head ? p.contract.messages.get(head.m)!.fields.flatMap((f) => (f.type.k === "timeline" ? [f.type.win!] : [])) : [];
         if (ws.length) a = { ...a, lines: ws.map((w) => w.lo + below(w.hi - w.lo + 1)) };
       }
-      if (a.type === "env_send") {
+      if (a.type === "env_send" || a.type === "read") {
         const [p, i] = portOf(a.port);
-        const fields = p.contract.messages.get(a.msg)!.fields;
-        if (a.key === null) {
+        const fields = a.type === "read" ? sem.readSent(p, a.read) : p.contract.messages.get(a.msg)!.fields;
+        if (a.type === "env_send" && a.key === null) {
           // an opening: a key that no conversation of the port has, an earlier one of the run or a new one
           const kt = p.contract.key!.type;
           let k = value(kt);
@@ -467,7 +501,9 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
         // that equal values and both orders are possible
         const w = fields.filter((f) => f.type.k === "ordered").length;
         ordPool = w ? [...orderedIn(s), ...gaps(orderedIn(s), w).flat()] : null;
-        const values = fields.map((f) => value(f.type));
+        // item 9, SN2: the sender (the last field) is one that `allow` lists
+        const by = p.from?.allow.find((x) => x.ev === (a.type === "read" ? `@${a.read}` : `?${(a as { msg: string }).msg}`))?.by;
+        const values = fields.map((f, j) => (Array.isArray(by) && j === fields.length - 1 ? by[below(by.length)] : value(f.type)));
         fields.forEach((f, j) => note(f.type, values[j]));
         a = { ...a, values };
       }

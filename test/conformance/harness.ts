@@ -24,10 +24,11 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { Expr, Stmt } from "../../packages/vizlang/src/lang/ast.js";
 import { parse } from "../../packages/vizlang/src/lang/parser.js";
-import { RComponent, RService, RType, Value, buildModel } from "../../packages/vizlang/src/lang/typecheck.js";
+import { RComponent, RService, RType, Value, buildModel, frontendPort } from "../../packages/vizlang/src/lang/typecheck.js";
 import { DslComponent } from "../../packages/vizlang/src/check/impl.js";
 import { Action, Msg, Semantics, State, StepResult, entryTimersOf } from "../../packages/vizlang/src/run/step.js";
 import { RunResult, run } from "../../packages/vizlang/src/run/run.js";
+import { generate } from "../../packages/vizlang/src/check/oracle.js";
 import { generateTs } from "../../packages/vizlang/src/gen/ts.js";
 import { Delivery, Generated, Outbound, Runtime, Scheduled } from "../../packages/vizlang/src/runtime/index.js";
 import { REPO_ROOT } from "../lib/run.js";
@@ -42,6 +43,17 @@ export interface Pair { service: RService; component: RComponent; serviceSrc: st
 export function load(serviceSrc: string, componentSrc: string): Pair {
   const m = buildModel(parse(serviceSrc, "service"), parse(componentSrc, "component"));
   return { service: m.service, component: m.component!, serviceSrc, componentSrc };
+}
+
+/** Item 9: whether the program has request clauses, reads or senders, which the runtime does not run yet: a suite that
+ *  runs the generated code leaves it out. It is checked that `viz gen` refuses it, so no program is left out that could
+ *  run (and the suites take it as soon as the refusal is gone). */
+export function notRunYet(name: string, serviceSrc: string, componentSrc: string): boolean {
+  if (!frontendPort(buildModel(parse(serviceSrc, "service"), null).service)) return false;
+  const r = generate(serviceSrc, componentSrc);
+  if (r.result !== "error" || r.errors[0].code !== "gen.frontend_forms") throw new Error(`${name}: viz gen should refuse a program with a request clause, a read or a sender, and gives ${r.result}`);
+  console.log(`  ${name}: left out, refused by viz gen (gen.frontend_forms)`);
+  return true;
 }
 
 /** Small domains: both booleans, every enum value, two opaque values (one more than the most conversations a
@@ -880,6 +892,7 @@ export function replayEnd(ir: Exclude<RunResult, { result: "error" }>, n: number
     return ir.reason === "end of trace" && ran === n ? undefined
       : `viz run stops ρ' after ${ran} of its ${n} actions (${ir.reason}${ir.needs ? `: ${ir.needs.call} at step ${ir.needs.step}` : ""})`;
   }
+  if (ir.result === "inconclusive") return `viz run stops ρ' after ${ran} of its ${n} actions (${ir.reason})`;
   const what = `${ir.kind}${ir.property !== undefined ? ` '${ir.property}'` : ""}${ir.message !== undefined ? `: ${ir.message}` : ""}`;
   const final = ofTrace.result === "violation" && ofTrace.steps.length - 1 === len;
   const same = final && ofTrace.kind === ir.kind && ofTrace.property === ir.property && ofTrace.message === ir.message;
