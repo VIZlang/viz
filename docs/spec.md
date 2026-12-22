@@ -781,8 +781,9 @@ service S {
   the jump, where the next unit begins. **At the end of the range** there may be no next unit: a range that ends inside a
   jump (hours `01:00 .. 02:00` of 28 March 2027 in Paris) ends at the instant of the jump, which is also the first
   instant of its empty last units. No step happens there, so a timer at one of them waits and never fires, like any
-  timer due at the end of the range or after it (see "The horizon" above): what only that timer would answer is not
-  reported, and a deadline inside the range is. With one more unit in the range the timer fires.
+  timer due at the end of the range or after it (see "The horizon" above): an obligation that only that
+  timer would meet is not reported, a deadline inside the range is, and a goal that only it would reach is unreachable.
+  The timer fires when the range goes on past the jump.
 - **The start of a run** is written with its offset when a clock names a zone,
   `"start": "@2027-10-31T02:30:00.000+01:00"`, with seconds for the offsets that have them (`+00:09:21`, Paris before 1911).
   `viz run` also reads a start without an offset, and refuses one that the wall clock never shows, or shows twice: the

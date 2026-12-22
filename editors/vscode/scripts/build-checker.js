@@ -1,6 +1,6 @@
 // Compiles the VIZ checker from packages/vizlang/src into ./checker/dist (CommonJS), copies the tz data of
 // its named zones to ./checker/tz, and records which sources it was built from in checker/snapshot.json.
-// Fails when the compiler fails. With --out DIR, builds into DIR (packages/vizlang/test/vscode-checker.ts).
+// Fails when the compiler fails. Tested by packages/vizlang/test/vscode-checker.ts, in a copy of the repository.
 //
 // The sources are ES modules, and some find a file beside them (a worker, the tz data) with
 // import.meta.url. CommonJS has no import.meta, so the build writes the module's own URL in its place:
@@ -13,8 +13,7 @@ const path = require("node:path");
 const here = path.resolve(__dirname, "..");
 const repo = path.resolve(here, "..", "..");
 const src = path.join(repo, "packages", "vizlang", "src");
-const at = process.argv.indexOf("--out");
-const out = at >= 0 ? path.resolve(process.argv[at + 1]) : path.join(here, "checker");
+const out = path.join(here, "checker");
 
 let ts;
 try {
@@ -54,13 +53,15 @@ function fail(diagnostics) {
 // where packages/vizlang has it: two levels above dist/lang
 fs.cpSync(path.join(src, "..", "tz"), path.join(out, "tz"), { recursive: true });
 
-// The sources this snapshot was built from, so the extension can say which checker it carries.
-const files = [];
-for (const dir of ["lang", "check"]) {
-  for (const f of fs.readdirSync(path.join(src, dir)).sort()) if (f.endsWith(".ts")) files.push(`${dir}/${f}`);
-}
+// What this snapshot was built from, so the extension can say which checker it carries: every source compiled, those
+// that src/lang and src/check import from beside them included, and the tz data.
+const from = path.join(src, "..");
+const under = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? under(path.join(dir, e.name)) : [path.join(dir, e.name)]));
+const compiled = program.getSourceFiles().filter((f) => !f.isDeclarationFile).map((f) => path.resolve(f.fileName));
+const name = (f) => path.relative(from, f).split(path.sep).join("/");
+const files = [...compiled, ...under(path.join(from, "tz"))].sort((a, b) => (name(a) < name(b) ? -1 : 1));
 const hash = crypto.createHash("sha256");
-for (const f of files) hash.update(f).update("\0").update(fs.readFileSync(path.join(src, f))).update("\0");
+for (const f of files) hash.update(name(f)).update("\0").update(fs.readFileSync(f)).update("\0");
 const pkg = JSON.parse(fs.readFileSync(path.join(repo, "packages", "vizlang", "package.json"), "utf8"));
 const snapshot = { vizlang: pkg.version, sources: hash.digest("hex").slice(0, 12), files: files.length, built: new Date().toISOString() };
 fs.writeFileSync(path.join(out, "snapshot.json"), JSON.stringify(snapshot, null, 2) + "\n");
