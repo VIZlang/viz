@@ -91,6 +91,10 @@ try {
       const none = await ran(root, "run-timed.ts", [...mode, "--count", "0"]);
       line(none.code === 1 && /FAILED: --count is 0/.test(none.out) && !/PASSED/.test(none.out), `${mode.join("") || "no option"}, --count 0: ${last(none)}`);
     }
+    for (const f of ["run-keyed.ts", "run-e4.ts", "run-collections.ts", "run-faults.ts"]) {
+      const none = await ran(root, f, ["--count", "0"]);
+      line(none.code === 1 && /FAILED: --count is 0/.test(none.out) && !/PASSED/.test(none.out), `${f} --count 0: ${last(none)}`);
+    }
     const few = await ran(root, "run-timed.ts", ["--frontend", "--count", "5"]), says = few.out.split("\n").find((x) => /cells of the table/.test(x))?.trim();
     line(few.code === 0 && !!says && /are NOT held by a run of fewer than 150 programs: this one reaches \d+ of them/.test(says) && !/are reached/.test(few.out), `--frontend --count 5: ${says ?? "nothing of its table"}`);
   }
