@@ -474,7 +474,7 @@ const MUTATIONS: Mutation[] = [
   { name: "copies-peer-by-port", what: "Q16: a unit handed again uncounted whenever the port names a VIZ peer, whatever answered its earlier attempts (a receiver outside VIZ that took it, its answer lost, acts on the copy uncounted)", file: DUR,
     edits: [["const learned = p.heard.ok && p.heard.store !== undefined && (peer === undefined || p.heard.store === peer);","const learned = peer !== undefined;"]] },
   { name: "copies-unheaded-answer-vouches", what: "Q16: an attempt answered without fencing headers (`unknown`, a takeover whose answer was lost) leaves the unit vouched for by the learned peer", file: DUR,
-    edits: [["      if (!from || bare || (p.heard.store !== undefined && p.heard.store !== from.store)) p.heard.ok = false;\n      else p.heard.store = from.store;","      if (from) p.heard.store = from.store;"]] },
+    edits: [["    if (!from || bare || (p.heard.store !== undefined && p.heard.store !== from.store)) p.heard.ok = false;\n    else p.heard.store = from.store;","    if (from) p.heard.store = from.store;"]] },
   { name: "copies-restart-vouched", what: "Q16: a unit an earlier run handed, its attempts unheard by this run, handed again uncounted to the learned peer", file: DUR,
     edits: [["p.heard = { unit: u.keys.join(), ok: !again };","p.heard = { unit: u.keys.join(), ok: true };"]] },
   { name: "copies-peer-kept-outside", what: "Q16: a receiver outside VIZ that takes a unit leaves the port's learned VIZ peer (its hand-offs then uncounted)", file: DUR,
@@ -594,9 +594,17 @@ const MUTATIONS: Mutation[] = [
   { name: "settlement-error-wedges", what: "a store or a clock that throws at a settlement leaves the publisher busy for the rest of the run", file: DUR,
     edits: [["        this.free(p, token);\n      }\n      this.keep(errs, e);", "      }\n      this.keep(errs, e);"]] },
   { name: "settlement-error-forgotten", what: "D-FT-1: an answer taken whose settlement did not commit is forgotten: a later attempt answered lost settles the unit", file: DUR,
-    edits: [["        if (how === \"taken\" && !committed) for (const k of p.unit) m.unknown.add(k);\n", ""]] },
+    edits: [["        if (!committed && !(how === \"lost\" && s.judged)) for (const k of p.unit) m.unknown.add(k);\n", ""]] },
+  { name: "settlement-error-unjudged", what: "D-FT-1, R3: an answer lost or deferred whose settlement threw before it was judged is taken for a true one (a stale run's: a later loss settles the unit)", file: DUR,
+    edits: [["if (!committed && !(how === \"lost\" && s.judged)) for", "if (!committed && how === \"taken\") for"]] },
+  { name: "check-error-unheard", what: "Q16: an attempt whose check could not read is not heard (answered without headers, or not at all, it leaves the unit vouched for by an earlier deferral)", file: DUR,
+    edits: [["          this.hear(p, p.from, p.bare ?? p.from === undefined);\n", ""]] },
+  { name: "check-error-unreported", what: "a unit whose answer came before a check that could not read is not reported unknown (no adapter wakes its queue)", file: DUR,
+    edits: [["        if (over) this.guard(errs, () => this.opts.onUnknown?.(x, h));\n", ""]] },
+  { name: "copy-origin-by-index", what: "Theorem 1': the original's conversation read from the oldest index entry with the id, a copy's or a rejected message's included", file: DUR,
+    edits: [["this.firstTake(D, P, inp.port, id) === canonical(inp.conv)", "canonical(entriesOf(P.index, inp.port).find((e) => e.ids.includes(id))?.conv ?? null) === canonical(inp.conv)"]] },
   { name: "check-error-wedges", what: "a store that throws at the check after a hand-off leaves the publisher waiting for an answer that came", file: DUR,
-    edits: [["        if (p.answer !== undefined || threw) { for (const k of keys) m.unknown.add(k); this.free(p, token); }\n", ""]] },
+    edits: [["        const over = p.answer !== undefined || threw;\n", "        const over = false;\n"]] },
   { name: "handed-after-report", what: "PUBLISH line 4: the unit read before the count is handed whatever the host did from the count's report", file: DUR,
     edits: [["        if (done) {\n          // the report ran", "        if (false) {\n          // the report ran"]] },
   { name: "copy-order-ignored", what: "Theorem 1': a copy the contract's order allows (`order none`, a `reorder` budget) reported out of place", file: DUR,
@@ -728,7 +736,7 @@ const MUTATIONS: Mutation[] = [
   { name: "peer-bound-late-silent", what: "11.2: an answer the binding at settlement made no answer not reported (no notice)", file: DUR,
     edits: [["      if (late !== undefined) { try {", "      if (late === \"never\") { try {"]] },
   { name: "heard-by-from", what: "Q16: the attempt judged by `from`, an earlier try's verified answer (the hand-off after a lost attempt whose last answer had no fencing headers left uncounted)", file: DUR,
-    edits: [["      if (!from || bare || (p.heard.store", "      if (!from || (p.heard.store"]] },
+    edits: [["    if (!from || bare || (p.heard.store", "    if (!from || (p.heard.store"]] },
   // review of M4c's code (PR #87, round 3): each fails the gate peer-auth
   { name: "peer-bound-stale-silent", what: "11.2: an answer the binding at settlement made no answer not reported when an earlier try's stale answer (R3) made the outcome unknown (no notice)", file: DUR,
     edits: [["        if (unbound) late = lateOf();\n", ""]] },
@@ -4007,6 +4015,43 @@ async function gateSettle(mod: Mod, f: Fails, b: Backend): Promise<void> {
     f.ok(/EIO once/.test(String(e)) && r.handed.length === (sync ? 2 : 1) && openOf(be.now(), "x") === (sync ? 1 : 0),
       `[${b}] the check after a hand-off cannot read, the answer ${sync ? "come: handed again, not settled lost" : "to come: it settles the unit"} (${String(e)}; ${r.handed.length} hand-offs; ${openOf(be.now(), "x")} unsettled)`);
   }
+  // attempt 1 deferred by a VIZ store; attempt 2 answered without its headers, or its transport throws, and the check
+  // after it cannot read: reported unknown, the store's error (the transport's, when it threw first) thrown before the
+  // report's own, and attempt 3 counted
+  for (const how of ["answers", "throws"] as const) {
+    let told = 0;
+    const r: ReturnType<typeof runOf> = runOf(gen, backendOf(mod, b), 1, { onUnknown: () => { told++; throw new Error("the host's report is down"); }, transport: (h) => {
+      r.handed.push(h);
+      if (r.handed.length === 1) h.done("deferred", { store: "SV", generation: 1 });
+      if (r.handed.length !== 2) return;
+      const real = r.st.read.bind(r.st);
+      r.st.read = () => { r.st.read = real; throw new Error("EIO once"); };
+      if (how === "throws") throw new Error("the transport is down");
+      h.done("unknown");
+    } });
+    r.dr.start();
+    go(r.dr, "a1");
+    const e = tryIt(() => r.dr.wake("x"));
+    const n = told;
+    r.dr.wake("x");
+    f.ok(n === 1 && (how === "throws" ? /transport is down/ : /EIO once/).test(String(e)), `[${b}] the check after a hand-off cannot read, its transport ${how}: reported unknown once, the first error thrown (${n}; ${String(e)})`);
+    f.ok(r.handed.length === 3 && r.dr.payload("x")?.mon.dup[1] === 1, `[${b}] an earlier deferral does not vouch for that attempt (its transport ${how}): the next hand-off is counted (${JSON.stringify(r.dr.payload("x")?.mon.dup)})`);
+  }
+  // an answer of a stale run of the receiver, its settlement cut by the store before it was judged: no answer (R3)
+  for (const how of ["lost", "deferred"] as const) {
+    const be = backendOf(mod, b);
+    const r = runOf(roomy, be, 1);
+    r.dr.start();
+    go(r.dr, "a1");
+    r.handed[0].done("taken", { store: "SV", generation: 2 });
+    go(r.dr, "a2");
+    const real = r.st.read.bind(r.st);
+    r.st.read = () => { r.st.read = real; throw new Error("EIO once"); };
+    tryIt(() => r.handed[1].done(how, { store: "SV", generation: 1 }));
+    r.dr.wake("x");
+    r.handed[2]?.done("lost", { store: "SV", generation: 2 });
+    f.ok(r.handed.length === 3 && openOf(be.now(), "x") === 1, `[${b}] a stale run's ${how}, the store throwing before it is judged: a later loss does not settle the unit (${r.handed.length} hand-offs; ${openOf(be.now(), "x")} unsettled)`);
+  }
   // the host delivers, from the report of the count, a message that settles the counted unit (a lazy receipt), or its
   // first message: what is settled is not handed again, what is left is, counted once
   {
@@ -4051,6 +4096,26 @@ service S { provides cli: F faults { ${faults} } }`;
     const g = await generatedFor(mod, load(KEYED_COPY_SVC.replace("message Go", "message Go order none").replace("dup 1", "dup 9"), KEYED_COPY_COMP), "order-keyed");
     const { per } = takes1(g, [["k1", "#a"], ["k2", "#a"], ["k1", "#a"], ["k1", "#b"], ["k1", "#b"]]);
     f.ok(per.join() === ",,,place,place", `[${b}] order none, a copy in another conversation than its original stays out of place (${JSON.stringify(per)})`);
+  }
+  // the original's conversation is that of its first take, never that of a copy's or a rejected message's entry; once
+  // its commit left the response index, the copy is reported
+  {
+    const g = await generatedFor(mod, load(KEYED_COPY_SVC.replace("message Go", "message Go order none").replace("dup 1", "dup 9"), KEYED_COPY_COMP), "order-keyed");
+    const play = (ids: [string, string][], horizon?: number) => {
+      const r = runOf(g, backendOf(mod, b), 1, horizon ? { horizon } : {});
+      r.dr.start();
+      return ids.map(([key, id]) => { r.breaches.length = 0; r.dr.receive("x", "cli", "Go", [], { id, key, ack: () => {} }); return r.breaches.length; }).join("");
+    };
+    const got = [play([["#a", "x"], ["#b", "x"], ["#b", "y"], ["#b", "x"]], 2), play([["#a", "x"], ["#a", "y"], ["#a", "x"], ["#a", "x"]]), play([["#a", "x"], ["#a", "y"], ["#a", "z"], ["#a", "x"]], 2)];
+    f.ok(got.join() === "0101,0000,0001", `[${b}] order none, copies by their original's first take: ${got.join()}, not 0101,0000,0001`);
+    const oc = await generatedFor(mod, load(`type K = opaque
+contract OC { key k: K message Open message Close order none protocol { initial I  I ? Open -> O  O ? Close -> I } }
+service S { provides cli: OC max 4 faults { dup 9 on cli } }`, OC_COMP), "order-keyed-reject");
+    const r = runOf(oc, backendOf(mod, b), 1);
+    r.dr.start();
+    const outs = ([["#b", "Open", "b0"], ["#b", "Close", "b1"], ["#b", "Close", "x"], ["#a", "Open", "a0"], ["#a", "Close", "x"], ["#b", "Open", "b2"], ["#b", "Close", "x"]] as const)
+      .map(([key, m, id]) => r.dr.receive("x", "cli", m, [], { id, key, ack: () => {} }).outcome);
+    f.ok(outs[2] === "rejected" && outs[6] === "received" && r.breaches.length === 1 && /out of place/.test(r.breaches[0]), `[${b}] order none, a message rejected in one conversation and taken in another: its copy in the first is out of place (${outs.join()}; ${JSON.stringify(r.breaches)})`);
   }
   // `lastId` is the client's last message: a copy out of place does not move it
   {

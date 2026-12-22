@@ -460,7 +460,9 @@ need not be committed: the next run takes the head unit of each queue at its res
 in memory, before any callback of the host (`Mem.unknown`; Lemma U, below). R4's hold does not carry this: the stop
 records of the earlier runs lift it (O2 (b)), at the first commit after a clean stop. When the settlement commit does
 not commit because the store or the clock threw (not a breach, not this run's stop), the publisher is free, `u` is
-reported `unknown` and handed again, and an answer `taken` lost so counts as an outcome unknown. So does the count of
+reported `unknown` and handed again, and the outcome of that attempt counts as unknown, unless its answer was a `lost`
+already judged to settle `u` (before that it may be a stale run's, R3, which is no answer). The same holds of an answer
+that came before a check of line 5 that could not read. The attempt is heard as any other (4.7). So does the count of
 line 3: nothing was handed, and the next wake counts again. The count's breach is reported before line 4, and the
 host may take steps from that report: line 1 is made again after it, and only what is left of `u` is handed. A 503
 (`deferred`) or a 403 `runtime.peer_unauthenticated` of a VIZ receiver (its answer's fencing headers verified,
@@ -479,8 +481,9 @@ answer proved not taken (the transport's contract, D-FT-1). It rests on no hold 
 *Proof.* Take an entry `e` settled lost by run `h`, and an attempt `a` of it that is not the one answered. (1) `a` is of
 run `h`. The publisher is sequential and an attempt keeps it busy until it is answered, so `a` was answered `lost`
 (not taken), `deferred` (a verified answer that takes nothing, 11.5 of durable-op6.md), `fenced` (the run stops: no
-settlement), `unknown`, or `taken` with a settlement that did not commit; the last two put `e` in `unknown`, which
-only `e`'s settlement empties. An `e` in `unknown` is not settled lost. (2) `a` is of an earlier run `g`. A run hands
+settlement), `unknown` (an answer that is no answer, R3 or 11.2, included), `taken` with a settlement that did not
+commit, or by an answer that the store or the clock cut before it was judged; the last three put `e` in `unknown`,
+which only `e`'s settlement empties. An `e` in `unknown` is not settled lost. (2) `a` is of an earlier run `g`. A run hands
 only the head unit of a queue, and the next one only once every entry of it is settled (Q9). `e` is unsettled in the
 state `h` read at its restart: that read follows `fence(h)`, `e` was committed when `a` was made, and nothing unsettles
 an entry. Each entry before `e`'s unit in its queue was settled when `g` handed `e`, in a commit that `h`'s read
@@ -1086,9 +1089,12 @@ model action:
   is counted: rule 7 made it while the original was in the queue, and it waits there while later messages overtake it
   (under `reorder` each overtaking spends one of that budget, which EA3 bounds, as for an original: the runtime sees
   neither). A copy in another conversation than its original stays out of place under any order: a `dup` is in its
-  original's queue. The original's conversation is that of the oldest entry of the response index with the id (or this
-  queue's, when the id is its `lastId`); a copy whose original left the index is not shown to be of its queue, and is
-  reported.
+  original's queue. The original's conversation is this queue's when the id is its `lastId`; else it is read from the
+  record of the commit that took the id first: on a keyed port whose queues may be reordered, a commit's trace names the
+  ids it took for the first time (`first`, those not among the ids kept), and the response index gives the commit's
+  conversation. An index entry alone does not show it: copies and committed rejections have entries too. A commit record
+  stays as long as its entry is in the index (3.4), so the evidence is bounded by `R`; a copy whose first take left the
+  index is not shown to be of its queue, and is reported.
 - **The budgets.** Each copy spends one `dup` of its port's budget. The runtime cannot know whether the peer took a
   unit before a crash, so it counts every unit it hands again after a restart, and every retry of the transport, as
   copies, to every receiver but a VIZ peer (decision Q16, the owner's choice: "learn VIZ peers"). A VIZ peer is a

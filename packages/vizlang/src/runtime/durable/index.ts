@@ -396,8 +396,8 @@ interface Mem {
   /** the queues whose head unit may have been handed by an earlier run (3.6 step 4) */
   again: Set<string>;
   /** D-FT-1: the unsettled outbox entries an attempt of which may have reached the receiver, its outcome unknown to
-   *  this run: those of a unit a hand-off of this run answered `unknown`, or answered `taken` whose settlement did not
-   *  commit (the store or the clock threw), and those of the head unit of each queue at this run's restart (an earlier
+   *  this run: those of a unit a hand-off of this run answered `unknown`, or whose answer was not settled because the
+   *  store or the clock threw (but a `lost` judged to be one), and those of the head unit of each queue at this run's restart (an earlier
    *  run may have handed it). A later `lost` settles none of them (Lemma U, durable-proof.md 3.5). Memory is enough:
    *  what this run handed and did not settle is a head unit at the next run's restart */
   unknown: Set<RecordKey>;
@@ -425,6 +425,10 @@ interface Pub {
    *  hold its own object, which only its own release ends (a late release of an earlier hold of the unit ends nothing) */
   hold?: { unit: string };
 }
+
+/** How far a settlement went, for an error that cuts it: the commit its check read, and whether its answer was judged
+ *  to be one that settles the unit. */
+interface Settling { at?: CommitId | null; judged?: boolean }
 
 /** A step's commit: its id, the breaches it records with the id of their report (`PendingBreach`), and (a delivery's)
  *  its delivery. */
@@ -1255,7 +1259,8 @@ export class DurableRuntime {
       // receipt, and its id is no copy's; a copy whose delivery changes nothing spends no dup, by the lemma of 4.7). A
       // breach they find is the step's: in the commit, and in the answer before it is recorded, on the delivery of the
       // message whose copy it is (a single delivery's, or a unit's member's)
-      const mon = inp && took ? this.takeCopies(P, inp, (k, t) => {
+      const first: string[] = [];
+      const mon = inp && took ? this.takeCopies(D, P, inp, first, (k, t) => {
         breach.push(t);
         const d = unit ? ds[k] : last;
         if (d) d.breach = [...(d.breach ?? []), t];
@@ -1269,7 +1274,7 @@ export class DurableRuntime {
         // request's echo of this store lifts the holds of its sender's records (R4)
         ...(took && inp && inp.from !== undefined && inp.generation !== undefined ? { took: { store: inp.from, generation: inp.generation } } : {}),
         ...(took && inp && inp.from !== undefined && inp.echo !== undefined ? { echo: { from: inp.from, of: inp.echo } } : {}),
-        response: json(answer) as unknown as Json, trace: { deliveries: ds.map((d) => ({ outcome: d.outcome, events: d.events })) } as unknown as Json,
+        response: json(answer) as unknown as Json, trace: { deliveries: ds.map((d) => ({ outcome: d.outcome, events: d.events })), ...(first.length ? { first } : {}) } as unknown as Json,
       });
       committed = { c, id: c, breach, ...(occ.length ? { occ } : {}), ...(unit ? {} : { d: last }) };
       shaped = shape(answer, null);
@@ -1437,9 +1442,10 @@ export class DurableRuntime {
    * and only a copy in another conversation is out of place; and each copy
    * spends one `dup` of its port's budget, else it is beyond the budget. Both are breaches, added to `breach` (the step
    * still runs: they are found, as a deadline past its lag is). Returns the monitors after the step: the ids taken
-   * (the last `idHorizon` kept, Q10), the last id of the queue, the copies counted.
+   * (the last `idHorizon` kept, Q10), the last id of the queue, the copies counted. `first` gets the ids taken for the
+   * first time, where the commit record keeps them (a keyed port whose queues may be reordered; `firstTake`).
    */
-  private takeCopies(P: Payload, inp: Inp, found: (k: number, text: string) => void): Monitors {
+  private takeCopies(D: Snapshot, P: Payload, inp: Inp, first: string[], found: (k: number, text: string) => void): Monitors {
     const mon = json(P.mon);
     if (!inp.ids.length) return mon;
     // a broker's redelivery (F9) is no copy, on any port: the model's `redeliver` spends no `dup`. Only a port whose
@@ -1471,16 +1477,17 @@ export class DurableRuntime {
     // where the contract lets a message be taken after a later one of its queue (`order none`, or a `reorder` budget
     // that covers the port), rule 7's `dup` makes a copy of any message taken on the queue: only a copy in another
     // conversation than its original is out of place there. Its original's queue: the one queue of a port with no key,
-    // this queue for its last message or one of this step, else the oldest entry of the response index with its id (one
-    // that left the index is not shown to be of this queue, and stays reported)
+    // this queue for its last message or one of this step, else that of the commit that took it first (`firstTake`; one
+    // whose commit left the response index is not shown to be of this queue, and stays reported)
     const anyOrder = !this.inner.inOrder(this.inner.sem.ports.findIndex((p) => p.name === inp.port));
     const here = new Set<string>();
-    const ofQueue = (id: string) => this.inner.sem.kind[this.inner.sem.ports.findIndex((p) => p.name === inp.port)] !== "keyed" || here.has(id)
-      || canonical(entriesOf(P.index, inp.port).find((e) => e.ids.includes(id))?.conv ?? null) === canonical(inp.conv);
+    const keyed = this.inner.sem.kind[this.inner.sem.ports.findIndex((p) => p.name === inp.port)] === "keyed";
+    const ofQueue = (id: string) => !keyed || here.has(id) || this.firstTake(D, P, inp.port, id) === canonical(inp.conv);
     inp.ids.forEach((id, k) => {
       if (!seen.includes(id)) {
         seen.push(id);
         here.add(id);
+        if (anyOrder && keyed) first.push(id);
         // `lastId`: only a message taken first here moves it. A copy is not the client's last message (rule 8), so one
         // out of place leaves it. So each id is the last of one queue at most, and the queues kept are at most the ids
         // kept, whatever conversations copies come in
@@ -1501,6 +1508,19 @@ export class DurableRuntime {
       if (!(own(mon.seen, port) ?? []).includes(mon.last[k])) delete mon.last[k];
     }
     return mon;
+  }
+  /** the conversation (canonical) of the commit that took `id` first on `port`, by its record (its trace's `first`), while
+   *  the response index has it: an entry of a copy, or of a message the protocol rejected, has no such mark. The latest
+   *  one, should the id have left the ids kept and been taken anew. Undefined when none is left */
+  private firstTake(D: Snapshot, P: Payload, port: string, id: string): string | undefined {
+    const es = entriesOf(P.index, port);
+    for (let i = es.length - 1; i >= 0; i--) {
+      if (!es[i].ids.includes(id)) continue;
+      const r = D.records.get(es[i].key);
+      const t = r?.kind === "commit" && typeof r.trace === "string" ? JSON.parse(r.trace) as { first?: string[] } : undefined;
+      if (t?.first?.includes(id)) return canonical(es[i].conv);
+    }
+    return undefined;
   }
   /** spends `n` copies of port `port`'s `dup` budgets in `mon` (each the first budget of its kind that covers the port
    *  and is not spent, as the model's rules 7 and 8 do); returns the number of copies that found none */
@@ -1920,10 +1940,17 @@ export class DurableRuntime {
       // line 5: the check after every send
       try { this.checkX(x, this.store.read(x)); } catch (e) {
         // the store threw at the read: the unit was handed. An answer still to come settles it; one that came already is
-        // not settled, so the outcome is unknown, and the publisher is free
+        // not settled, so the outcome is unknown, and the publisher is free: the attempt is heard as any other (Q16), and
+        // reported `unknown` (its error after the store's, rule H)
         p.handing = false;
-        if (p.answer !== undefined || threw) { for (const k of keys) m.unknown.add(k); this.free(p, token); }
+        const over = p.answer !== undefined || threw;
+        if (over) {
+          for (const k of keys) m.unknown.add(k);
+          this.hear(p, p.from, p.bare ?? p.from === undefined);
+          this.free(p, token);
+        }
         this.keep(errs, e);
+        if (over) this.guard(errs, () => this.opts.onUnknown?.(x, h));
         this.rethrow(errs);
         return;
       }
@@ -1938,6 +1965,15 @@ export class DurableRuntime {
       this.rethrow(errs);
       return;
     }
+  }
+
+  /** Q16: what the answer to the attempt of `p`'s unit says of its receiver. An attempt answered without fencing headers,
+   *  or with another store's, or not answered, leaves its unit unvouched for (the answer that decided it judged by its
+   *  own headers, `bare`: with `lost`, the last try's, not an earlier one's `from`) */
+  private hear(p: Pub, from: Peer | undefined, bare: boolean): void {
+    if (p.heard?.unit !== p.unit.join() || !p.heard.ok) return;
+    if (!from || bare || (p.heard.store !== undefined && p.heard.store !== from.store)) p.heard.ok = false;
+    else p.heard.store = from.store;
   }
 
   /** frees the publisher `p` of the attempt `token`, when that attempt still holds it */
@@ -1989,18 +2025,19 @@ export class DurableRuntime {
 
   /**
    * PUBLISH lines 6 to 8: the settlement of the unit, `settlement`. When the store or the clock throws before its commit,
-   * the unit stays unsettled and its publisher is free: reported `unknown`, it is handed again at the next wake, and,
-   * after an answer `taken`, no later `lost` settles it (D-FT-1). The error is thrown then (rule H).
+   * the unit stays unsettled and its publisher is free: reported `unknown`, it is handed again at the next wake, and no
+   * later `lost` settles it (D-FT-1), unless this answer was a `lost` judged to be one (R3, 11.2: before that, it may be
+   * the answer of a stale run, which is no answer). The error is thrown then (rule H).
    */
   private *settleSteps(x: string, qk: string, token: number, how: Answer, from?: Peer, seen: Peer[] = [], bare = from === undefined): Gen<void> {
-    const p = this.pub(x, qk), h = p.h, m = this.mem(x), s: { at?: CommitId | null } = {};
+    const p = this.pub(x, qk), h = p.h, m = this.mem(x), s: Settling = {};
     const errs: HostErrors = { first: null };
     try { yield* this.settlement(s, x, qk, token, how, from, seen, bare); } catch (e) {
       const mine = p.token === token && p.busy;
       // (the expectation moved from the commit its check read: the settlement was committed, and what threw came after)
       const committed = s.at !== undefined && m.expect !== s.at;
       if (mine) {
-        if (how === "taken" && !committed) for (const k of p.unit) m.unknown.add(k);
+        if (!committed && !(how === "lost" && s.judged)) for (const k of p.unit) m.unknown.add(k);
         this.free(p, token);
       }
       this.keep(errs, e);
@@ -2008,18 +2045,13 @@ export class DurableRuntime {
     }
     this.rethrow(errs);
   }
-  /** the settlement commit of the unit (rule 2 or 6), then the next unit; `s.at`: the commit its check read */
-  private *settlement(s: { at?: CommitId | null }, x: string, qk: string, token: number, how: Answer, from: Peer | undefined, seen: Peer[], bare: boolean): Gen<void> {
+  /** the settlement commit of the unit (rule 2 or 6), then the next unit; `s` says how far it went */
+  private *settlement(s: Settling, x: string, qk: string, token: number, how: Answer, from: Peer | undefined, seen: Peer[], bare: boolean): Gen<void> {
     const p = this.pub(x, qk);
     if (this.stopped || p.token !== token || !p.busy) return;
     const m = this.mem(x);
     if (m.quarantined) return;
-    // Q16: an attempt answered without fencing headers, or with another store's, leaves its unit unvouched for (the
-    // answer that decided it judged by its own headers, `bare`: with `lost`, the last try's, not an earlier one's `from`)
-    if (p.heard?.unit === p.unit.join() && p.heard.ok) {
-      if (!from || bare || (p.heard.store !== undefined && p.heard.store !== from.store)) p.heard.ok = false;
-      else p.heard.store = from.store;
-    }
+    this.hear(p, from, bare);
     // R3 first: a `fenced` or `deferred` answer of a run of the receiver at a generation below the one this instance
     // has taken of it is no answer (a stale run gave it): it stops and holds nothing, and the unit's outcome is unknown
     if ((how === "fenced" || how === "deferred") && from) {
@@ -2102,6 +2134,7 @@ export class DurableRuntime {
         p.busy = false;
         unknown = true; // reported once the window is released: the host may wake the publisher from it
       } else if (open.length) {
+        s.judged = true;
         if (this.agedPorts.size) this.agedSafe(x, P);
         this.inner.importInstance(x, P.inst);
         for (const k of open) {
