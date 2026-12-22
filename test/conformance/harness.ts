@@ -892,6 +892,7 @@ export function replayEnd(ir: Exclude<RunResult, { result: "error" }>, n: number
     return ir.reason === "end of trace" && ran === n ? undefined
       : `viz run stops ρ' after ${ran} of its ${n} actions (${ir.reason}${ir.needs ? `: ${ir.needs.call} at step ${ir.needs.step}` : ""})`;
   }
+  if (ir.result === "inconclusive") return `viz run stops ρ' after ${ran} of its ${n} actions (${ir.reason})`;
   const what = `${ir.kind}${ir.property !== undefined ? ` '${ir.property}'` : ""}${ir.message !== undefined ? `: ${ir.message}` : ""}`;
   const final = ofTrace.result === "violation" && ofTrace.steps.length - 1 === len;
   const same = final && ofTrace.kind === ir.kind && ofTrace.property === ir.property && ofTrace.message === ir.message;

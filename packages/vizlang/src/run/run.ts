@@ -6,10 +6,10 @@
 // its output is again a valid input, and replaying a counterexample of `viz check` prints that counterexample's steps.
 import { errorCode, type RuntimeCode, type StopCode, type TraceCode } from "../codes/index.js";
 import { RPort, RService, RType, Value, typeName } from "../lang/typecheck.js";
-import type { Step } from "../check/explore.js";
+import { DEFAULT_MAX_STATES, type Step } from "../check/explore.js";
 import { ComponentImpl, checkValue } from "../check/impl.js";
 import { Renderer } from "./render.js";
-import { Action, AnswerStop, Call, Semantics, State, StepResult, entryTimersOf } from "./step.js";
+import { Action, AnswerStop, Call, Semantics, State, StepResult, entryTimersOf, readLimitText } from "./step.js";
 import { Clocks, parseUnit } from "../lang/dates.js";
 import { gaps, ordOf, orderedIn } from "../lang/ordered.js";
 
@@ -27,6 +27,9 @@ export interface RunOptions {
    *  (or with its own, "…+01:00"), or ms after the first instant where the clocks' ranges overlap. Default: the
    *  trace's first step's `start`, else that first instant */
   start?: string | number;
+  /** item 9: the most combinations of arguments of a read that a state evaluates, as `maxStates` of `check`
+   *  (default 10,000,000): beyond it the run ends `inconclusive` */
+  maxStates?: number;
 }
 
 /** An action that can happen next. A peer's send lists the fields to fill in rather than every value; on a keyed
@@ -64,6 +67,9 @@ export type RunResult =
       /** why, as a code (item 10) */
       code: StopCode;
     }
+  /** item 9: the reads of a state take more combinations of arguments than the budget: the run ends at that state, and
+   *  says nothing of it */
+  | { result: "inconclusive"; reason: string; steps: Step[]; max_states: number; code: "limit.read_arguments" }
   | { result: "error"; message: string; steps?: Step[]; code: TraceCode };
 
 const DEFAULT_SEED_STEPS = 100;
@@ -348,7 +354,12 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
   let s = start.state;
   const steps: Step[] = [render(s, 0, "initial state")];
   if (dateStart !== undefined) steps[0] = { ...steps[0], start: clocks!.startText(dateStart) };
+  const maxStates = opts.maxStates ?? DEFAULT_MAX_STATES;
+  const wide = sem.readsFixedOver(maxStates);
   const stateCheck = (): RunResult | null => {
+    // item 9: a read with more combinations than viz check would evaluate is not evaluated here either
+    const over = wide ?? sem.readsOver(s, maxStates);
+    if (over) return { result: "inconclusive", reason: readLimitText(over, maxStates), steps, max_states: maxStates, code: "limit.read_arguments" };
     const c = sem.checkState(s);
     if (!c) return null;
     // item 9: a read that has no value in this state

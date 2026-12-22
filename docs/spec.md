@@ -887,8 +887,9 @@ whose contracts declare a read of one name and the same types share its definiti
   read and its arguments. An opaque or ordered parameter takes each value of the variables, each new value an earlier
   parameter took, and one more new value (an ordered one in each gap), which gives every pattern of equality and order. A
   read with more combinations of arguments than the state budget, in a state the search reaches, is `inconclusive`
-  (`limit.read_arguments`), and so is a read a property or a goal names whose client has more choices of arguments and
-  sender than that.
+  (`limit.read_arguments`), and so is a state where the client has more choices than that of the arguments and senders
+  of the reads the properties and goals name, together. `viz run` has the same budget for the reads of each state of its
+  run.
 - **The event.** `cli@Total(v)` is "the client of `cli` read `Total` and got `v`": the parameters, then the value. It fits
   where an event fits, and names no conversation (`type.read_key`), since a read is of the whole component. The client
   may read at any state; that moves the monitors and nothing else, and does not count as a possible action in the checks
@@ -1159,7 +1160,7 @@ text for people, with the same exit code; the JSON stays the default.
 
 ## Running a component
 
-`viz run [--trace FILE] [--seed S] [--steps N] <service> <component>` runs the component one action at a
+`viz run [--trace FILE] [--seed S] [--steps N] [--max-states N] <service> <component>` runs the component one action at a
 time, by the rules of "Semantics", and prints the run as JSON in the format of a counterexample: `steps`,
 each with `action`, `act`, `events`, `externals`, `variables`, `protocol` and `in_flight`. It never reads
 the clock, so the same input gives the same output, byte for byte.
@@ -1177,6 +1178,9 @@ the clock, so the same input gives the same output, byte for byte.
 - A violation, at a step or in the checks on a state, ends the run: `{"result": "violation", "kind",
   "property", "steps"}` (and `message`, `where`, `code` and `values` for a `runtime_error`; `where` is the line, such as
   `"line 4"`, when the error has one, as `viz check` prints it).
+- A state whose reads take more combinations of arguments than `--max-states N` (default 10,000,000, as for `viz check`)
+  ends the run, unevaluated: `{"result": "inconclusive", "reason", "steps", "max_states", "code":
+  "limit.read_arguments"}` ("Requests, reads and senders").
 - A trace that cannot happen (an action that is not enabled, a value outside its type, more external
   results than calls) gives `{"result": "error", "message", "steps"}`, with the steps run before it.
 - Every `stopped` result and every such error also has `code` (0.2, see "Checker output"): `stop.end_of_trace`,
@@ -1207,7 +1211,7 @@ On a keyed port every `act` but `read` has `key`, the conversation's key, and a 
 conversations and instances").
 
 Exit codes: 0 when the run stops, 1 for a violation, 2 for an error (as for `viz check`, and a trace that
-cannot happen), 4 for an internal error.
+cannot happen), 3 for `inconclusive`, 4 for an internal error.
 
 ## Generating code and running it
 

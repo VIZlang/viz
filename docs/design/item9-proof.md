@@ -326,7 +326,7 @@ New codes, in the registry's areas (`src/codes/`), never renamed once released:
 | `type.sender_type` | SN1: a sender type that is neither an enum nor an opaque type, or `from` on a `requires` port (`port`, `type`) (M1) |
 | `type.read_key` | a read event written with a conversation's key (`port`, `read`) (M1) |
 | `syntax.request_clause_form`, `syntax.allow_form` | a clause without `within` or `else`; an entry of `allow` without `by` (`found`) (M1) |
-| `limit.read_arguments` | a read with more combinations of arguments than the state budget, in a state the search reaches (M1) |
+| `limit.read_arguments` | a read with more combinations of arguments than the state budget, in a state the search or `viz run` reaches, or the reads the properties and goals name with more choices together (M1) |
 | `gen.frontend_forms`, `runtime.frontend_forms` | `viz gen`, and the runtime's constructor, given a program with these forms, until M2 and M3 run their rules (`port`) (M1) |
 | `runtime.sender_refused` | 403, PO14 |
 | `runtime.unauthenticated` | 401: the host's `authenticate` refused the request |
@@ -1474,13 +1474,12 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
   the report precise and proves nothing for the client; (c) the sender left out of `h`, so that a retry with another
   allowed sender is replayed: it discloses `r`'s reply to another identity, and is not proposed. Recommendation: (a)
   with M5, its proof added to 6.9 before it is built, and (b) with M3, where check 8 is built.
-- **OI-15, `viz run` evaluates the reads of a state without a budget.** The checker counts the combinations of a read's
-  arguments before it evaluates them, and answers `limit.read_arguments` past the state budget; `viz run` has no state
-  budget and evaluates them all in each state of the trace, so a read the checker does not cover can keep a run busy
-  (its answer, when it comes, is right). Proposed: (a) `viz run` takes the checker's default budget and
-  `--max-states`, and a run past it ends as `inconclusive` with `limit.read_arguments`; (b) `viz run` evaluates only
-  the reads the trace names, which would make a run accept a state the checker refuses, and is not proposed.
-  Recommendation: (a), with M2.
+- **OI-15, `viz run` evaluated the reads of a state without a budget. Closed in M1** (decided under the owner's standing
+  approval, 2026-12-22). The checker counts the combinations of a read's arguments before it evaluates them, and answers
+  `limit.read_arguments` past the state budget; `viz run` evaluated them all, so a read of `int[0..4294967295]` ended it
+  with an internal error, and a smaller one could keep it busy. It has the checker's default budget and `--max-states`
+  now, and a run past it ends as `inconclusive` with `limit.read_arguments`. Not taken: evaluating only the reads the
+  trace names, which would make a run accept a state the checker refuses.
 
 ## 14. Decisions for the owner
 

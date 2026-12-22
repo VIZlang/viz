@@ -25,7 +25,7 @@ import { RService, RType, Value, typeName } from "../lang/typecheck.js";
 import { datesOf, format } from "../lang/dates.js";
 import { gaps, ordOut, orderedIn } from "../lang/ordered.js";
 import { Renderer } from "../run/render.js";
-import { Action, Conv, Ded, MAX_EXTERNAL_CALLS, Msg, Semantics, State, StepResult, domainSize, entryTimersOf, termText } from "../run/step.js";
+import { Action, Conv, Ded, MAX_EXTERNAL_CALLS, Msg, Semantics, State, StepResult, entryTimersOf, readLimitText, termText } from "../run/step.js";
 import { run as runTrace } from "../run/run.js";
 import { Zone } from "./dbm.js";
 import { Atom, ClockOp, TraceStep, ZoneClock, alarmAllowed, elapse, normalize, solveTrace, splitDiagonal, storedInstants, timeConstants, timeSlots } from "./timed.js";
@@ -476,19 +476,8 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   // item 9: every state evaluates each read for every value of its parameters of a fixed set of values: more
   // combinations than the state budget cannot be listed (those of opaque and ordered parameters grow with the values
   // of the state: `stateLimit`)
-  for (const r of sem.reads.values()) {
-    const n = r.params.reduce((x, { type: t }) => (t.k === "opaque" || t.k === "ordered" ? x : x * domainSize(t)), 1);
-    if (n > maxStates) {
-      return {
-        result: "inconclusive",
-        reason: `the read '${r.name}' takes ${n} combinations of arguments in every state, more than the state budget of ${maxStates} states; ` +
-          `this is a resource limit, not a verdict: narrow the types of its parameters, or raise it with --max-states <N> (command line) or the maxStates option (API)`,
-        states: 0,
-        max_states: maxStates, code: "limit.read_arguments" as const,
-        ...ms(),
-      };
-    }
-  }
+  const wide = sem.readsFixedOver(maxStates);
+  if (wide) return { result: "inconclusive", reason: readLimitText(wide, maxStates), states: 0, max_states: maxStates, code: "limit.read_arguments" as const, ...ms() };
 
   /** The text of a violation of a step. */
   /** D6 (PO9): the first cut of the search, and the cut met while expanding the current state */
@@ -540,11 +529,11 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     .map((m) => m.fields.filter((f) => f.type.k === "ordered").length)),
   ...readFieldsOf().map((fs) => fs.filter((f) => f.type.k === "ordered").length));
   /** the peer messages with ordered fields: port, message, how many */
-  const ordMsgs: [string, string, number][] = service.ports.flatMap((p) => [...p.contract.messages.values()]
+  const ordMsgs: [string, string, number, read?: true][] = service.ports.flatMap((p) => [...p.contract.messages.values()]
     .filter((m) => p.contract.msgDir.get(m.name) === Semantics.peerSendDir(p))
     .map((m): [string, string, number] => [p.name, m.name, m.fields.filter((f) => f.type.k === "ordered").length])
     .filter((x) => x[2] > 0));
-  ports.forEach((p, i) => { for (const r of sem.readNames[i]) { const n = sem.readSent(p, r).filter((f) => f.type.k === "ordered").length; if (n) ordMsgs.push([p.name, r, n]); } });
+  ports.forEach((p, i) => { for (const r of sem.readNames[i]) { const n = sem.readSent(p, r).filter((f) => f.type.k === "ordered").length; if (n) ordMsgs.push([p.name, r, n, true]); } });
   /** the values the environment may choose in `s` (`fr`: the fresh opaque ones) */
   const valuesOf = (s: State, fr: string[], present: string[] = canonical(s, colls, owidth).values) => choices(present, fr, () => orderedIn(s), owidth);
   /** `width` values absent from a state whose values are #1 … #top */
@@ -1052,16 +1041,21 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   };
 
   /** F6: a peer message takes every combination of the candidates of its ordered fields, which grow with the values
-   *  present; more combinations than the state budget are not listed: the reason, or null. */
-  const orderedLimit = (s: State): string | null => {
+   *  present; more combinations than the state budget are not listed: the limit, or null. So does a
+   *  read a property or a goal names (item 9). */
+  const orderedLimit = (s: State): StateLimit | null => {
     if (!owidth) return null;
     const ord = orderedIn(s);
     const cands = ord.length + (ord.length + 1) * owidth;
-    for (const [p, m, n] of ordMsgs) {
+    for (const [p, m, n, read] of ordMsgs) {
       const combos = cands ** n;
       if (combos > maxStates) {
-        return `${p}.${m} takes every order of its ${n} ordered fields against the ${ord.length} values present, ${combos} combinations, more than the state budget of ${maxStates} states; ` +
-          `this is a resource limit, not a verdict: raise it with --max-states <N> (command line) or the maxStates option (API)`;
+        if (read) return { code: "limit.read_arguments", reason: readLimitText({ read: m, count: combos }, maxStates) };
+        return {
+          code: "limit.ordered_combinations",
+          reason: `${p}.${m} takes every order of its ${n} ordered fields against the ${ord.length} values present, ${combos} combinations, more than the state budget of ${maxStates} states; ` +
+            `this is a resource limit, not a verdict: raise it with --max-states <N> (command line) or the maxStates option (API)`,
+        };
       }
     }
     return null;
@@ -1070,14 +1064,10 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
    *  message, of the arguments of a read with opaque or ordered parameters (item 9), or of the choices of a client that
    *  makes a read a property or a goal names. */
   const stateLimit = (s: State, values: (t: RType) => Value[]): StateLimit | null => {
-    const reason = orderedLimit(s);
-    if (reason) return { code: "limit.ordered_combinations", reason };
+    const ordered = orderedLimit(s);
+    if (ordered) return ordered;
     const over = sem.readsOver(s, maxStates) ?? sem.readChoicesOver(values, maxStates);
-    return over && {
-      code: "limit.read_arguments",
-      reason: `the read '${over.read}' takes ${over.count} combinations of arguments in a state, with the opaque and ordered values present there, more than the state budget of ${maxStates} states; ` +
-        `this is a resource limit, not a verdict: give the read fewer parameters, or raise it with --max-states <N> (command line) or the maxStates option (API)`,
-    };
+    return over && { code: "limit.read_arguments", reason: readLimitText(over, maxStates) };
   };
   const limitResult = (l: StateLimit): CheckResult => ({
     result: "inconclusive", reason: l.reason, states: count(), max_states: maxStates, code: l.code, ...ms(), ...acceleration(),

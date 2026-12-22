@@ -76,7 +76,9 @@ export function renderText(r: Obj): string {
     case "inconclusive":
       out.push(`inconclusive${coded(r)}: ${str(r.reason)}`);
       if (typeof r.cut === "string") out.push(`  cut: ${str(r.cut)}`);
-      out.push(`  ${str(r.states)} states, budget ${str(r.max_states)}`);
+      out.push(`  ${r.states !== undefined ? `${str(r.states)} states, ` : ""}budget ${str(r.max_states)}`);
+      // a run (item 9): the steps before the state it does not evaluate
+      for (const s of list(r.steps)) append(out, step(s as Obj));
       break;
     case "stopped":
       out.push(`stopped${coded(r)}: ${str(r.reason)}`);

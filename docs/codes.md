@@ -319,7 +319,7 @@ In `"result": "inconclusive"`: a bound of the search, never a verdict.
 | `limit.e4_resources` | Engine E4's integer sets grew beyond its bounds (BDD nodes, depth). |  | [engine-e4-wide-integer-ranges-01](spec.md#engine-e4-wide-integer-ranges-01) |
 | `limit.external_calls` | A handler run needs more than 12 external results: the search cuts it (D6). |  | [actions](spec.md#actions) |
 | `limit.ordered_combinations` | The orders of a message's ordered fields against the values present are more than the state budget. |  | [ordered-values-01](spec.md#ordered-values-01) |
-| `limit.read_arguments` | The arguments a read may take in one state are more than the state budget: every reachable state evaluates the read for each. |  | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
+| `limit.read_arguments` | The arguments a read, or together the reads that properties and goals name, may take in one state are more than the state budget: every reachable state evaluates the read for each. |  | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
 | `limit.state_budget` | The search found more states than its budget (--max-states). |  | [search](spec.md#search) |
 | `limit.timeline_zones` | A limit of the timeline zones of 0.1. |  | [timelines-01](spec.md#timelines-01) |
 | `limit.trace_rebuild` | A violation was found, and rebuilding its trace past a cut needs more runs than the state budget. |  | [checker-output](spec.md#checker-output) |

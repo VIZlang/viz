@@ -254,6 +254,24 @@ for (const [n, type, count] of [[5, "K", 52], [6, "K", 203], [4, "O", 75], [5, "
   gives2("a read within the budget in every state", "proved", s, c, 15);
 }
 
+cases.push(["a named read with more orders than the budget is reported as the read", (a) => {
+  const s = service({ decls: "type O = ordered", contract: contract({ reads: "  read N(a: O, b: O, c: O): bool", clauses: "" }), time: "", items: "  goal g: reach cli@N" });
+  const r = a.check(s, reads("read N(a, b, c) = a < b or b < c"), { maxStates: 26 });
+  return r.result === "inconclusive" && r.code === "limit.read_arguments" && r.reason.startsWith("the read 'N' takes 27 combinations");
+}]);
+{
+  // two reads of 10 arguments each, both named: 20 choices for the client in each state
+  const s = service({ contract: contract({ reads: "  read M(a: int[0..9]): bool\n  read N(a: int[0..9]): bool", clauses: "" }), time: "", items: "  goal g: reach cli@M\n  goal h: reach cli@N" });
+  const c = comp("  read M(a) = a > 3\n  read N(a) = a > 5\n  on cli?Ask { send cli!Yes }");
+  gives2("the choices of two named reads together, within the budget", "proved", s, c, 20);
+  gives2("the choices of two named reads together, one past the budget", "limit.read_arguments", s, c, 19);
+}
+cases.push(["viz run has the checker's budget for the reads of a state", (a) => {
+  const got = (p: readonly [string, string], maxStates?: number, trace: unknown[] = []) => { const r = a.run(p[0], p[1], { trace, ...(maxStates ? { maxStates } : {}) }) as { result: string; code?: string; steps?: unknown[] }; return `${r.result} ${r.code ?? ""} ${r.steps?.length ?? 0}`; };
+  const over = "inconclusive limit.read_arguments 1", ends = "stopped stop.end_of_trace 1";
+  return got(MANY(2, "int[0..4294967295]")) === over && got(MANY(2, "int[0..9]"), 99) === over && got(MANY(2, "int[0..9]"), 100) === ends
+    && got(MANY(5, "K"), 51) === over && got(MANY(5, "K"), 52) === ends;
+}]);
 gives2("a read of a domain too wide to list", "limit.read_arguments", ...MANY(2, "int[0..4294967295]"), 1_000_000);
 { // a client that makes a read chooses among every present and new value: five arguments of five new values each, 3125
   // choices, though the read is evaluated 52 times
@@ -454,7 +472,12 @@ const MUTATIONS: { name: string; file: string; from: string; to: string }[] = [
   { name: "ordered arguments share the new values", file: "run/step.ts", from: "const present = [...new Set([...ordereds, ...before(\"ordered\")])].sort(compare);", to: "const present = [\"~0\"];\n          if (k) { args.push(args[0]); const f = go(k + 1); args.pop(); return f; }" },
   { name: "opaque and ordered arguments are not counted", file: "run/step.ts", from: "if (count > max) return { read: r.read, count };", to: "" },
   { name: "a wide domain is listed to be counted", file: "run/step.ts", from: "case \"int\": return t.hi - t.lo + 1;", to: "case \"int\": return everyValue(t).length;" },
-  { name: "the choices of a client that reads are not counted", file: "run/step.ts", from: "if (count > max) return { read: name, count };", to: "" },
+  { name: "the choices of a client that reads are not counted", file: "run/step.ts", from: "if (total > max) return", to: "if (false as boolean) return" },
+  { name: "the choices of the reads a client makes are counted one read at a time", file: "run/step.ts", from: "      total += this.offered(", to: "      total = this.offered(" },
+  { name: "a named read past the orders is reported as a message", file: "check/keyed.ts", from: "if (read) return { code", to: "if (false as boolean) return { code" },
+  { name: "viz run evaluates a read of any domain", file: "run/run.ts", from: "const over = wide ?? sem.readsOver(s, maxStates);", to: "const over = sem.readsOver(s, maxStates);" },
+  { name: "viz run counts no opaque and ordered argument", file: "run/run.ts", from: "const over = wide ?? sem.readsOver(s, maxStates);", to: "const over = wide;" },
+  { name: "viz run ignores its budget", file: "run/run.ts", from: "opts.maxStates ?? DEFAULT_MAX_STATES", to: "DEFAULT_MAX_STATES" },
   { name: "the values of the state are not counted", file: "run/step.ts", from: "const present = { opaque: opaqueIn(own).size, ordered: orderedIn(own).length };", to: "const present = { opaque: 0, ordered: 0 };" },
   { name: "an ordered argument is counted without its gaps", file: "run/step.ts", from: "n * (kind === \"opaque\" ? 1 : d + 1)", to: "n" },
   { name: "SN3: a runtime event may name a sender", file: "lang/typecheck.ts", from: "if (e.dir === \"~\" && e.from) err(", to: "if (false as boolean && e.from) err(" },

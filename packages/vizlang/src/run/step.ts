@@ -856,12 +856,24 @@ export class Semantics {
   readSent(p: RPort, read: string): { name: string; type: RType }[] {
     return readFields(p, p.contract.reads!.find((r) => r.name === read)!).filter((f, k, all) => k !== all.length - (p.from ? 2 : 1));
   }
-  /** Item 9: the first read a property or a goal names that `enabled` would list with more than `max` choices of its
-   *  arguments and sender, with their number, or null. */
+  /** Item 9: the reads a property or a goal names, when `enabled` would list more than `max` choices of their
+   *  arguments and senders together (it lists them at once), with the number reached, or null. */
   readChoicesOver(values: (t: RType) => Value[], max: number): { read: string; count: number } | null {
+    let total = 0;
+    const names: string[] = [];
     for (const [i, p] of this.ports.entries()) for (const name of this.readNames[i]) {
-      const count = this.offered(p, `@${name}`, this.readSent(p, name), values).reduce((x, l) => x * l.length, 1);
-      if (count > max) return { read: name, count };
+      total += this.offered(p, `@${name}`, this.readSent(p, name), values).reduce((x, l) => x * l.length, 1);
+      names.push(name);
+      if (total > max) return { read: names.join("', '"), count: total };
+    }
+    return null;
+  }
+  /** Item 9: the first read with more than `max` combinations of the parameters whose values are the same in every
+   *  state, which every state evaluates, with their number, or null. */
+  readsFixedOver(max: number): { read: string; count: number } | null {
+    for (const r of this.reads.values()) {
+      const count = r.params.reduce((x, { type: t }) => (t.k === "opaque" || t.k === "ordered" ? x : x * domainSize(t)), 1);
+      if (count > max) return { read: r.name, count };
     }
     return null;
   }
@@ -2132,7 +2144,12 @@ function readError(r: RReadDef, args: Value[], e: RuntimeErr): ReadError {
   const shown = args.length ? `${read}(${args.map((x, k) => arg(x, r.params[k].type)).join(", ")})` : read;
   return { read, args: [...args], message: `the read ${shown}: ${e.message}`, ...(e.where ? { where: e.where } : {}), ...errorCode(codedOf(e)) };
 }
-/** Every value of a type with a fixed set of them. */
+/** Item 9: why a state whose reads take more combinations than the state budget is not evaluated, or its reads not listed */
+export function readLimitText(over: { read: string; count: number }, maxStates: number): string {
+  const many = over.read.includes("', '");
+  return `the read${many ? "s" : ""} '${over.read}' ${many ? "take together" : "takes"} ${over.count} combinations of arguments in a state, more than the state budget of ${maxStates} states; ` +
+    `this is a resource limit, not a verdict: narrow the types of the parameters or give fewer of them, or raise it with --max-states <N> (command line) or the maxStates option (API)`;
+}
 /** how many values `everyValue` lists, without listing them */
 export function domainSize(t: RType): number {
   switch (t.k) {

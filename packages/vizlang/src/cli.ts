@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // viz check [--max-states N] [--timing] [--engine bdd] [--workers N] [--accelerate] [--brokers MODE] <service.viz> <component.viz>   -> JSON result on stdout
-// viz run [--trace FILE] [--seed S] [--steps N] <service.viz> <component.viz>   -> JSON run on stdout
+// viz run [--trace FILE] [--seed S] [--steps N] [--max-states N] <service.viz> <component.viz>   -> JSON run on stdout
 // viz gen [--out FILE] [--runtime MODULE] <service.viz> <component.viz>   -> TypeScript module
 // Exit codes: 0 proved (check) or stopped (run), 1 violation, 2 error (syntax or type error, unreadable file, bad
 // trace, usage), 3 state budget exhausted, 4 internal error (a bug in the checker, or a module viz gen refuses).
@@ -14,7 +14,8 @@ import { VERSION } from "./version.js";
 
 const USAGE = `Usage: viz check [--max-states N] [--timing] [--engine bdd] [--workers N] [--accelerate] [--brokers MODE] [--text]
                  <service.viz> <component.viz>
-       viz run [--trace FILE] [--seed S] [--steps N] [--text] <service.viz> <component.viz>
+       viz run [--trace FILE] [--seed S] [--steps N] [--max-states N] [--text]
+                 <service.viz> <component.viz>
        viz gen [--out FILE] [--runtime MODULE] [--json | --text] <service.viz> <component.viz>
        viz --help
        viz --version
@@ -65,7 +66,9 @@ check, or an earlier output of viz run: each step's "act" and "externals"), then
   --seed S         chooses actions, values and external results pseudo-randomly
                    from S (a whole number), the same ones on every run, for at most
                    --steps N steps (default 100).
-A violation stops the run ("result": "violation").
+A violation stops the run ("result": "violation"). A state whose reads take more
+combinations of arguments than --max-states N (default ${DEFAULT_MAX_STATES}) ends it with
+"result": "inconclusive".
 
 viz gen writes the component as a TypeScript module for the runtime: the message
 types, the external predicates to implement, the service's protocol tables and
@@ -175,9 +178,9 @@ function checkArgs(args: string[]): { files: string[]; maxStates?: number; timin
 const EXIT = { proved: 0, stopped: 0, violation: 1, error: 2, inconclusive: 3 } as const;
 
 /** `run` arguments: options may come before, between or after the two files. */
-function runArgs(args: string[]): { files: string[]; trace?: string; seed?: number; steps?: number } {
+function runArgs(args: string[]): { files: string[]; trace?: string; seed?: number; steps?: number; maxStates?: number } {
   const files: string[] = [];
-  let trace: string | undefined, seed: number | undefined, steps: number | undefined;
+  let trace: string | undefined, seed: number | undefined, steps: number | undefined, maxStates: number | undefined;
   const whole = (name: string, v: string | undefined, min: number) => {
     if (v === undefined || !/^[0-9]+$/.test(v) || !Number.isSafeInteger(Number(v)) || Number(v) < min) {
       usage(`${name} needs a whole number${min ? " above 0" : ""}, got ${v === undefined ? "nothing" : `'${v}'`}`, "usage.bad_value");
@@ -192,12 +195,13 @@ function runArgs(args: string[]): { files: string[]; trace?: string; seed?: numb
     else if ((v = opt("--trace")) !== null) { if (v === undefined || v === "") usage("--trace needs a file", "usage.bad_value"); trace = v; }
     else if ((v = opt("--seed")) !== null) seed = whole("--seed", v, 0);
     else if ((v = opt("--steps")) !== null) steps = whole("--steps", v, 1);
+    else if ((v = opt("--max-states")) !== null) maxStates = whole("--max-states", v, 1);
     else if (a.startsWith("--")) usage(`unknown option '${a}'`, "usage.unknown_option", { option: a });
     else files.push(a);
   }
   if (files.length !== 2) usage(undefined, "usage.arguments");
   if (steps !== undefined && seed === undefined) usage("--steps needs --seed", "usage.bad_value");
-  return { files, trace, seed, steps };
+  return { files, trace, seed, steps, maxStates };
 }
 
 /** The steps of a trace file: a result with "steps" (viz check or viz run), or a list of steps. */
@@ -246,8 +250,8 @@ function main(cmd: string | undefined, args: string[]): number {
     return EXIT[r.result];
   }
   if (cmd === "run") {
-    const { files: [svc, comp], trace, seed, steps } = runArgs(args);
-    const r = runComponent(read(svc), read(comp), { trace: trace === undefined ? undefined : traceSteps(trace), seed, steps });
+    const { files: [svc, comp], trace, seed, steps, maxStates } = runArgs(args);
+    const r = runComponent(read(svc), read(comp), { trace: trace === undefined ? undefined : traceSteps(trace), seed, steps, maxStates });
     emit(r);
     return EXIT[r.result];
   }

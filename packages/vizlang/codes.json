@@ -74,7 +74,7 @@
       "code": "limit.read_arguments",
       "area": "limit",
       "rule": "spec.md#requests-reads-and-senders-01",
-      "summary": "The arguments a read may take in one state are more than the state budget: every reachable state evaluates the read for each."
+      "summary": "The arguments a read, or together the reads that properties and goals name, may take in one state are more than the state budget: every reachable state evaluates the read for each."
     },
     {
       "code": "limit.state_budget",

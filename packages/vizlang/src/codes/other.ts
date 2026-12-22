@@ -9,7 +9,7 @@ export const LIMIT = {
   "limit.e4_resources": { rule: "spec.md#engine-e4-wide-integer-ranges-01", summary: "Engine E4's integer sets grew beyond its bounds (BDD nodes, depth)." },
   "limit.ordered_combinations": { rule: "spec.md#ordered-values-01", summary: "The orders of a message's ordered fields against the values present are more than the state budget." },
   "limit.date_stretches": { rule: "spec.md#the-clock-of-dates", summary: "The stretches a run with dates may start in are more than the state budget." },
-  "limit.read_arguments": { rule: "spec.md#requests-reads-and-senders-01", summary: "The arguments a read may take in one state are more than the state budget: every reachable state evaluates the read for each." },
+  "limit.read_arguments": { rule: "spec.md#requests-reads-and-senders-01", summary: "The arguments a read, or together the reads that properties and goals name, may take in one state are more than the state budget: every reachable state evaluates the read for each." },
   "limit.date_units": { rule: "spec.md#dates-01", summary: "The units a message's date fields may take are more than the state budget." },
   "limit.timeline_zones": { rule: "spec.md#timelines-01", summary: "A limit of the timeline zones of 0.1." },
 } as const satisfies Record<string, CodeInfo>;
