@@ -315,7 +315,7 @@ rebuild it (lemma L2):
 - `exch`: the exchange id of each `key exchange` port;
 - `gen`: the generation of each timer and timeout (`due` is rebuilt from `state` and `gen` by `reschedule`);
 - `inflight`: per queue, the outbox keys of the unsettled messages, in queue order;
-- the ledgers of PO11 (`lagged`, `outside`, `late`, `read`), and the breaches found by the step and not yet reported
+- the ledgers of PO11 (`lagged`, `outside`, `tz`, `late`, `read`), and the breaches found by the step and not yet reported
   (section 10.2, F3);
 - `lastId`: per provides queue, the id of the client's last message (for rule 8, section 4.7): the last one taken there
   for the first time. A copy, also one out of place, does not move it;

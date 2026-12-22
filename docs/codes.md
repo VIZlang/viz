@@ -305,7 +305,7 @@ In `"result": "violation"` with `"kind": "runtime_error"`, in viz check, viz run
 | `runtime.missing_entry` | A field of a map entry read or changed for a key the map has no entry for. | `collection`, `key` | [maps-sets-and-loops-01](spec.md#maps-sets-and-loops-01) |
 | `runtime.module_version` | The runtime was given a module that another version of vizlang generated (or one without its version). | `module`, `runtime` | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `runtime.months_out_of_range` | add_months gives a date beyond the years 0001 to 9999. |  | [dates-01](spec.md#dates-01) |
-| `runtime.named_zones` | The runtime was given a program whose date types name a time zone, whose clock it does not compute yet. | `zone` | [named-zones](spec.md#named-zones) |
+| `runtime.named_zones` | Retired: before it computed the clock of a named zone, the runtime refused a program whose date types name one. | `zone` | [named-zones](spec.md#named-zones) |
 | `runtime.no_adapter` | The runtime has no implementation of an external predicate the handler calls. | `external` | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `runtime.none_sent` | A value that is none (an opaque, ordered or date value without a value) sent in a message, or returned by a read. |  | [values](spec.md#values) |
 | `runtime.not_opaque` | A value that should be an opaque value received in a message is not. |  | [values](spec.md#values) |
@@ -315,6 +315,7 @@ In `"result": "violation"` with `"kind": "runtime_error"`, in viz check, viz run
 | `runtime.recorded_not_run` | A request to the durable HTTP adapter with an id the instance has recorded and no record to answer it from (its commit left the response horizon, its dedup record was dropped or is in another conversation, or only a part of its unit was taken before); reported as a breach, not run, and answered with 500, which does not say that the request was not taken. |  | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `runtime.reentrant_delivery` | A delivery (or another entry that runs a step or changes the state) to an instance while a step of that instance is going on, from a host callback; refused, nothing changes. | `entity`, `entry` | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `runtime.timeline_none` | A timeline value that is none, compared. |  | [timelines-01](spec.md#timelines-01) |
+| `runtime.tz_mismatch` | The runtime was given a module generated under other rules of a time zone than the ones it has: another release of the tz database, or another hash of the zone's rules. | `zone`, `module`, `runtime` | [named-zones](spec.md#named-zones) |
 | `runtime.unit_over_capacity` | A unit of messages to the durable HTTP adapter, none of whose ids the instance has recorded, with more ids than the capacity of a port with retention by age: it can never be taken, so it is refused with 422, nothing committed or recorded. |  | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 
 ## Limits
@@ -393,5 +394,5 @@ In `"result": "generated"` of viz gen --json, and `"result": "refused"` of viz g
 |---|---|---|---|
 | `gen.frontend_forms` | viz gen refused a program with request clauses, reads or senders: the runtime does not run their rules yet, so no code is generated without them. | `port` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
 | `gen.generated` | viz gen generated the module. |  | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
-| `gen.named_zones` | viz gen refused a program whose date types name a time zone: the generated code does not compute its clock yet. | `zone` | [named-zones](spec.md#named-zones) |
+| `gen.named_zones` | Retired: before the generated code computed the clock of a named zone, viz gen refused a program whose date types name one. | `zone` | [named-zones](spec.md#named-zones) |
 | `gen.validation_failed` | viz gen refused to write a module its validator rejects (PO17): a bug of viz gen, not of the component. |  | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |

@@ -1,0 +1,20 @@
+// G3 of item 4: a range that ends at the empty 02:00 of 28 March 2027 in Paris. Its last unit with an instant is 01:00, and
+// a timer at 02:00 never fires: the range ends at its instant.
+type Hour = date 1h in @2027-03-28T00:00 .. @2027-03-28T02:00 zone Europe/Paris
+contract Clock {
+  message Go(k: int[0..2])
+  message Now(hour: Hour)
+  message Due(at: Hour)
+  queue 1
+  protocol {
+    initial Idle
+    Idle ? Go    -> Wait
+    Wait ! Now   -> Armed
+    Armed ! Due  -> Idle
+  }
+}
+service Zones {
+  tz 2026f
+  provides cli: Clock
+  time { timer lag 0ms }
+}

@@ -25,6 +25,12 @@ export interface DateSpec {
  *  of the type's last unit */
 export interface NamedZone { readonly name: string; readonly release: string; readonly table: ZoneTable }
 
+/** A named zone as a generated module records it (item4-proof.md 5.4): its name, the release, and the SHA-256 of the rules
+ *  the type's clock reads (`spanRules`), in place of the table */
+export interface ZoneRef { readonly name: string; readonly release: string; readonly sha256: string }
+/** Data with date types, as a generated module has it: each named zone is a `ZoneRef` */
+export type InModule<T> = T extends NamedZone ? ZoneRef : T extends object ? { [K in keyof T]: InModule<T[K]> } : T;
+
 const DAY = 86_400_000;
 
 /** The local ms of a literal written after '@': 2026-01-01, 2026-01-01T09:30, …T09:30:15, …T09:30:15.250; or a
@@ -207,6 +213,15 @@ export function unitAt(t: number, spec: Pick<DateSpec, "g" | "a">, z: ZoneTable)
   return floorDiv(wall - spec.a, spec.g);
 }
 
+/** What the clock of a date type reads of its zone (item4-proof.md 5.6, Lemma 7): the first instant of the span, and the
+ *  transitions and offsets from the stretch that holds it to the one that holds the span's end. Two tables that agree on
+ *  it give every label of the range the same first instant, and the same offset at every instant of the span. */
+export interface SpanRules { from: number; u: number[]; o: number[] }
+export function spanRules(s: DateSpec & { zone: NamedZone }): SpanRules {
+  const z = s.zone.table, from = absStart(s), a = stretchAt(from, z), b = stretchAt(absEnd(s), z);
+  return { from, u: z.u.slice(a, b), o: z.o.slice(a, b + 1) };
+}
+
 /** Whether unit `i` has no instant: the clock reaches its label and the next one at once (Lemma 3) */
 export function emptyUnit(i: number, spec: Pick<DateSpec, "g" | "a">, z: ZoneTable): boolean {
   return firstInstant(localOf(i, spec), z) === firstInstant(localOf(i + 1, spec), z);
@@ -285,6 +300,9 @@ export class Clocks {
     for (const d of dates) unit = Math.min(unit, unitOf(unitStart(d, c) - 1, c));
     return unit > t ? { unit, ms: unitStart(unit + 1, c) - b } : null;
   }
+  /** the offset of clock `i`'s named zone at instant `t` of its span (ms since 1970-01-01 UTC), in ms; null with a fixed
+   *  offset */
+  offsetAt(i: number, t: number): number | null { const z = this.cs[i].zone; return z ? wallAt(t, z.table) - t : null; }
   /** the ranges as a proof states them */
   text(): string {
     const one = (c: DateSpec & { name: string }) => `@${format(0, c)} .. @${format(c.n - 1, c)}`;

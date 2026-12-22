@@ -95,10 +95,7 @@ console.log("[the language]");
   no("--engine bdd", "type.outside_e4", "component", service(days("Europe/Paris")), { engine: "bdd", says: /Europe\/Paris/ });
   // a type written in place is shown with its zone, in every message
   no("a type written in place", "type.date_out_of_range", "@2030", service(days("Europe/Paris")), { c: `component X for S {\n  var v: ${days("Asia/Tokyo").slice(9)}\n  on cli?Go { v = @2030-01-01  send cli!Ok(now(D)) }\n}\n`, says: /zone Asia\/Tokyo/ });
-  const g = generate(service(days("Europe/Paris")), TODAY) as Outcome;
-  line(g.errors?.[0].code === "gen.named_zones" && g.errors[0].line === 1, `viz gen refuses the program: ${g.errors?.[0].message ?? g.result}`);
-  const g2 = generate(service(days("+01:00")), `${days("Asia/Tokyo").replace("type D", "type F")}\n${TODAY}`) as Outcome;
-  line(g2.errors?.[0].code === "gen.named_zones" && g2.errors[0].file === "component", `viz gen refuses a zone in the component: ${g2.errors?.[0].message ?? g2.result}`);
+  for (const [what, r] of [["in the service", generate(service(days("Europe/Paris")), TODAY)], ["in the component", generate(service(days("+01:00")), `${days("Asia/Tokyo").replace("type D", "type F")}\n${TODAY}`)]] as const) line(r.result === "generated", `viz gen takes a zone ${what}: ${(r as Outcome).errors?.[0].message ?? r.result}`);
 }
 
 // ---------------------------------------------------------------- viz run: units, starts and timers

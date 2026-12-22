@@ -2,7 +2,7 @@ import {
   AllowDecl, ComponentDecl, ContractDecl, Dir, EventRef, Expr, Handler, LangError, Loc, Program, Property,
   ROUND_MODES, RoundMode, ServiceDecl, Stmt, TypeRef, amountsOf, propEvents,
 } from "./ast.js";
-import { DateSpec, absEnd, absStart, format, indexOf, onBoundary } from "./dates.js";
+import { DateSpec, InModule, absEnd, absStart, format, indexOf, onBoundary } from "./dates.js";
 import { namedZone, tzRelease, zoneNames } from "./zones.js";
 import type { Coded, TypeCode } from "../codes/index.js";
 
@@ -94,8 +94,6 @@ export function readFields(p: RPort, r: RRead): { name: string; type: RType }[] 
 /** The first port with a form of item 9 (request clauses, reads, senders), or null. Until the runtime enforces their
  *  rules, `viz gen` and the runtime refuse such a program rather than run it without them. */
 export const frontendPort = (s: { ports: RPort[] }): RPort | null => s.ports.find((p) => p.contract.requests || p.contract.reads || p.from) ?? null;
-/** Why the runtime and `viz gen` refuse a program that names a zone, until they compute its clock (item 4, M4) */
-export const zonesRefused = (z: string): string => `the date types of zone ${z} need the clock of a named zone, which generated code and the runtime do not compute yet`;
 export interface RService {
   name: string;
   ports: RPort[];
@@ -154,7 +152,7 @@ export function contractDir(port: RPort, cd: Dir): Dir {
   return port.provided ? cd : cd === "?" ? "!" : "?";
 }
 
-export function typeName(t: RType): string {
+export function typeName(t: RType | InModule<RType>): string {
   switch (t.k) {
     case "bool": return "bool";
     case "int": return `int[${t.lo}..${t.hi}]`;

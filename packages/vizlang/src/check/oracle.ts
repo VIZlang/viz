@@ -2,7 +2,7 @@
 import { externalCallBound } from "./bound.js";
 import { LangError, Loc } from "../lang/ast.js";
 import { parse } from "../lang/parser.js";
-import { RService, buildModel, frontendPort, zonesRefused } from "../lang/typecheck.js";
+import { RService, buildModel, frontendPort } from "../lang/typecheck.js";
 import { CheckOptions, CheckResult, Searched, explore } from "./explore.js";
 import { DslComponent } from "./impl.js";
 import { RunOptions, RunResult, run } from "../run/run.js";
@@ -44,15 +44,6 @@ export function check(serviceSrc: string, componentSrc: string, opts: CheckOptio
   }
 }
 
-/** Where a program first names zone `z` in a date type, or null */
-function zoneAt(z: string, x: unknown, file: string): { loc: Loc; file: string } | null {
-  if (!x || typeof x !== "object") return null;
-  const o = x as { k?: unknown; zone?: { name: string; loc: Loc } };
-  if (o.k === "date" && o.zone?.name === z) return { loc: o.zone.loc, file };
-  for (const y of Object.values(x)) { const r = zoneAt(z, y, file); if (r) return r; }
-  return null;
-}
-
 /** `viz gen` refusing the module it wrote (PO17, Q5): the validator found it is not an image of the component under the
  *  rules (docs/design/po17-proof.md), so it is not proved to compute what `viz run` computes. A bug of viz gen,
  *  never of the program. */
@@ -67,12 +58,6 @@ export function generate(serviceSrc: string, componentSrc: string, opts: GenOpti
     if (fp) {
       const loc = parse(serviceSrc, "service").decls.flatMap((d) => d.kind === "service" ? d.ports : []).find((p) => p.name === fp.name)!.loc;
       throw new LangError("type", `viz gen does not generate a program with request clauses, reads or senders yet (port '${fp.name}'): the runtime does not enforce their rules, and the module would run without them; viz check and viz run take it`, loc, "service", { code: "gen.frontend_forms", values: { port: fp.name } });
-    }
-    // item 4, until its milestone M4: the module would compute the clock of a named zone under other rules
-    if (model.service.tz) {
-      const z = model.service.tz.zones[0];
-      const at = zoneAt(z, parse(serviceSrc, "service"), "service") ?? zoneAt(z, parse(componentSrc, "component"), "component")!;
-      throw new LangError("type", `viz gen does not generate a program with named zones yet: ${zonesRefused(z)}; viz check and viz run take it`, at.loc, at.file, { code: "gen.named_zones", values: { zone: z } });
     }
     const code = generateTs(model.service, model.component!, { ...opts, sources: { service: serviceSrc, component: componentSrc } });
     const { findings } = validateModule(model.service, model.component!, code, { runtime: opts.runtime, version: opts.version });

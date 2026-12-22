@@ -10,14 +10,23 @@ breaking changes.
 
 ### Added
 
+- **Named time zones in the generated code and the runtime (item 4 of 0.2, milestone M4; docs/spec.md, "Named zones";
+  docs/design/item4-proof.md, 5.6).** `viz gen` and the runtime take a program whose date types name a zone. A module
+  records each zone's name, the release and a hash of the rules its dates read, and the validator compares them with the
+  source; `new Runtime` computes them from its own data and refuses a difference before any step (the new code
+  `runtime.tz_mismatch`). A timer at a date fires at the date's first instant, across a jump or a repeated hour too. The
+  runtime compares the host's tz data with the program's release at each step, and reports a difference, or a zone the
+  host does not know, once per stretch as the breach `tz_rules_differ`; no step reads the host's data. The codes
+  `gen.named_zones` and `runtime.named_zones` stay in the registry and are no longer given. Tested by
+  `test/zones-runtime.ts`, nine conformance cases (`test/conformance/cases/zone-*`) in process and over HTTP, and the
+  gates `f3` and `owes` of the durable runtime. A module of a program without a named zone is the same, byte for byte.
 - **Named time zones in the language and the checker (item 4 of 0.2, milestones M2 and M3; docs/spec.md, "Named
   zones"; docs/design/item4-proof.md).** A date type may name a zone of the IANA database, `date 1h in A .. B zone
   Europe/Paris`, and the service then states the release of its rules, `tz 2026f`. A unit begins the first time the
   wall clock reaches its label, so a day may last 23 or 25 hours and a unit inside a jump has no instant: the boundary
   step skips it. `viz check` proves such programs exactly, and the `range` of a proof names the release and the zones;
   `viz run` follows the same clock, writes `start` with its offset, and refuses a start without one that the clock
-  never shows or shows twice. `viz gen` and the runtime refuse these programs (`gen.named_zones`,
-  `runtime.named_zones`) until milestone M4. New codes `syntax.zone_name_form`, `syntax.tz_form`,
+  never shows or shows twice. New codes `syntax.zone_name_form`, `syntax.tz_form`,
   `type.zone_needs_tz`, `type.tz_release`, `type.unknown_zone` and `type.date_range_empty`. Tested by `test/zones.ts`,
   with its mutations, and `run-timed.ts --zones`, random programs around the transitions of random zones against a
   reference that computes the clocks by itself (G5). A program without a named zone that is accepted gives the same output, byte for

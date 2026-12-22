@@ -41,7 +41,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DslComponent } from "../src/check/impl.js";
-import { absStart, datesOf } from "../src/lang/dates.js";
+import { datesOf, unitStart } from "../src/lang/dates.js";
 import { Value, isFinal } from "../src/lang/typecheck.js";
 import { Action, Conv, Ded, Msg, Semantics, State, StepResult } from "../src/run/step.js";
 import { Delivery, Outbound, Runtime } from "../src/runtime/index.js";
@@ -250,10 +250,14 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
       // the unit's boundary (`ta`)
       const tm = s.tm!.map((h, k) => {
         const w = s.dk?.ta[k];
-        return w ? absStart(sem.dclocks[w.c]) + w.d * sem.dclocks[w.c].g - base : h;
+        return w ? unitStart(w.d, sem.dclocks[w.c]) - base : h;
       });
+      // an instance whose first step was refused has not kept a reading of its date clocks: alpha gives the units at its
+      // `now`, which its next step reads as well
+      const dk = r.dk && { ...r.dk };
+      if (dk && dk.t[0] < 0 && !rt.sem.syncDates({ ...r, dk })) return "the instance begins outside the ranges";
       d = diff("now", shift(r.now), s.now) ?? diff("timers", r.tm!.map(shift), tm) ?? diff("timed monitors", r.tc!.map((x) => x.map(shift)), s.tc)
-        ?? (s.dk ? diff("date clocks", { t: r.dk!.t, h: r.dk!.h.map(shift) }, { t: s.dk.t, h: s.dk.h }) : null);
+        ?? (s.dk ? diff("date clocks", { t: dk!.t, h: dk!.h.map(shift) }, { t: s.dk.t, h: s.dk.h }) : null);
       if (d) return d;
     }
     if (s.tl && linesRead) { d = diff("timelines", { h: r.tl!.h.map((h, k) => h + origin[k]), r: r.tl!.r }, { h: s.tl.h, r: s.tl.r.map((x, k) => x + (preBack.get(sem.lines[k].name) ?? 0)) }); if (d) return d; }
