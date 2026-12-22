@@ -453,6 +453,9 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
       if (t.k === "timeline") err("type.external_timeline_param", `external '${e.name}': a timeline value cannot be passed to an external in 0.1; compare it in the handler instead`, e.loc, undefined, { values: { external: e.name } });
       return t;
     }));
+    e.params.forEach((f, i) => {
+      if (e.params.findIndex((g) => g.name === f.name) < i) err("type.duplicate_param", `external '${e.name}' has two parameters named '${f.name}'; give each its own name`, e.loc, undefined, { values: { name: f.name } });
+    });
   }
   const checkEvent = (e: EventRef) => {
     if (e.dir === "is") {
@@ -503,7 +506,15 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
     });
     return out;
   };
-  const sameType = (a: RType, b: RType) => (a.k === "int" && b.k === "int") || typeName(a) === typeName(b);
+  /** One type, as in a handler: a kind and a name, also the hidden name of a type written in place (two `ordered` fields
+   *  are two types); every integer is one type, whatever its range. The text of `typeName` does not tell them apart. */
+  const sameType = (a: RType, b: RType) => a.k === b.k && (a as { name?: string }).name === (b as { name?: string }).name;
+  const inPlace = (a: RType, b: RType) => (typeName(a) === typeName(b) ? "; each type written in place is its own: declare it once with 'type T = …' and give both the type T" : "");
+  /** the names of an event that no rule reads (a `count`, a goal), each once as in every other event */
+  const noRepeat = (e: EventRef) => {
+    const b = e.binds?.find((x, i) => x !== null && e.binds!.indexOf(x) < i);
+    if (typeof b === "string") err("type.duplicate_bind", `the name '${b}' appears twice in the same event`, e.loc, undefined, { values: { name: b } });
+  };
   const checkSet = (set: EventRef[], bindsAllowed: boolean, what: string) => {
     for (const e of set) {
       checkEvent(e);
@@ -523,12 +534,12 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
       if (ns.length !== names.length || ns.some((n) => !names.includes(n))) {
         err("type.alternatives_bind_differ", `the alternatives of '… or …' must bind the same names (${names.join(", ") || "none"})`, a[i].loc);
       }
-      for (const n of ns) if (!sameType(m.get(n)!, per[0].get(n)!)) err("type.bind_types_differ", `'${n}' binds fields of different types`, a[i].loc, undefined, { values: { name: n } });
+      for (const n of ns) if (!sameType(m.get(n)!, per[0].get(n)!)) err("type.bind_types_differ", `'${n}' binds fields of different types${inPlace(m.get(n)!, per[0].get(n)!)}`, a[i].loc, undefined, { values: { name: n } });
     });
     for (const e of b) {
       for (const [n, t] of bindsOf(e)) {
         if (!names.includes(n)) err("type.name_not_bound", `'${n}' is not bound in the first event; bind it there, for example ${a[0].port}${a[0].dir}${a[0].msg}(${n})`, e.loc, undefined, { values: { name: n } });
-        if (!sameType(t, per[0].get(n)!)) err("type.bind_types_differ", `'${n}' binds fields of different types (${typeName(per[0].get(n)!)} and ${typeName(t)})`, e.loc, undefined, { values: { name: n } });
+        if (!sameType(t, per[0].get(n)!)) err("type.bind_types_differ", `'${n}' binds fields of different types (${typeName(per[0].get(n)!)} and ${typeName(t)})${inPlace(per[0].get(n)!, t)}`, e.loc, undefined, { values: { name: n } });
       }
     }
   };
@@ -550,6 +561,7 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
         const ev = (e: EventRef) => `${e.port}${e.key !== undefined ? `[${e.key}]` : ""}${e.dir}${e.msg}`;
         if (a.op === "count") {
           if (a.x !== undefined) err("type.count_takes_no_value", `'count' counts events and takes no value: write count(${a.e.map(ev).join(" or ")}) bound N`, a.loc);
+          a.e.forEach(noRepeat);
         } else {
           if (a.x === undefined) err("type.amount_needs_value", `'${a.op}' takes the value of a field: write ${a.op}(${ev(a.e[0])}(x): x)`, a.loc, undefined, { values: { op: a.op } });
           for (const e of a.e) {
@@ -571,7 +583,7 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
       for (const e of [...p.b, ...p.c]) {
         for (const [n, t] of bindsOf(e)) {
           const was = seen.get(n);
-          if (was && !sameType(was, t)) err("type.bind_types_differ", `'${n}' binds values of different types (${typeName(was)} and ${typeName(t)})`, e.loc, undefined, { values: { name: n } });
+          if (was && !sameType(was, t)) err("type.bind_types_differ", `'${n}' binds values of different types (${typeName(was)} and ${typeName(t)})${inPlace(was, t)}`, e.loc, undefined, { values: { name: n } });
           seen.set(n, t);
         }
       }
@@ -602,6 +614,7 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
     for (const e of g.seq) {
       if (e.dir === "is") err("type.goal_outcome", `a goal reaches messages; the outcome of '${e.port}' cannot be a step of a goal in 0.1`, e.loc, undefined, { values: { external: e.port } });
       checkEvent(e);
+      noRepeat(e);
       if (e.key !== undefined) err("type.goal_key", `a goal is reached in any conversation; write '${e.port}${e.dir}${e.msg}' without '[${e.key}]'`, e.loc, undefined, { values: { port: e.port } });
     }
   }
@@ -636,6 +649,8 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
   const list: RFault[] = [];
   const owner = new Map<string, Loc>();
   s.faults.list.forEach((f, x) => {
+    // the step function counts a budget down to 0, which one below 0 never meets
+    if (typeof f.n === "number" && f.n < 0) err("type.negative_fault_budget", `'${f.kind} ${f.n}': a budget is the most faults of a run, so at least 0${f.kind === "loss" ? " ('loss any' has no limit)" : ""}`, f.loc, undefined, { values: { kind: f.kind, n: f.n } });
     if (!f.on && f.kind !== "reorder" && s.faults.list.slice(x + 1).some((g) => !g.on && g.kind === f.kind)) return;
     let names: string[];
     if (f.on) {
@@ -836,6 +851,7 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
     h.params.forEach((pn, i) => {
       if (varTypes.has(pn)) cerr("type.name_hidden", `the parameter '${pn}' hides the variable of the same name; use another name`, h.loc, { values: { name: pn } });
       if (per && pn === per.name) cerr("type.name_hidden", `the parameter '${pn}' hides the instance key; use another name`, h.loc, { values: { name: pn } });
+      if (h.params.indexOf(pn) < i) cerr("type.duplicate_param", `the handler '${key}' names two parameters '${pn}'; give each its own name`, h.loc, { values: { name: pn } });
       scope.set(pn, msg.fields[i].type);
     });
     if (h.key !== undefined) {
