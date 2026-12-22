@@ -218,7 +218,7 @@ export class Renderer {
         if (win) return `runtime rejects ${lab}?${this.showMsg(p, m)}: ${win} (explicit error to the sender)${late}`;
         if (outcome === "rejected") return `runtime rejects ${lab}?${this.showMsg(p, m)}: outside the protocol in state '${c ? c.mv : s.mv[i]}' (explicit error to the sender)${late}`;
         if (outcome === "refused") return `runtime refuses ${lab}?${this.showMsg(p, m)}: '${p.name}' has ${this.sem.max(i)} conversation(s) open, its max (explicit refusal to the sender)${late}`;
-        if (outcome === "replayed" && isRR(p)) return `runtime answers the copy of ${lab}?${this.showMsg(p, m)} from its record: the reply it had, or the same refusal (dedup)${late}`;
+        if (outcome === "replayed" && isRR(p)) return `runtime answers the copy of ${lab}?${this.showMsg(p, m)} from its record, and does not run it again: the reply, once there is one, or the same refusal (dedup)${late}`;
         if (outcome === "replayed") return `runtime answers the copy of ${lab}?${this.showMsg(p, m)} with the replies it recorded for that message (dedup)${late}`;
         if (a.late) return `runtime rejects ${lab}?${this.showMsg(p, m)}: an instant is outside its window after arrival (explicit error to the sender)${late}`;
         // with instants, the event carries the ones chosen at arrival

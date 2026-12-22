@@ -103,6 +103,7 @@ refuses("a state that receives and sends (RR2)", "type.rr_state_mixed", service(
 refuses("an initial state that sends (RR2)", "type.rr_state_mixed", service({ contract: contract({ protocol: "    I ! Yes -> J\n    J ? Ask -> W\n    W ! Yes -> J\n    W ! No -> J\n    W ! Busy -> J" }) }));
 refuses("a request that leads to an idle state (RR3)", "type.rr_alternation", service({ contract: contract({ protocol: "    I ? Ask -> J\n    J ? Ask -> W\n    W ! Yes -> I\n    W ! No -> I\n    W ! Busy -> I" }) }));
 refuses("a reply that leads to a pending state (RR3)", "type.rr_alternation", service({ contract: contract({ protocol: "    I ? Ask -> W\n    W ! Yes -> V\n    W ! No -> I\n    W ! Busy -> I\n    V ! Yes -> I" }) }));
+refuses("a reply that leads back to the state that owes it (RR3)", "type.rr_alternation", service({ contract: contract({ protocol: "    I ? Ask -> W\n    W ! Yes -> W\n    W ! No -> I\n    W ! Busy -> I" }) }));
 refuses("a pending state without the timeout reply (RR3)", "type.rr_alternation", service({ contract: contract({ protocol: "    I ? Ask -> W\n    W ! Yes -> J\n    W ! No -> I\n    W ! Busy -> I\n    J ? Ask -> V\n    V ! Yes -> I" }) }));
 const TWO = "  request Ask -> Yes, No within 5ms else Busy\n  request Get -> Got within 5ms else Busy";
 refuses("a pending state reached by two requests (RR3)", "type.rr_alternation", service({ contract: contract({ messages: "  message Get\n  message Got", clauses: TWO, protocol: "    I ? Ask -> W\n    I ? Get -> W\n    W ! Yes -> I\n    W ! No -> I\n    W ! Got -> I\n    W ! Busy -> I" }) }));
@@ -150,6 +151,26 @@ refuses("the sender of a dead letter (SN3)", "type.sender_value", `${KD}
 contract Q { key k: K  message Job  message Ack  message Nack  protocol { initial I  I ? Job -> W  W ! Ack -> I  W ! Nack -> I } }
 service S { provides cli: Q max 1  faults { dead_letter 1 on cli }  property p: never cli~DeadLetter from A }`, comp("  on cli[k]?Job { send cli[k]!Ack }"));
 refuses("an outcome in 'allow' (SN2)", "type.sender_value", from("cli?Ask by any  cli@N by any  ok() is true by any", undefined, "  external ok(): bool"), FROM);
+// a name that is no sender would be bound, and with nothing to compare it with it would match every sender
+const ANY = "cli?Ask by any  cli@N by any";
+for (const [form, prop] of [
+  ["a goal", "goal g: reach cli?Ask from Bee"],
+  ["an amount", "property p: always count(cli?Ask from Bee) bound 9 <= 0"],
+  ["'precedes each'", "property p: cli?Ask from Bee precedes each cli!Yes"],
+  ["'respond'", "property p: after cli?Ask from Bee respond cli!Yes"],
+  ["the first event of 'only if'", "property p: cli?Ask from Bee only if cli!Yes"],
+  ["the second event of 'only if'", "property p: cli!Yes only if cli?Ask from Bee"],
+]) refuses(`a misspelt sender in ${form} (SN3)`, "type.sender_value", from(ANY, undefined, `  ${prop}`), FROM);
+refuses("an enum of senders with a value 'any' (SN1)", "type.sender_type", service({ decls: "type R = enum { any, B }", port: "provides cli: Shop from R", items: "  allow { cli?Ask by any }" }));
+refuses("a message field named 'from' on a port with senders (SN3)", "type.name_hidden", service({ decls: ROLE, port: "provides cli: Shop from R", items: "  allow { cli?Ask by any }", contract: contract().replace("message Ask", "message Ask(from: bool)") }), comp("  on cli?Ask(x) { send cli!Yes }"));
+refuses("a read parameter named 'from' on a port with senders (SN3)", "type.name_hidden", service({ decls: ROLE, port: "provides cli: Shop from R", items: "  allow { cli?Ask by any  cli@N by any }", contract: contract({ reads: "  read N(from: bool): bool" }) }), reads("read N(x) = x"));
+refuses("a state that replies and that no request leads to (RR3)", "type.rr_alternation", service({ contract: contract({ protocol: "    I ? Ask -> W\n    W ! Yes -> I\n    W ! No -> I\n    W ! Busy -> I\n    V ! Yes -> I" }) }));
+refuses("the sender bound by its position in a dead letter (SN3)", "type.event_bind_count", `${ROLE}
+${KD}
+contract Q { key k: K  message Job(b: bool)  message Ack  message Nack  protocol { initial I  I ? Job -> W  W ! Ack -> I  W ! Nack -> I } }
+service S { provides cli: Q max 1 from R  allow { cli?Job by A }  faults { dead_letter 1 on cli }  property p: cli?Job(b) from w precedes each cli~DeadLetter(b, w) }`, comp("  on cli[k]?Job(b) { send cli[k]!Ack }"));
+refuses("senders on a 'requires' port (SN1)", "type.sender_type", service({ decls: ROLE, port: "requires cli: Shop from R", items: "  allow { cli?Yes by any }" }), comp("  on cli?Yes { }\n  on cli?No { }\n  on cli?Busy { }"));
+for (const b of ["redeliver", "dead_letter 1"]) refuses(`'${b}' on a port with request clauses (RR5)`, "type.rr_port_side", service({ decls: KD, contract: contract({ key: KEY, protocol: "    I ? Ask -> W\n    W ! Ack -> I\n    W ! Nack -> I", clauses: "  request Ask -> Ack within 5ms else Nack" }).replace("message Yes", "message Ack").replace("message No\n", "message Nack\n").replace("  message Busy\n", ""), port: "provides cli: Shop max 1", items: `  faults { ${b} on cli }` }), comp("  on cli[k]?Ask { send cli[k]!Ack }"));
 const ARG = service({ decls: ROLE, port: "provides cli: Shop from R", items: "  allow { cli?Ask by any }", contract: contract().replace("message Ask", "message Ask(i: int[0..1])") });
 gives("a handler with its fields and its sender", "proved", ARG, comp("  on cli?Ask(i) from who { send cli!Yes }"));
 refuses("the sender's name also among the fields (SN3)", "type.handler_param_count", ARG, comp("  on cli?Ask(i, who) from who { send cli!Yes }"));
@@ -275,6 +296,33 @@ const FIRST = from("cli?Ask by any  cli@N by any", "provides cli: Shop from U", 
 gives("an opaque sender: another may send", "property p", FIRST, OWN("send cli!Yes"));
 const ACK = service({ decls: ROLE, port: "provides cli: Shop from U", contract: contract({ messages: "", reads: "" }), items: "  allow { cli?Ask by any }\n  property p: at_most 1 cli!No\n  goal g: reach cli!Yes, cli!No" });
 gives("an opaque sender compared with the first one", "property p", ACK, comp("  var o: U\n  on cli?Ask from w { if o == none { o = w } if o == w { send cli!Yes } else { send cli!No } }"));
+cases.push(["the detail of an unreachable goal names the sender", (a) => {
+  const r = a.check(from("cli?Ask by A  cli@N by any", undefined, "  goal g: reach cli?Ask from B"), WHO);
+  return r.result === "violation" && r.kind === "unreachable_goal" && r.detail!.includes("(reach cli?Ask from B)");
+}]);
+cases.push(["viz run does not say that a request still pending has a reply", (a) => {
+  const s = service({ items: "  faults { dup 1 on cli }" });
+  const act = [{ type: "env_send", port: "cli", msg: "Ask", values: [] }, { type: "dup", port: "cli", queue: "to_component", index: 0 }, { type: "deliver", port: "cli" }, { type: "deliver", port: "cli" }].map((x) => ({ act: x }));
+  const r = a.run(s, comp("  timer t\n  on cli?Ask { start t after 1ms }\n  on t { send cli!Busy }"), { trace: act });
+  const last = r.result === "stopped" ? r.steps[r.steps.length - 1].action : "";
+  if (process.argv.includes("--verbose") && !last.includes("once there is one")) console.log(`    pending copy: ${JSON.stringify(r).slice(0, 300)}`);
+  return last.includes("from its record") && last.includes("once there is one");
+}]);
+cases.push(["viz run lists a read no property names", (a) => {
+  const s = from(ANY);
+  const r = a.run(s, WHO, { trace: [] });
+  return r.result === "stopped" && r.enabled!.some((x) => x.type === "read" && x.read === "N");
+}]);
+cases.push(["a provider with request clauses is not asked for 'idempotent'", (a) => {
+  const s = (clauses: string) => service({ contract: contract({ clauses }), port: "requires cli: Shop" }).replace("service S", "service S durable");
+  const warned = (clauses: string) => {
+    const r = a.check(s(clauses), comp("  on cli?Yes { }\n  on cli?No { }\n  on cli?Busy { }")) as ReturnType<typeof check> & { warning_codes?: { code: string }[] };
+    if (r.result === "error" && process.argv.includes("--verbose")) console.log(`    idempotent: ${r.errors[0].message}`);
+    if (r.result !== "proved") throw new Error(`the program is not proved: ${r.result}`);
+    return (r.warning_codes ?? []).some((w) => w.code === "warning.durable_no_idempotent");
+  };
+  return !warned("  request Ask -> Yes, No within 5ms else Busy") && warned("");
+}]);
 cases.push(["viz run refuses a sender 'allow' does not list", (a) => {
   const s = from("cli?Ask by A  cli@N by A");
   const go = (act: unknown) => { const r = a.run(s, WHO, { trace: [{ act }] }); return r.result === "error" ? "error" : r.result; };
@@ -413,6 +461,21 @@ const MUTATIONS: { name: string; file: string; from: string; to: string }[] = [
   { name: "SN2: an outcome in 'allow' is not refused first", file: "lang/typecheck.ts", from: "if (a.event.dir === \"is\") err(", to: "if (false as boolean) err(" },
   { name: "SN3: the sender is taken out of a handler's fields by its name", file: "lang/typecheck.ts", from: "if (h.fromAdded) {", to: "if (h.from !== undefined && h.params[declared] === h.from) {" },
   { name: "SN3: a handler checked again keeps the sender twice", file: "lang/typecheck.ts", from: "if (h.fromAdded) {", to: "if (false as boolean) {" },
+  { name: "SN3: a goal's misspelt sender matches every sender", file: "lang/typecheck.ts", from: "senderCompared([e], []);", to: "" },
+  { name: "SN3: an amount's misspelt sender matches every sender", file: "lang/typecheck.ts", from: "senderCompared(a.e, []);", to: "" },
+  { name: "SN3: a misspelt sender of A matches every sender", file: "lang/typecheck.ts", from: "senderCompared(p.a, p.b);", to: "" },
+  { name: "SN3: a misspelt sender of 'only if' matches every sender (first event)", file: "lang/typecheck.ts", from: "senderCompared(p.b, p.c);", to: "" },
+  { name: "SN3: a misspelt sender of 'only if' matches every sender (second event)", file: "lang/typecheck.ts", from: "senderCompared(p.c, p.b);", to: "" },
+  { name: "SN3: a dead letter binds its sender by position", file: "lang/typecheck.ts", from: "if (port.from && e.binds) {", to: "if (false as boolean && e.binds) {" },
+  { name: "SN1: a 'requires' port may have senders", file: "lang/typecheck.ts", from: "if (!p.provided || (type.k !== \"enum\"", to: "if ((type.k !== \"enum\"" },
+  { name: "RR5: a broker may hold a port with request clauses", file: "lang/typecheck.ts", from: "if (bk) err(", to: "if (false as boolean && bk) err(" },
+  { name: "SN1: a sender may be named 'any'", file: "lang/typecheck.ts", from: "if (type.k === \"enum\" && type.values.includes(\"any\")) err(", to: "if (false as boolean) err(" },
+  { name: "SN3: a field may be named 'from'", file: "lang/typecheck.ts", from: "if (m.fields.some((f) => f.name === SENDER)) err(", to: "if (false as boolean) err(" },
+  { name: "RR3: a state no request leads to may reply", file: "lang/typecheck.ts", from: "if (pending(st) && !into.has(st)) err(", to: "if (false as boolean) err(" },
+  { name: "the unreachable goal is named without its sender", file: "check/keyed.ts", from: "${e.from ? ` from ${e.from.name}` : \"\"}`).join", to: "`).join" },
+  { name: "viz run says a pending request had a reply", file: "run/render.ts", from: "the reply, once there is one, or", to: "the reply it had, or" },
+  { name: "viz run lists only the reads a property names", file: "run/run.ts", from: "...openings(s), ...unnamed]", to: "...openings(s)]" },
+  { name: "a provider with request clauses is asked for 'idempotent'", file: "check/explore.ts", from: "!p.provided && !p.contract.requests && ", to: "!p.provided && " },
   { name: "the reads are not evaluated in each state", file: "run/step.ts", from: "if (!this.reads.size) return null;", to: "return null;" },
   { name: "RR-S: the reply joins the queue (plain port)", file: "run/step.ts", from: "if (isRR(pj) && pj.provided) { done.ev[j]", to: "if (false) { done.ev[j]" },
   { name: "RR-S: the reply joins the queue (keyed port)", file: "run/step.ts", from: "if (isRR(pj) && pj.provided) { c.ev", to: "if (false) { c.ev" },

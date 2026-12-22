@@ -2121,7 +2121,7 @@
       "code": "type.sender_type",
       "area": "type",
       "rule": "spec.md#requests-reads-and-senders-01",
-      "summary": "'from' on a 'requires' port, or with a sender type that is neither an enum nor an opaque type (SN1).",
+      "summary": "'from' on a 'requires' port, or with a sender type that is neither an enum nor an opaque type, or an enum with a value named 'any' (SN1).",
       "values": [
         "port",
         "type"
@@ -2141,7 +2141,7 @@
       "code": "type.sender_value",
       "area": "type",
       "rule": "spec.md#requests-reads-and-senders-01",
-      "summary": "A sender that is not a value of the port's sender type, or a sender where there is none (a port without 'from', a message the component sends).",
+      "summary": "A sender that is not a value of the port's sender type and that no other event is compared with, or a sender where there is none (a port without 'from', a message the component sends).",
       "values": [
         "port",
         "value"

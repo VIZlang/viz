@@ -917,7 +917,9 @@ or `any`, the only form for an opaque `T` (`type.sender_value`).
 - The peer chooses the sender with the message or the read, among those `allow` lists: a value of the enum, or an opaque
   value as for a field. A copy keeps its sender.
 - A handler may bind it: `on cli?Add(item, qty) from who`. An event may name it: `cli?Add from Customer` matches that sender,
-  and `cli?Add from who` binds it, where an event's fields are bound.
+  and `cli?Add from who` binds it, where an event's fields are bound and an event it is compared with uses the name too; a
+  name that is neither would match every sender, and is refused (`type.sender_value`).
+- The sender type has no value named `any`, and no message the component receives there and no read has a field named `from`.
 - In a trace the sender is the last value of the message or the read, shown as `from=…`.
 
 ## Semantics (what the checker explores)
@@ -1189,6 +1191,7 @@ the clock, so the same input gives the same output, byte for byte.
 | `{"type": "deliver", "port"}` | 3, 4 and 5: the first message to the component is discarded, rejected or received; `index` as for rule 2 |
 | `{"type": "lose", "port", "queue", "index"}` | 6; `queue` is `to_component` or `from_component` |
 | `{"type": "dup", "port", "queue", "index"}` | 7 |
+| `{"type": "read", "port", "read", "values"}` | the client reads the component's state (0.2, "Requests, reads and senders"): `values` are the parameters, then the sender on a port with senders; never a `key` |
 | `{"type": "resend", "port"}` | 8, the client resends its last message |
 | `{"type": "redeliver", "port", "key"}` | the broker delivers again the message not acknowledged (F9, `redeliver`) |
 | `{"type": "advance", "ms"}` | time passes by `ms` (0.1, "Time"), in ms, with decimals |
@@ -1200,7 +1203,7 @@ ms (default: the start of its window), or `late: true`: an instant is outside it
 the message (a copy that a `dedup` record answers is replayed instead). `viz run` keeps a virtual clock that only `advance` moves; its ticks are as fine as the decimals of
 the trace.
 
-On a keyed port every `act` has `key`, the conversation's key, and a step may have `watch` (see "Keys,
+On a keyed port every `act` but `read` has `key`, the conversation's key, and a step may have `watch` (see "Keys,
 conversations and instances").
 
 Exit codes: 0 when the run stops, 1 for a violation, 2 for an error (as for `viz check`, and a trace that

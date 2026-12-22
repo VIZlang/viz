@@ -1205,7 +1205,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     return {
       result: "violation",
       kind: "unreachable_goal",
-      detail: `no trace reaches the goal '${g.name}' (reach ${g.seq.map((e) => `${e.port}${e.dir}${e.msg}`).join(", ")})`,
+      detail: `no trace reaches the goal '${g.name}' (reach ${g.seq.map((e) => `${e.port}${e.dir}${e.msg}${e.from ? ` from ${e.from.name}` : ""}`).join(", ")})`,
       steps: [],
       states: count(),
       ...ms(),

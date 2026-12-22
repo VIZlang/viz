@@ -235,9 +235,9 @@ In `"result": "error"`, an error with `"phase": "type"`.
 | `type.send_instant` | A send of a message with a field that is an instant. | `field`, `message` | [time-01](spec.md#time-01) |
 | `type.send_needs_key` | A send on a keyed port without the key of the conversation. | `port` | [keys-conversations-and-instances-01](spec.md#keys-conversations-and-instances-01) |
 | `type.send_received_message` | A send of a message that the component receives on the port. | `message`, `port` | [component](spec.md#component) |
-| `type.sender_type` | 'from' on a 'requires' port, or with a sender type that is neither an enum nor an opaque type (SN1). | `port`, `type` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
+| `type.sender_type` | 'from' on a 'requires' port, or with a sender type that is neither an enum nor an opaque type, or an enum with a value named 'any' (SN1). | `port`, `type` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
 | `type.sender_unlisted` | A message or a read of a port with senders that 'allow' does not list exactly once: nobody may send it unless the service says who (SN2). | `port`, `event` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
-| `type.sender_value` | A sender that is not a value of the port's sender type, or a sender where there is none (a port without 'from', a message the component sends). | `port`, `value` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
+| `type.sender_value` | A sender that is not a value of the port's sender type and that no other event is compared with, or a sender where there is none (a port without 'from', a message the component sends). | `port`, `value` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
 | `type.service_count` | The files do not declare exactly one service. | `found` | [service-ports-externals-properties-goals-and-faults](spec.md#service-ports-externals-properties-goals-and-faults) |
 | `type.set_not_map` | A set used as a map. | `variable` | [maps-sets-and-loops-01](spec.md#maps-sets-and-loops-01) |
 | `type.sum_needs_integers` | 'sum' over an expression that is not an integer. | `found` | [maps-sets-and-loops-01](spec.md#maps-sets-and-loops-01) |

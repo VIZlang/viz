@@ -196,7 +196,8 @@ export function durableWarnings(service: RService): { text: string; code: Warnin
   for (const p of service.ports) {
     if (!dup(p.name)) out.push({ text: `durable service '${service.name}': port '${p.name}' has no 'dup' budget; a crash after the commit sends the outputs again (faults { dup N on ${p.name} })`, code: "warning.durable_no_dup", values: { port: p.name } });
     if (p.provided && !p.dedup) out.push({ text: `durable service '${service.name}': 'provides' port '${p.name}' has no 'dedup'; after a crash the input comes again, and the inbox answers it (provides ${p.name}: … dedup)`, code: "warning.durable_no_dedup", values: { port: p.name } });
-    if (!p.provided && !p.contract.idempotent.size) out.push({ text: `durable service '${service.name}': contract '${p.contract.name}' of 'requires' port '${p.name}' declares no 'idempotent' message; declare the ones its provider processes once per message`, code: "warning.durable_no_idempotent", values: { port: p.name, contract: p.contract.name } });
+    // a provider with request clauses answers each request once by definition, and takes no 'idempotent' (item 9, RR4)
+    if (!p.provided && !p.contract.requests && !p.contract.idempotent.size) out.push({ text: `durable service '${service.name}': contract '${p.contract.name}' of 'requires' port '${p.name}' declares no 'idempotent' message; declare the ones its provider processes once per message`, code: "warning.durable_no_idempotent", values: { port: p.name, contract: p.contract.name } });
   }
   return out;
 }

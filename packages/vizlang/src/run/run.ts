@@ -326,7 +326,9 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
   });
   /** a timer or timeout is listed once it is due */
   const due = (s: State, a: Action) => (a.type !== "timer" && a.type !== "timeout") || enabledIn(s, a);
-  const listEnabled = (s: State): Enabled[] => [...sem.enabled(s, () => [null]).filter((a) => due(s, a)), ...openings(s)].flatMap((a): Enabled[] => {
+  /** item 9: the reads no property or goal names, which the search does not explore (they change nothing) */
+  const unnamed = sem.ports.flatMap((p, i): Action[] => (p.provided ? p.contract.reads ?? [] : []).filter((r) => !sem.readNames[i].includes(r.name)).map((r) => ({ type: "read", port: p.name, read: r.name, values: [] })));
+  const listEnabled = (s: State): Enabled[] => [...sem.enabled(s, () => [null]).filter((a) => due(s, a)), ...openings(s), ...unnamed].flatMap((a): Enabled[] => {
     if (a.type !== "env_send" && a.type !== "read") return [a];
     const p = portOf(a.port)[0];
     /** each field with its type, and the sender (item 9) with the values `allow` lists */

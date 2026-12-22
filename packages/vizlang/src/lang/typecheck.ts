@@ -503,6 +503,11 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
       err("type.sender_type", p.provided ? `the sender type of port '${p.name}' is an enum (roles) or an opaque type (an identity); ${typeName(type)} is neither`
         : `'from' says who sends to the component on a 'provides' port; '${p.name}' is a 'requires' port, whose one peer is its provider`, p.from!.loc, undefined, { values: { port: p.name, type: typeName(type) } });
     }
+    if (type.k === "enum" && type.values.includes("any")) err("type.sender_type", `${typeName(type)} has a value named 'any', which 'allow' reads as every sender: rename the value`, p.from!.loc, undefined, { values: { port: p.name, type: typeName(type) } });
+    // the sender is one more value of each message and read, named `from`
+    for (const m of [...[...c.messages.values()].filter((m) => c.msgDir.get(m.name) === "?").map((m) => ({ name: m.name, fields: m.fields })), ...(c.reads ?? []).map((r) => ({ name: r.name, fields: r.params }))]) {
+      if (m.fields.some((f) => f.name === SENDER)) err("type.name_hidden", `'${m.name}' of contract '${c.name}' has a field named '${SENDER}', the name of the sender in a trace of port '${p.name}', which has senders: rename the field`, p.from!.loc, undefined, { values: { name: SENDER } });
+    }
     const allow: RAllow[] = [];
     for (const a of (s.allow ?? []).filter((x) => x.event.port === p.name)) {
       const ev = `${a.event.dir}${a.event.msg}`;
@@ -554,6 +559,11 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
     if (e.dir === "~" && e.msg === "DeadLetter") {
       // F9: the broker gave up on a message after `dead_letter N` Nacks
       if (!s.broker?.some((b) => b.kind === "dead_letter" && b.on.some((o) => o.name === e.port))) err("type.dead_letter_event_needs_fault", `'${e.port}~DeadLetter' needs 'dead_letter N on ${e.port}' in the faults: only a broker that gives up on a message emits it`, e.loc, undefined, { values: { port: e.port } });
+      // item 9, SN3: the sender is no field of the message, and is not bound by its position
+      if (port.from && e.binds) {
+        const n = Math.max(0, deadFields(port).length - 1);
+        if (e.binds.length > n) err("type.event_bind_count", `'${e.port}~DeadLetter' has ${n} field(s) to bind; the event binds ${e.binds.length}`, e.loc, undefined, { values: { message: e.msg, expected: n, found: e.binds.length } });
+      }
       return;
     }
     if (e.dir === "~") {
@@ -634,6 +644,16 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
       }
     }
   };
+  /** Item 9, SN3: a name after `from` that is no value of the sender type is bound to the sender, and a name that no
+   *  other event compares would match every sender: a misspelt sender would pass for any. `others`: the events
+   *  whose names it is compared with. */
+  const senderCompared = (set: EventRef[], others: EventRef[]) => {
+    for (const e of set) {
+      if (e.fromAt === undefined || others.some((o) => o.binds?.includes(e.from!.name))) continue;
+      const p = portByName.get(e.port)!, t = p.from!.type;
+      err("type.sender_value", `'${e.from!.name}' is ${t.k === "enum" ? `not a sender of port '${p.name}' (${t.values.join(", ")})` : `bound to the sender of port '${p.name}'`}, and no event it would be compared with uses the name, so it would match every sender: ${t.k === "enum" ? "write one of them, or " : ""}remove 'from ${e.from!.name}'`, e.from!.loc, undefined, { values: { port: p.name, value: e.from!.name } });
+    }
+  };
   const setText = (set: EventRef[]) => set.map((e) => `${e.port}${e.dir}${e.msg}`).join(" or ");
   const propNames = new Set<string>();
   const forEachTypes = new Map<string, { name: string; type: RType }>();
@@ -649,6 +669,7 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
       // F4: what each amount takes, and the bounds of count and sum
       for (const a of [...amountsOf(p.l), ...amountsOf(p.r)]) {
         checkSet(a.e, true, "");
+        senderCompared(a.e, []);
         const ev = (e: EventRef) => `${e.port}${e.key !== undefined ? `[${e.key}]` : ""}${e.dir}${e.msg}`;
         if (a.op === "count") {
           if (a.x !== undefined) err("type.count_takes_no_value", `'count' counts events and takes no value: write count(${a.e.map(ev).join(" or ")}) bound N`, a.loc);
@@ -669,6 +690,7 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
     } else if (p.k === "only_if") {
       // F7: the names that B and C both bind are compared; the others match anything
       checkSet(p.b, true, ""); checkSet(p.c, true, "");
+      senderCompared(p.b, p.c); senderCompared(p.c, p.b);
       const seen = new Map<string, RType>();
       for (const e of [...p.b, ...p.c]) {
         for (const [n, t] of bindsOf(e)) {
@@ -680,6 +702,7 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
     } else if ((p.k === "precedes" && p.each) || p.k === "respond") {
       checkSet(p.a, true, ""); checkSet(p.b, true, "");
       checkBinding(p.a, p.b);
+      senderCompared(p.a, p.b);
     } else {
       checkSet(p.a, false, p.k === "precedes" ? "'precedes' without 'each'" : "'after … never'");
       checkSet(p.b, false, p.k === "precedes" ? "'precedes' without 'each'" : "'after … never'");
@@ -704,6 +727,7 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
     for (const e of g.seq) {
       if (e.dir === "is") err("type.goal_outcome", `a goal reaches messages; the outcome of '${e.port}' cannot be a step of a goal in 0.1`, e.loc, undefined, { values: { external: e.port } });
       checkEvent(e);
+      senderCompared([e], []);
       if (e.key !== undefined) err("type.goal_key", `a goal is reached in any conversation; write '${e.port}${e.dir}${e.msg}' without '[${e.key}]'`, e.loc, undefined, { values: { port: e.port } });
     }
   }
@@ -1238,6 +1262,9 @@ function requestClauses(d: ContractDecl, messages: Map<string, RMessage>, msgDir
       if (was !== undefined && was !== t.msg) alt(`state '${t.to}' is reached by two requests, '${was}' and '${t.msg}': give each its own state, so that a reply there answers one of them`);
       into.set(t.to, t.msg);
     } else if (pending(t.to)) alt(`'${t.from} ! ${t.msg} -> ${t.to}': '${t.to}' sends another reply; a request has one reply, which leads back to a state that waits for a request`);
+  }
+  for (const st of trans.keys()) {
+    if (pending(st) && !into.has(st)) err("type.rr_alternation", `state '${st}' sends a reply, and no request leads to it: remove it, or write the request that does`, at(st), { values: { state: st, message: outs(st)[0].slice(1) } });
   }
   for (const [st, msg] of into) {
     const q = clause.get(msg)!;

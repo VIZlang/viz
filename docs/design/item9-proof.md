@@ -280,6 +280,13 @@ component CartImpl for Shop per c: CartId {
   `T`: the sender is authenticated, and the component decides with it).
 - **SN3.** A handler may bind the sender (`from who`); an event may match it (`cli?Pay from Customer`, `cli?Pay
   from who` binding `who` in `precedes each`, `respond`, `only if` and the amounts of `always`, as fields are).
+  A name that is no value of `T` must be compared: some event on the other side of the property uses it. Otherwise
+  `from Custmer` would bind a name nobody reads and match every sender, and a goal or a property about one sender would
+  be judged for all of them; it is `type.sender_value`. The names a goal or an amount binds are compared with nothing,
+  so there the sender is always a value of `T`. An enum with a value `any`, which `allow` could not tell from `any`, is
+  `type.sender_type`, and a message received or a read with a field named `from`, the sender's name in a trace, is
+  `type.name_hidden`. **Decided under the owner's standing approval (2026-12-22).** It refuses programs that this
+  milestone accepted before its release; no released program has `from`.
 - **Model.** Rule 1 on such a port chooses the sender with the message: an enum among the allowed values, an opaque
   identity as an opaque field (a value of the state or one new value, renamed canonically). The client's last
   message (rule 8) and a `dedup` record keep the sender with the message.
