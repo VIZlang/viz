@@ -8,7 +8,10 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { check as checkAny, runComponent } from "../src/check/oracle.js";
+import { compareE4 } from "./differential/compare-e4.js";
 import { digestOf, golden, record } from "./differential/e4-golden.js";
+import { generateInts } from "./differential/generate-ints.js";
+import { type Mutation, eachMutant } from "./mutant.js";
 
 let failures = 0, passes = 0;
 const line = (ok: boolean, what: string) => {
@@ -96,6 +99,72 @@ console.log("[the same verdict as the default engine, on a small range]");
     const same = e2.result === e4.result && (e2.result !== "violation" || (e4.result === "violation" && e2.kind === e4.kind && e2.steps.length === e4.steps.length));
     line(same, `${what} over 0..9: E2 ${show(e2)}, E4 ${show(e4)}`);
   }
+}
+
+console.log("[the edges of the exact integers: the same verdict as the default engine]");
+{
+  // the range is the last two exact integers, or the first two; `up` is one step out of it
+  const M = Number.MAX_SAFE_INTEGER;
+  const program = (top: boolean, body: string, two = false) => {
+    const N = top ? `int[${M - 1}..${M}]` : `int[-${M}..${1 - M}]`;
+    return {
+      svc: `contract C { message Go(a: ${N})  message Ok(r: ${N})  queue 1  protocol { initial I  I ? Go -> W  W ! Ok -> I } }
+service S { provides p: C  external e(v: ${N}${two ? `, w: ${N}` : ""}): bool }`,
+      comp: `component X for S { var x: ${N}  on p?Go(a) { ${body.replaceAll("up", top ? "+ 1" : "- 1").replaceAll("END", top ? String(M) : `-${M}`)} } }`,
+    };
+  };
+  /** what it is, the handler, whether e takes two arguments, and the code of the runtime error, or null for a proof */
+  const cases: [string, string, boolean, string | null][] = [
+    ["an external's argument", "if e(a up) { send p!Ok(a) } else { send p!Ok(a) }", false, "runtime.beyond_exact"],
+    ["the same, negated", "if e(-(a up)) { send p!Ok(a) } else { send p!Ok(a) }", false, "runtime.beyond_exact"],
+    ["the second argument of two", "if e(a, a up) { send p!Ok(a) } else { send p!Ok(a) }", true, "runtime.beyond_exact"],
+    ["the argument of a call after another", "if e(a) and e(a up) { send p!Ok(a) } else { send p!Ok(a) }", false, "runtime.beyond_exact"],
+    ["an external's argument from a variable, only below the edge", "x = a  if x != END and e(x up) { }  send p!Ok(x)", false, null],
+    ["an external's argument that leaves the exact integers and comes back", "if e(a + a - a) { }  send p!Ok(a)", false, null],
+    ["the negation of the edge", "if e(-a) { }  send p!Ok(a)", false, null],
+    ["an assignment", "x = a up  send p!Ok(a)", false, "runtime.out_of_range"],
+    ["a field sent", "send p!Ok(a up)", false, "runtime.out_of_range"],
+    ["intermediate values beyond the edge, stored back inside", "x = a up up - a + a up - a + a - (0 up up up) send p!Ok(x)", false, null],
+    ["comparisons of values beyond the edge", "if a up == a or a + a + a != a + a + a { x = a up }  send p!Ok(a)", false, null],
+  ];
+  const wrong = (engine: typeof checkAny): string[] => cases.flatMap(([what, body, two, code]) => [true, false].flatMap((top) => {
+    const { svc: s, comp: c } = program(top, body, two);
+    const e2 = checkAny(s, c);
+    const got = e2.result === "violation" && e2.kind === "runtime_error" ? e2.code : e2.result === "proved" ? null : show(e2);
+    if (got !== code) return [`${what}, at the ${top ? "top" : "bottom"}: the default engine gives ${got ?? "a proof"}`];
+    const bad = compareE4(s, c, e2, engine).bad;
+    return bad ? [`${what}, at the ${top ? "top" : "bottom"}: ${bad.why}`] : [];
+  }));
+  const bad = wrong(checkAny);
+  for (const [what] of cases) { const b = bad.filter((x) => x.startsWith(`${what}, at`)); line(!b.length, `${what}: as the default engine, at both ends${b.length ? `: ${b.join(" | ")}` : ""}`); }
+
+  // the whole range: the default engine cannot list it; the witness is one of the two values that fail
+  const whole = `contract C { message Go(a: int[-${M}..${M}])  message Ok  queue 1  protocol { initial I  I ? Go -> W  W ! Ok -> I } }
+service S { provides p: C  external e(v: int[-${M}..${M}]): bool }`;
+  for (const [arg, at] of [["a + 1", M], ["a - 1", -M], ["-(a + 1)", M], ["a + a", null]] as const) {
+    const c = `component X for S { on p?Go(a) { if e(${arg}) { }  send p!Ok } }`;
+    const r = checkAny(whole, c, { engine: "bdd" }) as R;
+    const a = Number(/a=(-?\d+)/.exec(actions(r)[1] ?? "")?.[1]);
+    line(r.result === "violation" && r.code === "runtime.beyond_exact" && (at === null ? Math.abs(a) > M / 2 : a === at) && replays(whole, c, r), `e(${arg}) over -(2^53 - 1)..2^53 - 1: ${show(r)}, a = ${a}`);
+  }
+
+  // each mutation must fail a program above, or a random one at the edges (test/differential/run-e4.ts --edge)
+  const CHECK = "this.bdd.and(this.cmp(x, \">=\", this.cst(-EXACT)), this.cmp(x, \"<=\", this.cst(EXACT)))";
+  const MUTATIONS: Mutation[] = [
+    { name: "an external's argument not checked", file: "check/e4.ts", from: "return this.exact(v, e.name);", to: "return this.place(v);" },
+    { name: "checked above only", file: "check/e4.ts", from: CHECK, to: "this.cmp(x, \"<=\", this.cst(EXACT))" },
+    { name: "checked below only", file: "check/e4.ts", from: CHECK, to: "this.cmp(x, \">=\", this.cst(-EXACT))" },
+    { name: "2^53 taken as exact", file: "check/e4.ts", from: "const EXACT = BigInt(Number.MAX_SAFE_INTEGER);", to: "const EXACT = BigInt(Number.MAX_SAFE_INTEGER) + 1n;" },
+    { name: "2^53 - 1 taken as beyond", file: "check/e4.ts", from: "const EXACT = BigInt(Number.MAX_SAFE_INTEGER);", to: "const EXACT = BigInt(Number.MAX_SAFE_INTEGER) - 1n;" },
+    { name: "every computed argument refused", file: "check/e4.ts", from: CHECK, to: "0" },
+    { name: "a stored value's range not checked", file: "check/e4.ts", from: "if (!this.branch(ok)) throw new RuntimeErr(`${what} is outside", to: "if (false) throw new RuntimeErr(`${what} is outside" },
+  ];
+  const SEEDS = 60;
+  const programs = Array.from({ length: SEEDS }, (_, i) => generateInts(i + 1, true)).map((g) => ({ g, e2: checkAny(g.service, g.component) }));
+  await eachMutant(MUTATIONS, (m, mutated) => {
+    const directed = wrong(mutated).length, random = programs.filter(({ g, e2 }) => compareE4(g.service, g.component, e2, mutated).bad).length;
+    line(directed > 0, `mutation "${m.name}": fails ${directed} of the ${2 * cases.length} programs above and ${random} of ${SEEDS} random ones`);
+  });
 }
 
 console.log("[the subset]");
