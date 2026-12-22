@@ -219,6 +219,111 @@ service S { provides api: Api }
   await rt.close(); await rt2.close(); await p.close(); await q.close();
 }
 
+console.log("[one message at a time: per entity, port and conversation, and the wait for one id]");
+{
+  // each queue by its own: while the peer holds its answer to one conversation's message, the others' go out
+  const pair = load(`
+type K = opaque
+contract C {
+  key k: K
+  message Req
+  message Ok
+  queue 1
+  protocol { initial I  I ? Req -> W  W ! Ok -> I }
+}
+service S { provides p: C max 3  provides q: C max 3 }
+`, "component X for S { on p[k]?Req { send p[k]!Ok }  on q[k]?Req { send q[k]!Ok } }");
+  const g = await loadGenerated(pair, tmp, "queues");
+  let release: () => void = () => {};
+  const held = new Promise<void>((r) => { release = r; });
+  const got: string[] = [];
+  const client = http.createServer((req, res) => { req.resume(); req.on("end", async () => { got.push(`${req.url} ${req.headers["conversation-key"]}`); if (got.length === 1) await held; res.writeHead(200).end(); }); });
+  await new Promise<void>((r) => client.listen(0, "127.0.0.1", r));
+  const at = `http://127.0.0.1:${(client.address() as { port: number }).port}`;
+  const rt = await serveHttp(g, {}, { peers: { p: at, q: at } });
+  const req = (e: string, port: string, key: string) => post(`${rt.url}/v0/${e}/${port}/Req`, {}, { "conversation-key": key, "message-id": `${e}${port}${key}` });
+  await req("e", "p", "#1");
+  for (let k = 0; k < 250 && got.length < 1; k++) await new Promise((r) => setTimeout(r, 20));
+  await req("e", "p", "#2"); await req("e", "q", "#1"); await req("f", "p", "#1");
+  for (let k = 0; k < 250 && got.length < 4; k++) await new Promise((r) => setTimeout(r, 20));
+  const whileHeld = [...got].sort().join(", ");
+  line(whileHeld === "/v0/e/p/Ok #1, /v0/e/p/Ok #2, /v0/e/q/Ok #1, /v0/f/p/Ok #1", `while the first message waits for its answer, those of another conversation, port and entity go out: ${whileHeld}`);
+  release();
+  await rt.idle();
+  await rt.close();
+  await new Promise<void>((r) => { client.closeAllConnections(); client.close(() => r()); });
+}
+{
+  // a 409 and a 429 are kept for their Idempotency-Key as a 200 is: the retry gets the first answer, although the
+  // component would take the message by then
+  const pair = example("payment", "component.viz");
+  const g = await loadGenerated(pair, tmp, "payment-kept");
+  const p = await peer();
+  const rt = await serveHttp(g, {}, { peers: { cli: p.url, acq: p.url } });
+  await post(`${rt.url}/v0/o/cli/Authorize`, { amount: 3 });
+  const early = await post(`${rt.url}/v0/o/cli/Authorize`, { amount: 4 }, { "idempotency-key": "c" });
+  await rt.idle();
+  await post(`${rt.url}/v0/o/acq/Approved`, {}, { "message-id": "m1" });
+  await rt.idle();
+  const kept = await post(`${rt.url}/v0/o/cli/Authorize`, { amount: 4 }, { "idempotency-key": "c" });
+  line(early.status === 409 && kept.status === 409 && kept.text === early.text && kept.replayed === "true", `a 409, then the same Idempotency-Key once the message is in the protocol: ${kept.status}, replayed ${kept.replayed}`);
+  await rt.close();
+  await p.close();
+  const dir = path.join(REPO_ROOT, "test", "conformance", "cases", "keyed-max");
+  const g2 = await loadGenerated(load(fs.readFileSync(path.join(dir, "service.viz"), "utf8"), fs.readFileSync(path.join(dir, "component.viz"), "utf8")), tmp, "keyed-max-kept");
+  const q = await peer();
+  const rt2 = await serveHttp(g2, {}, { peers: { cli: q.url, be: q.url } });
+  const open = (key: string) => post(`${rt2.url}/v0/gw/cli/Open`, { n: 1 }, { "conversation-key": key, "idempotency-key": `i${key}`, "message-id": `i${key}` });
+  await open("#a"); await open("#b");
+  const full = await open("#c");
+  await rt2.idle();
+  await post(`${rt2.url}/v0/gw/be/Ans`, {}, { "conversation-key": "#a", "message-id": "m1" });
+  await rt2.idle();
+  const full2 = await open("#c");
+  line(full.status === 429 && full2.status === 429 && full2.text === full.text && full2.replayed === "true", `a 429, then the same Idempotency-Key once a conversation closed: ${full2.status}, replayed ${full2.replayed}`);
+  await rt2.close();
+  await q.close();
+}
+{
+  // a replay sends its reply again under the same id (F1) while the first is still on its way: `settled(id)` and
+  // `idle()` wait for both
+  const pair = load(`
+type K = opaque
+contract C {
+  key k: K
+  message Req
+  message Ok
+  queue 1
+  protocol { initial I  I ? Req -> W  W ! Ok -> I }
+}
+service S { provides p: C max 2 dedup  faults { dup 1 on p } }
+`, "component X for S { on p[k]?Req { send p[k]!Ok } }");
+  const g = await loadGenerated(pair, tmp, "one-id");
+  const answer: (() => void)[] = [], ids: string[] = [];
+  const client = http.createServer((req, res) => { req.resume(); req.on("end", () => { ids.push(String(req.headers["message-id"])); answer.push(() => res.writeHead(200).end()); }); });
+  await new Promise<void>((r) => client.listen(0, "127.0.0.1", r));
+  const rt = await serveHttp(g, {}, { peers: { p: `http://127.0.0.1:${(client.address() as { port: number }).port}` } });
+  const req = () => post(`${rt.url}/v0/e/p/Req`, {}, { "conversation-key": "#k", "message-id": "r1" });
+  const seen = async (n: number) => { for (let k = 0; k < 250 && answer.length < n; k++) await new Promise((r) => setTimeout(r, 20)); return answer.length >= n; };
+  const a = await req(), b = await req();
+  const one = await seen(1), done: string[] = [];
+  void rt.settled(ids[0]).then(() => done.push("settled"));
+  void rt.idle().then(() => done.push("idle"));
+  answer[0]?.();
+  const two = await seen(2);
+  // (and a wait that begins once the first is done)
+  void rt.settled(ids[0]).then(() => done.push("settled, asked later"));
+  void rt.idle().then(() => done.push("idle, asked later"));
+  await new Promise((r) => setTimeout(r, 50));
+  const early = done.join();
+  answer[1]?.();
+  await rt.idle(); await rt.settled(ids[0]);
+  line(a.json.outcome === "received" && b.json.outcome === "replayed" && one && two && ids[0] === ids[1] && early === "",
+    `a reply and its replay's copy under one id (${ids.length} sends, ${new Set(ids).size} id): settled(id) and idle() wait for the second (${early || "none early"})`);
+  await rt.close();
+  await new Promise<void>((r) => { client.closeAllConnections(); client.close(() => r()); });
+}
+
 console.log("[a peer's answer before its acknowledgement (L0-F1)]");
 {
   // examples/queue-worker: the broker, on the POST of the Nack, first POSTs the redelivery and then answers the Nack.
@@ -284,6 +389,46 @@ service S { provides p: C max 1 }
   const again = await req("#k3", true, "c");
   line(again.status === 429 && again.json.outcome === "refused" && again.replayed === null,
     `once the Resp settled, the retry with the same Idempotency-Key is delivered, not replayed: ${again.status} ${again.json.outcome}`);
+  await rt.close();
+  await new Promise<void>((r) => { client.closeAllConnections(); client.close(() => r()); });
+}
+
+console.log("[a deferral for a receipt is not kept for its Idempotency-Key (C4r)]");
+{
+  // the race of durable-l0.md 5.2 (CX1) with a client as the peer: P may follow the receipt of B, whose answer the
+  // client holds, so P gets 503 with the reason; once B is settled, the same request, with the same key, is taken
+  const pair = load(`
+contract Cli { message Go  protocol { initial I  I ? Go -> I } }
+contract Front {
+  message A  message B  message C  message M  message N  message P
+  queue 1
+  protocol {
+    initial I
+    I ? M -> J  J ? N -> K  K ! A -> L  L ? P -> Q
+    I ! A -> IA  IA ? M -> JA  JA ? N -> L2  L2 ! B -> L2B  L2B ? P -> Q
+    Q ! C -> Z
+  }
+}
+service S { provides cli: Cli  provides fr: Front }
+`, "component C for S { on cli?Go { send fr!A }  on fr?M { }  on fr?N { send fr!B }  on fr?P { send fr!C } }");
+  const g = await loadGenerated(pair, tmp, "receipt");
+  let release: () => void = () => {};
+  const held = new Promise<void>((r) => { release = r; });
+  let gotB = false;
+  const client = http.createServer((req, res) => { req.resume(); req.on("end", async () => { if (req.url!.endsWith("/B")) { gotB = true; await held; } res.writeHead(200).end(); }); });
+  await new Promise<void>((r) => client.listen(0, "127.0.0.1", r));
+  const rt = await serveHttp(g, {}, { peers: { fr: `http://127.0.0.1:${(client.address() as { port: number }).port}` } });
+  const say = (m: string) => post(`${rt.url}/v0/e/fr/${m}`, {}, { "message-id": m, "idempotency-key": m });
+  await post(`${rt.url}/v0/e/cli/Go`, {}, { "message-id": "g" });
+  await rt.idle();
+  const mn = [await say("M"), await say("N")];
+  for (let k = 0; k < 250 && !gotB; k++) await new Promise((r) => setTimeout(r, 20));
+  const p1 = await say("P");
+  release();
+  await rt.idle();
+  const p2 = await say("P");
+  line(mn.every((x) => x.status === 200) && gotB && p1.status === 503 && p1.json.outcome === "deferred" && p1.json.reason === "receipt" && p2.status === 200 && p2.json.outcome === "received" && p2.replayed === null,
+    `P while the client holds its answer to B: ${p1.status} ${p1.json.outcome} (${p1.json.reason}); after it, the same Idempotency-Key: ${p2.status} ${p2.json.outcome}, replayed ${p2.replayed}`);
   await rt.close();
   await new Promise<void>((r) => { client.closeAllConnections(); client.close(() => r()); });
 }

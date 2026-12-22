@@ -400,7 +400,7 @@ breaking changes.
   G8 (two and three starters racing on a stale lock, every interleaving or a bound on preemptions; a writer paused at
   every file operation of its commits, checks and compaction while a new run fences, seals and compacts), and, with
   `--real`, G5 and G8 on real processes (killed writers, racing lockers, a takeover that fences a live writer). The
-  mutations of G6 that M5's code carries, and eleven beyond them, each fail a gate. Before it links a new segment, a
+  mutations of G6 that M5's code carries, and forty beyond them, each fail a gate. Before it links a new segment, a
   run `fsync`s the directory, so that a crash never keeps a segment's entry and loses its predecessor's (a gap that
   would stop every recovery). No frame header crosses a 512-byte
   sector: an append whose header would cross one first fills the rest of the sector with `0xFF`, so a crash keeps a
@@ -430,7 +430,7 @@ breaking changes.
   a faulty commit), the same without R6 (misses inside W-ext or W-peer only), and three mutations of the lift, each of
   which misses: by time, by a later commit of the older run, and by stop records read after the check. No code of the
   runtime changes and no verdict changes; every earlier result of the check is unchanged, state counts included
-  (about eight minutes; `--full` about sixteen).
+  (about nine minutes; `--full` about sixteen).
 - **The durable runtime on the reference store (item 1 of 0.2, milestone M4a), and its gates `test:durable-runtime`.**
   `packages/vizlang/src/runtime/durable/` implements docs/design/durable-proof.md section 3 over the store of M3, with
   the fencing of docs/design/durable-op6.md but its receivers' rule R3: `DurableRuntime` keeps each instance in the
@@ -886,6 +886,24 @@ breaking changes.
 
 ### Fixed
 
+- **The durable runtime when a unit waits, when the store throws, and at a restart** (docs/design/durable-proof.md
+  3.5, 3.6, 4.7 and 6.5; docs/design/durable-op6.md 11.5). A unit answered `runtime.recorded_not_run` is not handed
+  again in that run: it was, at every `retryDelay`, each time counted and reported. One that its receiver goes on
+  refusing, and that an earlier attempt may have handed, is still never settled `lost`; it is handed again after waits
+  that double (up to 1,024 times `retryDelay`), and reported once per unit in a run. A count of copies committed
+  before the store threw is not made twice. An error of the store after a step's or a settlement's commit no longer
+  leaves the next unit waiting for the instance's next step. **At a restart**, a wall clock behind the largest instant
+  the store holds is reported (`onNotice`), and each step back within a run is reported once, not at every reading;
+  timers are armed before the pending breaches are reported; a read error on one instance no longer cuts the others';
+  and **an entry made from the report of a breach before every instance is checked is refused**. Over HTTP, an
+  instance named `.` or `..` is never handed to another path, a 403 is answered before it is reported, a 412 is
+  reported with the fence it names, a leap second in `Retry-After` is read, and `peerAuth` refuses a private key in
+  the other forms Node reads. In the storage engine, a header whose first bytes are zero and the rest is not is
+  damage, no longer dropped as a torn append. New gates `peer-waits`, `refused` (`test/durable-runtime.ts`) and
+  `edges` (`test/durable-engine.ts`), and mutations in the three suites; the check of L0 compares the peer's side too;
+  the durable suites refuse an option they do not know. The design documents record as open, with solutions: the
+  operator's command for a unit that waits for ever, the monitor of a finite `reorder` budget, and a cut frame of an
+  id made to hold a header's hash.
 - **Hand-offs between durable services over HTTP, at the edges of what HTTP and a host carry (item 1 of 0.2, after
   milestone M4c; docs/design/durable-op6.md 11.2, 11.5).** With `peerAuth` keys, a hand-off whose message id (which
   holds the instance's name) or `Conversation-Key` has a character of U+0080 to U+00FF now verifies: the body was
@@ -893,7 +911,8 @@ breaking changes.
   character beyond Latin-1 still cannot be sent there; the notice now says so, and docs/spec.md too. A durable receiver
   answers a request whose id it has recorded, with no record to answer it from (past the response horizon, say), 500 with the
   new code `runtime.recorded_not_run`, and a durable sender takes that answer as an unknown outcome: it could settle
-  `lost` a unit the receiver had taken; the unit now stays in flight, handed again and reported. A `Retry-After` that is
+  `lost` a unit the receiver had taken; the unit now stays in flight, and the answer is reported. A `Retry-After` that
+  is
   neither whole seconds nor an HTTP date (`1.5`, `-5`) is waited as `retryDelay`, where it was handed again at once
   without end; a `timeout` or `retryDelay` over 2^31 - 1 ms no longer fires at once in `serveDurable`; a deferred unit of
   several messages carries `Retry-After`. The receiver too reports a request it refuses with 403 (`onNotice`, once per
@@ -902,7 +921,7 @@ breaking changes.
   rejects no longer ends the process. A wake of the adapter that an error of the store ends is armed again after
   `retryDelay`, where the unit waited for the instance's next step. A fence taken under `peerAuth: "none"` stays after a switch to keys, a forged one
   too: the real peer then gets 412 until it runs at a generation above that fence. The gate `peer-handoffs` of
-  `test/durable-runtime.ts` (both stores) and 17 mutations. The design documents say what a port bound by learning
+  `test/durable-runtime.ts` (both stores) and 19 mutations. The design documents say what a port bound by learning
   only proves (Lemma AP (c)), what an absent `Viz-Store` is in the signed string, and one order of the signature's check.
 - **The durable runtime's settlement and copy monitors, past one hand-off and one run** (docs/design/durable-proof.md
   3.5, the new Lemma U, and 4.7; docs/design/durable-op6.md R4, G5 and Lemma H; the new gate `settle` of
@@ -915,8 +934,9 @@ breaking changes.
   hands it again (a later `lost` does not settle it, unless this answer too was a `lost` already judged to settle it).
   A unit that an `onBreach` settles from the report of its count is not handed. A copy that `order none` or a
   `reorder` budget allows is no longer reported as out of place (one in another conversation than its original still
-  is), and a copy out of place no longer becomes its queue's last message: each further copy of it is reported, and
-  the client's own resend is not. A unit that a VIZ receiver deferred, or answered 403, before the port had taken any
+  is, and on a keyed port one whose original left the response horizon), and a copy out of place no longer becomes its
+  queue's last message: each further copy of it is reported, and the client's own resend is not. A unit that a VIZ
+  receiver deferred, or answered 403, before the port had taken any
   unit is not counted as a copy when handed again. The bounded check of fencing (`test/durable-op6.ts`) has the lift
   of holds by stop records (`--hold-lift`), with a mutation; R4, G5 and Lemma H of durable-op6.md state it.
 - **A message field of a `duration` type in a service without `time`.** `viz check` ended with `internal error: opaque

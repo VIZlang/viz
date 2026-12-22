@@ -1351,7 +1351,10 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   taken it: a unit handed again is a copy, which the runtime counts first (below). An answer counts as one that does not take the unit only
   when it proves it: a 3xx or 4xx, or any answer of a durable receiver (with its fencing headers) but the 500
   `runtime.recorded_not_run`; a 5xx of a receiver outside VIZ may come after it took the unit, and counts as no answer,
-  as does that 500 (reported through `onNotice`). A durable receiver never refuses an
+  as does that 500 (reported through `onNotice`; its unit is not handed again in that run, and its queue waits). A unit
+  that an earlier attempt may have handed is never settled lost: while its receiver goes on refusing it, it is handed
+  again after `retryDelay`, then after waits that double up to 1,024 times that, reported once per unit in a run. A
+  durable receiver never refuses an
   input past its take point (the commit of the input begun, or the input found in its response index): there only
   the step's own answer is written, and any other failure (a check after the commit, say) closes the connection, so
   that its sender sees no answer.
@@ -1404,7 +1407,8 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   `dedup`, the runtime keeps the ids taken and each queue's last id: a message whose id was taken before runs its
   handler as a copy, and is a breach when its id is not the last of its queue (a copy out of place; not under `order
   none` or a `reorder` budget of the port, whose copies may come after later messages, but in another conversation than
-  the original) or when no
+  the original, or, on a keyed port, when the original's commit has left the response horizon, so that its conversation
+  is no longer known) or when no
   `dup` budget of its port is left (each copy spends one; so does a copy the runtime answers from a `dedup` record
   or discards on a requires port, its id taken before or earlier in the same unit, but not a broker's redelivery on a port whose broker redelivers, nor a copy whose delivery changes
   nothing: rejected, or refused for a violation). Such a breach is in the copy's delivery (`breach`), as any other of

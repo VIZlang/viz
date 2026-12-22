@@ -8,7 +8,9 @@
 // abstraction alpha of durable-l0.md (section 4), must equal the component part of the model's state, strictly
 // (-0 is not 0): the variables, the protocol states, the conversations, the messages from the component, the `dedup`
 // records the model keeps, the monitors and goals, and the parts of time. A step the model refuses must be refused by
-// the runtime with the same violation, its instance unchanged; the outcome and events of every delivery must agree.
+// the runtime with the same violation, message and events, its instance unchanged; the outcome and events of every
+// delivery must agree. Some configuration the runtime keeps of a port's peer must reach the model's peer state (I6),
+// one it follows where the runtime has seen the port whole.
 //
 // The renamings of durable-l0.md (lemma R) are fixed to the identity here: the runtime's `new` gives the values the
 // model's gives, the instance key is the model's, the instants and counters start where the model's do, and the
@@ -33,20 +35,30 @@
 //
 //   tsx test/durable-l0.ts [--max-states N] [--viz-run] [--late-settle [--strict-g]] [filter]
 //   tsx test/durable-l0.ts --findings
+// (An unknown option, a wrong value, --strict-g without --late-settle, or a filter that matches nothing is an error.)
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DslComponent } from "../src/check/impl.js";
 import { absStart, datesOf } from "../src/lang/dates.js";
-import { Value } from "../src/lang/typecheck.js";
+import { Value, isFinal } from "../src/lang/typecheck.js";
 import { Action, Conv, Ded, Msg, Semantics, State, StepResult } from "../src/run/step.js";
 import { Delivery, Outbound, Runtime } from "../src/runtime/index.js";
 import { Pair, VirtualTime, dateBase, eventName, load, loadGenerated, semantics, strictEqual, strictText, traces, type Trace } from "../../../test/conformance/harness.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const argv = process.argv.slice(2);
+// a selection that plays nothing, and an option this script does not know, are errors, never an empty pass
+const usage = (why: string): never => {
+  console.error(`durable-l0: ${why}\nusage: tsx test/durable-l0.ts [--max-states N] [--viz-run] [--late-settle [--strict-g]] [filter]\n       tsx test/durable-l0.ts --findings`);
+  process.exit(2);
+};
 const maxAt = argv.indexOf("--max-states");
+if (maxAt >= 0 && !/^[1-9]\d*$/.test(argv[maxAt + 1] ?? "")) usage(`--max-states needs a positive integer, not ${argv[maxAt + 1] ?? "nothing"}`);
+for (const a of argv) if (a.startsWith("--") && !["--max-states", "--viz-run", "--late-settle", "--strict-g", "--findings"].includes(a)) usage(`unknown option ${a}`);
+if (argv.includes("--findings") && argv.length > 1) usage("--findings takes no other option and no filter");
+if (argv.includes("--strict-g") && !argv.includes("--late-settle")) usage("--strict-g needs --late-settle");
 const MAX_STATES = maxAt >= 0 ? Number(argv[maxAt + 1]) : 20_000;
 /** `--viz-run`: the model is `viz run`'s step function (it keeps every memo entry of the pure externals) instead of
  *  the checker's (which forgets an entry once its opaque arguments leave the state) */
@@ -64,12 +76,17 @@ const LATE = argv.includes("--late-settle");
  *  back, up to G (durable-l0.md, 4.1): the runtime's queues from the component may hold, besides the model's,
  *  messages the model's peer took whose settlement is held back */
 const STRICT_G = argv.includes("--strict-g");
-const filter = argv.filter((a, k) => !a.startsWith("--") && (maxAt < 0 || k !== maxAt + 1))[0];
+const filters = argv.filter((a, k) => !a.startsWith("--") && (maxAt < 0 || k !== maxAt + 1)), filter = filters[0];
+if (filters.length > 1) usage(`one filter, not ${filters.length}: ${filters.join(", ")}`);
 
 /** The runtime's instance, as `Runtime` keeps it (private there: read, never written, by this test). */
-interface Inst { state: State; inflight: Map<string, string[]>; seen: Map<string, number>[] }
-/** The statistics of a pair: comparisons of alpha, of them those with G not empty, external calls, deferrals. */
-interface Stats { compared: number; withG: number; calls: number; deferred: number; waits: number }
+interface Inst { state: State; inflight: Map<string, string[]>; seen: Map<string, number>[]; peer: Map<string, Side> }
+/** What it knows of a peer (`PeerSide` and `PeerConf` of src/runtime/index.ts): the component's originals some
+ *  configuration has not passed, and the configurations. */
+interface Side { log: { n: number; m: string; id?: string; skip: boolean; a?: number; v?: boolean }[]; cfg: Conf[]; fol?: Conf[] }
+interface Conf { e: string; p: number[]; f: string[]; u: string[] }
+/** The statistics of a pair: comparisons of alpha, of them those with G not empty, comparisons of a peer's side, external calls, deferrals. */
+interface Stats { compared: number; withG: number; peers: number; calls: number; deferred: number; waits: number }
 const instOf = (rt: Runtime, entity: string): Inst | undefined => (rt as unknown as { instances: Map<string, Inst> }).instances.get(entity);
 
 /** A message on the network the test plays: its id, values, and whether it is a copy; from the component, `env` marks
@@ -220,9 +237,10 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
       const ok = (r.dd ?? []).some((x: Ded) => x.p === m.p && strictEqual(x.k, m.k) && ids[x.p].get(x.id) === m.id && strictEqual(x.r.map(msgOf), m.r.map(msgOf)));
       if (!ok) return `the model's dedup record ${strictText(m)} has no runtime record (runtime: ${strictText(r.dd)})`;
     }
-    // the memo of the pure externals: where both keep an entry, the same result (C-pure)
+    // the memo of the pure externals: every entry the checker's model keeps, with the same result (condition C2)
     for (const m of s.px ?? []) {
       const x = (r.px ?? []).find((y) => y.n === m.n && strictEqual(y.a, m.a));
+      if (!x && !VIZ_RUN) return `the model's memo of ${m.n}${strictText(m.a)} has no entry in the runtime`;
       if (x && x.r !== m.r) return `memo ${m.n}${strictText(m.a)}: runtime ${x.r}, model ${m.r}`;
     }
     if (sem.timed) {
@@ -237,6 +255,59 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
       if (d) return d;
     }
     if (s.tl && linesRead) { d = diff("timelines", { h: r.tl!.h.map((h, k) => h + origin[k]), r: r.tl!.r }, { h: s.tl.h, r: s.tl.r.map((x, k) => x + (preBack.get(sem.lines[k].name) ?? 0)) }); if (d) return d; }
+    return null;
+  };
+  /** I6 (durable-l0.md): the run the model makes is one explanation of what the runtime saw, so on every queue some
+   *  configuration of the peer's side reaches the model's peer state, by the takes of the messages the model's peer
+   *  took and the configuration has not passed, and the sends the component has not taken yet (and, with a fault
+   *  budget, the moves the runtime cannot see). Where the network is seen whole and nothing is held back, a followed
+   *  configuration does too, unless the trace's peer sent early what lemma F's runs do not send early (then the run
+   *  the runtime follows is another one) */
+  const peerDiff = (s: State): string | null => {
+    const inst = instOf(rt, entity);
+    if (!inst) return null;
+    const move = (rt as unknown as { peerMove(i: number, e: string, dir: string, m: string): string | undefined }).peerMove.bind(rt);
+    for (let i = 0; i < ports.length; i++) {
+      const p = ports[i], sends = Semantics.peerSendDir(p), takes = Semantics.peerRecvDir(p);
+      const fault = (k: string) => sem.faults.some((x) => x.kind === k && x.ports.includes(i) && x.n !== 0);
+      const loss = fault("loss"), dup = fault("dup"), ordered = !fault("reorder") && !p.contract.orderNone;
+      // (a peer's final state on a conversation counts as its initial one: the runtime starts it again there)
+      const queues: [string, string][] = sem.kind[i] === "plain" ? [[slot(i, undefined), s.ev[i]]] : s.cv![i].filter((c) => c.o === 1).map((c) => [slot(i, c.k), isFinal(p.contract, c.ev) ? p.contract.initial : c.ev]);
+      for (const [sl, ev] of queues) {
+        const side = inst.peer.get(sl);
+        if (!side) continue;
+        stats.peers++;
+        const there = new Set((fromComp.get(sl) ?? []).filter((x) => !x.env).map((x) => x.id));
+        const coming = (toComp.get(sl) ?? []).filter((x) => !x.d).map((x) => x.m);
+        const reaches = (c: Conf): boolean => {
+          if (side.log.some((x) => c.p.includes(x.n) && x.id !== undefined && there.has(x.id))) return false; // it passed a message the model's peer has not taken
+          const left = side.log.filter((x) => !c.p.includes(x.n) && !(x.id !== undefined && there.has(x.id)));
+          const seen = new Set<string>(), todo = [{ e: c.e, left, coming }];
+          while (todo.length) {
+            const y = todo.pop()!, k = JSON.stringify([y.e, y.left.map((x) => x.n), y.coming]);
+            if (seen.has(k)) continue;
+            seen.add(k);
+            if (y.e === ev && !y.left.length && !y.coming.length) return true;
+            for (const x of ordered ? y.left.slice(0, 1) : y.left) {
+              const rest = y.left.filter((z) => z !== x);
+              todo.push({ ...y, e: move(i, y.e, takes, x.m) ?? y.e, left: rest });
+              if (x.skip) todo.push({ ...y, left: rest });
+            }
+            for (const [j, m] of (ordered ? y.coming.slice(0, 1) : y.coming).entries()) {
+              const rest = y.coming.filter((_z, q) => q !== j), to = move(i, y.e, sends, m);
+              if (to !== undefined) todo.push({ ...y, e: to, coming: rest });
+              if (c.u[0] === "\u0002" || c.u.includes(m)) todo.push({ ...y, coming: rest });
+            }
+            for (const dm of p.contract.trans.get(y.e)?.keys() ?? [])
+              if (dm[0] === sends ? loss : dup || c.f.includes(dm.slice(1))) todo.push({ ...y, e: move(i, y.e, dm[0], dm.slice(1))! });
+          }
+          return false;
+        };
+        const whole = !loss && !dup && ordered, early = side.log.some((x) => x.v || (x.a ?? 0) > p.contract.queue);
+        if (!side.cfg.some(reaches) && !(whole && side.fol?.some(reaches))) return `the peer's side of ${sl}: the model's peer is in ${ev}, which no configuration reaches (${JSON.stringify(side)}; coming ${coming})`;
+        if (whole && !LATE && !early && side.fol && !side.fol.some(reaches)) return `the peer's side of ${sl}: the model's peer is in ${ev}, which no followed configuration reaches (${JSON.stringify(side)}; coming ${coming})`;
+      }
+    }
     return null;
   };
   const show = (a: Action) => JSON.stringify(a);
@@ -437,13 +508,18 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
     const settleNow = LATE && (stepped || act.type === "advance");
     if (given.length || fresh.length) return `${where}: the runtime took fewer external results or new values than the model`;
     if (got && "outcome" in got) {
+      if (got.outcome === "violation" && sent.length) return `${where}: the runtime sent messages for a refused step`;
       take();
       deadLetters(got.events);
       if (r.k === "violation") {
         const w = `${r.kind}${r.property ? " " + r.property : ""}`;
         const g = got.violation ? `${got.violation.kind}${got.violation.property ? " " + got.violation.property : ""}` : `the outcome ${got.outcome}`;
         if (g !== w) return `${where}: the model refuses the step (${w}), the runtime gives ${g}`;
-        if (sent.length) return `${where}: the runtime sent messages for a refused step`;
+        // what the refusal reports: the events up to it, and the error's message and place
+        const evs = (xs: { port: string; dir: string; msg: string; key?: Value; values: Value[] }[]) => xs.map((e) => `${eventName(e)}${strictText(e.values)}`);
+        const gotEvs = evs(got.events.map((e) => ({ ...e, values: datesOf(sem.service.portByName.get(e.port)?.contract.messages.get(e.msg)?.fields ?? [], e.values, "in") as Value[] })));
+        if (!strictEqual(gotEvs, evs(r.events))) return `${where}: the refused step's events are ${gotEvs.join(" ")}, the model's ${evs(r.events).join(" ")}`;
+        if (r.message !== undefined && got.violation?.message !== r.message) return `${where}: the refusal says ${got.violation?.message}, the model's ${r.message}`;
         // a refused step changes nothing of the instance: alpha is the model's state before the step (up to the
         // messages held back that the model's peer took: G)
         const dr = alphaDiff(before, new Set(owed.map((o) => o.id)));
@@ -474,12 +550,12 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
     const seen = !["move", "begin", "tick", "env_send", "dup", "resend", "redeliver"].includes(act.type)
       && !(act.type === "lose" && act.queue === "to_component");
     if (seen) {
-      const d = strict ? alphaDiff(sh!, new Set(), true) : alphaDiff(s, new Set(owed.map((o) => o.id)));
+      const d = (strict ? alphaDiff(sh!, new Set(), true) : alphaDiff(s, new Set(owed.map((o) => o.id)))) ?? peerDiff(s);
       if (d) return `${where}: ${d}${owed.length ? ` (settlements held back${strict ? ", the strict run" : ""})` : ""}`;
     }
     if (settleNow && owed.length) {
       try { for (const o of owed.splice(0)) rt.settle(entity, o.port, o.id); } catch (e) { return `${where}: the runtime threw ${(e as Error).message}`; }
-      const d = (strict ? shCatchUp(where) : null) ?? (strict ? alphaDiff(sh!, new Set(), true) : alphaDiff(s));
+      const d = (strict ? shCatchUp(where) : null) ?? (strict ? alphaDiff(sh!, new Set(), true) : alphaDiff(s)) ?? peerDiff(s);
       if (d) return `${where}: once the settlements came, ${d}`;
     }
   }
@@ -557,6 +633,51 @@ service S { provides cli: Cli  requires be: Back }
 `,
     comp: "component C for S { on cli?Go { send be!A }  on be?M { }  on be?N { send be!B }  on be?P { } }",
   },
+  // the peer's side (I6) under the network's faults: a message settled lost is one the peer never took (its state is
+  // the one without it), and messages of the peer that overtake one another leave it where it sent them, in its order
+  {
+    name: "inline/peer-loss",
+    svc: `
+contract Cli { message Go  protocol { initial I  I ? Go -> I } }
+contract Back {
+  message A  message B  message M
+  queue 2
+  protocol { initial I  I ? A -> J  J ? B -> K  J ! M -> L  I ? B -> K2  K ! M -> L  K2 ! M -> L }
+}
+service S { provides cli: Cli  requires be: Back  faults { loss 1 on be } }
+`,
+    comp: "component C for S { var n: int[0..2] = 0  on cli?Go { if n == 0 { n = 1  send be!A } else { if n == 1 { n = 2  send be!B } } }  on be?M { n = 2 } }",
+  },
+  {
+    name: "inline/peer-reorder",
+    svc: `
+contract Cli {
+  message M  message N  message Q  message Ok
+  queue 2
+  protocol { initial I  I ? M -> J  I ? N -> J2  J ? N -> K  J2 ? M -> K2  K ! Ok -> L  K2 ! Ok -> L  L ? Q -> E }
+}
+service S { provides cli: Cli  faults { reorder 1 on cli } }
+`,
+    comp: "component C for S { var n: int[0..1] = 0  on cli?M { if n == 1 { send cli!Ok } else { n = 1 } }  on cli?N { if n == 1 { send cli!Ok } else { n = 1 } }  on cli?Q { } }",
+  },
+  // the memo of a pure external on a keyed port without `dedup`: the client's last message keeps its value there too
+  {
+    name: "inline/keyed-memo",
+    svc: `
+type K = opaque
+type V = opaque
+contract C {
+  key k: K
+  message Req(v: V)
+  message Yes
+  message No
+  queue 1
+  protocol { initial I  I ? Req -> W  W ! Yes -> I  W ! No -> I }
+}
+service S { provides p: C max 2  external pure ok(v: V): bool }
+`,
+    comp: "component X for S { on p[k]?Req(v) { if ok(v) { send p[k]!Yes } else { send p[k]!No } } }",
+  },
   // C4r's counterexample CX1 (durable-l0.md 5.2): the race with `queue 1`, where the peer's early sends do not fit,
   // and with `queue 2`, where they do; P's handler sends on the queue that may hold B
   ...[1, 2].map((n) => ({ name: `inline/cx1-queue${n}`, svc: cx1(n), comp: CX1_COMP })),
@@ -617,7 +738,7 @@ async function findings(tmp: string): Promise<{ id: string; fixed: boolean; saw:
   const listen = async (srv: import("node:http").Server) => { await new Promise<void>((ok) => srv.listen(0, "127.0.0.1", ok)); return `http://127.0.0.1:${(srv.address() as { port: number }).port}`; };
   const post = async (url: string, headers: Record<string, string>, body = "{}") => {
     const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json", ...headers }, body });
-    return { status: res.status, retry: res.headers.get("retry-after"), body: await res.json() as { outcome?: string; violation?: { kind: string } } };
+    return { status: res.status, retry: res.headers.get("retry-after"), body: await res.json() as { outcome?: string; reason?: string; violation?: { kind: string } } };
   };
   // L0-F1: settlement lag. The broker takes the worker's Nack and redelivers before the runtime settles the Nack: the
   // redelivery implies the broker took the Nack, which the runtime settles first (a lazy receipt), as the model does.
@@ -795,7 +916,7 @@ service S { provides p: C max 70 dedup  faults { dup 1 on p } }
     const n = rt.snapshot("e").variables.n;
     out.push({ id: "L0-F4", fixed: d.outcome === "replayed" && r.outcome === "replayed" && n === m.s.v.n, saw: `65 conversations, then the client's copy on #k1: runtime ${d.outcome} [${evText(d.events)}] n = ${n}; model ${r.outcome} [${evText(r.events)}] n = ${m.s.v.n}` });
   }
-  // L0-F4, two keys: one request on #a, then 64 on #b. The model keeps #a's record (its client's last message) and
+  // L0-F4, two keys: one request on #a, then 70 on #b. The model keeps #a's record (its client's last message) and
   // #b's; the runtime keeps every record the model keeps, so #a's copy is replayed.
   {
     const pair = load(`
@@ -821,14 +942,16 @@ service S { provides p: C max 2 dedup  faults { dup 1 on p } }
       m.st({ type: "env_receive", port: "p", key });
     };
     one("#a", "a1");
-    for (let k = 1; k <= 64; k++) one("#b", `b${k}`);
+    for (let k = 1; k <= 70; k++) one("#b", `b${k}`);
+    // and no more: besides the records the model keeps, the last 64 of the port
+    const all = instOf(rt, "e")!.state.dd!.length;
     const kept = m.s.dd?.length ?? 0;
     const d = rt.receive("e", "p", "Req", [], { key: "#a", id: "a1" });
     const n = rt.snapshot("e").variables.n;
     m.st({ type: "resend", port: "p", key: "#a" });
     const r = m.st({ type: "deliver", port: "p", key: "#a" });
-    out.push({ id: "L0-F4 (two keys)", fixed: d.outcome === "replayed" && r.outcome === "replayed" && n === m.s.v.n,
-      saw: `the model keeps ${kept} record(s); #a's copy: runtime ${d.outcome} [${evText(d.events)}] n = ${n}; model ${r.outcome} [${evText(r.events)}] n = ${m.s.v.n}` });
+    out.push({ id: "L0-F4 (two keys)", fixed: d.outcome === "replayed" && r.outcome === "replayed" && n === m.s.v.n && all >= kept && all <= kept + 64,
+      saw: `the model keeps ${kept} record(s), the runtime ${all}; #a's copy: runtime ${d.outcome} [${evText(d.events)}] n = ${n}; model ${r.outcome} [${evText(r.events)}] n = ${m.s.v.n}` });
   }
   // L0-F5: the memo of a pure external is kept while the client's last message holds its value, as in the model.
   {
@@ -946,8 +1069,9 @@ service S { provides p: C  external pure ok(v: V): bool }
       saw: `M ${dm.outcome}, N ${dn.outcome}, P before B's settlement: ${p1.outcome}${why}`
         + `${unchanged ? ", state unchanged" : ", STATE CHANGED"}; after it: ${p2.outcome} [${evText(p2.events)}], `
         + `${inFlight.length} in flight; model (A, then B taken): ${r.outcome} [${evText(r.events)}]` });
-    // the same over HTTP: the peer answers A at once and holds its answer to B; P gets 503 with Retry-After (not
-    // cached under its Idempotency-Key), and once B's answer settles it, the same request gets 200
+    // the same over HTTP: the peer answers A at once and holds its answer to B; P gets 503 with Retry-After
+    // and the reason, and once B's answer settles it, the same request gets 200 (a client's, with an Idempotency-Key,
+    // which only a provides port reads: test/conformance/adapter.ts)
     let release = () => {};
     const heldB = new Promise<void>((ok) => { release = ok; });
     let gotB = () => {};
@@ -968,15 +1092,15 @@ service S { provides p: C  external pure ok(v: V): bool }
       await h.idle();
       const hm = await post(`${h.url}/v0/e/be/M`, { "message-id": "m" });
       const hn = await post(`${h.url}/v0/e/be/N`, { "message-id": "n" });
-      await sawB;
+      await Promise.race([sawB, new Promise((_r, no) => setTimeout(() => no(new Error("B did not reach the peer within 10 s")), 10_000).unref())]);
       const hp1 = await post(`${h.url}/v0/e/be/P`, { "message-id": "p" });
       release();
       await h.idle();
       const hp2 = await post(`${h.url}/v0/e/be/P`, { "message-id": "p" });
-      ok = hm.status === 200 && hn.status === 200 && hp1.status === 503 && hp1.retry === "1" && hp2.status === 200
+      ok = hm.status === 200 && hn.status === 200 && hp1.status === 503 && hp1.retry === "1" && hp1.body.outcome === "deferred" && hp1.body.reason === "receipt" && hp2.status === 200
         && hp2.body.outcome === "received";
       saw = `M ${say(hm)}, N ${say(hn)}, P while B is held: ${say(hp1)}, after B's answer: ${say(hp2)}`;
-    } finally { release(); await h.close(); peer.close(); }
+    } catch (e) { saw = `threw ${(e as Error).message}`; } finally { release(); await h.close(); peer.close(); }
     out.push({ id: "C4r (CX1, HTTP)", fixed: ok, saw });
   }
   // L0-G, CX2: the runtime keeps A in flight at M (an explanation sent M before taking A) and takes it off at N (only
@@ -1025,6 +1149,7 @@ if (argv.includes("--findings")) {
   process.exit(bad ? 1 : 0);
 }
 
+if (filter && !pairs().some((e) => e.name.includes(filter))) usage(`no pair's name holds '${filter}'`);
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-durable-l0-"));
 let failures = 0, passes = 0, runs = 0, compared = 0, calls = 0, withG = 0, deferred = 0, waits = 0;
 try {
@@ -1039,7 +1164,7 @@ try {
     watched.run = (vars, port, msg, args, choose, ctx) => impl.run(vars, port, msg, args, choose, ctx?.fresh ? { ...ctx, fresh: (t: string) => { const v = ctx.fresh!(t); made.push(v); return v; } } : ctx);
     const sem = VIZ_RUN ? new Semantics(pair.service, watched, { ...semantics(pair, watched).opts, keepMemo: true }) : semantics(pair, watched);
     const t = traces(pair, MAX_STATES);
-    const stats: Stats = { compared: 0, withG: 0, calls: 0, deferred: 0, waits: 0 };
+    const stats: Stats = { compared: 0, withG: 0, peers: 0, calls: 0, deferred: 0, waits: 0 };
     let bad = 0, first = "";
     let n = 0;
     for (const tr of t.traces) {

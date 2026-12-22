@@ -31,9 +31,9 @@
 //     committed. A transport that cannot tell whether the peer took a unit answers `unknown`: the unit stays in
 //     flight (never settled `lost`, roadmap-1.0.md Q3, D-FT-1). A `lost` answer (this attempt never written) settles a
 //     unit only when no other attempt may have reached the receiver: not after an attempt of this run answered
-//     `unknown`, not for a held unit (R4, O3), and not for a unit a lower run may have handed (a takeover: the read's
-//     state record is of a lower generation, so the commit would hold it); such a unit is reported `unknown` and
-//     handed again at the next wake.
+//     `unknown`, not for a held unit (R4, O3), and not for a unit a lower run may have handed (Lemma U: the head unit of
+//     each queue at this run's restart, noted in memory, `Mem.unknown`, whatever ended that run and whatever lifted the
+//     hold since); such a unit is reported `unknown` and handed again at the next wake.
 //   - RESTART (3.6, R5): fence, then check every instance the store lists before acting on any, then rebuild, report
 //     the pending breaches, re-arm the timers from the payload, and start the publishers.
 //   - Fencing: every commit carries the run's generation; a check whose store generation is higher (K6), a commit
@@ -44,7 +44,8 @@
 //     found; a commit lifts only on the stop records of the listing made before its read.
 //   - The clock (roadmap-1.0.md Q7, D-FT-3): without a clock of the host, model time runs on a monotonic source within
 //     a run, and starts each run at the larger of the wall clock and the largest instant the store holds; a step of the
-//     wall clock back is reported (`onNotice`), not refused.
+//     wall clock back, within the run or found at its restart (the wall clock behind that instant), is reported
+//     (`onNotice`), not refused.
 //
 // Every entry is a generator that yields at each crash point of durable-proof.md 3.8 (`Point`); the entries run it
 // through and call `hook` at each point. A hook that throws is a crash: the run is dropped where it stands, nothing
@@ -195,6 +196,11 @@ export interface HandOff {
   /** false once the run has stopped: a transport that tries again on its own tests it in the same synchronous turn as
    *  each try (R6) */
   live(): boolean;
+  /** keeps the unit from being handed again in this run, whatever wakes its publisher, until the function returned is
+   *  called: for a unit that stays in flight and that another hand-off now would not settle (the HTTP adapter: a receiver
+   *  that has recorded it and cannot answer it, or that goes on refusing it, durable-op6.md 11.5). A delay, no answer:
+   *  `done` is still to be called. A later hold, or the unit settled, ends it; the hold of an earlier hand-off is none */
+  hold(): () => void;
   /** the transport's answer: `taken` (the peer took the unit), `lost` (this attempt was never written: the unit is
    *  settled lost only when no other attempt may have reached the receiver, 3.5), `unknown` (the transport gave up
    *  without knowing: the unit stays in flight, never settled `lost`), or `fenced` (the receiver refused this run's
@@ -285,7 +291,8 @@ export interface DurableOptions extends Omit<RuntimeOptions, "output" | "onBreac
    *  hand-off made before the peer was learned is no answer when it is settled after: its outcome is unknown, and it is
    *  reported (`onNotice`). By default no port is bound so */
   binds?: (port: string) => boolean;
-  /** notices of the run: the wall clock went back (the monotonic clock goes on), an answer a port's binding made no
+  /** notices of the run: the wall clock went back, or is behind the store's largest instant at the restart (model time
+   *  goes on with the monotonic clock), an answer a port's binding made no
    *  answer at its settlement (11.2); one that throws is ignored */
   onNotice?: (notice: string) => void;
   /** a test's hook at each crash point; a hook that throws crashes the run there */
@@ -421,9 +428,13 @@ interface Pub {
   /** Q16: what this run heard of the attempts of the unit `unit` (its keys): `ok` while every attempt of it was handed
    *  by this run and answered with the fencing headers of one store, `store` (the first answer names it) */
   heard?: { unit: string; ok: boolean; store?: string };
-  /** durable-op6.md 11.5: the unit (its keys) its receiver deferred, not handed again until the host releases it; each
-   *  hold its own object, which only its own release ends (a late release of an earlier hold of the unit ends nothing) */
-  hold?: { unit: string };
+  /** durable-op6.md 11.5: the unit (its keys) its receiver deferred, or the transport holds (`HandOff.hold`), not handed
+   *  again, nor what is left of it once a step settled a part, until it is released; each hold its own object, which
+   *  only its own release ends (a late release of an earlier hold of the unit ends nothing) */
+  hold?: { keys: RecordKey[] };
+  /** the unit (its keys) whose copies a commit counted for a hand-off not made since (the store threw after that commit):
+   *  its next hand-off is the one counted; with the breach that commit recorded, while it is still to be reported */
+  counted?: { keys: RecordKey[]; breach: PendingBreach | null };
 }
 
 /** How far a settlement went, for an error that cuts it: the commit its check read, and whether its answer was judged
@@ -506,6 +517,8 @@ export class DurableRuntime {
   private n = 0;
   private tokens = 0;
   private stopped = false;
+  /** the restart has begun (it is made once), and it has checked every instance: only then an entry is taken */
+  private begun = false;
   private started = false;
   /** the store's id, read after the run's fence (the store gives it then) */
   private sid = "";
@@ -611,9 +624,10 @@ export class DurableRuntime {
    *  instant the store holds (set by the restart); a wall clock that goes back is a notice, not a refused step */
   private monotonic(): number {
     const w = Date.now();
-    // a notice that throws does not cut the step that reads the clock
+    // each step back is one notice (not one per reading until the wall clock is ahead again); a notice that throws does
+    // not cut the step that reads the clock
     if (w < this.lastWall) { giveNotice(this.opts, `the wall clock went back by ${this.lastWall - w} ms; model time goes on with the monotonic clock`); }
-    this.lastWall = Math.max(this.lastWall, w);
+    this.lastWall = w;
     return this.base + Math.floor(performance.now() - this.t0);
   }
 
@@ -884,10 +898,10 @@ export class DurableRuntime {
   // RESTART (3.6, R5)
 
   private *startSteps(): Gen<void> {
-    if (this.started) throw new Error("the durable runtime is started once");
+    if (this.begun) throw new Error("the durable runtime is started once");
     if (this.store.fence(this.g) !== "ok") { this.stopRun("the store refused the fence: a later run holds it"); throw new RunStopped("fenced at the restart (R5)"); }
     this.sid = this.store.id();
-    this.started = true;
+    this.begun = true;
     yield "rho1";
     this.listStops();
     // a host callback that throws during the restart (a report of a store breach, of a breach, a schedule) cuts
@@ -920,16 +934,23 @@ export class DurableRuntime {
     yield "rho2";
     // Q7: model time resumes at the larger of the wall clock and the largest instant the store holds
     this.lastWall = Date.now();
-    this.base = Math.max(this.lastWall, Number.isFinite(hwm) ? hwm : -Infinity);
+    this.base = Math.max(this.lastWall, hwm);
     this.t0 = performance.now();
-    for (const x of healthy) {
+    // every instance is checked, and the head units noted: from here an entry is taken (a host's, from a callback below).
+    // An error of the store before this leaves the run with none (Lemma U rests on the notes)
+    this.started = true;
+    // a wall clock that went back since the store's last instant is a notice too (the runtime's own clock only: a host's is its own)
+    if (!this.opts.clock && hwm > this.lastWall) giveNotice(this.opts, `the wall clock at the restart is ${hwm - this.lastWall} ms behind the largest instant the store holds; model time goes on from that instant with the monotonic clock`);
+    // (a store that cannot read one instance here cuts no other's: its error is thrown at the end)
+    for (const x of healthy) this.guard(errs, () => {
       const P = this.payloadOf(this.store.read(x));
+      // every timer and timeout of the payload, re-armed with its generation (Q7 of durable-proof.md: `due(x)`); before
+      // the reports: a step the host takes from one may start a timer again, and arms it with its new generation
+      for (const [, t] of P.inst?.due ?? []) this.guard(errs, () => this.opts.schedule?.(t));
       // F3: the breaches committed and not reported are reported again, with their ids
       // (without onBreach they are not reported to anyone: they stay pending, for a run that has it, PO11)
       if (this.opts.onBreach) for (const b of P.breaches) this.guard(errs, () => this.reportCommitted(x, b));
-      // every timer and timeout of the payload, re-armed with its generation (Q7 of durable-proof.md: `due(x)`)
-      for (const [, t] of P.inst?.due ?? []) this.guard(errs, () => this.opts.schedule?.(t));
-    }
+    });
     // (a transport that throws cuts no other instance's publishers either)
     for (const x of healthy) yield* this.guardSteps(errs, this.pumpAll(x));
     this.rethrow(errs);
@@ -1850,7 +1871,7 @@ export class DurableRuntime {
       // 11.5: a unit its receiver deferred waits for the host's release (the instant the receiver asked for); a hold of
       // a unit no longer at the head (settled since) holds nothing
       if (p.hold !== undefined) {
-        if (p.hold.unit === u.keys.join()) return;
+        if (u.keys.some((k) => p.hold!.keys.includes(k))) return;
         p.hold = undefined;
       }
       // the unit handed last, or what is left of it: a step may have settled a part of it since (a lazy receipt). Each
@@ -1889,13 +1910,18 @@ export class DurableRuntime {
       const token = p.token;
       const errs: HostErrors = { first: null };
       if (count) {
-        let done: PendingBreach | null;
-        try { done = yield* this.countSteps(x, D, r6, u.queue.port, u.entries.map((e) => messageOf(e).id)); } catch (e) {
-          // the store or the clock threw: nothing was handed, and the publisher is free (the unit, still one that may
-          // have been handed before, is counted again at the next wake: no copy goes uncounted)
+        const had = p.counted, s: { done?: PendingBreach | null } = {};
+        if (had && u.keys.every((k) => had.keys.includes(k))) s.done = had.breach; // counted already for this hand-off
+        else try { yield* this.countSteps(s, x, D, r6, u.queue.port, u.entries.map((e) => messageOf(e).id)); } catch (e) {
+          // the store or the clock threw: nothing was handed, and the publisher is free. The unit is still one that may
+          // have been handed before: counted again at the next wake, unless the count was committed (`s.done`: what
+          // threw came after it), which then stands for the next hand-off
+          p.counted = s.done === undefined ? undefined : { keys: [...u.keys], breach: s.done };
           this.free(p, token);
           throw e;
         }
+        const done = s.done!;
+        p.counted = { keys: [...u.keys], breach: null };
         if (done) this.guard(errs, () => this.reportCommitted(x, done));
         if (done) {
           // the report ran the host's onBreach, which may have taken steps on x: line 1 again. What is left of the unit is
@@ -1906,6 +1932,7 @@ export class DurableRuntime {
             if (!this.stopped && !m.quarantined) { D = this.readFor(x).D; this.checkX(x, D); left = this.headUnit(D, qk); }
           } catch (e) { this.free(p, token); this.keep(errs, e); this.rethrow(errs); return; }
           if (!left || !left.keys.some((k) => was.includes(k))) {
+            p.counted = undefined;
             this.free(p, token);
             yield* this.guardSteps(errs, this.publishSteps(x, qk));
             this.rethrow(errs);
@@ -1925,9 +1952,11 @@ export class DurableRuntime {
         ...(to !== undefined && echo !== undefined ? { echo: { store: to, generation: echo } } : {}),
         ...(to !== undefined ? { peer: to } : {}),
         live: () => !this.stopped,
+        hold: () => (p.token === token ? this.holdUnit(p, h.keys) : () => {}),
         done: (how, from, seen, bare) => this.answered(x, qk, token, how, from, seen, bare),
       };
       p.h = h;
+      p.counted = undefined;
       // a transport that throws may have sent the unit or not: unless it answered first, the outcome is unknown (the
       // unit stays in flight, the publisher is freed, and the unit is handed again at the next wake); its error is
       // thrown once the attempt is settled (rule H: the transport's error is the first of this attempt, before an
@@ -1976,6 +2005,13 @@ export class DurableRuntime {
     else p.heard.store = from.store;
   }
 
+  /** 11.5: holds the unit `keys` of the publisher `p` until the function returned is called */
+  private holdUnit(p: Pub, keys: RecordKey[]): () => void {
+    const hold = { keys: [...keys] };
+    p.hold = hold;
+    return () => { if (p.hold === hold) p.hold = undefined; };
+  }
+
   /** frees the publisher `p` of the attempt `token`, when that attempt still holds it */
   private free(p: Pub, token: number): void {
     if (p.token !== token) return;
@@ -1985,20 +2021,24 @@ export class DurableRuntime {
 
   /**
    * PUBLISH line 3 (4.7): the copies of a unit handed again, `ids` on `port`, counted against the port's `dup` budgets by
-   * an observation commit in the window, before the hand-off; a copy beyond the budget is a breach it records. Returns
-   * that breach, to report once the window is released (none within the budget).
+   * an observation commit in the window, before the hand-off; a copy beyond the budget is a breach it records. `s.done`
+   * is that breach once the commit is made, to report once the window is released (null: none, within the budget), also
+   * when the check after the commit throws.
    */
-  private *countSteps(x: string, D: Snapshot, r6: { outside: (q: Queue) => boolean; fenced: readonly number[]; stopped: ReadonlySet<number> }, port: string, ids: string[]): Gen<PendingBreach | null> {
+  private *countSteps(s: { done?: PendingBreach | null }, x: string, D: Snapshot, r6: { outside: (q: Queue) => boolean; fenced: readonly number[]; stopped: ReadonlySet<number> }, port: string, ids: string[]): Gen<void> {
+    const m = this.mem(x), at = m.expect;
     const release = this.enter(x);
+    let breach: string[] = [];
     try {
       const P = this.payloadOf(D);
       const mon = json(P.mon);
       const missed = this.spend(mon, port, ids.length);
-      const breach = missed ? [`the unit ${ids.join(", ")} handed again on '${port}': ${missed} of its ${ids.length} cop${ids.length === 1 ? "y" : "ies"} beyond the port's dup budget (Theorem 1': the runtime counts as copies every unit it hands again to a receiver that may act on copies)`] : [];
+      breach = missed ? [`the unit ${ids.join(", ")} handed again on '${port}': ${missed} of its ${ids.length} cop${ids.length === 1 ? "y" : "ies"} beyond the port's dup budget (Theorem 1': the runtime counts as copies every unit it hands again to a receiver that may act on copies)`] : [];
       // the commit record's trace entry names the copies it counted (the audit of Q16's count)
-      const c = yield* this.commitSteps(x, D, r6, P, P.inst, { step: "observation", breach, mon, trace: { copies: { port, ids } } });
-      return breach.length ? { id: c, breach } : null;
+      yield* this.commitSteps(x, D, r6, P, P.inst, { step: "observation", breach, mon, trace: { copies: { port, ids } } });
     } finally {
+      // (the expectation moves when the commit is answered ok, to its id)
+      if (m.expect !== at && m.expect) s.done = breach.length ? { id: m.expect, breach } : null;
       release();
     }
   }
@@ -2065,9 +2105,8 @@ export class DurableRuntime {
       // as any answer with the peer's fencing headers does (Q16's one rule, 4.7: it vouches for this attempt only)
       p.busy = false;
       if (p.h && this.opts.onDeferred) {
-        const hold = { unit: p.unit.join() };
-        p.hold = hold;
-        try { this.opts.onDeferred(x, p.h, () => { if (p.hold === hold) p.hold = undefined; }); } catch (e) { if (p.hold === hold) p.hold = undefined; throw e; }
+        const release = this.holdUnit(p, p.unit);
+        try { this.opts.onDeferred(x, p.h, release); } catch (e) { release(); throw e; }
       }
       return;
     }

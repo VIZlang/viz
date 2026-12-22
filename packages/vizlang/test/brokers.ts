@@ -10,7 +10,7 @@ import { check, runComponent } from "../src/check/oracle.js";
 import { referenceKeyed } from "./differential/reference.js";
 import { Runtime } from "../src/runtime/index.js";
 import { parse } from "../src/lang/parser.js";
-import { buildModel } from "../src/lang/typecheck.js";
+import { buildModel, type Value } from "../src/lang/typecheck.js";
 import { DslComponent } from "../src/check/impl.js";
 import { Semantics, State } from "../src/run/step.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
@@ -469,6 +469,55 @@ service S { provides cli: Cli  requires be: Back }
     const p2 = rt.receive("e", "be", "P", [], { id: "p" });
     line(ok && p1.outcome === "deferred" && p1.reason === "receipt" && p2.outcome === "received",
       `queue 2, M with an opaque value: P before B settles ${p1.outcome}, after ${p2.outcome}`);
+  }
+  // the other clauses of lemma F's early sends, each by the same race: a value of an ordered type, a port with
+  // `dedup` (the client's last message would move early), a network the runtime does not see whole (a `loss` or a
+  // `dup` budget: no run is followed, nothing is deferred), and a message settled long before the race
+  const race = async (name: string, s: string, c: string, o: { m?: Value[]; go?: number; port?: string } = {}) => {
+    const g = await loadGenerated(load(s, c), dir, `c4r-${name}`);
+    const out: { port: string; id: string; msg: string }[] = [];
+    const rt = new Runtime(g, { output: (x) => { out.push(x); } });
+    const port = o.port ?? "be";
+    for (let k = 0; k < (o.go ?? 1); k++) { rt.receive("e", "cli", "Go", [], { id: `g${k}` }); rt.settle("e", port, out[k].id); }
+    const got = [rt.receive("e", port, "M", o.m ?? [], { id: "m" }), rt.receive("e", port, "N", [], { id: "n" }), rt.receive("e", port, "P", [], { id: "p" })];
+    rt.settle("e", port, out[out.length - 1].id);
+    const p2 = got[2].outcome === "received" ? got[2] : rt.receive("e", port, "P", [], { id: "p" });
+    return { mn: got.slice(0, 2).every((d) => d.outcome === "received"), p1: `${got[2].outcome} ${got[2].reason ?? got[2].violation?.kind ?? ""}`.trim(), p2: p2.outcome, sent: out.map((x) => x.msg) };
+  };
+  {
+    const r = await race("ordered", svc(2, true).replace("type V = opaque", "type V = ordered"), comp(true), { m: [7] });
+    line(r.mn && r.p1 === "deferred receipt" && r.p2 === "received", `queue 2, M with a value of an ordered type: P before B settles ${r.p1}, after ${r.p2}`);
+    const plain = `
+contract Cli { message Go  protocol { initial I  I ? Go -> I } }
+contract Front {
+  message A  message B  message C  message M  message N  message P
+  queue 2
+  protocol {
+    initial I
+    I ? M -> J  J ? N -> K  K ! A -> L  L ? P -> Q
+    I ! A -> IA  IA ? M -> JA  JA ? N -> L2  L2 ! B -> L2B  L2B ? P -> Q
+    Q ! C -> Z
+  }
+}
+service S { provides cli: Cli  provides fr: Front }
+`, cf = "component C for S { on cli?Go { send fr!A }  on fr?M { }  on fr?N { send fr!B }  on fr?P { send fr!C } }";
+    const without = await race("provided", plain, cf, { port: "fr" });
+    const withDedup = await race("dedup", plain.replace("fr: Front", "fr: Front dedup"), cf, { port: "fr" });
+    line(without.mn && without.p1 === "received" && withDedup.mn && withDedup.p1 === "deferred receipt" && withDedup.p2 === "received",
+      `queue 2, the peer a client: P before B settles ${without.p1}; on a port with dedup ${withDedup.p1}, after ${withDedup.p2}`);
+    const lossy = await Promise.all(["loss", "dup"].map((k) => race(k, svc(1).replace("requires be: Back }", `requires be: Back  faults { ${k} 1 on be } }`), comp())));
+    line(lossy.every((x) => x.mn && x.p1 === "violation queue_full" && x.p2 === "received"),
+      `queue 1, a loss or a dup budget on the port (the network not seen whole): P before B settles ${lossy.map((x) => x.p1).join(", ")}, after ${lossy.map((x) => x.p2).join(", ")}`);
+  }
+  {
+    // X, then 65 T, then the race: X is settled longest, beyond the 64 settled messages a side keeps, and the
+    // followed configuration takes it there, so it is still where the peer is, and P is deferred
+    const s = svc(1).replace("message A  ", "message X  message T  message A  ").replace("initial I\n    I ! M -> J  ", "initial S0\n    S0 ? X -> S1  S1 ? T -> S1  S1 ! M -> J  ").replace("I ? A -> IA  ", "S1 ? A -> IA  ");
+    const c = "component C for S { var n: int[0..70] = 0  on cli?Go { if n < 67 { n = n + 1 }  if n == 1 { send be!X } else { if n < 67 { send be!T } else { send be!A } } }"
+      + "  on be?M { }  on be?N { send be!B }  on be?P { send be!C } }";
+    const r = await race("long", s, c, { go: 67 });
+    line(r.mn && r.p1 === "deferred receipt" && r.p2 === "received" && r.sent.length >= 68,
+      `queue 1, after 66 messages settled before the race: P before B settles ${r.p1}, after ${r.p2}`);
   }
 }
 {
