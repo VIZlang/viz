@@ -12,7 +12,8 @@
 //   - holds: the first commit of a run holds every record a run of a lower generation may still act on (an
 //     unsettled outbox entry; a commit record with an input that is not released); a held record is not released
 //     until its receiver has shown it refuses the lower generations: the settlement of a hand-off the run made itself,
-//     or a request of the client whose echo is at least the hold's generation (R4);
+//     or a request of the client whose echo is at least the hold's generation (R4); or until the stop record of every
+//     lower run that may act on it is found before the check (O2 (b), `holdLift`);
 //   - the fence first: a run fences the store before its restart's read (R5);
 //   - tombstones (R6): the first commit of a run marks every record a run of a lower generation may still act on and
 //     whose receiver cannot be fenced (a commit record with an input from the client outside VIZ, pending or within
@@ -37,10 +38,12 @@
 //   tsx test/durable-op6.ts [--full]          the matrix of durable-op6.md section 8, mutations included
 //   tsx test/durable-op6.ts --run --execs 2 --attempts 4 --faults 0 --crashes 1 [--R 1 --retries 1] [--external]
 //                            [--external-peer] [--lift stop|commit|time|late] [--no R1,R2,R3,R4,R5,R6]
-//                            [--kinds input,timer+out]
+//                            [--hold-lift stop|one|late] [--kinds input,timer+out]
 // --lift names the mutations of the lift of a tombstone: `commit` (a generation is taken as done with a record once a
 // later commit of it is on the chain), `time` (a tombstone expires at the next commit), `late` (the stop records are
 // read when the commit is made, after its check, instead of before the read).
+// --hold-lift: the holds lifted by the stop records too (O2 (b), section 10): `stop` as built; `one` the mutation that
+// takes the stop record of one lower run for all of them; `late` reads them when the commit is made, after its check.
 // The exit code is 1 when a result differs from what durable-op6.md states.
 
 import path from "node:path";
@@ -84,11 +87,18 @@ export interface Cfg {
   extPeer: boolean; // the peer is outside VIZ and does not honor EF: it takes every hand-off
   off: Rule[];
   lift: Lift; // how a tombstone is lifted: `stop` is R6; the others are mutations
+  /** O2 (b): a hold is lifted too once the stop record of every lower generation that may act on its record is found:
+   *  before the read's check (`stop`); a mutation, that of one of them only (`one`); a variant, read when the commit is
+   *  made (`late`), which no run tells from `stop`: a check of the run comes between the lift and the deletion, which a
+   *  later commit makes; not set: R4's two lifts only */
+  holdLift?: "stop" | "one" | "late";
   anyGen: boolean; // the faulty store may apply an operation of a commit of generation g while F > g (SA2g broken)
 }
 export const on = (cfg: Cfg, r: Rule) => !cfg.off.includes(r);
 /** whether tombstones and stop records are in play: R6, with a receiver outside VIZ that cannot be fenced */
 const tombs = (cfg: Cfg) => on(cfg, "R6") && (cfg.external || cfg.extPeer);
+/** whether stop records are in play: for the tombstones, or for the holds (O2 (b)) */
+const stopping = (cfg: Cfg) => tombs(cfg) || cfg.holdLift !== undefined;
 
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 export const liveOf = (s: State, r: number): Live => (r === 0 ? [] : s.at[r - 1].live);
@@ -109,7 +119,7 @@ const honest = (s: State, r: number): string => {
 };
 const clone = (s: State): State => ({ ...s, ex: s.ex.map((e) => ({ ...e })), eff: s.eff.map((e) => ({ ...e })) });
 /** a stop record of generation g (R6): written by the run after it stopped, or by the operator for a run that is gone */
-const stopRecord = (cfg: Cfg, s: State, g: number) => { if (tombs(cfg) && g > 0 && !s.stops.includes(g)) s.stops = [...s.stops, g].sort((a, b) => a - b); };
+const stopRecord = (cfg: Cfg, s: State, g: number) => { if (stopping(cfg) && g > 0 && !s.stops.includes(g)) s.stops = [...s.stops, g].sort((a, b) => a - b); };
 /** the head unit of the queue in a live set: the unsettled entry of the oldest commit (PUBLISH line 2) */
 const headOf = (s: State, live: Live): Key | undefined =>
   live.filter(([, st]) => st === "uns").map(([k]) => k).sort((a, b) => verOf(s, idOfKey(a)) - verOf(s, idOfKey(b)))[0];
@@ -179,6 +189,14 @@ export const build = (cfg: Cfg, s: State, e: Exec, { r, input, out, settles, ech
   }
   if (input && !cfg.external) // the client's request echoes the generation it holds
     for (const [k, g] of [...held]) if (k[0] === "C" && g <= echo) held.delete(k);
+  if (cfg.holdLift) { // O2 (b): no run below the hold may still act on the record
+    const found = cfg.holdLift === "late" ? s.stops : stops;
+    for (const [k, h] of [...held]) {
+      const lower: number[] = [];
+      for (let g = s.at[idOfKey(k) - 1].gen; g < h; g++) lower.push(g);
+      if (cfg.holdLift === "one" ? lower.some((g) => found.includes(g)) : lower.every((g) => found.includes(g))) held.delete(k);
+    }
+  }
   for (const k of K) { m.delete(k); held.delete(k); }
   // R6: tombstones. The stop records that lift: those the read found before its check (`late`: those there now).
   const seen = cfg.lift === "late" ? s.stops : stops;
@@ -251,7 +269,7 @@ export const successors = (cfg: Cfg, s0: State): Out[] => {
     const E = `E${i + 1} (run ${e0.run}, generation ${e0.gen || "-"})`;
     if (s0.crashes < cfg.C && e0.phase !== "fence" && e0.phase !== "restart" && e0.phase !== "commit") {
       const s = clone(s0); s.ex[i] = fresh(cfg, e0.run + 1); s.crashes++;
-      const lifted = tombs(cfg) && e0.phase !== "stopped" && e0.gen > 0;
+      const lifted = stopping(cfg) && e0.phase !== "stopped" && e0.gen > 0;
       stopRecord(cfg, s, e0.gen); // the operator's lift (O5): the process is gone, so its stop record is written for it
       outs.push({ s, label: () => `${E} ${e0.phase === "stopped" ? "is started again" : "crashes"}${lifted ? `; the operator writes the stop record of generation ${e0.gen}` : ""}` });
     }
@@ -265,7 +283,7 @@ export const successors = (cfg: Cfg, s0: State): Out[] => {
         }
         s.ex[i] = { ...s.ex[i], phase: "stopped", intent: null, send: null, handed: null };
         stopRecord(cfg, s, s.ex[i].gen); // after the stop: every effect of the run precedes it
-        outs.push({ s, label: () => `${E} ${label}: the check is fenced (F ${s.F}); the executor stops${tombs(cfg) ? " and writes its stop record" : ""}` });
+        outs.push({ s, label: () => `${E} ${label}: the check is fenced (F ${s.F}); the executor stops${stopping(cfg) ? " and writes its stop record" : ""}` });
         return;
       }
       const o = then(s, s.ex[i]);
@@ -359,7 +377,7 @@ export const successors = (cfg: Cfg, s0: State): Out[] => {
           const s = clone(s0);
           s.ex[i] = { ...s.ex[i], phase: "stopped", intent: null, send: null, handed: null, res: "fenced" };
           stopRecord(cfg, s, e0.gen);
-          outs.push({ s, label: () => `${E}'s commit ${e0.cur} applied before the fence (F ${s.F}); the store answers fenced; the executor stops${tombs(cfg) ? " and writes its stop record" : ""}` });
+          outs.push({ s, label: () => `${E}'s commit ${e0.cur} applied before the fence (F ${s.F}); the store answers fenced; the executor stops${stopping(cfg) ? " and writes its stop record" : ""}` });
           break;
         }
         readCheck("checks after its commit", (s, e) => {
@@ -367,7 +385,7 @@ export const successors = (cfg: Cfg, s0: State): Out[] => {
           if (e.res === "fenced") {
             s.ex[i] = { ...e, phase: "stopped", handed: null };
             stopRecord(cfg, s, e.gen);
-            return { s, label: () => `${E} checks after its commit: the store answered fenced; the executor stops${tombs(cfg) ? " and writes its stop record" : ""}` };
+            return { s, label: () => `${E} checks after its commit: the store answered fenced; the executor stops${stopping(cfg) ? " and writes its stop record" : ""}` };
           }
           if (e.res === "conflict")
             return { s, label: () => `${E} checks after its commit: passes; reports the conflict`, end: true, bad: s.faults === 0 ? { kind: "B", what: "a conflict reported with no faulty commit" } : null };
@@ -489,7 +507,8 @@ if (!main) {
   const cfg: Cfg = { kinds: arg("kinds", two.join(",")).split(","), execs: Number(arg("execs", "2")), A: Number(arg("attempts", "4")),
     N: Number(arg("faults", "0")), C: Number(arg("crashes", "1")), R: Number(arg("R", "0")), retries: Number(arg("retries", "0")),
     external: process.argv.includes("--external"), extPeer: process.argv.includes("--external-peer"), anyGen: process.argv.includes("--any-gen"),
-    off: (arg("no", "") ? arg("no", "").split(",") : []) as Rule[], lift: arg("lift", "stop") as Lift };
+    off: (arg("no", "") ? arg("no", "").split(",") : []) as Rule[], lift: arg("lift", "stop") as Lift,
+    ...(process.argv.includes("--hold-lift") ? { holdLift: arg("hold-lift", "stop") as "stop" | "one" | "late" } : {}) };
   const r = explore(cfg);
   show(JSON.stringify(cfg), r);
   for (const [k, tr] of r.first) print(`a counterexample to ${k}`, tr);
@@ -521,6 +540,9 @@ if (!main) {
     ["R6 lifted by a later commit of the old run, not its stop record", { ...base, C: 0, R: 1, retries: 1, external: true, lift: "commit" }, misses("the old run's commit lifts")],
     ["R6 lifted by time (a tombstone expires at the next commit)", { ...base, A: 3, external: true, lift: "time" }, misses("a tombstone expires")],
     ["R6 with the stop records read after the check, at the commit", { ...base, A: 3, external: true, lift: "late" }, misses("the stop records are read after the check")],
+    ["O2 (b), the holds lifted by the stop records too", { ...base, A: 3, holdLift: "stop" }, holds],
+    ["O2 (b), one faulty commit, R = 1 and a retry", { ...base, A: 2, N: 1, R: 1, retries: 1, holdLift: "stop" }, holds],
+    ["O2 (b) with a hold lifted by the stop record of one lower run, another still paused", { ...base, A: 3, holdLift: "one" }, fails("N")],
     ["fencing, a faulty store that applies a commit of a fenced generation (SA2g broken)", { ...base, A: 3, N: 1, anyGen: true }, fails("N")],
     ["no fencing (OP-6 as it stood)", { ...base, A: 3, off: ["R1", "R2", "R3", "R4", "R5"] }, fails("N")],
     ["without R4 (no holds)", { ...base, A: 3, off: ["R4"] }, fails("N")],

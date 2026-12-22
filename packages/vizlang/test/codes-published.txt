@@ -292,8 +292,9 @@ limit.read_arguments
 runtime.frontend_forms
 syntax.allow_form
 syntax.request_clause_form
-type.duplicate_param
+runtime.recorded_not_run
 type.negative_fault_budget
+type.duplicate_param
 type.read_definition
 type.read_impure
 type.read_key

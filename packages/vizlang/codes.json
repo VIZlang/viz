@@ -239,7 +239,13 @@
       "code": "runtime.peer_unauthenticated",
       "area": "runtime",
       "rule": "spec.md#generating-code-and-running-it",
-      "summary": "A request to the durable HTTP adapter that carries fencing headers (Viz-Store, Viz-Generation, Viz-Fence) without a signature that verifies with the key peerAuth binds to its store, or to an adapter with no peerAuth keys; refused with 403, nothing read or recorded."
+      "summary": "A request to the durable HTTP adapter that carries fencing headers (Viz-Store, Viz-Generation, Viz-Fence) without a signature that verifies with the key peerAuth binds to its store, or to an adapter with neither peerAuth keys nor peerAuth \"none\"; refused with 403, nothing read or recorded."
+    },
+    {
+      "code": "runtime.recorded_not_run",
+      "area": "runtime",
+      "rule": "spec.md#generating-code-and-running-it",
+      "summary": "A request to the durable HTTP adapter with an id the instance has recorded and no record to answer it from (its commit left the response horizon, its dedup record was dropped or is in another conversation, or only a part of its unit was taken before); reported as a breach, not run, and answered with 500, which does not say that the request was not taken."
     },
     {
       "code": "runtime.reentrant_delivery",

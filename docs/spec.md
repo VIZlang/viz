@@ -1458,7 +1458,9 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
 - `Idempotency-Key` is the message id (with `Message-Id`, both only if equal, else 400): a repeated request on a
   `provides` port whose step committed, also in an earlier run of the store, gets the step's response rebuilt from
   its commit record, with `Idempotent-Replayed: true`; nothing is run or committed. A retry whose commit left the
-  response horizon gets a 500, and is not run.
+  response horizon gets a 500, and is not run; so does any other request with an id the instance has recorded and no
+  record that answers it (below, Q10's bounds). The 500's `code` is `runtime.recorded_not_run`: it does not say that the
+  request was not taken.
 - Every request and every response carries `Viz-Store` (the store's id) and `Viz-Generation` (the generation of the
   run that sends or answers; with `peerAuth` keys, below, the 404, 405 and 413 written before the body is read carry
   neither); a request from a durable runtime also carries `Viz-Fence` and `Viz-Fence-Store`, the
@@ -1473,27 +1475,34 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   not at all (a message its step rejects, refuses or defers commits nothing, and gets that step's status). A unit
   of several is one `POST {base}/v0/{entity}/{port}` with body `{"messages": [{"message", "id", "fields"}, ...]}`,
   taken whole in one step (200, `"outcome": "taken"`, with each message's delivery) or not at all (`"outcome":
-  "refused"`, with the status of the first message not taken). A unit is taken only on a 2xx answer (a redirect is
+  "refused"`, with the status of the first message not taken, and its `Retry-After` when that is a 503). A unit is taken only on a 2xx answer (a redirect is
   not followed, and takes nothing); it is tried up to 3 times, each try bounded by the timeout from its start, the
   connection included; a unit whose tries all had an answer that does not take it is lost (but for the answers of a
-  VIZ receiver that keep it in flight, below), and at the first try
+  VIZ receiver that keep it in flight, below, and but for a unit that an attempt with no known outcome, or an earlier
+  run of the service, also one that stopped cleanly, may have handed: it stays in flight, and is handed again until it
+  is taken), and at the first try
   with no such answer its outcome is not known: it stays in flight, and the runtime hands it again after
-  `retryDelay`. The adapter never tries a unit again after a try with no answer itself, since the receiver may have
+  `retryDelay` (a wake for it that fails, on an error of the store, say, is reported on standard error and tried again
+  after `retryDelay`). The adapter never tries a unit again after a try with no answer itself, since the receiver may have
   taken it: a unit handed again is a copy, which the runtime counts first (below). An answer counts as one that does not take the unit only
-  when it proves it: a 3xx or 4xx, or any answer of a durable receiver (with its fencing headers); a 5xx of a
-  receiver outside VIZ may come after it took the unit, and counts as no answer. A durable receiver never refuses an
+  when it proves it: a 3xx or 4xx, or any answer of a durable receiver (with its fencing headers) but the 500
+  `runtime.recorded_not_run`; a 5xx of a receiver outside VIZ may come after it took the unit, and counts as no answer,
+  as does that 500 (reported through `onNotice`). A durable receiver never refuses an
   input past its take point (the commit of the input begun, or the input found in its response index): there only
   the step's own answer is written, and any other failure (a check after the commit, say) closes the connection, so
   that its sender sees no answer.
 - Authenticated peers (docs/design/durable-op6.md section 11). The fencing headers are taken only from a VIZ peer
   that signs its request. The option `peerAuth: { key, peers, ports? }` gives this store's Ed25519 private key, each
   peer store's public key by its store id (`Viz-Store`), and optionally, per port, the store its peer URL reaches (the
-  port is then bound to it) or `"outside"` (never bound). A request with a fencing header passes only if its
+  port is then bound to it) or `"outside"` (never bound). These three are plain objects; another field, a `Map` or a
+  private key given for a peer is refused with a `TypeError`. A port bound only by what it learned takes the verified
+  answer of any store of `peers`: with more than one, name each port's store in `ports`. A request with a fencing header passes only if its
   `Viz-Signature` (64 bytes in base64) verifies with the key bound to its `Viz-Store` over the request's string
   (`requestString`: the method, the path as sent, the four fencing headers, `Message-Id`, `Idempotency-Key`,
   `Conversation-Key` and the body's bytes, length-prefixed); else it gets 403 (`"outcome": "refused"`, `"code":
   "runtime.peer_unauthenticated"`), checked before the body is parsed and before anything of the instance is read,
-  and nothing is recorded. A `Viz-Signature` without fencing headers gets 400. With keys every answer written once the
+  and nothing is recorded; the receiver reports it through `onNotice`, once in a run per store and cause (for stores not in
+  `peers`, a bounded number of times). A `Viz-Signature` without fencing headers gets 400. With keys every answer written once the
   body is read is signed over the answer's string (`answerString`: its status, `Viz-Store`, `Viz-Generation`,
   `Retry-After`, `Idempotent-Replayed`, the request's string and the body). The sender signs its hand-offs and
   verifies each answer that carries fencing headers; one that does not verify, or, on a port bound to a VIZ peer
@@ -1501,10 +1510,17 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   included, is no answer: the unit's outcome is unknown, it is handed again (counted as a copy), and the adapter
   reports it through `onNotice`. A 503 or a 403 `runtime.peer_unauthenticated` of a VIZ receiver (verified; under
   `"none"`, with its fencing headers) keeps the unit in flight, outside the tries, never lost: it is handed again at
-  the body's `retry_in` (ms) or `Retry-After` (a 503), or after `retryDelay` (a 403, reported). **Without `peerAuth`
+  the body's `retry_in` (ms) or `Retry-After` (a 503; whole seconds or an HTTP date, in any other form `retryDelay`), or
+  after `retryDelay` (a 403, reported). A hand-off whose header values HTTP does not carry as they are is never written,
+  and its unit is lost after its tries, with a notice that names the cause: a `Conversation-Key`, or the id of a unit of
+  one message (which holds the sending instance's name), with a space or tab at an end, a control character or a
+  character beyond Latin-1 (U+00FF). **Without `peerAuth`
   every request with a fencing header gets 403, and the sender takes no answer with fencing headers**: two durable
   services that exchange hand-offs configure keys, or `peerAuth: "none"`, which takes the fencing headers from anyone
-  (a forged one can raise a fence or lift a hold) and says so in a notice at the start. With keys, the store's id and
+  (a forged one can raise a fence or lift a hold) and says so in a notice at the start; it is set on both sides or on
+  neither (a sender with keys, or without `peerAuth`, takes no unsigned answer). A fence taken under `"none"` stays in the
+  store after a switch to keys, a forged one too: the real peer's hand-offs then get 412 and its run stops, until it is
+  started with a generation above that fence, which the 412 names. With keys, the store's id and
   public key are written in a notice at the start (`onNotice`, or standard error without it), for the peers'
   configuration.
 - Retention by age (docs/design/durable-proof.md 3.2, 3.7, L9a) is built in the durable runtime as an internal option
@@ -1522,20 +1538,24 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   `serveHttp`.
 - Copies that a receiver acts on (Theorem 1', docs/design/durable-proof.md 4.7). On a `provides` port without
   `dedup`, the runtime keeps the ids taken and each queue's last id: a message whose id was taken before runs its
-  handler as a copy, and is a breach when its id is not the last of its queue (a copy out of place) or when no
+  handler as a copy, and is a breach when its id is not the last of its queue (a copy out of place; not under `order
+  none` or a `reorder` budget of the port, whose copies may come after later messages, but in another conversation than
+  the original) or when no
   `dup` budget of its port is left (each copy spends one; so does a copy the runtime answers from a `dedup` record
   or discards on a requires port, its id taken before or earlier in the same unit, but not a broker's redelivery on a port whose broker redelivers, nor a copy whose delivery changes
   nothing: rejected, or refused for a violation). Such a breach is in the copy's delivery (`breach`), as any other of
   its step; a message the protocol rejected was not taken, so it is no copy when it comes again (on a `dedup` port
-  too). A message is the last of one queue only: the same id in another conversation (itself a copy out of place)
-  takes that place from the queue it was the last of, so the queues kept are at most the ids kept. A unit handed again (after a restart, or after an
+  too). Only a message taken for the first time becomes the last of its queue; a copy does not, so a message is the last
+  of one queue at most, and the queues kept are at most the ids kept. A unit handed again (after a restart, or after an
   attempt whose outcome is not known) to a receiver that may act on copies is counted, one `dup` of its port per
   message, by a commit before it is handed; a copy beyond the budget is a breach. Which receivers may act on copies
   is the option `copies`; by default (decision Q16) every receiver but a VIZ peer, one that has answered a hand-off on
   the port with its fencing headers: a VIZ peer answers a copy of a unit it took from its response index and acts on
   none. A receiver not heard from yet is counted, and one that takes a unit without fencing headers is no longer
   taken for a VIZ peer. A unit goes uncounted only when every earlier attempt of it was handed by the same run and
-  answered with the VIZ peer's fencing headers; after an attempt with no such answer (a lost answer, or an attempt
+  answered with the fencing headers of one VIZ peer (the one that last took a unit on the port, when there is one; a
+  deferral of the first unit vouches for the store that gave it); what a reply settles in part leaves a unit handed
+  again all the same; after an attempt with no such answer (a lost answer, or an attempt
   of an earlier run), each later hand-off of the unit is counted, since a receiver outside VIZ may have taken it. The count misses no copy the runtime hands; a unit the receiver never took may be counted
   too. It assumes that on a port whose `dup` budget the runtime's copies spend (the port it hands copies on, and every
   port that shares a budget with it) the network does not duplicate the component's messages, so that the runtime is

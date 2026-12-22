@@ -1379,7 +1379,7 @@ export class Runtime {
     return this.sem.faults.some((f) => f.kind === kind && f.ports.includes(i) && f.n !== 0);
   }
   /** L0-F1: whether the network keeps port `i`'s queues in order (no `order none`, no `reorder` budget). */
-  private inOrder(i: number): boolean {
+  inOrder(i: number): boolean {
     return !this.sem.ports[i].contract.orderNone && !this.hasFault(i, "reorder");
   }
   /** L0-F1: the peer of port `i` in state `e` sends (dir: the peer's sending direction) or takes message `msg`: its
