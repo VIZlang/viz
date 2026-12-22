@@ -3,14 +3,14 @@
 // print the same, byte for byte.
 //   npx tsx test/tz-host.ts          the corpus (each program's verdict and its generated module), the tables that the
 //                                    reader computes, the tests of dates and of the tz data, and the mutations
-//   npx tsx test/tz-host.ts --all [--only TEXT] [--jobs N] [--keep DIR]   every command of `npm test`, and the examples, replay and conformance
-//                                    tests too (needs the build); --only keeps the commands that hold TEXT, --keep writes
-//                                    every output to DIR. What two
-//                                    runs under one zone print differently may differ: a measured duration (a number
-//                                    followed by "ms" or "s"), the random part of an id of the runtime, the random
-//                                    name of a temporary directory, and what the durable runtime's test prints of its
-//                                    random stores (`masked` below lists them). A line that differs in nothing else is counted and
-//                                    reported; any other difference fails.
+//   npx tsx test/tz-host.ts --all [--only TEXT] [--jobs N] [--keep DIR]
+//                                    every command of `npm test`, and the examples, replay and conformance tests too
+//                                    (needs the build); --only keeps the commands that hold TEXT, --keep writes every
+//                                    output to DIR. What two runs under one zone print differently may differ: a
+//                                    measured duration (a number followed by "ms" or "s"), the random part of an id of
+//                                    the runtime, the random name of a temporary directory, and what the durable
+//                                    runtime's test prints of its random stores (`masked` below lists them). A line
+//                                    that differs in nothing else is counted and reported; any other difference fails.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
