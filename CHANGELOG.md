@@ -25,6 +25,11 @@ breaking changes.
   (`syntax.date_needs_zone`, `syntax.offset_form`, `syntax.expected_service_item`), with the same codes. The VS Code
   extension's checker, whose build had stopped working, builds and loads again, with the zones, and `npm test` runs the
   extension's tests on it (`test/vscode-checker.ts`).
+- **`viz run --seed` with time.** A seeded run ended in an error when a timer was at its deadline and time could pass to a
+  later one, in most runs of a program with two timers, and in every long run of a program that reads a clock of
+  dates. Now what is due comes first, time also passes from unit to unit, and the run stops at the end of the range
+  (`stop.no_action`). A step refused there says that the range has ended, whichever clock is declared first, and a
+  crash of the checker inside a trace's step is no longer reported as an invalid trace.
 - **The last instant of a run with several clocks of dates (docs/design/item4-proof.md, O4).** When `viz run` advances
   to the exact end of a date range, every other clock now shows the unit that ends there, as in the checker; before, a
   clock with a boundary at that instant showed its next unit unless a timer waited for it. The same holds
@@ -39,7 +44,8 @@ breaking changes.
   nothing. The package ships the 341 canonical zones of release 2026f (`tz/`), and CI compiles them again and
   compares. Tested by `test/tz.ts` (gates G1, every zone against the release's own `zdump` through 2100, and G2, with
   their mutations) and `test/tz-host.ts` (G4: the same output under three host time zones). The reader also refuses a
-  file whose local time types, names or marks are out of range, and a time with a sign in a version 2 footer; the
+  file whose local time types, names or marks are out of range, a time with a sign in a version 2 footer, hours of three
+  digits where the format has two, and a footer whose daylight saving or name is not the last transition's; the
   build script checks the release each archive states.
 - **`viz run` with reads (item 9).** A read that a goal names no longer has the limit of the checker's list of choices, and
   a seeded run that ends with `no action enabled` lists the reads that no property names.
@@ -55,7 +61,11 @@ breaking changes.
   `senders` as data. `viz gen` and the runtime refuse these programs (`gen.frontend_forms`, `runtime.frontend_forms`)
   until the runtime runs their rules. New codes `type.rr_*`, `type.read_*`, `type.sender_*`, `limit.read_arguments`,
   `syntax.request_clause_form` and `syntax.allow_form`; the example `examples/cart`; the gate `test/frontend.ts` with its
-  mutations, and `run-timed.ts --frontend`, random programs against the reference explorer. No other program changes.
+  mutations, and `run-timed.ts --frontend`, random programs against the reference explorer and against the rules written
+  a second time (the events, the refusals, the conversations, the keys watched, the monitors and the deadlines of each
+  step), which fails when a rule, or a form of property that reads a sender, has no program on some kind of port
+  (docs/design/item9-proof.md, 11.1). `run-timed.ts` refuses a `--count` below 1, and says that a run of fewer than 150
+  programs does not hold that table. No other program changes.
 - **The mode of the search of brokers and its conditions (item 3 of 0.2, milestone M1; docs/design/item3-proof.md).**
   `viz check --brokers native` or `--brokers reference` (the option `brokers` of `check`). Given, every result except an
   error has the new key `search`: the mode and, for `native`, for each port with `redeliver` or `dead_letter`, the

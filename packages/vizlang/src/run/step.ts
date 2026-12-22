@@ -975,8 +975,9 @@ export class Semantics {
         if (dk.t[0] < 0) throw new Error(`${a.type}: the run with a date clock has not started`);
         for (let i = 0; i < dk.h.length; i++) {
           if (!this.clock.require(NOW, "<", { base: dk.h[i]!, off: 0 })) {
-            const c = this.dclocks[i];
-            return { k: "disabled", why: dk.t[i] >= this.clocks!.last[i] ? `outside_date_range: the range of ${c.name} has ended` : `the unit of ${c.name} ends first` };
+            // on the concrete clock, a range that ended says so, whichever clock is declared first (the search shows no reason)
+            const over = opts.clock ? -1 : this.ended(n), c = this.dclocks[over < 0 ? i : over];
+            return { k: "disabled", why: over >= 0 ? `outside_date_range: the range of ${c.name} has ended` : `the unit of ${c.name} ends first` };
           }
         }
       }
@@ -1149,6 +1150,13 @@ export class Semantics {
     }));
   }
 
+  /** On the concrete clock, the first clock of dates whose range has ended at the state's instant, or -1: every step but
+   *  the move of a timeline is refused then, and no time is left */
+  ended(s: State): number {
+    const dk = s.dk;
+    return !dk || dk.t[0] < 0 ? -1 : dk.h.findIndex((h, i) => h! <= s.now! && dk.t[i] >= this.clocks!.last[i]);
+  }
+
   private advance(n: State, ms: number): StepResult {
     const scale = this.opts.scale ?? 1;
     if (!this.timed) throw new Error("advance: the program does not use time");
@@ -1299,6 +1307,7 @@ export class Semantics {
    *  flight on it is discarded; the runtime delivers the timeout's message to the handler. */
   private timeout(n: State, i: number, a: Extract<Action, { type: "timeout" }>, externals: Answers, watch: Watch): StepResult {
     const p = this.ports[i];
+    if (this.kind[i] === "plain") throw new Error(`timeout ${a.port}: the port has no conversations, and no timeouts`);
     const key = this.kind[i] === "exchange" ? null : this.kind[i] === "inst" ? n.ik! : a.key;
     const ci = n.cv![i].findIndex((c) => c.te !== undefined && c.te !== null && (this.kind[i] === "exchange" || c.k === key));
     if (ci < 0) throw new Error(`timeout ${a.port}: no conversation waits for a timeout`);

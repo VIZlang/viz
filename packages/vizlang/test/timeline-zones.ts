@@ -342,7 +342,7 @@ ${twelve.map((i) => `  var v${i}: H\n`).join("")}  on cli?Go(${twelve.map((i) =>
   }
 }
 `, { maxStates: 50 });
-  line(many.result === "inconclusive" && Date.now() - t0 < 60000, `twelve stored values with a budget of 50 states: ${brief(many).slice(0, 60)} in ${Date.now() - t0} ms`);
+  line(many.result === "inconclusive" && Date.now() - t0 < 60000, `twelve stored values with a budget of 50 states: ${brief(many).slice(0, 60)} in ~${Date.now() - t0} ms`);
   // depth, not breadth: twelve values from singleton windows and an offset of 61 values make 123 constants, 16,236
   // atoms to decide before the first piece, each with one side only
   const t2 = Date.now();
@@ -356,7 +356,7 @@ ${twelve.map((i) => `  var v${i}: H`).join(String.fromCharCode(10))}
   }
 }
 `, { maxStates: 50 });
-  line(deep.result !== "error" && Date.now() - t2 < 60000, `16,236 atoms in depth: ${brief(deep).slice(0, 60)} in ${Date.now() - t2} ms`);
+  line(deep.result !== "error" && Date.now() - t2 < 60000, `16,236 atoms in depth: ${brief(deep).slice(0, 60)} in ~${Date.now() - t2} ms`);
   // a violation found within a budget of 50 states, next to a split of six values: the replay stops at the piece it
   // takes, instead of making every piece of every successor again
   const six = Array.from({ length: 6 }, (_x, i) => i);
@@ -370,7 +370,7 @@ ${six.map((i) => `  var v${i}: H`).join(String.fromCharCode(10))}
   }
 }
 `, { maxStates: 50 });
-  line(near.result === "violation" && Date.now() - t1 < 10000, `a violation beside six stored values: ${brief(near)} in ${Date.now() - t1} ms`);
+  line(near.result === "violation" && Date.now() - t1 < 10000, `a violation beside six stored values: ${brief(near)} in ~${Date.now() - t1} ms`);
   // windows at the edge of the exact range: 2^47 is checked, 2^52 is not
   const edge = (v: string) => check(bad(`  message Go(at: H[${v}..${v}])`, "I ? Go -> I"), `
 component C for S { on cli?Go(at) { if at < now(H) + ${v} { send cli!Bad } } }

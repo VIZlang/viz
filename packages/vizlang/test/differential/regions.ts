@@ -122,6 +122,8 @@ class Region {
 /** The clock of a step over regions. */
 class RegionClock implements StepClock {
   private k = 0;
+  /** the windows asked for, in ms, each with the instant chosen */
+  windows: { lo: number; hi: number; h: number }[] = [];
   /** `q`: the ms of one unit of the clocks (1 without dates); shift, M and K are in those units */
   constructor(public reg: Region, private choices: readonly boolean[], private ids: () => number, private shift: number, private M: number, private K: number[] = [], private q = 1) {}
   private inQ(ms: number): number {
@@ -166,6 +168,7 @@ class RegionClock implements StepClock {
     this.reg.cl.set(h, { I: pick.I, c: pick.c });
     this.reg.compact();
     this.beside(h);
+    this.windows.push({ lo: loMs, hi: hiMs, h });
     return h;
   }
   /** a op b, with x = now - t: x_B - x_A op (offB - offA); one side is now */
@@ -191,13 +194,25 @@ class RegionClock implements StepClock {
   require(a: TimeRef, op: string, b: TimeRef) { return this.decide(a, op, b); }
 }
 
-/** Rules of a test's own (frontend-rules.ts), given the actions the step function lists in each state and each step the
- *  search takes: what they return, unless it is "", ends the search with an error */
-export type Inspect = (service: RService, first: State) => { listed: (s: State, actions: Action[]) => string; stepped: (a: Action, r: StepResult) => string };
+/** Rules of a test's own (frontend-rules.ts), given the values the client chooses from, and then the actions the step
+ *  function lists in each state, the answers it says are overdue there, and each step the search takes from it (`Within`:
+ *  whether at most so many ms passed since an instant of the state): what they return, unless it is "", ends the search
+ *  with an error */
+export type Inspect = (service: RService, first: State, domain: (t: RType) => Value[]) => {
+  listed: (s: State, actions: Action[]) => string;
+  stepped: (s: State, a: Action, r: StepResult, taken?: Taken) => string;
+  /** `said`: the properties whose answer the step function says is owed beyond its bound */
+  overdue: (s: State, within: Within, said: string[]) => string;
+};
+type Within = (handle: number, ms: number) => boolean;
+/** What a step was given beside its action: the clock of the state before (`within`), the keys that the `for each`
+ *  properties were asked to watch, each with the choice made, and the windows its instants were chosen in */
+export interface Taken { within?: Within; watch?: { property: string; value: Value; on: boolean }[]; windows?: { lo: number; hi: number; h: number }[] }
 
 /** With `target`, only that violation counts: a state or step with another one is a dead end, and the search goes on
- *  until it finds the target or ends. */
-export function referenceTimed(serviceSrc: string, componentSrc: string, opts: { maxStates?: number; target?: { kind: string; property?: string }; discrete?: Set<string>; inspect?: Inspect } = {}): RefResult {
+ *  until it finds the target or ends. With `narrow`, the search is no reference: it keeps at most `width` states of each
+ *  level, down to `depth`, and gives `inspect` the steps of a graph too large to search. */
+export function referenceTimed(serviceSrc: string, componentSrc: string, opts: { maxStates?: number; target?: { kind: string; property?: string }; discrete?: Set<string>; inspect?: Inspect; narrow?: { width: number; depth: number } } = {}): RefResult {
   const maxStates = opts.maxStates ?? 200_000;
   let service: RService, sem: Semantics, vars: { name: string; type: RType }[], K: { shift: number; M: number; K: number[] };
   // the clocks of dates: the units that have instants, of each clock, and its name; q ms are one unit of the clocks
@@ -255,7 +270,7 @@ export function referenceTimed(serviceSrc: string, componentSrc: string, opts: {
   };
   const st = sem.initial();
   if (st.k !== "ok") return { result: "violation", kind: "runtime_error", failures: [{ kind: "runtime_error" }], level: 0, states: 0 };
-  const rules = opts.inspect?.(service, st.state);
+  const rules = opts.inspect?.(service, st.state, domain);
   const obeyed = (why: string | undefined) => { if (why) throw new Error(`a rule of the design is broken: ${why}`); };
   const first = norm(st.state, new Region());
   const seen = new Set<string>([first.key]);
@@ -301,7 +316,11 @@ export function referenceTimed(serviceSrc: string, componentSrc: string, opts: {
     n.dk!.ta.forEach((w, k) => { if (w && w.c === i && w.d <= x.unit) { n.tm![k] = now; n.dk!.ta[k] = null; } });
     return [{ s: n, reg: r }];
   };
+  const { width, depth: deepest } = opts.narrow ?? { width: Infinity, depth: Infinity };
   for (let depth = 0; level.length; depth++) {
+    if (depth === deepest) return { result: "inconclusive", states: seen.size };
+    // the states kept, spread over the level by a fixed step that is prime to most lengths
+    if (level.length > width) level = Array.from({ length: width }, (_, j) => level[(j * 7919) % level.length]);
     const next: typeof level = [];
     for (const { s, reg } of level) {
       if (seen.size > maxStates) return { result: "inconclusive", states: seen.size };
@@ -316,7 +335,9 @@ export function referenceTimed(serviceSrc: string, componentSrc: string, opts: {
       const sc = sem.checkState(s);
       if (sc) { fail(sc.kind, sc.kind === "obligation" ? sc.property : undefined); continue; }
       // a timed response owed beyond its bound
-      for (const x of sem.alarms(s)) if (holds(reg, x.h, ">", x.b)) fail("property", x.property);
+      const late = sem.alarms(s).filter((x) => holds(reg, x.h, ">", x.b)).map((x) => x.property);
+      obeyed(rules?.overdue(s, (h, ms) => holds(reg, h, "<=", ms), late));
+      for (const x of late) fail("property", x);
       if (failures.length > before || dead) continue;
       const succ: { s: State; reg: Region }[] = [];
       // time passes by one region, within the invariants
@@ -329,18 +350,18 @@ export function referenceTimed(serviceSrc: string, componentSrc: string, opts: {
       const actions = s.dk && s.dk.t[0] < 0 ? [] : sem.enabled(s, domain).filter((x) => x.type !== "tick");
       obeyed(rules?.listed(s, actions));
       outer: for (const a of actions) {
-        const stack: { ext: boolean[]; watch: boolean[]; tests: boolean[]; order: number[] }[] = [{ ext: [], watch: [], tests: [], order: [] }];
+        const stack: { ext: boolean[]; watch: NonNullable<Taken["watch"]>; tests: boolean[]; order: number[] }[] = [{ ext: [], watch: [], tests: [], order: [] }];
         while (stack.length) {
           const { ext, watch, tests, order } = stack.pop()!;
           let clk: RegionClock | null = null;
-          const r = sem.step(s, { ...a, watch, order }, ext, { fork: true, everyOrder: true, clock: () => (clk = new RegionClock(reg.copy(), tests, ids, K.shift, K.M, K.K, q)) });
+          const r = sem.step(s, { ...a, watch: watch.map((x) => x.on), order }, ext, { fork: true, everyOrder: true, clock: () => (clk = new RegionClock(reg.copy(), tests, ids, K.shift, K.M, K.K, q)) });
           if (r.k === "need_external") { stack.push({ ext: [...ext, true], watch, tests, order }, { ext: [...ext, false], watch, tests, order }); continue; }
           if (r.k === "cut") throw new Error("internal error: a run with more than 12 external results, which this reference explorer does not model (D6)");
-          if (r.k === "need_watch") { stack.push({ ext, watch: [...watch, true], tests, order }, { ext, watch: [...watch, false], tests, order }); continue; }
+          if (r.k === "need_watch") { const w = { property: r.property, value: r.value }; stack.push({ ext, watch: [...watch, { ...w, on: true }], tests, order }, { ext, watch: [...watch, { ...w, on: false }], tests, order }); continue; }
           if (r.k === "need_test") { stack.push({ ext, watch, tests: [...tests, true], order }, { ext, watch, tests: [...tests, false], order }); continue; }
           if (r.k === "need_order") { for (let i = r.n - 1; i >= 0; i--) stack.push({ ext, watch, tests, order: [...order, i] }); continue; }
           if (r.k === "disabled") continue;
-          obeyed(rules?.stepped(a, r));
+          obeyed(rules?.stepped(s, a, r, { within: (h, ms) => holds(reg, h, "<=", ms), watch, windows: (clk as RegionClock | null)?.windows ?? [] }));
           if (r.k === "violation") { fail(r.kind, r.property); if (opts.target) continue; break outer; }
           succ.push({ s: r.state, reg: (clk as RegionClock | null)?.reg ?? reg });
         }

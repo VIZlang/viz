@@ -1189,7 +1189,7 @@ async function main(): Promise<number> {
     console.log("the engine's code:");
     for (const [n, g] of [...gates, ...reals]) {
       const t = performance.now(), f = await attemptGate(await load(), g), ms = performance.now() - t;
-      console.log(`  ${f.list.length ? "FAIL" : "ok  "} ${n} (${(ms / 1000).toFixed(1)} s)${f.list.map((x) => `\n         ${x}`).join("")}${f.list.length ? "" : f.notes.map((x) => `\n         ${x}`).join("")}`);
+      console.log(`  ${f.list.length ? "FAIL" : "ok  "} ${n} (~${(ms / 1000).toFixed(1)} s)${f.list.map((x) => `\n         ${x}`).join("")}${f.list.length ? "" : f.notes.map((x) => `\n         ${x}`).join("")}`);
       if (f.list.length) failed++;
     }
   }
@@ -1204,7 +1204,7 @@ async function main(): Promise<number> {
       else if (!only) failed++;
     }
   }
-  console.log(failed ? `durable-engine: ${failed} FAILED` : `durable-engine: ${passed({ gate: only, code: !onlyMutant, mutants: noMutants || !gates.length ? 0 : MUTATIONS.length, one: onlyMutant })}${!reals.length ? ` (not run: ${REAL.map(([n]) => n).join(", ")}, on real processes: --real)` : ""} (${((performance.now() - t0) / 1000).toFixed(1)} s)`);
+  console.log(failed ? `durable-engine: ${failed} FAILED` : `durable-engine: ${passed({ gate: only, code: !onlyMutant, mutants: noMutants || !gates.length ? 0 : MUTATIONS.length, one: onlyMutant })}${!reals.length ? ` (not run: ${REAL.map(([n]) => n).join(", ")}, on real processes: --real)` : ""} (~${((performance.now() - t0) / 1000).toFixed(1)} s)`);
   return failed ? 1 : 0;
 }
 

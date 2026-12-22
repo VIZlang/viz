@@ -453,7 +453,7 @@ ${names.map((n) => `  var ${n}${n}: time`).join("\n")}
 `] as const;
   const t0 = Date.now();
   const budget = check(...many, { maxStates: 2000 });
-  line(budget.result === "inconclusive" && Date.now() - t0 < 60_000, `a split of 8! pieces stops at the state budget (${show(budget)}, ${Date.now() - t0} ms)`);
+  line(budget.result === "inconclusive" && Date.now() - t0 < 60_000, `a split of 8! pieces stops at the state budget (${show(budget)}, ~${Date.now() - t0} ms)`);
 
   const accepted = check(`
 type Code = opaque
@@ -474,6 +474,29 @@ component W for S per s: Code {
 }
 `);
   line(accepted.result !== "error", `two stored instants compared, one from a message field (${show(accepted)})`);
+}
+
+console.log("[a trace that times out on a port without conversations]");
+{
+  const service = "contract C { message Go  protocol { initial I  I ? Go -> I } }\nservice S {\n  provides cli: C\n  time { timer lag 0ms }\n}\n";
+  const r = runAny(service, "component X for S { on cli?Go { } }", { trace: [{ act: { type: "timeout", port: "cli", msg: "Go" } }] as never }) as { result: string; code?: string; message?: string };
+  line(r.result === "error" && r.code === "trace.invalid" && /has no conversations/.test(r.message ?? ""), `it is an invalid trace, not a crash: ${r.code} (${r.message})`);
+}
+
+console.log("[viz run --seed with two timers]");
+{
+  // when T is at its deadline and U is not, time does not pass to U's: T comes first
+  const service = "contract C { message Go  message Ok  queue 2  protocol { initial I  I ? Go -> I  I ! Ok -> I } }\nservice S {\n  provides cli: C\n  time { timer lag 0ms }\n}\n";
+  const component = "component X for S {\n  timer T\n  timer U\n  on cli?Go { start T after 1s  start U after 3s }\n  on T { send cli!Ok }\n  on U { send cli!Ok }\n}\n";
+  let bad = "", fired = 0;
+  for (let seed = 1; seed <= 40; seed++) {
+    let r: ReturnType<typeof runAny>;
+    try { r = runAny(service, component, { seed, steps: 40 }); } catch (e) { bad ||= `seed ${seed}: ${(e as Error).message}`; continue; }
+    if (r.result === "error" || r.result === "inconclusive") bad ||= `seed ${seed}: ${JSON.stringify(r).slice(0, 200)}`;
+    // (a run may end in a full queue: the peer sends as it likes)
+    else if ((r as { steps: Step[] }).steps.some((x) => (x.act as { timer?: string } | undefined)?.timer === "U")) fired++;
+  }
+  line(!bad && fired > 0, bad || `40 seeded runs of 40 steps are never refused a step, and the later timer fires in ${fired}`);
 }
 
 console.log(failures ? `\n${failures} FAILED, ${passes} passed` : `\nall ${passes} checks passed`);

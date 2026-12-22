@@ -565,7 +565,7 @@ service S { provides cli: Cli }
   const got = ["M0", "M7", "M19", "M7"].map((m, k) => rt.receive("e", "cli", m, [], { id: `x${k}` }));
   const ms0 = performance.now() - t0;
   line(got.every((d) => d.outcome === "received") && ms0 < 2000,
-    `20 messages the peer may send in any order: 4 receives ${got.map((d) => d.outcome).join(", ")} in ${Math.round(ms0)} ms (bound 2000; the subsets of what it sent are not enumerated)`);
+    `20 messages the peer may send in any order: 4 receives ${got.map((d) => d.outcome).join(", ")} in ~${Math.round(ms0)} ms (bound 2000; the subsets of what it sent are not enumerated)`);
 }
 
 {
