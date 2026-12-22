@@ -424,6 +424,7 @@ const UNCHECKED: [name: string, from: string, to: string, found: string][] = [
   ["a type in UT and not in standard time", "std > 1 || ut > std", "std > 1", "marks of UT without those of standard time"],
   ["the mark of daylight saving of the last type", "if (bytes[types + k * 6 + 4] !== type.dst) bad", "if (false) bad", "a last transition to the footer's offset, in daylight saving"],
   ["the name of the last type", "!== type.name) bad", '=== "") bad', "a last transition to the footer's offset, under another name"],
+  ["the type of a rule whose two offsets are equal", 'if (std === dst) return { rule: { k: "fixed", o: std }, typeAt };', 'if (std === dst) return { rule: { k: "fixed", o: std }, typeAt: () => named[0] };', "two equal offsets, and a last transition in daylight saving to standard time"],
   ["three digits of hours in an offset", "([+-]?)${hms(2)}(?:${name}", "([+-]?)${hms(3)}(?:${name}", "three digits of hours in an offset"],
   ["three digits of hours in a daylight offset", "(?:([+-]?)${hms(2)})?${rule}", "(?:([+-]?)${hms(3)})?${rule}", "three digits of hours in a daylight offset"],
   ["three digits of hours in a time of version 2", "hms(extended ? 3 : 2)", "hms(3)", "three digits of hours in a time of version 2"],
@@ -457,6 +458,8 @@ console.log("[the reader of compiled zones]");
   const cut = (n: number) => good.subarray(0, good.length - n);
   const set = (i: number, b: number) => { const c = Uint8Array.from(good); c[i] = b; return c; };
   const second = 44 + 7;
+  /** a rule whose two offsets are equal, and a last transition in its daylight saving to a type of this name and mark */
+  const equal = (name: string, dst: number) => tzif({ types: [561, 0, 0], named: [["LMT", 0], ["AAA", 0], [name, dst]], trans: [["1990-01-01T00:00", 1], ["2000-07-01T00:00", 2]], footer: "AAA0BBB0,M3.5.0,M10.5.0" });
   const cases: [string, Uint8Array, RegExp][] = [
     ["an empty file", new Uint8Array(), /ends inside a header/],
     ["another format", set(0, 0x55), /not a TZif file/],
@@ -479,6 +482,7 @@ console.log("[the reader of compiled zones]");
     ["a last transition to the footer's offset, under another name", tzif({ ...ok, named: [["LMT", 0], ["MEZ", 0], ["CEST", 1]] }), /last transition on the name/],
     ["a last transition into daylight saving that has no mark", tzif({ ...ok, trans: ok.trans!.slice(0, 2), named: [["LMT", 0], ["CET", 0], ["CEST", 0]] }), /last transition on daylight saving/],
     ["one offset for ever, under another name", tzif({ types: [0], named: [["GMT", 0]], footer: "UTC0" }), /last transition on the name/],
+    ["two equal offsets, and a last transition in daylight saving to standard time", equal("AAA", 0), /last transition on daylight saving/],
     ["a rule with no transition before it", tzif({ types: [3600], footer: "CET-1CEST,M3.5.0,M10.5.0/3" }), /no transition to start from/],
     ["daylight saving without its days", tzif({ ...ok, footer: "CET-1CEST" }), /not one this reader takes/],
     ["month 13", tzif({ ...ok, footer: "CET-1CEST,M13.5.0,M10.5.0/3" }), /day out of range/],
@@ -541,6 +545,8 @@ console.log("[the reader of compiled zones]");
     "day J59 is 28 February and J60 is 1 March, in every year");
   const one = tz.readRule("AAA3BBB3,M3.5.0,M10.5.0", false);
   line(one.k === "fixed" && one.o === -3 * HOUR, "a rule whose two offsets are equal is one offset");
+  const last = tz.readTzif(equal("BBB", 1));
+  line(last.rule.k === "fixed" && last.rule.o === 0 && last.u.length === 1, "a rule whose two offsets are equal still names the type in daylight saving");
   const z = tz.readTzif(ALL_YEAR);
   line(z.rule.k === "fixed" && z.rule.o === -4 * HOUR, "a rule of daylight saving all year is one offset");
   const y = tz.zoneTable(tz.readTzif(NEW_YEAR), at("2022-01-01"));

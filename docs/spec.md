@@ -1240,8 +1240,8 @@ the clock, so the same input gives the same output, byte for byte.
 - With `--seed S`, the run goes on with actions, values and external results chosen pseudo-randomly from
   S, for at most `--steps N` steps (default 100), and stops with `reason` `step limit` or `no action enabled`.
   It does not draw the reads that no property or goal names, which change nothing: at a stop, `enabled` lists them too.
-  With a clock of dates, time also passes to the end of a unit, and the run stops at the end of the range, where no
-  action is left and `enabled` is empty.
+  With a clock of dates, time also passes to the end of a unit, and the run stops at the end of the range, where
+  every step is refused: `enabled` lists none, but the moves of a timeline, which nothing can see any more.
 - A handler that calls an external predicate whose result the trace does not give stops the run with
   `reason` `external result needed` and `needs` (the step, its `act` and the `call`).
 - A violation, at a step or in the checks on a state, ends the run: `{"result": "violation", "kind",

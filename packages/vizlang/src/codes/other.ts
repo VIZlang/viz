@@ -25,7 +25,7 @@ export const WARNING = {
 export const STOP = {
   "stop.end_of_trace": { rule: "spec.md#running-a-component", summary: "The trace has no more steps." },
   "stop.step_limit": { rule: "spec.md#running-a-component", summary: "The run made the number of steps of --steps." },
-  "stop.no_action": { rule: "spec.md#running-a-component", summary: "No action that a seeded run draws is enabled; 'enabled' lists the reads that no property or goal names, which change nothing." },
+  "stop.no_action": { rule: "spec.md#running-a-component", summary: "No action that a seeded run draws is enabled; 'enabled' lists the reads that no property or goal names, which change nothing, and at the end of a range of dates only the moves of a timeline." },
   "stop.external_needed": { rule: "spec.md#running-a-component", summary: "A handler calls an external predicate whose result the trace does not give." },
 } as const satisfies Record<string, CodeInfo>;
 

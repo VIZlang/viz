@@ -314,7 +314,7 @@
       "code": "stop.no_action",
       "area": "stop",
       "rule": "spec.md#running-a-component",
-      "summary": "No action that a seeded run draws is enabled; 'enabled' lists the reads that no property or goal names, which change nothing."
+      "summary": "No action that a seeded run draws is enabled; 'enabled' lists the reads that no property or goal names, which change nothing, and at the end of a range of dates only the moves of a timeline."
     },
     {
       "code": "stop.step_limit",

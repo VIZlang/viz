@@ -17,6 +17,8 @@ import { endOfSeeds, shardOf } from "./shard.js";
 const args = process.argv.slice(2);
 const opt = (name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
 const count = Number(opt("--count") ?? 200);
+// (no program compares nothing, and must not pass)
+if (!(count >= 1)) { console.log(`keyed differential test FAILED: --count is ${opt("--count")}, and a run takes at least one program`); process.exit(1); }
 const from = Number(opt("--from") ?? 1);
 const sh = shardOf(args, from, count);
 const verbose = args.includes("--verbose");

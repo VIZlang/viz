@@ -1296,9 +1296,23 @@ there is wrong in both, and their verdicts agree. The case that matters most is 
 hold, such as `cli?Ask from A precedes cli!Yes` judged without its sender. So `test/differential/frontend-rules.ts`
 states the rules again, from the text of the program and this document, and holds the reference to them: each list of
 actions it is offered, and each step it takes. **A rule is held on the step, not at the end of a path:** from the
-state before, the second writing computes what each property and each goal must keep, and compares it with the state
-after. The first state, before any event, is taken as right; then every monitor is right in every state the search
-reaches, by induction, whatever the verdict is.
+state before and the action, the second writing computes what the step must be, and compares:
+
+- **the events**: a read gives the event of the read asked for, with its arguments and its sender; a delivery gives the
+  event of the message taken, with its values, its sender and its key, or `~Refused`, or none; every other event of the
+  port is a reply;
+- **whether a request is refused**: a copy with a record is answered from it, a request outside its window or that the
+  component's state does not take is rejected, and an opening with `max` conversations open is refused, each when it is
+  due and never otherwise; and an instant is chosen in the whole window of its field;
+- **the conversations**: each side is where the contract's transitions take it, by the client's request, its delivery, the
+  refusal and each reply, and each message is in flight as it was sent, with an identity of its own;
+- **the keys watched**: a `for each` property is asked to watch each key that the client's request brings, once, and
+  watches the one chosen;
+- **the monitors**: what each property, the one that each request clause makes included, and each goal must keep.
+
+And in each state it computes which answers are owed beyond the bound of a `respond … within` or of a clause: the step
+function must say the same ones, and each is a violation. The first state, before any event, is taken as right; then
+every monitor is right in every state the search reaches, by induction, whatever the verdict is.
 
 The table is each row below by each kind of port: **plain**, **plain beside a keyed port** (a service with an exchange
 backend or another keyed port: the step function keeps a store of conversations, and the plain port outside it),
@@ -1306,28 +1320,32 @@ backend or another keyed port: the step function keeps a store of conversations,
 
 | Row | A program reaches the cell when |
 |---|---|
-| rule 1: a first request; a next request | the client is offered the request that its state has, in a conversation with no request yet; after one |
+| rule 1: a first request; a next request | the client is offered the request that its state has, with every value it may give it, in a conversation with no request yet; after one |
 | RR-S: a reply | a step sends a reply, and none is in flight after it |
 | RR-R: outside the window; beyond `max` (keyed ports only) | a request is refused, and the peer returns to its state |
 | RR-R: once a loss is spent | the same in a state with no loss left: **a loss excuses a peer that is ahead only when a step lost that very request**, and only until the next one is taken |
 | RR-R: a copy of a refused request | the refused request has a copy in flight, whose record answers it |
 | a lost request | the peer is ahead with nothing in flight, because its request was lost |
-| SN2: a request; a read; an identity | the action is offered by each sender that `allow` lists and by no other; by opaque senders too |
+| SN2: a request; a read; an identity asks; an identity reads | the action is offered by each sender that `allow` lists and by no other; by each opaque identity that the reference has |
+| a key to watch (keyed ports only) | a `for each` property may start to watch the key of a request |
+| a deadline passed: a property; a clause | an answer is owed beyond the bound of a `respond … within`; of a request clause |
 | SN3: identities compared | an event is judged differently by two opaque senders |
 | SN3, each form that reads a sender, twice: another sender; the sender | the step's judgment would be another one if the sender were not read; if it matched no event |
 
 The forms: `never`, `at_most`, `at_most … within`, `precedes`, `precedes each`, `precedes each … within`, the last two
 with the sender bound in both events, `first … precedes each` with a value and with the sender bound, `after … never`,
 `respond`, `respond … within`, `per …: at_most`, `after … until …: never`, `after … for …: never`, `always`,
-`only if`, and `reach`. That is 197 cells.
+`only if`, and `reach`. That is 210 cells.
 
 **The run fails on an empty cell.** `generate-frontend.ts` makes four programs of five for one form on one kind of
 port, each in turn, and one of ten for the refusals; `run-timed.ts --frontend` counts the programs that reach each
-cell and fails when a cell has fewer than one program for each 150 (`npm test` runs 150). A program too large for the
+cell and fails when a cell has fewer than one program for each 150 (`npm test` runs 150; a run of fewer holds no
+table, and says so). A program too large for the
 budget of the two searches is compared by neither, but the rules are held on a part of each of its levels, to a depth
 of 14 steps: the reference keeps every opaque name it ever gave, and two conversations of a keyed port with opaque
 senders pass the budget before they compare their senders. The same is done, to a depth of 8, after a violation that
-comes at once, where both searches stop. A property that the second writing cannot read is an error, never skipped.
+comes at once, where both searches stop. A property that the second writing cannot read, or that does not begin its
+line, is an error, never skipped.
 `test/frontend.ts` breaks each rule and each form in a copy of the step function, and the rules must see it.
 
 What the table does not have, each with what would close it, is OI-16.
@@ -1540,10 +1558,13 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
 - **OI-16, forms the second writing of the rules does not have (11.1).** The forms `per …: never`, `after … until …:
   at_most`, `after … for …: at_most`, `always` over a sum, a first or a difference, and an event written as a set with
   `or`, read a sender by the same comparison as the forms of the table, and no program of `run-timed.ts --frontend` has
-  them. The property that a request clause generates has no sender, and the second writing does not follow its
-  monitor. Proposed: (a) each form added to `frontend-rules.ts`, to the generator and to `CELLS`, one row each; (b) the
-  second writing generated from the grammar of properties. Recommendation: (a), a form at a time, when a change touches it;
-  (b) if the forms grow.
+  them. Nor does the second writing hold what is not a rule of requests, reads or senders and the step function still
+  decides: the value a read returns and the replies a handler sends (the interpreter's), how long time may pass before
+  a timer must fire (F5), and the faults offered. Proposed: (a) each form added to `frontend-rules.ts`, to the generator and to `CELLS`, one row each; (b) the
+  second writing generated from the grammar of properties; (c) for the rest, the bound on time and the faults written in
+  `regions.ts` as the clocks of dates are, and a second evaluator of a handler's expressions. Recommendation: (a), a form
+  at a time, when a change touches it; (b) if the forms grow; (c) the bound on time first, since every timed program
+  has it.
 
 ## 14. Decisions for the owner
 

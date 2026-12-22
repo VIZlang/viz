@@ -18,6 +18,8 @@ import { endOfSeeds, shardOf } from "./shard.js";
 const args = process.argv.slice(2);
 const opt = (name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
 const count = Number(opt("--count") ?? 100);
+// (no program compares nothing, and must not pass)
+if (!(count >= 1)) { console.log(`E4 differential test FAILED: --count is ${opt("--count")}, and a run takes at least one program`); process.exit(1); }
 const from = Number(opt("--from") ?? 1);
 const opaque = args.includes("--opaque");
 const edge = args.includes("--edge");
