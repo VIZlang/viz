@@ -427,9 +427,19 @@ function seededRuns(run1: Tool["runComponent"]): string | null {
     if (r.result !== "stopped") return `seed ${seed}: ${r.result}: ${r.message}`;
     const moved = r.steps!.some((x, i) => i > 0 && label(x) !== label(r.steps![i - 1]));
     if (r.steps!.length > 20 && !moved) return `seed ${seed}: no unit ends`;
+    if (r.enabled!.some((a) => (a as { type: string }).type === "tick")) return `seed ${seed}: the checker's boundary step is listed`;
     if (r.code === "stop.no_action") { ended++; if (r.enabled!.length || label(r.steps!.at(-1)!) !== last) return `seed ${seed}: at the end, ${label(r.steps!.at(-1)!)} and ${r.enabled!.length} steps listed`; }
     const again = run1(service(t), comp, { trace: r.steps as never }) as Outcome;
     if (JSON.stringify(again.steps) !== JSON.stringify(r.steps)) return `seed ${seed}: its trace does not replay: ${again.message}`;
+  }
+  // stopped by the number of steps at that same instant , no step is listed
+  // either; but the move of a timeline, which is not refused there, is
+  const line = `${D}\ntype L = timeline back 2 max 3`, lined = "component X for S {\n  var l: L\n  on cli?Go { l = now(L)  send cli!Ok(now(D)) }\n}\n";
+  const four = [1, 2, 3, 4].map(() => ({ act: { type: "advance", ms: HOUR } })), at0 = (t: string, comp: string, steps: number) => run1(service(t), comp, { trace: four as never, seed: 1, steps }) as Outcome & { enabled?: { type: string }[] };
+  for (const steps of [0, 5]) {
+    const r = at0(D, TODAY, steps), l = at0(line, lined, steps);
+    if (r.enabled?.length !== 0) return `at the end, with ${steps} steps left, ${r.message ?? JSON.stringify(r.enabled)}`;
+    if (!l.enabled?.length || l.enabled.some((a) => a.type !== "move")) return `with a timeline, at the end: ${l.message ?? JSON.stringify(l.enabled)}`;
   }
   if (ended < 10) return `${ended} runs reach the end of the range`;
   // D's range ends after 4 hours (02:00 is no hour that day), when a unit of E, declared first, ends too
@@ -463,9 +473,11 @@ type Gate = "seeds" | "runs" | "G7" | "definition" | "end" | "text" | "language"
 const GATES: Record<Gate, string> = { seeds: "the seeded runs", runs: "the runs with timers and decimals", G7: "G7", definition: "the clocks against the definition", end: "the end of a range in a gap", text: "the text of a boundary step", language: "the refusal of an empty range, and the text of a proof", start: "the start of a run (Q6)", G5: "G5" };
 const ALIVE = "readonly last: readonly number[];";
 const MUTANTS: (Mutation & { gate: Gate | null })[] = [
-  { gate: "seeds", name: "a seeded run draws the checker's boundary step", file: "run/run.ts", from: 'a.type !== "tick" && due(s, a)', to: "due(s, a)" },
+  { gate: "seeds", name: "a seeded run draws the checker's boundary step", file: "run/run.ts", from: 'const choices = [...sem.enabled(s, () => [null]).filter((a) => a.type !== "tick" && due(s, a))', to: "const choices = [...sem.enabled(s, () => [null]).filter((a) => due(s, a))" },
   { gate: "seeds", name: "a seeded run goes on at the end of the range", file: "run/run.ts", from: "if (sem.ended(s) >= 0) return", to: "if (sem.ended(s) >= 9) return" },
   { gate: "seeds", name: "a seeded run passes the deadline of a timer that is due", file: "run/run.ts", from: "x.b * scale - s.now!));", to: "x.b * scale - s.now!).filter((d) => d > 0));" },
+  { gate: "seeds", name: "the boundary step is listed as a step of a trace", file: "run/run.ts", from: '(a.type !== "tick" && sem.ended(s) < 0)', to: "sem.ended(s) < 0" },
+  { gate: "seeds", name: "steps refused at the end of the range are listed", file: "run/run.ts", from: '(a.type !== "tick" && sem.ended(s) < 0)', to: 'a.type !== "tick"' },
   { gate: "seeds", name: "the reason of a refusal is of the clock declared first", file: "run/step.ts", from: "const over = opts.clock ? -1 : this.ended(n)", to: "const over = -1" },
   { gate: "definition", name: "the time to the end of a range counted in units of G", file: "lang/dates.ts", from: "return absEnd(this.cs[i]) - unitStart(t + 1, this.cs[i]); }", to: "return (this.cs[i].n - t - 1) * this.cs[i].g; }" },
   // the control: a copy with no mutation passes every gate, so a gate that fails is not the copy failing to run

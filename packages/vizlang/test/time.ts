@@ -476,6 +476,13 @@ component W for S per s: Code {
   line(accepted.result !== "error", `two stored instants compared, one from a message field (${show(accepted)})`);
 }
 
+console.log("[a trace that times out on a port without conversations]");
+{
+  const service = "contract C { message Go  protocol { initial I  I ? Go -> I } }\nservice S {\n  provides cli: C\n  time { timer lag 0ms }\n}\n";
+  const r = runAny(service, "component X for S { on cli?Go { } }", { trace: [{ act: { type: "timeout", port: "cli", msg: "Go" } }] as never }) as { result: string; code?: string; message?: string };
+  line(r.result === "error" && r.code === "trace.invalid" && /has no conversations/.test(r.message ?? ""), `it is an invalid trace, not a crash: ${r.code} (${r.message})`);
+}
+
 console.log("[viz run --seed with two timers]");
 {
   // when T is at its deadline and U is not, time does not pass to U's: T comes first

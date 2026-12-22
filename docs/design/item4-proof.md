@@ -537,6 +537,14 @@ M1 is independent of everything else in 0.2. M3 and M4 need M2.
   again, and no other. To undo the change, remove the bound in `advance`, restore those digests, and
   with them the comparison of G5 at that instant and the cases and the mutation of `test/zones.ts`.
 
+- **O6. Steps listed that no trace may have.** At the end of a trace, `enabled` of `viz run` lists the checker's boundary
+  step (`tick`) of each clock of dates, which a trace may not name, and at the end of a range the steps that are refused
+  there; so it did before named zones. No verdict reads the list. At the stop of a seeded run neither is listed.
+  Solutions: (a) the same rule at the end of a trace. Compared over the 305 programs of G7's record, 299 change, in that
+  list alone: a `tick` less, or, at the end of the range, no step; the check, the module and the steps of each run are
+  equal. Those digests are then written again, which asks for the owner's review; (b) the list stays, and docs/spec.md
+  says what it holds. Proposed: (a).
+
 ## 12. Decisions for the owner
 
 **Decided by the owner (2026-12-19):** Q1 as recommended, (a): the O-mono semantics. **The other questions, decided by the owner (2026-12-19) under the condition that each obeys the principles of the design:** Q2 (b), Q3 (a), Q4 (a) in 0.2, with (b) after under O1, Q5 (a), Q6 (a), Q7 (a, changed under the owner's condition: principle 5 of the design, the closed loop: a monitor off by default leaves A-TZ1, an assumption the verdict rests on and that can be watched, neither proven nor monitored in a default run; the monitor is therefore always on for a program with a named zone, and also reports a host without data for the zone; it reads the host's data in the monitor only, never in the semantics, so no verdict changes), Q8 (a).
