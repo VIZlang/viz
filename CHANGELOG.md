@@ -10,6 +10,19 @@ breaking changes.
 
 ### Added
 
+- **The mode of the search of brokers and its conditions (item 3 of 0.2, milestone M1; docs/design/item3-proof.md).**
+  `viz check --brokers native` or `--brokers reference` (the option `brokers` of `check`). Given, every result except an
+  error has the new key `search`: the mode and, for `native`, for each port with `redeliver` or `dead_letter`, the
+  reductions the search made (`layers`), those whose conditions hold and that this version does not have
+  (`not_built`), and the conditions the port fails, each with its reason (`failed`: NB, c1 to c5). **This version makes no
+  reduction:** both modes run the reference search, `searched_by` says `reference` for every port, and no verdict, count
+  or counterexample changes; without the option the output is what it was, byte for byte. `--text` prints the same in
+  lines. The conditions are in docs/spec.md ("Brokers"). New tests: `test/brokers-native.ts` (a program for each way to fail a
+  condition, a mutation of each test of one, both modes over the corpus, and gate G3 run on the reference search
+  against itself, with the explorer `test/broker-explorer.ts`); `test/broker-measure.ts` measures the broker programs of the
+  corpus (the design document, 15.1), `scripts/bench.ts` has the broker family in both modes and `scripts/bench-scale.ts` takes
+  `--brokers`. Two rows of the document's section 1.3 are corrected (92,028 and
+  209,450 states in the reference; no count of the checker changed). Layer A is not built (Q7).
 - **Acceleration of periodic timers: `viz check --accelerate` (item 7 of 0.2, milestone M1; docs/design/item7-proof.md).**
   Off by default; without it every output is as before, byte for byte. With it (`accelerate: true` in the library), the
   search with time skips the whole periods of a timer that re-arms itself in which nothing else can happen (Theorem B):
@@ -234,7 +247,7 @@ breaking changes.
   unordered conversations of a broker port (a strong bisimulation: the same verdict and counterexample length), and
   the broker's take of the component's `Ack` or `Nack` made in the step that sends it (a reduction that keeps the
   verdict, under conditions the checker tests per port). PO5 is stated for verdicts (the counts fall: on the queue
-  worker with two jobs at once, measured from 209,085 states to 11,790), every native counterexample is rebuilt as a
+  worker with two jobs at once, measured from 209,450 states to 11,790), every native counterexample is rebuilt as a
   run of the reference that `viz run` replays, and nothing outside `viz check` changes, so the runtime's and the
   durable runtime's proofs stand as they are. It adds the ledger rows, the gates with their mutations, the
   milestones, the open items (among them a redelivery after a lost `Ack`, which the reference offers only as a

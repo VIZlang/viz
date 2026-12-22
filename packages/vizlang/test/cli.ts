@@ -61,7 +61,7 @@ const outputs: Record<string, string[]> = {};
 for (const [name, run] of runners) {
   console.log(`[${name}]`);
   const help = run(["--help"]);
-  line(help.status === 0 && help.stdout.startsWith("Usage: viz check [--max-states N] [--timing] [--engine bdd] [--workers N] [--accelerate] [--text] <service.viz> <component.viz>"), "--help prints the usage on stdout and exits 0");
+  line(help.status === 0 && help.stdout.startsWith("Usage: viz check [--max-states N] [--timing] [--engine bdd] [--workers N] [--accelerate] [--brokers MODE] [--text]\n                 <service.viz> <component.viz>"), "--help prints the usage on stdout and exits 0");
   const ver = run(["--version"]);
   line(ver.status === 0 && ver.stdout.trim() === pkg.version, `--version prints ${pkg.version}`);
   const none = run([]);
@@ -119,6 +119,23 @@ for (const [name, run] of runners) {
     const j = (() => { try { return JSON.parse(r.stdout) as { code?: string }; } catch { return {}; } })();
     line(r.status === 2 && usageError(r.stdout) && j.code === "usage.bad_value" && r.stderr.includes("viz: --workers needs a whole number from 1 to 64") && r.stderr.includes("Usage: viz check"),
       `'${bad.join(" ")}': usage error usage.bad_value, exit 2`);
+  }
+  // --brokers MODE (item 3, M1): the output without it, and `search`, on a program with a violation and one with no broker
+  for (const c of ["broker", "faults"]) {
+    const files = ["service.viz", "component.viz"].map((f) => path.join(cases, c, f));
+    const plain = run(["check", ...files]);
+    for (const w of [["--brokers", "native"], ["--brokers=reference"]]) {
+      const r = run(["check", ...w, ...files]);
+      const { search, ...rest } = JSON.parse(r.stdout) as { search?: { brokers?: string; ports?: { port: string; searched_by: string; layers: string[] }[] } };
+      const native = w[1] === "native";
+      line(r.status === plain.status && r.stderr === plain.stderr && JSON.stringify(rest, null, 2) + "\n" === plain.stdout && !plain.stdout.includes('"search"') && search?.brokers === (native ? "native" : "reference") &&
+        JSON.stringify(search?.ports?.map((x) => [x.port, x.searched_by, x.layers.length])) === (native ? (c === "broker" ? '[["jobs","reference",0]]' : "[]") : undefined),
+        `${c}, ${w.join(" ")}: the output without it and "search" (${JSON.stringify(search)}), exit ${r.status}`);
+    }
+  }
+  for (const bad of [["--brokers"], ["--brokers", "fast"], ["--brokers="]]) {
+    const r = run(["check", service, good, ...bad]);
+    line(r.status === 2 && usageError(r.stdout) && (JSON.parse(r.stdout) as { code?: string }).code === "usage.bad_value" && r.stderr.includes("viz: --brokers takes 'native' or 'reference'"), `'${bad.join(" ")}': usage error usage.bad_value, exit 2`);
   }
   const missing = run(["check", service, path.join(tmp, "nope.viz")]);
   const missingJson = JSON.parse(missing.stdout) as { result?: string; code?: string; file?: string; version?: string };

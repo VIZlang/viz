@@ -4,8 +4,8 @@ The proof gate of item 3 of the 0.2 design (docs/design/0.2-design.md, "3. Nativ
 It states what the checker does with a broker today, what "a broker as a built-in" means, PO5 as a set of precise
 theorems, their proofs, the effect on the search (state count, order, PO18), how the result composes with the
 runtime and the durable runtime, the rows it adds to the assumption ledger, the gates, the milestones, the open items
-and the owner's decisions. **Status: draft for review.** Nothing of item 3 is built; the code lands only after this
-document is reviewed (the design's "How 0.2 is built"), and a proof that does not close stops its layer.
+and the owner's decisions. **Status: M1 is built** (section 15.1): the mode, the conditions and the measurements. No layer
+is: `--brokers native` searches every port by `R`, and says so. A proof that does not close stops its layer.
 
 ## 0. The results in brief
 
@@ -16,7 +16,7 @@ document is reviewed (the design's "How 0.2 is built"), and a proof that does no
 - **Where the search spends its states.** Two sources, both measured (section 1.3): the conversations of a broker
   port are kept in the order they opened, so two states that differ only in that order are two states; and the
   broker's take of the component's `Ack` or `Nack` is a step of its own, which interleaves with everything else. On
-  the queue worker with two jobs at once, 209,085 states fall to 11,790 when both are removed.
+  the queue worker with two jobs at once, 209,450 states fall to 11,790 when both are removed.
 - **"Native" is three layers, each with its own theorem** (section 2):
   - **A, a compact broker record** (an injective re-encoding): Theorem A, an isomorphism of the graphs. Everything is
     byte for byte the same, PO18 included, except the output's mode fields (`search.brokers`, section 10). Built only
@@ -109,20 +109,25 @@ count as with `ρ` of section 3.2, which takes the least over the sorted orders)
 component's replies made at once, in the step that sends them; and both. Its `R` column reproduces the checker's
 count where the checker explores the whole graph (1,206 and 2,322, as `scripts/bench.ts`); for a violation it
 finishes the level of the first one, where the checker stops at it (the checker's 60,258 for "dead_letter 3, max 2").
+M1 made the explorer a test tool (`test/broker-explorer.ts`, run by `test/broker-measure.ts`), whose counts these are. Two
+rows differ from the scratch explorer's: "dead_letter 3, max 2" has 92,028 states in `R` and 20,598 in `C`, where the
+draft had 91,914 and 20,507. The checker's own expansion of the states (`expandOne` of `keyed.ts`), run level by level to
+the end of the violating one, gives 92,028 as well. The row of `kept` has 209,450, 58,414 and 46,108, where the draft
+had 209,085, 58,225 and 46,064; `viz check` proves that program with 209,450 states, at the draft's commit too.
 
 | Program | `R` | `B` | `C` | `B` and `C` | verdict (the same in every column) |
 |---|---|---|---|---|---|
 | queue worker, `dead_letter 3`, `max 1` | 1,206 | 638 | 518 | 284 | proved |
 | queue worker, `dead_letter 5`, `max 1` | 2,322 | 1,218 | 1,010 | 548 | proved |
-| queue worker, `dead_letter 2`, `max 2`, property `kept` of the conformance case instead of `handled` | 209,085 | 58,225 | 46,064 | 11,790 | proved |
-| queue worker, `dead_letter 3`, `max 2` | 91,914 | 16,812 | 20,507 | 4,345 | violation of `handled`, at level 10 (`R`, `B`), 8 (`C`) |
+| queue worker, `dead_letter 2`, `max 2`, property `kept` of the conformance case instead of `handled` | 209,450 | 58,414 | 46,108 | 11,790 | proved |
+| queue worker, `dead_letter 3`, `max 2` | 92,028 | 16,812 | 20,598 | 4,345 | violation of `handled`, at level 10 (`R`, `B`), 8 (`C`) |
 | always-nack worker, `dead_letter 3`, `max 2` | 20,200 | 3,865 | 5,429 | 1,181 | violation of `handled`, at level 8, 6 |
 | conformance case `broker`, `max 1` | 283 | 159 | 179 | 103 | violation of `handled`, at level 5, 4 |
 | conformance case `broker`, `max 2` | 2,779 | 633 | 507 | 179 | violation of `handled`, at level 5, 4 |
 
 The order of conversations matters even at `max 1`: an entry stays while its reply or a refused opening is in flight,
-so a port holds up to `max + 1` entries. These numbers are evidence for the design, not part of any proof; M1 turns the
-explorer into a test tool and measures the whole corpus.
+so a port holds up to `max + 1` entries. These numbers are evidence for the design, not part of any proof; section 15.1
+has those of the whole corpus.
 
 ## 2. What "a broker as a built-in" means
 
@@ -658,11 +663,114 @@ Every verdict in native mode carries these rows; the reference mode carries only
 | Milestone | Content | Gate |
 |---|---|---|
 | M0 | this document | owner review; the decisions of section 17 |
-| M1 | the mode flag (`--brokers native`, `reference`), the conditions NB and NC with their reasons in the JSON, the measuring explorer of section 1.3 as a test tool, G3's graph comparison, the whole corpus measured; layer A only if Q7 says so | G0; G3 run on `R` against itself; G6's first numbers |
+| M1 (built, section 15.1) | the mode flag (`--brokers native`, `reference`), the conditions NB and NC with their reasons in the JSON, the measuring explorer of section 1.3 as a test tool, G3's graph comparison, the whole corpus measured; layer A only if Q7 says so | G0; G3 run on `R` against itself; G6's first numbers |
 | M2 | after F9' has landed (Q8 (b), its own proof note and regression update); layer B: `ρ` with the signature sort, the counterexample's rebuild, the cache key; the regression update of the native counts, reviewed (O5) | G1 to G5 for B; mutations 1, 2, 7, 10, 13, 15 |
 | M3 | layer C: the closure, the takes in the counterexample | G1 to G5 for C; mutations 3 to 6, 8, 9, 14 |
 | M3b | layer C with `loss` and `dup` on the port (OI-2, Q10), only once its proof closes: Lemma C0 restated with copies of replies in `co`, the closure deciding each reply's fate (the take, a loss, a copy then the take) | G1 to G5 for C on the durable profile and the rows with `loss`; mutations 3 and 4 restated (the take fused without the loss or the copy alternative) |
 | M4 | docs/spec.md "What the checker explores with brokers", the ledger rows, the JSON fields, the design's text (Q1, Q3), the benchmarks | G6 reported; the regression gate at 0 differences in both modes against their baselines |
+
+### 15.1 M1, as built
+
+- **The mode.** `viz check --brokers native` or `reference` (`brokers` in `CheckOptions`). The default is the reference,
+  and its output has no new key. Given, the result has `search` (section 10): the mode, and for `native`, per broker
+  port, `searched_by`, `layers` (what the search performed), `not_built` (the layers whose conditions hold and that the
+  version does not have) and `failed` (each condition that fails, with its reason). M1 has no layer, so `layers` is
+  empty, `searched_by` is `reference`, and every other byte of the output is the reference's. The ledger rows of
+  section 13 are M4's; until a layer is on, the first, second and fifth would vouch for a search that is not made.
+- **The conditions** (`src/check/brokers.ts`), read as follows where section 2.2 leaves a choice. (c1) compares the
+  messages, the states' names and the transitions; the contract's own name and its key's are free, since two `Deliver`
+  contracts with two `Job`s in one service cannot share a name. A contract that renames the states fails (c1), and
+  keeps B. (c3) on a port keyed by the instance of a `per` component, whose sends have no key and which has one
+  conversation, asks only that the handler be one of a message of `p`. A component that is not written in the language
+  (a host's own) fails (c3), as its sends cannot be read. A budget of 0 is no budget (c2).
+- **G0**: `test/brokers-native.ts`, a program for each way to fail and programs that meet the conditions, and a mutation
+  for each test of a condition and for its parts.
+- **G3, `R` against itself.** The explorer's graph against the graph built from the checker's own successor lists
+  (`expandOne` of `keyed.ts`): the lists are equal, entry by entry and in order, up to the violation at which the checker
+  stops, and the identity is a functional bisimulation that preserves the observations. Graphs changed in one place are
+  refused. `npm test` runs it up to 3,000 nodes, `--all` up to 100,000.
+- **G6, the first numbers** (`test/broker-measure.ts`; the least time of three runs, AMD Ryzen 7 3800X, Node 20.14). The two modes have
+  the same states, and the same time up to the noise of the machine. `B` and `C` are the explorer's counts of what the
+  layers would search; "no" marks a layer whose conditions the program fails; levels as in section 1.3.
+
+| Program | reference: states, ms | native: states, ms | `R` | `B` | `C` | `B` and `C` | verdict (level in `R`, `C`) |
+|---|---|---|---|---|---|---|---|
+| examples/queue-worker/component-always-nack.viz | 468, 49 | 468, 44 | 509 | 272 | 259 | 142 | violation, handled (8, 6) |
+| examples/queue-worker/component.viz | 1,206, 134 | 1,206, 131 | 1,206 | 638 | 518 | 284 | proved |
+| test/conformance/cases/broker/component.viz | 193, 11 | 193, 10 | 283 | 159 | 179 | 103 | violation, handled (5, 4) |
+| bench: queue worker, dead_letter 3, max 1 | 1,206, 132 | 1,206, 133 | 1,206 | 638 | 518 | 284 | proved |
+| bench: queue worker, dead_letter 5, max 1 | 2,322, 253 | 2,322, 254 | 2,322 | 1,218 | 1,010 | 548 | proved |
+| bench: queue worker, dead_letter 3, max 2 | 60,258, 6,412 | 60,258, 6,517 | 92,028 | 16,812 | 20,598 | 4,345 | violation, handled (10, 8) |
+| bench: queue worker, dead_letter 4, max 2 | 203,163, 29,095 | 203,163, 28,539 | 267,638 | 48,144 | 67,523 | 13,751 | violation, handled (13, 10) |
+| table: queue worker, dead_letter 2, max 2, kept | 209,450, 48,450 | 209,450, 48,423 | 209,450 | 58,414 | 46,108 | 11,790 | proved |
+| table: always-nack worker, dead_letter 3, max 2 | 13,865, 1,302 | 13,865, 1,303 | 20,200 | 3,865 | 5,429 | 1,181 | violation, handled (8, 6) |
+| table: case broker, max 1 | 193, 11 | 193, 10 | 283 | 159 | 179 | 103 | violation, handled (5, 4) |
+| table: case broker, max 2 | 1,190, 74 | 1,190, 75 | 2,779 | 633 | 507 | 179 | violation, handled (5, 4) |
+| brokers.ts: the design's Worker (loss 1) | 90, 6 | 90, 6 | 90 | 58 | no (NC) | no (NC) | proved |
+| brokers.ts: always Nack | 232, 9 | 232, 8 | 259 | 142 | 215 | 118 | violation, handled (8, 6) |
+| brokers.ts: Nack when the job fails | 411, 31 | 411, 31 | 445 | 238 | 215 | 118 | violation, handled (8, 6) |
+| brokers.ts: at most two Nacks, dead_letter 3 | 846, 54 | 846, 52 | 846 | 456 | 342 | 192 | proved |
+| brokers.ts: at most two Nacks, dead_letter 2 | 140, 8 | 140, 8 | 210 | 117 | 115 | 65 | violation, handled (5, 4) |
+| brokers.ts: always Ack | 45, 2 | 45, 2 | 45 | 29 | 13 | 10 | proved |
+| brokers.ts: the dead letter's field | 125, 5 | 125, 5 | 125 | 88 | 56 | 37 | proved |
+| brokers.ts: a redelivery past the Ack | 732, 30 | 732, 24 | 994 | 534 | no (NC) | no (NC) | violation, queue_full (10) |
+| brokers.ts: again after a Nack | 265, 11 | 265, 11 | 332 | 189 | no (NC) | no (NC) | violation, again (7) |
+| brokers.ts: two broker ports, reorder 1 | 43,989, 2,926 | 43,989, 2,942 | 43,989 | 12,070 | 11,349 | 3,271 | proved |
+| brokers.ts: a broker port and a plain one | 43,989, 3,014 | 43,989, 2,957 | 43,989 | 22,947 | 11,349 | 6,162 | proved |
+| brokers.ts: redeliver, always Ack | 45, 2 | 45, 2 | 45 | 29 | 13 | 10 | proved |
+| brokers.ts: redeliver, always Nack | 158, 6 | 158, 6 | 158 | 88 | 136 | 76 | proved |
+| brokers.ts: a per component, Nack | 16, 1 | 16, 1 | 16 | 16 | 12 | 12 | proved |
+| brokers.ts: a per component, Ack | 5, 0 | 5, 0 | 5 | 5 | 3 | 3 | proved |
+| brokers.ts: dedup, no reply | 4,527, 206 | 4,527, 204 | 4,527 | 2,301 | no (NC) | no (NC) | proved |
+| brokers.ts: a body of integers | 43, 3 | 43, 2 | 43 | 28 | 13 | 10 | proved |
+| durable-runtime.ts: queue worker, dead_letter 10, dup 1 | 144, 10 | 144, 9 | 272 | 156 | no (NC) | no (NC) | violation, queue_full (4) |
+| po17-o7.ts: a worker with other state names | 45, 2 | 45, 2 | 45 | 29 | no (NC) | no (NC) | proved |
+
+- **Q7, layer A: not built.** The profile (`test/broker-measure.ts --profile`), without time, in shares of the store's
+  bytes and of the search's time. The "compact record" is a prototype of layer A's record, written for the same states
+  in a store of its own. It has no decoder, so its time is compared to encode only. The time of the conversations is
+  that of a store without them, which decodes a record for each state too.
+
+| Program | states | bytes per state | conversations: memory | conversations: time to encode and decode | compact record: memory saved | compact record: time saved, to encode |
+|---|---|---|---|---|---|---|
+| examples/queue-worker/component-always-nack.viz | 468 | 193 | 21.1% (lists 14.2%, records 6.9%) | 2.4% | 0.0% | -8.5% |
+| examples/queue-worker/component.viz | 1,206 | 128 | 19.4% (lists 13.9%, records 5.5%) | 7.4% | 0.0% | -5.7% |
+| test/conformance/cases/broker/component.viz | 193 | 365 | 19.3% (lists 12.0%, records 7.4%) | 10.4% | 0.0% | 1.5% |
+| bench: queue worker, dead_letter 3, max 1 | 1,206 | 128 | 19.4% (lists 13.9%, records 5.5%) | 7.4% | 0.0% | -5.6% |
+| bench: queue worker, dead_letter 5, max 1 | 2,322 | 104 | 28.2% (lists 19.5%, records 8.7%) | 7.8% | 3.4% | -5.2% |
+| bench: queue worker, dead_letter 3, max 2 | 60,259 | 72 | 38.4% (lists 37.8%, records 0.7%) | 11.1% | 0.0% | -4.3% |
+| bench: queue worker, dead_letter 4, max 2 | 203,164 | 63 | 25.9% (lists 25.6%, records 0.4%) | 10.8% | 0.1% | -4.7% |
+| table: queue worker, dead_letter 2, max 2, kept | 209,450 | 61 | 25.8% (lists 25.6%, records 0.2%) | 9.2% | 0.1% | -9.9% |
+| table: always-nack worker, dead_letter 3, max 2 | 13,865 | 81 | 37.9% (lists 36.1%, records 1.9%) | 11.0% | 0.7% | -4.4% |
+| table: case broker, max 1 | 193 | 365 | 19.3% (lists 12.0%, records 7.4%) | 8.6% | 0.0% | -5.9% |
+| table: case broker, max 2 | 1,190 | 149 | 30.0% (lists 26.5%, records 3.5%) | 9.7% | 0.0% | -3.1% |
+| brokers.ts: the design's Worker (loss 1) | 90 | 713 | 16.2% (lists 8.1%, records 8.1%) | 11.9% | 0.0% | -4.9% |
+| brokers.ts: always Nack | 232 | 309 | 20.6% (lists 11.8%, records 8.8%) | 16.1% | 0.0% | -10.1% |
+| brokers.ts: Nack when the job fails | 411 | 220 | 21.1% (lists 14.2%, records 6.9%) | 7.0% | 0.0% | -5.5% |
+| brokers.ts: at most two Nacks, dead_letter 3 | 846 | 134 | 26.4% (lists 19.0%, records 7.4%) | 9.8% | 0.0% | -7.0% |
+| brokers.ts: at most two Nacks, dead_letter 2 | 140 | 504 | 19.3% (lists 12.0%, records 7.4%) | 8.1% | 0.0% | -4.7% |
+| brokers.ts: always Ack | 45 | 1392 | 16.5% (lists 8.3%, records 8.3%) | 13.9% | 0.0% | -11.4% |
+| brokers.ts: the dead letter's field | 125 | 522 | 17.5% (lists 9.6%, records 7.9%) | 13.6% | 0.0% | -10.9% |
+| brokers.ts: a redelivery past the Ack | 732 | 166 | 31.4% (lists 24.4%, records 6.9%) | 13.8% | 0.0% | -9.5% |
+| brokers.ts: again after a Nack | 266 | 309 | 23.2% (lists 15.6%, records 7.6%) | 15.9% | 0.0% | -8.7% |
+| brokers.ts: two broker ports, reorder 1 | 43,989 | 98 | 38.1% (lists 38.0%, records 0.1%) | 28.4% | 0.0% | -9.8% |
+| brokers.ts: a broker port and a plain one | 43,989 | 98 | 38.1% (lists 38.0%, records 0.1%) | 27.0% | 0.0% | -10.2% |
+| brokers.ts: redeliver, always Ack | 45 | 1392 | 16.5% (lists 8.3%, records 8.3%) | 11.9% | 0.0% | -8.6% |
+| brokers.ts: redeliver, always Nack | 158 | 453 | 20.6% (lists 11.8%, records 8.8%) | 15.4% | 0.0% | -11.0% |
+| brokers.ts: a per component, Nack | 16 | 4240 | 15.3% (lists 7.6%, records 7.6%) | 4.9% | 0.0% | -8.1% |
+| brokers.ts: a per component, Ack | 5 | 13568 | 15.3% (lists 7.6%, records 7.6%) | 5.0% | 0.0% | -1.7% |
+| brokers.ts: dedup, no reply | 4,527 | 134 | 48.9% (lists 33.1%, records 15.9%) | 19.4% | 11.0% | -17.4% |
+| brokers.ts: a body of integers | 43 | 1457 | 16.5% (lists 8.3%, records 8.3%) | 7.7% | 0.0% | -14.8% |
+| durable-runtime.ts: queue worker, dead_letter 10, dup 1 | 144 | 497 | 20.6% (lists 11.8%, records 8.8%) | 5.2% | 0.0% | -7.7% |
+| po17-o7.ts: a worker with other state names | 45 | 1392 | 16.5% (lists 8.3%, records 8.3%) | 7.5% | 0.0% | -13.3% |
+
+  Conversations take 15.3% to 48.9% of the memory and 2.4% to 28.4% of the time per state, so Q7's threshold of 10% is
+  passed. But Q7 says "only if", and layer A is to be built only for a gain (section 0), and the prototype shows none:
+  it saves at most 3.4% of the memory, except 11.0% on "dedup, no reply" (4,527 states), and takes longer to
+  encode than the general record on every program but one of 193 states. On the large programs the cost is in the tables of the lists of
+  conversations, one entry per distinct list, which a compact record does not make fewer; layers B and C do. So layer A
+  is not built. The times are the least of three runs and still noisy (the program of 193 states appears twice, at 1.5%
+  and -5.9%); the shares of memory are exact.
 
 ## 16. Open items
 

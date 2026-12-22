@@ -190,6 +190,22 @@ service Worker {
 
 That the real broker behaves like its row is an assumption, which no proof covers.
 
+`viz check --brokers native` asks for the native search of brokers (0.2, [item3-proof.md](design/item3-proof.md)): two
+reductions of the search, each allowed on a port only under conditions the checker tests before it searches. This
+version tests the conditions and reports them (`search`, see "Checker output"), and has neither reduction: every port is
+searched by the semantics above (`"searched_by": "reference"`), with the same verdict, counts and counterexample.
+- **NB**, for the reduction B (the conversations of the port without their order): the contract has no timeout, and no
+  message of it carries an instant or a timeline value.
+- **NB and c1 to c5**, for the reduction C (the broker takes a reply in the step that sends it):
+  - c1: the contract is `Deliver`, up to its name, the name of its key, the name and fields of `Job`, the names of the
+    types, and `queue`;
+  - c2: no `loss`, `dup` or `reorder` budget above 0 covers the port, and the contract is not `order none`;
+  - c3: every send on the port is in a handler of a message of the port, to that handler's own conversation: `send
+    p[m]!…` with `m` the name the handler binds to the key (on a port keyed by the instance of a `per` component, the
+    send has no key);
+  - c4: the program has no time: no `time`, timer, timeout, instant, timeline or date clock;
+  - c5: no `pure` external has an argument of an opaque or ordered type.
+
 ### Durable services (0.1)
 
 `service S durable { … }` declares that the service runs on a durable backend, where a crash is a delay plus a
@@ -951,7 +967,7 @@ diagrams (BDDs, built in, with no dependency), instead of listing them value by 
 
 ## Checker output
 
-`viz check [--max-states N] [--timing] [--engine bdd] [--workers N] [--accelerate] <service> <component>` prints one JSON object on stdout. The exit
+`viz check [--max-states N] [--timing] [--engine bdd] [--workers N] [--accelerate] [--brokers MODE] <service> <component>` prints one JSON object on stdout. The exit
 code is 0 for `proved`, 1 for a violation, 2 for an error (a syntax or type error, an unreadable file, a
 usage error), 3 for `inconclusive` (the state budget was exhausted, or a handler run was cut) and 4 for an internal error (a bug in
 the checker, never a verdict on the component). The output is the same, byte for
@@ -981,6 +997,13 @@ byte, on every run and every machine; `--timing` adds `ms`, the time the check t
   each such handler (`port?Msg`, or `Timer?`), the most external calls one run of it can make, the sum over its call
   sites of the product of the capacities (`max N`) of the loops and aggregates around each site, an `if` counting
   its condition and its larger branch. The arithmetic is exact: a bound above 2^53 - 1 is a decimal string.
+- With `--brokers native` or `--brokers reference` (0.2), every result except an error has `search`: `{"brokers"}`, the
+  mode, and for `native` also `ports`, one entry for each port with `redeliver` or `dead_letter`, in the order of the
+  service: `{"port", "searched_by", "layers", "not_built", "failed"}`. `searched_by` is `reference` while `layers`, the
+  reductions the search made on the port, is empty, as it always is in this version; `not_built` lists the reductions
+  (`B`, `C`) whose conditions hold and that this version does not have; `failed` lists each condition that fails,
+  `{"condition", "reason"}`, with `condition` one of `NB` and `c1` to `c5` (see "Brokers"). Without the option the
+  search is the reference one and there is no `search`; nothing else of the output depends on the option.
 - `{"result": "error", "errors": [{"phase", "message", "line", "column", "file", "code", "rule"}]}`: syntax errors have
   `phase` `syntax`, type errors `type`; `file` is `service` or `component` when known. Lines and columns count from
   1, columns in UTF-16 code units.
