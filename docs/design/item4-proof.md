@@ -378,7 +378,7 @@ What the code needs beyond the text above, each with its argument.
   offsets are whole quarters of an hour, so that q is large; offsets in seconds are covered by the comparison of
   `Clocks` with `refUnits` alone (`test/zones.ts`).
 - **The record of G7** (`test/differential/dates-golden.json`) holds the texts of its programs and three digests of
-  each (the check, the generated module, four runs), made with the checker of before M2. It depends on neither the
+  each (the check, the generated module, and the runs: one of no time and, when the program reads a clock, four in which time passes), made with the checker of before M2. It depends on neither the
   vendored release nor the package's version, so a new one leaves it valid; a reviewed change of one output rewrites
   that digest and no other.
 - **G4 on named zones.** `test/tz-host.ts` runs the language, run and G5 parts of `test/zones.ts` under the three host
@@ -534,7 +534,8 @@ M1 is independent of everything else in 0.2. M3 and M4 need M2.
   change, all with two clocks, in the digest of their runs only, and each difference was read as the `today` of one
   clock, one unit back, in the steps at the end instant; where the clock had shown its last unit, the list of enabled
   steps also gains its `tick`, which it lists for every clock that has a later unit. Those 25 digests were written
-  again, and no other. To undo the change, remove the bound in `advance` and restore those digests.
+  again, and no other. To undo the change, remove the bound in `advance`, restore those digests, and
+  with them the comparison of G5 at that instant and the cases and the mutation of `test/zones.ts`.
 
 ## 12. Decisions for the owner
 
