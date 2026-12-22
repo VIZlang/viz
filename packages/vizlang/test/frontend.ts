@@ -233,6 +233,15 @@ for (const [n, type, count] of [[5, "K", 52], [6, "K", 203], [4, "O", 75], [5, "
   gives2("a read within the budget in every state", "proved", s, c, 15);
 }
 
+gives2("a read of a domain too wide to list", "limit.read_arguments", ...MANY(2, "int[0..4294967295]"), 1_000_000);
+{ // a client that makes a read chooses among every present and new value: five arguments of five new values each, 3125
+  // choices, though the read is evaluated 52 times
+  const [s, c] = MANY(5, "K"), named = s.replace(/\n\}\s*$/, "\n  goal g: reach cli@N\n}\n");
+  gives2("a read no goal names, within the budget", "proved", s, c, 3124);
+  gives2("the choices of the client of a read a goal names, within the budget", "proved", named, c, 3125);
+  gives2("the choices of the client of a read a goal names, one past the budget", "limit.read_arguments", named, c, 3124);
+}
+
 // ---------------------------------------------------------------- read events
 const COUNT = comp("  var n: int[0..2]\n  read N = n\n  on cli?Ask { if n < 2 { n = n + 1 } send cli!Yes }");
 gives("a read's value in a property", "property p", RS("  read N: int[0..2]", "  property p: always last(cli@N(v): v) <= 1"), COUNT);
@@ -376,9 +385,9 @@ for (const [what, s, c, maxStates] of [
 ] as [string, string, string, number?][]) {
   const text = (r: ReturnType<typeof check>) => JSON.stringify(r, (k, v) => (k === "ms" ? undefined : v));
   const opts = maxStates === undefined ? {} : { maxStates };
-  const x = text(check(s, c, opts)), sent = parStats.statesSent, y = text(check(s, c, { ...opts, workers: 2 }));
+  const x = text(check(s, c, opts)), sent = parStats.statesSent, again = parStats.redone + parStats.fallbacks, y = text(check(s, c, { ...opts, workers: 2 }));
   line(x === y && !x.includes('"error"'), `${what}: the parallel search gives the same result`);
-  line(parStats.statesSent > sent, `${what}: the workers expanded ${parStats.statesSent - sent} states`);
+  line(parStats.statesSent > sent && parStats.redone + parStats.fallbacks === again, `${what}: the workers expanded ${parStats.statesSent - sent} states, none again on the main thread`);
 }
 disposePools();
 
@@ -396,6 +405,8 @@ const MUTATIONS: { name: string; file: string; from: string; to: string }[] = [
   { name: "opaque arguments share one new value", file: "run/step.ts", from: "const present = [...new Set([...opaques, ...before(\"opaque\")])];\n          let m = 1;", to: "const present = [...new Set([...opaques])];\n          let m = 1;" },
   { name: "ordered arguments share the new values", file: "run/step.ts", from: "const present = [...new Set([...ordereds, ...before(\"ordered\")])].sort(compare);", to: "const present = [\"~0\"];\n          if (k) { args.push(args[0]); const f = go(k + 1); args.pop(); return f; }" },
   { name: "opaque and ordered arguments are not counted", file: "run/step.ts", from: "if (count > max) return { read: r.read, count };", to: "" },
+  { name: "a wide domain is listed to be counted", file: "run/step.ts", from: "case \"int\": return t.hi - t.lo + 1;", to: "case \"int\": return everyValue(t).length;" },
+  { name: "the choices of a client that reads are not counted", file: "run/step.ts", from: "if (count > max) return { read: name, count };", to: "" },
   { name: "the values of the state are not counted", file: "run/step.ts", from: "const present = { opaque: opaqueIn(own).size, ordered: orderedIn(own).length };", to: "const present = { opaque: 0, ordered: 0 };" },
   { name: "an ordered argument is counted without its gaps", file: "run/step.ts", from: "n * (kind === \"opaque\" ? 1 : d + 1)", to: "n" },
   { name: "SN3: a runtime event may name a sender", file: "lang/typecheck.ts", from: "if (e.dir === \"~\" && e.from) err(", to: "if (false as boolean && e.from) err(" },

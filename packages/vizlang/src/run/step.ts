@@ -555,7 +555,7 @@ export class Semantics {
     this.growing = [...this.reads.values()].map((r) => ({
       read: r.name,
       kinds: r.params.flatMap(({ type: t }) => (t.k === "opaque" || t.k === "ordered" ? [t.k] : [])),
-      fixed: r.params.reduce((x, { type: t }) => (t.k === "opaque" || t.k === "ordered" ? x : x * everyValue(t).length), 1),
+      fixed: r.params.reduce((x, { type: t }) => (t.k === "opaque" || t.k === "ordered" ? x : x * domainSize(t)), 1),
     })).filter((r) => r.kinds.length);
     const named = [...service.properties.flatMap((pr) => propEvents(pr.p)), ...service.goals.flatMap((g) => g.seq)].filter((e) => e.dir === "@");
     this.readNames = this.ports.map((p) => (p.contract.reads ?? []).map((r) => r.name).filter((r) => named.some((e) => e.port === p.name && e.msg === r)));
@@ -855,6 +855,15 @@ export class Semantics {
   /** item 9: what the environment gives with a read: its parameters, and on a port with `from` the sender */
   readSent(p: RPort, read: string): { name: string; type: RType }[] {
     return readFields(p, p.contract.reads!.find((r) => r.name === read)!).filter((f, k, all) => k !== all.length - (p.from ? 2 : 1));
+  }
+  /** Item 9: the first read a property or a goal names that `enabled` would list with more than `max` choices of its
+   *  arguments and sender, with their number, or null. */
+  readChoicesOver(values: (t: RType) => Value[], max: number): { read: string; count: number } | null {
+    for (const [i, p] of this.ports.entries()) for (const name of this.readNames[i]) {
+      const count = this.offered(p, `@${name}`, this.readSent(p, name), values).reduce((x, l) => x * l.length, 1);
+      if (count > max) return { read: name, count };
+    }
+    return null;
   }
   /** The values the environment may give each field of event `ev` (`?Msg`, `@Read`) of port `p`: item 9, SN2, of the
    *  sender (the last field) only those `allow` lists (null: a value the caller chooses later, `viz run`). */
@@ -2124,6 +2133,16 @@ function readError(r: RReadDef, args: Value[], e: RuntimeErr): ReadError {
   return { read, args: [...args], message: `the read ${shown}: ${e.message}`, ...(e.where ? { where: e.where } : {}), ...errorCode(codedOf(e)) };
 }
 /** Every value of a type with a fixed set of them. */
+/** how many values `everyValue` lists, without listing them */
+export function domainSize(t: RType): number {
+  switch (t.k) {
+    case "bool": return 2;
+    case "int": return t.hi - t.lo + 1;
+    case "enum": case "duration": return t.values.length;
+    case "date": return t.n;
+  }
+  throw new Error(`internal error: the values of ${typeName(t)}`);
+}
 function everyValue(t: RType): Value[] {
   switch (t.k) {
     case "bool": return [false, true];

@@ -887,7 +887,8 @@ whose contracts declare a read of one name and the same types share its definiti
   read and its arguments. An opaque or ordered parameter takes each value of the variables, each new value an earlier
   parameter took, and one more new value (an ordered one in each gap), which gives every pattern of equality and order. A
   read with more combinations of arguments than the state budget, in a state the search reaches, is `inconclusive`
-  (`limit.read_arguments`).
+  (`limit.read_arguments`), and so is a read a property or a goal names whose client has more choices of arguments and
+  sender than that.
 - **The event.** `cli@Total(v)` is "the client of `cli` read `Total` and got `v`": the parameters, then the value. It fits
   where an event fits, and names no conversation (`type.read_key`), since a read is of the whole component. The client
   may read at any state; that moves the monitors and nothing else, and does not count as a possible action in the checks

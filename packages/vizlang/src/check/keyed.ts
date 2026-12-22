@@ -25,7 +25,7 @@ import { RService, RType, Value, typeName } from "../lang/typecheck.js";
 import { datesOf, format } from "../lang/dates.js";
 import { gaps, ordOut, orderedIn } from "../lang/ordered.js";
 import { Renderer } from "../run/render.js";
-import { Action, Conv, Ded, MAX_EXTERNAL_CALLS, Msg, Semantics, State, StepResult, entryTimersOf, termText } from "../run/step.js";
+import { Action, Conv, Ded, MAX_EXTERNAL_CALLS, Msg, Semantics, State, StepResult, domainSize, entryTimersOf, termText } from "../run/step.js";
 import { run as runTrace } from "../run/run.js";
 import { Zone } from "./dbm.js";
 import { Atom, ClockOp, TraceStep, ZoneClock, alarmAllowed, elapse, normalize, solveTrace, splitDiagonal, storedInstants, timeConstants, timeSlots } from "./timed.js";
@@ -477,7 +477,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   // combinations than the state budget cannot be listed (those of opaque and ordered parameters grow with the values
   // of the state: `stateLimit`)
   for (const r of sem.reads.values()) {
-    const n = r.params.reduce((x, { type: t }) => x * (t.k === "int" ? t.hi - t.lo + 1 : t.k === "date" ? t.n : t.k === "enum" || t.k === "duration" ? t.values.length : t.k === "bool" ? 2 : 1), 1);
+    const n = r.params.reduce((x, { type: t }) => (t.k === "opaque" || t.k === "ordered" ? x : x * domainSize(t)), 1);
     if (n > maxStates) {
       return {
         result: "inconclusive",
@@ -1067,11 +1067,12 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     return null;
   };
   /** The combinations the expansion of `s` would list and the state budget does not cover: of the ordered fields of a
-   *  message, or of the arguments of a read with opaque or ordered parameters (item 9). */
-  const stateLimit = (s: State): StateLimit | null => {
+   *  message, of the arguments of a read with opaque or ordered parameters (item 9), or of the choices of a client that
+   *  makes a read a property or a goal names. */
+  const stateLimit = (s: State, values: (t: RType) => Value[]): StateLimit | null => {
     const reason = orderedLimit(s);
     if (reason) return { code: "limit.ordered_combinations", reason };
-    const over = sem.readsOver(s, maxStates);
+    const over = sem.readsOver(s, maxStates) ?? sem.readChoicesOver(values, maxStates);
     return over && {
       code: "limit.read_arguments",
       reason: `the read '${over.read}' takes ${over.count} combinations of arguments in a state, with the opaque and ordered values present there, more than the state budget of ${maxStates} states; ` +
@@ -1103,11 +1104,11 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       expandOne: (s, nv, emit) => {
         const goals: number[] = [];
         service.goals.forEach((g, i) => { if (s.goal[i] >= g.seq.length) goals.push(i); });
-        const lim = stateLimit(s);
+        const present = opaqueNames1(nv), values = valuesOf(s, fresh(nv), present);
+        const lim = stateLimit(s, values);
         if (lim) return { goals, limit: lim, failure: null, cut: null, redo: false };
-        const present = opaqueNames1(nv);
         const inl = store.inlined;
-        const f = expand(s, null, valuesOf(s, fresh(nv), present), (x) => { store.begin(); emit(enc(x.n)); });
+        const f = expand(s, null, values, (x) => { store.begin(); emit(enc(x.n)); });
         return {
           goals, limit: null, cut: cutHere, redo: store.inlined !== inl,
           failure: f ? { kind: f.kind, ...(f.property !== undefined ? { property: f.property } : {}) } : null,
@@ -1133,10 +1134,10 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     if (selfCheck && (host ? store.decode(id) !== selfKeys[id] : !sameJson(s, JSON.parse(selfKeys[id])))) selfFail("decoded text at expansion", id);
     // F6 and item 9: a peer message takes every combination of the candidates of its ordered fields, and a read those of
     // its opaque and ordered parameters, which grow with the values present; more than the state budget are not listed
-    const lim = stateLimit(s);
+    const values = valuesOf(s, fresh(present.length), present);
+    const lim = stateLimit(s, values);
     if (lim) return limitResult(lim);
     let k = 0, over = false;
-    const values = valuesOf(s, fresh(present.length), present);
     const f = expand(s, store ? null : zones[id], values, (x) => {
       transitions++;
       if (over) { k++; return; }

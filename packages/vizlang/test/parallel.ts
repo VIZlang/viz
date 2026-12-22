@@ -204,8 +204,10 @@ for (const p of crafted) {
   line(p.want.test(s.r), `${p.what}: serially ${short(s.r)}`);
   if (/ordered_combinations/.test(s.r)) f6 = true;
   for (const w of [1, 2, 3]) {
-    const sent = parStats.statesSent;
+    const sent = parStats.statesSent, again = parStats.redone + parStats.fallbacks;
     const x = run(p, { ...p.opts, ...par(p, w) });
+    // a limit on a read is found by the worker, not by main expanding the state again
+    if (p.what.startsWith("the read limit")) line(parStats.redone + parStats.fallbacks === again, `${p.what}, ${w} workers: no state expanded again on the main thread`);
     line(x.r === s.r && x.d === s.d && parStats.statesSent > sent, `${p.what}, ${w} workers, stress chunking: the serial result and store (${short(x.r)}; ${x.d} / ${s.d})`);
   }
 }
