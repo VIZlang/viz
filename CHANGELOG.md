@@ -901,6 +901,12 @@ breaking changes.
   the client's own resend is not. A unit that a VIZ receiver deferred, or answered 403, before the port had taken any
   unit is not counted as a copy when handed again. The bounded check of fencing (`test/durable-op6.ts`) has the lift
   of holds by stop records (`--hold-lift`), with a mutation; R4, G5 and Lemma H of durable-op6.md state it.
+- **A message field of a `duration` type in a service without `time`.** `viz check` ended with `internal error: opaque
+  values are always renamed` when the component could receive such a message; the values are now listed as an enum's,
+  and the program gets its verdict, the same as with a clock. `--engine bdd` ended with an internal error too, and now
+  refuses every program with values of a `duration` type and says why, as docs/spec.md promises for a program outside
+  its subset. That includes a duration held only in a variable, which it took before. New test:
+  `packages/vizlang/test/duration-fields.ts` (against the reference explorer).
 - **`viz check --engine bdd` could prove a program that fails, and three programs the typechecker took by mistake
   (review of PR #18; 0.1.0 has all four).** Verdicts change for these programs, and for no other:
   - **A false proof.** Engine E4 did not check that an integer passed to an external is within the exact integers

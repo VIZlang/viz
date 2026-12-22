@@ -1513,7 +1513,7 @@ process). SA1 and SA2 hold in the process by this structure; across a crash they
      side file. A side file exists only whole (a partial copy is a temporary file, which step 1 deletes, and the
      bytes are still in the segment). A side file that recovery finds with no classification note (a crash after the truncation) is
      classified first, before anything else is recovered, by the same rules. It classifies them:
-     - **a torn append**: the bytes are fewer than a header, or all zero, or a filler only, or the header is all zero
+     - **a torn append**: the bytes are fewer than a header (and hold none: below), or all zero, or a filler only, or the header is all zero
        (its sector lost: 6.3), or after a run of zeros up to a sector boundary (the header's sector lost) the bytes do
        not begin a valid header, or the header is valid and the file ends before the length it declares. `fdatasync` makes a frame's size durable with its data, so an acknowledged frame
        lies whole within the file; one cut short was never acknowledged unless the disk lost bytes it had confirmed.
@@ -1524,7 +1524,13 @@ process). SA1 and SA2 hold in the process by this structure; across a crash they
        breach is reported naming it and the side file: its commit may have been acknowledged, and its effects may
        have been sent. With an unreadable header (damage only, never a crash), no instance can be named: recovery
        stops and reports.
-   An acknowledged commit is therefore never dropped in silence when its frame is whole; what remains is damage that
+   The length of the instance is itself in the header, so damage to it can make a whole header look longer than the
+   bytes there are. Recovery therefore tells the two apart before it calls a header cut: a length above 256, which no
+   writer writes, is damage, and so is a header whose own hash holds with another length of the instance (at most 257
+   are tried, in recovery only). A header that was cut lacks a part of its hash, so no length makes it hold.
+
+   An acknowledged commit is therefore never dropped in silence when its frame is whole and one field of its header
+   is damaged, or its body; what remains is damage that
    both destroys an acknowledged frame and makes it look cut short (OP-7).
 4. Append an `OPEN` frame for the new run to the last segment (created as 6.4 says if there is none), `fsync`.
 
