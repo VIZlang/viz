@@ -211,11 +211,15 @@ them (`id`, the one a later run reports them with), its cause the host's error, 
 caller and the host can match the two reports; after a commit with no breach, or with `onBreach` set, the host's
 error is thrown unchanged. A step that threw its own `StepError` keeps it as the error thrown, and the first host
 error of its report (an `onBreach` that threw) goes with it as its `hookError` (`hookFailed`), as in 0.1, so the
-HTTP adapter reports both for a timer. Only the run's own lifecycle errors cut the work: its stop (its flag set), and a store breach it found; a
-peer's stop or store breach thrown through a transport is a host error. A transport that throws before it
+HTTP adapter reports both for a timer. An entry that ends with another error of its own (a message its port does not
+have, a request of a stale run) keeps it too, and the first host error of the work after it is its `hostError` (a notice
+when it cannot hold one). Only the run's own lifecycle errors cut the work: its stop (its flag set), and a store breach
+it found on the instance of the work (at the restart, the work on that instance only); a store breach of another
+instance, or a peer's stop or store breach, thrown through a callback or a transport, is a host error. A transport that throws before it
 answered leaves the unit `unknown` (in flight, handed again at the next wake). (A step the 0.1 runtime
-refused by throwing hands nothing, its state being the one before: its error is its answer, and the publishers run
-at the next entry; a `StepError` it threw whose breaches its observation commit recorded carries that commit's
+refused by throwing hands nothing of its own, its state being the one before: its error is its answer; the publishers
+run at the next entry, or at its own end when the instance was owed something, rule O of durable-proof.md 3.9; a
+`StepError` it threw whose breaches its observation commit recorded carries that commit's
 `id`, also when some of them were recorded before (a retry of a unit refused whole that finds an occurrence an
 earlier attempt recorded and a new one: the id of the report this attempt makes); one whose breaches were all
 recorded before carries the id its first one was recorded under, and one some breach of which was not committed has

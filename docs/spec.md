@@ -1530,7 +1530,8 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   is taken), and at the first try
   with no such answer its outcome is not known: it stays in flight, and the runtime hands it again after
   `retryDelay`. An error of the store or of the clock at any entry (a request, a timer, a settlement, a wake, or the
-  restart once every instance has passed its check) is reported, and the instance is woken after `retryDelay`, again
+  restart once every instance has passed its check) is reported (to `onError` for a timer, else on standard error, also
+  when the client got a 500 or no answer), and the instance is woken after `retryDelay`, again
   while the store goes on failing: its timers are then armed, its breaches reported and its units handed. (A host with
   its own transport is told by `onOwed`, and calls `wake`.) The adapter never tries a unit again after a try with no
   answer itself, since the receiver may have taken it: a unit handed again is a copy, which the runtime counts first
