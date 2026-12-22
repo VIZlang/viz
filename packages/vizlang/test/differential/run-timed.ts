@@ -12,10 +12,15 @@
 // --entries the discrete states of both are compared with their entries sorted by key and their handles numbered
 // again in that order, which keeps which instants are the same handle.
 //
-//   tsx packages/vizlang/test/differential/run-timed.ts [--count N] [--from SEED] [--entries] [--verbose]
+// With --periodic, the programs have a timer that re-arms itself (generate-periodic.ts), and the checker is compared with
+// itself, with and without `accelerate` (item 7, gate G1 of docs/design/item7-proof.md; differential/periodic.ts).
+//
+//   tsx packages/vizlang/test/differential/run-timed.ts [--count N] [--from SEED] [--entries | --periodic] [--verbose]
 import { check } from "../../src/check/oracle.js";
 import { generateTimed } from "./generate-timed.js";
 import { generateEntryTime } from "./generate-entry-time.js";
+import { generatePeriodic } from "./generate-periodic.js";
+import { comparePeriodic } from "./periodic.js";
 import { handlesOf, renameHandles } from "../../src/check/timed.js";
 import type { State } from "../../src/run/step.js";
 import type { Value } from "../../src/lang/typecheck.js";
@@ -29,7 +34,8 @@ const count = Number(opt("--count") ?? 200);
 const from = Number(opt("--from") ?? 1);
 const sh = shardOf(args, from, count);
 const verbose = args.includes("--verbose");
-const entries = args.includes("--entries");
+const entries = args.includes("--entries"), periodic = args.includes("--periodic");
+if (entries && periodic) throw new Error("--entries and --periodic exclude each other");
 /** a discrete state (canon form) with the entries of map `m` sorted by key (int keys) and its handles numbered again */
 const SLOTS = { vars: [], maps: [{ name: "m", fields: ["at"], timers: ["t"] }] };
 const sorted = (k: string) => {
@@ -46,12 +52,21 @@ const bump = (k: string) => tally.set(k, (tally.get(k) ?? 0) + 1);
 let disagreements = 0;
 const t0 = Date.now();
 for (const seed of sh.seeds) {
-  const g = entries ? generateEntryTime(seed) : generateTimed(seed);
+  const g = periodic ? generatePeriodic(seed) : entries ? generateEntryTime(seed) : generateTimed(seed);
   const fail = (why: string) => {
     disagreements++;
     console.log(`DISAGREE seed ${seed}: ${why}`);
     if (verbose) console.log(`--- service\n${g.service}--- component\n${g.component}`);
   };
+  if (periodic) {
+    const r = comparePeriodic(check, g.service, g.component, BUDGET);
+    if (r.why) { fail(r.why); continue; }
+    if (r.verdict === null) { bump("skipped: checker budget exhausted"); continue; }
+    bump(`agree: ${r.verdict === "proved" || r.verdict === "inconclusive" ? r.verdict : `violation/${r.verdict}`}`);
+    if (r.jumps) bump(`periods skipped: ${r.verdict === "proved" ? "proved" : "violation"}`);
+    if (r.stepped) bump("periods explored one at a time");
+    continue;
+  }
   let main: ReturnType<typeof check>;
   const mine = new Set<string>();
   try { main = check(g.service, g.component, { maxStates: BUDGET, discrete: mine }); } catch (e) { fail(`the checker fails: ${(e as Error).message}`); continue; }
@@ -96,4 +111,11 @@ const violated = [...tally].filter(([k]) => k.startsWith("agree: violation")).re
 if (disagreements) { console.log(`timed differential test FAILED: ${disagreements} disagreement(s)`); process.exit(1); }
 if (skipped > count / 5) { console.log(`timed differential test FAILED: too many skipped (${skipped})`); process.exit(1); }
 if (proved < count / 10 || violated < count / 10) { console.log(`timed differential test FAILED: too few proofs (${proved}) or violations (${violated})`); process.exit(1); }
+if (periodic) {
+  // the gate is about programs where periods are skipped: enough of them, with each kind of verdict
+  const skips = (k: string) => tally.get(`periods skipped: ${k}`) ?? 0;
+  if (skips("proved") < count / 20 || skips("violation") < count / 50) { console.log(`timed differential test FAILED: too few programs where periods are skipped (${skips("proved")} proofs, ${skips("violation")} violations)`); process.exit(1); }
+  console.log("timed differential test PASSED: the checker with and without acceleration agree on every program");
+  process.exit(0);
+}
 console.log("timed differential test PASSED: the zone checker and the region-graph reference agree on every program");

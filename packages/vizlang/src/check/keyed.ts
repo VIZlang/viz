@@ -29,8 +29,9 @@ import { Action, Conv, Ded, MAX_EXTERNAL_CALLS, Msg, Semantics, State, StepResul
 import { run as runTrace } from "../run/run.js";
 import { Zone } from "./dbm.js";
 import { Atom, ClockOp, TraceStep, ZoneClock, alarmAllowed, elapse, normalize, solveTrace, splitDiagonal, storedInstants, timeConstants, timeSlots } from "./timed.js";
-import { CheckOptions, CheckResult, DEFAULT_MAX_STATES, Step, cutResult } from "./explore.js";
+import { Acceleration, CheckOptions, CheckResult, DEFAULT_MAX_STATES, Step, cutResult } from "./explore.js";
 import { ComponentImpl, isOwnComponent } from "./impl.js";
+import { cycleOf, jump, sameRun } from "./accelerate.js";
 import { StateStore, encodingHooks, omitted, sameJson } from "./encode.js";
 import { ParMerged, ParWorkerApi, parallelSearch, programKey } from "./par.js";
 import { Choices, LineOp, LineZoneClock, PathStep, canonical as lineCanonical, emptyZones, lineConstants, solveLines, storeZone, zoneOf } from "./lines.js";
@@ -373,6 +374,8 @@ function stepCode(g: Failure): ReturnType<typeof errorCode> {
 }
 /** The replay that lists every run past a cut met more cut runs than the state budget. */
 class ReplayBudget extends ReplayMiss {}
+/** Item 7: ends the expansion that asks whether a state is pass-through, at the first other run. */
+class OtherRun extends Error {}
 
 export function dur(ms: number): string {
   for (const [u, k] of [["d", 86_400_000], ["h", 3_600_000], ["min", 60_000], ["s", 1000]] as const) if (ms !== 0 && ms % k === 0) return `${ms / k}${u}`;
@@ -408,8 +411,9 @@ interface Failure {
   alarm?: { h: number; b: number };
 }
 
-/** A successor: the state, the action and choices that make it, and with time its zone and clock operations. */
-interface Succ { n: State; a: Action; ext: boolean[]; r: Extract<StepResult, { k: "ok" }>; zone?: Zone; ops?: ClockOp[]; atoms?: Atom[]; lp?: PathStep }
+/** A successor: the state, the action and choices that make it, and with time its zone (`whole`: before the split on
+ *  G*) and clock operations. */
+interface Succ { n: State; a: Action; ext: boolean[]; r: Extract<StepResult, { k: "ok" }>; zone?: Zone; whole?: Zone; ops?: ClockOp[]; atoms?: Atom[]; lp?: PathStep }
 
 /** The search. `worker`: internal, for a worker of the parallel search (par-worker.ts): the search is not run, and
  *  `worker` receives the store and the expansion of one state instead. */
@@ -603,7 +607,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         // with comparisons of two stored instants (D2): one successor per piece of the zone, in a fixed order
         const hs = storedInstants(r.state, slots);
         for (const p of splitDiagonal(c.zone, hs, opts.noSplit ? [] : K.K)) {
-          sink({ n: r.state, a: act, ext, r, zone: p.zone, ops: c.log, atoms: p.atoms });
+          sink({ n: r.state, a: act, ext, r, zone: p.zone, whole: c.zone, ops: c.log, atoms: p.atoms });
           if (stop?.()) break; // the state budget is spent: the result is inconclusive, the other pieces are not made
         }
       }
@@ -751,6 +755,58 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     how.push(h);
   };
   let transitions = 0;
+
+  // ---- item 7 (docs/design/item7-proof.md, M1): acceleration of periodic timers, with `opts.accelerate` only
+  const accelerate = !!opts.accelerate && timed;
+  /** the chains skipped (Theorem B), and the firings of a periodic cycle taken as without acceleration */
+  let jumps = 0, stepped = 0;
+  /** What stands for the successor `x` of state `id` (`s`, whose choices are `values`; `k`: its stored form) in the
+   *  accelerated search: `k` itself, unless `x` is a periodic cycle and its successor is pass-through; then the first
+   *  iterate where something else can happen, or null if there is none. */
+  const accelerated = (id: number, s: State, values: (t: RType) => Value[], x: Succ, k: ReturnType<typeof keyOf>): ReturnType<typeof keyOf> | null => {
+    const c = cycleOf({ a: x.a, ops: x.ops!, n: x.n, whole: x.whole! }, slots, opts.noSplit ? [] : K.K);
+    // C1: the successor's discrete part is the state's
+    if (!c || states[id] !== `${k.discrete}|${zones[id]!.encode()}`) return k;
+    /** pass-through: from the elapsed zone, no alarm can pass and the only run of any action is the cycle's */
+    const pass = (z: Zone): boolean => {
+      const outer = cutHere; // the expansion of `s` this one runs inside
+      try {
+        const f = expand(s, z, values, (y) => { if (!sameRun(y.a, y.ext, x.a, x.ext)) throw new OtherRun(); });
+        return !f && cutHere === null;
+      } catch (e) {
+        if (e instanceof OtherRun) return false;
+        throw e;
+      } finally { cutHere = outer; }
+    };
+    if (!pass(k.zone!)) { stepped++; return k; }
+    const inv = sem.invariants(s);
+    const j = jump(k.zone!, c, sem.lag, K.M, inv.filter((y) => y.h !== c.h), pass);
+    jumps++;
+    // the iterate is normalized as every successor is (its handles are in canonical order already)
+    return j && keyOf(normalize(x.n, x.zone!, slots, K, true, x.atoms).state, j.zone, x.atoms);
+  };
+  /** with acceleration, the key it adds to a result that is not a counterexample, when the search met a periodic cycle */
+  const acceleration = (): { acceleration?: Acceleration } => (jumps || stepped ? {
+    acceleration: {
+      jumps, stepped,
+      ...(stepped ? { note: "a period of a timer in which something else can happen (a message, a fault, another timer or timeout, the bound of a property) is not accelerated yet: each such firing is explored one at a time, as without --accelerate" } : {}),
+    },
+  } : {});
+  /** Q2 (b): once a chain was skipped, a violation is reported by the search without acceleration, so that it is the
+   *  one, and the counterexample, of that search. */
+  const plainViolation = (f: Failure, count: number): CheckResult => {
+    const r = exploreKeyed(service, impl, { ...opts, accelerate: false, discrete: undefined, stats: undefined });
+    if (r.result === "violation" && r.kind !== "unreachable_goal") return opts.timing ? { ...r, ...ms() } : r;
+    if (r.result !== "inconclusive") throw new Error(`internal error: the accelerated search finds a violation (${f.kind}${f.property !== undefined ? ` of ${f.property}` : ""}) that the search without acceleration does not`);
+    return {
+      result: "inconclusive",
+      reason: `the accelerated search found a violation (${f.kind}${f.property !== undefined ? ` of ${f.property}` : ""}), and the search without acceleration, which gives its counterexample, stopped before it: ${r.reason}`,
+      states: count,
+      max_states: maxStates, code: "limit.accelerated_trace" as const,
+      ...ms(),
+      ...acceleration(),
+    };
+  };
   const goalReached = service.goals.map(() => false);
 
   /** The chain of states from the initial one to `id`. */
@@ -980,7 +1036,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     return null;
   };
   const orderedResult = (reason: string): CheckResult => ({
-    result: "inconclusive", reason, states: count(), max_states: maxStates, code: "limit.ordered_combinations" as const, ...ms(),
+    result: "inconclusive", reason, states: count(), max_states: maxStates, code: "limit.ordered_combinations" as const, ...ms(), ...acceleration(),
   });
   const budgetResult = (): CheckResult => ({
     result: "inconclusive",
@@ -989,6 +1045,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     states: count(),
     max_states: maxStates, code: "limit.state_budget" as const,
     ...ms(),
+    ...acceleration(),
   });
 
   // a worker of the parallel search (par.ts): it expands states of the main store as `stepSerial` does, and writes
@@ -1036,15 +1093,22 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     const lim = orderedLimit(s);
     if (lim) return orderedResult(lim);
     let k = 0, over = false;
-    const f = expand(s, store ? null : zones[id], valuesOf(s, fresh(present.length), present), (x) => {
+    const values = valuesOf(s, fresh(present.length), present);
+    const f = expand(s, store ? null : zones[id], values, (x) => {
       transitions++;
       if (over) { k++; return; }
       if (store) addEncoded(x.n, id, k++);
-      else add(keyOf(x.n, x.zone, x.atoms), id, k++);
+      else {
+        const own = keyOf(x.n, x.zone, x.atoms);
+        const next = accelerate ? accelerated(id, s, values, x, own) : own;
+        if (next) add(next, id, k);
+        k++;
+      }
       if (count() > maxStates) over = true;
     }, undefined, () => over);
     firstCut = keepCut ?? cutHere;
-    if (f) return violation(id, f, before);
+    if (opts.stats) { opts.stats.jumps = jumps; opts.stats.stepped = stepped; }
+    if (f) return jumps ? plainViolation(f, before) : violation(id, f, before);
     if (over) return budgetResult();
     return null;
   };
@@ -1090,7 +1154,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   }
 
   // D6 (PO9): past a cut, neither a proof nor an unreachable goal is claimed
-  if (firstCut) return cutResult(firstCut, count(), maxStates, ms());
+  if (firstCut) return { ...cutResult(firstCut, count(), maxStates, ms()), ...acceleration() };
   const missing = service.goals.filter((_, i) => !goalReached[i]);
   if (missing.length) {
     const g = missing[0];
@@ -1101,6 +1165,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       steps: [],
       states: count(),
       ...ms(),
+      ...acceleration(),
     };
   }
   return {
@@ -1112,5 +1177,6 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     goals: service.goals.map((g) => g.name),
     // F5b: runs stop at the end of the date clock's range
     ...(sem.clocks ? { range: sem.clocks.text() } : {}),
+    ...acceleration(),
   };
 }

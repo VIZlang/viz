@@ -271,6 +271,7 @@ In `"result": "violation"` with `"kind": "runtime_error"`, in viz check, viz run
 |---|---|---|---|
 | `runtime.adapter_not_boolean` | An external predicate's implementation returned something other than a boolean. | `external` | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `runtime.beyond_exact` | An argument of a function beyond the exact integers. |  | [arithmetic-01](spec.md#arithmetic-01) |
+| `runtime.calendar_out_of_range` | A calendar function (add_months, month_start, day_start, weekday) of an intermediate date beyond the dates the calendar covers. |  | [dates-01](spec.md#dates-01) |
 | `runtime.capacity_exceeded` | An insertion into a full map or set. | `collection`, `max` | [maps-sets-and-loops-01](spec.md#maps-sets-and-loops-01) |
 | `runtime.date_none` | An operation on a date that is none. |  | [dates-01](spec.md#dates-01) |
 | `runtime.date_out_of_range` | A date outside the range of its type. |  | [dates-01](spec.md#dates-01) |
@@ -297,6 +298,7 @@ In `"result": "inconclusive"`: a bound of the search, never a verdict.
 
 | code | meaning | values | rule |
 |---|---|---|---|
+| `limit.accelerated_trace` | With --accelerate, a violation was found, and the search without acceleration, which gives its counterexample, reached a limit first. |  | [what-the-checker-explores-with-time](spec.md#what-the-checker-explores-with-time) |
 | `limit.date_stretches` | The stretches a run with dates may start in are more than the state budget. |  | [the-clock-of-dates](spec.md#the-clock-of-dates) |
 | `limit.date_units` | The units a message's date fields may take are more than the state budget. |  | [dates-01](spec.md#dates-01) |
 | `limit.e4_resources` | Engine E4's integer sets grew beyond its bounds (BDD nodes, depth). |  | [engine-e4-wide-integer-ranges-01](spec.md#engine-e4-wide-integer-ranges-01) |

@@ -4,7 +4,7 @@
 // form. Sends follow the protocol, so that the verdicts are not all `send_outside_protocol`.
 
 /** mulberry32: a small deterministic generator */
-function rng(seed: number) {
+export function rng(seed: number) {
   let a = seed >>> 0;
   return () => {
     a = (a + 0x6d2b79f5) >>> 0;

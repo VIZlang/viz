@@ -14,6 +14,7 @@ export const RUNTIME = {
   "runtime.beyond_exact": { rule: "spec.md#arithmetic-01", summary: "An argument of a function beyond the exact integers." },
   "runtime.date_none": { rule: "spec.md#dates-01", summary: "An operation on a date that is none." },
   "runtime.months_out_of_range": { rule: "spec.md#dates-01", summary: "add_months gives a date beyond the years 0001 to 9999." },
+  "runtime.calendar_out_of_range": { rule: "spec.md#dates-01", summary: "A calendar function (add_months, month_start, day_start, weekday) of an intermediate date beyond the dates the calendar covers." },
   "runtime.instant_none": { rule: "spec.md#time-01", summary: "An instant that is none, where an instant is needed." },
   "runtime.timeline_none": { rule: "spec.md#timelines-01", summary: "A timeline value that is none, compared." },
   "runtime.no_adapter": { rule: "spec.md#generating-code-and-running-it", summary: "The runtime has no implementation of an external predicate the handler calls.", values: ["external"] },

@@ -436,7 +436,7 @@ for (const [code, s, c] of E) {
 }
 // a program outside engine E4, with --engine bdd (test/e4.ts)
 {
-  const r = check(svc("", "type Id = opaque", echo({ ping: "i: Id" })), comp("on cli?Ping(i) { send cli!Pong(1) }"), { engine: "bdd" });
+  const r = check(svc("", "type Rank = ordered", echo({ ping: "i: Rank" })), comp("on cli?Ping(i) { send cli!Pong(1) }"), { engine: "bdd" });
   expect("type.outside_e4", "check --engine bdd", (r.result === "error" ? r.errors[0] : { code: r.result }) as ErrJSON);
 }
 // the same errors from generate as from check
@@ -464,6 +464,7 @@ viol("runtime.division_by_zero", svc(), comp(h("x = 3 / n"), "  var x: int[0..3]
 viol("runtime.beyond_exact", svc("  external ok(x: int[0..3]): bool"), comp(h("if ok(big * big) { }"), "  var big: int[0..9007199254740991] = 9007199254740991"));
 viol("runtime.date_none", svc("", DAY), comp(h("if d < d { }"), "  var d: Day"));
 viol("runtime.months_out_of_range", svc("", "type Y = date 1d in @9999-01-01 .. @9999-12-31 zone +00:00"), comp(h("d = @9999-12-01  d = add_months(d, 1)"), "  var d: Y"));
+viol("runtime.calendar_out_of_range", svc("", DAY), comp(h("d = @2026-01-01  if month_start(d + 100000000) > d { }"), "  var d: Day"));
 viol("runtime.instant_none", svc(TIME), comp(`${h("start T at t")}\n  on T { }`, "  timer T\n  var t: time"));
 viol("runtime.date_out_of_range", svc("", DAY), comp(h("d = @2026-12-01  d = d + 60"), "  var d: Day"));
 viol("runtime.timeline_none", svc("", HLINE), comp(h("if a < now(H) { }"), "  var a: H"));
@@ -622,6 +623,28 @@ component K for S {
 }
 `, { maxStates: 100 });
 }
+// item 7: the accelerated search finds a violation after 40 periods; the search that gives its trace has 20 states
+limit("limit.accelerated_trace", `
+contract C {
+  message Open
+  message Done
+  queue 1
+  protocol { initial I  I ? Open -> W  W ! Done -> F }
+}
+service S {
+  provides cli: C
+  time { timer lag 0ms }
+  property soon: after cli?Open respond cli!Done within 199s
+}
+`, `
+component K for S {
+  timer poll
+  timer end
+  on cli?Open { start poll after 5s  start end after 200s }
+  on poll { start poll after 5s }
+  on end { cancel poll  send cli!Done }
+}
+`, { accelerate: true, maxStates: 20 });
 {
   // engine E4: more integer places than it takes (test/e4.ts)
   const big = `
