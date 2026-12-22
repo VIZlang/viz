@@ -24,7 +24,7 @@ import { namedZone, tzRelease, zoneNames } from "../src/lang/zones.js";
 import { generateZones, inOffsets } from "./differential/generate-zones.js";
 import { rng } from "./differential/generate-timed.js";
 import { type DateType, gcd, gridOf, refUnits } from "./differential/reference.js";
-import { type Tool, compareDates, recordDates, recorded } from "./differential/dates-golden.js";
+import { type Tool, compareDates, recordDates, recorded, runs } from "./differential/dates-golden.js";
 import { compareZones } from "./differential/zones.js";
 import { type Mutation, eachMutant } from "./mutant.js";
 
@@ -525,17 +525,23 @@ console.log("[G7: programs in fixed offsets, against what they gave before named
   line(short === `the record holds ${FIXED.length - 1} programs, not ${FIXED.length}`, `a record that lost a program: ${short}`);
   const crash = () => { throw new Error("internal error"); }, asked = `${FIXED[0].name}=check`;
   const before = JSON.stringify(recorded());
+  const clocked = FIXED.find((p) => p.name === "cases/date-clock")!;
+  const unseen = fails(() => runs(tool, { service: clocked.service.replace(/(=\s*date )(\d+)/g, "$1 $2"), component: clocked.component.replace(/(=\s*date )(\d+)/g, "$1 $2") }, 0));
+  line(/is not read from the program's text/.test(unseen), `a clock whose range the record's runs do not read: ${unseen}`);
   const kept = fails(() => recordDates({ check: crash, generate: crash, runComponent: crash }, asked));
   line(kept === `'${asked}' is no output: the checker throws internal error` && JSON.stringify(recorded()) === before, `a checker that crashes is not recorded: ${kept}`);
 }
 
-/** programs of run-timed.ts --zones that a mutation is tried on, after the written ones */
-const SEEDS = Array.from({ length: 40 }, (_, i) => i + 1);
+/** programs of run-timed.ts --zones that a mutation is tried on, after the written ones (not 30, past the budget of the reference, nor 32, whose
+ *  units are all empty: neither is compared) */
+const SEEDS = Array.from({ length: 42 }, (_, i) => i + 1).filter((s) => s !== 30 && s !== 32);
 console.log("[the mutations: each must fail a gate]");
 await eachMutant(MUTANTS, async (x, mutated, load) => {
   const m = x as (typeof MUTANTS)[number];
   const D = (await load("lang/dates.ts")) as typeof DatesT, S = (await load("run/step.ts")) as typeof StepT, R = (await load("run/render.ts")) as typeof RenderT;
   const tool = (await load("check/oracle.ts")) as Tool, run1 = tool.runComponent;
+  /** the programs G5 did not compare, a budget having run out: the control has none (a mutant is not caught by them) */
+  const unread: string[] = [];
   const gates: Record<Gate, () => string | null> = {
     G7: () => compareDates(tool),
     definition: () => clocksAgree(D, 400),
@@ -566,12 +572,13 @@ await eachMutant(MUTANTS, async (x, mutated, load) => {
       return twice.result !== "error" ? "an ambiguous start is taken" : once.steps?.[0].start !== "@2027-10-31T04:00:00.000+01:00" ? `@2027-10-31T04:00 is ${once.steps?.[0].start}` : null;
     },
     G5: () => {
-      for (const w of [...WRITTEN, ...SEEDS.map((s) => ({ name: `seed ${s}`, ...generateZones(s) }))]) { const c = compareZones(mutated, w, 20_000); if (c.why !== undefined) return `${w.name}: ${c.why}`; }
+      for (const w of [...WRITTEN, ...SEEDS.map((s) => ({ name: `seed ${s}`, ...generateZones(s) }))]) { const c = compareZones(mutated, w, 100_000); if (c.why !== undefined) return `${w.name}: ${c.why}`; if (c.notes.some((n) => /^(skipped|refused)/.test(n))) unread.push(w.name); }
       return null;
     },
   };
   if (m.gate === null) {
     const bad = (Object.keys(gates) as Gate[]).flatMap((g) => { try { const b = gates[g](); return b === null ? [] : [`${g}: ${b}`]; } catch (e) { return [`${g} throws: ${(e as Error).message}`]; } });
+    if (unread.length) bad.push(`G5 compares no ${unread.join(", ")}`);
     line(!bad.length, `the control, a copy with no mutation, ${bad.length ? `fails ${bad.join("; ").slice(0, 400)}` : "passes every gate"}`);
     return;
   }
