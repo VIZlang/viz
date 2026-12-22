@@ -23,6 +23,27 @@ breaking changes.
   corpus (the design document, 15.1), `scripts/bench.ts` has the broker family in both modes and `scripts/bench-scale.ts` takes
   `--brokers`. Two rows of the document's section 1.3 are corrected (92,028 and
   209,450 states in the reference; no count of the checker changed). Layer A is not built (Q7).
+- **Acceleration of periodic timers: `viz check --accelerate` (item 7 of 0.2, milestone M1; docs/design/item7-proof.md).**
+  Off by default; without it every output is as before, byte for byte. With it (`accelerate: true` in the library), the
+  search with time skips the whole periods of a timer that re-arms itself in which nothing else can happen (Theorem B):
+  the 5 s poll of `test/time.ts` takes 6 states whatever its deadline, against one per period. The result is the same
+  whenever both searches conclude, the counts differ, and a violation found after a skip is reported by the search
+  without acceleration, counterexample included; when that search reaches a limit first, the result is `inconclusive`
+  with the new code `limit.accelerated_trace`. The new key `acceleration` (`jumps`, `stepped`, `note`), only with the
+  option and only when the search met such a timer, says what was skipped and what is not accelerated yet: periods in
+  which something else can happen (milestone M2). `test/accelerate.ts`, with 12 mutations, and
+  `test/differential/run-timed.ts --periodic`.
+- **Engine E4 takes opaque values (item 5 of 0.2, milestone M1; docs/design/item5-proof.md, PO7).** `viz check
+  --engine bdd` accepts opaque types in variables, message fields and the arguments of externals that are not `pure`,
+  and properties that bind opaque fields; it refused such programs before (`type.outside_e4`). An opaque value stays in
+  the skeleton, in the default search's canonical names; a peer's message takes its opaque fields one after the other
+  (a value of the state, one a field before it took new, or one more new one); a counterexample gives each new value a
+  name not used before, and is replayed by `viz run`. Dates, durations beside opaque values, and the other forms of 0.1
+  are still refused. No result of a program E4 took before changes (gate G4: 1,000 random programs, those of
+  `test/e4.ts` and the corpus, byte for byte against outputs recorded with the engine as it was). New gates:
+  `test/differential/run-e4.ts --opaque` (G1 and G3: 3,000 random programs of `generate-opaque.ts` against the default
+  engine) and `test/e4-opaque.ts` (the corpus, directed programs and nine mutations). Open item O7: the ids of copied
+  messages on a requires port can give E4 more skeletons than the default search has states.
 - **A coded error for the calendar outside its domain (item 5 of 0.2, owner decision O6 (a);
   docs/design/item5-proof.md section 12).** **Verdicts change for programs that reach it.** `add_months`,
   `month_start`, `day_start` and `weekday` of an intermediate date outside the instants the calendar covers (wall time

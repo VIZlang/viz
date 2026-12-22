@@ -108,6 +108,8 @@ export function renderText(r: Obj): string {
       out.push(JSON.stringify(r));
   }
   // --timing, and the most external calls of each handler (PO9): both are in the JSON, so both are in the text
+  const acc = r.acceleration as Obj | undefined;
+  if (acc) out.push(`  acceleration: ${str(acc.jumps)} chains of periods skipped, ${str(acc.stepped)} firings explored one at a time${acc.note !== undefined ? `; ${str(acc.note)}` : ""}`);
   if (typeof r.ms === "number") out.push(`  ${r.ms} ms`);
   const bound = r.external_call_bound as Record<string, unknown> | undefined;
   if (bound) for (const [h, n] of Object.entries(bound)) out.push(`  at most ${str(n)} external calls in one run of ${str(h)}`);

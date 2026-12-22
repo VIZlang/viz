@@ -613,7 +613,20 @@ component C for S {
 - A counterexample has concrete instants: the checker solves the trace's constraints for the earliest instants,
   in exact decimals of ms (at most 6 digits), and `viz run` replays it. Each step shows `now`, and `timers`, the
   armed timers and their deadlines; instants show as `"@5000ms"` from the start of the run.
-- Cost: a timer re-armed periodically inside a long deadline costs about deadline / period zones.
+- Cost: a timer re-armed periodically inside a long deadline costs about deadline / period zones, unless
+  `--accelerate` skips the periods.
+- **Acceleration** (0.2). `viz check --accelerate` (`accelerate: true` in the library, off by default) skips whole
+  periods of a timer that re-arms itself for the same duration and changes nothing else, while nothing else can happen
+  (no message, fault, other timer or timeout, and no bound of a timed property): a 5 s poll inside a deadline has the
+  same number of states whatever the deadline. The result is the same whenever both searches conclude; `states` and
+  `transitions` differ. A violation found after a skip is reported by the search without acceleration, which then
+  runs: it is that search's, counterexample included, byte for byte. If that search reaches a limit first (the state
+  budget), the result is `inconclusive` with the code `limit.accelerated_trace`, and its reason names the violation
+  found. When the search met such a timer, a result other than a counterexample has `acceleration`: `jumps`, the chains
+  of periods skipped; `stepped`, the firings explored one at a time because something else could happen in the period,
+  which are not accelerated yet (a client that may send at any time, for example); and a `note` that says so when there
+  are any. The option changes nothing on a program without time or without such a timer. The definitions and the proof
+  are in docs/design/item7-proof.md.
 - **Two stored instants compared** (D2). Every constant of such a comparison, positive and negative, is a constant
   of G*. Each successor zone is split, before the extrapolation, on the difference of each pair of instants held in
   variables: below each constant, equal to it, or between two; each piece is a successor, and after the
@@ -934,22 +947,27 @@ diagrams (BDDs, built in, with no dependency), instead of listing them value by 
 - **Same semantics.** E4 runs the step function of `viz run`, with the integers of each state replaced by
   placeholders. The handlers run over bit-vectors: `+` and `-` are circuits, and each comparison and range check is
   tried both ways, each under its condition. The verdict is the default engine's. The differential test compares
-  both on random programs (`test/differential/run-e4.ts`).
+  both on random programs (`test/differential/run-e4.ts`, and with `--opaque` on programs with opaque values).
+- **Opaque values.** They are not in the sets: a skeleton (a state without its integers) keeps them, renamed as in the
+  default search ("Values"), so two states that differ only by a renaming have one skeleton. A peer's message takes, in
+  each opaque field, a value present in the state, a new one that an earlier field of the message took, or one more new
+  one. `==` and `!=` between opaque values are decided on the skeleton. The proof is in
+  [design/item5-proof.md](design/item5-proof.md) (PO7).
 - **Counterexamples.** A failure is found at the first breadth-first level where it is possible. Its witness picks
   values in the failing set and a predecessor at each level before. `viz run` replays it, so the counterexample has
   the usual format, with concrete values, such as `Set(n=500000001)`. At one level, E4 reports a check on a state
   before a step's failure.
-- **Output.** The result has `"engine": "bdd"`; `states` counts skeletons (states without their integers).
-- **Subset.** The forms of 0.x without opaque values: integers, enums and bools, `+` and `-`, plain ports, faults,
-  externals that are not `pure`, and properties that bind no integer field. Any other program is refused with an
-  error that says why, and is checked without `--engine`.
+- **Output.** The result has `"engine": "bdd"`; `states` counts skeletons.
+- **Subset.** The forms of 0.x: integers, enums, bools and opaque values, `+` and `-`, plain ports, faults, externals
+  that are not `pure`, and properties that bind no integer field (they may bind opaque ones). Any other program, one
+  with dates included, is refused with an error that says why, and is checked without `--engine`.
 - **Cost.** Sets that relate many integers can grow large. The search stops as `inconclusive`, with `"engine":
   "bdd"`, beyond 4,000,000 BDD nodes (checked as each node is made), beyond 64 integer places in a state, or beyond
   `--max-states` skeletons (the same default as the other engines).
 
 ## Checker output
 
-`viz check [--max-states N] [--timing] [--engine bdd] [--workers N] [--brokers MODE] <service> <component>` prints one JSON object on stdout. The exit
+`viz check [--max-states N] [--timing] [--engine bdd] [--workers N] [--accelerate] [--brokers MODE] <service> <component>` prints one JSON object on stdout. The exit
 code is 0 for `proved`, 1 for a violation, 2 for an error (a syntax or type error, an unreadable file, a
 usage error), 3 for `inconclusive` (the state budget was exhausted, or a handler run was cut) and 4 for an internal error (a bug in
 the checker, never a verdict on the component). The output is the same, byte for

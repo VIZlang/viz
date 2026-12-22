@@ -61,7 +61,7 @@ const outputs: Record<string, string[]> = {};
 for (const [name, run] of runners) {
   console.log(`[${name}]`);
   const help = run(["--help"]);
-  line(help.status === 0 && help.stdout.startsWith("Usage: viz check [--max-states N] [--timing] [--engine bdd] [--workers N] [--brokers MODE] [--text]\n                 <service.viz> <component.viz>"), "--help prints the usage on stdout and exits 0");
+  line(help.status === 0 && help.stdout.startsWith("Usage: viz check [--max-states N] [--timing] [--engine bdd] [--workers N] [--accelerate] [--brokers MODE] [--text]\n                 <service.viz> <component.viz>"), "--help prints the usage on stdout and exits 0");
   const ver = run(["--version"]);
   line(ver.status === 0 && ver.stdout.trim() === pkg.version, `--version prints ${pkg.version}`);
   const none = run([]);
@@ -105,6 +105,15 @@ for (const [name, run] of runners) {
       line(r.status === serial.status && r.stdout === serial.stdout && r.stderr === serial.stderr, `${c}, ${w.join(" ")}: the serial output, byte for byte, exit ${r.status}`);
     }
   }
+  // --accelerate (item 7): a poll of 5 s inside 200 s, proved with fewer states; a program without time, the same bytes
+  const pollSvc = file("poll-service.viz", "contract C {\n  message Open\n  message Done\n  queue 1\n  protocol { initial I  I ? Open -> W  W ! Done -> F }\n}\nservice S {\n  provides cli: C\n  time { timer lag 0ms }\n  property soon: after cli?Open respond cli!Done within 200s\n}\n");
+  const pollComp = file("poll.viz", "component K for S {\n  timer poll\n  timer end\n  on cli?Open { start poll after 5s  start end after 200s }\n  on poll { start poll after 5s }\n  on end { cancel poll  send cli!Done }\n}\n");
+  type Fast = { result?: string; states: number; acceleration?: { jumps: number; stepped: number; note?: string } };
+  const slowPoll = run(["check", pollSvc, pollComp]), fastPoll = run(["check", "--accelerate", pollSvc, pollComp]);
+  const slowJ = JSON.parse(slowPoll.stdout) as Fast, fastJ = JSON.parse(fastPoll.stdout) as Fast;
+  line(slowPoll.status === 0 && fastPoll.status === 0 && slowJ.acceleration === undefined && fastJ.acceleration?.jumps === 1 && fastJ.states < slowJ.states,
+    `--accelerate: ${fastJ.result} with ${fastJ.states} states (${slowJ.states} without), "acceleration" in the output`);
+  line(run(["check", "--accelerate", service, good]).stdout === ok.stdout, "--accelerate on a program without time: the same output, byte for byte");
   for (const bad of [["--workers"], ["--workers", "0"], ["--workers", "-2"], ["--workers", "1.5"], ["--workers", "65"], ["--workers", "abc"], ["--workers="]]) {
     const r = run(["check", service, good, ...bad]);
     const j = (() => { try { return JSON.parse(r.stdout) as { code?: string }; } catch { return {}; } })();
