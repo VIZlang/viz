@@ -56,8 +56,9 @@ export interface Frame { type: FrameType; x: string; body: Json; start: number; 
 
 /** What lies at an offset of a file:
  *  - `frame`: a whole frame whose two hashes hold;
- *  - `short`: fewer bytes than a header (with its hash);
- *  - `bad-header`: the magic number, the type or the header's hash fails;
+ *  - `short`: fewer bytes than a header (with its hash), and no other length of the instance makes a header of them;
+ *  - `bad-header`: the magic number, the type, the length of the instance (above MAX_INSTANCE_BYTES, which no writer
+ *    writes) or the header's hash fails, or the bytes hold a whole header whose length of the instance is damaged;
  *  - `cut`: the header holds and the bytes end before the length it declares;
  *  - `bad-hash`: the header holds, the frame is whole, and its hash fails. */
 export type At =
@@ -77,12 +78,25 @@ function padTo(b: Buffer, off: number, base: number): number {
   return to;
 }
 
+/** whether the bytes at `off` hold a whole header but for its length of the instance: with another length its hash
+ *  holds. A cut header has no such length (its hash is not all there), so the two are told apart. */
+function lengthDamaged(b: Buffer, off: number): boolean {
+  const most = Math.min(MAX_INSTANCE_BYTES, b.length - off - FIXED - HASH);
+  for (let n = 0; n <= most; n++) {
+    const head = Buffer.from(b.subarray(off, off + FIXED + n));
+    head.writeUInt16BE(n, 9);
+    if (sha(head).equals(b.subarray(off + FIXED + n, off + FIXED + n + HASH))) return true;
+  }
+  return false;
+}
+
 export function at(buf: Uint8Array, off: number): At {
   const b = Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength), rem = b.length - off;
   if (rem < FIXED) return { kind: "short" };
   if (!b.subarray(off, off + 4).equals(MAGIC) || !TYPES.has(b[off + 4])) return { kind: "bad-header" };
   const blen = b.readUInt32BE(off + 5), xlen = b.readUInt16BE(off + 9), hlen = FIXED + xlen;
-  if (rem < hlen + HASH) return { kind: "short" };
+  if (xlen > MAX_INSTANCE_BYTES) return { kind: "bad-header" };
+  if (rem < hlen + HASH) return { kind: lengthDamaged(b, off) ? "bad-header" : "short" };
   const head = b.subarray(off, off + hlen);
   if (!sha(head).equals(b.subarray(off + hlen, off + hlen + HASH))) return { kind: "bad-header" };
   const type = b[off + 4] as FrameType, x = head.subarray(FIXED).toString("utf8");
