@@ -18,8 +18,10 @@ const opt = (name: string) => { const i = args.indexOf(name); return i >= 0 ? ar
 const count = Number(opt("--count") ?? 100);
 const from = Number(opt("--from") ?? 1);
 const opaque = args.includes("--opaque");
-const old = opaque ? [] : golden().seeds;
-const sh = shardOf(args, from, count, opaque ? undefined : digestOf(goldenText()));
+// one read of the file: the digest a part reports is that of the baseline it compared with
+const baseline = goldenText();
+const old = opaque ? [] : golden(baseline).seeds;
+const sh = shardOf(args, from, count, opaque ? undefined : digestOf(baseline));
 const verbose = args.includes("--verbose");
 
 const tally = new Map<string, number>();
@@ -37,7 +39,12 @@ for (const seed of sh.seeds) {
   };
   const e2 = check(g.service, g.component);
   if (e2.result === "error") { fail(`the program does not load: ${show(e2)}`); continue; }
-  if (e2.result === "inconclusive") { bump("skipped: E2 inconclusive"); continue; }
+  if (e2.result === "inconclusive") {
+    // no recorded seed may leave gate G4 in silence
+    if (old[seed - 1] !== undefined) { fail("E2 is inconclusive on a seed with a recorded output of E4 (G4)"); continue; }
+    bump("skipped: E2 inconclusive");
+    continue;
+  }
   bump(`E2: ${e2.result === "violation" ? `violation/${e2.kind}` : e2.result}`);
   const c = compareE4(g.service, g.component, e2, check, !("copies" in g && g.copies));
   if (c.bad) { fail(`${c.bad.why} (${c.bad.gate})`); continue; }

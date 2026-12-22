@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 const FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), "e4-golden.json");
 export interface Golden { seeds: string[]; programs: Record<string, string>; corpus: Record<string, string> }
 export const goldenText = (): string => (fs.existsSync(FILE) ? fs.readFileSync(FILE, "utf8") : '{"seeds":[],"programs":{},"corpus":{}}');
-export const golden = (): Golden => ({ seeds: [], programs: {}, corpus: {}, ...JSON.parse(goldenText()) }) as Golden;
+export const golden = (text = goldenText()): Golden => ({ seeds: [], programs: {}, corpus: {}, ...JSON.parse(text) }) as Golden;
 export const digestOf = (x: unknown): string => createHash("sha256").update(JSON.stringify(x)).digest("hex").slice(0, 16);
 /** The digests of the seeds with those of a run in their places (`run[seed - 1]`): a seed the run did not cover keeps
  *  its digest, so recording a few seeds never drops the others from the gate. A seed without a digest is an error. */

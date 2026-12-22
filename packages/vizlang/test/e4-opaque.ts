@@ -47,7 +47,7 @@ console.log("[the corpus: the examples, the conformance and exactness cases, the
     line(!c.bad && isNew === (p.name in NEW) && (!isNew || showResult(r) === NEW[p.name]), `${p.name}${isNew ? " (refused before item 5)" : ""}: ${showResult(r)}, as E2; ${sizes}${c.bad ? `: ${c.bad.why} (${c.bad.gate})` : ""}`);
   }
   if (process.argv.includes("--record")) record({ corpus: digests });
-  else line(same >= 45, `${same} programs of the corpus, taken or refused, with the output of before item 5, byte for byte (G4)`);
+  else line(same >= 45 && Object.keys(old).every((k) => k in digests), `every recorded program is in the corpus, and ${same} programs of the corpus, taken or refused, with the output of before item 5, byte for byte (G4)`);
   line(taken >= 8, `E4 takes ${taken} of the ${corpus.length} programs of the corpus`);
 }
 
