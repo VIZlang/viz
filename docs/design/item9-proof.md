@@ -438,7 +438,14 @@ order; each refusal is answered before anything after it runs:
 
 Checks 1 to 6, and check 7 (a), are functions of the request, the port table and the configuration: they read no
 instance and no store. That is what PO14's proof needs (6.7), and what keeps a refused sender from learning anything
-of an instance, a reply record included.
+of an instance, a reply record included. In the durable mode, check 7 (a) runs earlier than its row, as built
+(durable-op6.md 11.6): after the size and the form of the fencing headers, and before the JSON part of check 3 (the body
+as JSON, the wire shape), so a request with fencing headers whose signature fails is answered 403 whatever its body. It
+is a function of the request and the configuration wherever it stands among checks 1 to 7 (a), so nothing here depends
+on that place. A header that a check of a request with fencing headers decides on (`Viz-Contract` for check 4, a
+credential for check 5) must be in the string that request's signature and its answer's cover (durable-op6.md 11.2),
+before M3 turns that check on for such a request: otherwise a signed 409 or 401 can be obtained for a request the
+receiver takes.
 
 ### 3.5 CORS
 
@@ -467,7 +474,7 @@ it, not at the answer.
 | 409 `rejected`, `reason` `late`, `early`, `window` | not taken | definite | state as before; the reason to the application | rule 4, RR-R |
 | 409 `id_reuse`, `contract_mismatch` | this attempt not taken | definite on a first attempt, a client fault; on a retry, unknown (below) | first attempt: error to the application; retry: as unknown, the code to the application | first attempt: none; retry: as unknown |
 | 429 `refused` | an opening beyond `max`, not taken | definite | the conversation is not open | `~Refused`, RR-R |
-| 503 `deferred` | not taken yet (also a new id on an rr port whose retention is full, reason `retention`: OI-12 (b), durable-proof.md 3.7) | transient | asks again with the same id, at `Retry-After` | none (a delay) |
+| 503 `deferred` | not taken yet (also a new id on an rr port whose retention is full, reason `retention`: OI-12 (b), durable-proof.md 3.7) | transient | asks again with the same id, at `Retry-After`; when that instant is past `t0 + E` (a full port may ask for up to `E + σ`), the retry is refused as expired (OI-11's check, M3): an unknown outcome, no longer a delay | none (a delay, or a request that stays in flight) |
 | 400, 401, 403, 404, 405, 413 | this attempt not taken | definite on a first attempt; on a retry, unknown (below) | first attempt: error to the application (a generated client never sends 400, 404, 405 or 413: PO15); retry: as unknown, the code to the application | first attempt: none; retry: as unknown |
 | 412 | a request of a VIZ sender's store at a generation below the instance's fence of that store (R3) | definite | never sent to the generated client, which sends no fencing header (3.7); if seen, unknown (a forged raise of the fence was open item OI-13, closed by its form (a): from item 1's M4c a raise needs the store's signature, durable-op6.md 11) | none |
 | 500 `violation` | the step refused | definite | state as before; error to the application | the model's run ends (a proved program has none, but under a breach); a request refused by RR-H (kind `outside_date_range` before `t_end`), at a first attempt or at a retry: none, the peer has not sent (3.2, 6.9; a retry of a taken request, or of one the gate refused, meets its record at check 8, before RR-H) |

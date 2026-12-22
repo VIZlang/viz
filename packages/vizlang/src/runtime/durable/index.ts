@@ -603,7 +603,7 @@ export class DurableRuntime {
   private monotonic(): number {
     const w = Date.now();
     // a notice that throws does not cut the step that reads the clock
-    if (w < this.lastWall) { try { this.opts.onNotice?.(`the wall clock went back by ${this.lastWall - w} ms; model time goes on with the monotonic clock`); } catch { /* a notice only */ } }
+    if (w < this.lastWall) { giveNotice(this.opts, `the wall clock went back by ${this.lastWall - w} ms; model time goes on with the monotonic clock`); }
     this.lastWall = Math.max(this.lastWall, w);
     return this.base + Math.floor(performance.now() - this.t0);
   }
@@ -729,7 +729,7 @@ export class DurableRuntime {
       try { n = this.store.stopRecord(g); } catch (e) {
         const why = (() => { try { return String((e as Error)?.message ?? e); } catch { return "an error"; } })();
         this.unread = true;
-        try { this.opts.onNotice?.(`the stop record of run ${g} could not be read (${why}); whether it is an operator's is read again at the next listing (OL)`); } catch { /* a notice never cuts the listing */ }
+        giveNotice(this.opts, `the stop record of run ${g} could not be read (${why}); whether it is an operator's is read again at the next listing (OL)`); // a notice never cuts the listing
         continue;
       }
       if (byOperator(n)) {
@@ -1076,7 +1076,7 @@ export class DurableRuntime {
         const adm = this.admission(x, P, inp.port, inp.ids.length);
         if (adm === "over") {
           over = new OverCapacity(x, inp.port, inp.ids.length, ag.C);
-          try { this.opts.onNotice?.(over.message); } catch { /* a notice only */ }
+          giveNotice(this.opts, over.message);
         } else if (adm) {
           const d: Delivery = { outcome: "deferred", reason: "retention", retryIn: adm.wait, events: [], sent: [] };
           answer = unit ? { outcome: "refused", deliveries: [d] } : d;
@@ -1302,7 +1302,7 @@ export class DurableRuntime {
     const k = `${x}\u0000${port}`;
     const floor = Math.max(own(P.aged, port)?.mark ?? -Infinity, this.floors.get(k) ?? -Infinity);
     const h = this.now();
-    if (h < floor) { try { this.opts.onNotice?.(`the clock read ${h} on '${port}' of '${x}', below the port's floor ${floor}: a step back, not honored; the reading is ${floor} (retention by age, L9a)`); } catch { /* a notice only: the reading stands */ } }
+    if (h < floor) { giveNotice(this.opts, `the clock read ${h} on '${port}' of '${x}', below the port's floor ${floor}: a step back, not honored; the reading is ${floor} (retention by age, L9a)`); }
     const r = Math.max(h, floor);
     this.floors.set(k, r);
     return r;
@@ -2027,7 +2027,7 @@ export class DurableRuntime {
       // the attempt reported is this one: a host's wake from the notice may hand the unit again (a new `p.h`)
       const h = p.h;
       // 11.2: reported as the transport reports such an answer on a port bound before the hand-off (a notice only)
-      if (late !== undefined) { try { this.opts.onNotice?.(late); } catch { /* a notice never cuts the settlement */ } }
+      if (late !== undefined) { giveNotice(this.opts, late); }
       if (h) this.opts.onUnknown?.(x, h);
       return;
     }
@@ -2043,6 +2043,15 @@ export class DurableRuntime {
     if (p.token === token) p.busy = false;
     yield* this.publishSteps(x, qk);
   }
+}
+
+/** gives a notice to the host's `onNotice`: a notice only, so one that throws, or returns a promise that rejects, is
+ *  ignored (no rejection is left behind, which would end the process) */
+export function giveNotice(host: { onNotice?: (notice: string) => void }, text: string): void {
+  try {
+    const r: unknown = host.onNotice?.(text);
+    if (r !== null && (typeof r === "object" || typeof r === "function") && typeof (r as PromiseLike<unknown>).then === "function") (r as PromiseLike<unknown>).then(undefined, () => {});
+  } catch { /* a notice only */ }
 }
 
 /** whether an answer is a refusal (nothing committed of a step) */

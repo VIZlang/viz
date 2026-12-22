@@ -721,7 +721,8 @@ models a user's component can be checked against, not infrastructure VIZ runs (D
   after a timeout, under load) + CT. Target 0.2 (declared and monitored), 0.4 (tied to redelivery). P0. Deps: —.
   Status: designed in part (response horizon `R` in commits, durable-proof.md 3.2, Q10; finding F11); on the ports
   that opt in, a horizon in time with a count as its capacity, a full port deferring a new id (durable-proof.md Q10
-  amended and L9a, decided 2026-12-21 for item 9's rr ports, milestone M4c; designed, not built).
+  amended and L9a, decided 2026-12-21 for item 9's rr ports, milestone M4c; built, as an option
+  internal to the durable runtime until item 9's M3).
 - **D-E2E-5, requests without an id.** On a `dedup` port, a request without an id is refused, or the ledger records
   that deduplication does not cover it (today it "is neither recorded nor recognized", spec "Keys, conversations and
   instances"). Check: CT. Target 0.2. P0. Deps: —. Status: gap.

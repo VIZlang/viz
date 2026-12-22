@@ -886,6 +886,24 @@ breaking changes.
 
 ### Fixed
 
+- **Hand-offs between durable services over HTTP, at the edges of what HTTP and a host carry (item 1 of 0.2, after
+  milestone M4c; docs/design/durable-op6.md 11.2, 11.5).** With `peerAuth` keys, a hand-off whose message id (which
+  holds the instance's name) or `Conversation-Key` has a character of U+0080 to U+00FF now verifies: the body was
+  written as a string, so Node wrote the headers in UTF-8, every signature failed, and the queue stayed blocked. A
+  character beyond Latin-1 still cannot be sent there; the notice now says so, and docs/spec.md too. A durable receiver
+  answers a request whose id it has recorded, with no record to answer it from (past the response horizon, say), 500 with the
+  new code `runtime.recorded_not_run`, and a durable sender takes that answer as an unknown outcome: it could settle
+  `lost` a unit the receiver had taken; the unit now stays in flight, handed again and reported. A `Retry-After` that is
+  neither whole seconds nor an HTTP date (`1.5`, `-5`) is waited as `retryDelay`, where it was handed again at once
+  without end; a `timeout` or `retryDelay` over 2^31 - 1 ms no longer fires at once in `serveDurable`; a deferred unit of
+  several messages carries `Retry-After`. The receiver too reports a request it refuses with 403 (`onNotice`, once per
+  store and cause, bounded for unknown stores). `peerAuth` refuses with a `TypeError` a private key given for a peer, a
+  `Map` and a field it does not have (a misspelled `ports` bound nothing). An `onNotice` that returns a promise that
+  rejects no longer ends the process. A wake of the adapter that an error of the store ends is armed again after
+  `retryDelay`, where the unit waited for the instance's next step. A fence taken under `peerAuth: "none"` stays after a switch to keys, a forged one
+  too: the real peer then gets 412 until it runs at a generation above that fence. The gate `peer-handoffs` of
+  `test/durable-runtime.ts` (both stores) and 17 mutations. The design documents say what a port bound by learning
+  only proves (Lemma AP (c)), what an absent `Viz-Store` is in the signed string, and one order of the signature's check.
 - **`now(D)` with no date place.** A component that read `now(D)` of a date type (or armed a timer at a date made
   from it) but had no variable, entry or message field of a date type was checked by the 0.x search, which has no
   date clock, and `viz check` reported `violation runtime_error: internal error: now(D) without its date clock`. A

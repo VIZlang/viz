@@ -1079,9 +1079,18 @@ the path as sent on the wire (percent-encoded, with its query, if any); `Viz-Sto
 `Viz-Fence-Store`; `Message-Id`; `Idempotency-Key`; `Conversation-Key`; the body's length in bytes, in decimal; and
 then, after that line's line feed, the body's bytes themselves, as they travel. Each header after `Viz-Generation` is
 written `-` when absent and `+` followed by its value when present, so that an absent header and an empty one differ
-(an empty `Conversation-Key` is a key: `serveDurable` takes any string). The string is a byte string: no header value
-holds a line feed (HTTP forbids it), and the body, which may, is the last field and is prefixed by its length, so two
-different requests never have the same string. An answer's string `a(q, r)` is, in the same way: `viz-answer-1`; the
+(an empty `Conversation-Key` is a key: `serveDurable` takes any string). An absent `Viz-Store` or `Viz-Generation` is
+written as an empty line: only a request without fencing headers lacks them (a client outside VIZ, whose answer is
+signed over its string all the same), and one with fencing headers has both, non-empty, so no string of the one is a
+string of the other. The string is a byte string (a header's value and the path as the bytes that travel, one per
+character, latin1): no header value holds a line feed (HTTP forbids it), and the body, which may, is the last field and
+is prefixed by its length, so two requests that differ in any of these parts never have the same string. Two that
+differ only in another header have the same one, so **every header a check of the receiver decides on must be in
+`m(q)`**: otherwise a party can send `q`'s bytes with another value of that header, obtain a signed refusal over `q`'s own
+string, and give it to `q`'s sender, which takes the unit as not taken. As built every such header is in it (the checks
+of 11.6 read no other). Item 9's checks 4 and 5 (item9-proof.md 3.4) will read `Viz-Contract` and a credential
+(`Authorization`, say): before M3 turns them on for a request with fencing headers, `m(q)` gets a line for each such
+header (`-` or `+value`), under a new first line. An answer's string `a(q, r)` is, in the same way: `viz-answer-1`; the
 status; the answer's `Viz-Store` and `Viz-Generation`; `Retry-After` and `Idempotent-Replayed`, each `-` or `+value`;
 the length of `m(q)` of the request it answers, then `m(q)` itself; the length of the answer's body, then the body. The
 receiver holds `m(q)` (it verified the request over it) and the sender does (it signed it), so `m(q)` is computed on
@@ -1098,7 +1107,9 @@ request. A request with `Viz-Signature` and no fencing header is 400 (a signatur
 choice where the decision is silent, in the style of `senderHeaders`, which refuses a part of the headers rather than
 guess). The check is a function of the request and the configuration: it reads no instance and no store, records
 nothing (no id in `seen`, nothing in the response index, no observation commit), so the 403 is a refusal before the
-record (item9-proof.md 3.6) and a later request with the same id is not a copy.
+record (item9-proof.md 3.6) and a later request with the same id is not a copy. The adapter reports it (`onNotice`), as
+the sender reports the answer: once in a run per store and cause, and for stores not in `peers`, whose ids anyone can
+make up, at most 16 such notices and one that says that the others are not reported.
 
 **Answers.** Every answer of `serveDurable` carries `Viz-Store` and `Viz-Generation` (built), so with keys every answer
 is signed, over `a(q, r)`, also an answer to a client outside VIZ (one signature per answer; a client that does not
@@ -1140,9 +1151,14 @@ when it has a key; without keys a VIZ receiver refuses them (403), and the misco
 rather than the sender being taken silently for a client outside VIZ. The sender keeps an answer's body up to its own
 `maxBody` to verify it (a VIZ answer is small); a larger one cannot be verified, and is taken as one whose signature
 does not verify. A signed value that HTTP does not carry as it is (a space or a tab at either end, which the receiver's
-parser drops, or a control character) is never sent: a `Conversation-Key` read trimmed would be another conversation,
-and its signature would not verify, so the hand-off is not written (the try is unwritten, as one whose request cannot
-be built, and reported); `serveDurable` does not start with a store id that HTTP does not carry as it is. The binding
+parser drops, a control character, or a character beyond Latin-1, U+00FF, which no header value can hold) is never sent:
+a `Conversation-Key` read trimmed would be another conversation, and its signature would not verify, so the hand-off is
+not written (the try is unwritten, as one whose request cannot be built, and reported with its cause), and its unit is
+settled `lost` after the tries as any unit never written is; `serveDurable` does not start with a store id that HTTP
+does not carry as it is. The values this concerns are a `Conversation-Key`, on every hand-off of a keyed port, and the
+id of a unit of one message, which holds the name of the sending instance: so an instance whose name has a character
+beyond Latin-1 hands no unit of one message over HTTP (a unit of several has its ids in the JSON body, and the name goes
+percent-encoded in the path). A character of U+0080 to U+00FF travels, as one byte. The binding
 of a port is judged again when the answer is settled, by the same rule: where a learned peer binds the port (not under
 `"none"`, not on a port declared `"outside"`; the adapter gives the runtime this rule), an answer without verified
 fencing headers to a hand-off made before the port's peer was learned, settled after another conversation's settlement
@@ -1165,7 +1181,7 @@ The rows this section adds to the ledger (durable-proof.md 1.3):
 |---|---|---|
 | PK, the private key of a store is known only to that store's runs, and `peers` binds each store id to that store's public key | assumed, named | the operator's, as OL is; a key that leaks lets its holder forge that store's fencing headers, and only that store's (each id is checked with its own key) |
 | EU, Ed25519 signatures cannot be forged (existential unforgeability under chosen messages); the signed strings carry the bodies and the request themselves, not a digest, so no hash function is assumed | assumed, named | `node:crypto`; a cryptographic assumption, as NU (durable-proof.md 5.6) is |
-| PD, on a port not bound to a VIZ peer (no store in `peerAuth.ports`, none learned yet, or declared `"outside"`), an answer at the port's peer URL is the receiver's that the operator chose there | assumed, named | the transport and destination assumption of an unbound port: the peer URL is the operator's (whoever controls it is the receiver the operator chose), and `https:` keeps a party on the path from answering in its place; on a bound port it is not needed (Lemma AP (c)), so a port whose receiver is VIZ is best bound in `ports` from the start, before its first verified answer |
+| PD, on a port not bound to a VIZ peer (no store in `peerAuth.ports`, none learned yet, or declared `"outside"`), an answer at the port's peer URL is the receiver's that the operator chose there | assumed, named | the transport and destination assumption of an unbound port: the peer URL is the operator's (whoever controls it is the receiver the operator chose), and `https:` keeps a party on the path from answering in its place; on a bound port it is not needed (Lemma AP (c)), so a port whose receiver is VIZ is best bound in `ports` from the start, before its first verified answer; with a learned binding, that the answer is of the store the operator chose there, and not of another store of `peers`, is still this assumption |
 | the receivers refuse a stale generation, against any sender | proven for VIZ receivers with `peerAuth` keys (R3 with Lemma AP), given PK and EU | Lemma AP, 11.4; with `"none"` the row of R3 as before, OI-13 open |
 
 No nonce, no timestamp and no clock enter: Lemma AR (11.4) shows that a replayed signed request is a copy, which the
@@ -1181,8 +1197,12 @@ answer, learns `S` as the VIZ peer of a port, or stops on a 412, only on an answ
 key over `a(q, r)` with `q` the request of that try; its status and generation are then those a run of `S` gave to a
 request with the same string `m(q)`. (c) On a port bound to `S` (11.2), the sender settles a unit (`taken`, or `lost`
 after refusals) or forgets `S` only on answers whose signature verified with `S`'s key (with a store named in
-`ports`; with a learned binding, with the key of the store the answer names, which it then learns); so a unit is
-settled `taken` only when a run of `S` answered 2xx to a request with that unit's string, that is, took it.
+`ports`; with a learned binding, with the key of the store the answer names, one of `peers`, which it then learns); so
+on a port that `ports` binds to `S`, a unit is settled `taken` only when a run of `S` answered 2xx to a request with that
+unit's string, that is, took it, and on a port bound by learning only, when a run of some store of `peers` did. The
+string does not name the receiver, so where the peer URL, or a party on the path, brings the hand-off to another store
+`S'` of `peers`, the learned binding takes `S'`'s answer and learns `S'`: the unit is taken at `S'`, and `S` never gets it.
+Name the store in `ports` wherever the service has more than one peer store.
 
 *Proof.* (a) The runtime changes `fence` only in its commit (`commitSteps` in `runtime/durable/index.ts`), from `took`
 and `answeredOn.by`, and lifts holds by an echo only from `echo`; `took` and `echo` come from the input's sender
@@ -1195,21 +1215,29 @@ body's bytes (the string determines the request: 11.2). (b) The transport passes
 (`done(how, from, seen, bare)`, `bare` saying whether the answer that decides carried no verified fencing headers) and stops the run on a 412 only after the answer verified; `a(q, r)` holds this try's `m(q)`
 itself, so by EU the answer was signed by a run of `S` for a request with exactly that string, the status and
 generation in it. (c) On a bound port the transport gives an outcome other than `unknown` only for an answer that
-verified (11.2: an answer without fencing headers, an unsigned early answer, a bad signature, and on a port named in
+verified, with the key of `S` when `ports` names it and with the key of the store of `peers` the answer names otherwise (11.2: an answer without fencing headers, an unsigned early answer, a bad signature, and on a port named in
 `ports` a signature of another store, are all `unknown`, which settles nothing and forgets nothing; on a port bound
 since the hand-off started, the runtime makes such an answer `unknown` at its settlement, by `bare`); by (b) such an
-answer is one a run of `S` gave to this try's string, and `S` answers 2xx only after the commit that took the unit
-(3.7 of durable-proof.md). ∎
+answer is one a run of that store gave to this try's string, and a store answers 2xx only after the commit that took
+the unit (3.7 of durable-proof.md). ∎
 
 So R3's premise (a generation of `S` that a receiver takes is one a run of `S` had) and G5's (an echo of this store at
 least `h` was sent by `S` after it took an answer of generation at least `h`, so `S` refuses every lower one) hold
 against any party that does not hold `S`'s key, and G5, Lemma H, Theorem P4F and decision Q16's counting hold as
-stated, with "sender" read as "authenticated sender".
+stated, with "sender" read as "authenticated sender". They hold under one more premise, on the store: **every fence and
+every learned peer in its payloads was taken by a run with keys**. A payload does not say how a fence was taken, so one
+that a run under `"none"` (or before M4c) took from a forged request stays after the switch to keys: with `fence[S]`
+forged at 9999, the real `S` at generation 2, with the right keys, gets a 412, verified and so believed, and its run
+stops. The runtime does not clear such a fence: it cannot tell it from a true one, and a true one dropped would let a
+stale run of `S` act again. The remedy is the operator's: start `S`'s run with a generation above the fence, which the
+412's `error` names (a generation only has to be larger than the store's last), or, when the fence leaves no larger safe
+integer, start one of the two services on a new store. A service that will have keys is best given them from its first run.
 
 **Lemma AR (a replayed signed request is a network copy).** Let a party that is not a store's run send again, any
 number of times and at any time, the bytes of a request `q` that a run of `S` signed (it saw them on the wire), to the
 receiver `q` was for or to another one. Then every effect of a replay is one that a copy of `q` made by the network has
-under the rules as they are; no nonce or timestamp is needed.
+under the rules as they are; no nonce or timestamp is needed for it. The lemma says so of requests, and of the answers
+that take a unit, fence its run or defer it; **not of a replayed refusal**, which is open item PA-1 (11.10).
 
 *Proof.* A replay passes the check only with the same headers and body (EU: any change of what `m(q)` holds breaks the
 signature), so it is `q` itself, a copy in the sense of 1.2 of durable-proof.md (same id, same content). Its effects:
@@ -1239,7 +1267,9 @@ signature), so it is `q` itself, a copy in the sense of 1.2 of durable-proof.md 
 - **Answers.** A replayed answer verifies only for a request with the same `m(q)`: another try of the same hand-off by
   the same run. It is then a true answer of `S`'s receiver to that unit at some earlier time: "taken" stays true (a
   unit taken stays taken), a 412 stays true (a fence never goes down), and a 503 or a 403 keeps the unit in flight
-  (11.5), which asserts nothing: the publisher hands it again and the receiver answers the copy from its index.
+  (11.5), which asserts nothing: the publisher hands it again and the receiver answers the copy from its index. Any
+  other answer is a refusal, which says only that one arrival of `q` was not taken: given to a later try, whose own
+  answer the party drops, it is false of that try (PA-1).
 
 So freshness is not needed: the fencing effects are monotone and idempotent, and the message effects are those of a
 copy, which idempotency (the response index, `seen`, `dedup`) and the copy monitor of Theorem 1' already cover within
@@ -1255,7 +1285,9 @@ run's 503 is `unknown`, as R3 makes its 412), **keep the unit in flight: it is n
 against `attempts`. The transport answers the hand-off with a new answer, `deferred`, carrying the instant at which to
 hand it again: for a 503, `Retry-After` (and `retry_in`, in milliseconds, from the body when present, as
 refusal-policy.md 4.2 asks), at which the publisher is woken (not after `retryDelay`; a wait longer than a timer's
-longest is armed in parts, never cut short, and only the release of a hold ends that hold); for a 403, `retryDelay`, and the
+longest is armed in parts, never cut short, and only the release of a hold ends that hold), and with neither header nor
+`retry_in`, or with a `Retry-After` that is neither whole seconds nor an HTTP date (`1.5`, `-5`), `retryDelay`; for a 403,
+`retryDelay`, and the
 adapter reports the answer through `onNotice` (`onError`'s signature names a timer, `Scheduled`; the decision allows
 either, and the notice is the one whose signature fits). For decision Q16 such an attempt is one answered with the
 peer's verified headers, and nothing more: it enters the publisher's `heard` as any such answer does, and the next
@@ -1273,6 +1305,16 @@ receiver has recorded, after its response index is read (a retry of a recorded u
 whatever the capacity, so a unit taken under a larger capacity before a restart that lowered it is never refused), it
 proves the unit not taken, so the unit is handed again, then settled `lost` (3.5 of durable-proof.md), and the next
 unit of its queue goes on, where a deferral would hold the queue for ever (the unit never fits).
+
+A **500** answer of a VIZ receiver with the code `runtime.recorded_not_run` is `unknown`. The receiver gives it to a
+request it did not run because it has recorded an id of it and has no record that answers it (Q10's findings, and a unit
+only partly in the index: durable-proof.md 3.7), so it is no proof that the unit was not taken: most often the unit was,
+its answer was lost, and its commit has left the response horizon. Before, the sender took it as any answer of a VIZ
+receiver, a refusal, and could settle `lost` a unit that was taken (the run: the unit taken, its answer lost, the
+sender stopped cleanly, the horizon passed, the sender's next run handed it again). It is item 9's row for the same
+answer (item9-proof.md 3.6). The unit stays in flight and is handed again after `retryDelay`, each such answer
+reported (`onNotice`); for Q16 the attempt was answered with the peer's verified headers. Every other 500 of a VIZ
+receiver stays a refusal as built: it is given only for an input not past its take point (D-FT-1).
 
 *In the model.* A unit in flight is a message in its queue that the peer has not taken: a delay, as refusal-policy.md's
 lemma W says of a deferral and as R4 says of a held unit (decision O3). Before this rule, a deferral of a VIZ receiver
@@ -1310,7 +1352,10 @@ would settle `lost` a unit that was taken. With keys, the answers of steps 1 and
 whole, so they carry no fencing header and no signature (11.2); every later answer is signed over `a(q, r)`. In item 9's
 order (item9-proof.md 3.4) the check is part (a) of check 7, before the fence is read: a function of the request and the
 configuration, as checks 1 to 7 are, so PO14's proof and the reading of check 7 (b), R3, are unchanged; item 9's form
-(b) (a fencing header with `Origin`, refused) is a check of the same kind, built with M3.
+(b) (a fencing header with `Origin`, refused) is a check of the same kind, built with M3. The one difference of order: a
+request with a fencing header meets the signature after its headers' form and before the JSON part of item 9's check 3
+(the body as JSON, the wire shape), so a forged request learns nothing of its body's parse; item9-proof.md 3.4 says the
+same.
 
 ### 11.7 Gates and mutations
 
@@ -1359,6 +1404,19 @@ durable services and a scripted client:
   answer of a stale run, settled after the peer was learned: `unknown` (R3), and reported through `onNotice`; a host
   that wakes the instance from that notice, the unit handed again and taken at once: the unit reported `unknown` is the
   attempt the notice is of, never the retry.
+
+**Gate `peer-handoffs`** (same file and stores), found on the code after its merge, each case run on the code before its
+fix: a message id, and a `Conversation-Key`, with a character of U+0080 to U+00FF: verified and taken at the first try
+(the body had been written as a string, and Node then wrote the header block in UTF-8, so no signature over such a value
+verified and the unit was handed again for ever); one with a character beyond Latin-1: never sent, `lost`, the notice
+naming the cause, and a unit of two messages of such an instance taken; a 503 with `Retry-After` `1.5`, `-5` or `soon`:
+handed again after `retryDelay` (it had been read as a date of 2001: at once, without end), and the three forms of an
+HTTP date kept; a `timeout` and a `retryDelay` over the longest timer, which had fired at once; the receiver's notice of
+a 403, once per store and cause, bounded for made-up stores; the 500 `runtime.recorded_not_run` of 11.5, `unknown` and
+never `lost`; the `Retry-After` of a deferred unit of several messages at a full port; a private key given for a peer
+(PEM, DER, JWK or a `KeyObject`), a `Map` and an unknown field in `peerAuth`, refused with a `TypeError`; the adapter's
+wake of a unit's publisher ended by an error of the store, once: armed again after `retryDelay` (the unit had waited
+for the instance's next step); an `onNotice` whose promise rejects, which leaves no unhandled rejection. Its mutations bring each of these defects back.
 
 **Mutations**, each of which must fail the gate: the verification skipped (every signature taken); the body left out of
 the signed string (or its length prefix left out); the request's string left out of the answer's; the generation left
@@ -1483,3 +1541,35 @@ the tries (a verified 409, then the peer learned, then a 404 without fencing hea
 check of the earlier tries is unchanged, and Q16 judges the attempt by the same answer (the next hand-off counted); (13)
 an answer it rejects is reported through `onNotice`, as the transport reports the same answer on a port bound before
 the hand-off (11.2).
+
+**Found on the merged code (2026-12-22), reported for the owner's veto**, each reproduced on the code before its fix and
+with its case in the gate `peer-handoffs` (11.7): (14) the 500 `runtime.recorded_not_run`, a new code, `unknown` at a
+VIZ sender (11.5); (15) a `Retry-After` in no form HTTP gives it waited as `retryDelay`, and a deferred unit of several
+messages given its deferral's `Retry-After` (11.5); (16) the receiver's notice of a 403, bounded (11.2); (17) `peerAuth`,
+its `peers` and its `ports` plain objects with no other field, and no private key taken for a peer (11.2); (18) a value
+beyond Latin-1 refused as any value HTTP does not carry as it is, not encoded: a peer outside VIZ, or an earlier VIZ
+receiver, would read an encoded id or key as another one. In the text only: the reach of a learned binding (Lemma AP
+(c)), the premise on fences taken before the keys (11.4), and the headers `m(q)` must hold before item 9's M3 (11.2).
+
+### 11.10 Open items
+
+- **PA-1, a signed refusal replayed to a later try.** Found on the merged code (2026-12-22), with keys and without
+  `https:`. The string of a request is the same at every try, so a party on the path that recorded a signed refusal of
+  the first try (a 500, say) can drop the 200 of the second, which the receiver took, and give the sender the refusal in
+  its place at each try left: every try then has a verified answer "not taken", and the unit is settled `lost` though the
+  receiver holds it. A value drawn per try is needed and is not enough alone: with one try, the party keeps the refusal
+  back, sends the same bytes again once the receiver would take them, and then gives the refusal to the sender.
+  Solutions: (a) `Viz-Try`, a value of 128 random bits drawn for each try, a line of `m(q)` under a new first line
+  `viz-request-2`, so that an answer verifies for its own try only, and an assumption, named, that no party sends a
+  request's bytes again after its refusal (`https:` between the peers gives it); (b) `Viz-Try`, and a receiver that
+  commits each refusal by id and try and refuses those bytes from then on, which costs a commit per refusal; (c) a
+  sender that never settles `lost` on a refusal when it has keys: no change of the format, and a queue whose receiver
+  refuses its head unit waits. Recommended: (a), before `peerAuth` is released, since it changes the signed string.
+- **PA-2, a peer learned without keys binds the port after the switch to keys.** Found on the merged code (2026-12-22).
+  A port is bound by a peer learned from a verified answer, also across restarts (11.2; decision (4) of 11.9), and the
+  payload does not say how a peer was learned: one learned under `"none"` binds the port of a run with keys as well, or
+  of one with no `peerAuth`. If the receiver there is now outside VIZ, no answer of it settles a unit, and the queue
+  waits. Solutions: (a) a learned peer binds only while its store is in `peerAuth.peers`, which also unbinds a port when
+  a store is removed from `peers`, against decision (4); (b) the payload records that the peer was learned with keys,
+  and only such a peer binds; (c) the operator declares the port `"outside"`, which exists only with keys. Recommended:
+  (b), the only one that keeps decision (4) as it is. Until it is built, (c).

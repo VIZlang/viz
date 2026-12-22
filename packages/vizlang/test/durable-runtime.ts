@@ -89,6 +89,14 @@
 //             newer hold; a stale run's deferral unknown; a bare answer after a concurrent hand-off learned the peer
 //             no answer, reported (also a bare 404 after a signed 409, the next hand-off counted), and under "none"
 //             or on a port declared "outside" taken;
+//   peer-handoffs the hand-offs of authenticated peers at the edges of what HTTP and a host carry (both stores;
+//             durable-op6.md 11.2, 11.5): a message id with a character of U+0080 to U+00FF signed as it travels, one with
+//             a character beyond Latin-1 never sent, with a notice of that cause; a Retry-After in no HTTP form waited
+//             as retryDelay, the three forms of an HTTP date kept; a timeout and a retryDelay over the longest timer; a
+//             403 reported by the receiver too, a bounded number of times; a copy past the receiver's response horizon
+//             answered 500 runtime.recorded_not_run, unknown at the sender, never lost; a deferred unit of several
+//             messages with its Retry-After; what peerAuth refuses and takes; a wake an error of the store ends, armed again;
+//             an onNotice whose promise rejects;
 //   retention retention by age (both stores; durable-proof.md Q10 amended, 3.2, 3.7, L9a, milestone M4c), the option
 //             `aged` given through the internal entry only: a full port (its ids, its index, its dedup records)
 //             deferring a new id until the first reading past the earliest stored expiry, nothing committed or
@@ -340,7 +348,7 @@ const MUTATIONS: Mutation[] = [
   { name: "http-one-taken-below-500", what: "a unit of one message taken on any answer below 500 (a redirect, a rejection)", file: HTTP,
     edits: [["r.status >= 200 && r.status < 300 ? \"taken\"", "(h.messages.length === 1 ? r.status < 500 : r.status === 200) ? \"taken\""]] },
   { name: "http-no-deadline", what: "a try bounded by its socket's idle timeout only (from its connection, and reset by every byte)", file: HTTP,
-    edits: [["    const deadline = setTimeout(() => { req.destroy(new Error(\"timeout\")); }, timeout);", "    const deadline = undefined;\n    req.setTimeout(timeout, () => { req.destroy(new Error(\"timeout\")); });"]] },
+    edits: [["    const deadline = setTimeout(() => { req.destroy(new Error(\"timeout\")); }, Math.min(MAX_WAIT, timeout));", "    const deadline = undefined;\n    req.setTimeout(timeout, () => { req.destroy(new Error(\"timeout\")); });"]] },
   { name: "http-pause-not-cut", what: "a close leaves the pauses between tries armed (the hand-off waits them out)", file: HTTP,
     edits: [["    for (const p of pauses) { clearTimeout(p.h); p.go(); }\n", ""]] },
   { name: "http-onerror-rejection", what: "an onError that returns a rejected promise leaves an unhandled rejection", file: HTTP,
@@ -372,7 +380,7 @@ const MUTATIONS: Mutation[] = [
   { name: "deferred-error-loses-breach", what: "PO11: without onBreach, a host error thrown in place of the answer drops the step's breach", file: DUR,
     edits: [["    if (done?.breach.length && !this.opts.onBreach) {\n      const se = new StepError(done.breach, e);","    if (done?.breach.length && !this.opts.onBreach && false) {\n      const se = new StepError(done.breach, e);"]] },
   { name: "clock-notice-cuts", what: "Q7: a wall clock notice that throws cuts the step", file: DUR,
-    edits: [["} catch { /* a notice only */ } }", "} catch (e) { throw e; } }"]] },
+    edits: [["  } catch { /* a notice only */ }\n}", "  } catch (e) { throw e; }\n}"]] },
   { name: "http-clock-close-dispatch", what: "a timer's callback whose clock read closes the adapter still dispatches the step", file: HTTP,
     edits: [["      if (closed) return;\n      if (t.at - now > 0) { try", "      if (t.at - now > 0) { try"]] },
   { name: "http-clock-close-arm", what: "an arm whose clock read closes the adapter still arms the timer", file: HTTP,
@@ -612,7 +620,7 @@ const MUTATIONS: Mutation[] = [
     edits: [["const short: string | undefined = replayEnd(ir, out.length, lastAt, ofTrace, trace.steps.length);", "const short: string | undefined = undefined;"]] },
   // M4c, authenticated peers (durable-op6.md 11.7): each fails the gate peer-auth
   { name: "peer-verify-skipped", what: "11.2: the receiver takes every signature (the verification skipped)", file: HTTP,
-    edits: [[": !verifies(mq, key, typeof sig === \"string\" ? sig : undefined) ? `the signature", ": false ? `the signature"]] },
+    edits: [[": !verifies(mq, key, typeof sig === \"string\" ? sig : undefined) ? no(\"signature\", ", ": false ? no(\"signature\", "]] },
   { name: "peer-sign-no-body", what: "11.2: the body left out of the request's string m(q)", file: HTTP,
     edits: [["  return Buffer.concat([Buffer.from(`${head}\\n`, \"latin1\"), body]);", "  return Buffer.from(`${head}\\n`, \"latin1\");"]] },
   { name: "peer-sign-no-body-length", what: "11.2: the body's length prefix left out of m(q)", file: HTTP,
@@ -690,14 +698,50 @@ const MUTATIONS: Mutation[] = [
   { name: "peer-bound-last-unsaid", what: "11.2: the transport does not say whether a lost hand-off's last answer was verified (a 404 without fencing headers after a signed 409 settles the unit lost)", file: HTTP,
     edits: [["      done(\"lost\", seen[seen.length - 1], seen.slice(0, -1), lastBare);", "      done(\"lost\", seen[seen.length - 1], seen.slice(0, -1));"]] },
   { name: "peer-bound-late-silent", what: "11.2: an answer the binding at settlement made no answer not reported (no notice)", file: DUR,
-    edits: [["      if (late !== undefined) { try {", "      if (late === \"never\") { try {"]] },
+    edits: [["      if (late !== undefined) { giveNotice(", "      if (late === \"never\") { giveNotice("]] },
   { name: "heard-by-from", what: "Q16: the attempt judged by `from`, an earlier try's verified answer (the hand-off after a lost attempt whose last answer had no fencing headers left uncounted)", file: DUR,
     edits: [["      if (!from || bare || (p.heard.store", "      if (!from || (p.heard.store"]] },
   // review of M4c's code (PR #87, round 3): each fails the gate peer-auth
   { name: "peer-bound-stale-silent", what: "11.2: an answer the binding at settlement made no answer not reported when an earlier try's stale answer (R3) made the outcome unknown (no notice)", file: DUR,
     edits: [["        if (unbound) late = lateOf();\n", ""]] },
   { name: "peer-bound-unknown-retry", what: "11.2: the attempt reported unknown read after the notice (a host's wake from it hands the unit again, taken at once: the retry reported unknown)", file: DUR,
-    edits: [["      if (h) this.opts.onUnknown?.(x, h);", "      if (p.h) this.opts.onUnknown?.(x, p.h);"]] },  // M4c, retention by age (durable-proof.md 3.2, 3.7, L9a; durable-op6.md 11.7's capacity cases): each fails the gate
+    edits: [["      if (h) this.opts.onUnknown?.(x, h);", "      if (p.h) this.opts.onUnknown?.(x, p.h);"]] },
+  // the hand-offs of authenticated peers at the edges of what HTTP and a host carry: each fails the gate peer-handoffs
+  { name: "handoff-body-string", what: "11.2: the hand-off's body written as a string (Node then writes the header block in UTF-8: a signed value with a character of U+0080 to U+00FF verifies nowhere)", file: HTTP,
+    edits: [["      req.end(bytes);\n", "      req.end(body);\n"]] },
+  { name: "untravelled-cause-unnamed", what: "11.2: the notice of a value HTTP does not carry does not name a character beyond Latin-1", file: HTTP,
+    edits: [["(/[^\\x00-\\xff]/.test(v) ?", "(false ?"]] },
+  { name: "retry-after-any-date", what: "11.5: a Retry-After in no HTTP form read by Date.parse (\"1.5\" and \"-5\" are dates of 2001: the unit handed again at once, for ever)", file: HTTP,
+    edits: [["const t = httpDate(v); if (t !== undefined)", "const t = Date.parse(v); if (Number.isFinite(t))"]] },
+  { name: "retry-after-asctime-local", what: "11.5: an asctime Retry-After, which names no zone, not read as an HTTP date", file: HTTP,
+    edits: [["  if (!gmt && !new RegExp(", "  if (!gmt || !new RegExp("]] },
+  { name: "timeout-over-longest-timer", what: "a `timeout` over the longest timer given to setTimeout as it is (each try cut at once)", file: HTTP,
+    edits: [["Math.min(MAX_WAIT, timeout));", "timeout);"]] },
+  { name: "pause-over-longest-timer", what: "a `retryDelay` over the longest timer given to setTimeout as it is (the next try follows at once)", file: HTTP,
+    edits: [["go(); }, Math.min(MAX_WAIT, ms)), go };", "go(); }, ms), go };"]] },
+  { name: "receiver-403-silent", what: "11.2: the receiver does not report a request it refuses with 403", file: HTTP,
+    edits: [["        if (why !== undefined) { reportRefused(sender.from, why.cause, why.text); reply(403,", "        if (why !== undefined) { reply(403,"]] },
+  { name: "receiver-403-every", what: "11.2: the receiver reports every request it refuses with 403, not once per store and cause", file: HTTP,
+    edits: [["    if (refusedOnce.has(k)) return;\n", ""]] },
+  { name: "receiver-403-unbounded", what: "11.2: the receiver reports a 403 for every store id a stranger makes up", file: HTTP,
+    edits: [["const STRANGERS = 16;", "const STRANGERS = 1e9;"]] },
+  { name: "recorded-not-run-uncoded", what: "Q10: the 500 to a request with a recorded id and no record not told from a refusal", file: HTTP,
+    edits: [["if (e instanceof StepError && cause instanceof Error && cause.message === e.breach[0]) {", "if (false) {"]] },
+  { name: "recorded-not-run-refusal", what: "D-FT-1: the sender takes a 500 runtime.recorded_not_run as a proof that the unit was not taken (a unit the receiver took settled lost)", file: HTTP,
+    edits: [["if (r.from && r.status === 500 && codeOf(r) === RECORDED_NOT_RUN) {", "if (false) {"]] },
+  { name: "unit-deferral-no-retry-after", what: "11.5: a deferred unit of several messages answered without Retry-After (but for retention by age)", file: HTTP,
+    edits: [["{ ...(late ? retryAfterOf(late) : {})", "{ ...(wait ? retryAfterOf(wait) : {})"]] },
+  { name: "peer-key-private", what: "11.2: a private key given for a peer in peerAuth.peers taken (its public key derived)", file: HTTP,
+    edits: [["  if (secret) throw new TypeError(", "  if (false) throw new TypeError("]] },
+  { name: "peer-auth-any-object", what: "11.2: peerAuth, its peers or its ports taken as a Map (read as empty)", file: HTTP,
+    edits: [["  return p === null || (Object.getPrototypeOf(p) === null && !Array.isArray(o));", "  return p !== undefined && !Array.isArray(o);"]] },
+  { name: "peer-auth-field-unread", what: "11.2: a field peerAuth does not have taken and dropped (a misspelled `ports` binds nothing)", file: HTTP,
+    edits: [["  if (extra !== undefined) throw", "  if (extra === \"\") throw"]] },
+  { name: "wake-error-not-rearmed", what: "a wake of the adapter that an error ends is not armed again (the unit waits for the instance's next step)", file: HTTP,
+    edits: [["          wake(entity, retryDelay, () => { again.delete(entity); });\n", ""]] },
+  { name: "notice-rejection-unhandled", what: "an onNotice whose promise rejects leaves an unhandled rejection", file: DUR,
+    edits: [["(r as PromiseLike<unknown>).then(undefined, () => {});\n  } catch { /* a notice only */ }", "void r;\n  } catch { /* a notice only */ }"]] },
+  // M4c, retention by age (durable-proof.md 3.2, 3.7, L9a; durable-op6.md 11.7's capacity cases): each fails the gate
   // retention
   { name: "aged-drops-by-count", what: "Q10 amended: an aged port's ids dropped by count (the id horizon) in the 0.1 runtime's prune", file: "runtime/index.ts",
     edits: [["        if (aged[p]) return;\n", ""]] },
@@ -5024,6 +5068,290 @@ async function gatePeerAuth(mod: Mod, f: Fails, b: Backend): Promise<void> {
   }
 }
 
+// The gate peer-handoffs: the hand-offs of durable services with authenticated peers at the edges of what HTTP and a
+// host carry (durable-op6.md 11.2, 11.5 and 11.7's last part), each case run on the code before its fix.
+
+/** a keyed port of one conversation at a time whose answers wait for a peer: `max + 1` entries, then a deferral */
+const BUSY_SVC = `
+type K = opaque
+contract C {
+  key k: K
+  message Open
+  message More
+  message Done
+  queue 4
+  protocol {
+    initial Idle
+    Idle ? Open -> Got
+    Got ? More -> Both
+    Both ! Done -> End
+  }
+}
+service Busy {
+  provides p: C max 1
+}
+`;
+const BUSY_COMP = `
+component Slow for Busy {
+  on p[k]?Open { }
+  on p[k]?More { send p[k]!Done }
+}
+`;
+
+async function gatePeerHandoffs(mod: Mod, f: Fails, b: Backend): Promise<void> {
+  const sink = await sinkGen(mod), impl = await implGen(mod);
+  const pair = () => crypto.generateKeyPairSync("ed25519");
+  const kA = pair(), kB = pair(), kS = pair(), kX = pair();
+  const servers: HttpT.DurableHttp[] = [];
+  const cli = await recorder(), fake = await fakeServer();
+  type Be = ReturnType<typeof backendOf>;
+  type Opts = Partial<HttpT.DurableHttpOptions>;
+  const gens = new Map<Be, number>();
+  const run = async (g: Generated, be: Be, o: Opts = {}) => {
+    const n = (gens.get(be) ?? 0) + 1;
+    gens.set(be, n);
+    const s = await mod.H.serveDurable(g, { store: o.store ?? be.forRun(), generation: n, peers: {}, clock: () => 1000, onBreach: () => {}, onNotice: () => {}, ...o });
+    servers.push(s);
+    return s;
+  };
+  const idOf = async (g: Generated, be: Be) => { const s = await run(g, be); const id = s.runtime.storeId; await s.close(); return id; };
+  const open = (be: Be, x: string) => {
+    const D = be.now().read(x);
+    return (D.state?.man.live ?? []).filter((e) => e.kind === "outbox" && e.status === "unsettled" && (D.records.get(e.key) as { queue?: { port?: string } } | undefined)?.queue?.port === "log").length;
+  };
+  let goN = 0;
+  const go = (S: HttpT.DurableHttp, e: string) => post(S.url, `/v0/${encodeURIComponent(e)}/cli/Go`, { n: 1 }, { "message-id": `go-${++goN}` });
+  const reqsOf = (e: string) => fake.reqs.filter((q) => q.e === e);
+  const rejections: string[] = [];
+  const onRejection = (e: unknown) => { rejections.push(String(e)); };
+  process.on("unhandledRejection", onRejection);
+  try {
+    const beA = backendOf(mod, b), beB = backendOf(mod, b);
+    const sidA = await idOf(impl, beA), sidB = await idOf(sink, beB);
+    const authB: HttpT.PeerAuth = { key: kB.privateKey, peers: { [sidA]: kA.publicKey, SA: kS.publicKey } };
+    const authA: HttpT.PeerAuth = { key: kA.privateKey, peers: { [sidB]: kB.publicKey }, ports: { log: sidB } };
+    const B = await run(sink, beB, { peerAuth: authB });
+    fake.target = B.url;
+    const notesA: string[] = [];
+    const noted = (e: string, what: RegExp) => notesA.some((n) => n.includes(`'${e}'`) && what.test(n));
+    const optsA = (o: Opts = {}): Opts => ({ peers: { cli: cli.url, log: fake.url }, retryDelay: 40, attempts: 2, timeout: 2000, peerAuth: authA, onNotice: (n) => { notesA.push(n); }, ...o });
+    const A = await run(impl, beA, optsA());
+
+    // 11.2: the signed header values travel as latin1 bytes. A unit of one message carries its id, which holds the
+    // instance's name, and its Conversation-Key in headers (a keyed port, one message per Go): with a character of
+    // U+0080 to U+00FF in either, it is verified and taken at the first try
+    const kimpl = await kImplGen(mod), ksink = await kSinkGen(mod);
+    const beK = backendOf(mod, b), beKB = backendOf(mod, b);
+    const sidK = await idOf(kimpl, beK), sidKB = await idOf(ksink, beKB);
+    const BK = await run(ksink, beKB, { peerAuth: { key: kB.privateKey, peers: { [sidK]: kA.publicKey } } });
+    let kn = 0, keyEnd = "";
+    const AK = await run(kimpl, beK, optsA({ peerAuth: { key: kA.privateKey, peers: { [sidKB]: kB.publicKey } }, fresh: () => `#k${++kn}${keyEnd}` }));
+    const latin: [string, string, string][] = [["a message id", "Caf\u00e9", ""], ["a Conversation-Key", "Ck", "\u00ff\u00a0"]];
+    for (const [what, e, end] of latin) {
+      keyEnd = end;
+      fake.by.set(e, (q, res) => { void forwardTo(BK.url, q, res); });
+      await go(AK, e);
+      const ok = await until(() => reqsOf(e).length >= 1 && open(beK, e) === 0);
+      f.ok(ok && reqsOf(e).length === 1 && (BK.runtime.payload(e)?.index.log?.length ?? 0) === 1,
+        `[${b}] ${what} with a character of U+0080 to U+00FF: signed as it travels, verified and taken at the first try (${ok}; ${reqsOf(e).length} hand-offs, 1 expected; ${JSON.stringify(notesA[notesA.length - 1])})`);
+    }
+    // a character beyond latin1 does not travel in a header: the hand-off is never written, the unit lost after its
+    // tries, and the notice names that cause
+    for (const [what, e, end] of [["a message id", "\u0141\u00f3", ""], ["a Conversation-Key", "Cw", "\u0141"]] as const) {
+      keyEnd = end;
+      await go(AK, e);
+      const ok = await until(() => open(beK, e) === 0 && noted(e, /beyond Latin-1/));
+      f.ok(ok && reqsOf(e).length === 0, `[${b}] ${what} with a character beyond Latin-1: the hand-off never written, the unit lost after its tries, the notice naming the cause (${ok}; ${reqsOf(e).length} requests; ${JSON.stringify(notesA[notesA.length - 1])})`);
+    }
+    // (in a unit of several messages the ids travel in its JSON body, and the instance's name percent-encoded in its path)
+    await go(A, "\u0141\u00f3m");
+    const ok2 = await until(() => open(beA, "\u0141\u00f3m") === 0 && !!B.runtime.payload("\u0141\u00f3m"));
+    f.ok(ok2 && reqsOf("\u0141\u00f3m").length === 1, `[${b}] a unit of two messages of an instance whose name is beyond Latin-1: taken (${ok2}; ${reqsOf("\u0141\u00f3m").length} hand-offs)`);
+
+    // 11.5: a Retry-After that is neither whole seconds nor an HTTP date asks for nothing: handed again after retryDelay;
+    // an HTTP date is the instant it names, in its three forms
+    const defer = (q: FakeReq, res: http.ServerResponse, retryAfter: string) => answerAs(res, q, kB.privateKey, 503, { "viz-store": sidB, "viz-generation": String(B.runtime.g), "retry-after": retryAfter }, { outcome: "deferred" });
+    const odd = ["1.5", "-5", "1 Jan 2001", "soon"];
+    fake.by.set("Ra", (q, res) => { if (q.n <= odd.length) defer(q, res, odd[q.n - 1]!); else void forwardTo(fake.target, q, res); });
+    await go(A, "Ra");
+    const ok3 = await until(() => reqsOf("Ra").length > odd.length && open(beA, "Ra") === 0);
+    const at3 = reqsOf("Ra").map((q) => q.at), gaps3 = at3.slice(1).map((t, k) => Math.round(t - at3[k]!));
+    f.ok(ok3 && gaps3.length === odd.length && gaps3.every((g) => g >= 30), `[${b}] a 503 of the verified peer with Retry-After ${odd.map((x) => JSON.stringify(x)).join(", ")}: handed again after retryDelay (40 ms), never at once (${ok3}; gaps ${JSON.stringify(gaps3)} ms)`);
+    const dates: [string, (d: Date) => string][] = [
+      ["an IMF-fixdate", (d) => d.toUTCString()],
+      ["an RFC 850 date", (d) => { const u = d.toUTCString().split(" "); return `${d.toLocaleDateString("en-US", { weekday: "long", timeZone: "UTC" })}, ${u[1]}-${u[2]}-${u[3]!.slice(2)} ${u[4]} GMT`; }],
+      ["an asctime date", (d) => { const u = d.toUTCString().split(" "); return `${u[0]!.slice(0, 3)} ${u[2]} ${u[1]!.replace(/^0/, " ")} ${u[4]} ${u[3]}`; }],
+    ];
+    const asked = dates.map(([, form]) => ({ form, at: 0, late: NaN }));
+    for (const [k, a] of asked.entries()) {
+      fake.by.set(`Rd${k}`, (q, res) => {
+        if (q.n === 1) { a.at = (Math.floor(Date.now() / 1000) + 1) * 1000; defer(q, res, a.form(new Date(a.at))); return; }
+        if (q.n === 2) a.late = Date.now() - a.at;
+        void forwardTo(fake.target, q, res);
+      });
+      await go(A, `Rd${k}`);
+    }
+    await until(() => asked.every((_, k) => reqsOf(`Rd${k}`).length >= 2 && open(beA, `Rd${k}`) === 0));
+    f.ok(asked.every((a) => a.late >= -20), `[${b}] a 503 with a Retry-After of ${dates.map(([w]) => w).join(", ")}: handed again at that instant, not before (${JSON.stringify(asked.map((a) => a.late))} ms after it)`);
+    // a timer waits at most 2^31 - 1 ms, and fires at once when given more: a longer `timeout` does not cut a try short,
+    // and a longer `retryDelay` does not make the next try follow at once
+    const beT = backendOf(mod, b);
+    const sidT = await idOf(impl, beT);
+    const BT = await run(sink, backendOf(mod, b), { peerAuth: { key: kB.privateKey, peers: { [sidT]: kA.publicKey } } });
+    const T = await run(impl, beT, optsA({ timeout: 2 ** 32, retryDelay: 2 ** 32, attempts: 3, peerAuth: { key: kA.privateKey, peers: { [BT.runtime.storeId]: kB.publicKey } } }));
+    fake.by.set("Tl", (q, res) => { setTimeout(() => { void forwardTo(BT.url, q, res); }, 60); });
+    await go(T, "Tl");
+    const ok4 = await until(() => open(beT, "Tl") === 0 && reqsOf("Tl").length > 0, 1000);
+    fake.by.set("Tp", (_q, res) => { bare(res, 409); });
+    await go(T, "Tp");
+    await until(() => reqsOf("Tp").length >= 1);
+    await new Promise((r) => setTimeout(r, 100));
+    f.ok(ok4 && reqsOf("Tl").length === 1 && reqsOf("Tp").length === 1 && open(beT, "Tp") === 2,
+      `[${b}] a timeout and a retryDelay of 2^32 ms, over the longest timer: a try answered after 60 ms is taken, and the try after a refusal does not follow at once (${ok4}; ${reqsOf("Tl").length} and ${reqsOf("Tp").length} requests, 1 and 1 expected; open ${open(beT, "Tp")})`);
+    await T.close({ stop: false });
+
+    // 11.2: both sides report a 403: the receiver once per store and cause, and of stores it does not know, whose ids
+    // anyone can make up, a bounded number
+    const notesR: string[] = [];
+    const R = await run(sink, backendOf(mod, b), { peerAuth: authB, onNotice: (n) => { notesR.push(n); } });
+    const refused = () => notesR.filter((n) => n.includes("refused (403 runtime.peer_unauthenticated)"));
+    const forge = (store: string, id: string, sign = true) => { const q = sreq("/v0/x/log/Put", { store, gen: 1, key: kX.privateKey, id, body: { n: 1 } }); return sendS(R.url, sign ? q : unsigned(q)); };
+    const st5: number[] = [];
+    for (let k = 0; k < 3; k++) { st5.push((await forge("SA", `r${k}`)).status, (await forge("SA", `u${k}`, false)).status); }
+    const two = refused();
+    for (let k = 0; k < 40; k++) st5.push((await forge(k === 0 ? `S${"z".repeat(500)}\u009b` : `Z${k}`, `z${k}`)).status);
+    const all = refused();
+    f.ok(st5.every((s) => s === 403) && two.length === 2 && two.every((n) => n.includes('"SA"')) && two.some((n) => /signature does not verify/.test(n)) && two.some((n) => /no Viz-Signature/.test(n)),
+      `[${b}] a receiver reports the requests it refuses with 403, once per store and cause (${two.length} notices for 6 requests, 2 expected: ${JSON.stringify(two)})`);
+    f.ok(all.length > 2 && all.length <= 2 + 16 + 1 && notesR.some((n) => /not reported again/.test(n)) && all.every((n) => n.length < 500 && /^[\x20-\x7e]*$/.test(n)),
+      `[${b}] 40 made-up stores: a bounded number of notices, each short and of printable ASCII (${all.length - 2}; the longest ${Math.max(0, ...all.map((n) => n.length))})`);
+    const notesD: string[] = [];
+    const Dn = await run(sink, backendOf(mod, b), { onNotice: (n) => { notesD.push(n); } });
+    await sendS(Dn.url, sreq("/v0/x/log/Put", { store: sidA, gen: 1, key: kA.privateKey, id: "dn", body: { n: 1 } }));
+    f.ok(notesD.some((n) => n.includes(sidA) && /no peerAuth keys/.test(n)), `[${b}] a receiver with no peerAuth reports the request it refuses with 403 (${JSON.stringify(notesD)})`);
+
+    // D-FT-1: a copy of a unit the receiver took, past its response horizon: a 500 that does not say "not taken" (its
+    // code), and a VIZ sender takes the outcome as unknown: never `lost`, reported
+    const beH = backendOf(mod, b), beHB = backendOf(mod, b);
+    const sidH = await idOf(impl, beH), sidHB = await idOf(sink, beHB);
+    const HB = await run(sink, beHB, { peerAuth: { key: kB.privateKey, peers: { [sidH]: kA.publicKey, SA: kS.publicKey } }, horizon: 1 });
+    const optsH = optsA({ peerAuth: { key: kA.privateKey, peers: { [sidHB]: kB.publicKey } } });
+    let H = await run(impl, beH, optsH);
+    fake.by.set("H", (q, res) => {
+      // the first answer never comes back
+      if (q.n === 1) { fake.hung.push(res); void rawSend(HB.url, q.path, Object.fromEntries(Object.entries(q.headers).filter(([k]) => k.startsWith("viz-") || PASS_REQ.includes(k))), q.body); return; }
+      void forwardTo(HB.url, q, res);
+    });
+    await go(H, "H");
+    const took = await until(() => (HB.runtime.payload("H")?.index.log?.length ?? 0) === 1);
+    await H.close(); // a clean stop: its stop record lifts the holds, so the next run may settle the unit
+    const next = await sendS(HB.url, sreq("/v0/H/log/Put", { store: "SA", gen: 1, key: kS.privateKey, id: "h2", body: { n: 2 } }));
+    H = await run(impl, beH, optsH);
+    const ok6 = await until(() => reqsOf("H").length >= 5);
+    f.ok(took && next.status === 200 && ok6 && open(beH, "H") === 2 && noted("H", /recorded_not_run/),
+      `[${b}] a copy of a unit taken, past the receiver's response horizon: answered 500 runtime.recorded_not_run, the outcome unknown at the sender (never lost), reported, handed again (${took} ${next.status} ${ok6}; ${reqsOf("H").length} hand-offs; open ${open(beH, "H")}, 2 expected)`);
+    await H.close({ stop: false });
+    // the other entries refused by a finding: a unit partly taken before; a request the runtime never took says nothing
+    // of the kind (its code is absent)
+    const part = await sendS(HB.url, sreq("/v0/H/log", { store: "SA", gen: 1, key: kS.privateKey, id: "u", body: { messages: [{ message: "Put", id: "h2", fields: { n: 1 } }, { message: "Put", id: "h3", fields: { n: 1 } }] } }));
+    const plain = await sendS(HB.url, sreq("/v0/H/log/Nope", { store: "SA", gen: 1, key: kS.privateKey, id: "h4", body: {} }));
+    f.ok(part.status === 500 && codeOfRaw(part) === "runtime.recorded_not_run" && codeOfRaw(plain) === undefined, `[${b}] a unit partly taken before: 500 with the code too (${part.status} ${part.body.toString().slice(0, 160)}); a bad message, none (${plain.status})`);
+
+    // 11.5: a deferred unit of several messages has its deferral's Retry-After, as a single message has
+    const hang = await fakeServer();
+    hang.by.set("x", (_q, res) => { hang.hung.push(res); });
+    try {
+      const Bz = await run(await generatedFor(mod, load(BUSY_SVC, BUSY_COMP), "busy"), backendOf(mod, b), { peerAuth: "none", peers: { p: hang.url } });
+      const both2 = (k: string) => rawSend(Bz.url, "/v0/x/p", { "content-type": "application/json", "conversation-key": k, "viz-store": "SA", "viz-generation": "1" },
+        JSON.stringify({ messages: [{ message: "Open", id: `${k}1`, fields: {} }, { message: "More", id: `${k}2`, fields: {} }] }));
+      const rs = [await both2("#a"), await both2("#b"), await both2("#c")];
+      const last = rs[2]!;
+      f.ok(rs[0]!.status === 200 && rs[1]!.status === 200 && last.status === 503 && last.headers["retry-after"] === "1" && !("retry_in" in (JSON.parse(last.body.toString()) as object)),
+        `[${b}] a unit of two messages deferred at a full port: 503 with Retry-After 1 (${rs.map((r) => r.status).join(", ")}; ${JSON.stringify(last.headers["retry-after"])})`);
+    } finally { await hang.close(); }
+
+    // `peerAuth` holds what 11.2 writes and nothing else: a private key given for a peer, in any form, a Map, a field it
+    // does not have are refused before the runtime starts; what `createPublicKey` takes for a public key is taken
+    const pem = (k: crypto.KeyObject, type: "pkcs8" | "spki") => k.export({ type, format: "pem" } as crypto.KeyExportOptions<"pem">);
+    const key = kB.privateKey, pub = kS.publicKey;
+    const configs: [string, unknown, boolean][] = [
+      ["a peer's private key as PEM", { key, peers: { SA: pem(kS.privateKey, "pkcs8") } }, false],
+      ["a peer's private key as DER", { key, peers: { SA: { key: kS.privateKey.export({ type: "pkcs8", format: "der" }), format: "der", type: "pkcs8" } } }, false],
+      ["a peer's private key as JWK", { key, peers: { SA: { key: kS.privateKey.export({ format: "jwk" }), format: "jwk" } } }, false],
+      ["a peer's private KeyObject", { key, peers: { SA: kS.privateKey } }, false],
+      ["a peer's private KeyObject under `key`", { key, peers: { SA: { key: kS.privateKey } } }, false],
+      ["peers a Map", { key, peers: new Map([["SA", pub]]) }, false],
+      ["ports a Map", { key, peers: { SA: pub }, ports: new Map([["log", "SA"]]) }, false],
+      ["peerAuth a Map", new Map<string, unknown>([["key", key], ["peers", { SA: pub }]]), false],
+      ["a field 'port'", { key, peers: { SA: pub }, port: { log: "SA" } }, false],
+      ["a peer's public key as PEM", { key, peers: { SA: pem(pub, "spki") }, ports: { log: "SA" } }, true],
+      ["a peer's public key as DER", { key, peers: { SA: { key: pub.export({ type: "spki", format: "der" }), format: "der", type: "spki" } } }, true],
+      ["a peer's public key as JWK", { key, peers: { SA: { key: pub.export({ format: "jwk" }), format: "jwk" } } }, true],
+      ["objects without a prototype", Object.assign(Object.create(null) as object, { key, peers: Object.assign(Object.create(null) as object, { SA: pub }) }), true],
+    ];
+    for (const [what, pa, takes] of configs) {
+      let got = "taken";
+      try { await run(sink, backendOf(mod, b), { peerAuth: pa as HttpT.PeerAuth }); } catch (e) { got = e instanceof TypeError && e.message.startsWith("peerAuth") ? "refused" : `threw ${String(e)}`; }
+      f.ok(got === (takes ? "taken" : "refused"), `[${b}] peerAuth with ${what}: ${takes ? "taken" : "refused with a TypeError"} (${got})`);
+    }
+
+    // a wake of the adapter that an ordinary error ends (the store's, once) is armed again after retryDelay: the unit it
+    // was for is handed again without waiting for the instance's next step
+    for (const op of ["read"] as const) {
+      const beW = backendOf(mod, b), e = `W${op}`;
+      let failing = 0, failed = 0;
+      const st = beW.forRun();
+      const flaky = new Proxy(st, {
+        get(t, k) {
+          const v = Reflect.get(t, k, t) as unknown;
+          if (typeof v !== "function") return v;
+          return (...a: unknown[]) => {
+            if (k === op && failing > 0) { failing--; failed++; throw new Error(`the store's ${op} failed once`); }
+            return (v as (...a: unknown[]) => unknown).apply(t, a);
+          };
+        },
+      });
+      const said: string[] = [];
+      const realError = console.error;
+      console.error = (...a: unknown[]) => { said.push(a.map(String).join(" ")); };
+      try {
+        // (the first attempt has no answer: its outcome is unknown, and the wake after it meets the store's error)
+        const W = await run(impl, beW, optsA({ store: flaky, peerAuth: undefined, onUnknown: () => { if (!failed) failing = 1; } }));
+        fake.by.set(e, (q, res) => { if (q.n === 1) res.destroy(); else bare(res, 200); });
+        await go(W, e);
+        const ok = await until(() => reqsOf(e).length >= 2 && open(beW, e) === 0, 1500);
+        f.ok(ok && failed === 1 && said.filter((x) => x.includes(`a wake of '${e}'`)).length === 1,
+          `[${b}] a wake ended by an error of the store's ${op}: reported, and armed again after retryDelay (${ok}; ${failed} failure; ${reqsOf(e).length} hand-offs, 2 expected; ${JSON.stringify(said)})`);
+      } finally { console.error = realError; }
+    }
+
+    // a notice is a notice only: an onNotice that returns a promise that rejects leaves no rejection behind, which would
+    // end the process (the adapter's notices, and the runtime's own)
+    const fails = (() => Promise.reject(new Error("the notice sink is down"))) as unknown as (n: string) => void;
+    await run(sink, backendOf(mod, b), { peerAuth: authB, onNotice: fails });
+    {
+      const handed: DurT.HandOff[] = [];
+      let n2 = 0, told = 0;
+      const dr = new mod.D.DurableRuntime(kimpl, {
+        store: backendOf(mod, b).forRun(), generation: 1, clock: () => 1000, onBreach: () => {}, fresh: () => `#n${++n2}`, binds: () => true,
+        transport: (h) => { handed.push(h); }, onNotice: (n) => { told++; return fails(n); },
+      });
+      dr.start();
+      dr.receive("N", "cli", "Go", [1], { id: "n1" });
+      dr.receive("N", "cli", "Go", [1], { id: "n2" });
+      handed[1]?.done("taken", { store: "SB", generation: 2 });
+      handed[0]?.done("taken", undefined, undefined, true); // no answer (11.2), reported
+      await new Promise((r) => setTimeout(r, 20));
+      f.ok(told === 1 && rejections.length === 0, `[${b}] an onNotice whose promise rejects: no unhandled rejection (${told} notices of the runtime, 1 expected; ${JSON.stringify(rejections)})`);
+    }
+  } finally {
+    process.off("unhandledRejection", onRejection);
+    for (const s of servers) await s.close({ stop: false });
+    await fake.close();
+    await cli.close();
+  }
+}
+
 /** G1 on the engine: the traces of a few pairs, with crashes, on one engine per run over one emulated directory */
 const ENGINE_G1 = ["examples/charge-timeout/component.viz", "examples/order-lease/component.viz", "examples/queue-worker/component.viz", "cases/keyed-per", "cases/externals", "dedup-reply"];
 let g1EngineReport = "";
@@ -5768,7 +6096,7 @@ export const c: "age" extends keyof NonNullable<RuntimeOptions["retention"]> ? 1
 type Gate = (mod: Mod, f: Fails) => Promise<void>;
 const GATES: [string, Gate][] = [
   ["scenario", gateScenario], ["publish", gatePublish], ["unit", gateUnit], ["restart", gateRestart], ["fence", gateFence], ["r6", gateR6], ["clock", gateClock], ["ack", gateAck],
-  ["r3", both(gateR3)], ["ol", both(gateOL)], ["f3", both(gateF3)], ["copies", both(gateCopies)], ["identity", gateIdentity], ["http", both(gateHttp)], ["peer-auth", both(gatePeerAuth)], ["retention", both(gateRetention)], ["order", gateOrder], ["g1x", gateG1x], ["f1", gateF1], ["g1-engine", gateG1Engine], ["g1", gateG1],
+  ["r3", both(gateR3)], ["ol", both(gateOL)], ["f3", both(gateF3)], ["copies", both(gateCopies)], ["identity", gateIdentity], ["http", both(gateHttp)], ["peer-auth", both(gatePeerAuth)], ["peer-handoffs", both(gatePeerHandoffs)], ["retention", both(gateRetention)], ["order", gateOrder], ["g1x", gateG1x], ["f1", gateF1], ["g1-engine", gateG1Engine], ["g1", gateG1],
 ];
 
 
