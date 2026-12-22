@@ -53,7 +53,7 @@ export interface CommitRecord {
   input: Input | null;
   response: Json; // the response given to the input (outcome, events, the ids it sent)
   trace: Json; // the step's trace entry (PO4)
-  hprev: string | null; // the SHA-256 of the state record it replaced (none for the first)
+  hprev: string | null; // the `hstate` of the commit that wrote the state record it replaced (none for the first): `stateHash`
   hstate: string; // the SHA-256 of the state record it wrote (see `prepare` for the one field it leaves out)
 }
 /** `O(x, v, c, j)`, j = 1..n (2.1) */
@@ -65,9 +65,10 @@ export type InputStatus = "pending" | "acknowledged";
 export type OutboxStatus = "unsettled" | "settled";
 /** A key of `live` with the SHA-256 of its record (2.2). The statuses and the hold are fields of the manifest, not of
  *  the record: changing them changes no record and no hash. `held`: the generation of the run that holds the key
- *  (durable-op6.md R4, the deletion rule's D2). */
+ *  (durable-op6.md R4, the deletion rule's D2). `exported`: the commit record's entry is in the export file, synced
+ *  (item2-proof.md 2.3, the deletion rule's D3); set by a commit from the exporter's memory, never unset. */
 export type LiveEntry =
-  | { key: RecordKey; hash: string; kind: "commit"; input: { ids: string[]; status: InputStatus } | null; held?: number }
+  | { key: RecordKey; hash: string; kind: "commit"; input: { ids: string[]; status: InputStatus } | null; held?: number; exported?: true }
   | { key: RecordKey; hash: string; kind: "outbox"; status: OutboxStatus; held?: number };
 
 /** A tombstone (durable-op6.md R6, section 6.2): a mark of a key that outlives the key's record, for a record a run of a

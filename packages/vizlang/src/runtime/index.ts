@@ -49,12 +49,15 @@ import { RType, Value, typeName } from "../lang/typecheck.js";
 import { ordOf, shownValue } from "../lang/ordered.js";
 import { CollRun, ComponentImpl, RuntimeErr, TimeRef, TimerOp, Vars, armAt, checkValue, collFromRun, collToRun, dateTimer } from "../check/impl.js";
 import { datesOf, parseUnit } from "../lang/dates.js";
-import { Action, AnswerStop, Conv, Ded, Event, Msg, Semantics, State, StepResult, entryTimersOf, opaqueIn } from "../run/step.js";
+import { Action, AnswerStop, Call, Conv, Ded, Event, Msg, Semantics, State, StepResult, entryTimersOf, opaqueIn } from "../run/step.js";
 import { isFinal } from "../lang/typecheck.js";
 import { Renderer } from "../run/render.js";
 import { serviceFromData } from "../gen/model.js";
 import { ageOf, type AgeOf } from "./age.js";
 import { VERSION } from "../version.js";
+import { canonical, sha256, type Json } from "./store/canonical.js";
+import { componentPart, headerOf, stepOf, type LogAct, type LogMessage, type LogSent, type LogStep, type LogViolation, type StepTap } from "./log.js";
+export { componentPart, exportFile, logFile, wellFormed, type EntryKind, type ExportSink, type LogAct, type LogEntry, type LogHeader, type LogMessage, type LogSent, type LogStep, type LogViolation, type WellFormed, type WRule } from "./log.js";
 
 export type { RType, Value } from "../lang/typecheck.js";
 export type { Event } from "../run/step.js";
@@ -346,6 +349,12 @@ export interface RuntimeOptions {
    *  moved between; A3, the episode; null for A4, whose identity is its attempt). The durable runtime identifies by it
    *  a breach that a refused unit's retry observes again */
   onOccurrences?: (entity: string, identities: (string | null)[]) => void;
+  /** The log of the run (docs/design/item2-proof.md 2.2 and Q4 (c)): each line of it, given before any effect of its
+   *  step (a hand-off to `output`, the Delivery returned, a refusal's answer): first the header, then one canonical
+   *  JSON entry per step taken (a delivery, a timer, a timeout), per step refused (a refusal) and per settlement. The
+   *  call must return only once the line is durable (`logFile` syncs each line); one that throws stops the step's
+   *  effects, and its error is thrown */
+  log?: (line: string) => void;
 }
 
 /** A message the runtime cannot take: unknown port or message, a value outside its type, or no key on a keyed
@@ -458,6 +467,20 @@ type Entry = "receive" | "fire" | "timeout" | "tick" | "settle";
  *  `onBreach`). `outer`: the entry this one is nested in (a `tick` or `settle` taken from `output`), whose
  *  restriction still holds while this one runs and after it is done (`exclusive`). */
 interface Hold { p: "step" | "out" | null; outer?: Hold }
+/** What a step read and produced, as far as its entry needs it (item2-proof.md 2.2), while its entry is going on */
+interface Rec {
+  act?: LogAct; message?: LogMessage; now?: number; lines?: number[]; calls?: Call[]; events?: Event[]; sent?: LogSent[];
+  fresh?: string[]; emitted: boolean;
+}
+/** the act of a step as its entry writes it: the action's own fields, with no `index`, `watch` or `order` */
+function logAct(a: Action): LogAct {
+  if (a.type === "timer") return { type: "timer", timer: a.timer, ...(a.key !== undefined ? { key: a.key } : {}) };
+  if (a.type === "timeout") return { type: "timeout", port: a.port, msg: a.msg, ...(a.key !== undefined ? { key: a.key } : {}) };
+  const d = a as Extract<Action, { type: "deliver" }> & { times?: number[]; late?: true; lines?: number[] };
+  return { type: "deliver", port: d.port, ...(d.key !== undefined ? { key: d.key } : {}), ...(d.times ? { times: d.times } : {}), ...(d.late ? { late: true as const } : {}), ...(d.lines ? { lines: d.lines } : {}) };
+}
+/** a violation as an entry writes it: JSON */
+const violationOf = (v: Violation): LogViolation => JSON.parse(JSON.stringify(v)) as LogViolation;
 
 interface Instance {
   state: State;
@@ -614,10 +637,18 @@ export class Runtime {
 
   /** retention by age (durable-proof.md 3.2): given by the durable runtime only, through `ageOf` (./age.ts) */
   private readonly ageFn: AgeOf | undefined;
+  /** the log (item2-proof.md 2.2): the durable runtime's channel (`stepOf`, ./log.ts), told each step's entry; what
+   *  each entity's step going on read (`recs`); the sink's chain per entity (Q4) and whether its header is written */
+  private readonly tap: StepTap | undefined;
+  private readonly recs = new Map<string, Rec>();
+  private readonly chain = new Map<string, { v: number; h: string | null }>();
+  private logged = 0;
+  private header = false;
   constructor(readonly generated: Generated, readonly opts: RuntimeOptions = {}) {
     // retention by age is internal until item 9's M3: a host's key `age` in `retention` is refused
     if (opts.retention && typeof opts.retention === "object" && "age" in opts.retention) throw new TypeError("retention takes no key 'age': retention by age is internal to the durable runtime until item 9's M3 (durable-proof.md 3.2)");
     this.ageFn = ageOf.get(opts);
+    this.tap = stepOf.get(opts);
     const per = generated.component.per;
     const f = opts.fresh;
     // `made` and `current` are this step's, taken before any host code runs: `avoid` may deliver to another entity,
@@ -717,7 +748,7 @@ export class Runtime {
    *  replies recorded for the first. `key`: the conversation's key on a keyed port; on a requires port with
    *  `key exchange`, the exchange id (a reply with another one than the open exchange's is stale). */
   receive(entity: string, port: string, msg: string, values: unknown[], opts: { id?: string; key?: string } = {}): Delivery {
-    return this.exclusive(entity, "receive", (hold) => this.attempt(entity, hold, (fresh) => this.receiveIn(entity, port, msg, values, opts, fresh, hold)));
+    return this.exclusive(entity, "receive", (hold) => this.recorded(entity, () => this.attempt(entity, hold, (fresh) => this.receiveIn(entity, port, msg, values, opts, fresh, hold))));
   }
 
   /** Routing (docs/spec.md): one message at a time per instance. An entry that runs a step or changes the state of
@@ -756,6 +787,65 @@ export class Runtime {
     }
   }
 
+  /** The log (item2-proof.md 2.2): runs an entry's step with a record of what it reads, and gives its entry (`emit`)
+   *  at the Delivery it returns, unless the step gave it earlier (before its hand-offs, or before `onViolation`). Only
+   *  when a log is kept (the durable runtime's channel, or the option `log`) */
+  private recorded(entity: string, run: () => Delivery): Delivery {
+    if (!this.tap && !this.opts.log) return run();
+    const was = this.recs.get(entity);
+    const rec: Rec = { emitted: false };
+    this.recs.set(entity, rec);
+    try {
+      const d = run();
+      this.emit(entity, d);
+      return d;
+    } finally {
+      if (was) this.recs.set(entity, was); else this.recs.delete(entity);
+    }
+  }
+  /** what the step of `entity` going on read or produced, when a log is kept */
+  private rec(entity: string): Rec | undefined { return this.recs.get(entity); }
+  /** The entry of the step of `entity` that answers `d`, once: to the durable runtime's channel, and to the log (Q4 (c)),
+   *  synced, before any effect of the step. A deferral and a stale firing are no step: the log has no entry of them */
+  private emit(entity: string, d: Delivery): void {
+    const rec = this.recs.get(entity);
+    if (!rec || rec.emitted) return;
+    rec.emitted = true;
+    const inst = this.instances.get(entity);
+    const step: LogStep = {
+      act: rec.act ?? { type: "timer", timer: "" },
+      ...(rec.message ? { message: rec.message } : {}),
+      outcome: d.outcome, ...(d.reason !== undefined ? { reason: d.reason } : {}),
+      events: rec.events ?? [], externals: rec.calls ?? [],
+      ...(rec.now !== undefined ? { now: rec.now } : {}), ...(rec.lines ? { lines: rec.lines } : {}),
+      sent: rec.sent ?? [],
+      ...(d.outcome !== "violation" && inst ? { after: componentPart(inst.state, this.sem) } : {}),
+      ...(d.violation ? { violation: violationOf(d.violation) } : {}),
+    };
+    this.tap?.(entity, step);
+    if (!this.opts.log || d.outcome === "deferred" || (step.act.type !== "deliver" && d.outcome === "discarded")) return;
+    const breach = rec.fresh?.length ? [...rec.fresh] : [];
+    if (d.outcome === "violation") {
+      const { after: _a, ...r } = step;
+      this.writeLog(entity, { kind: "refusal", refusal: { steps: [r], ...(d.violation ? { violation: violationOf(d.violation) } : {}) } }, breach);
+    } else this.writeLog(entity, { kind: step.act.type === "deliver" ? "delivery" : step.act.type, steps: [step] }, breach);
+  }
+  /** Q4 (c): one entry of `entity` to the log, after the header (once): its version and commit id in this runtime, its
+   *  chain (`hprev` the previous entry's `hstate`, `hstate` the hash of the entry: a 0.1 log has no store), its body */
+  private writeLog(entity: string, body: Record<string, unknown>, breach: string[]): void {
+    const log = this.opts.log!;
+    if (!this.header) {
+      log(canonical(headerOf(this.generated, "0.1", { retention: (this.opts.retention ?? null) as unknown as Json })));
+      this.header = true;
+    }
+    const ch = this.chain.get(entity) ?? { v: 0, h: null };
+    const c = `${this.run}.${++this.logged}`;
+    const e = { x: entity, v: ch.v + 1, c, g: 0, hprev: ch.h, ...body, ...(breach.length ? { breach: [{ id: c, breach }] } : {}) } as unknown as Json;
+    const hstate = sha256(e);
+    log(canonical({ ...(e as Record<string, Json>), hstate }));
+    this.chain.set(entity, { v: ch.v + 1, h: hstate });
+  }
+
   private receiveIn(entity: string, port: string, msg: string, values: unknown[], opts: { id?: string; key?: string }, fresh: string[], hold: Hold): Delivery {
     const i = this.port(port);
     const p = this.sem.ports[i];
@@ -769,12 +859,21 @@ export class Runtime {
     const inst = this.instance(entity);
     this.observeLines(inst, reading, fresh);
     const key: Value | undefined = kind === "keyed" ? opts.key : kind === "inst" ? inst.state.ik : null;
+    // the log: the message, and the counters' readings from their first (item2-proof.md 2.2)
+    const rec = this.rec(entity);
+    if (rec) {
+      rec.fresh = fresh;
+      rec.act = { type: "deliver", port, ...(kind === "keyed" ? { key: key! } : {}) };
+      rec.message = { msg, values: vals, ...(opts.id !== undefined ? { id: opts.id } : {}), ...(opts.key !== undefined ? { key: opts.key } : {}) };
+      if (inst.state.tl) rec.lines = [...inst.state.tl.h];
+    }
     if (kind === "exchange" && !p.provided && opts.key !== undefined && inst.exch[i] !== null && opts.key !== inst.exch[i]) {
       return { outcome: "discarded", events: [], sent: [] }; // a reply of an exchange that is closed
     }
     // with time: the instants of the message, checked against their windows after arrival (now)
     const fields = p.contract.messages.get(msg)!.fields;
     const now = this.sem.timed ? this.now() : 0;
+    if (rec && this.sem.timed) rec.now = now;
     // F5b: a message outside the ranges of the date clocks is refused before anything is recorded (its id too: a
     // retry inside the ranges is not a copy)
     const out = this.sem.timed ? this.outsideDates(inst.state, now) : null;
@@ -782,6 +881,9 @@ export class Runtime {
     if (out) {
       const d: Delivery = { outcome: "violation", events: [{ port, dir: "?", msg, values: values as Value[], ...(kind === "keyed" ? { key: key! } : {}) }], sent: [], violation: out };
       hold.p = null;
+      // its entry before the report (Q3): a delivery the report makes comes after it
+      if (rec) rec.events = [{ port, dir: "?", msg, values: vals, ...(kind === "keyed" ? { key: key! } : {}) }];
+      this.emit(entity, d);
       this.opts.onViolation?.(entity, out, d);
       return d;
     }
@@ -804,16 +906,20 @@ export class Runtime {
     // F6b: each timeline value of the message as its offset from the step's reading, checked against its window
     let lines: { lines?: number[] } = {};
     if (reading && fields.some((f) => f.type.k === "timeline")) {
-      const offs: number[] = [];
+      const offs: bigint[] = [];
+      let outside = false;
       for (let k = 0; k < fields.length; k++) {
         const t = fields[k].type;
         if (t.k !== "timeline") continue;
         const o = BigInt(vals[k] as number) - BigInt(reading[this.sem.lines.findIndex((l) => l.name === t.name)]);
-        // L0-F6: no event, as every rejection (the message is not taken: in the model its peer could not send it)
-        if (!t.win || o < BigInt(t.win.lo) || o > BigInt(t.win.hi)) return { outcome: "rejected", reason: "window", events: [], sent: [] };
-        offs.push(Number(o));
+        offs.push(o);
+        if (!t.win || o < BigInt(t.win.lo) || o > BigInt(t.win.hi)) outside = true;
       }
-      lines = { lines: offs };
+      // the log: each offset as the step function would take it (one beyond the exact integers as its decimal text)
+      if (rec) rec.act = { ...(rec.act as Extract<LogAct, { type: "deliver" }>), lines: offs.map((o) => (o >= BigInt(Number.MIN_SAFE_INTEGER) && o <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(o) : String(o))) };
+      // L0-F6: no event, as every rejection (the message is not taken: in the model its peer could not send it)
+      if (outside) return { outcome: "rejected", reason: "window", events: [], sent: [] };
+      lines = { lines: offs.map(Number) };
     }
     // -0 is 0 in the message, as in every message a step makes (`zeroed`): the message is shared by later states
     const m: Msg = { m: msg, a: fields.map((f, k) => (f.type.k === "time" || f.type.k === "timeline" ? null : vals[k] === 0 ? 0 : vals[k])) };
@@ -1114,14 +1220,17 @@ export class Runtime {
     // a stale firing changes nothing, so it is discarded even while a step of the instance goes on (a scheduler that
     // runs a due callback from `unschedule`, say): its generation is checked before the entry is refused
     if (this.holds.has(entity) && this.timerGen(this.instance(entity), timer, key) !== generation) return { outcome: "discarded", events: [], sent: [] };
-    return this.exclusive(entity, "fire", (hold) => this.attempt(entity, hold, (fresh) => this.fireIn(entity, timer, generation, key, fresh, hold)));
+    return this.exclusive(entity, "fire", (hold) => this.recorded(entity, () => this.attempt(entity, hold, (fresh) => this.fireIn(entity, timer, generation, key, fresh, hold))));
   }
   private fireIn(entity: string, timer: string, generation: number, key: Value | undefined, fresh: string[], hold: Hold): Delivery {
     const inst = this.instance(entity);
     const entry = key !== undefined && timer.includes(".");
+    const rec = this.rec(entity);
+    if (rec) { rec.fresh = fresh; rec.act = { type: "timer", timer, ...(entry ? { key: key! } : {}) }; }
     if (this.timerGen(inst, timer, key) !== generation) return { outcome: "discarded", events: [], sent: [] };
     // F6b: a stale firing is no step: the counters are read only for a current one
     this.observeLines(inst, this.readLines(), fresh);
+    if (rec && inst.state.tl) rec.lines = [...inst.state.tl.h];
     const s: State = JSON.parse(JSON.stringify(inst.state));
     return this.apply(entity, inst, s, { type: "timer", timer, ...(entry ? { key } : {}) }, this.now(), null, undefined, fresh, hold);
   }
@@ -1140,13 +1249,16 @@ export class Runtime {
   timeout(entity: string, port: string, msg: string, generation: number, key?: Value): Delivery {
     // stale: discarded at any time, as in `fire`
     if (this.holds.has(entity) && this.timeoutGen(this.instance(entity), port, msg, key) !== generation) return { outcome: "discarded", events: [], sent: [] };
-    return this.exclusive(entity, "timeout", (hold) => this.attempt(entity, hold, (fresh) => this.timeoutIn(entity, port, msg, generation, key, fresh, hold)));
+    return this.exclusive(entity, "timeout", (hold) => this.recorded(entity, () => this.attempt(entity, hold, (fresh) => this.timeoutIn(entity, port, msg, generation, key, fresh, hold))));
   }
   private timeoutIn(entity: string, port: string, msg: string, generation: number, key: Value | undefined, fresh: string[], hold: Hold): Delivery {
     const inst = this.instance(entity);
     const i = this.port(port);
+    const rec = this.rec(entity);
+    if (rec) { rec.fresh = fresh; rec.act = { type: "timeout", port, msg, ...(this.sem.kind[i] === "keyed" && key !== undefined ? { key } : {}) }; }
     if (this.timeoutGen(inst, port, msg, key) !== generation) return { outcome: "discarded", events: [], sent: [] };
     this.observeLines(inst, this.readLines(), fresh);
+    if (rec && inst.state.tl) rec.lines = [...inst.state.tl.h];
     const s: State = JSON.parse(JSON.stringify(inst.state));
     return this.apply(entity, inst, s, { type: "timeout", port, msg, ...(this.sem.kind[i] === "keyed" ? { key } : {}) }, this.now(), null, undefined, fresh, hold);
   }
@@ -1161,6 +1273,11 @@ export class Runtime {
       }) };
       return d;
     };
+    // the log: the act as the step function takes it, and the instant
+    const rec = this.rec(entity);
+    if (rec) { rec.act = logAct(act); if (this.sem.timed) rec.now = now; }
+    /** the event of the message a refused step got, in the model's form, for its entry */
+    const got = (): Event[] => (m ? [{ port: m.port, dir: "?", msg: m.msg, values: m.values, ...(m.key !== undefined ? { key: m.key } : {}) }] : []);
     // F5b: a step outside the ranges of the date clocks is refused, and the state is kept
     const v = this.outsideDates(s, now);
     if (this.sem.timed) this.observeRange(inst, v, fresh);
@@ -1168,6 +1285,9 @@ export class Runtime {
       const d: Delivery = withBreach({ outcome: "violation", events: m ? [{ port: m.port, dir: "?", msg: m.msg, values: m.values, ...(m.key !== undefined ? { key: m.key } : {}) }] : [], sent: [], violation: v });
       att?.refused();
       hold.p = null;
+      // its entry before the report (Q3)
+      if (rec) rec.events = got();
+      this.emit(entity, d);
       this.opts.onViolation?.(entity, v, d);
       return d;
     }
@@ -1206,6 +1326,8 @@ export class Runtime {
     const made: Value[] = [];
     this.made = made;
     this.current = s;
+    // the log: the calls the adapters answered (a step cut by an adapter's error has no list of its own)
+    const asked: Call[] = [];
     // PO9, Q2: each call is answered by the adapter where the handler makes it, so the handler runs once, whatever
     // its number of calls. An adapter's error, or a refusal of its answer, ends the step as before: the step returns
     // it untouched (AnswerStop), and it is handled here
@@ -1220,6 +1342,7 @@ export class Runtime {
           if (again !== got) this.found(fresh, `purity: the external predicate '${name}' is declared pure, and answered ${got} then ${describeThrown(again)} for the same arguments`, null);
           if (again !== got) throw new RuntimeErr(`the external predicate '${name}' is declared pure, and answered ${got} then ${describeThrown(again)} for the same arguments`, undefined, { code: "runtime.impure_answer", values: { external: name } });
         }
+        asked.push({ name, args: [...args], result: got });
         return got;
       } catch (e) {
         throw new AnswerStop(e);
@@ -1239,6 +1362,8 @@ export class Runtime {
       const d: Delivery = withBreach({ outcome: "violation", events: m ? [{ port: m.port, dir: "?", msg: m.msg, values: m.values, ...(m.key !== undefined ? { key: m.key } : {}) }] : [], sent: [], violation: v });
       att?.refused();
       hold.p = null;
+      if (rec) { rec.events = got(); rec.calls = asked; }
+      this.emit(entity, d);
       this.opts.onViolation?.(entity, v, d);
       return d;
     }
@@ -1252,6 +1377,8 @@ export class Runtime {
       const d: Delivery = withBreach({ outcome: "violation", events: this.absEvents(inst, r.events), sent: [], violation: v });
       att?.refused();
       hold.p = null;
+      if (rec) { rec.events = r.events; rec.calls = r.calls ?? []; }
+      this.emit(entity, d);
       this.opts.onViolation?.(entity, v, d);
       return d;
     }
@@ -1278,6 +1405,7 @@ export class Runtime {
       // settlement of the original changes nothing of the copy
       if (given !== undefined) o.ref = `${given}~r${this.run}.${++this.seq}`;
       emitted.push({ j, k, id: o.id });
+      if (rec) (rec.sent ??= []).push({ port: o.port, ...(okey !== undefined ? { key: okey } : {}), msg: om.m, values: om.a, id: o.id, ...(o.ref !== undefined ? { ref: o.ref, copy: true as const } : {}) });
       inst.inflight.set(qk, [...ids.slice(0, at), o.ref ?? o.id]);
       // L0-F1: an original goes into the log of the peer's side (a replay's copies are not the model's)
       if (!om.d) inst.peer.set(qk, this.peerSent(inst, qk, j, om.m, o.id));
@@ -1322,6 +1450,9 @@ export class Runtime {
       d.reason = act.type === "deliver" && act.late ? "late" : act.type === "deliver" && win ? "window" : "protocol";
       if (d.reason === "protocol") d.state = before;
     }
+    // Q4 (c), Lemma W: the step's entry before any effect of it (its hand-offs, its answer)
+    if (rec) { rec.events = r.events; rec.calls = r.calls ?? []; }
+    this.emit(entity, d);
     for (const o of sent) this.opts.output?.(o);
     hold.p = null;
     return d;
@@ -1722,11 +1853,14 @@ export class Runtime {
           (gone !== undefined && c.p.includes(gone) ? { ...c, p: c.p.filter((n) => n !== gone) } : c);
         inst.peer.set(qk, this.peerNorm(j, { ...was, log }, was.cfg.map(less), was.fol?.map(less)));
       }
+      const gone = [k, ...earlier].sort((a, b) => a - b).map((x) => ids[x]);
       for (const x of [k, ...earlier].sort((a, b) => b - a)) { q.splice(x, 1); ids.splice(x, 1); }
       this.sem.tidy(s);
       inst.state = s;
       this.prune(inst, entity);
       this.peerRestarts(inst);
+      // Q4 (c): the settlement's entry (the durable runtime writes its own, in its settlement commit)
+      if (this.opts.log) this.writeLog(entity, { kind: "settlement", settles: { ids: gone, how } }, []);
       return;
     }
   }

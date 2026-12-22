@@ -1,6 +1,8 @@
 // The transaction of a commit (STEP line 6 of docs/design/durable-proof.md 3.3) and the deletion rule (3.4), with D1
-// (docs/design/durable-p5.md section 4) and D2, the holds of docs/design/durable-op6.md R4; and the tombstones of R6
-// (durable-op6.md section 6.2), which add no clause to the deletion rule.
+// (docs/design/durable-p5.md section 4) and D2, the holds of docs/design/durable-op6.md R4; the tombstones of R6
+// (durable-op6.md section 6.2), which add no clause to the deletion rule; D3, the export of the log
+// (docs/design/item2-proof.md 2.3: a commit record is released only once its entry is exported); and the chain link
+// of I2-F5 (a), `hprev` is the `hstate` of the commit that wrote the state record read (`stateHash`).
 import { canonical, sha256, type Json } from "./canonical.js";
 import { commitKey, outboxKey, parseKey, type CommitId, type CommitRecord, type Input, type LiveEntry, type OutboxEntry, type Queue, type RecordKey, type Snapshot, type StateRecord, type Tombstone, type Txn } from "./types.js";
 
@@ -18,6 +20,17 @@ export function released(e: LiveEntry, read: { v: number; c: CommitId } | null, 
   if (e.kind === "outbox") return e.status === "settled";
   if (e.input === null) return !(read !== null && e.key === commitKey(read.v, read.c));
   return e.input.status === "acknowledged" && !index.has(e.key);
+}
+
+/**
+ * The SHA-256 a commit takes of the state record `S` it writes (`hstate`), and the next commit of the record it reads
+ * (`hprev`, I2-F5 (a)): `S` with its own commit's entry of `live` holding the empty hash. That entry holds the hash of
+ * the commit record, which holds `hstate`, so neither can cover the other; the rest of `S` is as written (a status or a
+ * mark changes only a later state record). So `hprev` of a commit is `hstate` of the commit before it on every chain.
+ */
+export function stateHash(S: StateRecord): string {
+  const own = commitKey(S.v, S.c);
+  return sha256({ ...S, man: { ...S.man, live: S.man.live.map((e) => (e.key === own ? { ...e, hash: "" } : e)) } });
 }
 
 /** What the runtime gives for one commit; everything else of `T` follows from the read. */
@@ -46,6 +59,10 @@ export interface StepSpec {
    *  `settled` with no hand-off of this run answered, so a hold on them stays (R4's own lift needs the settlement of
    *  an answered hand-off) until the stop records lift it (O2 (b), `stopLifts`) */
   settledBy?: RecordKey[];
+  /** D3 (item2-proof.md 2.3), when the runtime keeps a log: a commit record is released only once the read's live set
+   *  marks it `exported`; and the keys the exporter has exported (its memory, `exported(x)`), which this commit marks */
+  d3?: boolean;
+  exported?: ReadonlySet<RecordKey>;
   /** R6 (durable-op6.md 6.2), when the runtime applies it: whether the receiver of a queue is outside VIZ (a peer that
    *  cannot be fenced), the generations that fenced the store, and the stop records found by the listing made before
    *  the read `read` (never one made after it: a stop record listed after the check would lift a tombstone that names
@@ -185,7 +202,8 @@ function tombstones(s: StepSpec, readGen: number): Tombstone[] {
 export function prepare(s: StepSpec): Txn {
   const D = s.read, read = D.state;
   const Lr = read?.man.live ?? [];
-  const K = Lr.filter((e) => released(e, read, s.index)).map((e) => e.key);
+  // D3: one more conjunct of the release of a commit record (it only withholds releases): its entry is exported
+  const K = Lr.filter((e) => released(e, read, s.index) && (!s.d3 || e.kind !== "commit" || e.exported === true)).map((e) => e.key);
   const recordOf = (k: RecordKey) => D.records.get(k);
   const head = read ? recordOf(commitKey(read.v, read.c)) : null;
   if (read && head?.kind !== "commit") throw new Error("prepare: the read lacks the commit record of its state record (its check did not pass)");
@@ -221,6 +239,8 @@ export function prepare(s: StepSpec): Txn {
       if (e.kind === "commit" && e.held !== undefined && e.held <= s.echo.fence && r?.kind === "commit" && r.input?.from === s.echo.from) delete e.held;
     }
   for (const k of K) m.delete(k);
+  // D3: the exporter's marks (a mark is never unset; a key the read no longer holds is not marked)
+  for (const k of s.exported ?? []) { const e = m.get(k); if (e?.kind === "commit") e.exported = true; }
 
   const v = (read?.v ?? 0) + 1, c = s.c;
   const outbox: OutboxEntry[] = (s.outbox ?? []).map((o, i) => ({ kind: "outbox", v, c, j: i + 1, queue: o.queue, message: o.message }));
@@ -229,11 +249,12 @@ export function prepare(s: StepSpec): Txn {
   m.set(ck, { key: ck, hash: "", kind: "commit", input: input ? { ids: [...input.ids], status: "pending" } : null });
   for (const o of outbox) m.set(outboxKey(v, c, o.j), { key: outboxKey(v, c, o.j), hash: sha256(o), kind: "outbox", status: "unsettled" });
   const live = [...m.values()].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-  const hprev = read ? sha256(read) : null;
+  // I2-F5 (a): the hash of the state record read, taken as the commit that wrote it took its `hstate`
+  const hprev = read ? stateHash(read) : null;
   const tomb = s.r6 ? tombstones(s, readGen) : [];
   const state: StateRecord = { v, c, payload: s.payload, man: { v, c, hprev, input: input ? [...input.ids] : null, n: outbox.length, hout: sha256(outbox), live, ...(tomb.length ? { tomb } : {}) } };
   const commit: CommitRecord = {
-    kind: "commit", v, c, gen: s.g, step: s.step, input, response: s.response ?? null, trace: s.trace ?? null, hprev, hstate: sha256(state),
+    kind: "commit", v, c, gen: s.g, step: s.step, input, response: s.response ?? null, trace: s.trace ?? null, hprev, hstate: stateHash(state),
   };
   m.get(ck)!.hash = sha256(commit);
   return { state, commit, outbox, del: K };
