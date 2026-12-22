@@ -45,6 +45,7 @@ const MAX_NODES = 4_000_000;
 
 /** Why a program is outside E4, or null. */
 export function e4Refusal(service: RService, comp: RComponent): string | null {
+  if (service.tz) return `it names a time zone (${service.tz.zones.join(", ")}), and E4 has no dates yet`;
   if (newForms(service, comp)) return "it uses forms of 0.1 (keys, time, maps and sets, * / %, dates, ordered values, timelines, brokers, pure externals, outcome events or only if)";
   const types: RType[] = [
     ...comp.vars.map((v) => v.type),

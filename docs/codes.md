@@ -26,7 +26,7 @@ In `"result": "error"`, an error with `"phase": "syntax"`.
 | `syntax.bare_enum` | An enum written alone instead of as a type declaration. |  | [types-only-three-forms-of-data](spec.md#types-only-three-forms-of-data) |
 | `syntax.broker_needs_ports` | A broker clause that does not name its ports. |  | [brokers-01](spec.md#brokers-01) |
 | `syntax.date_form` | A date literal is not written @YYYY-MM-DD or @YYYY-MM-DDTHH:MM. |  | [dates-01](spec.md#dates-01) |
-| `syntax.date_needs_zone` | A date type without its offset from UTC. |  | [dates-01](spec.md#dates-01) |
+| `syntax.date_needs_zone` | A date type without its offset from UTC, or its zone. |  | [dates-01](spec.md#dates-01) |
 | `syntax.date_type_form` | A date type not written 'date UNIT in FIRST .. LAST zone OFFSET'. |  | [dates-01](spec.md#dates-01) |
 | `syntax.duplicate_clause` | A clause that may appear once, written twice. | `clause` | [spec](spec.md) |
 | `syntax.duration_too_large` | A duration is above the largest, 2^47 ms. | `text` | [time-01](spec.md#time-01) |
@@ -66,7 +66,9 @@ In `"result": "error"`, an error with `"phase": "syntax"`.
 | `syntax.set_needs_max` | A set type without its capacity 'max N'. |  | [maps-sets-and-loops-01](spec.md#maps-sets-and-loops-01) |
 | `syntax.timeline_budget_form` | A budget of moves back not written 'back R max N'. |  | [timelines-01](spec.md#timelines-01) |
 | `syntax.timeline_budget_zero` | A budget of moves back with R or N below 1. | `R`, `N` | [timelines-01](spec.md#timelines-01) |
+| `syntax.tz_form` | 'tz' in a service without a release of the tz database, such as tz 2026f. | `found` | [named-zones](spec.md#named-zones) |
 | `syntax.unexpected_character` | A character that the language does not use. | `character` | [spec](spec.md) |
+| `syntax.zone_name_form` | What follows 'zone' is not written as the IANA name of a zone, with no spaces, such as Europe/Paris. | `found` | [named-zones](spec.md#named-zones) |
 
 ## Type errors
 
@@ -119,6 +121,7 @@ In `"result": "error"`, an error with `"phase": "type"`.
 | `type.date_offset_type` | A value added to or subtracted from a date that is neither a number of units nor a duration. | `op`, `found` | [dates-01](spec.md#dates-01) |
 | `type.date_operator` | An operator that dates do not take. | `op` | [dates-01](spec.md#dates-01) |
 | `type.date_out_of_range` | A date literal stored, sent or passed outside the range of its date type. | `date`, `type` | [dates-01](spec.md#dates-01) |
+| `type.date_range_empty` | A date type of a named zone whose clock jumps over every unit of the range: no instant has a date of the type. | `zone` | [named-zones](spec.md#named-zones) |
 | `type.date_range_not_whole_units` | A date type whose last unit is not a whole number of units after its first. |  | [dates-01](spec.md#dates-01) |
 | `type.date_ranges_disjoint` | Date types whose clocks the component reads with ranges that do not overlap. |  | [the-clock-of-dates](spec.md#the-clock-of-dates) |
 | `type.date_types_differ` | A subtraction of dates of two different date types. | `left`, `right` | [dates-01](spec.md#dates-01) |
@@ -264,6 +267,7 @@ In `"result": "error"`, an error with `"phase": "type"`.
 | `type.timer_is_port` | A timer with the name of a port. | `name` | [component](spec.md#component) |
 | `type.timer_without_handler` | A timer that has no handler. | `timer` | [time-01](spec.md#time-01) |
 | `type.type_alias` | A type declared as an alias of another type. |  | [types-only-three-forms-of-data](spec.md#types-only-three-forms-of-data) |
+| `type.tz_release` | The service states a release of the tz database other than the one this version of viz has. | `stated`, `release` | [named-zones](spec.md#named-zones) |
 | `type.undeclared_message` | A message used in the protocol or in 'idempotent' that the contract does not declare. | `message`, `contract` | [contract-messages-queue-and-protocol](spec.md#contract-messages-queue-and-protocol) |
 | `type.unknown_contract` | A port of a contract that is not declared. | `contract` | [service-ports-externals-properties-goals-and-faults](spec.md#service-ports-externals-properties-goals-and-faults) |
 | `type.unknown_external` | A name used as an external that the service does not declare. | `external` | [service-ports-externals-properties-goals-and-faults](spec.md#service-ports-externals-properties-goals-and-faults) |
@@ -273,11 +277,13 @@ In `"result": "error"`, an error with `"phase": "type"`.
 | `type.unknown_timer` | A timer that the component does not declare. | `timer` | [time-01](spec.md#time-01) |
 | `type.unknown_type` | A type name that is not declared. | `type` | [types-only-three-forms-of-data](spec.md#types-only-three-forms-of-data) |
 | `type.unknown_variable` | A variable that the component does not declare. | `variable` | [component](spec.md#component) |
+| `type.unknown_zone` | A date type names a zone that the release does not have, or a name that only links to another zone. | `zone`, `release` | [named-zones](spec.md#named-zones) |
 | `type.window_needs_date_or_timeline` | A window on a type that is neither a date nor a timeline type. | `type` | [the-clock-of-dates](spec.md#the-clock-of-dates) |
 | `type.window_not_field` | A window on a date or timeline type used outside a message field. | `type` | [the-clock-of-dates](spec.md#the-clock-of-dates) |
 | `type.window_on_sent_field` | A field with a window in a message the component sends. | `field`, `message`, `port` | [the-clock-of-dates](spec.md#the-clock-of-dates) |
 | `type.within_needs_each` | 'within' on 'precedes' without 'each'. |  | [properties](spec.md#properties) |
 | `type.wrong_service` | A component written for another service than the one checked. | `found`, `service` | [component](spec.md#component) |
+| `type.zone_needs_tz` | A date type names a zone, and the service does not state the release of the tz database ('tz 2026f'). | `zone`, `release` | [named-zones](spec.md#named-zones) |
 
 ## Runtime errors
 
@@ -299,6 +305,7 @@ In `"result": "violation"` with `"kind": "runtime_error"`, in viz check, viz run
 | `runtime.missing_entry` | A field of a map entry read or changed for a key the map has no entry for. | `collection`, `key` | [maps-sets-and-loops-01](spec.md#maps-sets-and-loops-01) |
 | `runtime.module_version` | The runtime was given a module that another version of vizlang generated (or one without its version). | `module`, `runtime` | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `runtime.months_out_of_range` | add_months gives a date beyond the years 0001 to 9999. |  | [dates-01](spec.md#dates-01) |
+| `runtime.named_zones` | The runtime was given a program whose date types name a time zone, whose clock it does not compute yet. | `zone` | [named-zones](spec.md#named-zones) |
 | `runtime.no_adapter` | The runtime has no implementation of an external predicate the handler calls. | `external` | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `runtime.none_sent` | A value that is none (an opaque, ordered or date value without a value) sent in a message. |  | [values](spec.md#values) |
 | `runtime.not_opaque` | A value that should be an opaque value received in a message is not. |  | [values](spec.md#values) |
@@ -386,4 +393,5 @@ In `"result": "generated"` of viz gen --json, and `"result": "refused"` of viz g
 |---|---|---|---|
 | `gen.frontend_forms` | viz gen refused a program with request clauses, reads or senders: the runtime does not run their rules yet, so no code is generated without them. | `port` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
 | `gen.generated` | viz gen generated the module. |  | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
+| `gen.named_zones` | viz gen refused a program whose date types name a time zone: the generated code does not compute its clock yet. | `zone` | [named-zones](spec.md#named-zones) |
 | `gen.validation_failed` | viz gen refused to write a module its validator rejects (PO17): a bug of viz gen, not of the component. |  | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |

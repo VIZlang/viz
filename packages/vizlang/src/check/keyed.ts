@@ -1210,7 +1210,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     properties: service.properties.map((p) => `${p.name}: ${describeProperty(p)}`),
     goals: service.goals.map((g) => g.name),
     // F5b: runs stop at the end of the date clock's range
-    ...(sem.clocks ? { range: sem.clocks.text() } : {}),
+    ...(sem.clocks ? { range: sem.clocks.proofText() } : {}),
     ...acceleration(),
   };
 }

@@ -4,7 +4,7 @@ The proof document of item 4 of the 0.2 design (docs/design/0.2-design.md, "Name
 (D16)", obligation PO6). It defines what a date type with a named zone means, including the instants where the
 wall clock jumps forward (a gap) or back (an overlap), proves that the checker stays exact with it and that the
 runtime computes the same clock, and lists what the proof rests on. **Status: reviewed, and section 12
-decided (2026-12-19); M1 is built (section 10).**
+decided (2026-12-19); M1, M2 and M3 are built (section 10; what was decided while building M2 and M3 is in 5.5).**
 
 ## 1. Goal
 
@@ -327,6 +327,52 @@ and for a program whose date types all have fixed offsets, it is 0.1's search by
 - **The cache.** The verdict cache of item 10 (PO16) keys on everything a verdict depends on; the release and the
   tables' hashes join the key.
 
+### 5.5 As built (M2 and M3)
+
+What the code needs beyond the text above, each with its argument.
+
+- **The release and the names (Q3, Q8).** `tz 2026f` is a clause of the service. A release other than the package's is
+  refused whether or not a type names a zone; a stated release that no type needs is accepted, since it changes
+  nothing. The names are those of the release's list of canonical zones, compared with their case: a name that links to
+  another zone is refused, so one zone has one name in programs and proofs. A name is looked up in the list, never
+  opened as a path, so a host whose file names ignore case takes the same names.
+- **e, the last non-empty unit**, is the greatest i ≤ n − 1 with f(L_i) < f(L_n), one binary search over i. It is the e
+  of 5.2 (1): f(L_i) is non-decreasing, so for the greatest such i, f(L_{i+1}) = f(L_n) and unit i is not empty, and
+  every later unit starts at f(L_n) and is empty.
+- **max ℓ_i without listing the units.** f(L) = L − o_k while the first instant of L is in stretch k (Lemma 2). So a
+  unit whose two ends have their first instants in one stretch lasts L_{i+1} − L_i = G. Any other unit has a
+  transition u with f(L_i) < u ≤ f(L_{i+1}): it is the unit of u − 1 (whole ms, so f(L_i) ≤ u − 1 < f(L_{i+1})). The
+  units strictly between the one of u − 1 and the one of u are empty. The greatest length is then the greatest over the
+  units of u − 1 and of u for each transition u of the span, with G when a unit is in none of these stretches.
+  `longestUnit` computes this.
+- **The units that `advance` passes at once** (5.2 (4), `Clocks.pass`). `ms` whole ms after the end b of the current
+  unit, the clock is in the unit of b + ms, or in e when b + ms ≥ f(L_n). A timer waiting for date d must see its
+  boundary f(L_d) as a step, so the clock stops at the unit of f(L_d) − 1, the last one that begins before f(L_d): with
+  an empty unit before d, that is not d − 1. A run with decimals of ms is covered since every boundary is a whole
+  number of ms: the whole ms at or before an instant is in the same unit.
+- **The start (Q6).** `readings` lists every instant that shows a wall time. None means a gap, and the jump over it is
+  the first stretch whose peak is above it (Lemma 2); the message gives both offsets. Several means an overlap (a table
+  may give more than two), and the message lists each. A start with an offset is one instant and is always read. Its
+  offset may have seconds (`+00:09:21`) when a clock names a zone, since the zone's own offset may have them and the
+  start a trace writes must be read back.
+- **The record of a proof.** The checker has no ledger object yet (item 10). As section 8 says, a proof of a program
+  with a named zone names the release and the zones: in `range`, when a clock of the program is in one, and as data in
+  the key `tz`, always, a zone that no clock reads included, since its rules decided that its range is not empty.
+- **What is refused until M4 and M5.** `viz gen` (`gen.named_zones`), the runtime (`runtime.named_zones`), and engine
+  E4, which has no dates (`type.outside_e4`).
+- **The reference of G5** (`test/differential/reference.ts`, `refUnits`, and `regions.ts`) shares nothing with
+  `Clocks`, f or the peaks: it walks the instants of the span on a grid and keeps the greatest label shown so far, the
+  definition of M and of now(D). It has its own start, boundary steps and constants. Its clocks count units of q, the
+  greatest common divisor of every constant of the program and of the differences between boundaries: an instant x is
+  at x/q, a guard x ◇ c with q | c holds iff x/q ◇ c/q, and the map is a bijection of the reals that keeps the order,
+  so the two region graphs are the same. Its random programs (`generate-zones.ts`) use transitions whose instants and
+  offsets are whole quarters of an hour, so that q is large; offsets in seconds are covered by the comparison of
+  `Clocks` with `refUnits` alone (`test/zones.ts`).
+- **The mutations of `timeConstants` and `maxSegments`.** The first needs the program of section 9: two waits of
+  24 h 30 min that begin in the 25-hour day, whose second end is never in the same day; with G as the largest constant
+  the extrapolation forgets the end of the day, and the search finds a run that no instants realize. The second is
+  shown on section 5.2 (2)'s table, given to `Clocks`.
+
 ## 6. The tz data and its provenance
 
 The release is the input every proof above takes as given. What VIZ does with it (Q2, decided (b)):
@@ -432,8 +478,8 @@ such a program reads "under the rules of tz 2026f for Europe/Paris", which is ex
 |---|---|---|
 | M0 | This document reviewed, section 12 decided (2026-12-19) | — |
 | M1 | The tz data | the build script, the vendored files, the TZif reader and footer expansion, f and M in `lang/dates.ts`; G1, G2, G4. **Built:** the build script (`scripts/tz.ts`), the 341 canonical zones of release 2026f (`packages/vizlang/tz`), the reader and the expansion (`lang/tz.ts`), f, M, W, `now(D)` at an instant, the empty unit and the bound on the segments (`lang/dates.ts`), G1 and G2 on every canonical zone, on zones written byte by byte and on synthetic tables, with their mutations (`test/tz.ts`), G4 (`test/tz-host.ts`), and the CI step that compiles the zones again and compares. The release is 2026f, of 2026-10-27: 2026c, the one first written here, has rules for Cuba that are out of date from 2026-11-01 |
-| M2 | The language | the syntax of `zone` and `tz` (Q8, Q3), the typechecker (with `type.date_range_empty`, 5.2 (1)), labels, `viz run` (`advance`, `start`), the trace and wire formats |
-| M3 | The checker | the ticker lengths and its guard at the last non-empty unit (5.2 (1)), `Clocks`, `timeConstants`; G5; the regression gate G7 |
+| M2 | The language | the syntax of `zone` and `tz` (Q8, Q3), the typechecker (with `type.date_range_empty`, 5.2 (1)), labels, `viz run` (`advance`, `start`), the trace and wire formats. **Built** (5.5): the parser and the typechecker (`syntax.zone_name_form`, `syntax.tz_form`, `type.zone_needs_tz`, `type.tz_release`, `type.unknown_zone`, `type.date_range_empty`), the package's zones by name (`lang/zones.ts`), labels in every format as in 0.1, `viz run`; tested by `test/zones.ts`. There is no `viz format` command to extend. The wire is the runtime's, so its cases are M4's |
+| M3 | The checker | the ticker lengths and its guard at the last non-empty unit (5.2 (1)), `Clocks`, `timeConstants`; G5; the regression gate G7. **Built** (5.5): the five sites of 5.2 (1), `Clocks`, `longestUnit`, `Clocks.pass`; G5 (`run-timed.ts --zones` and the written programs of `test/zones.ts`); G7 (`differential/dates-golden.json`, recorded with the checker of before M2); the mutations of M2 and M3, each failing a gate |
 | M4 | The code and the runtime | the module's data and the validator (PO17 part 2), the runtime's timer at a date (5.2 (5)), the runtime's check (`runtime.tz_mismatch`), the HTTP adapter; G3, G6; Q7's monitor, always on for a program with a named zone, and its gate (a host whose data differs from the pinned table at a step's instant, and one without the zone: each reported once) |
 | M5 | Documentation | docs/spec.md "Dates", docs/limitations.md (the entry "Dates take a fixed offset" removed), an example |
 
@@ -451,6 +497,15 @@ M1 is independent of everything else in 0.2. M3 and M4 need M2.
   a re-check can be planned before the rules take effect.
 - **O3. Instants shown in local time.** Traces show `time` instants from the start of the run (`@5000ms`). Showing
   them in a named zone is presentation only, with no proof obligation, and is left to item 10's renderer.
+
+- **O4. The last instant of a run with several clocks.** Present in 0.1 too, with fixed offsets. When `viz run`'s
+  `advance` stops at the exact end of one clock's range, and another clock has a boundary at that instant, the
+  `today` of that last step shows the other clock's new unit when no timer waits for it, and the unit that ended when
+  one does; the checker's `tick` takes no boundary step there (5.2 (1)). No verdict depends on it: every step at that
+  instant is refused (`outside_date_range`). Solutions: (a) `advance` passes at once only the boundaries before the
+  end of the span, so the unit that ended is shown, as in the checker; (b) it takes every boundary at that instant.
+  Proposed: (a). It changes the text of some traces of 0.1, so it needs a human's review (AGENTS.md, "Never change a
+  verdict"), and G7's record is then written again.
 
 ## 12. Decisions for the owner
 

@@ -65,6 +65,11 @@ export function renderText(r: Obj): string {
       for (const q of list(r.senders)) for (const a of list((q as Obj).allow) as Obj[]) out.push(`  ${str(a.event)} by ${Array.isArray(a.by) ? a.by.map(str).join(" or ") : str(a.by)}`);
       // with a date clock, where the proof holds (up to the horizon)
       if (r.range !== undefined) out.push(`  ${str(r.range)}`);
+      // item 4: the range names the rules of the zones that a clock is in; this line, every zone, when it leaves one out
+      if (r.tz !== undefined) {
+        const zs = list((r.tz as Obj).zones).map(str), said = str(r.range ?? "").split("under the rules of tz ")[1]?.split(" for ")[1]?.split(" and ") ?? [];
+        if (zs.some((z) => !said.includes(z))) out.push(`  under the rules of tz ${str((r.tz as Obj).release)} for ${zs.join(" and ")}`);
+      }
       break;
     case "violation":
       out.push(`violation: ${str(r.kind)}${r.property !== undefined ? ` of ${str(r.property)}` : ""}${coded(r)}`);

@@ -7,12 +7,19 @@
 // parts. Time passes one region at a time. A guard against a constant up to M is decided by the region; an instant
 // chosen in a window is tried at every region it can be in. It shares with the checker the parser, the typechecker,
 // the handler interpreter, the step function and the order of the state's instants (handlesOf); not the DBMs.
+//
+// The clocks of dates (F5b, item 4) are its own (reference.ts, `refUnits`): their units, their ends, the start of a run
+// and the boundary steps are computed here, never by the step function, so gate G5 of docs/design/item4-proof.md
+// compares the checker's boundaries, lengths, skipped units and largest constant with an independent definition. Units
+// of hours are beyond a graph whose clocks count ms, and need not be: when every constant is a multiple of q, the graph
+// of the constants divided by q is the same one with time read in another unit, so clocks count units of q, the greatest
+// common divisor.
 import { parse } from "../../src/lang/parser.js";
 import { RService, RType, Value, buildModel } from "../../src/lang/typecheck.js";
 import { DslComponent, TimeRef } from "../../src/check/impl.js";
 import { NeedTest, Semantics, State, StepClock, entryTimersOf } from "../../src/run/step.js";
 import { handlesOf, renameHandles, timeConstants, timeSlots } from "../../src/check/timed.js";
-import { RefResult, canon, keyedPool } from "./reference.js";
+import { RefResult, RefUnit, canon, gcd, gridOf, keyedPool, refUnits, timeLiterals } from "./reference.js";
 
 /** A clock's region: integer part `I` and fractional class `c` (0: a whole number; 1, 2, …: increasing fractional
  *  parts), or beyond M (`I` = -1). */
@@ -115,7 +122,12 @@ class Region {
 /** The clock of a step over regions. */
 class RegionClock implements StepClock {
   private k = 0;
-  constructor(public reg: Region, private choices: readonly boolean[], private ids: () => number, private shift: number, private M: number, private K: number[] = []) {}
+  /** `q`: the ms of one unit of the clocks (1 without dates); shift, M and K are in those units */
+  constructor(public reg: Region, private choices: readonly boolean[], private ids: () => number, private shift: number, private M: number, private K: number[] = [], private q = 1) {}
+  private inQ(ms: number): number {
+    if (ms % this.q !== 0) throw new Error(`reference: ${ms} ms is not a multiple of ${this.q}`);
+    return ms / this.q + 0;
+  }
   private choose(n: number): number {
     let lo = 0, hi = n;
     while (hi - lo > 1) {
@@ -137,8 +149,9 @@ class RegionClock implements StepClock {
     if (!this.K.length) return;
     for (const [g, r] of this.reg.cl) if (g !== h && r.I < 0) this.reg.df.set(`${h}|${g}`, 0);
   }
-  make(off: number) { return this.put(this.shift - off); }
-  window(lo: number, hi: number) {
+  make(off: number) { return this.put(this.shift - this.inQ(off)); }
+  window(loMs: number, hiMs: number) {
+    const lo = this.inQ(loMs), hi = this.inQ(hiMs);
     // shifted: x in [shift - hi, shift - lo]
     const a = this.shift - hi, b = this.shift - lo;
     const opts: Reg[] = [];
@@ -157,7 +170,7 @@ class RegionClock implements StepClock {
   }
   /** a op b, with x = now - t: x_B - x_A op (offB - offA); one side is now */
   private decide(a: TimeRef, op: string, b: TimeRef): boolean {
-    const c = b.off - a.off;
+    const c = this.inQ(b.off - a.off);
     if (a.base === "now" && b.base === "now") return op === "<" ? 0 < c : op === "<=" ? 0 <= c : op === ">" ? 0 > c : op === ">=" ? 0 >= c : op === "==" ? c === 0 : c !== 0;
     if (a.base !== "now" && b.base !== "now") {
       // two stored instants: x_B - x_A op c, decided by the place of the difference among K (c is one of them)
@@ -183,6 +196,8 @@ class RegionClock implements StepClock {
 export function referenceTimed(serviceSrc: string, componentSrc: string, opts: { maxStates?: number; target?: { kind: string; property?: string }; discrete?: Set<string> } = {}): RefResult {
   const maxStates = opts.maxStates ?? 200_000;
   let service: RService, sem: Semantics, vars: { name: string; type: RType }[], K: { shift: number; M: number; K: number[] };
+  // the clocks of dates: the units that have instants, of each clock, and its name; q ms are one unit of the clocks
+  let units: RefUnit[][] = [], dates: string[] = [], q = 1;
   try {
     const model = buildModel(parse(serviceSrc, "service"), parse(componentSrc, "component"));
     service = model.service;
@@ -190,6 +205,17 @@ export function referenceTimed(serviceSrc: string, componentSrc: string, opts: {
     sem = new Semantics(service, new DslComponent(c, service), { ...(c.per ? { per: c.per.type } : {}), timers: c.timers, entryTimers: entryTimersOf(c.vars) });
     vars = c.vars;
     K = timeConstants(service, c);
+    if (c.clocks?.length) {
+      // the constants, with the longest unit of its own, in units of their greatest common divisor
+      const lits = timeLiterals(service, c), grid = c.clocks.map(gridOf);
+      const step = grid.reduce(gcd);
+      units = c.clocks.map((d) => refUnits(d, step));
+      dates = c.clocks.map((d) => d.name);
+      q = [...lits, ...K.K, step].reduce(gcd);
+      const lens = units.flat().map((x) => x.to - x.from);
+      const big = Math.max(...lits.map(Math.abs), ...lens) / q, lag = (service.time?.lag ?? 0) / q;
+      K = { shift: big, M: (K.K.length ? 4 : 3) * big + lag, K: K.K.map((k) => k / q) };
+    }
   } catch (e) {
     return { result: "error", message: (e as Error).message };
   }
@@ -231,7 +257,44 @@ export function referenceTimed(serviceSrc: string, componentSrc: string, opts: {
   let level = [first];
   const goalReached = service.goals.map(() => false);
   const failures: { kind: string; property?: string }[] = [];
-  const holds = (reg: Region, h: number, op: string, b: number) => reg.holds(h, op, b + K.shift, K.M);
+  const holds = (reg: Region, h: number, op: string, b: number) => reg.holds(h, op, b / q + K.shift, K.M);
+  /** the place among its units of the current unit of clock i */
+  const placeIn = (s: State, i: number) => units[i].findIndex((x) => x.unit === s.dk!.t[i]);
+  /** a run starts at any instant that is in a unit of every clock: every whole one, and one between each two */
+  const starts = (s: State, reg: Region): { s: State; reg: Region }[] => {
+    const from = Math.max(...units.map((us) => us[0].from)), to = Math.min(...units.map((us) => us[us.length - 1].to));
+    const out: { s: State; reg: Region }[] = [];
+    for (let at = from; at < to; at += q) for (const open of [false, true]) {
+      const now = units.map((us) => us.find((x) => x.from <= at && at < x.to)!);
+      const r = reg.copy(), n = structuredClone(s);
+      let h = Math.max(0, ...reg.cl.keys());
+      n.dk!.t = now.map((x) => x.unit);
+      n.dk!.h = now.map((x) => {
+        // the unit ends `left` after `at`, or a fraction less after an instant between `at` and the next whole one
+        const left = (x.to - at) / q;
+        r.cl.set(++h, { I: K.shift - left, c: open ? 1 : 0 });
+        return h;
+      });
+      out.push({ s: n, reg: r });
+    }
+    return out;
+  };
+  /** the ends of units due now: at one instant in the order of the clocks, and none once a range has ended */
+  const boundaries = (s: State, reg: Region): { s: State; reg: Region }[] => {
+    const due = dates.map((_d, i) => i).filter((i) => holds(reg, s.dk!.h[i]!, ">=", 0));
+    if (!due.length || due.some((i) => placeIn(s, i) === units[i].length - 1)) return [];
+    const i = due[0], x = units[i][placeIn(s, i) + 1];
+    const n = structuredClone(s), r = reg.copy();
+    let h = Math.max(0, ...reg.cl.keys());
+    r.cl.set(++h, { I: K.shift - (x.to - x.from) / q, c: 0 });
+    n.dk!.t[i] = x.unit;
+    n.dk!.h[i] = h;
+    // the timers of every date reached now are due now
+    const now = ++h;
+    r.cl.set(now, { I: K.shift, c: 0 });
+    n.dk!.ta.forEach((w, k) => { if (w && w.c === i && w.d <= x.unit) { n.tm![k] = now; n.dk!.ta[k] = null; } });
+    return [{ s: n, reg: r }];
+  };
   for (let depth = 0; level.length; depth++) {
     const next: typeof level = [];
     for (const { s, reg } of level) {
@@ -255,12 +318,14 @@ export function referenceTimed(serviceSrc: string, componentSrc: string, opts: {
       if (d && sem.invariants(s).every((x) => holds(d, x.h, "<=", x.b))) succ.push({ s, reg: d });
       let top = Math.max(0, ...reg.cl.keys());
       const ids = () => ++top;
-      outer: for (const a of sem.enabled(s, domain)) {
+      if (s.dk) succ.push(...(s.dk.t[0] < 0 ? starts(s, reg) : boundaries(s, reg)));
+      // the step function lists its own starts and boundary steps: not taken
+      outer: for (const a of s.dk && s.dk.t[0] < 0 ? [] : sem.enabled(s, domain).filter((x) => x.type !== "tick")) {
         const stack: { ext: boolean[]; watch: boolean[]; tests: boolean[]; order: number[] }[] = [{ ext: [], watch: [], tests: [], order: [] }];
         while (stack.length) {
           const { ext, watch, tests, order } = stack.pop()!;
           let clk: RegionClock | null = null;
-          const r = sem.step(s, { ...a, watch, order }, ext, { fork: true, everyOrder: true, clock: () => (clk = new RegionClock(reg.copy(), tests, ids, K.shift, K.M, K.K)) });
+          const r = sem.step(s, { ...a, watch, order }, ext, { fork: true, everyOrder: true, clock: () => (clk = new RegionClock(reg.copy(), tests, ids, K.shift, K.M, K.K, q)) });
           if (r.k === "need_external") { stack.push({ ext: [...ext, true], watch, tests, order }, { ext: [...ext, false], watch, tests, order }); continue; }
           if (r.k === "cut") throw new Error("internal error: a run with more than 12 external results, which this reference explorer does not model (D6)");
           if (r.k === "need_watch") { stack.push({ ext, watch: [...watch, true], tests, order }, { ext, watch: [...watch, false], tests, order }); continue; }

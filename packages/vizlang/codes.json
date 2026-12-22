@@ -29,6 +29,15 @@
       "summary": "viz gen generated the module."
     },
     {
+      "code": "gen.named_zones",
+      "area": "gen",
+      "rule": "spec.md#named-zones",
+      "summary": "viz gen refused a program whose date types name a time zone: the generated code does not compute its clock yet.",
+      "values": [
+        "zone"
+      ]
+    },
+    {
       "code": "gen.validation_failed",
       "area": "gen",
       "rule": "spec.md#generating-code-and-running-it",
@@ -203,6 +212,15 @@
       "summary": "add_months gives a date beyond the years 0001 to 9999."
     },
     {
+      "code": "runtime.named_zones",
+      "area": "runtime",
+      "rule": "spec.md#named-zones",
+      "summary": "The runtime was given a program whose date types name a time zone, whose clock it does not compute yet.",
+      "values": [
+        "zone"
+      ]
+    },
+    {
       "code": "runtime.no_adapter",
       "area": "runtime",
       "rule": "spec.md#generating-code-and-running-it",
@@ -351,7 +369,7 @@
       "code": "syntax.date_needs_zone",
       "area": "syntax",
       "rule": "spec.md#dates-01",
-      "summary": "A date type without its offset from UTC."
+      "summary": "A date type without its offset from UTC, or its zone."
     },
     {
       "code": "syntax.date_type_form",
@@ -657,12 +675,30 @@
       ]
     },
     {
+      "code": "syntax.tz_form",
+      "area": "syntax",
+      "rule": "spec.md#named-zones",
+      "summary": "'tz' in a service without a release of the tz database, such as tz 2026f.",
+      "values": [
+        "found"
+      ]
+    },
+    {
       "code": "syntax.unexpected_character",
       "area": "syntax",
       "rule": "spec.md",
       "summary": "A character that the language does not use.",
       "values": [
         "character"
+      ]
+    },
+    {
+      "code": "syntax.zone_name_form",
+      "area": "syntax",
+      "rule": "spec.md#named-zones",
+      "summary": "What follows 'zone' is not written as the IANA name of a zone, with no spaces, such as Europe/Paris.",
+      "values": [
+        "found"
       ]
     },
     {
@@ -1085,6 +1121,15 @@
       "values": [
         "date",
         "type"
+      ]
+    },
+    {
+      "code": "type.date_range_empty",
+      "area": "type",
+      "rule": "spec.md#named-zones",
+      "summary": "A date type of a named zone whose clock jumps over every unit of the range: no instant has a date of the type.",
+      "values": [
+        "zone"
       ]
     },
     {
@@ -2372,6 +2417,16 @@
       "summary": "A type declared as an alias of another type."
     },
     {
+      "code": "type.tz_release",
+      "area": "type",
+      "rule": "spec.md#named-zones",
+      "summary": "The service states a release of the tz database other than the one this version of viz has.",
+      "values": [
+        "stated",
+        "release"
+      ]
+    },
+    {
       "code": "type.undeclared_message",
       "area": "type",
       "rule": "spec.md#contract-messages-queue-and-protocol",
@@ -2455,6 +2510,16 @@
       ]
     },
     {
+      "code": "type.unknown_zone",
+      "area": "type",
+      "rule": "spec.md#named-zones",
+      "summary": "A date type names a zone that the release does not have, or a name that only links to another zone.",
+      "values": [
+        "zone",
+        "release"
+      ]
+    },
+    {
       "code": "type.window_needs_date_or_timeline",
       "area": "type",
       "rule": "spec.md#the-clock-of-dates",
@@ -2497,6 +2562,16 @@
       "values": [
         "found",
         "service"
+      ]
+    },
+    {
+      "code": "type.zone_needs_tz",
+      "area": "type",
+      "rule": "spec.md#named-zones",
+      "summary": "A date type names a zone, and the service does not state the release of the tz database ('tz 2026f').",
+      "values": [
+        "zone",
+        "release"
       ]
     },
     {
