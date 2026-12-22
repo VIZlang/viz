@@ -1150,8 +1150,8 @@ export class Semantics {
     }));
   }
 
-  /** On the concrete clock, the first clock of dates whose range has ended at the state's instant, or -1: no step and no
-   *  time is left then */
+  /** On the concrete clock, the first clock of dates whose range has ended at the state's instant, or -1: every step but
+   *  the move of a timeline is refused then, and no time is left */
   ended(s: State): number {
     const dk = s.dk;
     return !dk || dk.t[0] < 0 ? -1 : dk.h.findIndex((h, i) => h! <= s.now! && dk.t[i] >= this.clocks!.last[i]);
@@ -1307,6 +1307,7 @@ export class Semantics {
    *  flight on it is discarded; the runtime delivers the timeout's message to the handler. */
   private timeout(n: State, i: number, a: Extract<Action, { type: "timeout" }>, externals: Answers, watch: Watch): StepResult {
     const p = this.ports[i];
+    if (this.kind[i] === "plain") throw new Error(`timeout ${a.port}: the port has no conversations, and no timeouts`);
     const key = this.kind[i] === "exchange" ? null : this.kind[i] === "inst" ? n.ik! : a.key;
     const ci = n.cv![i].findIndex((c) => c.te !== undefined && c.te !== null && (this.kind[i] === "exchange" || c.k === key));
     if (ci < 0) throw new Error(`timeout ${a.port}: no conversation waits for a timeout`);
