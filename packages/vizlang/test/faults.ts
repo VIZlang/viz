@@ -3,6 +3,7 @@
 // steps in `viz run`. The random programs are in differential/run-faults.ts.
 import { check, runComponent as runAny } from "../src/check/oracle.js";
 import type { Step } from "../src/check/explore.js";
+import { eachMutant } from "./mutant.js";
 
 type R = ReturnType<typeof check>;
 let failures = 0, passes = 0;
@@ -179,6 +180,35 @@ component Impl for Svc {
   line(ok.result !== "error", `accepted: one budget of each kind per port (${show(ok)})`);
   const zero = check(base("faults { loss 1, loss 0 }"), comp);
   line(zero.result === "proved" && !("faults" in zero), `'loss 1, loss 0': the last one counts, as in 0.x (${show(zero)})`);
+
+  // a negative budget: refused in every form that takes a number (a budget below 0 was never used up: any number of faults)
+  const negative: [string, string][] = [
+    ["loss -1", "type.negative_fault_budget"], ["loss -1 on q", "type.negative_fault_budget"], ["loss -9007199254740991", "type.negative_fault_budget"],
+    ["dup -1", "type.negative_fault_budget"], ["dup -2 on p, q", "type.negative_fault_budget"],
+    ["loss -1, loss 1", "type.negative_fault_budget"], ["loss 1, dup -1", "type.negative_fault_budget"],
+    // the words of these three start a fault only before a number: the error is the parser's
+    ["reorder -1", "syntax.expected_fault"], ["reorder -1 on q", "syntax.expected_fault"], ["dead_letter -1 on p", "syntax.expected_fault"],
+    ["dead_letter 0 on p", "type.dead_letter_below_one"],
+  ];
+  const codeOf = (c: typeof check, f: string) => {
+    try { const r = c(base(`faults { ${f} }`), comp, { maxStates: 5000 }); return r.result === "error" ? r.errors[0].code : show(r); }
+    catch (e) { return (e as Error).message; } // a negative budget also made the replay of the counterexample fail
+  };
+  for (const [f, code] of negative) line(codeOf(check, f) === code, `rejected: 'faults { ${f} }' (${codeOf(check, f)})`);
+  const minus = check(base("faults { loss -0, dup -0 on p }"), comp);
+  line(minus.result === "proved" && !("faults" in minus), `'loss -0' is 'loss 0' (${show(minus)})`);
+  const from = "if (typeof f.n === \"number\" && f.n < 0)";
+  await eachMutant([
+    { name: "a negative budget accepted", file: "lang/typecheck.ts", from, to: "if (false)" },
+    { name: "only -1 accepted", file: "lang/typecheck.ts", from, to: "if (typeof f.n === \"number\" && f.n < -1)" },
+    { name: "only named ports checked", file: "lang/typecheck.ts", from, to: "if (typeof f.n === \"number\" && f.n < 0 && f.on)" },
+    { name: "loss only", file: "lang/typecheck.ts", from, to: "if (typeof f.n === \"number\" && f.n < 0 && f.kind === \"loss\")" },
+    { name: "0 refused", file: "lang/typecheck.ts", from, to: "if (typeof f.n === \"number\" && f.n <= 0)" },
+  ], (m, mutated) => {
+    const caught = negative.filter(([f, code]) => codeOf(mutated, f) !== code).map(([f]) => f);
+    if (mutated(base("faults { loss 0 }"), comp).result !== "proved") caught.push("loss 0");
+    line(caught.length > 0, `mutation "${m.name}": fails ${caught.length ? caught.join("; ") : "nothing"}`);
+  });
 }
 
 console.log(failures ? `\n${failures} FAILED, ${passes} passed` : `\nall ${passes} checks passed`);

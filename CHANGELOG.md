@@ -901,6 +901,28 @@ breaking changes.
   the client's own resend is not. A unit that a VIZ receiver deferred, or answered 403, before the port had taken any
   unit is not counted as a copy when handed again. The bounded check of fencing (`test/durable-op6.ts`) has the lift
   of holds by stop records (`--hold-lift`), with a mutation; R4, G5 and Lemma H of durable-op6.md state it.
+- **`viz check --engine bdd` could prove a program that fails, and three programs the typechecker took by mistake
+  (review of PR #18; 0.1.0 has all four).** Verdicts change for these programs, and for no other:
+  - **A false proof.** Engine E4 did not check that an integer passed to an external is within the exact integers
+    (2^53 - 1 in absolute value), which `viz run`, the runtime and the default engine do. A program with
+    `e(a + 1)`, `a` up to 9007199254740991, was `proved` with `--engine bdd`; it is now the violation `runtime_error`
+    (`runtime.beyond_exact`), as without the option. The same gap could name another failure than the default
+    engine's, or stop with an internal error because the counterexample did not replay. **Check again without `--engine`,
+    or with this version, any proof made with `--engine bdd` of a program that passes to an external a computed integer
+    that can be beyond 2^53 - 1.** No other check of E4 had the gap: the assignments, the fields sent and
+    the intermediate values are compared with the default engine at both ends of the exact integers in `test/e4.ts`
+    (with seven mutations) and on random programs by `test/differential/run-e4.ts --edge`; Lemma 5 of
+    docs/design/item5-proof.md is corrected.
+  - **A negative fault budget** (`loss -1`, `dup -1`, with or without `on`) was accepted and never used up: any number of
+    faults. It is refused, with the new code `type.negative_fault_budget`. `reorder -1` and `dead_letter -1` were
+    refused already.
+  - **A name given twice** to the parameters of a handler (`on p?M(x, x)`) was accepted and the last field won in
+    silence. It is refused, with the new code `type.duplicate_param`, as it is in the parameters of an external; and in
+    the event of a `count` or of a goal, with `type.duplicate_bind`, as in every other event.
+  - **Two types written in place** (two fields `x: ordered`, or two of the same `date … in …`) could be bound to one
+    name in a property, although they are two types in a handler. It is refused with `type.bind_types_differ`: declare
+    `type T = ordered` and use T in both.
+
 - **`now(D)` with no date place.** A component that read `now(D)` of a date type (or armed a timer at a date made
   from it) but had no variable, entry or message field of a date type was checked by the 0.x search, which has no
   date clock, and `viz check` reported `violation runtime_error: internal error: now(D) without its date clock`. A
