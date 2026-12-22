@@ -240,7 +240,11 @@ service S { provides p: C  ${types.includes("duration") ? "time { timer lag 1ms 
     ["enum { V1, V2 }", "enum { V1, V2 }", "", true], ["int[0..1]", "int[0..2]", "", true], ["bool", "bool", "", true],
     ["G", "G", "type G = duration { 1s, 2s }", true], ["G", "H", "type G = duration { 1s, 2s } type H = duration { 1s, 2s }", false],
   ];
-  const wrong = (c: typeof check, [a, b, types, one]: (typeof cases)[number]) => props.filter((p) => (codeOf(c, bound(a, b, p, types)) !== "type.bind_types_differ") !== one);
+  // one type: a verdict, not an error of another code; two types: that error
+  const wrong = (c: typeof check, [a, b, types, one]: (typeof cases)[number]) => props.filter((p) => {
+    const got = codeOf(c, bound(a, b, p, types));
+    return one ? got !== "proved" && got !== "violation" : got !== "type.bind_types_differ";
+  });
   for (const k of cases) { const bad = wrong(check, k); line(!bad.length, `${k[0]} and ${k[1]}${k[2] ? ` (${k[2]})` : ""}: ${k[3] ? "one type" : "two types, refused"}${bad.length ? `; not in ${bad.join(" | ")}` : ""}`); }
   const two = check(bound("ordered", "ordered", props[0]), impl);
   line(errs(two).includes("each type written in place is its own"), `the message says what to do: ${errs(two)}`);
@@ -251,6 +255,7 @@ service S { provides p: C  requires r: C  property q: p?A(x) precedes each r!A(x
   await eachMutant([
     { name: "types compared by their text", file: "lang/typecheck.ts", from: "a.k === b.k && (a as { name?: string }).name === (b as { name?: string }).name", to: "(a.k === \"int\" && b.k === \"int\") || typeName(a) === typeName(b)" },
     { name: "types compared by their kind", file: "lang/typecheck.ts", from: "a.k === b.k && (a as { name?: string }).name === (b as { name?: string }).name", to: "a.k === b.k" },
+    { name: "one type refused, with another code", file: "lang/typecheck.ts", from: "const checkBinding = (a: EventRef[], b: EventRef[]) => {", to: "const checkBinding = (a: EventRef[], b: EventRef[]) => { for (const e of a) for (const t of bindsOf(e).values()) if (t.k === \"int\") err(\"type.cannot_compare\", \"refused\", e.loc);" },
   ], (m, mutated) => {
     const caught = cases.filter((k) => wrong(mutated, k).length).map(([a, b]) => `${a} and ${b}`);
     line(caught.length > 0, `mutation "${m.name}": fails ${caught.join("; ") || "nothing"}`);
