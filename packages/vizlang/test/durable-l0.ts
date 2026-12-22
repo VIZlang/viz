@@ -146,6 +146,8 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
   const slot = (i: number, key: Value | undefined) => (sem.kind[i] === "keyed" ? `${i}|${JSON.stringify(key)}` : `${i}|`);
   const toComp = new Map<string, Flying[]>(), fromComp = new Map<string, Flying[]>();
   const last = new Map<string, Flying>(), delivered = new Map<string, Flying>();
+  // the queues on which the runtime rejected a message: the step does not take it, so no side is made for it
+  const rejected = new Set<string>();
   const q = (m: Map<string, Flying[]>, k: string) => { if (!m.has(k)) m.set(k, []); return m.get(k)!; };
   const exch = ports.map((): Value | undefined => undefined);
   // the `dedup` ids: the runtime's number of a message, by port, to the model's id of the same message
@@ -274,8 +276,11 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
       // (a peer's final state on a conversation counts as its initial one: the runtime starts it again there)
       const queues: [string, string][] = sem.kind[i] === "plain" ? [[slot(i, undefined), s.ev[i]]] : s.cv![i].filter((c) => c.o === 1).map((c) => [slot(i, c.k), isFinal(p.contract, c.ev) ? p.contract.initial : c.ev]);
       for (const [sl, ev] of queues) {
-        const side = inst.peer.get(sl);
-        if (!side) continue;
+        // a side the runtime does not keep is the start: the peer at its initial state, with nothing sent to it (but
+        // for a peer whose only messages the component's protocol rejected: it moved, and the runtime keeps no side)
+        if (!inst.peer.has(sl) && rejected.has(sl)) continue;
+        const start = (): Conf[] => [{ e: p.contract.initial, p: [], f: [], u: [] }];
+        const side: Side = inst.peer.get(sl) ?? { log: [], cfg: start(), fol: start() };
         stats.peers++;
         const there = new Set((fromComp.get(sl) ?? []).filter((x) => !x.env).map((x) => x.id));
         const coming = (toComp.get(sl) ?? []).filter((x) => !x.d).map((x) => x.m);
@@ -305,7 +310,8 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
         };
         const whole = !loss && !dup && ordered, early = side.log.some((x) => x.v || (x.a ?? 0) > p.contract.queue);
         if (!side.cfg.some(reaches) && !(whole && side.fol?.some(reaches))) return `the peer's side of ${sl}: the model's peer is in ${ev}, which no configuration reaches (${JSON.stringify(side)}; coming ${coming})`;
-        if (whole && !LATE && !early && side.fol && !side.fol.some(reaches)) return `the peer's side of ${sl}: the model's peer is in ${ev}, which no followed configuration reaches (${JSON.stringify(side)}; coming ${coming})`;
+        if (whole && !side.fol) return `the peer's side of ${sl}: no followed configurations are kept, on a queue whose network is seen whole (${JSON.stringify(side)})`;
+        if (whole && !LATE && !early && !side.fol!.some(reaches)) return `the peer's side of ${sl}: the model's peer is in ${ev}, which no followed configuration reaches (${JSON.stringify(side)}; coming ${coming})`;
       }
     }
     return null;
@@ -463,6 +469,7 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
           const inst = instOf(rt, entity);
           if (ports[i].dedup && head?.id !== undefined && inst?.seen[i].has(f.id)) ids[i].set(inst.seen[i].get(f.id)!, head.id);
           if (got.outcome === "received") delivered.set(sl, f);
+          else if (got.outcome === "rejected") rejected.add(sl);
           break;
         }
         case "advance": vt.now += act.ms; got = { late: rt.tick(entity).late }; break;
@@ -1151,7 +1158,7 @@ if (argv.includes("--findings")) {
 
 if (filter && !pairs().some((e) => e.name.includes(filter))) usage(`no pair's name holds '${filter}'`);
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-durable-l0-"));
-let failures = 0, passes = 0, runs = 0, compared = 0, calls = 0, withG = 0, deferred = 0, waits = 0;
+let failures = 0, passes = 0, runs = 0, compared = 0, calls = 0, withG = 0, peers = 0, deferred = 0, waits = 0;
 try {
   for (const e of pairs()) {
     if (filter && !e.name.includes(filter)) continue;
@@ -1175,8 +1182,11 @@ try {
     compared += stats.compared;
     calls += stats.calls;
     withG += stats.withG;
+    peers += stats.peers;
     deferred += stats.deferred;
     waits += stats.waits;
+    // (a pair with no run compared nothing)
+    if (!t.traces.length) { bad++; first = `no run within ${MAX_STATES} states (--max-states): nothing is compared`; }
     const ok = bad === 0;
     if (ok) passes++; else failures++;
     const more = `${stats.withG ? ` (${stats.withG} with G)` : ""}`
@@ -1192,7 +1202,7 @@ try {
 }
 console.log(failures ? `\n${failures} FAILED, ${passes} passed`
   : `\nall ${passes} pairs agree: ${runs} runs, alpha compared ${compared} times`
-  + `${withG ? ` (${withG} with G not empty)` : ""}, ${calls} external calls matched by name and arguments`
+  + `${withG ? ` (${withG} with G not empty)` : ""}, the peer's side of a queue ${peers} times, ${calls} external calls matched by name and arguments`
   + `${deferred ? `, ${deferred} steps deferred or refused then taken` : ""}`
   + `${waits ? `, ${waits} runs ending on a deferral that waits for a settlement` : ""}`);
 process.exit(failures ? 1 : 0);

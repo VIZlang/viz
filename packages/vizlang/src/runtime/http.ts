@@ -550,7 +550,8 @@ export const PEER_UNAUTHENTICATED = "runtime.peer_unauthenticated";
  *  findings, and a unit partly taken before): not run, and no proof that it was not taken (D-FT-1) */
 export const RECORDED_NOT_RUN = "runtime.recorded_not_run";
 
-/** 11.5: how many times the wait of a unit its receiver goes on refusing is doubled, at most */
+/** 11.5: how many times the wait of a unit its receiver goes on refusing is doubled, at most; the first is `retryDelay`,
+ *  or 1 ms when that is 0 (so that these waits grow for any `retryDelay`) */
 const DOUBLINGS = 10;
 
 /** `peerAuth` read: the mode, and with keys this store's private and public key, the peers' keys and the ports' bindings */
@@ -565,7 +566,8 @@ function isPlain(o: unknown): o is Record<string, unknown> {
 
 /** whether `v`, given where a public key goes, is or holds a private (or secret) key: a `KeyObject` or a `CryptoKey`
  *  not public; PEM with a private block, whatever `type` names it; a JWK with its private part; or any of these as the
- *  `key` of an object of any class, as `createPublicKey` reads it; or whatever else `createPrivateKey` takes */
+ *  `key` of an object of any class, as `createPublicKey` reads it, a string decoded by its `encoding`; or whatever else
+ *  `createPrivateKey` takes */
 function holdsSecret(v: unknown): boolean {
   const one = (k: unknown): boolean => {
     if (k instanceof KeyObject || Object.prototype.toString.call(k) === "[object CryptoKey]") return (k as { type?: unknown }).type !== "public";
@@ -577,7 +579,11 @@ function holdsSecret(v: unknown): boolean {
     return !!k && typeof k === "object" && (k as { d?: unknown }).d !== undefined;
   };
   if (one(v)) return true;
-  if (v && typeof v === "object" && one((v as { key?: unknown }).key)) return true;
+  if (v && typeof v === "object") {
+    const { key, encoding } = v as { key?: unknown; encoding?: unknown };
+    if (one(key)) return true;
+    if (typeof key === "string" && typeof encoding === "string" && Buffer.isEncoding(encoding) && one(Buffer.from(key, encoding))) return true;
+  }
   if (v instanceof KeyObject) return false;
   try { createPrivateKey(v as Parameters<typeof createPrivateKey>[0]); return true; } catch { return false; }
 }
@@ -922,15 +928,20 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
   const lasting = new WeakMap<HandOff, "held" | { why: string }>();
   /** 11.5: per queue, the unit (its last entry: a lazy receipt settles the first ones) whose rounds are counted */
   const rounds = new Map<string, { unit: string; n: number }>();
+  /** the rounds an answer that may settle the unit forgot: counted on when the runtime says the unit stays in flight (a
+   *  2xx of a stale run of the receiver, a settlement the store cut) */
+  const forgotten = new WeakMap<HandOff, { unit: string; n: number }>();
+  const recall = (h: HandOff) => { const r = forgotten.get(h); if (r && !rounds.has(queueOf(h))) rounds.set(queueOf(h), r); };
+  const unitOf = (h: HandOff) => String(h.keys[h.keys.length - 1]);
   const queueOf = (h: HandOff) => JSON.stringify([h.entity, h.queue.port, h.queue.conv ?? null]);
   /** the wait before the unit of `h`, in flight after such a round, is handed again; its second round in a row is
    *  reported, once per unit in a run */
   const backoff = (h: HandOff, why: string): number => {
-    const q = queueOf(h), unit = String(h.keys[h.keys.length - 1]);
+    const q = queueOf(h), unit = unitOf(h);
     let r = rounds.get(q);
     if (r?.unit !== unit) rounds.set(q, (r = { unit, n: 0 }));
-    const wait = retryDelay * 2 ** Math.min(r.n, DOUBLINGS);
-    if (++r.n === 2) notice(`a hand-off of '${h.entity}' on '${h.queue.port}': its unit stays in flight, and its queue waits behind it: ${why}. It is handed again after longer and longer waits, up to ${retryDelay * 2 ** DOUBLINGS} ms (reported once for this unit in this run)`);
+    const first = Math.max(1, retryDelay), wait = first * 2 ** Math.min(r.n, DOUBLINGS);
+    if (++r.n === 2) notice(`a hand-off of '${h.entity}' on '${h.queue.port}': its unit stays in flight, and its queue waits behind it: ${why}. It is handed again after longer and longer waits, up to ${first * 2 ** DOUBLINGS} ms (reported once for this unit in this run)`);
     return wait;
   };
 
@@ -1006,9 +1017,12 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         // only from a VIZ receiver (Lemma AP (b): with keys, a verified answer); without fencing headers, outside
         // "none", it is a receiver outside VIZ's refusal
         const how = r.status === 412 && (r.from || auth.mode === "none") ? "fenced" : r.status >= 200 && r.status < 300 ? "taken" : null;
-        // the run stops on it: the answer's own words name the fence, which the operator needs to start a run above it
-        if (how === "fenced") notice(`${where} was answered 412 by its receiver${r.from ? ` (store ${shown(r.from.store)})` : ""}: ${errorOf(r)}; this run stops (R3)`);
-        if (how) { rounds.delete(queueOf(h)); done(how, r.from, undefined, !r.from); return; }
+        // the answer's own words name the fence, which the operator needs to start a run above it: the runtime gives them
+        // in its notice, once it has judged the answer (one of a stale run of the receiver stops nothing, R3)
+        if (how === "fenced") h.words = `412, ${errorOf(r)}`;
+        const r0 = how && rounds.get(queueOf(h));
+        if (r0 && r0.unit === unitOf(h)) { forgotten.set(h, r0); rounds.delete(queueOf(h)); }
+        if (how) { done(how, r.from, undefined, !r.from); return; }
         // D-FT-1: only an answer that proves the unit not taken is a refusal: a 3xx or 4xx, or any other answer of a durable
         // receiver (its fencing headers: it never refuses past its take point, it closes the connection instead); a
         // 5xx of a receiver outside VIZ may come after it took the unit, so it counts as no answer (outcome unknown)
@@ -1027,7 +1041,6 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       // a try resolves, it never rejects: an error here is the settlement's, thrown by `done` once the answer was given
       if (e instanceof RunStopped) return;
       console.error(`viz runtime: a hand-off of '${h.entity}' on '${h.queue.port}': ${say(e)}`);
-      rewake(h.entity); // the settlement may be committed and the next unit not handed
     });
     sending.add(run);
     void run.finally(() => sending.delete(run));
@@ -1055,14 +1068,18 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     if (old) clearTimeout(old);
     // the host's clock may throw (its error goes to the step that schedules: the runtime throws it at the step's end)
     // or close the adapter: nothing is armed after a close
-    const wait = Math.min(MAX_WAIT, Math.max(0, t.at - runtime.now()));
+    let now: number;
+    // (the timer is due and not armed: the instance owes it)
+    try { now = runtime.now(); } catch (e) { runtime.owe(t.entity); throw e; }
+    const wait = Math.min(MAX_WAIT, Math.max(0, t.at - now));
     if (closed) return;
     timers.set(name, setTimeout(() => {
       timers.delete(name);
       if (closed) return;
       // here no step is there to take a clock that throws: it is reported, and the timer is not fired
       let now: number;
-      try { now = runtime.now(); } catch (e) { report(e, t); return; }
+      // (the timer is still due: the instance owes it, and a wake after `retryDelay` arms it again)
+      try { now = runtime.now(); } catch (e) { report(e, t); runtime.owe(t.entity); return; }
       if (closed) return;
       if (t.at - now > 0) { try { arm(t); } catch (e) { report(e, t); } return; }
       try {
@@ -1076,17 +1093,18 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         if (e instanceof StepError) {
           report(e.cause, t);
           if (e.hookFailed) report(e.hookError instanceof Error ? e.hookError : new Error(`onBreach threw ${say(e.hookError)}`), t);
-        } else { report(e, t); rewake(t.entity); }
+        } else report(e, t);
       }
     }, wait));
   };
   const unarm = (t: Scheduled) => { const h = timers.get(scheduledName(t)); if (h) { clearTimeout(h); timers.delete(scheduledName(t)); } };
   // a wait longer than a timer's longest (MAX_WAIT) is armed in parts, each at most MAX_WAIT, so that the wake comes no
   // earlier than `ms` after it is armed (11.5: a deferral's instant is kept, whatever its length)
-  // An entry that an ordinary error ends (the store's, say), a wake, a step or a settlement, may have left a unit not
-  // handed, and no one else wakes the instance before its next step: it is reported, and a wake is armed after
-  // `retryDelay` (one such wake per instance at a time, so that they never pile up; none after the run's stop, nor on a
-  // quarantined instance, on which nothing is done, Q12)
+  // rule O of durable-proof.md 3.9: an entry that an error of the store or of the clock cuts, whichever it is (a request,
+  // a timer, a settlement, a wake, the restart), may have left a timer not armed, a breach not reported or a unit not
+  // handed, and no one else wakes the instance before its next step: the runtime says so (`onOwed`), and a wake is
+  // armed after `retryDelay` (one such wake per instance at a time, so that they never pile up; none after the run's
+  // stop, nor on a quarantined instance, on which nothing is done, Q12)
   const again = new Set<string>();
   const rewake = (entity: string) => {
     if (closed || runtime.isStopped || runtime.quarantined(entity) || again.has(entity)) return;
@@ -1105,7 +1123,6 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         try { runtime.wake(entity); } catch (e) {
           if (e instanceof RunStopped) return;
           console.error(`viz runtime: a wake of '${entity}': ${say(e)}`);
-          rewake(entity);
         }
       }, step);
       wakes.add(h);
@@ -1123,11 +1140,13 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     unschedule: opts.unschedule ?? (opts.schedule ? undefined : unarm),
     // 11.5: a unit held is not woken; one that goes on being refused is held between its rounds, a step's wake included
     onUnknown: (x, h) => {
+      recall(h);
       const l = lasting.get(h);
       if (l === undefined) wake(x);
       else if (l !== "held") { const release = h.hold(); wake(x, backoff(h, l.why), release); }
       opts.onUnknown?.(x, h);
     },
+    onOwed: (x) => { rewake(x); opts.onOwed?.(x); },
     // 11.2: the binding of a port a learned peer binds, judged again at the settlement, and its notice
     binds,
     onNotice: notice,
@@ -1151,8 +1170,13 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     for (const h of wakes) clearTimeout(h);
     wakes.clear();
   };
-  // a restart that fails (fenced at its fence, or by a later check) leaves nothing armed
-  try { runtime.start(); } catch (e) { quiesce(); throw e; }
+  // a restart that fails (fenced at its fence, by a check, or by an error of the host) leaves nothing armed. One whose
+  // checks all passed, and whose store then could not read an instance, is made: that instance is owed (rule O), and is
+  // woken after `retryDelay`; the others are served
+  try { runtime.start(); } catch (e) {
+    if (!runtime.isStarted || runtime.isStopped || !runtime.isStoreError(e)) { quiesce(); throw e; }
+    console.error(`viz runtime: the restart, on an instance recovered later: ${say(e)}`);
+  }
   // 11.2: the store's id goes in every answer's Viz-Store, signed; one that does not travel as it is would be read
   // otherwise by every peer (no answer would verify, and R3's fence and R4's echo would name another store)
   if (!travels(runtime.storeId)) { quiesce(); throw new Error(`the store's id ${JSON.stringify(runtime.storeId)} does not travel as it is in an HTTP header (${untravelled(runtime.storeId)}): serveDurable does not start`); }
@@ -1238,9 +1262,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       let text: string, body: unknown;
       try { text = raw.toString("utf8"); body = text.trim() ? JSON.parse(text) : {}; } catch (e) { reply(400, { error: `the body is not JSON: ${(e as Error).message}` }); return; }
       const fail = (e: unknown) => {
-        // an ordinary error may have cut the work after the commit: the units of the step are handed at a later wake
         const known = e instanceof RunStopped || e instanceof StaleGeneration || e instanceof OverCapacity || e instanceof StepError || e instanceof BadMessage;
-        if (!known) rewake(entity);
         if (answered) { if (!known) console.error(`viz runtime: a request on '${port}' of '${entity}', after its answer: ${say(e)}`); return; }
         if (e instanceof RunStopped) { answered = true; req.socket.destroy(); return; } // R6: nothing is sent after the stop
         if (e instanceof StaleGeneration) { reply(412, { outcome: "fenced", error: e.message }); return; }

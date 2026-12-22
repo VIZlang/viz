@@ -1354,9 +1354,11 @@ settle it (Lemma U of durable-proof.md 3.5): it proves nothing of the receiver t
 flight and its queue waits. If the refusal never ends (the 422, a port the receiver does not have, or no peer URL),
 the wait does not end either, so the adapter bounds what it costs and tells the operator: after each hand-off whose
 every try was refused or never written, the unit is held, a step's wake included, for `retryDelay` the first time and
-twice the wait before each time after, up to 1,024 times `retryDelay`; the second such round in a row is reported
-(`onNotice`, with the last answer), once per unit in a run. Another answer between two such rounds does not begin them
-again. The hold is a delay, no answer: the runtime gives it to the transport (`HandOff.hold`), it changes no outcome,
+twice the wait before each time after, up to 1,024 times `retryDelay` (1 ms in its place when it is 0, so that the
+waits grow); the second such round in a row is reported
+(`onNotice`, with the last answer), once per unit in a run. Another answer between two such rounds, a 2xx that settles
+nothing (one of a stale run of the receiver) included, does not begin them again: they are forgotten when the unit is
+settled. The hold is a delay, no answer: the runtime gives it to the transport (`HandOff.hold`), it changes no outcome,
 and it ends when its release is called, at a later hold of the unit or with the run. Each hand-off is still counted
 under 4.7's rule, and one beyond the port's `dup` budget still reports its breach: the waits bound their rate, not
 their number (PA-3).
@@ -1477,18 +1479,22 @@ never `lost`; the `Retry-After` of a deferred unit of several messages at a full
 wake of a unit's publisher ended by an error of the store, once: armed again after `retryDelay` (the unit had waited
 for the instance's next step); an `onNotice` whose promise rejects, which leaves no unhandled rejection; a private key
 of a peer in the other forms `createPublicKey` reads (a `CryptoKey`, a key held by an object of a class, a PEM private
-block under a `type` that names a public one, a JWK with its private part). Its mutations bring each of these defects
-back.
+block under a `type` that names a public one, also in base64 or hex with its `encoding`, a JWK with its private part).
+Its mutations bring each of these defects back.
 
 **Gate `peer-waits`** (same file and stores), the units that wait: a unit answered `runtime.recorded_not_run` handed
 once in the run, with one notice, whatever wakes its publisher (it was handed again at every `retryDelay`, each time
 counted and reported); a unit an earlier run handed, refused at every try: its hand-offs at doubling waits, a step's
-wake between two of them handing nothing, one notice, and, taken in the end, its queue going on; a 500 of a receiver
+wake between two of them handing nothing, one notice for each such unit, and, taken in the end, its queue going on; the
+waits kept through an answer that settles nothing (a 2xx of a stale run of the receiver, a connection cut), their bound,
+and `retryDelay` 0; the same on a port with no peer URL; a 500 of a receiver
 that failed before it read its index, given to a unit the earlier run had handed: not `lost`; an error of the store at
-each entry of the run (a step after its commit, a settlement, a timer), after which the units not handed are handed at
-a later wake; a 403 answered before it is reported, so that a host that delivers from the notice does not leave the
-request without an answer; an instance named `.` or `..`, never written, with a notice; a 412 reported with the
-receiver's words, which name the fence, before the run stops; a leap second in `Retry-After`. A mutation for each.
+each entry of the run (a request's step, a settlement, a wake, a timer's step, the restart) or of the clock at a timer,
+after which the units, the timers and the breaches owed are given at a later wake (rule O of durable-proof.md 3.9); a
+403 answered before it is reported, so that a host that delivers from the notice does not leave the request without an
+answer; an instance named `.` or `..`, never written, with keys or without, with a notice; a 412 reported with the
+receiver's words, which name the fence, as what it did (the run stopped or, of a stale run of the receiver, nothing); a
+leap second in `Retry-After`, to its instant, and an RFC 850 date over 50 years ahead. A mutation for each.
 
 **Mutations**, each of which must fail the gate: the verification skipped (every signature taken); the body left out of
 the signed string (or its length prefix left out); the request's string left out of the answer's; the generation left
@@ -1630,6 +1636,13 @@ waits of a unit whose refusal does not settle it, and their one notice (11.5; Le
 (21) the 403 written before it is reported, and a 412 reported with the fence it names; (22) an instance named by a
 dot segment never sent (11.2); (23) the other forms of a private key given for a peer refused; (24) a wake armed after
 an error of the store at any entry, not only at a wake.
+
+**Third list (2026-12-22)**, reported in the same way: (25) what an error of the store or of the clock kept from the
+host given at a later entry, whatever entry it cut, as one rule (rule O of durable-proof.md 3.9), and an adapter that
+serves when only the recovery of one instance failed after every check of the restart passed; (26) the notice of a 412
+given by the runtime once it has judged the answer, so that one of a stale run no longer says the run stops; (27) the
+waits of 11.5 kept through a 2xx that settles nothing, and growing from 1 ms with `retryDelay` 0; (28) a private key
+given for a peer as encoded PEM refused.
 
 ### 11.10 Open items
 
