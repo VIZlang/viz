@@ -211,9 +211,10 @@ them (`id`, the one a later run reports them with), its cause the host's error, 
 caller and the host can match the two reports; after a commit with no breach, or with `onBreach` set, the host's
 error is thrown unchanged. A step that threw its own `StepError` keeps it as the error thrown, and the first host
 error of its report (an `onBreach` that threw) goes with it as its `hookError` (`hookFailed`), as in 0.1, so the
-HTTP adapter reports both for a timer. An entry that ends with another error of its own (a message its port does not
-have, a request of a stale run) keeps it too, and the first host error of the work after it is its `hostError` (a notice
-when it cannot hold one). Only the run's own lifecycle errors cut the work: its stop (its flag set), and a store breach
+HTTP adapter reports both for a timer. An entry that ends with another error (a message its port does not have, a
+request of a stale run, the store's, the first of several of the host) keeps it too, and every other error the entry met
+is its `hostError`: one place, the entry's end, puts them together, so none is lost, whoever threw it (a notice when the
+error thrown cannot hold them; durable-proof.md 3.9). Only the run's own lifecycle errors cut the work: its stop (its flag set), and a store breach
 it found on the instance of the work (at the restart, the work on that instance only); a store breach of another
 instance, or a peer's stop or store breach, thrown through a callback or a transport, is a host error. A transport that throws before it
 answered leaves the unit `unknown` (in flight, handed again at the next wake). (A step the 0.1 runtime
