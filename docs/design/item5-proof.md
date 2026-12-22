@@ -508,8 +508,11 @@ M1 and M2 are independent. M3 needs M2; with item 4, the boundary list is item 4
   (gate G3) does not hold there, with or without opaque values, in E4 as it was before this item too: a provider that
   sends `Ev` in a loop with `queue 2` and `dup 1` is proved with 15 skeletons and 12 states of E2 (30 and 26 with an
   opaque field), and with `queue 1` and `dup 2` with 19 and 16. The verdicts are not affected: E4 explores more
-  skeletons, each a state of the step function. Solutions: (a) leave the ids out of the skeleton, with a proof that no
-  step of the subset reads them (only `reorder` and a loss on a requires port do, both outside it); (b) number them by
+  skeletons, each a state of the step function. Solutions: (a) leave the ids out of the skeleton, with a proof that two
+  states equal but for their ids stay so. Steps of the subset do read ids: `dup` gives a message one only if it has none,
+  and `freshId` takes the least one not in the state. So the proof must show that these reads change ids only, never
+  which actions are enabled, a value or a monitor, and that the steps that tell copies apart by id (`reorder`, a loss on
+  a requires port) are outside the subset; (b) number them by
   first appearance, as the opaque values, which joins only a part of the skeletons; (c) keep them and the exception to
   G3. Impact: (a) gives the bound back and changes `states` and `transitions` of programs E4 accepted before item 5
   (G4's record, a review by a human). **Recommended: (a)**, in its own change.
