@@ -25,6 +25,12 @@ breaking changes.
   (`syntax.date_needs_zone`, `syntax.offset_form`, `syntax.expected_service_item`), with the same codes. The VS Code
   extension's checker, whose build had stopped working, builds and loads again, with the zones, and `npm test` runs the
   extension's tests on it (`test/vscode-checker.ts`).
+- **The last instant of a run with several clocks of dates (docs/design/item4-proof.md, O4).** When `viz run` advances
+  to the exact end of a date range, every other clock now shows the unit that ends there, as in the checker; before, a
+  clock with a boundary at that instant showed its next unit unless a timer waited for it. The same holds
+  for a counterexample that ends at that instant. Only the `today` (and the `tick` of the enabled steps) at that last
+  instant changes, also in fixed offsets: of a counterexample, the dates of its last step, and never the result, the
+  property or the steps. Reviewed and accepted by the maintainer.
 - **The tz data of named zones (item 4 of 0.2, milestone M1; docs/design/item4-proof.md).** The reader of compiled
   zones (`src/lang/tz.ts`: TZif version 2 or later and the rule of its footer, expanded as far as a date type needs; a
   file it does not understand in full is refused), the wall clock of a zone (`src/lang/dates.ts`: the first instant of

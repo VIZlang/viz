@@ -178,6 +178,19 @@ console.log("[viz run: the units of a zone]");
     line(s?.start === "@2027-10-31T02:30:00.000+01:00" && s.today!.E === "@2027-10-31T02:00", `two clocks, the first in an offset: ${s?.start}, ${JSON.stringify(s?.today)}`);
   }
 
+  {
+    // the exact end of the first range that ends, where the other clock has a boundary (O4): no boundary step is taken
+    // there, so both clocks show the unit that ends, whether a timer waits for the next one or not
+    const [a, b, e] = ["@2027-03-28T00:00", "@2027-03-28T01:00", "@2027-03-28T05:00"];
+    for (const [zone, zoneE] of [["+01:00", "+01:00"], ["Europe/Paris", "+01:00"], ["+01:00", "Europe/Paris"]]) for (const waits of [false, true]) {
+      const t = `type D = date 1h in ${a} .. ${b} zone ${zone}\ntype E = date 30min in ${a} .. ${e} zone ${zoneE}`;
+      const c = `component X for S {\n  timer T\n  var e: E\n  on cli?Go { e = now(E)  ${waits ? `e = ${zoneE === "Europe/Paris" ? "@2027-03-28T03:00" : "@2027-03-28T02:00"}  start T at e` : "start T after 9h"} }\n  on T { send cli!Ok(now(D)) }\n}\n`;
+      const r = runComponent(service(t), c, { trace: [{ act: { type: "env_send", port: "cli", msg: "Go", values: [] } }, { act: { type: "deliver", port: "cli" } }, { act: { type: "advance", ms: 2 * HOUR } }] as never }) as Outcome;
+      const got = JSON.stringify(r.steps?.at(-1)?.today);
+      line(got === `{"D":"${b}","E":"@2027-03-28T01:30"}`, `the end of D's range (${zone}, E in ${zoneE}), ${waits ? "a timer waiting for E's next unit" : "no timer waiting"}: ${r.message ?? got}`);
+    }
+  }
+
   // a timer at a date (5.2 (1) and (4)): at the first instant of its label, an empty one included
   const timer = (what: string, type: string, start: string, d: string, ms: number, now: string, times?: number[]) => {
     const c = `component X for S {\n  timer T\n  var d: D\n  on cli?Go { d = @${d}  start T at d }\n  on T { send cli!Ok(now(D)) }\n}\n`;
@@ -444,6 +457,7 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "G5", name: "the horizon of the later clocks at n - 1", file: "run/step.ts", from: "n.dk.t[k] < this.clocks!.last[k]", to: "n.dk.t[k] < this.dclocks[k].n - 1" },
   { gate: "end", name: "the urgency guard names the end at n - 1", file: "run/step.ts", from: `why: dk.t[i] >= ${LAST} ?`, to: "why: dk.t[i] >= c.n - 1 ?" },
   { gate: "end", name: "advance stops at n - 1", file: "run/step.ts", from: "dk.t[i] >= cl.last[i]", to: "dk.t[i] >= this.dclocks[i].n - 1" },
+  { gate: "runs", name: "advance passes at once a boundary at the end of the span (O4)", file: "run/step.ts", from: "Math.min(target, over - 1)", to: "Math.min(target, over)" },
   { gate: "definition", name: "advance passes units up to n - 1", file: "lang/dates.ts", from: "unitOf(to, c) : this.last[i]", to: "unitOf(to, c) : c.n - 1" },
   { gate: "G5", name: "an empty unit not skipped by the boundary step", file: "lang/dates.ts", from: "b = unitStart(t + 1, c), unit = unitOf(b, c);", to: "b = unitStart(t + 1, c), unit = t + 1;" },
   { gate: "G5", name: "a type that nothing reads bounds the run", file: "lang/typecheck.ts", from: 't.k === "date" && clock.has(t.name)', to: 't.k === "date"' },
@@ -496,6 +510,9 @@ await eachMutant(MUTANTS, async (x, mutated, load) => {
       const c = "component X for S {\n  timer T\n  var d: D\n  on cli?Go { d = @2027-03-28T02:00  start T at d }\n  on T { send cli!Ok(now(D)) }\n}\n", t = "type D = date 1h in @2027-03-28T00:00 .. @2027-03-28T05:00 zone Europe/Paris";
       const armed = run1(service(t), c, { trace: [{ act: { type: "env_send", port: "cli", msg: "Go", values: [] } }, { act: { type: "deliver", port: "cli" } }, { act: { type: "advance", ms: 2 * HOUR } }] as never }) as Outcome;
       const at = armed.steps ? label(armed.steps.at(-1)!) : armed.message, half = run(t, undefined, [0, HOUR + 0.5, 90 * MIN + 0.5], TODAY, run1), then = half.steps ? label(half.steps.at(-1)!) : half.message;
+      const two = "type D = date 1h in @2027-03-28T00:00 .. @2027-03-28T01:00 zone Europe/Paris\ntype E = date 1h in @2027-03-28T00:00 .. @2027-03-28T05:00 zone Europe/Paris";
+      const stop = run(two, undefined, [0, 2 * HOUR], "component X for S {\n  var e: E\n  on cli?Go { e = now(E)  send cli!Ok(now(D)) }\n}\n", run1).steps?.at(-1)?.today;
+      if (stop?.E !== "@2027-03-28T01:00") return `at the end of D's range, E shows ${stop?.E}`;
       return at !== "@2027-03-28T03:00" ? `at the jump, with a timer: ${at}` : then !== "@2027-03-28T01:00" ? `at 01:30 and 0.5 ms: ${then}` : null;
     },
     start: () => {

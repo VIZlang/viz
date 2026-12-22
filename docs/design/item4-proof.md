@@ -408,7 +408,8 @@ The release is the input every proof above takes as given. What VIZ does with it
 
 ## 7. Effect on the search and the counts
 
-- **Programs with fixed offsets**: no change, byte for byte (Theorem 1, G7).
+- **Programs with fixed offsets**: no change, byte for byte (Theorem 1, G7), but for the last instant of a run with
+  several clocks (section 11, O4).
 - **Programs with named zones** are new, so nothing regresses. Their cost is 0.1's cost per unit: the start adds one
   choice per non-empty segment (empty units remove choices), and a program whose only date is `now(D)` has a fixed
   number of states per unit. The extrapolation constant grows from G to max ℓ_i (25 h instead of 24 h for days in a
@@ -516,14 +517,24 @@ M1 is independent of everything else in 0.2. M3 and M4 need M2.
 - **O3. Instants shown in local time.** Traces show `time` instants from the start of the run (`@5000ms`). Showing
   them in a named zone is presentation only, with no proof obligation, and is left to item 10's renderer.
 
-- **O4. The last instant of a run with several clocks.** Present in 0.1 too, with fixed offsets. When `viz run`'s
-  `advance` stops at the exact end of one clock's range, and another clock has a boundary at that instant, the
-  `today` of that last step shows the other clock's new unit when no timer waits for it, and the unit that ended when
-  one does; the checker's `tick` takes no boundary step there (5.2 (1)). No verdict depends on it: every step at that
+- **O4. The last instant of a run with several clocks.** Closed by solution (a), **accepted by the owner
+  (2026-12-22)**. It was present in 0.1 too, with fixed offsets. When `viz run`'s
+  `advance` stopped at the exact end of one clock's range, and another clock had a boundary at that instant, the
+  `today` of that last step showed the other clock's new unit when no timer waited for it, and the unit that ended when
+  one did; the checker's `tick` takes no boundary step there (5.2 (1)). No verdict depends on it: every step at that
   instant is refused (`outside_date_range`). Solutions: (a) `advance` passes at once only the boundaries before the
   end of the span, so the unit that ended is shown, as in the checker; (b) it takes every boundary at that instant.
-  Proposed: (a). It changes the text of some traces of 0.1, so it needs a human's review (AGENTS.md, "Never change a
-  verdict"), and G7's record is then written again.
+  As built: `advance` passes at once no boundary at the end of the first range that ends or later, and its loop already
+  took none there, so both cases show the unit that ended. The comparison of G5 with the definition no longer accepts
+  the next unit at that instant, and `test/zones.ts` has both cases, in fixed offsets and in named zones, and the
+  mutation that passes the boundary. The checker writes the steps of a counterexample with the
+  same `advance`, so one whose last step is at that instant shows the unit that ended too. AGENTS.md counts the counterexample
+  as part of the verdict, hence the owner's review: over 5,928 programs compared with the checker of before, 5
+  counterexamples change, each in the dates of its last step only; no result, property, count or step does. In G7's record 25 programs of 305
+  change, all with two clocks, in the digest of their runs only, and each difference was read as the `today` of one
+  clock, one unit back, in the steps at the end instant; where the clock had shown its last unit, the list of enabled
+  steps also gains its `tick`, which it lists for every clock that has a later unit. Those 25 digests were written
+  again, and no other. To undo the change, remove the bound in `advance` and restore those digests.
 
 ## 12. Decisions for the owner
 

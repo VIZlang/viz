@@ -70,16 +70,15 @@ export function compareZones(check: typeof Check, g: { service: string; componen
   // the counterexample's instants: the dates it shows are the units of the definition at those instants
   const start = main.steps[0]?.start;
   if (start !== undefined) {
-    // The run ends with the first range that ends. At that instant the checker takes no boundary step (5.2 (1)), so each
-    // clock is in the unit it was in just before; `advance` moves on a clock whose boundary there starts no timer, as in
-    // 0.1 (item4-proof.md, section 11), and no step can read it. Only there, both units are taken
+    // The run ends with the first range that ends. At that instant no boundary step is taken, by the checker (5.2 (1)) or
+    // by `advance` (O4), so each clock still shows the unit that ends there
     const names = Object.keys(main.steps[0].today!);
     const from = instant(start), end = spanOf(units.filter((_, i) => names.includes(g.dates[i].name)))!.to;
     for (const s of main.steps) {
       const at = from + Number(/^@([\d.]+)ms$/.exec(s.now!)![1]);
       for (const [name, shown] of Object.entries(s.today!)) {
         const i = g.dates.findIndex((d) => d.name === name);
-        const now = units[i].filter((y) => (y.from <= at && at < y.to) || (at === end && y.to === at)).map((y) => local(g.dates[i], y.unit));
+        const now = units[i].filter((y) => at === end ? y.from < at && at <= y.to : y.from <= at && at < y.to).map((y) => local(g.dates[i], y.unit));
         if (!now.some((w) => w.slice(0, shown.length - 1) === shown.slice(1))) return { why: `${verdict}: step ${s.step} at ${new Date(at).toISOString()} shows ${name} ${shown}; it is ${now.join(" or ") || "outside its range"}` };
       }
     }

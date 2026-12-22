@@ -1163,10 +1163,13 @@ export class Semantics {
     const cl = this.clocks!;
     if (n.dk && n.dk.t[0] >= 0) {
       const dk = n.dk;
+      // no boundary step is taken at the end of the first range that ends, nor passed at once (item4-proof.md O4): every
+      // clock still shows there the unit that ends, as in the checker, whether a timer waits for the next one or not
+      const over = Math.min(...dk.h.map((h, i) => h! + cl.toEnd(i, dk.t[i]) * scale)), till = Math.min(target, over - 1);
       this.dclocks.forEach((_c, i) => {
         const h = dk.h[i]!;
-        if (h > target) return;
-        const to = cl.pass(i, dk.t[i], Math.floor((target - h) / scale), dk.ta.flatMap((x) => (x !== null && x.c === i ? [x.d] : [])));
+        if (h > till) return;
+        const to = cl.pass(i, dk.t[i], Math.floor((till - h) / scale), dk.ta.flatMap((x) => (x !== null && x.c === i ? [x.d] : [])));
         if (to) { dk.t[i] = to.unit; dk.h[i] = h + to.ms * scale; }
       });
     }
