@@ -7,7 +7,8 @@
 //   --merge FILE  runs no seed: it reads the counters of every part (a JSON list of them), adds them up, and the
 //                 script then makes its usual checks over the sums, with the same count: the same verdict, on the
 //                 same totals, as one run over all the seeds.
-// Without either option nothing changes.
+// Without either option nothing changes. A whole run and a merge end with one more check: the seeds run, counted as
+// the test takes them, are all of from..from+count-1, so a run that compared fewer programs than it names fails.
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -38,8 +39,14 @@ export interface Counters {
   /** the run a part belongs to: the script, its arguments but --shard, and the part (a merge accepts only a whole
    *  set of parts of its own run) */
   run: { script: string; args: string[]; i: number; k: number; source: string; fixtures?: string };
-  disagreements: number; tally: Record<string, number>; extra: Record<string, number>;
+  seeds: Ran; disagreements: number; tally: Record<string, number>; extra: Record<string, number>;
 }
+
+/** The seeds a process has run: how many, and the sum of their places in from..from+count-1, modulo 2^32 (a part that
+ *  runs the seeds of another part has the right number of them, and another sum). */
+interface Ran { n: number; sum: number }
+const MOD = 2 ** 32;
+const addRan = (a: Ran, b: Ran): Ran => ({ n: a.n + b.n, sum: (a.sum + b.sum) % MOD });
 
 export interface Shard {
   mode: "all" | "shard" | "merge";
@@ -47,6 +54,9 @@ export interface Shard {
   seeds: Iterable<number>;
   /** whether it runs the cases that are not seeds (part 1, or the whole run) */
   first: boolean;
+  /** the seeds run so far, and those of the whole run, which the end of a whole run or of a merge compares */
+  ran: Ran;
+  whole: Ran;
   /** with --merge: the sums of the parts */
   merged?: Counters;
   /** with --shard: the run this part belongs to */
@@ -89,6 +99,7 @@ export function shardOf(args: string[], from: number, count: number, fixtures?: 
     if (v === undefined || v.startsWith("--")) throw new Error(`${name} takes a value`);
     return v;
   };
+  const whole: Ran = { n: count, sum: Number((BigInt(count) * BigInt(count - 1) / 2n) % BigInt(MOD)) };
   const merge = opt("--merge");
   const spec = opt("--shard");
   if (merge !== undefined && spec !== undefined) throw new Error("--shard and --merge do not go together");
@@ -105,30 +116,39 @@ export function shardOf(args: string[], from: number, count: number, fixtures?: 
     if (parts.some((p) => p.run.fixtures !== fixtures)) throw new Error(`--merge: the parts in ${merge} tested other fixtures than those on disk now`);
     // and ran the checker and the tests as they are now
     if (parts.some((p) => p.run.source !== sourceDigest())) throw new Error(`--merge: the parts in ${merge} ran another checker or other tests than those on disk now (packages/vizlang/src, test/differential)`);
-    const merged: Counters = { run: { script, args: own, i: 0, k, source: sourceDigest(), ...(fixtures !== undefined ? { fixtures } : {}) }, disagreements: 0, tally: {}, extra: {} };
+    const merged: Counters = { run: { script, args: own, i: 0, k, source: sourceDigest(), ...(fixtures !== undefined ? { fixtures } : {}) }, seeds: { n: 0, sum: 0 }, disagreements: 0, tally: {}, extra: {} };
     for (const p of parts) {
+      merged.seeds = addRan(merged.seeds, p.seeds);
       merged.disagreements += p.disagreements;
       for (const [k, v] of Object.entries(p.tally)) merged.tally[k] = (merged.tally[k] ?? 0) + v;
       for (const [k, v] of Object.entries(p.extra)) merged.extra[k] = (merged.extra[k] ?? 0) + v;
     }
-    return { mode: "merge", seeds: [], first: false, merged };
+    return { mode: "merge", seeds: [], first: false, ran: merged.seeds, whole, merged };
   }
   /** every k-th seed of from..from+count-1, from the i-th */
   const every = (i: number, k: number): Iterable<number> => ({ *[Symbol.iterator]() { for (let o = i - 1; o < count; o += k) yield from + o; } });
-  if (spec === undefined) return { mode: "all", seeds: every(1, 1), first: true };
+  /** the seeds as the test takes them: each is counted once the test is done with it */
+  const ran: Ran = { n: 0, sum: 0 };
+  const counted = (seeds: Iterable<number>): Iterable<number> => ({ *[Symbol.iterator]() { for (const seed of seeds) { yield seed; Object.assign(ran, addRan(ran, { n: 1, sum: (seed - from) % MOD })); } } });
+  if (spec === undefined) return { mode: "all", seeds: counted(every(1, 1)), first: true, ran, whole };
   const m = /^(\d+)\/(\d+)$/.exec(spec);
   const i = m ? Number(m[1]) : NaN, k = m ? Number(m[2]) : NaN;
   if (!(k >= 1 && i >= 1 && i <= k)) throw new Error(`--shard takes i/k with 1 <= i <= k, got '${spec}'`);
-  return { mode: "shard", seeds: every(i, k), first: i === 1, run: { script: scriptName(), args: without(args, "--shard"), i, k, source: sourceDigest(), ...(fixtures !== undefined ? { fixtures } : {}) } };
+  return { mode: "shard", seeds: counted(every(i, k)), first: i === 1, ran, whole, run: { script: scriptName(), args: without(args, "--shard"), i, k, source: sourceDigest(), ...(fixtures !== undefined ? { fixtures } : {}) } };
 }
 
 /** The end of the seeds: a part prints its counters and stops (exit code 1 on a disagreement); a merge puts the
- *  sums into the script's counters, for its checks over the totals; a whole run goes on as before. */
+ *  sums into the script's counters, for its checks over the totals; a whole run goes on as before. A whole run or a
+ *  merge whose seeds are not all those of --count fails here. */
 export function endOfSeeds(sh: Shard, c: { disagreements: number; tally: Map<string, number>; extra?: Record<string, number> }): { disagreements: number; extra: Record<string, number> } {
   if (sh.mode === "shard") {
-    const out: Counters = { run: sh.run!, disagreements: c.disagreements, tally: Object.fromEntries(c.tally), extra: c.extra ?? {} };
+    const out: Counters = { run: sh.run!, seeds: sh.ran, disagreements: c.disagreements, tally: Object.fromEntries(c.tally), extra: c.extra ?? {} };
     console.log(`SHARD-RESULT ${JSON.stringify(out)}`);
     process.exit(c.disagreements ? 1 : 0);
+  }
+  if (sh.ran.n !== sh.whole.n || sh.ran.sum !== sh.whole.sum) {
+    console.log(`differential test FAILED: ${sh.ran.n} seeds were run${sh.ran.n === sh.whole.n ? ", but not each of the" : ", not the"} ${sh.whole.n} of --count`);
+    process.exit(1);
   }
   if (sh.mode === "merge") {
     const m = sh.merged!;

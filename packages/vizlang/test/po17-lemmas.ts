@@ -10,7 +10,8 @@
 //   O3 a thrown value: a RuntimeErr by message, `where`, code and values; a value thrown by `choose` must come out as
 //      the same object;
 //   O4 the variables and the arguments given are the same after the run.
-// Numbers are compared with Object.is (-0 is not 0), a bigint is shown as such, undefined is not absent.
+// Numbers are compared with Object.is (-0 is not 0, and NaN and the infinities are not none), a bigint is shown as
+// such, undefined is not absent. A check without a case fails.
 // The module-level checks (R63 to R68, V2, V3, the shared helpers) compare the module's data with the sources.
 // Every rule of po17-proof.md 4.1 must be covered by at least one check; the script fails otherwise.
 //
@@ -49,9 +50,9 @@ async function load(svc: string, comp: string, edit?: (code: string) => string):
 }
 
 // ---------------------------------------------------------------- the observation
-/** strict text of a value: -0, bigint, undefined and Maps shown */
+/** strict text of a value: -0, NaN, the infinities, bigint, undefined and Maps shown */
 const show = (x: unknown) => JSON.stringify(x, (_k, v) =>
-  typeof v === "bigint" ? `${v}n` : Object.is(v, -0) ? "-0" : v === undefined ? "<undefined>" : v instanceof Map ? { Map: [...v] } : v);
+  typeof v === "bigint" ? `${v}n` : Object.is(v, -0) ? "-0" : typeof v === "number" && !Number.isFinite(v) ? `<${v}>` : v === undefined ? "<undefined>" : v instanceof Map ? { Map: [...v] } : v);
 /** the value an external named `stop` throws: it must come out of both runs as the same object */
 const STOP = { stop: true };
 /** a concrete clock (now = `now`) whose calls are logged: O1 */
@@ -75,7 +76,7 @@ function observe(c: Run, vars: Record<string, unknown>, k: Case): { obs: string;
     ...(k.key !== undefined ? { key: k.key } : {}), ...(k.inst !== undefined ? { inst: k.inst } : {}),
     fresh: (t) => { log.push(["fresh", t]); return `#f${++fresh}`; },
     clock: clockOf("clock", 1000, log),
-    lines: { H: clockOf("H", 50, log) },
+    lines: { H: clockOf("H", 50, log), L: clockOf("L", 80, log) },
     today: { Day: 3, Half: 7 },
   };
   const args = k.a ?? [];
@@ -339,6 +340,14 @@ await check(["R48"], "timeline.store", LINE,
   `component C for S { var h: H  var g: H  on cli?Go(n, at) { g = now(H) + n  g = now(H) - 2  g = h  if n == 1 { g = none }  g = at } }`,
   grid({ h: [null, 3], n: [0, 1] }).map((x) => ({ a: [x.n, 52], v: { h: x.h } })));
 
+// R40, R41, R45, R48 with two timelines, and R8 with two date clocks: each read and each comparison names its own
+const LINES = svc({ types: "type H = timeline  type L = timeline", fields: "n: int[0..3]" });
+await forms(["R40", "R41", "R45", "R48"], "timelines.two", LINES, "var h: H  var l: L  var b: bool = false", "n",
+  ["b = now(H) >= h", "b = now(L) >= l", "b = l + n > now(L)", "b = h == none or h < now(H)  b = l == none or l < now(L)", "h = now(H) + n", "l = now(L) + n", "l = now(L) - n  h = now(H) - n"],
+  grid({ h: [null, 50, 80], l: [null, 50, 80], n: [0, 3] }).map((x) => ({ a: [x.n], v: { h: x.h, l: x.l } })));
+await check(["R8"], "today.two", svc({ types: `${DAY}  type Half = date 12h in @2027-01-01 .. @2027-01-31 zone +00:00`, service: "time { timer lag 0ms }" }),
+  `component C for S { var d: Day  var e: Half  var b: bool = false  on cli?Go { e = now(Half)  d = now(Day)  b = now(Half) > e } }`, [{}, { v: { d: 30, e: 2 } }]);
+
 // R46: an assignment, for every kind, with none where the kind has it, outside the range, beyond 2^53
 const zoo: [string, string, unknown[]][] = [
   ["bool", "bool", [true, false]], ["int", "int[-3..3]", [-3, 0, 3]], ["enum", "E", ["a", "toString"]],
@@ -512,7 +521,7 @@ await moduleCheck(["V2", "V11"], "V2.reduction", () => {
     const values = (t: RType): Value[] => t.k === "int" ? range(t.lo, Math.min(t.hi, t.lo + 2)) : t.k === "bool" ? [false, true] : t.k === "enum" ? t.values : [];
     const ia = A.initial(), ib = B.initial();
     if (show(ia) !== show(ib)) bad.push("initial");
-    if (ia.k !== "ok" || ib.k !== "ok") return bad;
+    if (ia.k !== "ok" || ib.k !== "ok") { bad.push(`no step was taken: the initial states are ${ia.k} and ${ib.k}`); return bad; }
     let frontier = [[ia.state, ib.state]], steps = 0;
     for (let depth = 0; depth < 3; depth++) {
       const next: typeof frontier = [];
@@ -540,6 +549,7 @@ fs.rmSync(dir, { recursive: true, force: true });
 let failed = 0, cases = 0;
 for (const r of results) {
   cases += r.cases;
+  if (r.cases === 0 && !r.bad.length) r.bad.push("no case was run");
   if (r.bad.length) failed++;
   console.log(`${r.bad.length ? "FAIL" : "ok  "} ${r.name} (${r.cases} cases; ${r.rules.join(" ")})${r.bad.length ? `\n     ${r.bad.slice(0, 2).join("\n     ")}${r.bad.length > 2 ? `\n     … and ${r.bad.length - 2} more` : ""}` : ""}`);
 }

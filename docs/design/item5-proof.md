@@ -35,7 +35,14 @@ forms of 0.1. "E4 agrees with E2" (written E4 ≡ E2) means what the E4 differen
 2. for a violation, E4 finds a failure at the same breadth-first level as E2's, E2's kind and property are among the
    failures E4 finds at that level, and E4's counterexample has that level's length and is replayed by `viz run`.
 
-`inconclusive` (a budget, a BDD limit) is a resource limit, never a verdict, and is outside ≡.
+The test also checks what E4 says of the failure it reports: its kind, property, code and values are those of the
+replay, and where E2 gives the same counterexample they are E2's. The details are then the same too, but for words: E4
+writes a detail as the search of the forms of 0.1 does (`check/keyed.ts`), and the search of 0.x says more (the state of
+the protocol and what it allows there, the fields of a message sent outside it, why a `precedes each` fails). When E2
+reports another failure of the same level, the two are not compared: both are failures of the program.
+
+`inconclusive` (a budget, a BDD limit) is a resource limit, never a verdict, and is outside ≡: two results that are both
+inconclusive are not counted as agreement.
 
 **PO7 (opaque values).** For every program P in E4's subset of section 3, E4(P) ≡ E2(P). In particular the encoding
 needs only k distinct names per opaque type, where k is the data-independence bound of P (Lemma 4), and the
@@ -431,7 +438,8 @@ E4 adds no assumption about the world. What its verdicts rest on, beyond E2's ow
   offsets and, once item 4 lands, named zones), 3,000 seeds: E4 ≡ E2. Ranges kept small enough for E2 to finish.
 - **G3. The count bound.** On every program of G1, G2 and the corpus that E4 accepts and both engines prove, E4's
   `states` is at most E2's. (On a violation the bound is not claimed: E4 finishes the failing level, E2 may stop
-  inside it.) Nor where copies on a requires port give messages ids that split skeletons (open item O7).
+  inside it.) Nor where copies on a requires port give messages ids that split skeletons (open item O7); the counts of
+  O7's programs are held by `test/e4-opaque.ts`. The run fails if the bound was compared on too few proofs.
 - **The edges of the exact integers** (Lemma 5's two integer checks). `run-e4.ts --edge`: the programs of
   `generate-ints.ts` with their ranges at 2^53 - 1 or at -(2^53 - 1), and externals that take sums, differences and
   negations; 1,000 seeds, compared as in G1. `test/e4.ts` has each place of a check at both ends and the mutations.
@@ -451,7 +459,9 @@ E4 adds no assumption about the world. What its verdicts rest on, beyond E2's ow
   program whose verdict depends on two equal values arriving apart); the fresh value taken among the present ones
   (G1); one fresh value per message instead of one per field (G1, on a handler that fails only when two fields of a
   message differ); `!=` on opaque values decided as `==` (G1); a monitor's bound value dropped from the traversal
-  (G1); a calendar piece off by one at a month's end (G6, G2); an error piece encoded as a value piece, or dropped
+  (G1), or its second bound value only (a directed program); a new value of a counterexample named among those of
+  another type (a directed program); the code or the detail of a failure wrong (G1); a calendar piece off by one at a
+  month's end (G6, G2); an error piece encoded as a value piece, or dropped
   (G2, on `add_months` near 9999-12; G6); `weekday` with the wrong origin (G2); the `none` flag of a date ignored by
   `== none` (G2); `d1 == d2` with both dates `none` decided as false, or with one `none` raising an error (G2); the
   range check of a stored date skipped (G2); the start restricted to the first segment (G2, on a program violated

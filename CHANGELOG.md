@@ -42,7 +42,7 @@ breaking changes.
   are still refused. No result of a program E4 took before changes (gate G4: 1,000 random programs, those of
   `test/e4.ts` and the corpus, byte for byte against outputs recorded with the engine as it was). New gates:
   `test/differential/run-e4.ts --opaque` (G1 and G3: 3,000 random programs of `generate-opaque.ts` against the default
-  engine) and `test/e4-opaque.ts` (the corpus, directed programs and nine mutations). Open item O7: the ids of copied
+  engine) and `test/e4-opaque.ts` (the corpus, directed programs and 13 mutations). Open item O7: the ids of copied
   messages on a requires port can give E4 more skeletons than the default search has states.
 - **A coded error for the calendar outside its domain (item 5 of 0.2, owner decision O6 (a);
   docs/design/item5-proof.md section 12).** **Verdicts change for programs that reach it.** `add_months`,
@@ -729,6 +729,13 @@ breaking changes.
   15 workers, the default on 16 logical cores (8 physical, AMD Ryzen 7 3800X), and 2,019 s with 10 workers. Its
   longest unit is well under five minutes, so the machine's throughput bounds it: each process runs about twice
   as slowly when every core is busy.
+- **Checks that could pass without comparing what they name.** No verdict changes. A differential test, whole or merged
+  from its parts, fails unless it ran every seed of `--count`, and a case of `test/exactness` that is skipped is a failure
+  (`test/shard.ts`, new). The comparison of engine E4 with the default engine checks the kind, property, code and detail E4
+  reports, does not count two inconclusive results or two errors as agreement, and needs the whole record of gate G4.
+  `test/encode.ts` tests the columns and tables of the state store around 2^16 entries and records of 255 bytes, and
+  `test/always.ts` compares its count of states. `test/po17-lemmas.ts` has programs with two timelines, tells NaN from `none`
+  and fails on a check without a case. New conformance case `two-timelines`.
 
 ### Changed
 
