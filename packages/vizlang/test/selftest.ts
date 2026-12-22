@@ -3,6 +3,7 @@
 // result; the hints in syntax error messages; and what the typechecker accepts. Ported from the prototype's
 // self-test (language part only).
 import { check, type OracleResult } from "../src/check/oracle.js";
+import { eachMutant } from "./mutant.js";
 
 type R = ReturnType<typeof check>;
 let failures = 0, passes = 0;
@@ -299,6 +300,49 @@ service S {
     const r = check(svc(), comp(body));
     line(r.result !== "error", `accepted: ${what} (${r.result})`);
   }
+}
+
+console.log("[a name repeated in one list]");
+{
+  const svc = (extra: string, props = "") => `contract C {
+  message Req(a: int[0..1], b: int[0..1])
+  message Ok(a: int[0..1], b: int[0..1])
+  queue 1
+  protocol { initial Idle  Idle ? Req -> Busy  Busy ! Ok -> Idle }
+}
+service S { provides cli: C  ${extra}  ${props} }`;
+  const comp = (params: string, body = "send cli!Ok(0, 0)") => `component I for S { on cli?Req(${params}) { ${body} } }`;
+  const cases: [string, string, string, string][] = [
+    ["two parameters of a handler", svc(""), comp("x, x", "send cli!Ok(x, x)"), "type.duplicate_param"],
+    ["two parameters '_' of a handler, where '_' is a name like another", svc(""), comp("_, _"), "type.duplicate_param"],
+    ["two parameters of an external", svc("external e(v: int[0..1], v: int[0..1]): bool"), comp("x, y"), "type.duplicate_param"],
+    ["two parameters of a pure external", svc("external pure e(v: int[0..1], w: bool, v: int[0..1]): bool"), comp("x, y"), "type.duplicate_param"],
+    ["the event of a 'count'", svc("", "property p: always count(cli?Req(x, x)) bound 9 >= 0"), comp("x, y"), "type.duplicate_bind"],
+    ["an event of a goal", svc("", "goal g: reach cli?Req(x, x)"), comp("x, y"), "type.duplicate_bind"],
+    // covered before
+    ["the event of a 'sum'", svc("", "property p: always sum(cli?Req(x, x): x) bound 9 >= 0"), comp("x, y"), "type.duplicate_bind"],
+    ["an event of 'precedes each'", svc("", "property p: cli?Req(x, x) precedes each cli!Ok(x)"), comp("x, y"), "type.duplicate_bind"],
+    ["an event of 'only if'", svc("", "property p: cli!Ok(x, x) only if cli?Req(x)"), comp("x, y"), "type.duplicate_bind"],
+    ["the outcome of an external", svc("external e(v: int[0..1], w: int[0..1]): bool", "property p: never e(x, x) is true"), comp("x, y"), "type.duplicate_bind"],
+    ["a loop inside a loop", svc(""), `component I for S { var s: set int[0..1] max 2  on cli?Req(x, y) { for k in s { for k in s { } }  send cli!Ok(0, 0) } }`, "type.name_hidden"],
+    ["a loop named as a parameter", svc(""), `component I for S { var s: set int[0..1] max 2  on cli?Req(x, y) { for x in s { }  send cli!Ok(0, 0) } }`, "type.name_hidden"],
+    ["two fields of a map", svc(""), `component I for S { var m: map int[0..1] -> { f: bool, f: bool } max 1  on cli?Req(x, y) { send cli!Ok(0, 0) } }`, "type.duplicate_field"],
+    ["two fields of an entry", svc(""), `component I for S { var m: map int[0..1] -> { f: bool } max 1  on cli?Req(x, y) { m[x] = { f: true, f: false }  send cli!Ok(0, 0) } }`, "type.field_given_twice"],
+    ["two fields of a message", svc("").replace("b: int[0..1])\n  message Ok", "a: int[0..1])\n  message Ok"), comp("x, y"), "type.duplicate_field"],
+  ];
+  const codeOf = (c: typeof check, s: string, k: string) => { const r = c(s, k); return r.result === "error" ? r.errors[0].code : show(r); };
+  for (const [what, s, k, code] of cases) line(codeOf(check, s, k) === code, `rejected: ${what} (${codeOf(check, s, k)})`);
+  const again = check(svc("external e(v: int[0..1], w: int[0..1]): bool  external f(v: int[0..1]): bool", "property p: always count(cli?Req(_, _)) bound 9 >= 0  goal g: reach cli?Req(_, _), cli!Ok(_, _)"), comp("v, w"));
+  line(again.result !== "error", `accepted: one name in two lists, and '_' twice in an event (${show(again)})`);
+  await eachMutant([
+    { name: "a handler's parameters not checked", file: "lang/typecheck.ts", from: "if (h.params.indexOf(pn) < i)", to: "if (false)" },
+    { name: "only neighbours checked in an external", file: "lang/typecheck.ts", from: "e.params.findIndex((g) => g.name === f.name) < i", to: "e.params[i - 1]?.name === f.name" },
+    { name: "a goal's events not checked", file: "lang/typecheck.ts", from: "      checkEvent(e);\n      noRepeat(e);", to: "      checkEvent(e);" },
+    { name: "the events of 'count' not checked", file: "lang/typecheck.ts", from: "a.e.forEach(noRepeat);", to: "" },
+  ], (m, mutated) => {
+    const caught = cases.filter(([, s, k, code]) => codeOf(mutated, s, k) !== code).map(([what]) => what);
+    line(caught.length > 0, `mutation "${m.name}": fails ${caught.join("; ") || "nothing"}`);
+  });
 }
 
 console.log("[every place that writes an anonymous type is its own type, across the two files]");
