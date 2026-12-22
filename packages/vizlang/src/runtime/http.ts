@@ -656,14 +656,30 @@ const travels = (v: string): boolean => /^(?:[\x21-\x7e\x80-\xff](?:[\t\x20-\x7e
 const untravelled = (v: string): string => (/[^\x00-\xff]/.test(v) ? "it has a character beyond Latin-1 (U+00FF)"
   : /[\x00-\x08\x0a-\x1f\x7f]/.test(v) ? "it has a control character" : "it has a space or tab at an end");
 
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
 /** the instant of an HTTP date (RFC 9110 5.6.7: IMF-fixdate, or the obsolete RFC 850 and asctime forms), in ms; anything
- *  else is none (`Date.parse` alone reads "1.5" and "-5" as dates of 2001) */
-function httpDate(v: string): number | undefined {
-  const time = "\\d{2}:\\d{2}:\\d{2}", mon = "(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)", day = "(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)";
-  const gmt = new RegExp(`^(?:${day}, \\d{2} ${mon} \\d{4}|(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day, \\d{2}-${mon}-\\d{2}) ${time} GMT$`).test(v);
-  if (!gmt && !new RegExp(`^${day} ${mon} [ \\d]\\d ${time} \\d{4}$`).test(v)) return undefined;
-  const t = Date.parse(gmt ? v : `${v} GMT`); // the asctime form names no zone: it is UTC
-  return Number.isFinite(t) ? t : undefined;
+ *  else is none, a date no calendar has included (`Date.parse` reads "1.5" and "-5" as dates of 2001, and 31 February as
+ *  one of March). RFC 850's year of two digits is the latest that is not more than 50 years after `now` */
+function httpDate(v: string, now = Date.now()): number | undefined {
+  const time = "(\\d{2}):(\\d{2}):(\\d{2})", mon = `(${MONTHS.join("|")})`, day = "(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)";
+  const imf = new RegExp(`^${day}, (\\d{2}) ${mon} (\\d{4}) ${time} GMT$`).exec(v);
+  const rfc850 = new RegExp(`^(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day, (\\d{2})-${mon}-(\\d{2}) ${time} GMT$`).exec(v);
+  const asctime = new RegExp(`^${day} ${mon} ([ \\d]\\d) ${time} (\\d{4})$`).exec(v); // it names no zone: it is UTC
+  const [d, m, y, hh, mm, ss] = imf ? imf.slice(1) : rfc850 ? rfc850.slice(1) : asctime ? [2, 1, 6, 3, 4, 5].map((k) => asctime[k]!) : [];
+  if (d === undefined) return undefined;
+  const at = (year: number): number | undefined => {
+    const t = new Date(0);
+    t.setUTCFullYear(year, MONTHS.indexOf(m!), Number(d));
+    t.setUTCHours(Number(hh), Number(mm), Number(ss));
+    const same = t.getUTCFullYear() === year && t.getUTCDate() === Number(d) && t.getUTCHours() === Number(hh) && t.getUTCMinutes() === Number(mm) && t.getUTCSeconds() === Number(ss);
+    return same ? t.getTime() : undefined;
+  };
+  if (!rfc850) return at(Number(y));
+  const last = new Date(now);
+  last.setUTCFullYear(last.getUTCFullYear() + 50);
+  const top = last.getUTCFullYear(), year = top - ((((top - Number(y)) % 100) + 100) % 100), t = at(year);
+  return t !== undefined && t > last.getTime() ? at(year - 100) : t;
 }
 
 /** a peer's text in a notice: a string of printable ASCII, at most 64 characters of it (it comes from anyone) */

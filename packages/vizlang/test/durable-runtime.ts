@@ -714,7 +714,11 @@ const MUTATIONS: Mutation[] = [
   { name: "retry-after-any-date", what: "11.5: a Retry-After in no HTTP form read by Date.parse (\"1.5\" and \"-5\" are dates of 2001: the unit handed again at once, for ever)", file: HTTP,
     edits: [["const t = httpDate(v); if (t !== undefined)", "const t = Date.parse(v); if (Number.isFinite(t))"]] },
   { name: "retry-after-asctime-local", what: "11.5: an asctime Retry-After, which names no zone, not read as an HTTP date", file: HTTP,
-    edits: [["  if (!gmt && !new RegExp(", "  if (!gmt || !new RegExp("]] },
+    edits: [["asctime ? [2, 1, 6, 3, 4, 5].map((k) => asctime[k]!) : []", "[]"]] },
+  { name: "retry-after-impossible-date", what: "11.5: a Retry-After on a date no calendar has (31 February) read as another day", file: HTTP,
+    edits: [["return same ? t.getTime() : undefined;", "return t.getTime();"]] },
+  { name: "retry-after-century", what: "11.5: the two digits of an RFC 850 year read as Date.parse does (50 to 99 are of the 1900s, the rest of the 2000s)", file: HTTP,
+    edits: [["  if (!rfc850) return at(Number(y));", "  if (!rfc850) return at(Number(y));\n  if (now) return at(Number(y) + (Number(y) < 50 ? 2000 : 1900));"]] },
   { name: "timeout-over-longest-timer", what: "a `timeout` over the longest timer given to setTimeout as it is (each try cut at once)", file: HTTP,
     edits: [["Math.min(MAX_WAIT, timeout));", "timeout);"]] },
   { name: "pause-over-longest-timer", what: "a `retryDelay` over the longest timer given to setTimeout as it is (the next try follows at once)", file: HTTP,
@@ -5171,7 +5175,8 @@ async function gatePeerHandoffs(mod: Mod, f: Fails, b: Backend): Promise<void> {
     // 11.5: a Retry-After that is neither whole seconds nor an HTTP date asks for nothing: handed again after retryDelay;
     // an HTTP date is the instant it names, in its three forms
     const defer = (q: FakeReq, res: http.ServerResponse, retryAfter: string) => answerAs(res, q, kB.privateKey, 503, { "viz-store": sidB, "viz-generation": String(B.runtime.g), "retry-after": retryAfter }, { outcome: "deferred" });
-    const odd = ["1.5", "-5", "1 Jan 2001", "soon"];
+    // (31 February of the next year is none either)
+    const odd = ["1.5", "-5", "1 Jan 2001", "soon", `Sun, 31 Feb ${new Date().getUTCFullYear() + 1} 10:00:00 GMT`];
     fake.by.set("Ra", (q, res) => { if (q.n <= odd.length) defer(q, res, odd[q.n - 1]!); else void forwardTo(fake.target, q, res); });
     await go(A, "Ra");
     const ok3 = await until(() => reqsOf("Ra").length > odd.length && open(beA, "Ra") === 0);
@@ -5193,6 +5198,14 @@ async function gatePeerHandoffs(mod: Mod, f: Fails, b: Backend): Promise<void> {
     }
     await until(() => asked.every((_, k) => reqsOf(`Rd${k}`).length >= 2 && open(beA, `Rd${k}`) === 0));
     f.ok(asked.every((a) => a.late >= -20), `[${b}] a 503 with a Retry-After of ${dates.map(([w]) => w).join(", ")}: handed again at that instant, not before (${JSON.stringify(asked.map((a) => a.late))} ms after it)`);
+    // the two digits of an RFC 850 year are a year at most 50 years ahead (RFC 9110 5.6.7): 49 years ahead waits, 51 is
+    // one of the past, and is handed again at once
+    const yy = (n: number) => `Sunday, 06-Nov-${String((new Date().getUTCFullYear() + n) % 100).padStart(2, "0")} 08:49:37 GMT`;
+    fake.by.set("Ry", (q, res) => { if (q.n === 1) defer(q, res, yy(51)); else defer(q, res, yy(49)); });
+    await go(A, "Ry");
+    const okY = await until(() => reqsOf("Ry").length >= 2);
+    await new Promise((r) => setTimeout(r, 200));
+    f.ok(okY && reqsOf("Ry").length === 2, `[${b}] a 503 with an RFC 850 date whose year is 51 years ahead is one of the past, at 49 years ahead it is waited for (${reqsOf("Ry").length} hand-offs)`);
     // a timer waits at most 2^31 - 1 ms, and fires at once when given more: a longer `timeout` does not cut a try short,
     // and a longer `retryDelay` does not make the next try follow at once
     const beT = backendOf(mod, b);

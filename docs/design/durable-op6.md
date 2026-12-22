@@ -1286,7 +1286,7 @@ against `attempts`. The transport answers the hand-off with a new answer, `defer
 hand it again: for a 503, `Retry-After` (and `retry_in`, in milliseconds, from the body when present, as
 refusal-policy.md 4.2 asks), at which the publisher is woken (not after `retryDelay`; a wait longer than a timer's
 longest is armed in parts, never cut short, and only the release of a hold ends that hold), and with neither header nor
-`retry_in`, or with a `Retry-After` that is neither whole seconds nor an HTTP date (`1.5`, `-5`), `retryDelay`; for a 403,
+`retry_in`, or with a `Retry-After` that is neither whole seconds nor an HTTP date (`1.5`, `-5`, 31 February), `retryDelay`; for a 403,
 `retryDelay`, and the
 adapter reports the answer through `onNotice` (`onError`'s signature names a timer, `Scheduled`; the decision allows
 either, and the notice is the one whose signature fits). For decision Q16 such an attempt is one answered with the
