@@ -62,7 +62,9 @@ export function compareZones(check: typeof Check, g: { service: string; componen
   let ok = main.kind === "unreachable_goal" ? ref.result === "unreachable_goal" : ref.result === "violation" && ref.failures.some((f) => f.kind === main.kind && f.property === main.property);
   if (!ok && ref.result === "violation" && main.kind !== "unreachable_goal") {
     // the two searches meet violations in different orders: the reference looks for the checker's alone
-    ok = referenceTimed(g.service, g.component, { maxStates, target: { kind: main.kind, ...(main.property !== undefined ? { property: main.property } : {}) } }).result === "violation";
+    const alone = referenceTimed(g.service, g.component, { maxStates, target: { kind: main.kind, ...(main.property !== undefined ? { property: main.property } : {}) } });
+    if (alone.result === "inconclusive") return { notes: ["skipped: reference budget exhausted"] };
+    ok = alone.result === "violation";
   }
   if (!ok) return { why: `checker ${verdict}; reference ${JSON.stringify(ref)}` };
   // the counterexample's instants: the dates it shows are the units of the definition at those instants

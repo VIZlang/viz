@@ -299,18 +299,6 @@ console.log("[the clocks against the definition]");
   line(bad === null && seen.compared >= 1200 && seen.dates >= 500, `the span, the segments, the last and the longest unit, the next one and the units passed at once${bad ? `: ${bad}` : `, over ${seen.compared} random programs of clocks of 1,500 drawn; ${seen.dates} times with several dates waited for`}`);
 }
 
-// ---------------------------------------------------------------- the programs of G7
-
-console.log("[random programs put in fixed offsets]");
-{
-  // two types in one zone, the second declared first, whose first labels are on either side of a change
-  const g = generateZones(16641), s = inOffsets(g).service;
-  const at = (n: string) => new RegExp(`^type ${n} = .* zone (\\S+)$`, "m");
-  const want = (n: string) => { const d = g.dates.find((x) => x.name === n)!; return dates.offsetText(dates.wallAt(refUnits(d, gridOf(d))[0].from, d.zone!.table) - refUnits(d, gridOf(d))[0].from).slice(0, 6); };
-  const got = ["D", "E"].map((n) => `${n} ${at(n).exec(s)?.[1]}`).join(", "), wanted = ["D", "E"].map((n) => `${n} ${want(n)}`).join(", ");
-  line(at("D").exec(g.service)![1] === at("E").exec(g.service)![1] && got === wanted && want("D") !== want("E"), `each type takes the offset of its own first label: ${got}${got === wanted ? "" : `, not ${wanted}`}`);
-}
-
 // ---------------------------------------------------------------- G5 on written programs
 
 interface Written { name: string; service: string; component: string; dates: DateType[]; result: string; property?: string }
@@ -319,6 +307,17 @@ const dateType = (name: string, g: number, a: string, b: string, zone: string): 
   const m = /^([+-])(\d\d):00$/.exec(zone);
   return { text: `type ${name} = date ${u} in @${a} .. @${b} zone ${zone}`, d: { k: "date", name, g, a: x, n, ...(m ? { off: (m[1] === "-" ? -60 : 60) * Number(m[2]) + 0 } : { zone: namedZone(zone, { g, a: x, n })! }) } };
 };
+
+// ---------------------------------------------------------------- the programs of G7
+
+console.log("[programs put in fixed offsets]");
+{
+  // two types in one zone, the second declared first, whose first labels are on either side of a change
+  const D = dateType("D", HOUR, "2027-03-28T04:00", "2027-03-28T09:00", "Europe/Paris"), E = dateType("E", HOUR, "2027-03-28T00:00", "2027-03-28T09:00", "Europe/Paris");
+  const s = inOffsets({ service: `${E.text}\n${D.text}\n`, component: "", dates: [D.d, E.d] }).service;
+  line(s === `${E.text}\n${D.text}\n`.replace("Europe/Paris", "+01:00").replace("Europe/Paris", "+02:00"), `each type takes the offset of its own first label: ${s.trim().split("\n").map((x) => x.replace(/^type (\w+).* zone /, "$1 ")).join(", ")}`);
+}
+
 const written = (name: string, ts: ReturnType<typeof dateType>[], prop: string, body: string, result: string, vars = ""): Written => ({
   name, dates: ts.map((t) => t.d), result, property: "p",
   service: service(ts.map((t) => t.text).join("\n"), undefined, `property p: ${prop}`),
@@ -358,6 +357,18 @@ for (const w of WRITTEN) {
   const got = r.result === "violation" ? r.kind : r.result;
   // a search out of its budget compares nothing
   line(got === w.result && c.why === undefined && c.notes.some((n) => n.startsWith("agree: ")), `${w.name}: ${got}, ${c.why ?? c.notes.join(", ")}${r.errors ? `, ${r.errors[0].message}` : ""}`);
+}
+{
+  // two violations at two depths: the reference meets the other one first, and its search for the checker's alone ends
+  // on the budget: nothing was compared, which is no disagreement
+  const t = dateType("D", 15 * MIN, "1987-03-29T00:45", "1987-03-29T01:45", "Asia/Barnaul");
+  const g = {
+    dates: [t.d],
+    service: `${t.text}\ncontract C {\n  message Req\n  message Resp\n  queue 1\n  protocol { initial I  I ? Req -> W  W ! Resp -> I }\n}\nservice S {\n  tz ${tzRelease()}\n  provides cli: C\n  time { timer lag 15min }\n  property p0: after cli?Req respond cli!Resp within 15min\n  property p1: at_most 1 cli!Resp within 15min\n}\n`,
+    component: "component W for S {\n  var busy: bool\n  var d: D\n  var t: time\n  timer tm\n  on cli?Req { busy = true  d = now(D)  t = now  if d + 1 <= @1987-03-29T01:45 { start tm at d + 1 } else { if busy { busy = false  send cli!Resp } } }\n  on tm { if busy { busy = false  send cli!Resp } }\n}\n",
+  };
+  const few = JSON.stringify(compareZones(check, g, 100)), enough = compareZones(check, g, 100_000);
+  line(few === '{"notes":["skipped: reference budget exhausted"]}' && enough.why === undefined && !enough.notes.some((n) => n.startsWith("skipped")), `a second search that runs out of its budget is no disagreement: ${few}; with enough: ${JSON.stringify(enough)}`);
 }
 {
   const r = check(WRITTEN[0].service, WRITTEN[0].component) as Outcome;
@@ -455,7 +466,13 @@ console.log("[G7: programs in fixed offsets, against what they gave before named
   const at = process.argv.indexOf("--record"), tool = { check, generate, runComponent };
   if (at >= 0) console.log(`  recorded ${recordDates(tool, process.argv[at + 1] ?? "")} digests`);
   const bad = compareDates(tool);
-  line(bad === null, bad ?? `${FIXED.length} programs: the check, the generated module and four runs, byte for byte`);
+  line(bad === null, bad ?? `${FIXED.length} programs: the check, the generated module and the runs, byte for byte`);
+  const fails = (f: () => unknown): string => { try { f(); return "nothing is refused"; } catch (e) { return (e as Error).message; } };
+  const short = fails(() => compareDates(tool, FIXED.slice(0, -1)));
+  line(short === `the record holds ${FIXED.length - 1} programs, not ${FIXED.length}`, `a record that lost a program: ${short}`);
+  const crash = () => { throw new Error("internal error"); }, asked = `${FIXED[0].name}=check`;
+  const kept = fails(() => recordDates({ check: crash, generate: crash, runComponent: crash }, asked));
+  line(kept === `'${asked}' is no output: the checker throws internal error` && JSON.stringify(recorded()) === JSON.stringify(FIXED), `a checker that crashes is not recorded: ${kept}`);
 }
 
 /** programs of run-timed.ts --zones that a mutation is tried on, after the written ones */
