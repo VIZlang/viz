@@ -10,7 +10,7 @@
 // builds no trace.
 import { Dir } from "../../src/lang/ast.js";
 import { parse } from "../../src/lang/parser.js";
-import { RService, RType, Value, buildModel } from "../../src/lang/typecheck.js";
+import { RComponent, RService, RType, Value, buildModel } from "../../src/lang/typecheck.js";
 import { DslComponent } from "../../src/check/impl.js";
 import { Semantics, State } from "../../src/run/step.js";
 
@@ -292,4 +292,80 @@ export function referenceKeyed(serviceSrc: string, componentSrc: string, opts: {
   }
   if (service.goals.some((_, i) => !goalReached[i])) return { result: "unreachable_goal", states: seen.size };
   return { result: "proved", states: seen.size };
+}
+
+// ---------------------------------------------------------------- the clocks of dates (item 4, gate G5)
+// The definition of docs/design/item4-proof.md, section 3, walked instant by instant on a grid, with nothing of the
+// code under test (lang/dates.ts: f, M, the search over the peaks, `Clocks`, the lengths): the unit of an instant is the
+// greatest one whose label the wall clock has shown, or passed, by then. It takes from the program its labels (the first
+// one, the unit, their number) and from the zone its transitions and offsets, which gate G1 compares with the release's
+// own listing.
+
+export type DateType = Extract<RType, { k: "date" }>;
+/** A unit that has instants, from `from` up to, not including, `to` (ms since 1970-01-01 UTC) */
+export interface RefUnit { unit: number; from: number; to: number }
+
+export const gcd = (a: number, b: number): number => { a = Math.abs(a); b = Math.abs(b); while (b) [a, b] = [b, a % b]; return a; };
+/** the transitions and offsets of a date type's clock; a fixed offset has no transition */
+const zoneOf = (d: DateType) => (d.zone ? { u: d.zone.table.u, o: d.zone.table.o } : { u: [], o: [d.off! * 60_000] });
+/** the first and last stretch whose offsets the units of `d` can meet: every instant that shows a wall time from A up to
+ *  the end of the last unit is inside [A - the greatest offset, end - the least one] */
+function stretches(d: DateType): { from: number; first: number; last: number } {
+  const { u, o } = zoneOf(d);
+  const from = d.a - Math.max(...o), to = d.a + d.n * d.g - Math.min(...o);
+  let first = 0, last = 0;
+  u.forEach((t, k) => { if (t <= from) first = k + 1; if (t <= to) last = k + 1; });
+  return { from, first, last };
+}
+/** A step of the grid on which every label, transition and offset of `d` falls: the unit changes at none between */
+export function gridOf(d: DateType): number {
+  const { u, o } = zoneOf(d), { first, last } = stretches(d);
+  let g = d.g;
+  for (let k = first; k <= last; k++) { g = gcd(g, d.a - o[k]); if (k > first) g = gcd(g, u[k - 1]); }
+  return g;
+}
+/** The units of `d` that have instants, in order, by walking the grid of `step` ms from before the first label */
+export function refUnits(d: DateType, step: number): RefUnit[] {
+  const { u, o } = zoneOf(d);
+  const out: RefUnit[] = [];
+  // before this instant no wall time has reached A
+  let t = Math.floor(stretches(d).from / step) * step, k = 0, shown = -1;
+  for (;; t += step) {
+    while (k < u.length && u[k] <= t) k++;
+    // the highest label shown or passed so far: it never comes back down
+    const unit = Math.floor((t + o[k] - d.a) / d.g);
+    if (unit <= shown) continue;
+    if (shown >= 0) out[out.length - 1].to = t;
+    if (unit >= d.n) return out;
+    shown = unit;
+    out.push({ unit, from: t, to: NaN });
+  }
+}
+
+/** Every constant of time of a program, in ms: durations, windows, timeouts, bounds and the lag, but not the units of its
+ *  dates */
+export function timeLiterals(service: RService, component: RComponent): number[] {
+  const out: number[] = [service.time?.lag ?? 0];
+  const type = (t: RType): void => {
+    if (t.k === "time" && t.hi !== undefined) out.push(t.lo!, t.hi);
+    if (t.k === "duration") out.push(...t.values);
+    if (t.k === "map") t.fields.forEach((f) => type(f.type));
+  };
+  for (const p of service.ports) {
+    for (const m of p.contract.messages.values()) m.fields.forEach((f) => type(f.type));
+    for (const l of p.contract.timeouts?.values() ?? []) l.forEach((x) => out.push(x.d));
+  }
+  for (const { p } of service.properties) {
+    if ("within" in p && p.within !== undefined) out.push(p.within);
+    if ("scope" in p && p.scope?.k === "for") out.push(p.scope.d);
+  }
+  component.vars.forEach((v) => type(v.type));
+  const walk = (x: unknown): void => {
+    if (!x || typeof x !== "object") return;
+    const o = x as { k?: unknown; v?: unknown };
+    if (o.k === "dur" && typeof o.v === "number") out.push(o.v);
+    Object.values(x).forEach(walk);
+  };
+  component.handlers.forEach((h) => walk(h.body));
+  return out;
 }

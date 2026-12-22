@@ -659,8 +659,8 @@ send cli!Due(add_months(d, 1), weekday(d))
 - **The type.** `date G in A .. B zone O`: units of the duration G (`1d`, `1h`, `30min`, …) from A, the first unit,
   to B, the last, both included. A and B are date literals; B is a whole number of units after A. When G divides a
   day, A starts on a boundary of G in its day (so every midnight is a unit boundary); when G is whole days, A is at
-  midnight. O is a fixed offset from UTC, `+HH:MM` or `-HH:MM`, and is required: the units are counted in that
-  offset's wall time. Named zones with daylight saving are not in 0.1. `date` and `zone` are words only here.
+  midnight. O is a fixed offset from UTC, `+HH:MM` or `-HH:MM`, or the name of a zone (see "Named zones"), and is
+  required: the units are counted in that offset's wall time. `date` and `zone` are words only here.
 - **Literals.** `@2027-01-31`, or `@2027-01-31T09:30` (also with `:15` and `.250`), in the type's offset. A literal
   takes the type of the date it meets and must be on one of its unit boundaries; stored, sent or passed, it must
   also be inside the range. In arithmetic the date comes first: `d + 1`, not `@2027-02-01 + 1`. A comparison takes a
@@ -743,6 +743,50 @@ on cli?Cancel { if now(Day) < end { send cli!Refund(round_div(price * (end - now
 - **The cost** grows with the number of units: the start adds one choice per unit (with several clocks, per
   stretch between boundaries), and a program whose only date is `now(D)` has a fixed number of states per unit. A date place in a message or a variable multiplies that by its
   own units.
+
+### Named zones
+
+**In 0.2, in progress: `viz check` and `viz run` take a named zone; `viz gen` and the runtime refuse it
+(`gen.named_zones`, `runtime.named_zones`) until they compute its clock, and so does `--engine bdd`
+(`type.outside_e4`).**
+
+```
+type Hour = date 1h in @2027-03-01T00:00 .. @2027-03-31T23:00 zone Europe/Paris
+
+service S {
+  tz 2026f                                      // the release of the tz database the program is written against
+  …
+}
+```
+
+- **The zone and the release.** `zone Europe/Paris` names a zone of the IANA time zone database, with daylight saving
+  and every other change of its offset. The service states the release of the database, `tz 2026f`, as soon as a date
+  type names a zone (`type.zone_needs_tz`). VIZ ships one release, reads no data of the host, and refuses a program
+  that states another (`type.tz_release`): a new release of the rules is a visible change to the program. The names are
+  the canonical ones, with their case; a name that only links to another zone (`Asia/Calcutta`) is refused
+  (`type.unknown_zone`). Each type has one zone. `tz` is a word only here.
+- **What a unit is.** A unit begins the first time the zone's wall clock shows its label or jumps over it, and ends
+  where the next one begins. So `now(D)` never goes back, and a unit may last more or less than G. In Paris in 2027:
+
+  | | 28 March, 02:00 becomes 03:00 | 31 October, 03:00 becomes 02:00 |
+  |---|---|---|
+  | `1d` | the day lasts 23 hours | the day lasts 25 hours |
+  | `1h` | the hour 02:00 is empty: 03:00 comes after 01:00 | the hour 02:00 lasts two hours |
+  | `30min` | 02:00 and 02:30 are empty | 02:30 lasts an hour and a half: the repeated hour is in it |
+
+- **An empty unit** has no instant, so `now(D)` is never one, but it is a value like any other: a date is a label, and
+  `d + 1`, `d1 - d2`, comparisons and the calendar count labels, in every zone. An elapsed time is a `time` or a
+  `duration`, never a number of units. A range whose units are all empty is refused (`type.date_range_empty`).
+- **Timers at a date.** `start T at d` fires at the first instant of unit d; for an empty unit that is the instant of
+  the jump, where the next unit begins.
+- **The start of a run** is written with its offset when a clock names a zone,
+  `"start": "@2027-10-31T02:30:00.000+01:00"`, with seconds for the offsets that have them (`+00:09:21`, Paris before 1911).
+  `viz run` also reads a start without an offset, and refuses one that the wall clock never shows, or shows twice: the
+  message gives the ways to write it.
+- **A proof** names the rules it rests on: `"range": "runs inside @2027-03-01T00:00 .. @2027-03-31T23:00, the range of
+  Hour, under the rules of tz 2026f for Europe/Paris"`,
+  and as data, for every program that names a zone, `"tz": { "release": "2026f", "zones": ["Europe/Paris"] }`.
+- The rules and their proof are in [docs/design/item4-proof.md](design/item4-proof.md).
 
 ## Ordered values (0.1)
 
@@ -1113,7 +1157,8 @@ byte, on every run and every machine; `--timing` adds `ms`, the time the check t
 (proof), `states` (violation) or `max_states` (inconclusive).
 
 - `{"result": "proved", "states", "transitions", "properties", "goals"}`, and `faults` when the service declares a
-  fault budget above 0 (see "Faults"). A service with the forms of "Requests, reads and senders" adds `requests`
+  fault budget above 0 (see "Faults"), `range` when a program reads a clock of dates, and `tz` when it names a time
+  zone (see "Named zones"). A service with the forms of "Requests, reads and senders" adds `requests`
   (`[{"port", "request", "replies", "else", "within_ms", "property"}]`, with `serve_within_ms` when the port says `serve
   within`), `reads` (`[{"port", "read", "params", "type"}]`, each parameter `{"name", "type"}`) and `senders` (`[{"port",
   "type", "allow": [{"event", "by"}]}]`, `by` a list of senders or `"any"`), each present only when it is not empty

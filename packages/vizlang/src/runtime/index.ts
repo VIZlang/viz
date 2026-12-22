@@ -50,7 +50,7 @@ import { ordOf, shownValue } from "../lang/ordered.js";
 import { CollRun, ComponentImpl, RuntimeErr, TimeRef, TimerOp, Vars, armAt, checkValue, collFromRun, collToRun, dateTimer } from "../check/impl.js";
 import { datesOf, parseUnit } from "../lang/dates.js";
 import { Action, AnswerStop, Conv, Ded, Event, Msg, Semantics, State, StepResult, entryTimersOf, opaqueIn } from "../run/step.js";
-import { frontendPort, isFinal } from "../lang/typecheck.js";
+import { frontendPort, isFinal, zonesRefused } from "../lang/typecheck.js";
 import { Renderer } from "../run/render.js";
 import { serviceFromData } from "../gen/model.js";
 import { ageOf, type AgeOf } from "./age.js";
@@ -633,6 +633,9 @@ export class Runtime {
     const service = serviceFromData(generated.service);
     const fp = frontendPort(service);
     if (fp) throw new RuntimeErr(`port '${fp.name}' has request clauses, reads or senders, and this runtime does not enforce their rules yet`, undefined, { code: "runtime.frontend_forms", values: { port: fp.name } });
+    // item 4, until its milestone M4: a program with named zones never runs under the rules of a fixed offset
+    const zone = service.tz?.zones[0] ?? generated.component.clocks?.find((c) => c.zone)?.zone?.name;
+    if (zone !== undefined) throw new RuntimeErr(`the program names a time zone: ${zonesRefused(zone)}`, undefined, { code: "runtime.named_zones", values: { zone } });
     this.sem = new Semantics(service, componentImpl(generated), {
       ...(per ? { per: per.type } : {}),
       timers: generated.component.timers ?? [],

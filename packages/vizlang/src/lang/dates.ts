@@ -1,8 +1,9 @@
 // Integer dates (F5b, docs/spec.md "Dates"): the one implementation of their calendar, shared by the typechecker,
 // the interpreter, the runtime and the generated code, so that all of them agree on every value.
 //
-// A date type `date G in A .. B zone O` counts units of G ms from A, the first unit, in the fixed offset O. A value is
-// a unit index: 0 for A, N - 1 for B. Wall times in the type's offset are written as "local ms": the ms since
+// A date type `date G in A .. B zone O` counts units of G ms from A, the first unit, in the fixed offset O, or in the
+// wall clock of a named zone (item 4, docs/design/item4-proof.md). A value is a unit index: 0 for A, N - 1 for B, in
+// both, so that everything on values below reads labels only. Wall times in the type's offset or zone are written as "local ms": the ms since
 // 1970-01-01T00:00 of that wall clock, computed with the UTC functions of Date, so no host time zone is ever read.
 // The calendar is the proleptic Gregorian one (Date's), over years 0001 to 9999.
 
@@ -15,9 +16,14 @@ export interface DateSpec {
   a: number;
   /** the number of units: (B - A) / G + 1 */
   n: number;
-  /** the offset from UTC, in minutes */
-  off: number;
+  /** the offset from UTC, in minutes; absent with a named zone */
+  off?: number;
+  /** the named zone (item 4) */
+  zone?: NamedZone;
 }
+/** A zone of the IANA database as a date type keeps it: its name, the release of its rules, and its table up to the end
+ *  of the type's last unit */
+export interface NamedZone { readonly name: string; readonly release: string; readonly table: ZoneTable }
 
 const DAY = 86_400_000;
 
@@ -74,13 +80,44 @@ export function format(i: number, spec: Pick<DateSpec, "g" | "a">): string {
   return `${date}T${time}`;
 }
 
+/** f(L), the first instant of the label `L` (local ms) of a date type, in ms since 1970-01-01 UTC: with a fixed offset,
+ *  L less the offset (Lemma 4 of item4-proof.md) */
+const instantOf = (L: number, s: Pick<DateSpec, "off" | "zone">): number => (s.zone ? firstInstant(L, s.zone.table) : L - s.off! * 60_000);
+/** f(L_i), the first instant of unit `i`, for i from 0 to n */
+export const unitStart = (i: number, s: Pick<DateSpec, "g" | "a" | "off" | "zone">): number => instantOf(localOf(i, s), s);
 /** The first instant of a date type's range, and the instant after its last unit, in ms since 1970-01-01 UTC */
-export const absStart = (s: Pick<DateSpec, "a" | "off">): number => s.a - s.off * 60_000;
-export const absEnd = (s: DateSpec): number => absStart(s) + s.n * s.g;
+export const absStart = (s: Pick<DateSpec, "a" | "off" | "zone">): number => instantOf(s.a, s);
+export const absEnd = (s: DateSpec): number => unitStart(s.n, s);
+/** The unit of instant `t`, a whole ms of the type's span: the greatest i with f(L_i) <= t (the corollary of Lemma 1),
+ *  so never an empty unit */
+const unitOf = (t: number, s: DateSpec): number => (s.zone ? unitAt(t, s, s.zone.table) : floorDiv(t - absStart(s), s.g));
+/** e, the last unit that is not empty (item4-proof.md 5.2 (1)): the greatest i below n with f(L_i) < f(L_n); -1 when
+ *  every unit is empty. With a fixed offset, the last unit */
+export function lastUnit(s: DateSpec): number {
+  if (!s.zone) return s.n - 1;
+  const end = absEnd(s);
+  return least(s.n, (i) => unitStart(i, s) >= end) - 1;
+}
+/** The greatest length of a unit, in ms (5.2 (3)). A unit that no transition meets lasts G; a transition at u meets the
+ *  units from the one before u to the one of u, and the empty ones between them */
+export function longestUnit(s: DateSpec): number {
+  if (!s.zone) return s.g;
+  const from = absStart(s), end = absEnd(s), len = (i: number) => unitStart(i + 1, s) - unitStart(i, s);
+  // `met`: the last unit met so far; `whole`: a unit before it was met by none, so it lasts G
+  let most = 0, met = -1, whole = false;
+  for (const u of s.zone.table.u) {
+    if (u < from || u > end) continue;
+    const i = u > from ? unitOf(u - 1, s) : 0, j = u < end ? unitOf(u, s) : s.n - 1;
+    if (i > met + 1) whole = true;
+    met = Math.max(met, j);
+    most = Math.max(most, len(i), len(j));
+  }
+  return whole || met < s.n - 1 ? Math.max(most, s.g) : most;
+}
 
 // ---------------------------------------------------------------- the wall clock of a zone (item 4)
 // docs/design/item4-proof.md, section 3. A zone is a table of transitions and offsets; the reader of the tz data
-// (tz.ts) makes it. Nothing below reads a host time zone. No program names a zone yet: `Clocks` keeps fixed offsets.
+// (tz.ts) makes it. Nothing below reads a host time zone.
 
 /** A zone's table, for the labels up to `end`: the offset is o[k] (whole ms) on stretch k, the instants [u[k-1], u[k]),
  *  with u[-1] = -infinity and u[u.length] = +infinity. */
@@ -124,6 +161,26 @@ function stretchAt(t: number, z: ZoneTable): number {
 
 /** W(t), the wall clock at instant `t`, in local ms */
 export function wallAt(t: number, z: ZoneTable): number { return t + z.o[stretchAt(t, z)]; }
+
+/** Every instant at which the wall clock shows `w` (whole local ms), in order, each with its offset: one, or none in a
+ *  gap, or several in an overlap. In a gap, `gap` is the transition that jumps over `w`. */
+export function readings(w: number, z: ZoneTable): { at: { t: number; o: number }[]; gap?: { u: number; before: number; after: number } } {
+  const at: { t: number; o: number }[] = [];
+  for (let k = 0; k < z.o.length; k++) {
+    const t = w - z.o[k];
+    if ((k === 0 || t >= z.u[k - 1]) && (k === z.u.length || t < z.u[k])) at.push({ t, o: z.o[k] });
+  }
+  if (at.length) return { at };
+  // no stretch shows w, so the first one that reaches it begins above it, at the jump over it (Lemma 2)
+  const k = least(z.p.length, (j) => z.p[j] > w);
+  return { at, gap: { u: z.u[k - 1], before: z.o[k - 1], after: z.o[k] } };
+}
+
+/** An offset in ms as an instant writes it: +02:00, or +00:09:21 with seconds, as old local mean times have */
+export function offsetText(o: number): string {
+  const s = Math.abs(o) / 1000, p = (x: number) => String(x).padStart(2, "0");
+  return `${o < 0 ? "-" : "+"}${p(Math.floor(s / 3600))}:${p(Math.floor(s / 60) % 60)}${s % 60 ? `:${p(s % 60)}` : ""}`;
+}
 
 /** M(t), the monotone wall clock: the supremum of the wall times shown up to `t`. In a repeated stretch it is the peak
  *  before it, which no instant shows. */
@@ -171,9 +228,12 @@ export class Clocks {
   readonly span: number;
   /** the boundaries inside (0, span), sorted, with 0 and span: segment k is [b[k], b[k + 1]) */
   private b: number[] | null = null;
+  /** the last unit of each clock that is not empty: no boundary step leaves it (item4-proof.md 5.2 (1)) */
+  readonly last: readonly number[];
   constructor(readonly cs: (DateSpec & { name: string })[]) {
     this.from = Math.max(...cs.map(absStart));
     this.span = Math.min(...cs.map(absEnd)) - this.from;
+    this.last = cs.map(lastUnit);
   }
   /** ms from `from` to the first instant of clock i's range (0 or less) */
   private base(i: number): number { return absStart(this.cs[i]) - this.from; }
@@ -181,14 +241,24 @@ export class Clocks {
     if (this.b) return this.b;
     const set = new Set<number>([0, this.span]);
     this.cs.forEach((c, i) => {
+      if (c.zone) {
+        // f(L_k) for each label whose first instant is after `from` (an empty unit repeats its instant)
+        for (let k = least(c.n, (j) => unitStart(j, c) > this.from); k < c.n; k++) {
+          const at = unitStart(k, c) - this.from;
+          if (at >= this.span) break;
+          set.add(at);
+        }
+        return;
+      }
       const a = this.base(i);
       for (let k = Math.ceil(-a / c.g); a + k * c.g < this.span; k++) if (a + k * c.g > 0) set.add(a + k * c.g);
     });
     return (this.b = [...set].sort((x, y) => x - y));
   }
   get segments(): number { return this.bounds().length - 1; }
-  /** at least the number of segments, without listing them: one per unit of each clock in the span, plus one */
-  maxSegments(): number { return this.cs.reduce((n, c) => n + Math.ceil(this.span / c.g) + 1, 1); }
+  /** at least the number of segments, without listing them: one per unit of each clock in the span, plus one (with a
+   *  named zone, the labels whose first instant is in the span, 5.2 (2)) */
+  maxSegments(): number { return this.cs.reduce((n, c) => n + (c.zone ? segmentBound(c, c.zone.table, this.from, this.span) : Math.ceil(this.span / c.g) + 1), 1); }
   /** segment k: its instants [lo, hi), and for each clock its unit and the end of that unit */
   segment(k: number): { lo: number; hi: number; t: number[]; end: number[] } {
     const b = this.bounds();
@@ -196,8 +266,24 @@ export class Clocks {
   }
   /** the unit of each clock at instant `at` (in [0, span)), and the end of that unit */
   at(at: number): { t: number[]; end: number[] } {
-    const t = this.cs.map((c, i) => Math.floor((at - this.base(i)) / c.g));
-    return { t, end: this.cs.map((c, i) => this.base(i) + (t[i] + 1) * c.g) };
+    // boundaries are whole ms, so the whole ms at or before `at` is in the same units
+    const t = this.cs.map((c, i) => (c.zone ? unitOf(this.from + Math.floor(at), c) : Math.floor((at - this.base(i)) / c.g)));
+    return { t, end: this.cs.map((c, i) => (c.zone ? unitStart(t[i] + 1, c) - this.from : this.base(i) + (t[i] + 1) * c.g)) };
+  }
+  /** the boundary at the end of unit `t` of clock `i`, below its last one: the unit that begins there, past the empty
+   *  ones, and its length in ms (5.2 (1)) */
+  next(i: number, t: number): { unit: number; ms: number } {
+    const c = this.cs[i], b = unitStart(t + 1, c), unit = unitOf(b, c);
+    return { unit, ms: unitStart(unit + 1, c) - b };
+  }
+  /** what clock `i` passes at once when `ms` whole ms pass after the end of its unit `t` (5.2 (4)): up to the unit of
+   *  that instant, the last one that is not empty, or the one before the boundary that reaches a date of `dates`,
+   *  whichever is first; and how much later that unit ends. Null when no boundary is passed. */
+  pass(i: number, t: number, ms: number, dates: readonly number[]): { unit: number; ms: number } | null {
+    const c = this.cs[i], b = unitStart(t + 1, c), to = b + ms;
+    let unit = to < absEnd(c) ? unitOf(to, c) : this.last[i];
+    for (const d of dates) unit = Math.min(unit, unitOf(unitStart(d, c) - 1, c));
+    return unit > t ? { unit, ms: unitStart(unit + 1, c) - b } : null;
   }
   /** the ranges as a proof states them */
   text(): string {
@@ -205,28 +291,46 @@ export class Clocks {
     return this.cs.length === 1 ? `runs inside ${one(this.cs[0])}, the range of ${this.cs[0].name}`
       : `runs inside the ranges of ${this.cs.map((c) => `${c.name} (${one(c)})`).join(" and ")}, where they overlap`;
   }
+  /** the ranges as a proof states them, with the rules of the named zones it rests on (item4-proof.md, section 8) */
+  proofText(): string {
+    const zs = this.cs.flatMap((c) => (c.zone ? [c.zone] : [])), names = [...new Set(zs.map((z) => z.name))];
+    return this.text() + (names.length ? `, under the rules of tz ${zs[0].release} for ${names.join(" and ")}` : "");
+  }
+  /** whether a clock names a zone: a start is then written with its offset, and read with one of seconds too */
+  private get zoned(): boolean { return this.cs.some((c) => c.zone); }
   /** instant `at` as a trace writes a run's start: in the offset of the first clock, "@2027-01-05T13:20:00.000",
-   *  with more decimals of ms when it has them */
+   *  with more decimals of ms when it has them; when a clock names a zone, with that offset ("…+01:00") */
   startText(at: number): string {
     const whole = Math.floor(at);
-    const t = format(0, { g: 1, a: this.from + whole + this.cs[0].off * 60_000 });
+    const c = this.cs[0], abs = this.from + whole, o = c.zone ? wallAt(abs, c.zone.table) - abs : c.off! * 60_000;
+    const t = format(0, { g: 1, a: abs + o });
     // the decimals below 1 ms, in fixed-point form ("0.000000100" -> "0000001")
     const frac = (at - whole).toFixed(9).slice(2).replace(/0+$/, "");
-    return `@${t}${frac}`;
+    return `@${t}${frac}${this.zoned ? offsetText(o) : ""}`;
   }
   /** a start as `startText` writes it, in the first clock's offset or with its own ("…+01:00", "…Z"): an instant
-   *  of the span, or a message */
+   *  of the span, or a message. Without an offset, a wall time that the first clock's zone never shows, or shows more
+   *  than once, is refused (Q6) */
   parseStart(v: unknown): number | string {
     const what = `'start' (the run's first instant, such as "${this.startText(0)}")`;
     if (typeof v !== "string") return `${what} is a string`;
-    const z = /^(.*?)(Z|[+-]\d\d:\d\d)?$/.exec(v.startsWith("@") ? v.slice(1) : v);
+    const z = (this.zoned ? /^(.*?)(Z|[+-]\d\d:\d\d(?::\d\d)?)?$/ : /^(.*?)(Z|[+-]\d\d:\d\d)?$/).exec(v.startsWith("@") ? v.slice(1) : v);
     if (!z) return `${what}: '${v}' is not an instant`;
-    const off = z[2] === undefined ? this.cs[0].off : z[2] === "Z" ? 0 : (z[2][0] === "-" ? -1 : 1) * (Number(z[2].slice(1, 3)) * 60 + Number(z[2].slice(4, 6)));
+    // the offset written, in ms; none: the first clock's
+    const first = this.cs[0];
+    let off = z[2] === undefined ? (first.zone ? null : first.off! * 60_000)
+      : z[2] === "Z" ? 0 : (z[2][0] === "-" ? -1 : 1) * ((Number(z[2].slice(1, 3)) * 60 + Number(z[2].slice(4, 6))) * 60 + Number(z[2].slice(7, 9))) * 1000;
     const m = /^(.*?)(?:\.(\d{1,3})(\d*))?$/.exec(z[1]);
     if (!m) return `${what}: '${v}' is not an instant`;
     const t = parseLocal(m[2] !== undefined ? `${m[1]}.${m[2]}` : m[1]);
     if (typeof t === "string") return `${what}: ${t}`;
-    const at = (t - off * 60_000 - this.from) + (m[3] ? Number(`0.${m[3]}`) : 0);
+    if (off === null) {
+      const zone = first.zone!, { at: rs, gap } = readings(t, zone.table), wrote = (o: number) => `@${z[1]}${offsetText(o)}`;
+      if (gap) return `${what}: the clock of ${zone.name} never shows ${v}: it goes from ${offsetText(gap.before)} to ${offsetText(gap.after)} at @${format(0, { g: 1, a: gap.u })}Z; write the offset, ${wrote(gap.before)} or ${wrote(gap.after)}`;
+      if (rs.length > 1) return `${what}: the clock of ${zone.name} shows ${v} ${rs.length === 2 ? "twice" : `${rs.length} times`}: write ${rs.map((r) => wrote(r.o)).join(" or ")}`;
+      off = rs[0].o;
+    }
+    const at = (t - off - this.from) + (m[3] ? Number(`0.${m[3]}`) : 0);
     if (!(at >= 0 && at < this.span)) return `${what} ${v} is outside ${this.text().replace(/^runs inside /, "")}`;
     return at;
   }

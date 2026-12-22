@@ -114,7 +114,7 @@ export function semantics(pair: Pair, impl = new DslComponent(pair.component, pa
 }
 
 /** With date clocks (F5b): the runtime's clock when a trace starts, ms since 1970-01-01 UTC; 0 without them. */
-export function dateBase(clocks: { g: number; a: number; n: number; off: number; name: string }[] | undefined): number {
+export function dateBase(clocks: { g: number; a: number; n: number; off?: number; name: string }[] | undefined): number {
   return clocks?.length ? new Clocks(clocks).from : 0;
 }
 

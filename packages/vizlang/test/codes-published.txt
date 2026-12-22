@@ -307,3 +307,11 @@ type.rr_timeout_or_idempotent
 type.sender_type
 type.sender_unlisted
 type.sender_value
+gen.named_zones
+runtime.named_zones
+syntax.tz_form
+syntax.zone_name_form
+type.date_range_empty
+type.tz_release
+type.unknown_zone
+type.zone_needs_tz

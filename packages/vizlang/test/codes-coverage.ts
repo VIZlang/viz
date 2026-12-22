@@ -13,6 +13,7 @@ import type { CheckOptions } from "../src/check/explore.js";
 import type { RunOptions } from "../src/run/run.js";
 import { Runtime, RuntimeError, type RuntimeOptions } from "../src/runtime/index.js";
 import { serviceToData } from "../src/gen/model.js";
+import { tzRelease } from "../src/lang/zones.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
 import { MUTATIONS, writeMutantSources } from "./po17-mutants.js";
 
@@ -114,6 +115,9 @@ function KSVC_READ(items: string) { return ksvc(items).replace("  message Done",
 const KHANDLER = "on cli[k]?Open(n) { send cli[k]!Done }";
 const TIME = "  time { timer lag 10ms }";
 const DAY = "type Day = date 1d in @2026-01-01 .. @2026-12-31 zone +00:00";
+/** a day of a named zone, and the release it needs (item 4) */
+const PARIS = "type Day = date 1d in @2026-01-01 .. @2026-12-31 zone Europe/Paris";
+const TZ = `  tz ${tzRelease()}`;
 const HLINE = "type H = timeline";
 const STD = fs.readFileSync(path.join(pkgDir, "std", "broker.viz"), "utf8");
 const broker = (items: string, ports = "  provides jobs: Deliver max 1") => `${STD}
@@ -185,6 +189,8 @@ err("syntax.timeline_budget_zero", svc("", "type H = timeline back 0 max 1"));
 err("syntax.date_type_form", svc("", "type D = date 1d from @2026-01-01"));
 err("syntax.date_needs_zone", svc("", "type D = date 1d in @2026-01-01 .. @2026-12-31"));
 err("syntax.offset_form", svc("", "type D = date 1d in @2026-01-01 .. @2026-12-31 zone 00:00"));
+err("syntax.zone_name_form", svc(TZ, PARIS.replace("/Paris", "/")));
+err("syntax.tz_form", svc("  tz 2026", PARIS));
 err("syntax.offset_out_of_range", svc("", "type D = date 1d in @2026-01-01 .. @2026-12-31 zone +15:00"));
 err("syntax.empty_window", svc(TIME, "", echo({ ping: "t: time[5s..1s]" })));
 err("syntax.duplicate_clause", svc("", "type K = opaque", echo({ extra: "  key k: K\n  key j: K" })));
@@ -266,6 +272,15 @@ err("type.collection_not_variable", svc("", "type M = set int[0..3] max 2"));
 err("type.window_not_field", svc("", `${HLINE}\ntype W = H[0..5]`));
 err("type.window_needs_date_or_timeline", svc("", "type N = int[0..3]\ntype W = N[1..2]"));
 err("type.unknown_type", svc(), comp(HANDLER, "  var x: Foo"));
+err("type.zone_needs_tz", svc("", PARIS));
+err("type.tz_release", svc("  tz 1999a", PARIS));
+err("type.unknown_zone", svc(TZ, PARIS.replace("Paris", "Lutetia")));
+err("type.date_range_empty", svc(TZ, "type D = date 1h in @2027-03-28T02:00 .. @2027-03-28T02:00 zone Europe/Paris"));
+{
+  // viz check takes the program and viz gen refuses it, until the generated code computes the clock of a zone
+  const g = generate(svc(TZ, PARIS), comp());
+  expect("gen.named_zones", "viz gen of a program with a named zone", g.result === "error" ? g.errors[0] : { code: g.result });
+}
 err("type.empty_date_range", svc("", "type D = date 1d in @2026-02-01 .. @2026-01-01 zone +00:00"));
 err("type.date_range_not_whole_units", svc("", "type D = date 2d in @2026-01-01 .. @2026-01-02 zone +00:00"));
 err("type.date_first_not_on_boundary", svc("", "type D = date 1h in @2026-01-01T00:30 .. @2026-01-01T05:30 zone +00:00"));
@@ -543,6 +558,14 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
     let got: unknown;
     try { new Runtime({ ...g, service } as typeof g); } catch (e) { got = e; }
     expect("runtime.frontend_forms", "new Runtime of a program with a read", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+  }
+  // item 4, until its runtime milestone: a program with named zones is refused when the runtime is made
+  {
+    const g = await loadGenerated(load(svc(), comp()), dir, `case${++k}`);
+    const service = serviceToData(load(svc(TZ, PARIS), comp()).service);
+    let got: unknown;
+    try { new Runtime({ ...g, service } as typeof g); } catch (e) { got = e; }
+    expect("runtime.named_zones", "new Runtime of a program with a named zone", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
   }
   // one message at a time per instance: an adapter that delivers to the entity whose step runs is refused; an
   // adapter that lets the error out refuses its own step with the same code

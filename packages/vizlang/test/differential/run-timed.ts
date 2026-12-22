@@ -12,18 +12,24 @@
 // --entries the discrete states of both are compared with their entries sorted by key and their handles numbered
 // again in that order, which keeps which instants are the same handle.
 //
+// With --zones, the programs read clocks of dates whose types name time zones (item 4, gate G5 of
+// docs/design/item4-proof.md; generate-zones.ts); the reference computes those clocks itself (reference.ts, refUnits). A
+// type whose every unit is empty is refused, and the reference must find no unit either.
+//
 // With --frontend, the programs have request clauses, reads and senders (item 9, generate-frontend.ts). Both searches
 // take their steps from src/run/step.ts, so a wrong rule there would be the same in both: every action the reference is
 // offered and every step it takes is held against the rules of the design, written again in frontend-rules.ts.
 // With --periodic, the programs have a timer that re-arms itself (generate-periodic.ts), and the checker is compared with
 // itself, with and without `accelerate` (item 7, gate G1 of docs/design/item7-proof.md; differential/periodic.ts).
 //
-//   tsx packages/vizlang/test/differential/run-timed.ts [--count N] [--from SEED] [--entries | --periodic | --frontend] [--verbose]
+//   tsx packages/vizlang/test/differential/run-timed.ts [--count N] [--from SEED] [--entries | --periodic | --frontend | --zones] [--verbose]
 import { check } from "../../src/check/oracle.js";
 import { generateTimed } from "./generate-timed.js";
 import { generateEntryTime } from "./generate-entry-time.js";
 import { generatePeriodic } from "./generate-periodic.js";
 import { generateFrontend } from "./generate-frontend.js";
+import { generateZones } from "./generate-zones.js";
+import { compareZones } from "./zones.js";
 import { comparePeriodic } from "./periodic.js";
 import { handlesOf, renameHandles } from "../../src/check/timed.js";
 import type { State } from "../../src/run/step.js";
@@ -41,8 +47,8 @@ const count = Number(opt("--count") ?? 200);
 const from = Number(opt("--from") ?? 1);
 const sh = shardOf(args, from, count);
 const verbose = args.includes("--verbose");
-const entries = args.includes("--entries"), periodic = args.includes("--periodic"), frontend = args.includes("--frontend");
-if (+entries + +periodic + +frontend > 1) throw new Error("--entries, --periodic and --frontend exclude each other");
+const entries = args.includes("--entries"), periodic = args.includes("--periodic"), frontend = args.includes("--frontend"), zones = args.includes("--zones");
+if (+entries + +periodic + +frontend + +zones > 1) throw new Error("--entries, --periodic, --frontend and --zones exclude each other");
 /** a discrete state (canon form) with the entries of map `m` sorted by key (int keys) and its handles numbered again */
 const SLOTS = { vars: [], maps: [{ name: "m", fields: ["at"], timers: ["t"] }] };
 const sorted = (k: string) => {
@@ -62,7 +68,7 @@ const bump = (k: string) => tally.set(k, (tally.get(k) ?? 0) + 1);
 let disagreements = 0;
 const t0 = Date.now();
 for (const seed of sh.seeds) {
-  const g = periodic ? generatePeriodic(seed) : entries ? generateEntryTime(seed) : frontend ? generateFrontend(seed) : generateTimed(seed);
+  const g = periodic ? generatePeriodic(seed) : entries ? generateEntryTime(seed) : frontend ? generateFrontend(seed) : zones ? generateZones(seed) : generateTimed(seed);
   const fail = (why: string) => {
     disagreements++;
     console.log(`DISAGREE seed ${seed}: ${why}`);
@@ -75,6 +81,12 @@ for (const seed of sh.seeds) {
     bump(`agree: ${r.verdict === "proved" || r.verdict === "inconclusive" ? r.verdict : `violation/${r.verdict}`}`);
     if (r.jumps) bump(`periods skipped: ${r.verdict === "proved" ? "proved" : "violation"}`);
     if (r.stepped) bump("periods explored one at a time");
+    continue;
+  }
+  if (zones) {
+    const r = compareZones(check, generateZones(seed), BUDGET);
+    if (r.why !== undefined) { fail(r.why); continue; }
+    for (const x of r.notes) bump(x);
     continue;
   }
   let main: ReturnType<typeof check>;

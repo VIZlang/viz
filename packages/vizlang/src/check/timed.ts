@@ -7,6 +7,7 @@
 // choice: the search tries each side that the zone allows, and each piece is a separate successor.
 import { MapValue, RComponent, RService, RType } from "../lang/typecheck.js";
 import { Expr, Property } from "../lang/ast.js";
+import { longestUnit } from "../lang/dates.js";
 import { TimeRef } from "./impl.js";
 import { Disabled, NeedTest, Semantics, State, StepClock } from "../run/step.js";
 import { INF, Zone, bc, bns, le, lt } from "./dbm.js";
@@ -105,8 +106,9 @@ export function timeConstants(service: RService, component: RComponent): { shift
   };
   service.properties.forEach((pr) => prop(pr.p));
   component.vars.forEach((v) => type(v.type));
-  // F5b: the unit of each date clock is its ticker's reset
-  for (const c of component.clocks ?? []) see(c.g);
+  // F5b: the longest unit of each date clock is its ticker's largest reset (G, or with a named zone the greatest length,
+  // item4-proof.md 5.2 (3))
+  for (const c of component.clocks ?? []) see(longestUnit(c));
   const walk = (x: unknown) => {
     if (!x || typeof x !== "object") return;
     const o = x as Record<string, unknown>;
