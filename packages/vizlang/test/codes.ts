@@ -92,6 +92,8 @@ for (const [code, info] of Object.entries(CODES as Record<string, CodeInfo>)) {
   const t = renderText({ result: "stopped", reason: "external result needed", code: "stop.external_needed", steps: [{ step: 0, action: "initial state", start: "2026-01-01T00:00", today: { Day: "2026-01-01" }, variables: {} }],
     needs: { step: 1, act: { type: "env_send", port: "cli", msg: "Ping" }, call: "ok(1)" } });
   line(renderText({ result: "violation", kind: "deadlock", steps: [{ step: 0, action: "initial state", protocol: { cli: "Waiting" }, variables: {} }] }).includes("protocol cli=Waiting"), "--text shows the state of each port");
+  const over = renderText({ result: "inconclusive", reason: "the read 'N' takes 27 combinations", code: "limit.read_arguments", max_states: 26, steps: [{ step: 0, action: "initial state", variables: {} }] });
+  line(over.includes("  budget 26") && over.includes("initial state") && !over.includes("undefined"), "--text shows the budget and the steps of a run that ends inconclusive");
   line(t.includes("start 2026-01-01T00:00") && t.includes("today Day=") && t.includes('"port":"cli"') && t.includes("needs the result of ok(1)"), "--text shows start, today and the pending action");
 }
 console.log(failed ? `${failed} FAILED, ${passed} passed` : `all ${passed} checks passed (${Object.keys(CODES).length} codes)`);

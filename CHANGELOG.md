@@ -19,6 +19,19 @@ breaking changes.
   Tested by `test/tz.ts` (gates G1, every zone against the release's own `zdump` through 2100, and G2, with their
   mutations) and `test/tz-host.ts` (G4: the same output under three host time zones). No program can name a zone yet
   (milestone M2), so no verdict changes.
+- **Requests, reads and senders in the language and the checker (item 9 of 0.2, milestone M1; docs/spec.md, "Requests,
+  reads and senders").** A contract may pair each request with its replies, `request Add -> Added, Full within 200ms
+  else Busy`: the protocol then alternates request and reply, and the checker proves the generated property
+  `cli.Add.answered`, for each conversation, that the reply comes in time. On such a `provides` port the client takes a
+  reply in the step that sends it, and a refused request returns it to the state it was in. A contract may declare
+  reads (`read Total: Amount`), which the component defines (`read Total = total`): each is evaluated in every reachable
+  state for every argument, and `cli@Total(v)` is an event of properties. A port may have senders (`from Role`), with
+  `allow { cli?Add by Customer }` listing who may send each message and make each read; a handler binds the sender
+  with `from who`. A port may declare its service budget, `serve within S`. A proof lists `requests`, `reads` and
+  `senders` as data. `viz gen` and the runtime refuse these programs (`gen.frontend_forms`, `runtime.frontend_forms`)
+  until the runtime runs their rules. New codes `type.rr_*`, `type.read_*`, `type.sender_*`, `limit.read_arguments`,
+  `syntax.request_clause_form` and `syntax.allow_form`; the example `examples/cart`; the gate `test/frontend.ts` with its
+  mutations, and `run-timed.ts --frontend`, random programs against the reference explorer. No other program changes.
 - **The mode of the search of brokers and its conditions (item 3 of 0.2, milestone M1; docs/design/item3-proof.md).**
   `viz check --brokers native` or `--brokers reference` (the option `brokers` of `check`). Given, every result except an
   error has the new key `search`: the mode and, for `native`, for each port with `redeliver` or `dead_letter`, the
@@ -895,6 +908,39 @@ breaking changes.
 
 ### Fixed
 
+- **Hand-offs between durable services over HTTP, at the edges of what HTTP and a host carry (item 1 of 0.2, after
+  milestone M4c; docs/design/durable-op6.md 11.2, 11.5).** With `peerAuth` keys, a hand-off whose message id (which
+  holds the instance's name) or `Conversation-Key` has a character of U+0080 to U+00FF now verifies: the body was
+  written as a string, so Node wrote the headers in UTF-8, every signature failed, and the queue stayed blocked. A
+  character beyond Latin-1 still cannot be sent there; the notice now says so, and docs/spec.md too. A durable receiver
+  answers a request whose id it has recorded, with no record to answer it from (past the response horizon, say), 500 with the
+  new code `runtime.recorded_not_run`, and a durable sender takes that answer as an unknown outcome: it could settle
+  `lost` a unit the receiver had taken; the unit now stays in flight, handed again and reported. A `Retry-After` that is
+  neither whole seconds nor an HTTP date (`1.5`, `-5`) is waited as `retryDelay`, where it was handed again at once
+  without end; a `timeout` or `retryDelay` over 2^31 - 1 ms no longer fires at once in `serveDurable`; a deferred unit of
+  several messages carries `Retry-After`. The receiver too reports a request it refuses with 403 (`onNotice`, once per
+  store and cause, bounded for unknown stores). `peerAuth` refuses with a `TypeError` a private key given for a peer, a
+  `Map` and a field it does not have (a misspelled `ports` bound nothing). An `onNotice` that returns a promise that
+  rejects no longer ends the process. A wake of the adapter that an error of the store ends is armed again after
+  `retryDelay`, where the unit waited for the instance's next step. A fence taken under `peerAuth: "none"` stays after a switch to keys, a forged one
+  too: the real peer then gets 412 until it runs at a generation above that fence. The gate `peer-handoffs` of
+  `test/durable-runtime.ts` (both stores) and 17 mutations. The design documents say what a port bound by learning
+  only proves (Lemma AP (c)), what an absent `Viz-Store` is in the signed string, and one order of the signature's check.
+- **The durable runtime's settlement and copy monitors, past one hand-off and one run** (docs/design/durable-proof.md
+  3.5, the new Lemma U, and 4.7; docs/design/durable-op6.md R4, G5 and Lemma H; the new gate `settle` of
+  `test/durable-runtime.ts`). A unit that an earlier run may have handed is never settled `lost`, also after that run
+  stopped cleanly: its stop record lifts the unit's hold, and the first attempt answered `lost` settled a unit the peer
+  had taken. **Such a unit now stays in flight until its receiver takes it**, as after a crash. What a lazy receipt
+  leaves of a unit is handed again with `again` true, and counted. A store or a clock that throws once at the commit of a
+  count or of a settlement, or at the check after a hand-off, no longer leaves the queue's publisher busy for the rest of
+  the run: the error is thrown, a unit whose settlement did not commit is reported through `onUnknown`, and the next wake
+  hands it again (a later `lost` does not settle it, unless this answer too was a `lost` already judged to settle it).
+  A unit that an `onBreach` settles from the report of its count is not handed. A copy that `order none` or a
+  `reorder` budget allows is no longer reported as out of place (one in another conversation than its original still
+  is), and a copy out of place no longer becomes its queue's last message: each further copy of it is reported, and
+  the client's own resend is not. A unit that a VIZ receiver deferred, or answered 403, before the port had taken any
+  unit is not counted as a copy when handed again. The bounded check of fencing (`test/durable-op6.ts`) has the lift
+  of holds by stop records (`--hold-lift`), with a mutation; R4, G5 and Lemma H of durable-op6.md state it.
 - **A message field of a `duration` type in a service without `time`.** `viz check` ended with `internal error: opaque
   values are always renamed` when the component could receive such a message; the values are now listed as an enum's,
   and the program gets its verdict, the same as with a clock. `--engine bdd` ended with an internal error too, and now

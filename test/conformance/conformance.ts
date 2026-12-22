@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { generate } from "../../packages/vizlang/test/differential/generate.js";
 import { REPO_ROOT } from "../lib/run.js";
-import { Pair, Transport, allTransitions, compare, inProcess, load, loadGenerated, traces } from "./harness.js";
+import { Pair, Transport, allTransitions, compare, inProcess, load, loadGenerated, notRunYet, traces } from "./harness.js";
 
 const args = process.argv.slice(2);
 const count = Number(args.includes("--count") ? args[args.indexOf("--count") + 1] : 100);
@@ -69,7 +69,7 @@ for (const d of fs.readdirSync(ex).sort()) {
   const dir = path.join(ex, d);
   if (!fs.existsSync(path.join(dir, "service.viz"))) continue;
   for (const f of fs.readdirSync(dir).sort()) {
-    if (f.endsWith(".viz") && f !== "service.viz") await one(`examples/${d}/${f}`, read(path.join(dir, "service.viz")), read(path.join(dir, f)), true);
+    if (f.endsWith(".viz") && f !== "service.viz" && !notRunYet(`examples/${d}/${f}`, read(path.join(dir, "service.viz")), read(path.join(dir, f)))) await one(`examples/${d}/${f}`, read(path.join(dir, "service.viz")), read(path.join(dir, f)), true);
   }
 }
 const cases = path.join(REPO_ROOT, "test", "conformance", "cases");
