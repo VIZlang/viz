@@ -895,7 +895,7 @@ whose contracts declare a read of one name and the same types share its definiti
   parameter took, and one more new value (an ordered one in each gap), which gives every pattern of equality and order. A
   read with more combinations of arguments than the state budget, in a state the search reaches, is `inconclusive`
   (`limit.read_arguments`), and so is a state where the client has more choices than that of the arguments and senders
-  of the reads the properties and goals name, together. `viz run` has the same budget for the reads of each state of its
+  of the reads the properties and goals name, together, or more than 67,108,864 whatever the budget. `viz run` has the same budget for the reads of each state of its
   run.
 - **The event.** `cli@Total(v)` is "the client of `cli` read `Total` and got `v`": the parameters, then the value. It fits
   where an event fits, and names no conversation (`type.read_key`), since a read is of the whole component. The client
@@ -1097,7 +1097,7 @@ diagrams (BDDs, built in, with no dependency), instead of listing them value by 
 - **Output.** The result has `"engine": "bdd"`; `states` counts skeletons.
 - **Subset.** The forms of 0.x: integers, enums, bools and opaque values, `+` and `-`, plain ports, faults, externals
   that are not `pure`, and properties that bind no integer field (they may bind opaque ones). Any other program, one
-  with dates included, is refused with an error that says why, and is checked without `--engine`.
+  with dates or values of a `duration` type included, is refused with an error that says why, and is checked without `--engine`.
 - **Cost.** Sets that relate many integers can grow large. The search stops as `inconclusive`, with `"engine":
   "bdd"`, beyond 4,000,000 BDD nodes (checked as each node is made), beyond 64 integer places in a state, or beyond
   `--max-states` skeletons (the same default as the other engines).
@@ -1187,7 +1187,7 @@ the clock, so the same input gives the same output, byte for byte.
 - A violation, at a step or in the checks on a state, ends the run: `{"result": "violation", "kind",
   "property", "steps"}` (and `message`, `where`, `code` and `values` for a `runtime_error`; `where` is the line, such as
   `"line 4"`, when the error has one, as `viz check` prints it).
-- A state whose reads take more combinations of arguments than `--max-states N` (default 10,000,000, as for `viz check`)
+- A state with a read of more combinations of arguments than `--max-states N` (default 10,000,000, as for `viz check`)
   ends the run, unevaluated: `{"result": "inconclusive", "reason", "steps", "max_states", "code":
   "limit.read_arguments"}` ("Requests, reads and senders").
 - A trace that cannot happen (an action that is not enabled, a value outside its type, more external

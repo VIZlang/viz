@@ -275,13 +275,24 @@ cases.push(["a named read with more orders than the budget is reported as the re
   gives2("the choices of two named reads together, within the budget", "proved", s, c, 20);
   gives2("the choices of two named reads together, one past the budget", "limit.read_arguments", s, c, 19);
 }
+/** a read of two arguments of domains far past any budget, which fails on the first: one that is evaluated ends at once */
+const WIDE = [MANY(2, "int[0..4294967295]")[0], MANY(2, "bool")[1].replace("a0 == a1", "1 / a0 > a1")] as const;
 cases.push(["viz run has the checker's budget for the reads of a state", (a) => {
   const got = (p: readonly [string, string], maxStates?: number, trace: unknown[] = []) => { const r = a.run(p[0], p[1], { trace, ...(maxStates ? { maxStates } : {}) }) as { result: string; code?: string; steps?: unknown[] }; return `${r.result} ${r.code ?? ""} ${r.steps?.length ?? 0}`; };
   const over = "inconclusive limit.read_arguments 1", ends = "stopped stop.end_of_trace 1";
-  return got(MANY(2, "int[0..4294967295]")) === over && got(MANY(2, "int[0..9]"), 99) === over && got(MANY(2, "int[0..9]"), 100) === ends
+  return got(WIDE) === over && got(MANY(2, "int[0..9]"), 99) === over && got(MANY(2, "int[0..9]"), 100) === ends
     && got(MANY(5, "K"), 51) === over && got(MANY(5, "K"), 52) === ends;
 }]);
-gives2("a read of a domain too wide to list", "limit.read_arguments", ...MANY(2, "int[0..4294967295]"), 1_000_000);
+{ // a budget above the longest list: the values are taken one at a time, and a read the client makes is refused first
+  const huge = 5_000_000_000, wide = "  read N(a: int[0..4294967295]): bool", first = comp("  read N(a) = 1 / a > 0\n  on cli?Ask { send cli!Yes }");
+  gives2("a read that fails on the first value of a domain longer than any list", "runtime_error", RS(wide), first, huge);
+  cases.push(["viz run takes the values of such a domain one at a time", (a) => (a.run(RS(wide), first, { trace: [], maxStates: huge }) as { kind?: string }).kind === "runtime_error"]);
+  cases.push(["the choices of a client over such a domain are refused before they are listed, and a larger budget is not advised", (a) => {
+    const r = a.check(RS(wide, "  goal g: reach cli@N"), first, { maxStates: huge });
+    return r.result === "inconclusive" && r.code === "limit.read_arguments" && r.reason.includes("whatever its budget") && !r.reason.includes("--max-states");
+  }]);
+}
+gives2("a read of a domain too wide to list", "limit.read_arguments", ...WIDE, 1_000_000);
 { // a client that makes a read chooses among every present and new value: five arguments of five new values each, 3125
   // choices, though the read is evaluated 52 times
   const [s, c] = MANY(5, "K"), named = s.replace(/\n\}\s*$/, "\n  goal g: reach cli@N\n}\n");
@@ -430,6 +441,16 @@ cases.push(["after a refusal the client may ask again: the goal is reached past 
 gives("the replies of a client that never reads its queue do not fill it", "proved", service({ contract: contract().replace("  protocol {", "  queue 1\n  protocol {") }), ANSWER);
 cases.push(["serve within is kept with the port", (a) => { const m = a.buildModel(a.parse(service({ port: "provides cli: Shop serve within 3ms" }), "service"), null); return m.service.ports[0].serve === 3 && m.service.ports[0].dedup === true; }]);
 
+// a counterexample is replayed with the budget of its search, above the default: with time and on a timeline (the last
+// cases: they are the slowest, and a mutation ends at the first case that fails)
+{
+  const past = (line: string, field: string) => `${line}contract C { message A${field}  message B  protocol { initial I  I ? A -> P  P ! B -> I }  read R(x: int[0..10000000]): bool }
+service S { provides cli: C  ${line ? "" : "time { timer lag 1ms }  "}property p: never cli!B }`;
+  gives2("a violation beside a read past the default budget, with time", "property p", past("", ""), "component K for S { read R(x) = true  on cli?A { send cli!B } }", 20_000_000);
+  gives2("a violation beside a read past the default budget, on a timeline", "property p", past("type H = timeline back 1 max 1\n", "(h: H[0..2])"),
+    "component K for S { read R(x) = true  on cli?A(h) { send cli!B } }", 20_000_000);
+}
+
 // ---------------------------------------------------------------- the run, then the mutations
 const real: Api = { check, run: runComponent, generate, parse, buildModel, Dsl: DslComponent, Sem: Semantics };
 /** the cases that fail on the sources */
@@ -480,8 +501,11 @@ const MUTATIONS: { name: string; file: string; from: string; to: string }[] = [
   { name: "opaque arguments share one new value", file: "run/step.ts", from: "const present = [...new Set([...opaques, ...before(\"opaque\")])];\n          let m = 1;", to: "const present = [...new Set([...opaques])];\n          let m = 1;" },
   { name: "ordered arguments share the new values", file: "run/step.ts", from: "const present = [...new Set([...ordereds, ...before(\"ordered\")])].sort(compare);", to: "const present = [\"~0\"];\n          if (k) { args.push(args[0]); const f = go(k + 1); args.pop(); return f; }" },
   { name: "opaque and ordered arguments are not counted", file: "run/step.ts", from: "if (count > max) return { read: r.read, count };", to: "" },
-  { name: "a wide domain is listed to be counted", file: "run/step.ts", from: "case \"int\": return t.hi - t.lo + 1;", to: "case \"int\": return everyValue(t).length;" },
-  { name: "the choices of a client that reads are not counted", file: "run/step.ts", from: "if (total > max) return", to: "if (false as boolean) return" },
+  { name: "a wide domain is listed to be counted", file: "run/step.ts", from: "case \"int\": return t.hi - t.lo + 1;", to: "case \"int\": return Array.from({ length: t.hi - t.lo + 1 }).length;" },
+  { name: "the replay of a counterexample has the default budget", file: "check/keyed.ts", from: "{ trace: acts, maxStates, scale:", to: "{ trace: acts, scale:" },
+  { name: "the replay of a counterexample on a timeline has the default budget", file: "check/keyed.ts", from: "{ trace: acts, maxStates });", to: "{ trace: acts });" },
+  { name: "the choices of a client over a long domain are listed", file: "run/step.ts", from: "named.has(r.name) ? Math.min(max, LISTED_CHOICES) : max", to: "max" },
+  { name: "the choices of a client that reads are not counted", file: "run/step.ts", from: "if (total > Math.min(max, LISTED_CHOICES)) return", to: "if (false as boolean) return" },
   { name: "the choices of the reads a client makes are counted one read at a time", file: "run/step.ts", from: "      total += this.offered(", to: "      total = this.offered(" },
   { name: "a named read past the orders is reported as a message", file: "check/keyed.ts", from: "if (read) return { code", to: "if (false as boolean) return { code" },
   { name: "viz run evaluates a read of any domain", file: "run/run.ts", from: "const over = wide ?? sem.readsOver(s, maxStates);", to: "const over = sem.readsOver(s, maxStates);" },

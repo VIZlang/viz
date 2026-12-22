@@ -1478,7 +1478,9 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
   approval, 2026-12-22). The checker counts the combinations of a read's arguments before it evaluates them, and answers
   `limit.read_arguments` past the state budget; `viz run` evaluated them all, so a read of `int[0..4294967295]` ended it
   with an internal error, and a smaller one could keep it busy. It has the checker's default budget and `--max-states`
-  now, and a run past it ends as `inconclusive` with `limit.read_arguments`. Not taken: evaluating only the reads the
+  now, and a run past it ends as `inconclusive` with `limit.read_arguments`. A budget may be larger than any list: the
+  values are taken one at a time, the choices of a client's reads stop at 2^26 whatever the budget, and the replay of a
+  counterexample has the budget of its search. Not taken: evaluating only the reads the
   trace names, which would make a run accept a state the checker refuses.
 
 ## 14. Decisions for the owner

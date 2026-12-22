@@ -951,7 +951,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       } else if (act.type === "read") act = { ...act, values: datesOf(sem.readSent(service.portByName.get(act.port)!, act.read), act.values, "out") as Value[] };
       return { act, externals: p.ext.map((result) => ({ result })) };
     });
-    const r = runTrace(service, impl, { trace: acts });
+    const r = runTrace(service, impl, { trace: acts, maxStates });
     const kindOk = r.result === "violation" && r.kind === g.kind && (r.property ?? undefined) === (g.property ?? undefined);
     if (!kindOk) throw new Error(`internal error: viz run does not reproduce the counterexample on the timelines (${r.result === "violation" ? `${r.kind} ${r.property ?? ""}` : r.result === "error" ? r.message : r.reason}) ${JSON.stringify(acts)}`);
     return { result: "violation", kind: g.kind, detail: g.detail, ...(g.property !== undefined ? { property: g.property } : {}), steps: r.steps, states: count, ...ms(), ...stepCode(g) };
@@ -1034,7 +1034,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       acts.push({ act, externals: x.ext.map((result) => ({ result })) });
     });
     if (last) acts.push({ act: { type: "advance", ms: ms2(T[T.length - 1] - T[T.length - 2]) } });
-    const r = runTrace(service, impl, { trace: acts, scale: sol.scale, ...(start !== undefined ? { start } : {}) });
+    const r = runTrace(service, impl, { trace: acts, maxStates, scale: sol.scale, ...(start !== undefined ? { start } : {}) });
     const kindOk = r.result === "violation" && r.kind === g.kind && (r.property ?? undefined) === (g.property ?? undefined);
     if (!kindOk) throw new Error(`internal error: viz run does not reproduce the counterexample (${r.result === "violation" ? `${r.kind} ${r.property ?? ""}` : r.result === "error" ? r.message : r.reason}; the checker: ${g.kind} ${g.property ?? ""}) ${JSON.stringify(acts)}`);
     return { result: "violation", kind: g.kind, detail: g.detail, ...(g.property !== undefined ? { property: g.property } : {}), steps: r.steps, states: count, ...ms(), ...stepCode(g) };

@@ -66,7 +66,7 @@ check, or an earlier output of viz run: each step's "act" and "externals"), then
   --seed S         chooses actions, values and external results pseudo-randomly
                    from S (a whole number), the same ones on every run, for at most
                    --steps N steps (default 100).
-A violation stops the run ("result": "violation"). A state whose reads take more
+A violation stops the run ("result": "violation"). A state with a read of more
 combinations of arguments than --max-states N (default ${DEFAULT_MAX_STATES}) ends it with
 "result": "inconclusive".
 

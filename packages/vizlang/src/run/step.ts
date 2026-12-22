@@ -857,23 +857,25 @@ export class Semantics {
     return readFields(p, p.contract.reads!.find((r) => r.name === read)!).filter((f, k, all) => k !== all.length - (p.from ? 2 : 1));
   }
   /** Item 9: the reads a property or a goal names, when `enabled` would list more than `max` choices of their
-   *  arguments and senders together (it lists them at once), with the number reached, or null. */
+   *  arguments and senders together (it lists them at once), or more than LISTED_CHOICES whatever `max` is, with the
+   *  number reached, or null. */
   readChoicesOver(values: (t: RType) => Value[], max: number): { read: string; count: number } | null {
     let total = 0;
     const names: string[] = [];
     for (const [i, p] of this.ports.entries()) for (const name of this.readNames[i]) {
       total += this.offered(p, `@${name}`, this.readSent(p, name), values).reduce((x, l) => x * l.length, 1);
       names.push(name);
-      if (total > max) return { read: names.join("', '"), count: total };
+      if (total > Math.min(max, LISTED_CHOICES)) return { read: names.join("', '"), count: total };
     }
     return null;
   }
   /** Item 9: the first read with more than `max` combinations of the parameters whose values are the same in every
-   *  state, which every state evaluates, with their number, or null. */
+   *  state, which every state evaluates, or more than LISTED_CHOICES of a read that `enabled` lists, with their number, or null. */
   readsFixedOver(max: number): { read: string; count: number } | null {
+    const named = new Set(this.readNames.flat());
     for (const r of this.reads.values()) {
       const count = r.params.reduce((x, { type: t }) => (t.k === "opaque" || t.k === "ordered" ? x : x * domainSize(t)), 1);
-      if (count > max) return { read: r.name, count };
+      if (count > (named.has(r.name) ? Math.min(max, LISTED_CHOICES) : max)) return { read: r.name, count };
     }
     return null;
   }
@@ -1079,7 +1081,7 @@ export class Semantics {
         }
         const t = r.params[k].type;
         const before = (kind: RType["k"]) => args.filter((_a, j) => r.params[j].type.k === kind) as string[];
-        let vs: Value[];
+        let vs: Iterable<Value>;
         if (t.k === "opaque") {
           const present = [...new Set([...opaques, ...before("opaque")])];
           let m = 1;
@@ -2147,10 +2149,17 @@ function readError(r: RReadDef, args: Value[], e: RuntimeErr): ReadError {
 /** Item 9: why a state whose reads take more combinations than the state budget is not evaluated, or its reads not listed */
 export function readLimitText(over: { read: string; count: number }, maxStates: number): string {
   const many = over.read.includes("', '");
-  return `the read${many ? "s" : ""} '${over.read}' ${many ? "take together" : "takes"} ${over.count} combinations of arguments in a state, more than the state budget of ${maxStates} states; ` +
+  const takes = `the read${many ? "s" : ""} '${over.read}' ${many ? "take together" : "takes"} ${over.count} combinations of arguments in a state`;
+  if (over.count <= maxStates) {
+    return `${takes}, more than the ${LISTED_CHOICES} choices of a client that a search lists, whatever its budget; this is a resource limit, not a verdict: ` +
+      `narrow the types of the parameters or give fewer of them, or name fewer reads in the properties and goals`;
+  }
+  return `${takes}, more than the state budget of ${maxStates} states; ` +
     `this is a resource limit, not a verdict: narrow the types of the parameters or give fewer of them, or raise it with --max-states <N> (command line) or the maxStates option (API)`;
 }
-/** how many values `everyValue` lists, without listing them */
+/** the most choices of a client's reads the search lists, whatever its budget: a longer list may not fit in memory */
+export const LISTED_CHOICES = 2 ** 26;
+/** how many values `everyValue` gives, without going through them */
 export function domainSize(t: RType): number {
   switch (t.k) {
     case "bool": return 2;
@@ -2160,12 +2169,13 @@ export function domainSize(t: RType): number {
   }
   throw new Error(`internal error: the values of ${typeName(t)}`);
 }
-function everyValue(t: RType): Value[] {
+/** the values of `t` one at a time: a domain within a large budget may be longer than any list */
+function* everyValue(t: RType): Generator<Value> {
   switch (t.k) {
-    case "bool": return [false, true];
-    case "int": return Array.from({ length: t.hi - t.lo + 1 }, (_x, k) => t.lo + k);
-    case "enum": case "duration": return [...t.values];
-    case "date": return Array.from({ length: t.n }, (_x, k) => k);
+    case "bool": yield false; yield true; return;
+    case "int": for (let v = t.lo; v <= t.hi; v++) yield v; return;
+    case "enum": case "duration": yield* t.values; return;
+    case "date": for (let k = 0; k < t.n; k++) yield k; return;
   }
   throw new Error(`internal error: the values of ${typeName(t)}`);
 }

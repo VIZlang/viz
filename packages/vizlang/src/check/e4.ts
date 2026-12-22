@@ -51,9 +51,8 @@ export function e4Refusal(service: RService, comp: RComponent): string | null {
     ...service.ports.flatMap((p) => [...p.contract.messages.values()].flatMap((m) => m.fields.map((f) => f.type))),
     ...[...service.externals.values()].flat(),
   ];
-  // milestone M2 of item 5 takes the values of duration types, with the dates; without opaque values such a program is
-  // treated as before
-  if (types.some((t) => t.k === "opaque") && types.some((t) => t.k === "duration")) return "it has opaque values and values of a duration type";
+  // milestone M2 of item 5 takes the values of duration types, with the dates
+  if (types.some((t) => t.k === "duration")) return "it has values of a duration type";
   for (const pr of service.properties) {
     for (const e of propEvents(pr.p)) {
       if (!e.binds || e.dir === "~" || e.dir === "is") continue;
@@ -585,7 +584,7 @@ function searchBdd(service: RService, impl: ComponentImpl, opts: CheckOptions, t
     // the concrete run: viz run's trace format, and the detail from the concrete step function
     const dsl = new DslComponent(comp, service);
     if (places.opaque.length) nameValues(dsl, steps, reach);
-    const r = runTrace(service, dsl, { trace: steps });
+    const r = runTrace(service, dsl, { trace: steps, maxStates: opts.maxStates });
     const kindOk = f.kind === "deadlock" || f.kind === "obligation"
       ? r.result !== "error"
       : r.result === "violation" && r.kind === f.kind && (f.property === undefined || r.property === f.property);
