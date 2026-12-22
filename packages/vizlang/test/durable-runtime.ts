@@ -578,6 +578,8 @@ const MUTATIONS: Mutation[] = [
   { name: "finding-uncommitted", what: "PO11 (ii): a finding before any step is reported with no commit (a crash before the report loses it)", file: DUR,
     edits: [["    if (!P.breaches.some((e) => e.id === b.id)) yield* this.commitSteps(x, D, r6, P, P.inst, { step: \"observation\", breach: b.breach, id: b.id });\n",""]] },
   { name: "finding-reported-twice", what: "PO11 (ii): a finding is reported again at each attempt within a run", file: DUR,
+    edits: [["    if (this.mem(x).reported.has(b.id)) return { b, report: false };\n",""], ["if (!this.opts.onBreach || m.reported.has(b.id)) return;","if (!this.opts.onBreach) return;"]] },
+  { name: "finding-committed-again", what: "PO11 (ii): a finding this run has reported is committed again at a later attempt, once a commit has dropped it from the payload", file: DUR,
     edits: [["    if (this.mem(x).reported.has(b.id)) return { b, report: false };\n",""]] },
   { name: "occurrence-id-by-commit", what: "PO11 (i): a refused unit's breach identified by the commit that records it (each retry a new id)", file: DUR,
     edits: [["        committed = { c, id: id ?? c,","        committed = { c, id: c,"]] },
@@ -4125,6 +4127,12 @@ async function gateCopies(mod: Mod, f: Fails, b: Backend): Promise<void> {
     f.ok(calls.length === 1 && e1?.id === calls[0].id && e2?.id === e1?.id && /^f-/.test(e1?.id ?? ""),
       `[${b}] the finding is reported once within the run, and every attempt throws it with the same id (${JSON.stringify(calls)}; ${e1?.id}; ${e2?.id})`);
     f.ok(idsJson(e1) === JSON.stringify([e1?.id]) && idsJson(e2) === idsJson(e1), `[${b}] a finding's StepError has its id in ids, for its one breach (${idsJson(e1)}; ${idsJson(e2)})`);
+    // the next step's commit drops the finding, reported: an attempt after it commits nothing
+    dr.receive("d", "cli", "Req", [1], { id: "r7", ack: () => {} });
+    const dropped = JSON.stringify(dr.payload("d"));
+    const e4 = tryIt(() => dr.receive("d", "cli", "Req", [1], { id: "r1", ack: () => {} })) as RtT.StepError | undefined;
+    f.ok(!dr.payload("d")!.breaches.some((x) => x.id === e1?.id) && JSON.stringify(dr.payload("d")) === dropped && e4?.id === e1?.id && calls.length === 1,
+      `[${b}] a finding reported and dropped from the payload is not committed again by a later attempt, which throws it with its id (${dr.payload("d")!.breaches.length} pending; ${e4?.id}; ${calls.length} reports)`);
     const dr2 = run(2);
     const e3 = tryIt(() => dr2.receive("d", "cli", "Req", [1], { id: "r1", ack: () => {} })) as RtT.StepError | undefined;
     f.ok(calls.length === 2 && calls[1].id === calls[0].id && e3?.id === e1?.id,
