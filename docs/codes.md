@@ -136,6 +136,7 @@ In `"result": "error"`, an error with `"phase": "type"`.
 | `type.duplicate_idempotent` | A message repeated in 'idempotent'. | `message` | [contract-messages-queue-and-protocol](spec.md#contract-messages-queue-and-protocol) |
 | `type.duplicate_message` | A message declared twice in one contract. | `message`, `contract` | [contract-messages-queue-and-protocol](spec.md#contract-messages-queue-and-protocol) |
 | `type.duplicate_name` | A timer whose name is already declared. | `name` | [component](spec.md#component) |
+| `type.duplicate_param` | A name given to two parameters of one handler or of one external. | `name` | [component](spec.md#component) |
 | `type.duplicate_port` | A port declared twice. | `port` | [service-ports-externals-properties-goals-and-faults](spec.md#service-ports-externals-properties-goals-and-faults) |
 | `type.duplicate_property` | A property declared twice. | `property` | [properties](spec.md#properties) |
 | `type.duplicate_timeout` | A state with two timeouts for the same message. | `state` | [time-01](spec.md#time-01) |
@@ -200,6 +201,7 @@ In `"result": "error"`, an error with `"phase": "type"`.
 | `type.needs_lag` | A use of time in a service that does not declare 'time { timer lag … }'. |  | [time-01](spec.md#time-01) |
 | `type.negate_needs_integer` | '-' applied to a value that is not an integer. | `found` | [arithmetic-01](spec.md#arithmetic-01) |
 | `type.negative_bound` | A bound of an amount below 0. |  | [properties](spec.md#properties) |
+| `type.negative_fault_budget` | 'loss N' or 'dup N' with N below 0. | `kind`, `n` | [faults](spec.md#faults) |
 | `type.new_as_key` | 'new' used as a key or element of a collection. | `variable` | [maps-sets-and-loops-01](spec.md#maps-sets-and-loops-01) |
 | `type.new_compared` | 'new' compared with == or !=, which is always false or always true. | `op` | [component](spec.md#component) |
 | `type.no_entry_field` | A field that the entries of the map do not have. | `map`, `field` | [maps-sets-and-loops-01](spec.md#maps-sets-and-loops-01) |

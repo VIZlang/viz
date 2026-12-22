@@ -136,6 +136,7 @@ faults { loss any on be, dup 1 on cli, reorder 2 } // 0.1
   flight. Without `on`, every port whose contract is in order.
 - **`order none`** in a contract: any message in flight may arrive next. It is the channel, not a fault, and has
   no budget.
+- A budget is at least 0: `loss -1` or `dup -1` is a type error (`dead_letter N` needs at least 1).
 - Each port has at most one budget of each kind. Writing a 0.x fault twice keeps the last one, as in 0.x.
 - A proof holds for the budgets declared, and says so: `proved` gains the key `faults`, one entry per budget,
   such as `{"fault": "loss", "budget": "any", "ports": ["be"], "text": "any number of losses on be"}`.
@@ -274,8 +275,12 @@ adds `warnings`, one per part of the profile the service lacks.
   - Arithmetic on terms is exact (see "Arithmetic").
   - With `for each k:`, an amount of an event written `port[k]` counts only the events of the conversation `k`.
 - **Bound values:** `cli?Login(c) precedes each cred!Verify(c)`. The field of `Verify` must be equal to the
-  field of the last `Login`. Names bind fields by position; `_` skips a field. Only in `precedes each`,
-  `respond`, and the amounts of `always`. In an event that is both A and B, B is checked before A re-arms.
+  field of the last `Login`. Names bind fields by position; `_` skips a field, and a name appears at most once in an
+  event. A name binds values of one type, as in a handler: an `opaque`, `ordered` or `date …` written in place
+  (`x: ordered`) is a type of its own, so fields that share a value name one declared type; an `enum` written in place
+  with the values of another is that enum, and integers are one type, whatever their ranges. Only in
+  `precedes each`, `respond`, and the amounts of `always`. In an event that is both A and B, B is checked before A
+  re-arms.
 - **`respond`** is checked with the clients quiet: no new message arrives on a `provides` port, while the
   messages in flight and the providers' responses go on. If nothing else can happen and B has not come,
   the violation is `obligation`.
@@ -302,6 +307,7 @@ component PaymentImpl for Payments {
 ```
 
 Statements: `x = expr`, `send port!Msg(args)`, `if cond { } else if cond { } else { }`.
+The parameters of a handler have distinct names, as do those of an external (`_` is a name here, not a skipped field).
 `;` is optional. Expressions: integers, `true`, `false`, `none`, variables, parameters, enum values,
 `+ - * / %`, `min`, `max`, `abs`, `round_div` (see "Arithmetic"), `== != < <= > >=`, `and or not`, calls to
 externals, parentheses. There is no `&&`, `||` or `!` in expressions, and there are no user-defined
@@ -516,7 +522,8 @@ gap = abs(min(a, b) - max(c, 0))
 - **Exact integers.** Every operation is on mathematical integers: an intermediate value may go beyond 2^53
   and stay exact (`(x * y) / y` is `x` for any `x` and any nonzero `y`). A literal and a range bound are at most
   2^53 - 1 (9007199254740991) in absolute value, so a value beyond it never fits a variable, a field or a
-  message: storing or sending it is the usual runtime error of a value outside its range.
+  message: storing or sending it is the usual runtime error of a value outside its range. Passing it to an external is
+  a runtime error too (`runtime.beyond_exact`).
 - **Division by zero** (`/`, `%` or `round_div` with a divisor `0`) is a runtime error that names its line.
   The checker tries every value of the divisor's range, so it finds the zero if the program can reach it.
 - **Types.** The operators and functions take integers. Instants and durations take no `*`, `/` or `%`.
@@ -945,9 +952,11 @@ before in the trace (`#1`, `#2`, `#3`…), and integers show the values sent.
 diagrams (BDDs, built in, with no dependency), instead of listing them value by value. A range such as
 `int[0..1000000000]` costs the bits of its values, not their number.
 - **Same semantics.** E4 runs the step function of `viz run`, with the integers of each state replaced by
-  placeholders. The handlers run over bit-vectors: `+` and `-` are circuits, and each comparison and range check is
-  tried both ways, each under its condition. The verdict is the default engine's. The differential test compares
-  both on random programs (`test/differential/run-e4.ts`, and with `--opaque` on programs with opaque values).
+  placeholders. The handlers run over bit-vectors: `+` and `-` are circuits, and each comparison, each range check
+  and each check that an external's argument is an exact integer is tried both ways, each under its condition. The
+  verdict is the default engine's. The differential test compares
+  both on random programs (`test/differential/run-e4.ts`, with `--opaque` on programs with opaque values, and with
+  `--edge` on ranges at 2^53 - 1 and -(2^53 - 1)).
 - **Opaque values.** They are not in the sets: a skeleton (a state without its integers) keeps them, renamed as in the
   default search ("Values"), so two states that differ only by a renaming have one skeleton. A peer's message takes, in
   each opaque field, a value present in the state, a new one that an earlier field of the message took, or one more new
@@ -960,7 +969,7 @@ diagrams (BDDs, built in, with no dependency), instead of listing them value by 
 - **Output.** The result has `"engine": "bdd"`; `states` counts skeletons.
 - **Subset.** The forms of 0.x: integers, enums, bools and opaque values, `+` and `-`, plain ports, faults, externals
   that are not `pure`, and properties that bind no integer field (they may bind opaque ones). Any other program, one
-  with dates included, is refused with an error that says why, and is checked without `--engine`.
+  with dates or values of a `duration` type included, is refused with an error that says why, and is checked without `--engine`.
 - **Cost.** Sets that relate many integers can grow large. The search stops as `inconclusive`, with `"engine":
   "bdd"`, beyond 4,000,000 BDD nodes (checked as each node is made), beyond 64 integer places in a state, or beyond
   `--max-states` skeletons (the same default as the other engines).
@@ -1333,7 +1342,9 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   "refused"`, with the status of the first message not taken, and its `Retry-After` when that is a 503). A unit is taken only on a 2xx answer (a redirect is
   not followed, and takes nothing); it is tried up to 3 times, each try bounded by the timeout from its start, the
   connection included; a unit whose tries all had an answer that does not take it is lost (but for the answers of a
-  VIZ receiver that keep it in flight, below), and at the first try
+  VIZ receiver that keep it in flight, below, and but for a unit that an attempt with no known outcome, or an earlier
+  run of the service, also one that stopped cleanly, may have handed: it stays in flight, and is handed again until it
+  is taken), and at the first try
   with no such answer its outcome is not known: it stays in flight, and the runtime hands it again after
   `retryDelay` (a wake for it that fails, on an error of the store, say, is reported on standard error and tried again
   after `retryDelay`). The adapter never tries a unit again after a try with no answer itself, since the receiver may have
@@ -1391,20 +1402,24 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   `serveHttp`.
 - Copies that a receiver acts on (Theorem 1', docs/design/durable-proof.md 4.7). On a `provides` port without
   `dedup`, the runtime keeps the ids taken and each queue's last id: a message whose id was taken before runs its
-  handler as a copy, and is a breach when its id is not the last of its queue (a copy out of place) or when no
+  handler as a copy, and is a breach when its id is not the last of its queue (a copy out of place; not under `order
+  none` or a `reorder` budget of the port, whose copies may come after later messages, but in another conversation than
+  the original) or when no
   `dup` budget of its port is left (each copy spends one; so does a copy the runtime answers from a `dedup` record
   or discards on a requires port, its id taken before or earlier in the same unit, but not a broker's redelivery on a port whose broker redelivers, nor a copy whose delivery changes
   nothing: rejected, or refused for a violation). Such a breach is in the copy's delivery (`breach`), as any other of
   its step; a message the protocol rejected was not taken, so it is no copy when it comes again (on a `dedup` port
-  too). A message is the last of one queue only: the same id in another conversation (itself a copy out of place)
-  takes that place from the queue it was the last of, so the queues kept are at most the ids kept. A unit handed again (after a restart, or after an
+  too). Only a message taken for the first time becomes the last of its queue; a copy does not, so a message is the last
+  of one queue at most, and the queues kept are at most the ids kept. A unit handed again (after a restart, or after an
   attempt whose outcome is not known) to a receiver that may act on copies is counted, one `dup` of its port per
   message, by a commit before it is handed; a copy beyond the budget is a breach. Which receivers may act on copies
   is the option `copies`; by default (decision Q16) every receiver but a VIZ peer, one that has answered a hand-off on
   the port with its fencing headers: a VIZ peer answers a copy of a unit it took from its response index and acts on
   none. A receiver not heard from yet is counted, and one that takes a unit without fencing headers is no longer
   taken for a VIZ peer. A unit goes uncounted only when every earlier attempt of it was handed by the same run and
-  answered with the VIZ peer's fencing headers; after an attempt with no such answer (a lost answer, or an attempt
+  answered with the fencing headers of one VIZ peer (the one that last took a unit on the port, when there is one; a
+  deferral of the first unit vouches for the store that gave it); what a reply settles in part leaves a unit handed
+  again all the same; after an attempt with no such answer (a lost answer, or an attempt
   of an earlier run), each later hand-off of the unit is counted, since a receiver outside VIZ may have taken it. The count misses no copy the runtime hands; a unit the receiver never took may be counted
   too. It assumes that on a port whose `dup` budget the runtime's copies spend (the port it hands copies on, and every
   port that shares a budget with it) the network does not duplicate the component's messages, so that the runtime is

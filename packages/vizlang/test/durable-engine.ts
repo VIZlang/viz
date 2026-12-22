@@ -105,6 +105,10 @@ const MUTATIONS: Mutation[] = [
       ["if (top(this.fs.list(), BASE_RE) >= k) { this.fs.close(fd); return -1; }", ""]] },
   { name: "header-crosses", what: "beyond G6: a frame's header may cross a sector boundary (no filler before it, 6.3)", file: "frame.ts",
     from: "if (headLen(frame) > rem) return", to: "if (false) return" },
+  { name: "instance-length-unbounded", what: "beyond G6: a header with a length of the instance no writer writes is taken for a cut one (6.5 step 3)", file: "frame.ts",
+    from: "if (xlen > MAX_INSTANCE_BYTES) return { kind: \"bad-header\" };", to: "" },
+  { name: "instance-length-damaged", what: "beyond G6: a whole header whose length of the instance is damaged is taken for a cut one (6.5 step 3)", file: "frame.ts",
+    from: "lengthDamaged(b, off) ? \"bad-header\" : \"short\"", to: "\"short\"" },
   { name: "no-link-barrier", what: "beyond G6: a new segment linked before the entries its run listed are durable (no directory fsync before the link)", file: "engine.ts",
     from: "this.fs.syncDir(); // the barrier:", to: "// (the mutation) the barrier:" },
   { name: "store-id-kept", what: "beyond G6: a first fence keeps the store id it drew across its attempts", file: "engine.ts",
@@ -474,6 +478,36 @@ function damageCases(E: Eng, f: Fails): void {
     s.emu.damage(s.seg, edit(s.emu.bytes(s.seg), s.last.start + 2));
     const e = tryRecover(s.emu, "h1");
     f.ok(e instanceof E.EngineError && e.kind === "unreadable", `a damaged header of the last frame stops recovery (${e instanceof Error ? e.message : "it recovers"})`);
+  }
+  // (5b) any one bit of the last frame's header, and each of its bytes set to 0, 1 and 255, for a frame shorter than
+  // the longest header and for a longer one: its bytes are all there, so it is never taken for a torn append (6.5)
+  for (const long of [false, true]) {
+    const s = base(), seg = Buffer.from(s.emu.bytes(s.seg));
+    const last = long ? seg.subarray(s.last.start, s.last.end) : E.encodeFrame(E.FT.COMMIT, "b", { a: 1 });
+    f.ok(long === last.length > 299, `(5b): a frame of ${last.length} bytes`);
+    const dropped: string[] = [];
+    for (let i = 0; i < 11 + 1 + 32; i++) for (const v of new Set([0, 1, 255, ...[...Array(8)].map((_, k) => last[i] ^ (1 << k))])) {
+      if (v === last[i]) continue;
+      const t = E.classify(edit(last, i, v), s.last.start);
+      if (t.kind !== "unreadable") dropped.push(`byte ${i} = ${v}: ${t.kind}`);
+    }
+    f.ok(!dropped.length, `(5b) a damaged header of a whole last frame of ${last.length} bytes is not reported: ${dropped.slice(0, 4).join("; ")} (${dropped.length} cases)`);
+    // cut anywhere, undamaged: a torn append, never a stop
+    const stops = [...Array(last.length - 1)].map((_, n) => n + 1).filter((n) => E.classify(last.subarray(0, n), s.last.start).kind !== "torn");
+    f.ok(!stops.length, `(5b) a last frame of ${last.length} bytes cut at ${stops.slice(0, 6)} is not a torn append`);
+  }
+  // a length no writer writes, with a second byte of the header damaged too, so that no other length makes it hold
+  {
+    const fr = E.encodeFrame(E.FT.COMMIT, "b", { a: 1 }), dropped: number[] = [];
+    for (let i = 5; i < 11 + 1 + 32; i++) if (i !== 9 && E.classify(edit(edit(fr, 9, 0xff), i), 0).kind !== "unreadable") dropped.push(i);
+    f.ok(!dropped.length, `(5b) a header with a length no writer writes, and byte ${dropped.slice(0, 4)} damaged, is not reported`);
+  }
+  // (5c) the length of the instance's id damaged, through recovery: it stops, and drops no acknowledged commit
+  for (const [i, v] of [[9, 0xff], [9, 1], [10, 0xff]]) {
+    const s = base();
+    s.emu.damage(s.seg, edit(s.emu.bytes(s.seg), s.last.start + i, v));
+    const e = tryRecover(s.emu, `n${i}${v}`);
+    f.ok(e instanceof E.EngineError && e.kind === "unreadable", `(5c) byte ${i} of the last header set to ${v}: ${e instanceof Error ? e.message : `it recovers with [${e.report.notices.join("; ")}]`}`);
   }
   // (6) damage inside a sealed part: recovery stops
   {
