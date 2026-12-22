@@ -10,6 +10,19 @@ breaking changes.
 
 ### Added
 
+- **Requests, reads and senders in the language and the checker (item 9 of 0.2, milestone M1; docs/spec.md, "Requests,
+  reads and senders").** A contract may pair each request with its replies, `request Add -> Added, Full within 200ms
+  else Busy`: the protocol then alternates request and reply, and the checker proves the generated property
+  `cli.Add.answered`, for each conversation, that the reply comes in time. On such a `provides` port the client takes a
+  reply in the step that sends it, and a refused request returns it to the state it was in. A contract may declare
+  reads (`read Total: Amount`), which the component defines (`read Total = total`): each is evaluated in every reachable
+  state for every argument, and `cli@Total(v)` is an event of properties. A port may have senders (`from Role`), with
+  `allow { cli?Add by Customer }` listing who may send each message and make each read; a handler binds the sender
+  with `from who`. A port may declare its service budget, `serve within S`. A proof lists `requests`, `reads` and
+  `senders` as data. `viz gen` and the runtime refuse these programs (`gen.frontend_forms`, `runtime.frontend_forms`)
+  until the runtime runs their rules. New codes `type.rr_*`, `type.read_*`, `type.sender_*`, `limit.read_arguments`,
+  `syntax.request_clause_form` and `syntax.allow_form`; the example `examples/cart`; the gate `test/frontend.ts` with its
+  mutations, and `run-timed.ts --frontend`, random programs against the reference explorer. No other program changes.
 - **Authenticated peers in the durable HTTP adapter (item 1 of 0.2, milestone M4c's part on OI-13 (a);
   docs/design/durable-op6.md section 11).** **Breaking: by default `serveDurable` refuses the fencing headers.** A
   request that carries `Viz-Store`, `Viz-Generation`, `Viz-Fence` or `Viz-Fence-Store` is answered 403 with the new

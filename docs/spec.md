@@ -766,6 +766,122 @@ on cli?Beat { if expiry != none and now(Height) >= expiry - delta { send up!Clos
 - **In the generated code and the runtime.** Values are whole numbers of the counter, which the runtime reads once
   per step (see "Timelines" under the runtime below); a move back beyond the budget is an assumption breach.
 
+## Requests, reads and senders (0.1)
+
+The forms a frontend's port needs: a contract says which reply answers which request and within what time, what the
+client may read of the component's state, and a service says who may send and read. The design and its proofs are in
+docs/design/item9-proof.md. `examples/cart` uses all of them.
+
+`viz check` and `viz run` take these programs. The runtime does not run their rules yet, so a program with a port that
+has a request clause, a read or a sender is refused by `viz gen` (`gen.frontend_forms`) and by `new Runtime`,
+`serveHttp` and the durable runtime (`runtime.frontend_forms`); it never runs without them.
+
+### Request clauses
+
+```
+contract Cart {
+  message Add(item: Item, qty: Qty)
+  message Added(total: Total)
+  message Full
+  message Busy
+  protocol { initial Open  Open ? Add -> Adding  Adding ! Added -> Open  Adding ! Full -> Open  Adding ! Busy -> Open }
+  request Add -> Added, Full within 200ms else Busy
+}
+```
+
+`request Req -> R1, …, Rn within D else T`: each `Req` is answered by exactly one of `R1 … Rn, T`, at most `D` after the
+component receives it; `T` is the reply the component sends when it can give no other in time. `within` and `else` are
+required (`syntax.request_clause_form`). A contract with a request clause is a **request/response contract**:
+
+- Every message the provider receives (`?`) is the request of exactly one clause, every message it sends (`!`) is a
+  reply of at least one, and `T` is not among the `Ri` of its clause (`type.rr_request_clause`).
+- A state either waits for a request (its transitions are all `?`, or it is final) or owes a reply (all `!`, at least
+  one); the initial state waits (`type.rr_state_mixed`).
+- A request leads to a state that owes its reply, a reply to a state that waits. One state owes the reply of one
+  request; its transitions are replies of that request's clause, and `T` is one of them (`type.rr_alternation`).
+- No timeout (`after`) and no `idempotent` (`type.rr_timeout_or_idempotent`): the component sends `T` itself, from a
+  timer.
+
+**The generated property.** For each clause of a `provides` port `p`, the service has the property `p.Req.answered`,
+`after p?Req respond p!R1 or … or p!T within D`, checked and listed with the declared ones. On a keyed port it is
+`for each k`, on the events of conversation `k`; in a `per` component the port's one conversation is the instance's. It is
+timed, so the service declares `time { timer lag … }` (`type.needs_lag`), and a component that answers from a timer
+counts the lag in `D`. On a `requires` port the contract is checked as any other: its provider answers when it does, and
+no property is generated.
+
+**The port.** A `provides` port with such a contract is `dedup` whether or not it says so. It may say
+`serve within S`, the most real time the server takes to answer a request; the checker keeps it with the port and
+proves nothing of it. `serve within` on another port, and `redeliver` or `dead_letter` on this one, are
+`type.rr_port_side`.
+
+**Semantics.** On a `provides` port with a request/response contract:
+
+- *A reply is taken when it is sent* (rule 5.4): the peer's protocol state moves with the component's, in the same step,
+  and the reply joins no queue. Its `queue` is never full, and rules 2, 6 and 7 never meet a reply.
+- *A refused request returns the peer to where it was*: when rule 4 rejects a request, an instant or a date is outside its
+  window, or an opening is refused (`~Refused`), the peer's protocol state becomes the component's, and the refusal is
+  recorded as a reply is.
+- A copy of a request that was answered or refused changes nothing. The fault budgets of the port apply to its
+  requests only.
+
+### Reads
+
+```
+contract Cart { …  read Total: Total  read Line(item: Item): Count }
+component CartImpl for Shop per c: CartId {
+  var lines: map Item -> { qty: Count } max 2
+  var total: Total = 0
+  read Total = total
+  read Line(i) = sum x in lines: lines[x].qty where x == i
+  …
+}
+```
+
+A contract declares a read's name, its parameters and its result; the component defines the read of each `provides` port's
+contract once, with an expression (`type.read_definition`). Reads and messages share the contract's names. Two ports
+whose contracts declare a read of one name and the same types share its definition.
+
+- The expression is a function of the component's variables, the instance key and the parameters: no external, `now`,
+  `now(D)`, `now(H)` or `new`, and no comparison of two instants or of two timeline values (`type.read_impure`); an
+  instant may be compared with `none`.
+- Parameters and the result have the types of a message's fields without a window, and are not instants or timeline
+  values (`type.read_type`).
+- **Checked in every state.** Every read is evaluated in every reachable state, for every value of its parameters. A read
+  that fails there (a division by zero, a result outside its type or `none`) is a `runtime_error` whose detail names the
+  read and its arguments. An opaque or ordered parameter takes each value of the variables, each new value an earlier
+  parameter took, and one more new value (an ordered one in each gap), which gives every pattern of equality and order. A
+  read with more combinations of arguments than the state budget is `inconclusive` (`limit.read_arguments`).
+- **The event.** `cli@Total(v)` is "the client of `cli` read `Total` and got `v`": the parameters, then the value. It fits
+  where an event fits, and names no conversation (`type.read_key`), since a read is of the whole component. The client
+  may read at any state; that moves the monitors and nothing else, and does not count as a possible action in the checks
+  on a state. The checker explores only the reads that a property or a goal names.
+
+### Senders
+
+```
+type Role = enum { Customer, Support }
+service Shop {
+  provides cli: Cart max 4 from Role
+  allow {
+    cli?Add by Customer
+    cli@Total by Customer or Support
+    cli@Line by any
+  }
+}
+component … { on cli?Add(item, qty) from who { … } }
+```
+
+`from T` after the contract of a `provides` port says that each message the component receives there, and each read, has a
+sender of type `T`: an enum (roles) or an opaque type (an identity) (`type.sender_type`). On such a port `allow` lists
+every message the component receives and every read exactly once (`type.sender_unlisted`), with its senders: values of `T`,
+or `any`, the only form for an opaque `T` (`type.sender_value`).
+
+- The peer chooses the sender with the message or the read, among those `allow` lists: a value of the enum, or an opaque
+  value as for a field. A copy keeps its sender.
+- A handler may bind it: `on cli?Add(item, qty) from who`. An event may name it: `cli?Add from Customer` matches that sender,
+  and `cli?Add from who` binds it, where an event's fields are bound.
+- In a trace the sender is the last value of the message or the read, shown as `from=…`.
+
 ## Semantics (what the checker explores)
 
 The checker explores a state graph. This section gives the state and one rule per action: every successor of a
@@ -796,7 +912,8 @@ Each rule applies to one port at a time, for every port of the service.
    port. If its queue to the component has fewer than `queue` messages that are not copies, it may send any
    message that its protocol state allows in its direction (`?` on a `provides` port, `!` on a `requires` port),
    with any value of each field (see "Values"). The message joins the end of the queue to the component and the
-   peer's protocol state moves. On a `provides` port, it becomes the client's last message.
+   peer's protocol state moves. On a `provides` port, it becomes the client's last message. On a port with senders, the
+   peer chooses the sender too, among those `allow` lists (see "Requests, reads and senders").
 2. **The peer receives.** The first message of the queue from the component leaves the queue.
    - If it is a copy, the port is a `requires` port and the message is `idempotent`, the provider discards it.
      Nothing else changes.
@@ -837,13 +954,17 @@ With the 0.1 faults (see "Faults"), rules 6 to 8 use the budget of their kind th
   with a `reorder` budget left on the port: taking one that is not first spends one fault. The step's `act` has
   `index`, the message's position (1 for the second). A copy that arrives before its original is the message,
   and the original, still in flight, becomes the copy.
+- **Requests, reads and senders (0.1).** A port with a request/response contract changes rules 4 and 5.4, and the client
+  of a contract with reads has one more action (`{"type": "read", "port", "read", "values"}`): see "Requests, reads and
+  senders".
 - **Loss on a `requires` port.** If the network loses an original whose copy is still in flight, the copy is the
   message now (it is the first of the two to arrive).
 
 ### Events
 
 An event is `port?Msg` (rule 5.1) or `port!Msg` (rule 5.4), with the message's field values, or (0.1, F7) the
-outcome `p(args) is v` of a call to an external predicate, in the order of the handler. At each event every
+outcome `p(args) is v` of a call to an external predicate, in the order of the handler, or the read `port@Read` of a
+client. At each event every
 property monitor and every goal moves, in declaration order (see "Properties" for what each form checks). A
 property that fails is a violation of kind `property` at that event, and the step stops there.
 
@@ -851,6 +972,8 @@ property that fails is a violation of kind `property` at that event, and the ste
 
 These apply to every reachable state, after its successors are computed.
 
+- **Reads.** A read of the component that has no value in the state, for some argument: `runtime_error`. In a program with
+  reads this comes before the state's actions.
 - **Obligation.** If no action other than a fault or a client's new message (rule 1 on a `provides` port) is
   possible, and an `after A respond B` has seen an A without its B: `obligation`.
 - **Deadlock.** If no action other than a fault is possible, and on some `provides` port the component's protocol
@@ -934,7 +1057,10 @@ byte, on every run and every machine; `--timing` adds `ms`, the time the check t
 (proof), `states` (violation) or `max_states` (inconclusive).
 
 - `{"result": "proved", "states", "transitions", "properties", "goals"}`, and `faults` when the service declares a
-  fault budget above 0 (see "Faults")
+  fault budget above 0 (see "Faults"). A service with the forms of "Requests, reads and senders" adds `requests`
+  (`[{"port", "request", "replies", "else", "within_ms", "property"}]`, with `serve_within_ms` when the port says `serve
+  within`), `reads` (`[{"port", "read", "params", "type"}]`, each parameter `{"name", "type"}`) and `senders` (`[{"port",
+  "type", "allow": [{"event", "by"}]}]`, `by` a list of senders or `"any"`), each present only when it is not empty
 - Every result of a `durable` service that lacks part of its profile has `warnings`, a list of texts (see "Durable
   services")
 - `{"result": "violation", "kind", "detail", "property", "steps", "states"}`, where
@@ -1040,7 +1166,8 @@ per external predicate, the service as data (ports, protocol tables, properties)
 variables with their initial values and one function per `on`. Each function does what the checker's
 interpreter does for that handler: the same order of evaluation, the same bound checks, the same runtime
 errors. The module imports only the runtime, `vizlang/runtime` (or MODULE), and is the same, byte for byte,
-for the same sources and the same version of vizlang.
+for the same sources and the same version of vizlang. A program with request clauses, reads or senders is refused (see
+"Requests, reads and senders").
 
 - **The version** (0.2, PO17). The module exports `version`, the version of vizlang that generated it (also in
   `generated.version` and in its first line). The runtime takes only a module of its own version: `new Runtime`

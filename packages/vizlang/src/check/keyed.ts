@@ -366,10 +366,11 @@ function choices(present: string[], fresh: string[], ordered: () => string[] = (
 /** A counterexample that its replay did not rebuild (an internal error, unless a replay that lists every run past a
  *  cut rebuilds it). */
 class ReplayMiss extends Error {}
-/** The code of a failure's runtime_error (item 10), from the violating step's result. */
+/** The code of a failure's runtime_error (item 10), from the violating step's result, or of a read without a value in the state
+ *  (item 9). */
 function stepCode(g: Failure): ReturnType<typeof errorCode> {
   const r = g.step?.r;
-  return r && r.k === "violation" ? errorCode(r) : {};
+  return r && r.k === "violation" ? errorCode(r) : g.coded ?? {};
 }
 /** The replay that lists every run past a cut met more cut runs than the state budget. */
 class ReplayBudget extends ReplayMiss {}
@@ -406,6 +407,8 @@ interface Failure {
   kind: Kind; property?: string; detail: string;
   step: { a: Action; full: Action; ext: boolean[]; tests: boolean[]; r: StepResult; lineOps?: LineOp[][] } | null;
   alarm?: { h: number; b: number };
+  /** item 9: a read without a value in this state, its code */
+  coded?: ReturnType<typeof errorCode>;
 }
 
 /** A successor: the state, the action and choices that make it, and with time its zone and clock operations. */
@@ -466,6 +469,22 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     }
   }
 
+  // item 9: every state evaluates each read for every value of its parameters of a fixed set of values: more
+  // combinations than the state budget cannot be listed
+  for (const r of sem.reads.values()) {
+    const n = r.params.reduce((x, { type: t }) => x * (t.k === "int" ? t.hi - t.lo + 1 : t.k === "date" ? t.n : t.k === "enum" || t.k === "duration" ? t.values.length : t.k === "bool" ? 2 : 1), 1);
+    if (n > maxStates) {
+      return {
+        result: "inconclusive",
+        reason: `the read '${r.name}' takes ${n} combinations of arguments in every state, more than the state budget of ${maxStates} states; ` +
+          `this is a resource limit, not a verdict: narrow the types of its parameters, or raise it with --max-states <N> (command line) or the maxStates option (API)`,
+        states: 0,
+        max_states: maxStates, code: "limit.read_arguments" as const,
+        ...ms(),
+      };
+    }
+  }
+
   /** The text of a violation of a step. */
   /** D6 (PO9): the first cut of the search, and the cut met while expanding the current state */
   let firstCut: string | null = null;
@@ -503,19 +522,24 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     return r.kind;
   };
 
+  /** item 9: what the environment gives with each read a property names */
+  const readFieldsOf = () => ports.flatMap((p, i) => sem.readNames[i].map((r) => sem.readSent(p, r)));
   /** The most opaque values one peer's action brings in: the opaque fields of a message, and its key. */
   const width = Math.max(1, ...service.ports.flatMap((p, i) => [...p.contract.messages.values()]
     .filter((m) => p.contract.msgDir.get(m.name) === Semantics.peerSendDir(p))
-    .map((m) => m.fields.filter((f) => f.type.k === "opaque").length + (sem.kind[i] === "keyed" ? 1 : 0))));
+    .map((m) => m.fields.filter((f) => f.type.k === "opaque").length + (sem.kind[i] === "keyed" ? 1 : 0))),
+  ...readFieldsOf().map((fs) => fs.filter((f) => f.type.k === "opaque").length));
   /** F6: the most ordered values one peer's action brings in */
   const owidth = Math.max(0, ...service.ports.flatMap((p) => [...p.contract.messages.values()]
     .filter((m) => p.contract.msgDir.get(m.name) === Semantics.peerSendDir(p))
-    .map((m) => m.fields.filter((f) => f.type.k === "ordered").length)));
+    .map((m) => m.fields.filter((f) => f.type.k === "ordered").length)),
+  ...readFieldsOf().map((fs) => fs.filter((f) => f.type.k === "ordered").length));
   /** the peer messages with ordered fields: port, message, how many */
   const ordMsgs: [string, string, number][] = service.ports.flatMap((p) => [...p.contract.messages.values()]
     .filter((m) => p.contract.msgDir.get(m.name) === Semantics.peerSendDir(p))
     .map((m): [string, string, number] => [p.name, m.name, m.fields.filter((f) => f.type.k === "ordered").length])
     .filter((x) => x[2] > 0));
+  ports.forEach((p, i) => { for (const r of sem.readNames[i]) { const n = sem.readSent(p, r).filter((f) => f.type.k === "ordered").length; if (n) ordMsgs.push([p.name, r, n]); } });
   /** the values the environment may choose in `s` (`fr`: the fresh opaque ones) */
   const valuesOf = (s: State, fr: string[], present: string[] = canonical(s, colls, owidth).values) => choices(present, fr, () => orderedIn(s), owidth);
   /** `width` values absent from a state whose values are #1 … #top */
@@ -541,6 +565,11 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
           return { kind: "property", property: x.property, step: null, alarm: { h: x.h, b: x.b }, detail: `property '${x.property}' (${describe(x.property)}) was violated: the time passed without the response` };
         }
       }
+    } else if (sem.reads.size) {
+      // item 9: a state whose reads have no value ends the run on arrival, as in `viz run`, so that no read action
+      // fails
+      const c = sem.checkState(s);
+      if (c?.kind === "runtime_error") return stateFailure(s);
     }
     for (const a of sem.enabled(s, values)) {
       const stack: { ext: boolean[]; watch: boolean[]; tests: boolean[]; order: number[] }[] = [{ ext: [], watch: [], tests: [], order: [] }];
@@ -611,10 +640,11 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     return timed ? null : stateFailure(s);
   };
 
-  /** The checks on a state (obligation, deadlock). */
+  /** The checks on a state (the reads, obligation, deadlock). */
   const stateFailure = (s: State): Failure | null => {
     const c = sem.checkState(s);
     if (!c) return null;
+    if (c.kind === "runtime_error") return { kind: "runtime_error", step: null, detail: `in this state ${c.message}${c.where ? ` (${c.where})` : ""}; a client may read it at any state`, coded: errorCode(c) };
     if (c.kind === "obligation") {
       const pr = service.properties.find((x) => x.name === c.property)!;
       const b = (pr.p as { b: EventSet }).b;
@@ -872,7 +902,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         // a date or an ordered value as viz run reads it (F5b, F6)
         const fs = service.portByName.get(act.port)!.contract.messages.get(act.msg)!.fields;
         if (fs.some((x) => x.type.k === "date" || x.type.k === "ordered")) act = { ...act, values: datesOf(fs, act.values, "out") as Value[] };
-      }
+      } else if (act.type === "read") act = { ...act, values: datesOf(sem.readSent(service.portByName.get(act.port)!, act.read), act.values, "out") as Value[] };
       return { act, externals: p.ext.map((result) => ({ result })) };
     });
     const r = runTrace(service, impl, { trace: acts });
@@ -953,7 +983,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         // and an ordered value (F6)
         const vals = datesOf(fs, x.act.values, "out") as Value[];
         if (fs.some((f) => f.type.k === "date" || f.type.k === "ordered")) x = { ...x, act: { ...x.act, values: vals } };
-      }
+      } else if (x.act.type === "read") x = { ...x, act: { ...x.act, values: datesOf(sem.readSent(service.portByName.get(x.act.port)!, x.act.read), x.act.values, "out") as Value[] } };
       const act: Action = x.windows.length ? { ...x.act, times: x.windows.map((h) => ms2(sol.clock.get(h)! - T[j + 1])) } as Action : x.act;
       acts.push({ act, externals: x.ext.map((result) => ({ result })) });
     });

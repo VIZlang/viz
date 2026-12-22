@@ -12,10 +12,13 @@
 // --entries the discrete states of both are compared with their entries sorted by key and their handles numbered
 // again in that order, which keeps which instants are the same handle.
 //
-//   tsx packages/vizlang/test/differential/run-timed.ts [--count N] [--from SEED] [--entries] [--verbose]
+// With --frontend, the programs have request clauses, reads and senders (item 9, generate-frontend.ts).
+//
+//   tsx packages/vizlang/test/differential/run-timed.ts [--count N] [--from SEED] [--entries | --frontend] [--verbose]
 import { check } from "../../src/check/oracle.js";
 import { generateTimed } from "./generate-timed.js";
 import { generateEntryTime } from "./generate-entry-time.js";
+import { generateFrontend } from "./generate-frontend.js";
 import { handlesOf, renameHandles } from "../../src/check/timed.js";
 import type { State } from "../../src/run/step.js";
 import type { Value } from "../../src/lang/typecheck.js";
@@ -30,23 +33,31 @@ const from = Number(opt("--from") ?? 1);
 const sh = shardOf(args, from, count);
 const verbose = args.includes("--verbose");
 const entries = args.includes("--entries");
+const frontend = args.includes("--frontend");
+/** the state with the ids of the messages of a `dedup` port numbered in the order met: the checker names them again in
+ *  its canonical form, the reference keeps the ones the step function gave */
+const byIds = (s: State): State => {
+  const ids = new Map<number, number>();
+  return JSON.parse(canon(s), (k, v) => { if (k !== "id") return v; if (!ids.has(v)) ids.set(v, ids.size + 1); return ids.get(v); }) as State;
+};
 /** a discrete state (canon form) with the entries of map `m` sorted by key (int keys) and its handles numbered again */
 const SLOTS = { vars: [], maps: [{ name: "m", fields: ["at"], timers: ["t"] }] };
 const sorted = (k: string) => {
   const s = JSON.parse(k) as State;
+  if (frontend) return canon(byIds(s));
   if (!entries) return canon(s);
   s.v.m = [...(s.v.m as [number, Record<string, Value>][])].sort((a, b) => a[0] - b[0]);
   const live = handlesOf(s, SLOTS);
   return canon(renameHandles(s, SLOTS, new Map(live.map((h, i) => [h, i + 1]))));
 };
-const BUDGET = 100_000;
+const BUDGET = frontend ? 12_000 : 100_000;
 
 const tally = new Map<string, number>();
 const bump = (k: string) => tally.set(k, (tally.get(k) ?? 0) + 1);
 let disagreements = 0;
 const t0 = Date.now();
 for (const seed of sh.seeds) {
-  const g = entries ? generateEntryTime(seed) : generateTimed(seed);
+  const g = entries ? generateEntryTime(seed) : frontend ? generateFrontend(seed) : generateTimed(seed);
   const fail = (why: string) => {
     disagreements++;
     console.log(`DISAGREE seed ${seed}: ${why}`);
@@ -65,12 +76,15 @@ for (const seed of sh.seeds) {
   if (main.result === "proved") {
     ok = ref.result === "proved";
     // the reachable discrete states must be the same (AT14): the checker's, in the reference's form
+    // (with opaque values the checker names them again, up to a renaming that the reference does not take: only the
+    // verdicts are compared then)
+    if (ok && frontend && [...theirs].some((x) => x.includes('"#'))) { bump("proved with opaque values (states not compared)"); mine.clear(); theirs.clear(); }
     const a = new Set([...mine].map(sorted)), b = new Set([...theirs].map(sorted));
     const only = [...a].filter((x) => !b.has(x)), missing = [...b].filter((x) => !a.has(x));
     if (ok && (only.length || missing.length)) { fail(`the discrete states differ: ${only.length} only in the checker, ${missing.length} only in the reference${verbose ? `
   checker: ${only[0] ?? ""}
   reference: ${missing[0] ?? ""}` : ""}`); continue; }
-    if (ok) bump("same reachable discrete states");
+    if (ok && a.size) bump("same reachable discrete states");
   }
   else if (main.kind === "unreachable_goal") ok = ref.result === "unreachable_goal";
   else {

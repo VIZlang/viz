@@ -11,10 +11,11 @@
 //
 // States are plain JSON data, so a caller can clone, compare and print them.
 import { codedOf, errorCode, type RuntimeCode } from "../codes/index.js";
-import { Dir, EvDir, EventRef, EventSet, Property, Term, amountsOf, eventText } from "../lang/ast.js";
-import { MapValue, RFault, RPort, RService, RType, Value, isFinal, isTimed, typeName } from "../lang/typecheck.js";
+import { Dir, EvDir, EventRef, EventSet, Property, Term, amountsOf, eventText, propEvents } from "../lang/ast.js";
+import { MapValue, RFault, RPort, RReadDef, RService, RType, Value, isFinal, isRR, isTimed, readFields, typeName } from "../lang/typecheck.js";
 import { ComponentImpl, HandlerClock, Int, NeedChoice, RuntimeErr, Send, TimeRef, TimerOp, Vars, iadd, imul, isub, isOwnComponent } from "../check/impl.js";
 import { Clocks, absStart, format } from "../lang/dates.js";
+import { compare, gaps, orderedIn } from "../lang/ordered.js";
 
 /** A message in flight. `d` marks a copy made by a fault (rules 7 and 8). `id` identifies a message from the client
  *  of a `dedup` port: a copy keeps it. */
@@ -107,6 +108,9 @@ export type Action = (
   | { type: "dup"; port: string; queue: Queue; index: number }
   /** rule 8: the client of `port` resends its last message */
   | { type: "resend"; port: string }
+  /** item 9: the client of `port` reads `read` with `values`, the read's parameters and on a port with `from` the
+   *  sender: the event `port@read(…)`, with the read's value, happens, and nothing else changes */
+  | { type: "read"; port: string; read: string; values: Value[] }
   /** F9, `redeliver on p`: the broker delivers again the message the component has not acknowledged */
   | { type: "redeliver"; port: string; key?: Value }
 ) & {
@@ -455,8 +459,9 @@ const freezeLeaves = (s: State, ownVars: boolean): void => {
   s.dd?.forEach(deepFreeze);
 };
 const used = (q: Msg[]) => q.filter((m) => !m.d).length;
-const matches = (e: EventRef, port: string, dir: EvDir, msg: string) => e.port === port && e.dir === dir && e.msg === msg;
-const hit = (set: EventSet, port: string, dir: EvDir, msg: string) => set.find((e) => matches(e, port, dir, msg));
+// item 9: an event written `from Customer` matches only that sender, the event's last value
+const matches = (e: EventRef, port: string, dir: EvDir, msg: string, values: Value[]) => e.port === port && e.dir === dir && e.msg === msg && (e.sender === undefined || values[values.length - 1] === e.sender);
+const hit = (set: EventSet, port: string, dir: EvDir, msg: string, values: Value[]) => set.find((e) => matches(e, port, dir, msg, values));
 const final = isFinal;
 
 /** The timers of map entries (F3) of a component's variables. */
@@ -512,11 +517,18 @@ export class Semantics {
   private lsym: Record<string, LineSym> | null = null;
   /** the `for` order choices of the current step (F3) */
   private ord: Order | null = null;
+  /** item 9: the reads the component defines */
+  readonly reads: Map<string, RReadDef>;
+  /** item 9: the reads a property or a goal names, by port: the only ones `enabled` lists. A read changes no state, so
+   *  leaving out the others changes no verdict */
+  readonly readNames: string[][];
+  /** item 9: the states of the variables whose reads were all evaluated without an error (see `checkReads`) */
+  private readsDone = new Set<string>();
   /** the component is the interpreter's own (isOwnComponent), which never writes into the variables it is given:
    *  a step may share them with its input (`share`) */
   private readonly ownVars: boolean;
 
-  constructor(readonly service: RService, readonly impl: Pick<ComponentImpl, "init" | "hasHandler" | "run">, readonly opts: SemanticsOptions = {}) {
+  constructor(readonly service: RService, readonly impl: Pick<ComponentImpl, "init" | "hasHandler" | "run" | "read">, readonly opts: SemanticsOptions = {}) {
     this.ports = service.ports;
     this.ownVars = isOwnComponent(impl as ComponentImpl);
     this.bindNames = service.properties.map((pr) => {
@@ -536,6 +548,9 @@ export class Semantics {
     ];
     this.faults = list.map((f) => ({ kind: f.kind, n: f.n, ports: f.ports.map((n) => this.ports.findIndex((p) => p.name === n)) }));
     const decl = (impl as Partial<Pick<ComponentImpl, "declaration">>).declaration?.();
+    this.reads = decl?.reads ?? new Map();
+    const named = [...service.properties.flatMap((pr) => propEvents(pr.p)), ...service.goals.flatMap((g) => g.seq)].filter((e) => e.dir === "@");
+    this.readNames = this.ports.map((p) => (p.contract.reads ?? []).map((r) => r.name).filter((r) => named.some((e) => e.port === p.name && e.msg === r)));
     this.dclocks = opts.clocks ?? decl?.clocks ?? [];
     {
       const seen = new Map<string, { name: string; R: number; N: number }>();
@@ -680,7 +695,8 @@ export class Semantics {
       if (p.k !== "respond" && !(p.k === "precedes" && p.each)) return own;
       const e = p.a[0];
       // F7: the binds of an outcome event are the external's arguments
-      const ts = e.dir === "is" ? this.service.externals.get(e.port)! : this.service.portByName.get(e.port)!.contract.messages.get(e.msg)!.fields.map((f) => f.type);
+      const ts = e.dir === "@" ? readFields(this.service.portByName.get(e.port)!, this.service.portByName.get(e.port)!.contract.reads!.find((r) => r.name === e.msg)!).map((f) => f.type)
+        : e.dir === "is" ? this.service.externals.get(e.port)! : this.service.portByName.get(e.port)!.contract.messages.get(e.msg)!.fields.map((f) => f.type);
       return [...own, ...this.bindNames[i].map((n) => ts[e.binds!.indexOf(n)])];
     });
   }
@@ -794,7 +810,7 @@ export class Semantics {
           if (dm[0] !== Semantics.peerSendDir(p)) continue;
           const msg = dm.slice(1);
           const fields = p.contract.messages.get(msg)!.fields;
-          for (const vs of product(fields.map((f) => values(f.type)))) out.push({ type: "env_send", port, msg, values: vs });
+          for (const vs of product(this.offered(p, dm, fields, values))) out.push({ type: "env_send", port, msg, values: vs });
         }
       }
       if (s.co[i].length) out.push({ type: "env_receive", port });
@@ -810,6 +826,12 @@ export class Semantics {
         if (p.provided && s.last[i]) out.push({ type: "resend", port });
       }
     });
+    // item 9: the reads a property names, at any state
+    this.ports.forEach((p, i) => {
+      for (const read of this.readNames[i]) {
+        for (const vs of product(this.offered(p, `@${read}`, this.readSent(p, read), values))) out.push({ type: "read", port: p.name, read, values: vs });
+      }
+    });
     if (this.timed) {
       this.dclocks.forEach((c, i) => { if (s.dk!.t[i] < c.n - 1) out.push({ type: "tick", date: c.name }); });
       this.timers.forEach((timer, k) => { if (s.tm![k] !== null) out.push({ type: "timer", timer }); });
@@ -820,6 +842,22 @@ export class Semantics {
       }));
     }
     return out;
+  }
+
+  /** item 9: what the environment gives with a read: its parameters, and on a port with `from` the sender */
+  readSent(p: RPort, read: string): { name: string; type: RType }[] {
+    return readFields(p, p.contract.reads!.find((r) => r.name === read)!).filter((f, k, all) => k !== all.length - (p.from ? 2 : 1));
+  }
+  /** The values the environment may give each field of event `ev` (`?Msg`, `@Read`) of port `p`: item 9, SN2, of the
+   *  sender (the last field) only those `allow` lists (null: a value the caller chooses later, `viz run`). */
+  offered(p: RPort, ev: string, fields: { name: string; type: RType }[], values: (t: RType) => Value[]): Value[][] {
+    const by = p.from?.allow.find((a) => a.ev === ev)?.by;
+    return fields.map((f, k) => (by && by !== "any" && k === fields.length - 1 ? values(f.type).filter((v) => v === null || by.includes(v as string)) : values(f.type)));
+  }
+  /** Item 9, SN2: `ev` of port `p` with these values comes from a sender `allow` lists. */
+  allowed(p: RPort, ev: string, values: Value[]): boolean {
+    const by = p.from?.allow.find((a) => a.ev === ev)?.by;
+    return !by || by === "any" || by.includes(values[values.length - 1] as string);
   }
 
   /** A delivery of `m` (the action `a`), and with time, when `m` carries instants, the same message arriving with an
@@ -850,7 +888,7 @@ export class Semantics {
         if (dm[0] !== Semantics.peerSendDir(p)) continue;
         const msg = dm.slice(1);
         const fields = p.contract.messages.get(msg)!.fields;
-        for (const vs of product(fields.map((f) => values(f.type)))) out.push({ type: "env_send", port, ...key, msg, values: vs });
+        for (const vs of product(this.offered(p, dm, fields, values))) out.push({ type: "env_send", port, ...key, msg, values: vs });
       }
     };
     for (const c of cs) if (used(c.ci) < p.contract.queue) sends(c.ev, this.keyProp(i, c.k));
@@ -918,7 +956,9 @@ export class Semantics {
       else {
         const i = this.ports.findIndex((p) => p.name === a.port);
         if (i < 0) throw new Error(`no port ${a.port}`);
-        if (a.type === "timeout") r = this.timeout(n, i, a, externals, watch);
+        if (a.type === "env_send" && !this.allowed(this.ports[i], `?${a.msg}`, a.values)) throw new Error(`env_send ${a.port} ${a.msg}: 'allow' does not list the sender ${JSON.stringify(a.values[a.values.length - 1])}`);
+        if (a.type === "read") r = this.read(n, s, i, a, watch);
+        else if (a.type === "timeout") r = this.timeout(n, i, a, externals, watch);
         else r = this.kind[i] === "plain" ? this.stepPlain(n, s, i, a, externals, watch) : this.stepConv(n, s, i, a, externals, watch);
       }
       if (r.k === "ok") this.tidy(r.state);
@@ -940,6 +980,74 @@ export class Semantics {
       this.ord = outer.ord;
       this.seenC = outer.seenC;
     }
+  }
+
+  /** Item 9: the client reads the component's state (2.3). The event moves the monitors and the goals; nothing else
+   *  changes. */
+  private read(n: State, s: State, i: number, a: Extract<Action, { type: "read" }>, watch: Watch): StepResult {
+    const p = this.ports[i];
+    const r = p.contract.reads?.find((x) => x.name === a.read);
+    if (!r || !p.provided) throw new Error(`read ${a.port} ${a.read}: the contract declares no such read`);
+    if (!this.allowed(p, `@${a.read}`, a.values)) throw new Error(`read ${a.port} ${a.read}: 'allow' does not list the sender ${JSON.stringify(a.values[a.values.length - 1])}`);
+    const args = zeroed(a.values.slice(0, r.params.length));
+    let v: Value;
+    try { v = this.impl.read!(n.v, a.read, args, n.ik); } catch (e) {
+      if (!(e instanceof RuntimeErr)) throw e;
+      return { k: "violation", kind: "runtime_error", state: n, events: [], ...readError(this.reads.get(a.read)!, args, e) };
+    }
+    this.introduce(s, n, i, a, watch);
+    const ev: Event = { port: p.name, dir: "@", msg: a.read, values: [...args, v, ...a.values.slice(r.params.length)] };
+    const bad = this.observe(n, ev);
+    if (bad) return { k: "violation", kind: "property", property: bad, state: n, events: [ev] };
+    return { k: "ok", state: n, events: [ev] };
+  }
+
+  /** Item 9, 2.3, "Checks on a state": the first read that has no value in `s`, for some value of its parameters, or
+   *  null. A read is a function of the variables and the instance key, so its opaque and ordered arguments are chosen
+   *  against the values there: each of those, each new value an earlier parameter took, and one more new value (an
+   *  ordered one in each gap), which gives every pattern of equality and order. */
+  private checkReads(s: State): ({ kind: "runtime_error" } & ReadError) | null {
+    if (!this.reads.size) return null;
+    const at = JSON.stringify([s.v, s.ik ?? null]);
+    if (this.readsDone.has(at)) return null;
+    const own = [s.v, s.ik ?? null];
+    const opaques = [...opaqueIn(own)], ordereds = orderedIn(own);
+    for (const r of this.reads.values()) {
+      const args: Value[] = [];
+      const go = (k: number): ({ kind: "runtime_error" } & ReadError) | null => {
+        if (k === r.params.length) {
+          try { this.impl.read!(s.v, r.name, [...args], s.ik); } catch (e) {
+            if (!(e instanceof RuntimeErr)) throw e;
+            return { kind: "runtime_error", ...readError(r, args, e) };
+          }
+          return null;
+        }
+        const t = r.params[k].type;
+        const before = (kind: RType["k"]) => args.filter((_a, j) => r.params[j].type.k === kind) as string[];
+        let vs: Value[];
+        if (t.k === "opaque") {
+          const present = [...new Set([...opaques, ...before("opaque")])];
+          let m = 1;
+          while (present.includes(`#${m}`)) m++;
+          vs = [...present, `#${m}`];
+        } else if (t.k === "ordered") {
+          const present = [...new Set([...ordereds, ...before("ordered")])].sort(compare);
+          vs = [...present, ...gaps(present, 1).flat()];
+        } else vs = everyValue(t);
+        for (const v of vs) {
+          args.push(v);
+          const f = go(k + 1);
+          if (f) return f;
+          args.pop();
+        }
+        return null;
+      };
+      const f = go(0);
+      if (f) return f;
+    }
+    if (this.readsDone.size >= 100_000) this.readsDone.clear();
+    this.readsDone.add(at);
+    return null;
   }
 
   /** Time passes by `ms` (concrete clock only). It cannot pass a deadline that must fire first; passing the bound of
@@ -1143,7 +1251,7 @@ export class Semantics {
     return this.handle(n, [recv], { port: p.name, msg: a.msg, args: [], i, key: this.kind[i] !== "exchange" ? c.k : undefined }, null, externals, watch);
   }
 
-  private stepPlain(n: State, s: State, i: number, a: Exclude<Action, { type: "advance" | "timer" | "timeout" | "begin" | "tick" | "move" }>, externals: Answers, watch: Watch): StepResult {
+  private stepPlain(n: State, s: State, i: number, a: Exclude<Action, { type: "advance" | "timer" | "timeout" | "begin" | "tick" | "move" | "read" }>, externals: Answers, watch: Watch): StepResult {
     const p = this.ports[i];
     const q = (queue: Queue) => (queue === "to_component" ? n.ci[i] : n.co[i]);
     switch (a.type) {
@@ -1201,7 +1309,7 @@ export class Semantics {
 
   /** The rules on a keyed port: the same as on a plain one, within the conversation the action names. A peer's
    *  message with a key no conversation has opens one. */
-  private stepConv(n: State, s: State, i: number, a: Exclude<Action, { type: "advance" | "timer" | "timeout" | "begin" | "tick" | "move" }>, externals: Answers, watch: Watch): StepResult {
+  private stepConv(n: State, s: State, i: number, a: Exclude<Action, { type: "advance" | "timer" | "timeout" | "begin" | "tick" | "move" | "read" }>, externals: Answers, watch: Watch): StepResult {
     const p = this.ports[i], kind = this.kind[i];
     const key = kind === "exchange" ? null : kind === "inst" ? n.ik! : a.key;
     if (kind === "keyed" && (key === undefined || key === null)) throw new Error(`${a.type} ${a.port}: a keyed port needs 'key'`);
@@ -1294,21 +1402,32 @@ export class Semantics {
     if (p.dedup && head.id !== undefined) {
       const rec = n.dd!.find((r) => r.p === i && r.k === (conv ? conv.k : null) && r.id === head.id);
       if (rec) {
+        // item 9: a copy of a request changes nothing: the peer took the reply when it was sent (RR-S), or was
+        // returned to its state when the request was refused (RR-R)
+        if (isRR(p)) return { k: "ok", state: n, events: [], outcome: "replayed" };
         (conv ? conv.co : n.co[i]).push(...rec.r.map(copyOf));
         return { k: "ok", state: n, events: [], outcome: "replayed" };
       }
     }
+    /** item 9, RR-R: a request of a request/response port that is refused returns the peer to the state the component
+     *  is in, and its record answers a copy with the same refusal */
+    const refused = () => {
+      if (!isRR(p) || !p.provided) return;
+      if (conv) conv.ev = conv.mv; else n.ev[i] = n.mv[i];
+      n.dd!.push({ p: i, k: conv ? conv.k : null, id: head.id!, r: [] });
+    };
     // with time: the runtime checks each instant against its window after arrival, and rejects the message otherwise
     const fields = p.contract.messages.get(m.m)!.fields;
     const timeFields = this.timed && fields.some((f) => f.type.k === "time");
     if (a.late) {
       if (!timeFields) throw new Error(`deliver ${p.name} late: ${m.m} has no instant`);
+      refused();
       return { k: "ok", state: n, events: [], outcome: "rejected" };
     }
     // F5b: the runtime checks each date against its window when the message arrives, and rejects the message otherwise
-    if (this.outOfWindow(n, i, m)) return { k: "ok", state: n, events: [], outcome: "rejected" };
+    if (this.outOfWindow(n, i, m)) { refused(); return { k: "ok", state: n, events: [], outcome: "rejected" }; }
     const to = p.contract.trans.get(conv ? conv.mv : n.mv[i])!.get(Semantics.peerSendDir(p) + m.m);
-    if (!to) return { k: "ok", state: n, events: [], outcome: "rejected" }; // rule 4
+    if (!to) { refused(); return { k: "ok", state: n, events: [], outcome: "rejected" }; } // rule 4
     // the arguments in this step's own array: the message is shared with the step's input (`share`), and the array
     // goes to the handler (a host's `run` may write into its `args`) and into the receive event the step returns.
     // -0 is 0 there, as the copy of the whole state made it before (a caller of Runtime.receive may pass -0).
@@ -1337,6 +1456,7 @@ export class Semantics {
       events.push(ev);
       const vprop = this.observe(n, ev);
       if (vprop) return { k: "violation", kind: "property", property: vprop, state: n, events };
+      refused();
       return { k: "ok", state: n, events, outcome: "refused" };
     }
     // rule 5
@@ -1479,7 +1599,7 @@ export class Semantics {
       const r = this.kind[j] === "plain" ? this.sendPlain(done, j, snd) : this.sendConv(done, j, snd);
       if (r.k !== "ok") return { k: "violation", kind: r.k, state: done, events, calls, attempted: r.ev };
       events.push(r.ev);
-      if (rec && j === i && (this.kind[i] !== "keyed" || r.ev.key === rec.conv!.k)) replies.push({ m: snd.msg, a: zeroed(snd.args) });
+      if (rec && j === i && (this.kind[i] !== "keyed" || r.ev.key === rec.conv!.k)) if (!isRR(this.ports[i])) replies.push({ m: snd.msg, a: zeroed(snd.args) });
       const vp = this.observe(done, r.ev);
       if (vp) return { k: "violation", kind: "property", property: vp, state: done, events, calls };
       const dead = this.brokerReply(done, j, r.ev);
@@ -1523,6 +1643,16 @@ export class Semantics {
     return b && Object.hasOwn(b, port) ? b[port] : undefined;
   }
 
+  /** Item 9, RR-S: the peer of request/response port `pj`, in state `ev`, takes the component's reply `msg` in the step
+   *  that sends it: its protocol state moves by the same transition as the component's, and no queue holds the
+   *  reply. The two sides are in one state whenever the component owes a reply (Lemma ET of
+   *  docs/design/item9-proof.md). */
+  private taken(pj: RPort, ev: string, mv: string, msg: string): string {
+    const to = pj.contract.trans.get(ev)!.get(`!${msg}`);
+    if (ev !== mv || !to) throw new Error(`internal error: the reply ${pj.name}!${msg} is sent in state '${mv}' while the peer is in '${ev}'`);
+    return to;
+  }
+
   /** A send of the handler on plain port `j` (rule 5.4). */
   private sendPlain(done: State, j: number, snd: Send): { k: "ok" | "send_outside_protocol" | "queue_full"; ev: Event } {
     const pj = this.ports[j];
@@ -1530,6 +1660,7 @@ export class Semantics {
     const ev: Event = { port: snd.port, dir: "!", msg: snd.msg, values: zeroed(snd.args) };
     const tj = pj.contract.trans.get(done.mv[j])!.get(Semantics.peerRecvDir(pj) + snd.msg);
     if (!tj) return { k: "send_outside_protocol", ev };
+    if (isRR(pj) && pj.provided) { done.ev[j] = this.taken(pj, done.ev[j], done.mv[j], snd.msg); done.mv[j] = tj; return { k: "ok", ev }; }
     done.mv[j] = tj;
     if (used(done.co[j]) >= pj.contract.queue) return { k: "queue_full", ev };
     done.co[j].push({ m: snd.msg, a: zeroed(snd.args) });
@@ -1551,6 +1682,7 @@ export class Semantics {
       if (!c) { c = { k: key, o: 1, mv: pj.contract.initial, ev: pj.contract.initial, ci: [], co: [], last: null }; cs.push(c); }
       c.o = 1;
     }
+    if (isRR(pj) && pj.provided) { c.ev = this.taken(pj, c.ev, c.mv, snd.msg); c.mv = tj; return { k: "ok", ev }; }
     this.enter(c, j, tj);
     if (used(c.co) >= pj.contract.queue) return { k: "queue_full", ev };
     c.co.push({ m: snd.msg, a: zeroed(snd.args) });
@@ -1615,11 +1747,11 @@ export class Semantics {
    *  state (its key, then its fields in order; a value not present in `before`) is a point where a monitor that is
    *  not watching yet may start watching it. */
   private introduce(before: State, n: State, i: number, a: Action, watch: Watch) {
-    if (a.type !== "env_send" || !this.service.properties.some((pr) => pr.forEach)) return;
+    if ((a.type !== "env_send" && a.type !== "read") || !this.service.properties.some((pr) => pr.forEach)) return;
     const p = this.ports[i];
     const items: { v: Value; t: RType }[] = [];
-    if (this.kind[i] === "keyed") items.push({ v: a.key!, t: p.contract.key!.type });
-    p.contract.messages.get(a.msg)!.fields.forEach((f, k) => items.push({ v: a.values[k], t: f.type }));
+    if (this.kind[i] === "keyed" && a.type === "env_send") items.push({ v: a.key!, t: p.contract.key!.type });
+    (a.type === "read" ? this.readSent(p, a.read) : p.contract.messages.get(a.msg)!.fields).forEach((f, k) => items.push({ v: a.values[k], t: f.type }));
     const present = opaqueIn(before);
     const seen = new Set<Value>();
     for (const { v, t } of items) {
@@ -1635,8 +1767,11 @@ export class Semantics {
     }
   }
 
-  /** docs/spec.md "Checks on a state", obligation then deadlock (goals are checked over the whole graph). */
-  checkState(s: State): { kind: "obligation"; property: string } | { kind: "deadlock" } | null {
+  /** docs/spec.md "Checks on a state": the reads (item 9), then obligation, then deadlock (goals are checked over the
+   *  whole graph). A read action is neither of the actions these look for: it changes no state. */
+  checkState(s: State): { kind: "obligation"; property: string } | { kind: "deadlock" } | ({ kind: "runtime_error" } & ReadError) | null {
+    const rd = this.checkReads(s);
+    if (rd) return rd;
     // an action that is not a fault, and of those one that is not a client's new message (rule 1 on a provides port)
     let free = false, quiet = false;
     const peerSends = (p: RPort, st: string) => [...p.contract.trans.get(st)!.keys()].some((dm) => dm[0] === Semantics.peerSendDir(p));
@@ -1677,12 +1812,12 @@ export class Semantics {
     this.service.properties.forEach((pr, i) => {
       if (pr.p.k === "only_if") {
         const m = s.mon[i];
-        const hitAll = (set: EventSet) => set.filter((r) => matches(r, port, dir, msg) && (r.key === undefined || (!!pr.forEach && (m as Value[])[0] === 1 && e.key === (m as Value[])[1])));
+        const hitAll = (set: EventSet) => set.filter((r) => matches(r, port, dir, msg, e.values) && (r.key === undefined || (!!pr.forEach && (m as Value[])[0] === 1 && e.key === (m as Value[])[1])));
         if (this.judgeOnlyIf(i, pr.p, hitAll, e.values)) violated ??= pr.name;
         return;
       }
       if (!pr.forEach) {
-        const hitF = (set: EventSet) => hit(set, port, dir, msg);
+        const hitF = (set: EventSet) => hit(set, port, dir, msg, e.values);
         const r = this.timed && isTimed(pr.p) ? this.judgeTimed(s, i, s.mon[i], hitF, e.values) : judge(pr.p, s.mon[i], hitF, this.bindNames[i], e.values);
         s.mon[i] = r.mon;
         if (r.bad) violated ??= pr.name;
@@ -1690,14 +1825,14 @@ export class Semantics {
       }
       const m = s.mon[i] as Value[];
       const watching = m[0] === 1, key = m[1];
-      const hitK = (set: EventSet) => set.find((r) => matches(r, port, dir, msg) && (r.key === undefined || (watching && e.key === key)));
+      const hitK = (set: EventSet) => set.find((r) => matches(r, port, dir, msg, e.values) && (r.key === undefined || (watching && e.key === key)));
       const inner = Semantics.arrayMonitor(pr.p) ? m.slice(2) : (m[2] as number);
       const r = this.timed && isTimed(pr.p) ? this.judgeTimed(s, i, inner, hitK, e.values) : judge(pr.p, inner, hitK, this.bindNames[i], e.values);
       if (typeof r.mon === "number") m[2] = r.mon; else m.splice(2, r.mon.length, ...r.mon);
       if (r.bad) violated ??= pr.name;
     });
     this.service.goals.forEach((g, i) => {
-      if (s.goal[i] < g.seq.length && matches(g.seq[s.goal[i]], port, dir, msg)) s.goal[i]++;
+      if (s.goal[i] < g.seq.length && matches(g.seq[s.goal[i]], port, dir, msg, e.values)) s.goal[i]++;
     });
     return violated;
   }
@@ -1945,6 +2080,25 @@ function orphan(qu: Msg[], m: Msg, provided: boolean) {
 
 /** A copy of message `m` made by the network: it keeps the message's identity. */
 const copyOf = (m: Msg): Msg => (m.id === undefined ? { m: m.m, a: [...m.a], d: 1 } : { m: m.m, a: [...m.a], d: 1, id: m.id });
+
+/** Item 9: a read without a value: its name, the arguments, and the error, as a runtime_error of a step has it. */
+export interface ReadError { read: string; args: Value[]; message: string; where?: string; code?: RuntimeCode; values?: Record<string, unknown> }
+function readError(r: RReadDef, args: Value[], e: RuntimeErr): ReadError {
+  const read = r.name;
+  const arg = (x: Value, t: RType) => (t.k === "date" ? `@${format(x as number, t)}` : t.k === "ordered" ? (x as string).slice(1) : String(x));
+  const shown = args.length ? `${read}(${args.map((x, k) => arg(x, r.params[k].type)).join(", ")})` : read;
+  return { read, args: [...args], message: `the read ${shown}: ${e.message}`, ...(e.where ? { where: e.where } : {}), ...errorCode(codedOf(e)) };
+}
+/** Every value of a type with a fixed set of them. */
+function everyValue(t: RType): Value[] {
+  switch (t.k) {
+    case "bool": return [false, true];
+    case "int": return Array.from({ length: t.hi - t.lo + 1 }, (_x, k) => t.lo + k);
+    case "enum": case "duration": return [...t.values];
+    case "date": return Array.from({ length: t.n }, (_x, k) => k);
+  }
+  throw new Error(`internal error: the values of ${typeName(t)}`);
+}
 
 /** Every combination of one value from each list, in order. */
 export function product(lists: Value[][]): Value[][] {

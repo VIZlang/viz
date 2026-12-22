@@ -47,6 +47,10 @@ export function renderText(r: Obj): string {
       if (list(r.properties).length) out.push(`  properties: ${list(r.properties).map(str).join(", ")}`);
       if (list(r.goals).length) out.push(`  goals reached: ${list(r.goals).map(str).join(", ")}`);
       for (const f of list(r.faults)) out.push(`  under the faults: ${str((f as Obj).text)}`);
+      // item 9: the requests, the reads and the senders
+      for (const q of list(r.requests)) { const o = q as Obj; out.push(`  request ${str(o.port)}?${str(o.request)}: ${[...list(o.replies), o.else].map(str).join(" or ")} within ${str(o.within_ms)} ms`); }
+      for (const q of list(r.reads)) { const o = q as Obj; const ps = list(o.params) as Obj[]; out.push(`  read ${str(o.port)}@${str(o.read)}${ps.length ? `(${ps.map((x) => `${str(x.name)}: ${str(x.type)}`).join(", ")})` : ""}: ${str(o.type)}`); }
+      for (const q of list(r.senders)) for (const a of list((q as Obj).allow) as Obj[]) out.push(`  ${str(a.event)} by ${Array.isArray(a.by) ? a.by.map(str).join(" or ") : str(a.by)}`);
       // with a date clock, where the proof holds (up to the horizon)
       if (r.range !== undefined) out.push(`  ${str(r.range)}`);
       break;

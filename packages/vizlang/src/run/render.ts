@@ -4,7 +4,7 @@
 //
 // A keyed port shows each conversation as `port[key]`; a port with `key exchange`, and a provides port of a `per`
 // component (keyed by the instance key), have one conversation at a time and show as the port alone.
-import { MapValue, RPort, RType, Value } from "../lang/typecheck.js";
+import { MapValue, RPort, RType, Value, isRR } from "../lang/typecheck.js";
 import type { Step } from "../check/explore.js";
 import { Vars } from "../check/impl.js";
 import { Action, Call, Conv, Event, Msg, Semantics, State, StepResult } from "./step.js";
@@ -149,8 +149,9 @@ export class Renderer {
 
   /** An action as a trace writes it: the dates of a message as "@2026-01-31" (F5b) */
   private actShown(a: Action): Action {
-    if (a.type !== "env_send") return a;
-    const fs = this.sem.ports.find((p) => p.name === a.port)!.contract.messages.get(a.msg)!.fields;
+    if (a.type !== "env_send" && a.type !== "read") return a;
+    const p = this.sem.ports.find((x) => x.name === a.port)!;
+    const fs = a.type === "read" ? this.sem.readSent(p, a.read) : p.contract.messages.get(a.msg)!.fields;
     if (!fs.some((f) => f.type.k === "date" || f.type.k === "ordered")) return a;
     return { ...a, values: a.values.map((v, k) => shown(fs[k].type, v) as Value) };
   }
@@ -193,6 +194,14 @@ export class Renderer {
       return `runtime delivers ${lab}?${a.msg} to the component: the timeout of ${this.ms(d * (this.sem.opts.scale ?? 1))} ms in state '${st}' (the conversation closes; what is still in flight on it is discarded)`;
     }
     switch (a.type) {
+      case "read": {
+        // item 9: the read with its arguments, and the value the client got
+        const fs = this.sem.readSent(p, a.read);
+        const e = r.k === "ok" || r.k === "violation" ? r.events[0] : undefined;
+        const n = p.contract.reads!.find((x) => x.name === a.read)!;
+        const args = fs.length ? `(${fs.map((f, j) => `${f.name}=${JSON.stringify(shown(f.type, a.values[j]))}`).join(", ")})` : "";
+        return `client of '${p.name}' reads ${a.read}${args}${e ? `: ${JSON.stringify(shown(n.type, e.values[n.params.length]))}` : ""}`;
+      }
       case "env_send": return `${this.envName(i, k)} sends ${this.showMsg(p, { m: a.msg, a: a.values })}`;
       case "env_receive": {
         const m = (c ? c.co : s.co[i])[a.index ?? 0];
@@ -209,6 +218,7 @@ export class Renderer {
         if (win) return `runtime rejects ${lab}?${this.showMsg(p, m)}: ${win} (explicit error to the sender)${late}`;
         if (outcome === "rejected") return `runtime rejects ${lab}?${this.showMsg(p, m)}: outside the protocol in state '${c ? c.mv : s.mv[i]}' (explicit error to the sender)${late}`;
         if (outcome === "refused") return `runtime refuses ${lab}?${this.showMsg(p, m)}: '${p.name}' has ${this.sem.max(i)} conversation(s) open, its max (explicit refusal to the sender)${late}`;
+        if (outcome === "replayed" && isRR(p)) return `runtime answers the copy of ${lab}?${this.showMsg(p, m)} from its record: the reply it had, or the same refusal (dedup)${late}`;
         if (outcome === "replayed") return `runtime answers the copy of ${lab}?${this.showMsg(p, m)} with the replies it recorded for that message (dedup)${late}`;
         if (a.late) return `runtime rejects ${lab}?${this.showMsg(p, m)}: an instant is outside its window after arrival (explicit error to the sender)${late}`;
         // with instants, the event carries the ones chosen at arrival
