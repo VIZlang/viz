@@ -1119,7 +1119,11 @@ clocks and the timelines (the budget of moves back with η). A step the model re
 violation, message and events and leave `α` as it was; the outcome and the events of every delivery must agree. The
 other side is compared too (invariant I6): after every action, some configuration of the peer's side that the runtime
 keeps for a port reaches the model's peer state there, and, where the runtime has seen the port whole, one it follows.
-The renamings are the
+A side the runtime does not
+keep is compared as the start it stands for (but for a peer whose messages the component's protocol rejected, of which
+the runtime keeps none), and a port seen whole must have configurations to follow. The clause on those is left out where
+the trace's peer sent early what lemma F's runs do not, and with `--late-settle`, where the settlements held back
+leave the followed run behind. A pair with no run is a failure, never an agreement. The renamings are the
 identity there: the runtime's `new` is given the model's values, its instance key is `#1`, its clock and counters
 start where the model's do, and σ is built at each delivery from the runtime's `seen`. One script of external results
 answers both sides: each call of the runtime to an external that is not `pure` must be the model's call of the same
