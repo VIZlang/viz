@@ -933,7 +933,6 @@ breaking changes.
   the durable suites refuse an option they do not know. The design documents record as open, with solutions: the
   operator's command for a unit that waits for ever, the monitor of a finite `reorder` budget, and a cut frame of an
   id made to hold a header's hash.
-- **A message field of a `duration` type in a service without `time`, keys or another form of 0.1.** `viz check` ended with `internal error: opaque
 - **Hand-offs between durable services over HTTP, at the edges of what HTTP and a host carry (item 1 of 0.2, after
   milestone M4c; docs/design/durable-op6.md 11.2, 11.5).** With `peerAuth` keys, a hand-off whose message id (which
   holds the instance's name) or `Conversation-Key` has a character of U+0080 to U+00FF now verifies: the body was
@@ -969,8 +968,8 @@ breaking changes.
   receiver deferred, or answered 403, before the port had taken any
   unit is not counted as a copy when handed again. The bounded check of fencing (`test/durable-op6.ts`) has the lift
   of holds by stop records (`--hold-lift`), with a mutation; R4, G5 and Lemma H of durable-op6.md state it.
-- **A message field of a `duration` type in a service without `time`.** `viz check` ended with `internal error: opaque
-  values are always renamed` when the component could receive such a message; the values are now listed as an enum's,
+- **A message field of a `duration` type in a service without `time`, keys or another form of 0.1.** `viz check` ended with
+  `internal error: opaque values are always renamed` when the component could receive such a message; the values are now listed as an enum's,
   and the program gets its verdict, the same as with a clock. `--engine bdd` ended with an internal error too, and now
   refuses every program with values of a `duration` type and says why, as docs/spec.md promises for a program outside
   its subset. That includes a duration held only in a variable, which it took before. New test:
