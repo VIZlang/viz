@@ -566,6 +566,11 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
     let got: unknown;
     try { new Runtime({ ...g, service } as typeof g); } catch (e) { got = e; }
     expect("runtime.named_zones", "new Runtime of a program with a named zone", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+    // edited data: the service names no zone, and a clock of the component is in one
+    const clocks = load(svc(TZ, PARIS), comp(h("d = now(Day)"), "  var d: Day")).component!.clocks!;
+    got = undefined;
+    try { new Runtime({ ...g, component: { ...g.component, clocks } } as typeof g); } catch (e) { got = e; }
+    expect("runtime.named_zones", "new Runtime of a component whose clock is in a named zone", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
   }
   // one message at a time per instance: an adapter that delivers to the entity whose step runs is refused; an
   // adapter that lets the error out refuses its own step with the same code

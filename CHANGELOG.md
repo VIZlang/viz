@@ -20,8 +20,11 @@ breaking changes.
   `runtime.named_zones`) until milestone M4. New codes `syntax.zone_name_form`, `syntax.tz_form`,
   `type.zone_needs_tz`, `type.tz_release`, `type.unknown_zone` and `type.date_range_empty`. Tested by `test/zones.ts`,
   with its mutations, and `run-timed.ts --zones`, random programs around the transitions of random zones against a
-  reference that computes the clocks by itself (G5). A program without a named zone gives the same output, byte for byte
-  (G7, `test/differential/dates-golden.json`).
+  reference that computes the clocks by itself (G5). A program without a named zone that is accepted gives the same output, byte for
+  byte (G7, `test/differential/dates-golden.json`); of the refused ones, three messages now mention a zone or `tz`
+  (`syntax.date_needs_zone`, `syntax.offset_form`, `syntax.expected_service_item`), with the same codes. The VS Code
+  extension's checker, whose build had stopped working, builds and loads again, with the zones, and `npm test` runs the
+  extension's tests on it (`test/vscode-checker.ts`).
 - **The tz data of named zones (item 4 of 0.2, milestone M1; docs/design/item4-proof.md).** The reader of compiled
   zones (`src/lang/tz.ts`: TZif version 2 or later and the rule of its footer, expanded as far as a date type needs; a
   file it does not understand in full is refused), the wall clock of a zone (`src/lang/dates.ts`: the first instant of

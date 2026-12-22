@@ -49,6 +49,15 @@ else if (args[0] === "--child-tables") {
     const t = tz.zoneTable(tz.readTzif(bytes), Date.UTC(2100, 0, 1));
     console.log(footer, JSON.stringify([t.u, t.o, t.until]));
   }
+} else if (args[0] === "--child-zones") {
+  // programs with named zones, by the checker whose src/ is given: the starts of runs and a counterexample
+  const { check, runComponent } = await import(pathToFileURL(path.join(args[1], "check", "oracle.ts")).href) as typeof import("../src/check/oracle.js");
+  const { tzRelease } = await import(pathToFileURL(path.join(args[1], "lang", "zones.ts")).href) as typeof import("../src/lang/zones.js");
+  for (const [zone, from, to] of [["Europe/Paris", "2027-03-28T00:00", "2027-03-28T05:00"], ["America/St_Johns", "2027-11-07T00:00", "2027-11-07T03:00"], ["Pacific/Kiritimati", "1994-12-30T22:00", "1995-01-01T02:00"]]) {
+    const s = `type D = date 1h in @${from} .. @${to} zone ${zone}\ncontract C { message Go  message Ok  queue 1  protocol { initial I  I ? Go -> W  W ! Ok -> I } }\nservice S {\n  tz ${tzRelease()}\n  provides cli: C\n  time { timer lag 0ms }\n  property p: after cli?Go respond cli!Ok within 59min\n}\n`;
+    const c = `component X for S {\n  timer T\n  var d: D\n  on cli?Go { d = now(D)  start T after 1h }\n  on T { send cli!Ok }\n}\n`;
+    console.log(JSON.stringify(runComponent(s, c, { trace: [{ act: { type: "advance", ms: 5_400_000 } }] as never })), JSON.stringify(check(s, c)));
+  }
 } else if (args[0] === "--child-corpus") {
   const { check } = await import("../src/check/oracle.js"), { generateTs } = await import("../src/gen/ts.js"), { corpusPrograms } = await import("./po17-programs.js");
   let n = 0;
@@ -150,6 +159,8 @@ async function main(): Promise<void> {
     await same("test/dates.ts", ["test/dates.ts"]);
     // it prints the time of one check
     await same("test/date-clock.ts", ["test/date-clock.ts"], pkgDir, true);
+    // the programs with named zones
+    await same("test/zones.ts --hosts", ["test/zones.ts", "--hosts"], pkgDir, true);
   }
 
   // the reader that reads the host's zone: the tables must differ
@@ -171,6 +182,17 @@ async function main(): Promise<void> {
       }
       const rs = await three([self, "--child-tables", dir]), bad = rs.every((r) => r.code === 0) && compare(rs, false).bad;
       line(!!bad, `the mutation '${name}' ${bad ? "fails the gate" : "passes the gate"}`);
+    }
+    // the start of a run written with the host's offset in it: the copy of the checker must differ, and unchanged it must not
+    fs.cpSync(path.join(pkgDir, "tz"), path.join(tmp, "tz"), { recursive: true });
+    for (const [name, to] of [["none", "offsetText(o)"], ["the start of a run written with the host's offset", "offsetText(o + 60_000 * new Date(abs).getTimezoneOffset())"]]) {
+      const dir = path.join(tmp, `src-${to.length}`), file = path.join(dir, "lang", "dates.ts"), from = '${this.zoned ? offsetText(o) : ""}';
+      fs.cpSync(path.join(pkgDir, "src"), dir, { recursive: true });
+      const text = fs.readFileSync(file, "utf8");
+      if (text.split(from).length !== 2) throw new Error(`the mutation '${name}': its text is not once in dates.ts`);
+      fs.writeFileSync(file, text.replace(from, () => `\${this.zoned ? ${to} : ""}`));
+      const rs = await three([self, "--child-zones", dir]), ran = rs.every((r) => r.code === 0 && r.out.includes("property")), bad = compare(rs, false).bad;
+      line(ran && !!bad === (name !== "none"), `the mutation '${name}' ${!ran ? `does not run: ${rs[0].out.slice(-300)}` : bad ? "fails the gate" : "passes the gate"}`);
     }
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 

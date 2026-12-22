@@ -106,7 +106,8 @@ export function inOffsets(p: { service: string; component: string; dates: DateTy
   for (const d of p.dates) if (d.zone) {
     const { u, o } = d.zone.table, k = u.findIndex((x, i) => x > d.a - o[i]), off = o[k < 0 ? u.length : k];
     const m = Math.abs(off) / MIN, p2 = (x: number) => String(x).padStart(2, "0");
-    service = service.replace(` zone ${d.zone.name}\n`, ` zone ${off % MIN ? "+00:00" : `${off < 0 ? "-" : "+"}${p2(Math.floor(m / 60))}:${p2(m % 60)}`}\n`);
+    // by the type's name: two types may name one zone, in either order
+    service = service.replace(new RegExp(`^(type ${d.name} = .*) zone .*$`, "m"), `$1 zone ${off % MIN ? "+00:00" : `${off < 0 ? "-" : "+"}${p2(Math.floor(m / 60))}:${p2(m % 60)}`}`);
   }
   return { service, component: p.component };
 }

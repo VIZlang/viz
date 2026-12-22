@@ -21,23 +21,31 @@ function instant(text: string): number {
   const off = (Number(m[4]) * 60 + Number(m[5])) * 60 + Number(m[6] ?? 0);
   return Date.parse(`${m[1]}Z`) + Number(`0.${m[2] || 0}`) - (m[3] === "-" ? -1 : 1) * off * 1000;
 }
+/** whether the program reads the clock of type `d`: now(D), a window of D in a message, or a timer at a variable of D.
+ *  Only these bound its runs (docs/spec.md, "The clock of dates") */
+function reads(g: { service: string; component: string }, d: DateType): boolean {
+  const vars = [...g.component.matchAll(new RegExp(`var (\\w+): ${d.name}\\b`, "g"))].map((m) => m[1]);
+  return g.component.includes(`now(${d.name})`) || g.service.includes(`: ${d.name}[`) || vars.some((v) => new RegExp(`start \\w+ at ${v}\\b`).test(g.component));
+}
 const local = (d: DateType, unit: number) => new Date(d.a + unit * d.g).toISOString();
 
 export function compareZones(check: typeof Check, g: { service: string; component: string; dates: DateType[] }, maxStates: number): Compared {
   const units = g.dates.map((d) => refUnits(d, g.dates.map(gridOf).reduce(gcd)));
+  const read = g.dates.map((d) => reads(g, d)), clocks = units.filter((_, i) => read[i]);
   const mine = new Set<string>(), theirs = new Set<string>();
   let main: ReturnType<typeof Check>;
   try { main = check(g.service, g.component, { maxStates, discrete: mine }); } catch (e) { return { why: `the checker fails: ${(e as Error).message}` }; }
   if (main.result === "error") {
     const code = main.errors[0].code;
     if (code === "type.date_range_empty") return units.some((us) => !us.length) ? { notes: ["refused: every unit is empty"] } : { why: "refused as empty, and a unit has instants" };
-    // the clocks read may be fewer than the types, whose ranges then meet although both are written
-    if (code === "type.date_ranges_disjoint") return spanOf(units) ? { why: "refused as disjoint, and an instant is in both ranges" } : { notes: ["refused: disjoint ranges"] };
+    if (code === "type.date_ranges_disjoint") return clocks.length < 2 || spanOf(clocks) ? { why: "refused as disjoint, and the clocks read are fewer than two or have an instant in common" } : { notes: ["refused: disjoint ranges"] };
     return { why: `does not typecheck: ${JSON.stringify(main.errors)}` };
   }
   if (units.some((us) => !us.length)) return { why: "accepted, and every unit of a type is empty" };
-  const notes: string[] = units.some((us, i) => us.length < g.dates[i].n) ? ["with an empty unit"] : [];
-  if (units.some((us, i) => us.some((x) => x.to - x.from > g.dates[i].g))) notes.push("with a unit longer than G");
+  if (!spanOf(clocks)) return { why: "accepted, and no instant is in the range of every clock read" };
+  // of the clocks read: the units of another type change nothing
+  const notes: string[] = units.some((us, i) => read[i] && us.length < g.dates[i].n) ? ["with an empty unit"] : [];
+  if (units.some((us, i) => read[i] && us.some((x) => x.to - x.from > g.dates[i].g))) notes.push("with a unit longer than G");
   if (main.result === "inconclusive") return { notes: ["skipped: checker budget exhausted"] };
   const ref = referenceTimed(g.service, g.component, { maxStates, discrete: theirs });
   if (ref.result === "inconclusive") return { notes: ["skipped: reference budget exhausted"] };
