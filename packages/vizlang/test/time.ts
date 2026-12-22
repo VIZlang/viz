@@ -4,6 +4,7 @@
 // The random programs are in differential/run-timed.ts (the region-graph differential).
 import { check, runComponent as runAny } from "../src/check/oracle.js";
 import type { Step } from "../src/check/explore.js";
+import { Semantics } from "../src/run/step.js";
 
 type R = ReturnType<typeof check>;
 let failures = 0, passes = 0;
@@ -481,6 +482,50 @@ console.log("[a trace that times out on a port without conversations]");
   const service = "contract C { message Go  protocol { initial I  I ? Go -> I } }\nservice S {\n  provides cli: C\n  time { timer lag 0ms }\n}\n";
   const r = runAny(service, "component X for S { on cli?Go { } }", { trace: [{ act: { type: "timeout", port: "cli", msg: "Go" } }] as never }) as { result: string; code?: string; message?: string };
   line(r.result === "error" && r.code === "trace.invalid" && /has no conversations/.test(r.message ?? ""), `it is an invalid trace, not a crash: ${r.code} (${r.message})`);
+}
+
+console.log("[viz run --seed at the limits of exact numbers]");
+{
+  const program = (d: string) => `type D = date ${d} zone +00:00\ncontract C { message Go  message Ok(at: D)  queue 1  protocol { initial I  I ? Go -> W  W ! Ok -> I } }\nservice S {\n  provides cli: C\n  time { timer lag 0ms }\n}\n`;
+  const component = "component X for S {\n  on cli?Go { send cli!Ok(now(D)) }\n}\n";
+  type R = { result: string; code?: string; message?: string; steps?: unknown[] };
+  /** the first of 20 seeds whose run is not `want`, or does not replay */
+  const runs = (d: string, start: string, want: string): string => {
+    for (let seed = 1; seed <= 20; seed++) {
+      let r: R;
+      try { r = runAny(program(d), component, { seed, steps: 40, trace: [{ action: "initial state", start }] as never }) as R; } catch (e) { return `seed ${seed} throws ${(e as Error).message}`; }
+      if ((r.code ?? r.result) !== want && !(want === "stopped" && r.result === want)) return `seed ${seed}: ${r.result} ${r.message}`;
+      if (want === "stopped" && JSON.stringify((runAny(program(d), component, { trace: r.steps as never }) as R).steps) !== JSON.stringify(r.steps)) return `seed ${seed}: its trace does not replay`;
+    }
+    return "";
+  };
+  const fine = runs("1min in @2027-01-01T00:00 .. @2027-01-01T01:00", "@2027-01-01T00:07:07.1231327356", "stopped") || runs("1d in @2027-01-01 .. @2027-01-20", "@2027-01-01T00:07:07.12310598", "stopped");
+  line(!fine, fine || "starts with 7 and 5 decimals of ms: the time to the end of a unit is a whole number of ticks, and the runs replay");
+  const far = runs("1d in @2027-01-01 .. @2027-01-20", "@2027-01-01T00:00:00.000000000001", "trace.decimals");
+  line(!far, far || "a day at 9 decimals of ms is past 2^53 ticks: trace.decimals, not a crash");
+  let back = "";
+  for (let seed = 1; seed <= 30; seed++) {
+    const r = runAny("type L = timeline back 4503599627370497 max 3\ncontract C { message Go  message Ok  queue 1  protocol { initial I  I ? Go -> W  W ! Ok -> I } }\nservice S {\n  provides cli: C\n}\n", "component X for S {\n  var l: L\n  on cli?Go { l = now(L)  send cli!Ok }\n}\n", { seed, steps: 60 }) as R;
+    if (r.result !== "stopped") back ||= `seed ${seed}: ${r.message}`;
+  }
+  line(!back, back || "a timeline's move back past the exact integers is not drawn");
+}
+
+console.log("[a crash of the checker in a trace's step]");
+{
+  const service = "type K = opaque\ncontract C {\n  key k: K\n  message Go\n  queue 1\n  protocol { initial I  I ? Go -> I }\n}\nservice S {\n  provides cli: C max 1\n  time { timer lag 0ms }\n}\n";
+  const component = "component X for S { on cli[k]?Go { } }";
+  const step = Semantics.prototype.step;
+  const crashes = (act: unknown): string => {
+    Semantics.prototype.step = () => { throw new TypeError("boom"); };
+    try { return `no crash: ${JSON.stringify(runAny(service, component, { trace: [{ act }] as never })).slice(0, 160)}`; } catch (e) { return (e as Error).message === "boom" ? "" : (e as Error).message; } finally { Semantics.prototype.step = step; }
+  };
+  const sane = runAny(service, component, { trace: [{ act: { type: "env_send", port: "cli", key: "#1", msg: "Go", values: [] } }] as never });
+  line(sane.result === "stopped", `the program of these cases runs: ${sane.result} ${(sane as { message?: string }).message ?? ""}`);
+  for (const act of [{ type: "advance", ms: 1 }, { type: "env_send", port: "cli", key: "#1", msg: "Go", values: [] }]) {
+    const bad = crashes(act);
+    line(!bad, bad || `a crash in the step of '${act.type}' is not reported as an invalid trace`);
+  }
 }
 
 console.log("[viz run --seed with two timers]");
