@@ -14,6 +14,7 @@ export const RUNTIME = {
   "runtime.beyond_exact": { rule: "spec.md#arithmetic-01", summary: "An argument of a function beyond the exact integers." },
   "runtime.date_none": { rule: "spec.md#dates-01", summary: "An operation on a date that is none." },
   "runtime.months_out_of_range": { rule: "spec.md#dates-01", summary: "add_months gives a date beyond the years 0001 to 9999." },
+  "runtime.calendar_out_of_range": { rule: "spec.md#dates-01", summary: "A calendar function (add_months, month_start, day_start, weekday) of an intermediate date beyond the dates the calendar covers." },
   "runtime.instant_none": { rule: "spec.md#time-01", summary: "An instant that is none, where an instant is needed." },
   "runtime.timeline_none": { rule: "spec.md#timelines-01", summary: "A timeline value that is none, compared." },
   "runtime.no_adapter": { rule: "spec.md#generating-code-and-running-it", summary: "The runtime has no implementation of an external predicate the handler calls.", values: ["external"] },
@@ -27,4 +28,7 @@ export const RUNTIME = {
   // not a step's error: the durable HTTP adapter's answer (403) to a request whose fencing headers it cannot
   // authenticate (docs/design/durable-op6.md 11.2), before anything of the instance is read
   "runtime.peer_unauthenticated": { rule: "spec.md#generating-code-and-running-it", summary: "A request to the durable HTTP adapter that carries fencing headers (Viz-Store, Viz-Generation, Viz-Fence) without a signature that verifies with the key peerAuth binds to its store, or to an adapter with no peerAuth keys; refused with 403, nothing read or recorded." },
+  // not a step's error: the durable HTTP adapter's answer (422) to a unit with more ids than the capacity of a port
+  // with retention by age, none of them recorded (docs/design/durable-proof.md 3.7), after the response index is read
+  "runtime.unit_over_capacity": { rule: "spec.md#generating-code-and-running-it", summary: "A unit of messages to the durable HTTP adapter, none of whose ids the instance has recorded, with more ids than the capacity of a port with retention by age: it can never be taken, so it is refused with 422, nothing committed or recorded." },
 } as const satisfies Record<string, CodeInfo>;

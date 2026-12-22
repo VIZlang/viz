@@ -1,0 +1,12 @@
+// The calendar's domain (item 5 of 0.2, O6): each calendar function on an intermediate date on both sides of each end
+// of the domain. d + 99979180 is the last day it covers for d the first unit, and the first one beyond for the second;
+// d - 100020789 is the first day it covers for the second unit, and one before for the first. Outside, every function
+// is the runtime error runtime.calendar_out_of_range, with its line, in viz run and in the generated code.
+type Day = date 1d in @2027-01-01 .. @2027-01-02 zone -03:00
+contract C {
+  message Go(d: Day, f: int[0..7])
+  message Ok(w: int[0..6], b: bool)
+  queue 1
+  protocol { initial I  I ? Go -> W  W ! Ok -> I }
+}
+service S { provides cli: C }

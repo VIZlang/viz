@@ -303,6 +303,11 @@ await forms(["R35", "R36", "R37", "R43", "R44"], "date.form", svc({ types: DAY, 
   ["x = d + 1d", "x = d - n", "i = d - e", "x = d + 1 / z", "x = d + 30", "b = d < e", "b = d >= @2027-01-03", "b = d < add_months(e, 1 / z)",
     "b = d + 1d <= e - z", "x = add_months(d, 1 / z)", "x = add_months(d, n - 1 / z)", "x = month_start(d)", "x = day_start(d)", "w = weekday(d)", "b = d == e", "b = d != none"],
   grid({ d: [null, 0, 29], e: [null, 5], n: [0, 3], z: [0, 1] }).map((g) => ({ a: [g.n, g.z], v: { d: g.d, e: g.e } })));
+// O6 (item5-proof.md): a date outside the calendar's domain, after the none test and the second argument
+await forms(["R37", "R44"], "date.domain", svc({ types: DAY, fields: "z: int[0..1]" }), "var d: Day  var b: bool = false  var w: int[0..6] = 0", "z",
+  ["b = add_months(d + 99979180, -3240000 / z) > d", "b = add_months(d + 9007199254740991 + 1, 1 / z) > d", "b = month_start(d + 99979180) > d", "b = day_start(d + 99979180) > d",
+    "w = weekday(d + 99979180)", "b = month_start(d - 100020789) < d", "b = day_start(d - 100020789) < d", "w = weekday(d - 100020789)"],
+  grid({ d: [null, 0, 1, 29], z: [0, 1] }).map((g) => ({ a: [g.z], v: { d: g.d } })));
 await forms(["R38", "R39", "R45"], "time.form", svc({ types: "type G = duration { 1ms, 5ms }", fields: "n: int[0..3], at: time[1ms..5ms]", service: TIMED }),
   "var t: time  var u: time  var b: bool = false  var g: G = 5ms  var m: map int[0..3] -> { s: time } max 4", "n, at",
   ["b = t == none", "b = none != u", "b = m[n].s == none", "b = t < now", "b = now >= t + 5ms", "b = t - g < u", "b = at > now + 1ms", "b = t <= at", "b = t < m[n].s", "b = m[n].s - 1ms >= t"],
