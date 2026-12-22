@@ -171,6 +171,12 @@ if (frontend) {
   const keyed = tally.get("proved: keyed") ?? 0, opaque = tally.get("proved with opaque values") ?? 0;
   if (keyed < Math.floor(count / 50) || opaque < Math.floor(count / 20)) { console.log(`timed differential test FAILED: too few proofs of keyed programs (${keyed}) or with opaque values (${opaque})`); process.exit(1); }
 }
+if (zones) {
+  // the gate is about units that a transition empties or makes longer, compared: enough of each, or the programs are
+  // those of fixed offsets
+  const empty = tally.get("with an empty unit") ?? 0, longer = tally.get("with a unit longer than G") ?? 0;
+  if (empty < count / 20 || longer < count / 10) { console.log(`timed differential test FAILED: too few programs compared where a unit is empty (${empty}) or longer than G (${longer})`); process.exit(1); }
+}
 if (periodic) {
   // the gate is about programs where periods are skipped: enough of them, with each kind of verdict
   const skips = (k: string) => tally.get(`periods skipped: ${k}`) ?? 0;

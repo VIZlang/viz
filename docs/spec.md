@@ -778,7 +778,12 @@ service S {
   `d + 1`, `d1 - d2`, comparisons and the calendar count labels, in every zone. An elapsed time is a `time` or a
   `duration`, never a number of units. A range whose units are all empty is refused (`type.date_range_empty`).
 - **Timers at a date.** `start T at d` fires at the first instant of unit d; for an empty unit that is the instant of
-  the jump, where the next unit begins.
+  the jump, where the next unit begins. **At the end of the range** there may be no next unit: a range that ends inside a
+  jump (hours `01:00 .. 02:00` of 28 March 2027 in Paris) ends at the instant of the jump, which is also the first
+  instant of its empty last units. No step happens there, so a timer at one of them waits and never fires, like any
+  timer due at the end of the range or after it (see "The horizon" above): an obligation that only that
+  timer would meet is not reported, a deadline inside the range is, and a goal that only it would reach is unreachable.
+  The timer fires when the range goes on past the jump.
 - **The start of a run** is written with its offset when a clock names a zone,
   `"start": "@2027-10-31T02:30:00.000+01:00"`, with seconds for the offsets that have them (`+00:09:21`, Paris before 1911).
   `viz run` also reads a start without an offset, and refuses one that the wall clock never shows, or shows twice: the

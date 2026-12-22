@@ -15,3 +15,9 @@
   and the VIZ output channel.
 - "VIZ: Choose Service for This Component", for a component whose service is in another folder.
 - Settings `viz.maxStates` and `viz.timeoutSeconds`.
+
+### Fixed
+
+- The bundled checker is built and loads again: the build gives the modules that find a file beside them
+  (`import.meta.url`) their CommonJS form, and carries the tz data of named time zones. `npm test` in
+  `packages/vizlang` builds it and runs this extension's tests on it.
