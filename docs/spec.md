@@ -1257,6 +1257,15 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   semantics reaches, and a step that would store a timeline value beyond 2^53 - 1 as an absolute number, are refused
   (the step throws and changes nothing; over HTTP a 500). The generated code compares timeline values as whole
   numbers, exactly.
+- **The log** (0.1, docs/design/item2-proof.md Q4 (c)). The option `log: (line) => void` gets the run's log, each
+  line before any effect of its step (its hand-offs to `output`, the Delivery returned, a refusal's report), and must
+  return only once the line is durable (`logFile(path)` makes such a sink: a new file, each line written and synced):
+  first a header (`"viz-log": 1`, `"runtime": "0.1"`, the SHA-256 of the service, component and code, the options),
+  then one canonical JSON entry per step taken (`delivery`, `timer`, `timeout`, with its `steps` as in the durable
+  log below), per step refused for a violation (`refusal`) and per settlement (`settlement`, with the ids and the
+  fate). Each entry has `x`, `v` (a counter per entity), `c`, `g` (0), `hprev` (the previous entry's `hstate`) and
+  `hstate` (the SHA-256 of the entry without it). A deferral, a stale timer and a delivery refused as reentrant have no
+  entry: each says that no step was taken, and changes nothing.
 - **Pure externals** (0.1, F7). An instance keeps the result of each call to a pure external, as the memo of the
   semantics, and answers a later call with the same arguments from it, without calling the adapter. An entry leaves
   when its opaque or ordered argument is no longer in the instance's state, which holds, as the semantics' does,
@@ -1325,7 +1334,8 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   the receiver's fence and lets its `Viz-Fence` lift holds; one it rejects, committed as in 0.1, does neither.
 - The messages a step sends on one queue are handed as one unit. A unit of one message is POSTed as above, and a
   durable receiver takes such a request, when it carries the fencing headers and an id, as a unit of one: whole or
-  not at all (a message its step rejects, refuses or defers commits nothing, and gets that step's status). A unit
+  not at all (a message its step rejects or refuses commits nothing of the unit but its refusal entry, below; one it
+  defers commits nothing; each gets that step's status). A unit
   of several is one `POST {base}/v0/{entity}/{port}` with body `{"messages": [{"message", "id", "fields"}, ...]}`,
   taken whole in one step (200, `"outcome": "taken"`, with each message's delivery) or not at all (`"outcome":
   "refused"`, with the status of the first message not taken). A unit is taken only on a 2xx answer (a redirect is
@@ -1403,6 +1413,27 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   is made; a copy whose record was dropped while its id is kept is a breach, and is
   not run; so is, on a keyed `dedup` port, a copy of an id taken in another conversation that finds no record in its
   own (the 0.1 runtime runs it as a new record); beyond the ids kept, a copy cannot be told.
+- The log (item 2 of 0.2, docs/design/item2-proof.md 2.2 to 2.4). Each commit record holds the entry of its commit in
+  its `trace`: `kind` (`delivery`, `unit`, `timer`, `timeout`, `settlement`, `observation`, `refusal`); for a step,
+  `steps` (each with `act`, `message`, `outcome`, `reason`, `events`, `externals`, `now`, `lines`, `sent` and `after`,
+  the component part after it, in the model's form: a date as its unit number, an ordered value as its decimal text,
+  and of the `dedup` records only those the model keeps, of each client's last message and of a message a broker may
+  redeliver, so that a record dropped by count or by age changes no component part);
+  for a settlement, `settles` (`queue`, the outbox `keys`, the `ids`, `how`); `counted`, the copies a commit counted
+  before a hand-off again (each outbox key and id); an observation's `readings`; `breach`, with each breach's id. A
+  step refused by a violation (a runtime error included) and a unit refused whole commit a `refusal` entry (the steps
+  with no `after`, and the violation) before the refusal is answered. A deferral, a stale timer, a step that throws,
+  a unit over the capacity, a request refused before any step (403) and a reentrant delivery commit no entry: an
+  answer that says no step was taken changes no committed state. `hprev` is the `hstate` of the commit that wrote
+  the state record read. The option `export: (store) => ExportSink` (`{ write(line), sync() }`; `exportFile(dir)` makes
+  `<store>.<n>.vizlog` files, the first number free, one per run) and the method `exportLog()` (on `DurableRuntime`,
+  and on `serveDurable`'s `runtime`, called by the host) append to the export file a header line (`viz-log`,
+  `runtime`, `store`, the SHA-256 of the service, the component and the code, the options) and then, as canonical JSON
+  lines, the entry of every commit record not yet exported (`x`, `v`, `c`, `g`, `hprev`, `hstate` and the trace),
+  sync it, and the next commit on the instance marks those records `exported`; with an export, a commit record is
+  deleted only once so marked. Without it the store alone holds the log, and records are deleted as before.
+  `wellFormed(lines, { sem, heads? })` checks the rules W1 to W8 of a log (the files of one store, with the entries
+  of the records the store still holds; `heads`, the store's state records, for the chain's end).
 
 The conformance suite (`npm run test:conformance`) checks the generated code in the runtime against
 `viz run`, in process and over HTTP, on traces that cover every protocol transition and every handler

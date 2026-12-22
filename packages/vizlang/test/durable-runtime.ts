@@ -101,6 +101,14 @@
 //             and the 422 signed, the VIZ sender's refusal and its queue going on, a unit answered from its record
 //             after a restart that lowered the capacity; the option refused when malformed, by serveDurable, and
 //             absent from the public option types (a type test); the payload bounded after every commit;
+//   log       G11 (both stores; docs/design/item2-proof.md, milestone M6b): write-ahead and the export. At every
+//             effect its record is committed (a refusal of a violation or of a unit refused whole carries its refusal
+//             entry, Q3); a crash at every point of a script of deliveries, retries, a unit, settlements and exports
+//             (ε1 to ε3 included), then the exporter run to the end: the export and the store together hold every
+//             commit recorded, once by key with its line, and the log is well formed (W1 to W8, I2-F5's chain, the
+//             store's heads); an exporter paused at ε2 with commits between, then cut, loses nothing (D3, the marks
+//             after the sync); each of W1 to W8 rejects a log that breaks it; the 0.1 runtime's log (Q4 (c)): its
+//             header, its entries chained, each before the step's hand-offs;
 //   f1        F1: the replay of a `dedup` copy sends the replies with the ids they were first sent with, on the traces
 //             of the examples and cases that have a `dedup` port; on the 0.1 runtime, a copy is settled by its own
 //             identity (a late settlement of its original changes nothing of it), and a record's ids are its own in
@@ -176,6 +184,30 @@ const DUR = "runtime/durable/index.ts";
 const HARNESS = "harness";
 const HTTP = "runtime/http.ts";
 const MUTATIONS: Mutation[] = [
+  // M6b (item2-proof.md, G11): the log
+  { name: "log-no-d3", what: "the deletion rule without D3: a commit record released before it is exported", file: "runtime/store/rule.ts",
+    edits: [["released(e, read, s.index) && (!s.d3 || e.kind !== \"commit\" || e.exported === true)", "released(e, read, s.index)"]] },
+  { name: "log-marks-at-append", what: "the exporter marks a record exported at its append, before the sync", file: DUR,
+    edits: [["      for (const [, r] of todo) {\n        yield \"eps1\";\n        sink.write(canonical(entryOf(x, r as CommitRecord)));\n",
+      "      for (const [k, r] of todo) {\n        yield \"eps1\";\n        sink.write(canonical(entryOf(x, r as CommitRecord)));\n        m.exported.add(k);\n"]] },
+  { name: "log-ack-before-commit", what: "the acknowledgement before the commit (STEP lines 7 and 10 swapped)", file: DUR,
+    edits: [
+      ["      const c = yield* this.commitSteps(x, D, r6, P, inst, {\n", "      if (tell) this.effect(x, \"ack\", [commitKey((D.state?.v ?? 0) + 1, commitId(this.nonce, this.n + 1))], tell(shape(answer, null)));\n      const c = yield* this.commitSteps(x, D, r6, P, inst, {\n"],
+      ["        this.effect(x, \"ack\", [ck], tell(shaped));\n", ""],
+    ] },
+  { name: "log-refusal-before-entry", what: "a refusal answered before its entry is committed (Q3 (a))", file: DUR,
+    edits: [
+      ["        const c = yield* this.commitSteps(x, D, r6, P, inst, { step: entryRefusal ? \"refusal\"", "        if (entryRefusal && tell) this.effect(x, \"refusal\", [commitKey((D.state?.v ?? 0) + 1, commitId(this.nonce, this.n + 1))], tell(shape(answer, null)));\n        const c = yield* this.commitSteps(x, D, r6, P, inst, { step: entryRefusal ? \"refusal\""],
+      ["if (refused && tell && thrown === undefined) this.effect(x, \"refusal\",", "if (refused && tell && thrown === undefined && refusalKey === undefined) this.effect(x, \"refusal\","],
+    ] },
+  { name: "log-refusal-no-entry", what: "I2-F2 unfixed: a refused step answered with no refusal entry", file: DUR,
+    edits: [["const entryRefusal = thrown === undefined && !!last && (unit || last.outcome === \"violation\");", "const entryRefusal = false;"]] },
+  { name: "log-hprev-whole", what: "I2-F5 unfixed: hprev the hash of the whole state record read, its own commit's hash included", file: "runtime/store/rule.ts",
+    edits: [["const hprev = read ? stateHash(read) : null;", "const hprev = read ? sha256(read) : null;"]] },
+  { name: "log-01-after-handoffs", what: "the 0.1 runtime's log entry written after the step's hand-offs (Q4 (c))", file: "runtime/index.ts",
+    edits: [["    this.emit(entity, d);\n    for (const o of sent) this.opts.output?.(o);\n", "    for (const o of sent) this.opts.output?.(o);\n    this.emit(entity, d);\n"]] },
+  { name: "log-dropped-records-counted", what: "the component part counts the dedup records the model does not keep (item2-proof.md 3.1), so a drop by age changes it", file: "runtime/log.ts",
+    edits: [["...(dd ? { dd: dd.filter(kept) } : {}),", "...(dd ? { dd } : {}),"]] },
   { name: "no-post-ack-check", what: "no check after the acknowledgement (STEP line 11)", file: DUR,
     edits: [["yield \"chi5\";\n        this.checkX(x, this.store.read(x));", "yield \"chi5\";"]] },
   { name: "replay-new-ids", what: "F1 unfixed: a replay sends its copies with new ids", file: "runtime/index.ts",
@@ -520,7 +552,7 @@ const MUTATIONS: Mutation[] = [
   { name: "copies-option-ignored", what: "Q16: an explicit copies option is ignored for the default", file: DUR,
     edits: [["(this.opts.copies ?? (() => !learned))(u.queue)","((() => !learned))(u.queue)"]] },
   { name: "count-not-committed", what: "Theorem 1': the count of a unit handed again is not committed (a later run counts from zero)", file: DUR,
-    edits: [["{ step: \"observation\", breach, mon, trace: { copies: { port, ids } } });","{ step: \"observation\", breach, mon: P.mon, trace: { copies: { port, ids } } });"]] },
+    edits: [["{ step: \"observation\", breach, mon, entry: { kind: \"observation\", counted:", "{ step: \"observation\", breach, mon: P.mon, entry: { kind: \"observation\", counted:"]] },
   { name: "count-after-handoff", what: "Theorem 1': a unit handed again is handed before its count is committed (a crash between hands a copy uncounted)", file: DUR,
     edits: [["      if (count) {\n        const done = yield* this.countSteps(","      yield \"pi1\";\n      if (count) {\n        const done = yield* this.countSteps("],["        if (done) this.guard(errs, () => this.reportCommitted(x, done));\n      }\n      yield \"pi1\";\n","        if (done) this.guard(errs, () => this.reportCommitted(x, done));\n      }\n"]] },
   { name: "seen-monitor-ignored", what: "Q10: a retry on a provides port without dedup whose commit left the horizon is run again (the monitors' ids not read)", file: DUR,
@@ -562,7 +594,7 @@ const MUTATIONS: Mutation[] = [
   { name: "g1x-count-other-port", what: "Theorem 1': a copy spends a dup budget of another port", file: DUR,
     edits: [["f.kind === \"dup\" && f.ports.includes(i) && (f.n","f.kind === \"dup\" && (f.n"]] },
   { name: "g1x-copy-counted-not-named", what: "Theorem 1': a copy counted but left out of its count commit's record (not replayed in the model's run)", file: DUR,
-    edits: [["trace: { copies: { port, ids } } });","trace: { copies: { port, ids: ids.slice(1) } } });"]] },
+    edits: [["counted: keys.map((key, k) => ({ key, id: ids[k] })) } });", "counted: keys.slice(1).map((key, k) => ({ key, id: ids[k + 1] })) } });"]] },
   { name: "g1x-seen-copy-unspent", what: "Theorem 1': a copy the runtime answers or discards spends no dup (a budget breach not reported where the model refuses dup)", file: DUR,
     edits: [["        else if (this.spend(mon, inp.port, 1))","        else if (false && this.spend(mon, inp.port, 1))"]] },
   // review of M4b-2: the retention's numbering, the queues' bound, the hold's listing, a rejected id on a dedup port,
@@ -752,7 +784,7 @@ const MUTATIONS: Mutation[] = [
   { name: "aged-kept-record-counted", what: "3.2: a record the model keeps past its expiry counted against the capacity (the capacity-1 dedup port stalls)", file: DUR,
     edits: [["const counted = every.filter((g) => !past(r, g.x));", "const counted = every.filter((g) => !past(r, g.x) || g.ids.some((id) => seen.has(id)));"]] },
   { name: "aged-public-option", what: "3.2: aged reachable from the public options before item 9's M3 (a field of DurableOptions)", file: DUR,
-    edits: [["export interface DurableOptions extends Omit<RuntimeOptions, \"output\" | \"onBreach\"> {\n", "export interface DurableOptions extends Omit<RuntimeOptions, \"output\" | \"onBreach\"> {\n  aged?: Record<string, AgedPort>;\n"]] },
+    edits: [["export interface DurableOptions extends Omit<RuntimeOptions, \"output\" | \"onBreach\" | \"log\"> {\n", "export interface DurableOptions extends Omit<RuntimeOptions, \"output\" | \"onBreach\" | \"log\"> {\n  aged?: Record<string, AgedPort>;\n"]] },
   { name: "age-public-key", what: "3.2: age reachable from the public 0.1 options (a key age of retention taken and used)", file: "runtime/index.ts",
     edits: [
       ["    if (opts.retention && typeof opts.retention === \"object\" && \"age\" in opts.retention) throw new TypeError(", "    if (opts === null) throw new TypeError("],
@@ -1036,8 +1068,9 @@ function durableNet(mod: Mod, generated: Generated, pair: Pair, entity: string, 
       opCommits.push(e.T);
       lastCommits = [...lastCommits.slice(-1), e.T];
       const raw = e.T.commit.trace;
-      const tr = (typeof raw === "string" ? JSON.parse(raw) : raw) as { copies?: { port: string; ids: string[] } } | null;
-      if (e.T.commit.step === "observation" && tr?.copies) for (const id of tr.copies.ids) { plan.copies.set(id, (plan.copies.get(id) ?? 0) + 1); log.countedCopies++; }
+      // the copies a commit counted, from its trace entry (item2-proof.md 2.2: `counted`, each copy's key and id)
+      const tr = (typeof raw === "string" ? JSON.parse(raw) : raw) as { counted?: { key: string; id: string }[] } | null;
+      if (e.T.commit.step === "observation" && tr?.counted) for (const { id } of tr.counted) { plan.copies.set(id, (plan.copies.get(id) ?? 0) + 1); log.countedCopies++; }
       for (const b of mod.D.payloadOf(e.T.state)?.breaches ?? []) {
         if (b.id !== e.T.commit.c) continue;
         for (const t of b.breach) {
@@ -1547,6 +1580,309 @@ async function gateG1x(mod: Mod, f: Fails): Promise<void> {
   }
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// The gate log (G11, docs/design/item2-proof.md M6b): write-ahead and the export. At every effect, the record it
+// answers or carries is committed (the observer sees the commit before the effect; a refusal of a violation or of a
+// unit refused whole carries its refusal entry, Q3); the 0.1 runtime's log has each step's entry before its hand-offs
+// (Q4 (c)); a crash at every point of 3.8 and 2.3 (ε1 to ε3), then the exporter run to the end: the export and the
+// store together hold every commit the test recorded, each once by key, and the log is well formed (W1 to W8, with
+// the chain of I2-F5's fix); an exporter paused after an append, with commits between, loses nothing (D3, the marks
+// after the sync); each rule W1 to W8 rejects a log that breaks it; on the reference store and the engine.
+
+/** an export sink in memory: the lines appended since the last sync are lost at a crash */
+function memExport() {
+  const files: string[][] = [];
+  let pending: string[] = [];
+  return {
+    files,
+    pending: () => pending,
+    crash: () => { pending = []; },
+    make: (_store: string): RtT.ExportSink => {
+      const file: string[] = [];
+      files.push(file);
+      pending = [];
+      return { write: (l) => { pending.push(l); }, sync: () => { file.push(...pending); pending = []; } };
+    },
+  };
+}
+/** the line of a commit record, as the exporter writes it (item2-proof.md 2.2) */
+const entryLine = (mod: Mod, x: string, r: StoreT.CommitRecord) =>
+  mod.S.canonical({ x, v: r.v, c: r.c, g: r.gen, hprev: r.hprev, hstate: r.hstate, ...(JSON.parse(r.trace as string) as Record<string, StoreT.Json>) } as StoreT.Json);
+/** the write-ahead observer (Lemma W): every commit the run made, and the effects given before their records */
+function writeAhead(mod: Mod) {
+  const committed = new Map<string, string>(); // `x|key` of each commit record: its line; of each outbox entry: ""
+  const fails: string[] = [];
+  let refusals = 0;
+  const observe = (e: DurT.RunEvent) => {
+    if (e.t === "commit" && e.result === "ok") {
+      committed.set(`${e.x}|${mod.S.commitKey(e.T.state.v, e.T.commit.c)}`, entryLine(mod, e.x, e.T.commit));
+      for (const o of e.T.outbox) committed.set(`${e.x}|${mod.S.outboxKey(o.v, o.c, o.j)}`, "");
+    }
+    if (e.t !== "effect") return;
+    if (e.kind === "refusal") { refusals++; if (!e.keys.length) fails.push(`a refusal answered on '${e.x}' with no refusal entry (Q3)`); }
+    for (const k of e.keys) if (!committed.has(`${e.x}|${k}`)) fails.push(`an effect (${e.kind}) of ${k} on '${e.x}' before its record is committed`);
+  };
+  return { committed, fails, observe, refusals: () => refusals };
+}
+/** the log of a store: every export file's lines (one header first), and the line of each commit record it holds */
+function logOf(mod: Mod, files: string[][], st: StoreT.Store): { lines: string[]; heads: Map<string, StoreT.StateRecord | null> } {
+  const lines = files.flat();
+  const heads = new Map<string, StoreT.StateRecord | null>();
+  for (const x of st.list()) {
+    const D = st.read(x);
+    heads.set(x, D.state);
+    for (const r of D.records.values()) if (r.kind === "commit") lines.push(entryLine(mod, x, r));
+  }
+  return { lines, heads };
+}
+/** a log with each entry once (the first line of each key; headers but the first left out), for the negatives of W */
+const onceEach = (lines: string[]) => {
+  const seen = new Set<string>();
+  return lines.filter((l, i) => { const e = JSON.parse(l); if (e["viz-log"] !== undefined) return i === 0; const k = `${e.x}|${e.v}|${e.c}`; if (seen.has(k)) return false; seen.add(k); return true; });
+};
+/** every commit recorded is in the export or the store, once by key and with the same line (Lemma X) */
+function exportHolds(mod: Mod, committed: Map<string, string>, files: string[][], st: StoreT.Store): string | null {
+  const have = new Map<string, string>();
+  for (const l of files.flat()) {
+    const e = JSON.parse(l) as { x?: string; v?: number; c?: string };
+    if (e.x === undefined) continue;
+    const k = `${e.x}|${mod.S.commitKey(e.v!, e.c!)}`;
+    if (have.has(k) && have.get(k) !== l) return `two lines of ${k} differ`;
+    have.set(k, l);
+  }
+  for (const x of st.list()) for (const [k, r] of st.read(x).records) if (r.kind === "commit") {
+    const l = entryLine(mod, x, r), was = have.get(`${x}|${k}`);
+    if (was !== undefined && was !== l) return `the export's line of ${x}|${k} is not its record's`;
+    have.set(`${x}|${k}`, l);
+  }
+  for (const [k, l] of committed) {
+    if (l === "") continue;
+    if (!have.has(k)) return `the commit ${k} is in neither the export nor the store`;
+    if (have.get(k) !== l) return `the line of ${k} is not the commit's`;
+  }
+  return null;
+}
+
+let logPair: Pair | null = null, logViolPair: Pair | null = null, logUnitPair: Pair | null = null, logDedupPair: Pair | null = null;
+
+/** the script of the export gate: each step a function of the run, retried after a crash */
+type LogRun = { dr: DurT.DurableRuntime; handed: DurT.HandOff[] };
+const LOG_SCRIPT: ((r: LogRun, retry: boolean) => void)[] = [
+  (r, retry) => { r.dr.receive("x", "cli", "Go", [1], { id: "a1", retry, ack: () => {} }); },
+  (r, retry) => { r.dr.receive("y", "cli", "Go", [2], { id: "b1", retry, ack: () => {} }); },
+  (r) => { r.dr.exportLog(); },
+  (r) => { for (const h of r.handed.splice(0)) h.done("taken"); },
+  (r, retry) => { r.dr.receive("x", "cli", "Go", [3], { id: "a2", retry, ack: () => {} }); },
+  (r) => { r.dr.receive("x", "cli", "Go", [3], { id: "a2", retry: true, ack: () => {} }); },
+  (r) => { r.dr.exportLog(); },
+  (r) => { r.dr.receiveUnit("y", "cli", [{ msg: "Go", values: [1], id: "b2" }, { msg: "Go", values: [0], id: "b3" }], { ack: () => {} }); },
+  (r) => { for (const h of r.handed.splice(0)) h.done("taken"); },
+  (r, retry) => { r.dr.receive("x", "cli", "Go", [0], { id: "a3", retry, ack: () => {} }); },
+  (r) => { for (const h of r.handed.splice(0)) h.done("taken"); },
+  (r, retry) => { r.dr.receive("x", "cli", "Go", [1], { id: "a4", retry, ack: () => {} }); },
+  (r) => { r.dr.exportLog(); },
+];
+
+async function gateLog(mod: Mod, f: Fails, b: Backend): Promise<void> {
+  logPair ??= load(SVC, COMP);
+  const gen = await generatedFor(mod, logPair, "scenario");
+  const sem = new mod.R.Runtime(gen).sem;
+  // (i) a crash at every point of the script (each point the hook sees, ε1 to ε3 included), then a restart, the step
+  // retried, the script run on, and the exporter run to the end
+  const runScript = (crashAt: number) => {
+    const be = backendOf(mod, b), exp = memExport(), wa = writeAhead(mod);
+    let n = 0, g = 0;
+    const boot = (): LogRun => {
+      for (;;) {
+        g++;
+        const handed: DurT.HandOff[] = [];
+        const dr = new mod.D.DurableRuntime(gen, {
+          store: be.forRun(), generation: g, clock: () => 1000, export: exp.make, transport: (h) => { handed.push(h); }, observe: wa.observe,
+          hook: () => { if (++n === crashAt) throw new Crash(); },
+        });
+        try { dr.start(); return { dr, handed }; } catch (e) { if (!(e instanceof Crash)) throw e; exp.crash(); }
+      }
+    };
+    let r = boot();
+    for (const step of LOG_SCRIPT) {
+      for (let retry = false; ; retry = true) {
+        try { step(r, retry); break; } catch (e) { if (!(e instanceof Crash)) throw e; exp.crash(); r = boot(); }
+      }
+    }
+    r.dr.exportLog();
+    return { n, be, exp, wa };
+  };
+  const base = runScript(0);
+  const N = base.n;
+  f.ok(N > 20 && base.wa.committed.size > 10, `[${b}] the export script reaches ${N} points and ${base.wa.committed.size} records: the gate checks little`);
+  for (let i = 0; i <= N && !f.full; i++) {
+    const { exp, wa, be } = i ? runScript(i) : base;
+    const what = `[${b}] the export script${i ? ` crashed at point ${i}` : ""}`;
+    f.ok(!wa.fails.length, `${what}: ${wa.fails[0]}`);
+    const st = be.now();
+    const gap = exportHolds(mod, wa.committed, exp.files, st);
+    f.ok(gap === null, `${what}: ${gap}`);
+    const { lines, heads } = logOf(mod, exp.files, st);
+    const w = mod.R.wellFormed(lines, { sem, heads });
+    f.ok(w.ok, `${what}: the log is not well formed: ${w.ok ? "" : `${w.rule} on '${w.x}' v${w.v}: ${w.why}`}`);
+    // D3: without an export nothing is released before it is exported (the script releases records: a settlement's,
+    // a retry's observation, the records the next commit releases), and the export holds what the store let go
+    if (!i) {
+      const held = new Set(lines.slice(exp.files.flat().length));
+      f.ok(exp.files.flat().some((l) => !l.includes('"viz-log"') && !held.has(l)), `[${b}] the store released no exported record: D3 checks nothing`);
+    }
+  }
+  // (ii) the exporter paused after an append (ε2), commits on the instance between, then a crash before the sync: the
+  // record appended and not synced is still in the store, and the next run exports it (the marks follow the sync)
+  {
+    const be = backendOf(mod, b), exp = memExport(), wa = writeAhead(mod);
+    const handed: DurT.HandOff[] = [];
+    const mk = (g: number) => new mod.D.DurableRuntime(gen, { store: be.forRun(), generation: g, clock: () => 1000, export: exp.make, transport: (h) => { handed.push(h); }, observe: wa.observe });
+    const dr = mk(1);
+    dr.start();
+    dr.receive("x", "cli", "Go", [1], { id: "p1", ack: () => {} });
+    for (const h of handed.splice(0)) h.done("taken");
+    const it = dr.steps.exportLog();
+    let at = 0;
+    for (let r = it.next(); !r.done; r = it.next()) if (r.value === "eps2" && ++at === 2) break;
+    for (const [k, id] of [[2, "p2"], [3, "p3"], [0, "p4"]] as const) {
+      dr.receive("x", "cli", "Go", [k], { id, ack: () => {} });
+      for (const h of handed.splice(0)) h.done("taken");
+    }
+    exp.crash(); // the run is cut at ε2: the lines not synced are lost, and so is its memory
+    const dr2 = mk(2);
+    dr2.start();
+    dr2.exportLog();
+    const gap = exportHolds(mod, wa.committed, exp.files, be.now());
+    f.ok(at === 2 && gap === null, `[${b}] the exporter paused at ε2 with commits between, then cut: ${gap ?? `paused at ${at}`}`);
+  }
+  // (iii) refusals carry their entry (Q3): a timer's violation, a unit refused whole; and their entries are well formed
+  {
+    logViolPair ??= load(VIOL_SVC, VIOL_COMP);
+    const vg = await generatedFor(mod, logViolPair, "viol");
+    const be = backendOf(mod, b), exp = memExport(), wa = writeAhead(mod);
+    let t = 1000;
+    const timers: RtT.Scheduled[] = [];
+    const dr = new mod.D.DurableRuntime(vg, { store: be.forRun(), generation: 1, clock: () => t, export: exp.make, transport: () => {}, observe: wa.observe, schedule: (s) => { timers.push(s); }, onViolation: () => {} });
+    dr.start();
+    dr.receive("e", "cli", "Go", [], { id: "g1", ack: () => {} });
+    t = 1200;
+    const tm = timers.find((s) => "timer" in s)!;
+    let told = 0;
+    const d = dr.fire("e", (tm as { timer: string }).timer, tm.generation);
+    dr.exportLog();
+    logUnitPair ??= load(UNIT_SVC, UNIT_COMP);
+    const ug = await generatedFor(mod, logUnitPair, "units");
+    const dru = new mod.D.DurableRuntime(ug, { store: be.forRun(), generation: 2, clock: () => 1000, export: exp.make, transport: () => {}, observe: wa.observe });
+    dru.start();
+    const u = dru.receiveUnit("u", "cli", [{ msg: "Open", values: [1], id: "o1" }, { msg: "Open", values: [2], id: "o2" }], { ack: () => { told++; } });
+    dru.receive("u", "cli", "Close", [1], { id: "c1", ack: () => {} }); // a rejection, committed (W7 recomputes it)
+    dru.exportLog();
+    const st = be.now();
+    const kinds = new Map<string, string[]>();
+    for (const x of ["e", "u"]) kinds.set(x, [...st.read(x).records.values()].flatMap((r) => (r.kind === "commit" ? [JSON.parse(r.trace as string).kind as string] : [])));
+    f.ok(d.outcome === "violation" && u.outcome === "refused" && told === 1 && wa.refusals() === 1 && !wa.fails.length && kinds.get("e")!.includes("refusal") && kinds.get("u")!.includes("refusal"),
+      `[${b}] a timer's violation and a unit refused whole commit a refusal entry, and the unit's answer carries it (${d.outcome}, ${u.outcome}, ${JSON.stringify([...kinds])}; ${wa.fails[0] ?? ""})`);
+    const usem = new mod.R.Runtime(ug).sem;
+    const { lines, heads } = logOf(mod, exp.files.slice(1), st);
+    const uLines = onceEach([exp.files[1][0], ...lines.filter((l) => l.includes('"x":"u"'))]);
+    const w = mod.R.wellFormed(uLines, { sem: usem, heads: new Map([["u", heads.get("u") ?? null]]) });
+    f.ok(w.ok, `[${b}] the log of a unit refused whole and a rejection is well formed: ${w.ok ? "" : `${w.rule}: ${w.why}`}`);
+    // W7's negatives: a rejection with an event, and one for a reason the gate does not compute
+    const rej = uLines.findIndex((l) => l.includes('"outcome":"rejected"') && l.includes('"kind":"delivery"'));
+    const tamper = (fn: (e: Record<string, any>) => void) => { const ls = [...uLines]; const e = JSON.parse(ls[rej]); fn(e); ls[rej] = JSON.stringify(e); return mod.R.wellFormed(ls, { sem: usem }); };
+    const w7a = tamper((e) => { e.steps[0].events = [{ port: "cli", dir: "?", msg: "Close", values: [1] }]; });
+    const w7b = tamper((e) => { e.steps[0].reason = "late"; });
+    f.ok(rej > 0 && !w7a.ok && w7a.rule === "W7" && !w7b.ok && w7b.rule === "W7", `[${b}] W7 rejects a rejection with an event, and one for a reason the gate does not compute (${JSON.stringify([w7a, w7b])})`);
+  }
+  // (iv) W1 to W6 and W8 reject a log that breaks them (the scenario's log, tampered)
+  {
+    const { exp, be } = base;
+    const lines = onceEach(logOf(mod, exp.files, be.now()).lines);
+    const ok = mod.R.wellFormed(lines, { sem });
+    const idx = (p: (e: Record<string, any>) => boolean) => lines.findIndex((l, i) => i > 0 && p(JSON.parse(l)));
+    const xs = (v: number) => idx((e) => e.x === "x" && e.v === v);
+    const edit = (i: number, fn: (e: Record<string, any>) => void, ls = [...lines]) => { const e = JSON.parse(ls[i]); fn(e); ls[i] = JSON.stringify(e); return ls; };
+    const rule = (ls: string[]) => { const w = mod.R.wellFormed(ls, { sem }); return w.ok ? "ok" : w.rule; };
+    const recv = (id: string) => idx((e) => e.x === "x" && e.kind === "delivery" && e.steps?.[0]?.message?.id === id && e.steps[0].outcome === "received");
+    const sett = idx((e) => e.kind === "settlement");
+    const cases: [string, string, string][] = [
+      ["W1", "two lines of one key that differ", rule([...lines, JSON.stringify({ ...JSON.parse(lines[xs(2)]), g: 7 })])],
+      ["W2", "a version missing", rule(lines.filter((_l, i) => i !== xs(2)))],
+      ["W2", "a broken hash link", rule(edit(xs(3), (e) => { e.hprev = "0".repeat(64); }))],
+      ["W2", "a lost tail (the store's head past the last entry)", (() => { const last = Math.max(...lines.slice(1).map((l) => JSON.parse(l)).filter((e) => e.x === "x").map((e) => e.v)); const w = mod.R.wellFormed(lines.filter((_l, i) => i !== xs(last)), { sem, heads: new Map([["x", be.now().read("x").state]]) }); return w.ok ? "ok" : w.rule; })()],
+      ["W3", "a generation that decreases", rule(edit(xs(3), (e) => { e.g = 0; }))],
+      ["W4", "an id received again that is not the last taken", rule(edit(recv("a3"), (e) => { e.steps[0].message.id = "a1"; }))],
+      ["W6", "a settlement of a message never sent", rule(edit(sett, (e) => { e.settles.keys[0] = "O:99:zz:1"; }))],
+      ["W6", "a settlement not by its id", rule(edit(sett, (e) => { e.settles.ids[0] = "nobody"; }))],
+      ["W8", "one breach id with two contents", rule(edit(xs(3), (e) => { e.breach = [{ id: "z", breach: ["b"] }]; }, edit(xs(2), (e) => { e.breach = [{ id: "z", breach: ["a"] }]; })))],
+    ];
+    f.ok(ok.ok, `[${b}] the scenario's log is well formed: ${ok.ok ? "" : `${ok.rule}: ${ok.why}`}`);
+    for (const [r, what, got] of cases) f.ok(got === r, `[${b}] ${r} rejects ${what} (got ${got})`);
+    // W5: a replay sends copies with the ids of its record's replies (a dedup port)
+    logDedupPair ??= load(DEDUP_SVC, DEDUP_COMP);
+    const dg = await generatedFor(mod, logDedupPair, "dedup-reply");
+    const dexp = memExport(), dbe = backendOf(mod, b);
+    const dd = new mod.D.DurableRuntime(dg, { store: dbe.forRun(), generation: 1, clock: () => 1000, export: dexp.make, transport: () => {} });
+    dd.start();
+    dd.receive("d", "cli", "Req", [1], { id: "r1", ack: () => {} });
+    const rp = dd.receive("d", "cli", "Req", [1], { id: "r1", ack: () => {} });
+    dd.exportLog();
+    const dl = onceEach(logOf(mod, dexp.files, dbe.now()).lines), dsem = new mod.R.Runtime(dg).sem;
+    const ri = dl.findIndex((l, i) => i > 0 && JSON.parse(l).steps?.[0]?.outcome === "replayed");
+    const dw = mod.R.wellFormed(dl, { sem: dsem });
+    const w5 = ri > 0 ? mod.R.wellFormed(edit(ri, (e) => { e.steps[0].sent[0].id = "other"; }, [...dl]), { sem: dsem }) : dw;
+    f.ok(rp.outcome === "replayed" && dw.ok && ri > 0 && !w5.ok && w5.rule === "W5", `[${b}] a replay's log is well formed, and W5 rejects a copy with another id (${rp.outcome}, ${JSON.stringify(dw.ok ? w5 : dw)})`);
+  }
+  // (vi) retention by age (M4c) between entries: a settlement commit that drops a group by age changes no component
+  // part (item2-proof.md 3.1: its `dedup` records are those the model keeps, L0-F4), so the head's component part is
+  // the last step's `after`, and the log stays well formed (W7)
+  {
+    logDedupPair ??= load(DEDUP_SVC, DEDUP_COMP);
+    const dg = await generatedFor(mod, logDedupPair, "dedup-reply");
+    const dsem = new mod.R.Runtime(dg).sem;
+    const be = backendOf(mod, b), exp = memExport(), handed: DurT.HandOff[] = [];
+    let t = 1000;
+    const dr = new mod.D.DurableRuntime(dg, { store: be.forRun(), generation: 1, clock: () => t, export: exp.make, transport: (h) => { handed.push(h); } }, { aged: { cli: { expiry: 100, skew: 0 } } });
+    dr.start();
+    dr.receive("a", "cli", "Req", [1], { id: "q1", ack: () => {} });
+    for (const h of handed.splice(0)) h.done("taken");
+    t = 1010;
+    dr.receive("a", "cli", "Req", [0], { id: "q2", ack: () => {} });
+    const ddOf = () => (mod.D.payloadOf(be.now().read("a").state)?.inst?.state.dd ?? []).length;
+    const was = ddOf();
+    t = 1200; // past q1's expiry; q2's record is the client's last: the model keeps it
+    for (const h of handed.splice(0)) h.done("taken");
+    const D = be.now().read("a");
+    const head = D.records.get(mod.S.commitKey(D.state!.v, D.state!.c)) as StoreT.CommitRecord;
+    const lastStep = [...D.records.values()].filter((r): r is StoreT.CommitRecord => r.kind === "commit" && r.step === "delivery").sort((x, y) => y.v - x.v)[0];
+    const after = (JSON.parse(lastStep.trace as string) as { steps: { after: StoreT.Json }[] }).steps[0].after;
+    const now = mod.R.componentPart(mod.D.payloadOf(D.state)!.inst!.state, dsem);
+    dr.exportLog();
+    const w = mod.R.wellFormed(onceEach(logOf(mod, exp.files, be.now()).lines), { sem: dsem, heads: new Map([["a", be.now().read("a").state]]) });
+    f.ok(was === 2 && ddOf() === 1 && head.step === "settlement" && mod.S.canonical(after) === mod.S.canonical(now) && w.ok,
+      `[${b}] a settlement that drops a group by age changes no component part: the head's is the last step's after, and the log is well formed (${was} then ${ddOf()} records, at a ${head.step}; ${mod.S.canonical(after) === mod.S.canonical(now) ? "equal" : `${mod.S.canonical(after)} then ${mod.S.canonical(now)}`}; ${w.ok ? "well formed" : `${w.rule}: ${w.why}`})`);
+  }
+  // (v) the 0.1 runtime's log (Q4 (c)): each step's entry before its hand-offs, the chain of its entries, a refusal
+  if (b === "memory") {
+    const lines: string[] = [];
+    const early: string[] = [];
+    const rt = new mod.R.Runtime(gen, {
+      clock: () => 1000, log: (l) => { lines.push(l); },
+      output: (o) => { if (!lines.some((l) => { const e = JSON.parse(l); return (e.steps ?? []).some((s: { sent: { id: string }[] }) => s.sent.some((y) => y.id === o.id)); })) early.push(o.id); },
+    });
+    const d1 = rt.receive("x", "cli", "Go", [1], { id: "a1" });
+    rt.receive("x", "cli", "Go", [2], { id: "a2" });
+    rt.settle("x", "log", d1.sent.find((o) => o.port === "log")!.id, "taken");
+    const w = mod.R.wellFormed(lines, { sem });
+    const broken = [...lines];
+    broken[2] = JSON.stringify({ ...JSON.parse(broken[2]), c: "other" });
+    const wb = mod.R.wellFormed(broken, { sem });
+    f.ok(!early.length && lines.length === 4 && JSON.parse(lines[0])["viz-log"] === 1 && w.ok && !wb.ok && wb.rule === "W2",
+      `the 0.1 runtime's log: its header, an entry per step and settlement, each before the step's hand-offs, chained (${early.join()}; ${lines.length} lines; ${JSON.stringify(w.ok ? wb : w)})`);
+  }
+}
+
 async function gateOrder(mod: Mod, f: Fails): Promise<void> {
   const list = pairs().filter((n) => ["examples/charge-timeout/component.viz", "examples/queue-worker/component.viz"].includes(n.name));
   await g1Pairs(mod, f, list, { crashes: false, pairedK: 0, pairedEvery: 1, check: (log, what) => { f.ok(!log.order.length, `${what}: ${log.order[0]}`); } });
@@ -1673,6 +2009,16 @@ const commitsOf = (events: DurT.RunEvent[]) => events.filter((e): e is Extract<D
 const pause = (it: Generator<DurT.Point, unknown, void>, at: DurT.Point) => { for (let r = it.next(); !r.done; r = it.next()) if (r.value === at) return; throw new Error(`the run did not reach ${at}`); };
 const finish = (it: Generator<DurT.Point, unknown, void>) => { for (let r = it.next(); !r.done; r = it.next()); };
 const sameJson = (mod: Mod, a: unknown, b: unknown) => mod.S.canonical(JSON.parse(JSON.stringify(a ?? null))) === mod.S.canonical(JSON.parse(JSON.stringify(b ?? null)));
+/** Q3 (item2-proof.md, M6b): a step refused whole committed its refusal entry and nothing else: one version past the
+ *  state record `before`, whose commit is a refusal, with the instance and the response index of `before` */
+function refusalOnly(mod: Mod, st: StoreT.Store, x: string, before: StoreT.StateRecord | null): boolean {
+  const D = st.read(x), S = D.state;
+  if (!S || S.v !== (before?.v ?? 0) + 1) return false;
+  const head = D.records.get(mod.S.commitKey(S.v, S.c));
+  if (head?.kind !== "commit" || head.step !== "refusal") return false;
+  const P0 = mod.D.payloadOf(before), P1 = mod.D.payloadOf(S);
+  return sameJson(mod, P0?.inst ?? null, P1?.inst ?? null) && sameJson(mod, P0?.index ?? {}, P1?.index ?? {});
+}
 
 async function gateScenario(mod: Mod, f: Fails): Promise<void> {
   const s = await scenario(mod);
@@ -1847,14 +2193,15 @@ async function gateUnit(mod: Mod, f: Fails): Promise<void> {
   // a unit with a member outside the protocol is refused whole, a unit of one message included; a rejection alone (a
   // `receive`) is an ordinary delivery
   const up = await unitPair(mod);
-  const v0 = up.store.read("u").state?.v;
+  const s0 = up.store.read("u").state;
   let ansR: DurT.UnitAnswer | undefined;
   const rej = up.dr.receiveUnit("u", "cli", [{ msg: "Open", values: [1], id: "o1" }, { msg: "Open", values: [2], id: "o2" }], { ack: (x) => { ansR = x; } });
-  f.ok(rej.outcome === "refused" && ansR?.outcome === "refused" && up.store.read("u").state?.v === v0, `a unit with a rejected member is refused, and nothing of it committed (${rej.outcome}, ${JSON.stringify(rej.deliveries.map((d) => d.outcome))})`);
+  f.ok(rej.outcome === "refused" && ansR?.outcome === "refused" && refusalOnly(mod, up.store, "u", s0), `a unit with a rejected member is refused, and nothing of it committed but its refusal entry (Q3) (${rej.outcome}, ${JSON.stringify(rej.deliveries.map((d) => d.outcome))})`);
   let ans1: DurT.UnitAnswer | undefined;
+  const s1 = up.store.read("u").state;
   const rej1 = up.dr.receiveUnit("u", "cli", [{ msg: "Close", values: [1], id: "c0" }], { ack: (x) => { ans1 = x; } });
-  f.ok(rej1.outcome === "refused" && ans1?.outcome === "refused" && rej1.deliveries.length === 1 && rej1.deliveries[0].outcome === "rejected" && up.store.read("u").state?.v === v0,
-    `a unit of one message that is rejected is refused whole, and nothing of it committed, as a unit of several (${rej1.outcome}, ${JSON.stringify(rej1.deliveries.map((d) => d.outcome))})`);
+  f.ok(rej1.outcome === "refused" && ans1?.outcome === "refused" && rej1.deliveries.length === 1 && rej1.deliveries[0].outcome === "rejected" && refusalOnly(mod, up.store, "u", s1),
+    `a unit of one message that is rejected is refused whole, and nothing of it committed but its refusal entry (Q3), as a unit of several (${rej1.outcome}, ${JSON.stringify(rej1.deliveries.map((d) => d.outcome))})`);
   // its id was never committed: a `receive` retry of it runs, as a first delivery (a rejection, committed and answered)
   const again1 = up.dr.receive("u", "cli", "Close", [1], { id: "c0", retry: true, ack: () => {} });
   f.ok(again1.outcome === "rejected" && (up.dr.payload("u")?.index.cli ?? []).some((e) => e.ids.includes("c0")), "a `receive` retry of a message refused as a unit of one runs, as a first delivery");
@@ -2624,9 +2971,12 @@ async function gateF3(mod: Mod, f: Fails, b: Backend): Promise<void> {
     };
     const u1 = runU(1);
     const unitOf = (dr: DurT.DurableRuntime) => { let a: DurT.UnitAnswer | undefined; const e = tryIt(() => { a = dr.receiveUnit("u", "cli", [{ msg: "Ping", values: [], id: "p1" }, { msg: "Nope", values: [], id: "p2" }], { ack: () => {} }); }); return { a, e }; };
-    const t1 = unitOf(u1), t2 = unitOf(u1), t3 = unitOf(u1);
-    const ids = uCalls.map((c) => c.id);
+    // (the payload after the first attempt: each retry commits its own refusal entry (Q3), whose payload no longer
+    // holds a breach this run has reported)
+    const t1 = unitOf(u1);
     const pendU = u1.payload("u")?.breaches ?? [];
+    const t2 = unitOf(u1), t3 = unitOf(u1);
+    const ids = uCalls.map((c) => c.id);
     f.ok(uCalls.length === 1 && /^o-/.test(ids[0] ?? "") && uCalls[0].breach.some((t) => /outside_date_range/.test(t)) && [t1, t2, t3].every((t) => t.a?.outcome === "refused" || t.e !== undefined),
       `[${b}] a unit refused whole: its breach is reported once across its retries, with an id from its occurrence (${JSON.stringify(uCalls)}; ${JSON.stringify([t1, t2, t3].map((t) => t.a?.outcome ?? String(t.e)))})`);
     f.ok(pendU.length === 1 && pendU[0].id === ids[0] && /^A3\|\d+$/.test(pendU[0].occ?.join() ?? ""), `[${b}] the observation commit records it once, with its occurrence (${JSON.stringify(pendU)})`);
@@ -4026,10 +4376,10 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
     f.ok(ru.status === 200 && openAtOnce === 0 && openOf(beU.now(), "u") === 0, `[${b}] a hand-off on a port named 'constructor' with no peer URL is lost at once, not looked up through the prototype (${ru.status}, ${openAtOnce} unsettled at the answer)`);
     // a VIZ sender's single-message hand-off is a unit of one: a message the step rejects commits nothing (409), while a
     // client's request (no fencing headers) is the 0.1 delivery, committed as a rejection
-    const vw = beU.now().read("w").state?.v;
+    const sw = beU.now().read("w").state;
     const rj = await post(U.url, "/v0/w/cli/Close", { v: 1 }, { "message-id": "j1", "viz-store": "SQ", "viz-generation": "1" });
     const rjBody = await rj.text();
-    f.ok(rj.status === 409 && beU.now().read("w").state?.v === vw, `[${b}] a VIZ hand-off of one message the step rejects is refused whole: 409, nothing committed (${rj.status} ${rjBody})`);
+    f.ok(rj.status === 409 && refusalOnly(mod, beU.now(), "w", sw), `[${b}] a VIZ hand-off of one message the step rejects is refused whole: 409, nothing committed but its refusal entry (Q3) (${rj.status} ${rjBody})`);
     const rc = await post(U.url, "/v0/w2/cli/Close", { v: 1 }, { "message-id": "j2" });
     await rc.text();
     f.ok(rc.status === 409 && beU.now().read("w2").state !== null && beU.now().read("w2").state !== undefined, `[${b}] a client's request the step rejects is committed, as in 0.1 (${rc.status})`);
@@ -5768,7 +6118,7 @@ export const c: "age" extends keyof NonNullable<RuntimeOptions["retention"]> ? 1
 type Gate = (mod: Mod, f: Fails) => Promise<void>;
 const GATES: [string, Gate][] = [
   ["scenario", gateScenario], ["publish", gatePublish], ["unit", gateUnit], ["restart", gateRestart], ["fence", gateFence], ["r6", gateR6], ["clock", gateClock], ["ack", gateAck],
-  ["r3", both(gateR3)], ["ol", both(gateOL)], ["f3", both(gateF3)], ["copies", both(gateCopies)], ["identity", gateIdentity], ["http", both(gateHttp)], ["peer-auth", both(gatePeerAuth)], ["retention", both(gateRetention)], ["order", gateOrder], ["g1x", gateG1x], ["f1", gateF1], ["g1-engine", gateG1Engine], ["g1", gateG1],
+  ["r3", both(gateR3)], ["ol", both(gateOL)], ["f3", both(gateF3)], ["copies", both(gateCopies)], ["identity", gateIdentity], ["http", both(gateHttp)], ["peer-auth", both(gatePeerAuth)], ["retention", both(gateRetention)], ["log", both(gateLog)], ["order", gateOrder], ["g1x", gateG1x], ["f1", gateF1], ["g1-engine", gateG1Engine], ["g1", gateG1],
 ];
 
 
@@ -5801,7 +6151,7 @@ function mutantLines(mu: Mutation, res: MutantResult, only: string | undefined):
   return !res && !only;
 }
 const CODE_HEADER = "the durable runtime's code:";
-const MUTANTS_HEADER = "the mutations of G6 that M4a, M4b-1, M4b-2 and M4c carry; each must fail a gate (a mutation stops at the first gate it fails):";
+const MUTANTS_HEADER = "the mutations of G6 that M4a, M4b-1, M4b-2 and M4c carry, and G11's of M6b; each must fail a gate (a mutation stops at the first gate it fails):";
 
 async function main(): Promise<number> {
   const only = argOf("gate"), onlyMutant = argOf("mutant");

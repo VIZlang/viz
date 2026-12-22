@@ -10,6 +10,27 @@ breaking changes.
 
 ### Added
 
+- **The log of a run (item 2 of 0.2, milestone M6b; docs/design/item2-proof.md 2.2 to 2.4, decisions Q1 to Q4,
+  findings I2-F1, I2-F2, I2-F3 and I2-F5).** Every commit record of the durable runtime holds the entry of its step in
+  its `trace`, written in the transaction of the commit: the instance, version, commit id, generation and hash chain;
+  the kind (`delivery`, `unit`, `timer`, `timeout`, `settlement`, `observation`, `refusal`); for a step its act,
+  message, outcome, events, the externals' answers, the instant, the counters' readings, the messages appended and the
+  component part after it (its `dedup` records only those the model keeps, so a record dropped by count or by age
+  changes none); for a settlement its queue, outbox keys, ids and fate; the copies a commit counted before a
+  hand-off again (`counted`, which replaces `copies`); an observation's readings; the breaches with their ids. A step
+  refused by a violation (a runtime error included) and a unit refused whole commit a refusal entry before the refusal
+  is answered, and the answer's effect carries its key (Q3; before, a unit refused whole committed nothing, now its
+  refusal entry and nothing of the unit). `hprev` is now the `hstate` of the commit that wrote the state record read
+  (`stateHash`, I2-F5 (a)), so the chain is verified from the records alone. The new option `export` of the durable
+  runtime and of `serveDurable` (a sink per store; `exportFile(dir)` writes `<store>.<n>.vizlog` files) with
+  `exportLog()` appends the entry of every commit record not yet exported, syncs the file, and marks the records on
+  the next commit; with it, the deletion rule's clause D3 releases a commit record only once exported (crash points
+  `eps1` to `eps3`). The 0.1 runtime's new option `log` (with `logFile(path)`, synced per line) gets a header and one
+  entry per step, refusal and settlement, each before any effect of its step. `wellFormed` checks the rules W1 to W8
+  of a log. Gate G11 (`log` in `test/durable-runtime.ts`, both stores): write-ahead at every effect, a crash at every
+  point then the export run to the end holding every commit once, an exporter paused at `eps2` losing nothing, each
+  W rule rejecting a log that breaks it, and the 0.1 log; seven mutations, each failing it.
+
 - **The mode of the search of brokers and its conditions (item 3 of 0.2, milestone M1; docs/design/item3-proof.md).**
   `viz check --brokers native` or `--brokers reference` (the option `brokers` of `check`). Given, every result except an
   error has the new key `search`: the mode and, for `native`, for each port with `redeliver` or `dead_letter`, the
