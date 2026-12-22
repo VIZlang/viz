@@ -35,6 +35,13 @@
 //            seal (E2 (a)), a check that passes came before that read and one after it is fenced (K6), the new run
 //            reads exactly the frames within the seal, and a recovery gives the reference model, both when the writer
 //            is done and the new run paused after its fence (the void frames still on disk) and when both are done;
+//   edges    what the random runs above do not meet, one case each: the store used and recovered again after a torn
+//            tail and after a clean stop; a recovery that quarantines, crashed at every operation; an error of the file
+//            system at each operation of a commit, a check, a compaction and a fence (the engine stops: nothing after
+//            it is answered); a log altered by hand for each refusal of recovery; a key twice in one transaction;
+//            instance ids of 0, 8, 255 and 256 bytes; the clean-up of a compaction cut short, in increasing order; a
+//            compaction and a fence met by another run; a segment another wrote to; an operation after `close`; the
+//            sync calls of the real file system, and a name it cannot `stat`;
 //   g5real   G5, with `--real`: a child process committing on a real directory, killed (SIGKILL; TerminateProcess
 //            on Windows) at random moments, then recovery in this process: the reference model after a prefix that
 //            contains every commit the child acknowledged;
@@ -53,6 +60,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { checkArgs, passed } from "./durable-args.js";
 import { canonical, MemoryStore, commitId, outboxKey, type CommitRecord, type Json, type OutboxEntry, type RecordKey, type Snapshot, type Txn } from "../src/runtime/store/index.js";
 import type * as Real from "../src/runtime/store/engine/index.js";
 import { Emu, SECTOR, step, type ActorFS, type Entry, type Rec } from "./durable-engine-fs.js";
@@ -118,6 +126,44 @@ const MUTATIONS: Mutation[] = [
       ["G = s.g; store = s.store; }", "G = s.g; store ||= s.store; }"], ["store = b.store; }", "store ||= b.store; }"]] },
   { name: "no-id-check", what: "beyond G6: the engine does not check the instance id before it writes (6.3)", file: "engine.ts",
     from: "checkInstance(x);\n    const keys", to: "const keys" },
+  // each fails the gate edges (or g4)
+  { name: "seal-over-torn-tail", what: "a segment sealed at the end of its torn tail, not of its whole frames (its next recovery stops for ever)", file: "engine.ts",
+    from: "{ seg: s.n, len: valid.get(s.n)! }", to: "{ seg: s.n, len: s.buf.length }" },
+  { name: "side-file-after-seal", what: "6.5 step 3: the side file of a quarantine written after the seal (a crash between them loses the only copy, and the instance is served)", file: "engine.ts",
+    from: "else this.sideFile(`tail-${s.n}-${s.bad}.viz`, tail, h);", to: "else later.push(() => this.sideFile(`tail-${s.n}-${s.bad}.viz`, tail, h));",
+    more: [["for (const s of toSeal.reverse()) {", "const later: (() => void)[] = [];\n    for (const s of toSeal.reverse()) {"], ["    this.syncNewSegment();\n    // the index: the snapshot", "    this.syncNewSegment();\n    for (const l of later) l();\n    // the index: the snapshot"]] },
+  { name: "io-error-goes-on", what: "6.4: an error of the file system does not stop the engine (after a failed fdatasync it goes on answering)", file: "engine.ts",
+    from: "catch (e) { this.broken ??= e; throw e; }", to: "catch (e) { throw e; }" },
+  { name: "recovery-version-unread", what: "6.5: a COMMIT that does not follow the version before it taken", file: "engine.ts", from: "if (idx.version(b.x) !== b.expect) throw", to: "if (false) throw" },
+  { name: "recovery-commit-generation-unread", what: "6.5: a COMMIT of another generation than its segment's taken", file: "engine.ts", from: "if (b.g !== sg) throw", to: "if (false) throw" },
+  { name: "recovery-generation-order-unread", what: "E1: a segment of a generation below the one before it taken", file: "engine.ts", from: "if (b.g < G) throw", to: "if (false) throw" },
+  { name: "recovery-store-unread", what: "2.2: a segment of another store taken", file: "engine.ts", from: "if (store && b.store !== store) throw", to: "if (false) throw" },
+  { name: "recovery-gap-unread", what: "6.5: a log with a segment missing taken", file: "engine.ts", from: "if (ns.some((k, i) => k !== M + 1 + i)) {", to: "if (false) {" },
+  { name: "recovery-base-unread", what: "6.6: a snapshot that is not whole taken", file: "engine.ts",
+    from: "if (bad !== buf.length || frames[0]?.type !== FT.SNAP || head!.M !== m || frames.length !== head!.count + 1 || frames.slice(1).some((f) => f.type !== FT.BASE))", to: "if (false)" },
+  { name: "recovery-instance-unread", what: "6.3: a COMMIT whose header names another instance than its body taken", file: "engine.ts", from: "if (b.x !== f.x) throw", to: "if (false) throw" },
+  { name: "key-twice-in-commit", what: "2.3: a key repeated within one transaction not refused before its frame is written", file: "engine.ts", from: " || keys.has(k)", to: "" },
+  { name: "close-without-frame", what: "6.5: a clean stop writes no CLOSE frame", file: "engine.ts", from: "if (!this.broken && this.F === this.g) { this.fs.append", to: "if (false) { this.fs.append" },
+  { name: "lock-release-unmarked", what: "section 7: a clean stop leaves no release mark (the next run judges a process that lives)", file: "lock.ts",
+    from: "try { fs.create(`${lockName(g)}.released`, new Uint8Array(0)); } catch (e) { if (codeOf(e) !== \"EEXIST\") throw e; }", to: "" },
+  { name: "no-clean-up", what: "6.5 step 1: the segments a base covers never deleted by a recovery", file: "engine.ts", from: "if (k <= log.M) this.unlinkQuiet(segName(k)); // in increasing order (E2)", to: "" },
+  { name: "clean-up-reversed", what: "E2: a recovery deletes the segments a base covers from the last down", file: "engine.ts", from: "for (const k of nums(names, SEG_RE)) if (k <= log.M)", to: "for (const k of nums(names, SEG_RE).reverse()) if (k <= log.M)" },
+  { name: "tmp-kept", what: "6.5 step 1: the temporary files of lower runs never deleted", file: "engine.ts", from: "if (t && Number(t[1]) < h) this.unlinkQuiet(name);", to: "" },
+  { name: "stop-record-unsynced", what: "R6: a stop record's name not made durable", file: "engine.ts",
+    from: "    this.unlinkQuiet(tmp);\n    this.fs.syncDir();\n  }\n\n  /** the notice", to: "    this.unlinkQuiet(tmp);\n  }\n\n  /** the notice" },
+  { name: "size-unchecked", what: "4.3: the writer's check without the length this run wrote", file: "engine.ts", from: "if (st.nlink === 0 || st.size !== this.size) return", to: "if (st.nlink === 0) return" },
+  { name: "compact-fenced-ok", what: "4.5: a compaction whose next segment another run created answers ok", file: "engine.ts", from: "if (fd < 0) return this.fenced(), \"fenced\";", to: "if (fd < 0) return this.fenced(), \"ok\";" },
+  { name: "segment-below-base", what: "4.1: a segment linked under a name a compaction freed, below the base, kept (the fence of the highest generation answers fenced)", file: "engine.ts",
+    from: "if (top(this.fs.list(), BASE_RE) >= k) { this.fs.close(fd); return -1; }", to: "" },
+  { name: "closed-goes-on", what: "an operation after close taken", file: "engine.ts", from: "if (this.closed) throw new Error(\"the engine is closed\");", to: "" },
+  { name: "real-no-fdatasync", what: "the real file system: fdatasync does nothing", file: "fs.ts", from: "fdatasync(fd: number): void { fs.fdatasyncSync(fd); }", to: "fdatasync(fd: number): void { void fd; }" },
+  { name: "real-create-unsynced", what: "the real file system: a file made whole is not synced", file: "fs.ts", from: "try { writeAll(fd, data); fs.fsyncSync(fd); }", to: "try { writeAll(fd, data); }" },
+  { name: "real-unreadable-name-free", what: "the real file system: a name that cannot be read (deleted while open, on Windows) taken as free (the writer's check passes a fence)", file: "fs.ts",
+    from: "if (codeOf(e) === \"ENOENT\") return false; return true; }", to: "return false; }" },
+  { name: "instance-256-refused", what: "6.3: a header of an instance of 256 bytes, the longest, taken as damaged", file: "frame.ts", from: "if (xlen > MAX_INSTANCE_BYTES) return { kind: \"bad-header\" };", to: "if (xlen >= MAX_INSTANCE_BYTES) return { kind: \"bad-header\" };" },
+  { name: "instance-length-one", what: "6.5 step 3: the damaged length of the instance looked for among lengths of 1 only", file: "frame.ts", from: "for (let n = 0; n <= most; n++) {", to: "for (let n = 1; n <= Math.min(1, most); n++) {" },
+  { name: "header-zeros-lost", what: "6.5 step 3: a header of zeros taken for a lost sector though the rest of the sector is there (an acknowledged commit dropped as torn)", file: "frame.ts",
+    from: "if (b[p] === 0 && padTo(b, p, base) > 0) return", to: "if (b.subarray(p, p + FIXED).every((v) => v === 0)) return" },
 ];
 
 let tmpRoot: string | null = null; // created at the first use, removed in main's finally
@@ -464,6 +510,12 @@ function damageCases(E: Eng, f: Fails): void {
     s.emu.damage(s.seg, s.emu.bytes(s.seg).subarray(0, s.last.end - 100));
     const e = tryRecover(s.emu, "t1");
     f.ok(!(e instanceof Error) && !e.report.quarantined.length && dump(e) === s.before && e.report.notices.some((n) => n.includes("torn")), "the last frame cut short is a torn append, dropped with a notice");
+    if (e instanceof Error) return;
+    // the recovered store is used, and recovered again: the seal ends at the last whole frame, not at the torn tail
+    const T = mkT(rng(6), "c", 1, commitId("t1", 1), e.generation(), [], true);
+    const ans = attempt(() => e.commit("c", 0, e.generation(), T)), used = dump(e);
+    const e2 = tryRecover(s.emu, "t2");
+    f.ok(ans === "ok" && !(e2 instanceof Error) && dump(e2) === used, `a store recovered from a torn append takes a commit, and is recovered again (${ans}; ${e2 instanceof Error ? e2.message : "a store that differs, or the same"})`);
   }
   // (4) damage followed by a valid frame: recovery stops (damage inside the log)
   {
@@ -480,13 +532,18 @@ function damageCases(E: Eng, f: Fails): void {
     f.ok(e instanceof E.EngineError && e.kind === "unreadable", `a damaged header of the last frame stops recovery (${e instanceof Error ? e.message : "it recovers"})`);
   }
   // (5b) any one bit of the last frame's header, and each of its bytes set to 0, 1 and 255, for a frame shorter than
-  // the longest header and for a longer one: its bytes are all there, so it is never taken for a torn append (6.5)
-  for (const long of [false, true]) {
+  // the longest header and for a longer one, and for ids of 0, 8, 255 and 256 bytes (the longest): its bytes are all
+  // there, so it is never taken for a torn append (6.5)
+  for (const long of [false, true, 0, 8, 255, 256]) {
     const s = base(), seg = Buffer.from(s.emu.bytes(s.seg));
-    const last = long ? seg.subarray(s.last.start, s.last.end) : E.encodeFrame(E.FT.COMMIT, "b", { a: 1 });
-    f.ok(long === last.length > 299, `(5b): a frame of ${last.length} bytes`);
+    const id = typeof long === "number" ? "i".repeat(long) : "b";
+    const last = long === true ? seg.subarray(s.last.start, s.last.end) : E.encodeFrame(id ? E.FT.COMMIT : E.FT.CLOSE, id, { a: 1 });
+    if (typeof long !== "number") f.ok(long === last.length > 299, `(5b): a frame of ${last.length} bytes`);
+    const whole = E.at(last, 0);
+    f.ok(whole.kind === "frame" && whole.f.x === id, `(5b) a whole frame of an instance of ${id.length} bytes is read (${whole.kind})`);
     const dropped: string[] = [];
-    for (let i = 0; i < 11 + 1 + 32; i++) for (const v of new Set([0, 1, 255, ...[...Array(8)].map((_, k) => last[i] ^ (1 << k))])) {
+    // (of a long id, a byte in 16)
+    for (let i = 0; i < 11 + id.length + 32; i++) if (i < 12 || i > 11 + id.length || i % 16 === 0) for (const v of new Set([0, 1, 255, ...[...Array(8)].map((_, k) => last[i] ^ (1 << k))])) {
       if (v === last[i]) continue;
       const t = E.classify(edit(last, i, v), s.last.start);
       if (t.kind !== "unreadable") dropped.push(`byte ${i} = ${v}: ${t.kind}`);
@@ -495,6 +552,15 @@ function damageCases(E: Eng, f: Fails): void {
     // cut anywhere, undamaged: a torn append, never a stop
     const stops = [...Array(last.length - 1)].map((_, n) => n + 1).filter((n) => E.classify(last.subarray(0, n), s.last.start).kind !== "torn");
     f.ok(!stops.length, `(5b) a last frame of ${last.length} bytes cut at ${stops.slice(0, 6)} is not a torn append`);
+  }
+  // (5b) a header at a sector's start, after its filler: zeros in the whole of its sector are a lost sector; zeros in
+  // the header's first bytes only are damage, since a crash keeps or loses a sector whole
+  {
+    const fr = E.encodeFrame(E.FT.COMMIT, "b".repeat(200), { text: "v".repeat(900) }), at0 = SECTOR - 100;
+    const tail = E.placed(at0, fr), lost = Buffer.from(tail), cut = Buffer.from(tail);
+    lost.fill(0, 100, 100 + SECTOR); cut.fill(0, 100, 111);
+    const kinds = [tail, lost, cut].map((t) => (E.at(t, 100).kind === "frame" ? "frame" : E.classify(t, at0).kind));
+    f.ok(tail.length === fr.length + 100 && kinds.join() === "frame,torn,unreadable", `(5b) a header after its filler, whole, with its sector lost, and with 11 bytes of zeros: ${kinds.join()}`);
   }
   // a length no writer writes, with a second byte of the header damaged too, so that no other length makes it hold
   {
@@ -509,6 +575,16 @@ function damageCases(E: Eng, f: Fails): void {
     const e = tryRecover(s.emu, `n${i}${v}`);
     f.ok(e instanceof E.EngineError && e.kind === "unreadable", `(5c) byte ${i} of the last header set to ${v}: ${e instanceof Error ? e.message : `it recovers with [${e.report.notices.join("; ")}]`}`);
   }
+  // (5c) also when the damaged length goes beyond the end of the log (a short last frame, here the CLOSE of a clean
+  // stop): the header is all there, with another length, so it is no cut one
+  {
+    const s = base(), e0 = tryRecover(s.emu, "c0");
+    if (!(e0 instanceof Error)) e0.close();
+    const seg = E.segName(2), b = s.emu.bytes(seg), fr = E.scan(b).frames, last = fr[fr.length - 1];
+    s.emu.damage(seg, edit(b, last.start + 10, 0xff));
+    const e = tryRecover(s.emu, "c1");
+    f.ok(last.type === E.FT.CLOSE && b.length - last.start < 298 && e instanceof E.EngineError && e.kind === "unreadable", `(5c) the length of a short last frame damaged: ${e instanceof Error ? e.message : `it recovers with [${e.report.notices.join("; ")}]`}`);
+  }
   // (6) damage inside a sealed part: recovery stops
   {
     const s = base();
@@ -517,6 +593,196 @@ function damageCases(E: Eng, f: Fails): void {
     s.emu.damage(s.seg, edit(s.emu.bytes(s.seg), s.first.end - 40));
     const e = tryRecover(s.emu, "s1");
     f.ok(e instanceof E.EngineError && e.kind === "damage", `damage inside a sealed part stops recovery (${e instanceof Error ? e.message : "it recovers"})`);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// gate edges: the cases the random runs do not meet, one each
+
+function gateEdges(E: Eng, f: Fails): void {
+  const run = (emu: Real.EngineFS, nonce: string, g: number) => { const e = new E.Engine(emu, { nonce, store: "S" }); return { e, ans: e.fence(g) }; };
+  const r = rng(99);
+  let n = 0;
+  const put = (e: Real.Engine, x: string, big = false) => { const v = e.version(x); return attempt(() => e.commit(x, v, e.generation(), mkT(r, x, v + 1, commitId("e", ++n), e.generation(), [], big))); };
+  const again = (emu: Emu, nonce: string, g: number) => { try { const x = run(emu, nonce, g); return x.ans === "ok" ? x.e : new Error("fenced"); } catch (e) { return e as Error; } };
+  const kindOf = (e: Real.Engine | Error) => (e instanceof E.EngineError ? e.kind : e instanceof Error ? e.message : "recovers");
+
+  // a recovery that quarantines an instance, crashed at each of its operations, and made again: the instance stays
+  // quarantined from every image (the side file's name durable before the seal that hides the tail)
+  {
+    const emu = new Emu(), a = run(emu, "q", 1).e;
+    put(a, "a"); put(a, "b", true);
+    const seg = E.segName(1), b = emu.bytes(seg);
+    b[b.length - 40] ^= 0xff;
+    emu.damage(seg, b);
+    const bad: string[] = [];
+    let images = 0, op = 0;
+    emu.before = (ev) => {
+      op++;
+      for (const img of emu.images({ dirBound: 3, sectorBound: 2, max: 16 })) {
+        images++;
+        const e = again(img.fs, `q${op}`, 3);
+        if (e instanceof Error || e.report.quarantined.map((q) => q.x).join() !== "b") bad.push(`operation ${op} (${ev.op} ${ev.arg}): ${e instanceof Error ? e.message : `quarantined [${e.report.quarantined.map((q) => q.x)}]`}`);
+      }
+    };
+    const e = again(emu, "q0", 2);
+    emu.before = undefined;
+    f.ok(!(e instanceof Error) && images > 40 && !bad.length, `a recovery that quarantines, crashed and made again, loses the quarantine: ${bad.slice(0, 2).join("; ")} (${bad.length} of ${images} images)`);
+  }
+
+  // an error of the file system at each operation of a commit, a check, a compaction and a fence: thrown, and the
+  // engine answers nothing after it; the next run recovers every acknowledged commit
+  for (const what of ["commit", "read", "compact", "fence"] as const) {
+    const act = (e: Real.Engine) => (what === "commit" ? put(e, "a") : what === "read" ? attempt(() => { e.read("a"); return "ok"; }) : what === "compact" ? attempt(() => e.compact()) : attempt(() => e.fence(2)));
+    const ops: string[] = [];
+    { const emu = new Emu(), e = run(emu, "w", 1).e; put(e, "a"); emu.before = (ev) => { ops.push(ev.op); }; act(e); emu.before = undefined; }
+    const bad: string[] = [];
+    for (const [k, op] of ops.entries()) {
+      if (op === "exists" || op === "unlink") continue; // (an error of `exists` counts as a name; `unlink`'s are of names only)
+      const emu = new Emu(), e = run(emu, "w", 1).e;
+      put(e, "a");
+      const v0 = e.version("a");
+      let i = 0;
+      emu.before = () => { if (i++ === k) throw E.fsError("EIO", `operation ${k}`); };
+      const a = String(act(e));
+      emu.before = undefined;
+      const later = [put(e, "b"), attempt(() => { e.read("a"); return "ok"; }), attempt(() => e.compact()), attempt(() => e.fence(5))].map(String);
+      if (!a.includes("EIO") || later.some((x) => !x.startsWith("throws"))) { bad.push(`${op} (${k}): ${a}; then ${later.join(", ")}`); continue; }
+      const rec = again(emu, "x", 6);
+      if (rec instanceof Error || rec.version("a") < v0) bad.push(`${op} (${k}): recovery ${rec instanceof Error ? rec.message : "loses a commit"}`);
+    }
+    f.ok(ops.length >= (what === "read" ? 2 : 4) && !bad.length, `an error of the file system at a ${what} does not stop the engine: ${bad.slice(0, 2).join("; ")} (${ops.join()})`);
+  }
+
+  // recovery refuses a log no run of the engine writes, each refusal alone: a two-run log with one thing changed, its
+  // hashes right
+  {
+    const two = (): Emu => { const emu = new Emu(), a = run(emu, "l1", 1).e; put(a, "a"); put(a, "b"); const c = run(emu, "l2", 2).e; put(c, "a"); const d = run(emu, "l3", 3).e; put(d, "b"); return emu; };
+    /** the frames of a segment written again, each body changed by `to` (undefined: dropped) */
+    const rewrite = (emu: Emu, seg: number, to: (fr: Real.Frame, k: number) => { x?: string; body: Json } | undefined) => {
+      let out: Buffer = Buffer.alloc(0);
+      for (const [k, fr] of E.scan(emu.bytes(E.segName(seg))).frames.entries()) { const v = to(fr, k); if (v) out = Buffer.concat([out, E.placed(out.length, E.encodeFrame(fr.type, v.x ?? fr.x, v.body))]); }
+      emu.damage(E.segName(seg), out);
+    };
+    const body = (fr: Real.Frame) => fr.body as Record<string, Json>;
+    const cases: [string, string, (emu: Emu) => void][] = [
+      ["nothing changed", "recovers", (emu) => rewrite(emu, 3, (fr) => ({ body: fr.body }))],
+      ["a COMMIT that skips a version", "second-writer", (emu) => rewrite(emu, 3, (fr) => ({ body: fr.type === E.FT.COMMIT ? { ...body(fr), expect: 7 } : fr.body }))],
+      ["a COMMIT of another generation than its segment", "damage", (emu) => rewrite(emu, 3, (fr) => ({ body: fr.type === E.FT.COMMIT ? { ...body(fr), g: 2 } : fr.body }))],
+      ["a segment of a generation below the one before it", "damage", (emu) => rewrite(emu, 3, (fr) => ({ body: fr.type === E.FT.SEG || fr.type === E.FT.COMMIT ? { ...body(fr), g: 1 } : fr.body }))],
+      ["a segment of another store", "damage", (emu) => rewrite(emu, 2, (fr) => ({ body: fr.type === E.FT.SEG ? { ...body(fr), store: "T" } : fr.body }))],
+      ["a COMMIT whose header names another instance", "damage", (emu) => rewrite(emu, 3, (fr) => ({ x: fr.type === E.FT.COMMIT ? "z" : fr.x, body: fr.body }))],
+      ["a segment missing", "damage", (emu) => emu.unlink(E.segName(2))],
+    ];
+    for (const [what, want, change] of cases) { const emu = two(); change(emu); const got = kindOf(again(emu, "l4", 4)); f.ok(got === want, `a log with ${what}: ${got}, not ${want}`); }
+    // and a snapshot: cut after a frame, with bytes after it, of another segment, or with an instance twice
+    const based = (): Emu => { const emu = new Emu(), a = run(emu, "b1", 1).e; put(a, "a"); put(a, "b"); if (a.compact() !== "ok") throw new Error("no compaction"); return emu; };
+    const name = E.baseName(1);
+    const bases: [string, string, (b: Buffer, fr: Real.Frame[]) => Buffer][] = [
+      ["nothing changed", "recovers", (b) => b],
+      ["its last instance missing", "damage", (b, fr) => b.subarray(0, fr[fr.length - 1].start)],
+      ["bytes after it", "damage", (b) => Buffer.concat([b, Buffer.from("xx")])],
+      ["another segment's number", "damage", (b, fr) => Buffer.concat([E.encodeFrame(E.FT.SNAP, "", { ...body(fr[0]), M: 4 }), b.subarray(fr[0].end)])],
+      ["a frame of another type", "damage", (b, fr) => Buffer.concat([b.subarray(0, fr[2].start), E.encodeFrame(E.FT.CLOSE, "", { g: 1 })])],
+    ];
+    for (const [what, want, change] of bases) { const emu = based(), b = emu.bytes(name); emu.damage(name, change(b, E.scan(b).frames)); const got = kindOf(again(emu, "b2", 2)); f.ok(got === want, `a snapshot with ${what}: ${got}, not ${want}`); }
+  }
+
+  // a key twice in one transaction: refused before a byte is written, as the reference model refuses it
+  {
+    const emu = new Emu(), a = run(emu, "k", 1).e;
+    put(a, "a");
+    const T = mkT(r, "a", 2, commitId("e", ++n), 1, []), o: OutboxEntry = { kind: "outbox", v: 2, c: T.state.c, j: 1, queue: { port: "q" }, message: 1 };
+    const len = emu.bytes(E.segName(1)).length, ans = attempt(() => a.commit("a", 1, 1, { ...T, outbox: [o, { ...o, message: 2 }] }));
+    f.ok(String(ans).startsWith("throws") && emu.bytes(E.segName(1)).length === len && a.version("a") === 1, `a key twice in one transaction: ${ans}, ${emu.bytes(E.segName(1)).length - len} bytes written`);
+  }
+  // instances at the edges of the header's length: 256 bytes is the longest, taken and recovered as any other
+  {
+    const emu = new Emu(), a = run(emu, "i", 1).e, ids = ["i".repeat(8), "i".repeat(255), "i".repeat(256), "\u00e9".repeat(128)];
+    const outs = ids.map((x) => put(a, x)), d = dump(a), e = again(emu, "i2", 2);
+    f.ok(outs.every((x) => x === "ok") && !(e instanceof Error) && dump(e) === d && e.list().length === 4, `instances of 8, 255 and 256 bytes: ${outs.join()}; recovery ${kindOf(e)}`);
+  }
+  // a clean stop: the CLOSE frame (recovery's notice), the lock's release mark (the next run takes the lock whatever its
+  // judgment of the process), a stop record durable once `stop` returned; and nothing taken after `close`
+  {
+    const emu = new Emu(), l = E.acquire(emu, { pid: 1, nonce: "c1", alive: () => true });
+    const a = run(emu, "c1", 1).e;
+    put(a, "a");
+    a.stop(1, { why: "x" });
+    const kept = emu.images({ dirBound: 4, sectorBound: 1, max: 64 }).map((i) => i.fs.list().includes("STOP-1"));
+    f.ok(kept.length > 0 && kept.every(Boolean), `a stop record is durable once written (${kept.filter(Boolean).length} of ${kept.length} images have it)`);
+    a.close();
+    const after = [attempt(() => a.list().length), put(a, "a"), attempt(() => { a.read("a"); return "ok"; }), attempt(() => a.compact())].map(String);
+    f.ok(after.every((x) => x.startsWith("throws")), `an operation after close is refused (${after.join(", ")})`);
+    E.release(emu, 1);
+    const l2 = E.acquire(emu, { pid: 2, nonce: "c2", alive: () => true });
+    f.ok(l.ok && l2.ok && l2.g === 2, `a run that stopped cleanly left its release mark (${l2.ok ? l2.g : l2.why})`);
+    const e = again(emu, "c2", 2);
+    f.ok(!(e instanceof Error) && e.report.notices.some((x) => /a clean stop of generation 1/.test(x)) && JSON.stringify(e.stops().stopped) === "[1]", `a clean stop is in the log (${e instanceof Error ? e.message : e.report.notices.join("; ")})`);
+  }
+  // a compaction cut before it deletes what its base covers: the next recovery deletes it, in increasing order (E2),
+  // with the temporary files of lower runs
+  {
+    const emu = new Emu();
+    put(run(emu, "m1", 1).e, "a"); put(run(emu, "m2", 2).e, "b");
+    const c = run(emu, "m3", 3).e;
+    put(c, "a");
+    emu.create("tmp-3-m3-x", Buffer.from("left"));
+    emu.before = (ev) => { if (ev.op === "unlink" && /^log-/.test(ev.arg)) throw new ProcessDeath("the compaction dies"); };
+    attempt(() => c.compact());
+    const left = emu.list().filter((x) => /^log-/.test(x)).length, gone: string[] = [];
+    emu.before = undefined;
+    emu.after = (ev) => { if (ev.op === "unlink" && /^log-/.test(ev.arg)) gone.push(ev.arg); };
+    const e = again(emu, "m4", 4);
+    emu.after = undefined;
+    const names = emu.list();
+    f.ok(left === 4 && !(e instanceof Error) && gone.join() === [1, 2, 3].map((k) => E.segName(k)).join() && !names.some((x) => x.startsWith("tmp-")) && names.includes(E.baseName(3)),
+      `the clean-up of a compaction cut short: deleted ${gone.join()}; left ${names.join()} (${kindOf(e)})`);
+  }
+  // another run at the edges: one that creates the next segment while a compaction makes its own (the compaction is
+  // fenced); a lower run that compacts twice while a fence makes its segment (the fence, the highest, still answers ok);
+  // bytes another wrote to the open segment (the writer is fenced at its next check)
+  {
+    const emu = new Emu(), a = run(emu, "n1", 1).e;
+    put(a, "a");
+    let ans: string | undefined;
+    emu.before = (ev) => { if (ev.op === "link" && ev.arg.startsWith("tmp-1-")) { emu.before = undefined; ans = run(emu, "n2", 2).ans; } };
+    const c = attempt(() => a.compact());
+    f.ok(ans === "ok" && c === "fenced" && String(put(a, "a")) === "fenced", `a compaction whose next segment a new run created answers ${c}`);
+    const emu2 = new Emu(), low = run(emu2, "o1", 1).e;
+    put(low, "a");
+    emu2.before = (ev) => { if (ev.op === "create" && ev.arg.startsWith("tmp-2-")) { emu2.before = undefined; ans = `${low.compact()} ${low.compact()}`; } };
+    const hi = run(emu2, "o2", 2);
+    f.ok(ans === "ok ok" && hi.ans === "ok" && hi.e.version("a") === 1 && String(put(low, "a")) === "fenced", `the fence of the highest generation, a lower run compacting twice meanwhile (${ans}), answers ${hi.ans}`);
+    const emu3 = new Emu(), w = run(emu3, "p1", 1).e;
+    put(w, "a");
+    const fd = emu3.openAppend(E.segName(1));
+    emu3.append(fd, Buffer.from("x"));
+    emu3.close(fd);
+    const F = w.read("a").F;
+    f.ok(F > 1 && String(put(w, "a")) === "fenced", `bytes another wrote to the open segment: the check reads the generation ${F}, above the writer's`);
+  }
+  // the real file system: what the engine calls durable is synced through the operating system, and a name that cannot be
+  // read counts as taken
+  {
+    const dir = tmpDir("edges"), real = new E.RealFS(dir), calls: string[] = [];
+    const was = { fsync: fs.fsyncSync, fdatasync: fs.fdatasyncSync, stat: fs.statSync }, nodeFs = fs as { statSync: unknown };
+    let names: boolean[] = [];
+    try {
+      fs.fsyncSync = (fd) => { calls.push("fsync"); was.fsync(fd); };
+      fs.fdatasyncSync = (fd) => { calls.push("fdatasync"); was.fdatasync(fd); };
+      real.create("f", Buffer.from("x"));
+      const fd = real.openAppend("f");
+      real.append(fd, Buffer.from("y"));
+      real.fdatasync(fd);
+      real.close(fd);
+      real.syncDir();
+      const there = [real.exists("f"), real.exists("g")];
+      nodeFs.statSync = () => { throw E.fsError("EPERM", "a name deleted while a process holds it open"); };
+      names = [...there, real.exists("g")];
+    } finally { fs.fsyncSync = was.fsync; fs.fdatasyncSync = was.fdatasync; nodeFs.statSync = was.stat; }
+    f.ok(calls.join() === (process.platform === "win32" ? "fsync,fdatasync" : "fsync,fdatasync,fsync") && names.join() === "true,false,true",
+      `the real file system: a file made whole, an append and the directory are synced (${calls.join()}); a name that is there, one that is not, one that cannot be read exist: ${names.join()}`);
   }
 }
 
@@ -896,10 +1162,12 @@ async function gateG8real(E: Eng, f: Fails): Promise<void> {
 // ---------------------------------------------------------------------------------------------------------------
 
 type Gate = (E: Eng, f: Fails) => void | Promise<void>;
-const GATES: [string, Gate][] = [["g3", gateG3], ["g8lock", gateG8lock], ["g8fence", gateG8fence], ["g4", gateG4]];
+// edges first: it takes a tenth of a second, and with --quick a mutation stops at the first gate that fails
+const GATES: [string, Gate][] = [["edges", gateEdges], ["g3", gateG3], ["g8lock", gateG8lock], ["g8fence", gateG8fence], ["g4", gateG4]];
 const REAL: [string, Gate][] = [["g5real", gateG5real], ["g8real", gateG8real]];
 
 async function main(): Promise<number> {
+  checkArgs(["quick", "no-mutants", "real"], { gate: [...GATES, ...REAL].map(([n]) => n), mutant: MUTATIONS.map((m) => m.name) });
   const only = argOf("gate"), onlyMutant = argOf("mutant");
   const noMutants = process.argv.includes("--no-mutants"), real = process.argv.includes("--real");
   const every = [...GATES, ...REAL];
@@ -932,7 +1200,7 @@ async function main(): Promise<number> {
       else if (!only) failed++;
     }
   }
-  console.log(failed ? `durable-engine: ${failed} FAILED` : `durable-engine: ${only ? `gate ${only} passes` : "every gate passes, every mutation fails one"} (${((performance.now() - t0) / 1000).toFixed(1)} s)`);
+  console.log(failed ? `durable-engine: ${failed} FAILED` : `durable-engine: ${passed({ gate: only, code: !onlyMutant, mutants: noMutants || !gates.length ? 0 : MUTATIONS.length, one: onlyMutant })}${!reals.length ? ` (not run: ${REAL.map(([n]) => n).join(", ")}, on real processes: --real)` : ""} (${((performance.now() - t0) / 1000).toFixed(1)} s)`);
   return failed ? 1 : 0;
 }
 

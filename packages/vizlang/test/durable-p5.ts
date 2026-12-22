@@ -21,10 +21,9 @@
 // The exit code is 1 when a result differs from what durable-p5.md states: the as-designed rule has a counterexample to
 // S3, the fixed rule has none to S1, S2 or S3 (one and two executors), and N holds with one executor.
 
-import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { checkArgs, isMain } from "./durable-args.js";
 /** run as a script, not imported (test/durable-store.ts imports the model to check the store's code against it) */
-const main = process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const main = isMain(import.meta.url);
 
 export type Key = string; // "C<id>": the commit record of commit <id>; "O<id>": its outbox entry (at most one per commit)
 export type Status = "none" | "pend" | "ack" | "uns" | "set";
@@ -356,6 +355,11 @@ const show = (name: string, r: Result) => {
   for (const [k, n] of [...r.counts].sort()) console.log(`  violations ${k}: ${n}`);
 };
 const print = (title: string, tr: string[]) => { console.log(`  ${title} (${tr.length - 1} actions):`); tr.forEach((l, j) => console.log(`    ${j + 1}. ${l}`)); };
+
+// a bound the exploration does not have, or a step kind it does not know, would explore less than was asked
+const count = /^(0|[1-9]\d*)$/, kindList = new RegExp(`^(${STEP_KINDS.map(([n]) => n.replace("+", "\\+")).join("|")})(,(${STEP_KINDS.map(([n]) => n.replace("+", "\\+")).join("|")}))*$`);
+if (main) checkArgs(process.argv.includes("--design") ? ["repeat", "shortest"] : ["full"], process.argv.includes("--design")
+  ? { design: ["fixed", "designed"], kinds: kindList, execs: count, attempts: count, faults: count, crashes: count, R: count, retries: count } : {});
 
 let failed = 0;
 const expect = (ok: boolean, what: string) => { if (!ok) failed++; console.log(`  ${ok ? "ok  " : "FAIL"} ${what}`); };

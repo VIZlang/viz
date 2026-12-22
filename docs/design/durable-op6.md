@@ -887,7 +887,7 @@ records, the live set and the tombstones: stronger than P4F, which speaks of bre
 every effect it misses is an answer to the client outside VIZ or a hand-off to the peer outside VIZ, sent by a fenced
 run after a check that read its own generation (W-ext, W-peer); and **B**, a breach with no faulty commit.
 
-Results (`npm run test:durable-op6 --workspace vizlang`, about eight minutes on one core; the step kinds are
+Results (`npm run test:durable-op6 --workspace vizlang`, about nine minutes on one core; the step kinds are
 an input step and a timer step that sends one message; two executors at once, and one crash, which restarts a run with a
 new generation):
 
@@ -906,7 +906,7 @@ new generation):
 | R6 lifted by time | 3 | 0 | a client outside VIZ | 459,468 | 8 s | **N fails** (702, N-W) |
 | R6 lifted by stop records read after the check | 3 | 0 | a client outside VIZ | 467,230 | 8 s | **N fails** (14, N-W) |
 | R1 to R6, the holds lifted by the stop records too (O2 (b), `--hold-lift stop`) | 3 | 0 | | 494,360 | 11 s | S1 to S3, N and B hold |
-| the same | 2 | 1 | `R = 1`, a retry | 458,053 | 13 s | S1 to S3, N and B hold |
+| the same | 3 | 1 | | 2,651,031 | 59 s | S1 to S3, N and B hold |
 | a hold lifted by the stop record of one lower run, another still paused | 3 | 0 | | 482,612 | 11 s | **N fails** (40) |
 | R1 to R5 | 3 | 1 | SA2g broken (`--any-gen`) | 5,185,803 | 110 s | S1 to S3 hold; **N fails** (22) |
 | none | 3 | 0 | | 637,225 | 12 s | S1 to S3 hold; **N fails** (2,092), **B fails** |
@@ -950,14 +950,22 @@ fences and crashes (the operator writes its stop record), run 3's first commit h
 its next one deletes it, and run 1's answer is then taken (17 actions). A hold lifted by stop records read when the
 commit is made (`--hold-lift late`) misses nothing in the model (3 commits: 499,264 states): the deletion is a later
 commit's, and the run's check between the two passes after the effect. R6's tombstones have no such check, and the
-runtime lists the stop records before the read for both.
+runtime lists the stop records before the read for both. The lift needs three commits to be seen (a hold, a lift, a
+deletion): with two, or with three and `R = 1` (the response index keeps the record), the lift by one run's stop record
+breaks nothing either.
 
 What the model does not cover: one outbox entry per commit, one port, one peer and one client, at most four commits;
 a stop record written later than the stop (it is written with it, which gives the most lifts; a later one only lifts
 later);
 the engine of section 4 (it is modelled at the interface of section 3, with its realization argued in 4.3); the
-publisher of one run concurrent with that run's steps (one run is one sequence of actions, as in durable-p5.ts). The
-proof of section 5 has no bound; the model checks its steps.
+publisher of one run concurrent with that run's steps (one run is one sequence of actions, as in durable-p5.ts); a
+lazy receipt. The last one means that every miss the rows on the holds' lift can find is on a commit record: in the
+model an outbox entry leaves the store only after a settlement of the run's own accepted hand-off, which fences the
+peer, so no row tests the lift of an outbox entry's hold (a lift of all of them at once breaks nothing there). The
+runtime has the case: a peer's answer settles an entry an older run may still hand. Lemma H covers it. Solutions for
+the check: (a) an action of the model in which a peer's message, sent after it took a hand-off of any run, settles the
+entry by a step; (b) the same case as a gate of the runtime, with a paused run and a lazy receipt. Recommended: (a),
+since the model then explores every pause around it. The proof of section 5 has no bound; the model checks its steps.
 
 ## 9. The text put into durable-proof.md
 
@@ -1134,7 +1142,9 @@ choice where the decision is silent, in the style of `senderHeaders`, which refu
 guess). The check is a function of the request and the configuration: it reads no instance and no store, records
 nothing (no id in `seen`, nothing in the response index, no observation commit), so the 403 is a refusal before the
 record (item9-proof.md 3.6) and a later request with the same id is not a copy. The adapter reports it (`onNotice`), as
-the sender reports the answer: once in a run per store and cause, and for stores not in `peers`, whose ids anyone can
+the sender reports the answer: after the 403 is written (a host that takes an input from the notice would otherwise
+leave the request with no answer), once in a run per store and cause, and for stores not in `peers`, whose ids anyone
+can
 make up, at most 16 such notices and one that says that the others are not reported.
 
 **Answers.** Every answer of `serveDurable` carries `Viz-Store` and `Viz-Generation` (built), so with keys every answer
@@ -1181,7 +1191,9 @@ parser drops, a control character, or a character beyond Latin-1, U+00FF, which 
 a `Conversation-Key` read trimmed would be another conversation, and its signature would not verify, so the hand-off is
 not written (the try is unwritten, as one whose request cannot be built, and reported with its cause), and its unit is
 settled `lost` after the tries as any unit never written is; `serveDurable` does not start with a store id that HTTP
-does not carry as it is. The values this concerns are a `Conversation-Key`, on every hand-off of a keyed port, and the
+does not carry as it is. The same is done, with keys or without, for an instance named `.` or `..`: a URL drops such a
+segment, percent-encoded or not, and the hand-off would go to another path. The values this concerns are a
+`Conversation-Key`, on every hand-off of a keyed port, and the
 id of a unit of one message, which holds the name of the sending instance: so an instance whose name has a character
 beyond Latin-1 hands no unit of one message over HTTP (a unit of several has its ids in the JSON body, and the name goes
 percent-encoded in the path). A character of U+0080 to U+00FF travels, as one byte. The binding
@@ -1293,9 +1305,11 @@ signature), so it is `q` itself, a copy in the sense of 1.2 of durable-proof.md 
 - **Answers.** A replayed answer verifies only for a request with the same `m(q)`: another try of the same hand-off by
   the same run. It is then a true answer of `S`'s receiver to that unit at some earlier time: "taken" stays true (a
   unit taken stays taken), a 412 stays true (a fence never goes down), and a 503 or a 403 keeps the unit in flight
-  (11.5), which asserts nothing: the publisher hands it again and the receiver answers the copy from its index. Any
-  other answer is a refusal, which says only that one arrival of `q` was not taken: given to a later try, whose own
-  answer the party drops, it is false of that try (PA-1).
+  (11.5), which asserts nothing: the publisher hands it again and the receiver answers the copy from its index. So
+  does a 500 `runtime.recorded_not_run`, which is `unknown` and stays true (the receiver recorded an id of the unit
+  and cannot answer it: no later arrival changes that, 11.5). Any other answer is a refusal, which says only that one
+  arrival of `q` was not taken: given to a later try, whose own answer the party drops, it is false of that try
+  (PA-1).
 
 So freshness is not needed: the fencing effects are monotone and idempotent, and the message effects are those of a
 copy, which idempotency (the response index, `seen`, `dedup`) and the copy monitor of Theorem 1' already cover within
@@ -1312,7 +1326,8 @@ against `attempts`. The transport answers the hand-off with a new answer, `defer
 hand it again: for a 503, `Retry-After` (and `retry_in`, in milliseconds, from the body when present, as
 refusal-policy.md 4.2 asks), at which the publisher is woken (not after `retryDelay`; a wait longer than a timer's
 longest is armed in parts, never cut short, and only the release of a hold ends that hold), and with neither header nor
-`retry_in`, or with a `Retry-After` that is neither whole seconds nor an HTTP date (`1.5`, `-5`, 31 February), `retryDelay`; for a 403,
+`retry_in`, or with a `Retry-After` that is neither whole seconds nor an HTTP date (`1.5`, `-5`, 31 February),
+`retryDelay` (a leap second, 23:59:60, is an HTTP date: the instant after 23:59:59); for a 403,
 `retryDelay`, and the
 adapter reports the answer through `onNotice` (`onError`'s signature names a timer, `Scheduled`; the decision allows
 either, and the notice is the one whose signature fits). For decision Q16 such an attempt is one answered with the
@@ -1332,7 +1347,19 @@ given only to a unit none of whose ids the receiver has recorded, after its resp
 recorded unit is answered from its record whatever the capacity, so a unit taken under a larger capacity before a
 restart that lowered it is never refused), it proves the unit not taken, so the unit is handed again, then settled
 `lost` (3.5 of durable-proof.md), and the next unit of its queue goes on, where a deferral would hold the queue for
-ever (the unit never fits).
+ever (the unit never fits). This holds of a unit whose every attempt this run made and had answered so.
+
+**A refusal of a unit an earlier attempt may have handed** (one answered `unknown`, or one of an earlier run) does not
+settle it (Lemma U of durable-proof.md 3.5): it proves nothing of the receiver that attempt reached. The unit stays in
+flight and its queue waits. If the refusal never ends (the 422, a port the receiver does not have, or no peer URL),
+the wait does not end either, so the adapter bounds what it costs and tells the operator: after each hand-off whose
+every try was refused or never written, the unit is held, a step's wake included, for `retryDelay` the first time and
+twice the wait before each time after, up to 1,024 times `retryDelay`; the second such round in a row is reported
+(`onNotice`, with the last answer), once per unit in a run. Another answer between two such rounds does not begin them
+again. The hold is a delay, no answer: the runtime gives it to the transport (`HandOff.hold`), it changes no outcome,
+and it ends when its release is called, at a later hold of the unit or with the run. Each hand-off is still counted
+under 4.7's rule, and one beyond the port's `dup` budget still reports its breach: the waits bound their rate, not
+their number (PA-3).
 
 A **500** answer of a VIZ receiver with the code `runtime.recorded_not_run` is `unknown`. The receiver gives it to a
 request it did not run because it has recorded an id of it and has no record that answers it (Q10's findings, and a unit
@@ -1340,9 +1367,13 @@ only partly in the index: durable-proof.md 3.7), so it is no proof that the unit
 its answer was lost, and its commit has left the response horizon. Before, the sender took it as any answer of a VIZ
 receiver, a refusal, and could settle `lost` a unit that was taken (the run: the unit taken, its answer lost, the
 sender stopped cleanly, the horizon passed, the sender's next run handed it again). It is item 9's row for the same
-answer (item9-proof.md 3.6). The unit stays in flight and is handed again after `retryDelay`, each such answer
-reported (`onNotice`); for Q16 the attempt was answered with the peer's verified headers. Every other 500 of a VIZ
-receiver stays a refusal as built: it is given only for an input not past its take point (D-FT-1).
+answer (item9-proof.md 3.6). The unit stays in flight, never settled `lost`, and is **not handed again in this run**: a
+record that left the horizon does not come back, so no later answer differs, and another hand-off would only be counted
+as a copy, or run the unit a second time once its ids leave the ids kept (OP-4). The answer is reported (`onNotice`), so
+once per unit in a run, and the queue waits behind the unit; the next run hands it once more. For Q16 the attempt was
+answered with the peer's verified headers. Every other 500 of a VIZ receiver stays a refusal as built: it is given only
+for an input not past its take point (D-FT-1), and it proves that of its own attempt only: a receiver that fails before
+it reads its index says nothing of an earlier attempt, so such a 500 does not settle a unit an earlier run handed.
 
 *In the model.* A unit in flight is a message in its queue that the peer has not taken: a delay, as refusal-policy.md's
 lemma W says of a deferral and as R4 says of a held unit (decision O3). Before this rule, a deferral of a VIZ receiver
@@ -1444,7 +1475,20 @@ a 403, once per store and cause, bounded for made-up stores; the 500 `runtime.re
 never `lost`; the `Retry-After` of a deferred unit of several messages at a full port; a private key given for a peer
 (PEM, DER, JWK or a `KeyObject`), a `Map` and an unknown field in `peerAuth`, refused with a `TypeError`; the adapter's
 wake of a unit's publisher ended by an error of the store, once: armed again after `retryDelay` (the unit had waited
-for the instance's next step); an `onNotice` whose promise rejects, which leaves no unhandled rejection. Its mutations bring each of these defects back.
+for the instance's next step); an `onNotice` whose promise rejects, which leaves no unhandled rejection; a private key
+of a peer in the other forms `createPublicKey` reads (a `CryptoKey`, a key held by an object of a class, a PEM private
+block under a `type` that names a public one, a JWK with its private part). Its mutations bring each of these defects
+back.
+
+**Gate `peer-waits`** (same file and stores), the units that wait: a unit answered `runtime.recorded_not_run` handed
+once in the run, with one notice, whatever wakes its publisher (it was handed again at every `retryDelay`, each time
+counted and reported); a unit an earlier run handed, refused at every try: its hand-offs at doubling waits, a step's
+wake between two of them handing nothing, one notice, and, taken in the end, its queue going on; a 500 of a receiver
+that failed before it read its index, given to a unit the earlier run had handed: not `lost`; an error of the store at
+each entry of the run (a step after its commit, a settlement, a timer), after which the units not handed are handed at
+a later wake; a 403 answered before it is reported, so that a host that delivers from the notice does not leave the
+request without an answer; an instance named `.` or `..`, never written, with a notice; a 412 reported with the
+receiver's words, which name the fence, before the run stops; a leap second in `Retry-After`. A mutation for each.
 
 **Mutations**, each of which must fail the gate: the verification skipped (every signature taken); the body left out of
 the signed string (or its length prefix left out); the request's string left out of the answer's; the generation left
@@ -1579,6 +1623,14 @@ beyond Latin-1 refused as any value HTTP does not carry as it is, not encoded: a
 receiver, would read an encoded id or key as another one. In the text only: the reach of a learned binding (Lemma AP
 (c)), the premise on fences taken before the keys (11.4), and the headers `m(q)` must hold before item 9's M3 (11.2).
 
+**Found on the merged code (2026-12-22), second list, reported for the owner's veto**, each reproduced on the code
+before its fix and with its case in the gate `peer-waits` or `peer-handoffs` (11.7): (19) a unit answered
+`runtime.recorded_not_run` held for the rest of the run, not handed at every `retryDelay` (11.5); (20) the doubling
+waits of a unit whose refusal does not settle it, and their one notice (11.5; Lemma U stays: waiting over losing);
+(21) the 403 written before it is reported, and a 412 reported with the fence it names; (22) an instance named by a
+dot segment never sent (11.2); (23) the other forms of a private key given for a peer refused; (24) a wake armed after
+an error of the store at any entry, not only at a wake.
+
 ### 11.10 Open items
 
 - **PA-1, a signed refusal replayed to a later try.** Found on the merged code (2026-12-22), with keys and without
@@ -1601,3 +1653,13 @@ receiver, would read an encoded id or key as another one. In the text only: the 
   a store is removed from `peers`, against decision (4); (b) the payload records that the peer was learned with keys,
   and only such a peer binds; (c) the operator declares the port `"outside"`, which exists only with keys. Recommended:
   (b), the only one that keeps decision (4) as it is. Until it is built, (c).
+- **PA-3, a unit refused for ever, or recorded and never answered, holds its queue until the operator acts.** Lemma U
+  chooses waiting over losing, and the operator is told once per unit in a run (11.5), but has no command to end the
+  wait; and each hand-off of a refused unit beyond the port's `dup` budget commits a count and reports a breach with a
+  new id, at the rate the waits bound. Solutions: (a) an operator's command, logged with its reason as OL's is, that
+  settles one unit as `taken` or as `lost`: a settlement the operator asserts, a new row of the ledger; (b) one
+  finding per unit for the copies beyond the budget, with an id computed from the port and the unit's ids, as Q10's
+  findings have, so that later counts add to it and report nothing new; (c) a receiver's answer that proves whether
+  the unit was taken by any run of its store (an entry kept beyond the horizon, a hash per unit), which ends the wait
+  with no operator where every receiver is VIZ's. Recommended: (a) and (b), and (c) with retention by age, which keeps
+  the ids long enough.
