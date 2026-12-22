@@ -75,7 +75,7 @@ export interface Acceleration { jumps: number; stepped: number; note?: string }
 /** `ms` (the time the check took) is only present when the `timing` option is set: without it, the result is the
  *  same, byte for byte, on every run and every machine. */
 export type CheckResult =
-  | { result: "proved"; states: number; transitions: number; ms?: number; properties: string[]; goals: string[]; faults?: FaultBudget[]; range?: string; acceleration?: Acceleration } & FrontendFacts
+  | { result: "proved"; states: number; transitions: number; ms?: number; properties: string[]; goals: string[]; faults?: FaultBudget[]; range?: string; tz?: RService["tz"]; acceleration?: Acceleration } & FrontendFacts
   | {
       result: "violation";
       kind: "property" | "send_outside_protocol" | "queue_full" | "missing_handler" | "runtime_error" | "deadlock" | "obligation" | "unreachable_goal" | "too_many_conversations";
@@ -178,7 +178,7 @@ export function explore(service: RService, impl: ComponentImpl, opts: CheckOptio
   const r = opts.engine === "bdd" ? exploreBdd(service, impl, opts) : search(service, impl, opts);
   // a proof holds for the fault budgets declared: the result says which (an additive key)
   const budgets = faultBudgets(service);
-  const out: CheckResult & Warned & Searched = r.result === "proved" ? { ...r, ...(budgets.length ? { faults: budgets } : {}), ...frontendFacts(service) } : r;
+  const out: CheckResult & Warned & Searched = r.result === "proved" ? { ...r, ...(budgets.length ? { faults: budgets } : {}), ...(service.tz ? { tz: service.tz } : {}), ...frontendFacts(service) } : r;
   const warnings = durableWarnings(service);
   // item 10: the code of each warning, in the same order (`warnings` stays a list of texts)
   if (warnings.length) { out.warnings = warnings.map((w) => w.text); out.warning_codes = warnings.map(({ code, values }) => ({ code, values })); }

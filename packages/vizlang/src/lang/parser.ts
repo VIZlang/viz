@@ -6,7 +6,8 @@ import type { Coded, SyntaxCode } from "../codes/index.js";
 import { parseLocal } from "./dates.js";
 
 type TokKind = "id" | "int" | "dur" | "date" | "sym" | "eof";
-interface Tok { kind: TokKind; v: string; loc: Loc }
+/** `raw`: a duration as written (its `v` is in ms) */
+interface Tok { kind: TokKind; v: string; loc: Loc; raw?: string }
 
 const SYMS = ["->", "..", "==", "!=", "<=", ">=", "{", "}", "(", ")", "[", "]", ":", ",", "=", "?", "!", "<", ">", "+", "-", ";", "~", ".", "*", "/", "%"];
 
@@ -45,7 +46,7 @@ export function lex(src: string, file?: string): Tok[] {
       if (unit) {
         const ms = parseInt(src.slice(i, j), 10) * UNITS[unit[1]];
         if (!(ms <= MAX_MS)) throw new LangError("syntax", `the duration ${src.slice(i, j + unit[1].length)} is above the largest, 2^47 ms`, loc, file, { code: "syntax.duration_too_large", values: { text: src.slice(i, j + unit[1].length) } });
-        toks.push({ kind: "dur", v: String(ms), loc });
+        toks.push({ kind: "dur", v: String(ms), loc, raw: src.slice(i, j + unit[1].length) });
         adv(j + unit[1].length - i);
         continue;
       }
@@ -137,6 +138,16 @@ class Parser {
   private dur(what = "a duration"): number {
     if (this.t.kind !== "dur") this.err("syntax.expected_duration", `expected ${what} (an integer and a unit with no space: 250ms, 5s, 30min, 24h, 7d), found '${this.t.v}'`, undefined, { values: { found: this.t.v } });
     return parseInt(this.toks[this.p++].v, 10);
+  }
+  /** The tokens from here on written with no space between them, while `take` accepts them, joined as written (item 4: a
+   *  zone's name, a release): the current one is always taken */
+  private joined(take: (t: Tok) => boolean): string {
+    let text = "";
+    for (;;) {
+      const t = this.toks[this.p++], w = t.raw ?? t.v, n = this.t;
+      text += w;
+      if (n.loc.line !== t.loc.line || n.loc.col !== t.loc.col + w.length || !take(n)) return text;
+    }
   }
   /** a date literal, in local ms (F5b) */
   private dateLit(what: string): number {
@@ -250,7 +261,7 @@ class Parser {
       }
       return { k: "timeline", name: nameHint ?? this.anonName("timeline"), R, N, loc };
     }
-    // contextual (F5b): `date G in A .. B zone O`
+    // contextual (F5b): `date G in A .. B zone O`; item 4: `zone Europe/Paris`
     if (this.is("date") && this.ahead(1).kind === "dur") {
       this.p++;
       const g = this.dur("the granularity");
@@ -259,11 +270,18 @@ class Parser {
       const a = this.dateLit("the first unit");
       this.expect("..");
       const b = this.dateLit("the last unit");
-      if (!this.is("zone")) this.err("syntax.date_needs_zone", `a date type needs its offset from UTC: write 'zone +00:00' (named zones are not in 0.1)`);
+      if (!this.is("zone")) this.err("syntax.date_needs_zone", `a date type needs its offset from UTC: write 'zone +00:00', or a zone by its IANA name, 'zone Europe/Paris'`);
       this.p++;
+      const zl = this.t.loc;
+      if (this.t.kind === "id") {
+        // item 4, Q8: a zone's IANA name, letters, digits, '/', '_', '-' and '+', written without spaces
+        const zone = this.joined((x) => x.kind === "id" || x.kind === "int" || x.kind === "dur" || ["/", "-", "+"].includes(x.v));
+        if (!/^[A-Za-z]\w*(?:[/+-]\w+)*$/.test(zone)) this.err("syntax.zone_name_form", `'${zone}' is not the name of a zone: write its IANA name with no spaces, such as Europe/Paris`, zl, { values: { found: zone } });
+        return { k: "date", name: nameHint ?? this.anonName("date"), g, a, b, zone: { name: zone, loc: zl }, loc };
+      }
       let sign = 0;
       if (this.accept("+")) sign = 1; else if (this.accept("-")) sign = -1;
-      else this.err("syntax.offset_form", `the offset is written +HH:MM or -HH:MM, such as +00:00 or -03:00`);
+      else this.err("syntax.offset_form", `the offset is written +HH:MM or -HH:MM, such as +00:00 or -03:00; a zone by its IANA name, such as Europe/Paris`);
       const two = () => {
         const t = this.ahead(0);
         if (t.kind !== "int" || !/^\d\d$/.test(t.v)) this.err("syntax.offset_form", `the offset is written +HH:MM or -HH:MM with two digits each, such as +00:00 or -03:00`);
@@ -600,6 +618,14 @@ class Parser {
         this.p += 2;
         s.time = { lag: this.dur("the lag"), loc: l };
         this.expect("}");
+      } else if (this.is("tz") && this.t.kind === "id") {
+        // contextual (item 4, Q3): `tz 2026f`
+        if (s.tz) this.err("syntax.duplicate_clause", `service '${name}' declares 'tz' twice`, undefined, { values: { clause: "tz" } });
+        this.p++;
+        // the lexer reads 2026f as a number and a name, and 2026d as a duration
+        const r = this.ahead(0), release = r.kind === "int" || r.kind === "dur" ? this.joined((x) => x.kind === "id") : r.v;
+        if (!/^\d{4}[a-z]+$/.test(release)) this.err("syntax.tz_form", `'tz' takes a release of the tz database, a year and a letter such as tz 2026f, found '${release}'`, r.loc, { values: { found: release } });
+        s.tz = { release, loc: r.loc };
       } else if (this.accept("external")) {
         // contextual: `external pure p(…)` (F7); a predicate named pure is `external pure(…)`
         const pure = this.t.kind === "id" && this.t.v === "pure" && this.ahead(1).kind === "id";
@@ -664,7 +690,7 @@ class Parser {
           if (!f.on && typeof n === "number" && kind !== "reorder") s.faults[kind] = n;
           this.accept(",");
         }
-      } else this.err("syntax.expected_service_item", `expected 'provides', 'requires', 'external', 'property', 'goal', 'faults', 'time' or 'allow', found '${this.t.v}'`, undefined, { values: { found: this.t.v } });
+      } else this.err("syntax.expected_service_item", `expected 'provides', 'requires', 'external', 'property', 'goal', 'faults', 'time', 'tz' or 'allow', found '${this.t.v}'`, undefined, { values: { found: this.t.v } });
       this.accept(";");
     }
     return s;

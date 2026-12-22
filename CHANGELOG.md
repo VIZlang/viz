@@ -10,16 +10,28 @@ breaking changes.
 
 ### Added
 
-- **The tz data of named zones (item 4 of 0.2, milestone M1; docs/design/item4-proof.md).** The
-  reader of compiled zones (`src/lang/tz.ts`: TZif version 2 or later and the rule of its footer, expanded as far as a
-  date type needs; a file it does not understand in full is refused), the wall clock of a zone (`src/lang/dates.ts`:
-  the first instant of a label, the monotone wall clock, the unit of an instant), and the build script of the vendored
-  files (`scripts/tz.ts`), which takes the archives of the release pinned in `scripts/tz-release.json` and downloads
-  nothing. The package ships the 341 canonical zones of release 2026f (`tz/`), and CI compiles them again and compares.
-  Tested by `test/tz.ts` (gates G1, every zone against the release's own `zdump` through 2100, and G2, with their
-  mutations) and `test/tz-host.ts` (G4: the same output under three host time zones). No program can name a zone yet
-  (milestone M2), so no verdict changes. The reader also refuses a file whose local time types, names or marks are out
-  of range, and a time with a sign in a version 2 footer; the build script checks the release each archive states.
+- **Named time zones in the language and the checker (item 4 of 0.2, milestones M2 and M3; docs/spec.md, "Named
+  zones"; docs/design/item4-proof.md).** A date type may name a zone of the IANA database, `date 1h in A .. B zone
+  Europe/Paris`, and the service then states the release of its rules, `tz 2026f`. A unit begins the first time the
+  wall clock reaches its label, so a day may last 23 or 25 hours and a unit inside a jump has no instant: the boundary
+  step skips it. `viz check` proves such programs exactly, and the `range` of a proof names the release and the zones;
+  `viz run` follows the same clock, writes `start` with its offset, and refuses a start without one that the clock
+  never shows or shows twice. `viz gen` and the runtime refuse these programs (`gen.named_zones`,
+  `runtime.named_zones`) until milestone M4. New codes `syntax.zone_name_form`, `syntax.tz_form`,
+  `type.zone_needs_tz`, `type.tz_release`, `type.unknown_zone` and `type.date_range_empty`. Tested by `test/zones.ts`,
+  with its mutations, and `run-timed.ts --zones`, random programs around the transitions of random zones against a
+  reference that computes the clocks by itself (G5). A program without a named zone gives the same output, byte for byte
+  (G7, `test/differential/dates-golden.json`).
+- **The tz data of named zones (item 4 of 0.2, milestone M1; docs/design/item4-proof.md).** The reader of compiled
+  zones (`src/lang/tz.ts`: TZif version 2 or later and the rule of its footer, expanded as far as a date type needs; a
+  file it does not understand in full is refused), the wall clock of a zone (`src/lang/dates.ts`: the first instant of
+  a label, the monotone wall clock, the unit of an instant), and the build script of the vendored files
+  (`scripts/tz.ts`), which takes the archives of the release pinned in `scripts/tz-release.json` and downloads
+  nothing. The package ships the 341 canonical zones of release 2026f (`tz/`), and CI compiles them again and
+  compares. Tested by `test/tz.ts` (gates G1, every zone against the release's own `zdump` through 2100, and G2, with
+  their mutations) and `test/tz-host.ts` (G4: the same output under three host time zones). The reader also refuses a
+  file whose local time types, names or marks are out of range, and a time with a sign in a version 2 footer; the
+  build script checks the release each archive states.
 - **`viz run` with reads (item 9).** A read that a goal names no longer has the limit of the checker's list of choices, and
   a seeded run that ends with `no action enabled` lists the reads that no property names.
 - **Requests, reads and senders in the language and the checker (item 9 of 0.2, milestone M1; docs/spec.md, "Requests,

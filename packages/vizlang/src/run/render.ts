@@ -176,7 +176,7 @@ export class Renderer {
     }
     if (a.type === "tick") {
       const i = cs.findIndex((c) => c.name === a.date);
-      return `@${format(s.dk!.t[i], cs[i])} ends: now(${cs[i].name}) is @${format(s.dk!.t[i] + 1, cs[i])}`;
+      return `@${format(s.dk!.t[i], cs[i])} ends: now(${cs[i].name}) is @${format(this.sem.clocks!.next(i, s.dk!.t[i]).unit, cs[i])}`;
     }
     if (a.type === "advance") return `time passes: ${this.ms(Math.round(a.ms * (this.sem.opts.scale ?? 1)))} ms`;
     if (a.type === "timer") return a.key !== undefined ? `timer '${a.timer.replace(".", `[${a.key}].`)}' fires` : `timer '${a.timer}' fires`;

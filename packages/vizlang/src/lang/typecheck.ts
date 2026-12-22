@@ -3,6 +3,7 @@ import {
   ROUND_MODES, RoundMode, ServiceDecl, Stmt, TypeRef, amountsOf, propEvents,
 } from "./ast.js";
 import { DateSpec, absEnd, absStart, format, indexOf, onBoundary } from "./dates.js";
+import { namedZone, tzRelease, zoneNames } from "./zones.js";
 import type { Coded, TypeCode } from "../codes/index.js";
 
 export type RType =
@@ -20,7 +21,7 @@ export type RType =
   /** a value of a timeline (F6b): an integer on its counter, or none; `back R max N` (R = N = 0 without it). A message
    *  field has a window `lo..hi` from now(H) */
   | { k: "timeline"; name: string; R: number; N: number; win?: { lo: number; hi: number } }
-  /** a date (F5b): a unit index 0..n-1 of `date g in a .. zone off` (see dates.ts), or none */
+  /** a date (F5b): a unit index 0..n-1 of `date g in a .. zone off`, or of a named zone (see dates.ts), or none */
   | ({ k: "date"; name: string; /** a message field's window (F5b): from lo to hi units after now(D) */ win?: { lo: number; hi: number } } & DateSpec)
   /** `map K -> { f: T, … } max N` (F3): a variable only. Its value is a list of entries [key, { field: value }], in
    *  insertion order (a replaced entry keeps its place) */
@@ -93,6 +94,8 @@ export function readFields(p: RPort, r: RRead): { name: string; type: RType }[] 
 /** The first port with a form of item 9 (request clauses, reads, senders), or null. Until the runtime enforces their
  *  rules, `viz gen` and the runtime refuse such a program rather than run it without them. */
 export const frontendPort = (s: { ports: RPort[] }): RPort | null => s.ports.find((p) => p.contract.requests || p.contract.reads || p.from) ?? null;
+/** Why the runtime and `viz gen` refuse a program that names a zone, until they compute its clock (item 4, M4) */
+export const zonesRefused = (z: string): string => `the date types of zone ${z} need the clock of a named zone, which generated code and the runtime do not compute yet`;
 export interface RService {
   name: string;
   ports: RPort[];
@@ -106,6 +109,9 @@ export interface RService {
   /** `loss` and `dup`: the 0.x budgets, which the 0.x checker reads; `list`: every budget, the 0.x ones included
    *  (loss on the `provides` ports, dup on every port), which the step function reads */
   faults: { loss: number; dup: number; list: RFault[] };
+  /** item 4: the release and the names of the zones that the program's date types name, in the order of the types;
+   *  present when one does */
+  tz?: { release: string; zones: string[] };
   /** `time { timer lag L }` (F5), in ms; present when the service or its component uses time */
   time?: { lag: number };
   /** the broker's freedoms (F9), by port: `redeliver` and the `dead_letter` count; present when one is declared */
@@ -158,7 +164,7 @@ export function typeName(t: RType): string {
     case "time": return t.lo !== undefined ? `time[${t.lo}ms..${t.hi}ms]` : "time";
     case "duration": return t.name;
     case "timeline": return `${t.name.startsWith("timeline#") ? "timeline" : t.name}${t.win ? `[${t.win.lo}..${t.win.hi}]` : ""}`;
-    case "date": return t.name.startsWith("date#") ? `date ${dur(t.g)} in @${format(0, t)} .. @${format(t.n - 1, t)} zone ${zoneText(t.off)}` : t.name;
+    case "date": return t.name.startsWith("date#") ? `date ${dur(t.g)} in @${format(0, t)} .. @${format(t.n - 1, t)} zone ${t.zone ? t.zone.name : zoneText(t.off!)}` : t.name;
     case "map": return `map ${typeName(t.key)} -> { ${[...t.fields.map((f) => `${f.name}: ${typeName(f.type)}`), ...(t.timers ?? []).map((x) => `${x}: timer`)].join(", ")} } max ${t.max}`;
     case "set": return `set ${typeName(t.key)} max ${t.max}`;
   }
@@ -330,6 +336,9 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
   // ---- types (shared namespace) ----
   const types = new Map<string, RType>();
   const enumLits = new Map<string, RType>();
+  /** item 4: whether the service states a release, and the zones the date types name */
+  let stated = false;
+  const zones = new Set<string>();
   // `code` null: a guard no program reaches (item 10, test/codes-coverage.ts UNREACHABLE), an error without a code
   const err: (code: TypeCode | null, msg: string, loc: Loc, file?: string, more?: Omit<Coded, "code">) => never = (code, msg, loc, file, more = {}) => { throw new LangError("type", msg, loc, file, code === null ? undefined : { code, ...more }); };
 
@@ -376,7 +385,19 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
       if (t.g % DAY === 0 && tod !== 0) err("type.date_first_not_midnight", `with units of ${dur(t.g)}, the first unit starts at midnight: write ${text(t.a - tod)}`, t.loc, file);
       const n = (t.b - t.a) / t.g + 1;
       if (!Number.isSafeInteger(n)) err(null, `the date range has more units than an exact integer counts`, t.loc, file);
-      return { k: "date", name: t.name, g: t.g, a: t.a, n, off: t.off };
+      if (!t.zone) return { k: "date", name: t.name, g: t.g, a: t.a, n, off: t.off };
+      // item 4: the release is the program's (Q3), then the zone is one of its names, then some unit has an instant
+      const { name: zn, loc: zl } = t.zone;
+      if (!stated) err("type.zone_needs_tz", `'zone ${zn}' needs the release of the tz database it is written against: write 'tz ${tzRelease()}' in the service`, zl, file, { values: { zone: zn, release: tzRelease() } });
+      const zone = namedZone(zn, { g: t.g, a: t.a, n });
+      if (!zone) {
+        const near = zoneNames().find((z) => z.toLowerCase() === zn.toLowerCase());
+        err("type.unknown_zone", `tz ${tzRelease()} has no zone '${zn}'${near ? `: write ${near}` : " (a name that only links to another zone is not taken: write the zone it links to)"}`, zl, file, { values: { zone: zn, release: tzRelease() } });
+      }
+      const r: Extract<RType, { k: "date" }> = { k: "date", name: t.name, g: t.g, a: t.a, n, zone };
+      if (absStart(r) === absEnd(r)) err("type.date_range_empty", `the clock of ${zn} jumps over every unit of ${text(t.a)} .. ${text(t.b)}: no instant has a date of this type`, t.loc, file, { values: { zone: zn } });
+      zones.add(zn);
+      return r;
     }
     if (t.k === "duration") {
       if (new Set(t.values).size !== t.values.length) err("type.duplicate_duration", `a duration repeated in 'duration { … }'`, loc, file);
@@ -406,6 +427,12 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
       }
     }
   }
+  // item 4, Q3: the release the service states is the one this package has, whether or not a type names a zone
+  for (const { d } of allDecls) {
+    if (d.kind !== "service" || !d.tz) continue;
+    if (d.tz.release !== tzRelease()) err("type.tz_release", `the service is written against tz ${d.tz.release}, and this version of viz has tz ${tzRelease()}: use a version of viz with that release, or write 'tz ${tzRelease()}' and check the program again under its rules`, d.tz.loc, undefined, { values: { stated: d.tz.release, release: tzRelease() } });
+    stated = true;
+  }
   for (const { d, file } of allDecls) {
     if (d.kind !== "type") continue;
     if (types.has(d.name)) {
@@ -420,7 +447,7 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
         (t.k === "timeline" && prev.k === "timeline" && t.R === prev.R && t.N === prev.N) ||
         (t.k === "enum" && prev.k === "enum" && t.values.length === prev.values.length && t.values.every((v, i) => v === prev.values[i])) ||
         (t.k === "duration" && prev.k === "duration" && t.values.length === prev.values.length && t.values.every((v, i) => v === prev.values[i])) ||
-        (t.k === "date" && prev.k === "date" && t.g === prev.g && t.a === prev.a && (t.b - t.a) / t.g + 1 === prev.n && t.off === prev.off);
+        (t.k === "date" && prev.k === "date" && t.g === prev.g && t.a === prev.a && (t.b - t.a) / t.g + 1 === prev.n && t.off === prev.off && t.zone?.name === prev.zone?.name);
       if (same) continue;
       err("type.duplicate_type", `type '${d.name}' declared twice, with different definitions${file === componentFile ? "; the service already declares this type, use it without redeclaring it" : ""}`, d.loc, file, { values: { type: d.name } });
     }
@@ -833,6 +860,9 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
 
   // ---- component ----
   const comps = (componentProgram?.decls ?? []).filter((d) => d.kind === "component") as ComponentDecl[];
+  // item 4: with the component's types too, once they are read
+  const noteZones = () => { if (zones.size) service.tz = { release: tzRelease(), zones: [...zones] }; };
+  noteZones();
   if (!componentProgram) return { service, component: null };
   if (comps.length !== 1) err("type.component_count", `the component file must declare exactly one 'component', found ${comps.length}`, { line: 1, col: 1 }, componentFile, { values: { found: comps.length } });
   const c = comps[0];
@@ -1040,6 +1070,7 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
   const noteLine = (t: RType) => { if (t.k === "timeline" && !lineUse.has(t.name)) lineUse.set(t.name, t); };
   for (const v of vars) noteLine(v.type);
   for (const p of service.ports) for (const m of p.contract.messages.values()) for (const f of m.fields) noteLine(f.type);
+  noteZones();
   const lines = [...lineUse.values()].map((t) => ({ name: t.name, R: t.R, N: t.N }));
   return { service, component: { name: c.name, vars, handlers, enumLits, timers, ...(per ? { per } : {}), ...(clocks.length ? { clocks } : {}), ...(lines.length ? { lines } : {}), ...(reads.size ? { reads } : {}) } };
 }

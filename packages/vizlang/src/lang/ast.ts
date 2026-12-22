@@ -14,8 +14,9 @@ export type TypeRef =
   | { k: "time"; lo?: number; hi?: number }
   /** a finite set of durations, in ms: `duration { 3d, 7d }` */
   | { k: "duration"; name: string; values: number[] }
-  /** `date G in A .. B zone O` (F5b): units of `g` ms from A to B, inclusive (local ms in the offset `off`, minutes) */
-  | { k: "date"; name: string; g: number; a: number; b: number; off: number; loc: Loc }
+  /** `date G in A .. B zone O` (F5b): units of `g` ms from A to B, inclusive (local ms in the offset `off`, minutes, or
+   *  in the named zone `zone`, item 4: one of the two) */
+  | { k: "date"; name: string; g: number; a: number; b: number; off?: number; zone?: { name: string; loc: Loc }; loc: Loc }
   /** `timeline [back R max N]` (F6b): an integer counter outside the service; it may move back by at most R, at most
    *  N times per run (R = N = 0 without `back`) */
   | { k: "timeline"; name: string; R: number; N: number; loc: Loc }
@@ -164,6 +165,8 @@ export interface ServiceDecl {
   /** `loss N` and `dup N` as in 0.x (the last one written counts); `faults.list` holds every fault in order, with the
    *  0.1 forms: `loss any`, `reorder N` and `on p, q` */
   faults: { loss: number; dup: number; list: FaultDecl[] };
+  /** `tz 2026f` (item 4, Q3): the release of the tz database the service's named zones are written against */
+  tz?: { release: string; loc: Loc };
   /** `time { timer lag L }` (F5): every timer and timeout fires within `lag` ms of its deadline */
   time?: { lag: number; loc: Loc };
   /** the broker's freedoms (F9), in `faults { … }`: `redeliver on p` and `dead_letter N on p` */

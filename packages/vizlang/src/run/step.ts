@@ -841,7 +841,7 @@ export class Semantics {
       }
     });
     if (this.timed) {
-      this.dclocks.forEach((c, i) => { if (s.dk!.t[i] < c.n - 1) out.push({ type: "tick", date: c.name }); });
+      this.dclocks.forEach((c, i) => { if (s.dk!.t[i] < this.clocks!.last[i]) out.push({ type: "tick", date: c.name }); });
       this.timers.forEach((timer, k) => { if (s.tm![k] !== null) out.push({ type: "timer", timer }); });
       for (const x of this.armedEntries(s)) out.push({ type: "timer", timer: `${x.map}.${x.field}`, key: x.key });
       s.cv?.forEach((cs, i) => cs.forEach((c) => {
@@ -976,7 +976,7 @@ export class Semantics {
         for (let i = 0; i < dk.h.length; i++) {
           if (!this.clock.require(NOW, "<", { base: dk.h[i]!, off: 0 })) {
             const c = this.dclocks[i];
-            return { k: "disabled", why: dk.t[i] >= c.n - 1 ? `outside_date_range: the range of ${c.name} has ended` : `the unit of ${c.name} ends first` };
+            return { k: "disabled", why: dk.t[i] >= this.clocks!.last[i] ? `outside_date_range: the range of ${c.name} has ended` : `the unit of ${c.name} ends first` };
           }
         }
       }
@@ -1158,16 +1158,16 @@ export class Semantics {
     const target = n.now! + ticks;
     // F5b: the units that end on the way, each at its instant (at one instant, in the clocks' order); time stops at
     // the end of the first range that ends. A boundary that starts no timer and ends no range only moves its clock
-    // on, so those are passed at once: each clock stops short of the boundary that starts a timer or reaches its
-    // last unit, which the loop below takes at its instant
+    // on, so those are passed at once (`Clocks.pass`): each clock stops short of the boundary that starts a timer or
+    // ends its range, which the loop below takes at its instant
+    const cl = this.clocks!;
     if (n.dk && n.dk.t[0] >= 0) {
       const dk = n.dk;
-      this.dclocks.forEach((c, i) => {
-        const G = c.g * scale, h = dk.h[i]!;
+      this.dclocks.forEach((_c, i) => {
+        const h = dk.h[i]!;
         if (h > target) return;
-        let m = Math.min(Math.floor((target - h) / G) + 1, c.n - 1 - dk.t[i]);
-        for (const x of dk.ta) if (x !== null && x.c === i) m = Math.min(m, x.d - dk.t[i] - 1);
-        if (m > 0) { dk.t[i] += m; dk.h[i] = h + m * G; }
+        const to = cl.pass(i, dk.t[i], Math.floor((target - h) / scale), dk.ta.flatMap((x) => (x !== null && x.c === i ? [x.d] : [])));
+        if (to) { dk.t[i] = to.unit; dk.h[i] = h + to.ms * scale; }
       });
     }
     while (n.dk && n.dk.t[0] >= 0) {
@@ -1175,14 +1175,15 @@ export class Semantics {
       const at = Math.min(...(dk.h as number[]));
       if (at > target) break;
       const due = this.dclocks.map((_c, i) => i).filter((i) => dk.h[i] === at);
-      const last = due.find((i) => dk.t[i] >= this.dclocks[i].n - 1);
+      const last = due.find((i) => dk.t[i] >= cl.last[i]);
       if (last !== undefined) {
         const c = this.dclocks[last];
         if (at < target) throw new Error(`advance ${ms} ms: time cannot pass beyond the end of the range of ${c.name}, @${format(c.n - 1, c)} (outside_date_range)`);
         break;
       }
       n.now = at;
-      this.boundary(n, due[0], at + this.dclocks[due[0]].g * scale, at);
+      const to = cl.next(due[0], dk.t[due[0]]);
+      this.boundary(n, due[0], to.unit, at + to.ms * scale, at);
     }
     n.now = target;
     if (!Number.isSafeInteger(n.now!)) throw new Error(`advance ${ms} ms: the clock would pass 2^53 ticks, beyond which a small step is lost; use fewer decimals of ms or a shorter run`);
@@ -1247,20 +1248,21 @@ export class Semantics {
   private tick(n: State, date: string): StepResult {
     const i = this.dclocks.findIndex((c) => c.name === date);
     const c = this.dclocks[i];
-    if (!c || !n.dk || n.dk.t[0] < 0 || n.dk.t[i] >= c.n - 1) throw new Error(`tick: no unit of ${date} ends`);
+    if (!c || !n.dk || n.dk.t[0] < 0 || n.dk.t[i] >= this.clocks!.last[i]) throw new Error(`tick: no unit of ${date} ends`);
     if (!this.clock.require(NOW, ">=", { base: n.dk.h[i]!, off: 0 })) return { k: "disabled", why: `the unit of ${c.name} has not ended` };
     for (let k = 0; k < this.dclocks.length; k++) {
-      if (k === i || (k > i && n.dk.t[k] < this.dclocks[k].n - 1)) continue;
+      if (k === i || (k > i && n.dk.t[k] < this.clocks!.last[k])) continue;
       if (!this.clock.require(NOW, "<", { base: n.dk.h[k]!, off: 0 })) return { k: "disabled", why: k < i ? `the unit of ${this.dclocks[k].name} ends first` : `outside_date_range: the range of ${this.dclocks[k].name} has ended` };
     }
-    this.boundary(n, i, this.clock.make(c.g), this.clock.make(0));
+    const to = this.clocks!.next(i, n.dk.t[i]);
+    this.boundary(n, i, to.unit, this.clock.make(to.ms), this.clock.make(0));
     return { k: "ok", state: n, events: [] };
   }
-  /** The next unit of clock `i` begins at instant `now` (a handle) and ends at `end`: the timers waiting for it start,
-   *  due now. */
-  private boundary(n: State, i: number, end: number, now: number) {
+  /** Unit `unit` of clock `i`, the next one that is not empty, begins at instant `now` (a handle) and ends at `end`: the
+   *  timers waiting for it, or for an empty unit before it, start, due now (item4-proof.md 5.2 (1)). */
+  private boundary(n: State, i: number, unit: number, end: number, now: number) {
     const dk = n.dk!;
-    dk.t[i]++;
+    dk.t[i] = unit;
     dk.h[i] = end;
     dk.ta.forEach((x, k) => { if (x !== null && x.c === i && x.d <= dk.t[i]) { n.tm![k] = now; dk.ta[k] = null; } });
   }
