@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// viz check [--max-states N] [--timing] [--engine bdd] [--workers N] <service.viz> <component.viz>   -> JSON result on stdout
+// viz check [--max-states N] [--timing] [--engine bdd] [--workers N] [--brokers MODE] <service.viz> <component.viz>   -> JSON result on stdout
 // viz run [--trace FILE] [--seed S] [--steps N] <service.viz> <component.viz>   -> JSON run on stdout
 // viz gen [--out FILE] [--runtime MODULE] <service.viz> <component.viz>   -> TypeScript module
 // Exit codes: 0 proved (check) or stopped (run), 1 violation, 2 error (syntax or type error, unreadable file, bad
@@ -7,11 +7,13 @@
 import fs from "node:fs";
 import { DEFAULT_MAX_STATES } from "./check/explore.js";
 import { MAX_WORKERS } from "./check/par.js";
+import type { BrokersMode } from "./check/brokers.js";
 import { check, generate, runComponent } from "./check/oracle.js";
 import { renderText, safe } from "./text.js";
 import { VERSION } from "./version.js";
 
-const USAGE = `Usage: viz check [--max-states N] [--timing] [--engine bdd] [--workers N] [--text] <service.viz> <component.viz>
+const USAGE = `Usage: viz check [--max-states N] [--timing] [--engine bdd] [--workers N] [--brokers MODE] [--text]
+                 <service.viz> <component.viz>
        viz run [--trace FILE] [--seed S] [--steps N] [--text] <service.viz> <component.viz>
        viz gen [--out FILE] [--runtime MODULE] [--json | --text] <service.viz> <component.viz>
        viz --help
@@ -40,6 +42,12 @@ Options:
                    memory change (except where an expansion is at the edge of the
                    stack: docs/limitations.md). It applies to the search without time; other
                    checks (with time, the forms of 0.x, --engine bdd) are serial.
+  --brokers MODE   how the search treats brokers (ports with redeliver or
+                   dead_letter): "reference" (the default) or "native". Given, the
+                   output has "search": the mode and, for native, each broker port
+                   with the reductions made on it ("layers") and the conditions it
+                   fails. This version makes no reduction: both modes run the same
+                   search, and the rest of the output is the same, byte for byte.
 
 viz run runs the component, one step at a time, and prints the run in the same
 format as a counterexample. It replays the steps of FILE (a counterexample of viz
@@ -113,11 +121,12 @@ function usage(problem: string | undefined, code: "usage.unknown_option" | "usag
 }
 
 /** `check` arguments: options may come before, between or after the two files. */
-function checkArgs(args: string[]): { files: string[]; maxStates?: number; timing: boolean; engine?: "bdd"; workers?: number } {
+function checkArgs(args: string[]): { files: string[]; maxStates?: number; timing: boolean; engine?: "bdd"; workers?: number; brokers?: BrokersMode } {
   const files: string[] = [];
   let maxStates: number | undefined, workers: number | undefined;
   let timing = false;
   let engine: "bdd" | undefined;
+  let brokers: BrokersMode | undefined;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "--timing") timing = true;
@@ -126,6 +135,11 @@ function checkArgs(args: string[]): { files: string[]; maxStates?: number; timin
       const v = a.includes("=") ? a.slice(a.indexOf("=") + 1) : args[++i];
       if (v !== "bdd") usage(`--engine takes 'bdd' (engine E4), got ${v === undefined ? "nothing" : `'${v}'`}`, "usage.bad_value");
       engine = "bdd";
+    }
+    else if (a === "--brokers" || a.startsWith("--brokers=")) {
+      const v = a.includes("=") ? a.slice(a.indexOf("=") + 1) : args[++i];
+      if (v !== "native" && v !== "reference") usage(`--brokers takes 'native' or 'reference', got ${v === undefined ? "nothing" : `'${v}'`}`, "usage.bad_value");
+      brokers = v;
     }
     else if (a === "--max-states" || a.startsWith("--max-states=")) {
       const v = a.includes("=") ? a.slice(a.indexOf("=") + 1) : args[++i];
@@ -144,7 +158,7 @@ function checkArgs(args: string[]): { files: string[]; maxStates?: number; timin
   }
   if (files.length !== 2) usage(undefined, "usage.arguments");
   // one thread is the serial search: the option is given only for two or more
-  return { files, maxStates, timing, ...(engine ? { engine } : {}), ...(workers !== undefined && workers > 1 ? { workers } : {}) };
+  return { files, maxStates, timing, ...(engine ? { engine } : {}), ...(workers !== undefined && workers > 1 ? { workers } : {}), ...(brokers ? { brokers } : {}) };
 }
 
 /** The exit code of each result. */
@@ -198,7 +212,7 @@ function traceSteps(file: string): unknown[] {
 }
 
 /** The options that take their value as the next argument (`--out FILE`): that value is never a flag. */
-const TAKES_VALUE = new Set(["--max-states", "--engine", "--workers", "--trace", "--seed", "--steps", "--out", "--runtime"]);
+const TAKES_VALUE = new Set(["--max-states", "--engine", "--workers", "--brokers", "--trace", "--seed", "--steps", "--out", "--runtime"]);
 
 /** `--text` anywhere among the options, found before any of them is read, so that an error about an earlier
  *  argument is printed in the mode asked for; with `--json` too (viz gen), the mode stays JSON. */
@@ -215,9 +229,9 @@ function textAsked(args: string[]): boolean {
 function main(cmd: string | undefined, args: string[]): number {
   if (cmd === "check" || cmd === "run" || cmd === "gen") textMode = textAsked(args);
   if (cmd === "check") {
-    const { files: [svc, comp], maxStates, timing, engine, workers } = checkArgs(args);
+    const { files: [svc, comp], maxStates, timing, engine, workers, brokers } = checkArgs(args);
     // with --workers, `check` gives the workers the two texts read here
-    const r = check(read(svc), read(comp), { maxStates, timing, ...(engine ? { engine } : {}), ...(workers ? { workers } : {}) });
+    const r = check(read(svc), read(comp), { maxStates, timing, ...(engine ? { engine } : {}), ...(workers ? { workers } : {}), ...(brokers ? { brokers } : {}) });
     emit(r);
     return EXIT[r.result];
   }

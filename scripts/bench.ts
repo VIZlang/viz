@@ -59,6 +59,11 @@ const EXPECTED: Record<string, { result: string; states: number }> = {
   "broker dead_letter 5 max 1": { result: "proved", states: 2_322 },
   "broker dead_letter 3 max 2": { result: "violation/property", states: 60_258 },
   "broker dead_letter 4 max 2": { result: "violation/property", states: 203_163 },
+  // the native mode (docs/design/item3-proof.md, G6): in its milestone M1 it searches as the reference does
+  "broker native dead_letter 3 max 1": { result: "proved", states: 1_206 },
+  "broker native dead_letter 5 max 1": { result: "proved", states: 2_322 },
+  "broker native dead_letter 3 max 2": { result: "violation/property", states: 60_258 },
+  "broker native dead_letter 4 max 2": { result: "violation/property", states: 203_163 },
   "keyed lease max 2 loss 1 dup 1": { result: "proved", states: 2_870 },
   "keyed lease max 2 loss 2 dup 2": { result: "proved", states: 68_587 },
   "keyed lease max 3 loss 2 dup 2": { result: "proved", states: 128_608 },
@@ -108,12 +113,13 @@ for (const [f, qc, qb, quick, expect] of [
   });
 }
 
-// 2. Brokers (F9): the queue worker, with more redeliveries before the dead letter and more jobs at once.
+// 2. Brokers (F9): the queue worker, with more redeliveries before the dead letter and more jobs at once, in both modes
+// of the search of brokers (the default, the reference, keeps the names it had).
 for (const [d, m, quick, expect] of [
   [3, 1, true, null], [5, 1, true, null], [3, 2, false, null], [4, 2, false, null],
-] as const) {
+] as const) for (const native of [false, true]) {
   add({
-    family: "broker", engine: "keyed", name: `broker dead_letter ${d} max ${m}`, quick, expect,
+    family: "broker", engine: "keyed", name: `broker ${native ? "native " : ""}dead_letter ${d} max ${m}`, quick, expect, ...(native ? { opts: { brokers: "native" } } : {}),
     svc: () => subs(read(E + "queue-worker/service.viz"), [["dead_letter 3", `dead_letter ${d}`], ["max 1", `max ${m}`]]),
     comp: () => subs(read(E + "queue-worker/component.viz"), [["int[0..2]", `int[0..${d - 1}]`], ["retries < 2", `retries < ${d - 1}`]]),
   });

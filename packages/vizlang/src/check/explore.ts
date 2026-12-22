@@ -3,8 +3,9 @@ import { codedOf, errorCode, type LimitCode, type RuntimeCode, type WarningCode 
 import { RPort, RService, RType, Value, newForms } from "../lang/typecheck.js";
 import { exploreKeyed } from "./keyed.js";
 import { exploreBdd } from "./e4.js";
+import { type BrokersMode, type SearchInfo, searchInfo } from "./brokers.js";
 import { Domains, Fresh, TraceFresh, searchFresh } from "./domains.js";
-import { ComponentImpl, NeedChoice, RuntimeErr, Send, Vars } from "./impl.js";
+import { ComponentImpl, NeedChoice, RuntimeErr, Send, Vars, isOwnComponent } from "./impl.js";
 import { Codec, GState, MonitorLayout, Msg, cloneState } from "./state.js";
 import { StateStore, Writer } from "./store.js";
 import { MAX_EXTERNAL_CALLS, type Action } from "../run/step.js";
@@ -67,6 +68,8 @@ export type CheckResult =
   | { result: "inconclusive"; reason: string; states: number; max_states: number; ms?: number; cut?: string; code?: LimitCode };
 /** F10: the profile a `durable` service lacks, as warnings (an additive key of every result; no verdict changes) */
 export type Warned = { warnings?: string[]; warning_codes?: { code: WarningCode; values: Record<string, unknown> }[] };
+/** item 3: how brokers were searched, when the option `brokers` is given (an additive key; no verdict changes) */
+export type Searched = { search?: SearchInfo };
 
 /** The state budget used when `maxStates` is not given. Chosen from measurement: the store takes about 55 to 105 bytes
  *  per state on the measured cases, so a full budget needs 0.55 to 1.05 GB, within a laptop's or a CI runner's
@@ -98,6 +101,11 @@ export interface CheckOptions {
   stats?: { states?: number; storeBytes?: number; payloadBytes?: number };
   /** E4 (step 15): "bdd" checks with the BDD engine, for wide integer ranges (a subset of the language; see e4.ts) */
   engine?: "bdd";
+  /** item 3 (docs/design/item3-proof.md): how the search treats brokers. Given, the result has `search`: the mode and,
+   *  for "native", each broker port with the layers performed and the conditions it fails. Milestone M1 has no layer:
+   *  both modes run the reference search, and `search` is their only difference. Default: the reference, without
+   *  `search`. */
+  brokers?: BrokersMode;
   /** for tests of E4: its limit of BDD nodes (default 4,000,000) */
   e4MaxNodes?: number;
   /** for the differential test of E4: filled with every failure of the level where it found the first one */
@@ -140,10 +148,11 @@ export function explore(service: RService, impl: ComponentImpl, opts: CheckOptio
   const r = opts.engine === "bdd" ? exploreBdd(service, impl, opts) : search(service, impl, opts);
   // a proof holds for the fault budgets declared: the result says which (an additive key)
   const budgets = faultBudgets(service);
-  const out: CheckResult & Warned = r.result === "proved" && budgets.length ? { ...r, faults: budgets } : r;
+  const out: CheckResult & Warned & Searched = r.result === "proved" && budgets.length ? { ...r, faults: budgets } : r;
   const warnings = durableWarnings(service);
   // item 10: the code of each warning, in the same order (`warnings` stays a list of texts)
   if (warnings.length) { out.warnings = warnings.map((w) => w.text); out.warning_codes = warnings.map(({ code, values }) => ({ code, values })); }
+  if (opts.brokers !== undefined) out.search = searchInfo(opts.brokers, service, isOwnComponent(impl) ? impl.declaration() : null);
   return out;
 }
 

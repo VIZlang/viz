@@ -38,6 +38,18 @@ function fix(f: unknown): string[] {
   return [`    fix: ${str(o.text)}${e ? ` (line ${str(e.line)}, column ${str(e.column)}: replace ${str(e.length)} with ${str(JSON.stringify(e.text))})` : ""}`];
 }
 
+/** How brokers were searched (item 3, `--brokers`), as lines: the mode, then each broker port. */
+function searched(s: Obj): string[] {
+  const out = [`  brokers: ${str(s.brokers)}`];
+  for (const x of list(s.ports)) {
+    const p = x as Obj;
+    const named = (what: string, l: unknown) => (list(l).length ? `; ${what} ${list(l).map(str).join(", ")}` : "");
+    out.push(`    ${str(p.port)}: searched by the ${str(p.searched_by)} search${named("layers", p.layers)}${named("conditions met, not built in this version: layers", p.not_built)}`);
+    for (const f of list(p.failed)) out.push(`      ${str((f as Obj).condition)} fails: ${str((f as Obj).reason)}`);
+  }
+  return out;
+}
+
 /** The text of any object a command prints. */
 export function renderText(r: Obj): string {
   const out: string[] = [];
@@ -99,6 +111,8 @@ export function renderText(r: Obj): string {
   if (typeof r.ms === "number") out.push(`  ${r.ms} ms`);
   const bound = r.external_call_bound as Record<string, unknown> | undefined;
   if (bound) for (const [h, n] of Object.entries(bound)) out.push(`  at most ${str(n)} external calls in one run of ${str(h)}`);
+  const search = r.search as Obj | undefined;
+  if (search) append(out, searched(search));
   for (const [i, w] of list(r.warnings).entries()) out.push(`warning${coded((list(r.warning_codes)[i] ?? {}) as Obj)}: ${str(w)}`);
   if (typeof r.version === "string") out.push(`(viz ${r.version})`);
   return out.join("\n");
