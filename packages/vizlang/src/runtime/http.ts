@@ -1046,6 +1046,11 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     void run.finally(() => sending.delete(run));
   };
 
+  /** rule H: the errors of the host an entry's own error `e` brought with it (a payment's, a report's) */
+  const hostErrorsOf = (e: unknown): unknown[] => [
+    ...(e instanceof StepError && e.hookFailed ? [e.hookError] : []),
+    ...(typeof e === "object" && e !== null && "hostError" in e && e.hostError !== undefined ? [e.hostError] : []),
+  ];
   // timers on the runtime's clock, as the 0.1 adapter arms them
   const MAX_WAIT = 2 ** 31 - 1;
   const report = (e: unknown, t: Scheduled) => {
@@ -1089,11 +1094,9 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         if (d.outcome === "violation" && d.violation && !opts.onViolation) report(new RefusedStep(d.violation), t);
       } catch (e) {
         // a step that threw after its monitors found a breach (a hook that threw, say): the breach went to onBreach;
-        // its cause, and the hook's error, are reported here
-        if (e instanceof StepError) {
-          report(e.cause, t);
-          if (e.hookFailed) report(e.hookError instanceof Error ? e.hookError : new Error(`onBreach threw ${say(e.hookError)}`), t);
-        } else report(e, t);
+        // its cause, and the errors of the host's callbacks with it, are reported here
+        report(e instanceof StepError ? e.cause : e, t);
+        for (const h of hostErrorsOf(e)) report(h instanceof Error ? h : new Error(`a callback of the host threw ${say(h)}`), t);
       }
     }, wait));
   };
@@ -1170,11 +1173,11 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     for (const h of wakes) clearTimeout(h);
     wakes.clear();
   };
-  // a restart that fails (fenced at its fence, by a check, or by an error of the host) leaves nothing armed. One whose
-  // checks all passed, and whose store then could not read an instance, is made: that instance is owed (rule O), and is
+  // a restart that fails (fenced at its fence, by a check, or by an error of the host) leaves nothing armed. One that has
+  // checked every instance, and whose store or clock then threw on one, is made: that instance is owed (rule O), and is
   // woken after `retryDelay`; the others are served
   try { runtime.start(); } catch (e) {
-    if (!runtime.isStarted || runtime.isStopped || !runtime.isStoreError(e)) { quiesce(); throw e; }
+    if (!runtime.isStarted || runtime.isStopped || !runtime.isOwedError(e)) { quiesce(); throw e; }
     console.error(`viz runtime: the restart, on an instance recovered later: ${say(e)}`);
   }
   // 11.2: the store's id goes in every answer's Viz-Store, signed; one that does not travel as it is would be read
@@ -1263,13 +1266,19 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       try { text = raw.toString("utf8"); body = text.trim() ? JSON.parse(text) : {}; } catch (e) { reply(400, { error: `the body is not JSON: ${(e as Error).message}` }); return; }
       const fail = (e: unknown) => {
         const known = e instanceof RunStopped || e instanceof StaleGeneration || e instanceof OverCapacity || e instanceof StepError || e instanceof BadMessage;
+        const cause = e instanceof StepError ? e.cause : e;
+        // what no answer tells the operator goes to standard error: an error of the store or of the clock (the client's
+        // answer is a 500, or none), any error past the take point (the connection is cut, D-FT-1), and an error of the
+        // host the entry's own brought with it (rule H)
+        const mute = begun !== undefined && runtime.takesBegun !== begun;
+        if (!answered && !(e instanceof RunStopped) && (mute || runtime.isOwedError(cause))) console.error(`viz runtime: a request on '${port}' of '${entity}': ${say(cause)}`);
+        for (const h of hostErrorsOf(e)) console.error(`viz runtime: a request on '${port}' of '${entity}', an error of the host with its own: ${say(h)}`);
         if (answered) { if (!known) console.error(`viz runtime: a request on '${port}' of '${entity}', after its answer: ${say(e)}`); return; }
         if (e instanceof RunStopped) { answered = true; req.socket.destroy(); return; } // R6: nothing is sent after the stop
         if (e instanceof StaleGeneration) { reply(412, { outcome: "fenced", error: e.message }); return; }
         // durable-proof.md 3.7: a unit none of whose ids is recorded, with more ids than an aged port's capacity, after
         // the response index is read: refused, nothing committed or recorded (a refusal before the record)
         if (e instanceof OverCapacity) { reply(422, { outcome: "refused", code: UNIT_OVER_CAPACITY, error: e.message }); return; }
-        const cause = e instanceof StepError ? e.cause : e;
         const breach = e instanceof StepError ? { breach: e.breach } : {};
         if (cause instanceof BadMessage) { reply(400, { error: cause.message, ...breach }); return; }
         // Q10: an entry refused by a finding (an id the instance has recorded, with no record to answer it from; not

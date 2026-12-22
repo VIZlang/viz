@@ -1489,12 +1489,14 @@ wake between two of them handing nothing, one notice for each such unit, and, ta
 waits kept through an answer that settles nothing (a 2xx of a stale run of the receiver, a connection cut), their bound,
 and `retryDelay` 0; the same on a port with no peer URL; a 500 of a receiver
 that failed before it read its index, given to a unit the earlier run had handed: not `lost`; an error of the store at
-each entry of the run (a request's step, a settlement, a wake, a timer's step, the restart) or of the clock at a timer,
-after which the units, the timers and the breaches owed are given at a later wake (rule O of durable-proof.md 3.9); a
-403 answered before it is reported, so that a host that delivers from the notice does not leave the request without an
-answer; an instance named `.` or `..`, never written, with keys or without, with a notice; a 412 reported with the
-receiver's words, which name the fence, as what it did (the run stopped or, of a stale run of the receiver, nothing); a
-leap second in `Retry-After`, to its instant, and an RFC 850 date over 50 years ahead. A mutation for each.
+each entry of the run (a request's step, a settlement, a wake, a timer's step, the restart) or of the clock at a timer
+or at the restart, reported, after which the units, the timers and the breaches owed are given at a later wake (rule O
+of durable-proof.md 3.9); a restart whose store goes back on one instance, which serves the others, and one that meets
+an error of the host, which does not start; a 403 answered before it is reported, so that a host that delivers from the
+notice does not leave the request without an answer; an instance named `.` or `..`, never written, with keys or without,
+with a notice; a 412 reported with the receiver's words, which name the fence, as what it did (the run stopped or, of a
+stale run of the receiver, nothing); a leap second in `Retry-After`, to its instant, and an RFC 850 date over 50 years
+ahead. A mutation for each.
 
 **Mutations**, each of which must fail the gate: the verification skipped (every signature taken); the body left out of
 the signed string (or its length prefix left out); the request's string left out of the answer's; the generation left
@@ -1639,8 +1641,10 @@ an error of the store at any entry, not only at a wake.
 
 **Third list (2026-12-22)**, reported in the same way: (25) what an error of the store or of the clock kept from the
 host given at a later entry, whatever entry it cut, as one rule (rule O of durable-proof.md 3.9), and an adapter that
-serves when only the recovery of one instance failed after every check of the restart passed; (26) the notice of a 412
-given by the runtime once it has judged the answer, so that one of a stale run no longer says the run stops; (27) the
+serves when only the recovery of one instance failed after every check of the restart passed, a store breach found
+there quarantining that instance only (Q12); (26) the notice of a 412
+given by the runtime once it has judged the answer, so that one of a stale run no longer says the run stops, and also
+when the stop record cannot be written; (27) the
 waits of 11.5 kept through a 2xx that settles nothing, and growing from 1 ms with `retryDelay` 0; (28) a private key
 given for a peer as encoded PEM refused.
 

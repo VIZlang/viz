@@ -148,6 +148,8 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
   const last = new Map<string, Flying>(), delivered = new Map<string, Flying>();
   // the queues on which the runtime rejected a message: the step does not take it, so no side is made for it
   const rejected = new Set<string>();
+  // (and those whose side the runtime was seen to keep: one of them that is lost later is not such a queue)
+  const kept = new Set<string>();
   const q = (m: Map<string, Flying[]>, k: string) => { if (!m.has(k)) m.set(k, []); return m.get(k)!; };
   const exch = ports.map((): Value | undefined => undefined);
   // the `dedup` ids: the runtime's number of a message, by port, to the model's id of the same message
@@ -282,7 +284,8 @@ async function play(pair: Pair, sem: Semantics, made: Value[], tr: Trace,
       for (const [sl, ev] of queues) {
         // a side the runtime does not keep is the start: the peer at its initial state, with nothing sent to it (but
         // for a peer whose only messages the component's protocol rejected: it moved, and the runtime keeps no side)
-        if (!inst.peer.has(sl) && rejected.has(sl)) continue;
+        if (inst.peer.has(sl)) kept.add(sl);
+        else if (rejected.has(sl) && !kept.has(sl)) continue;
         const start = (): Conf[] => [{ e: p.contract.initial, p: [], f: [], u: [] }];
         const side: Side = inst.peer.get(sl) ?? { log: [], cfg: start(), fol: start() };
         stats.peers++;
