@@ -136,6 +136,7 @@ faults { loss any on be, dup 1 on cli, reorder 2 } // 0.1
   flight. Without `on`, every port whose contract is in order.
 - **`order none`** in a contract: any message in flight may arrive next. It is the channel, not a fault, and has
   no budget.
+- A budget is at least 0: `loss -1` or `dup -1` is a type error (`dead_letter N` needs at least 1).
 - Each port has at most one budget of each kind. Writing a 0.x fault twice keeps the last one, as in 0.x.
 - A proof holds for the budgets declared, and says so: `proved` gains the key `faults`, one entry per budget,
   such as `{"fault": "loss", "budget": "any", "ports": ["be"], "text": "any number of losses on be"}`.
@@ -274,8 +275,12 @@ adds `warnings`, one per part of the profile the service lacks.
   - Arithmetic on terms is exact (see "Arithmetic").
   - With `for each k:`, an amount of an event written `port[k]` counts only the events of the conversation `k`.
 - **Bound values:** `cli?Login(c) precedes each cred!Verify(c)`. The field of `Verify` must be equal to the
-  field of the last `Login`. Names bind fields by position; `_` skips a field. Only in `precedes each`,
-  `respond`, and the amounts of `always`. In an event that is both A and B, B is checked before A re-arms.
+  field of the last `Login`. Names bind fields by position; `_` skips a field, and a name appears at most once in an
+  event. A name binds values of one type, as in a handler: an `opaque`, `ordered` or `date …` written in place
+  (`x: ordered`) is a type of its own, so fields that share a value name one declared type; an `enum` written in place
+  with the values of another is that enum, and integers are one type, whatever their ranges. Only in
+  `precedes each`, `respond`, and the amounts of `always`. In an event that is both A and B, B is checked before A
+  re-arms.
 - **`respond`** is checked with the clients quiet: no new message arrives on a `provides` port, while the
   messages in flight and the providers' responses go on. If nothing else can happen and B has not come,
   the violation is `obligation`.
@@ -302,6 +307,7 @@ component PaymentImpl for Payments {
 ```
 
 Statements: `x = expr`, `send port!Msg(args)`, `if cond { } else if cond { } else { }`.
+The parameters of a handler have distinct names, as do those of an external (`_` is a name here, not a skipped field).
 `;` is optional. Expressions: integers, `true`, `false`, `none`, variables, parameters, enum values,
 `+ - * / %`, `min`, `max`, `abs`, `round_div` (see "Arithmetic"), `== != < <= > >=`, `and or not`, calls to
 externals, parentheses. There is no `&&`, `||` or `!` in expressions, and there are no user-defined
@@ -516,7 +522,8 @@ gap = abs(min(a, b) - max(c, 0))
 - **Exact integers.** Every operation is on mathematical integers: an intermediate value may go beyond 2^53
   and stay exact (`(x * y) / y` is `x` for any `x` and any nonzero `y`). A literal and a range bound are at most
   2^53 - 1 (9007199254740991) in absolute value, so a value beyond it never fits a variable, a field or a
-  message: storing or sending it is the usual runtime error of a value outside its range.
+  message: storing or sending it is the usual runtime error of a value outside its range. Passing it to an external is
+  a runtime error too (`runtime.beyond_exact`).
 - **Division by zero** (`/`, `%` or `round_div` with a divisor `0`) is a runtime error that names its line.
   The checker tries every value of the divisor's range, so it finds the zero if the program can reach it.
 - **Types.** The operators and functions take integers. Instants and durations take no `*`, `/` or `%`.
@@ -1073,9 +1080,11 @@ before in the trace (`#1`, `#2`, `#3`…), and integers show the values sent.
 diagrams (BDDs, built in, with no dependency), instead of listing them value by value. A range such as
 `int[0..1000000000]` costs the bits of its values, not their number.
 - **Same semantics.** E4 runs the step function of `viz run`, with the integers of each state replaced by
-  placeholders. The handlers run over bit-vectors: `+` and `-` are circuits, and each comparison and range check is
-  tried both ways, each under its condition. The verdict is the default engine's. The differential test compares
-  both on random programs (`test/differential/run-e4.ts`, and with `--opaque` on programs with opaque values).
+  placeholders. The handlers run over bit-vectors: `+` and `-` are circuits, and each comparison, each range check
+  and each check that an external's argument is an exact integer is tried both ways, each under its condition. The
+  verdict is the default engine's. The differential test compares
+  both on random programs (`test/differential/run-e4.ts`, with `--opaque` on programs with opaque values, and with
+  `--edge` on ranges at 2^53 - 1 and -(2^53 - 1)).
 - **Opaque values.** They are not in the sets: a skeleton (a state without its integers) keeps them, renamed as in the
   default search ("Values"), so two states that differ only by a renaming have one skeleton. A peer's message takes, in
   each opaque field, a value present in the state, a new one that an earlier field of the message took, or one more new

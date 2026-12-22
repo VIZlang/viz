@@ -1243,6 +1243,15 @@
       ]
     },
     {
+      "code": "type.duplicate_param",
+      "area": "type",
+      "rule": "spec.md#component",
+      "summary": "A name given to two parameters of one handler or of one external.",
+      "values": [
+        "name"
+      ]
+    },
+    {
       "code": "type.duplicate_port",
       "area": "type",
       "rule": "spec.md#service-ports-externals-properties-goals-and-faults",
@@ -1819,6 +1828,16 @@
       "area": "type",
       "rule": "spec.md#properties",
       "summary": "A bound of an amount below 0."
+    },
+    {
+      "code": "type.negative_fault_budget",
+      "area": "type",
+      "rule": "spec.md#faults",
+      "summary": "'loss N' or 'dup N' with N below 0.",
+      "values": [
+        "kind",
+        "n"
+      ]
     },
     {
       "code": "type.new_as_key",

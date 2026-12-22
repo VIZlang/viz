@@ -323,6 +323,7 @@ err("type.bind_timeline", svc("  property p: cli?Ping(a) precedes each cli!Pong"
 err("type.duplicate_bind", svc("  external ok(x: int[0..3], y: int[0..3]): bool\n  property p: ok(a, a) is true precedes each cli!Pong"));
 err("type.binding_not_allowed", svc("  property p: never cli?Ping(x)"));
 err("type.alternatives_bind_differ", svc("  property p: cli?Ping(x) or cli?Ping(_) precedes each cli!Pong"));
+err("type.duplicate_param", svc("  external ok(x: int[0..3], x: int[0..3]): bool"));
 err("type.bind_types_differ", svc("  property p: cli?Ping(x) precedes each cli!Pong(x)", "type Col = enum { Red, Green }", echo({ pong: "c: Col" })));
 err("type.name_not_bound", svc("  property p: cli?Ping(x) precedes each cli!Pong(y)"));
 err("type.duplicate_property", svc("  property p: never cli?Ping\n  property p: never cli?Ping"));
@@ -344,6 +345,7 @@ err("type.for_each_key_types", ksvc("  property p: for each k: never cli[k]?Open
 err("type.for_each_unused", ksvc("  property p: for each k: never cli?Open"));
 err("type.goal_outcome", svc("  external ok(): bool\n  goal g: reach ok() is true"));
 err("type.goal_key", ksvc("  goal g: reach cli[k]!Done"));
+err("type.negative_fault_budget", svc("  faults { loss -1 on cli }"));
 err("type.dead_letter_below_one", broker("  faults { dead_letter 0 on jobs }"));
 err("type.broker_port_not_provided", broker("  faults { redeliver on out }", "  provides jobs: Deliver max 1\n  requires out: Publish max 1"));
 err("type.broker_port_needs_key", svc("  faults { redeliver on cli }"));

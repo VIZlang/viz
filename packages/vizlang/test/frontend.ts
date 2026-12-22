@@ -161,6 +161,15 @@ for (const [form, prop] of [
   ["the first event of 'only if'", "property p: cli?Ask from Bee only if cli!Yes"],
   ["the second event of 'only if'", "property p: cli!Yes only if cli?Ask from Bee"],
 ]) refuses(`a misspelt sender in ${form} (SN3)`, "type.sender_value", from(ANY, undefined, `  ${prop}`), FROM);
+// the sender's name is one more name of the event: given to a field too, it appears twice (in a goal, in a rule that
+// compares names, and in a handler)
+{
+  const sent = (prop: string) => `type T = opaque\ncontract C { message A(x: T)  message Ok  queue 1  protocol { initial I  I ? A -> W  W ! Ok -> I } }\nservice S { provides p: C from T  allow { p?A by any }  ${prop} }`;
+  const by = (who: string) => `component X for S { on p?A(x) from ${who} { send p!Ok } }`;
+  refuses("the sender named as a field, in a goal (SN3)", "type.duplicate_bind", sent("goal g: reach p?A(x) from x"), by("w"));
+  refuses("the sender named as a field, in 'precedes each' (SN3)", "type.duplicate_bind", sent("property q: p?A(x) from x precedes each p?A(x)"), by("w"));
+  refuses("the sender named as a field, in a handler (SN3)", "type.name_hidden", sent(""), by("x"));
+}
 refuses("an enum of senders with a value 'any' (SN1)", "type.sender_type", service({ decls: "type R = enum { any, B }", port: "provides cli: Shop from R", items: "  allow { cli?Ask by any }" }));
 refuses("a message field named 'from' on a port with senders (SN3)", "type.name_hidden", service({ decls: ROLE, port: "provides cli: Shop from R", items: "  allow { cli?Ask by any }", contract: contract().replace("message Ask", "message Ask(from: bool)") }), comp("  on cli?Ask(x) { send cli!Yes }"));
 refuses("a read parameter named 'from' on a port with senders (SN3)", "type.name_hidden", service({ decls: ROLE, port: "provides cli: Shop from R", items: "  allow { cli?Ask by any  cli@N by any }", contract: contract({ reads: "  read N(from: bool): bool" }) }), reads("read N(x) = x"));
