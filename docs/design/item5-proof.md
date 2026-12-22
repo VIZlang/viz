@@ -389,7 +389,7 @@ other action is kept, at the current instant. The level, and so the length ≡ c
 
 ## 6. Effect on the search and the counts
 
-- **Programs E4 accepted before** (no opaque value, no date): the renaming is the identity and the new code paths are
+- **Programs E4 accepted before** (no opaque value, no date; not a value of a `duration` type, which E4 now refuses): the renaming is the identity and the new code paths are
   not entered, so E4's output is unchanged, byte for byte (gate G4).
 - **The default engines** are not changed: E4 stays opt-in (`--engine bdd`), so PO18 holds for them trivially.
 - **E4's `states`** counts skeletons, as today. On a search that runs to the end (`proved`, `unreachable_goal`), every

@@ -172,7 +172,7 @@ for (const d of DIRECTED) {
 console.log("[the programs still outside E4]");
 {
   const dur = check("type T = opaque\ntype G = duration { 3d, 7d }\ncontract Front {\n  message Put(x: T, g: G)\n  queue 1\n  protocol { initial I  I ? Put -> I }\n}\nservice S { provides cli: Front }\n", "component C for S { on cli?Put(x, g) { } }", { engine: "bdd" });
-  line(/outside engine E4 in 0\.1: it has opaque values and values of a duration type/.test(refusal(dur)), `an opaque value beside a duration (milestone M2): ${refusal(dur)}`);
+  line(/outside engine E4 in 0\.1: it has values of a duration type/.test(refusal(dur)), `an opaque value beside a duration (milestone M2): ${refusal(dur)}`);
   const date = check("type T = opaque\ntype Day = date 1d in @2027-01-01 .. @2027-01-31 zone +00:00\ncontract Front {\n  message Put(x: T, d: Day)\n  queue 1\n  protocol { initial I  I ? Put -> I }\n}\nservice S { provides cli: Front }\n", "component C for S { on cli?Put(x, d) { } }", { engine: "bdd" });
   line(/it uses forms of 0\.1 \(keys, time/.test(refusal(date)), `an opaque value beside a date (milestone M2): ${refusal(date)}`);
 }
