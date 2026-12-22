@@ -553,6 +553,21 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
       } finally { await s.close(); }
     }
   }
+  // the durable HTTP adapter with a response horizon of one commit (docs/design/durable-proof.md 3.7, Q10): a retry of a
+  // request whose commit left it is not run, and refused with 500 and the code
+  {
+    const g = await loadGenerated(load(svc(), comp(h("x = n"), "  var x: int[0..3]")), dir, `case${++k}`);
+    const { serveDurable } = await import("../src/runtime/http.js");
+    const { MemoryStore } = await import("../src/runtime/store/index.js");
+    const s = await serveDurable(g, { store: new MemoryStore(), generation: 1, peers: {}, horizon: 1, onBreach: () => {}, onNotice: () => {} });
+    try {
+      const ping = (id: string) => fetch(`${s.url}/v0/e/cli/Ping`, { method: "POST", body: JSON.stringify({ n: 1 }), headers: { "content-type": "application/json", "message-id": id } });
+      const first = [(await ping("m1")).status, (await ping("m2")).status];
+      const r = await ping("m1");
+      const b = await r.json() as { code?: unknown; values?: unknown };
+      expect("runtime.recorded_not_run", `serveDurable, a retry whose commit left the response horizon (${first.join(", ")}, ${r.status})`, r.status === 500 ? b : { code: `HTTP ${r.status}` });
+    } finally { await s.close(); }
+  }
   // the durable HTTP adapter with retention by age on a port (docs/design/durable-proof.md 3.7; the option is internal,
   // given through `internalOf`): a unit of two messages, none recorded, on a port of capacity 1 is refused with 422
   {

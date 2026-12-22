@@ -27,8 +27,11 @@ export const RUNTIME = {
   "runtime.reentrant_delivery": { rule: "spec.md#generating-code-and-running-it", summary: "A delivery (or another entry that runs a step or changes the state) to an instance while a step of that instance is going on, from a host callback; refused, nothing changes.", values: ["entity", "entry"] },
   // not a step's error: the durable HTTP adapter's answer (403) to a request whose fencing headers it cannot
   // authenticate (docs/design/durable-op6.md 11.2), before anything of the instance is read
-  "runtime.peer_unauthenticated": { rule: "spec.md#generating-code-and-running-it", summary: "A request to the durable HTTP adapter that carries fencing headers (Viz-Store, Viz-Generation, Viz-Fence) without a signature that verifies with the key peerAuth binds to its store, or to an adapter with no peerAuth keys; refused with 403, nothing read or recorded." },
+  "runtime.peer_unauthenticated": { rule: "spec.md#generating-code-and-running-it", summary: "A request to the durable HTTP adapter that carries fencing headers (Viz-Store, Viz-Generation, Viz-Fence) without a signature that verifies with the key peerAuth binds to its store, or to an adapter with neither peerAuth keys nor peerAuth \"none\"; refused with 403, nothing read or recorded." },
   // not a step's error: the durable HTTP adapter's answer (422) to a unit with more ids than the capacity of a port
   // with retention by age, none of them recorded (docs/design/durable-proof.md 3.7), after the response index is read
   "runtime.unit_over_capacity": { rule: "spec.md#generating-code-and-running-it", summary: "A unit of messages to the durable HTTP adapter, none of whose ids the instance has recorded, with more ids than the capacity of a port with retention by age: it can never be taken, so it is refused with 422, nothing committed or recorded." },
+  // not a step's error: the durable HTTP adapter's answer (500) to a request the runtime did not run because an id of it
+  // is recorded and no record answers it (docs/design/durable-proof.md 3.7, Q10)
+  "runtime.recorded_not_run": { rule: "spec.md#generating-code-and-running-it", summary: "A request to the durable HTTP adapter with an id the instance has recorded and no record to answer it from (its commit left the response horizon, its dedup record was dropped or is in another conversation, or only a part of its unit was taken before); reported as a breach, not run, and answered with 500, which does not say that the request was not taken." },
 } as const satisfies Record<string, CodeInfo>;

@@ -304,8 +304,8 @@ deferral), not by the body alone; a 503 of a receiver outside VIZ stays `unknown
 its unit stays in flight and is handed again, counted as a copy. (2) A second answer keeps a unit in flight: a 403
 `runtime.peer_unauthenticated` (the receiver could not authenticate the sender's fencing headers), reported to the host
 (`onNotice`) and handed again after `retryDelay`, a delay until the two sides' keys agree. (3) A third cause of a
-deferral, under every policy like L0-F3's: a new id on a port with retention by age whose `seen` or response index is
-full of entries not past their expiry, or that arrives after a restart that raised `E` while an id the earlier run
+deferral, under every policy like L0-F3's: a new id on a port with retention by age whose `seen`, response index or, on
+a `dedup` port, `dedup` records are full of entries not past their expiry, or that arrives after a restart that raised `E` while an id the earlier run
 dropped could still pass item 9's expiry check (reason `retention`; durable-proof.md Q10 amended and 3.7), answered 503
 with `Retry-After` and `retry_in` up to the earliest stored expiry of the counted entries (or the end of that window),
 nothing committed and the id not recorded, so at the receiver that deferred it its retry is the message, not a copy (at
