@@ -206,7 +206,7 @@ for (const seed of sh.seeds) {
   }
 }
 ({ disagreements } = endOfSeeds(sh, { disagreements, tally }));
-console.log(`faults differential test: ${count} random programs (seeds ${from}..${from + count - 1}) in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+console.log(`faults differential test: ${count} random programs (seeds ${from}..${from + count - 1}) in ~${((Date.now() - t0) / 1000).toFixed(1)} s`);
 for (const [k, v] of [...tally].sort()) console.log(`  ${k}: ${v}`);
 const skipped = [...tally].filter(([k]) => k.includes("skipped")).reduce((a, [, v]) => a + v, 0);
 if (disagreements) { console.log(`faults differential test FAILED: ${disagreements} disagreement(s)`); process.exit(1); }

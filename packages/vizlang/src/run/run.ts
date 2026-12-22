@@ -430,7 +430,8 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
       if (!timeAct && !enabledIn(s, a)) throw new BadInput(`step ${steps.length}: ${JSON.stringify(a)} is not enabled`);
       let end: RunResult | null;
       try { end = apply(a, ext); } catch (e) {
-        if (e instanceof BadInput || !timeAct) throw e;
+        // (a crash is not an action refused)
+        if (e instanceof BadInput || !timeAct || e instanceof TypeError || e instanceof RangeError || /^internal error/.test((e as Error).message)) throw e;
         throw new BadInput(`step ${steps.length}: ${JSON.stringify(a)} is not enabled: ${(e as Error).message}`);
       }
       if (end) return end;
@@ -471,13 +472,16 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
     };
     const limit = opts.steps ?? DEFAULT_SEED_STEPS;
     for (let k = 0; k < limit; k++) {
+      // at the end of a range of dates every step is refused, a read's too: none is listed
+      if (sem.ended(s) >= 0) return { result: "stopped", reason: "no action enabled", steps, enabled: [], code: "stop.no_action" };
       // one entry per message for a peer's send (its values are drawn below), so that wide fields do not crowd out
-      // the other actions
-      const choices = [...sem.enabled(s, () => [null]).filter((a) => due(s, a)), ...openings(s)];
-      // with time: time may pass to the next deadline
+      // the other actions; the end of a unit of dates (the checker's tick) is no action of a run: time that passes takes it
+      const choices = [...sem.enabled(s, () => [null]).filter((a) => a.type !== "tick" && due(s, a)), ...openings(s)];
+      // with time: time may pass to the next deadline (the end of a unit of dates is one), and not when something is at
+      // its own, which comes first
       if (sem.timed) {
-        const next = Math.min(...sem.invariants(s).map((x) => x.h + x.b * scale - s.now!).filter((d) => d > 0));
-        if (Number.isFinite(next)) choices.push({ type: "advance", ms: next / scale });
+        const next = Math.min(...sem.invariants(s).map((x) => x.h + x.b * scale - s.now!));
+        if (next > 0 && Number.isFinite(next)) choices.push({ type: "advance", ms: next / scale });
       }
       // a read no property names is still possible and is listed; it is not drawn, since it changes nothing
       if (!choices.length) return { result: "stopped", reason: "no action enabled", steps, enabled: listEnabled(s), code: "stop.no_action" };

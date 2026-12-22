@@ -291,6 +291,8 @@ export class Clocks {
     const c = this.cs[i], b = unitStart(t + 1, c), unit = unitOf(b, c);
     return { unit, ms: unitStart(unit + 1, c) - b };
   }
+  /** the ms from the end of unit `t` of clock `i` to the end of its range */
+  toEnd(i: number, t: number): number { return absEnd(this.cs[i]) - unitStart(t + 1, this.cs[i]); }
   /** what clock `i` passes at once when `ms` whole ms pass after the end of its unit `t` (5.2 (4)): up to the unit of
    *  that instant, the last one that is not empty, or the one before the boundary that reaches a date of `dates`,
    *  whichever is first; and how much later that unit ends. Null when no boundary is passed. */

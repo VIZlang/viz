@@ -975,8 +975,9 @@ export class Semantics {
         if (dk.t[0] < 0) throw new Error(`${a.type}: the run with a date clock has not started`);
         for (let i = 0; i < dk.h.length; i++) {
           if (!this.clock.require(NOW, "<", { base: dk.h[i]!, off: 0 })) {
-            const c = this.dclocks[i];
-            return { k: "disabled", why: dk.t[i] >= this.clocks!.last[i] ? `outside_date_range: the range of ${c.name} has ended` : `the unit of ${c.name} ends first` };
+            // on the concrete clock, a range that ended says so, whichever clock is declared first (the search shows no reason)
+            const over = opts.clock ? -1 : this.ended(n), c = this.dclocks[over < 0 ? i : over];
+            return { k: "disabled", why: over >= 0 ? `outside_date_range: the range of ${c.name} has ended` : `the unit of ${c.name} ends first` };
           }
         }
       }
@@ -1149,6 +1150,13 @@ export class Semantics {
     }));
   }
 
+  /** On the concrete clock, the first clock of dates whose range has ended at the state's instant, or -1: no step and no
+   *  time is left then */
+  ended(s: State): number {
+    const dk = s.dk;
+    return !dk || dk.t[0] < 0 ? -1 : dk.h.findIndex((h, i) => h! <= s.now! && dk.t[i] >= this.clocks!.last[i]);
+  }
+
   private advance(n: State, ms: number): StepResult {
     const scale = this.opts.scale ?? 1;
     if (!this.timed) throw new Error("advance: the program does not use time");
@@ -1163,10 +1171,13 @@ export class Semantics {
     const cl = this.clocks!;
     if (n.dk && n.dk.t[0] >= 0) {
       const dk = n.dk;
+      // no boundary step is taken at the end of the first range that ends, nor passed at once (item4-proof.md O4): every
+      // clock still shows there the unit that ends, as in the checker, whether a timer waits for the next one or not
+      const over = Math.min(...dk.h.map((h, i) => h! + cl.toEnd(i, dk.t[i]) * scale)), till = Math.min(target, over - 1);
       this.dclocks.forEach((_c, i) => {
         const h = dk.h[i]!;
-        if (h > target) return;
-        const to = cl.pass(i, dk.t[i], Math.floor((target - h) / scale), dk.ta.flatMap((x) => (x !== null && x.c === i ? [x.d] : [])));
+        if (h > till) return;
+        const to = cl.pass(i, dk.t[i], Math.floor((till - h) / scale), dk.ta.flatMap((x) => (x !== null && x.c === i ? [x.d] : [])));
         if (to) { dk.t[i] = to.unit; dk.h[i] = h + to.ms * scale; }
       });
     }

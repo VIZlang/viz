@@ -301,5 +301,5 @@ console.log("[K: the findings of po17-o7.md section 9, fixed]");
 }
 
 console.log(`  rules and branches the programs reached: ${rules.size}`);
-console.log(`\npo17-o7: ${passes} passed, ${failures} failed; ${((performance.now() - t0) / 1000).toFixed(1)} s`);
+console.log(`\npo17-o7: ${passes} passed, ${failures} failed; ~${((performance.now() - t0) / 1000).toFixed(1)} s`);
 process.exitCode = failures ? 1 : 0;

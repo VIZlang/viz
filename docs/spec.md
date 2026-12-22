@@ -723,7 +723,8 @@ on cli?Cancel { if now(Day) < end { send cli!Refund(round_div(price * (end - now
   stretch between two boundaries of any clock. A counterexample writes its first instant as `start` on its first
   step, `"start": "@2027-01-01T23:59:59.999"`, in the offset of the first clock's type (an explicit offset,
   `…-03:00` or `…Z`, is also read); `viz run --trace` starts there (by default, at the first instant of the
-  range). Every step shows `today`, now(D) of each clock, `{"Day": "@2027-01-01"}`.
+  range). Every step shows `today`, now(D) of each clock, `{"Day": "@2027-01-01"}`; at the exact end of the first range that
+  ends, where nothing more happens, each clock shows the unit that ends there.
 - **Timers at a date.** `start T at d`, with d a date of any type, fires at the first instant of unit d,
   within the lag. A date not after `now(D)` fires at once, within the lag. A date outside the range is a runtime
   error. A trace shows a timer waiting for its date as `"T": "at @2027-01-05"`. The timers of map entries take
@@ -779,8 +780,9 @@ service S {
   the jump, where the next unit begins. **At the end of the range** there may be no next unit: a range that ends inside a
   jump (hours `01:00 .. 02:00` of 28 March 2027 in Paris) ends at the instant of the jump, which is also the first
   instant of its empty last units. No step happens there, so a timer at one of them waits and never fires, like any
-  timer due at the end of the range or after it (see "The horizon" above): what only that timer would answer is not
-  reported, and a deadline inside the range is. With one more unit in the range the timer fires.
+  timer due at the end of the range or after it (see "The horizon" above): an obligation that only that
+  timer would meet is not reported, a deadline inside the range is, and a goal that only it would reach is unreachable.
+  The timer fires when the range goes on past the jump.
 - **The start of a run** is written with its offset when a clock names a zone,
   `"start": "@2027-10-31T02:30:00.000+01:00"`, with seconds for the offsets that have them (`+00:09:21`, Paris before 1911).
   `viz run` also reads a start without an offset, and refuses one that the wall clock never shows, or shows twice: the
@@ -1238,6 +1240,8 @@ the clock, so the same input gives the same output, byte for byte.
 - With `--seed S`, the run goes on with actions, values and external results chosen pseudo-randomly from
   S, for at most `--steps N` steps (default 100), and stops with `reason` `step limit` or `no action enabled`.
   It does not draw the reads that no property or goal names, which change nothing: at a stop, `enabled` lists them too.
+  With a clock of dates, time also passes to the end of a unit, and the run stops at the end of the range, where no
+  action is left and `enabled` is empty.
 - A handler that calls an external predicate whose result the trace does not give stops the run with
   `reason` `external result needed` and `needs` (the step, its `act` and the `call`).
 - A violation, at a step or in the checks on a state, ends the run: `{"result": "violation", "kind",

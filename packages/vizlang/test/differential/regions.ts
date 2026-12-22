@@ -192,12 +192,14 @@ class RegionClock implements StepClock {
 }
 
 /** Rules of a test's own (frontend-rules.ts), given the actions the step function lists in each state and each step the
- *  search takes: what they return, unless it is "", ends the search with an error */
-export type Inspect = (service: RService, first: State) => { listed: (s: State, actions: Action[]) => string; stepped: (a: Action, r: StepResult) => string };
+ *  search takes from it (`within`: whether at most so many ms passed since an instant of the state): what they return,
+ *  unless it is "", ends the search with an error */
+export type Inspect = (service: RService, first: State) => { listed: (s: State, actions: Action[]) => string; stepped: (s: State, a: Action, r: StepResult, within: (handle: number, ms: number) => boolean) => string };
 
 /** With `target`, only that violation counts: a state or step with another one is a dead end, and the search goes on
- *  until it finds the target or ends. */
-export function referenceTimed(serviceSrc: string, componentSrc: string, opts: { maxStates?: number; target?: { kind: string; property?: string }; discrete?: Set<string>; inspect?: Inspect } = {}): RefResult {
+ *  until it finds the target or ends. With `narrow`, the search is no reference: it keeps at most `width` states of each
+ *  level, down to `depth`, and gives `inspect` the steps of a graph too large to search. */
+export function referenceTimed(serviceSrc: string, componentSrc: string, opts: { maxStates?: number; target?: { kind: string; property?: string }; discrete?: Set<string>; inspect?: Inspect; narrow?: { width: number; depth: number } } = {}): RefResult {
   const maxStates = opts.maxStates ?? 200_000;
   let service: RService, sem: Semantics, vars: { name: string; type: RType }[], K: { shift: number; M: number; K: number[] };
   // the clocks of dates: the units that have instants, of each clock, and its name; q ms are one unit of the clocks
@@ -301,7 +303,11 @@ export function referenceTimed(serviceSrc: string, componentSrc: string, opts: {
     n.dk!.ta.forEach((w, k) => { if (w && w.c === i && w.d <= x.unit) { n.tm![k] = now; n.dk!.ta[k] = null; } });
     return [{ s: n, reg: r }];
   };
+  const { width, depth: deepest } = opts.narrow ?? { width: Infinity, depth: Infinity };
   for (let depth = 0; level.length; depth++) {
+    if (depth === deepest) return { result: "inconclusive", states: seen.size };
+    // the states kept, spread over the level by a fixed step that is prime to most lengths
+    if (level.length > width) level = Array.from({ length: width }, (_, j) => level[(j * 7919) % level.length]);
     const next: typeof level = [];
     for (const { s, reg } of level) {
       if (seen.size > maxStates) return { result: "inconclusive", states: seen.size };
@@ -340,7 +346,7 @@ export function referenceTimed(serviceSrc: string, componentSrc: string, opts: {
           if (r.k === "need_test") { stack.push({ ext, watch, tests: [...tests, true], order }, { ext, watch, tests: [...tests, false], order }); continue; }
           if (r.k === "need_order") { for (let i = r.n - 1; i >= 0; i--) stack.push({ ext, watch, tests, order: [...order, i] }); continue; }
           if (r.k === "disabled") continue;
-          obeyed(rules?.stepped(a, r));
+          obeyed(rules?.stepped(s, a, r, (h, ms) => holds(reg, h, "<=", ms)));
           if (r.k === "violation") { fail(r.kind, r.property); if (opts.target) continue; break outer; }
           succ.push({ s: r.state, reg: (clk as RegionClock | null)?.reg ?? reg });
         }
