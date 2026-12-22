@@ -4,7 +4,8 @@
 const fs = require("node:fs");
 const path = require("node:path");
 
-const dir = path.join(__dirname, "..", "checker");
+const root = path.join(__dirname, "..", "checker");
+const dir = path.join(root, "dist");
 
 const { parse, lex } = require(path.join(dir, "lang", "parser.js"));
 const { buildModel } = require(path.join(dir, "lang", "typecheck.js"));
@@ -14,7 +15,7 @@ const { check } = require(path.join(dir, "check", "oracle.js"));
 /** Which checker sources this extension carries, or null when snapshot.json is missing. */
 function snapshot() {
   try {
-    return JSON.parse(fs.readFileSync(path.join(dir, "snapshot.json"), "utf8"));
+    return JSON.parse(fs.readFileSync(path.join(root, "snapshot.json"), "utf8"));
   } catch {
     return null;
   }
