@@ -16,8 +16,14 @@
 // concrete: values picked in the failing set, and a predecessor at each level before (a pre-image), down to the
 // initial state; `viz run` replays those actions, so the counterexample is the ordinary trace format.
 //
-// The subset of 0.1 (E4 refuses the rest): the forms of 0.x without opaque values (integers, enums and bools; + and
-// -; plain ports; faults; externals that are not pure), and properties that bind no integer field.
+// Opaque values (item 5 of 0.2, docs/design/item5-proof.md, PO7) stay in the skeleton, in canonical form: in each
+// opaque type, the first value a fixed traversal of the state meets is "#1", the next new one "#2", and so on (`Places`).
+// The environment chooses each opaque field of a message among the values of the state, the fresh ones that earlier
+// fields of the message took, and one new fresh value; == and != are decided on the names. The witness gives them back
+// the names of a trace: a new value gets a name not used before in it.
+//
+// The subset (E4 refuses the rest): the forms of 0.x (integers, enums, bools and opaque values; + and -; plain ports;
+// faults; externals that are not pure), and properties that bind no integer field.
 import { errorCode } from "../codes/index.js";
 import { EventSet, Expr, LangError, Stmt, propEvents, eventText } from "../lang/ast.js";
 import { RComponent, RService, RType, Value, newForms, typeName } from "../lang/typecheck.js";
@@ -26,6 +32,7 @@ import { ComponentImpl, DslComponent, NeedChoice, RuntimeErr, Send, Vars, Choose
 import { Action, MAX_EXTERNAL_CALLS, NeedTest, Semantics, State, StepResult, entryTimersOf } from "../run/step.js";
 import { Renderer } from "../run/render.js";
 import { run as runTrace } from "../run/run.js";
+import { TraceFresh } from "./domains.js";
 import { CheckOptions, CheckResult, DEFAULT_MAX_STATES, cutResult } from "./explore.js";
 import { describeProperty } from "./keyed.js";
 
@@ -43,7 +50,9 @@ export function e4Refusal(service: RService, comp: RComponent): string | null {
     ...service.ports.flatMap((p) => [...p.contract.messages.values()].flatMap((m) => m.fields.map((f) => f.type))),
     ...[...service.externals.values()].flat(),
   ];
-  if (types.some((t) => t.k === "opaque")) return "it has opaque values";
+  // milestone M2 of item 5 takes the values of duration types, with the dates; without opaque values such a program is
+  // treated as before
+  if (types.some((t) => t.k === "opaque") && types.some((t) => t.k === "duration")) return "it has opaque values and values of a duration type";
   for (const pr of service.properties) {
     for (const e of propEvents(pr.p)) {
       if (!e.binds || e.dir === "~" || e.dir === "is") continue;
@@ -185,7 +194,9 @@ class SymComponent implements ComponentImpl {
       const where = `line ${s.loc.line}`;
       if (s.k === "assign") {
         const v = this.eval(s.e, st, env, sends, choose);
-        st[s.name] = this.checked(this.varType.get(s.name)!, v, `'${s.name}'`, where);
+        const t = this.varType.get(s.name)!;
+        // an opaque variable may hold none, as in impl.ts; only sending none is an error
+        st[s.name] = t.k === "opaque" && (v === null || v === undefined) ? null : this.checked(t, v, `'${s.name}'`, where);
       } else if (s.k === "send") {
         const msg = this.s.portByName.get(s.port)!.contract.messages.get(s.msg)!;
         const args = s.args.map((a, i) => this.checked(msg.fields[i].type, this.eval(a, st, env, sends, choose), `field '${msg.fields[i].name}' of ${s.port}!${s.msg}`, where));
@@ -246,6 +257,56 @@ function canon(s: State): Canon {
   return { key: JSON.stringify(state), state, src };
 }
 
+/** The places of a state that hold a value, with their types, in a fixed order that depends on the shape of the state
+ *  only: the variables in declaration order, the messages in flight to the component and from it and the clients' last
+ *  messages, port by port, then the values the monitors bind (Lemma 3 of docs/design/item5-proof.md). */
+class Places {
+  /** per port, per message: the types of its fields */
+  private fields: Map<string, RType[]>[];
+  /** per property: the types of its monitor's entries, null for a flag or a count; null for a monitor without values */
+  private monitors: ((RType | null)[] | null)[];
+  /** the opaque types of the program: their index is the class of TraceFresh */
+  readonly opaque: string[];
+  constructor(service: RService, private comp: RComponent) {
+    this.fields = service.ports.map((p) => new Map([...p.contract.messages.values()].map((m) => [m.name, m.fields.map((f) => f.type)])));
+    this.monitors = service.properties.map((pr) => {
+      const p = pr.p;
+      if (p.k !== "respond" && !(p.k === "precedes" && p.each)) return null;
+      // the values bound by the first event of the trigger, as Semantics keeps them: [open, value…]
+      const e = p.a[0];
+      const i = service.ports.findIndex((x) => x.name === e.port);
+      const ts = this.fields[i].get(e.msg)!;
+      return [null, ...(e.binds ?? []).flatMap((b, k) => (b === null ? [] : [ts[k]]))];
+    });
+    const types = [...comp.vars.map((v) => v.type), ...this.fields.flatMap((m) => [...m.values()].flat())];
+    this.opaque = [...new Set(types.flatMap((t) => (t.k === "opaque" ? [t.name] : [])))];
+  }
+  /** the state with `f` applied to each value, in the order of the places */
+  map(s: State, f: (t: RType, v: Value) => Value): State {
+    const v: Vars = { ...s.v };
+    for (const x of this.comp.vars) v[x.name] = f(x.type, v[x.name] as Value);
+    const msg = <M extends { m: string; a: Value[] }>(i: number, m: M): M => { const ts = this.fields[i].get(m.m)!; return { ...m, a: m.a.map((x, k) => f(ts[k], x)) }; };
+    const ci = s.ci.map((q, i) => q.map((m) => msg(i, m)));
+    const co = s.co.map((q, i) => q.map((m) => msg(i, m)));
+    const last = s.last.map((m, i) => m && msg(i, m));
+    const mon = s.mon.map((m, j) => { const ts = this.monitors[j]; return ts ? (m as Value[]).map((x, k) => (ts[k] ? f(ts[k]!, x) : x)) : m; });
+    return { ...s, v, ci, co, last, mon };
+  }
+  /** the state with its opaque values in canonical form, and the new name of each value, per opaque type */
+  rename(s: State): { state: State; names: Map<Value, Value>[] } {
+    const names = this.opaque.map(() => new Map<Value, Value>());
+    const state = this.map(s, (t, v) => {
+      if (t.k !== "opaque" || v === null || v === undefined) return v;
+      const m = names[this.opaque.indexOf(t.name)];
+      if (!m.has(v)) m.set(v, `#${m.size + 1}`);
+      return m.get(v)!;
+    });
+    return { state, names };
+  }
+  /** the types of the fields of message `msg` of port `i` */
+  of(i: number, msg: string): RType[] { return this.fields[i].get(msg)!; }
+}
+
 interface Failure { level: number; kind: string; property?: string; key: string; set: Node; step?: { a: Action; ext: boolean[]; dec: boolean[] } }
 
 /** A resource limit of E4 (BDD nodes, integer places): the search ends `inconclusive`, never with a verdict. */
@@ -296,6 +357,9 @@ function searchBdd(service: RService, impl: ComponentImpl, opts: CheckOptions, t
     return { v: bdd.add(u, bdd.constVec(L, w)), lo: L, hi: H };
   };
   const sym = new SymComponent(comp, service, bdd, (j) => placeSym(j));
+  const places = new Places(service, comp);
+  /** the skeleton of a state: its opaque values in canonical form, then its integers numbered */
+  const skeleton = (s: State): Canon => canon(places.opaque.length ? places.rename(s).state : s);
   const sem = new Semantics(service, sym, { timers: comp.timers ?? [], entryTimers: entryTimersOf(sym.variables()) });
   let fresh = 0;
   const domain = (t: RType): Value[] => {
@@ -303,9 +367,33 @@ function searchBdd(service: RService, impl: ComponentImpl, opts: CheckOptions, t
       case "bool": return [false, true];
       case "enum": return t.values;
       case "int": return [`$f${t.lo}:${t.hi}:${fresh++}`];
+      case "opaque": return ["#"]; // filled in by `choices`
       default: throw new Error(`internal error: E4: a field of type ${typeName(t)}`);
     }
   };
+  /** The actions of a skeleton. A peer's message takes its opaque fields one after the other, as the default search
+   *  does (`forEachChoice`, domains.ts): each is a value of the state (`#1` … `#n`), one of the fresh values that an
+   *  earlier field took (`#(n + 1)` … `#(n + j)`), or the next one, `#(n + j + 1)`. */
+  function* choices(state: State): Generator<Action> {
+    const present = places.opaque.length ? places.rename(state).names.map((m) => m.size) : [];
+    for (const a of sem.enabled(state, domain)) {
+      if (a.type !== "env_send" || !present.length) { yield a; continue; }
+      const types = places.of(service.ports.findIndex((p) => p.name === a.port), a.msg);
+      const known = present.slice();
+      const values: Value[] = [];
+      const fill = function* (k: number): Generator<Value[]> {
+        if (k === types.length) { yield values.slice(); return; }
+        const t = types[k];
+        if (t.k !== "opaque") { values[k] = a.values[k]; yield* fill(k + 1); return; }
+        const c = places.opaque.indexOf(t.name);
+        for (let j = 1; j <= known[c]; j++) { values[k] = `#${j}`; yield* fill(k + 1); }
+        values[k] = `#${++known[c]}`;
+        yield* fill(k + 1);
+        known[c]--;
+      };
+      for (const vs of fill(0)) yield { ...a, values: vs };
+    }
+  }
   const cstVec = (c: bigint, w: number) => bdd.constVec(c, w);
   /** x == the next value of place j (x within [L, H] on the path that made it) */
   const setTo = (j: number, x: SymInt): Node => {
@@ -342,7 +430,7 @@ function searchBdd(service: RService, impl: ComponentImpl, opts: CheckOptions, t
   let firstCut: string | null = null;
   /** the successors of a skeleton and its set, per action and per path through the handler */
   function* successors(state: State, set: Node): Generator<{ a: Action; ext: boolean[]; dec: boolean[]; G: Node; r: StepResult; made: Map<string, SymInt> }> {
-    for (const a of sem.enabled(state, domain)) {
+    for (const a of choices(state)) {
       const stack: { ext: boolean[]; dec: boolean[] }[] = [{ ext: [], dec: [] }];
       while (stack.length) {
         const { ext, dec } = stack.pop()!;
@@ -369,7 +457,7 @@ function searchBdd(service: RService, impl: ComponentImpl, opts: CheckOptions, t
   sym.begin(1, []);
   const init = sem.initial();
   if (init.k !== "ok") return { result: "violation", kind: "runtime_error", detail: "error creating the initial state", steps: [], states: 0, ...ms() };
-  const c0 = canon(init.state);
+  const c0 = skeleton(init.state);
   if (c0.src.length > MAX_SLOTS) throw new E4Limit(`a state has more than ${MAX_SLOTS} integer places`);
   const skeletons = new Map<string, State>([[c0.key, c0.state]]);
   const reached = new Map<string, Node>([[c0.key, image(1, relation(c0, new Map()))]]);
@@ -394,7 +482,7 @@ function searchBdd(service: RService, impl: ComponentImpl, opts: CheckOptions, t
         }
         if (t.r.k !== "ok") continue;
         transitions++;
-        const cn = canon(t.r.state);
+        const cn = skeleton(t.r.state);
         if (cn.src.length > MAX_SLOTS) throw new E4Limit(`a state has more than ${MAX_SLOTS} integer places`);
         if (!skeletons.has(cn.key)) { skeletons.set(cn.key, cn.state); progress.states = skeletons.size; }
         const img = image(t.G, relation(cn, t.made));
@@ -454,6 +542,8 @@ function searchBdd(service: RService, impl: ComponentImpl, opts: CheckOptions, t
   }
   function violation(f: Failure): CheckResult {
     const steps: { act: Action; externals: { result: boolean }[] }[] = [];
+    /** the state each step of the search leads to (none for the failing step): its skeleton and its integers */
+    const reach: { key: string; vals: bigint[] }[] = [];
     let key = f.key;
     let vals = valuesOf(f.set, canonSlots(key));
     if (f.step) steps.push({ act: concrete(f.step.a, [], []), externals: f.step.ext.map((x) => ({ result: x })) });
@@ -464,11 +554,12 @@ function searchBdd(service: RService, impl: ComponentImpl, opts: CheckOptions, t
       for (const [pk, pset] of levels[lv - 1]) {
         for (const t of successors(skeletons.get(pk)!, pset)) {
           if (t.r.k !== "ok") continue;
-          const cn = canon(t.r.state);
+          const cn = skeleton(t.r.state);
           if (cn.key !== key) continue;
           const pre = bdd.and(t.G, bdd.restrict(relation(cn, t.made), fixNext, `w${lv}:${steps.length}`));
           if (pre === 0) continue;
           steps.unshift({ act: concrete(t.a, cn.src, vals), externals: t.ext.map((x) => ({ result: x })) });
+          reach.unshift({ key, vals });
           vals = valuesOf(pre, canonSlots(pk));
           key = pk;
           found = true;
@@ -480,12 +571,46 @@ function searchBdd(service: RService, impl: ComponentImpl, opts: CheckOptions, t
     }
     // the concrete run: viz run's trace format, and the detail from the concrete step function
     const dsl = new DslComponent(comp, service);
+    if (places.opaque.length) nameValues(dsl, steps, reach);
     const r = runTrace(service, dsl, { trace: steps });
     const kindOk = f.kind === "deadlock" || f.kind === "obligation"
       ? r.result !== "error"
       : r.result === "violation" && r.kind === f.kind && (f.property === undefined || r.property === f.property);
     if (!kindOk) throw new Error(`internal error: E4: the witness of ${f.kind} does not replay (${JSON.stringify(r).slice(0, 400)})`);
     return { result: "violation", kind: f.kind as never, detail: detailOf(dsl, steps, f), ...(f.property !== undefined ? { property: f.property } : {}), steps: (r as unknown as { steps: never[] }).steps, states: skeletons.size, ...ms(), ...errorCode(r.result === "violation" ? r : undefined) };
+  }
+  /** Gives the opaque values of the witness the names of a trace, in place: the steps name them as the skeleton they
+   *  start from does. The concrete step function runs from the initial state; at each step, a value of the skeleton is
+   *  the value of the concrete state that has its canonical name, and a fresh one gets a name not used before in the
+   *  trace. Each state must have the skeleton and the integers of the state the search found. */
+  function nameValues(dsl: DslComponent, steps: { act: Action; externals: { result: boolean }[] }[], reach: { key: string; vals: bigint[] }[]) {
+    const cs = new Semantics(service, dsl, { timers: comp.timers ?? [], entryTimers: entryTimersOf(dsl.variables()) });
+    const names = new TraceFresh();
+    let s = (cs.initial() as { state: State }).state;
+    steps.forEach((st, k) => {
+      const now = places.rename(s).names;
+      names.saw(now.map((m) => [...m.keys()]));
+      const a = st.act;
+      if (a.type === "env_send") {
+        const back = now.map((m) => new Map([...m].map(([v, c]) => [c, v])));
+        const types = places.of(service.ports.findIndex((p) => p.name === a.port), a.msg);
+        const values = a.values.map((v, j) => {
+          const t = types[j];
+          if (t.k !== "opaque") return v;
+          const c = places.opaque.indexOf(t.name);
+          if (!back[c].has(v)) back[c].set(v, names.opaque(c, new Set(back[c].values())));
+          return back[c].get(v)!;
+        });
+        st.act = { ...a, values };
+      }
+      if (k >= reach.length) return; // the failing step, which viz run checks
+      const r = cs.step(s, st.act, st.externals.map((x) => x.result));
+      if (r.k !== "ok") throw new Error(`internal error: E4: step ${k + 1} of the witness gave ${r.k}`);
+      s = r.state;
+      const c = canon(places.map(places.rename(s).state, (t, v) => (t.k === "int" ? `$=${v}` : v)));
+      const want = reach[k];
+      if (c.key !== want.key || c.src.some((x, j) => BigInt(x.slice(2)) !== want.vals[j])) throw new Error(`internal error: E4: step ${k + 1} of the witness leads to another state than the search's`);
+    });
   }
   function canonSlots(key: string): number { return (key.match(/"\$\d+"/g) ?? []).length; }
 

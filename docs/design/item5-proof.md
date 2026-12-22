@@ -2,8 +2,8 @@
 
 The proof document of item 5 of the 0.2 design (docs/design/0.2-design.md, "Engine E4 for opaque values and dates",
 obligations PO7 and PO8). It extends engine E4, the BDD engine of 0.1 (`viz check --engine bdd`), to opaque values
-and to dates, and proves that its verdicts are those of the default search. **Status: draft for review.** No code
-lands before the owner has reviewed it and decided section 12.
+and to dates, and proves that its verdicts are those of the default search. **Status: reviewed and decided
+(section 12); milestone M1, opaque values, is built (section 10).** "Today" below is E4 before M1.
 
 ## 1. Goal
 
@@ -381,7 +381,8 @@ other action is kept, at the current instant. The level, and so the length ≡ c
 - **The default engines** are not changed: E4 stays opt-in (`--engine bdd`), so PO18 holds for them trivially.
 - **E4's `states`** counts skeletons, as today. On a search that runs to the end (`proved`, `unreachable_goal`), every
   skeleton E4 stores is the projection (integers forgotten, the event position dropped) of some state E2 stores, so
-  E4's count is at most E2's (gate G3). Opaque values multiply skeletons by their equality patterns (as they multiply
+  E4's count is at most E2's (gate G3), except where a message copied on a requires port gets an id that E2's state
+  does not have (open item O7). Opaque values multiply skeletons by their equality patterns (as they multiply
   E2's states), and a value of a `duration` type by at most its type's size (as in E2); dates cost bits, not units: a
   range of ten years of minutes (about 5.3 million units) is 23 bits a place.
 - **The clock of dates**: one skeleton for every start, where E2 has one state per segment (3.4).
@@ -424,7 +425,7 @@ E4 adds no assumption about the world. What its verdicts rest on, beyond E2's ow
   offsets and, once item 4 lands, named zones), 3,000 seeds: E4 ≡ E2. Ranges kept small enough for E2 to finish.
 - **G3. The count bound.** On every program of G1, G2 and the corpus that E4 accepts and both engines prove, E4's
   `states` is at most E2's. (On a violation the bound is not claimed: E4 finishes the failing level, E2 may stop
-  inside it.)
+  inside it.) Nor where copies on a requires port give messages ids that split skeletons (open item O7).
 - **G4. Regression.** Every program E4 accepted before item 5 (the E4 seeds of `run-e4.ts` and `test/e4.ts`) gives
   the same output, byte for byte.
 - **G5. Wide ranges.** A date type of ten years of minutes with arithmetic and a calendar function, and an opaque
@@ -459,7 +460,7 @@ E4 adds no assumption about the world. What its verdicts rest on, beyond E2's ow
 | | Milestone | Content |
 |---|---|---|
 | M0 | This document reviewed, section 12 decided (2026-12-19) | — |
-| M1 | Opaque values | canonical skeletons, the opaque domain of the environment, the replay with fresh names; G1, G3, G4 |
+| M1 | Opaque values (built 2026-12-21) | canonical skeletons, the opaque domain of the environment, the replay with fresh names; G1, G3, G4. In `check/e4.ts` (`Places`, `choices`, `nameValues`); G1 and G3 in `test/differential/run-e4.ts --opaque` (3,000 seeds, in `npm test`), G3 and the mutations on opaque values also in `test/e4-opaque.ts` with the corpus, G4 in `run-e4.ts`, `test/e4.ts` and `test/e4-opaque.ts` against `test/differential/e4-golden.json`, recorded with E4 as it was |
 | O6 | The calendar's domain in 0.1 (built) | `runtime.calendar_out_of_range` for an operand of a calendar function outside D, in every engine, before M2 (section 12) |
 | M2 | Date values | `none` in the skeleton, the range check, the linear operations (duration literals and values of `duration` types in units); the calendar tables, their check, the calendar's domain and the table budget (`limit.e4_calendar_domain`, `limit.e4_calendar_calls`); G2 (without the clock), G6 |
 | M3 | The clock of dates | the event list and `pos`, `begin`, the boundary step, `now(D)` as a table, windows, the witness's `start` and `advance`; G2 complete, G5 |
@@ -501,6 +502,20 @@ M1 and M2 are independent. M3 needs M2; with item 4, the boundary list is item 4
   rule on verdicts), with a conformance case for the generated code; (b) changes nothing in 0.1 but leaves E2's
   outcome there an engine message or a comparison decided on a NaN. **Recommended: (a)**, in its own change before M2,
   with the new code in the registry.
+- **O7. The ids of copied messages.** The step function gives a message of a requires port an id when the network copies
+  it (`dup` in `run/step.ts`), and E4's skeleton holds it; the state of the 0.x search has no such id. Two orders of
+  copying, or two copies of one message, then give several skeletons where E2 has one state, so the bound of section 6
+  (gate G3) does not hold there, with or without opaque values, in E4 as it was before this item too: a provider that
+  sends `Ev` in a loop with `queue 2` and `dup 1` is proved with 15 skeletons and 12 states of E2 (30 and 26 with an
+  opaque field), and with `queue 1` and `dup 2` with 19 and 16. The verdicts are not affected: E4 explores more
+  skeletons, each a state of the step function. Solutions: (a) leave the ids out of the skeleton, with a proof that two
+  states equal but for their ids stay so. Steps of the subset do read ids: `dup` gives a message one only if it has none,
+  and `freshId` takes the least one not in the state. So the proof must show that these reads change ids only, never
+  which actions are enabled, a value or a monitor, and that the steps that tell copies apart by id (`reorder`, a loss on
+  a requires port) are outside the subset; (b) number them by
+  first appearance, as the opaque values, which joins only a part of the skeletons; (c) keep them and the exception to
+  G3. Impact: (a) gives the bound back and changes `states` and `transitions` of programs E4 accepted before item 5
+  (G4's record, a review by a human). **Recommended: (a)**, in its own change.
 
 ## 12. Decisions for the owner
 
