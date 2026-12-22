@@ -300,7 +300,7 @@ component X for S {
     trace: [{ act: { type: "advance", ms: 31_449_600_000 } }, { act: { type: "env_send", port: "cli", msg: "Go", values: [] } }, { act: { type: "deliver", port: "cli" } }],
   }) as Run;
   line(long.result === "stopped" && (long.steps?.at(-1)?.variables.at as string) === "@2027-12-31T00:00:00.000" && Date.now() - t0 < 20_000,
-    `viz run passes 364 days of 1 ms units at once: ${long.result} ${long.message ?? long.steps?.at(-1)?.variables.at} in ${Date.now() - t0} ms`);
+    `viz run passes 364 days of 1 ms units at once: ${long.result} ${long.message ?? long.steps?.at(-1)?.variables.at} in ~${Date.now() - t0} ms`);
   // a start with more decimals than the clock counts exactly is an error, not a crash
   const fine = runComponent(ms1("2027-01-01T00:00:00.009"), echo, { start: 1e-101, trace: [] }) as Run;
   line(fine.result === "error" && /decimals of ms/.test(fine.message ?? ""), `a start of 1e-101 ms: ${fine.message}`);

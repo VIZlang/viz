@@ -559,5 +559,5 @@ const want = [...range(1, 68).map((i) => `R${i}`), "V2", "V3", "V11", "G3"];
 const covered = new Set(results.flatMap((r) => r.rules));
 const missing = want.filter((r) => !covered.has(r));
 if (missing.length) { failed++; console.log(`FAIL coverage: no check for ${missing.join(", ")}`); }
-console.log(`\npo17 lemmas: ${results.length} checks, ${cases} cases, ${failed} failed; rules covered ${want.length - missing.length} of ${want.length}; ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+console.log(`\npo17 lemmas: ${results.length} checks, ${cases} cases, ${failed} failed; rules covered ${want.length - missing.length} of ${want.length}; ~${((Date.now() - t0) / 1000).toFixed(1)} s`);
 process.exit(failed ? 1 : 0);

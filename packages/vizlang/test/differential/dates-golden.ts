@@ -45,8 +45,13 @@ export function runs(tool: Tool, p: { service: string; component: string }, seed
   const run = (trace: unknown[], start?: string) => tool.runComponent(p.service, p.component, { trace: trace as never, ...(start ? { start } : {}) });
   const advance = (ms: number) => ({ act: { type: "advance", ms } });
   const first = run([advance(0)]) as { steps?: { today?: Record<string, string> }[] };
-  const types = rangesOf(p), clocks = Object.keys(first.steps?.[0]?.today ?? {}).map((n) => types.get(n)!);
-  if (!clocks.length || clocks.includes(undefined as never)) return [first];
+  const types = rangesOf(p), clocks = Object.keys(first.steps?.[0]?.today ?? {}).map((n) => {
+    const t = types.get(n);
+    // (never the run of no time alone, which would compare less without a word)
+    if (!t) throw new Error(`the range of the clock ${n} is not read from the program's text`);
+    return t;
+  });
+  if (!clocks.length) return [first];
   const from = Math.max(...clocks.map((c) => c.from)), span = Math.min(...clocks.map((c) => c.to)) - from;
   /** `ms` in five parts, some of them 0 */
   const parts = (ms: number) => { const cuts = [0, below(ms + 1), below(ms + 1), below(ms + 1), below(ms + 1), ms].sort((x, y) => x - y); return cuts.slice(1).map((c, i) => advance(c - cuts[i])); };

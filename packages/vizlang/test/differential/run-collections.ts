@@ -16,6 +16,8 @@ import { endOfSeeds, shardOf } from "./shard.js";
 const args = process.argv.slice(2);
 const opt = (name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
 const count = Number(opt("--count") ?? 100);
+// (no program compares nothing, and must not pass)
+if (!(count >= 1)) { console.log(`collections differential test FAILED: --count is ${opt("--count")}, and a run takes at least one program`); process.exit(1); }
 const from = Number(opt("--from") ?? 1);
 const sh = shardOf(args, from, count);
 const verbose = args.includes("--verbose");
@@ -69,7 +71,7 @@ for (const seed of sh.seeds) {
   }
 }
 ({ disagreements } = endOfSeeds(sh, { disagreements, tally }));
-console.log(`collections differential test: ${count} random programs (seeds ${from}..${from + count - 1}) in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+console.log(`collections differential test: ${count} random programs (seeds ${from}..${from + count - 1}) in ~${((Date.now() - t0) / 1000).toFixed(1)} s`);
 for (const [k, v] of [...tally].sort()) console.log(`  ${k}: ${v}`);
 const skipped = [...tally].filter(([k]) => k.startsWith("skipped")).reduce((a, [, v]) => a + v, 0);
 if (disagreements) { console.log(`collections differential test FAILED: ${disagreements} disagreement(s)`); process.exit(1); }

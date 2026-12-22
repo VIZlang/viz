@@ -131,7 +131,7 @@ for (const seed of sh.seeds) {
   compare(`seed ${seed}`, g.service, g.component);
 }
 ({ disagreements, extra: { ties } } = endOfSeeds(sh, { disagreements, tally, extra: { ties } }));
-console.log(`differential test: ${count} random pairs (seeds ${from}..${from + count - 1}) and ${expected.cases.length} exactness cases in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+console.log(`differential test: ${count} random pairs (seeds ${from}..${from + count - 1}) and ${expected.cases.length} exactness cases in ~${((Date.now() - t0) / 1000).toFixed(1)} s`);
 for (const [k, v] of [...tally].sort()) console.log(`  ${k}: ${v}`);
 console.log(`  violations where the reference found several kinds or properties at the same level: ${ties}`);
 const skipped = [...tally].filter(([k]) => k.startsWith("skipped")).reduce((a, [, v]) => a + v, 0);

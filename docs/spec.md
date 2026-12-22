@@ -723,7 +723,8 @@ on cli?Cancel { if now(Day) < end { send cli!Refund(round_div(price * (end - now
   stretch between two boundaries of any clock. A counterexample writes its first instant as `start` on its first
   step, `"start": "@2027-01-01T23:59:59.999"`, in the offset of the first clock's type (an explicit offset,
   `…-03:00` or `…Z`, is also read); `viz run --trace` starts there (by default, at the first instant of the
-  range). Every step shows `today`, now(D) of each clock, `{"Day": "@2027-01-01"}`.
+  range). Every step shows `today`, now(D) of each clock, `{"Day": "@2027-01-01"}`; at the exact end of the first range that
+  ends, where nothing more happens, each clock shows the unit that ends there.
 - **Timers at a date.** `start T at d`, with d a date of any type, fires at the first instant of unit d,
   within the lag. A date not after `now(D)` fires at once, within the lag. A date outside the range is a runtime
   error. A trace shows a timer waiting for its date as `"T": "at @2027-01-05"`. The timers of map entries take
@@ -1234,6 +1235,8 @@ the clock, so the same input gives the same output, byte for byte.
 - With `--seed S`, the run goes on with actions, values and external results chosen pseudo-randomly from
   S, for at most `--steps N` steps (default 100), and stops with `reason` `step limit` or `no action enabled`.
   It does not draw the reads that no property or goal names, which change nothing: at a stop, `enabled` lists them too.
+  With a clock of dates, time also passes to the end of a unit, and the run stops at the end of the range, where
+  every step is refused: `enabled` lists none, but the moves of a timeline, which nothing can see any more.
 - A handler that calls an external predicate whose result the trace does not give stops the run with
   `reason` `external result needed` and `needs` (the step, its `act` and the `call`).
 - A violation, at a step or in the checks on a state, ends the run: `{"result": "violation", "kind",

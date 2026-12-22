@@ -4,14 +4,16 @@
 // read events; senders in rule 1; RR-S and RR-R over every state that a bounded number of actions reaches (the peer's
 // state is the component's but for a request in flight or lost, Lemma ET; past the bound, run-timed.ts --frontend checks
 // the same relation on random programs). Then the mutations: the same cases on a copy of the sources with one rule
-// broken, where at least one case must fail.
+// broken, where at least one case must fail; and the rules of run-timed.ts --frontend (frontend-rules.ts) on a copy of the
+// step function with a rule, or the sender of one form of property, broken.
 //   tsx test/frontend.ts
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { generatePeriodic } from "./differential/generate-periodic.js";
-import { lockstep, lossesOf } from "./differential/frontend-rules.js";
+import { SENDER_FORMS, rulesOf } from "./differential/frontend-rules.js";
+import { generateFrontend, madeFor } from "./differential/generate-frontend.js";
 import { comparePeriodic } from "./differential/periodic.js";
 import { check, generate, runComponent } from "../src/check/oracle.js";
 import { DslComponent } from "../src/check/impl.js";
@@ -146,6 +148,8 @@ for (const [form, type, vars, e] of [
 ]) refuses(`${form}, in a read (RD1)`, "type.read_impure", service({ decls: `${DAY}\ntype H = timeline back 1 max 1`, contract: contract({ reads: `  read N: ${type}`, clauses: "" }), items: "  external ok(n: int[0..3]): bool", time: "" }), reads(`read N = ${e}`, `  ${vars}`));
 refuses("a read that returns a collection (RD2)", "type.read_type", service({ decls: KD, contract: contract({ reads: "  read N: set K max 2" }) }), reads("read N = s", "  var s: set K max 2"));
 refuses("a window as the type of a parameter (RD2)", "type.read_type", service({ decls: DAY, contract: contract({ reads: "  read N(a: Day[0..1]): bool" }) }), reads("read N(a) = true"));
+refuses("a timeline type as the type of a parameter (RD2)", "type.read_type", service({ decls: "type H = timeline back 1 max 1", contract: contract({ reads: "  read N(a: H): bool", clauses: "" }), time: "" }), reads("read N(a) = true"));
+gives("a timeline value compared with none in a read (RD1)", "proved", service({ decls: "type H = timeline back 1 max 1", contract: contract({ reads: "  read N: bool", clauses: "" }).replace("message Ask", "message Ask(h: H[0..0])"), time: "" }), comp("  var a: H\n  read N = a == none\n  on cli?Ask(h) { a = h  send cli!Yes }"));
 refuses("a read declared twice (RD3)", "type.read_definition", READ("  read N: bool\n  read N: bool"), reads("read N = true"));
 refuses("a parameter declared twice (RD3)", "type.duplicate_field", READ("  read N(a: bool, a: bool): bool"), reads("read N(a, b) = true"));
 refuses("a parameter that hides a variable (RD3)", "type.name_hidden", READ("  read N(a: bool): bool"), reads("read N(v) = v", "  var v: bool"));
@@ -298,12 +302,17 @@ cases.push(["the error of a read has its name, its code and its arguments", (a) 
   const r = a.check(RS("  read Eq(a: K, b: K): bool"), reads("read Eq(a, b) = (a == b) or (1 / zero == 0)", "  var zero: int[0..1]"));
   return r.result === "violation" && r.code === "runtime.division_by_zero" && r.detail.includes("the read Eq(#1, #2)");
 }]);
-cases.push(["a read that is none is not said to be sent", (a) => {
-  const r = a.check(RS("  read N: K"), reads("read N = k", "  var k: K"));
-  return r.result === "violation" && r.code === "runtime.none_sent" && r.detail.includes("the read 'N' is none (an opaque without a value) and cannot be returned");
+for (const [type, decl, what] of [["K", KD, "an opaque"], ["O", "type O = ordered", "an ordered value"], ["Day", DAY, "a date"]]) cases.push([`a read that is none (${what}) is not said to be sent`, (a) => {
+  const r = a.check(service({ decls: decl, contract: contract({ reads: `  read N: ${type}`, clauses: "" }), time: "" }), reads("read N = k", `  var k: ${type}`));
+  return r.result === "violation" && r.code === "runtime.none_sent" && r.detail.includes(`the read 'N' is none (${what} without a value) and cannot be returned`);
 }]);
-cases.push(["engine E4 names the forms it refuses the program for", (a) => {
-  const r = a.check(RS("  read N: bool"), reads("read N = true"), { engine: "bdd" });
+// each of the three forms alone
+for (const [what, s, c] of [
+  ["reads", RS("  read N: bool"), reads("read N = true")],
+  ["request clauses", service(), ANSWER],
+  ["senders", service({ decls: ROLE, contract: contract({ clauses: "" }), port: "provides cli: Shop from R", items: "  allow { cli?Ask by any }", time: "" }), ANSWER],
+]) cases.push([`engine E4 names the forms it refuses the program for: ${what}`, (a) => {
+  const r = a.check(s, c, { engine: "bdd" });
   return r.result === "error" && r.errors[0].code === "type.outside_e4" && r.errors[0].message.includes("it uses request clauses, reads or senders");
 }]);
 cases.push(["viz run stops at a state whose read fails", (a) => {
@@ -476,9 +485,9 @@ cases.push(["a seeded run sends only what 'allow' lists", (a) => {
 }]);
 
 // ---------------------------------------------------------------- RR-S and RR-R, state by state (Lemma ET)
-/** The states reached in `depth` actions (time passing by 1 ms one of them), each checked: no reply is in flight, and
- *  the peer's state is the component's, but while a request it sent is in flight or lost, when it is the state that
- *  request leads to. The outcomes met are returned, so that a case can say that it met the refusals. */
+/** The states reached in `depth` actions (time passing by 1 ms one of them), and each step between them held to the rules
+ *  of the design (frontend-rules.ts): no reply is in flight, and the peer's state is the component's, but while a request
+ *  it sent is in flight or lost, when it is the state that request leads to. The outcomes met are returned, so that a case can say that it met the refusals. */
 function lemma(a: Api, s: string, c: string, depth: number, values: (t: RType) => Value[]): { ok: boolean; outcomes: Set<string>; states: number } {
   const m = a.buildModel(a.parse(s, "service"), a.parse(c, "component"));
   const comp1 = m.component!;
@@ -487,21 +496,21 @@ function lemma(a: Api, s: string, c: string, depth: number, values: (t: RType) =
   if (init.k !== "ok") return { ok: false, outcomes: new Set(), states: 0 };
   const outcomes = new Set<string>();
   let ok = true;
-  const port = m.service.ports[0], lost = lossesOf(m.service, init.state);
-  const holds = (st: State) => (st.cv ? st.cv[0] : [{ mv: st.mv[0], ev: st.ev[0], ci: st.ci[0], co: st.co[0], last: st.last[0] }]).every((x) => lockstep(port, x, lost(st)) === "");
+  const rules = rulesOf(s, m.service, init.state, values);
   const seen = new Set([JSON.stringify(init.state)]);
   let level = [init.state];
   for (let d = 0; d < depth && level.length && ok; d++) {
     const next: State[] = [];
     for (const st of level) {
-      const acts: Action[] = sem.enabled(st, values).flatMap((x) => (x.type === "deliver" && !x.late ? [x] : [x]));
+      const acts: Action[] = sem.enabled(st, values);
+      if (rules.listed(st, acts)) ok = false;
       for (const x of [...acts, { type: "advance", ms: 1 } as Action]) {
         let r;
         try { r = sem.step(st, x); } catch (e) { if (x.type === "advance") continue; throw e; }
         if (r.k !== "ok") { if (r.k === "disabled") continue; ok = false; continue; }
         if (r.outcome) outcomes.add(r.outcome);
         if (x.type === "lose") outcomes.add("lost");
-        if (!holds(r.state)) ok = false;
+        if (rules.stepped(st, x, r)) ok = false;
         const k = JSON.stringify(r.state);
         if (!seen.has(k)) { seen.add(k); next.push(r.state); }
       }
@@ -574,18 +583,18 @@ service S { provides cli: C  ${line ? "" : "time { timer lag 1ms }  "}property p
 
 // ---------------------------------------------------------------- the run, then the mutations
 const real: Api = { check, run: runComponent, generate, parse, buildModel, Dsl: DslComponent, Sem: Semantics };
-/** the cases that fail on the sources, and the time each case takes on them, in ms */
+/** the cases that fail on the sources */
 let bad = new Set<string>();
-const took = new Map<string, number>();
+/** The cases that search for longer than the others. A mutation ends at the first case that fails, so it meets them last:
+ *  in an order written here, never by a measured time, so that two runs print the same lines */
+const SLOW = /^Lemma ET|^the choices of the client of a read a goal names, within|past the default budget/;
+const byCost = [...cases.filter(([name]) => !SLOW.test(name)), ...cases.filter(([name]) => SLOW.test(name))];
 const failing = (a: Api, stopAtFirst: boolean): string[] => {
   const out: string[] = [];
-  // a mutation meets the quickest cases first (by their time on the sources), since it ends at the first that fails
-  for (const [name, holds] of a === real ? cases : [...cases].sort((x, y) => took.get(x[0])! - took.get(y[0])!)) {
+  for (const [name, holds] of a === real ? cases : byCost) {
     if (a !== real && bad.has(name)) continue; // it says nothing of the mutation
     let ok = false;
-    const t = performance.now();
     try { ok = holds(a); } catch (e) { if (a === real) console.log(`    ${name}: ${(e as Error).message}`); }
-    if (a === real) took.set(name, performance.now() - t);
     if (!ok) { out.push(name); if (stopAtFirst) break; }
   }
   return out;
@@ -638,9 +647,15 @@ const MUTATIONS: { name: string; file: string; from: string; to: string }[] = [
   { name: "viz run ignores its budget", file: "run/run.ts", from: "opts.maxStates ?? DEFAULT_MAX_STATES", to: "DEFAULT_MAX_STATES" },
   { name: "viz run counts the choices of the named reads, which it does not list", file: "run/run.ts", from: "const over = wide ?? sem.readsOver(s, maxStates);", to: "const over = wide ?? sem.readsOver(s, maxStates) ?? sem.readChoicesOver((t) => (t.k === \"int\" ? Array.from({ length: Math.min(t.hi - t.lo + 1, 99) }, (_x, k) => t.lo + k) : [null]), maxStates);" },
   { name: "viz run has the limit of a list it does not make", file: "run/run.ts", from: "sem.readsFixedOver(maxStates, false)", to: "sem.readsFixedOver(maxStates)" },
-  { name: "a seeded run that ends with no action hides the reads", file: "run/run.ts", from: "reason: \"no action enabled\", steps, enabled: listEnabled(s)", to: "reason: \"no action enabled\", steps, enabled: []" },
+  { name: "a seeded run that ends with no action hides the reads", file: "run/run.ts", from: "if (!choices.length) return { result: \"stopped\", reason: \"no action enabled\", steps, enabled: listEnabled(s, true)", to: "if (!choices.length) return { result: \"stopped\", reason: \"no action enabled\", steps, enabled: []" },
   { name: "a seeded run draws a read no property names", file: "run/run.ts", from: "...openings(s)];", to: "...openings(s), ...unnamed];" },
   { name: "engine E4 names other forms for a program with reads", file: "check/e4.ts", from: "p.from || p.contract.requests || p.contract.reads", to: "p.from || p.contract.requests" },
+  { name: "engine E4 names other forms for a program with senders alone", file: "check/e4.ts", from: "p.from || p.contract.requests || p.contract.reads", to: "p.contract.requests || p.contract.reads" },
+  { name: "engine E4 names other forms for a program with clauses alone", file: "check/e4.ts", from: "p.from || p.contract.requests || p.contract.reads", to: "p.from || p.contract.reads" },
+  { name: "a read that is an ordered none is said to be sent", file: "check/impl.ts", from: "(an ordered value without a value) and cannot be ${use}", to: "(an ordered value without a value) and cannot be sent" },
+  { name: "a read that is a date without a value is said to be sent", file: "check/impl.ts", from: "(a date without a value) and cannot be ${use}", to: "(a date without a value) and cannot be sent" },
+  { name: "RD1: a timeline value may not be compared with none", file: "lang/typecheck.ts", from: "if (e.l.k !== \"none\" && e.r.k !== \"none\" && [\"==\"", to: "if ((e.l.k !== \"none\" && e.r.k !== \"none\" || [exprType(e.l, cx).k, exprType(e.r, cx).k].includes(\"line\")) && [\"==\"" },
+  { name: "RD2: a timeline type may be the type of a parameter", file: "lang/typecheck.ts", from: "if (x.k === \"time\" || x.k === \"timeline\") return no(", to: "if (x.k === \"time\") return no(" },
   { name: "a read that is none is said to be sent", file: "check/impl.ts", from: "\"returned\"", to: "\"sent\"" },
   { name: "the values of the state are not counted", file: "run/step.ts", from: "const present = { opaque: opaqueIn(own).size, ordered: orderedIn(own).length };", to: "const present = { opaque: 0, ordered: 0 };" },
   { name: "an ordered argument is counted without its gaps", file: "run/step.ts", from: "n * (kind === \"opaque\" ? 1 : d + 1)", to: "n" },
@@ -756,32 +771,93 @@ try {
   }
   // run-timed.ts --frontend compares two searches that share the step function: it is its rules (frontend-rules.ts), not
   // the comparison, that see a wrong step. Random programs until one breaks a rule; on the sources, none does
-  const broken = async (a: string | null): Promise<string> => {
+  type Judge = (seeds: number[]) => string;
+  const judge = async (a: string | null): Promise<Judge> => {
     const dir = a === null ? path.join(pkgDir, "test", "differential") : path.join(tmp, a, "test", "differential");
     if (a !== null) fs.cpSync(path.join(pkgDir, "test", "differential"), dir, { recursive: true });
     const at = (f: string) => import(pathToFileURL(path.join(dir, f)).href);
-    const [{ generateFrontend }, { referenceTimed }, { rulesOf }] = await Promise.all([at("generate-frontend.ts"), at("regions.ts"), at("frontend-rules.ts")]);
-    for (let seed = 1; seed <= 40; seed++) {
-      const g = generateFrontend(seed);
-      try { referenceTimed(g.service, g.component, { maxStates: 1_000, inspect: (service: RService, first: State) => rulesOf(g.service, service, first) }); } catch (e) { return `seed ${seed}: ${(e as Error).message}`; }
-    }
-    return "";
+    const [{ generateFrontend }, { referenceTimed }, rules] = await Promise.all([at("generate-frontend.ts"), at("regions.ts"), at("frontend-rules.ts")]);
+    return (seeds) => {
+      for (const seed of seeds) {
+        const g = generateFrontend(seed);
+        try { referenceTimed(g.service, g.component, { maxStates: 1_000, inspect: (service: RService, first: State, domain: (t: RType) => Value[]) => rules.rulesOf(g.service, service, first, domain) }); } catch (e) { return `seed ${seed}: ${(e as Error).message}`; }
+      }
+      return "";
+    };
   };
-  const none = await broken(null);
+  const breaks = (name: string, why: string) => line(why.includes("a rule of the design is broken"), `mutation "${name}" breaks a rule of run-timed.ts --frontend: ${why || "none"}`);
+  const FIRST = Array.from({ length: 5 * SENDER_FORMS.length }, (_, k) => k + 1);
+  const none = (await judge(null))(FIRST);
   line(none === "", `the rules of run-timed.ts --frontend hold on random programs${none && `: ${none}`}`);
+  // a property or a goal that does not begin its line is not skipped
+  for (const [what, text] of [["a property", "\n  property "], ["a goal", "\n  goal "]]) {
+    const g = generateFrontend(madeFor(what === "a goal" ? "goal" : "never")[0]), moved = g.service.replace(text, text.slice(2)), m = buildModel(parse(moved, "service"), parse(g.component, "component"));
+    let why = "";
+    try { rulesOf(moved, m.service, {} as State, () => []); } catch (e) { why = (e as Error).message; }
+    line(moved !== g.service && /is not at the start of a line, and is not read/.test(why), `the rules refuse a program with ${what} that does not begin its line: ${why || "it is skipped"}`);
+  }
+  const refuse = "if (!isRR(p) || !p.provided) return;", offer = "for (const c of cs) if (used(c.ci) < p.contract.queue) sends(c.ev, this.keyProp(i, c.k));";
   for (const [k, mu] of ([
-    { name: "a refusal does nothing (RR-R)", file: "run/step.ts", from: "if (!isRR(p) || !p.provided) return;", to: "return;" },
+    { name: "a refusal does nothing (RR-R)", file: "run/step.ts", from: refuse, to: "return;" },
     { name: "a reply joins the queue (RR-S)", file: "run/step.ts", from: "if (isRR(pj) && pj.provided) { done.ev[j]", to: "if (false) { done.ev[j]" },
     { name: "an event's sender is not compared (SN3)", file: "run/step.ts", from: "(e.sender === undefined || values[values.length - 1] === e.sender)", to: "true" },
     { name: "the first sender of 'allow' alone is offered (SN2)", file: "run/step.ts", from: "values(f.type).filter((v) => v === null || by.includes(v as string))", to: "[by[0]] as Value[]" },
-  ]).entries()) {
-    if (!(await mutated(`r${k}`, [mu]))) continue;
-    const why = await broken(`r${k}`);
-    line(why.includes("a rule of the design is broken"), `mutation "${mu.name}" breaks a rule of run-timed.ts --frontend: ${why || "none"}`);
+    // by the kind of port, and by what else the program has
+    { name: "a reply joins the queue of a plain port beside a keyed one (RR-S)", file: "run/step.ts", from: "if (isRR(pj) && pj.provided) { done.ev[j]", to: "if (isRR(pj) && pj.provided && !done.cv) { done.ev[j]" },
+    { name: "a refusal does nothing on a plain port beside a keyed one (RR-R)", file: "run/step.ts", from: refuse, to: "if (!isRR(p) || !p.provided || (n.cv && !conv)) return;" },
+    { name: "a refusal does nothing once a loss is spent (RR-R)", file: "run/step.ts", from: refuse, to: "if (!isRR(p) || !p.provided || this.faults.some((f, x) => f.kind === \"loss\" && n.fb[x] === 0)) return;" },
+    { name: "a conversation has one request (rule 1)", file: "run/step.ts", from: offer, to: offer.replace("p.contract.queue)", "p.contract.queue && !isRR(p))") },
+    { name: "two senders are not compared (SN3)", seed: 26, file: "run/step.ts", from: "if (v !== m[1 + names.indexOf(nm)]) bad = true;", to: "if (false as boolean && v !== m[1 + names.indexOf(nm)]) bad = true;" },
+    { name: "'only if' does not read a sender (SN3)", seed: 68, file: "run/step.ts", from: "set.filter((r) => matches(r, port, dir, msg, e.values)", to: "set.filter((r) => matches({ ...r, sender: undefined }, port, dir, msg, e.values)" },
+    // the events against the action, the choices offered, the windows, the refusals and each move of a conversation
+    { name: "once a fault is spent, the event of a request names A whoever sent it (SN3)", seed: 27, file: "run/step.ts", from: "msg: m.m, values: args, ...key };\n    events.push(recv);", to: "msg: m.m, values: n.fb.some((x) => x === 0) && p.from?.type.k === \"enum\" ? [...args.slice(0, -1), \"A\"] : args, ...key };\n    events.push(recv);" },
+    { name: "the event of a read on a keyed port names A whoever sent it (SN3)", file: "run/step.ts", from: "...a.values.slice(r.params.length)] };", to: "...a.values.slice(r.params.length).map((x) => (p.max !== undefined && p.from?.type.k === \"enum\" ? \"A\" : x))] };" },
+    { name: "an opaque client asks again only as its last sender (SN2)", seed: 37, file: "run/step.ts", from: "for (const vs of product(this.offered(p, dm, fields, values))) out.push({ type: \"env_send\", port, msg, values: vs });", to: "for (const vs of product(this.offered(p, dm, fields, values).map((l, k, all) => (p.from?.type.k === \"opaque\" && k === all.length - 1 && s.last[i]?.m === msg ? l.filter((v) => v === s.last[i]!.a[k]) : l)))) out.push({ type: \"env_send\", port, msg, values: vs });" },
+    { name: "an opaque client reads as one identity alone (SN2)", seed: 26, file: "run/step.ts", from: "by.includes(v as string)) : values(f.type)));", to: "by.includes(v as string)) : p.from?.type.k === \"opaque\" && ev[0] === \"@\" && k === fields.length - 1 ? values(f.type).slice(0, 1) : values(f.type)));" },
+    { name: "the key of a request of B is not offered to be watched", file: "run/step.ts", from: "        if (mon[0] === 1) return;\n        if (watch.next(pr.name, v)) {", to: "        if (mon[0] === 1 || a.values.includes(\"B\")) return;\n        if (watch.next(pr.name, v)) {" },
+    { name: "an answer within a bound is never overdue", seed: 25, file: "run/step.ts", from: "if (h !== null && h !== undefined) out.push({ h, b: pr.p.within, property: pr.name });", to: "if (false as boolean) out.push({ h: h!, b: pr.p.within, property: pr.name });" },
+    { name: "a reply Busy on a plain port does not end the request (RR-S)", file: "run/step.ts", from: "done.mv[j] = tj; return { k: \"ok\", ev }; }", to: "if (snd.msg === \"Busy\") done.ev[j] = done.mv[j]; else done.mv[j] = tj; return { k: \"ok\", ev }; }" },
+    { name: "once a fault is spent, a request in its window is refused (RR-R)", file: "run/step.ts", from: "if (a.late) {\n", to: "if (a.late || (timeFields && n.fb.some((x) => x === 0))) {\n" },
+    { name: "a request beyond 'max' is taken (RR-R)", seed: 95, file: "run/step.ts", from: ">= this.max(i)) {\n      const ev: Event = { port: p.name, dir: \"~\"", to: ">= this.max(i) + 1) {\n      const ev: Event = { port: p.name, dir: \"~\"" },
+    { name: "an instant is chosen in part of its window", seed: 31, file: "run/step.ts", from: "this.clock.window(f.type.lo!, f.type.hi!,", to: "this.clock.window(f.type.lo!, Math.min(f.type.hi!, 1)," },
+    { name: "a request is sent with another sender", file: "run/step.ts", from: "const m: Msg = { m: a.msg, a: zeroed(a.values) };\n        if (p.dedup) m.id = this.freshId(n);\n        n.ci[i].push(m);", to: "const m: Msg = { m: a.msg, a: zeroed(p.from?.type.k === \"enum\" && s.last[i] ? [...a.values.slice(0, -1), \"A\"] : a.values) };\n        if (p.dedup) m.id = this.freshId(n);\n        n.ci[i].push(m);" },
+    { name: "a goal does not read a sender (SN3)", seed: 91, file: "run/step.ts", from: "matches(g.seq[s.goal[i]], port", to: "matches({ ...g.seq[s.goal[i]], sender: undefined }, port" },
+  ] as { name: string; seed?: number; file: string; from: string; to: string }[]).entries()) {
+    // `seed`: the program that breaks a rule today, tried first
+    if (await mutated(`r${k}`, [mu])) breaks(mu.name, (await judge(`r${k}`))([...(mu.seed ? [mu.seed] : []), ...FIRST]));
+  }
+  // and each form of property alone, its sender not read or read as one that no event has: one copy, whose step function
+  // gives the events of a property to `change` first, and the programs made for the form
+  type Events = { sender?: Value }[];
+  type P = { k: string; within?: number; first?: boolean; each?: boolean; scope?: { k: string } };
+  const mine = globalThis as unknown as { vizEvents?: (p: P, set: Events) => Events };
+  const scoped = (p: P) => p.scope?.k ?? "always";
+  const which = {
+    "never": (p) => p.k === "never" && scoped(p) === "always", "at_most": (p) => p.k === "at_most" && scoped(p) === "always" && p.within === undefined,
+    "at_most within": (p) => p.k === "at_most" && p.within !== undefined, "precedes": (p) => p.k === "precedes" && !p.each && !p.first,
+    "precedes each": (p) => p.k === "precedes" && !!p.each && !p.first && p.within === undefined, "precedes each within": (p) => p.k === "precedes" && p.within !== undefined,
+    "first precedes each": (p) => p.k === "precedes" && !!p.first, "after never": (p) => p.k === "after_never", "respond": (p) => p.k === "respond" && p.within === undefined,
+    "respond within": (p) => p.k === "respond" && p.within !== undefined, "per at_most": (p) => scoped(p) === "per", "after until": (p) => scoped(p) === "after_until",
+    "after for": (p) => scoped(p) === "for", "always": (p) => p.k === "always",
+  } satisfies Partial<Record<(typeof SENDER_FORMS)[number], (p: P) => boolean>>;
+  const change = (set: string) => `((globalThis as unknown as { vizEvents: (p: Property, set: EventSet) => EventSet }).vizEvents(pr.p, ${set}))`;
+  if (await mutated("forms", [
+    { name: "the events of a property", file: "run/step.ts", from: "const hitF = (set: EventSet) => hit(set,", to: `const hitF = (set: EventSet) => hit(${change("set")},` },
+    { name: "the events of a property for each key", file: "run/step.ts", from: "set.find((r) => matches(r, port", to: `${change("set")}.find((r) => matches(r, port` },
+  ])) {
+    const of = await judge("forms");
+    for (const [form, is] of Object.entries(which) as [keyof typeof which, (p: P) => boolean][]) for (const [what, to] of [
+      ["does not read a sender", (set) => set.map((x) => ({ ...x, sender: undefined }))],
+      ["takes no event of a sender", (set) => set.filter((x) => x.sender === undefined)],
+    ] as [string, (set: Events) => Events][]) {
+      mine.vizEvents = (p, set) => (is(p) ? to(set) : set);
+      breaks(`'${form}' ${what} (SN3)`, of(madeFor(form)));
+    }
+    delete mine.vizEvents;
   }
 } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 
-console.log(`  ${cases.length} cases, ${MUTATIONS.length + TOGETHER.reduce((n, x) => n + x.group.length, 0)} mutations in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+console.log(`  ${cases.length} cases, ${MUTATIONS.length + TOGETHER.reduce((n, x) => n + x.group.length, 0)} mutations in ~${((Date.now() - t0) / 1000).toFixed(1)} s`);
 // ------------------------------------------------------------------ with acceleration (item 7)
 // A read is a function of the variables and the key, and a clause is a property with a bound: skipping a period of a
 // timer changes the result of neither. A read that a property observes can happen in every period: none is skipped. The programs of generate-periodic.ts, with reads and a clause added.

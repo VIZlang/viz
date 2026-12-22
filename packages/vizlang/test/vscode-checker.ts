@@ -42,8 +42,16 @@ try {
     // the identity that the extension shows is of all it carries: a source beside src/lang and src/check, the tz data
     const identity = () => spawnSync(process.execPath, ["-p", "require('./src/checker.js').snapshot().sources"], { cwd: here, encoding: "utf8" }).stdout.trim();
     const ids = [identity()];
-    for (const f of [path.join("src", "run", "step.ts"), path.join("tz", "release.json")]) { fs.appendFileSync(path.join(pkg, f), "\n"); build(); ids.push(identity()); }
-    line(ids.every((x) => /^[0-9a-f]{12}$/.test(x)) && new Set(ids).size === 3, `another src/run or tz/ is another snapshot (${ids.join(", ")})`);
+    for (const f of ["src/run/step.ts", "src/lang/typecheck.ts", "tz/release.json", "tz/zoneinfo/Europe/Paris"]) {
+      const at = path.join(pkg, f), was = fs.readFileSync(at);
+      fs.appendFileSync(at, "\n");
+      build();
+      ids.push(identity());
+      fs.writeFileSync(at, was);
+    }
+    build();
+    ids.push(identity());
+    line(ids.every((x) => /^[0-9a-f]{12}$/.test(x)) && new Set(ids).size === 5 && ids[0] === ids[5], `another source of src/lang or src/run, or another file of tz/, is another snapshot (${ids.join(", ")})`);
     // the workers of the parallel search are found beside the build too, for a search as small as this one
     // (they are off with time, so its program has none: the zone is in a type that no clock reads)
     const untimed = [service.replace("message Go ", "message Go(d: D) ").replace(/  time .*\n  property .*\n/, ""), "component X for S {\n  var m: D\n  on cli?Go(d) { m = d  send cli!Ok }\n}\n"];

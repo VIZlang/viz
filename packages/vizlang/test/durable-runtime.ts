@@ -1565,7 +1565,7 @@ interface G1Opts { crashes: boolean; pairedK: number; pairedEvery: number; trace
 interface G1Part { k: number; of: number; eAt?: Map<number, number>; onTrace?: (ti: number) => void; starts?: [number, number][]; tally?: G1Tally }
 /** the traces g1 runs of a pair: every `traceStep`-th */
 const traceStep = (n: Named, o: G1Opts) => Math.max(o.traceEvery ?? 1, o.traceCap ? Math.ceil(tracesOf(n).length / o.traceCap) : 1);
-const progressLine = (name: string, traces: number, runs: number, secs: number) => `${name}: ${traces} traces, ${runs} runs (${secs.toFixed(1)} s)`;
+const progressLine = (name: string, traces: number, runs: number, secs: number) => `${name}: ${traces} traces, ${runs} runs (~${secs.toFixed(1)} s)`;
 
 async function g1Pairs(mod: Mod, f: Fails, list: Named[], o: G1Opts & { check: (log: RunLog, what: string) => void; progress?: (line: string) => void; part?: G1Part }): Promise<G1Tally> {
   const t: G1Tally = { runs: 0, traces: 0, single: 0, paired: 0, inapplicable: 0, inapplicableCrash: 0, replays: 0, reasons: new Map(), reasonAt: new Map() };
@@ -5058,7 +5058,7 @@ async function gateHttp(mod: Mod, f: Fails, b: Backend): Promise<void> {
       await post(U3.url, "/v0/u/constructor/Ping", {}, { "message-id": "k3" });
       const t3 = performance.now();
       const bounded = await until(() => unk > 0, 2500);
-      f.ok(bounded, `[${b}] a try whose answer never ends is cut at its timeout, its outcome unknown (${Math.round(performance.now() - t3)} ms)`);
+      f.ok(bounded, `[${b}] a try whose answer never ends is cut at its timeout, its outcome unknown (~${Math.round(performance.now() - t3)} ms)`);
       await U3.close({ stop: false });
     } finally { trickle.closeAllConnections(); await new Promise<void>((ok) => trickle.close(() => ok())); }
     // a close during the pause between tries leaves no timer armed, and the hand-off ends (a 409 proves the unit not
@@ -5767,7 +5767,7 @@ async function gatePeerAuth(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const ts = reqsOf("Df").slice(1, 5).map((q) => q.at);
     const gaps = ts.slice(1).map((t, k) => Math.round(t - ts[k]));
     f.ok(okD1 && okD && gaps.length === 3 && gaps.every((g) => g >= 200) && copiesOf("Df") === 0,
-      `[${b}] a 503 of the verified peer, three times: in flight, handed again at its retry_in, not lost, not counted (${okD1} ${okD}; gaps ${JSON.stringify(gaps)} ms; copies ${copiesOf("Df")})`);
+      `[${b}] a 503 of the verified peer, three times: in flight, handed again at its retry_in, not lost, not counted (${okD1} ${okD}; gaps ~${JSON.stringify(gaps)} ms; copies ${copiesOf("Df")})`);
     // 11.5: a 403 runtime.peer_unauthenticated of a VIZ receiver: in flight, reported, never lost
     let openF = -1;
     fake.by.set("Fa", (q, res) => {
@@ -5854,7 +5854,7 @@ async function gatePeerAuth(mod: Mod, f: Fails, b: Backend): Promise<void> {
       await go(A, "Lw");
       okLw = await until(() => reqsOf("Lw").length >= 2 && logOpen(beA, "Lw") === 0, 6000);
     } finally { globalThis.setTimeout = realSetTimeout; }
-    f.ok(okLw && lateLw >= LONG, `[${b}] a 503 with retry_in ${LONG} ms (over the longest timer): handed again no earlier than asked (${okLw}; after ${lateLw} ms)`);
+    f.ok(okLw && lateLw >= LONG, `[${b}] a 503 with retry_in ${LONG} ms (over the longest timer): handed again no earlier than asked (${okLw}; after ~${lateLw} ms)`);
     // in the runtime, with a scripted transport: a release ends only its own hold, and a stale deferral is no answer
     {
       const be = backendOf(mod, b);
@@ -6130,7 +6130,7 @@ async function gatePeerHandoffs(mod: Mod, f: Fails, b: Backend): Promise<void> {
     await go(A, "Ra");
     const ok3 = await until(() => reqsOf("Ra").length > odd.length && open(beA, "Ra") === 0);
     const at3 = reqsOf("Ra").map((q) => q.at), gaps3 = at3.slice(1).map((t, k) => Math.round(t - at3[k]!));
-    f.ok(ok3 && gaps3.length === odd.length && gaps3.every((g) => g >= 30) && Math.min(...gaps3) < 900 && gaps3[0]! < 900, `[${b}] a 503 of the verified peer with Retry-After ${odd.map((x) => JSON.stringify(x)).join(", ")}: handed again after retryDelay (40 ms), never at once, nor after a number read from it (${ok3}; gaps ${JSON.stringify(gaps3)} ms)`);
+    f.ok(ok3 && gaps3.length === odd.length && gaps3.every((g) => g >= 30) && Math.min(...gaps3) < 900 && gaps3[0]! < 900, `[${b}] a 503 of the verified peer with Retry-After ${odd.map((x) => JSON.stringify(x)).join(", ")}: handed again after retryDelay (40 ms), never at once, nor after a number read from it (${ok3}; gaps ~${JSON.stringify(gaps3)} ms)`);
     const dates: [string, (d: Date) => string][] = [
       ["an IMF-fixdate", (d) => d.toUTCString()],
       ["an RFC 850 date", (d) => { const u = d.toUTCString().split(" "); return `${d.toLocaleDateString("en-US", { weekday: "long", timeZone: "UTC" })}, ${u[1]}-${u[2]}-${u[3]!.slice(2)} ${u[4]} GMT`; }],
@@ -6153,7 +6153,7 @@ async function gatePeerHandoffs(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const away = new Date(2026, 0, 1).getTimezoneOffset();
     if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone;
     f.ok(away !== 0, `[${b}] the dates were read in a zone that is not UTC (offset ${away})`);
-    f.ok(asked.every((a) => a.late >= -20), `[${b}] a 503 with a Retry-After of ${dates.map(([w]) => w).join(", ")}: handed again at that instant, not before (${JSON.stringify(asked.map((a) => a.late))} ms after it)`);
+    f.ok(asked.every((a) => a.late >= -20), `[${b}] a 503 with a Retry-After of ${dates.map(([w]) => w).join(", ")}: handed again at that instant, not before (~${JSON.stringify(asked.map((a) => a.late))} ms after it)`);
     // the two digits of an RFC 850 year are a year at most 50 years ahead (RFC 9110 5.6.7): a date some days short of 50
     // years ahead waits, one some days over is of the past, and is handed again at once
     // (read on 1 June, so that both are of the same year)
@@ -6490,7 +6490,7 @@ async function gatePeerWaits(mod: Mod, f: Fails, b: Backend): Promise<void> {
       while (performance.now() - t0 < 700) { s2.runtime.wake("L"); await wait(10); }
       const gaps = gapsOf("L", 1), n = reqsOf("L").length;
       f.ok(n >= 4 && n <= 6 && gaps.every((g, k) => g >= 60 * 2 ** k - 10) && open(beS, "L") === 4,
-        `[${b}] a unit an earlier run may have handed, refused for ever: handed again after 60, 120, 240 ms, whatever wakes its queue, and never settled lost (gaps ${JSON.stringify(gaps)} ms; open ${open(beS, "L")}, 4 expected)`);
+        `[${b}] a unit an earlier run may have handed, refused for ever: handed again after 60, 120, 240 ms, whatever wakes its queue, and never settled lost (gaps ~${JSON.stringify(gaps)} ms; open ${open(beS, "L")}, 4 expected)`);
       f.ok(notedOf("L", /422/) === 1 && notes.some((m) => m.includes("'L'") && /stays in flight/.test(m) && /unit_over_capacity/.test(m)), `[${b}] the operator is told once, with the last answer (${JSON.stringify(notes.filter((m) => m.includes("'L'")))})`);
       refuse = false;
       const ok = await until(() => open(beS, "L") === 0, 4000);
@@ -6639,7 +6639,7 @@ async function gatePeerWaits(mod: Mod, f: Fails, b: Backend): Promise<void> {
       await go(s, "S");
       const ok = await until(() => reqsOf("S").length >= 2, 1200);
       await wait(100);
-      f.ok(ok && reqsOf("S").length === 2, `[${b}] a Retry-After on a leap second: of the past, handed again at once and not after retryDelay (1500 ms); to come, waited for (${JSON.stringify(gapsOf("S"))} ms; ${reqsOf("S").length} requests)`);
+      f.ok(ok && reqsOf("S").length === 2, `[${b}] a Retry-After on a leap second: of the past, handed again at once and not after retryDelay (1500 ms); to come, waited for (~${JSON.stringify(gapsOf("S"))} ms; ${reqsOf("S").length} requests)`);
     }
   } finally {
     console.error = realError;
@@ -7409,7 +7409,7 @@ const GATES: [string, Gate][] = [
 
 const reportOf = (n: string) => (n === "g1" ? g1Report : n === "g1-engine" ? g1EngineReport : n === "identity" ? identityReport : "");
 const gateLine = (n: string, fails: string[], secs: number, report: string) =>
-  `  ${fails.length ? "FAIL" : "ok  "} ${n} (${secs.toFixed(1)} s)${report ? `: ${report}` : ""}${fails.map((x) => `\n         ${x}`).join("")}`;
+  `  ${fails.length ? "FAIL" : "ok  "} ${n} (~${secs.toFixed(1)} s)${report ? `: ${report}` : ""}${fails.map((x) => `\n         ${x}`).join("")}`;
 const throwsText = (e: unknown) => `throws: ${(e as Error).stack?.split("\n").slice(0, 4).join(" | ")}`;
 async function attempt(mod: Mod, g: Gate, all = false): Promise<string[]> {
   const f = new Fails(all);
@@ -7504,7 +7504,7 @@ async function main(): Promise<number> {
     console.log(MUTANTS_HEADER);
     for (const mu of mutants) if (mutantLines(mu, await mutantRun(mu, gates.map(([n]) => n)), only)) failed++;
   }
-  console.log(failed ? `durable-runtime: ${failed} FAILED` : `durable-runtime: ${passed({ gate: only, code: !onlyMutant, mutants: mutants.length, one: onlyMutant })} (${((performance.now() - t0) / 1000).toFixed(1)} s)`);
+  console.log(failed ? `durable-runtime: ${failed} FAILED` : `durable-runtime: ${passed({ gate: only, code: !onlyMutant, mutants: mutants.length, one: onlyMutant })} (~${((performance.now() - t0) / 1000).toFixed(1)} s)`);
   return failed ? 1 : 0;
 }
 
@@ -7748,7 +7748,7 @@ async function mainParallel(jobs: number, codeGates: string[], gates: string[], 
         if (mutantLines(mu, r.kind === "mutant" ? r.res : null, only)) failed++;
       }
     }
-    console.log(failed ? `durable-runtime: ${failed} FAILED` : `durable-runtime: ${passed({ gate: only, code: codeGates.length > 0, mutants: mutants.length, one: argOf("mutant") })} (${((performance.now() - t0) / 1000).toFixed(1)} s)`);
+    console.log(failed ? `durable-runtime: ${failed} FAILED` : `durable-runtime: ${passed({ gate: only, code: codeGates.length > 0, mutants: mutants.length, one: argOf("mutant") })} (~${((performance.now() - t0) / 1000).toFixed(1)} s)`);
     return failed ? 1 : 0;
   } finally { pool.close(); }
 }

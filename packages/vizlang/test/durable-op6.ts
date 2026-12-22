@@ -491,7 +491,7 @@ const explore = (cfg: Cfg): Result => {
 
 const arg = (name: string, d: string) => { const i = process.argv.indexOf(`--${name}`); return i >= 0 ? process.argv[i + 1] : d; };
 const show = (name: string, r: Result) => {
-  console.log(`${name}\n  ${r.states} states, ${r.ends} ends of a run, ${(r.ms / 1000).toFixed(1)} s`);
+  console.log(`${name}\n  ${r.states} states, ${r.ends} ends of a run, ~${(r.ms / 1000).toFixed(1)} s`);
   for (const [k, n] of [...r.counts].sort()) console.log(`  violations ${k}: ${n}`);
 };
 const print = (title: string, tr: string[]) => { console.log(`  ${title} (${tr.length - 1} actions):`); tr.forEach((l, j) => console.log(`    ${j + 1}. ${l}`)); };

@@ -334,7 +334,10 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
   const due = (s: State, a: Action) => (a.type !== "timer" && a.type !== "timeout") || enabledIn(s, a);
   /** item 9: the reads no property or goal names, which the search does not explore (they change nothing) */
   const unnamed = sem.ports.flatMap((p, i): Action[] => (p.provided ? p.contract.reads ?? [] : []).filter((r) => !sem.readNames[i].includes(r.name)).map((r) => ({ type: "read", port: p.name, read: r.name, values: [] })));
-  const listEnabled = (s: State): Enabled[] => [...sem.enabled(s, () => [null]).filter((a) => due(s, a)), ...openings(s), ...unnamed].flatMap((a): Enabled[] => {
+  /** `seeded`: at the stop of a seeded run, the list leaves out the end of a unit of dates (the checker's tick), which is
+   *  no action of a trace, and at the end of a range of dates every step but a move, which is refused. At the end of a trace
+   *  it has them still (item4-proof.md, O6). */
+  const listEnabled = (s: State, seeded = false): Enabled[] => [...sem.enabled(s, () => [null]).filter((a) => due(s, a)), ...openings(s), ...unnamed].filter((a) => !seeded || a.type === "move" || (a.type !== "tick" && sem.ended(s) < 0)).flatMap((a): Enabled[] => {
     if (a.type !== "env_send" && a.type !== "read") return [a];
     const p = portOf(a.port)[0];
     /** each field with its type, and the sender (item 9) with the values `allow` lists */
@@ -430,7 +433,8 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
       if (!timeAct && !enabledIn(s, a)) throw new BadInput(`step ${steps.length}: ${JSON.stringify(a)} is not enabled`);
       let end: RunResult | null;
       try { end = apply(a, ext); } catch (e) {
-        if (e instanceof BadInput || !timeAct) throw e;
+        // (a crash is not an action refused)
+        if (e instanceof BadInput || !timeAct || e instanceof TypeError || e instanceof RangeError || /^internal error/.test((e as Error).message)) throw e;
         throw new BadInput(`step ${steps.length}: ${JSON.stringify(a)} is not enabled: ${(e as Error).message}`);
       }
       if (end) return end;
@@ -471,16 +475,19 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
     };
     const limit = opts.steps ?? DEFAULT_SEED_STEPS;
     for (let k = 0; k < limit; k++) {
+      // at the end of a range of dates every step is refused but the move of a timeline, which nothing can see any more
+      if (sem.ended(s) >= 0) return { result: "stopped", reason: "no action enabled", steps, enabled: listEnabled(s, true), code: "stop.no_action" };
       // one entry per message for a peer's send (its values are drawn below), so that wide fields do not crowd out
-      // the other actions
-      const choices = [...sem.enabled(s, () => [null]).filter((a) => due(s, a)), ...openings(s)];
-      // with time: time may pass to the next deadline
+      // the other actions; the end of a unit of dates (the checker's tick) is no action of a run: time that passes takes it
+      const choices = [...sem.enabled(s, () => [null]).filter((a) => a.type !== "tick" && due(s, a)), ...openings(s)];
+      // with time: time may pass to the next deadline (the end of a unit of dates is one), and not when something is at
+      // its own, which comes first
       if (sem.timed) {
-        const next = Math.min(...sem.invariants(s).map((x) => x.h + x.b * scale - s.now!).filter((d) => d > 0));
-        if (Number.isFinite(next)) choices.push({ type: "advance", ms: next / scale });
+        const next = Math.min(...sem.invariants(s).map((x) => x.h + x.b * scale - s.now!));
+        if (next > 0 && Number.isFinite(next)) choices.push({ type: "advance", ms: next / scale });
       }
       // a read no property names is still possible and is listed; it is not drawn, since it changes nothing
-      if (!choices.length) return { result: "stopped", reason: "no action enabled", steps, enabled: listEnabled(s), code: "stop.no_action" };
+      if (!choices.length) return { result: "stopped", reason: "no action enabled", steps, enabled: listEnabled(s, true), code: "stop.no_action" };
       let a = choices[below(choices.length)];
       // F6b: a message with timeline values takes each in its window, drawn at random
       if (a.type === "deliver" && s.tl && sem.kind[portOf(a.port)[1]] === "plain") {
@@ -513,7 +520,7 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
       const end = apply(a, [], () => below(2) === 1);
       if (end) return end;
     }
-    return { result: "stopped", reason: "step limit", steps, enabled: listEnabled(s), code: "stop.step_limit" };
+    return { result: "stopped", reason: "step limit", steps, enabled: listEnabled(s, true), code: "stop.step_limit" };
   } catch (e) {
     if (e instanceof BadInput) return { result: "error", message: e.message, steps, code: "trace.invalid" };
     throw e;

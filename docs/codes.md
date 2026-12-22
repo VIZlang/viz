@@ -352,7 +352,7 @@ In `"result": "stopped"` of viz run.
 |---|---|---|---|
 | `stop.end_of_trace` | The trace has no more steps. |  | [running-a-component](spec.md#running-a-component) |
 | `stop.external_needed` | A handler calls an external predicate whose result the trace does not give. |  | [running-a-component](spec.md#running-a-component) |
-| `stop.no_action` | No action that a seeded run draws is enabled; 'enabled' lists the reads that no property or goal names, which change nothing. |  | [running-a-component](spec.md#running-a-component) |
+| `stop.no_action` | No action that a seeded run draws is enabled; 'enabled' lists the reads that no property or goal names, which change nothing, and at the end of a range of dates only the moves of a timeline. |  | [running-a-component](spec.md#running-a-component) |
 | `stop.step_limit` | The run made the number of steps of --steps. |  | [running-a-component](spec.md#running-a-component) |
 
 ## Trace errors

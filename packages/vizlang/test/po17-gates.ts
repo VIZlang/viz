@@ -38,7 +38,7 @@ if (!Number.isSafeInteger(SEEDS) || SEEDS < 1) throw new Error("po17-gates: --se
 let failures = 0, passes = 0;
 const line = (ok: boolean, what: string) => { if (ok) passes++; else { failures++; console.log(`  FAIL ${what}`); } };
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-po17-gates-"));
-const ms = (t: number) => `${(performance.now() - t).toFixed(0)} ms`;
+const ms = (t: number) => `~${(performance.now() - t).toFixed(0)} ms`;
 const range = (a: number, b: number) => Array.from({ length: b - a + 1 }, (_x, i) => a + i);
 
 // ---------------------------------------------------------------- G3's runs, started first: they take the longest
@@ -119,7 +119,7 @@ for (const [group, ps] of groups) {
 line(random.programs.length === SEEDS * 6 && random.skipped.length === 0, `every seed gives a program (${random.programs.length} of ${SEEDS * 6}${random.skipped.length ? `; not loaded: ${random.skipped.slice(0, 5).join(", ")}` : ""})`);
 line(corpus.length >= 48, `the corpus has its programs (${corpus.length})`);
 const all = groups.flatMap(([, ps]) => ps);
-console.log(`  ${all.length} programs (${corpus.length} corpus, ${own.length} own, ${random.programs.length} random), ${handlers} handlers; generation ${genMs.toFixed(0)} ms, validation ${valMs.toFixed(0)} ms, ${ms(t1)} with the loading`);
+console.log(`  ${all.length} programs (${corpus.length} corpus, ${own.length} own, ${random.programs.length} random), ${handlers} handlers; generation ~${genMs.toFixed(0)} ms, validation ~${valMs.toFixed(0)} ms, ${ms(t1)} with the loading`);
 
 // ---------------------------------------------------------------- G2
 console.log("[G2: every mutation of the generator rejected by a program of G1 or G4]");

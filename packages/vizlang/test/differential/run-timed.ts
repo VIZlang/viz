@@ -18,7 +18,9 @@
 //
 // With --frontend, the programs have request clauses, reads and senders (item 9, generate-frontend.ts). Both searches
 // take their steps from src/run/step.ts, so a wrong rule there would be the same in both: every action the reference is
-// offered and every step it takes is held against the rules of the design, written again in frontend-rules.ts.
+// offered and every step it takes is held against the rules of the design, written again in frontend-rules.ts. The run
+// fails when no program reaches one of the cells of its table (each rule, and each form of property that reads a sender,
+// by each kind of port: docs/design/item9-proof.md, 11.1).
 // With --periodic, the programs have a timer that re-arms itself (generate-periodic.ts), and the checker is compared with
 // itself, with and without `accelerate` (item 7, gate G1 of docs/design/item7-proof.md; differential/periodic.ts).
 //
@@ -34,9 +36,9 @@ import { comparePeriodic } from "./periodic.js";
 import { handlesOf, renameHandles } from "../../src/check/timed.js";
 import type { State } from "../../src/run/step.js";
 import type { Value } from "../../src/lang/typecheck.js";
-import { referenceTimed } from "./regions.js";
+import { type Inspect, referenceTimed } from "./regions.js";
 import { canon } from "./reference.js";
-import { comparable, rulesOf } from "./frontend-rules.js";
+import { CELLS, comparable, rulesOf } from "./frontend-rules.js";
 import { parse } from "../../src/lang/parser.js";
 import { buildModel } from "../../src/lang/typecheck.js";
 import { endOfSeeds, shardOf } from "./shard.js";
@@ -44,6 +46,8 @@ import { endOfSeeds, shardOf } from "./shard.js";
 const args = process.argv.slice(2);
 const opt = (name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
 const count = Number(opt("--count") ?? 200);
+// no program is no test: every check below would pass
+if (!(count >= 1)) { console.log(`timed differential test FAILED: --count is ${opt("--count")}, and a run takes at least one program`); process.exit(1); }
 const from = Number(opt("--from") ?? 1);
 const sh = shardOf(args, from, count);
 const verbose = args.includes("--verbose");
@@ -67,6 +71,8 @@ const tally = new Map<string, number>();
 const bump = (k: string) => tally.set(k, (tally.get(k) ?? 0) + 1);
 let disagreements = 0;
 const t0 = Date.now();
+// a search throws once for each choice of a step, and only the messages of its errors are read: no stacks
+if (frontend) Error.stackTraceLimit = 0;
 for (const seed of sh.seeds) {
   const g = periodic ? generatePeriodic(seed) : entries ? generateEntryTime(seed) : frontend ? generateFrontend(seed) : zones ? generateZones(seed) : generateTimed(seed);
   const fail = (why: string) => {
@@ -93,12 +99,19 @@ for (const seed of sh.seeds) {
   const mine = new Set<string>();
   try { main = check(g.service, g.component, { maxStates: BUDGET, discrete: mine }); } catch (e) { fail(`the checker fails: ${(e as Error).message}`); continue; }
   if (main.result === "error") { fail(`does not typecheck: ${JSON.stringify(main.errors)}`); continue; }
-  if (main.result === "inconclusive") { bump("skipped: checker budget exhausted"); continue; }
-  const theirs = new Set<string>();
+  const theirs = new Set<string>(), over = main.result === "inconclusive";
   let ref: ReturnType<typeof referenceTimed>;
+  const cells = new Set<string>();
+  const inspect: Inspect = (service, first, domain) => rulesOf(g.service, service, first, domain, cells);
   try {
-    ref = referenceTimed(g.service, g.component, { maxStates: BUDGET, discrete: theirs, ...(frontend ? { inspect: (service, first) => rulesOf(g.service, service, first) } : {}) });
+    ref = over ? { result: "inconclusive", states: 0 } : referenceTimed(g.service, g.component, { maxStates: BUDGET, discrete: theirs, ...(frontend ? { inspect } : {}) });
+    // a program too large to search, or whose first violation comes at once, is held to the rules alone past that point,
+    // on part of each level
+    const large = ref.result === "inconclusive", soon = ref.result === "violation" && ref.states < 50;
+    if (frontend && (large || soon)) referenceTimed(g.service, g.component, { maxStates: 10 * BUDGET, inspect, narrow: large ? { width: 40, depth: 14 } : { width: 12, depth: 8 }, target: { kind: "none" } });
   } catch (e) { fail((e as Error).message); continue; }
+  for (const c of cells) bump(`rule ${c}`);
+  if (main.result === "inconclusive") { bump("skipped: checker budget exhausted"); continue; }
   if (ref.result === "inconclusive") { bump("skipped: reference budget exhausted"); continue; }
   if (ref.result === "error") { fail(`the reference fails: ${ref.message}`); continue; }
   let ok: boolean;
@@ -128,7 +141,11 @@ for (const seed of sh.seeds) {
     if (!ok && ref.result === "violation") {
       // the two searches meet violations in a different order (the reference passes time one region at a time): the
       // reference looking for the checker's violation alone must find it
-      const r2 = referenceTimed(g.service, g.component, { maxStates: BUDGET, target: { kind: main.kind, ...(main.property !== undefined ? { property: main.property } : {}) } });
+      // (and what it visits past the first search's violations is held to the rules too)
+      let r2: ReturnType<typeof referenceTimed>;
+      try {
+        r2 = referenceTimed(g.service, g.component, { maxStates: BUDGET, target: { kind: main.kind, ...(main.property !== undefined ? { property: main.property } : {}) }, ...(frontend ? { inspect } : {}) });
+      } catch (e) { fail((e as Error).message); continue; }
       ok = r2.result === "violation";
       if (ok) bump("agree: the checker's violation, looked for alone");
     }
@@ -138,8 +155,8 @@ for (const seed of sh.seeds) {
   bump(`agree: ${main.result === "proved" ? "proved" : `violation/${main.kind}`}`);
 }
 ({ disagreements } = endOfSeeds(sh, { disagreements, tally }));
-console.log(`timed differential test: ${count} random programs (seeds ${from}..${from + count - 1}) in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
-for (const [k, v] of [...tally].sort()) console.log(`  ${k}: ${v}`);
+console.log(`timed differential test: ${count} random programs (seeds ${from}..${from + count - 1}) in ~${((Date.now() - t0) / 1000).toFixed(1)} s`);
+for (const [k, v] of [...tally].sort()) if (verbose || !k.startsWith("rule ")) console.log(`  ${k}: ${v}`);
 const skipped = [...tally].filter(([k]) => k.startsWith("skipped")).reduce((a, [, v]) => a + v, 0);
 const proved = tally.get("agree: proved") ?? 0;
 const violated = [...tally].filter(([k]) => k.startsWith("agree: violation")).reduce((a, [, v]) => a + v, 0);
@@ -147,7 +164,13 @@ if (disagreements) { console.log(`timed differential test FAILED: ${disagreement
 if (skipped > count / 5) { console.log(`timed differential test FAILED: too many skipped (${skipped})`); process.exit(1); }
 if (proved < count / 10 || violated < count / 10) { console.log(`timed differential test FAILED: too few proofs (${proved}) or violations (${violated})`); process.exit(1); }
 if (frontend) {
-  // the gate is about each kind of port, and about opaque values, whose states are compared by the type of their place
+  // each rule on each kind of port, and each form of property that reads a sender (the table of G9-1): a rule no program
+  // needs is not held. The table takes 150 programs: a run of fewer does not hold it, and says so
+  const least = Math.floor(count / 150), empty = CELLS.filter((c) => (tally.get(`rule ${c}`) ?? 0) < Math.max(least, 1));
+  if (least && empty.length) { console.log(`timed differential test FAILED: no program reaches ${empty.length} of ${CELLS.length} cells of the table of rules: ${empty.join("; ")}`); process.exit(1); }
+  if (!least) console.log(`  the ${CELLS.length} cells of the table of rules are NOT held by a run of fewer than 150 programs: this one reaches ${CELLS.length - empty.length} of them`);
+  else console.log(`  the ${CELLS.length} cells of the table of rules are reached, the least by ${Math.min(...CELLS.map((c) => tally.get(`rule ${c}`) ?? 0))} program(s)`);
+  // proofs of keyed programs, and with opaque values, whose states are compared by the type of their place
   const keyed = tally.get("proved: keyed") ?? 0, opaque = tally.get("proved with opaque values") ?? 0;
   if (keyed < Math.floor(count / 50) || opaque < Math.floor(count / 20)) { console.log(`timed differential test FAILED: too few proofs of keyed programs (${keyed}) or with opaque values (${opaque})`); process.exit(1); }
 }
