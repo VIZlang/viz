@@ -31,7 +31,9 @@ Options:
   --engine bdd     check with engine E4: the integers as sets, in BDDs, for wide
                    ranges such as int[0..1000000000]. It gives the verdict of the
                    default engine and adds "engine": "bdd". It takes the forms of
-                   0.x without opaque values, and refuses other programs. Its
+                   0.x, except opaque values together with a duration type
+                   and properties that bind an integer field, and refuses
+                   other programs. Its
                    --max-states counts states without their integers (same
                    default); beyond 4,000,000 BDD nodes it ends "inconclusive".
   --workers N      expand the states on N worker threads (a whole number from 1
