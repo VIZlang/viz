@@ -1,4 +1,4 @@
-// The seeds of a differential test (test/differential/shard.ts): a whole run, and the merge of its parts, compare every
+// The seeds of a differential test (test/differential/shard.ts): a whole run, and the merge of its parts, take every
 // seed of --count or fail; and the cases of test/exactness are all compared. Run on run.ts, in a copy of the sources,
 // as it is and with a fault: a run that takes no seed, parts that lose half of theirs or run those of another part, a
 // reference that gives up on an exactness case.
@@ -37,19 +37,19 @@ function copy(file?: string, from = "", to = ""): string {
 }
 interface Ran { code: number | null; out: string }
 const run = (dir: string, ...args: string[]): Promise<Ran> => new Promise((resolve) => {
-  const p = spawn(process.execPath, [tsx, path.join(dir, "packages", "vizlang", "test", "differential", "run.ts"), "--count", String(COUNT), ...args], { cwd: dir });
+  const p = spawn(process.execPath, [tsx, path.join(dir, "packages", "vizlang", "test", "differential", "run.ts"), ...(args.includes("--count") ? [] : ["--count", String(COUNT)]), ...args], { cwd: dir });
   let out = "";
   p.stdout.on("data", (d) => { out += d; });
   p.stderr.on("data", (d) => { out += d; });
   p.on("error", (e) => resolve({ code: null, out: out + e.message }));
   p.on("close", (code) => resolve({ code, out }));
 });
-/** the two parts of a run, and their merge */
-async function split(dir: string): Promise<{ parts: Ran[]; merge: Ran }> {
-  const parts = await Promise.all([run(dir, "--shard", "1/2"), run(dir, "--shard", "2/2")]);
+/** the parts of a run, two if not said, and their merge */
+async function split(dir: string, k = 2, ...args: string[]): Promise<{ parts: Ran[]; merge: Ran }> {
+  const parts = await Promise.all(Array.from({ length: k }, (_x, i) => run(dir, ...args, "--shard", `${i + 1}/${k}`)));
   const file = path.join(dir, "parts.json");
   fs.writeFileSync(file, `[${parts.map((p) => /^SHARD-RESULT (.*)$/m.exec(p.out)?.[1] ?? "null").join(",")}]`);
-  return { parts, merge: await run(dir, "--merge", file) };
+  return { parts, merge: await run(dir, ...args, "--merge", file) };
 }
 /** what a run says but its time */
 const said = (r: Ran) => r.out.replace(/ in [\d.]+ s$/m, "").trim();
@@ -74,6 +74,9 @@ try {
     ]);
     const half = await split(copy("shard.ts", SEEDS, "for (let o = i - 1; o < count; o += k > 1 ? 2 * k : k) yield from + o;"));
     const first = await split(copy("shard.ts", SEEDS, "for (let o = 0; o < count; o += k) yield from + o;"));
+    // three parts of the middle one's seeds: as many as the run's, and with the same sum
+    const middle = await split(copy("shard.ts", SEEDS, "for (let o = k > 1 ? 1 : 0; o < count; o += k) yield from + o;"), 3, "--count", "9");
+    line(middle.parts.every((p) => p.code === 0) && middle.merge.code === 1 && SHORT.test(middle.merge.out), `the merge of three parts that all run the seeds of the second: ${last(middle.merge)}`);
     line(none.code === 1 && SHORT.test(none.out), `a whole run that takes no seed: ${last(none)}`);
     line(half.parts.every((p) => p.code === 0) && half.merge.code === 1 && SHORT.test(half.merge.out), `the merge of parts that lose half their seeds: ${last(half.merge)}`);
     line(first.parts.every((p) => p.code === 0) && first.merge.code === 1 && SHORT.test(first.merge.out), `the merge of two parts that both run the seeds of the first: ${last(first.merge)}`);
@@ -84,7 +87,7 @@ try {
   {
     const refused = (args: string[], count: number): string | null => { try { shardOf(args, 1, count); return null; } catch (e) { return (e as Error).message; } };
     for (const n of [2.5, 0.5, Infinity, NaN, -1, 2 ** 53]) { const why = refused([], n); line(!!why && /not whole numbers/.test(why), `--count ${n}: ${why ?? "taken"}`); }
-    const part = (i: number) => ({ run: shardOf(["--count", "4", "--shard", `${i}/2`], 1, 4).run, seeds: { n: 2, sum: 2 * i }, disagreements: 0, tally: {}, extra: {} });
+    const part = (i: number) => ({ run: shardOf(["--count", "4", "--shard", `${i}/2`], 1, 4).run, seeds: { n: 2, own: true }, disagreements: 0, tally: {}, extra: {} });
     const file = path.join(tmp, "list.json");
     const merge = (parts: unknown[]) => { fs.writeFileSync(file, JSON.stringify(parts)); return refused(["--count", "4", "--merge", file], 4); };
     line(merge([part(1), part(2)]) === null, "the two parts of a run are taken");

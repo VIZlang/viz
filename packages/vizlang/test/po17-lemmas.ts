@@ -341,12 +341,13 @@ await check(["R48"], "timeline.store", LINE,
   grid({ h: [null, 3], n: [0, 1] }).map((x) => ({ a: [x.n, 52], v: { h: x.h } })));
 
 // R40, R41, R45, R48 with two timelines, and R8 with two date clocks: each read and each comparison names its own
+// (`c` is between the two clocks, so its comparison tells them apart)
 const LINES = svc({ types: "type H = timeline  type L = timeline", fields: "n: int[0..3]" });
 await forms(["R40", "R41", "R45", "R48"], "timelines.two", LINES, "var h: H  var l: L  var b: bool = false", "n",
   ["b = now(H) >= h", "b = now(L) >= l", "b = l + n > now(L)", "b = h == none or h < now(H)  b = l == none or l < now(L)", "h = now(H) + n", "l = now(L) + n", "l = now(L) - n  h = now(H) - n"],
   grid({ h: [null, 50, 80], l: [null, 50, 80], n: [0, 3] }).map((x) => ({ a: [x.n], v: { h: x.h, l: x.l } })));
 await check(["R8"], "today.two", svc({ types: `${DAY}  type Half = date 12h in @2027-01-01 .. @2027-01-31 zone +00:00`, service: "time { timer lag 0ms }" }),
-  `component C for S { var d: Day  var e: Half  var b: bool = false  on cli?Go { e = now(Half)  d = now(Day)  b = now(Half) > e } }`, [{}, { v: { d: 30, e: 2 } }]);
+  `component C for S { var d: Day  var e: Half  var c: Half  var b: bool = false  on cli?Go { e = now(Half)  d = now(Day)  b = now(Half) > c } }`, [{ v: { c: 5 } }, { v: { d: 30, e: 2, c: 5 } }]);
 
 // R46: an assignment, for every kind, with none where the kind has it, outside the range, beyond 2^53
 const zoo: [string, string, unknown[]][] = [

@@ -780,7 +780,7 @@ the typechecker's.
 | R37, R44 | §3 R37 | `date.calendar`, `date.form: …` ×16, `date.domain: …` ×8 (466) |
 | R38, R39 | §3 R38–R39 | `time.compare`, `time.form: …` ×10 (366) |
 | R40, R41 | §3 R40–R41 | `timeline.compare`, `timeline.form: …` ×9 (228), `timelines.two: …` ×7 (126) |
-| R45 | §3 R45 | the time, timeline and entry-timer checks (636) |
+| R45 | §3 R45 | the time, timeline and entry-timer checks (762) |
 | R46 | §4 R46 | `assign.*` ×7, `assign.range` (21) |
 | R47, R48 | §4 R47–R48 | `time.store and timers`, `coll.put`, `coll.setField`; `timeline.store`, `timelines.two: …` ×7 (78; 130) |
 | R49, R50 | §4 R49–R50 | `send`, `send.keyed` (24, 6) |
@@ -818,7 +818,7 @@ the typechecker's.
 
 The script is part of `npm test` (and so of `npm run check`) since M2 (#51) and the F1 fix (#54) are on the release:
 all 156 checks pass there, in about a second (157 since M5 added `call.helper`, 165 since O6 of
-item5-proof.md added `date.domain`). Before them it failed by design (7
+item5-proof.md added `date.domain`, 173 since the two timelines). Before them it failed by design (7
 checks, the F1 probes, on the M2 code; 29 on the release before M2). `npm run test:po17-lemmas -w vizlang` runs it
 alone.
 

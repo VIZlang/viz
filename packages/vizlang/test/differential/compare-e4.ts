@@ -3,7 +3,7 @@
 // among those E4 finds at that level, and a counterexample of that level's length that `viz run` replays; and gate G3
 // on a program both prove: E4 keeps no more skeletons than E2 keeps states. Also compared: what E4 says of the failure
 // it reports. Its kind, property, code and values are those of the replay, and its detail holds the replay's message
-// and line; where E2 gives the same counterexample, they are E2's, the detail in E4's words (`inE4Words`). Where the two
+// and line or, for a failure the replay gives no message for, is the text of its kind with the names of this trace; where E2 gives the same counterexample, they are E2's, the detail in E4's words (`inE4Words`). Where the two
 // engines report two failures of one level, each is a failure of the program, so only the replay judges E4's.
 // Two results that are both inconclusive, or both errors, compare nothing: that is no agreement.
 // Used by run-e4.ts, test/e4.ts and test/e4-opaque.ts.
@@ -27,6 +27,24 @@ const inE4Words = (detail: string) => detail
   .replace(/( \(state '\w+') only allows sending [\w ]+\)$/, "$1)")
   .replace(/^(the component sent \w+!\w+)(?:\(.*\))? with the protocol of ('\w+') in state '\w+', where .*$/, "$1, which the protocol of $2 does not allow in its state")
   .replace(/(\) was violated): .*$/, "$1");
+/** What is wrong with E4's detail of a failure whose replay gives no message, or null: the text must be the one of its
+ *  kind, and name the property as the service writes it, the state the last step shows, and messages of the program. */
+function wrongDetail(service: string, component: string, r: Extract<E4Result, { result: "violation" }>): string | null {
+  const last = r.steps[r.steps.length - 1] as { act?: { type: string; port?: string; msg?: string }; protocol: Record<string, unknown> };
+  const flat = service.replace(/\s+/g, " ");
+  const forms: Record<string, [RegExp, (m: RegExpExecArray) => boolean]> = {
+    property: [/^property '(\w+)' \((.*)\) was violated$/, (m) => m[1] === r.property && flat.includes(`property ${m[1]}: ${m[2]} `)],
+    obligation: [/^property '(\w+)' \((.* respond (.*))\) is still owed: with all clients quiet, nothing else can happen and the component has not done (.*)$/, (m) => m[1] === r.property && m[3] === m[4] && flat.includes(`property ${m[1]}: ${m[2]} `)],
+    deadlock: [/^nothing else can happen and the component still owes a response on '(\w+)' \(state '(\w+)'\)$/, (m) => last.protocol[m[1]] === m[2]],
+    queue_full: [/^the component sent (\w+!\w+) with the outgoing queue of '(\w+)' full \(queue (\d+)\)$/, (m) => m[1].startsWith(`${m[2]}!`) && component.includes(`send ${m[1]}`) && (flat.includes(`queue ${m[3]} `) || !flat.includes("queue "))],
+    send_outside_protocol: [/^the component sent ((\w+)!\w+), which the protocol of '(\w+)' does not allow in its state$/, (m) => m[2] === m[3] && component.includes(`send ${m[1]}`)],
+    missing_handler: [/^the component received (\w+)\?(\w+), which the protocol allows, and has no handler for it$/, (m) => m[1] in last.protocol && flat.includes(`message ${m[2]}`) && !component.includes(`on ${m[1]}?${m[2]}`)],
+  };
+  const f = forms[r.kind];
+  if (!f) return `no text is known for a failure ${r.kind}`;
+  const m = f[0].exec(r.detail);
+  return m && f[1](m) ? null : `the detail is not that of the failure ${r.kind} of this trace`;
+}
 const coded = (r: { code?: string; values?: Record<string, unknown> }) => JSON.stringify([r.code, r.values]);
 
 /** `check`: the checker whose E4 is compared (a mutant's, in the mutation tests); `bound` false: G3 is not compared */
@@ -52,6 +70,8 @@ export function compareE4(service: string, component: string, e2: E4Result, chec
   const said = `E4 reports ${showResult(e4)}, code ${e4.code}: ${e4.detail}`;
   const { message = "", where } = run as { message?: string; where?: string };
   if (run.kind !== e4.kind || run.property !== e4.property || coded(run) !== coded(e4) || !e4.detail.endsWith(message) || !e4.detail.includes(where ? `(${where})` : "")) return no(`${said}; viz run gives ${run.kind}${run.property ? `/${run.property}` : ""}, code ${run.code}: ${message}`);
+  const wrong = message ? null : wrongDetail(service, component, e4);
+  if (wrong) return no(`${said}; ${wrong}`);
   if (!failures.some((f) => f.level === level && f.kind === e4.kind && f.property === e4.property)) return no(`${said}; its failures are ${JSON.stringify(failures)}`);
   if (JSON.stringify(e4.steps) === JSON.stringify(e2.steps) && (e4.kind !== e2.kind || e4.property !== e2.property || coded(e4) !== coded(e2) || e4.detail !== inE4Words(e2.detail))) return no(`${said}; E2, on the same steps, ${showResult(e2)}, code ${e2.code}: ${e2.detail}`);
   return { bad: null, e4, failures, replayed: true };

@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { check, runComponent } from "../src/check/oracle.js";
+import { generateInts } from "./differential/generate-ints.js";
 import { compareE4, showResult, type E4Result } from "./differential/compare-e4.js";
 import { RECORDED_SEEDS, digestOf, golden, mergeSeeds, record, wholeRecord } from "./differential/e4-golden.js";
 import { generate } from "./differential/generate.js";
@@ -261,6 +262,18 @@ console.log("[the mutations of section 9 on opaque values]");
   delete holed[RECORDED_SEEDS / 2];
   line(holds(seeds), `the recorded baseline covers seeds 1..${RECORDED_SEEDS} (${seeds.length})`);
   line(!holds(golden('{"seeds":[]}').seeds) && !holds(seeds.slice(0, RECORDED_SEEDS - 1)) && !holds(holed), "a baseline that is missing, short or with a hole is refused, not compared in part");
+}
+
+{ // a wrong detail on a counterexample with other steps than E2's, which the replay gives no message for
+  let other = 0, missed = 0;
+  for (let seed = 1; seed <= 120; seed++) {
+    const g = generateInts(seed), e2 = check(g.service, g.component), e4 = check(g.service, g.component, { engine: "bdd" });
+    if (e2.result !== "violation" || e4.result !== "violation" || e4.kind === "unreachable_goal" || e4.kind === "runtime_error" || JSON.stringify(e2.steps) === JSON.stringify(e4.steps)) continue;
+    other++;
+    const bad = (say: (d: string) => string) => compareE4(g.service, g.component, e2, (v, c, o) => { const r = check(v, c, o); return r.result === "violation" ? { ...r, detail: say(r.detail) } : r; }).bad;
+    if (bad((d) => d) || !bad(() => "a failure") || !bad((d) => d.replace(/\w+/, "x")) || !bad((d) => `${d}x`)) missed++;
+  }
+  line(other >= 5 && missed === 0, `a wrong detail is found also where the engines give other steps (${other} programs, ${missed} missed)`);
 }
 
 // a result of both engines that says nothing of the program is no agreement
