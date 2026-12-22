@@ -423,6 +423,15 @@ console.log("[the reader of compiled zones]");
 const other = args.indexOf("--data");
 const release = fs.existsSync(PLACES.release) ? JSON.parse(fs.readFileSync(PLACES.release, "utf8")) as Vendored : null;
 const names = filesUnder(PLACES.zoneinfo);
+{ // Node 20.0 ignores the option `recursive` of readdirSync, and package.json admits it
+  const list = fs.readdirSync;
+  let old: string[];
+  try {
+    fs.readdirSync = ((d: string, o?: object) => (list as (d: string, o?: object) => unknown)(d, o && { ...o, recursive: undefined })) as typeof fs.readdirSync;
+    old = filesUnder(PLACES.zoneinfo);
+  } finally { fs.readdirSync = list; }
+  line(names.length > 100 && names.some((n) => n.includes("/")) && JSON.stringify(old) === JSON.stringify(names), `the files of the zones are listed without the option 'recursive' of Node 20.1 (${old.length} of ${names.length})`);
+}
 const vendored = names.map((name) => ({ name, bytes: fs.readFileSync(path.join(PLACES.zoneinfo, ...name.split("/"))) as Uint8Array }));
 const listed = fs.existsSync(PLACES.listing) ? gunzipSync(fs.readFileSync(PLACES.listing)) : null;
 /** any of the three files there: from then on the others must be */

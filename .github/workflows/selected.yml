@@ -1,7 +1,7 @@
 # The merge gates of the protected branches, one job each:
 # - `selected by a maintainer`: a pull request into a release branch must carry the label `coderabbit`, which only
-#   a maintainer (triage permission or more) can give. CodeRabbit and Greptile review only labelled pull requests;
-#   CodeRabbit's check on an unlabelled one is `skipped`, which GitHub counts as passing; this check fails instead.
+#   a maintainer (triage permission or more) can give: the maintainer's word that it was reviewed for the branch. CodeRabbit and Greptile review what the
+#   branch gathered, in a pull request into `review/<version>` (.coderabbit.yaml), before it goes to main.
 # - `main takes release branches only`: a pull request into main must come from a release branch of this repository.
 #
 # `pull_request_target` runs this file as a protected branch has it, never the pull request's copy, so a pull request

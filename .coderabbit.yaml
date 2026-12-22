@@ -1,7 +1,10 @@
 # yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
-# CodeRabbit and Greptile (greptile.json) are this repository's independent reviewers; a pull request is merged once
-# either has reviewed its last commit with nothing left open. Each reviews only the pull requests a maintainer
-# chooses, by giving them the label `coderabbit`, into main or a release branch. The label is also the merge gate of the release
+# CodeRabbit and Greptile (greptile.json) are this repository's independent reviewers. They review what a release
+# branch gathered, not each pull request into it: a pull request from the release branch into `review/<version>`, a
+# branch that stays at the last commit reviewed and moves forward when a review ends. A pull request into a release
+# branch is merged on its checks and the maintainers' own review; what the reviewers find is fixed on the release branch,
+# and a release goes to main only when all of it was reviewed by either with nothing left open. Each reviews only the
+# pull requests a maintainer chooses, by giving them the label `coderabbit`. The label is also the merge gate of the release
 # branches: the check `selected by a maintainer` (.github/workflows/selected.yml) fails without it, since CodeRabbit's
 # own check is `skipped`, and so passing, on a pull request it does not review. A pull request from a fork is read
 # with this file as the base branch has it, so it cannot change these settings.
@@ -17,7 +20,7 @@ reviews:
     drafts: false
     base_branches:
       - "^main$"
-      - "^release/.*$"
+      - "^review/.*$"
   path_filters:
     # compiled time zones: binary, 341 of them (a pull request with more than 100 files is not reviewed). CI compiles
     # them again from the pinned release and compares every byte; release.json, with their hashes, is reviewed

@@ -40,14 +40,8 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
       # Assumption A-TZ2 of docs/design/item4-proof.md: the vendored zones are what the release's own compiler gives.
-      # The script checks each archive's size and SHA-512 against scripts/tz-release.json before it unpacks it.
       - name: The vendored tz data is the compilation of the pinned release
-        run: |
-          dir="$(mktemp -d)"
-          node -p 'require("./scripts/tz-release.json").archives.map((a) => a.url).join("\n")' | while read -r url; do
-            curl -fsSL --proto '=https' --retry 5 --retry-all-errors -o "$dir/$(basename "$url")" "$url"
-          done
-          npx tsx scripts/tz.ts --archives "$dir" --check
+        run: scripts/tz-check.sh
       - name: Unit tests
         run: npm test
       - name: Examples

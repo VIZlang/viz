@@ -98,8 +98,10 @@ const text = (r: Vendored) => JSON.stringify(r, null, 2) + "\n";
 /** the files under a directory, by their names from it with "/" */
 export function filesUnder(dir: string): string[] {
   if (!fs.existsSync(dir)) return [];
-  return fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => !e.isDirectory())
-    .map((e) => path.relative(dir, path.join(e.parentPath ?? e.path, e.name)).split(path.sep).join("/")).sort((a, b) => (a < b ? -1 : 1));
+  // not with `recursive`, which Node 20.0 ignores
+  const under = (d: string, at: string): string[] => fs.readdirSync(d, { withFileTypes: true })
+    .flatMap((e) => (e.isDirectory() ? under(path.join(d, e.name), `${at}${e.name}/`) : [`${at}${e.name}`]));
+  return under(dir, "").sort((a, b) => (a < b ? -1 : 1));
 }
 
 /** Writes what `build` made, in place of what is there */
