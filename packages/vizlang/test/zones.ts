@@ -6,6 +6,9 @@
 // random programs of G5 are differential/run-timed.ts --zones, the record of G7 is differential/dates-golden.json; the tz
 // data, f and M are in test/tz.ts.
 //   npx tsx test/zones.ts
+//   npx tsx test/zones.ts --hosts     the language, the runs and the written programs of G5 only: what test/tz-host.ts
+//                                     compares under three host time zones
+//   npx tsx test/zones.ts --record …  differential/dates-golden.ts
 import { check, generate, runComponent } from "../src/check/oracle.js";
 import type * as DatesT from "../src/lang/dates.js";
 import * as dates from "../src/lang/dates.js";
@@ -18,10 +21,10 @@ import { renderText } from "../src/text.js";
 import { buildModel } from "../src/lang/typecheck.js";
 import { parse } from "../src/lang/parser.js";
 import { namedZone, tzRelease, zoneNames } from "../src/lang/zones.js";
-import { generateZones } from "./differential/generate-zones.js";
+import { generateZones, inOffsets } from "./differential/generate-zones.js";
 import { rng } from "./differential/generate-timed.js";
 import { type DateType, gcd, gridOf, refUnits } from "./differential/reference.js";
-import { type Tool, compareDates, datePrograms, recordDates } from "./differential/dates-golden.js";
+import { type Tool, compareDates, recordDates, recorded } from "./differential/dates-golden.js";
 import { compareZones } from "./differential/zones.js";
 import { type Mutation, eachMutant } from "./mutant.js";
 
@@ -132,6 +135,12 @@ console.log("[viz run: the units of a zone]");
   units("St Johns, back across midnight", "1d in @2010-11-06 .. @2010-11-09 zone America/St_Johns", "@2010-11-06T00:00:00.000-02:30", HOUR, 73, [["@2010-11-06", 24 * HOUR], ["@2010-11-07", 25 * HOUR], ["@2010-11-08", 24 * HOUR]]);
   units("Sao Paulo, a midnight in a gap", "1h in @2018-11-03T22:00 .. @2018-11-04T03:00 zone America/Sao_Paulo", "@2018-11-03T22:00:00.000-03:00", 15 * MIN, 13, [["@2018-11-03T22:00", HOUR], ["@2018-11-03T23:00", HOUR], ["@2018-11-04T01:00", HOUR]]);
   units("Apia, a day skipped", "1d in @2011-12-29 .. @2012-01-01 zone Pacific/Apia", "@2011-12-29T00:00:00.000-10:00", HOUR, 48, [["@2011-12-29", 24 * HOUR], ["@2011-12-31", 24 * HOUR]]);
+  {
+    // time in decimals of ms: the units passed at once end at whole ms, counted in ticks of the run
+    const t = "type D = date 1h in @2027-03-28T00:00 .. @2027-03-28T05:00 zone Europe/Paris", s = "@2027-03-28T00:00:00.000+01:00";
+    const r = run(t, s, [0, HOUR + 0.5, 90 * MIN + 0.5, 2 * HOUR - 0.5, 2 * HOUR + 0.25, 3 * HOUR - 0.25, 3 * HOUR]), by = r.steps?.slice(1).map(label).map((l) => l.slice(12)).join(" ");
+    line(by === "00:00 01:00 01:00 01:00 03:00 03:00 04:00", `decimals of ms: ${r.message ?? by}`);
+  }
   units("a range that begins in a gap", "1h in @2027-03-28T02:00 .. @2027-03-28T05:00 zone Europe/Paris", "@2027-03-28T03:00:00.000+02:00", 15 * MIN, 9, [["@2027-03-28T03:00", HOUR], ["@2027-03-28T04:00", HOUR]]);
 
   const from = (what: string, type: string, start: string | undefined, want: { start?: string; first?: string; error?: RegExp }) => {
@@ -150,11 +159,13 @@ console.log("[viz run: the units of a zone]");
   from("a start without an offset, just before an overlap", H, "@2027-10-31T01:59:59.999", { start: "@2027-10-31T01:59:59.999+02:00", first: "@2027-10-31T01:00" });
   from("a start without an offset, shown twice (Q6)", H, "@2027-10-31T02:00", { error: /twice: write @2027-10-31T02:00\+02:00 or @2027-10-31T02:00\+01:00$/ });
   from("a start without an offset, in a gap (Q6)", G, "@2027-03-28T02:59:59.999", { error: /never shows .* from \+01:00 to \+02:00 at @2027-03-28T01:00:00\.000Z; write the offset, @2027-03-28T02:59:59\.999\+01:00 or @2027-03-28T02:59:59\.999\+02:00$/ });
+  from("at the first wall time of the gap", G, "@2027-03-28T02:00", { error: /never shows .* from \+01:00 to \+02:00 at @2027-03-28T01:00:00\.000Z; write the offset, @2027-03-28T02:00\+01:00 or @2027-03-28T02:00\+02:00$/ });
   from("the same with an offset", G, "@2027-03-28T02:30+01:00", { start: "@2027-03-28T03:30:00.000+02:00", first: "@2027-03-28T03:00" });
   from("a start outside the range", G, "@2027-03-29T01:00", { error: /outside @2027-03-28T00:00 \.\. / });
   from("a start far outside the table", G, "@9999-12-31T01:00", { error: /outside/ });
   // the ends of the calendar: a local mean time in seconds, and the last unit, which ends in year 10000 (Lemma 6)
   from("the first year", "1d in @0001-01-01 .. @0001-01-03 zone Europe/Paris", undefined, { start: "@0001-01-01T00:00:00.000+00:09:21", first: "@0001-01-01" });
+  from("a local mean time in seconds west of Greenwich", "1d in @1800-01-01 .. @1800-01-03 zone America/New_York", undefined, { start: "@1800-01-01T00:00:00.000-04:56:02", first: "@1800-01-01" });
   from("the last days, by the footer's rule", "1h in @9999-10-31T00:00 .. @9999-12-31T23:00 zone Europe/Paris", "@9999-10-31T02:30:00.000+01:00", { start: "@9999-10-31T02:30:00.000+01:00", first: "@9999-10-31T02:00" });
   {
     const r = run("type D = date 1h in @9999-12-31T00:00 .. @9999-12-31T23:00 zone Europe/Paris", undefined, [0, 24 * HOUR - 1, 24 * HOUR]);
@@ -168,20 +179,49 @@ console.log("[viz run: the units of a zone]");
   }
 
   // a timer at a date (5.2 (1) and (4)): at the first instant of its label, an empty one included
-  const timer = (what: string, type: string, start: string, d: string, ms: number, times?: number[]) => {
+  const timer = (what: string, type: string, start: string, d: string, ms: number, now: string, times?: number[]) => {
     const c = `component X for S {\n  timer T\n  var d: D\n  on cli?Go { d = @${d}  start T at d }\n  on T { send cli!Ok(now(D)) }\n}\n`;
     const go = [{ act: { type: "env_send", port: "cli", msg: "Go", values: [] } }, { act: { type: "deliver", port: "cli" } }];
     const trace = [...go, ...(times ?? [ms]).map((x) => ({ act: { type: "advance", ms: x } })), { act: { type: "timer", timer: "T" } }];
     const r = runComponent(service(`type D = date ${type}`), c, { trace, start }) as Outcome;
     const early = runComponent(service(`type D = date ${type}`), c, { trace: [...go, { act: { type: "advance", ms: ms - 1 } }, { act: { type: "timer", timer: "T" } }], start }) as Outcome;
     const late = runComponent(service(`type D = date ${type}`), c, { trace: [...go, { act: { type: "advance", ms: ms + 1 } }], start }) as Outcome;
-    line(r.result === "stopped" && early.result !== "stopped" && /T/.test(late.message ?? ""), `${what}: ${r.message ?? `fires ${ms / MIN} min after the start, now(D) is ${label(r.steps!.at(-1)!)}`}`);
+    // the step that fires it, and the one before, at the same instant, are in the unit that begins there
+    const last = r.steps?.at(-1), shown = [r.steps?.at(-2), last].map((s) => s && label(s));
+    line(r.result === "stopped" && shown.every((l) => l === now) && early.result === "error" && /is not enabled/.test(early.message!) && late.result === "error" && /beyond the deadline of timer 'T' plus the lag/.test(late.message!),
+      `${what}: ${r.message ?? `fires ${ms / MIN} min after the start, now(D) is ${shown.join(", then ")}`}; 1 ms before: ${early.message}; 1 ms after: ${late.message}`);
   };
   const GAP = "1h in @2027-03-27T00:00 .. @2027-03-29T00:00 zone Europe/Paris";
-  timer("a timer at an empty label", GAP, "@2027-03-28T00:30:00.000+01:00", "2027-03-28T02:00", 90 * MIN);
-  timer("a timer after a gap", GAP, "@2027-03-28T00:30:00.000+01:00", "2027-03-28T04:00", 150 * MIN);
-  timer("the same, time passing in parts", GAP, "@2027-03-28T00:30:00.000+01:00", "2027-03-28T04:00", 150 * MIN, [20 * MIN, 70 * MIN, 60 * MIN]);
-  timer("a timer after an overlap", H, "@2027-10-31T00:30:00.000+02:00", "2027-10-31T04:00", 270 * MIN);
+  timer("a timer at an empty label", GAP, "@2027-03-28T00:30:00.000+01:00", "2027-03-28T02:00", 90 * MIN, "@2027-03-28T03:00");
+  timer("a timer after a gap", GAP, "@2027-03-28T00:30:00.000+01:00", "2027-03-28T04:00", 150 * MIN, "@2027-03-28T04:00");
+  timer("the same, time passing in parts", GAP, "@2027-03-28T00:30:00.000+01:00", "2027-03-28T04:00", 150 * MIN, "@2027-03-28T04:00", [20 * MIN, 70 * MIN, 60 * MIN]);
+  timer("a timer after an overlap", H, "@2027-10-31T00:30:00.000+02:00", "2027-10-31T04:00", 270 * MIN, "@2027-10-31T04:00");
+  {
+    // two timers waiting for dates of one clock, the later date first: time stops at the earlier one, an empty hour
+    const c = "component X for S {\n  timer T\n  timer U\n  var d: D\n  on cli?Go { d = @2027-03-28T05:00  start T at d  d = @2027-03-28T02:00  start U at d }\n  on T { send cli!Ok(now(D)) }\n  on U { }\n}\n";
+    const go = [{ act: { type: "env_send", port: "cli", msg: "Go", values: [] } }, { act: { type: "deliver", port: "cli" } }];
+    const two = (tail: unknown[]) => runComponent(service(`type D = date ${GAP}`), c, { trace: [...go, ...tail] as never, start: "@2027-03-28T00:00:00.000+01:00" }) as Outcome;
+    const U = { act: { type: "timer", timer: "U" } }, T = { act: { type: "timer", timer: "T" } }, pass = (ms: number) => ({ act: { type: "advance", ms } });
+    const r = two([pass(2 * HOUR), U, pass(2 * HOUR), T]), by = r.steps?.map(label).slice(3).join(" ");
+    line(r.result === "stopped" && by === "@2027-03-28T03:00 @2027-03-28T03:00 @2027-03-28T05:00 @2027-03-28T05:00", `two timers of one clock: ${r.message ?? by}`);
+    const over = two([pass(4 * HOUR), T]);
+    line(over.result === "error" && /beyond the deadline of timer 'U' plus the lag/.test(over.message!), `and time does not pass the earlier one: ${over.message}`);
+  }
+  {
+    // the end of the range, reached inside a gap: the empty 02:00 has the instant of the end of the span, which no step
+    // reaches, so a timer at it is armed and never fires (5.2 (1)); with one more unit in the range it fires
+    const c = "component X for S {\n  timer T\n  var d: D\n  on cli?Go { d = @2027-03-28T02:00  start T at d }\n  on T { send cli!Ok(now(D)) }\n}\n";
+    const go = [{ act: { type: "env_send", port: "cli", msg: "Go", values: [] } }, { act: { type: "deliver", port: "cli" } }, { act: { type: "advance", ms: HOUR } }, { act: { type: "timer", timer: "T" } }];
+    const until = (b: string, prop: string) => [`type D = date 1h in @2027-03-28T01:00 .. @2027-03-28T${b} zone Europe/Paris`, `property p: ${prop}`];
+    const go2 = (b: string) => runComponent(service(until(b, "")[0]), c, { trace: go as never }) as Outcome;
+    const tail = go2("02:00"), inside = go2("03:00");
+    line(tail.result === "error" && /timer.*outside_date_range/.test(tail.message!), `a timer at an empty last unit does not fire: ${tail.message}`);
+    line(inside.result === "stopped" && label(inside.steps!.at(-1)!) === "@2027-03-28T03:00", `with 03:00 in the range it fires: ${inside.message ?? label(inside.steps!.at(-1)!)}`);
+    const verdict = (b: string, prop: string) => { const [t, p] = until(b, prop); const r = check(service(t, undefined, p), c) as Outcome & { kind?: string }; return r.kind ?? r.result; };
+    // the horizon: what is owed at the end of the range is not reported, and what is due inside it is
+    const got = [verdict("02:00", "after cli?Go respond cli!Ok"), verdict("02:00", "after cli?Go respond cli!Ok within 30min"), verdict("03:00", "after cli?Go respond cli!Ok within 1h")];
+    line(got.join() === "proved,property,proved", `the answer from that timer: owed at the end of the range, due inside it, and with the unit after it: ${got.join(", ")}`);
+  }
 }
 
 // ---------------------------------------------------------------- the clock's functions against the definition
@@ -189,7 +229,7 @@ console.log("[viz run: the units of a zone]");
 type Zoned = DateType & { zone: DatesT.NamedZone };
 /** Random types around random transitions of every kind, offsets in seconds and the footer's rule included, and what
  *  `Clocks` computes of them against the units of the definition: null, or the first difference */
-function clocksAgree(D: typeof DatesT, count: number): string | null {
+function clocksAgree(D: typeof DatesT, count: number, seen = { compared: 0, dates: 0 }): string | null {
   // 5.2 (2): labels off the hours of three shifts forward of an hour, which cut more segments than the span has units
   const three: DatesT.ZoneTable = dates.tableOf([100 * HOUR, 200 * HOUR, 300 * HOUR], [0, HOUR, 2 * HOUR, 3 * HOUR]);
   const long = new D.Clocks([{ name: "D", g: HOUR, a: 30 * MIN, n: 3900, zone: { name: "Synthetic", release: "none", table: three } }]);
@@ -228,7 +268,7 @@ function clocksAgree(D: typeof DatesT, count: number): string | null {
     const cuts = [...new Set(units.flat().flatMap((x) => [x.from, x.to]).filter((t) => t > from && t < to))].sort((x, y) => x - y);
     if (c.segments !== cuts.length + 1) return `${show}: ${c.segments} segments, not ${cuts.length + 1}`;
     if (c.maxSegments() < c.segments) return `${show}: at most ${c.maxSegments()} segments, and there are ${c.segments}`;
-    [from, ...cuts].forEach((lo, k) => { cuts[k - 1] = lo; });
+    seen.compared++;
     for (let k = 0; k < c.segments; k++) {
       const s = c.segment(k), mid = c.at(s.hi - 0.25);
       for (const [j, us] of units.entries()) {
@@ -241,19 +281,34 @@ function clocksAgree(D: typeof DatesT, count: number): string | null {
         const y = us[k + 1], z = c.next(j, x.unit);
         if (z.unit !== y.unit || z.ms !== y.to - y.from) return `${show}: after unit ${x.unit} comes ${z.unit}, ${z.ms} ms, not ${y.unit}, ${y.to - y.from} ms`;
       }
-      // passing several units at once, short of a date (an empty one too): the unit of the instant, or the one before
-      const ms = below(3 * clocks[j].g + 1), d = x.unit + 1 + below(clocks[j].n - x.unit), dates1 = rnd() < 0.5 && d < clocks[j].n ? [d] : [];
-      const reach = us.filter((y, m) => m > k && y.from <= x.to + ms && dates1.every((e) => y.unit < e && !(us[m - 1].unit < e && y.unit >= e))).at(-1);
+      // passing several units at once, short of every date waited for (an empty one too): the unit of the instant, or the
+      // last one before the earliest date
+      const ms = below(3 * clocks[j].g + 1), dates1 = Array.from({ length: below(4) }, () => x.unit + 1 + below(clocks[j].n - x.unit)).filter((d) => d < clocks[j].n);
+      if (dates1.length > 1) seen.dates++;
+      const reach = us.filter((y, m) => m > k && y.from <= x.to + ms && dates1.every((e) => y.unit < e)).at(-1);
       const z = c.pass(j, x.unit, ms, dates1);
-      if ((z?.unit ?? null) !== (reach?.unit ?? null) || (z && z.ms !== reach!.to - x.to)) return `${show}: from unit ${x.unit}, ${ms} ms past its end${dates1.length ? ` before ${d}` : ""}: ${JSON.stringify(z)}, not ${JSON.stringify(reach)}`;
+      if ((z?.unit ?? null) !== (reach?.unit ?? null) || (z && z.ms !== reach!.to - x.to)) return `${show}: from unit ${x.unit}, ${ms} ms past its end${dates1.length ? ` before ${dates1.join(", ")}` : ""}: ${JSON.stringify(z)}, not ${JSON.stringify(reach)}`;
     }
   }
   return null;
 }
 console.log("[the clocks against the definition]");
 {
-  const bad = clocksAgree(dates, 1500);
-  line(bad === null, `the span, the segments, the last and the longest unit, the next one and the units passed at once${bad ? `: ${bad}` : ", over 1,500 random programs of clocks"}`);
+  // of the programs drawn, some have a type with no unit or ranges that do not meet: those only compare the types
+  const seen = { compared: 0, dates: 0 }, bad = clocksAgree(dates, 1500, seen);
+  line(bad === null && seen.compared >= 1200 && seen.dates >= 500, `the span, the segments, the last and the longest unit, the next one and the units passed at once${bad ? `: ${bad}` : `, over ${seen.compared} random programs of clocks of 1,500 drawn; ${seen.dates} times with several dates waited for`}`);
+}
+
+// ---------------------------------------------------------------- the programs of G7
+
+console.log("[random programs put in fixed offsets]");
+{
+  // two types in one zone, the second declared first, whose first labels are on either side of a change
+  const g = generateZones(16641), s = inOffsets(g).service;
+  const at = (n: string) => new RegExp(`^type ${n} = .* zone (\\S+)$`, "m");
+  const want = (n: string) => { const d = g.dates.find((x) => x.name === n)!; return dates.offsetText(dates.wallAt(refUnits(d, gridOf(d))[0].from, d.zone!.table) - refUnits(d, gridOf(d))[0].from).slice(0, 6); };
+  const got = ["D", "E"].map((n) => `${n} ${at(n).exec(s)?.[1]}`).join(", "), wanted = ["D", "E"].map((n) => `${n} ${want(n)}`).join(", ");
+  line(at("D").exec(g.service)![1] === at("E").exec(g.service)![1] && got === wanted && want("D") !== want("E"), `each type takes the offset of its own first label: ${got}${got === wanted ? "" : `, not ${wanted}`}`);
 }
 
 // ---------------------------------------------------------------- G5 on written programs
@@ -291,6 +346,8 @@ const WRITTEN: Written[] = [
     "  on cli?Go { e = now(E)  send cli!Ok(now(D)) }\n  on T { }", "proved", "  var e: E\n"),
   written("two clocks in different zones", [dateType("D", 2 * HOUR, "2027-10-31T00:00", "2027-10-31T06:00", "Europe/London"), paris(HOUR, "2027-10-31T01:00", "2027-10-31T05:00", "E")], "after cli?Go respond cli!Ok within 3h",
     "  on cli?Go { d = now(D)  e = now(E)  if e + 1 <= @2027-10-31T05:00 { start T at e + 1 } else { send cli!Ok(d) } }\n  on T { send cli!Ok(now(D)) }", "proved", "  var e: E\n"),
+  // a declared type that nothing reads does not bound the run (its range is a year after D's)
+  written("a type that nothing reads, in a range apart", [paris(HOUR, "2027-03-28T01:00", "2027-03-28T04:00"), paris(HOUR, "2028-03-26T01:00", "2028-03-26T04:00", "E")], "after cli?Go respond cli!Ok within 1h", NEXT("2027-03-28T04:00"), "proved"),
   written("a day skipped", [dateType("D", DAY, "2011-12-29", "2011-12-31", "Pacific/Apia")], "after cli?Go respond cli!Ok within 24h", NEXT("2011-12-31"), "proved"),
   written("the hours a clock shows twice at midnight", [dateType("D", HOUR, "2018-02-17T22:00", "2018-02-18T01:00", "America/Sao_Paulo")], "after cli?Go respond cli!Ok within 119min", NEXT("2018-02-18T01:00"), "property"),
   written("the last hours of year 9999", [paris(6 * HOUR, "9999-12-31T06:00", "9999-12-31T18:00")], "after cli?Go respond cli!Ok within 6h", NEXT("9999-12-31T18:00"), "proved"),
@@ -299,11 +356,14 @@ console.log("[G5: written programs, the checker against the region graph]");
 for (const w of WRITTEN) {
   const r = check(w.service, w.component) as Outcome & { kind?: string }, c = compareZones(check, w, 100_000);
   const got = r.result === "violation" ? r.kind : r.result;
-  line(got === w.result && c.why === undefined, `${w.name}: ${got}${c.why ? `, ${c.why}` : ""}${r.errors ? `, ${r.errors[0].message}` : ""}`);
+  // a search out of its budget compares nothing
+  line(got === w.result && c.why === undefined && c.notes.some((n) => n.startsWith("agree: ")), `${w.name}: ${got}, ${c.why ?? c.notes.join(", ")}${r.errors ? `, ${r.errors[0].message}` : ""}`);
 }
 {
   const r = check(WRITTEN[0].service, WRITTEN[0].component) as Outcome;
   line(r.range === `runs inside @2027-10-31 .. @2027-11-01, the range of D, under the rules of tz ${REL} for Europe/Paris`, `a proof names the release and the zones: ${r.range}`);
+  const w2 = WRITTEN.find((x) => x.name === "two clocks in different zones")!, r2 = check(w2.service, w2.component) as Outcome;
+  line(r2.range === `runs inside the ranges of D (@2027-10-31T00:00 .. @2027-10-31T06:00) and E (@2027-10-31T01:00 .. @2027-10-31T05:00), where they overlap, under the rules of tz ${REL} for Europe/London and Europe/Paris`, `with clocks in two zones, both: ${r2.range}`);
   line(JSON.stringify((r as { tz?: unknown }).tz) === JSON.stringify({ release: REL, zones: ["Europe/Paris"] }), `and as data: ${JSON.stringify((r as { tz?: unknown }).tz)}`);
   const unread = check(service(`${days("+00:00")}\ntype F = date 1d in @2027-01-01 .. @2027-01-02 zone Asia/Tokyo`), TODAY) as Outcome & { tz?: unknown };
   line(JSON.stringify(unread.tz) === JSON.stringify({ release: REL, zones: ["Asia/Tokyo"] }) && !unread.range!.includes("rules") && renderText(unread as never).includes(`under the rules of tz ${REL} for Asia/Tokyo`), "a zone that no clock reads is named too");
@@ -343,12 +403,29 @@ console.log("[the end of a range in a gap]");
 { const bad = boundaryText(steps, render); line(bad === null, bad ?? "the text of a boundary step names the unit after the gap"); }
 { const bad = endOfRange(steps); line(bad === null, bad ?? "no boundary step, no other step and no time beyond the last unit that is not empty"); }
 
+/** the summary, and the exit code */
+function end(): void {
+  console.log(`${failures ? `${failures} FAILED, ${passes} ok` : `all ${passes} ok`} in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+  process.exitCode = failures ? 1 : 0;
+}
+if (process.argv.includes("--hosts")) { end(); process.exit(); }
+
 // ---------------------------------------------------------------- the mutations of section 9 on M2's and M3's code
 
 const LAST = "this.clocks!.last[i]";
-type Gate = "G7" | "definition" | "end" | "text" | "language" | "start" | "G5";
-const GATES: Record<Gate, string> = { G7: "G7", definition: "the clocks against the definition", end: "the end of a range in a gap", text: "the text of a boundary step", language: "the refusal of an empty range", start: "the start of a run (Q6)", G5: "G5" };
-const MUTANTS: (Mutation & { gate: Gate })[] = [
+type Gate = "runs" | "G7" | "definition" | "end" | "text" | "language" | "start" | "G5";
+const GATES: Record<Gate, string> = { runs: "the runs with timers and decimals", G7: "G7", definition: "the clocks against the definition", end: "the end of a range in a gap", text: "the text of a boundary step", language: "the refusal of an empty range, and the text of a proof", start: "the start of a run (Q6)", G5: "G5" };
+const ALIVE = "readonly last: readonly number[];";
+const MUTANTS: (Mutation & { gate: Gate | null })[] = [
+  // the control: a copy with no mutation passes every gate, so a gate that fails is not the copy failing to run
+  { gate: null, name: "none", file: "lang/dates.ts", from: ALIVE, to: ALIVE },
+  { gate: "G7", name: "a fixed offset's boundaries 1 ms late", file: "lang/dates.ts", from: ": L - s.off! * 60_000);", to: ": L - s.off! * 60_000 + 1);" },
+  { gate: "runs", name: "a boundary inside advance begins the unit after, empty or not", file: "run/step.ts", from: "this.boundary(n, due[0], to.unit,", to: "this.boundary(n, due[0], dk.t[due[0]] + 1," },
+  { gate: "runs", name: "the units passed at once end at ms, not at ticks", file: "run/step.ts", from: "dk.h[i] = h + to.ms * scale;", to: "dk.h[i] = h + to.ms;" },
+  { gate: "definition", name: "only the first date waited for stops the units passed at once", file: "lang/dates.ts", from: "for (const d of dates) unit = Math.min(", to: "for (const d of dates.slice(0, 1)) unit = Math.min(" },
+  { gate: "start", name: "the gap of its first wall time is the change before it", file: "lang/dates.ts", from: "(j) => z.p[j] > w)", to: "(j) => z.p[j] >= w)" },
+  { gate: "start", name: "the seconds of an offset west of Greenwich read as 0", file: "lang/dates.ts", from: "Number(z[2].slice(7, 9))) * 1000", to: '(z[2][0] === "-" ? 0 : Number(z[2].slice(7, 9)))) * 1000' },
+  { gate: "language", name: "a proof names the first zone only", file: "lang/dates.ts", from: 'for ${names.join(" and ")}`', to: "for ${names[0]}`" },
   { gate: "G5", name: "the list of enabled actions stops at n - 1", file: "run/step.ts", from: `if (s.dk!.t[i] < ${LAST}) out.push`, to: "if (s.dk!.t[i] < c.n - 1) out.push" },
   { gate: "G7", name: "a fixed offset loses its last unit", file: "lang/dates.ts", from: "if (!s.zone) return s.n - 1;", to: "if (!s.zone) return s.n - 2;" },
   { gate: "G7", name: "the start of a run in a fixed offset written with it", file: "lang/dates.ts", from: 'this.zoned ? offsetText(o) : ""', to: "offsetText(o)" },
@@ -358,6 +435,7 @@ const MUTANTS: (Mutation & { gate: Gate })[] = [
   { gate: "end", name: "advance stops at n - 1", file: "run/step.ts", from: "dk.t[i] >= cl.last[i]", to: "dk.t[i] >= this.dclocks[i].n - 1" },
   { gate: "definition", name: "advance passes units up to n - 1", file: "lang/dates.ts", from: "unitOf(to, c) : this.last[i]", to: "unitOf(to, c) : c.n - 1" },
   { gate: "G5", name: "an empty unit not skipped by the boundary step", file: "lang/dates.ts", from: "b = unitStart(t + 1, c), unit = unitOf(b, c);", to: "b = unitStart(t + 1, c), unit = t + 1;" },
+  { gate: "G5", name: "a type that nothing reads bounds the run", file: "lang/typecheck.ts", from: 't.k === "date" && clock.has(t.name)', to: 't.k === "date"' },
   { gate: "G5", name: "the next unit lasts G", file: "lang/dates.ts", from: "return { unit, ms: unitStart(unit + 1, c) - b };", to: "return { unit, ms: c.g };" },
   { gate: "G5", name: "the largest constant keeps G", file: "check/timed.ts", from: "see(longestUnit(c))", to: "see(c.g)" },
   { gate: "G5", name: "the timers of an empty unit do not start", file: "run/step.ts", from: "x.c === i && x.d <= dk.t[i]", to: "x.c === i && x.d === dk.t[i]" },
@@ -371,10 +449,14 @@ const MUTANTS: (Mutation & { gate: Gate })[] = [
   { gate: "start", name: "a start without an offset read in the offset of the range's first instant", file: "lang/dates.ts", from: "off = rs[0].o;", to: "off = first.zone!.table.o[0];" },
   { gate: "text", name: "the text of a boundary step names the empty unit", file: "run/render.ts", from: "this.sem.clocks!.next(i, s.dk!.t[i]).unit", to: "s.dk!.t[i] + 1" },
 ];
-const FIXED = datePrograms();
+const FIXED = recorded();
 console.log("[G7: programs in fixed offsets, against what they gave before named zones]");
-if (process.argv.includes("--record")) console.log(`  recorded ${recordDates({ check, generate, runComponent })} programs`);
-{ const bad = compareDates({ check, generate, runComponent }, FIXED); line(bad === null, bad ?? `${FIXED.length} programs: the check, the generated module and three runs, byte for byte`); }
+{
+  const at = process.argv.indexOf("--record"), tool = { check, generate, runComponent };
+  if (at >= 0) console.log(`  recorded ${recordDates(tool, process.argv[at + 1] ?? "")} digests`);
+  const bad = compareDates(tool);
+  line(bad === null, bad ?? `${FIXED.length} programs: the check, the generated module and four runs, byte for byte`);
+}
 
 /** programs of run-timed.ts --zones that a mutation is tried on, after the written ones */
 const SEEDS = Array.from({ length: 40 }, (_, i) => i + 1);
@@ -384,14 +466,28 @@ await eachMutant(MUTANTS, async (x, mutated, load) => {
   const D = (await load("lang/dates.ts")) as typeof DatesT, S = (await load("run/step.ts")) as typeof StepT, R = (await load("run/render.ts")) as typeof RenderT;
   const tool = (await load("check/oracle.ts")) as Tool, run1 = tool.runComponent;
   const gates: Record<Gate, () => string | null> = {
-    G7: () => compareDates(tool, FIXED),
+    G7: () => compareDates(tool),
     definition: () => clocksAgree(D, 400),
     end: () => endOfRange(S),
     text: () => boundaryText(S, R),
-    language: () => (mutated(service("type D = date 1h in @2027-03-28T02:00 .. @2027-03-28T02:00 zone Europe/Paris"), TODAY).result === "error" ? null : "a range in a gap is accepted"),
+    language: () => {
+      if (mutated(service("type D = date 1h in @2027-03-28T02:00 .. @2027-03-28T02:00 zone Europe/Paris"), TODAY).result !== "error") return "a range in a gap is accepted";
+      const w = WRITTEN.find((x) => x.name === "two clocks in different zones")!, r = mutated(w.service, w.component) as Outcome;
+      return r.range?.endsWith("for Europe/London and Europe/Paris") ? null : `the proof: ${r.range}`;
+    },
+    runs: () => {
+      const c = "component X for S {\n  timer T\n  var d: D\n  on cli?Go { d = @2027-03-28T02:00  start T at d }\n  on T { send cli!Ok(now(D)) }\n}\n", t = "type D = date 1h in @2027-03-28T00:00 .. @2027-03-28T05:00 zone Europe/Paris";
+      const armed = run1(service(t), c, { trace: [{ act: { type: "env_send", port: "cli", msg: "Go", values: [] } }, { act: { type: "deliver", port: "cli" } }, { act: { type: "advance", ms: 2 * HOUR } }] as never }) as Outcome;
+      const at = armed.steps ? label(armed.steps.at(-1)!) : armed.message, half = run(t, undefined, [0, HOUR + 0.5, 90 * MIN + 0.5], TODAY, run1), then = half.steps ? label(half.steps.at(-1)!) : half.message;
+      return at !== "@2027-03-28T03:00" ? `at the jump, with a timer: ${at}` : then !== "@2027-03-28T01:00" ? `at 01:30 and 0.5 ms: ${then}` : null;
+    },
     start: () => {
       const H = "type D = date 1h in @2027-10-30T00:00 .. @2027-11-01T00:00 zone Europe/Paris";
       const twice = run(H, "@2027-10-31T02:30", [0], TODAY, run1), once = run(H, "@2027-10-31T04:00", [0], TODAY, run1);
+      const gap = run("type D = date 1h in @2027-03-28T00:00 .. @2027-03-29T00:00 zone Europe/Paris", "@2027-03-28T02:00", [0], TODAY, run1);
+      if (!/from \+01:00 to \+02:00/.test(gap.message ?? "")) return `a start at the first wall time of a gap: ${gap.message}`;
+      const west = "type D = date 1d in @1800-01-01 .. @1800-01-03 zone America/New_York", read = run(west, "@1800-01-01T00:00:00.000-04:56:02", [0], TODAY, run1);
+      if (read.result === "error") return `the default start west of Greenwich: ${read.message}`;
       return twice.result !== "error" ? "an ambiguous start is taken" : once.steps?.[0].start !== "@2027-10-31T04:00:00.000+01:00" ? `@2027-10-31T04:00 is ${once.steps?.[0].start}` : null;
     },
     G5: () => {
@@ -399,10 +495,14 @@ await eachMutant(MUTANTS, async (x, mutated, load) => {
       return null;
     },
   };
+  if (m.gate === null) {
+    const bad = (Object.keys(gates) as Gate[]).flatMap((g) => { try { const b = gates[g](); return b === null ? [] : [`${g}: ${b}`]; } catch (e) { return [`${g} throws: ${(e as Error).message}`]; } });
+    line(!bad.length, `the control, a copy with no mutation, ${bad.length ? `fails ${bad.join("; ").slice(0, 400)}` : "passes every gate"}`);
+    return;
+  }
   let bad: string | null;
   try { bad = gates[m.gate](); } catch (e) { bad = `throws: ${(e as Error).message}`; }
   line(bad !== null, `the mutation '${m.name}' ${bad !== null ? "fails" : "passes"} ${GATES[m.gate]}${bad ? `: ${bad.slice(0, 150)}` : ""}`);
 }, true);
 
-console.log(`${failures ? `${failures} FAILED, ${passes} ok` : `all ${passes} ok`} in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
-process.exitCode = failures ? 1 : 0;
+end();

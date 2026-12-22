@@ -257,6 +257,13 @@ stretch between two boundaries of any clock. `timeConstants` (`check/timed.ts`) 
    clock reaches the instant first. No unit beyond e is ever made current. A timer at a date d > e has f(L_d) =
    f(L_n), the end of the span: it is armed and never fires, since no step of the span reaches that instant, and the
    runtime refuses every step at it (`outside_date_range`); with a fixed offset e = n − 1, so this is 0.1's guard.
+   The verdict follows 0.1's rule for the horizon, which does not change: the span is [f(L_0), f(L_n)), its end is not
+   an instant of the run, so a timer due at f(L_n) is due when no step exists, as one started with a duration that
+   reaches the end of the range is in 0.1. So a property without a bound that only this timer would satisfy holds inside
+   the range (it is owed at the horizon, not missed), a bound that ends inside the range is reported, and there is no
+   deadlock, since a timer is armed. What is new is that such a date can be written inside the declared range: with a
+   fixed offset every date of the range starts before its end. It does not make the verdict wrong, because the `range`
+   of the proof states where it holds, and no instant of that range is left out of the search.
 2. `Clocks` lists the boundaries f(L_i) of each clock (Lemma 2), not a + k·g; its segments, its `at`, `text`,
    `startText` and `parseStart` follow. `startText` writes the instant with its explicit offset when a clock names a
    zone (`@2027-10-31T02:30:00.000+01:00`), and `parseStart` refuses a start without an offset that falls in a gap or
@@ -365,9 +372,17 @@ What the code needs beyond the text above, each with its argument.
   definition of M and of now(D). It has its own start, boundary steps and constants. Its clocks count units of q, the
   greatest common divisor of every constant of the program and of the differences between boundaries: an instant x is
   at x/q, a guard x ◇ c with q | c holds iff x/q ◇ c/q, and the map is a bijection of the reals that keeps the order,
-  so the two region graphs are the same. Its random programs (`generate-zones.ts`) use transitions whose instants and
+  so the two region graphs are the same. A search that runs out of its budget compares nothing: the written programs
+  must all be compared, and `--zones` fails when fewer than one program in twenty has an empty unit, or fewer than one
+  in ten a unit longer than G. Its random programs (`generate-zones.ts`) use transitions whose instants and
   offsets are whole quarters of an hour, so that q is large; offsets in seconds are covered by the comparison of
   `Clocks` with `refUnits` alone (`test/zones.ts`).
+- **The record of G7** (`test/differential/dates-golden.json`) holds the texts of its programs and three digests of
+  each (the check, the generated module, four runs), made with the checker of before M2. It depends on neither the
+  vendored release nor the package's version, so a new one leaves it valid; a reviewed change of one output rewrites
+  that digest and no other.
+- **G4 on named zones.** `test/tz-host.ts` runs the language, run and G5 parts of `test/zones.ts` under the three host
+  zones in every `npm test`, and a checker that writes the host's offset into a start fails it.
 - **The mutations of `timeConstants` and `maxSegments`.** The first needs the program of section 9: two waits of
   24 h 30 min that begin in the 25-hour day, whose second end is never in the same day; with G as the largest constant
   the extrapolation forgets the end of the day, and the search finds a run that no instants realize. The second is
