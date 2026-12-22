@@ -13,6 +13,7 @@
 import { canonical, describeProperty } from "../src/check/keyed.js";
 import { DslComponent } from "../src/check/impl.js";
 import { brokerPorts } from "../src/check/brokers.js";
+import type { OracleResult } from "../src/check/oracle.js";
 import { gaps, orderedIn } from "../src/lang/ordered.js";
 import type { RType, Value } from "../src/lang/typecheck.js";
 import { Semantics, type Action, type State } from "../src/run/step.js";
@@ -133,6 +134,15 @@ function permutations<T>(xs: T[]): T[][] {
 
 /** The result of one count. `level`: of the node or edge of the first violation met; `states`: the nodes stored. */
 export interface Count { states: number; result: string; level?: number }
+
+/** The checker's result in the words of `Count.result`: what `measure` must find, counted by other code. Null for a
+ *  search that ran out of states, which has no verdict. */
+export function verdictOf(r: OracleResult): string | null {
+  if (r.result === "error") throw new Error(r.errors[0].message);
+  if (r.result === "violation") return r.kind === "unreachable_goal" ? "violation: unreachable_goal" : `violation: ${r.kind}${r.property !== undefined ? ` of ${r.property}` : ""}`;
+  if (r.result === "inconclusive") return r.cut !== undefined ? "inconclusive: a cut" : null;
+  return r.result;
+}
 
 /** Counts the states with the layers given; null: the search passes `max` states. The result is the checker's rule
  *  (section 3.1), the violation the first of its level in this search's order. */

@@ -728,48 +728,49 @@ Every verdict in native mode carries these rows; the reference mode carries only
 
 - **Q7, layer A: not built.** The profile (`test/broker-measure.ts --profile`), without time, in shares of the store's
   bytes and of the search's time. The "compact record" is a prototype of layer A's record, written for the same states
-  in a store of its own.
+  in a store of its own. It has no decoder, so its time is compared to encode only. The time of the conversations is
+  that of a store without them, which decodes a record for each state too.
 
-| Program | states | bytes per state | conversations: memory | conversations: time to encode and decode | compact record: memory saved | compact record: time saved |
+| Program | states | bytes per state | conversations: memory | conversations: time to encode and decode | compact record: memory saved | compact record: time saved, to encode |
 |---|---|---|---|---|---|---|
-| examples/queue-worker/component-always-nack.viz | 468 | 193 | 21.1% (lists 14.2%, records 6.9%) | 3.4% | 0.0% | -7.0% |
-| examples/queue-worker/component.viz | 1,206 | 128 | 19.4% (lists 13.9%, records 5.5%) | 8.5% | 0.0% | -4.1% |
-| test/conformance/cases/broker/component.viz | 193 | 365 | 19.3% (lists 12.0%, records 7.4%) | 14.4% | 0.0% | 3.3% |
-| bench: queue worker, dead_letter 3, max 1 | 1,206 | 128 | 19.4% (lists 13.9%, records 5.5%) | 7.9% | 0.0% | -4.5% |
-| bench: queue worker, dead_letter 5, max 1 | 2,322 | 104 | 28.2% (lists 19.5%, records 8.7%) | 9.1% | 3.4% | -4.0% |
-| bench: queue worker, dead_letter 3, max 2 | 60,259 | 72 | 38.4% (lists 37.8%, records 0.7%) | 12.2% | 0.0% | -2.5% |
-| bench: queue worker, dead_letter 4, max 2 | 203,164 | 63 | 25.9% (lists 25.6%, records 0.4%) | 11.3% | 0.1% | -3.1% |
-| table: queue worker, dead_letter 2, max 2, kept | 209,450 | 61 | 25.8% (lists 25.6%, records 0.2%) | 7.7% | 0.1% | -7.4% |
-| table: always-nack worker, dead_letter 3, max 2 | 13,865 | 81 | 37.9% (lists 36.1%, records 1.9%) | 11.9% | 0.7% | -1.3% |
-| table: case broker, max 1 | 193 | 365 | 19.3% (lists 12.0%, records 7.4%) | 10.4% | 0.0% | -3.5% |
-| table: case broker, max 2 | 1,190 | 149 | 30.0% (lists 26.5%, records 3.5%) | 10.4% | 0.0% | -2.2% |
-| brokers.ts: the design's Worker (loss 1) | 90 | 713 | 16.2% (lists 8.1%, records 8.1%) | 11.8% | 0.0% | -3.5% |
-| brokers.ts: always Nack | 232 | 309 | 20.6% (lists 11.8%, records 8.8%) | 16.9% | 0.0% | -5.6% |
-| brokers.ts: Nack when the job fails | 411 | 220 | 21.1% (lists 14.2%, records 6.9%) | 8.7% | 0.0% | -3.1% |
-| brokers.ts: at most two Nacks, dead_letter 3 | 846 | 134 | 26.4% (lists 19.0%, records 7.4%) | 9.8% | 0.0% | -4.0% |
-| brokers.ts: at most two Nacks, dead_letter 2 | 140 | 504 | 19.3% (lists 12.0%, records 7.4%) | 9.5% | 0.0% | -2.4% |
-| brokers.ts: always Ack | 45 | 1392 | 16.5% (lists 8.3%, records 8.3%) | 16.0% | 0.0% | -8.1% |
-| brokers.ts: the dead letter's field | 125 | 522 | 17.5% (lists 9.6%, records 7.9%) | 15.2% | 0.0% | -8.7% |
-| brokers.ts: a redelivery past the Ack | 732 | 166 | 31.4% (lists 24.4%, records 6.9%) | 14.6% | 0.0% | -4.3% |
-| brokers.ts: again after a Nack | 266 | 309 | 23.2% (lists 15.6%, records 7.6%) | 18.3% | 0.0% | -4.9% |
-| brokers.ts: two broker ports, reorder 1 | 43,989 | 98 | 38.1% (lists 38.0%, records 0.1%) | 28.6% | 0.0% | -5.3% |
-| brokers.ts: a broker port and a plain one | 43,989 | 98 | 38.1% (lists 38.0%, records 0.1%) | 27.7% | 0.0% | -5.9% |
-| brokers.ts: redeliver, always Ack | 45 | 1392 | 16.5% (lists 8.3%, records 8.3%) | 16.9% | 0.0% | -9.3% |
-| brokers.ts: redeliver, always Nack | 158 | 453 | 20.6% (lists 11.8%, records 8.8%) | 22.7% | 0.0% | -9.7% |
-| brokers.ts: a per component, Nack | 16 | 4240 | 15.3% (lists 7.6%, records 7.6%) | 6.8% | 0.0% | -6.3% |
-| brokers.ts: a per component, Ack | 5 | 13568 | 15.3% (lists 7.6%, records 7.6%) | 5.7% | 0.0% | -0.4% |
-| brokers.ts: dedup, no reply | 4,527 | 134 | 48.9% (lists 33.1%, records 15.9%) | 22.8% | 11.0% | -12.8% |
-| brokers.ts: a body of integers | 43 | 1457 | 16.5% (lists 8.3%, records 8.3%) | 7.9% | 0.0% | -11.2% |
-| durable-runtime.ts: queue worker, dead_letter 10, dup 1 | 144 | 497 | 20.6% (lists 11.8%, records 8.8%) | 6.2% | 0.0% | -5.7% |
-| po17-o7.ts: a worker with other state names | 45 | 1392 | 16.5% (lists 8.3%, records 8.3%) | 7.4% | 0.0% | -10.4% |
+| examples/queue-worker/component-always-nack.viz | 468 | 193 | 21.1% (lists 14.2%, records 6.9%) | 2.4% | 0.0% | -8.5% |
+| examples/queue-worker/component.viz | 1,206 | 128 | 19.4% (lists 13.9%, records 5.5%) | 7.4% | 0.0% | -5.7% |
+| test/conformance/cases/broker/component.viz | 193 | 365 | 19.3% (lists 12.0%, records 7.4%) | 10.4% | 0.0% | 1.5% |
+| bench: queue worker, dead_letter 3, max 1 | 1,206 | 128 | 19.4% (lists 13.9%, records 5.5%) | 7.4% | 0.0% | -5.6% |
+| bench: queue worker, dead_letter 5, max 1 | 2,322 | 104 | 28.2% (lists 19.5%, records 8.7%) | 7.8% | 3.4% | -5.2% |
+| bench: queue worker, dead_letter 3, max 2 | 60,259 | 72 | 38.4% (lists 37.8%, records 0.7%) | 11.1% | 0.0% | -4.3% |
+| bench: queue worker, dead_letter 4, max 2 | 203,164 | 63 | 25.9% (lists 25.6%, records 0.4%) | 10.8% | 0.1% | -4.7% |
+| table: queue worker, dead_letter 2, max 2, kept | 209,450 | 61 | 25.8% (lists 25.6%, records 0.2%) | 9.2% | 0.1% | -9.9% |
+| table: always-nack worker, dead_letter 3, max 2 | 13,865 | 81 | 37.9% (lists 36.1%, records 1.9%) | 11.0% | 0.7% | -4.4% |
+| table: case broker, max 1 | 193 | 365 | 19.3% (lists 12.0%, records 7.4%) | 8.6% | 0.0% | -5.9% |
+| table: case broker, max 2 | 1,190 | 149 | 30.0% (lists 26.5%, records 3.5%) | 9.7% | 0.0% | -3.1% |
+| brokers.ts: the design's Worker (loss 1) | 90 | 713 | 16.2% (lists 8.1%, records 8.1%) | 11.9% | 0.0% | -4.9% |
+| brokers.ts: always Nack | 232 | 309 | 20.6% (lists 11.8%, records 8.8%) | 16.1% | 0.0% | -10.1% |
+| brokers.ts: Nack when the job fails | 411 | 220 | 21.1% (lists 14.2%, records 6.9%) | 7.0% | 0.0% | -5.5% |
+| brokers.ts: at most two Nacks, dead_letter 3 | 846 | 134 | 26.4% (lists 19.0%, records 7.4%) | 9.8% | 0.0% | -7.0% |
+| brokers.ts: at most two Nacks, dead_letter 2 | 140 | 504 | 19.3% (lists 12.0%, records 7.4%) | 8.1% | 0.0% | -4.7% |
+| brokers.ts: always Ack | 45 | 1392 | 16.5% (lists 8.3%, records 8.3%) | 13.9% | 0.0% | -11.4% |
+| brokers.ts: the dead letter's field | 125 | 522 | 17.5% (lists 9.6%, records 7.9%) | 13.6% | 0.0% | -10.9% |
+| brokers.ts: a redelivery past the Ack | 732 | 166 | 31.4% (lists 24.4%, records 6.9%) | 13.8% | 0.0% | -9.5% |
+| brokers.ts: again after a Nack | 266 | 309 | 23.2% (lists 15.6%, records 7.6%) | 15.9% | 0.0% | -8.7% |
+| brokers.ts: two broker ports, reorder 1 | 43,989 | 98 | 38.1% (lists 38.0%, records 0.1%) | 28.4% | 0.0% | -9.8% |
+| brokers.ts: a broker port and a plain one | 43,989 | 98 | 38.1% (lists 38.0%, records 0.1%) | 27.0% | 0.0% | -10.2% |
+| brokers.ts: redeliver, always Ack | 45 | 1392 | 16.5% (lists 8.3%, records 8.3%) | 11.9% | 0.0% | -8.6% |
+| brokers.ts: redeliver, always Nack | 158 | 453 | 20.6% (lists 11.8%, records 8.8%) | 15.4% | 0.0% | -11.0% |
+| brokers.ts: a per component, Nack | 16 | 4240 | 15.3% (lists 7.6%, records 7.6%) | 4.9% | 0.0% | -8.1% |
+| brokers.ts: a per component, Ack | 5 | 13568 | 15.3% (lists 7.6%, records 7.6%) | 5.0% | 0.0% | -1.7% |
+| brokers.ts: dedup, no reply | 4,527 | 134 | 48.9% (lists 33.1%, records 15.9%) | 19.4% | 11.0% | -17.4% |
+| brokers.ts: a body of integers | 43 | 1457 | 16.5% (lists 8.3%, records 8.3%) | 7.7% | 0.0% | -14.8% |
+| durable-runtime.ts: queue worker, dead_letter 10, dup 1 | 144 | 497 | 20.6% (lists 11.8%, records 8.8%) | 5.2% | 0.0% | -7.7% |
+| po17-o7.ts: a worker with other state names | 45 | 1392 | 16.5% (lists 8.3%, records 8.3%) | 7.5% | 0.0% | -13.3% |
 
-  Conversations take 15.3% to 48.9% of the memory and 3.4% to 28.6% of the time per state, so Q7's threshold of 10% is
+  Conversations take 15.3% to 48.9% of the memory and 2.4% to 28.4% of the time per state, so Q7's threshold of 10% is
   passed. But Q7 says "only if", and layer A is to be built only for a gain (section 0), and the prototype shows none:
-  it saves at most 3.4% of the memory, except 11.0% on "dedup, no reply" (4,527 states), and is slower than the general
-  record on every program but one of 193 states. On the large programs the cost is in the tables of the lists of
+  it saves at most 3.4% of the memory, except 11.0% on "dedup, no reply" (4,527 states), and takes longer to
+  encode than the general record on every program but one of 193 states. On the large programs the cost is in the tables of the lists of
   conversations, one entry per distinct list, which a compact record does not make fewer; layers B and C do. So layer A
-  is not built. The times are the least of three runs and still noisy (the program of 193 states appears twice, at 3.3%
-  and -3.5%); the shares of memory are exact.
+  is not built. The times are the least of three runs and still noisy (the program of 193 states appears twice, at 1.5%
+  and -5.9%); the shares of memory are exact.
 
 ## 16. Open items
 

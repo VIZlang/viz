@@ -20,7 +20,7 @@ import type { ParWorkerApi } from "../src/check/par.js";
 import { renderText } from "../src/text.js";
 import type { State } from "../src/run/step.js";
 import { STD, brokerPrograms, corpus, handler, load, sub, worker, type Program } from "./broker-corpus.js";
-import { Explorer, compare, graph, measure, type Graph } from "./broker-explorer.js";
+import { Explorer, compare, graph, measure, verdictOf, type Graph } from "./broker-explorer.js";
 
 const args = process.argv.slice(2);
 for (const a of args) if (a !== "--all") throw new Error(`brokers-native: unknown option '${a}'`);
@@ -179,7 +179,25 @@ for (const p of others) {
   if (!p.paper || p.paper[0] > 3_000) continue;
   const x = new Explorer(p);
   const got = [[false, false], [true, false], [false, true], [true, true]].map(([b, c]) => measure(x, { b, c }, 100_000)!);
-  line(got.map((g) => g.states).join() === p.paper.join() && new Set(got.map((g) => g.result)).size === 1, `${p.name}: ${got.map((g) => g.states).join(", ")} states, ${got[0].result} (levels ${got.map((g) => g.level ?? "-").join(", ")})`);
+  const want = verdictOf(check(p.svc, p.comp, { maxStates: 100_000 }));
+  line(got.map((g) => g.states).join() === p.paper.join() && want !== null && got.every((g) => g.result === want), `${p.name}: ${got.map((g) => g.states).join(", ")} states, ${got[0].result} (levels ${got.map((g) => g.level ?? "-").join(", ")})`);
+}
+
+console.log("[the explorer's verdicts are the checker's, with and without the layers]");
+{
+  const met = new Map<string, number>();
+  let differ = "";
+  for (const p of [...corpus().filter((x) => x.service.broker), ...others]) {
+    const want = verdictOf(check(p.svc, p.comp, { maxStates: 1_000 }));
+    if (want === null) continue;
+    const x = new Explorer(p);
+    for (const [b, c] of [[false, false], [x.hasB, x.hasC]]) {
+      const got = measure(x, { b, c }, 5_000);
+      if (got && got.result !== want) differ ||= `${p.name}: ${got.result}, not ${want}`;
+      if (got) met.set(want.split(" of ")[0], (met.get(want.split(" of ")[0]) ?? 0) + 1);
+    }
+  }
+  line(!differ && met.has("proved") && [...met.keys()].some((k) => k.startsWith("violation")), `${[...met].map(([k, v]) => `${k} ${v}`).join(", ")}${differ && `; ${differ}`}`);
 }
 
 // ------------------------------------------------------------------ G3

@@ -13,7 +13,11 @@ try {
   const r = check(svc, comp, { maxStates: 20_000_000, ...opts });
   const ms = Number(process.hrtime.bigint() - t0) / 1e6;
   out = { result: r.result + (r.kind ? `/${r.kind}` : ""), states: r.states ?? NaN, ms };
-  if (r.errors) out.error = r.errors.map((e) => e.message).join("; ").slice(0, 200);
+  // a checker older than an option ignores it and answers with its default: that run measured something else
+  const kept = { engine: r.engine, brokers: r.search?.brokers };
+  const ignored = r.result === "error" ? [] : Object.keys(opts).filter((k) => kept[k] !== opts[k]);
+  if (ignored.length) out = { result: "no such option", states: NaN, ms: NaN, error: `this checker ignores ${ignored.join(", ")}` };
+  else if (r.errors) out.error = r.errors.map((e) => e.message).join("; ").slice(0, 200);
   else if (r.detail) out.error = String(r.detail).slice(0, 120);
   else if (r.reason) out.error = String(r.reason).slice(0, 160);
 } catch (e) {

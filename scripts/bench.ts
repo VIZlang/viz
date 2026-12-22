@@ -290,6 +290,9 @@ async function runOne(oracle: string, index: number, maxSeconds: number): Promis
 /** a run that ended with a verdict (proved, or a violation): anything else (a crash, a timeout, a refused program, or
  *  an inconclusive search stopped by a limit, whose reason is in `error`) is a failure of the run, not a result */
 const finished = (r: Result) => (r.result === "proved" || r.result.startsWith("violation")) && Number.isFinite(r.ms);
+/** the checker of this root is older than the variant's option and ignored it (bench-worker.mjs): nothing measured. For
+ *  the base that is no failure: the comparison has no value for the variant. The head must have every option. */
+const NO_OPTION = "no such option";
 const median = (xs: number[]) => {
   const v = [...xs].sort((a, b) => a - b), m = Math.floor(v.length / 2);
   return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
@@ -360,12 +363,12 @@ async function main() {
       const rs = runs.get(`${root.label}\u0000${i}`)!;
       const ms = rs.map((x) => x.ms), med = median(ms), last = rs[rs.length - 1];
       const stable = rs.every((x) => x.result === last.result && (x.states === last.states || (Number.isNaN(x.states) && Number.isNaN(last.states))));
-      const drift = v.expect && (v.expect.result !== last.result || v.expect.states !== last.states);
+      const drift = v.expect && last.result !== NO_OPTION && (v.expect.result !== last.result || v.expect.states !== last.states);
       // a run that did not end with a verdict: a crash, a timeout, or a program the checker refused
-      const failed = rs.filter((x) => !finished(x)).length;
+      const failed = rs.filter((x) => !finished(x) && !(root.label === "base" && x.result === NO_OPTION)).length;
       rows.push({
         root: root.label, family: v.family, engine: v.engine, variant: v.name, quick: !!v.quick,
-        result: last.result, states: last.states, stable, drift: !!drift, failed, complete: failed === 0, expect: v.expect, ...(last.error ? { error: last.error } : {}),
+        result: last.result, states: last.states, stable, drift: !!drift, failed, complete: rs.every(finished), expect: v.expect, ...(last.error ? { error: last.error } : {}),
         msMedian: med, msMin: Math.min(...ms), msMax: Math.max(...ms), spread: (Math.max(...ms) - Math.min(...ms)) / med, msAll: ms,
         perSec: v.engine === "e4" ? null : last.states / (med / 1000), peakBytes: median(rs.map((x) => x.peakBytes)),
       });
@@ -377,7 +380,7 @@ async function main() {
       console.log(`  ${r.variant.padEnd(38)} ${r.result.padEnd(22)} ${fmt(r.states).padStart(10)} st ${r.msMedian.toFixed(0).padStart(7)} ms ±${(100 * r.spread / 2).toFixed(0).padStart(2)}% ${r.perSec === null ? "".padStart(10) : fmt(r.perSec).padStart(10)} st/s ${fmt(r.peakBytes / 2 ** 20).padStart(6)} MiB${r.failed ? `  FAILED (${r.failed} of ${r.msAll.length} runs)` : ""}${r.stable ? "" : "  UNSTABLE"}${r.drift ? `  DRIFT (expected ${r.expect!.result} ${fmt(r.expect!.states)})` : ""}${r.error ? `  ${r.error}` : ""}`);
     }
   }
-  let compare: { variant: string; engine: Engine; ratio: number; band: number; flagged: boolean; sameSearch: boolean; finished: boolean }[] = [];
+  let compare: { variant: string; engine: Engine; ratio: number; band: number; flagged: boolean; sameSearch: boolean; finished: boolean; absent: boolean }[] = [];
   let geomean = NaN, fail = false;
   const byEngine: Record<string, number> = {};
   const gm = (rs: number[]) => Math.exp(rs.reduce((a, r) => a + Math.log(r), 0) / rs.length);
@@ -391,7 +394,7 @@ async function main() {
       const ratio = ok ? h.msMedian / b.msMedian : NaN;
       // the noise band of this variant: half the relative spread of each side, added
       const band = (h.spread + b.spread) / 2;
-      return { variant: h.variant, engine: h.engine, ratio, band, flagged: ratio > Math.max(1.25, threshold + band), sameSearch: h.result === b.result && h.states === b.states, finished: h.complete && b.complete };
+      return { variant: h.variant, engine: h.engine, ratio, band, flagged: ratio > Math.max(1.25, threshold + band), sameSearch: h.result === b.result && h.states === b.states, finished: h.complete && b.complete, absent: b.result === NO_OPTION };
     });
     const rs = compare.map((c) => c.ratio).filter(Number.isFinite);
     geomean = gm(rs);
@@ -404,7 +407,7 @@ async function main() {
     const engineFail = Object.values(byEngine).some((g) => g > threshold + 0.05);
     fail = geomean > threshold || engineFail || compare.some((c) => c.flagged);
     console.log(`\n== head / base (time ratio; > 1 is slower)`);
-    for (const c of compare) console.log(`  ${c.variant.padEnd(38)} ${Number.isFinite(c.ratio) ? c.ratio.toFixed(3) : "  n/a"}  band ±${(100 * c.band).toFixed(0)}%${c.flagged ? "  SLOWER" : ""}${!c.finished ? "  (did not finish)" : c.sameSearch ? "" : "  (search differs)"}`);
+    for (const c of compare) console.log(`  ${c.variant.padEnd(38)} ${Number.isFinite(c.ratio) ? c.ratio.toFixed(3) : "  n/a"}  band ±${(100 * c.band).toFixed(0)}%${c.flagged ? "  SLOWER" : ""}${c.absent ? "  (the base has no such option)" : !c.finished ? "  (did not finish)" : c.sameSearch ? "" : "  (search differs)"}`);
     console.log(`  by engine: ${Object.entries(byEngine).map(([e, g]) => `${e} ${g.toFixed(3)}${g > threshold + 0.05 ? " SLOWER" : ""}`).join(", ")} (threshold ${(threshold + 0.05).toFixed(2)})`);
     console.log(`  geometric mean ${geomean.toFixed(3)} (threshold ${threshold})${fail ? "  FAIL" : ""}`);
   }

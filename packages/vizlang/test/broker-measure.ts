@@ -10,7 +10,7 @@ import { exploreKeyed, opaqueName, stateEncoder } from "../src/check/keyed.js";
 import { check } from "../src/check/oracle.js";
 import type { Conv, Msg, State } from "../src/run/step.js";
 import { brokerPrograms, corpus, type Program } from "./broker-corpus.js";
-import { Explorer, measure } from "./broker-explorer.js";
+import { Explorer, measure, verdictOf } from "./broker-explorer.js";
 
 const args = process.argv.slice(2);
 const opt = (name: string): string | undefined => { const i = args.indexOf(name); return i < 0 ? undefined : args[i + 1]; };
@@ -25,7 +25,7 @@ function timed(p: Program, brokers: "native" | "reference") {
   let ms = Infinity, r = check(p.svc, p.comp, { brokers, maxStates: max });
   for (let i = 0; i < 3; i++) { const t = performance.now(); r = check(p.svc, p.comp, { brokers, maxStates: max }); ms = Math.min(ms, performance.now() - t); }
   if (r.result === "error") throw new Error(`${p.name}: ${r.errors[0].message}`);
-  return { states: r.states, ms, verdict: r.result === "violation" ? `violation, ${r.property ?? r.kind}` : r.result };
+  return { states: r.states, ms, result: verdictOf(r), verdict: r.result === "violation" ? `violation, ${r.property ?? r.kind}` : r.result };
 }
 
 function counts(): void {
@@ -37,7 +37,8 @@ function counts(): void {
     const at = (b: boolean, c: boolean, on: boolean) => (on ? measure(x, { b, c }, max) : null);
     const cols = [at(false, false, true), at(true, false, x.hasB), at(false, true, x.hasC), at(true, true, x.hasB && x.hasC)];
     const met = cols.filter((c) => c !== null);
-    const same = new Set(met.map((c) => c.result)).size <= 1 && ref.states === nat.states && ref.verdict === nat.verdict;
+    // the explorer's verdict is the checker's, in every column
+    const same = (ref.result === null || met.every((c) => c.result === ref.result)) && new Set(met.map((c) => c.result)).size <= 1 && ref.states === nat.states && ref.verdict === nat.verdict;
     const paper = !p.paper || p.paper.join() === cols.map((c) => c?.states).join();
     if (!same || !paper) bad++;
     const levels = met[0]?.level === undefined ? "" : ` (${met[0].level}${cols[2]?.level === undefined ? "" : `, ${cols[2].level}`})`;
@@ -51,9 +52,10 @@ function counts(): void {
 
 /** Q7: the share of the conversations in the memory of the store and in the time of the search, and the saving of a
  *  compact record: the protocol states, `o`, `nk` and the queues in one number, the body once with flags. The search
- *  is not changed: the record is written for the same states, in a store of its own, and read by nobody. */
+ *  is not changed: the record is written for the same states, in a store of its own, and read by nobody: it has no
+ *  decoder, so only the time to encode it is compared. */
 function profile(): void {
-  console.log("| Program | states | bytes per state | conversations: memory | conversations: time to encode and decode | compact record: memory saved | compact record: time saved |");
+  console.log("| Program | states | bytes per state | conversations: memory | conversations: time to encode and decode | compact record: memory saved | compact record: time saved, to encode |");
   console.log("|---|---|---|---|---|---|---|");
   for (const p of programs) {
     const run = () => { const t = performance.now(); exploreKeyed(p.service, new DslComponent(p.component, p.service), { maxStates: max }); return performance.now() - t; };
@@ -63,17 +65,22 @@ function profile(): void {
     encodingHooks.observe = (s) => { all.push(s); };
     try { run(); } finally { encodingHooks.observe = undefined; }
     const none = new Set<string>(), T_CV = 9, T_CONV = 18;
-    /** encodes every successor of the search into a new store, then decodes each state once */
+    /** the first state of `all` with each record of the full store: what every store decodes */
+    let firsts: number[] | null = null;
+    /** encodes every successor of the search into a new store, then decodes, once for each record of the full store,
+     *  the record that has its state: as many decodes in a store where several states share a record */
     const best = (write: (w: StateStore) => (s: State) => number): { enc: number; dec: number; w: StateStore } => {
       let enc = Infinity, dec = Infinity, w = new StateStore();
       for (let i = 0; i < 5; i++) {
         w = new StateStore();
         const e = write(w);
         let t = performance.now();
-        for (const s of all) { w.begin(); const k = e(s); w.intern(k, 0, 0); }
+        const ids = all.map((s) => { w.begin(); const k = e(s); return w.intern(k, 0, 0); });
         enc = Math.min(enc, performance.now() - t);
+        if (!firsts) { const met = new Set<number>(); firsts = ids.flatMap((id, j) => (met.has(id) ? [] : (met.add(id), [j]))); }
+        const reads = firsts.map((j) => ids[j]);
         t = performance.now();
-        for (let id = 0; id < w.size; id++) w.decode(id);
+        for (const id of reads) w.decode(id);
         dec = Math.min(dec, performance.now() - t);
       }
       return { enc, dec, w };
@@ -115,7 +122,7 @@ function profile(): void {
     const bytes = full.w.bytes(), subs = full.w.stats().subs, of = (t: number) => subs.find((x) => x.t === t)?.bytes ?? 0;
     const pc = (x: number) => `${(100 * x).toFixed(1)}%`;
     console.log(`| ${p.name} | ${n(full.w.size)} | ${(bytes / full.w.size).toFixed(0)} | ${pc((of(T_CV) + of(T_CONV)) / bytes)} (lists ${pc(of(T_CV) / bytes)}, records ${pc(of(T_CONV) / bytes)}) | ` +
-      `${pc((full.enc - bare.enc + full.dec - bare.dec) / base)} | ${pc((bytes - compact.w.bytes()) / bytes)}${compact.w.size === full.w.size ? "" : ` (${n(compact.w.size)} records: not injective here)`} | ${pc((full.enc - compact.enc + full.dec - compact.dec) / base)} |`);
+      `${pc((full.enc - bare.enc + full.dec - bare.dec) / base)} | ${pc((bytes - compact.w.bytes()) / bytes)}${compact.w.size === full.w.size ? "" : ` (${n(compact.w.size)} records: not injective here)`} | ${pc((full.enc - compact.enc) / base)} |`);
   }
 }
 
