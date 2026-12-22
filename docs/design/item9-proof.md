@@ -232,11 +232,14 @@ result type `Qty` the checks on a state below would report `runtime_error` for `
 empty). (The map syntax above is illustrative; M1 writes the example with the collection forms of docs/spec.md and
 adds it to `examples/` with its verdict.)
 
-- **RD1 (pure).** A read's expression uses the component's variables, the read's parameters, constants, operators,
-  aggregates over collections, and nothing else: no external, no `now`, no `now(D)`, no `now(H)`, no `new`. The
-  expression forms of handlers have no assignment, so RD1 makes a read a function of the variables.
-- **RD2 (types).** Parameters and the result are of types a message field may have (docs/spec.md, "Types"): no
-  collection is returned, so no iteration order can leak (D-INT-8, by construction).
+- **RD1 (pure).** A read's expression uses the component's variables, the instance key, the read's parameters,
+  constants, operators, aggregates over collections, and nothing else: no external, no `now`, no `now(D)`, no
+  `now(H)`, no `new`, and no comparison of two instants or of two timeline values (an instant or a timeline value may
+  be compared with `none`): their order is part of the clock of a state, not of its variables. The expression forms of
+  handlers have no assignment, so RD1 makes a read a function of the variables.
+- **RD2 (types).** Parameters and the result are of types a message field may have (docs/spec.md, "Types"), but for
+  instants, timeline values and types with a window (a window is checked when a message arrives). No collection is
+  returned, so no iteration order can leak (D-INT-8, by construction).
 - **RD3 (names).** Reads and messages share the contract's names; every read of the contract is defined by the
   component, once.
 - **Checks on a state.** The checker evaluates every read at every reachable state, for every value of its
@@ -317,12 +320,12 @@ New codes, in the registry's areas (`src/codes/`), never renamed once released:
 | `type.rr_state_mixed` | RR2: a state with both `?` and `!` transitions out, or a pending state with none (`state`) |
 | `type.rr_alternation` | RR3: a `?` into a non-pending state, a `!` into a non-idle one, a pending state reached by two requests, or a reply outside its clause (`state`, `message`) |
 | `type.rr_timeout_or_idempotent` | RR4 |
-| `type.rr_port_side` | RR5: an rr contract on a port it cannot be used on |
+| `type.rr_port_side` | RR5: `serve within` on a port that is not a `provides` port with request clauses, or `redeliver` or `dead_letter` on a port with them (`port`, `contract`) |
 | `type.read_impure` | RD1 (`read`, `construct`) |
 | `type.read_type` | RD2 (`read`, `type`) |
 | `type.read_definition` | RD3: a read undefined, defined twice, or clashing with a message (`read`) |
 | `type.sender_unlisted` | SN2 (`port`, `event`) |
-| `type.sender_value` | a value in `by` that is not of the port's sender type, or `by` on a port without `from` |
+| `type.sender_value` | SN2, SN3: in `by`, in an event of a property, a goal or an amount, or in a handler, a sender that is no value of the port's sender type and that no other event is compared with, or a sender where there is none: a port without `from`, a message the component sends, an event of the runtime (`port`, `value`) |
 | `type.sender_type` | SN1: a sender type that is neither an enum nor an opaque type, or `from` on a `requires` port (`port`, `type`) (M1) |
 | `type.read_key` | a read event written with a conversation's key (`port`, `read`) (M1) |
 | `syntax.request_clause_form`, `syntax.allow_form` | a clause without `within` or `else`; an entry of `allow` without `by` (`found`) (M1) |
@@ -1253,7 +1256,7 @@ providers (the `authenticate` side of A-ID) and databases. They use the publishe
 
 | Gate | What | For |
 |---|---|---|
-| G9-1 | the type rules RR1 to RR5, RD1 to RD3, SN1 to SN3 (each code raised by a program); the generated property on every rr example, with components that do not answer, answer twice, answer late, answer from a timer past `D`; the checks on a state for reads (a read that fails only on distinct opaque arguments included); read events in properties; senders in rule 1; differential tests of RR-S, RR-R and senders against the reference explorer | PO12 (a), PO13 checks, PO14 model |
+| G9-1 | the type rules RR1 to RR5, RD1 to RD3, SN1 to SN3 (each code raised by a program); the generated property on every rr example, with components that do not answer, answer twice, answer late, answer from a timer past `D`; the checks on a state for reads (a read that fails only on distinct opaque arguments included); read events in properties; senders in rule 1; on random programs, the verdicts and the reachable discrete states of the checker and of the reference explorer; both take their steps from one step function, so every action the reference is offered and every step it takes is held against RR-S, RR-R, SN2 and SN3 written a second time (`frontend-rules.ts`) | PO12 (a), PO13 checks, PO14 model |
 | G9-2 | conformance over HTTP on every rr example with `serveDurable` (and `serveHttp`'s refusal of each, Q5): lost requests, lost responses, requests delivered twice, retries before and after the reply, responses held past `hold`, a step or an answer delayed past `S` (the breach `service_time` reported once, A7), crashes at every crash point between the request and the answer; a dated rr example whose reply waits on a timer and comes at `D`, with requests whose bound `t + D` is 1 ms before the range's end `t_end`, at `t_end` and after it (RR-H: the first taken and answered with its reply before `t_end`; the others 500 `outside_date_range`, nothing recorded, the breach reported once, a retry of the first answered from its record after `t_end`); a request with a date window rejected at its first attempt because its window has not opened yet (409 `rejected` `window`), then a retry with the same id after the window has opened, and another at `t_end` or after it: each answered 409 `rejected` `window` from `ref` with `Idempotent-Replayed: true`, nothing run and the instance's state unchanged (a new id with the same content, after the window has opened, is taken); on an aged rr port, OI-11 (b)'s expiry check with a host clock that goes back: a mark of 50, `E` = 10, an unseen request with `t0` = 50 refused at a reading of 100, then the host clock set back to 50: the same request refused again in the run, and again after a crash and a restart (the refusal's reading stored by its observation commit before the answer); after a restart that raises `E` to 60, the same request taken at the reading 100 as a first delivery (it was never taken or recorded: a delay in the model), its reply the model's; every answer compared with the model's reply for that request | PO12 (a) with dates (RR-H), PO12 (b), Theorem F |
 | G9-3 | reads interleaved with steps, with host callbacks reading during a step (refused), durable reads with a fenced run (refused) and a pause before the answer; the instance's state, payload and store bytes compared before and after each read | PO13 |
 | G9-4 | every forbidden sender at every message and read; a retry of an allowed request by a forbidden sender; a sender outside `T` (A6); the store read log empty for every refused request | PO14 |
@@ -1291,7 +1294,7 @@ that creates the instance, a 500 without CORS headers (G9-7); A5 not reported, o
 | | Milestone | Needs | Size |
 |---|---|---|---|
 | M0 | This document reviewed; decisions Q1 to Q21 taken | — | — |
-| M1 | The language and the checker: request clauses, reads, `from` and `allow`, the codes, the JSON form; RR-S, RR-R, senders in rule 1, read actions and read events, the checks on a state for reads; `for each` with timed `respond` if absent (OI-9); `serve within S` on rr ports (Q20); `viz check --json`'s additions; G9-1. **Built**, but for two parts that have no place yet: the ledger rows of 2.6 (item 10's ledger is not built) and the clauses in O4's JSON form of a program (not built either). As built: a sender is the last value of its message or read; `redeliver` and `dead_letter` on an rr port are refused; an rr contract on a `requires` port keeps the ordinary rules until M3's 8.6; G9-1 is `test/frontend.ts` and `run-timed.ts --frontend` | M0 | about 900 lines and tests |
+| M1 | The language and the checker: request clauses, reads, `from` and `allow`, the codes, the JSON form; RR-S, RR-R, senders in rule 1, read actions and read events, the checks on a state for reads; `for each` with timed `respond` if absent (OI-9); `serve within S` on rr ports (Q20); `viz check --json`'s additions; G9-1. **Built**, but for two parts that have no place yet: the ledger rows of 2.6 (item 10's ledger is not built) and the clauses in O4's JSON form of a program (not built either). As built: a sender is the last value of its message or read; `redeliver` and `dead_letter` on an rr port are refused; an rr contract on a `requires` port keeps the ordinary rules until M3's 8.6; RD1 refuses the comparisons of two instants or timeline values, and RD2 the types with a window (2.3); Lemma ET's relation is checked over the states of a bounded number of actions, and on every step of the random programs; G9-1 is `test/frontend.ts` and `run-timed.ts --frontend` | M0 | about 900 lines and tests |
 | M2 | The runtime in process: `pend` and `rep`, check 8, RR-H, reads (R69 in the validator), the sender check, A5 and A6 through `onBreach`; G9-3, G9-4, G9-8 in process | M1 | about 500 lines and tests |
 | M3 | Both HTTP adapters: GET reads, `authenticate`, the order of 3.4, CORS, `Viz-Contract`; the durable mode with the rr exchange (hold, 200, 202; records in the payload, the response index for rr, RF), and `serveHttp`'s refusal of rr ports (Q5); the service-time monitor (Q20); 8.6, a VIZ component as an rr client; retention by age turned on for every rr port (`aged`, OI-12 (b)), together with the expiry check of OI-11 (b): `aged` is internal to the durable runtime until then (no host can set it), and M3 sets it only with the check, so a late copy on an aged port is refused, never run; G9-2, G9-7 | M2; item 1's M4b-2 and M4c for the durable part | about 700 lines and tests |
 | M4 | `viz openapi`: the shape table, the adapter's checks 1, 3 and 4 rewritten to interpret it, the printer, the date patterns, `x-viz-rules`, `x-viz-numbers` and `x-viz-answers`; G9-5 | M3 | about 600 lines and tests |
@@ -1327,7 +1330,8 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
 - **OI-8, cookies.** If `authenticate` reads a cookie, check 2 protects browsers that send `Origin`; proposed: the
   generated client uses a bearer token from `auth`, and the guide says so.
 - **OI-9, `for each` with a timed `respond`.** Closed by M1: the checker takes the combination, tested against the
-  region-graph reference (`run-timed.ts --frontend`). As it was: if the checker of 0.1 refuses the combination on keyed ports, M1 adds
+  region-graph reference (`run-timed.ts --frontend`, which requires proofs of keyed programs among those it compares).
+  As it was: if the checker of 0.1 refuses the combination on keyed ports, M1 adds
   it with a differential test against the reference explorer (PO12 (a) needs it on keyed rr ports; a `per` component
   does not).
 - **OI-10, an unkeyed rr port with a client that loses its state, or with several clients.** A client restarted with

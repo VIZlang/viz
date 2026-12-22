@@ -45,6 +45,7 @@ const MAX_NODES = 4_000_000;
 
 /** Why a program is outside E4, or null. */
 export function e4Refusal(service: RService, comp: RComponent): string | null {
+  if (service.ports.some((p) => p.from || p.contract.requests || p.contract.reads)) return "it uses request clauses, reads or senders";
   if (newForms(service, comp)) return "it uses forms of 0.1 (keys, time, maps and sets, * / %, dates, ordered values, timelines, brokers, pure externals, outcome events or only if)";
   const types: RType[] = [
     ...comp.vars.map((v) => v.type),

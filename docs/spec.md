@@ -895,8 +895,9 @@ whose contracts declare a read of one name and the same types share its definiti
   parameter took, and one more new value (an ordered one in each gap), which gives every pattern of equality and order. A
   read with more combinations of arguments than the state budget, in a state the search reaches, is `inconclusive`
   (`limit.read_arguments`), and so is a state where the client has more choices than that of the arguments and senders
-  of the reads the properties and goals name, together, or more than 67,108,864 whatever the budget. `viz run` has the same budget for the reads of each state of its
-  run.
+  of the reads the properties and goals name, together, or more than 67,108,864 whatever the budget. `viz run` has the same budget for the
+  arguments of each read, evaluated in each state of its run; it makes no list of the client's choices (it shows a read
+  once, with the types of its parameters, or draws one value of each), so neither limit on them applies to it.
 - **The event.** `cli@Total(v)` is "the client of `cli` read `Total` and got `v`": the parameters, then the value. It fits
   where an event fits, and names no conversation (`type.read_key`), since a read is of the whole component. The client
   may read at any state; that moves the monitors and nothing else, and does not count as a possible action in the checks
@@ -1182,6 +1183,7 @@ the clock, so the same input gives the same output, byte for byte.
   "enabled"}`, where `enabled` lists the actions possible next (a peer's send lists its `fields`).
 - With `--seed S`, the run goes on with actions, values and external results chosen pseudo-randomly from
   S, for at most `--steps N` steps (default 100), and stops with `reason` `step limit` or `no action enabled`.
+  It does not draw the reads that no property or goal names, which change nothing: at a stop, `enabled` lists them too.
 - A handler that calls an external predicate whose result the trace does not give stops the run with
   `reason` `external result needed` and `needs` (the step, its `act` and the `call`).
 - A violation, at a step or in the checks on a state, ends the run: `{"result": "violation", "kind",

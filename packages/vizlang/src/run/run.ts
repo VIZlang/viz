@@ -355,7 +355,9 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
   const steps: Step[] = [render(s, 0, "initial state")];
   if (dateStart !== undefined) steps[0] = { ...steps[0], start: clocks!.startText(dateStart) };
   const maxStates = opts.maxStates ?? DEFAULT_MAX_STATES;
-  const wide = sem.readsFixedOver(maxStates);
+  // the run evaluates each read, but makes no list of the client's choices: it shows a read once, with the types of its
+  // parameters, and a seeded run draws one value of each
+  const wide = sem.readsFixedOver(maxStates, false);
   const stateCheck = (): RunResult | null => {
     // item 9: a read with more combinations than viz check would evaluate is not evaluated here either
     const over = wide ?? sem.readsOver(s, maxStates);
@@ -477,7 +479,8 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
         const next = Math.min(...sem.invariants(s).map((x) => x.h + x.b * scale - s.now!).filter((d) => d > 0));
         if (Number.isFinite(next)) choices.push({ type: "advance", ms: next / scale });
       }
-      if (!choices.length) return { result: "stopped", reason: "no action enabled", steps, enabled: [], code: "stop.no_action" };
+      // a read no property names is still possible and is listed; it is not drawn, since it changes nothing
+      if (!choices.length) return { result: "stopped", reason: "no action enabled", steps, enabled: listEnabled(s), code: "stop.no_action" };
       let a = choices[below(choices.length)];
       // F6b: a message with timeline values takes each in its window, drawn at random
       if (a.type === "deliver" && s.tl && sem.kind[portOf(a.port)[1]] === "plain") {

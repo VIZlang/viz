@@ -18,7 +18,10 @@ breaking changes.
   nothing. The package ships the 341 canonical zones of release 2026f (`tz/`), and CI compiles them again and compares.
   Tested by `test/tz.ts` (gates G1, every zone against the release's own `zdump` through 2100, and G2, with their
   mutations) and `test/tz-host.ts` (G4: the same output under three host time zones). No program can name a zone yet
-  (milestone M2), so no verdict changes.
+  (milestone M2), so no verdict changes. The reader also refuses a file whose local time types, names or marks are out
+  of range, and a time with a sign in a version 2 footer; the build script checks the release each archive states.
+- **`viz run` with reads (item 9).** A read that a goal names no longer has the limit of the checker's list of choices, and
+  a seeded run that ends with `no action enabled` lists the reads that no property names.
 - **Requests, reads and senders in the language and the checker (item 9 of 0.2, milestone M1; docs/spec.md, "Requests,
   reads and senders").** A contract may pair each request with its replies, `request Add -> Added, Full within 200ms
   else Busy`: the protocol then alternates request and reply, and the checker proves the generated property

@@ -215,7 +215,7 @@
       "code": "runtime.none_sent",
       "area": "runtime",
       "rule": "spec.md#values",
-      "summary": "A value that is none (an opaque, ordered or date value without a value) sent in a message."
+      "summary": "A value that is none (an opaque, ordered or date value without a value) sent in a message, or returned by a read."
     },
     {
       "code": "runtime.not_opaque",
@@ -285,7 +285,7 @@
       "code": "stop.no_action",
       "area": "stop",
       "rule": "spec.md#running-a-component",
-      "summary": "No action is enabled."
+      "summary": "No action that a seeded run draws is enabled; 'enabled' lists the reads that no property or goal names, which change nothing."
     },
     {
       "code": "stop.step_limit",
