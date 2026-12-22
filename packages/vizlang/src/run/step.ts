@@ -1150,8 +1150,8 @@ export class Semantics {
     }));
   }
 
-  /** On the concrete clock, the first clock of dates whose range has ended at the state's instant, or -1: every step but
-   *  the move of a timeline is refused then, and no time is left */
+  /** On the concrete clock, the first clock of dates whose range has ended at the state's instant, or -1: every step
+   *  but the move of a timeline is refused then, and no time is left (0 ms may still pass) */
   ended(s: State): number {
     const dk = s.dk;
     return !dk || dk.t[0] < 0 ? -1 : dk.h.findIndex((h, i) => h! <= s.now! && dk.t[i] >= this.clocks!.last[i]);
@@ -1161,8 +1161,9 @@ export class Semantics {
     const scale = this.opts.scale ?? 1;
     if (!this.timed) throw new Error("advance: the program does not use time");
     // whole ticks up to the error of binary floating point, as for an offset in a window
+    // (relative to its size: a number of ms and its product with the scale are each off by half a unit in the last place)
     const ticks = Math.round(ms * scale);
-    if (!(ms >= 0) || Math.abs(ms * scale - ticks) > 1e-6) throw new Error(`advance: ${ms} ms is not a whole number of ticks (${scale} per ms)`);
+    if (!(ms >= 0) || Math.abs(ms * scale - ticks) > Math.max(1e-6, ticks * 2 ** -51)) throw new Error(`advance: ${ms} ms is not a whole number of ticks (${scale} per ms)`);
     const target = n.now! + ticks;
     // F5b: the units that end on the way, each at its instant (at one instant, in the clocks' order); time stops at
     // the end of the first range that ends. A boundary that starts no timer and ends no range only moves its clock

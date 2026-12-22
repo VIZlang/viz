@@ -5,7 +5,10 @@
 // it is what the format forbids in the part read here: the second block of data and the footer. Two things of a file are
 // not looked at, and change no table: the data of the first block (for readers of version 1), which is passed over by its
 // size, and the characters and the length of the names of the types that the footer does not name, which the format only
-// recommends.
+// recommends. The footer must give the type of the last transition, its offset, its mark and its name, when there is one
+// (RFC 9636, 3.3). With no transition the footer alone gives the local time of every instant (3.2): the offset is the
+// footer's, the file's types are compared with nothing, and a rule that changes each year is refused, for this reader
+// starts it from a transition.
 import { DateSpec, ZoneTable, daysIn, localOf, tableOf, utc } from "./dates.js";
 
 const DAY = 86_400_000;
@@ -79,10 +82,12 @@ export function readTzif(bytes: Uint8Array): ZoneData {
   if (bytes[foot] !== 10 || bytes[bytes.length - 1] !== 10 || bytes.length < foot + 2) bad("no footer");
   const { rule, typeAt } = readFooter(ascii(bytes.subarray(foot + 1, bytes.length - 1)), h.version > 0x32);
   if (rule.k === "yearly" && last === -Infinity) bad("a rule with no transition to start from");
+  // no transition: the footer gives every instant
+  if (rule.k === "fixed" && !h.time) return { u, o: [rule.o], from: last, rule };
   // the footer goes on from the last explicit transition (kept or not), so it gives the type in force there: its offset,
   // its mark of daylight saving and its name
   if (ruleAt(rule, last) !== o[o.length - 1]) bad("the footer does not agree with the last transition");
-  const k = h.time ? bytes[idx + h.time - 1] : 0, type = typeAt(h.time ? last : 0), name = names + bytes[types + k * 6 + 5];
+  const k = bytes[idx + h.time - 1], type = typeAt(last), name = names + bytes[types + k * 6 + 5];
   if (bytes[types + k * 6 + 4] !== type.dst) bad("the footer does not agree with the last transition on daylight saving");
   if (ascii(bytes.subarray(name, bytes.indexOf(0, name))) !== type.name) bad("the footer does not agree with the last transition on the name");
   return { u, o, from: last, rule };

@@ -1295,24 +1295,50 @@ The checker and the reference take their steps from one step function (`src/run/
 there is wrong in both, and their verdicts agree. The case that matters most is a proof of a property that does not
 hold, such as `cli?Ask from A precedes cli!Yes` judged without its sender. So `test/differential/frontend-rules.ts`
 states the rules again, from the text of the program and this document, and holds the reference to them: each list of
-actions it is offered, and each step it takes. **A rule is held on the step, not at the end of a path:** from the
+actions it is offered, and each action it tries. **A rule is held on the step, not at the end of a path:** from the
 state before and the action, the second writing computes what the step must be, and compares:
 
+- **what is possible**: the actions offered are, one by one, the ones the state has (the requests and reads of the client,
+  the oldest message of each queue, each fault left on each message, each armed timer, the messages of a backend), and
+  each of them can be taken, but for a timer before its deadline;
 - **the events**: a read gives the event of the read asked for, with its arguments and its sender; a delivery gives the
   event of the message taken, with its values, its sender and its key, or `~Refused`, or none; every other event of the
   port is a reply;
-- **whether a request is refused**: a copy with a record is answered from it, a request outside its window or that the
-  component's state does not take is rejected, and an opening with `max` conversations open is refused, each when it is
-  due and never otherwise; and an instant is chosen in the whole window of its field;
-- **the conversations**: each side is where the contract's transitions take it, by the client's request, its delivery, the
-  refusal and each reply, and each message is in flight as it was sent, with an identity of its own;
+- **whether a request is refused**: a copy with a record is answered from it, a request outside its window is rejected, and
+  an opening with `max` conversations open is refused, each when it is due and never otherwise; and an instant is chosen
+  in the whole window of its field;
+- **the sends**: one that the contract has in the component's state is taken, and one that it does not have, or that finds
+  the queue of a backend full, is the violation; a message that has a handler runs it;
+- **the conversations**, of the request port and of the backend's: each side is where the contract's transitions take it,
+  each message is in flight as it was sent, and a request has an identity of its own and, once taken or refused, a record
+  while a copy of it may arrive;
 - **the keys watched**: a `for each` property is asked to watch each key that the client's request brings, once, and
   watches the one chosen;
-- **the monitors**: what each property, the one that each request clause makes included, and each goal must keep.
+- **the monitors**: all that each property keeps, the one that each request clause makes included, and each goal; an
+  instant that a property starts to measure from is the instant of the step;
+- **the rest of the state**: each field of the state is either computed by a rule above or listed with the kinds of step
+  that may change it, and in every other step it is as it was. A read, a refusal, a copy answered from its record, a
+  request sent and a fault change neither the component's variables nor its timers. A field that is not listed is an
+  error, so a new one cannot be missed.
 
 And in each state it computes which answers are owed beyond the bound of a `respond … within` or of a clause: the step
 function must say the same ones, and each is a violation. The first state, before any event, is taken as right; then
-every monitor is right in every state the search reaches, by induction, whatever the verdict is.
+every monitor, conversation, record and fault left is right in every state the search reaches, by induction, whatever the
+verdict is. What a handler does with its variables, its timers and its replies, and the value of a read, are the
+interpreter's, and are not held here (OI-16).
+
+**A request that arrives is never one the component's state does not take**, so the table has no row for that rejection:
+*on a request port, with a client that follows the contract, a delivered request without a record is in the transitions
+of the component's state.* Take the first request `r` of a conversation for which this fails, sent from the peer's state
+`x`. A state with a request in it owes no reply (RR2), and a request leads to a state that owes one (RR3), from which the
+client sends nothing. So since its last request the peer went back to a state with requests, which only a reply (RR-S)
+or a refusal (RR-R) does, and each leaves both sides in one state; or there was none, and both are in the initial state.
+So at the send the component is in `x` too, which takes `r`. Until `r` is taken or refused, the component's side does not
+move: a reply needs a state that owes one, and no other request arrives, for the peer sends none, and a copy of an
+earlier one has a record, which answers it. A copy of `r` that arrives first, when `r` was lost, finds `x` as well; one
+that arrives after `r` was taken or refused has a record, kept while a copy may arrive. A conversation that ends leaves
+both sides in the initial state, and its next request is new. ∎ The second writing takes a delivery that contradicts
+this as an error.
 
 The table is each row below by each kind of port: **plain**, **plain beside a keyed port** (a service with an exchange
 backend or another keyed port: the step function keeps a store of conversations, and the plain port outside it),
@@ -1558,13 +1584,13 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
 - **OI-16, forms the second writing of the rules does not have (11.1).** The forms `per …: never`, `after … until …:
   at_most`, `after … for …: at_most`, `always` over a sum, a first or a difference, and an event written as a set with
   `or`, read a sender by the same comparison as the forms of the table, and no program of `run-timed.ts --frontend` has
-  them. Nor does the second writing hold what is not a rule of requests, reads or senders and the step function still
-  decides: the value a read returns and the replies a handler sends (the interpreter's), how long time may pass before
-  a timer must fire (F5), and the faults offered. Proposed: (a) each form added to `frontend-rules.ts`, to the generator and to `CELLS`, one row each; (b) the
-  second writing generated from the grammar of properties; (c) for the rest, the bound on time and the faults written in
-  `regions.ts` as the clocks of dates are, and a second evaluator of a handler's expressions. Recommendation: (a), a form
-  at a time, when a change touches it; (b) if the forms grow; (c) the bound on time first, since every timed program
-  has it.
+  them. Nor does the second writing hold what is not a rule of requests, reads or senders: what the interpreter says
+  of a read's value and of a handler (its variables, its timers, its replies, its runtime errors), and how long time
+  may pass before a timer must fire (F5). Proposed: (a) each form added to `frontend-rules.ts`, to the generator and
+  to `CELLS`, one row each; (b) the second writing generated from the grammar of properties; (c) for the rest, the
+  bound on time written in `regions.ts` as the clocks of dates are, and a second evaluator of a handler's expressions.
+  Recommendation: (a), a form at a time, when a change touches it; (b) if the forms grow; (c) the bound on time first,
+  since every timed program has it.
 
 ## 14. Decisions for the owner
 
