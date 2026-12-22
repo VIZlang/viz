@@ -886,6 +886,12 @@ breaking changes.
 
 ### Fixed
 
+- **A message field of a `duration` type in a service without `time`.** `viz check` ended with `internal error: opaque
+  values are always renamed` when the component could receive such a message; the values are now listed as an enum's,
+  and the program gets its verdict, the same as with a clock. `--engine bdd` ended with an internal error too, and now
+  refuses every program with values of a `duration` type and says why, as docs/spec.md promises for a program outside
+  its subset. That includes a duration held only in a variable, which it took before. New test:
+  `packages/vizlang/test/duration-fields.ts` (against the reference explorer).
 - **`now(D)` with no date place.** A component that read `now(D)` of a date type (or armed a timer at a date made
   from it) but had no variable, entry or message field of a date type was checked by the 0.x search, which has no
   date clock, and `viz check` reported `violation runtime_error: internal error: now(D) without its date clock`. A
