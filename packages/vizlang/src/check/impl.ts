@@ -1,6 +1,6 @@
 import { Expr, Stmt } from "../lang/ast.js";
 import type { RuntimeCode } from "../codes/index.js";
-import { DateSpec, addMonths, dayStart, format, monthStart, weekday } from "../lang/dates.js";
+import { DateSpec, addMonths, dayStart, format, inCalendar, monthStart, weekday } from "../lang/dates.js";
 import { compare as ordCompare, isOrdered } from "../lang/ordered.js";
 import { MapValue, RComponent, RService, RType, SetValue, Value, typeName } from "../lang/typecheck.js";
 
@@ -294,9 +294,11 @@ export function dateBin(op: string, l: unknown, r: unknown, unit: number, where:
   throw new Error(`dateBin: operator ${op}`);
 }
 /** A calendar function of a date (F5b), on unit indices. `i` is the date as evaluated: none is a runtime error, after
- *  every argument is evaluated, as in the interpreter (PO17) */
+ *  every argument is evaluated, as in the interpreter (PO17); then a date outside the calendar's domain, before
+ *  add_months looks at its months */
 export function calendar(name: string, i: unknown, n: number, spec: DateSpec, where?: string): number {
   const d = dateArg(i, name, where);
+  if (!inCalendar(d, spec)) throw new RuntimeErr(`'${name}' of a date ${d} units from the first, beyond the dates the calendar covers`, where, { code: "runtime.calendar_out_of_range" });
   switch (name) {
     case "add_months":
       try { return addMonths(d, n, spec); } catch { throw new RuntimeErr(`add_months(…, ${n}) is beyond the years 0001 to 9999`, where, { code: "runtime.months_out_of_range" }); }

@@ -7,14 +7,22 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { check, runComponent } from "../src/check/oracle.js";
+import { check as checkAny, runComponent } from "../src/check/oracle.js";
+import { digestOf, golden, record } from "./differential/e4-golden.js";
 
 let failures = 0, passes = 0;
 const line = (ok: boolean, what: string) => {
   if (ok) passes++; else failures++;
   console.log(`  ${ok ? "ok  " : "FAIL"} ${what}`);
 };
-type R = ReturnType<typeof check> & { engine?: string };
+type R = ReturnType<typeof checkAny> & { engine?: string };
+/** every program given to E4 here, with a digest of its result: gate G4 compares them at the end */
+const digests: Record<string, string> = {};
+const check = (s: string, c: string, opts: Parameters<typeof checkAny>[2] = {}) => {
+  const r = checkAny(s, c, opts);
+  if (opts.engine === "bdd") digests[digestOf([s, c, opts])] = digestOf(r);
+  return r;
+};
 const errs = (r: R) => (r.result === "error" ? r.errors.map((e) => e.message).join(" | ") : "");
 const show = (r: R) => r.result === "violation" ? `violation ${r.kind}${r.property ? ` of ${r.property}` : ""} in ${r.steps.length} steps` : r.result === "error" ? `error: ${errs(r)}` : r.result;
 const actions = (r: R) => (r.result === "violation" ? r.steps.map((s) => (s as { action: string }).action) : []);
@@ -92,7 +100,8 @@ console.log("[the same verdict as the default engine, on a small range]");
 
 console.log("[the subset]");
 {
-  const opaque = check(`
+  // taken since item 5 of 0.2 (milestone M1); test/e4-opaque.ts has its gates
+  const opaque = checkAny(`
 type T = opaque
 contract Front {
   message Put(t: T)
@@ -101,7 +110,7 @@ contract Front {
 }
 service S { provides cli: Front }
 `, `component C for S { on cli?Put(t) { } }`, { engine: "bdd" }) as R;
-  line(opaque.result === "error" && /outside engine E4 in 0\.1: it has opaque values/.test(errs(opaque)), `opaque values: ${errs(opaque)}`);
+  line(opaque.result === "proved" && opaque.engine === "bdd", `opaque values: ${show(opaque)}`);
   const keyed = check(`
 type K = opaque
 contract Front {
@@ -145,6 +154,14 @@ console.log("[the command line]");
   line(out.status === 0 && j.result === "proved" && j.engine === "bdd", `viz check --engine bdd: exit ${out.status}, ${j.result}, engine ${j.engine}`);
   const bad = spawnSync(process.execPath, [tsx, path.join(pkgDir, "src", "cli.ts"), "check", "--engine", "sat", sf, cf], { encoding: "utf8" });
   line(bad.status === 2 && /--engine takes 'bdd'/.test(bad.stderr), `an unknown engine: exit ${bad.status}`);
+}
+
+console.log("[G4: the programs E4 accepted before item 5]");
+if (process.argv.includes("--record")) record({ programs: digests });
+{
+  const old = Object.entries(golden().programs);
+  const bad = old.filter(([k, v]) => digests[k] !== v);
+  line(old.length === 15 && bad.length === 0, `${old.length} outputs of the programs above, byte for byte as before item 5${bad.length ? `: ${bad.length} differ or were not run` : ""}`);
 }
 
 console.log("");

@@ -3,8 +3,9 @@ import { codedOf, errorCode, type LimitCode, type RuntimeCode, type WarningCode 
 import { RPort, RService, RType, Value, newForms } from "../lang/typecheck.js";
 import { exploreKeyed } from "./keyed.js";
 import { exploreBdd } from "./e4.js";
+import { type BrokersMode, type SearchInfo, searchInfo } from "./brokers.js";
 import { Domains, Fresh, TraceFresh, searchFresh } from "./domains.js";
-import { ComponentImpl, NeedChoice, RuntimeErr, Send, Vars } from "./impl.js";
+import { ComponentImpl, NeedChoice, RuntimeErr, Send, Vars, isOwnComponent } from "./impl.js";
 import { Codec, GState, MonitorLayout, Msg, cloneState } from "./state.js";
 import { StateStore, Writer } from "./store.js";
 import { MAX_EXTERNAL_CALLS, type Action } from "../run/step.js";
@@ -48,10 +49,15 @@ export function faultBudgets(service: RService): FaultBudget[] {
   });
 }
 
+/** Item 7: what `accelerate` did, on a result that is not a counterexample, when the search met a periodic timer:
+ *  `jumps`, the chains of whole periods it skipped; `stepped`, the firings of such a timer it explored one at a time, as
+ *  without the option, because something else could happen in the period; `note` says so when there are any. */
+export interface Acceleration { jumps: number; stepped: number; note?: string }
+
 /** `ms` (the time the check took) is only present when the `timing` option is set: without it, the result is the
  *  same, byte for byte, on every run and every machine. */
 export type CheckResult =
-  | { result: "proved"; states: number; transitions: number; ms?: number; properties: string[]; goals: string[]; faults?: FaultBudget[]; range?: string }
+  | { result: "proved"; states: number; transitions: number; ms?: number; properties: string[]; goals: string[]; faults?: FaultBudget[]; range?: string; acceleration?: Acceleration }
   | {
       result: "violation";
       kind: "property" | "send_outside_protocol" | "queue_full" | "missing_handler" | "runtime_error" | "deadlock" | "obligation" | "unreachable_goal" | "too_many_conversations";
@@ -63,10 +69,14 @@ export type CheckResult =
       /** for a runtime_error (item 10): its code, and the values of its message */
       code?: RuntimeCode;
       values?: Record<string, unknown>;
+      /** with `accelerate`, for an unreachable_goal only: a counterexample is the one of the search without it */
+      acceleration?: Acceleration;
     }
-  | { result: "inconclusive"; reason: string; states: number; max_states: number; ms?: number; cut?: string; code?: LimitCode };
+  | { result: "inconclusive"; reason: string; states: number; max_states: number; ms?: number; cut?: string; code?: LimitCode; acceleration?: Acceleration };
 /** F10: the profile a `durable` service lacks, as warnings (an additive key of every result; no verdict changes) */
 export type Warned = { warnings?: string[]; warning_codes?: { code: WarningCode; values: Record<string, unknown> }[] };
+/** item 3: how brokers were searched, when the option `brokers` is given (an additive key; no verdict changes) */
+export type Searched = { search?: SearchInfo };
 
 /** The state budget used when `maxStates` is not given. Chosen from measurement: the store takes about 55 to 105 bytes
  *  per state on the measured cases, so a full budget needs 0.55 to 1.05 GB, within a laptop's or a CI runner's
@@ -95,9 +105,14 @@ export interface CheckOptions {
   /** add `ms`, the time the check took, to the result */
   timing?: boolean;
   /** filled with internal statistics of the search (for measurements; not part of the result) */
-  stats?: { states?: number; storeBytes?: number; payloadBytes?: number };
+  stats?: { states?: number; storeBytes?: number; payloadBytes?: number; jumps?: number; stepped?: number };
   /** E4 (step 15): "bdd" checks with the BDD engine, for wide integer ranges (a subset of the language; see e4.ts) */
   engine?: "bdd";
+  /** item 3 (docs/design/item3-proof.md): how the search treats brokers. Given, the result has `search`: the mode and,
+   *  for "native", each broker port with the layers performed and the conditions it fails. Milestone M1 has no layer:
+   *  both modes run the reference search, and `search` is their only difference. Default: the reference, without
+   *  `search`. */
+  brokers?: BrokersMode;
   /** for tests of E4: its limit of BDD nodes (default 4,000,000) */
   e4MaxNodes?: number;
   /** for the differential test of E4: filled with every failure of the level where it found the first one */
@@ -110,6 +125,11 @@ export interface CheckOptions {
   /** for tests of collections (F3): explore every order of every `for`, also of a body that commutes (keyed search
    *  only) */
   everyOrder?: boolean;
+  /** item 7 (docs/design/item7-proof.md, Theorem B): skip whole periods of a periodic timer in which nothing else can
+   *  happen. Off by default. The result is the same whenever both searches conclude; the counts differ. A counterexample
+   *  is the one of the search without it, which runs again when a violation is found after a skip. It applies to
+   *  programs with time. */
+  accelerate?: boolean;
   /** PO16: the search without time on this many worker threads besides the caller's (docs/design/item11-parallel.md).
    *  Off by default; it needs `sources`, and is off with time, with a host's own component and with the tests' hooks
    *  of the encoding. The result is the serial one, byte for byte. The caller's thread waits for the workers
@@ -140,10 +160,11 @@ export function explore(service: RService, impl: ComponentImpl, opts: CheckOptio
   const r = opts.engine === "bdd" ? exploreBdd(service, impl, opts) : search(service, impl, opts);
   // a proof holds for the fault budgets declared: the result says which (an additive key)
   const budgets = faultBudgets(service);
-  const out: CheckResult & Warned = r.result === "proved" && budgets.length ? { ...r, faults: budgets } : r;
+  const out: CheckResult & Warned & Searched = r.result === "proved" && budgets.length ? { ...r, faults: budgets } : r;
   const warnings = durableWarnings(service);
   // item 10: the code of each warning, in the same order (`warnings` stays a list of texts)
   if (warnings.length) { out.warnings = warnings.map((w) => w.text); out.warning_codes = warnings.map(({ code, values }) => ({ code, values })); }
+  if (opts.brokers !== undefined) out.search = searchInfo(opts.brokers, service, isOwnComponent(impl) ? impl.declaration() : null);
   return out;
 }
 

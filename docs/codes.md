@@ -271,6 +271,7 @@ In `"result": "violation"` with `"kind": "runtime_error"`, in viz check, viz run
 |---|---|---|---|
 | `runtime.adapter_not_boolean` | An external predicate's implementation returned something other than a boolean. | `external` | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `runtime.beyond_exact` | An argument of a function beyond the exact integers. |  | [arithmetic-01](spec.md#arithmetic-01) |
+| `runtime.calendar_out_of_range` | A calendar function (add_months, month_start, day_start, weekday) of an intermediate date beyond the dates the calendar covers. |  | [dates-01](spec.md#dates-01) |
 | `runtime.capacity_exceeded` | An insertion into a full map or set. | `collection`, `max` | [maps-sets-and-loops-01](spec.md#maps-sets-and-loops-01) |
 | `runtime.date_none` | An operation on a date that is none. |  | [dates-01](spec.md#dates-01) |
 | `runtime.date_out_of_range` | A date outside the range of its type. |  | [dates-01](spec.md#dates-01) |
@@ -289,6 +290,7 @@ In `"result": "violation"` with `"kind": "runtime_error"`, in viz check, viz run
 | `runtime.peer_unauthenticated` | A request to the durable HTTP adapter that carries fencing headers (Viz-Store, Viz-Generation, Viz-Fence) without a signature that verifies with the key peerAuth binds to its store, or to an adapter with no peerAuth keys; refused with 403, nothing read or recorded. |  | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `runtime.reentrant_delivery` | A delivery (or another entry that runs a step or changes the state) to an instance while a step of that instance is going on, from a host callback; refused, nothing changes. | `entity`, `entry` | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `runtime.timeline_none` | A timeline value that is none, compared. |  | [timelines-01](spec.md#timelines-01) |
+| `runtime.unit_over_capacity` | A unit of messages to the durable HTTP adapter, none of whose ids the instance has recorded, with more ids than the capacity of a port with retention by age: it can never be taken, so it is refused with 422, nothing committed or recorded. |  | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 
 ## Limits
 
@@ -296,6 +298,7 @@ In `"result": "inconclusive"`: a bound of the search, never a verdict.
 
 | code | meaning | values | rule |
 |---|---|---|---|
+| `limit.accelerated_trace` | With --accelerate, a violation was found, and the search without acceleration, which gives its counterexample, reached a limit first. |  | [what-the-checker-explores-with-time](spec.md#what-the-checker-explores-with-time) |
 | `limit.date_stretches` | The stretches a run with dates may start in are more than the state budget. |  | [the-clock-of-dates](spec.md#the-clock-of-dates) |
 | `limit.date_units` | The units a message's date fields may take are more than the state budget. |  | [dates-01](spec.md#dates-01) |
 | `limit.e4_resources` | Engine E4's integer sets grew beyond its bounds (BDD nodes, depth). |  | [engine-e4-wide-integer-ranges-01](spec.md#engine-e4-wide-integer-ranges-01) |

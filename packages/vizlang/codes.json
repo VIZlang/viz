@@ -26,6 +26,12 @@
       "summary": "viz gen refused to write a module its validator rejects (PO17): a bug of viz gen, not of the component."
     },
     {
+      "code": "limit.accelerated_trace",
+      "area": "limit",
+      "rule": "spec.md#what-the-checker-explores-with-time",
+      "summary": "With --accelerate, a violation was found, and the search without acceleration, which gives its counterexample, reached a limit first."
+    },
+    {
       "code": "limit.date_stretches",
       "area": "limit",
       "rule": "spec.md#the-clock-of-dates",
@@ -87,6 +93,12 @@
       "area": "runtime",
       "rule": "spec.md#arithmetic-01",
       "summary": "An argument of a function beyond the exact integers."
+    },
+    {
+      "code": "runtime.calendar_out_of_range",
+      "area": "runtime",
+      "rule": "spec.md#dates-01",
+      "summary": "A calendar function (add_months, month_start, day_start, weekday) of an intermediate date beyond the dates the calendar covers."
     },
     {
       "code": "runtime.capacity_exceeded",
@@ -220,6 +232,12 @@
       "area": "runtime",
       "rule": "spec.md#timelines-01",
       "summary": "A timeline value that is none, compared."
+    },
+    {
+      "code": "runtime.unit_over_capacity",
+      "area": "runtime",
+      "rule": "spec.md#generating-code-and-running-it",
+      "summary": "A unit of messages to the durable HTTP adapter, none of whose ids the instance has recorded, with more ids than the capacity of a port with retention by age: it can never be taken, so it is refused with 422, nothing committed or recorded."
     },
     {
       "code": "stop.end_of_trace",

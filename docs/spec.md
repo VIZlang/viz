@@ -190,6 +190,22 @@ service Worker {
 
 That the real broker behaves like its row is an assumption, which no proof covers.
 
+`viz check --brokers native` asks for the native search of brokers (0.2, [item3-proof.md](design/item3-proof.md)): two
+reductions of the search, each allowed on a port only under conditions the checker tests before it searches. This
+version tests the conditions and reports them (`search`, see "Checker output"), and has neither reduction: every port is
+searched by the semantics above (`"searched_by": "reference"`), with the same verdict, counts and counterexample.
+- **NB**, for the reduction B (the conversations of the port without their order): the contract has no timeout, and no
+  message of it carries an instant or a timeline value.
+- **NB and c1 to c5**, for the reduction C (the broker takes a reply in the step that sends it):
+  - c1: the contract is `Deliver`, up to its name, the name of its key, the name and fields of `Job`, the names of the
+    types, and `queue`;
+  - c2: no `loss`, `dup` or `reorder` budget above 0 covers the port, and the contract is not `order none`;
+  - c3: every send on the port is in a handler of a message of the port, to that handler's own conversation: `send
+    p[m]!…` with `m` the name the handler binds to the key (on a port keyed by the instance of a `per` component, the
+    send has no key);
+  - c4: the program has no time: no `time`, timer, timeout, instant, timeline or date clock;
+  - c5: no `pure` external has an argument of an opaque or ordered type.
+
 ### Durable services (0.1)
 
 `service S durable { … }` declares that the service runs on a durable backend, where a crash is a delay plus a
@@ -597,7 +613,20 @@ component C for S {
 - A counterexample has concrete instants: the checker solves the trace's constraints for the earliest instants,
   in exact decimals of ms (at most 6 digits), and `viz run` replays it. Each step shows `now`, and `timers`, the
   armed timers and their deadlines; instants show as `"@5000ms"` from the start of the run.
-- Cost: a timer re-armed periodically inside a long deadline costs about deadline / period zones.
+- Cost: a timer re-armed periodically inside a long deadline costs about deadline / period zones, unless
+  `--accelerate` skips the periods.
+- **Acceleration** (0.2). `viz check --accelerate` (`accelerate: true` in the library, off by default) skips whole
+  periods of a timer that re-arms itself for the same duration and changes nothing else, while nothing else can happen
+  (no message, fault, other timer or timeout, and no bound of a timed property): a 5 s poll inside a deadline has the
+  same number of states whatever the deadline. The result is the same whenever both searches conclude; `states` and
+  `transitions` differ. A violation found after a skip is reported by the search without acceleration, which then
+  runs: it is that search's, counterexample included, byte for byte. If that search reaches a limit first (the state
+  budget), the result is `inconclusive` with the code `limit.accelerated_trace`, and its reason names the violation
+  found. When the search met such a timer, a result other than a counterexample has `acceleration`: `jumps`, the chains
+  of periods skipped; `stepped`, the firings explored one at a time because something else could happen in the period,
+  which are not accelerated yet (a client that may send at any time, for example); and a `note` that says so when there
+  are any. The option changes nothing on a program without time or without such a timer. The definitions and the proof
+  are in docs/design/item7-proof.md.
 - **Two stored instants compared** (D2). Every constant of such a comparison, positive and negative, is a constant
   of G*. Each successor zone is split, before the extrapolation, on the difference of each pair of instants held in
   variables: below each constant, equal to it, or between two; each piece is a successor, and after the
@@ -642,6 +671,13 @@ send cli!Due(add_months(d, 1), weekday(d))
     day n months later, clamped to that month's last day, with the time of day kept (Jan 31 plus one month is
     Feb 28, or Feb 29 in a leap year); `month_start(d)` and `day_start(d)`, the first unit of d's month or day;
     `weekday(d)`, an integer, 0 for Monday to 6 for Sunday.
+  - The calendar covers more than the years 0001 to 9999 for its operand, so that intermediate dates have a value: the
+    units whose wall time is from -271821-05-21T00:00 up to, not including, +275760-09-13T00:00 (the instants a
+    JavaScript `Date` holds, less 31 days at the start). A calendar function of a date outside them is the runtime
+    error `runtime.calendar_out_of_range`, whatever reads the result, in the checker, `viz run`, the runtime and the
+    generated code. It comes after both arguments are evaluated and after the test of none, and before the result of
+    `add_months` is looked at: that result is in the years 0001 to 9999, or the error is
+    `runtime.months_out_of_range`.
   - Intermediate dates may lie outside the range (`add_months(d, 1) - d`); the range is checked where a date is
     stored or sent. Arithmetic on the integer results is the arithmetic of "Arithmetic".
 - **In traces and on the wire.** A trace writes a date as its literal, `"@2027-01-31"` (or `"@2027-01-31T09:30"` when
@@ -911,22 +947,27 @@ diagrams (BDDs, built in, with no dependency), instead of listing them value by 
 - **Same semantics.** E4 runs the step function of `viz run`, with the integers of each state replaced by
   placeholders. The handlers run over bit-vectors: `+` and `-` are circuits, and each comparison and range check is
   tried both ways, each under its condition. The verdict is the default engine's. The differential test compares
-  both on random programs (`test/differential/run-e4.ts`).
+  both on random programs (`test/differential/run-e4.ts`, and with `--opaque` on programs with opaque values).
+- **Opaque values.** They are not in the sets: a skeleton (a state without its integers) keeps them, renamed as in the
+  default search ("Values"), so two states that differ only by a renaming have one skeleton. A peer's message takes, in
+  each opaque field, a value present in the state, a new one that an earlier field of the message took, or one more new
+  one. `==` and `!=` between opaque values are decided on the skeleton. The proof is in
+  [design/item5-proof.md](design/item5-proof.md) (PO7).
 - **Counterexamples.** A failure is found at the first breadth-first level where it is possible. Its witness picks
   values in the failing set and a predecessor at each level before. `viz run` replays it, so the counterexample has
   the usual format, with concrete values, such as `Set(n=500000001)`. At one level, E4 reports a check on a state
   before a step's failure.
-- **Output.** The result has `"engine": "bdd"`; `states` counts skeletons (states without their integers).
-- **Subset.** The forms of 0.x without opaque values: integers, enums and bools, `+` and `-`, plain ports, faults,
-  externals that are not `pure`, and properties that bind no integer field. Any other program is refused with an
-  error that says why, and is checked without `--engine`.
+- **Output.** The result has `"engine": "bdd"`; `states` counts skeletons.
+- **Subset.** The forms of 0.x: integers, enums, bools and opaque values, `+` and `-`, plain ports, faults, externals
+  that are not `pure`, and properties that bind no integer field (they may bind opaque ones). Any other program, one
+  with dates included, is refused with an error that says why, and is checked without `--engine`.
 - **Cost.** Sets that relate many integers can grow large. The search stops as `inconclusive`, with `"engine":
   "bdd"`, beyond 4,000,000 BDD nodes (checked as each node is made), beyond 64 integer places in a state, or beyond
   `--max-states` skeletons (the same default as the other engines).
 
 ## Checker output
 
-`viz check [--max-states N] [--timing] [--engine bdd] [--workers N] <service> <component>` prints one JSON object on stdout. The exit
+`viz check [--max-states N] [--timing] [--engine bdd] [--workers N] [--accelerate] [--brokers MODE] <service> <component>` prints one JSON object on stdout. The exit
 code is 0 for `proved`, 1 for a violation, 2 for an error (a syntax or type error, an unreadable file, a
 usage error), 3 for `inconclusive` (the state budget was exhausted, or a handler run was cut) and 4 for an internal error (a bug in
 the checker, never a verdict on the component). The output is the same, byte for
@@ -956,6 +997,13 @@ byte, on every run and every machine; `--timing` adds `ms`, the time the check t
   each such handler (`port?Msg`, or `Timer?`), the most external calls one run of it can make, the sum over its call
   sites of the product of the capacities (`max N`) of the loops and aggregates around each site, an `if` counting
   its condition and its larger branch. The arithmetic is exact: a bound above 2^53 - 1 is a decimal string.
+- With `--brokers native` or `--brokers reference` (0.2), every result except an error has `search`: `{"brokers"}`, the
+  mode, and for `native` also `ports`, one entry for each port with `redeliver` or `dead_letter`, in the order of the
+  service: `{"port", "searched_by", "layers", "not_built", "failed"}`. `searched_by` is `reference` while `layers`, the
+  reductions the search made on the port, is empty, as it always is in this version; `not_built` lists the reductions
+  (`B`, `C`) whose conditions hold and that this version does not have; `failed` lists each condition that fails,
+  `{"condition", "reason"}`, with `condition` one of `NB` and `c1` to `c5` (see "Brokers"). Without the option the
+  search is the reference one and there is no `search`; nothing else of the output depends on the option.
 - `{"result": "error", "errors": [{"phase", "message", "line", "column", "file", "code", "rule"}]}`: syntax errors have
   `phase` `syntax`, type errors `type`; `file` is `service` or `component` when known. Lines and columns count from
   1, columns in UTF-16 code units.
@@ -1314,6 +1362,16 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   (a forged one can raise a fence or lift a hold) and says so in a notice at the start. With keys, the store's id and
   public key are written in a notice at the start (`onNotice`, or standard error without it), for the peers'
   configuration.
+- Retention by age (docs/design/durable-proof.md 3.2, 3.7, L9a) is built in the durable runtime as an internal option
+  that no host sets before item 9's milestone M3 (`serveDurable` refuses an option `aged` with a TypeError). On a
+  port that has it, a request none of whose ids is recorded is answered 503, nothing committed or recorded, when it
+  finds the port full of entries not past their expiry, or while the reading is at most the port's drop bound plus
+  its expiry (`B + E`: an id the port dropped may still arrive). A single message gets `{"outcome": "deferred",
+  "reason": "retention", "retry_in": ms}`; a unit of several messages gets `{"outcome": "refused", "retry_in": ms,
+  "deliveries": [...]}`, its deferred delivery `{"outcome": "deferred", "reason": "retention", "retry_in": ms}`; both
+  with `Retry-After` in whole seconds, rounded down. A unit with more ids than the port's capacity, none of them
+  recorded, gets 422 (`"outcome": "refused"`, `"code": "runtime.unit_over_capacity"`), which a VIZ sender takes as
+  a refusal, but only once the reading is past `B + E`: until then it is deferred (503) as above.
 - A timer's step has no caller: its breaches go to `onBreach` (the host's, or the adapter's own, see "Breaches"),
   never to `onError` as well; without `onViolation`, its refusal goes to `onError` (or standard error), as with
   `serveHttp`.

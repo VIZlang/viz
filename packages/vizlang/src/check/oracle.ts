@@ -3,7 +3,7 @@ import { externalCallBound } from "./bound.js";
 import { LangError } from "../lang/ast.js";
 import { parse } from "../lang/parser.js";
 import { RService, buildModel } from "../lang/typecheck.js";
-import { CheckOptions, CheckResult, explore } from "./explore.js";
+import { CheckOptions, CheckResult, Searched, explore } from "./explore.js";
 import { DslComponent } from "./impl.js";
 import { RunOptions, RunResult, run } from "../run/run.js";
 import { GenOptions, generateTs } from "../gen/ts.js";
@@ -11,7 +11,7 @@ import { type Finding, findingsText, validateModule } from "../gen/validate/inde
 
 /** `external_call_bound` (PO9, Q2): the most external calls one run of each handler can make, for the handlers
  *  that call an external predicate; a bound above 2^53 - 1 is a decimal string. */
-export type OracleResult = (CheckResult & { external_call_bound?: Record<string, number | string> }) | { result: "error"; errors: ReturnType<LangError["toJSON"]>[] };
+export type OracleResult = (CheckResult & Searched & { external_call_bound?: Record<string, number | string> }) | { result: "error"; errors: ReturnType<LangError["toJSON"]>[] };
 
 /** Ends the idle threads of the parallel search (the option `workers`): `check` keeps one pool of workers, for the
  *  last number of workers used, so that the next check with that number does not start them again. The pool does
