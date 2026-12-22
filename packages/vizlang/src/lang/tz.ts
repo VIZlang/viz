@@ -1,7 +1,11 @@
 // The reader of the tz data (item 4, docs/design/item4-proof.md, sections 4 and 6): a compiled zone (TZif, RFC 9636,
 // version 2 or later) as its explicit transitions and the rule of its footer, and that rule expanded as far as a date
 // type needs. It is in the checker's trusted base. It reads bytes, never the host's zone: no Intl, and only the UTC
-// functions of Date (through dates.ts). A file it does not understand in full is refused, never read in part.
+// functions of Date (through dates.ts). A file it does not understand in full is refused, never read in part. Refused with
+// it is what the format forbids in the part read here: the second block of data and the footer. Two things of a file are
+// not looked at, and change no table: the data of the first block (for readers of version 1), which is passed over by its
+// size, and the characters and the length of the names of the types that the footer does not name, which the format only
+// recommends.
 import { DateSpec, ZoneTable, daysIn, localOf, tableOf, utc } from "./dates.js";
 
 const DAY = 86_400_000;
@@ -73,18 +77,30 @@ export function readTzif(bytes: Uint8Array): ZoneData {
   }
 
   if (bytes[foot] !== 10 || bytes[bytes.length - 1] !== 10 || bytes.length < foot + 2) bad("no footer");
-  const rule = readRule(String.fromCharCode(...bytes.subarray(foot + 1, bytes.length - 1)), h.version > 0x32);
+  const { rule, typeAt } = readFooter(ascii(bytes.subarray(foot + 1, bytes.length - 1)), h.version > 0x32);
   if (rule.k === "yearly" && last === -Infinity) bad("a rule with no transition to start from");
-  // the footer goes on from the last explicit transition (kept or not), so it gives the offset in force there
+  // the footer goes on from the last explicit transition (kept or not), so it gives the type in force there: its offset,
+  // its mark of daylight saving and its name
   if (ruleAt(rule, last) !== o[o.length - 1]) bad("the footer does not agree with the last transition");
+  const k = h.time ? bytes[idx + h.time - 1] : 0, type = typeAt(h.time ? last : 0), name = names + bytes[types + k * 6 + 5];
+  if (bytes[types + k * 6 + 4] !== type.dst) bad("the footer does not agree with the last transition on daylight saving");
+  if (ascii(bytes.subarray(name, bytes.indexOf(0, name))) !== type.name) bad("the footer does not agree with the last transition on the name");
   return { u, o, from: last, rule };
 }
 
+const ascii = (b: Uint8Array) => String.fromCharCode(...b);
+/** What a footer says of an instant beside its offset: the name in force, and 1 in daylight saving */
+interface Named { name: string; dst: 0 | 1 }
+
+/** The rule of a footer */
+export const readRule = (text: string, extended: boolean): ZoneRule => readFooter(text, extended).rule;
+
 /** Reads a footer (a POSIX TZ string; `extended` admits version 3's times of -167 to 167 hours). */
-export function readRule(text: string, extended: boolean): ZoneRule {
-  const hms = "(\\d{1,3})(?::(\\d{2})(?::(\\d{2}))?)?", name = "(?:[A-Za-z]{3,}|<[A-Za-z0-9+-]{3,}>)";
-  const day = "(J\\d{1,3}|\\d{1,3}|M\\d{1,2}\\.\\d\\.\\d)", rule = `,${day}(?:/([+-]?)${hms})?`;
-  const m = new RegExp(`^${name}([+-]?)${hms}(?:${name}(?:([+-]?)${hms})?${rule}${rule})?$`).exec(text)
+function readFooter(text: string, extended: boolean): { rule: ZoneRule; typeAt: (t: number) => Named } {
+  // hours have one or two digits, and three only in the time of a change of version 3
+  const hms = (h: number) => `(\\d{1,${h}})(?::(\\d{2})(?::(\\d{2}))?)?`, name = "([A-Za-z]{3,}|<[A-Za-z0-9+-]{3,}>)";
+  const day = "(J\\d{1,3}|\\d{1,3}|M\\d{1,2}\\.\\d\\.\\d)", rule = `,${day}(?:/([+-]?)${hms(extended ? 3 : 2)})?`;
+  const m = new RegExp(`^${name}([+-]?)${hms(2)}(?:${name}(?:([+-]?)${hms(2)})?${rule}${rule})?$`).exec(text)
     ?? bad(`the footer '${text}' is not one this reader takes`);
   const ms = (i: number, most: number) => {
     const [h, mi, s] = [m[i + 1], m[i + 2] ?? "0", m[i + 3] ?? "0"].map(Number);
@@ -98,9 +114,10 @@ export function readRule(text: string, extended: boolean): ZoneRule {
     const t = 0 - ms(i, 24);
     return Math.abs(t) < DAY ? t : bad(`the footer '${text}' has an offset of a day`);
   };
-  const std = off(1);
-  if (m[9] === undefined) return { k: "fixed", o: std };
-  const dst = m[6] === undefined ? std + 3_600_000 : off(5);
+  const std = off(2), bare = (i: number) => m[i].replace(/[<>]/g, "");
+  const named: [Named, Named] = [{ name: bare(1), dst: 0 }, { name: m[6] === undefined ? "" : bare(6), dst: 1 }];
+  if (m[11] === undefined) return { rule: { k: "fixed", o: std }, typeAt: () => named[0] };
+  const dst = m[8] === undefined ? std + 3_600_000 : off(7);
   if (Math.abs(dst) >= DAY) bad(`the footer '${text}' has an offset of a day`);
   const change = (i: number, from: number, to: number): Change => {
     const d = m[i], n = d.replace(/^[JM]/, "").split(".").map(Number);
@@ -111,9 +128,10 @@ export function readRule(text: string, extended: boolean): ZoneRule {
     if (!extended && m[i + 1]) bad(`the footer '${text}' has a time with a sign, which needs version 3`);
     return { day: rd, time, from, to };
   };
-  const a = change(9, std, dst), b = change(14, dst, std);
-  if (std === dst) return { k: "fixed", o: std };
+  const a = change(11, std, dst), b = change(16, dst, std);
   const changes: [Change, Change] = instant(a, 2000) < instant(b, 2000) ? [a, b] : [b, a];
+  const typeAt = (t: number) => named[changeAt(changes, t) === a ? 1 : 0];
+  if (std === dst) return { rule: { k: "fixed", o: std }, typeAt };
   // The two changes must alternate, in this order, in every year. The calendar repeats every 400 years (a whole number
   // of weeks), so 400 years are all of them. A rule whose second change is the next year's first one, every year
   // (daylight saving all year), is one offset.
@@ -123,9 +141,9 @@ export function readRule(text: string, extended: boolean): ZoneRule {
     if (!(first < second && second <= next)) bad(`the footer '${text}' has changes that do not alternate`);
     if (second === next) joined++;
   }
-  if (joined === 400) return { k: "fixed", o: changes[0].to };
+  if (joined === 400) return { rule: { k: "fixed", o: changes[0].to }, typeAt };
   if (joined > 0) bad(`the footer '${text}' has changes that do not alternate`);
-  return { k: "yearly", changes };
+  return { rule: { k: "yearly", changes }, typeAt };
 }
 
 /** the instant of a change in year y */
@@ -145,14 +163,15 @@ function instant(c: Change, y: number): number {
 }
 const yearOf = (t: number) => new Date(t).getUTCFullYear();
 
-/** the offset a rule gives at instant t */
-function ruleAt(r: ZoneRule, t: number): number {
-  if (r.k === "fixed") return r.o;
+/** the last of a rule's changes up to instant t */
+function changeAt(changes: readonly [Change, Change], t: number): Change {
   // a change lies within 9 days of its year, so the last one up to t is of t's year or of one next to it
-  let o = r.changes[1].to;
-  for (let y = yearOf(t) - 1; y <= yearOf(t) + 1; y++) for (const c of r.changes) if (instant(c, y) <= t) o = c.to;
-  return o;
+  let last = changes[1];
+  for (let y = yearOf(t) - 1; y <= yearOf(t) + 1; y++) for (const c of changes) if (instant(c, y) <= t) last = c;
+  return last;
 }
+/** the offset a rule gives at instant t */
+const ruleAt = (r: ZoneRule, t: number): number => (r.k === "fixed" ? r.o : changeAt(r.changes, t).to);
 
 /** The table of a zone for the labels up to `end` (local ms, L_n of a type: the end of its last unit), by Lemma 6: the
  *  explicit transitions, then the footer's through the instant end - o_min and one more. The bound is that instant, not

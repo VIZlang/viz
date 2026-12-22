@@ -146,7 +146,7 @@ component K for S {
 `;
   const t0 = Date.now();
   const r = check(sv, cp);
-  line(r.result === "violation" && r.property === "no_out" && Date.now() - t0 < 60_000, `the violation of B, with its trace, in ${Date.now() - t0} ms (${show(r)})`);
+  line(r.result === "violation" && r.property === "no_out" && Date.now() - t0 < 60_000, `the violation of B, with its trace, in ~${Date.now() - t0} ms (${show(r)})`);
 }
 
 console.log("[viz run: every call answered, no cap]");

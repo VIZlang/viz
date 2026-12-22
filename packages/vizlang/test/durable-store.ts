@@ -846,7 +846,7 @@ async function main(): Promise<number> {
   if (!onlyMutant) {
     console.log("the store's code:");
     for (const { n, fails, ms } of run(await load())) {
-      console.log(`  ${fails.length ? "FAIL" : "ok  "} ${n} (${(ms / 1000).toFixed(1)} s)${fails.map((x) => `\n         ${x}`).join("")}`);
+      console.log(`  ${fails.length ? "FAIL" : "ok  "} ${n} (~${(ms / 1000).toFixed(1)} s)${fails.map((x) => `\n         ${x}`).join("")}`);
       if (fails.length) failed++;
     }
   }
@@ -862,7 +862,7 @@ async function main(): Promise<number> {
       else if (!only) failed++;
     }
   }
-  console.log(failed ? `durable-store: ${failed} FAILED` : `durable-store: ${passed({ gate: only, code: !onlyMutant, mutants: noMutants ? 0 : MUTATIONS.length, one: onlyMutant })} (${((performance.now() - t0) / 1000).toFixed(1)} s)`);
+  console.log(failed ? `durable-store: ${failed} FAILED` : `durable-store: ${passed({ gate: only, code: !onlyMutant, mutants: noMutants ? 0 : MUTATIONS.length, one: onlyMutant })} (~${((performance.now() - t0) / 1000).toFixed(1)} s)`);
   return failed ? 1 : 0;
 }
 let code = 1;

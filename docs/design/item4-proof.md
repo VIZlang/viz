@@ -386,7 +386,10 @@ The release is the input every proof above takes as given. What VIZ does with it
   `zdump`, and compiles with `-b slim`: the footer holds the rule instead of its transitions. A canonical zone is a
   `Zone` of the release's main files, not a name that links to one.)
 - VIZ reads TZif and expands the footer rule with its own code (a few hundred lines in `lang/`), which joins the
-  trusted base of the checker and is tested by G1 to G3.
+  trusted base of the checker and is tested by G1 to G3. A file is refused when its second block of data or its footer
+  is not what the format allows, or when the footer does not give the type of the last transition: its offset, its mark
+  of daylight saving and its name. Not looked at: the data of the first block, for readers of version 1, and the
+  characters and length of a name that the footer does not have, which the format only recommends.
 - One vizlang release ships one tz release. A program states the release it was written against (`tz 2026f`, Q3);
   a program that states another one is refused with the release the package has. Updating the tz data is a vizlang
   release, with the regression gate run over the corpus (only programs with named zones can change).
@@ -451,9 +454,10 @@ such a program reads "under the rules of tz 2026f for Europe/Paris", which is ex
   trace `viz run` replays and the runtime reproduces, step by step, over HTTP and in process.
 - **G4. No host zone.** The test suite and the corpus run under `TZ=UTC`, `TZ=Pacific/Kiritimati` and
   `TZ=America/St_Johns` with identical output, byte for byte, but for what differs between two runs under one zone (a
-  duration a test measured, a random name). `npm test`, and so CI, runs the part that dates can reach: the corpus and
+  duration a test measured, which it prints with `~` before it, and a random name: a deadline or an instant must be the
+  same). `npm test`, and so CI, runs the part that dates can reach: the corpus and
   its generated modules, the reader's tables, and the tests of dates and of the tz data (`test/tz-host.ts`). Every
-  test under the three zones is `npm run test:tz-host:all`, which is run by hand.
+  test under the three zones is `npm run test:tz-host:all --workspace vizlang`, which is run by hand.
 - **G5. The search is exact.** `test/differential/run-timed.ts` gains date clocks with named zones (random spans
   around transitions of random zones, constants up to a few ms scaled onto the unit lengths): the checker and the
   region-graph reference give the same verdicts and, on proved programs, the same discrete states.
@@ -480,7 +484,7 @@ such a program reads "under the rules of tz 2026f for Europe/Paris", which is ex
 | | Milestone | Content |
 |---|---|---|
 | M0 | This document reviewed, section 12 decided (2026-12-19) | — |
-| M1 | The tz data | the build script, the vendored files, the TZif reader and footer expansion, f and M in `lang/dates.ts`; G1, G2, G4. **Built:** the build script (`scripts/tz.ts`), the 341 canonical zones of release 2026f (`packages/vizlang/tz`), the reader and the expansion (`lang/tz.ts`), f, M, W, `now(D)` at an instant, the empty unit and the bound on the segments (`lang/dates.ts`), G1 and G2 on every canonical zone, on zones written byte by byte and on synthetic tables, with their mutations (`test/tz.ts`), G4 (`test/tz-host.ts`; the whole test suite under the three zones is run by hand, `npm run test:tz-host:all`), and the CI step that compiles the zones again and compares. The release is 2026f, of 2026-10-27: 2026c, the one first written here, has rules for Cuba that are out of date from 2026-11-01 |
+| M1 | The tz data | the build script, the vendored files, the TZif reader and footer expansion, f and M in `lang/dates.ts`; G1, G2, G4. **Built:** the build script (`scripts/tz.ts`), the 341 canonical zones of release 2026f (`packages/vizlang/tz`), the reader and the expansion (`lang/tz.ts`), f, M, W, `now(D)` at an instant, the empty unit and the bound on the segments (`lang/dates.ts`), G1 and G2 on every canonical zone, on zones written byte by byte and on synthetic tables, with their mutations (`test/tz.ts`), G4 (`test/tz-host.ts`; the whole test suite under the three zones is run by hand, `npm run test:tz-host:all --workspace vizlang`), and the CI step that compiles the zones again and compares. The release is 2026f, of 2026-10-27: 2026c, the one first written here, has rules for Cuba that are out of date from 2026-11-01 |
 | M2 | The language | the syntax of `zone` and `tz` (Q8, Q3), the typechecker (with `type.date_range_empty`, 5.2 (1)), labels, `viz run` (`advance`, `start`), the trace and wire formats. **Built** (5.5): the parser and the typechecker (`syntax.zone_name_form`, `syntax.tz_form`, `type.zone_needs_tz`, `type.tz_release`, `type.unknown_zone`, `type.date_range_empty`), the package's zones by name (`lang/zones.ts`), labels in every format as in 0.1, `viz run`; tested by `test/zones.ts`. There is no `viz format` command to extend. The wire is the runtime's, so its cases are M4's |
 | M3 | The checker | the ticker lengths and its guard at the last non-empty unit (5.2 (1)), `Clocks`, `timeConstants`; G5; the regression gate G7. **Built** (5.5): the five sites of 5.2 (1), `Clocks`, `longestUnit`, `Clocks.pass`; G5 (`run-timed.ts --zones` and the written programs of `test/zones.ts`); G7 (`differential/dates-golden.json`, recorded with the checker of before M2); the mutations of M2 and M3, each failing a gate |
 | M4 | The code and the runtime | the module's data and the validator (PO17 part 2), the runtime's timer at a date (5.2 (5)), the runtime's check (`runtime.tz_mismatch`), the HTTP adapter; G3, G6; Q7's monitor, always on for a program with a named zone, and its gate (a host whose data differs from the pinned table at a step's instant, and one without the zone: each reported once) |

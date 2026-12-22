@@ -1256,7 +1256,7 @@ providers (the `authenticate` side of A-ID) and databases. They use the publishe
 
 | Gate | What | For |
 |---|---|---|
-| G9-1 | the type rules RR1 to RR5, RD1 to RD3, SN1 to SN3 (each code raised by a program); the generated property on every rr example, with components that do not answer, answer twice, answer late, answer from a timer past `D`; the checks on a state for reads (a read that fails only on distinct opaque arguments included); read events in properties; senders in rule 1; on random programs, the verdicts and the reachable discrete states of the checker and of the reference explorer; both take their steps from one step function, so every action the reference is offered and every step it takes is held against RR-S, RR-R, SN2 and SN3 written a second time (`frontend-rules.ts`) | PO12 (a), PO13 checks, PO14 model |
+| G9-1 | the type rules RR1 to RR5, RD1 to RD3, SN1 to SN3 (each code raised by a program); the generated property on every rr example, with components that do not answer, answer twice, answer late, answer from a timer past `D`; the checks on a state for reads (a read that fails only on distinct opaque arguments included); read events in properties; senders in rule 1; on random programs, the verdicts and the reachable discrete states of the checker and of the reference explorer; both take their steps from one step function, so every action the reference is offered and every step it takes is held against rule 1, RR-S, RR-R, SN2 and SN3 written a second time (`frontend-rules.ts`; the table of what it holds is 11.1) | PO12 (a), PO13 checks, PO14 model |
 | G9-2 | conformance over HTTP on every rr example with `serveDurable` (and `serveHttp`'s refusal of each, Q5): lost requests, lost responses, requests delivered twice, retries before and after the reply, responses held past `hold`, a step or an answer delayed past `S` (the breach `service_time` reported once, A7), crashes at every crash point between the request and the answer; a dated rr example whose reply waits on a timer and comes at `D`, with requests whose bound `t + D` is 1 ms before the range's end `t_end`, at `t_end` and after it (RR-H: the first taken and answered with its reply before `t_end`; the others 500 `outside_date_range`, nothing recorded, the breach reported once, a retry of the first answered from its record after `t_end`); a request with a date window rejected at its first attempt because its window has not opened yet (409 `rejected` `window`), then a retry with the same id after the window has opened, and another at `t_end` or after it: each answered 409 `rejected` `window` from `ref` with `Idempotent-Replayed: true`, nothing run and the instance's state unchanged (a new id with the same content, after the window has opened, is taken); on an aged rr port, OI-11 (b)'s expiry check with a host clock that goes back: a mark of 50, `E` = 10, an unseen request with `t0` = 50 refused at a reading of 100, then the host clock set back to 50: the same request refused again in the run, and again after a crash and a restart (the refusal's reading stored by its observation commit before the answer); after a restart that raises `E` to 60, the same request taken at the reading 100 as a first delivery (it was never taken or recorded: a delay in the model), its reply the model's; every answer compared with the model's reply for that request | PO12 (a) with dates (RR-H), PO12 (b), Theorem F |
 | G9-3 | reads interleaved with steps, with host callbacks reading during a step (refused), durable reads with a fenced run (refused) and a pause before the answer; the instance's state, payload and store bytes compared before and after each read | PO13 |
 | G9-4 | every forbidden sender at every message and read; a retry of an allowed request by a forbidden sender; a sender outside `T` (A6); the store read log empty for every refused request | PO14 |
@@ -1288,6 +1288,49 @@ stores it (G9-2: the refused request taken at the host's reading of 50, in the r
 RR-H removed, or its test `t + D < t_end` weakened to `t + D ≤ t_end` (G9-2: the request at `t + D = t_end`
 is taken, its reply's step falls at `t_end` and is refused, and the request gets 202 and never its reply); a preflight
 that creates the instance, a 500 without CORS headers (G9-7); A5 not reported, or reported at every retry (G9-8).
+
+### 11.1 What the second writing of the rules holds (G9-1)
+
+The checker and the reference take their steps from one step function (`src/run/step.ts`), so a rule that is wrong
+there is wrong in both, and their verdicts agree. The case that matters most is a proof of a property that does not
+hold, such as `cli?Ask from A precedes cli!Yes` judged without its sender. So `test/differential/frontend-rules.ts`
+states the rules again, from the text of the program and this document, and holds the reference to them: each list of
+actions it is offered, and each step it takes. **A rule is held on the step, not at the end of a path:** from the
+state before, the second writing computes what each property and each goal must keep, and compares it with the state
+after. The first state, before any event, is taken as right; then every monitor is right in every state the search
+reaches, by induction, whatever the verdict is.
+
+The table is each row below by each kind of port: **plain**, **plain beside a keyed port** (a service with an exchange
+backend or another keyed port: the step function keeps a store of conversations, and the plain port outside it),
+**keyed**, and **per** (the port of a `per` component).
+
+| Row | A program reaches the cell when |
+|---|---|
+| rule 1: a first request; a next request | the client is offered the request that its state has, in a conversation with no request yet; after one |
+| RR-S: a reply | a step sends a reply, and none is in flight after it |
+| RR-R: outside the window; beyond `max` (keyed ports only) | a request is refused, and the peer returns to its state |
+| RR-R: once a loss is spent | the same in a state with no loss left: **a loss excuses a peer that is ahead only when a step lost that very request**, and only until the next one is taken |
+| RR-R: a copy of a refused request | the refused request has a copy in flight, whose record answers it |
+| a lost request | the peer is ahead with nothing in flight, because its request was lost |
+| SN2: a request; a read; an identity | the action is offered by each sender that `allow` lists and by no other; by opaque senders too |
+| SN3: identities compared | an event is judged differently by two opaque senders |
+| SN3, each form that reads a sender, twice: another sender; the sender | the step's judgment would be another one if the sender were not read; if it matched no event |
+
+The forms: `never`, `at_most`, `at_most … within`, `precedes`, `precedes each`, `precedes each … within`, the last two
+with the sender bound in both events, `first … precedes each` with a value and with the sender bound, `after … never`,
+`respond`, `respond … within`, `per …: at_most`, `after … until …: never`, `after … for …: never`, `always`,
+`only if`, and `reach`. That is 197 cells.
+
+**The run fails on an empty cell.** `generate-frontend.ts` makes four programs of five for one form on one kind of
+port, each in turn, and one of ten for the refusals; `run-timed.ts --frontend` counts the programs that reach each
+cell and fails when a cell has fewer than one program for each 150 (`npm test` runs 150). A program too large for the
+budget of the two searches is compared by neither, but the rules are held on a part of each of its levels, to a depth
+of 14 steps: the reference keeps every opaque name it ever gave, and two conversations of a keyed port with opaque
+senders pass the budget before they compare their senders. The same is done, to a depth of 8, after a violation that
+comes at once, where both searches stop. A property that the second writing cannot read is an error, never skipped.
+`test/frontend.ts` breaks each rule and each form in a copy of the step function, and the rules must see it.
+
+What the table does not have, each with what would close it, is OI-16.
 
 ## 12. Milestones
 
@@ -1493,6 +1536,14 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
   values are taken one at a time, the choices of a client's reads stop at 2^26 whatever the budget, and the replay of a
   counterexample has the budget of its search. Not taken: evaluating only the reads the
   trace names, which would make a run accept a state the checker refuses.
+
+- **OI-16, forms the second writing of the rules does not have (11.1).** The forms `per …: never`, `after … until …:
+  at_most`, `after … for …: at_most`, `always` over a sum, a first or a difference, and an event written as a set with
+  `or`, read a sender by the same comparison as the forms of the table, and no program of `run-timed.ts --frontend` has
+  them. The property that a request clause generates has no sender, and the second writing does not follow its
+  monitor. Proposed: (a) each form added to `frontend-rules.ts`, to the generator and to `CELLS`, one row each; (b) the
+  second writing generated from the grammar of properties. Recommendation: (a), a form at a time, when a change touches it;
+  (b) if the forms grow.
 
 ## 14. Decisions for the owner
 

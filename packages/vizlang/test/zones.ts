@@ -404,5 +404,5 @@ await eachMutant(MUTANTS, async (x, mutated, load) => {
   line(bad !== null, `the mutation '${m.name}' ${bad !== null ? "fails" : "passes"} ${GATES[m.gate]}${bad ? `: ${bad.slice(0, 150)}` : ""}`);
 }, true);
 
-console.log(`${failures ? `${failures} FAILED, ${passes} ok` : `all ${passes} ok`} in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+console.log(`${failures ? `${failures} FAILED, ${passes} ok` : `all ${passes} ok`} in ~${((Date.now() - t0) / 1000).toFixed(1)} s`);
 process.exitCode = failures ? 1 : 0;

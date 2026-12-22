@@ -478,7 +478,7 @@ for (const [code, s, c] of E) {
   const t0 = Date.now();
   const r3 = check(svc(), comp(h(`if ${many} { }`)));
   const e3 = (r3.result === "error" ? r3.errors[0] : undefined) as ErrJSON | undefined;
-  line(e3?.fix?.edit?.text === "and" && Date.now() - t0 < 10_000, `5,000 '&&': the first keeps its edit 'and', in ${Date.now() - t0} ms`);
+  line(e3?.fix?.edit?.text === "and" && Date.now() - t0 < 10_000, `5,000 '&&': the first keeps its edit 'and', in ~${Date.now() - t0} ms`);
 }
 // a program outside engine E4, with --engine bdd (test/e4.ts)
 {
@@ -911,7 +911,7 @@ line(missing.length === 0, `every code of the registry is raised or listed UNREA
 console.log(`  unreachable (${Object.keys(UNREACHABLE).length}):`);
 for (const [c, why] of Object.entries(UNREACHABLE)) console.log(`    ${c}: ${why}`);
 console.log(`  fixes applied: ${fixesApplied.join(", ") || "none"}`);
-console.log(`  ${cases} cases in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+console.log(`  ${cases} cases in ~${((Date.now() - t0) / 1000).toFixed(1)} s`);
 
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(failures ? `${failures} FAILED, ${passes} passed` : `all ${passes} checks passed`);

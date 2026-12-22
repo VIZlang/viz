@@ -67,7 +67,7 @@ for (const seed of sh.seeds) {
 }
 if (recording) record({ seeds: mergeSeeds(old, digests) });
 ({ disagreements } = endOfSeeds(sh, { disagreements, tally }));
-console.log(`E4 differential test${opaque ? ", opaque values" : edge ? ", edges of the exact integers" : ""}: ${count} random programs (seeds ${from}..${from + count - 1}) in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+console.log(`E4 differential test${opaque ? ", opaque values" : edge ? ", edges of the exact integers" : ""}: ${count} random programs (seeds ${from}..${from + count - 1}) in ~${((Date.now() - t0) / 1000).toFixed(1)} s`);
 for (const [k, v] of [...tally].sort()) console.log(`  ${k}: ${v}`);
 if (disagreements) { console.log(`E4 differential test FAILED: ${disagreements} disagreement(s)`); process.exit(1); }
 // the programs must exercise what the gate is for: pairs the default engine can finish, and proofs where the count

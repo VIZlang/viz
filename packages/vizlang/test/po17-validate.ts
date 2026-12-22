@@ -55,7 +55,7 @@ for (const [group, ps] of [["corpus", corpus], ["own", own], ["random", random]]
   line(ok === ps.length && ps.length > 0, `${group}: ${ok} of ${ps.length} programs with no finding`);
 }
 console.log(`  ${corpus.length + own.length + random.length} programs, ${handlers} handlers; ${rules.size} rules used, ${[...rules.values()].reduce((a, b) => a + b, 0)} times`);
-console.log(`  time: generation ${genMs.toFixed(0)} ms, validation ${valMs.toFixed(0)} ms (${(valMs / (corpus.length + own.length + random.length)).toFixed(2)} ms a program), total ${(performance.now() - t0).toFixed(0)} ms`);
+console.log(`  time: generation ~${genMs.toFixed(0)} ms, validation ~${valMs.toFixed(0)} ms (~${(valMs / (corpus.length + own.length + random.length)).toFixed(2)} ms a program), total ~${(performance.now() - t0).toFixed(0)} ms`);
 line(corpus.length >= 48, `the corpus has its programs (${corpus.length})`);
 
 console.log("[mutations of the written module rejected (those of the generator are G2, test/po17-gates.ts)]");

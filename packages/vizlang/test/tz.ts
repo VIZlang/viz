@@ -415,9 +415,25 @@ const MUTANTS: Mutant[] = [
   { name: "an instant before the span taken into the first unit", file: "dates.ts", from: "return floorDiv(wall - spec.a, spec.g);", to: "return Math.max(0, floorDiv(wall - spec.a, spec.g));", gate: ["G2"], by: /now\(D\) outside the span/ },
   { name: "the offset added to an instant with decimals", file: "dates.ts", from: "wall = Math.floor(t) + z.o[k]", to: "wall = t + z.o[k]", gate: ["G2"], by: /now\(D\) at/ },
 ];
+/** A check of the reader taken away or made weaker, and the case of a file refused that must then be read, or be refused
+ *  for another reason */
+const UNCHECKED: [name: string, from: string, to: string, found: string][] = [
+  ["marks of standard time for some types only", "(h.isstd !== 0 && h.isstd !== h.type) || ", "", "marks of standard time for some types only"],
+  ["marks of UT for some types only", " || (h.isut !== 0 && h.isut !== h.type)", "", "marks of UT for some types only"],
+  ["a mark of standard time above 1", "std > 1 || ut > std", "ut > std", "a mark of standard time that is not one"],
+  ["a type in UT and not in standard time", "std > 1 || ut > std", "std > 1", "marks of UT without those of standard time"],
+  ["the mark of daylight saving of the last type", "if (bytes[types + k * 6 + 4] !== type.dst) bad", "if (false) bad", "a last transition to the footer's offset, in daylight saving"],
+  ["the name of the last type", "!== type.name) bad", '=== "") bad', "a last transition to the footer's offset, under another name"],
+  ["three digits of hours in an offset", "([+-]?)${hms(2)}(?:${name}", "([+-]?)${hms(3)}(?:${name}", "three digits of hours in an offset"],
+  ["three digits of hours in a daylight offset", "(?:([+-]?)${hms(2)})?${rule}", "(?:([+-]?)${hms(3)})?${rule}", "three digits of hours in a daylight offset"],
+  ["three digits of hours in a time of version 2", "hms(extended ? 3 : 2)", "hms(3)", "three digits of hours in a time of version 2"],
+  ["second 60", "mi > 59 || s > 59", "mi > 59", "second 60"],
+  ["month 0", "rd.m >= 1 && ", "", "month 0"],
+  ["a second change after the next year's first one", "first < second && second <= next", "first < second", "a second change after the next year's first one, in some years"],
+];
 const lang = fileURLToPath(new URL("../src/lang/", import.meta.url));
 /** the modules, with a mutation applied to a copy of them */
-async function mutated(m: Mutant, dir: string): Promise<Mod> {
+async function mutated(m: Pick<Mutant, "name" | "file" | "from" | "to">, dir: string): Promise<Mod> {
   for (const f of ["dates.ts", "tz.ts", "ordered.ts"]) {
     let text = fs.readFileSync(path.join(lang, f), "utf8");
     if (f === m.file) {
@@ -431,6 +447,9 @@ async function mutated(m: Mutant, dir: string): Promise<Mod> {
 }
 
 // ---------------------------------------------------------------- the run
+
+/** what a reader says of the files it must refuse: a line for each one it reads, or refuses for another reason */
+let unrefused: (reader: Pick<typeof tz, "readTzif">) => string[];
 
 console.log("[the reader of compiled zones]");
 {
@@ -456,12 +475,22 @@ console.log("[the reader of compiled zones]");
     ["an offset of a day", tzif({ types: [86400], footer: "UTC0" }), /less than a day/],
     ["no rule after the last transition", tzif({ ...ok, footer: "" }), /not one this reader takes/],
     ["a footer that is not of the last transition", tzif({ ...ok, footer: "EET-2" }), /does not agree/],
+    ["a last transition to the footer's offset, in daylight saving", tzif({ ...ok, named: [["LMT", 0], ["CET", 1], ["CEST", 1]] }), /last transition on daylight saving/],
+    ["a last transition to the footer's offset, under another name", tzif({ ...ok, named: [["LMT", 0], ["MEZ", 0], ["CEST", 1]] }), /last transition on the name/],
+    ["a last transition into daylight saving that has no mark", tzif({ ...ok, trans: ok.trans!.slice(0, 2), named: [["LMT", 0], ["CET", 0], ["CEST", 0]] }), /last transition on daylight saving/],
+    ["one offset for ever, under another name", tzif({ types: [0], named: [["GMT", 0]], footer: "UTC0" }), /last transition on the name/],
     ["a rule with no transition before it", tzif({ types: [3600], footer: "CET-1CEST,M3.5.0,M10.5.0/3" }), /no transition to start from/],
     ["daylight saving without its days", tzif({ ...ok, footer: "CET-1CEST" }), /not one this reader takes/],
     ["month 13", tzif({ ...ok, footer: "CET-1CEST,M13.5.0,M10.5.0/3" }), /day out of range/],
     ["week 0", tzif({ ...ok, footer: "CET-1CEST,M3.0.0,M10.5.0/3" }), /day out of range/],
     ["day J0", tzif({ ...ok, footer: "CET-1CEST,J0,M10.5.0/3" }), /day out of range/],
     ["day 366", tzif({ ...ok, footer: "CET-1CEST,366,M10.5.0/3" }), /day out of range/],
+    ["month 0", tzif({ ...ok, footer: "CET-1CEST,M0.5.0,M10.5.0/3" }), /day out of range/],
+    ["second 60", tzif({ ...ok, footer: "CET-1CEST,M3.5.0/2:00:60,M10.5.0/3" }), /time out of range/],
+    ["three digits of hours in an offset", tzif({ ...ok, footer: "CET-001CEST,M3.5.0,M10.5.0/3" }), /not one this reader takes/],
+    ["three digits of hours in an offset of version 3", tzif({ ...ok, version: "3", footer: "CET-001CEST,M3.5.0,M10.5.0/3" }), /not one this reader takes/],
+    ["three digits of hours in a daylight offset", tzif({ ...ok, footer: "CET-1CEST-002,M3.5.0,M10.5.0/3" }), /not one this reader takes/],
+    ["three digits of hours in a time of version 2", tzif({ ...ok, footer: "CET-1CEST,M3.5.0/002,M10.5.0/3" }), /not one this reader takes/],
     ["minute 60", tzif({ ...ok, footer: "CET-1CEST,M3.5.0/2:60,M10.5.0/3" }), /time out of range/],
     ["version 3's time in version 2", tzif({ ...ok, footer: "CET-1CEST,M3.5.0/-1,M10.5.0/3" }), /needs version 3/],
     ["version 3's hours in version 2", tzif({ ...ok, footer: "CET-1CEST,M3.5.0/26,M10.5.0/3" }), /time out of range/],
@@ -480,16 +509,20 @@ console.log("[the reader of compiled zones]");
     ["a name beyond the names", set(second + 44 + 3 * 9 + 5, 200), /a local time type's mark or name/],
     ["a name without its end", set(good.length - ok.footer.length - 3, 0x41), /names/],
     ["no names", tzif({ ...ok, names: "" }), /mark or name/],
-    ["marks of standard time for some types only", tzif({ ...ok, isstd: [1] }), /marks/],
-    ["marks of UT without those of standard time", tzif({ ...ok, isut: [0, 1, 0] }), /marks/],
-    ["a mark of standard time that is not one", tzif({ ...ok, isstd: [0, 9, 0] }), /marks/],
+    ["marks of standard time for some types only", tzif({ ...ok, isstd: [1], isut: [0, 0, 0] }), /for some types only/],
+    ["marks of UT for some types only", tzif({ ...ok, isstd: [1, 1, 1], isut: [0] }), /for some types only/],
+    ["marks of UT for more types than there are", tzif({ ...ok, isstd: [1, 1, 1], isut: [0, 0, 0, 0] }), /for some types only/],
+    ["marks of UT without those of standard time", tzif({ ...ok, isut: [0, 1, 0] }), /marks of standard time and of UT are out of range/],
+    ["a mark of standard time that is not one", tzif({ ...ok, isstd: [0, 9, 0] }), /marks of standard time and of UT are out of range/],
     ["changes that meet in some years only", tzif({ ...ok, version: "3", footer: "XXX3EDT4,0/0,364/23" }), /do not alternate/],
+    ["a second change after the next year's first one, in some years", tzif({ ...ok, version: "3", footer: "XXX3EDT4,0/0,J365/100" }), /do not alternate/],
     ["changes in another order in some years", tzif({ ...ok, footer: "CET-1CEST,M3.5.0,87" }), /do not alternate/],
     ["both changes at one instant", tzif({ ...ok, footer: "CET-1CEST,J60/2,J60/3" }), /do not alternate/],
   ];
-  const wrong = cases.flatMap(([what, bytes, re]) => {
-    try { tz.readTzif(bytes); return [`${what} is read`]; } catch (e) { return e instanceof RangeError && re.test(e.message) ? [] : [`${what}: ${(e as Error).message}`]; }
+  unrefused = (reader) => cases.flatMap(([what, bytes, re]) => {
+    try { reader.readTzif(bytes); return [`${what}: read`]; } catch (e) { return e instanceof RangeError && re.test(e.message) ? [] : [`${what}: ${(e as Error).message}`]; }
   });
+  const wrong = unrefused(tz);
   line(!wrong.length, `a file it does not understand in full is refused (${cases.length} cases)${all(wrong)}`);
   // what the format allows and the release's compiler does not write: a block of version 1 with data, which is passed
   // over, marks of standard time and of UT, version 4
@@ -499,6 +532,8 @@ console.log("[the reader of compiled zones]");
     ["a block of version 1 with transitions, types, leap seconds and marks", tzif({ ...ok, first: { time: 3, type: 2, char: 8, leap: 2, isstd: 2, isut: 2 } })],
     ["marks of standard time and of UT", tzif({ ...ok, isstd: [1, 0, 1], isut: [1, 0, 0] })],
     ["version 4", tzif({ ...ok, version: "4" })],
+    ["names of an earlier type that the format only advises against", tzif({ ...ok, named: [["a b", 0], ["CET", 0], ["CEST", 1]] })],
+    ["another type for the first years, in daylight saving", tzif({ ...ok, named: [["X", 1], ["CET", 0], ["CEST", 1]] })],
   ] as [string, Uint8Array][]).flatMap(read);
   line(!same.length, `the other forms of a file give the same table${all(same)}`);
   const days = tz.zoneTable(tz.readTzif(tzif({ types: [0], trans: [["2026-12-01T00:00", 0]], footer: "AAA0BBB,J59/0,J60/0" })), at("2029-01-01"));
@@ -597,6 +632,12 @@ console.log("[the mutations: each must fail the gate it names]");
       const missed = found.filter(([, f, by]) => !f || !by.test(f)).map(([g, f]) => `${g} ${f ? `fails otherwise (${f})` : "did not fail"}`);
       if (m.cases && !named(mod)) missed.push("the cases of G2 did not fail");
       line(!missed.length, `${m.name}: ${missed.length ? missed.join(" and ") : `${m.gate.join(" and ")} fail${m.gate.length > 1 ? "" : "s"}`}`);
+    }
+    for (const [i, [name, from, to, found]] of UNCHECKED.entries()) {
+      const dir = path.join(tmp, `u${i}`);
+      fs.mkdirSync(dir);
+      const f = unrefused((await mutated({ name, file: "tz.ts", from, to }, dir)).tz);
+      line(f.some((x) => x.startsWith(`${found}: `)), `not refused any more: ${name}${f.length ? " (its case fails)" : ", and no case fails"}`);
     }
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 }

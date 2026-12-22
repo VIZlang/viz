@@ -296,7 +296,7 @@ console.log(`[the mutations; each must fail G1 on the directed programs or on ${
 {
   const t0 = Date.now();
   const base = gate(check, seeds);
-  line(!base.why && base.jumps > seeds / 20, `the code as it is: ${base.why ? `${base.where}: ${base.why}` : `every program agrees, periods skipped in ${base.jumps}`} (${((Date.now() - t0) / 1000).toFixed(1)} s)`);
+  line(!base.why && base.jumps > seeds / 20, `the code as it is: ${base.why ? `${base.where}: ${base.why}` : `every program agrees, periods skipped in ${base.jumps}`} (~${((Date.now() - t0) / 1000).toFixed(1)} s)`);
   const src = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "src");
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-accelerate-"));
   try {

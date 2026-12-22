@@ -7,8 +7,8 @@
 //                                    every command of `npm test`, and the examples, replay and conformance tests too
 //                                    (needs the build); --only keeps the commands that hold TEXT, --keep writes every
 //                                    output to DIR. What two runs under one zone print differently may differ: a
-//                                    measured duration (in the places `MEASURED` lists), the random part of an id of
-//                                    the runtime, the random name of a temporary directory, and what the durable
+//                                    measured duration (printed with "~" before it, `MEASURED`), the random part of an id
+//                                    of the runtime, the random name of a temporary directory, and what the durable
 //                                    runtime's test prints of its random stores (`masked` below lists them). A line
 //                                    that differs in nothing else is counted and reported; any other difference fails.
 import { spawn } from "node:child_process";
@@ -22,16 +22,9 @@ import { tzif } from "./tz/tzif.js";
 const self = fileURLToPath(import.meta.url), pkgDir = path.resolve(path.dirname(self), ".."), root = path.resolve(pkgDir, "../..");
 const tsx = path.join(root, "node_modules", "tsx", "dist", "cli.mjs"), lang = path.join(pkgDir, "src", "lang");
 const HOSTS = ["UTC", "Pacific/Kiritimati", "America/St_Johns"];
-/** The places where a test prints a duration it measured. Any other number of ms or s is a result (a deadline, an instant
- *  of the run), which must be the same under every host's zone. */
-const MEASURED = [
-  // "… in 12 ms", before the end or a parenthesis; "(1.2 s)", "…, 12 ms)" and "…; 1.2 s" at the end
-  /(?<= in )\d+(\.\d+)?(?= m?s(?:$| \(|, no fall back$))/g,
-  /(?<=\(|, |; )\d+(\.\d+)?(?= m?s\)?$)/g,
-  // the times of po17-validate.ts and po17-gates.ts, and of a hung worker in parallel.ts
-  /(?<=\b(?:generation|validation|total|worker hung:) )\d+(\.\d+)?(?= ms\b)/g,
-  /\d+(\.\d+)?(?= ms (?:a program\)|with the loading$))/g,
-];
+/** A duration a test measured, or a list of them, which the test prints with "~" before it. Any other number of ms or s is
+ *  a result (a deadline, an instant of the run), which must be the same under every host's zone. */
+const MEASURED = /~(?:\d+(?:\.\d+)?|\[[-\d.,]*\])(?= m?s\b)/g;
 const args = process.argv.slice(2);
 
 /** The offsets of the host's zone in January and July: the three hosts must differ, or the gate tests nothing */
@@ -63,13 +56,12 @@ else if (args[0] === "--child-tables") {
 } else await main();
 
 /** A line without what differs from run to run under one zone. The durable runtime's test (`durable`) prints more of it:
- *  its random store ids and what is hashed or signed over them, the ports it listens on, the HTTP date of an answer
- *  (still in GMT), and waits it measured, in many forms: there every number of ms or s may differ. */
+ *  its random store ids and what is hashed or signed over them, the ports it listens on, and the HTTP date of an answer
+ *  (still in GMT). */
 function masked(l: string, durable: boolean): string {
-  for (const re of durable ? [/\d+(\.\d+)?(?= ?m?s\b)/g] : MEASURED) l = l.replace(re, "#");
-  l = l.replace(/\b[0-9a-f]{8}-[0-9a-f]{3}(?=:)/g, "#").replace(/(\bviz-[a-z0-9-]+-)[A-Za-z0-9]{6}(?=[\\/])/g, "$1#");
+  l = l.replace(MEASURED, "~#").replace(/\b[0-9a-f]{8}-[0-9a-f]{3}(?=:)/g, "#").replace(/(\bviz-[a-z0-9-]+-)[A-Za-z0-9]{6}(?=[\\/])/g, "$1#");
   return !durable ? l : l.replace(/\b[0-9a-f]{32}\b/g, "#").replace(/(-> )[0-9a-f]{10}\b/g, "$1#").replace(/("hash":")[0-9a-f]{64}"/g, '$1#"')
-    .replace(/("viz-signature":")[^"]+"/g, '$1#"').replace(/("date":")\w{3}, \d\d \w{3} \d{4} \d\d:\d\d:\d\d GMT"/g, '$1# GMT"').replace(/(127\.0\.0\.1:)\d+/g, "$1#").replace(/gaps \[[\d,]+\] ms/g, "gaps # ms");
+    .replace(/("viz-signature":")[^"]+"/g, '$1#"').replace(/("date":")\w{3}, \d\d \w{3} \d{4} \d\d:\d\d:\d\d GMT"/g, '$1# GMT"').replace(/(127\.0\.0\.1:)\d+/g, "$1#");
 }
 interface Out { code: number; out: string }
 function under(zone: string, argv: string[], cwd: string): Promise<Out> {
@@ -114,10 +106,13 @@ async function main(): Promise<void> {
     return { bad: "", lines };
   };
   // what the comparison forgives is a duration a test measured, and no other number of ms
-  const forgives = (a: string, b: string) => !compare([{ code: 0, out: a }, { code: 0, out: b }], true).bad;
-  line(forgives("  ok   364 days at once: stopped in 12 ms", "  ok   364 days at once: stopped in 9 ms") && forgives("every program agrees (1.2 s)", "every program agrees (31.0 s)")
-    && !forgives("the run starts 0.75 ms after", "the run starts 48000000.75 ms after") && !forgives("timer 'T' is 5 ms past its deadline", "timer 'T' is 6 ms past its deadline")
-    && !forgives("(the offset 5 ms is outside the window 0..3 ms)", "(the offset 6 ms is outside the window 0..3 ms)"), "a measured duration may differ from run to run, and an instant or a deadline may not");
+  const forgives = (a: string, b: string) => [false, true].every((durable) => !compare([{ code: 0, out: a }, { code: 0, out: b }], true, durable).bad);
+  const kept = (a: string, b: string) => [false, true].every((durable) => !!compare([{ code: 0, out: a }, { code: 0, out: b }], true, durable).bad);
+  line(forgives("  ok   364 days at once: stopped in ~12 ms", "  ok   364 days at once: stopped in ~9 ms") && forgives("every program agrees (~1.2 s)", "every program agrees (~31.0 s)")
+    && forgives("(gaps ~[60,121] ms)", "(gaps ~[61] ms)") && kept("the timer fires in 5 ms", "the timer fires in 6 ms") && kept("a deadline (5 ms)", "a deadline (6 ms)")
+    && kept("the reply came late, 5 ms", "the reply came late, 7200005 ms")
+    && kept("the run starts 0.75 ms after", "the run starts 48000000.75 ms after") && kept("timer 'T' is 5 ms past its deadline", "timer 'T' is 6 ms past its deadline")
+    && kept("(the offset 5 ms is outside the window 0..3 ms)", "(the offset 6 ms is outside the window 0..3 ms)"), "a measured duration may differ from run to run, and an instant or a deadline may not");
 
   const same = async (what: string, argv: string[], cwd = pkgDir, perRun = false, inTurn = false) => {
     const rs: Out[] = inTurn ? [] : await three(argv, cwd);

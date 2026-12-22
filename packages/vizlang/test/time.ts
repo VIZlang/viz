@@ -453,7 +453,7 @@ ${names.map((n) => `  var ${n}${n}: time`).join("\n")}
 `] as const;
   const t0 = Date.now();
   const budget = check(...many, { maxStates: 2000 });
-  line(budget.result === "inconclusive" && Date.now() - t0 < 60_000, `a split of 8! pieces stops at the state budget (${show(budget)}, ${Date.now() - t0} ms)`);
+  line(budget.result === "inconclusive" && Date.now() - t0 < 60_000, `a split of 8! pieces stops at the state budget (${show(budget)}, ~${Date.now() - t0} ms)`);
 
   const accepted = check(`
 type Code = opaque
