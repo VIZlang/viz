@@ -13,7 +13,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { generatePeriodic } from "./differential/generate-periodic.js";
 import { SENDER_FORMS, rulesOf } from "./differential/frontend-rules.js";
-import { madeFor } from "./differential/generate-frontend.js";
+import { generateFrontend, madeFor } from "./differential/generate-frontend.js";
 import { comparePeriodic } from "./differential/periodic.js";
 import { check, generate, runComponent } from "../src/check/oracle.js";
 import { DslComponent } from "../src/check/impl.js";
@@ -496,7 +496,7 @@ function lemma(a: Api, s: string, c: string, depth: number, values: (t: RType) =
   if (init.k !== "ok") return { ok: false, outcomes: new Set(), states: 0 };
   const outcomes = new Set<string>();
   let ok = true;
-  const rules = rulesOf(s, m.service, init.state);
+  const rules = rulesOf(s, m.service, init.state, values);
   const seen = new Set([JSON.stringify(init.state)]);
   let level = [init.state];
   for (let d = 0; d < depth && level.length && ok; d++) {
@@ -780,7 +780,7 @@ try {
     return (seeds) => {
       for (const seed of seeds) {
         const g = generateFrontend(seed);
-        try { referenceTimed(g.service, g.component, { maxStates: 1_000, inspect: (service: RService, first: State) => rules.rulesOf(g.service, service, first) }); } catch (e) { return `seed ${seed}: ${(e as Error).message}`; }
+        try { referenceTimed(g.service, g.component, { maxStates: 1_000, inspect: (service: RService, first: State, domain: (t: RType) => Value[]) => rules.rulesOf(g.service, service, first, domain) }); } catch (e) { return `seed ${seed}: ${(e as Error).message}`; }
       }
       return "";
     };
@@ -789,6 +789,13 @@ try {
   const FIRST = Array.from({ length: 5 * SENDER_FORMS.length }, (_, k) => k + 1);
   const none = (await judge(null))(FIRST);
   line(none === "", `the rules of run-timed.ts --frontend hold on random programs${none && `: ${none}`}`);
+  // a property or a goal that does not begin its line is not skipped
+  for (const [what, text] of [["a property", "\n  property "], ["a goal", "\n  goal "]]) {
+    const g = generateFrontend(madeFor(what === "a goal" ? "goal" : "never")[0]), moved = g.service.replace(text, text.slice(2)), m = buildModel(parse(moved, "service"), parse(g.component, "component"));
+    let why = "";
+    try { rulesOf(moved, m.service, {} as State, () => []); } catch (e) { why = (e as Error).message; }
+    line(moved !== g.service && /is not at the start of a line, and is not read/.test(why), `the rules refuse a program with ${what} that does not begin its line: ${why || "it is skipped"}`);
+  }
   const refuse = "if (!isRR(p) || !p.provided) return;", offer = "for (const c of cs) if (used(c.ci) < p.contract.queue) sends(c.ev, this.keyProp(i, c.k));";
   for (const [k, mu] of ([
     { name: "a refusal does nothing (RR-R)", file: "run/step.ts", from: refuse, to: "return;" },
@@ -800,11 +807,24 @@ try {
     { name: "a refusal does nothing on a plain port beside a keyed one (RR-R)", file: "run/step.ts", from: refuse, to: "if (!isRR(p) || !p.provided || (n.cv && !conv)) return;" },
     { name: "a refusal does nothing once a loss is spent (RR-R)", file: "run/step.ts", from: refuse, to: "if (!isRR(p) || !p.provided || this.faults.some((f, x) => f.kind === \"loss\" && n.fb[x] === 0)) return;" },
     { name: "a conversation has one request (rule 1)", file: "run/step.ts", from: offer, to: offer.replace("p.contract.queue)", "p.contract.queue && !isRR(p))") },
-    { name: "two senders are not compared (SN3)", file: "run/step.ts", from: "if (v !== m[1 + names.indexOf(nm)]) bad = true;", to: "if (false as boolean && v !== m[1 + names.indexOf(nm)]) bad = true;" },
-    { name: "'only if' does not read a sender (SN3)", file: "run/step.ts", from: "set.filter((r) => matches(r, port, dir, msg, e.values)", to: "set.filter((r) => matches({ ...r, sender: undefined }, port, dir, msg, e.values)" },
-    { name: "a goal does not read a sender (SN3)", file: "run/step.ts", from: "matches(g.seq[s.goal[i]], port", to: "matches({ ...g.seq[s.goal[i]], sender: undefined }, port" },
-  ]).entries()) {
-    if (await mutated(`r${k}`, [mu])) breaks(mu.name, (await judge(`r${k}`))(FIRST));
+    { name: "two senders are not compared (SN3)", seed: 26, file: "run/step.ts", from: "if (v !== m[1 + names.indexOf(nm)]) bad = true;", to: "if (false as boolean && v !== m[1 + names.indexOf(nm)]) bad = true;" },
+    { name: "'only if' does not read a sender (SN3)", seed: 68, file: "run/step.ts", from: "set.filter((r) => matches(r, port, dir, msg, e.values)", to: "set.filter((r) => matches({ ...r, sender: undefined }, port, dir, msg, e.values)" },
+    // the events against the action, the choices offered, the windows, the refusals and each move of a conversation
+    { name: "once a fault is spent, the event of a request names A whoever sent it (SN3)", seed: 27, file: "run/step.ts", from: "msg: m.m, values: args, ...key };\n    events.push(recv);", to: "msg: m.m, values: n.fb.some((x) => x === 0) && p.from?.type.k === \"enum\" ? [...args.slice(0, -1), \"A\"] : args, ...key };\n    events.push(recv);" },
+    { name: "the event of a read on a keyed port names A whoever sent it (SN3)", file: "run/step.ts", from: "...a.values.slice(r.params.length)] };", to: "...a.values.slice(r.params.length).map((x) => (p.max !== undefined && p.from?.type.k === \"enum\" ? \"A\" : x))] };" },
+    { name: "an opaque client asks again only as its last sender (SN2)", seed: 37, file: "run/step.ts", from: "for (const vs of product(this.offered(p, dm, fields, values))) out.push({ type: \"env_send\", port, msg, values: vs });", to: "for (const vs of product(this.offered(p, dm, fields, values).map((l, k, all) => (p.from?.type.k === \"opaque\" && k === all.length - 1 && s.last[i]?.m === msg ? l.filter((v) => v === s.last[i]!.a[k]) : l)))) out.push({ type: \"env_send\", port, msg, values: vs });" },
+    { name: "an opaque client reads as one identity alone (SN2)", seed: 26, file: "run/step.ts", from: "by.includes(v as string)) : values(f.type)));", to: "by.includes(v as string)) : p.from?.type.k === \"opaque\" && ev[0] === \"@\" && k === fields.length - 1 ? values(f.type).slice(0, 1) : values(f.type)));" },
+    { name: "the key of a request of B is not offered to be watched", file: "run/step.ts", from: "        if (mon[0] === 1) return;\n        if (watch.next(pr.name, v)) {", to: "        if (mon[0] === 1 || a.values.includes(\"B\")) return;\n        if (watch.next(pr.name, v)) {" },
+    { name: "an answer within a bound is never overdue", seed: 25, file: "run/step.ts", from: "if (h !== null && h !== undefined) out.push({ h, b: pr.p.within, property: pr.name });", to: "if (false as boolean) out.push({ h: h!, b: pr.p.within, property: pr.name });" },
+    { name: "a reply Busy on a plain port does not end the request (RR-S)", file: "run/step.ts", from: "done.mv[j] = tj; return { k: \"ok\", ev }; }", to: "if (snd.msg === \"Busy\") done.ev[j] = done.mv[j]; else done.mv[j] = tj; return { k: \"ok\", ev }; }" },
+    { name: "once a fault is spent, a request in its window is refused (RR-R)", file: "run/step.ts", from: "if (a.late) {\n", to: "if (a.late || (timeFields && n.fb.some((x) => x === 0))) {\n" },
+    { name: "a request beyond 'max' is taken (RR-R)", seed: 95, file: "run/step.ts", from: ">= this.max(i)) {\n      const ev: Event = { port: p.name, dir: \"~\"", to: ">= this.max(i) + 1) {\n      const ev: Event = { port: p.name, dir: \"~\"" },
+    { name: "an instant is chosen in part of its window", seed: 31, file: "run/step.ts", from: "this.clock.window(f.type.lo!, f.type.hi!,", to: "this.clock.window(f.type.lo!, Math.min(f.type.hi!, 1)," },
+    { name: "a request is sent with another sender", file: "run/step.ts", from: "const m: Msg = { m: a.msg, a: zeroed(a.values) };\n        if (p.dedup) m.id = this.freshId(n);\n        n.ci[i].push(m);", to: "const m: Msg = { m: a.msg, a: zeroed(p.from?.type.k === \"enum\" && s.last[i] ? [...a.values.slice(0, -1), \"A\"] : a.values) };\n        if (p.dedup) m.id = this.freshId(n);\n        n.ci[i].push(m);" },
+    { name: "a goal does not read a sender (SN3)", seed: 91, file: "run/step.ts", from: "matches(g.seq[s.goal[i]], port", to: "matches({ ...g.seq[s.goal[i]], sender: undefined }, port" },
+  ] as { name: string; seed?: number; file: string; from: string; to: string }[]).entries()) {
+    // `seed`: the program that breaks a rule today, tried first
+    if (await mutated(`r${k}`, [mu])) breaks(mu.name, (await judge(`r${k}`))([...(mu.seed ? [mu.seed] : []), ...FIRST]));
   }
   // and each form of property alone, its sender not read or read as one that no event has: one copy, whose step function
   // gives the events of a property to `change` first, and the programs made for the form

@@ -1,7 +1,7 @@
 // The seeds of a differential test (test/differential/shard.ts): a whole run, and the merge of its parts, take every
 // seed of --count or fail; and the cases of test/exactness are all compared. Run on run.ts, in a copy of the sources,
 // as it is and with a fault: a run that takes no seed, parts that lose half of theirs or run those of another part, a
-// reference that gives up on an exactness case.
+// reference that gives up on an exactness case. And run-timed.ts on no program, and on too few for its table of rules.
 //   tsx test/shard.ts
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -36,8 +36,10 @@ function copy(file?: string, from = "", to = ""): string {
   return dir;
 }
 interface Ran { code: number | null; out: string }
-const run = (dir: string, ...args: string[]): Promise<Ran> => new Promise((resolve) => {
-  const p = spawn(process.execPath, [tsx, path.join(dir, "packages", "vizlang", "test", "differential", "run.ts"), ...(args.includes("--count") ? [] : ["--count", String(COUNT)]), ...args], { cwd: dir });
+const run = (dir: string, ...args: string[]): Promise<Ran> => ran(dir, "run.ts", args.includes("--count") ? args : ["--count", String(COUNT), ...args]);
+/** a script of test/differential in the copy `dir`, or in this checkout */
+const ran = (dir: string, script: string, args: string[]): Promise<Ran> => new Promise((resolve) => {
+  const p = spawn(process.execPath, [tsx, path.join(dir, "packages", "vizlang", "test", "differential", script), ...args], { cwd: dir });
   let out = "";
   p.stdout.on("data", (d) => { out += d; });
   p.stderr.on("data", (d) => { out += d; });
@@ -52,7 +54,7 @@ async function split(dir: string, k = 2, ...args: string[]): Promise<{ parts: Ra
   return { parts, merge: await run(dir, ...args, "--merge", file) };
 }
 /** what a run says but its time */
-const said = (r: Ran) => r.out.replace(/ in [\d.]+ s$/m, "").trim();
+const said = (r: Ran) => r.out.replace(/ in ~[\d.]+ s$/m, "").trim();
 const last = (r: Ran) => r.out.trim().split("\n").pop() ?? "";
 const SHORT = /differential test FAILED: \d+ seeds were run, .* of --count/;
 
@@ -81,6 +83,16 @@ try {
     line(half.parts.every((p) => p.code === 0) && half.merge.code === 1 && SHORT.test(half.merge.out), `the merge of parts that lose half their seeds: ${last(half.merge)}`);
     line(first.parts.every((p) => p.code === 0) && first.merge.code === 1 && SHORT.test(first.merge.out), `the merge of two parts that both run the seeds of the first: ${last(first.merge)}`);
     line(skip.code === 1 && /must agree with the reference \(got: skip\)/.test(skip.out), `an exactness case the reference does not finish: ${last(skip)}`);
+  }
+
+  console.log("[run-timed.ts says what a run of few programs holds]");
+  {
+    for (const mode of [[], ["--entries"], ["--periodic"], ["--frontend"], ["--zones"]]) {
+      const none = await ran(root, "run-timed.ts", [...mode, "--count", "0"]);
+      line(none.code === 1 && /FAILED: --count is 0/.test(none.out) && !/PASSED/.test(none.out), `${mode.join("") || "no option"}, --count 0: ${last(none)}`);
+    }
+    const few = await ran(root, "run-timed.ts", ["--frontend", "--count", "5"]), says = few.out.split("\n").find((x) => /cells of the table/.test(x))?.trim();
+    line(few.code === 0 && !!says && /are NOT held by a run of fewer than 150 programs: this one reaches \d+ of them/.test(says) && !/are reached/.test(few.out), `--frontend --count 5: ${says ?? "nothing of its table"}`);
   }
 
   console.log("[what is refused]");

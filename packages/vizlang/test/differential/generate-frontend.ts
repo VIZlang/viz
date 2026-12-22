@@ -56,7 +56,8 @@ export function generateFrontend(seed: number): { service: string; component: st
   const props: string[] = [];
   if (some(made ? 0.03 : 0.15)) props.push(`${each}at_most ${choose([1, 2])} cli${k}!Yes`);
   if (some(made ? 0.1 : 0.3)) props.push(`${each}cli${k}?Ask precedes cli${k}!${choose(["Yes", "No", "Busy"])}`);
-  if (some(made ? 0.1 : 0.35)) props.push(`always last(cli@N(x): x) <= ${choose([1, 2, 2, 2])}`);
+  // an opaque sender reads too: the other forms name its requests only
+  if (some(made ? 0.1 : 0.35) || (made && sender === "opaque")) props.push(`always last(cli@N(x): x) <= ${choose([1, 2, 2, 2])}`);
   if (!made && some(0.12)) props.push(choose(["after cli@N respond cli@N", "cli@N(x) precedes each cli@N(x)"]));
   const ask = `cli${k}?Ask`, yes = `cli${k}!Yes`, no = `cli${k}!No`;
   let goal = "";
@@ -139,7 +140,7 @@ export function generateFrontend(seed: number): { service: string; component: st
   const onAsk: string[] = made && keyed ? [] : [count]; // a count triples the states
   if (how === "now") onReply(onAsk);
   if (how === "timer") {
-    const d = choose([0, 1, 1, 2]);
+    const drawn = choose([0, 1, 1, 2]), d = form === "respond within" ? 2 : drawn; // past the bound of the property
     // one timer for all the conversations: a request that finds it armed is answered at once
     onAsk.push(keyed ? `if owes != none { ${reply("Busy")} } else { ${owe}  start t after ${d}ms }` : `${owe}  start t after ${d}ms`);
   }

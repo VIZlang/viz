@@ -46,6 +46,8 @@ import { endOfSeeds, shardOf } from "./shard.js";
 const args = process.argv.slice(2);
 const opt = (name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
 const count = Number(opt("--count") ?? 200);
+// no program is no test: every check below would pass
+if (!(count >= 1)) { console.log(`timed differential test FAILED: --count is ${opt("--count")}, and a run takes at least one program`); process.exit(1); }
 const from = Number(opt("--from") ?? 1);
 const sh = shardOf(args, from, count);
 const verbose = args.includes("--verbose");
@@ -100,7 +102,7 @@ for (const seed of sh.seeds) {
   const theirs = new Set<string>(), over = main.result === "inconclusive";
   let ref: ReturnType<typeof referenceTimed>;
   const cells = new Set<string>();
-  const inspect: Inspect = (service, first) => rulesOf(g.service, service, first, cells);
+  const inspect: Inspect = (service, first, domain) => rulesOf(g.service, service, first, domain, cells);
   try {
     ref = over ? { result: "inconclusive", states: 0 } : referenceTimed(g.service, g.component, { maxStates: BUDGET, discrete: theirs, ...(frontend ? { inspect } : {}) });
     // a program too large to search, or whose first violation comes at once, is held to the rules alone past that point,
@@ -163,10 +165,11 @@ if (skipped > count / 5) { console.log(`timed differential test FAILED: too many
 if (proved < count / 10 || violated < count / 10) { console.log(`timed differential test FAILED: too few proofs (${proved}) or violations (${violated})`); process.exit(1); }
 if (frontend) {
   // each rule on each kind of port, and each form of property that reads a sender (the table of G9-1): a rule no program
-  // needs is not held. The table takes 150 programs
-  const empty = CELLS.filter((c) => (tally.get(`rule ${c}`) ?? 0) < Math.floor(count / 150));
-  if (empty.length) { console.log(`timed differential test FAILED: no program reaches ${empty.length} of ${CELLS.length} cells of the table of rules: ${empty.join("; ")}`); process.exit(1); }
-  console.log(`  the ${CELLS.length} cells of the table of rules are reached, the least by ${Math.min(...CELLS.map((c) => tally.get(`rule ${c}`) ?? 0))} program(s)`);
+  // needs is not held. The table takes 150 programs: a run of fewer does not hold it, and says so
+  const least = Math.floor(count / 150), empty = CELLS.filter((c) => (tally.get(`rule ${c}`) ?? 0) < Math.max(least, 1));
+  if (least && empty.length) { console.log(`timed differential test FAILED: no program reaches ${empty.length} of ${CELLS.length} cells of the table of rules: ${empty.join("; ")}`); process.exit(1); }
+  if (!least) console.log(`  the ${CELLS.length} cells of the table of rules are NOT held by a run of fewer than 150 programs: this one reaches ${CELLS.length - empty.length} of them`);
+  else console.log(`  the ${CELLS.length} cells of the table of rules are reached, the least by ${Math.min(...CELLS.map((c) => tally.get(`rule ${c}`) ?? 0))} program(s)`);
   // proofs of keyed programs, and with opaque values, whose states are compared by the type of their place
   const keyed = tally.get("proved: keyed") ?? 0, opaque = tally.get("proved with opaque values") ?? 0;
   if (keyed < Math.floor(count / 50) || opaque < Math.floor(count / 20)) { console.log(`timed differential test FAILED: too few proofs of keyed programs (${keyed}) or with opaque values (${opaque})`); process.exit(1); }
