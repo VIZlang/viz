@@ -20,6 +20,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { ExactTable, StateStore, encodingHooks } from "../src/check/encode.js";
+import { eachMutant } from "./mutant.js";
 import { canonical, exploreKeyed, opaqueName, opaqueNamesCached, stateEncoder } from "../src/check/keyed.js";
 import { copyJson, State } from "../src/run/step.js";
 import { parse } from "../src/lang/parser.js";
@@ -357,6 +358,70 @@ service X { provides p: C }`;
     line(same && new Set(ids).size === strings.length && strings.every((x, k) => t.intern(x, 0, x.length) === ids[k]),
       `an exact table after ${what}: every string is read back from its own chunk, and found again under its id`);
   }
+}
+{
+  // Past the first page of the columns (2^16 entries), which the programs above do not reach, and at the escape of a
+  // column of small numbers: an entry of a byte is the number below 255, else 255 and the number in a map.
+  const PAGE = 1 << 16;
+  interface Column { get(i: number): number; set(i: number, v: number): void }
+  type Classes = { ExactTable: typeof ExactTable; StateStore: typeof StateStore };
+  /** what is wrong with the columns and the table of a copy of encode.ts */
+  const wrong = (E: Classes): string[] => {
+    const bad: string[] = [];
+    const t = new E.ExactTable(false) as unknown as Record<string, Column>, st = new E.StateStore() as unknown as Record<string, Column>;
+    // each column of a table and of a state store, with the numbers of the search around its escape
+    const columns: [string, Column, number][] = [["posOf", t.posOf, 2 ** 32 - 1], ["hashOf", t.hashOf, 2 ** 32 - 1], ["lenOf", t.lenOf, 255], ["nOf", st.nOf, 255], ["parentOf", st.parentOf, 2 ** 31 - 2], ["howOf", st.howOf, 65535]];
+    for (const [name, c, edge] of columns) {
+      // the three numbers around the edge at every place around a page's end, and numbers of the id elsewhere
+      const near = (i: number) => (i + 3) % PAGE < 6;
+      const v = (i: number) => near(i) || i % 977 === 0 ? edge - 1 + (name === "posOf" || name === "hashOf" ? i % 2 : i % 3) : (i ^ (i >>> 8)) % 251;
+      const n = 2 * PAGE + 3;
+      for (let i = 0; i < n; i++) {
+        c.set(i, v(i));
+        if (near(i) && (c.get(i) !== v(i) || c.get(0) !== v(0))) bad.push(`${name}: entry ${i} or 0, just after entry ${i} is set`);
+      }
+      const lost = Array.from({ length: n }, (_, i) => i).filter((i) => c.get(i) !== v(i));
+      if (lost.length) bad.push(`${name}: ${lost.length} entries read back wrong, the first ${lost[0]}`);
+    }
+    // a table: the record of id k is k in four bytes, padded to 254, 255 or 256 bytes near the page's end and now and then
+    const record = (k: number) => {
+      const b = new Uint8Array(k % 1000 < 3 || Math.abs(k - PAGE) < 5 ? 254 + (k % 3) : 4);
+      new DataView(b.buffer).setUint32(0, k);
+      return b;
+    };
+    const table = new E.ExactTable(false);
+    /** every record found again under its id, not stored twice, and read back */
+    const holds = (when: string) => {
+      const n = table.size;
+      for (let k = 0; k < n; k++) {
+        const b = record(k), id = table.intern(b, 0, b.length);
+        if (id !== k || table.added || table.length(k) !== b.length || Buffer.compare(table.record(k), b) !== 0) { bad.push(`the table ${when}: record ${k} of ${b.length} bytes is found as ${id}${table.added ? ", stored again" : ""}`); return; }
+      }
+    };
+    const fill = (n: number) => { while (table.size < n) { const k = table.size, b = record(k); if (table.intern(b, 0, b.length) !== k || !table.added) { bad.push(`the table: new record ${k} is not given the next id`); return; } } };
+    for (const n of [PAGE - 1, PAGE, PAGE + 1]) { fill(n); holds(`of ${n} records`); }
+    // taken back across the end of the page, as a worker's copy does
+    table.checkpoint();
+    fill(PAGE + 40);
+    table.rollback();
+    if (table.size !== PAGE + 1) bad.push(`after a rollback: ${table.size} records`);
+    fill(PAGE + 40);
+    holds("after a rollback");
+    return bad;
+  };
+  const bad = wrong({ ExactTable, StateStore });
+  line(!bad.length, `the columns up to 2 * 2^16 + 3 entries and a table around 2^16 records, with records of 254 to 256 bytes: ${bad.join("; ")}`);
+  await eachMutant([
+    { name: "the second page of 32-bit numbers is the first", file: "check/encode.ts", from: "this.pages.push(new Uint32Array(PAGE))", to: "this.pages.push(this.pages[0])" },
+    { name: "the second page of bytes is the first", file: "check/encode.ts", from: "this.pages.push(new Uint8Array(PAGE))", to: "this.pages.push(this.pages[0])" },
+    { name: "the second page of the other columns is the first", file: "check/encode.ts", from: "this.pages.push(this.make(PAGE))", to: "this.pages.push(this.pages[0])" },
+    { name: "a length of 255 not kept", file: "check/encode.ts", from: "if (v >= 255) this.big.set(i, v);", to: "if (v > 255) this.big.set(i, v);" },
+    { name: "a length of 255 written as a length", file: "check/encode.ts", from: "return x < 255 ? x : this.big.get(i)!;", to: "return x <= 255 ? x : this.big.get(i)!;" },
+  ], async (m, _check, load) => {
+    const found = wrong((await load("check/encode.ts")) as Classes);
+    line(found.length > 0, `mutation "${m.name}": not caught`);
+    console.log(`  ${found.length ? "ok  " : "FAIL"} mutation "${m.name}": ${found[0] ?? "nothing fails"}`);
+  });
 }
 console.log(failed ? `${failed} FAILED, ${passed} passed` : `all ${passed} checks passed`);
 process.exitCode = failed ? 1 : 0;

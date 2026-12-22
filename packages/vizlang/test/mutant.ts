@@ -6,10 +6,11 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { check } from "../src/check/oracle.js";
 
-export interface Mutation { name: string; file: "check/e4.ts" | "lang/typecheck.ts"; from: string; to: string }
+export interface Mutation { name: string; file: "check/e4.ts" | "check/encode.ts" | "lang/typecheck.ts"; from: string; to: string }
 
-/** Runs `f` with the `check` of each mutant; the copies are removed at the end. */
-export async function eachMutant(mutations: Mutation[], f: (m: Mutation, mutated: typeof check) => void): Promise<void> {
+/** Runs `f` with the `check` of each mutant, and `load`, which imports another file of its copy ("check/encode.ts");
+ *  the copies are removed at the end. */
+export async function eachMutant(mutations: Mutation[], f: (m: Mutation, mutated: typeof check, load: (file: string) => Promise<unknown>) => void | Promise<void>): Promise<void> {
   const src = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "src");
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-mutant-"));
   try {
@@ -20,7 +21,8 @@ export async function eachMutant(mutations: Mutation[], f: (m: Mutation, mutated
       const n = text.split(m.from).length - 1;
       if (n !== 1) throw new Error(`mutation ${m.name}: the text to replace occurs ${n} times in ${m.file}`);
       fs.writeFileSync(path.join(dir, m.file), text.replace(m.from, () => m.to));
-      f(m, ((await import(pathToFileURL(path.join(dir, "check", "oracle.ts")).href)) as { check: typeof check }).check);
+      const load = (file: string): Promise<unknown> => import(pathToFileURL(path.join(dir, file)).href);
+      await f(m, ((await load("check/oracle.ts")) as { check: typeof check }).check, load);
     }
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 }

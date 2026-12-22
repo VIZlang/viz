@@ -1,9 +1,10 @@
 // A message field of a `duration` type in a service without `time`: the environment sends each of its values, in the
-// default search (serial and with workers), as an enum's. The verdicts are compared with the reference explorer
+// default search, as an enum's (a program of the forms of 0.1 also with workers). The verdicts are compared with the reference explorer
 // (test/differential/reference.ts), which lists every value, and with the same program checked with a clock. Engine
 // E4 refuses the program with a reason (docs/spec.md, "Engine E4": subset).
 //   tsx test/duration-fields.ts
 import { check, disposeWorkers, runComponent } from "../src/check/oracle.js";
+import { parStats, parallelHooks } from "../src/check/par.js";
 import { referenceCheck } from "./differential/reference.js";
 
 let failures = 0, passes = 0;
@@ -20,9 +21,11 @@ const front = (body: string, props = "") => ({ svc: (time: string) => `${FRONT}s
 /** name, the program, the verdict, and the durations its counterexample must show */
 const cases: [string, { svc: (time: string) => string; comp: string }, string, number[]][] = [
   ["received and not used", front("on cli?Put(g, h) { send cli!Ok }"), "proved", []],
-  ["two fields compared: both answers are reached", front("on cli?Put(g, h) { if g == h { send cli!Same } else { send cli!Ok } }", "property p: never cli!Same"), "violation/property/p", []],
-  ["two fields compared, the other answer", front("on cli?Put(g, h) { if g == h { send cli!Same } else { send cli!Ok } }", "property p: never cli!Ok"), "violation/property/p", []],
+  ["two fields compared: both answers are reached", front("on cli?Put(g, h) { if g == h { send cli!Same } else { send cli!Ok } }", "property p: never cli!Same"), "violation/property/p", [259200000]],
+  ["two fields compared, the other answer", front("on cli?Put(g, h) { if g == h { send cli!Same } else { send cli!Ok } }", "property p: never cli!Ok"), "violation/property/p", [259200000, 604800000]],
   ["only the last value of the type fails", front("on cli?Put(g, h) { if g == 7d and h == 7d { send cli!Same } else { send cli!Ok } }", "property p: never cli!Same"), "violation/property/p", [604800000]],
+  ["only the middle value of three fails", { svc: (time) => `${FRONT.replace("3d, 7d", "3d, 5d, 7d")}service S { ${time}provides cli: F  property p: never cli!Same }`,
+    comp: "component C for S { on cli?Put(g, h) { if g == 5d and h == 5d { send cli!Same } else { send cli!Ok } } }" }, "violation/property/p", [432000000]],
   ["kept in a variable", front("var last: G = 3d  on cli?Put(g, h) { if last == 7d { send cli!Same } else { send cli!Ok }  last = h }", "property p: never cli!Same"), "violation/property/p", [604800000]],
   ["the answer of a requires port", { svc: (time) => `${BACK}service S { ${time}provides cli: F  requires be: B  property p: never cli!Week }`,
     comp: "component C for S { on cli?Go { send be!Ask }  on be?Got(g) { if g == 7d { send cli!Week } else { send cli!Ok } } }" }, "violation/property/p", [604800000]],
@@ -30,10 +33,10 @@ const cases: [string, { svc: (time: string) => string; comp: string }, string, n
 
 for (const [name, p, want, sees] of cases) {
   const svc = p.svc("");
-  const serial = attempt(() => check(svc, p.comp)), workers = attempt(() => check(svc, p.comp, { workers: 2 }));
+  const serial = attempt(() => check(svc, p.comp));
   const ref = attempt(() => referenceCheck(svc, p.comp)), timed = attempt(() => check(p.svc("time { timer lag 0ms }  "), p.comp));
   const refShow = typeof ref === "string" ? ref : ref.result === "violation" ? `violation/${ref.kind}/${ref.failures[0]?.property ?? ""}` : ref.result;
-  line([show(serial), show(workers), refShow, show(timed)].every((x) => x === want), `${name}: ${want} (serial ${show(serial)}; 2 workers ${show(workers)}; reference ${refShow}; with a clock ${show(timed)})`);
+  line([show(serial), refShow, show(timed)].every((x) => x === want), `${name}: ${want} (serial ${show(serial)}; reference ${refShow}; with a clock ${show(timed)})`);
   if (typeof serial !== "string" && serial.result === "violation") {
     const steps = JSON.stringify(serial.steps), replay = runComponent(svc, p.comp, { trace: serial.steps });
     line(replay.result === "violation" && JSON.stringify(replay.steps) === steps, `  viz run replays its counterexample (${replay.result})`);
@@ -41,6 +44,17 @@ for (const [name, p, want, sees] of cases) {
   }
   const e4 = attempt(() => check(svc, p.comp, { engine: "bdd" }));
   line(/^error: .*outside engine E4.*values of a duration type/.test(show(e4)), `  engine E4 refuses it: ${show(e4)}`);
+}
+{ // the search of the forms of 0.1, serial and with workers that do expand states
+  const svc = `${G}type K = opaque\ncontract F { key k: K  message Put(g: G)  message Ok  message Week  queue 1  protocol { initial I  I ? Put -> W  W ! Ok -> I  W ! Week -> I } }\nservice S { provides cli: F max 2  property p: never cli!Week }`;
+  const comp = (d: string) => `component C for S { on cli[k]?Put(g) { if g == ${d} { send cli[k]!Week } else { send cli[k]!Ok } } }`;
+  const bare = svc.replace("  property p: never cli!Week", "");
+  const text = (r: R | string) => JSON.stringify(r, (k, v) => (k === "ms" ? undefined : v));
+  Object.assign(parallelHooks, { serialBelow: 0, minChunk: 1, maxChunk: 3 });
+  for (const [name, s, want] of [["a proof", bare, "proved"], ["the last value fails", svc, "violation/property/p"]] as const) {
+    const serial = attempt(() => check(s, comp("7d"))), sent = parStats.statesSent, workers = attempt(() => check(s, comp("7d"), { workers: 2 }));
+    line(show(serial) === want && text(serial) === text(workers) && parStats.statesSent > sent, `with a key, ${name}: ${show(serial)}, the same with 2 workers, which expanded ${parStats.statesSent - sent} states`);
+  }
 }
 // a duration only in a variable, and only in a parameter of an external: E4 refuses both
 const N = "contract F { message Put(n: int[0..1])  message Ok  queue 1  protocol { initial I  I ? Put -> W  W ! Ok -> I } }\n";

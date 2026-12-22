@@ -590,7 +590,7 @@ gives `[[e]]`, ≡ by the IH. Instant fields of a record use the same function (
 
 **R48 (a timeline value: `h = e`).** As R47 with `lineHandleOf`/`lineOf` and `x.lineStore(q(H), lref(e))`; G takes
 the `lineStore` form when e is `now(H)` or a `bin`, else `[[e]]`; the same case split as I's (`t.base === "now"` only
-for those forms). ∎ *Check:* `timeline.store`.
+for those forms). ∎ *Check:* `timeline.store`, `timelines.two`.
 
 **R49 (`send p!m(e1, …)`).** I: for each argument in order: `u = eval(ei)`, then `checkValue(type of field i, u,
 "field 'f' of p!m")` with `where` set; then push `{ port, msg, args }`. G: `x.send(q(p), q(m), [checkSend(Ti, [[e1]],
@@ -745,22 +745,22 @@ validator accepts is then an image under the rules with their side conditions me
 test/po17-lemmas.ts` in `packages/vizlang`). No runtime dependency: it parses and typechecks each program, writes the
 module with `generateTs` into a temporary directory (the runtime imported from the sources), loads it, and runs each
 handler through `DslComponent.run` and `componentImpl(generated).run` on the same inputs, each side on its own copy.
-The environment is a concrete clock (now = 1000), a counter for timeline `H` (now = 50), `today` for `Day` and `Half`, a
-`fresh` that counts, and a `choose` whose answer depends on the name and arguments (so that a short circuit or a wrong
+The environment is a concrete clock (now = 1000), a counter for timeline `H` (now = 50) and one for `L` (now = 80),
+`today` for `Day` and `Half`, a `fresh` that counts, and a `choose` whose answer depends on the name and arguments (so that a short circuit or a wrong
 argument changes the log), with an external `stop` that throws an object, which must come out of both runs as itself.
 Everything is logged (O1) and the comparison is strict (section 0). Inputs: every value of a small domain, crossed
 with the edge values (0, ±1, the ends of the range, ±(2^53 − 1), operands whose product is beyond 2^53, none for
 each kind that has it). The module checks (R63 to R68, V2, V3, the shared helpers) compare the module's data with
 the typechecker's.
 
-**Coverage.** Every rule has at least one check; the script fails if one has none.
+**Coverage.** Every rule has at least one check; the script fails if one has none, or if a check runs no case.
 
 | Rule | Lemma | Checks (cases) |
 |---|---|---|
 | R1–R5 | §3 atoms | `atoms` (2) |
 | R6 | §3 R6 | `id.enum.*` ×8, `id.bindings`, `id.per` (22) |
 | R7 | §3 R7 | `new` (1) |
-| R8 | §3 R8 | `today` (2) |
+| R8 | §3 R8 | `today`, `today.two` (4) |
 | R9 | §3 R9–R11 | `int.small +`, `int.edge +`, `int.exact +`, `bounds.sum at the limit`, `bounds.sum past the limit (finding F1)`, `finding F1: …` ×5 (169) |
 | R10 | §3 R9–R11 | `int.* -`, `bounds.difference past the limit (finding F1)`, `finding F1: …` ×5 (167) |
 | R11 | §3 R9–R11 | `int.* *`, `int.exact` of every operator, `int.negative-zero`, `bounds.product at/past the limit`, `finding F1: …` ×5 (468) |
@@ -779,10 +779,10 @@ the typechecker's.
 | R35, R36, R43 | §3 R35, R36 | `date.arith`, `date.compare`, `date.form: …` ×16 (≈400 each) |
 | R37, R44 | §3 R37 | `date.calendar`, `date.form: …` ×16, `date.domain: …` ×8 (466) |
 | R38, R39 | §3 R38–R39 | `time.compare`, `time.form: …` ×10 (366) |
-| R40, R41 | §3 R40–R41 | `timeline.compare`, `timeline.form: …` ×9 (228) |
-| R45 | §3 R45 | the time, timeline and entry-timer checks (636) |
+| R40, R41 | §3 R40–R41 | `timeline.compare`, `timeline.form: …` ×9 (228), `timelines.two: …` ×7 (126) |
+| R45 | §3 R45 | the time, timeline and entry-timer checks (762) |
 | R46 | §4 R46 | `assign.*` ×7, `assign.range` (21) |
-| R47, R48 | §4 R47–R48 | `time.store and timers`, `coll.put`, `coll.setField`; `timeline.store` (78; 4) |
+| R47, R48 | §4 R47–R48 | `time.store and timers`, `coll.put`, `coll.setField`; `timeline.store`, `timelines.two: …` ×7 (78; 130) |
 | R49, R50 | §4 R49–R50 | `send`, `send.keyed` (24, 6) |
 | R51–R54 | §4 R51–R54 | `coll.put`, `coll.setField`, `coll.remove and add` (36 each) |
 | R55, R56 | §4 R55–R56 | `for and if` (27) |
@@ -818,7 +818,7 @@ the typechecker's.
 
 The script is part of `npm test` (and so of `npm run check`) since M2 (#51) and the F1 fix (#54) are on the release:
 all 156 checks pass there, in about a second (157 since M5 added `call.helper`, 165 since O6 of
-item5-proof.md added `date.domain`). Before them it failed by design (7
+item5-proof.md added `date.domain`, 173 since the two timelines). Before them it failed by design (7
 checks, the F1 probes, on the M2 code; 29 on the release before M2). `npm run test:po17-lemmas -w vizlang` runs it
 alone.
 

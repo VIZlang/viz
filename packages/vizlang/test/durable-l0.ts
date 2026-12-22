@@ -42,7 +42,7 @@ import { absStart, datesOf } from "../src/lang/dates.js";
 import { Value } from "../src/lang/typecheck.js";
 import { Action, Conv, Ded, Msg, Semantics, State, StepResult } from "../src/run/step.js";
 import { Delivery, Outbound, Runtime } from "../src/runtime/index.js";
-import { Pair, VirtualTime, dateBase, eventName, load, loadGenerated, semantics, strictEqual, strictText, traces, type Trace } from "../../../test/conformance/harness.js";
+import { Pair, VirtualTime, dateBase, eventName, load, loadGenerated, notRunYet, semantics, strictEqual, strictText, traces, type Trace } from "../../../test/conformance/harness.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const argv = process.argv.slice(2);
@@ -587,7 +587,7 @@ function pairs(): { name: string; svc: string; comp: string }[] {
   for (const d of fs.readdirSync(ex).sort()) {
     const dir = path.join(ex, d);
     if (!fs.existsSync(path.join(dir, "service.viz"))) continue;
-    for (const f of fs.readdirSync(dir).sort()) if (f.endsWith(".viz") && f !== "service.viz") out.push({ name: `examples/${d}/${f}`, svc: read(path.join(dir, "service.viz")), comp: read(path.join(dir, f)) });
+    for (const f of fs.readdirSync(dir).sort()) if (f.endsWith(".viz") && f !== "service.viz" && !notRunYet(`examples/${d}/${f}`, read(path.join(dir, "service.viz")), read(path.join(dir, f)))) out.push({ name: `examples/${d}/${f}`, svc: read(path.join(dir, "service.viz")), comp: read(path.join(dir, f)) });
   }
   const cases = path.join(ROOT, "test", "conformance", "cases");
   for (const d of fs.readdirSync(cases).sort()) out.push({ name: `test/conformance/cases/${d}`, svc: read(path.join(cases, d, "service.viz")), comp: read(path.join(cases, d, "component.viz")) });

@@ -14,6 +14,15 @@
       "summary": "A file that cannot be written (its path is the key `file`)."
     },
     {
+      "code": "gen.frontend_forms",
+      "area": "gen",
+      "rule": "spec.md#requests-reads-and-senders-01",
+      "summary": "viz gen refused a program with request clauses, reads or senders: the runtime does not run their rules yet, so no code is generated without them.",
+      "values": [
+        "port"
+      ]
+    },
+    {
       "code": "gen.generated",
       "area": "gen",
       "rule": "spec.md#generating-code-and-running-it",
@@ -60,6 +69,12 @@
       "area": "limit",
       "rule": "spec.md#ordered-values-01",
       "summary": "The orders of a message's ordered fields against the values present are more than the state budget."
+    },
+    {
+      "code": "limit.read_arguments",
+      "area": "limit",
+      "rule": "spec.md#requests-reads-and-senders-01",
+      "summary": "The arguments a read, or together the reads that properties and goals name, may take in one state are more than the state budget: every reachable state evaluates the read for each."
     },
     {
       "code": "limit.state_budget",
@@ -127,6 +142,15 @@
       "area": "runtime",
       "rule": "spec.md#arithmetic-01",
       "summary": "A division or a remainder by zero."
+    },
+    {
+      "code": "runtime.frontend_forms",
+      "area": "runtime",
+      "rule": "spec.md#requests-reads-and-senders-01",
+      "summary": "The runtime was given a program with request clauses, reads or senders, whose rules it does not run yet.",
+      "values": [
+        "port"
+      ]
     },
     {
       "code": "runtime.impure_answer",
@@ -276,6 +300,15 @@
       "summary": "An 'add' without 'to' and a set."
     },
     {
+      "code": "syntax.allow_form",
+      "area": "syntax",
+      "rule": "spec.md#requests-reads-and-senders-01",
+      "summary": "An entry of 'allow' without 'by' and its senders.",
+      "values": [
+        "found"
+      ]
+    },
+    {
       "code": "syntax.always_product",
       "area": "syntax",
       "rule": "spec.md#properties",
@@ -382,7 +415,7 @@
       "code": "syntax.expected_component_item",
       "area": "syntax",
       "rule": "spec.md#component",
-      "summary": "The parser expected 'var', 'timer' or 'on'.",
+      "summary": "The parser expected 'var', 'timer', 'read' or 'on'.",
       "values": [
         "found"
       ]
@@ -391,7 +424,7 @@
       "code": "syntax.expected_contract_item",
       "area": "syntax",
       "rule": "spec.md#contract-messages-queue-and-protocol",
-      "summary": "The parser expected 'message', 'queue', 'protocol' or 'idempotent'.",
+      "summary": "The parser expected 'message', 'queue', 'protocol', 'idempotent', 'request' or 'read'.",
       "values": [
         "found"
       ]
@@ -591,6 +624,15 @@
       "area": "syntax",
       "rule": "spec.md#maps-sets-and-loops-01",
       "summary": "A 'remove' written neither 'remove m[k]' nor 'remove e from s'."
+    },
+    {
+      "code": "syntax.request_clause_form",
+      "area": "syntax",
+      "rule": "spec.md#requests-reads-and-senders-01",
+      "summary": "A request clause without 'within D' or without 'else' and the timeout reply.",
+      "values": [
+        "found"
+      ]
     },
     {
       "code": "syntax.set_needs_max",
@@ -1916,6 +1958,45 @@
       ]
     },
     {
+      "code": "type.read_definition",
+      "area": "type",
+      "rule": "spec.md#requests-reads-and-senders-01",
+      "summary": "A read the component does not define exactly once with its parameters, or whose name is taken in the contract (RD3).",
+      "values": [
+        "read"
+      ]
+    },
+    {
+      "code": "type.read_impure",
+      "area": "type",
+      "rule": "spec.md#requests-reads-and-senders-01",
+      "summary": "The expression of a read uses the clock, 'new', an external predicate, or the order of two instants or timeline values (RD1).",
+      "values": [
+        "read",
+        "construct"
+      ]
+    },
+    {
+      "code": "type.read_key",
+      "area": "type",
+      "rule": "spec.md#requests-reads-and-senders-01",
+      "summary": "A read event written with a conversation's key: a read is of the component's whole state.",
+      "values": [
+        "port",
+        "read"
+      ]
+    },
+    {
+      "code": "type.read_type",
+      "area": "type",
+      "rule": "spec.md#requests-reads-and-senders-01",
+      "summary": "A parameter or the result of a read has a type a read cannot have, or the expression has another type than the result (RD2).",
+      "values": [
+        "read",
+        "type"
+      ]
+    },
+    {
       "code": "type.refused_has_no_fields",
       "area": "type",
       "rule": "spec.md#keys-conversations-and-instances-01",
@@ -1974,6 +2055,54 @@
       "summary": "'round_div' whose third argument is not a rounding mode."
     },
     {
+      "code": "type.rr_alternation",
+      "area": "type",
+      "rule": "spec.md#requests-reads-and-senders-01",
+      "summary": "In a contract with request clauses, a request that does not lead to a state owing its reply, a reply that does not lead back to a state waiting for a request, or a pending state whose sends are not the replies of its one request (RR3).",
+      "values": [
+        "state",
+        "message"
+      ]
+    },
+    {
+      "code": "type.rr_port_side",
+      "area": "type",
+      "rule": "spec.md#requests-reads-and-senders-01",
+      "summary": "A clause or a broker's freedom that the port cannot take: 'serve within' only on a 'provides' port with request clauses, 'redeliver' and 'dead_letter' only on a port without them (RR5).",
+      "values": [
+        "port",
+        "contract"
+      ]
+    },
+    {
+      "code": "type.rr_request_clause",
+      "area": "type",
+      "rule": "spec.md#requests-reads-and-senders-01",
+      "summary": "A request clause that does not pair a request with its replies: every message received is the request of one clause, every message sent is a reply of a clause, and the reply after 'else' is not among the others (RR1).",
+      "values": [
+        "message",
+        "rule"
+      ]
+    },
+    {
+      "code": "type.rr_state_mixed",
+      "area": "type",
+      "rule": "spec.md#requests-reads-and-senders-01",
+      "summary": "In a contract with request clauses, a state that both receives and sends, or an initial state that sends (RR2).",
+      "values": [
+        "state"
+      ]
+    },
+    {
+      "code": "type.rr_timeout_or_idempotent",
+      "area": "type",
+      "rule": "spec.md#requests-reads-and-senders-01",
+      "summary": "A contract with request clauses that has a timeout ('after') or 'idempotent' (RR4).",
+      "values": [
+        "contract"
+      ]
+    },
+    {
       "code": "type.send_arg_count",
       "area": "type",
       "rule": "spec.md#component",
@@ -2011,6 +2140,36 @@
       "values": [
         "message",
         "port"
+      ]
+    },
+    {
+      "code": "type.sender_type",
+      "area": "type",
+      "rule": "spec.md#requests-reads-and-senders-01",
+      "summary": "'from' on a 'requires' port, or with a sender type that is neither an enum nor an opaque type, or an enum with a value named 'any' (SN1).",
+      "values": [
+        "port",
+        "type"
+      ]
+    },
+    {
+      "code": "type.sender_unlisted",
+      "area": "type",
+      "rule": "spec.md#requests-reads-and-senders-01",
+      "summary": "A message or a read of a port with senders that 'allow' does not list exactly once: nobody may send it unless the service says who (SN2).",
+      "values": [
+        "port",
+        "event"
+      ]
+    },
+    {
+      "code": "type.sender_value",
+      "area": "type",
+      "rule": "spec.md#requests-reads-and-senders-01",
+      "summary": "A sender that is not a value of the port's sender type and that no other event is compared with, or a sender where there is none (a port without 'from', a message the component sends).",
+      "values": [
+        "port",
+        "value"
       ]
     },
     {

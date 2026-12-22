@@ -169,6 +169,13 @@ contract C { message Report(at: Stamp, b: Stamp)  message Ok  queue 1  protocol 
 service S { provides cli: C }`,
     component: `component X for S { var last: Stamp  var prev: Stamp  on cli?Report(at, b) { prev = last  last = at  send cli!Ok } }`,
   })),
+  ...[14, 30].map((m) => ({
+    what: `the read limit past the initial state (budget ${m})`, opts: { maxStates: m }, want: m === 14 ? /limit\.read_arguments/ : /"proved"/,
+    service: `type K = opaque
+contract C { message Go  message Ok  queue 1  protocol { initial I  I ? Go -> W  W ! Ok -> I }  read N(a: K, b: K, c: K): bool }
+service S { provides cli: C }`,
+    component: `component X for S { var k: K  read N(a, b, c) = a == b  on cli?Go { k = new  send cli!Ok } }`,
+  })),
   {
     what: "the budget of a trace's rebuild past a cut", opts: { maxStates: 100 }, want: /limit\.trace_rebuild/,
     service: `contract C {
@@ -197,8 +204,10 @@ for (const p of crafted) {
   line(p.want.test(s.r), `${p.what}: serially ${short(s.r)}`);
   if (/ordered_combinations/.test(s.r)) f6 = true;
   for (const w of [1, 2, 3]) {
-    const sent = parStats.statesSent;
+    const sent = parStats.statesSent, again = parStats.redone + parStats.fallbacks;
     const x = run(p, { ...p.opts, ...par(p, w) });
+    // a limit on a read is found by the worker, not by main expanding the state again
+    if (p.what.startsWith("the read limit")) line(parStats.redone + parStats.fallbacks === again, `${p.what}, ${w} workers: no state expanded again on the main thread`);
     line(x.r === s.r && x.d === s.d && parStats.statesSent > sent, `${p.what}, ${w} workers, stress chunking: the serial result and store (${short(x.r)}; ${x.d} / ${s.d})`);
   }
 }

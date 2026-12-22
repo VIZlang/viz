@@ -58,6 +58,9 @@ export interface ComponentImpl {
   hasHandler(port: string, msg: string): boolean;
   /** Must not mutate `vars`; returns new vars and the sends in order. */
   run(vars: Vars, port: string, msg: string, args: Value[], choose: Chooser, ctx?: RunContext): { vars: Vars; sends: Send[]; timers?: TimerOp[] };
+  /** item 9: the value of a read the component defines, a function of `vars` and its arguments (RD1); `inst`: the
+   *  instance key of a `per` component. Throws RuntimeErr when it has none. Must not mutate `vars` */
+  read?(vars: Vars, name: string, args: Value[], inst?: Value): Value;
 }
 
 /** The kind checks below (a bool, an integer, an enum value, …) are guards without a code (item 10): the interpreter
@@ -366,6 +369,21 @@ export class DslComponent implements ComponentImpl {
     this.exec(h.body, st, env, sends, choose);
     for (const v of colls) st[v.name] = collFromRun((st as Record<string, unknown>)[v.name] as CollRun, v.type.k === "map") as never;
     return this.timerOps.length ? { vars: st, sends, timers: this.timerOps } : { vars: st, sends };
+  }
+
+  read(vars: Vars, name: string, args: Value[], inst?: Value): Value {
+    const r = this.c.reads!.get(name)!;
+    const env = new Map<string, Value>();
+    if (this.c.per) env.set(this.c.per.name, inst ?? null);
+    r.params.forEach((p, i) => env.set(p.name, args[i]));
+    // no clock and no source of values: the typechecker refused every form that would ask for one
+    this.ctx = {};
+    this.paramType = new Map(r.params.map((p) => [p.name, p.type]));
+    const v = this.eval(r.e, vars, env, () => { throw new Error(`internal error: the read '${name}' calls an external`); });
+    try {
+      const x = checkValue(r.type, v, `the read '${name}'`);
+      return x === 0 ? 0 : x;
+    } catch (e) { if (e instanceof RuntimeErr) e.where ??= `line ${r.line}`; throw e; }
   }
 
   private get clock(): HandlerClock {

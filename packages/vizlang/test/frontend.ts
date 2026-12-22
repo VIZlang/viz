@@ -1,0 +1,599 @@
+// Item 9, gate G9-1 (docs/design/item9-proof.md): the frontend contract in the language and the checker. The type rules
+// RR1 to RR5, RD1 to RD3 and SN1 to SN3; the property each request clause generates, with components that do not
+// answer, answer twice, answer late, or answer from a timer past the bound; the reads evaluated in every state;
+// read events; senders in rule 1; RR-S and RR-R over every reachable state (the peer's state is the component's but
+// for a request in flight, Lemma ET). Then the mutations: the same cases on a copy of the sources with one rule
+// broken, where at least one case must fail.
+//   tsx test/frontend.ts
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { generatePeriodic } from "./differential/generate-periodic.js";
+import { comparePeriodic } from "./differential/periodic.js";
+import { check, generate, runComponent } from "../src/check/oracle.js";
+import { DslComponent } from "../src/check/impl.js";
+import { buildModel } from "../src/lang/typecheck.js";
+import { disposePools, parStats, parallelHooks } from "../src/check/par.js";
+import { entryTimersOf } from "../src/run/step.js";
+import { parse } from "../src/lang/parser.js";
+import { Semantics, type Action, type State } from "../src/run/step.js";
+import type { RType, Value } from "../src/lang/typecheck.js";
+
+const t0 = Date.now();
+const pkgDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+/** what a case uses: the checker's modules, of the sources or of a mutant */
+interface Api { check: typeof check; run: typeof runComponent; generate: typeof generate; parse: typeof parse; buildModel: typeof buildModel; Dsl: typeof DslComponent; Sem: typeof Semantics }
+type Case = [name: string, holds: (api: Api) => boolean];
+const cases: Case[] = [];
+
+// ---------------------------------------------------------------- programs
+const contract = (o: { protocol?: string; clauses?: string; messages?: string; reads?: string; key?: string } = {}) => `
+contract Shop {
+${o.key ?? ""}
+  message Ask
+  message Yes
+  message No
+  message Busy
+${o.messages ?? ""}
+  protocol {
+    initial I
+${o.protocol ?? "    I ? Ask -> W\n    W ! Yes -> I\n    W ! No -> I\n    W ! Busy -> I"}
+  }
+${o.clauses ?? "  request Ask -> Yes, No within 5ms else Busy"}
+${o.reads ?? ""}
+}
+`;
+const KEY = "  key k: K";
+const service = (o: { decls?: string; contract?: string; port?: string; time?: string; items?: string } = {}) => `${o.decls ?? ""}
+${o.contract ?? contract()}
+service S {
+  ${o.port ?? "provides cli: Shop"}
+  ${o.time ?? "time { timer lag 1ms }"}
+${o.items ?? ""}
+}
+`;
+const comp = (body: string, head = "component C for S") => `${head} {\n${body}\n}\n`;
+const ANSWER = comp("  on cli?Ask { send cli!Yes }");
+const KD = "type K = opaque";
+
+const code = (r: ReturnType<typeof check>) => (r.result === "error" ? r.errors[0].code : r.result);
+const refuses = (name: string, want: string, s: string, c = ANSWER) => cases.push([`${want}: ${name}`, (a) => {
+  const r = a.check(s, c);
+  if (code(r) !== want && process.argv.includes("--verbose")) console.log(`    ${name}: ${r.result === "error" ? `${r.errors[0].code}: ${r.errors[0].message}` : r.result}`);
+  return code(r) === want;
+}]);
+/** the verdict of a program: "proved", or the kind of its violation and the property */
+const verdict = (r: ReturnType<typeof check>) => (r.result === "violation" ? `${r.kind}${r.property ? ` ${r.property}` : ""}` : r.result === "error" ? `error ${r.errors[0].code}: ${r.errors[0].message}` : r.result);
+const gives = (name: string, want: string, s: string, c: string) => cases.push([`${name}: ${want}`, (a) => {
+  const got = verdict(a.check(s, c));
+  if (got !== want && process.argv.includes("--verbose")) console.log(`    ${name}: ${got}`);
+  return got === want;
+}]);
+/** the same with a state budget: "proved", or the code of the limit */
+const gives2 = (name: string, want: string, s: string, c: string, maxStates: number) => cases.push([`${name}: ${want}`, (a) => {
+  const r = a.check(s, c, { maxStates });
+  const got = r.result === "inconclusive" ? r.code : verdict(r);
+  if (got !== want && process.argv.includes("--verbose")) console.log(`    ${name}: ${got}`);
+  return got === want;
+}]);
+/** how many times the initial state evaluates the component's reads */
+const evaluated = (a: Api, s: string, c: string): number => {
+  const m = a.buildModel(a.parse(s, "service"), a.parse(c, "component"));
+  const impl = new a.Dsl(m.component!, m.service);
+  const read = impl.read.bind(impl);
+  let n = 0;
+  impl.read = (...x: Parameters<typeof read>) => { n++; return read(...x); };
+  const sem = new a.Sem(m.service, impl), start = sem.initial();
+  if (start.k !== "ok") return -1;
+  sem.checkState(start.state);
+  return n;
+};
+
+// ---------------------------------------------------------------- the type rules
+refuses("a clause for a message the provider sends (RR1)", "type.rr_request_clause", service({ contract: contract({ clauses: "  request Yes -> No within 5ms else Busy" }) }));
+refuses("two clauses for one request (RR1)", "type.rr_request_clause", service({ contract: contract({ clauses: "  request Ask -> Yes, No within 5ms else Busy\n  request Ask -> Yes within 5ms else Busy" }) }));
+refuses("a reply the provider does not send (RR1)", "type.rr_request_clause", service({ contract: contract({ clauses: "  request Ask -> Yes, No, Ask within 5ms else Busy" }) }));
+refuses("a reply written twice (RR1)", "type.rr_request_clause", service({ contract: contract({ clauses: "  request Ask -> Yes, No, Yes within 5ms else Busy" }) }));
+refuses("the timeout reply among the others (RR1)", "type.rr_request_clause", service({ contract: contract({ clauses: "  request Ask -> Yes, No, Busy within 5ms else Busy" }) }));
+refuses("a request without a clause (RR1)", "type.rr_request_clause", service({ contract: contract({ messages: "  message Get", protocol: "    I ? Ask -> W\n    I ? Get -> G\n    G ! Yes -> I\n    W ! Yes -> I\n    W ! No -> I\n    W ! Busy -> I" }) }));
+refuses("a sent message no clause names (RR1)", "type.rr_request_clause", service({ contract: contract({ clauses: "  request Ask -> Yes within 5ms else Busy" }) }));
+refuses("a state that receives and sends (RR2)", "type.rr_state_mixed", service({ contract: contract({ protocol: "    I ? Ask -> W\n    W ! Yes -> I\n    W ! No -> I\n    W ! Busy -> I\n    W ? Ask -> W" }) }));
+refuses("an initial state that sends (RR2)", "type.rr_state_mixed", service({ contract: contract({ protocol: "    I ! Yes -> J\n    J ? Ask -> W\n    W ! Yes -> J\n    W ! No -> J\n    W ! Busy -> J" }) }));
+refuses("a request that leads to an idle state (RR3)", "type.rr_alternation", service({ contract: contract({ protocol: "    I ? Ask -> J\n    J ? Ask -> W\n    W ! Yes -> I\n    W ! No -> I\n    W ! Busy -> I" }) }));
+refuses("a reply that leads to a pending state (RR3)", "type.rr_alternation", service({ contract: contract({ protocol: "    I ? Ask -> W\n    W ! Yes -> V\n    W ! No -> I\n    W ! Busy -> I\n    V ! Yes -> I" }) }));
+refuses("a reply that leads back to the state that owes it (RR3)", "type.rr_alternation", service({ contract: contract({ protocol: "    I ? Ask -> W\n    W ! Yes -> W\n    W ! No -> I\n    W ! Busy -> I" }) }));
+refuses("a pending state without the timeout reply (RR3)", "type.rr_alternation", service({ contract: contract({ protocol: "    I ? Ask -> W\n    W ! Yes -> J\n    W ! No -> I\n    W ! Busy -> I\n    J ? Ask -> V\n    V ! Yes -> I" }) }));
+const TWO = "  request Ask -> Yes, No within 5ms else Busy\n  request Get -> Got within 5ms else Busy";
+refuses("a pending state reached by two requests (RR3)", "type.rr_alternation", service({ contract: contract({ messages: "  message Get\n  message Got", clauses: TWO, protocol: "    I ? Ask -> W\n    I ? Get -> W\n    W ! Yes -> I\n    W ! No -> I\n    W ! Got -> I\n    W ! Busy -> I" }) }));
+refuses("a pending state reached by two requests with the same replies (RR3)", "type.rr_alternation", service({ contract: contract({ messages: "  message Get", clauses: "  request Ask -> Yes, No within 5ms else Busy\n  request Get -> Yes, No within 5ms else Busy", protocol: "    I ? Ask -> W\n    I ? Get -> W\n    W ! Yes -> I\n    W ! No -> I\n    W ! Busy -> I" }) }));
+refuses("a reply of another request (RR3)", "type.rr_alternation", service({ contract: contract({ messages: "  message Get\n  message Got", clauses: TWO, protocol: "    I ? Ask -> W\n    I ? Get -> G\n    G ! Got -> I\n    G ! Yes -> I\n    G ! Busy -> I\n    W ! Yes -> I\n    W ! No -> I\n    W ! Busy -> I" }) }));
+refuses("a timeout (RR4)", "type.rr_timeout_or_idempotent", service({ decls: KD, port: "provides cli: Shop max 1", contract: contract({ key: KEY, protocol: "    I ? Ask -> W\n    W ! Yes -> I\n    W ! No -> I\n    W after 5ms ! Busy -> E" }) }));
+refuses("'idempotent' (RR4)", "type.rr_timeout_or_idempotent", service({ contract: contract({ clauses: "  request Ask -> Yes, No within 5ms else Busy\n  idempotent Ask" }) }));
+refuses("'serve within' on a port without clauses (RR5)", "type.rr_port_side", service({ contract: contract({ clauses: "" }), port: "provides cli: Shop serve within 1ms" }));
+refuses("no 'time' in the service", "type.needs_lag", service({ time: "" }));
+refuses("a clause without its bound", "syntax.request_clause_form", service({ contract: contract({ clauses: "  request Ask -> Yes, No else Busy" }) }));
+refuses("a clause without 'else'", "syntax.request_clause_form", service({ contract: contract({ clauses: "  request Ask -> Yes, No within 5ms" }) }));
+
+const READ = (r: string) => service({ contract: contract({ reads: r }) });
+const reads = (def: string, vars = "") => comp(`${vars}\n  ${def}\n  on cli?Ask { send cli!Yes }`);
+refuses("the component does not define the read (RD3)", "type.read_definition", READ("  read N: int[0..3]"));
+refuses("defined twice (RD3)", "type.read_definition", READ("  read N: int[0..3]"), reads("read N = 1  read N = 1"));
+refuses("no contract declares it (RD3)", "type.read_definition", service(), reads("read N = 1"));
+refuses("the name of a message (RD3)", "type.read_definition", READ("  read Ask: int[0..3]"), reads("read Ask = 1"));
+refuses("the parameters of the declaration (RD3)", "type.read_definition", READ("  read N(a: bool): int[0..3]"), reads("read N = 1"));
+const EXT = (r: string) => service({ contract: contract({ reads: r }), items: "  external ok(n: int[0..3]): bool" });
+refuses("an external in a read (RD1)", "type.read_impure", EXT("  read N: bool"), reads("read N = ok(1)"));
+refuses("an external in an operand of a read (RD1)", "type.read_impure", EXT("  read N: bool"), reads("read N = b or not ok(1)", "  var b: bool"));
+refuses("now in a read (RD1)", "type.read_impure", READ("  read N: bool"), reads("read N = t != none and t < now", "  var t: time"));
+refuses("two instants compared in a read (RD1)", "type.read_impure", READ("  read N: bool"), reads("read N = t == u", "  var t: time  var u: time"));
+refuses("new in a read (RD1)", "type.read_impure", service({ decls: KD, contract: contract({ reads: "  read N: K" }) }), reads("read N = new"));
+refuses("a read that returns a collection (RD2)", "type.read_type", service({ decls: KD, contract: contract({ reads: "  read N: set K max 2" }) }), reads("read N = s", "  var s: set K max 2"));
+refuses("a read of another type (RD2)", "type.read_type", READ("  read N: bool"), reads("read N = 1"));
+refuses("an instant as the result (RD2)", "type.read_type", READ("  read N: time[0ms..5ms]"), reads("read N = t", "  var t: time"));
+
+const ROLE = "type R = enum { A, B }\ntype Z = enum { C }\ntype U = opaque";
+const from = (allow: string, port = "provides cli: Shop from R", items = "") => service({ decls: ROLE, port, items: `  allow { ${allow} }\n${items}`, contract: contract({ reads: "  read N: bool" }) });
+const FROM = reads("read N = true");
+refuses("a message 'allow' does not list (SN2)", "type.sender_unlisted", from("cli@N by any"), FROM);
+refuses("a read 'allow' does not list (SN2)", "type.sender_unlisted", from("cli?Ask by any"), FROM);
+refuses("a message listed twice (SN2)", "type.sender_unlisted", from("cli?Ask by A  cli?Ask by B  cli@N by any"), FROM);
+refuses("a sender of another type (SN1)", "type.sender_value", from("cli?Ask by C  cli@N by any"), FROM);
+refuses("a named sender of an opaque type (SN2)", "type.sender_value", from("cli?Ask by A  cli@N by any", "provides cli: Shop from U"), FROM);
+refuses("a sender type that is an integer (SN1)", "type.sender_type", from("cli?Ask by any  cli@N by any", "provides cli: Shop from int[0..1]"), FROM);
+refuses("the sender of a reply (SN3)", "type.sender_value", from("cli?Ask by any  cli@N by any", undefined, "  property p: never cli!Yes from A"), FROM);
+refuses("a sender that is no value of the type, where no name is bound (SN3)", "type.sender_value", from("cli?Ask by any  cli@N by any", undefined, "  property p: never cli?Ask from Alice"), FROM);
+refuses("'from' in a handler of a port without senders (SN3)", "type.sender_value", service(), comp("  on cli?Ask from w { send cli!Yes }"));
+refuses("the sender of a refusal, on a port without senders (SN3)", "type.sender_value", service({ decls: KD, contract: contract({ key: KEY }), port: "provides cli: Shop max 1", items: "  property p: never cli~Refused from Alice" }), comp("  on cli[k]?Ask { send cli[k]!Yes }"));
+refuses("the sender of a refusal, on a port with senders (SN3)", "type.sender_value", service({ decls: `${ROLE}\n${KD}`, contract: contract({ key: KEY }), port: "provides cli: Shop max 1 from R", items: "  allow { cli?Ask by any }\n  property p: never cli~Refused from A" }), comp("  on cli[k]?Ask { send cli[k]!Yes }"));
+refuses("the sender of a dead letter (SN3)", "type.sender_value", `${KD}
+contract Q { key k: K  message Job  message Ack  message Nack  protocol { initial I  I ? Job -> W  W ! Ack -> I  W ! Nack -> I } }
+service S { provides cli: Q max 1  faults { dead_letter 1 on cli }  property p: never cli~DeadLetter from A }`, comp("  on cli[k]?Job { send cli[k]!Ack }"));
+refuses("an outcome in 'allow' (SN2)", "type.sender_value", from("cli?Ask by any  cli@N by any  ok() is true by any", undefined, "  external ok(): bool"), FROM);
+// a name that is no sender would be bound, and with nothing to compare it with it would match every sender
+const ANY = "cli?Ask by any  cli@N by any";
+for (const [form, prop] of [
+  ["a goal", "goal g: reach cli?Ask from Bee"],
+  ["an amount", "property p: always count(cli?Ask from Bee) bound 9 <= 0"],
+  ["'precedes each'", "property p: cli?Ask from Bee precedes each cli!Yes"],
+  ["'respond'", "property p: after cli?Ask from Bee respond cli!Yes"],
+  ["the first event of 'only if'", "property p: cli?Ask from Bee only if cli!Yes"],
+  ["the second event of 'only if'", "property p: cli!Yes only if cli?Ask from Bee"],
+]) refuses(`a misspelt sender in ${form} (SN3)`, "type.sender_value", from(ANY, undefined, `  ${prop}`), FROM);
+// the sender's name is one more name of the event: given to a field too, it appears twice (in a goal, in a rule that
+// compares names, and in a handler)
+{
+  const sent = (prop: string) => `type T = opaque\ncontract C { message A(x: T)  message Ok  queue 1  protocol { initial I  I ? A -> W  W ! Ok -> I } }\nservice S { provides p: C from T  allow { p?A by any }  ${prop} }`;
+  const by = (who: string) => `component X for S { on p?A(x) from ${who} { send p!Ok } }`;
+  refuses("the sender named as a field, in a goal (SN3)", "type.duplicate_bind", sent("goal g: reach p?A(x) from x"), by("w"));
+  refuses("the sender named as a field, in 'precedes each' (SN3)", "type.duplicate_bind", sent("property q: p?A(x) from x precedes each p?A(x)"), by("w"));
+  refuses("the sender named as a field, in a handler (SN3)", "type.name_hidden", sent(""), by("x"));
+}
+refuses("an enum of senders with a value 'any' (SN1)", "type.sender_type", service({ decls: "type R = enum { any, B }", port: "provides cli: Shop from R", items: "  allow { cli?Ask by any }" }));
+refuses("a message field named 'from' on a port with senders (SN3)", "type.name_hidden", service({ decls: ROLE, port: "provides cli: Shop from R", items: "  allow { cli?Ask by any }", contract: contract().replace("message Ask", "message Ask(from: bool)") }), comp("  on cli?Ask(x) { send cli!Yes }"));
+refuses("a read parameter named 'from' on a port with senders (SN3)", "type.name_hidden", service({ decls: ROLE, port: "provides cli: Shop from R", items: "  allow { cli?Ask by any  cli@N by any }", contract: contract({ reads: "  read N(from: bool): bool" }) }), reads("read N(x) = x"));
+refuses("a state that replies and that no request leads to (RR3)", "type.rr_alternation", service({ contract: contract({ protocol: "    I ? Ask -> W\n    W ! Yes -> I\n    W ! No -> I\n    W ! Busy -> I\n    V ! Yes -> I" }) }));
+refuses("the sender bound by its position in a dead letter (SN3)", "type.event_bind_count", `${ROLE}
+${KD}
+contract Q { key k: K  message Job(b: bool)  message Ack  message Nack  protocol { initial I  I ? Job -> W  W ! Ack -> I  W ! Nack -> I } }
+service S { provides cli: Q max 1 from R  allow { cli?Job by A }  faults { dead_letter 1 on cli }  property p: cli?Job(b) from w precedes each cli~DeadLetter(b, w) }`, comp("  on cli[k]?Job(b) { send cli[k]!Ack }"));
+refuses("senders on a 'requires' port (SN1)", "type.sender_type", service({ decls: ROLE, port: "requires cli: Shop from R", items: "  allow { cli?Yes by any }" }), comp("  on cli?Yes { }\n  on cli?No { }\n  on cli?Busy { }"));
+for (const b of ["redeliver", "dead_letter 1"]) refuses(`'${b}' on a port with request clauses (RR5)`, "type.rr_port_side", service({ decls: KD, contract: contract({ key: KEY, protocol: "    I ? Ask -> W\n    W ! Ack -> I\n    W ! Nack -> I", clauses: "  request Ask -> Ack within 5ms else Nack" }).replace("message Yes", "message Ack").replace("message No\n", "message Nack\n").replace("  message Busy\n", ""), port: "provides cli: Shop max 1", items: `  faults { ${b} on cli }` }), comp("  on cli[k]?Ask { send cli[k]!Ack }"));
+const ARG = service({ decls: ROLE, port: "provides cli: Shop from R", items: "  allow { cli?Ask by any }", contract: contract().replace("message Ask", "message Ask(i: int[0..1])") });
+gives("a handler with its fields and its sender", "proved", ARG, comp("  on cli?Ask(i) from who { send cli!Yes }"));
+refuses("the sender's name also among the fields (SN3)", "type.handler_param_count", ARG, comp("  on cli?Ask(i, who) from who { send cli!Yes }"));
+refuses("the sender's name hides a field (SN3)", "type.name_hidden", ARG, comp("  on cli?Ask(who) from who { send cli!Yes }"));
+cases.push(["a component checked twice keeps its handler's fields and sender", (a) => {
+  const s = a.parse(ARG, "service"), c = a.parse(comp("  on cli?Ask(i) from who { send cli!Yes }"), "component");
+  const params = () => JSON.stringify(a.buildModel(s, c).component!.handlers.get("cli?Ask")!.params);
+  return params() === '["i","who"]' && params() === '["i","who"]';
+}]);
+
+// ---------------------------------------------------------------- the generated property
+const G = "cli.Ask.answered";
+gives("a component that answers at once", "proved", service(), ANSWER);
+gives("a component that answers from a timer within the bound", "proved", service(), comp("  timer t\n  on cli?Ask { start t after 4ms }\n  on t { send cli!Busy }"));
+gives("a component whose timer and lag pass the bound", `property ${G}`, service(), comp("  timer t\n  on cli?Ask { start t after 5ms }\n  on t { send cli!Busy }"));
+gives("a component whose timer passes the bound", `property ${G}`, service(), comp("  timer t\n  on cli?Ask { start t after 9ms }\n  on t { send cli!Busy }"));
+gives("a component that does not answer", "deadlock", service(), comp("  on cli?Ask { }"));
+gives("a component that does not answer and re-arms its timer", `property ${G}`, service(), comp("  timer t\n  on cli?Ask { start t after 3ms }\n  on t { start t after 3ms }"));
+gives("a component that answers twice", "send_outside_protocol", service(), comp("  on cli?Ask { send cli!Yes  send cli!No }"));
+gives("a component that answers again from a timer", "send_outside_protocol", service(), comp("  timer t\n  on cli?Ask { start t after 1ms  send cli!Yes }\n  on t { send cli!Busy }"));
+const keyed = (max: number, items = "") => service({ decls: KD, contract: contract({ key: KEY }), port: `provides cli: Shop max ${max}`, items });
+// two conversations, one timer: a second request starts the timer of the first again, whose reply is then late, while
+// the second is answered at once, which the property without `for each` takes for the reply to both
+const LATE = comp("  var a: K\n  timer t\n  on cli[k]?Ask { if a == none { a = k  start t after 3ms } else { start t after 9ms  send cli[k]!Yes } }\n  on t { send cli[a]!Busy  a = none }");
+gives("a keyed port: each conversation answered", "proved", keyed(2), comp("  on cli[k]?Ask { send cli[k]!Yes }"));
+gives("a keyed port: one conversation late while another is answered", `property ${G}`, keyed(2), LATE);
+cases.push(["a keyed port: the property is for each key", (a) => { const r = a.check(keyed(2), comp("  on cli[k]?Ask { send cli[k]!Yes }")); return r.result === "proved" && r.properties.some((p) => p.startsWith(`${G}: for each `)); }]);
+const PER = (items = "") => service({ decls: KD, contract: contract({ key: KEY }), port: "provides cli: Shop", items });
+gives("a per component", "proved", PER(), comp("  on cli?Ask { send cli!Yes }", "component C for S per k: K"));
+gives("a per component that is late", `property ${G}`, PER(), comp("  timer t\n  on cli?Ask { start t after 5ms }\n  on t { send cli!Busy }", "component C for S per k: K"));
+cases.push(["the clauses, the reads and the senders in a proof, as data", (a) => {
+  const r = a.check(from("cli?Ask by A  cli@N by any", "provides cli: Shop serve within 2ms from R"), reads("read N = true"));
+  return r.result === "proved" && JSON.stringify([r.requests, r.reads, r.senders]) === JSON.stringify([
+    [{ port: "cli", request: "Ask", replies: ["Yes", "No"], else: "Busy", within_ms: 5, property: G, serve_within_ms: 2 }],
+    [{ port: "cli", read: "N", params: [], type: "bool" }],
+    [{ port: "cli", type: "R", allow: [{ event: "cli?Ask", by: ["A"] }, { event: "cli@N", by: "any" }] }],
+  ]);
+}]);
+cases.push(["a program without the new forms has none of the keys", (a) => {
+  const r = a.check(service({ contract: contract({ clauses: "" }) }), ANSWER);
+  return r.result === "proved" && !("requests" in r) && !("reads" in r) && !("senders" in r);
+}]);
+cases.push(["viz gen refuses the program", (a) => { const r = a.generate(service(), ANSWER); return r.result === "error" && r.errors[0].code === "gen.frontend_forms"; }]);
+
+// ---------------------------------------------------------------- reads in every state
+const RS = (decl: string, items = "", clauses = "") => service({ decls: KD, contract: contract({ reads: decl, clauses, messages: "" }), items, time: "" });
+gives("a read whose value is always in its type", "proved", RS("  read N: int[0..3]"), reads("read N = 3"));
+gives("a read out of its type at the initial state", "runtime_error", RS("  read N: int[1..3]"), reads("read N = n", "  var n: int[0..3]"));
+gives("a read out of its type in a later state", "runtime_error", RS("  read N: int[0..1]"), comp("  var n: int[0..3]\n  read N = n\n  on cli?Ask { if n < 2 { n = n + 1 } send cli!Yes }"));
+gives("a read that divides by zero for one argument", "runtime_error", RS("  read N(a: int[0..3]): int[0..9]"), reads("read N(a) = 9 / (3 - a)"));
+gives("a read that is none", "runtime_error", RS("  read N: K"), reads("read N = k", "  var k: K"));
+gives("a read that fails only on two distinct opaque arguments", "runtime_error", RS("  read Eq(a: K, b: K): bool"), reads("read Eq(a, b) = (a == b) or (1 / zero == 0)", "  var zero: int[0..1]"));
+gives("a read that fails only on two equal opaque arguments", "runtime_error", RS("  read Eq(a: K, b: K): bool"), reads("read Eq(a, b) = (a != b) or (1 / zero == 0)", "  var zero: int[0..1]"));
+gives("a read that fails only on an argument above another", "runtime_error", service({ decls: "type O = ordered", contract: contract({ reads: "  read Gt(a: O, b: O): bool", clauses: "" }), time: "" }), reads("read Gt(a, b) = (a <= b) or (1 / zero == 0)", "  var zero: int[0..1]"));
+gives("a read of an instant that is none", "proved", READ("  read Set: bool"), comp("  var t: time\n  read Set = t != none\n  on cli?Ask { t = now  send cli!Yes }"));
+cases.push(["the error of a read has its name, its code and its arguments", (a) => {
+  const r = a.check(RS("  read Eq(a: K, b: K): bool"), reads("read Eq(a, b) = (a == b) or (1 / zero == 0)", "  var zero: int[0..1]"));
+  return r.result === "violation" && r.code === "runtime.division_by_zero" && r.detail.includes("the read Eq(#1, #2)");
+}]);
+cases.push(["viz run stops at a state whose read fails", (a) => {
+  const r = a.run(RS("  read N: int[0..1]"), comp("  var n: int[0..3]\n  read N = n\n  on cli?Ask { n = 2 send cli!Yes }"), { trace: [{ act: { type: "env_send", port: "cli", msg: "Ask", values: [] } }, { act: { type: "deliver", port: "cli" } }] });
+  return r.result === "violation" && r.kind === "runtime_error" && r.steps.length === 3;
+}]);
+/** a read of n parameters of one type, whose value does not fail */
+const MANY = (n: number, type: string, vars = "", on = "send cli!Yes") => {
+  const ps = Array.from({ length: n }, (_x, j) => `a${j}`);
+  return [service({ decls: `${KD}\ntype O = ordered`, contract: contract({ reads: `  read N(${ps.map((p) => `${p}: ${type}`).join(", ")}): bool`, clauses: "" }), time: "" }),
+    comp(`${vars}\n  read N(${ps.join(", ")}) = a0 == a1\n  on cli?Ask { ${on} }`)] as const;
+};
+// the combinations of n arguments with no value present: the Bell numbers for opaque ones (52, 203), the numbers of
+// weak orders for ordered ones (75, 541); the read is evaluated exactly that many times in a state
+for (const [n, type, count] of [[5, "K", 52], [6, "K", 203], [4, "O", 75], [5, "O", 541]] as [number, string, number][]) {
+  const [s, c] = MANY(n, type);
+  gives2(`a read of ${n} ${type === "K" ? "opaque" : "ordered"} arguments with a budget of its ${count} combinations`, "proved", s, c, count);
+  gives2(`a read of ${n} ${type === "K" ? "opaque" : "ordered"} arguments with a budget of one less`, "limit.read_arguments", s, c, count - 1);
+  cases.push([`the ${count} combinations of ${n} ${type === "K" ? "opaque" : "ordered"} arguments are those evaluated`, (a) => evaluated(a, s, c) === count]);
+}
+{ // the values of the state count: with one value present, three opaque arguments take 15 combinations, not 5
+  const [s, c] = MANY(3, "K", "  var k: K", "k = new  send cli!Yes");
+  gives2("a read past the budget in a later state", "limit.read_arguments", s, c, 14);
+  gives2("a read within the budget in every state", "proved", s, c, 15);
+}
+
+cases.push(["a named read with more orders than the budget is reported as the read", (a) => {
+  const s = service({ decls: "type O = ordered", contract: contract({ reads: "  read N(a: O, b: O, c: O): bool", clauses: "" }), time: "", items: "  goal g: reach cli@N" });
+  const r = a.check(s, reads("read N(a, b, c) = a < b or b < c"), { maxStates: 26 });
+  return r.result === "inconclusive" && r.code === "limit.read_arguments" && r.reason.startsWith("the read 'N' takes 27 combinations");
+}]);
+{
+  // two reads of 10 arguments each, both named: 20 choices for the client in each state
+  const s = service({ contract: contract({ reads: "  read M(a: int[0..9]): bool\n  read N(a: int[0..9]): bool", clauses: "" }), time: "", items: "  goal g: reach cli@M\n  goal h: reach cli@N" });
+  const c = comp("  read M(a) = a > 3\n  read N(a) = a > 5\n  on cli?Ask { send cli!Yes }");
+  gives2("the choices of two named reads together, within the budget", "proved", s, c, 20);
+  gives2("the choices of two named reads together, one past the budget", "limit.read_arguments", s, c, 19);
+}
+/** a read of two arguments of domains far past any budget, which fails on the first: one that is evaluated ends at once */
+const WIDE = [MANY(2, "int[0..4294967295]")[0], MANY(2, "bool")[1].replace("a0 == a1", "1 / a0 > a1")] as const;
+cases.push(["viz run has the checker's budget for the reads of a state", (a) => {
+  const got = (p: readonly [string, string], maxStates?: number, trace: unknown[] = []) => { const r = a.run(p[0], p[1], { trace, ...(maxStates ? { maxStates } : {}) }) as { result: string; code?: string; steps?: unknown[] }; return `${r.result} ${r.code ?? ""} ${r.steps?.length ?? 0}`; };
+  const over = "inconclusive limit.read_arguments 1", ends = "stopped stop.end_of_trace 1";
+  return got(WIDE) === over && got(MANY(2, "int[0..9]"), 99) === over && got(MANY(2, "int[0..9]"), 100) === ends
+    && got(MANY(5, "K"), 51) === over && got(MANY(5, "K"), 52) === ends;
+}]);
+{ // a budget above the longest list: the values are taken one at a time, and a read the client makes is refused first
+  const huge = 5_000_000_000, wide = "  read N(a: int[0..4294967295]): bool", first = comp("  read N(a) = 1 / a > 0\n  on cli?Ask { send cli!Yes }");
+  gives2("a read that fails on the first value of a domain longer than any list", "runtime_error", RS(wide), first, huge);
+  cases.push(["viz run takes the values of such a domain one at a time", (a) => (a.run(RS(wide), first, { trace: [], maxStates: huge }) as { kind?: string }).kind === "runtime_error"]);
+  cases.push(["the choices of a client over such a domain are refused before they are listed, and a larger budget is not advised", (a) => {
+    const r = a.check(RS(wide, "  goal g: reach cli@N"), first, { maxStates: huge });
+    return r.result === "inconclusive" && r.code === "limit.read_arguments" && r.reason.includes("whatever its budget") && !r.reason.includes("--max-states");
+  }]);
+}
+gives2("a read of a domain too wide to list", "limit.read_arguments", ...WIDE, 1_000_000);
+{ // a client that makes a read chooses among every present and new value: five arguments of five new values each, 3125
+  // choices, though the read is evaluated 52 times
+  const [s, c] = MANY(5, "K"), named = s.replace(/\n\}\s*$/, "\n  goal g: reach cli@N\n}\n");
+  gives2("a read no goal names, within the budget", "proved", s, c, 3124);
+  gives2("the choices of the client of a read a goal names, within the budget", "proved", named, c, 3125);
+  gives2("the choices of the client of a read a goal names, one past the budget", "limit.read_arguments", named, c, 3124);
+}
+
+// ---------------------------------------------------------------- read events
+const COUNT = comp("  var n: int[0..2]\n  read N = n\n  on cli?Ask { if n < 2 { n = n + 1 } send cli!Yes }");
+gives("a read's value in a property", "property p", RS("  read N: int[0..2]", "  property p: always last(cli@N(v): v) <= 1"), COUNT);
+gives("a read's value within its bound", "proved", RS("  read N: int[0..2]", "  property p: always last(cli@N(v): v) <= 2"), COUNT);
+gives("a read before a message", "property p", RS("  read N: int[0..2]", "  property p: cli?Ask precedes cli@N"), COUNT);
+gives("a goal that reads", "proved", RS("  read N: int[0..2]", "  goal g: reach cli!Yes, cli@N"), COUNT);
+gives("a read does not answer: the client is not waited for", "obligation p", RS("  read N: int[0..2]", "  property p: after cli!Yes respond cli@N"), COUNT);
+gives("a read's opaque argument", "property p", RS("  read Has(a: K): bool", "  property p: cli@Has(a, v) precedes each cli@Has(a, v)"), reads("read Has(a) = a == k", "  var k: K"));
+cases.push(["reads no property names add no state and no transition", (a) => {
+  const f = (items: string) => a.check(RS("  read N: int[0..2]", items), COUNT);
+  const none = f(""), goal = a.check(service({ contract: contract({ clauses: "" }), time: "" }), comp("  var n: int[0..2]\n  on cli?Ask { if n < 2 { n = n + 1 } send cli!Yes }"));
+  return none.result === "proved" && goal.result === "proved" && none.states === goal.states && none.transitions === goal.transitions;
+}]);
+cases.push(["a counterexample with a read replays in viz run", (a) => {
+  const s = RS("  read N: int[0..2]", "  property p: always last(cli@N(v): v) <= 1");
+  const r = a.check(s, COUNT);
+  if (r.result !== "violation") return false;
+  const q = a.run(s, COUNT, { trace: r.steps });
+  return q.result === "violation" && q.property === "p" && JSON.stringify(q.steps) === JSON.stringify(r.steps) && r.steps[r.steps.length - 1].events?.[0] === "cli@N";
+}]);
+
+// ---------------------------------------------------------------- senders
+const WHO = comp("  read N = true\n  on cli?Ask from w { if w == A { send cli!Yes } else { send cli!No } }");
+gives("a sender 'allow' does not list never sends", "proved", from("cli?Ask by A  cli@N by any", undefined, "  property p: never cli?Ask from B\n  property q: never cli!No"), WHO);
+gives("a sender 'allow' lists sends", "property p", from("cli?Ask by A or B  cli@N by any", undefined, "  property p: never cli?Ask from B"), WHO);
+gives("'any' is every sender", "property p", from("cli?Ask by any  cli@N by any", undefined, "  property p: never cli!No"), WHO);
+gives("a reader 'allow' does not list never reads", "proved", from("cli?Ask by A  cli@N by A", undefined, "  property p: never cli@N from B"), WHO);
+gives("a reader 'allow' lists reads", "property p", from("cli?Ask by A  cli@N by any", undefined, "  property p: never cli@N from B"), WHO);
+const OWN = (body: string) => comp(`  var o: U\n  read N = true\n  on cli?Ask from w { ${body} }`);
+const FIRST = from("cli?Ask by any  cli@N by any", "provides cli: Shop from U", "  property p: only cli?Ask from w precedes each cli?Ask from w".replace("only", "first"));
+gives("an opaque sender: another may send", "property p", FIRST, OWN("send cli!Yes"));
+const ACK = service({ decls: ROLE, port: "provides cli: Shop from U", contract: contract({ messages: "", reads: "" }), items: "  allow { cli?Ask by any }\n  property p: at_most 1 cli!No\n  goal g: reach cli!Yes, cli!No" });
+gives("an opaque sender compared with the first one", "property p", ACK, comp("  var o: U\n  on cli?Ask from w { if o == none { o = w } if o == w { send cli!Yes } else { send cli!No } }"));
+cases.push(["the detail of an unreachable goal names the sender", (a) => {
+  const r = a.check(from("cli?Ask by A  cli@N by any", undefined, "  goal g: reach cli?Ask from B"), WHO);
+  return r.result === "violation" && r.kind === "unreachable_goal" && r.detail!.includes("(reach cli?Ask from B)");
+}]);
+cases.push(["viz run does not say that a request still pending has a reply", (a) => {
+  const s = service({ items: "  faults { dup 1 on cli }" });
+  const act = [{ type: "env_send", port: "cli", msg: "Ask", values: [] }, { type: "dup", port: "cli", queue: "to_component", index: 0 }, { type: "deliver", port: "cli" }, { type: "deliver", port: "cli" }].map((x) => ({ act: x }));
+  const r = a.run(s, comp("  timer t\n  on cli?Ask { start t after 1ms }\n  on t { send cli!Busy }"), { trace: act });
+  const last = r.result === "stopped" ? r.steps[r.steps.length - 1].action : "";
+  if (process.argv.includes("--verbose") && !last.includes("once there is one")) console.log(`    pending copy: ${JSON.stringify(r).slice(0, 300)}`);
+  return last.includes("from its record") && last.includes("once there is one");
+}]);
+cases.push(["viz run lists a read no property names", (a) => {
+  const s = from(ANY);
+  const r = a.run(s, WHO, { trace: [] });
+  return r.result === "stopped" && r.enabled!.some((x) => x.type === "read" && x.read === "N");
+}]);
+cases.push(["a provider with request clauses is not asked for 'idempotent'", (a) => {
+  const s = (clauses: string) => service({ contract: contract({ clauses }), port: "requires cli: Shop" }).replace("service S", "service S durable");
+  const warned = (clauses: string) => {
+    const r = a.check(s(clauses), comp("  on cli?Yes { }\n  on cli?No { }\n  on cli?Busy { }")) as ReturnType<typeof check> & { warning_codes?: { code: string }[] };
+    if (r.result === "error" && process.argv.includes("--verbose")) console.log(`    idempotent: ${r.errors[0].message}`);
+    if (r.result !== "proved") throw new Error(`the program is not proved: ${r.result}`);
+    return (r.warning_codes ?? []).some((w) => w.code === "warning.durable_no_idempotent");
+  };
+  return !warned("  request Ask -> Yes, No within 5ms else Busy") && warned("");
+}]);
+cases.push(["viz run refuses a sender 'allow' does not list", (a) => {
+  const s = from("cli?Ask by A  cli@N by A");
+  const go = (act: unknown) => { const r = a.run(s, WHO, { trace: [{ act }] }); return r.result === "error" ? "error" : r.result; };
+  return go({ type: "env_send", port: "cli", msg: "Ask", values: ["A"] }) === "stopped" && go({ type: "env_send", port: "cli", msg: "Ask", values: ["B"] }) === "error"
+    && go({ type: "read", port: "cli", read: "N", values: ["A"] }) === "stopped" && go({ type: "read", port: "cli", read: "N", values: ["B"] }) === "error";
+}]);
+cases.push(["a seeded run sends only what 'allow' lists", (a) => {
+  const s = from("cli?Ask by A  cli@N by A", undefined, "  property p: never cli?Ask from B\n  property q: never cli@N from B");
+  return [1, 2, 3, 4].every((seed) => { const r = a.run(s, WHO, { seed, steps: 60 }); return r.result === "stopped" && r.steps.length > 40; });
+}]);
+
+// ---------------------------------------------------------------- RR-S and RR-R over every state (Lemma ET)
+/** The states reached in `depth` actions (time passing by 1 ms one of them), each checked: no reply is in flight, and
+ *  the peer's state is the component's, but while a request it sent is in flight or lost, when it is the state that
+ *  request leads to. The outcomes met are returned, so that a case can say that it met the refusals. */
+function lemma(a: Api, s: string, c: string, depth: number, values: (t: RType) => Value[]): { ok: boolean; outcomes: Set<string>; states: number } {
+  const m = a.buildModel(a.parse(s, "service"), a.parse(c, "component"));
+  const comp1 = m.component!;
+  const sem = new a.Sem(m.service, new a.Dsl(comp1, m.service), { ...(comp1.per ? { per: comp1.per.type } : {}), timers: comp1.timers ?? [], entryTimers: entryTimersOf(comp1.vars) });
+  const init = sem.initial();
+  if (init.k !== "ok") return { ok: false, outcomes: new Set(), states: 0 };
+  const outcomes = new Set<string>();
+  const trans = m.service.ports[0].contract.trans;
+  let ok = true;
+  const both = (mv: string, ev: string, ci: { m: string; d?: 1 }[], co: unknown[], last: { m: string } | null, lost: boolean) => {
+    if (co.length) return false;
+    if (mv === ev) return true;
+    // ahead by the request it sent last
+    return !!last && trans.get(mv)!.get(`?${last.m}`) === ev && (lost || ci.some((x) => x.m === last.m));
+  };
+  const holds = (st: State, faulty: boolean) => (st.cv ? st.cv[0].every((x) => both(x.mv, x.ev, x.ci, x.co, x.last, faulty)) : both(st.mv[0], st.ev[0], st.ci[0], st.co[0], st.last[0], faulty));
+  const seen = new Set([JSON.stringify(init.state)]);
+  let level = [init.state];
+  const lossy = m.service.faults.list.some((f) => f.kind === "loss");
+  for (let d = 0; d < depth && level.length && ok; d++) {
+    const next: State[] = [];
+    for (const st of level) {
+      const acts: Action[] = sem.enabled(st, values).flatMap((x) => (x.type === "deliver" && !x.late ? [x] : [x]));
+      for (const x of [...acts, { type: "advance", ms: 1 } as Action]) {
+        let r;
+        try { r = sem.step(st, x); } catch (e) { if (x.type === "advance") continue; throw e; }
+        if (r.k !== "ok") { if (r.k === "disabled") continue; ok = false; continue; }
+        if (r.outcome) outcomes.add(r.outcome);
+        if (!holds(r.state, lossy)) ok = false;
+        const k = JSON.stringify(r.state);
+        if (!seen.has(k)) { seen.add(k); next.push(r.state); }
+      }
+    }
+    level = next;
+  }
+  return { ok, outcomes, states: seen.size };
+}
+const dom = (t: RType): Value[] => (t.k === "opaque" ? ["#1", "#2", "#3"] : t.k === "enum" ? t.values : t.k === "bool" ? [false, true] : t.k === "int" ? [t.lo, t.hi] : [null]);
+const TIMER = comp("  timer t\n  on cli?Ask { start t after 1ms }\n  on t { send cli!Busy }");
+cases.push(["Lemma ET, a plain port with copies: no reply in flight, one state on both sides", (a) => {
+  const r = lemma(a, service({ items: "  faults { dup 2 on cli }" }), TIMER, 9, dom);
+  return r.ok && r.outcomes.has("replayed") && r.outcomes.has("received");
+}]);
+const REFUSED = service({ decls: KD, contract: contract({ key: KEY, protocol: "    I ? Ask -> W\n    W ! Yes -> J\n    W ! No -> I\n    W ! Busy -> I\n    J ? Ask -> W" }), port: "provides cli: Shop max 1", items: "  faults { dup 1 on cli }" });
+cases.push(["Lemma ET, a refused opening returns the peer to its state (RR-R)", (a) => {
+  const r = lemma(a, REFUSED, comp("  on cli[k]?Ask { send cli[k]!Yes }"), 7, dom);
+  return r.ok && r.outcomes.has("refused") && r.outcomes.has("replayed");
+}]);
+const WINDOW = service({ contract: contract().replace("message Ask", "message Ask(at: time[0ms..2ms])"), items: "  faults { dup 1 on cli }" });
+cases.push(["Lemma ET, a request outside its window returns the peer to its state, and its copy is not taken (RR-R)", (a) => {
+  const r = lemma(a, WINDOW, comp("  on cli?Ask(at) { send cli!Yes }"), 7, dom);
+  return r.ok && r.outcomes.has("rejected") && r.outcomes.has("replayed");
+}]);
+cases.push(["after a refusal the client may ask again: the goal is reached past a late request", (a) => {
+  const r = a.run(WINDOW, comp("  on cli?Ask(at) { send cli!Yes }"), { trace: [
+    { act: { type: "env_send", port: "cli", msg: "Ask", values: [null] } }, { act: { type: "deliver", port: "cli", late: true } },
+    { act: { type: "env_send", port: "cli", msg: "Ask", values: [null] } }, { act: { type: "deliver", port: "cli", times: [0] } },
+    { act: { type: "env_send", port: "cli", msg: "Ask", values: [null] } }] });
+  return r.result === "stopped";
+}]);
+// a component that would fill an ordinary port's queue: with RR-S no reply waits, so the client's next request is
+// the only thing in flight
+gives("the replies of a client that never reads its queue do not fill it", "proved", service({ contract: contract().replace("  protocol {", "  queue 1\n  protocol {") }), ANSWER);
+cases.push(["serve within is kept with the port", (a) => { const m = a.buildModel(a.parse(service({ port: "provides cli: Shop serve within 3ms" }), "service"), null); return m.service.ports[0].serve === 3 && m.service.ports[0].dedup === true; }]);
+
+// a counterexample is replayed with the budget of its search, above the default: with time and on a timeline (the last
+// cases: they are the slowest, and a mutation ends at the first case that fails)
+{
+  const past = (line: string, field: string) => `${line}contract C { message A${field}  message B  protocol { initial I  I ? A -> P  P ! B -> I }  read R(x: int[0..10000000]): bool }
+service S { provides cli: C  ${line ? "" : "time { timer lag 1ms }  "}property p: never cli!B }`;
+  gives2("a violation beside a read past the default budget, with time", "property p", past("", ""), "component K for S { read R(x) = true  on cli?A { send cli!B } }", 20_000_000);
+  gives2("a violation beside a read past the default budget, on a timeline", "property p", past("type H = timeline back 1 max 1\n", "(h: H[0..2])"),
+    "component K for S { read R(x) = true  on cli?A(h) { send cli!B } }", 20_000_000);
+}
+
+// ---------------------------------------------------------------- the run, then the mutations
+const real: Api = { check, run: runComponent, generate, parse, buildModel, Dsl: DslComponent, Sem: Semantics };
+/** the cases that fail on the sources */
+let bad = new Set<string>();
+const failing = (a: Api, stopAtFirst: boolean): string[] => {
+  const out: string[] = [];
+  for (const [name, holds] of cases) {
+    if (a !== real && bad.has(name)) continue; // it says nothing of the mutation
+    let ok = false;
+    try { ok = holds(a); } catch (e) { if (a === real) console.log(`    ${name}: ${(e as Error).message}`); }
+    if (!ok) { out.push(name); if (stopAtFirst) break; }
+  }
+  return out;
+};
+let failures = 0, passes = 0;
+const line = (ok: boolean, what: string) => { if (ok) { passes++; console.log(`  ok   ${what}`); } else { failures++; console.log(`  FAIL ${what}`); } };
+bad = new Set(failing(real, false));
+for (const [name] of cases) line(!bad.has(name), name);
+
+// the parallel search gives the same bytes: a proof with senders and reads, a read that fails in some state, and one
+// past the budget in a later state. Without time (the search with time is serial), in chunks of any size, and each
+// time the workers expand states
+Object.assign(parallelHooks, { serialBelow: 0, minChunk: 1, maxChunk: 3 });
+for (const [what, s, c, maxStates] of [
+  ["a proof with reads and senders", service({ decls: ROLE, port: "provides cli: Shop from R", items: "  allow { cli?Ask by A or B  cli@N by any }\n  property p: never cli!Busy", contract: contract({ reads: "  read N: bool", clauses: "" }), time: "" }), WHO],
+  ["a read that fails", RS("  read N: int[0..1]"), comp("  var n: int[0..3]\n  read N = n\n  on cli?Ask { if n < 2 { n = n + 1 } send cli!Yes }")],
+  ["a read past the budget in a later state", ...MANY(3, "K", "  var k: K", "k = new  send cli!Yes"), 14],
+] as [string, string, string, number?][]) {
+  const text = (r: ReturnType<typeof check>) => JSON.stringify(r, (k, v) => (k === "ms" ? undefined : v));
+  const opts = maxStates === undefined ? {} : { maxStates };
+  const x = text(check(s, c, opts)), sent = parStats.statesSent, again = parStats.redone + parStats.fallbacks, y = text(check(s, c, { ...opts, workers: 2 }));
+  line(x === y && !x.includes('"error"'), `${what}: the parallel search gives the same result`);
+  line(parStats.statesSent > sent && parStats.redone + parStats.fallbacks === again, `${what}: the workers expanded ${parStats.statesSent - sent} states, none again on the main thread`);
+}
+disposePools();
+
+/** each breaks one rule in a copy of the sources: the file, the text (which occurs once) and what replaces it */
+const MUTATIONS: { name: string; file: string; from: string; to: string }[] = [
+  { name: "RR2: the initial state may send", file: "lang/typecheck.ts", from: "if (pending(d.initial)) err", to: "if (false) err" },
+  { name: "RR2: a state may receive and send", file: "lang/typecheck.ts", from: "if (new Set(outs(st).map((k) => k[0])).size > 1) err", to: "if (false) err" },
+  { name: "RR3: a pending state may send another request's reply", file: "lang/typecheck.ts", from: "if (k.slice(1) !== q.else && !q.replies.includes(k.slice(1))) alt(", to: "if (false) alt(" },
+  { name: "RR3: a reply may lead to a pending state", file: "lang/typecheck.ts", from: "} else if (pending(t.to)) alt(", to: "} else if (false) alt(" },
+  { name: "RR3: a pending state may lack the timeout reply", file: "lang/typecheck.ts", from: "if (!trans.get(st)!.has(`!${q.else}`)) alt(", to: "if (false) alt(" },
+  { name: "RR3: two requests may lead to one state", file: "lang/typecheck.ts", from: "if (was !== undefined && was !== t.msg) alt(", to: "if (false) alt(" },
+  { name: "the generated property is not generated", file: "lang/typecheck.ts", from: "return ports.filter((p) => p.provided).flatMap((p) => (p.contract.requests ?? [])", to: "return ports.filter(() => false).flatMap((p) => (p.contract.requests ?? [])" },
+  { name: "the generated property of a keyed port is without 'for each'", file: "lang/typecheck.ts", from: "const each = !!p.contract.key && !per;", to: "const each = false;" },
+  { name: "a read may call an external", file: "lang/typecheck.ts", from: "case \"call\": return bad(`the external ${e.name}`, \"keep the external's answer in a variable\");", to: "case \"call\": return;" },
+  { name: "opaque arguments share one new value", file: "run/step.ts", from: "const present = [...new Set([...opaques, ...before(\"opaque\")])];\n          let m = 1;", to: "const present = [...new Set([...opaques])];\n          let m = 1;" },
+  { name: "ordered arguments share the new values", file: "run/step.ts", from: "const present = [...new Set([...ordereds, ...before(\"ordered\")])].sort(compare);", to: "const present = [\"~0\"];\n          if (k) { args.push(args[0]); const f = go(k + 1); args.pop(); return f; }" },
+  { name: "opaque and ordered arguments are not counted", file: "run/step.ts", from: "if (count > max) return { read: r.read, count };", to: "" },
+  { name: "a wide domain is listed to be counted", file: "run/step.ts", from: "case \"int\": return t.hi - t.lo + 1;", to: "case \"int\": return Array.from({ length: t.hi - t.lo + 1 }).length;" },
+  { name: "the replay of a counterexample has the default budget", file: "check/keyed.ts", from: "{ trace: acts, maxStates, scale:", to: "{ trace: acts, scale:" },
+  { name: "the replay of a counterexample on a timeline has the default budget", file: "check/keyed.ts", from: "{ trace: acts, maxStates });", to: "{ trace: acts });" },
+  { name: "the choices of a client over a long domain are listed", file: "run/step.ts", from: "named.has(r.name) ? Math.min(max, LISTED_CHOICES) : max", to: "max" },
+  { name: "the choices of a client that reads are not counted", file: "run/step.ts", from: "if (total > Math.min(max, LISTED_CHOICES)) return", to: "if (false as boolean) return" },
+  { name: "the choices of the reads a client makes are counted one read at a time", file: "run/step.ts", from: "      total += this.offered(", to: "      total = this.offered(" },
+  { name: "a named read past the orders is reported as a message", file: "check/keyed.ts", from: "if (read) return { code", to: "if (false as boolean) return { code" },
+  { name: "viz run evaluates a read of any domain", file: "run/run.ts", from: "const over = wide ?? sem.readsOver(s, maxStates);", to: "const over = sem.readsOver(s, maxStates);" },
+  { name: "viz run counts no opaque and ordered argument", file: "run/run.ts", from: "const over = wide ?? sem.readsOver(s, maxStates);", to: "const over = wide;" },
+  { name: "viz run ignores its budget", file: "run/run.ts", from: "opts.maxStates ?? DEFAULT_MAX_STATES", to: "DEFAULT_MAX_STATES" },
+  { name: "the values of the state are not counted", file: "run/step.ts", from: "const present = { opaque: opaqueIn(own).size, ordered: orderedIn(own).length };", to: "const present = { opaque: 0, ordered: 0 };" },
+  { name: "an ordered argument is counted without its gaps", file: "run/step.ts", from: "n * (kind === \"opaque\" ? 1 : d + 1)", to: "n" },
+  { name: "SN3: a runtime event may name a sender", file: "lang/typecheck.ts", from: "if (e.dir === \"~\" && e.from) err(", to: "if (false as boolean && e.from) err(" },
+  { name: "SN2: an outcome in 'allow' is not refused first", file: "lang/typecheck.ts", from: "if (a.event.dir === \"is\") err(", to: "if (false as boolean) err(" },
+  { name: "SN3: the sender is taken out of a handler's fields by its name", file: "lang/typecheck.ts", from: "if (h.fromAdded) {", to: "if (h.from !== undefined && h.params[declared] === h.from) {" },
+  { name: "SN3: a handler checked again keeps the sender twice", file: "lang/typecheck.ts", from: "if (h.fromAdded) {", to: "if (false as boolean) {" },
+  { name: "SN3: a goal's misspelt sender matches every sender", file: "lang/typecheck.ts", from: "senderCompared([e], []);", to: "" },
+  { name: "SN3: an amount's misspelt sender matches every sender", file: "lang/typecheck.ts", from: "senderCompared(a.e, []);", to: "" },
+  { name: "SN3: a misspelt sender of A matches every sender", file: "lang/typecheck.ts", from: "senderCompared(p.a, p.b);", to: "" },
+  { name: "SN3: a misspelt sender of 'only if' matches every sender (first event)", file: "lang/typecheck.ts", from: "senderCompared(p.b, p.c);", to: "" },
+  { name: "SN3: a misspelt sender of 'only if' matches every sender (second event)", file: "lang/typecheck.ts", from: "senderCompared(p.c, p.b);", to: "" },
+  { name: "SN3: a dead letter binds its sender by position", file: "lang/typecheck.ts", from: "if (port.from && e.binds) {", to: "if (false as boolean && e.binds) {" },
+  { name: "SN1: a 'requires' port may have senders", file: "lang/typecheck.ts", from: "if (!p.provided || (type.k !== \"enum\"", to: "if ((type.k !== \"enum\"" },
+  { name: "RR5: a broker may hold a port with request clauses", file: "lang/typecheck.ts", from: "if (bk) err(", to: "if (false as boolean && bk) err(" },
+  { name: "SN1: a sender may be named 'any'", file: "lang/typecheck.ts", from: "if (type.k === \"enum\" && type.values.includes(\"any\")) err(", to: "if (false as boolean) err(" },
+  { name: "SN3: a field may be named 'from'", file: "lang/typecheck.ts", from: "if (m.fields.some((f) => f.name === SENDER)) err(", to: "if (false as boolean) err(" },
+  { name: "RR3: a state no request leads to may reply", file: "lang/typecheck.ts", from: "if (pending(st) && !into.has(st)) err(", to: "if (false as boolean) err(" },
+  { name: "the unreachable goal is named without its sender", file: "check/keyed.ts", from: "${e.from ? ` from ${e.from.name}` : \"\"}`).join", to: "`).join" },
+  { name: "viz run says a pending request had a reply", file: "run/render.ts", from: "the reply, once there is one, or", to: "the reply it had, or" },
+  { name: "viz run lists only the reads a property names", file: "run/run.ts", from: "...openings(s), ...unnamed]", to: "...openings(s)]" },
+  { name: "a provider with request clauses is asked for 'idempotent'", file: "check/explore.ts", from: "!p.provided && !p.contract.requests && ", to: "!p.provided && " },
+  { name: "the reads are not evaluated in each state", file: "run/step.ts", from: "if (!this.reads.size) return null;", to: "return null;" },
+  { name: "RR-S: the reply joins the queue (plain port)", file: "run/step.ts", from: "if (isRR(pj) && pj.provided) { done.ev[j]", to: "if (false) { done.ev[j]" },
+  { name: "RR-S: the reply joins the queue (keyed port)", file: "run/step.ts", from: "if (isRR(pj) && pj.provided) { c.ev", to: "if (false) { c.ev" },
+  { name: "RR-R: a refusal leaves the peer ahead", file: "run/step.ts", from: "if (conv) conv.ev = conv.mv; else n.ev[i] = n.mv[i];", to: "" },
+  { name: "RR-R: a refusal is not recorded", file: "run/step.ts", from: "n.dd!.push({ p: i, k: conv ? conv.k : null, id: head.id!, r: [] });", to: "" },
+  { name: "a copy of a request puts a reply in flight", file: "run/step.ts", from: "if (isRR(p)) return { k: \"ok\", state: n, events: [], outcome: \"replayed\" };", to: "if (isRR(p)) { (conv ? conv.co : n.co[i]).push({ m: \"Busy\", a: [] }); return { k: \"ok\", state: n, events: [], outcome: \"replayed\" }; }" },
+  { name: "SN2: the environment sends from any sender", file: "run/step.ts", from: "values(f.type).filter((v) => v === null || by.includes(v as string))", to: "values(f.type)" },
+  { name: "SN2: a step takes any sender", file: "run/step.ts", from: "return !by || by === \"any\" || by.includes(values[values.length - 1] as string);", to: "return true;" },
+  { name: "SN2: an unlisted event is allowed", file: "lang/typecheck.ts", from: "if (!allow.some((x) => x.ev === ev)) err(\"type.sender_unlisted\"", to: "if (false) err(\"type.sender_unlisted\"" },
+  { name: "SN3: an event's sender is not compared", file: "run/step.ts", from: "(e.sender === undefined || values[values.length - 1] === e.sender)", to: "true" },
+  { name: "read actions are not explored", file: "run/step.ts", from: "for (const read of this.readNames[i]) {", to: "for (const read of [] as string[]) {" },
+  { name: "viz gen takes the program", file: "check/oracle.ts", from: "if (fp) {", to: "if (false as boolean && fp) {" },
+];
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-frontend-"));
+try {
+  fs.writeFileSync(path.join(tmp, "package.json"), JSON.stringify({ type: "module" }));
+  for (const [k, mu] of MUTATIONS.entries()) {
+    const src = fs.readFileSync(path.join(pkgDir, "src", mu.file), "utf8").replace(/\r\n/g, "\n");
+    const n = src.split(mu.from).length - 1;
+    if (n !== 1) { line(false, `mutation "${mu.name}": its text occurs ${n} times in src/${mu.file}`); continue; }
+    const root = path.join(tmp, `m${k}`, "src");
+    fs.cpSync(path.join(pkgDir, "src"), root, { recursive: true });
+    fs.copyFileSync(path.join(pkgDir, "package.json"), path.join(tmp, `m${k}`, "package.json"));
+    fs.writeFileSync(path.join(root, mu.file), src.replace(mu.from, () => mu.to));
+    const at = (f: string) => import(pathToFileURL(path.join(root, f)).href);
+    const [o, i, t, p, s] = await Promise.all([at("check/oracle.ts"), at("check/impl.ts"), at("lang/typecheck.ts"), at("lang/parser.ts"), at("run/step.ts")]);
+    const caught = failing({ check: o.check, run: o.runComponent, generate: o.generate, parse: p.parse, buildModel: t.buildModel, Dsl: i.DslComponent, Sem: s.Semantics }, true);
+    line(caught.length > 0, `mutation "${mu.name}" is caught${caught.length ? ` by: ${caught[0]}` : ""}`);
+  }
+} finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+
+console.log(`  ${cases.length} cases, ${MUTATIONS.length} mutations in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+// ------------------------------------------------------------------ with acceleration (item 7)
+// A read is a function of the variables and the key, and a clause is a property with a bound: skipping a period of a
+// timer changes the result of neither. A read that a property observes can happen in every period: none is skipped. The programs of generate-periodic.ts, with reads and a clause added.
+console.log("[--accelerate: programs with reads and clauses, with and without it]");
+{
+  const added: [string, (i: number) => string, string, string][] = [
+    ["a read that never fails", () => "read Live: bool", "read Live = live", ""],
+    ["a read that fails once a timer fired", () => "read Live: bool", "var z: int[0..1] = 1\n  read Live = live or 1 / z == 1", ""],
+    ["a read that a property observes", () => "read Live: bool", "read Live = live", "cli@Live precedes cli!Late"],
+    ["a clause", (i) => `request Req -> Resp within ${[2, 5, 9, 14][i % 4]}ms else Late\n  read Live: bool`, "read Live = live", ""],
+  ];
+  for (const [name, contract, component, property] of added) {
+    let jumps = 0, compared = 0, differ = "";
+    const verdicts = new Set<string>();
+    for (let seed = 1; seed <= 400; seed++) {
+      const g = generatePeriodic(seed);
+      // a contract with clauses has one for every request
+      if (name === "a clause" && g.service.includes("message Ping")) continue;
+      const s = g.service.replace(/\n\}\n/, `\n  ${contract(seed)}\n}\n`).replace(/\n\}\n$/, property ? `\n  property seen: ${property}\n}\n` : "\n}\n");
+      let c = g.component.replace("\n  on ", `\n  ${component}\n  on `);
+      if (component.startsWith("var z")) c = c.replace("\n  on tm {", "\n  on tm { z = 0 ");
+      const r = comparePeriodic(check, s, c, 6_000);
+      if (r.why) differ ||= `seed ${seed}: ${r.why}`;
+      if (r.verdict) { compared++; verdicts.add(r.verdict); }
+      jumps += r.jumps;
+    }
+    const met = (property ? jumps === 0 : jumps > 0) && verdicts.has("proved") && verdicts.has("property") && (!component.startsWith("var z") || verdicts.has("runtime_error"));
+    line(!differ && met, `${name}: ${compared} programs agree, ${jumps} chains skipped (${[...verdicts].sort().join(", ")})${differ && `; ${differ}`}`);
+  }
+}
+
+console.log(failures ? `\n${failures} FAILED, ${passes} passed` : `\nall ${passes} checks passed`);
+process.exit(failures ? 1 : 0);

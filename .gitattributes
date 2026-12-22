@@ -1,3 +1,6 @@
 * text=auto eol=lf
 # VIZ sources. (A linguist-language mapping waits until GitHub Linguist knows VIZ.)
 *.viz text eol=lf
+# compiled time zones, whose SHA-256 is recorded, and the listing of gate G1
+packages/vizlang/tz/zoneinfo/** -text -diff
+*.gz -text -diff

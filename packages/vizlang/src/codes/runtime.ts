@@ -28,6 +28,8 @@ export const RUNTIME = {
   // not a step's error: the durable HTTP adapter's answer (403) to a request whose fencing headers it cannot
   // authenticate (docs/design/durable-op6.md 11.2), before anything of the instance is read
   "runtime.peer_unauthenticated": { rule: "spec.md#generating-code-and-running-it", summary: "A request to the durable HTTP adapter that carries fencing headers (Viz-Store, Viz-Generation, Viz-Fence) without a signature that verifies with the key peerAuth binds to its store, or to an adapter with neither peerAuth keys nor peerAuth \"none\"; refused with 403, nothing read or recorded." },
+  // not a step's error: the runtime's constructor throws it, and no handler runs
+  "runtime.frontend_forms": { rule: "spec.md#requests-reads-and-senders-01", summary: "The runtime was given a program with request clauses, reads or senders, whose rules it does not run yet.", values: ["port"] },
   // not a step's error: the durable HTTP adapter's answer (422) to a unit with more ids than the capacity of a port
   // with retention by age, none of them recorded (docs/design/durable-proof.md 3.7), after the response index is read
   "runtime.unit_over_capacity": { rule: "spec.md#generating-code-and-running-it", summary: "A unit of messages to the durable HTTP adapter, none of whose ids the instance has recorded, with more ids than the capacity of a port with retention by age: it can never be taken, so it is refused with 422, nothing committed or recorded." },

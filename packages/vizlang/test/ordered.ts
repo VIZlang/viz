@@ -231,6 +231,13 @@ service S { provides p: C  ${types.includes("duration") ? "time { timer lag 1ms 
   const impl = "component X for S { on p?A(x) { }  on p?B(y) { } }";
   const props = ["p?A(x) precedes each p?B(x)", "after p?A(x) respond p?B(x)", "p?A(x) or p?B(x) precedes each p?B(x)", "p?B(x) only if p?A(x)"];
   const codeOf = (c: typeof check, s: string) => { const r = c(s, impl); return r.result === "error" ? r.errors[0].code : r.result; };
+  /** where the error of two types is: the second event that uses the name, on the line of the property (the event on
+   *  the right, but for 'or', whose alternatives come first) */
+  const second = (p: string) => p.includes(" or ") ? p.indexOf("p?B(x)") : p.lastIndexOf("p?");
+  const placed = (c: typeof check, s: string, p: string) => {
+    const r = c(s, impl), at = s.indexOf(`property q: ${p}`) + "property q: ".length + second(p), before = s.slice(0, at).split("\n");
+    return r.result === "error" && r.errors[0].line === before.length && r.errors[0].column === before[before.length - 1].length + 1;
+  };
   /** the two types, their declarations, and whether they are one type */
   const cases: [string, string, string, boolean][] = [
     ["ordered", "ordered", "", false], ["T", "ordered", "type T = ordered", false], ["T", "U", "type T = ordered type U = ordered", false], ["T", "T", "type T = ordered", true],
@@ -240,10 +247,10 @@ service S { provides p: C  ${types.includes("duration") ? "time { timer lag 1ms 
     ["enum { V1, V2 }", "enum { V1, V2 }", "", true], ["int[0..1]", "int[0..2]", "", true], ["bool", "bool", "", true],
     ["G", "G", "type G = duration { 1s, 2s }", true], ["G", "H", "type G = duration { 1s, 2s } type H = duration { 1s, 2s }", false],
   ];
-  // one type: a verdict, not an error of another code; two types: that error
+  // one type: a verdict, not an error of another code; two types: that error, at the second event
   const wrong = (c: typeof check, [a, b, types, one]: (typeof cases)[number]) => props.filter((p) => {
     const got = codeOf(c, bound(a, b, p, types));
-    return one ? got !== "proved" && got !== "violation" : got !== "type.bind_types_differ";
+    return one ? got !== "proved" && got !== "violation" : got !== "type.bind_types_differ" || !placed(c, bound(a, b, p, types), p);
   });
   for (const k of cases) { const bad = wrong(check, k); line(!bad.length, `${k[0]} and ${k[1]}${k[2] ? ` (${k[2]})` : ""}: ${k[3] ? "one type" : "two types, refused"}${bad.length ? `; not in ${bad.join(" | ")}` : ""}`); }
   const two = check(bound("ordered", "ordered", props[0]), impl);
@@ -255,6 +262,9 @@ service S { provides p: C  requires r: C  property q: p?A(x) precedes each r!A(x
   await eachMutant([
     { name: "types compared by their text", file: "lang/typecheck.ts", from: "a.k === b.k && (a as { name?: string }).name === (b as { name?: string }).name", to: "(a.k === \"int\" && b.k === \"int\") || typeName(a) === typeName(b)" },
     { name: "types compared by their kind", file: "lang/typecheck.ts", from: "a.k === b.k && (a as { name?: string }).name === (b as { name?: string }).name", to: "a.k === b.k" },
+    { name: "the error at the first event of a binding", file: "lang/typecheck.ts", from: "${inPlace(per[0].get(n)!, t)}`, e.loc", to: "${inPlace(per[0].get(n)!, t)}`, a[0].loc" },
+    { name: "the error at the first alternative", file: "lang/typecheck.ts", from: "${inPlace(m.get(n)!, per[0].get(n)!)}`, a[i].loc", to: "${inPlace(m.get(n)!, per[0].get(n)!)}`, a[0].loc" },
+    { name: "the error of 'only if' at its property", file: "lang/typecheck.ts", from: "${inPlace(was, t)}`, e.loc", to: "${inPlace(was, t)}`, pr.loc" },
     { name: "one type refused, with another code", file: "lang/typecheck.ts", from: "const checkBinding = (a: EventRef[], b: EventRef[]) => {", to: "const checkBinding = (a: EventRef[], b: EventRef[]) => { for (const e of a) for (const t of bindsOf(e).values()) if (t.k === \"int\") err(\"type.cannot_compare\", \"refused\", e.loc);" },
   ], (m, mutated) => {
     const caught = cases.filter((k) => wrong(mutated, k).length).map(([a, b]) => `${a} and ${b}`);

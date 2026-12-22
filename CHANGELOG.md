@@ -10,6 +10,28 @@ breaking changes.
 
 ### Added
 
+- **The tz data of named zones (item 4 of 0.2, milestone M1; docs/design/item4-proof.md).** The
+  reader of compiled zones (`src/lang/tz.ts`: TZif version 2 or later and the rule of its footer, expanded as far as a
+  date type needs; a file it does not understand in full is refused), the wall clock of a zone (`src/lang/dates.ts`:
+  the first instant of a label, the monotone wall clock, the unit of an instant), and the build script of the vendored
+  files (`scripts/tz.ts`), which takes the archives of the release pinned in `scripts/tz-release.json` and downloads
+  nothing. The package ships the 341 canonical zones of release 2026f (`tz/`), and CI compiles them again and compares.
+  Tested by `test/tz.ts` (gates G1, every zone against the release's own `zdump` through 2100, and G2, with their
+  mutations) and `test/tz-host.ts` (G4: the same output under three host time zones). No program can name a zone yet
+  (milestone M2), so no verdict changes.
+- **Requests, reads and senders in the language and the checker (item 9 of 0.2, milestone M1; docs/spec.md, "Requests,
+  reads and senders").** A contract may pair each request with its replies, `request Add -> Added, Full within 200ms
+  else Busy`: the protocol then alternates request and reply, and the checker proves the generated property
+  `cli.Add.answered`, for each conversation, that the reply comes in time. On such a `provides` port the client takes a
+  reply in the step that sends it, and a refused request returns it to the state it was in. A contract may declare
+  reads (`read Total: Amount`), which the component defines (`read Total = total`): each is evaluated in every reachable
+  state for every argument, and `cli@Total(v)` is an event of properties. A port may have senders (`from Role`), with
+  `allow { cli?Add by Customer }` listing who may send each message and make each read; a handler binds the sender
+  with `from who`. A port may declare its service budget, `serve within S`. A proof lists `requests`, `reads` and
+  `senders` as data. `viz gen` and the runtime refuse these programs (`gen.frontend_forms`, `runtime.frontend_forms`)
+  until the runtime runs their rules. New codes `type.rr_*`, `type.read_*`, `type.sender_*`, `limit.read_arguments`,
+  `syntax.request_clause_form` and `syntax.allow_form`; the example `examples/cart`; the gate `test/frontend.ts` with its
+  mutations, and `run-timed.ts --frontend`, random programs against the reference explorer. No other program changes.
 - **The mode of the search of brokers and its conditions (item 3 of 0.2, milestone M1; docs/design/item3-proof.md).**
   `viz check --brokers native` or `--brokers reference` (the option `brokers` of `check`). Given, every result except an
   error has the new key `search`: the mode and, for `native`, for each port with `redeliver` or `dead_letter`, the
@@ -42,7 +64,7 @@ breaking changes.
   are still refused. No result of a program E4 took before changes (gate G4: 1,000 random programs, those of
   `test/e4.ts` and the corpus, byte for byte against outputs recorded with the engine as it was). New gates:
   `test/differential/run-e4.ts --opaque` (G1 and G3: 3,000 random programs of `generate-opaque.ts` against the default
-  engine) and `test/e4-opaque.ts` (the corpus, directed programs and nine mutations). Open item O7: the ids of copied
+  engine) and `test/e4-opaque.ts` (the corpus, directed programs and 13 mutations). Open item O7: the ids of copied
   messages on a requires port can give E4 more skeletons than the default search has states.
 - **A coded error for the calendar outside its domain (item 5 of 0.2, owner decision O6 (a);
   docs/design/item5-proof.md section 12).** **Verdicts change for programs that reach it.** `add_months`,
@@ -729,6 +751,13 @@ breaking changes.
   15 workers, the default on 16 logical cores (8 physical, AMD Ryzen 7 3800X), and 2,019 s with 10 workers. Its
   longest unit is well under five minutes, so the machine's throughput bounds it: each process runs about twice
   as slowly when every core is busy.
+- **Checks that could pass without comparing what they name.** No verdict changes. A differential test, whole or merged
+  from its parts, fails unless it ran every seed of `--count`, and a case of `test/exactness` that is skipped is a failure
+  (`test/shard.ts`, new). The comparison of engine E4 with the default engine checks the kind, property, code and detail E4
+  reports, does not count two inconclusive results or two errors as agreement, and needs the whole record of gate G4.
+  `test/encode.ts` tests the columns and tables of the state store around 2^16 entries and records of 255 bytes, and
+  `test/always.ts` compares its count of states. `test/po17-lemmas.ts` has programs with two timelines, tells NaN from `none`
+  and fails on a check without a case. New conformance case `two-timelines`.
 
 ### Changed
 
@@ -886,6 +915,7 @@ breaking changes.
 
 ### Fixed
 
+- **A message field of a `duration` type in a service without `time`, keys or another form of 0.1.** `viz check` ended with `internal error: opaque
 - **Hand-offs between durable services over HTTP, at the edges of what HTTP and a host carry (item 1 of 0.2, after
   milestone M4c; docs/design/durable-op6.md 11.2, 11.5).** With `peerAuth` keys, a hand-off whose message id (which
   holds the instance's name) or `Conversation-Key` has a character of U+0080 to U+00FF now verifies: the body was

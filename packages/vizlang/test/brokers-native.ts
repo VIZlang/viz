@@ -200,6 +200,30 @@ console.log("[the explorer's verdicts are the checker's, with and without the la
   line(!differ && met.has("proved") && [...met.keys()].some((k) => k.startsWith("violation")), `${[...met].map(([k, v]) => `${k} ${v}`).join(", ")}${differ && `; ${differ}`}`);
 }
 
+console.log("[the same with reads and senders on the broker port (item 9)]");
+{
+  const reads = (s: string) => sub(s, ["  message Job(b: Body)", "  read Any: bool\n  message Job(b: Body)"]);
+  const senders = (props = "") => `type Who = enum { WA, WB }\n${worker("redeliver on jobs, dead_letter 2 on jobs", props, "  allow { jobs?Job by any }\n", "provides jobs: Deliver max 1 from Who")}`;
+  const reply = (r: string, vars = "") => handler(`send jobs[m]!${r}`, vars);
+  const byWho = (vars = "") => sub(handler("if who == WA { send jobs[m]!Ack } else { send jobs[m]!Nack }", vars), ["?Job(b)", "?Job(b) from who"]);
+  const F = "redeliver on jobs, dead_letter 2 on jobs", busy = "  var n: int[0..1] = 0\n  read Any = n == 1\n";
+  const programs: [string, string, string][] = [
+    ["a read", reads(worker(F)), sub(reply("Ack", busy), ["{ send", "{ n = 1 - n  send"])],
+    ["a read a property observes, violated", reads(worker(F, "  property p: never jobs!Nack\n  property q: jobs?Job precedes jobs@Any\n")), reply("Ack", busy)],
+    ["a read after a reply", reads(worker(F, "  property p: after jobs!Ack never jobs@Any\n")), reply("Ack", busy)],
+    ["senders", senders(), byWho()],
+    ["senders in a property, violated", senders("  property p: never jobs?Job from WB\n"), reply("Ack")],
+    ["senders in a property that holds", senders("  property p: for each m: jobs[m]?Job from WA or jobs[m]?Job from WB precedes jobs[m]!Ack\n"), byWho()],
+  ];
+  for (const [name, svc, comp] of programs) {
+    const r = check(svc, comp, { maxStates: 50_000 });
+    if (r.result === "error") { line(false, `${name}: ${r.errors[0].message}`); continue; }
+    const want = verdictOf(r), x = new Explorer(load(name, svc, comp));
+    const got = [[false, false], [true, false], [true, true]].map(([b, c]) => measure(x, { b, c }, 200_000));
+    line(want !== null && x.hasB && x.hasC && got.every((g) => g?.result === want), `${name}: ${got.map((g) => (g ? `${g.states} ${g.result}` : "too many states")).join(", ")}; the checker: ${want}`);
+  }
+}
+
 // ------------------------------------------------------------------ G3
 console.log(`[G3: R against itself, graphs up to ${G3_NODES} nodes]`);
 /** The checker's own expansion of a state (keyed.ts, as a worker of the parallel search runs it): the edges it lists

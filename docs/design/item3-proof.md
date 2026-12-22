@@ -726,6 +726,9 @@ Every verdict in native mode carries these rows; the reference mode carries only
 | durable-runtime.ts: queue worker, dead_letter 10, dup 1 | 144, 10 | 144, 9 | 272 | 156 | no (NC) | no (NC) | violation, queue_full (4) |
 | po17-o7.ts: a worker with other state names | 45, 2 | 45, 2 | 45 | 29 | no (NC) | no (NC) | proved |
 
+- **Reads and senders (item 9).** The conditions are the same with them. A read depends only on the component's
+  variables, which neither a reordering of conversations nor the take of a reply changes, and a sender is one more value
+  of its message. `test/brokers-native.ts` compares the layers with the checker on programs with both.
 - **Q7, layer A: not built.** The profile (`test/broker-measure.ts --profile`), without time, in shares of the store's
   bytes and of the search's time. The "compact record" is a prototype of layer A's record, written for the same states
   in a store of its own. It has no decoder, so its time is compared to encode only. The time of the conversations is

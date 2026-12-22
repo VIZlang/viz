@@ -3,7 +3,7 @@
 //
 // An ordered pipeline. The calling thread ("main") keeps the one store. Workers (worker_threads) expand chunks of
 // consecutive state ids that are already stored, and send back, per state, the stored forms of its successors in
-// order and what else the expansion found (goals, the F6 limit, a failure, a cut). Main merges the chunks strictly in
+// order and what else the expansion found (goals, the F6 and read limits, a failure, a cut). Main merges the chunks strictly in
 // id order and interns each successor where the serial loop (`stepSerial` in keyed.ts) would have, so ids, parents,
 // successor numbers, the budget's cut, the first violation and the goals are the serial ones.
 //
@@ -32,7 +32,9 @@ import type { State } from "../run/step.js";
 /** What a worker learns from expanding one state, besides its successors. `redo`: the worker's encoding made a
  *  decision that depends on the ids (a conversation of 2 bytes or less kept in place), so main expands the state
  *  again itself. */
-export interface ParOutcome { goals: number[]; limit: string | null; failure: { kind: string; property?: string } | null; cut: string | null; redo: boolean }
+/** a state whose expansion would list more combinations than the state budget (F6, item 9) */
+export interface StateLimit { code: "limit.ordered_combinations" | "limit.read_arguments"; reason: string }
+export interface ParOutcome { goals: number[]; limit: StateLimit | null; failure: { kind: string; property?: string } | null; cut: string | null; redo: boolean }
 /** The worker's side of exploreKeyed: its store (encoder, decoder and replica of the tables), the canonical key of
  *  the initial state and the key of the typechecked program (`programKey`; both to check that the worker built the
  *  program main checks), and the expansion of one state, whose successors it writes (as the store's record written)
