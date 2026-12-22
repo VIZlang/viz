@@ -597,7 +597,20 @@ component C for S {
 - A counterexample has concrete instants: the checker solves the trace's constraints for the earliest instants,
   in exact decimals of ms (at most 6 digits), and `viz run` replays it. Each step shows `now`, and `timers`, the
   armed timers and their deadlines; instants show as `"@5000ms"` from the start of the run.
-- Cost: a timer re-armed periodically inside a long deadline costs about deadline / period zones.
+- Cost: a timer re-armed periodically inside a long deadline costs about deadline / period zones, unless
+  `--accelerate` skips the periods.
+- **Acceleration** (0.2). `viz check --accelerate` (`accelerate: true` in the library, off by default) skips whole
+  periods of a timer that re-arms itself for the same duration and changes nothing else, while nothing else can happen
+  (no message, fault, other timer or timeout, and no bound of a timed property): a 5 s poll inside a deadline has the
+  same number of states whatever the deadline. The result is the same whenever both searches conclude; `states` and
+  `transitions` differ. A violation found after a skip is reported by the search without acceleration, which then
+  runs: it is that search's, counterexample included, byte for byte. If that search reaches a limit first (the state
+  budget), the result is `inconclusive` with the code `limit.accelerated_trace`, and its reason names the violation
+  found. When the search met such a timer, a result other than a counterexample has `acceleration`: `jumps`, the chains
+  of periods skipped; `stepped`, the firings explored one at a time because something else could happen in the period,
+  which are not accelerated yet (a client that may send at any time, for example); and a `note` that says so when there
+  are any. The option changes nothing on a program without time or without such a timer. The definitions and the proof
+  are in docs/design/item7-proof.md.
 - **Two stored instants compared** (D2). Every constant of such a comparison, positive and negative, is a constant
   of G*. Each successor zone is split, before the extrapolation, on the difference of each pair of instants held in
   variables: below each constant, equal to it, or between two; each piece is a successor, and after the
@@ -938,7 +951,7 @@ diagrams (BDDs, built in, with no dependency), instead of listing them value by 
 
 ## Checker output
 
-`viz check [--max-states N] [--timing] [--engine bdd] [--workers N] <service> <component>` prints one JSON object on stdout. The exit
+`viz check [--max-states N] [--timing] [--engine bdd] [--workers N] [--accelerate] <service> <component>` prints one JSON object on stdout. The exit
 code is 0 for `proved`, 1 for a violation, 2 for an error (a syntax or type error, an unreadable file, a
 usage error), 3 for `inconclusive` (the state budget was exhausted, or a handler run was cut) and 4 for an internal error (a bug in
 the checker, never a verdict on the component). The output is the same, byte for
