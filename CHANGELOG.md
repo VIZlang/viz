@@ -10,6 +10,15 @@ breaking changes.
 
 ### Added
 
+- **The tz data of named zones (item 4 of 0.2, milestone M1; docs/design/item4-proof.md).** The
+  reader of compiled zones (`src/lang/tz.ts`: TZif version 2 or later and the rule of its footer, expanded as far as a
+  date type needs; a file it does not understand in full is refused), the wall clock of a zone (`src/lang/dates.ts`:
+  the first instant of a label, the monotone wall clock, the unit of an instant), and the build script of the vendored
+  files (`scripts/tz.ts`), which takes the archives of the release pinned in `scripts/tz-release.json` and downloads
+  nothing. The package ships the 341 canonical zones of release 2026f (`tz/`), and CI compiles them again and compares.
+  Tested by `test/tz.ts` (gates G1, every zone against the release's own `zdump` through 2100, and G2, with their
+  mutations) and `test/tz-host.ts` (G4: the same output under three host time zones). No program can name a zone yet
+  (milestone M2), so no verdict changes.
 - **Authenticated peers in the durable HTTP adapter (item 1 of 0.2, milestone M4c's part on OI-13 (a);
   docs/design/durable-op6.md section 11).** **Breaking: by default `serveDurable` refuses the fencing headers.** A
   request that carries `Viz-Store`, `Viz-Generation`, `Viz-Fence` or `Viz-Fence-Store` is answered 403 with the new

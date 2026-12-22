@@ -3,3 +3,6 @@ Copyright 2026 The VIZ authors
 
 This product includes software developed by The VIZ authors.
 Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+packages/vizlang/tz and packages/vizlang/test/tz/zdump.txt.gz are compiled from the IANA Time Zone Database, which is
+in the public domain (https://www.iana.org/time-zones).
