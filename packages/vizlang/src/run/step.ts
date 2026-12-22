@@ -975,8 +975,9 @@ export class Semantics {
         if (dk.t[0] < 0) throw new Error(`${a.type}: the run with a date clock has not started`);
         for (let i = 0; i < dk.h.length; i++) {
           if (!this.clock.require(NOW, "<", { base: dk.h[i]!, off: 0 })) {
-            const c = this.dclocks[i];
-            return { k: "disabled", why: dk.t[i] >= this.clocks!.last[i] ? `outside_date_range: the range of ${c.name} has ended` : `the unit of ${c.name} ends first` };
+            // on the concrete clock, a range that ended says so, whichever clock is declared first (the search shows no reason)
+            const over = opts.clock ? -1 : this.ended(n), c = this.dclocks[over < 0 ? i : over];
+            return { k: "disabled", why: over >= 0 ? `outside_date_range: the range of ${c.name} has ended` : `the unit of ${c.name} ends first` };
           }
         }
       }
@@ -1147,6 +1148,13 @@ export class Semantics {
       };
       return [l.name, c];
     }));
+  }
+
+  /** On the concrete clock, the first clock of dates whose range has ended at the state's instant, or -1: no step and no
+   *  time is left then */
+  ended(s: State): number {
+    const dk = s.dk;
+    return !dk || dk.t[0] < 0 ? -1 : dk.h.findIndex((h, i) => h! <= s.now! && dk.t[i] >= this.clocks!.last[i]);
   }
 
   private advance(n: State, ms: number): StepResult {

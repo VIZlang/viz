@@ -25,6 +25,11 @@ breaking changes.
   (`syntax.date_needs_zone`, `syntax.offset_form`, `syntax.expected_service_item`), with the same codes. The VS Code
   extension's checker, whose build had stopped working, builds and loads again, with the zones, and `npm test` runs the
   extension's tests on it (`test/vscode-checker.ts`).
+- **`viz run --seed` with time.** A seeded run ended in an error when a timer was at its deadline and time could pass to a
+  later one, in most runs of a program with two timers, and in every long run of a program that reads a clock of
+  dates. Now what is due comes first, time also passes from unit to unit, and the run stops at the end of the range
+  (`stop.no_action`). A step refused there says that the range has ended, whichever clock is declared first, and a
+  crash of the checker inside a trace's step is no longer reported as an invalid trace.
 - **The last instant of a run with several clocks of dates (docs/design/item4-proof.md, O4).** When `viz run` advances
   to the exact end of a date range, every other clock now shows the unit that ends there, as in the checker; before, a
   clock with a boundary at that instant showed its next unit unless a timer waited for it. The same holds

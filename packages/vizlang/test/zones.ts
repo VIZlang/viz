@@ -284,6 +284,7 @@ function clocksAgree(D: typeof DatesT, count: number, seen = { compared: 0, date
     seen.compared++;
     for (let k = 0; k < c.segments; k++) {
       const s = c.segment(k), mid = c.at(s.hi - 0.25);
+      for (const [j, us] of units.entries()) if (c.toEnd(j, s.t[j]) !== us.at(-1)!.to - from - s.end[j]) return `${show}: from the end of unit ${s.t[j]} of clock ${j} to the end of its range: ${c.toEnd(j, s.t[j])}`;
       for (const [j, us] of units.entries()) {
         const x = us.find((y) => y.from <= from + s.lo && from + s.lo < y.to)!;
         if (s.t[j] !== x.unit || s.end[j] !== x.to - from || mid.t[j] !== x.unit) return `${show}: segment ${k}, clock ${j}`;
@@ -415,6 +416,26 @@ function endOfRange(S: typeof StepT): string | null {
   try { sem.step(end.state, { type: "advance", ms: 1 }); return "time passes the end of the range"; } catch (e) { if (!/outside_date_range/.test((e as Error).message)) return (e as Error).message; }
   return null;
 }
+/** viz run --seed with clocks of dates: a run ends at its number of steps, or at the end of the range with nothing left
+ *  to do; it replays; and no other step is refused for the wrong reason there, whichever clock is declared first */
+function seededRuns(run1: Tool["runComponent"]): string | null {
+  const c = "component X for S {\n  timer T\n  on cli?Go { start T after 20min }\n  on T { send cli!Ok(now(D)) }\n}\n", E = "type E = date 30min in @2027-03-28T00:00 .. @2027-03-28T09:00 zone +01:00", D = "type D = date 1h in @2027-03-28T00:00 .. @2027-03-28T04:00 zone Europe/Paris";
+  const two = c.replace("component X for S {\n", "component X for S {\n  var e: E\n").replace("{ start T", "{ e = now(E)  start T");
+  let ended = 0;
+  for (const [t, comp, last] of [[D, c, "@2027-03-28T04:00"], [`${E}\n${D}`, two, "@2027-03-28T03:30"], [D, TODAY, "@2027-03-28T04:00"]]) for (let seed = 1; seed <= 20; seed++) {
+    const r = run1(service(t), comp, { seed, steps: seed % 2 ? 60 : 8 }) as Outcome & { code?: string; enabled?: unknown[] };
+    if (r.result !== "stopped") return `seed ${seed}: ${r.result}: ${r.message}`;
+    const moved = r.steps!.some((x, i) => i > 0 && label(x) !== label(r.steps![i - 1]));
+    if (r.steps!.length > 20 && !moved) return `seed ${seed}: no unit ends`;
+    if (r.code === "stop.no_action") { ended++; if (r.enabled!.length || label(r.steps!.at(-1)!) !== last) return `seed ${seed}: at the end, ${label(r.steps!.at(-1)!)} and ${r.enabled!.length} steps listed`; }
+    const again = run1(service(t), comp, { trace: r.steps as never }) as Outcome;
+    if (JSON.stringify(again.steps) !== JSON.stringify(r.steps)) return `seed ${seed}: its trace does not replay: ${again.message}`;
+  }
+  if (ended < 10) return `${ended} runs reach the end of the range`;
+  // D's range ends after 4 hours (02:00 is no hour that day), when a unit of E, declared first, ends too
+  const at = run1(service(`${E}\n${D}`), two, { trace: [{ act: { type: "env_send", port: "cli", msg: "Go", values: [] } }, { act: { type: "advance", ms: 4 * HOUR } }, { act: { type: "deliver", port: "cli" } }] as never }) as Outcome;
+  return at.message?.endsWith("outside_date_range: the range of D has ended") ? null : `a step at the end of D's range: ${at.message}`;
+}
 /** The text of the boundary step at the end of 01:00, before the gap */
 function boundaryText(S: typeof StepT, R: typeof RenderT): string | null {
   const m = buildModel(parse(service("type D = date 1h in @2027-03-28T01:00 .. @2027-03-28T04:00 zone Europe/Paris"), "service"), parse(TODAY, "component"));
@@ -425,6 +446,7 @@ function boundaryText(S: typeof StepT, R: typeof RenderT): string | null {
 }
 console.log("[the end of a range in a gap]");
 { const bad = boundaryText(steps, render); line(bad === null, bad ?? "the text of a boundary step names the unit after the gap"); }
+{ const bad = seededRuns(runComponent); line(bad === null, bad ?? "viz run --seed: 60 runs pass from unit to unit, with timers and without, stop at the end of the range, and replay"); }
 { const bad = endOfRange(steps); line(bad === null, bad ?? "no boundary step, no other step and no time beyond the last unit that is not empty"); }
 
 /** the summary, and the exit code */
@@ -437,10 +459,15 @@ if (process.argv.includes("--hosts")) { end(); process.exit(); }
 // ---------------------------------------------------------------- the mutations of section 9 on M2's and M3's code
 
 const LAST = "this.clocks!.last[i]";
-type Gate = "runs" | "G7" | "definition" | "end" | "text" | "language" | "start" | "G5";
-const GATES: Record<Gate, string> = { runs: "the runs with timers and decimals", G7: "G7", definition: "the clocks against the definition", end: "the end of a range in a gap", text: "the text of a boundary step", language: "the refusal of an empty range, and the text of a proof", start: "the start of a run (Q6)", G5: "G5" };
+type Gate = "seeds" | "runs" | "G7" | "definition" | "end" | "text" | "language" | "start" | "G5";
+const GATES: Record<Gate, string> = { seeds: "the seeded runs", runs: "the runs with timers and decimals", G7: "G7", definition: "the clocks against the definition", end: "the end of a range in a gap", text: "the text of a boundary step", language: "the refusal of an empty range, and the text of a proof", start: "the start of a run (Q6)", G5: "G5" };
 const ALIVE = "readonly last: readonly number[];";
 const MUTANTS: (Mutation & { gate: Gate | null })[] = [
+  { gate: "seeds", name: "a seeded run draws the checker's boundary step", file: "run/run.ts", from: 'a.type !== "tick" && due(s, a)', to: "due(s, a)" },
+  { gate: "seeds", name: "a seeded run goes on at the end of the range", file: "run/run.ts", from: "if (sem.ended(s) >= 0) return", to: "if (sem.ended(s) >= 9) return" },
+  { gate: "seeds", name: "a seeded run passes the deadline of a timer that is due", file: "run/run.ts", from: "x.b * scale - s.now!));", to: "x.b * scale - s.now!).filter((d) => d > 0));" },
+  { gate: "seeds", name: "the reason of a refusal is of the clock declared first", file: "run/step.ts", from: "const over = opts.clock ? -1 : this.ended(n)", to: "const over = -1" },
+  { gate: "definition", name: "the time to the end of a range counted in units of G", file: "lang/dates.ts", from: "return absEnd(this.cs[i]) - unitStart(t + 1, this.cs[i]); }", to: "return (this.cs[i].n - t - 1) * this.cs[i].g; }" },
   // the control: a copy with no mutation passes every gate, so a gate that fails is not the copy failing to run
   { gate: null, name: "none", file: "lang/dates.ts", from: ALIVE, to: ALIVE },
   { gate: "G7", name: "a fixed offset's boundaries 1 ms late", file: "lang/dates.ts", from: ": L - s.off! * 60_000);", to: ": L - s.off! * 60_000 + 1);" },
@@ -455,7 +482,7 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "G7", name: "the start of a run in a fixed offset written with it", file: "lang/dates.ts", from: 'this.zoned ? offsetText(o) : ""', to: "offsetText(o)" },
   { gate: "end", name: "a boundary step's own guard at n - 1", file: "run/step.ts", from: `n.dk.t[i] >= ${LAST}) throw`, to: "n.dk.t[i] >= c.n - 1) throw" },
   { gate: "G5", name: "the horizon of the later clocks at n - 1", file: "run/step.ts", from: "n.dk.t[k] < this.clocks!.last[k]", to: "n.dk.t[k] < this.dclocks[k].n - 1" },
-  { gate: "end", name: "the urgency guard names the end at n - 1", file: "run/step.ts", from: `why: dk.t[i] >= ${LAST} ?`, to: "why: dk.t[i] >= c.n - 1 ?" },
+  { gate: "end", name: "the urgency guard names the end at n - 1", file: "run/step.ts", from: `&& dk.t[i] >= ${LAST})`, to: "&& dk.t[i] >= this.dclocks[i].n - 1)" },
   { gate: "end", name: "advance stops at n - 1", file: "run/step.ts", from: "dk.t[i] >= cl.last[i]", to: "dk.t[i] >= this.dclocks[i].n - 1" },
   { gate: "runs", name: "advance passes at once a boundary at the end of the span (O4)", file: "run/step.ts", from: "Math.min(target, over - 1)", to: "Math.min(target, over)" },
   { gate: "definition", name: "advance passes units up to n - 1", file: "lang/dates.ts", from: "unitOf(to, c) : this.last[i]", to: "unitOf(to, c) : c.n - 1" },
@@ -485,8 +512,9 @@ console.log("[G7: programs in fixed offsets, against what they gave before named
   const short = fails(() => compareDates(tool, FIXED.slice(0, -1)));
   line(short === `the record holds ${FIXED.length - 1} programs, not ${FIXED.length}`, `a record that lost a program: ${short}`);
   const crash = () => { throw new Error("internal error"); }, asked = `${FIXED[0].name}=check`;
+  const before = JSON.stringify(recorded());
   const kept = fails(() => recordDates({ check: crash, generate: crash, runComponent: crash }, asked));
-  line(kept === `'${asked}' is no output: the checker throws internal error` && JSON.stringify(recorded()) === JSON.stringify(FIXED), `a checker that crashes is not recorded: ${kept}`);
+  line(kept === `'${asked}' is no output: the checker throws internal error` && JSON.stringify(recorded()) === before, `a checker that crashes is not recorded: ${kept}`);
 }
 
 /** programs of run-timed.ts --zones that a mutation is tried on, after the written ones */
@@ -500,6 +528,7 @@ await eachMutant(MUTANTS, async (x, mutated, load) => {
     G7: () => compareDates(tool),
     definition: () => clocksAgree(D, 400),
     end: () => endOfRange(S),
+    seeds: () => seededRuns(run1),
     text: () => boundaryText(S, R),
     language: () => {
       if (mutated(service("type D = date 1h in @2027-03-28T02:00 .. @2027-03-28T02:00 zone Europe/Paris"), TODAY).result !== "error") return "a range in a gap is accepted";
