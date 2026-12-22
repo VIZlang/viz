@@ -287,3 +287,5 @@ runtime.reentrant_delivery
 runtime.peer_unauthenticated
 runtime.unit_over_capacity
 runtime.calendar_out_of_range
+type.negative_fault_budget
+type.duplicate_param

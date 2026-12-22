@@ -250,9 +250,15 @@ those of σ and the fresh one), E4's successors of (σ, S) by a, each under its 
 canonicalization, stand for exactly the orbits that C/Π reaches from γ(σ, S) by a.
 
 *Proof.* Without opaque values this is the existing argument of E4 (its header in `e4.ts`: the handler runs over
-bit-vectors; every comparison and range check is a choice tried both ways under its condition; per path the image
-of S under the path's relation is the set of next valuations). With opaque values, each `==` and `!=` on them is
-decided on σ's names, the same for every v ∈ S (they do not depend on integers), so it does not split S. The
+bit-vectors; every comparison, every range check of a stored or sent value and every check of an external's argument
+is a choice tried both ways under its condition; per path the image of S under the path's relation is the set of next
+valuations). The checks are those of the interpreter, one for one:
+in the subset, an integer raises a runtime error in `DslComponent` in exactly two ways, `runtime.out_of_range` (a value
+stored in a variable or sent in a field) and `runtime.beyond_exact` (an argument of an external beyond ±(2^53 - 1));
+an intermediate value has no check, since the circuits and the interpreter's integers are both exact. (Until the fix
+of defect 46 of the review of PR #18, E4 made no choice for the second, so this lemma did not hold for a program that
+reaches it: E4 could answer `proved` where E2 reports the error. `SymComponent.exact` makes it.) With opaque values,
+each `==` and `!=` on them is decided on σ's names, the same for every v ∈ S (they do not depend on integers), so it does not split S. The
 successor skeleton is canonicalized (Lemma 3), and canonicalization permutes only opaque names, not placeholders,
 so the relation between the placeholders of the two skeletons is unchanged. By Lemma 1, applied field by field, the
 choice of the fresh value `#(n + j + 1)` for a field after j fresh ones stands for every choice of a value not present
@@ -426,6 +432,9 @@ E4 adds no assumption about the world. What its verdicts rest on, beyond E2's ow
 - **G3. The count bound.** On every program of G1, G2 and the corpus that E4 accepts and both engines prove, E4's
   `states` is at most E2's. (On a violation the bound is not claimed: E4 finishes the failing level, E2 may stop
   inside it.) Nor where copies on a requires port give messages ids that split skeletons (open item O7).
+- **The edges of the exact integers** (Lemma 5's two integer checks). `run-e4.ts --edge`: the programs of
+  `generate-ints.ts` with their ranges at 2^53 - 1 or at -(2^53 - 1), and externals that take sums, differences and
+  negations; 1,000 seeds, compared as in G1. `test/e4.ts` has each place of a check at both ends and the mutations.
 - **G4. Regression.** Every program E4 accepted before item 5 (the E4 seeds of `run-e4.ts` and `test/e4.ts`) gives
   the same output, byte for byte.
 - **G5. Wide ranges.** A date type of ten years of minutes with arithmetic and a calendar function, and an opaque
