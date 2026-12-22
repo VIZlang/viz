@@ -70,6 +70,8 @@ const kindOf = (g: { service: string; component: string }) => (/ max \d/.test(g.
 const tally = new Map<string, number>();
 const bump = (k: string) => tally.set(k, (tally.get(k) ?? 0) + 1);
 let disagreements = 0;
+/** the cells of the table that each program reaches, counted once every search of it has ended */
+const reached: Set<string>[] = [];
 const t0 = Date.now();
 // a search throws once for each choice of a step, and only the messages of its errors are read: no stacks
 if (frontend) Error.stackTraceLimit = 0;
@@ -102,7 +104,8 @@ for (const seed of sh.seeds) {
   const theirs = new Set<string>(), over = main.result === "inconclusive";
   let ref: ReturnType<typeof referenceTimed>;
   const cells = new Set<string>();
-  const inspect: Inspect = (service, first, domain) => rulesOf(g.service, service, first, domain, cells);
+  reached.push(cells);
+  const inspect: Inspect = (service, first, domain, component) => rulesOf(g.service, service, first, domain, component, cells);
   try {
     ref = over ? { result: "inconclusive", states: 0 } : referenceTimed(g.service, g.component, { maxStates: BUDGET, discrete: theirs, ...(frontend ? { inspect } : {}) });
     // a program too large to search, or whose first violation comes at once, is held to the rules alone past that point,
@@ -110,7 +113,6 @@ for (const seed of sh.seeds) {
     const large = ref.result === "inconclusive", soon = ref.result === "violation" && ref.states < 50;
     if (frontend && (large || soon)) referenceTimed(g.service, g.component, { maxStates: 10 * BUDGET, inspect, narrow: large ? { width: 40, depth: 14 } : { width: 12, depth: 8 }, target: { kind: "none" } });
   } catch (e) { fail((e as Error).message); continue; }
-  for (const c of cells) bump(`rule ${c}`);
   if (main.result === "inconclusive") { bump("skipped: checker budget exhausted"); continue; }
   if (ref.result === "inconclusive") { bump("skipped: reference budget exhausted"); continue; }
   if (ref.result === "error") { fail(`the reference fails: ${ref.message}`); continue; }
@@ -154,6 +156,7 @@ for (const seed of sh.seeds) {
   if (!ok) { fail(`checker ${verdict}; reference ${JSON.stringify(ref)}`); continue; }
   bump(`agree: ${main.result === "proved" ? "proved" : `violation/${main.kind}`}`);
 }
+for (const cells of reached) for (const c of cells) bump(`rule ${c}`);
 ({ disagreements } = endOfSeeds(sh, { disagreements, tally }));
 console.log(`timed differential test: ${count} random programs (seeds ${from}..${from + count - 1}) in ~${((Date.now() - t0) / 1000).toFixed(1)} s`);
 for (const [k, v] of [...tally].sort()) if (verbose || !k.startsWith("rule ")) console.log(`  ${k}: ${v}`);

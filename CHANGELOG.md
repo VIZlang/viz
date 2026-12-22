@@ -45,8 +45,8 @@ breaking changes.
   compares. Tested by `test/tz.ts` (gates G1, every zone against the release's own `zdump` through 2100, and G2, with
   their mutations) and `test/tz-host.ts` (G4: the same output under three host time zones). The reader also refuses a
   file whose local time types, names or marks are out of range, a time with a sign in a version 2 footer, hours of three
-  digits where the format has two, and a footer whose daylight saving or name is not the last transition's; the
-  build script checks the release each archive states.
+  digits where the format has two, and a footer whose daylight saving or name is not that of the last transition, when
+  there is one; the build script checks the release each archive states.
 - **`viz run` with reads (item 9).** A read that a goal names no longer has the limit of the checker's list of choices, and
   a seeded run that ends with `no action enabled` lists the reads that no property names.
 - **Requests, reads and senders in the language and the checker (item 9 of 0.2, milestone M1; docs/spec.md, "Requests,
@@ -62,8 +62,8 @@ breaking changes.
   until the runtime runs their rules. New codes `type.rr_*`, `type.read_*`, `type.sender_*`, `limit.read_arguments`,
   `syntax.request_clause_form` and `syntax.allow_form`; the example `examples/cart`; the gate `test/frontend.ts` with its
   mutations, and `run-timed.ts --frontend`, random programs against the reference explorer and against the rules written
-  a second time (the events, the refusals, the conversations, the keys watched, the monitors and the deadlines of each
-  step), which fails when a rule, or a form of property that reads a sender, has no program on some kind of port
+  a second time (which steps are possible, and of each step the events, the refusals and the whole state after, but for what a
+  handler computes), which fails when a rule, or a form of property that reads a sender, has no program on some kind of port
   (docs/design/item9-proof.md, 11.1). `run-timed.ts` refuses a `--count` below 1, and says that a run of fewer than 150
   programs does not hold that table. No other program changes.
 - **The mode of the search of brokers and its conditions (item 3 of 0.2, milestone M1; docs/design/item3-proof.md).**
