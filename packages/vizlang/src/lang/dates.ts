@@ -36,13 +36,14 @@ export function parseLocal(text: string): number | string {
 }
 
 /** ms since 1970-01-01 of the midnight of y-m-d (proleptic Gregorian) */
-function utc(y: number, m: number, d: number): number {
+export function utc(y: number, m: number, d: number): number {
   const t = new Date(0);
   t.setUTCFullYear(y, m - 1, d);
   t.setUTCHours(0, 0, 0, 0);
   return t.getTime();
 }
-function daysIn(y: number, m: number): number {
+/** the days of month m (1 to 12) of year y */
+export function daysIn(y: number, m: number): number {
   return [31, (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0 ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1];
 }
 const floorDiv = (a: number, b: number) => Math.floor(a / b);
@@ -76,6 +77,90 @@ export function format(i: number, spec: Pick<DateSpec, "g" | "a">): string {
 /** The first instant of a date type's range, and the instant after its last unit, in ms since 1970-01-01 UTC */
 export const absStart = (s: Pick<DateSpec, "a" | "off">): number => s.a - s.off * 60_000;
 export const absEnd = (s: DateSpec): number => absStart(s) + s.n * s.g;
+
+// ---------------------------------------------------------------- the wall clock of a zone (item 4)
+// docs/design/item4-proof.md, section 3. A zone is a table of transitions and offsets; the reader of the tz data
+// (tz.ts) makes it. Nothing below reads a host time zone. No program names a zone yet: `Clocks` keeps fixed offsets.
+
+/** A zone's table, for the labels up to `end`: the offset is o[k] (whole ms) on stretch k, the instants [u[k-1], u[k]),
+ *  with u[-1] = -infinity and u[u.length] = +infinity. */
+export interface ZoneTable {
+  /** the transitions, increasing: whole ms since 1970-01-01 UTC */
+  readonly u: readonly number[];
+  /** the offsets from UTC of the stretches: one more than the transitions */
+  readonly o: readonly number[];
+  /** p[k], the peak at the end of stretch k: the supremum of the wall times of stretches 0 to k (P_(k+1) of the
+   *  document), non-decreasing; the last one is +infinity */
+  readonly p: readonly number[];
+  /** the greatest label (local ms) whose first instant the table gives, and the last instant it answers for: a rule
+   *  without an end is listed only as far as a type needs */
+  readonly end: number;
+  readonly until: number;
+}
+
+/** The table of a list of transitions (increasing) and their offsets, with its peaks */
+export function tableOf(u: readonly number[], o: readonly number[], end = Infinity, until = Infinity): ZoneTable {
+  if (o.length !== u.length + 1) throw new RangeError("a zone has one offset more than its transitions");
+  const p: number[] = [];
+  let peak = -Infinity;
+  for (let k = 0; k < o.length; k++) p.push((peak = Math.max(peak, k < u.length ? u[k] + o[k] : Infinity)));
+  return { u, o, p, end, until };
+}
+
+/** the least k in 0 .. n - 1 with `yes(k)`, or n; `yes` is false, then true */
+function least(n: number, yes: (k: number) => boolean): number {
+  let lo = 0, hi = n;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (yes(mid)) hi = mid; else lo = mid + 1;
+  }
+  return lo;
+}
+/** the stretch of instant t */
+function stretchAt(t: number, z: ZoneTable): number {
+  if (!(t <= z.until)) throw new RangeError("an instant beyond the zone's table");
+  return least(z.u.length, (k) => z.u[k] > t);
+}
+
+/** W(t), the wall clock at instant `t`, in local ms */
+export function wallAt(t: number, z: ZoneTable): number { return t + z.o[stretchAt(t, z)]; }
+
+/** M(t), the monotone wall clock: the supremum of the wall times shown up to `t`. In a repeated stretch it is the peak
+ *  before it, which no instant shows. */
+export function peakAt(t: number, z: ZoneTable): number {
+  const k = stretchAt(t, z);
+  return k > 0 ? Math.max(t + z.o[k], z.p[k - 1]) : t + z.o[k];
+}
+
+/** f(L), the first instant at which the wall clock shows the label `L` (local ms) or later (Lemma 2): the search runs
+ *  over the peaks, which are sorted, not over the ends of the stretches, which need not be. */
+export function firstInstant(L: number, z: ZoneTable): number {
+  if (!(L <= z.end)) throw new RangeError("a label beyond the zone's table");
+  const k = least(z.p.length, (j) => z.p[j] > L);
+  return k > 0 ? Math.max(z.u[k - 1], L - z.o[k]) : L - z.o[k];
+}
+
+/** The unit of instant `t`: the greatest i whose label the wall clock has reached by `t` (now(D), when `t` is in the
+ *  span; below 0 or from `n` on, `t` is outside it). Exact for an instant with decimals of ms: labels, transitions and
+ *  offsets are whole, so the whole ms at or before `t` has reached the same labels. */
+export function unitAt(t: number, spec: Pick<DateSpec, "g" | "a">, z: ZoneTable): number {
+  const k = stretchAt(t, z), wall = Math.floor(t) + z.o[k];
+  // in a repeated stretch, the labels reached are those below the peak
+  if (k > 0 && wall < z.p[k - 1]) return Math.ceil((z.p[k - 1] - spec.a) / spec.g) - 1;
+  return floorDiv(wall - spec.a, spec.g);
+}
+
+/** Whether unit `i` has no instant: the clock reaches its label and the next one at once (Lemma 3) */
+export function emptyUnit(i: number, spec: Pick<DateSpec, "g" | "a">, z: ZoneTable): boolean {
+  return firstInstant(localOf(i, spec), z) === firstInstant(localOf(i + 1, spec), z);
+}
+
+/** The term of a clock with a named zone in the bound on the segments of [from, from + span) (5.2 (2)): the number of
+ *  its labels whose first instant lies there, plus one */
+export function segmentBound(spec: Pick<DateSpec, "g" | "a" | "n">, z: ZoneTable, from: number, span: number): number {
+  const before = (t: number) => least(spec.n + 1, (i) => firstInstant(localOf(i, spec), z) >= t);
+  return before(from + span) - before(from) + 1;
+}
 
 /** The clocks of a program (F5b) read one instant. A run lives where their ranges overlap, from `from` (ms since
  *  1970-01-01 UTC) for `span` ms; instants below are ms after `from`, exact with decimals. The boundaries of all

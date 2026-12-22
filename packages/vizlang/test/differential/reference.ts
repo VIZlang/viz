@@ -137,7 +137,7 @@ export function referenceCheck(serviceSrc: string, componentSrc: string, maxStat
  *  are always among them. Places: the variables, the monitors (values bound, the watched key of a `for each`), the
  *  instance key, and per port the messages in flight both ways (the queue plus the copies the budget allows) and the
  *  client's last message; on a keyed port, those of each conversation it may have, and each conversation's key; the
- *  replies a `dedup` record keeps. */
+ *  replies a `dedup` record keeps. A read a property names (item 9) brings in its arguments. */
 export function keyedPool(service: RService, vars: { type: RType }[], bindTypes: RType[], sem: Semantics): Map<string, number> {
   const count = (types: RType[], name: string) => types.filter((t) => t.k === "opaque" && t.name === name).length;
   const keyName = (p: RService["ports"][number]) => (p.contract.key?.type as { name?: string } | undefined)?.name;
@@ -146,6 +146,8 @@ export function keyedPool(service: RService, vars: { type: RType }[], bindTypes:
     for (const m of p.contract.messages.values()) for (const f of m.fields) if (f.type.k === "opaque") names.add(f.type.name);
     const k = keyName(p);
     if (k) names.add(k);
+    // item 9: a read's parameters (a sender is a field of its messages)
+    for (const rd of p.contract.reads ?? []) for (const x of rd.params) if (x.type.k === "opaque") names.add(x.type.name);
   }
   for (const v of vars) if (v.type.k === "opaque") names.add(v.type.name);
   // a map or a set (F3): each of its `max` entries holds its key and its fields
@@ -168,7 +170,7 @@ export function keyedPool(service: RService, vars: { type: RType }[], bindTypes:
       const opens = sem.kind[i] === "keyed" && keyName(p) === name ? 1 : 0;
       const conv = room * toComp + room * fromComp + (p.provided ? toComp : 0) + opens + (p.dedup ? (room + 1) * p.contract.queue * fromComp : 0);
       slots += (sem.kind[i] === "plain" ? 1 : sem.cap(i)) * conv;
-      widest = Math.max(widest, toComp + opens);
+      widest = Math.max(widest, toComp + opens, ...sem.readNames[i].map((rd) => count(sem.readSent(p, rd).map((x) => x.type), name)));
     });
     out.set(name, slots + widest);
   }

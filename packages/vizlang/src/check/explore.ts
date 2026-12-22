@@ -1,6 +1,6 @@
 import { Dir, EventRef, EventSet, LangError } from "../lang/ast.js";
 import { codedOf, errorCode, type LimitCode, type RuntimeCode, type WarningCode } from "../codes/index.js";
-import { RPort, RService, RType, Value, newForms } from "../lang/typecheck.js";
+import { RPort, RService, RType, Value, answeredName, newForms, typeName } from "../lang/typecheck.js";
 import { exploreKeyed } from "./keyed.js";
 import { exploreBdd } from "./e4.js";
 import { type BrokersMode, type SearchInfo, searchInfo } from "./brokers.js";
@@ -35,6 +35,24 @@ export interface Step {
   in_flight?: Record<string, string[]>;
 }
 
+/** Item 9 (docs/design/item9-proof.md, 2.6): what a proof says of the ports a frontend talks to, as data: each request
+ *  with its replies, the bound and the property that states it; each read; and who may send each message and make
+ *  each read. Each key is present only when the service has one. */
+export interface FrontendFacts {
+  requests?: { port: string; request: string; replies: string[]; else: string; within_ms: number; property: string; serve_within_ms?: number }[];
+  reads?: { port: string; read: string; params: { name: string; type: string }[]; type: string }[];
+  senders?: { port: string; type: string; allow: { event: string; by: string[] | "any" }[] }[];
+}
+export function frontendFacts(service: RService): FrontendFacts {
+  const ports = service.ports.filter((p) => p.provided);
+  const requests = ports.flatMap((p) => (p.contract.requests ?? []).map((q) => ({
+    port: p.name, request: q.msg, replies: [...q.replies], else: q.else, within_ms: q.within, property: answeredName(p.name, q.msg), ...(p.serve !== undefined ? { serve_within_ms: p.serve } : {}),
+  })));
+  const reads = ports.flatMap((p) => (p.contract.reads ?? []).map((r) => ({ port: p.name, read: r.name, params: r.params.map((x) => ({ name: x.name, type: typeName(x.type) })), type: typeName(r.type) })));
+  const senders = ports.flatMap((p) => (p.from ? [{ port: p.name, type: typeName(p.from.type), allow: p.from.allow.map((a) => ({ event: `${p.name}${a.ev}`, by: a.by })) }] : []));
+  return { ...(requests.length ? { requests } : {}), ...(reads.length ? { reads } : {}), ...(senders.length ? { senders } : {}) };
+}
+
 /** A fault budget a proof holds under (docs/spec.md "Faults"): `budget` faults of that kind at most in a run, or
  *  "any", on `ports`; `text` says it in words. */
 export interface FaultBudget { fault: "loss" | "dup" | "reorder"; budget: number | "any"; ports: string[]; text: string }
@@ -57,7 +75,7 @@ export interface Acceleration { jumps: number; stepped: number; note?: string }
 /** `ms` (the time the check took) is only present when the `timing` option is set: without it, the result is the
  *  same, byte for byte, on every run and every machine. */
 export type CheckResult =
-  | { result: "proved"; states: number; transitions: number; ms?: number; properties: string[]; goals: string[]; faults?: FaultBudget[]; range?: string; acceleration?: Acceleration }
+  | { result: "proved"; states: number; transitions: number; ms?: number; properties: string[]; goals: string[]; faults?: FaultBudget[]; range?: string; acceleration?: Acceleration } & FrontendFacts
   | {
       result: "violation";
       kind: "property" | "send_outside_protocol" | "queue_full" | "missing_handler" | "runtime_error" | "deadlock" | "obligation" | "unreachable_goal" | "too_many_conversations";
@@ -160,7 +178,7 @@ export function explore(service: RService, impl: ComponentImpl, opts: CheckOptio
   const r = opts.engine === "bdd" ? exploreBdd(service, impl, opts) : search(service, impl, opts);
   // a proof holds for the fault budgets declared: the result says which (an additive key)
   const budgets = faultBudgets(service);
-  const out: CheckResult & Warned & Searched = r.result === "proved" && budgets.length ? { ...r, faults: budgets } : r;
+  const out: CheckResult & Warned & Searched = r.result === "proved" ? { ...r, ...(budgets.length ? { faults: budgets } : {}), ...frontendFacts(service) } : r;
   const warnings = durableWarnings(service);
   // item 10: the code of each warning, in the same order (`warnings` stays a list of texts)
   if (warnings.length) { out.warnings = warnings.map((w) => w.text); out.warning_codes = warnings.map(({ code, values }) => ({ code, values })); }
@@ -178,7 +196,8 @@ export function durableWarnings(service: RService): { text: string; code: Warnin
   for (const p of service.ports) {
     if (!dup(p.name)) out.push({ text: `durable service '${service.name}': port '${p.name}' has no 'dup' budget; a crash after the commit sends the outputs again (faults { dup N on ${p.name} })`, code: "warning.durable_no_dup", values: { port: p.name } });
     if (p.provided && !p.dedup) out.push({ text: `durable service '${service.name}': 'provides' port '${p.name}' has no 'dedup'; after a crash the input comes again, and the inbox answers it (provides ${p.name}: … dedup)`, code: "warning.durable_no_dedup", values: { port: p.name } });
-    if (!p.provided && !p.contract.idempotent.size) out.push({ text: `durable service '${service.name}': contract '${p.contract.name}' of 'requires' port '${p.name}' declares no 'idempotent' message; declare the ones its provider processes once per message`, code: "warning.durable_no_idempotent", values: { port: p.name, contract: p.contract.name } });
+    // a provider with request clauses answers each request once by definition, and takes no 'idempotent' (item 9, RR4)
+    if (!p.provided && !p.contract.requests && !p.contract.idempotent.size) out.push({ text: `durable service '${service.name}': contract '${p.contract.name}' of 'requires' port '${p.name}' declares no 'idempotent' message; declare the ones its provider processes once per message`, code: "warning.durable_no_idempotent", values: { port: p.name, contract: p.contract.name } });
   }
   return out;
 }

@@ -50,7 +50,7 @@ import { ordOf, shownValue } from "../lang/ordered.js";
 import { CollRun, ComponentImpl, RuntimeErr, TimeRef, TimerOp, Vars, armAt, checkValue, collFromRun, collToRun, dateTimer } from "../check/impl.js";
 import { datesOf, parseUnit } from "../lang/dates.js";
 import { Action, AnswerStop, Conv, Ded, Event, Msg, Semantics, State, StepResult, entryTimersOf, opaqueIn } from "../run/step.js";
-import { isFinal } from "../lang/typecheck.js";
+import { frontendPort, isFinal } from "../lang/typecheck.js";
 import { Renderer } from "../run/render.js";
 import { serviceFromData } from "../gen/model.js";
 import { ageOf, type AgeOf } from "./age.js";
@@ -629,7 +629,11 @@ export class Runtime {
         for (let k = 1; ; k++) if (!taken.has(`#${k}`)) return `#${k}`;
       }
       : typeof f === "function" ? (type) => f(type) : () => `#${crypto.randomUUID()}`;
-    this.sem = new Semantics(serviceFromData(generated.service), componentImpl(generated), {
+    // item 9, until its runtime milestone: a program with these forms never runs without their rules
+    const service = serviceFromData(generated.service);
+    const fp = frontendPort(service);
+    if (fp) throw new RuntimeErr(`port '${fp.name}' has request clauses, reads or senders, and this runtime does not enforce their rules yet`, undefined, { code: "runtime.frontend_forms", values: { port: fp.name } });
+    this.sem = new Semantics(service, componentImpl(generated), {
       ...(per ? { per: per.type } : {}),
       timers: generated.component.timers ?? [],
       entryTimers: entryTimersOf(generated.component.variables),
@@ -1375,7 +1379,7 @@ export class Runtime {
     return this.sem.faults.some((f) => f.kind === kind && f.ports.includes(i) && f.n !== 0);
   }
   /** L0-F1: whether the network keeps port `i`'s queues in order (no `order none`, no `reorder` budget). */
-  private inOrder(i: number): boolean {
+  inOrder(i: number): boolean {
     return !this.sem.ports[i].contract.orderNone && !this.hasFault(i, "reorder");
   }
   /** L0-F1: the peer of port `i` in state `e` sends (dir: the peer's sending direction) or takes message `msg`: its

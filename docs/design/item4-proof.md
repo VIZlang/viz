@@ -3,8 +3,8 @@
 The proof document of item 4 of the 0.2 design (docs/design/0.2-design.md, "Named zones with daylight saving
 (D16)", obligation PO6). It defines what a date type with a named zone means, including the instants where the
 wall clock jumps forward (a gap) or back (an overlap), proves that the checker stays exact with it and that the
-runtime computes the same clock, and lists what the proof rests on. **Status: draft for review.** No code lands
-before the owner has reviewed it and decided section 12.
+runtime computes the same clock, and lists what the proof rests on. **Status: reviewed, and section 12
+decided (2026-12-19); M1 is built (section 10).**
 
 ## 1. Goal
 
@@ -15,7 +15,7 @@ type name a zone of the IANA time zone database:
 
 ```
 service S {
-  tz 2026c                                                  // the pinned release (Q3)
+  tz 2026f                                                  // the pinned release (Q3)
   ...
 }
 type Hour = date 1h in @2027-01-01 .. @2027-12-31 zone Europe/Paris
@@ -334,10 +334,14 @@ The release is the input every proof above takes as given. What VIZ does with it
 - The package vendors, for one pinned release, the compiled data of every canonical zone of that release (the TZif
   format of the release's own compiler, version 2 or later: explicit transitions as 64-bit instants, and a footer
   rule for the instants after them). The build script that produces it records the SHA-256 of the release's source
-  archive and of each vendored file, and CI recompiles it and compares.
+  archive and of each vendored file, and CI recompiles it and compares. (M1: `scripts/tz.ts`, which downloads nothing.
+  The release publishes its code and its data as two archives; `scripts/tz-release.json` pins both by the size and the
+  SHA-512 of the release's announcement, and the script refuses any other. It builds the release's own `zic` and
+  `zdump`, and compiles with `-b slim`: the footer holds the rule instead of its transitions. A canonical zone is a
+  `Zone` of the release's main files, not a name that links to one.)
 - VIZ reads TZif and expands the footer rule with its own code (a few hundred lines in `lang/`), which joins the
   trusted base of the checker and is tested by G1 to G3.
-- One vizlang release ships one tz release. A program states the release it was written against (`tz 2026c`, Q3);
+- One vizlang release ships one tz release. A program states the release it was written against (`tz 2026f`, Q3);
   a program that states another one is refused with the release the package has. Updating the tz data is a vizlang
   release, with the regression gate run over the corpus (only programs with named zones can change).
 
@@ -359,7 +363,7 @@ The release is the input every proof above takes as given. What VIZ does with it
 |---|---|---|---|
 | A-TZ1a | The pinned table agrees with the host's tz data for the zone at every step's instant | monitored (Q7 (a), always on for a program with a named zone) | breach `tz_rules_differ` when the host's tz data, read only by the monitor, gives the zone another offset at the step's instant, or has no data for the zone (reported at the start) (the verdict, the runtime's clock and every step still use the pinned table) |
 | A-TZ1b | The host's tz data states the rules the zone's authorities apply at the step's instant: a government may change its rules after a release, and a range in the future is exactly where this happens | assumed, named | not reported by the monitor: when the host's data carries the same outdated rule as the pinned release, the two agree and no breach is raised; keeping the host's tz data updated, and `viz tz-diff` (O2), narrow it |
-| A-TZ2 | The vendored TZif files are the compilation of the pinned release by its own compiler | assumed, named; checked in CI by recompiling from the archive of pinned SHA-256 | a CI failure, not a runtime breach |
+| A-TZ2 | The vendored TZif files are the compilation of the pinned release by its own compiler | assumed, named; checked in CI, and by the release workflow on the commit it packs, by recompiling from the archives of pinned SHA-512 (`scripts/tz-check.sh`) | a CI failure, not a runtime breach |
 | A-TZ3 | The runtime's version and its tz release are the module's | monitored | the runtime refuses the module (`runtime.tz_mismatch`, PO17's A3) |
 | A-CLK | The host clock reads POSIX time (UTC without leap seconds) | assumed, named, unchanged from 0.1 | the timer lag and `outside_date_range` breaches of 0.1 see a clock that jumps |
 | A1, A2, A4, A5 of PO17 | the JavaScript engine, the toolchain, the shared built-ins, the interpreter as the reference | unchanged | as in PO17 |
@@ -369,13 +373,14 @@ conjunction of A-TZ1a and A-TZ1b: the monitor watches its first part, the pinned
 the second, the host's data against the authorities, stays a named assumption.
 
 The verdict's ledger (item 10) names the release and the zones for every program with a named zone: a `proved` for
-such a program reads "under the rules of tz 2026c for Europe/Paris", which is exactly what was proved.
+such a program reads "under the rules of tz 2026f for Europe/Paris", which is exactly what was proved.
 
 ## 9. Gates and mutations
 
 - **G1. The table against the release's own tool.** For every canonical zone and every year from 1900 to 2100, the
   transitions and offsets VIZ computes (explicit part and footer) equal the listing of the release's own dump tool,
-  stored as test data produced by the build script of section 6. Run in CI.
+  stored as test data produced by the build script of section 6. Run in CI. (The listing is `zdump -i -c 2101`: from
+  the zone's first offset, so before 1900 too, through 2100.)
 - **G2. Properties of the semantics**, for every zone of the release, and for synthetic tables with a transition
   inside an earlier overlap's repeated stretch (a jump back, a second jump back or a jump forward before the clock
   regains its peak), and for G in {1 ms, 1 s, 1 min, 15 min, 30 min, 1 h, 1 d, 7 d}, over random spans (spans ending
@@ -426,7 +431,7 @@ such a program reads "under the rules of tz 2026c for Europe/Paris", which is ex
 | | Milestone | Content |
 |---|---|---|
 | M0 | This document reviewed, section 12 decided (2026-12-19) | — |
-| M1 | The tz data | the build script, the vendored files, the TZif reader and footer expansion, f and M in `lang/dates.ts`; G1, G2, G4 |
+| M1 | The tz data | the build script, the vendored files, the TZif reader and footer expansion, f and M in `lang/dates.ts`; G1, G2, G4. **Built:** the build script (`scripts/tz.ts`), the 341 canonical zones of release 2026f (`packages/vizlang/tz`), the reader and the expansion (`lang/tz.ts`), f, M, W, `now(D)` at an instant, the empty unit and the bound on the segments (`lang/dates.ts`), G1 and G2 on every canonical zone, on zones written byte by byte and on synthetic tables, with their mutations (`test/tz.ts`), G4 (`test/tz-host.ts`), and the CI step that compiles the zones again and compares. The release is 2026f, of 2026-10-27: 2026c, the one first written here, has rules for Cuba that are out of date from 2026-11-01 |
 | M2 | The language | the syntax of `zone` and `tz` (Q8, Q3), the typechecker (with `type.date_range_empty`, 5.2 (1)), labels, `viz run` (`advance`, `start`), the trace and wire formats |
 | M3 | The checker | the ticker lengths and its guard at the last non-empty unit (5.2 (1)), `Clocks`, `timeConstants`; G5; the regression gate G7 |
 | M4 | The code and the runtime | the module's data and the validator (PO17 part 2), the runtime's timer at a date (5.2 (5)), the runtime's check (`runtime.tz_mismatch`), the HTTP adapter; G3, G6; Q7's monitor, always on for a program with a named zone, and its gate (a host whose data differs from the pinned table at a step's instant, and one without the zone: each reported once) |
@@ -468,7 +473,7 @@ M1 is independent of everything else in 0.2. M3 and M4 need M2.
   compiler (A-TZ2, checked by recompiling) and adds a small reader; (c) makes verdicts depend on the host, which
   principle 2 forbids. **Recommended: (b)**, with (a) possible later as a second, independent derivation compared in
   CI.
-- **Q3. Where the release is pinned.** (a) The program states it (`tz 2026c` in the service) and VIZ refuses another;
+- **Q3. Where the release is pinned.** (a) The program states it (`tz 2026f` in the service) and VIZ refuses another;
   (b) the vizlang release pins it silently. Impact: (a) makes an update of the rules a visible change to the program
   (a silent default would be an assumption nobody wrote, D1's reasoning); (b) changes verdicts on an upgrade with no
   change to the program. **Recommended: (a)**, required as soon as a named zone is used.

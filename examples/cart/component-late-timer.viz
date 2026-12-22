@@ -1,0 +1,38 @@
+// The timer of a payment is as long as the bound of its reply, so that with the lag of timers the Busy can come after
+// it: the request is not answered within 5 s.
+component CartImpl for Shop per c: CartId {
+  var lines: map Item -> { qty: Count } max 2
+  var total: Total = 0
+  var settled: bool = false
+  var asking: bool = false
+  var owed: bool = false
+  timer giveup
+
+  read Total = total
+  read Line(i) = sum x in lines: lines[x].qty where x == i
+  read Settled = settled
+
+  on cli?Add(item, qty) {
+    if settled or asking or total + qty > 3 or (item in lines and lines[item].qty + qty > 2) { send cli!Full }
+    else {
+      if item in lines { lines[item].qty = lines[item].qty + qty } else { lines[item] = { qty: qty } }
+      total = total + qty
+      send cli!Added(total)
+    }
+  }
+  on cli?Pay {
+    if settled { send cli!Paid }
+    else { if asking or total == 0 { send cli!Declined }
+    else { asking = true  owed = true  start giveup after 5s  send bank!Charge(total) } }
+  }
+  on bank?Ok {
+    asking = false
+    settled = true
+    if owed { owed = false  cancel giveup  send cli!Paid }
+  }
+  on bank?No {
+    asking = false
+    if owed { owed = false  cancel giveup  send cli!Declined }
+  }
+  on giveup { owed = false  send cli!Busy }
+}

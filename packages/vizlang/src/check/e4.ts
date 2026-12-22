@@ -584,7 +584,7 @@ function searchBdd(service: RService, impl: ComponentImpl, opts: CheckOptions, t
     // the concrete run: viz run's trace format, and the detail from the concrete step function
     const dsl = new DslComponent(comp, service);
     if (places.opaque.length) nameValues(dsl, steps, reach);
-    const r = runTrace(service, dsl, { trace: steps });
+    const r = runTrace(service, dsl, { trace: steps, maxStates: opts.maxStates });
     const kindOk = f.kind === "deadlock" || f.kind === "obligation"
       ? r.result !== "error"
       : r.result === "violation" && r.kind === f.kind && (f.property === undefined || r.property === f.property);

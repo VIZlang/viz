@@ -60,6 +60,9 @@ jobs:
         run: npm run build
       - name: Typecheck
         run: npm run typecheck
+      # as in CI, on the commit packed: npm stage runs only after this job
+      - name: The vendored tz data is the compilation of the pinned release
+        run: scripts/tz-check.sh
       - name: Unit tests
         run: npm test
       - name: Examples

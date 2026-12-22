@@ -21,6 +21,10 @@ reviews:
     base_branches:
       - "^main$"
       - "^review/.*$"
+  path_filters:
+    # compiled time zones: binary, 341 of them (a pull request with more than 100 files is not reviewed). CI compiles
+    # them again from the pinned release and compares every byte; release.json, with their hashes, is reviewed
+    - "!packages/vizlang/tz/zoneinfo/**"
 chat:
   # only members of the VIZlang organization can talk to CodeRabbit in comments
   allow_non_org_members: false

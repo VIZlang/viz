@@ -8,10 +8,11 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { CODES, type CodeInfo } from "../src/codes/index.js";
-import { check, runComponent } from "../src/check/oracle.js";
+import { check, generate, runComponent } from "../src/check/oracle.js";
 import type { CheckOptions } from "../src/check/explore.js";
 import type { RunOptions } from "../src/run/run.js";
 import { Runtime, RuntimeError, type RuntimeOptions } from "../src/runtime/index.js";
+import { serviceToData } from "../src/gen/model.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
 import { MUTATIONS, writeMutantSources } from "./po17-mutants.js";
 
@@ -108,6 +109,8 @@ ${ports}
 ${items}
 }
 `;
+/** the keyed service with a read N */
+function KSVC_READ(items: string) { return ksvc(items).replace("  message Done", "  message Done\n  read N: bool"); }
 const KHANDLER = "on cli[k]?Open(n) { send cli[k]!Done }";
 const TIME = "  time { timer lag 10ms }";
 const DAY = "type Day = date 1d in @2026-01-01 .. @2026-12-31 zone +00:00";
@@ -126,6 +129,32 @@ const BCOMP = "component C for S {\n  on jobs[m]?Job(b) { send jobs[m]!Ack }\n}\
 type ErrJSON = { phase: string; message: string; line: number; column: number; file?: string; code?: string; values?: Record<string, unknown>; fix?: { text: string; edit?: { line: number; column: number; length: number; text: string } } };
 const E: [string, string, string][] = [];
 const err = (code: string, s: string, c: string = comp()) => { E.push([code, s, c]); };
+
+// ---- item 9: requests, reads and senders (test/frontend.ts has the rules' variants)
+{
+  const rr = (clauses: string, proto = "    I ? Ping -> W\n    W ! Pong -> I\n    W ! Busy -> I", port = "provides cli: Echo") =>
+    svc(TIME, "", echo({ extra: "  message Busy", proto }).replace(/\n}\s*$/, `\n${clauses}\n}\n`), `  ${port}`);
+  const REQ = "  request Ping -> Pong within 1s else Busy";
+  const rd = (decl: string, def: string) => [svc("", "type Id = opaque", echo({ extra: decl })), comp(`${def}\n  ${HANDLER}`)] as const;
+  const sd = (port: string, allow: string) => svc(`  allow { ${allow} }`, "type R = enum { A, B }\ntype Id = opaque", echo(), `  provides cli: Echo ${port}`);
+  err("syntax.request_clause_form", rr("  request Ping -> Pong else Busy"));
+  err("syntax.allow_form", sd("from R", "cli?Ping A"));
+  err("type.rr_request_clause", rr("  request Pong -> Busy within 1s else Busy"));
+  err("type.rr_state_mixed", rr(REQ, "    I ? Ping -> W\n    W ! Pong -> I\n    W ! Busy -> I\n    W ? Ping -> W"));
+  err("type.rr_alternation", rr(REQ, "    I ? Ping -> W\n    W ! Pong -> W\n    W ! Busy -> I"));
+  err("type.rr_timeout_or_idempotent", rr(`${REQ}\n  idempotent Ping`));
+  err("type.rr_port_side", svc("", "", echo(), "  provides cli: Echo serve within 1s"));
+  err("type.read_impure", svc(TIME, "", echo({ extra: "  read N: bool" })), comp(`read N = t < now\n  ${HANDLER}`, "  var t: time"));
+  err("type.read_type", ...rd("  read N: bool", "read N = 1"));
+  err("type.read_definition", ...rd("  read N: bool", ""));
+  err("type.read_key", KSVC_READ("  property p: for each k: never cli[k]@N"), comp(`read N = true\n  ${KHANDLER}`));
+  err("type.sender_type", sd("from int[0..1]", "cli?Ping by any"));
+  err("type.sender_unlisted", sd("from R", ""));
+  err("type.sender_value", sd("from Id", "cli?Ping by A"));
+  // viz check takes the program and viz gen refuses it, until the runtime runs its rules
+  const g = generate(...rd("  read N: bool", "read N = true"));
+  expect("gen.frontend_forms", "viz gen of a program with a read", g.result === "error" ? g.errors[0] : { code: g.result });
+}
 
 // ---- syntax
 err("syntax.expected_token", svc(), "component C S { }");
@@ -506,6 +535,15 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
     expect("runtime.module_version", "new Runtime of a module of another version", made({ ...g, version: "0.0.1" }));
     expect("runtime.module_version", "new Runtime of a module without a version", made({ service: g.service, component: g.component }));
   }
+  // item 9, until its runtime milestone: a program with request clauses, reads or senders is refused when the
+  // runtime is made (viz gen refuses it too, so its service is put in another module's place)
+  {
+    const g = await loadGenerated(load(svc(), comp()), dir, `case${++k}`);
+    const service = serviceToData(load(svc("", "", echo({ extra: "  read N: bool" })), comp("read N = true\n  on cli?Ping(n) { send cli!Pong(n) }")).service);
+    let got: unknown;
+    try { new Runtime({ ...g, service } as typeof g); } catch (e) { got = e; }
+    expect("runtime.frontend_forms", "new Runtime of a program with a read", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+  }
   // one message at a time per instance: an adapter that delivers to the entity whose step runs is refused; an
   // adapter that lets the error out refuses its own step with the same code
   {
@@ -552,6 +590,21 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
         expect("runtime.peer_unauthenticated", `serveDurable with ${what}, a request with fencing headers (${r.status})`, r.status === 403 ? b : { code: `HTTP ${r.status}` });
       } finally { await s.close(); }
     }
+  }
+  // the durable HTTP adapter with a response horizon of one commit (docs/design/durable-proof.md 3.7, Q10): a retry of a
+  // request whose commit left it is not run, and refused with 500 and the code
+  {
+    const g = await loadGenerated(load(svc(), comp(h("x = n"), "  var x: int[0..3]")), dir, `case${++k}`);
+    const { serveDurable } = await import("../src/runtime/http.js");
+    const { MemoryStore } = await import("../src/runtime/store/index.js");
+    const s = await serveDurable(g, { store: new MemoryStore(), generation: 1, peers: {}, horizon: 1, onBreach: () => {}, onNotice: () => {} });
+    try {
+      const ping = (id: string) => fetch(`${s.url}/v0/e/cli/Ping`, { method: "POST", body: JSON.stringify({ n: 1 }), headers: { "content-type": "application/json", "message-id": id } });
+      const first = [(await ping("m1")).status, (await ping("m2")).status];
+      const r = await ping("m1");
+      const b = await r.json() as { code?: unknown; values?: unknown };
+      expect("runtime.recorded_not_run", `serveDurable, a retry whose commit left the response horizon (${first.join(", ")}, ${r.status})`, r.status === 500 ? b : { code: `HTTP ${r.status}` });
+    } finally { await s.close(); }
   }
   // the durable HTTP adapter with retention by age on a port (docs/design/durable-proof.md 3.7; the option is internal,
   // given through `internalOf`): a unit of two messages, none recorded, on a port of capacity 1 is refused with 422
@@ -704,6 +757,8 @@ service S {
   // a year of 1 ms units read by now(Tick): more stretches than the budget (test/date-clock.ts)
   limit("limit.date_stretches", tick(false), "component X for S {\n  var at: Tick\n  on cli?Go { at = now(Tick)  send cli!Ok }\n}\n");
   // a date field of a year of 1 ms units: more units than the budget (test/dates.ts)
+  // item 9: a read is evaluated for every argument in every state
+  limit("limit.read_arguments", svc("", "", echo({ extra: "  read N(a: int[0..999], b: int[0..999]): bool" })), comp("read N(a, b) = a == b\n  on cli?Ping(n) { send cli!Pong(n) }"), { maxStates: 1000 });
   limit("limit.date_units", tick(true), "component X for S {\n  on cli?Go(d) { send cli!Ok }\n}\n");
 }
 // offsets at 2^53 in a comparison of two timeline values (test/timeline-zones.ts)

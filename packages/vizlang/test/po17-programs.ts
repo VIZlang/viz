@@ -7,6 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "../src/lang/parser.js";
+import { notRunYet } from "../../../test/conformance/harness.js";
 import { buildModel, type RComponent, type RService } from "../src/lang/typecheck.js";
 import { generate } from "./differential/generate.js";
 import { generateCollections } from "./differential/generate-collections.js";
@@ -32,7 +33,7 @@ export function corpusPrograms(): Program[] {
   for (const d of fs.readdirSync(path.join(root, "examples")).sort()) {
     const dir = path.join(root, "examples", d);
     if (!fs.existsSync(path.join(dir, "service.viz"))) continue;
-    for (const f of fs.readdirSync(dir).sort()) if (f.endsWith(".viz") && f !== "service.viz") out.push(loadProgram(`examples/${d}/${f}`, read(path.join(dir, "service.viz")), read(path.join(dir, f))));
+    for (const f of fs.readdirSync(dir).sort()) if (f.endsWith(".viz") && f !== "service.viz" && !notRunYet(`examples/${d}/${f}`, read(path.join(dir, "service.viz")), read(path.join(dir, f)))) out.push(loadProgram(`examples/${d}/${f}`, read(path.join(dir, "service.viz")), read(path.join(dir, f))));
   }
   const cases = path.join(root, "test", "conformance", "cases");
   for (const d of fs.readdirSync(cases).sort()) out.push(loadProgram(`cases/${d}`, read(path.join(cases, d, "service.viz")), read(path.join(cases, d, "component.viz"))));
