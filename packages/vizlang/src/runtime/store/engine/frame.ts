@@ -79,7 +79,9 @@ function padTo(b: Buffer, off: number, base: number): number {
 }
 
 /** whether the bytes at `off` hold a whole header but for its length of the instance: with another length its hash
- *  holds. A cut header has no such length (its hash is not all there), so the two are told apart. */
+ *  holds. A cut header lacks a part of its hash, so no length makes it hold, but for an id made to hold, within its own
+ *  bytes, the hash of a header with a shorter id: a cut frame of such an id is taken for damage, and recovery stops
+ *  where it could go on (it never drops the frame: the safe side; durable-proof.md 6.5). */
 function lengthDamaged(b: Buffer, off: number): boolean {
   const most = Math.min(MAX_INSTANCE_BYTES, b.length - off - FIXED - HASH);
   for (let n = 0; n <= most; n++) {
@@ -136,8 +138,9 @@ export function validAfter(buf: Uint8Array, from: number): boolean {
 /** The classification of the bytes of the last frame of the log, from the end of the whole frames on, at offset
  *  `base` of its segment (6.5 step 3, OP-7). Its padding is skipped first: FILL up to the sector boundary, or zeros
  *  (that sector lost). Then:
- *  - `torn`: a torn append: all zero, padding only, fewer bytes than a header, a header of zeros (its sector lost: a
- *    crash keeps or loses a header whole), the bytes after a lost sector of zeros where the header was, or a valid
+ *  - `torn`: a torn append: all zero, padding only, fewer bytes than a header (and no other length of the instance makes a
+ *    header of them: that is damage), zeros from the header to the end of its sector (the sector lost: a crash keeps or
+ *    loses it whole, so zeros over a part of it are damage), the bytes after a lost sector of zeros where the header was, or a valid
  *    header and the bytes end before the length it declares;
  *  - `acked?`: possibly an acknowledged frame: the header holds, the frame is whole, and its hash fails; for a COMMIT,
  *    its instance is quarantined; `end`: the end of the frame in `tail`;
@@ -155,7 +158,7 @@ export function classify(tail: Uint8Array, base = 0): Tail {
     if (p < 0) return { kind: "unreadable" };
     if (p >= b.length) return { kind: "torn", why: "padding only" };
   }
-  if (b.subarray(p, p + FIXED).every((v) => v === 0)) return { kind: "torn", why: "a header of zeros (its sector lost)" };
+  if (b[p] === 0 && padTo(b, p, base) > 0) return { kind: "torn", why: "a header of zeros (its sector lost)" };
   const a = at(b, p);
   switch (a.kind) {
     case "short": return { kind: "torn", why: "fewer bytes than a header" };

@@ -170,6 +170,13 @@ for (const [name, run] of runners) {
   line(wrong.status === 2 && JSON.parse(wrong.stdout).result === "error", `run with an action that is not enabled: "result": "error", exit 2`);
   const budget = run(["run", "--max-states", "5", service, good]);
   line(budget.status === 0 && JSON.parse(budget.stdout).result === "stopped", "run --max-states 5: a budget of the reads of a state, and this program has none");
+  // a read of 12 arguments: a budget of 11 ends the run as inconclusive, one of 12 does not
+  const readSvc = file(`read-service-${name}.viz`, "contract Echo {\n  message Ping\n  message Pong\n  protocol { initial Idle  Idle ? Ping -> Waiting  Waiting ! Pong -> Idle }\n  read Twice(n: int[0..11]): int[0..22]\n}\nservice EchoService {\n  provides cli: Echo\n}\n");
+  const readComp = file(`read-${name}.viz`, "component E for EchoService {\n  read Twice(n) = n + n\n  on cli?Ping { send cli!Pong }\n}\n");
+  const [under, enough] = ["11", "12"].map((n) => run(["run", "--max-states", n, readSvc, readComp]));
+  const underJ = JSON.parse(under.stdout) as { result?: string; code?: string; max_states?: number };
+  line(under.status === 3 && underJ.result === "inconclusive" && underJ.code === "limit.read_arguments" && underJ.max_states === 11 && enough.status === 0 && JSON.parse(enough.stdout).result === "stopped",
+    `run --max-states 11 with a read of 12 arguments: inconclusive, exit 3 (${underJ.code}); with 12 the run goes on, exit ${enough.status}`);
   for (const bad of [["--seed"], ["--seed", "-1"], ["--steps", "5"], ["--trace"], ["--max-states", "0"]]) {
     const r = run(["run", service, good, ...bad]);
     line(r.status === 2 && usageError(r.stdout) && r.stderr.includes("Usage: viz check"), `run '${bad.join(" ")}': usage error, exit 2`);

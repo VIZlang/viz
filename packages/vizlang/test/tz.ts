@@ -5,11 +5,12 @@
 // G1 and G2 run on small zones written here byte by byte, and on every zone of the vendored release
 // (packages/vizlang/tz). --data runs both on another directory of compiled zones and its listing (a text file of
 // zdump -i -c 2101), a check by hand of the reader that stands for no gate.
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { gunzipSync } from "node:zlib";
+import { gunzipSync, gzipSync } from "node:zlib";
 import type * as DatesT from "../src/lang/dates.js";
 import * as dates from "../src/lang/dates.js";
 import type * as TzT from "../src/lang/tz.js";
@@ -122,14 +123,65 @@ function g1(mod: Mod, zones: { name: string; bytes: Uint8Array }[], listing: str
         out.push(`${name}, transition ${k + 1}: ${show(a)}, zdump has ${show(b)}`);
         break;
       }
-    } catch (e) { out.push(`${name}: ${(e as Error).message}`); }
+    } catch (e) { out.push(`${name} is refused: ${(e as Error).message}`); }
   }
   return out;
 }
 
 // ---------------------------------------------------------------- G2
 // The reference is the definitions of section 3, on a table that goes on for years after the one under test: every
-// stretch is scanned, and nothing is searched by halves.
+// stretch is scanned, and nothing is searched by halves. The part of the table after the zone's last explicit
+// transition comes from a second reader of the footer (`changesOf`), which shares no code with lang/tz.ts: G1 stops at
+// 2100, and a type may end in 9999.
+
+/** Every change of a footer's rule from 1890 to the year 10,006, in order, with the offset after it (ms); none for a
+ *  footer of one offset. It goes from one 1 January to the next by the length of the year, and finds a day by walking
+ *  the month or the year. */
+const changesOf = (() => {
+  const known = new Map<string, [number, number][]>();
+  return (footer: string): [number, number][] => {
+    let out = known.get(footer);
+    if (out) return out;
+    known.set(footer, (out = []));
+    const [names, ...days] = footer.split(",");
+    if (!days.length) return out;
+    const secs = (s: string) => { const [h, m = 0, x = 0] = s.replace(/^[+-]/, "").split(":").map(Number); return (s.startsWith("-") ? -1 : 1) * (h * 3600 + m * 60 + x); };
+    const [west, eastOfIt] = names.replace(/<[^>]*>|[A-Za-z]+/g, " ").trim().split(/ +/);
+    const std = -secs(west), dst = eastOfIt === undefined ? std + 3600 : -secs(eastOfIt);
+    /** the day of a rule as a day of the year (0 is 1 January), for a year whose 1 January is weekday `first` */
+    const dayOf = (rule: string, leap: boolean, first: number): number => {
+      if (rule[0] === "J") return Number(rule.slice(1)) - 1 + (leap && Number(rule.slice(1)) > 59 ? 1 : 0);
+      if (rule[0] !== "M") return Number(rule);
+      const [m, w, wd] = rule.slice(1).split(".").map(Number), lengths = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+      let from = 0;
+      for (let k = 1; k < m; k++) from += lengths[k - 1];
+      let found = -1;
+      for (let d = 0, seen = 0; d < lengths[m - 1]; d++) if ((first + from + d) % 7 === wd && ++seen <= w) found = from + d;
+      return found;
+    };
+    const all: { t: number; o: number; ends: boolean }[] = [];
+    // 1 January 1890 was a Wednesday, 29,219 days before 1970
+    for (let y = 1890, day = -29_219, weekday = 3; y <= 10_006; y++) {
+      const leap = y % 400 === 0 || (y % 4 === 0 && y % 100 !== 0);
+      for (const [k, rule] of days.entries()) {
+        const [d, time = "2"] = rule.split("/");
+        all.push({ t: ((day + dayOf(d, leap, weekday)) * 86_400 + secs(time) - (k ? dst : std)) * 1000, o: (k ? std : dst) * 1000, ends: k === 1 });
+      }
+      day += leap ? 366 : 365; weekday = (weekday + (leap ? 2 : 1)) % 7;
+    }
+    // at one instant, an end and then a start: daylight saving goes on
+    all.sort((a, b) => a.t - b.t || (a.ends ? -1 : 1));
+    for (const [i, c] of all.entries()) if (all[i + 1]?.t !== c.t && c.o !== out.at(-1)?.[1]) out.push([c.t, c.o]);
+    return out;
+  };
+})();
+const footerOf = (bytes: Uint8Array) => Buffer.from(bytes).toString("latin1").split("\n").at(-2)!;
+/** the reference's table of a zone: its explicit transitions, then the footer's up to the instant `until` */
+function tableRef(z: TzT.ZoneData, footer: string, until: number): Table {
+  const u = [...z.u], o = [...z.o];
+  for (const [t, off] of changesOf(footer)) if (t > z.from && t <= until && off !== o[o.length - 1]) { u.push(t); o.push(off); }
+  return dates.tableOf(u, o);
+}
 
 /** the k-th transition, and the k-th stretch's end */
 const start = (z: Table, k: number) => (k > 0 ? z.u[k - 1] : -Infinity), stop = (z: Table, k: number) => (k < z.u.length ? z.u[k] : Infinity);
@@ -205,6 +257,8 @@ function properties(mod: Mod, spec: Spec, z: Table, ref: Table, rnd: (n: number)
       }
     }
   }
+  // outside the span, a unit below 0 or from n on
+  if (!(D.unitAt(f0 - 1, spec, z) < 0) || !(D.unitAt(fn, spec, z) >= spec.n)) return `${what}: now(D) outside the span is ${D.unitAt(f0 - 1, spec, z)} before it and ${D.unitAt(fn, spec, z)} after it`;
   // the bound on the segments, against their number, for the whole span and for a part of it
   if (spec.n <= 5000 && fn > f0) {
     const bounds: number[] = [];
@@ -214,19 +268,22 @@ function properties(mod: Mod, spec: Spec, z: Table, ref: Table, rnd: (n: number)
       const segments = lo === hi ? 0 : 1 + new Set(bounds.filter((b) => b > lo && b < hi)).size;
       const bound = D.segmentBound(spec, z, lo, hi - lo) + 1;
       if (bound < segments) return `${what}: ${segments} segments, above the bound ${bound}`;
+      // the clock's term is the number of its labels whose first instant lies there, plus one
+      const labels = bounds.filter((b) => b >= lo && b < hi).length;
+      if (bound !== labels + 2) return `${what}: the bound on the segments is ${bound}, with ${labels} labels in the span`;
     }
   }
   return "";
 }
 
 const GS = [1, SEC, MIN, 15 * MIN, 30 * MIN, HOUR, DAY, 7 * DAY];
-interface Zone { name: string; data?: TzT.ZoneData; table?: Table }
+interface Zone { name: string; data?: TzT.ZoneData; footer?: string; table?: Table }
 /** Random types around random transitions of a zone, some of whose ranges end in a gap */
 function g2Zone(mod: Mod, zone: Zone, rounds: number, rnd: (n: number) => number, tally: Tally): string {
   const YEARS = 5 * 366 * DAY;
   const tables = (spec: Spec): [Table, Table] => zone.table ? [mod.dates.tableOf(zone.table.u, zone.table.o), zone.table]
-    : [mod.tz.zoneTableOf(zone.data!, spec), tz.zoneTable(zone.data!, spec.a + spec.n * spec.g + YEARS)];
-  const known = zone.table ?? tz.zoneTable(zone.data!, at("2110-01-01"));
+    : [mod.tz.zoneTableOf(zone.data!, spec), tableRef(zone.data!, zone.footer!, spec.a + spec.n * spec.g + YEARS)];
+  const known = zone.table ?? tableRef(zone.data!, zone.footer!, at("2110-01-01"));
   const tryOne = (spec: Spec): string => {
     try {
       const [z, ref] = tables(spec), r = properties(mod, spec, z, ref, rnd, tally);
@@ -314,13 +371,13 @@ function named(mod: Mod): string {
 }
 
 const newTally = (): Tally => ({ spans: 0, instants: 0, empty: 0, long: 0, differ: 0 });
-/** G2 on the tables above and on zones: the failures (`most` of them at most) */
-function g2(mod: Mod, zones: { name: string; bytes: Uint8Array }[], tables: Zone[], rounds: number, tally: Tally, most = 5): string[] {
+/** G2 on the tables above and on zones: the failures (`most` of them at most); `cases`: with the cases of `named` too */
+function g2(mod: Mod, zones: { name: string; bytes: Uint8Array }[], tables: Zone[], rounds: number, tally: Tally, most = 5, cases = true): string[] {
   const out: string[] = [];
   const add = (s: string) => { if (s) out.push(s); return out.length >= most; };
-  if (tables.length) { try { add(named(mod)); } catch (e) { add((e as Error).message); } }
+  if (tables.length && cases) { try { add(named(mod)); } catch (e) { add((e as Error).message); } }
   // each zone has its own random numbers, so a zone's types do not depend on the zones before it
-  const all: Zone[] = [...tables, ...zones.map(({ name, bytes }) => ({ name, data: tz.readTzif(bytes) }))];
+  const all: Zone[] = [...tables, ...zones.map(({ name, bytes }) => ({ name, data: tz.readTzif(bytes), footer: footerOf(bytes) }))];
   for (const z of all) if (add(g2Zone(mod, z, rounds, random([...z.name].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7)), tally))) break;
   return out;
 }
@@ -329,26 +386,34 @@ const all = (bad: string[]) => (bad.length ? `: ${bad.slice(0, 5).join("; ")}` :
 
 // ---------------------------------------------------------------- the mutations of section 9 on M1's code
 
-interface Mutant { name: string; file: "dates.ts" | "tz.ts"; from: string; to: string; gate: ("G1" | "G2")[] }
+/** `by`: what the gate's failure says. For G1, a difference from the listing, unless the reader refuses the zone; for
+ *  G2, the property that fails, without the cases of `named` (by default f): so every property is seen to fail.
+ *  `cases`: those cases must fail too, on a table that no random type reaches */
+interface Mutant { name: string; file: "dates.ts" | "tz.ts"; from: string; to: string; gate: ("G1" | "G2")[]; by?: RegExp; cases?: true }
 const MUTANTS: Mutant[] = [
   { name: "a transition moved by 1 ms", file: "tz.ts", from: "Number(v.getBigInt64(times + i * 8)) * 1000", to: "Number(v.getBigInt64(times + i * 8)) * 1000 + (i === 1 ? 1 : 0)", gate: ["G1"] },
   { name: "the footer's rule dropped", file: "tz.ts", from: 'if (z.rule.k === "fixed") return', to: "if (z.rule) return", gate: ["G1", "G2"] },
   { name: "the sign of an offset flipped", file: "tz.ts", from: "offs.push(s * 1000);", to: "offs.push(i === 0 ? -s * 1000 : s * 1000);", gate: ["G1"] },
-  { name: "the sign of the footer's offsets flipped", file: "tz.ts", from: "const t = 0 - ms(i, 24);", to: "const t = ms(i, 24);", gate: ["G1"] },
+  { name: "the sign of the footer's offsets flipped", file: "tz.ts", from: "const t = 0 - ms(i, 24);", to: "const t = ms(i, 24);", gate: ["G1"], by: /is refused: .*does not agree with the last transition/ },
+  { name: "the offset after some of the footer's transitions wrong by a minute, their instants right", file: "tz.ts", from: "u.push(t); o.push(c.to); last = t;", to: "u.push(t); o.push(y % 8 === 0 ? c.to + 60_000 : c.to); last = t;", gate: ["G1"], by: /zdump has/ },
+  { name: "the footer's transitions of the odd years after 2101 dropped", file: "tz.ts", from: "if (t > z.from && last <= until) {", to: "if (t > z.from && last <= until && y > 2101 && y % 2) last = t; else if (t > z.from && last <= until) {", gate: ["G2"] },
+  { name: "the footer's transitions after 2101 an hour late", file: "tz.ts", from: "return day + c.time - c.from;", to: "return day + c.time - c.from + (y > 2101 ? 3_600_000 : 0);", gate: ["G2"] },
   { name: "offsets in seconds rounded to minutes", file: "tz.ts", from: "offs.push(s * 1000);", to: "offs.push(Math.round(s / 60) * 60_000);", gate: ["G1"] },
-  { name: "week 5 not taken as the last one", file: "tz.ts", from: "if (n > daysIn(y, c.day.m)) n -= 7;", to: "", gate: ["G1"] },
+  { name: "week 5 not taken as the last one", file: "tz.ts", from: "if (n > daysIn(y, c.day.m)) n -= 7;", to: "", gate: ["G1"], by: /is refused: .*does not agree with the last transition/ },
   { name: "29 February counted by a day Jn", file: "tz.ts", from: "c.day.n >= 60 && daysIn(y, 2) === 29", to: "false", gate: ["G1"] },
   { name: "the rule started again before the last explicit transition", file: "tz.ts", from: "if (t > z.from && last <= until)", to: "if (last <= until)", gate: ["G1"] },
   { name: "the footer expanded through the year of the last unit, not the instant end - o_min", file: "tz.ts", from: "last <= until; y++)", to: "y <= yearOf(end - 1); y++)", gate: ["G2"] },
-  { name: "M replaced by W: now(D)", file: "dates.ts", from: "if (k > 0 && wall < z.p[k - 1]) return", to: "if (false) return", gate: ["G2"] },
-  { name: "M replaced by W: M", file: "dates.ts", from: "return k > 0 ? Math.max(t + z.o[k], z.p[k - 1]) : t + z.o[k];", to: "return t + z.o[k];", gate: ["G2"] },
-  { name: "M as a maximum over whole ms", file: "dates.ts", from: "Math.max(t + z.o[k], z.p[k - 1])", to: "Math.max(t + z.o[k], z.p[k - 1] - 1)", gate: ["G2"] },
-  { name: "a unit at the supremum M, reached or not", file: "dates.ts", from: "Math.ceil((z.p[k - 1] - spec.a) / spec.g) - 1", to: "Math.floor((z.p[k - 1] - spec.a) / spec.g)", gate: ["G2"] },
+  { name: "M replaced by W: now(D)", file: "dates.ts", from: "if (k > 0 && wall < z.p[k - 1]) return", to: "if (false) return", gate: ["G2"], by: /now\(D\) at/ },
+  { name: "M replaced by W: M", file: "dates.ts", from: "return k > 0 ? Math.max(t + z.o[k], z.p[k - 1]) : t + z.o[k];", to: "return t + z.o[k];", gate: ["G2"], by: /M\(.*\) = / },
+  { name: "M as a maximum over whole ms", file: "dates.ts", from: "Math.max(t + z.o[k], z.p[k - 1])", to: "Math.max(t + z.o[k], z.p[k - 1] - 1)", gate: ["G2"], by: /M\(.*\) = / },
+  { name: "a unit at the supremum M, reached or not", file: "dates.ts", from: "Math.ceil((z.p[k - 1] - spec.a) / spec.g) - 1", to: "Math.floor((z.p[k - 1] - spec.a) / spec.g)", gate: ["G2"], by: /now\(D\) at/ },
   { name: "the first instant of a label in a gap put after the gap's size", file: "dates.ts", from: "return k > 0 ? Math.max(z.u[k - 1], L - z.o[k]) : L - z.o[k];", to: "return k > 0 && L - z.o[k] < z.u[k - 1] ? z.u[k - 1] + z.o[k] - z.o[k - 1] : L - z.o[k];", gate: ["G2"] },
-  { name: "a unit empty iff M takes no value in its label interval", file: "dates.ts", from: "return firstInstant(localOf(i, spec), z) === firstInstant(localOf(i + 1, spec), z);", to: "return firstInstant(localOf(i, spec), z) === firstInstant(localOf(i + 1, spec), z) && !z.u.some((u, k) => u + z.o[k + 1] < z.p[k] && z.p[k] >= localOf(i, spec) && z.p[k] < localOf(i + 1, spec));", gate: ["G2"] },
+  { name: "a unit empty iff M takes no value in its label interval", file: "dates.ts", from: "return firstInstant(localOf(i, spec), z) === firstInstant(localOf(i + 1, spec), z);", to: "return firstInstant(localOf(i, spec), z) === firstInstant(localOf(i + 1, spec), z) && !z.u.some((u, k) => u + z.o[k + 1] < z.p[k] && z.p[k] >= localOf(i, spec) && z.p[k] < localOf(i + 1, spec));", gate: ["G2"], by: /is not empty, but f gives true/ },
   { name: "f searched over the ends of the stretches, which are not sorted", file: "dates.ts", from: "least(z.p.length, (j) => z.p[j] > L)", to: "least(z.p.length, (j) => (j < z.u.length ? z.u[j] + z.o[j] : Infinity) > L)", gate: ["G2"] },
-  { name: "the bound on the segments kept at span / G + 1", file: "dates.ts", from: "return before(from + span) - before(from) + 1;", to: "return Math.ceil(span / spec.g) + 1;", gate: ["G2"] },
-  { name: "the offset added to an instant with decimals", file: "dates.ts", from: "wall = Math.floor(t) + z.o[k]", to: "wall = t + z.o[k]", gate: ["G2"] },
+  { name: "the bound on the segments kept at span / G + 1", file: "dates.ts", from: "return before(from + span) - before(from) + 1;", to: "return Math.ceil(span / spec.g) + 1;", gate: ["G2"], by: /the bound on the segments is/, cases: true },
+  { name: "a bound on the segments of every label, whatever the span", file: "dates.ts", from: "return before(from + span) - before(from) + 1;", to: "return spec.n + 2;", gate: ["G2"], by: /the bound on the segments is/ },
+  { name: "an instant before the span taken into the first unit", file: "dates.ts", from: "return floorDiv(wall - spec.a, spec.g);", to: "return Math.max(0, floorDiv(wall - spec.a, spec.g));", gate: ["G2"], by: /now\(D\) outside the span/ },
+  { name: "the offset added to an instant with decimals", file: "dates.ts", from: "wall = Math.floor(t) + z.o[k]", to: "wall = t + z.o[k]", gate: ["G2"], by: /now\(D\) at/ },
 ];
 const lang = fileURLToPath(new URL("../src/lang/", import.meta.url));
 /** the modules, with a mutation applied to a copy of them */
@@ -401,6 +466,24 @@ console.log("[the reader of compiled zones]");
     ["version 3's time in version 2", tzif({ ...ok, footer: "CET-1CEST,M3.5.0/-1,M10.5.0/3" }), /needs version 3/],
     ["version 3's hours in version 2", tzif({ ...ok, footer: "CET-1CEST,M3.5.0/26,M10.5.0/3" }), /time out of range/],
     ["168 hours", tzif({ ...ok, version: "3", footer: "CET-1CEST,M3.5.0/168,M10.5.0/3" }), /time out of range/],
+    ["week 6", tzif({ ...ok, footer: "CET-1CEST,M3.6.0,M10.5.0/3" }), /day out of range/],
+    ["weekday 7", tzif({ ...ok, footer: "CET-1CEST,M3.5.7,M10.5.0/3" }), /day out of range/],
+    ["24:30 in version 2", tzif({ ...ok, footer: "CET-1CEST,M3.5.0/24:30,M10.5.0/3" }), /time out of range/],
+    ["a sign before a time in version 2", tzif({ ...ok, footer: "CET-1CEST,M3.5.0/+2,M10.5.0/3" }), /needs version 3/],
+    ["a standard offset of a day", tzif({ types: [0], footer: "AAA24" }), /offset of a day/],
+    ["a daylight offset of a day", tzif({ ...ok, footer: "AAA23:30BBB24,M3.5.0,M10.5.0" }), /offset of a day/],
+    ["a daylight offset of a day, one hour from the standard one", tzif({ ...ok, footer: "AAA-23:30BBB,M3.5.0,M10.5.0" }), /offset of a day/],
+    ["an offset of a day to the west", tzif({ types: [-86400], footer: "UTC0" }), /less than a day/],
+    ["a yearly rule that is not of the last transition", tzif({ ...ok, trans: ok.trans!.slice(0, 2), footer: "EET-2EEST,M3.5.0/3,M10.5.0/4" }), /does not agree/],
+    ["no newline before the footer", set(good.length - ok.footer.length - 2, 0x20), /no footer/],
+    ["a daylight saving mark that is not one", set(second + 44 + 3 * 9 + 4, 7), /a local time type's mark or name/],
+    ["a name beyond the names", set(second + 44 + 3 * 9 + 5, 200), /a local time type's mark or name/],
+    ["a name without its end", set(good.length - ok.footer.length - 3, 0x41), /names/],
+    ["no names", tzif({ ...ok, names: "" }), /mark or name/],
+    ["marks of standard time for some types only", tzif({ ...ok, isstd: [1] }), /marks/],
+    ["marks of UT without those of standard time", tzif({ ...ok, isut: [0, 1, 0] }), /marks/],
+    ["a mark of standard time that is not one", tzif({ ...ok, isstd: [0, 9, 0] }), /marks/],
+    ["changes that meet in some years only", tzif({ ...ok, version: "3", footer: "XXX3EDT4,0/0,364/23" }), /do not alternate/],
     ["changes in another order in some years", tzif({ ...ok, footer: "CET-1CEST,M3.5.0,87" }), /do not alternate/],
     ["both changes at one instant", tzif({ ...ok, footer: "CET-1CEST,J60/2,J60/3" }), /do not alternate/],
   ];
@@ -408,6 +491,21 @@ console.log("[the reader of compiled zones]");
     try { tz.readTzif(bytes); return [`${what} is read`]; } catch (e) { return e instanceof RangeError && re.test(e.message) ? [] : [`${what}: ${(e as Error).message}`]; }
   });
   line(!wrong.length, `a file it does not understand in full is refused (${cases.length} cases)${all(wrong)}`);
+  // what the format allows and the release's compiler does not write: a block of version 1 with data, which is passed
+  // over, marks of standard time and of UT, version 4
+  const north = JSON.stringify(tz.readTzif(good));
+  const read = ([what, bytes]: [string, Uint8Array]) => { try { return JSON.stringify(tz.readTzif(bytes)) === north ? [] : [`${what}: another table`]; } catch (e) { return [`${what}: ${(e as Error).message}`]; } };
+  const same = ([
+    ["a block of version 1 with transitions, types, leap seconds and marks", tzif({ ...ok, first: { time: 3, type: 2, char: 8, leap: 2, isstd: 2, isut: 2 } })],
+    ["marks of standard time and of UT", tzif({ ...ok, isstd: [1, 0, 1], isut: [1, 0, 0] })],
+    ["version 4", tzif({ ...ok, version: "4" })],
+  ] as [string, Uint8Array][]).flatMap(read);
+  line(!same.length, `the other forms of a file give the same table${all(same)}`);
+  const days = tz.zoneTable(tz.readTzif(tzif({ types: [0], trans: [["2026-12-01T00:00", 0]], footer: "AAA0BBB,J59/0,J60/0" })), at("2029-01-01"));
+  line(days.u.slice(0, 4).map(iso).join() === ["2027-02-28T00:00", "2027-02-28T23:00", "2028-02-28T00:00", "2028-02-29T23:00"].map((d) => iso(at(d))).join(),
+    "day J59 is 28 February and J60 is 1 March, in every year");
+  const one = tz.readRule("AAA3BBB3,M3.5.0,M10.5.0", false);
+  line(one.k === "fixed" && one.o === -3 * HOUR, "a rule whose two offsets are equal is one offset");
   const z = tz.readTzif(ALL_YEAR);
   line(z.rule.k === "fixed" && z.rule.o === -4 * HOUR, "a rule of daylight saving all year is one offset");
   const y = tz.zoneTable(tz.readTzif(NEW_YEAR), at("2022-01-01"));
@@ -494,9 +592,11 @@ console.log("[the mutations: each must fail the gate it names]");
       const dir = path.join(tmp, `m${i}`);
       fs.mkdirSync(dir);
       const mod = await mutated(m, dir);
-      const found = m.gate.map((g) => [g, (g === "G1" ? g1(mod, synthetic, LISTING, 2028) : g2(mod, unlisted, TABLES, 20, newTally(), 1))[0]] as const);
-      const missed = found.filter(([, f]) => !f).map(([g]) => g);
-      line(!missed.length, `${m.name}: ${missed.length ? `${missed.join(" and ")} did not fail` : `${m.gate.join(" and ")} fail${m.gate.length > 1 ? "" : "s"}`}`);
+      const found = m.gate.map((g) => [g, (g === "G1" ? g1(mod, synthetic, LISTING, 2028) : g2(mod, unlisted, TABLES, 20, newTally(), 1, false))[0], g === "G1" ? m.by ?? /, zdump has |starts at offset/ : m.by ?? /f\(L_/] as const);
+      if (args.includes("--verbose")) for (const [g, f] of found) console.log(`       ${g}: ${f}`);
+      const missed = found.filter(([, f, by]) => !f || !by.test(f)).map(([g, f]) => `${g} ${f ? `fails otherwise (${f})` : "did not fail"}`);
+      if (m.cases && !named(mod)) missed.push("the cases of G2 did not fail");
+      line(!missed.length, `${m.name}: ${missed.length ? missed.join(" and ") : `${m.gate.join(" and ")} fail${m.gate.length > 1 ? "" : "s"}`}`);
     }
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 }
@@ -513,10 +613,10 @@ console.log("[the build script]");
     // the commands of the release, played: tar writes its sources, zic its compiled zones, zdump its listing
     const zones = ["Test/North", "Test/South"], cmds: string[] = [];
     const sources: Record<string, string> = { version: "2000a\n", europe: "# Zone Test/Comment 0 - A\nRule P 1996 max - Mar lastSun 1:00u 1:00 S\nZone\tTest/North\t1:00 P CE%sT\n\t\t\t2:00 - EET\nLink Test/North Test/Alias\n", australasia: "Zone Test/South 10:30 S X%sT\n" };
-    const played = (over: Partial<{ version: string; zone: Uint8Array; listed: string }> = {}): Run => (cmd, a, cwd) => {
+    const played = (over: Partial<{ version: string; europe: string; zone: Uint8Array; listed: string }> = {}): Run => (cmd, a, cwd) => {
       cmds.push([cmd, ...a].join(" "));
       if (cmd === "tar") for (const f of ["africa", "antarctica", "asia", "australasia", "europe", "northamerica", "southamerica", "etcetera", "factory", "version"])
-        fs.writeFileSync(path.join(cwd, f), f === "version" ? over.version ?? sources.version : sources[f] ?? "");
+        fs.writeFileSync(path.join(cwd, f), f === "version" ? over.version ?? sources.version : f === "europe" ? over.europe ?? sources.europe : over.europe === "" ? "" : sources[f] ?? "");
       if (cmd === "./zic") { fs.mkdirSync(path.join(cwd, "out", "Test"), { recursive: true }); for (const n of zones) fs.writeFileSync(path.join(cwd, "out", ...n.split("/")), over.zone ?? tzif(ZONES[n])); }
       return Buffer.from(cmd === "./zdump" ? a.slice(3).map((f) => `TZ="${over.listed ?? f}"\n-\t-\t+00\tABC\n`).join("\n") : "");
     };
@@ -530,7 +630,38 @@ console.log("[the build script]");
     const throws = (f: () => unknown, re: RegExp) => { try { f(); return false; } catch (e) { return re.test((e as Error).message); } };
     line(throws(() => build({ ...pin, archives: [{ ...pin.archives[0], sha512: sha("sha512", Buffer.from("another")) }] }, dir, played()), /SHA-512 differs/)
       && throws(() => build({ ...pin, archives: [{ ...pin.archives[0], bytes: 9 }] }, dir, played()), /has 10 bytes/), "an archive that is not the pinned one is refused");
-    line(throws(() => build(pin, dir, played({ version: "2000b\n" })), /hold release 2000b/), "archives of another release are refused");
+    line(throws(() => build(pin, dir, played({ version: "2000b\n" })), /a.tar.gz is of release 2000b/), "an archive of another release is refused");
+    {
+      // two archives, as a release has: each one is of the pinned release, whichever is unpacked last
+      fs.writeFileSync(path.join(dir, "b.tar.gz"), archive);
+      const two: Pin = { ...pin, archives: [pin.archives[0], { ...pin.archives[0], file: "b.tar.gz" }] };
+      const versions = (first: string, last: string): Run => (cmd, a, cwd) => {
+        const out = played()(cmd, a, cwd);
+        const v = a[1] === "a.tar.gz" ? first : last;
+        if (cmd === "tar") { if (v) fs.writeFileSync(path.join(cwd, "version"), v); else fs.rmSync(path.join(cwd, "version")); }
+        return out;
+      };
+      const refused = (f: string, l: string, re: RegExp) => throws(() => build(two, dir, versions(f, l)), re);
+      line(build(two, dir, versions("2000a\n", "2000a\n")).zones.size === 2 && refused("1999z\n", "2000a\n", /a.tar.gz is of release 1999z/)
+        && refused("2000a\n", "1999z\n", /b.tar.gz is of release 1999z/) && refused("2000a\n", "", /b.tar.gz does not say its release/), "each of two archives must be of the pinned release");
+    }
+    {
+      const sourced = (europe: string) => throws(() => build(pin, dir, played({ europe })), /has no zone|is there twice/);
+      line(sourced("") && sourced(sources.europe + "Zone Test/South 1 - A\n"), "a release with no zone, or with a zone twice, is refused");
+    }
+    {
+      // run by a path that goes through a link, the script does its work: here it prints its usage and exits with 2
+      const real = path.join(tmp, "real"), link = path.join(tmp, "link");
+      fs.mkdirSync(real);
+      fs.writeFileSync(path.join(real, "package.json"), '{"type":"module"}\n');
+      fs.copyFileSync(new URL("../../../scripts/tz.ts", import.meta.url), path.join(real, "tz.ts"));
+      fs.symlinkSync(real, link, "junction");
+      const tsx = fileURLToPath(new URL("../../../node_modules/tsx/dist/cli.mjs", import.meta.url));
+      const by = (d: string, name = "tz.ts") => { const r = spawnSync(process.execPath, [tsx, path.join(d, name)], { encoding: "utf8" }); return r.status === 2 && r.stderr.includes("usage:"); };
+      const ran = [by(real), by(link), by(real, "tz")];
+      fs.unlinkSync(link);
+      line(ran.every(Boolean), `the script run through a link, or without its extension, does what it does by its own path (${ran.join(", ")})`);
+    }
     line(throws(() => build(pin, dir, played({ listed: "UTC" })), /did not list/), "a listing of other zones is refused");
     line(differences(build(pin, dir, played({ zone: tzif(ZONES["Test/Days"]) })), places).length === 3, "--check finds a compiler that gives other files");
     const north = path.join(places.zoneinfo, "Test", "North"), text = fs.readFileSync(places.release, "utf8");
@@ -538,7 +669,7 @@ console.log("[the build script]");
     line(finds(() => fs.appendFileSync(north, "x"), /Test\/North is not what/) && finds(() => fs.rmSync(north), /Test\/North is missing/)
       && finds(() => fs.writeFileSync(path.join(places.zoneinfo, "Test", "More"), ""), /Test\/More is not a canonical zone/)
       && finds(() => fs.writeFileSync(places.release, text.replace("2000a", "2000c")), /release.json differs/)
-      && finds(() => fs.rmSync(places.listing), /listing is missing/), "--check finds a file edited, removed or added");
+      && finds(() => fs.rmSync(places.listing), /listing is missing/) && finds(() => fs.writeFileSync(places.listing, gzipSync("another listing")), /listing differs/), "--check finds a file edited, removed or added");
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 }
 

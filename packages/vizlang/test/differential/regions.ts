@@ -17,7 +17,7 @@
 import { parse } from "../../src/lang/parser.js";
 import { RService, RType, Value, buildModel } from "../../src/lang/typecheck.js";
 import { DslComponent, TimeRef } from "../../src/check/impl.js";
-import { NeedTest, Semantics, State, StepClock, entryTimersOf } from "../../src/run/step.js";
+import { Action, NeedTest, Semantics, State, StepClock, StepResult, entryTimersOf } from "../../src/run/step.js";
 import { handlesOf, renameHandles, timeConstants, timeSlots } from "../../src/check/timed.js";
 import { RefResult, RefUnit, canon, gcd, gridOf, keyedPool, refUnits, timeLiterals } from "./reference.js";
 
@@ -191,9 +191,13 @@ class RegionClock implements StepClock {
   require(a: TimeRef, op: string, b: TimeRef) { return this.decide(a, op, b); }
 }
 
+/** Rules of a test's own (frontend-rules.ts), given the actions the step function lists in each state and each step the
+ *  search takes: what they return, unless it is "", ends the search with an error */
+export type Inspect = (service: RService, first: State) => { listed: (s: State, actions: Action[]) => string; stepped: (a: Action, r: StepResult) => string };
+
 /** With `target`, only that violation counts: a state or step with another one is a dead end, and the search goes on
  *  until it finds the target or ends. */
-export function referenceTimed(serviceSrc: string, componentSrc: string, opts: { maxStates?: number; target?: { kind: string; property?: string }; discrete?: Set<string> } = {}): RefResult {
+export function referenceTimed(serviceSrc: string, componentSrc: string, opts: { maxStates?: number; target?: { kind: string; property?: string }; discrete?: Set<string>; inspect?: Inspect } = {}): RefResult {
   const maxStates = opts.maxStates ?? 200_000;
   let service: RService, sem: Semantics, vars: { name: string; type: RType }[], K: { shift: number; M: number; K: number[] };
   // the clocks of dates: the units that have instants, of each clock, and its name; q ms are one unit of the clocks
@@ -251,6 +255,8 @@ export function referenceTimed(serviceSrc: string, componentSrc: string, opts: {
   };
   const st = sem.initial();
   if (st.k !== "ok") return { result: "violation", kind: "runtime_error", failures: [{ kind: "runtime_error" }], level: 0, states: 0 };
+  const rules = opts.inspect?.(service, st.state);
+  const obeyed = (why: string | undefined) => { if (why) throw new Error(`a rule of the design is broken: ${why}`); };
   const first = norm(st.state, new Region());
   const seen = new Set<string>([first.key]);
   opts.discrete?.add(canon(first.s));
@@ -320,7 +326,9 @@ export function referenceTimed(serviceSrc: string, componentSrc: string, opts: {
       const ids = () => ++top;
       if (s.dk) succ.push(...(s.dk.t[0] < 0 ? starts(s, reg) : boundaries(s, reg)));
       // the step function lists its own starts and boundary steps: not taken
-      outer: for (const a of s.dk && s.dk.t[0] < 0 ? [] : sem.enabled(s, domain).filter((x) => x.type !== "tick")) {
+      const actions = s.dk && s.dk.t[0] < 0 ? [] : sem.enabled(s, domain).filter((x) => x.type !== "tick");
+      obeyed(rules?.listed(s, actions));
+      outer: for (const a of actions) {
         const stack: { ext: boolean[]; watch: boolean[]; tests: boolean[]; order: number[] }[] = [{ ext: [], watch: [], tests: [], order: [] }];
         while (stack.length) {
           const { ext, watch, tests, order } = stack.pop()!;
@@ -332,6 +340,7 @@ export function referenceTimed(serviceSrc: string, componentSrc: string, opts: {
           if (r.k === "need_test") { stack.push({ ext, watch, tests: [...tests, true], order }, { ext, watch, tests: [...tests, false], order }); continue; }
           if (r.k === "need_order") { for (let i = r.n - 1; i >= 0; i--) stack.push({ ext, watch, tests, order: [...order, i] }); continue; }
           if (r.k === "disabled") continue;
+          obeyed(rules?.stepped(a, r));
           if (r.k === "violation") { fail(r.kind, r.property); if (opts.target) continue; break outer; }
           succ.push({ s: r.state, reg: (clk as RegionClock | null)?.reg ?? reg });
         }

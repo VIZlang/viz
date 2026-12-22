@@ -94,6 +94,12 @@ for (const [code, info] of Object.entries(CODES as Record<string, CodeInfo>)) {
   line(renderText({ result: "violation", kind: "deadlock", steps: [{ step: 0, action: "initial state", protocol: { cli: "Waiting" }, variables: {} }] }).includes("protocol cli=Waiting"), "--text shows the state of each port");
   const over = renderText({ result: "inconclusive", reason: "the read 'N' takes 27 combinations", code: "limit.read_arguments", max_states: 26, steps: [{ step: 0, action: "initial state", variables: {} }] });
   line(over.includes("  budget 26") && over.includes("initial state") && !over.includes("undefined"), "--text shows the budget and the steps of a run that ends inconclusive");
+  const facts = renderText({ result: "proved", states: 1, transitions: 0, properties: [], goals: [],
+    requests: [{ port: "cli", request: "Ask", replies: ["Yes", "No"], else: "Busy", within_ms: 5, property: "cli.Ask.answered" }],
+    reads: [{ port: "cli", read: "N", params: [{ name: "a", type: "bool" }, { name: "b", type: "int[0..1]" }], type: "int[0..5]" }, { port: "cli", read: "M", params: [], type: "bool" }],
+    senders: [{ port: "cli", type: "R", allow: [{ event: "cli?Ask", by: ["A", "B"] }, { event: "cli@N", by: "any" }] }] }).split("\n");
+  line(["  request cli?Ask: Yes or No or Busy within 5 ms", "  read cli@N(a: bool, b: int[0..1]): int[0..5]", "  read cli@M: bool", "  cli?Ask by A or B", "  cli@N by any"].every((l) => facts.includes(l)),
+    "--text shows the requests, the reads and the senders of a proof");
   line(t.includes("start 2026-01-01T00:00") && t.includes("today Day=") && t.includes('"port":"cli"') && t.includes("needs the result of ok(1)"), "--text shows start, today and the pending action");
 }
 console.log(failed ? `${failed} FAILED, ${passed} passed` : `all ${passed} checks passed (${Object.keys(CODES).length} codes)`);

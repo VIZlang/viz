@@ -47,7 +47,7 @@ export function load(serviceSrc: string, componentSrc: string): Pair {
 
 /** Item 9: whether the program has request clauses, reads or senders, which the runtime does not run yet: a suite that
  *  runs the generated code leaves it out. It is checked that `viz gen` refuses it, so no program is left out that could
- *  run (and the suites take it as soon as the refusal is gone). */
+ *  run: once `viz gen` takes such a program this throws, so that whoever built that lets the suites take it. */
 export function notRunYet(name: string, serviceSrc: string, componentSrc: string): boolean {
   if (!frontendPort(buildModel(parse(serviceSrc, "service"), null).service)) return false;
   const r = generate(serviceSrc, componentSrc);

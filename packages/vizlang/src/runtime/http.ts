@@ -481,10 +481,13 @@ export function scheduledName(t: Scheduled): string {
 //     `lost` when every try had an answer that says it was not taken, `unknown` at the first try that failed with no
 //     such answer (a network error, a timeout, a 5xx of a receiver outside VIZ, a 500 `runtime.recorded_not_run` of a
 //     VIZ receiver, an answer that vouches for nothing, below): its outcome is then not known, it
-//     stays in flight, and the adapter wakes its publisher after `retryDelay` to hand it again. The tries of one
-//     hand-off so never copy the unit: a unit the receiver may have taken is handed again only by the publisher, which
-//     counts the copy first (durable-proof.md 4.7, Q16). A close cuts the pauses between tries short: nothing stays
-//     armed.
+//     stays in flight, and the adapter wakes its publisher after `retryDelay` to hand it again. While its receiver goes
+//     on refusing a unit no refusal settles (an earlier attempt may have reached it, durable-proof.md 3.5, Lemma U), each
+//     wait is twice the one before, up to 1,024 times `retryDelay`; one answered `runtime.recorded_not_run` is not
+//     handed again in this run, since no later answer can differ; the operator is told once per unit (durable-op6.md
+//     11.5). The tries of one hand-off so never copy the unit: a unit the receiver may have taken is handed again only by
+//     the publisher, which counts the copy first (durable-proof.md 4.7, Q16). A close cuts the pauses between tries
+//     short: nothing stays armed.
 //   - Breaches (PO11). Every breach goes to the runtime's onBreach: the host's, or, when the host gives none, the
 //     adapter's own, which writes it to standard error with its id. So every breach a commit records is reported, and
 //     marked reported, and none waits in the payload for a later run with a hook (pending breaches never pile up), and
@@ -547,6 +550,9 @@ export const PEER_UNAUTHENTICATED = "runtime.peer_unauthenticated";
  *  findings, and a unit partly taken before): not run, and no proof that it was not taken (D-FT-1) */
 export const RECORDED_NOT_RUN = "runtime.recorded_not_run";
 
+/** 11.5: how many times the wait of a unit its receiver goes on refusing is doubled, at most */
+const DOUBLINGS = 10;
+
 /** `peerAuth` read: the mode, and with keys this store's private and public key, the peers' keys and the ports' bindings */
 interface Auth { mode: "default" | "none" | "keys"; key?: KeyObject; pub?: KeyObject; peers: Map<string, KeyObject>; ports: Map<string, string> }
 
@@ -557,14 +563,28 @@ function isPlain(o: unknown): o is Record<string, unknown> {
   return p === null || (Object.getPrototypeOf(p) === null && !Array.isArray(o));
 }
 
+/** whether `v`, given where a public key goes, is or holds a private (or secret) key: a `KeyObject` or a `CryptoKey`
+ *  not public; PEM with a private block, whatever `type` names it; a JWK with its private part; or any of these as the
+ *  `key` of an object of any class, as `createPublicKey` reads it; or whatever else `createPrivateKey` takes */
+function holdsSecret(v: unknown): boolean {
+  const one = (k: unknown): boolean => {
+    if (k instanceof KeyObject || Object.prototype.toString.call(k) === "[object CryptoKey]") return (k as { type?: unknown }).type !== "public";
+    if (typeof k === "string") return /PRIVATE KEY-----/.test(k);
+    if (k instanceof ArrayBuffer || ArrayBuffer.isView(k)) {
+      const raw = k instanceof ArrayBuffer ? Buffer.from(k) : Buffer.from(k.buffer, k.byteOffset, k.byteLength);
+      return /PRIVATE KEY-----/.test(raw.toString("latin1"));
+    }
+    return !!k && typeof k === "object" && (k as { d?: unknown }).d !== undefined;
+  };
+  if (one(v)) return true;
+  if (v && typeof v === "object" && one((v as { key?: unknown }).key)) return true;
+  if (v instanceof KeyObject) return false;
+  try { createPrivateKey(v as Parameters<typeof createPrivateKey>[0]); return true; } catch { return false; }
+}
 /** a peer's public key. `createPublicKey` derives one from a private key too: a private key given for a peer (a secret
  *  of that store, which only its own runs hold: PK of durable-op6.md 11.3) is refused, whatever its form */
 function peerKey(v: unknown, id: string): KeyObject {
-  const inner = isPlain(v) ? v.key : undefined;
-  let secret = (v instanceof KeyObject && v.type !== "public") || (inner instanceof KeyObject && inner.type !== "public");
-  if (!secret && !(v instanceof KeyObject) && !(inner instanceof KeyObject)) {
-    try { createPrivateKey(v as Parameters<typeof createPrivateKey>[0]); secret = true; } catch { /* not a private key */ }
-  }
+  const secret = holdsSecret(v);
   if (secret) throw new TypeError(`peerAuth: the key of store '${id}' is not a public key (a private key is given: a peer's private key stays with that peer)`);
   if (v instanceof KeyObject) return v;
   try { return createPublicKey(v as Parameters<typeof createPublicKey>[0]); } catch (e) { throw new TypeError(`peerAuth: the key of store '${id}' is not a public key (${(e as Error).message})`); }
@@ -652,6 +672,10 @@ function verifies(data: Buffer, key: KeyObject, sig: string | undefined): boolea
  *  the receiver (another conversation, and a signature that does not verify), so it is never sent */
 const travels = (v: string): boolean => /^(?:[\x21-\x7e\x80-\xff](?:[\t\x20-\x7e\x80-\xff]*[\x21-\x7e\x80-\xff])?)?$/.test(v);
 
+/** whether an instance's name is a dot segment: no URL path carries it, percent-encoded or not (the URL is resolved
+ *  without it) */
+const dotSegment = (v: string): boolean => v === "." || v === "..";
+
 /** why a header value does not travel as it is (`travels`), for a report */
 const untravelled = (v: string): string => (/[^\x00-\xff]/.test(v) ? "it has a character beyond Latin-1 (U+00FF)"
   : /[\x00-\x08\x0a-\x1f\x7f]/.test(v) ? "it has a control character" : "it has a space or tab at an end");
@@ -668,12 +692,14 @@ function httpDate(v: string, now = Date.now()): number | undefined {
   const asctime = new RegExp(`^${day} ${mon} ([ \\d]\\d) ${time} (\\d{4})$`).exec(v); // it names no zone: it is UTC
   const [d, m, y, hh, mm, ss] = imf ? imf.slice(1) : rfc850 ? rfc850.slice(1) : asctime ? [2, 1, 6, 3, 4, 5].map((k) => asctime[k]!) : [];
   if (d === undefined) return undefined;
+  // a leap second (23:59:60, which RFC 9110 allows) is the instant after 23:59:59
+  const leap = hh === "23" && mm === "59" && ss === "60", sec = leap ? 59 : Number(ss);
   const at = (year: number): number | undefined => {
     const t = new Date(0);
     t.setUTCFullYear(year, MONTHS.indexOf(m!), Number(d));
-    t.setUTCHours(Number(hh), Number(mm), Number(ss));
-    const same = t.getUTCFullYear() === year && t.getUTCDate() === Number(d) && t.getUTCHours() === Number(hh) && t.getUTCMinutes() === Number(mm) && t.getUTCSeconds() === Number(ss);
-    return same ? t.getTime() : undefined;
+    t.setUTCHours(Number(hh), Number(mm), sec);
+    const same = t.getUTCFullYear() === year && t.getUTCDate() === Number(d) && t.getUTCHours() === Number(hh) && t.getUTCMinutes() === Number(mm) && t.getUTCSeconds() === sec;
+    return same ? t.getTime() + (leap ? 1000 : 0) : undefined;
   };
   if (!rfc850) return at(Number(y));
   const last = new Date(now);
@@ -682,8 +708,8 @@ function httpDate(v: string, now = Date.now()): number | undefined {
   return t !== undefined && t > last.getTime() ? at(year - 100) : t;
 }
 
-/** a peer's text in a notice: a string of printable ASCII, at most 64 characters of it (it comes from anyone) */
-const shown = (v: string): string => JSON.stringify(v.length > 64 ? `${v.slice(0, 64)}...` : v).replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+/** a peer's text in a notice: a string of printable ASCII, at most `max` characters of it (it comes from anyone) */
+const shown = (v: string, max = 64): string => JSON.stringify(v.length > max ? `${v.slice(0, max)}...` : v).replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 /** the stores not in `peerAuth.peers` whose refused requests (403) a run reports, at most: their ids are anyone's to choose */
 const STRANGERS = 16;
 
@@ -781,8 +807,13 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       ...(one ? { "message-id": o.id, "idempotency-key": o.id } : {}),
       ...(o.key !== undefined && o.key !== null ? { "conversation-key": String(o.key) } : {}),
     };
-    // 11.2: a signed value the receiver would read otherwise (a Conversation-Key with a space at its end, say) is never
-    // sent: the try is unwritten, and reported
+    // 11.2: a value the receiver would read otherwise (an instance named by a dot segment; a signed Conversation-Key with
+    // a space at its end, say) is never sent: the try is unwritten, and reported
+    if (dotSegment(o.entity)) {
+      notice(`a hand-off of '${h.entity}' on '${h.queue.port}': an instance named "." or ".." does not travel as it is in a URL (the path names another one): the hand-off is never written (its unit is settled lost after the tries, unless an earlier attempt of it may have reached the receiver)`);
+      resolve("unwritten");
+      return;
+    }
     const odd = Object.entries(headers).find(([, v]) => !travels(v));
     if (odd) {
       notice(`a hand-off of '${h.entity}' on '${h.queue.port}': its ${odd[0] === "conversation-key" ? "Conversation-Key" : odd[0]} ${JSON.stringify(odd[1])} does not travel as it is in an HTTP header (${untravelled(odd[1])}): the hand-off is never written (its unit is settled lost after the tries, unless an earlier attempt of it may have reached the receiver)`);
@@ -880,16 +911,37 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     }
     return ms ?? retryDelay;
   };
-  /** the `code` of an answer's JSON body, if any */
-  const codeOf = (r: Got): unknown => { try { return r.body ? (JSON.parse(r.body.toString("utf8")) as { code?: unknown }).code : undefined; } catch { return undefined; } };
+  /** a field of an answer's JSON body (`code`, `error`), if any */
+  const fieldOf = (r: Got, name: "code" | "error"): unknown => { try { return r.body ? (JSON.parse(r.body.toString("utf8")) as Record<string, unknown>)[name] : undefined; } catch { return undefined; } };
+  const codeOf = (r: Got): unknown => fieldOf(r, "code");
+  const errorOf = (r: Got): string => { const e = fieldOf(r, "error"); return typeof e === "string" ? shown(e, 300) : "no reason given"; };
 
+  /** 11.5: the hand-offs after which another one now would settle nothing: the unit recorded at its receiver with no
+   *  record to answer it ("held": not handed again in this run), or refused, which does not settle it (`why`: each wait
+   *  twice the one before) */
+  const lasting = new WeakMap<HandOff, "held" | { why: string }>();
+  /** 11.5: per queue, the unit (its last entry: a lazy receipt settles the first ones) whose rounds are counted */
+  const rounds = new Map<string, { unit: string; n: number }>();
+  const queueOf = (h: HandOff) => JSON.stringify([h.entity, h.queue.port, h.queue.conv ?? null]);
+  /** the wait before the unit of `h`, in flight after such a round, is handed again; its second round in a row is
+   *  reported, once per unit in a run */
+  const backoff = (h: HandOff, why: string): number => {
+    const q = queueOf(h), unit = String(h.keys[h.keys.length - 1]);
+    let r = rounds.get(q);
+    if (r?.unit !== unit) rounds.set(q, (r = { unit, n: 0 }));
+    const wait = retryDelay * 2 ** Math.min(r.n, DOUBLINGS);
+    if (++r.n === 2) notice(`a hand-off of '${h.entity}' on '${h.queue.port}': its unit stays in flight, and its queue waits behind it: ${why}. It is handed again after longer and longer waits, up to ${retryDelay * 2 ** DOUBLINGS} ms (reported once for this unit in this run)`);
+    return wait;
+  };
+
+  const refusedWhy = (last: string) => `every try of it was refused or never written (${last}), and it is not settled lost, since an earlier attempt of it may have reached its receiver (Lemma U of durable-proof.md)`;
   /** PUBLISH line 4 to 6: the tries of a hand-off, and the transport's answer */
   const transport = (h: HandOff) => {
     // rule S: after the shutdown nothing is sent or settled (a hand-off then stays in flight, as at a crash)
     if (closed) return;
     const base = peerUrl(opts.peers, h.queue.port);
     // with no peer URL, the unit is never written: lost at once (D-FT-1 decides whether it may be settled so)
-    if (!base) { h.done("lost"); return; }
+    if (!base) { lasting.set(h, { why: refusedWhy("the port has no peer URL") }); h.done("lost"); return; }
     // the transport answers each hand-off once, at the end of its tries: a try without an answer leaves the outcome
     // unknown, the answering run of every try is kept (R3 judges each), a request that cannot be built is never written
     // with `bare`, whether the answer that decides carried no verified fencing headers (the runtime judges the
@@ -904,7 +956,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     const run = (async () => {
       const seen: Peer[] = [];
       // whether the last answer that refused the unit carried no verified fencing headers (none yet)
-      let lastBare = false;
+      let lastBare = false, last = "its request cannot be built";
       for (let k = 0; k < attempts; k++) {
         if (k) await pause(retryDelay);
         if (closed) return; // the adapter closed during the pause: no answer is given (nothing settles)
@@ -941,7 +993,11 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         // record to answer it from (Q10): no proof that the unit was not taken, so the outcome is unknown (the attempt was
         // answered with the peer's headers all the same: Q16's `heard`), and it is reported
         if (r.from && r.status === 500 && codeOf(r) === RECORDED_NOT_RUN) {
-          notice(`${where}: the receiver (store '${r.from.store}') has recorded ids of the unit, and has no record to answer it from (500 ${RECORDED_NOT_RUN}): the unit's outcome is unknown, and it is handed again`);
+          // such a record never comes back, so no later answer can differ: the unit is held, not handed again in this
+          // run (a hand-off of it would only be counted, or run again once its ids leave the ids kept, OP-4)
+          notice(`${where}: the receiver (store '${r.from.store}') has recorded ids of the unit, and has no record to answer it from (500 ${RECORDED_NOT_RUN}): the unit's outcome is unknown, and stays so; it is not handed again in this run, and its queue waits behind it (never settled lost)`);
+          h.hold();
+          lasting.set(h, "held");
           done("unknown", r.from, undefined, false);
           return;
         }
@@ -950,21 +1006,28 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         // only from a VIZ receiver (Lemma AP (b): with keys, a verified answer); without fencing headers, outside
         // "none", it is a receiver outside VIZ's refusal
         const how = r.status === 412 && (r.from || auth.mode === "none") ? "fenced" : r.status >= 200 && r.status < 300 ? "taken" : null;
-        if (how) { done(how, r.from, undefined, !r.from); return; }
+        // the run stops on it: the answer's own words name the fence, which the operator needs to start a run above it
+        if (how === "fenced") notice(`${where} was answered 412 by its receiver${r.from ? ` (store ${shown(r.from.store)})` : ""}: ${errorOf(r)}; this run stops (R3)`);
+        if (how) { rounds.delete(queueOf(h)); done(how, r.from, undefined, !r.from); return; }
         // D-FT-1: only an answer that proves the unit not taken is a refusal: a 3xx or 4xx, or any other answer of a durable
         // receiver (its fencing headers: it never refuses past its take point, it closes the connection instead); a
         // 5xx of a receiver outside VIZ may come after it took the unit, so it counts as no answer (outcome unknown)
         if (r.status >= 500 && !r.from) { done("unknown"); return; }
         if (r.from) seen.push(r.from);
         lastBare = !r.from;
+        const code = codeOf(r);
+        last = `the last answer ${r.status}${typeof code === "string" ? ` ${shown(code)}` : ""}`;
       }
+      lasting.set(h, { why: refusedWhy(last) });
       // `lost` carries the last answering run (R3: its store's generation is taken) and every earlier one: an answer of
       // a stale generation, at any try, makes the outcome unknown
       // (and whether the last answer itself carried no verified fencing headers: the binding judged again, 11.2)
       done("lost", seen[seen.length - 1], seen.slice(0, -1), lastBare);
     })().catch((e: unknown) => {
       // a try resolves, it never rejects: an error here is the settlement's, thrown by `done` once the answer was given
-      if (!(e instanceof RunStopped)) console.error(`viz runtime: a hand-off of '${h.entity}' on '${h.queue.port}': ${say(e)}`);
+      if (e instanceof RunStopped) return;
+      console.error(`viz runtime: a hand-off of '${h.entity}' on '${h.queue.port}': ${say(e)}`);
+      rewake(h.entity); // the settlement may be committed and the next unit not handed
     });
     sending.add(run);
     void run.finally(() => sending.delete(run));
@@ -1013,17 +1076,23 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         if (e instanceof StepError) {
           report(e.cause, t);
           if (e.hookFailed) report(e.hookError instanceof Error ? e.hookError : new Error(`onBreach threw ${say(e.hookError)}`), t);
-        } else report(e, t);
+        } else { report(e, t); rewake(t.entity); }
       }
     }, wait));
   };
   const unarm = (t: Scheduled) => { const h = timers.get(scheduledName(t)); if (h) { clearTimeout(h); timers.delete(scheduledName(t)); } };
   // a wait longer than a timer's longest (MAX_WAIT) is armed in parts, each at most MAX_WAIT, so that the wake comes no
   // earlier than `ms` after it is armed (11.5: a deferral's instant is kept, whatever its length)
-  // A wake that an ordinary error ends (the store's, say) may have handed nothing, and no one else wakes the instance
-  // before its next step: it is reported, and armed again after `retryDelay` (one such wake per instance at a time, so
-  // that they never pile up; none after the run's stop, nor on a quarantined instance, on which nothing is done, Q12)
+  // An entry that an ordinary error ends (the store's, say), a wake, a step or a settlement, may have left a unit not
+  // handed, and no one else wakes the instance before its next step: it is reported, and a wake is armed after
+  // `retryDelay` (one such wake per instance at a time, so that they never pile up; none after the run's stop, nor on a
+  // quarantined instance, on which nothing is done, Q12)
   const again = new Set<string>();
+  const rewake = (entity: string) => {
+    if (closed || runtime.isStopped || runtime.quarantined(entity) || again.has(entity)) return;
+    again.add(entity);
+    wake(entity, retryDelay, () => { again.delete(entity); });
+  };
   const wake = (entity: string, ms = retryDelay, before?: () => void) => {
     const part = (left: number) => {
       if (closed) return;
@@ -1036,9 +1105,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         try { runtime.wake(entity); } catch (e) {
           if (e instanceof RunStopped) return;
           console.error(`viz runtime: a wake of '${entity}': ${say(e)}`);
-          if (runtime.isStopped || runtime.quarantined(entity) || again.has(entity)) return;
-          again.add(entity);
-          wake(entity, retryDelay, () => { again.delete(entity); });
+          rewake(entity);
         }
       }, step);
       wakes.add(h);
@@ -1054,7 +1121,13 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     transport,
     schedule: opts.schedule ?? arm,
     unschedule: opts.unschedule ?? (opts.schedule ? undefined : unarm),
-    onUnknown: (x, h) => { wake(x); opts.onUnknown?.(x, h); },
+    // 11.5: a unit held is not woken; one that goes on being refused is held between its rounds, a step's wake included
+    onUnknown: (x, h) => {
+      const l = lasting.get(h);
+      if (l === undefined) wake(x);
+      else if (l !== "held") { const release = h.hold(); wake(x, backoff(h, l.why), release); }
+      opts.onUnknown?.(x, h);
+    },
     // 11.2: the binding of a port a learned peer binds, judged again at the settlement, and its notice
     binds,
     onNotice: notice,
@@ -1157,14 +1230,18 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
           : sig === undefined ? no("unsigned", "the request carries fencing headers and no Viz-Signature")
           : !key ? no("not a peer", "its store is not in peerAuth.peers")
           : !verifies(mq, key, typeof sig === "string" ? sig : undefined) ? no("signature", "its signature does not verify with the key peerAuth.peers binds to its store") : undefined;
-        if (why !== undefined) { reportRefused(sender.from, why.cause, why.text); reply(403, { outcome: "refused", code: PEER_UNAUTHENTICATED, error: why.text }); return; }
+        // (answered first: a host that delivers from the notice takes an input, after which `reply` refuses nothing)
+        if (why !== undefined) { reply(403, { outcome: "refused", code: PEER_UNAUTHENTICATED, error: why.text }); reportRefused(sender.from, why.cause, why.text); return; }
       }
       const ckey = req.headers["conversation-key"];
       const key = typeof ckey === "string" ? { key: ckey } : {};
       let text: string, body: unknown;
       try { text = raw.toString("utf8"); body = text.trim() ? JSON.parse(text) : {}; } catch (e) { reply(400, { error: `the body is not JSON: ${(e as Error).message}` }); return; }
       const fail = (e: unknown) => {
-        if (answered) return;
+        // an ordinary error may have cut the work after the commit: the units of the step are handed at a later wake
+        const known = e instanceof RunStopped || e instanceof StaleGeneration || e instanceof OverCapacity || e instanceof StepError || e instanceof BadMessage;
+        if (!known) rewake(entity);
+        if (answered) { if (!known) console.error(`viz runtime: a request on '${port}' of '${entity}', after its answer: ${say(e)}`); return; }
         if (e instanceof RunStopped) { answered = true; req.socket.destroy(); return; } // R6: nothing is sent after the stop
         if (e instanceof StaleGeneration) { reply(412, { outcome: "fenced", error: e.message }); return; }
         // durable-proof.md 3.7: a unit none of whose ids is recorded, with more ids than an aged port's capacity, after

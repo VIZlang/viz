@@ -65,8 +65,9 @@ export interface ComponentImpl {
 
 /** The kind checks below (a bool, an integer, an enum value, …) are guards without a code (item 10): the interpreter
  *  and the generated code only make values of the declared kind, and the runtime refuses a message with a bad value
- *  before it runs a handler (test/codes-coverage.ts, UNREACHABLE). The range, none and opaque checks have codes. */
-export function checkValue(t: RType, v: unknown, what: string): Value {
+ *  before it runs a handler (test/codes-coverage.ts, UNREACHABLE). The range, none and opaque checks have codes. `use`:
+ *  what is done with the value, for the text of a none. */
+export function checkValue(t: RType, v: unknown, what: string, use = "sent"): Value {
   switch (t.k) {
     case "bool":
       if (typeof v !== "boolean") throw new RuntimeErr(`${what} should be bool, it is ${JSON.stringify(v)}`);
@@ -81,12 +82,12 @@ export function checkValue(t: RType, v: unknown, what: string): Value {
       if (typeof v !== "string" || !t.values.includes(v)) throw new RuntimeErr(`${what} should be one of ${t.values.join(", ")}, it is ${JSON.stringify(v)}`);
       return v;
     case "opaque":
-      if (v === null || v === undefined) throw new RuntimeErr(`${what} is none (an opaque without a value) and cannot be sent`, undefined, { code: "runtime.none_sent" });
+      if (v === null || v === undefined) throw new RuntimeErr(`${what} is none (an opaque without a value) and cannot be ${use}`, undefined, { code: "runtime.none_sent" });
       if (typeof v !== "string" || !v.startsWith("#")) throw new RuntimeErr(`${what} should be an opaque value received in a message, it is ${JSON.stringify(v)}`, undefined, { code: "runtime.not_opaque" });
       return v;
     case "ordered":
       // F6: "~" and a canonical decimal (ordered.ts); none is stored, not sent
-      if (v === null || v === undefined) throw new RuntimeErr(`${what} is none (an ordered value without a value) and cannot be sent`, undefined, { code: "runtime.none_sent" });
+      if (v === null || v === undefined) throw new RuntimeErr(`${what} is none (an ordered value without a value) and cannot be ${use}`, undefined, { code: "runtime.none_sent" });
       if (!isOrdered(v)) throw new RuntimeErr(`${what} should be a value of ${typeName(t)}, it is ${JSON.stringify(v)}`);
       return v;
     case "time":
@@ -101,7 +102,7 @@ export function checkValue(t: RType, v: unknown, what: string): Value {
       return v;
     case "date":
       // a unit index (F5b); none is stored, not sent
-      if (v === null || v === undefined) throw new RuntimeErr(`${what} is none (a date without a value) and cannot be sent`, undefined, { code: "runtime.none_sent" });
+      if (v === null || v === undefined) throw new RuntimeErr(`${what} is none (a date without a value) and cannot be ${use}`, undefined, { code: "runtime.none_sent" });
       if (typeof v === "bigint") throw new RuntimeErr(`${what} is a date ${v} units from the first, outside ${typeName(t)} (@${format(0, t)} .. @${format(t.n - 1, t)})`, undefined, { code: "runtime.date_out_of_range" });
       if (typeof v !== "number" || !Number.isInteger(v)) throw new RuntimeErr(`${what} should be a date, it is ${JSON.stringify(v)}`);
       if (v < 0 || v >= t.n) throw new RuntimeErr(`${what} = @${format(v, t)} is outside ${typeName(t)} (@${format(0, t)} .. @${format(t.n - 1, t)})`, undefined, { code: "runtime.date_out_of_range" });
@@ -381,7 +382,7 @@ export class DslComponent implements ComponentImpl {
     this.paramType = new Map(r.params.map((p) => [p.name, p.type]));
     const v = this.eval(r.e, vars, env, () => { throw new Error(`internal error: the read '${name}' calls an external`); });
     try {
-      const x = checkValue(r.type, v, `the read '${name}'`);
+      const x = checkValue(r.type, v, `the read '${name}'`, "returned");
       return x === 0 ? 0 : x;
     } catch (e) { if (e instanceof RuntimeErr) e.where ??= `line ${r.line}`; throw e; }
   }

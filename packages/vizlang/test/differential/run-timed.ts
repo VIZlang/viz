@@ -16,7 +16,9 @@
 // docs/design/item4-proof.md; generate-zones.ts); the reference computes those clocks itself (reference.ts, refUnits). A
 // type whose every unit is empty is refused, and the reference must find no unit either.
 //
-// With --frontend, the programs have request clauses, reads and senders (item 9, generate-frontend.ts).
+// With --frontend, the programs have request clauses, reads and senders (item 9, generate-frontend.ts). Both searches
+// take their steps from src/run/step.ts, so a wrong rule there would be the same in both: every action the reference is
+// offered and every step it takes is held against the rules of the design, written again in frontend-rules.ts.
 // With --periodic, the programs have a timer that re-arms itself (generate-periodic.ts), and the checker is compared with
 // itself, with and without `accelerate` (item 7, gate G1 of docs/design/item7-proof.md; differential/periodic.ts).
 //
@@ -34,6 +36,9 @@ import type { State } from "../../src/run/step.js";
 import type { Value } from "../../src/lang/typecheck.js";
 import { referenceTimed } from "./regions.js";
 import { canon } from "./reference.js";
+import { comparable, rulesOf } from "./frontend-rules.js";
+import { parse } from "../../src/lang/parser.js";
+import { buildModel } from "../../src/lang/typecheck.js";
 import { endOfSeeds, shardOf } from "./shard.js";
 
 const args = process.argv.slice(2);
@@ -44,23 +49,19 @@ const sh = shardOf(args, from, count);
 const verbose = args.includes("--verbose");
 const entries = args.includes("--entries"), periodic = args.includes("--periodic"), frontend = args.includes("--frontend"), zones = args.includes("--zones");
 if (+entries + +periodic + +frontend + +zones > 1) throw new Error("--entries, --periodic, --frontend and --zones exclude each other");
-/** the state with the ids of the messages of a `dedup` port numbered in the order met: the checker names them again in
- *  its canonical form, the reference keeps the ones the step function gave */
-const byIds = (s: State): State => {
-  const ids = new Map<number, number>();
-  return JSON.parse(canon(s), (k, v) => { if (k !== "id") return v; if (!ids.has(v)) ids.set(v, ids.size + 1); return ids.get(v); }) as State;
-};
 /** a discrete state (canon form) with the entries of map `m` sorted by key (int keys) and its handles numbered again */
 const SLOTS = { vars: [], maps: [{ name: "m", fields: ["at"], timers: ["t"] }] };
 const sorted = (k: string) => {
   const s = JSON.parse(k) as State;
-  if (frontend) return canon(byIds(s));
   if (!entries) return canon(s);
   s.v.m = [...(s.v.m as [number, Record<string, Value>][])].sort((a, b) => a[0] - b[0]);
   const live = handlesOf(s, SLOTS);
   return canon(renameHandles(s, SLOTS, new Map(live.map((h, i) => [h, i + 1]))));
 };
 const BUDGET = frontend ? 12_000 : 100_000;
+
+/** the port of a program of generate-frontend.ts */
+const kindOf = (g: { service: string; component: string }) => (/ max \d/.test(g.service) ? "keyed" : / per id/.test(g.component) ? "per" : "plain");
 
 const tally = new Map<string, number>();
 const bump = (k: string) => tally.set(k, (tally.get(k) ?? 0) + 1);
@@ -94,17 +95,27 @@ for (const seed of sh.seeds) {
   if (main.result === "error") { fail(`does not typecheck: ${JSON.stringify(main.errors)}`); continue; }
   if (main.result === "inconclusive") { bump("skipped: checker budget exhausted"); continue; }
   const theirs = new Set<string>();
-  const ref = referenceTimed(g.service, g.component, { maxStates: BUDGET, discrete: theirs });
+  let ref: ReturnType<typeof referenceTimed>;
+  try {
+    ref = referenceTimed(g.service, g.component, { maxStates: BUDGET, discrete: theirs, ...(frontend ? { inspect: (service, first) => rulesOf(g.service, service, first) } : {}) });
+  } catch (e) { fail((e as Error).message); continue; }
   if (ref.result === "inconclusive") { bump("skipped: reference budget exhausted"); continue; }
   if (ref.result === "error") { fail(`the reference fails: ${ref.message}`); continue; }
   let ok: boolean;
   if (main.result === "proved") {
     ok = ref.result === "proved";
     // the reachable discrete states must be the same (AT14): the checker's, in the reference's form
-    // (with opaque values the checker names them again, up to a renaming that the reference does not take: only the
-    // verdicts are compared then)
-    if (ok && frontend && [...theirs].some((x) => x.includes('"#'))) { bump("proved with opaque values (states not compared)"); mine.clear(); theirs.clear(); }
-    const a = new Set([...mine].map(sorted)), b = new Set([...theirs].map(sorted));
+    // (with --frontend, up to the names of the opaque values and of the messages: the checker names them again, the
+    // reference keeps the ones the step function gave)
+    let form = sorted;
+    if (frontend) {
+      const { service, component } = buildModel(parse(g.service, "service"), parse(g.component, "component"));
+      const f = comparable(service, component!.vars, component!.per?.type ?? null);
+      form = (k) => f(JSON.parse(k) as State);
+      if (ok) bump(`proved: ${kindOf(g)}`);
+      if (ok && [...theirs].some((x) => x.includes('"#'))) bump("proved with opaque values");
+    }
+    const a = new Set([...mine].map(form)), b = new Set([...theirs].map(form));
     const only = [...a].filter((x) => !b.has(x)), missing = [...b].filter((x) => !a.has(x));
     if (ok && (only.length || missing.length)) { fail(`the discrete states differ: ${only.length} only in the checker, ${missing.length} only in the reference${verbose ? `
   checker: ${only[0] ?? ""}
@@ -135,6 +146,11 @@ const violated = [...tally].filter(([k]) => k.startsWith("agree: violation")).re
 if (disagreements) { console.log(`timed differential test FAILED: ${disagreements} disagreement(s)`); process.exit(1); }
 if (skipped > count / 5) { console.log(`timed differential test FAILED: too many skipped (${skipped})`); process.exit(1); }
 if (proved < count / 10 || violated < count / 10) { console.log(`timed differential test FAILED: too few proofs (${proved}) or violations (${violated})`); process.exit(1); }
+if (frontend) {
+  // the gate is about each kind of port, and about opaque values, whose states are compared by the type of their place
+  const keyed = tally.get("proved: keyed") ?? 0, opaque = tally.get("proved with opaque values") ?? 0;
+  if (keyed < Math.floor(count / 50) || opaque < Math.floor(count / 20)) { console.log(`timed differential test FAILED: too few proofs of keyed programs (${keyed}) or with opaque values (${opaque})`); process.exit(1); }
+}
 if (periodic) {
   // the gate is about programs where periods are skipped: enough of them, with each kind of verdict
   const skips = (k: string) => tally.get(`periods skipped: ${k}`) ?? 0;

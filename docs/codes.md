@@ -307,7 +307,7 @@ In `"result": "violation"` with `"kind": "runtime_error"`, in viz check, viz run
 | `runtime.months_out_of_range` | add_months gives a date beyond the years 0001 to 9999. |  | [dates-01](spec.md#dates-01) |
 | `runtime.named_zones` | The runtime was given a program whose date types name a time zone, whose clock it does not compute yet. | `zone` | [named-zones](spec.md#named-zones) |
 | `runtime.no_adapter` | The runtime has no implementation of an external predicate the handler calls. | `external` | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
-| `runtime.none_sent` | A value that is none (an opaque, ordered or date value without a value) sent in a message. |  | [values](spec.md#values) |
+| `runtime.none_sent` | A value that is none (an opaque, ordered or date value without a value) sent in a message, or returned by a read. |  | [values](spec.md#values) |
 | `runtime.not_opaque` | A value that should be an opaque value received in a message is not. |  | [values](spec.md#values) |
 | `runtime.ordered_none` | An operation on an ordered value that is none. |  | [ordered-values-01](spec.md#ordered-values-01) |
 | `runtime.out_of_range` | An integer assigned, stored or sent outside the range of its type. |  | [values](spec.md#values) |
@@ -352,7 +352,7 @@ In `"result": "stopped"` of viz run.
 |---|---|---|---|
 | `stop.end_of_trace` | The trace has no more steps. |  | [running-a-component](spec.md#running-a-component) |
 | `stop.external_needed` | A handler calls an external predicate whose result the trace does not give. |  | [running-a-component](spec.md#running-a-component) |
-| `stop.no_action` | No action is enabled. |  | [running-a-component](spec.md#running-a-component) |
+| `stop.no_action` | No action that a seeded run draws is enabled; 'enabled' lists the reads that no property or goal names, which change nothing. |  | [running-a-component](spec.md#running-a-component) |
 | `stop.step_limit` | The run made the number of steps of --steps. |  | [running-a-component](spec.md#running-a-component) |
 
 ## Trace errors
