@@ -1331,7 +1331,9 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   "refused"`, with the status of the first message not taken). A unit is taken only on a 2xx answer (a redirect is
   not followed, and takes nothing); it is tried up to 3 times, each try bounded by the timeout from its start, the
   connection included; a unit whose tries all had an answer that does not take it is lost (but for the answers of a
-  VIZ receiver that keep it in flight, below), and at the first try
+  VIZ receiver that keep it in flight, below, and but for a unit that an attempt with no known outcome, or an earlier
+  run of the service, also one that stopped cleanly, may have handed: it stays in flight, and is handed again until it
+  is taken), and at the first try
   with no such answer its outcome is not known: it stays in flight, and the runtime hands it again after
   `retryDelay`. The adapter never tries a unit again after a try with no answer itself, since the receiver may have
   taken it: a unit handed again is a copy, which the runtime counts first (below). An answer counts as one that does not take the unit only
@@ -1377,20 +1379,24 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   `serveHttp`.
 - Copies that a receiver acts on (Theorem 1', docs/design/durable-proof.md 4.7). On a `provides` port without
   `dedup`, the runtime keeps the ids taken and each queue's last id: a message whose id was taken before runs its
-  handler as a copy, and is a breach when its id is not the last of its queue (a copy out of place) or when no
+  handler as a copy, and is a breach when its id is not the last of its queue (a copy out of place; not under `order
+  none` or a `reorder` budget of the port, whose copies may come after later messages, but in another conversation than
+  the original) or when no
   `dup` budget of its port is left (each copy spends one; so does a copy the runtime answers from a `dedup` record
   or discards on a requires port, its id taken before or earlier in the same unit, but not a broker's redelivery on a port whose broker redelivers, nor a copy whose delivery changes
   nothing: rejected, or refused for a violation). Such a breach is in the copy's delivery (`breach`), as any other of
   its step; a message the protocol rejected was not taken, so it is no copy when it comes again (on a `dedup` port
-  too). A message is the last of one queue only: the same id in another conversation (itself a copy out of place)
-  takes that place from the queue it was the last of, so the queues kept are at most the ids kept. A unit handed again (after a restart, or after an
+  too). Only a message taken for the first time becomes the last of its queue; a copy does not, so a message is the last
+  of one queue at most, and the queues kept are at most the ids kept. A unit handed again (after a restart, or after an
   attempt whose outcome is not known) to a receiver that may act on copies is counted, one `dup` of its port per
   message, by a commit before it is handed; a copy beyond the budget is a breach. Which receivers may act on copies
   is the option `copies`; by default (decision Q16) every receiver but a VIZ peer, one that has answered a hand-off on
   the port with its fencing headers: a VIZ peer answers a copy of a unit it took from its response index and acts on
   none. A receiver not heard from yet is counted, and one that takes a unit without fencing headers is no longer
   taken for a VIZ peer. A unit goes uncounted only when every earlier attempt of it was handed by the same run and
-  answered with the VIZ peer's fencing headers; after an attempt with no such answer (a lost answer, or an attempt
+  answered with the fencing headers of one VIZ peer (the one that last took a unit on the port, when there is one; a
+  deferral of the first unit vouches for the store that gave it); what a reply settles in part leaves a unit handed
+  again all the same; after an attempt with no such answer (a lost answer, or an attempt
   of an earlier run), each later hand-off of the unit is counted, since a receiver outside VIZ may have taken it. The count misses no copy the runtime hands; a unit the receiver never took may be counted
   too. It assumes that on a port whose `dup` budget the runtime's copies spend (the port it hands copies on, and every
   port that shares a budget with it) the network does not duplicate the component's messages, so that the runtime is

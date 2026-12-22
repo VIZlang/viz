@@ -886,6 +886,21 @@ breaking changes.
 
 ### Fixed
 
+- **The durable runtime's settlement and copy monitors, past one hand-off and one run** (docs/design/durable-proof.md
+  3.5, the new Lemma U, and 4.7; docs/design/durable-op6.md R4, G5 and Lemma H; the new gate `settle` of
+  `test/durable-runtime.ts`). A unit that an earlier run may have handed is never settled `lost`, also after that run
+  stopped cleanly: its stop record lifts the unit's hold, and the first attempt answered `lost` settled a unit the peer
+  had taken. **Such a unit now stays in flight until its receiver takes it**, as after a crash. What a lazy receipt
+  leaves of a unit is handed again with `again` true, and counted. A store or a clock that throws once at the commit of a
+  count or of a settlement, or at the check after a hand-off, no longer leaves the queue's publisher busy for the rest of
+  the run: the error is thrown, a unit whose settlement did not commit is reported through `onUnknown`, and the next wake
+  hands it again (after an answer `taken`, a later `lost` does not settle it). A unit that an `onBreach` settles from
+  the report of its count is not handed. A copy that `order none` or a `reorder` budget allows is no longer reported as
+  out of place (one in another conversation than its original still is), and a copy out of place no longer becomes its
+  queue's last message: each further copy of it is reported, and the client's own resend is not. A unit that a VIZ
+  receiver deferred, or answered 403, before the port had taken any unit is not counted as a copy when handed again.
+  The bounded check of fencing (`test/durable-op6.ts`) has the lift of holds by stop records (`--hold-lift`), with a
+  mutation; R4, G5 and Lemma H of durable-op6.md state it.
 - **`now(D)` with no date place.** A component that read `now(D)` of a date type (or armed a timer at a date made
   from it) but had no variable, entry or message field of a date type was checked by the 0.x search, which has no
   date clock, and `viz check` reported `violation runtime_error: internal error: now(D) without its date clock`. A

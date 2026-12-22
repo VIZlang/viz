@@ -82,7 +82,8 @@ export interface Monitors {
   /** per `provides` port without `dedup` (whose copies run the handler): the ids taken, oldest first, the last
    *  `idHorizon` kept (Q10); the ids of the other ports are the 0.1 instance's `seen` */
   seen: Record<string, string[]>;
-  /** `lastId`: per queue of such a port (`[port, conversation]`, canonical), the id of the last message taken on it */
+  /** `lastId`: per queue of such a port (`[port, conversation]`, canonical), the id of the last message taken
+   *  on it for the first time (a copy does not move it) */
   last: Record<string, string>;
   /** per fault budget of the service (in the order of its list; `dup` budgets only), the copies counted against it:
    *  every unit handed again to a receiver that acts on copies, and every copy taken on such a port (Q16) */
@@ -256,7 +257,8 @@ export interface DurableOptions extends Omit<RuntimeOptions, "output" | "onBreac
   /** Theorem 1' (4.7): whether the receiver of a queue may act on a copy (EA4 does not hold for it), so that every unit
    *  handed again to it is counted against the `dup` budgets of its port before it is handed. Default (Q16): every
    *  receiver but a VIZ peer, one that has answered a hand-off on the port with its fencing headers (the instance's
-   *  `peers`): a VIZ peer answers a copy from its record and acts on none; a receiver not heard from yet is counted */
+   *  `peers`, or the one store that answered every attempt of the unit where none is learned yet): a VIZ peer answers a
+   *  copy from its record and acts on none; a receiver not heard from yet is counted */
   copies?: (q: Queue) => boolean;
   /** hands a unit to the transport (PUBLISH line 4) */
   transport?: (h: HandOff) => void;
@@ -270,7 +272,8 @@ export interface DurableOptions extends Omit<RuntimeOptions, "output" | "onBreac
   /** a store breach: the check failed; the instance is quarantined (Q12). One that throws does not hide the breach: its
    *  error is the `hookError` of the StoreBreach thrown (at the restart, thrown at its end) */
   onStoreBreach?: (entity: string, b: Extract<CheckResult, { verdict: "breach" }>) => void;
-  /** a unit whose outcome the transport could not establish: it stays in flight, reported `unknown` */
+  /** a unit whose outcome the transport could not establish, or whose settlement did not commit (the store or the clock
+   *  threw): it stays in flight, reported `unknown` */
   onUnknown?: (entity: string, h: HandOff) => void;
   /** a unit its receiver deferred (the transport's answer `deferred`, durable-op6.md 11.5): it stays in flight, and its
    *  publisher does not hand it again until `release` is called (the host calls it at the instant the receiver asked
@@ -392,9 +395,11 @@ interface Mem {
   occ: Map<string, string>;
   /** the queues whose head unit may have been handed by an earlier run (3.6 step 4) */
   again: Set<string>;
-  /** D-FT-1: the outbox entries of a unit a hand-off of this run answered `unknown`: a later `lost` does not settle
-   *  them. Memory is enough: after a crash every unsettled entry of this run is one a lower run may have handed, which
-   *  the next run never settles `lost` either (its first commit holds it, R4; before that commit, the takeover) */
+  /** D-FT-1: the unsettled outbox entries an attempt of which may have reached the receiver, its outcome unknown to
+   *  this run: those of a unit a hand-off of this run answered `unknown`, or answered `taken` whose settlement did not
+   *  commit (the store or the clock threw), and those of the head unit of each queue at this run's restart (an earlier
+   *  run may have handed it). A later `lost` settles none of them (Lemma U, durable-proof.md 3.5). Memory is enough:
+   *  what this run handed and did not settle is a head unit at the next run's restart */
   unknown: Set<RecordKey>;
 }
 
@@ -889,7 +894,8 @@ export class DurableRuntime {
     let hwm = -Infinity;
     for (const x of this.store.list()) {
       const D = this.store.read(x);
-      this.mem(x).listed = true;
+      const m = this.mem(x);
+      m.listed = true;
       try { this.checkX(x, D, false); } catch (e) {
         // a breach quarantines x; the others go on
         if (e instanceof StoreBreach) { if (e.hookFailed) this.keep(errs, e.hookError); continue; }
@@ -898,6 +904,14 @@ export class DurableRuntime {
       healthy.push(x);
       const now = this.payloadOf(D).inst?.state.now;
       if (typeof now === "number") hwm = Math.max(hwm, now);
+      // the head unit of each queue may have been handed by the earlier run, and taken: its attempts' outcome is unknown
+      // to this run (D-FT-1), whatever ended the earlier run and whatever lifts R4's hold since (the stop records,
+      // O2 (b), say that it acts no more, not that it did not act). Noted before any host callback of the restart, which
+      // may take a step that hands a unit
+      for (const q of this.queuesOf(D)) {
+        m.again.add(q);
+        for (const k of this.headUnit(D, q)!.keys) m.unknown.add(k);
+      }
     }
     yield "rho2";
     // Q7: model time resumes at the larger of the wall clock and the largest instant the store holds
@@ -906,14 +920,11 @@ export class DurableRuntime {
     this.t0 = performance.now();
     for (const x of healthy) {
       const P = this.payloadOf(this.store.read(x));
-      const m = this.mem(x);
       // F3: the breaches committed and not reported are reported again, with their ids
       // (without onBreach they are not reported to anyone: they stay pending, for a run that has it, PO11)
       if (this.opts.onBreach) for (const b of P.breaches) this.guard(errs, () => this.reportCommitted(x, b));
       // every timer and timeout of the payload, re-armed with its generation (Q7 of durable-proof.md: `due(x)`)
       for (const [, t] of P.inst?.due ?? []) this.guard(errs, () => this.opts.schedule?.(t));
-      // the head unit of each queue may have been handed by the earlier run
-      for (const q of this.queuesOf(this.store.read(x))) m.again.add(q);
     }
     // (a transport that throws cuts no other instance's publishers either)
     for (const x of healthy) yield* this.guardSteps(errs, this.pumpAll(x));
@@ -1420,8 +1431,10 @@ export class DurableRuntime {
 
   /**
    * Theorem 1' (4.7), the copies a step takes on a provides port without `dedup` (its handler runs for them): each id
-   * taken before (in `seen`) is a copy. A copy is a model action only as the client's resend of its last message (rule
-   * 8), so its id must be the last one taken on its queue (`lastId`), else it is a copy out of place; and each copy
+   * taken before (in `seen`) is a copy. On a queue kept in order, a copy is a model action only as the client's resend of
+   * its last message (rule 8), so its id must be that of the last message first taken on its queue (`lastId`), else it is
+   * a copy out of place; under `order none` or a `reorder` budget, a copy of any message of its queue is one (rule 7),
+   * and only a copy in another conversation is out of place; and each copy
    * spends one `dup` of its port's budget, else it is beyond the budget. Both are breaches, added to `breach` (the step
    * still runs: they are found, as a deadline past its lag is). Returns the monitors after the step: the ids taken
    * (the last `idHorizon` kept, Q10), the last id of the queue, the copies counted.
@@ -1455,17 +1468,29 @@ export class DurableRuntime {
     }
     const seen = [...(own(mon.seen, inp.port) ?? [])];
     const q = canonical([inp.port, inp.conv] as Json);
+    // where the contract lets a message be taken after a later one of its queue (`order none`, or a `reorder` budget
+    // that covers the port), rule 7's `dup` makes a copy of any message taken on the queue: only a copy in another
+    // conversation than its original is out of place there. Its original's queue: the one queue of a port with no key,
+    // this queue for its last message or one of this step, else the oldest entry of the response index with its id (one
+    // that left the index is not shown to be of this queue, and stays reported)
+    const anyOrder = !this.inner.inOrder(this.inner.sem.ports.findIndex((p) => p.name === inp.port));
+    const here = new Set<string>();
+    const ofQueue = (id: string) => this.inner.sem.kind[this.inner.sem.ports.findIndex((p) => p.name === inp.port)] !== "keyed" || here.has(id)
+      || canonical(entriesOf(P.index, inp.port).find((e) => e.ids.includes(id))?.conv ?? null) === canonical(inp.conv);
     inp.ids.forEach((id, k) => {
-      if (!seen.includes(id)) seen.push(id);
+      if (!seen.includes(id)) {
+        seen.push(id);
+        here.add(id);
+        // `lastId`: only a message taken first here moves it. A copy is not the client's last message (rule 8), so one
+        // out of place leaves it. So each id is the last of one queue at most, and the queues kept are at most the ids
+        // kept, whatever conversations copies come in
+        setEntries(mon.last, q, id);
+      }
       // a redelivery (`redelivers`): no copy
       else if (!redelivers) {
-        if (own(mon.last, q) !== id) found(k, `a copy of '${id}' on '${inp.port}' that is not the last message taken on its queue: no resend of the client makes it (Theorem 1', a copy out of place)`);
+        if (own(mon.last, q) !== id && !(anyOrder && ofQueue(id))) found(k, `a copy of '${id}' on '${inp.port}' that is not the last message taken on its queue: no resend of the client makes it (Theorem 1', a copy out of place)`);
         if (this.spend(mon, inp.port, 1)) found(k, `a copy of '${id}' on '${inp.port}' beyond the port's dup budget (Theorem 1': each copy a receiver acts on spends one)`);
       }
-      // a message is the last of one queue only: the queues whose last id this one was (a copy in another
-      // conversation, itself a copy out of place) are dropped, so that the queues kept are at most the ids kept
-      for (const k of Object.keys(mon.last)) if (k !== q && mon.last[k] === id && (JSON.parse(k) as [string, Json])[0] === inp.port) delete mon.last[k];
-      setEntries(mon.last, q, id);
     });
     // (on a port with retention by age, no count: its ids leave with their commit, 3.2)
     const kept = this.agedPorts.has(inp.port) ? seen : seen.slice(-(this.opts.idHorizon ?? 4096));
@@ -1788,7 +1813,8 @@ export class DurableRuntime {
     for (;;) {
       if (this.stopped || m.quarantined) return;
       if (p.busy && p.handing) return;
-      const { D, r6 } = this.readFor(x);
+      const { D: D0, r6 } = this.readFor(x);
+      let D = D0;
       this.checkX(x, D);
       // a unit in flight that a step settled since (a lazy receipt, a timeout): its settlement is committed, and the
       // next unit may go (the transport's late answer is then for an earlier hand-off, and changes nothing)
@@ -1798,30 +1824,36 @@ export class DurableRuntime {
         p.busy = false;
         p.token = ++this.tokens;
       }
-      const u = this.headUnit(D, qk);
-      if (!u) return;
+      const head = this.headUnit(D, qk);
+      if (!head) return;
+      let u = head;
       // 11.5: a unit its receiver deferred waits for the host's release (the instant the receiver asked for); a hold of
       // a unit no longer at the head (settled since) holds nothing
       if (p.hold !== undefined) {
         if (p.hold.unit === u.keys.join()) return;
         p.hold = undefined;
       }
-      const again = m.again.has(qk) || (p.unit.length > 0 && p.unit.join() === u.keys.join());
+      // the unit handed last, or what is left of it: a step may have settled a part of it since (a lazy receipt). Each
+      // earlier attempt of these entries was one of that unit, so what was heard of its attempts (`heard`) is theirs
+      const rest = p.unit.some((k) => u.keys.includes(k));
+      if (rest && p.heard?.unit === p.unit.join()) p.heard.unit = u.keys.join();
+      const again = m.again.has(qk) || rest;
       // PUBLISH line 3 (4.7, Q16): a unit that may have been handed before is, to a receiver that acts on copies, a copy
       // of each of its messages; they are counted against the port's `dup` budgets by a commit before the hand-off, so
       // that no copy is handed uncounted, even across a crash. That commit needs the window: a wake nested in a step
       // hands nothing then (the step's own publishers run after it)
       // Q16, the owner's choice: by default every receiver is counted but a VIZ peer, one that answered a hand-off on
-      // the port with its fencing headers (`peers`, learned); one not heard from yet is counted (4.7, as built). A unit
-      // handed again goes uncounted only to the receiver that answered its last attempt, when that answer carried the
-      // learned peer's fencing headers: only then is the receiver of the copy known to be that peer, which answers it
-      // from its record. After an attempt with no such answer (`unknown` without the headers, a transport that threw,
-      // no answer before a restart) the receiver may be another, outside VIZ, that took the unit: it is counted
+      // the port with its fencing headers; one not heard from yet is counted (4.7). A unit handed again goes uncounted
+      // only when every receiver its earlier attempts reached is known to be one VIZ store (the port's learned peer,
+      // `peers`; where none is learned yet, the store that answered each of them: a deferral or a 403 of the unit itself
+      // takes nothing, so it learns no peer), which acts on no copy. After an attempt with no such answer (`unknown`
+      // without the headers, a transport that threw, no answer before a restart) the receiver may be another, outside
+      // VIZ, that took the unit: it is counted
       const peer = own(this.payloadOf(D).peers, u.queue.port);
-      // the one rule: uncounted only when every earlier attempt of the unit was handed by this run and answered with the
-      // learned peer's fencing headers (`heard`); a unit handed by an earlier run had attempts this run never heard
+      // the one rule: uncounted only when every earlier attempt of the unit was handed by this run and answered with that
+      // store's fencing headers (`heard`); a unit handed by an earlier run had attempts this run never heard
       if (p.heard?.unit !== u.keys.join()) p.heard = { unit: u.keys.join(), ok: !again };
-      const learned = peer !== undefined && p.heard.ok && p.heard.store === peer;
+      const learned = p.heard.ok && p.heard.store !== undefined && (peer === undefined || p.heard.store === peer);
       const count = again && (this.opts.copies ?? (() => !learned))(u.queue);
       if (count && this.held.has(x)) return;
       m.again.delete(qk);
@@ -1837,8 +1869,32 @@ export class DurableRuntime {
       const token = p.token;
       const errs: HostErrors = { first: null };
       if (count) {
-        const done = yield* this.countSteps(x, D, r6, u.queue.port, u.entries.map((e) => messageOf(e).id));
+        let done: PendingBreach | null;
+        try { done = yield* this.countSteps(x, D, r6, u.queue.port, u.entries.map((e) => messageOf(e).id)); } catch (e) {
+          // the store or the clock threw: nothing was handed, and the publisher is free (the unit, still one that may
+          // have been handed before, is counted again at the next wake: no copy goes uncounted)
+          this.free(p, token);
+          throw e;
+        }
         if (done) this.guard(errs, () => this.reportCommitted(x, done));
+        if (done) {
+          // the report ran the host's onBreach, which may have taken steps on x: line 1 again. What is left of the unit is
+          // handed, its copies counted already; with nothing left of it, the publisher goes on with the queue
+          const was = u.keys;
+          let left: typeof head | null = null;
+          try {
+            if (!this.stopped && !m.quarantined) { D = this.readFor(x).D; this.checkX(x, D); left = this.headUnit(D, qk); }
+          } catch (e) { this.free(p, token); this.keep(errs, e); this.rethrow(errs); return; }
+          if (!left || !left.keys.some((k) => was.includes(k))) {
+            this.free(p, token);
+            yield* this.guardSteps(errs, this.publishSteps(x, qk));
+            this.rethrow(errs);
+            return;
+          }
+          u = left;
+          if (p.heard.unit === was.join()) p.heard.unit = u.keys.join();
+          p.unit = u.keys;
+        }
       }
       yield "pi1";
       // R3: the echo of the receiving store's generation the instance holds (none before it took an answer on the port)
@@ -1857,11 +1913,20 @@ export class DurableRuntime {
       // thrown once the attempt is settled (rule H: the transport's error is the first of this attempt, before an
       // onUnknown's; a peer's own stop or store breach thrown through a transport is a host error, not this run's)
       let threw = false;
-      this.guard(errs, () => this.effect(x, "handoff", u.keys, () => { try { this.opts.transport?.(h); } catch (e) { threw = true; throw e; } }));
-      for (const k of u.keys) { m.handed.add(k); m.effects.push(k); }
+      const keys = u.keys;
+      this.guard(errs, () => this.effect(x, "handoff", keys, () => { try { this.opts.transport?.(h); } catch (e) { threw = true; throw e; } }));
+      for (const k of keys) { m.handed.add(k); m.effects.push(k); }
       yield "pi2";
       // line 5: the check after every send
-      this.checkX(x, this.store.read(x));
+      try { this.checkX(x, this.store.read(x)); } catch (e) {
+        // the store threw at the read: the unit was handed. An answer still to come settles it; one that came already is
+        // not settled, so the outcome is unknown, and the publisher is free
+        p.handing = false;
+        if (p.answer !== undefined || threw) { for (const k of keys) m.unknown.add(k); this.free(p, token); }
+        this.keep(errs, e);
+        this.rethrow(errs);
+        return;
+      }
       p.handing = false;
       const how = p.answer ?? (threw ? "unknown" : undefined), from = p.from, seen = p.seen, bare = p.bare;
       if (how === undefined) { this.rethrow(errs); return; } // line 6: wait for the transport
@@ -1873,6 +1938,13 @@ export class DurableRuntime {
       this.rethrow(errs);
       return;
     }
+  }
+
+  /** frees the publisher `p` of the attempt `token`, when that attempt still holds it */
+  private free(p: Pub, token: number): void {
+    if (p.token !== token) return;
+    p.busy = false;
+    p.handing = false;
   }
 
   /**
@@ -1915,8 +1987,29 @@ export class DurableRuntime {
     this.drive(x, go());
   }
 
-  /** PUBLISH lines 6 to 8: the settlement commit of the unit (rule 2 or 6), then the next unit */
+  /**
+   * PUBLISH lines 6 to 8: the settlement of the unit, `settlement`. When the store or the clock throws before its commit,
+   * the unit stays unsettled and its publisher is free: reported `unknown`, it is handed again at the next wake, and,
+   * after an answer `taken`, no later `lost` settles it (D-FT-1). The error is thrown then (rule H).
+   */
   private *settleSteps(x: string, qk: string, token: number, how: Answer, from?: Peer, seen: Peer[] = [], bare = from === undefined): Gen<void> {
+    const p = this.pub(x, qk), h = p.h, m = this.mem(x), s: { at?: CommitId | null } = {};
+    const errs: HostErrors = { first: null };
+    try { yield* this.settlement(s, x, qk, token, how, from, seen, bare); } catch (e) {
+      const mine = p.token === token && p.busy;
+      // (the expectation moved from the commit its check read: the settlement was committed, and what threw came after)
+      const committed = s.at !== undefined && m.expect !== s.at;
+      if (mine) {
+        if (how === "taken" && !committed) for (const k of p.unit) m.unknown.add(k);
+        this.free(p, token);
+      }
+      this.keep(errs, e);
+      if (mine && !committed && h) this.guard(errs, () => this.opts.onUnknown?.(x, h));
+    }
+    this.rethrow(errs);
+  }
+  /** the settlement commit of the unit (rule 2 or 6), then the next unit; `s.at`: the commit its check read */
+  private *settlement(s: { at?: CommitId | null }, x: string, qk: string, token: number, how: Answer, from: Peer | undefined, seen: Peer[], bare: boolean): Gen<void> {
     const p = this.pub(x, qk);
     if (this.stopped || p.token !== token || !p.busy) return;
     const m = this.mem(x);
@@ -1967,10 +2060,12 @@ export class DurableRuntime {
     try {
       const { D, r6 } = this.readFor(x);
       this.checkX(x, D);
+      s.at = m.expect;
       const live = new Map((D.state?.man.live ?? []).map((e) => [e.key, e]));
       const open = p.unit.filter((k) => { const e = live.get(k); return e?.kind === "outbox" && e.status === "unsettled"; });
       // D-FT-1: a `lost` answer says only that this attempt was never written. It settles the unit only when no other
-      // attempt may have reached the receiver: not after an attempt of this run answered `unknown`; not for a held unit
+      // attempt may have reached the receiver: not after an attempt of this run answered `unknown`, nor for a unit an
+      // earlier run may have handed (`m.unknown` has both, the second whatever lifted its hold); not for a held unit
       // (R4, O3); not after a takeover, before this run's first commit on x (the read's state record is of a lower
       // generation, whose run may have handed it: this commit would hold it, R4). Otherwise its outcome is unknown: it
       // stays unsettled, is reported so, and is handed again at the next wake
