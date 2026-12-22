@@ -169,6 +169,13 @@ contract C { message Report(at: Stamp, b: Stamp)  message Ok  queue 1  protocol 
 service S { provides cli: C }`,
     component: `component X for S { var last: Stamp  var prev: Stamp  on cli?Report(at, b) { prev = last  last = at  send cli!Ok } }`,
   })),
+  ...[14, 30].map((m) => ({
+    what: `the read limit past the initial state (budget ${m})`, opts: { maxStates: m }, want: m === 14 ? /limit\.read_arguments/ : /"proved"/,
+    service: `type K = opaque
+contract C { message Go  message Ok  queue 1  protocol { initial I  I ? Go -> W  W ! Ok -> I }  read N(a: K, b: K, c: K): bool }
+service S { provides cli: C }`,
+    component: `component X for S { var k: K  read N(a, b, c) = a == b  on cli?Go { k = new  send cli!Ok } }`,
+  })),
   {
     what: "the budget of a trace's rebuild past a cut", opts: { maxStates: 100 }, want: /limit\.trace_rebuild/,
     service: `contract C {

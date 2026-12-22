@@ -33,7 +33,7 @@ import { Acceleration, CheckOptions, CheckResult, DEFAULT_MAX_STATES, Step, cutR
 import { ComponentImpl, isOwnComponent } from "./impl.js";
 import { cycleOf, jump, sameRun } from "./accelerate.js";
 import { StateStore, encodingHooks, omitted, sameJson } from "./encode.js";
-import { ParMerged, ParWorkerApi, parallelSearch, programKey } from "./par.js";
+import { ParMerged, ParWorkerApi, StateLimit, parallelSearch, programKey } from "./par.js";
 import { Choices, LineOp, LineZoneClock, PathStep, canonical as lineCanonical, emptyZones, lineConstants, solveLines, storeZone, zoneOf } from "./lines.js";
 
 type Kind = Extract<CheckResult, { result: "violation" }>["kind"];
@@ -474,7 +474,8 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   }
 
   // item 9: every state evaluates each read for every value of its parameters of a fixed set of values: more
-  // combinations than the state budget cannot be listed
+  // combinations than the state budget cannot be listed (those of opaque and ordered parameters grow with the values
+  // of the state: `stateLimit`)
   for (const r of sem.reads.values()) {
     const n = r.params.reduce((x, { type: t }) => x * (t.k === "int" ? t.hi - t.lo + 1 : t.k === "date" ? t.n : t.k === "enum" || t.k === "duration" ? t.values.length : t.k === "bool" ? 2 : 1), 1);
     if (n > maxStates) {
@@ -1065,8 +1066,20 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     }
     return null;
   };
-  const orderedResult = (reason: string): CheckResult => ({
-    result: "inconclusive", reason, states: count(), max_states: maxStates, code: "limit.ordered_combinations" as const, ...ms(), ...acceleration(),
+  /** The combinations the expansion of `s` would list and the state budget does not cover: of the ordered fields of a
+   *  message, or of the arguments of a read with opaque or ordered parameters (item 9). */
+  const stateLimit = (s: State): StateLimit | null => {
+    const reason = orderedLimit(s);
+    if (reason) return { code: "limit.ordered_combinations", reason };
+    const over = sem.readsOver(s, maxStates);
+    return over && {
+      code: "limit.read_arguments",
+      reason: `the read '${over.read}' takes ${over.count} combinations of arguments in a state, with the opaque and ordered values present there, more than the state budget of ${maxStates} states; ` +
+        `this is a resource limit, not a verdict: give the read fewer parameters, or raise it with --max-states <N> (command line) or the maxStates option (API)`,
+    };
+  };
+  const limitResult = (l: StateLimit): CheckResult => ({
+    result: "inconclusive", reason: l.reason, states: count(), max_states: maxStates, code: l.code, ...ms(), ...acceleration(),
   });
   const budgetResult = (): CheckResult => ({
     result: "inconclusive",
@@ -1090,7 +1103,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       expandOne: (s, nv, emit) => {
         const goals: number[] = [];
         service.goals.forEach((g, i) => { if (s.goal[i] >= g.seq.length) goals.push(i); });
-        const lim = orderedLimit(s);
+        const lim = stateLimit(s);
         if (lim) return { goals, limit: lim, failure: null, cut: null, redo: false };
         const present = opaqueNames1(nv);
         const inl = store.inlined;
@@ -1118,10 +1131,10 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     if (selfCheck && JSON.stringify(canonical(s, colls, owidth).values) !== JSON.stringify(present)) selfFail("values present", id);
     // the state expanded is the state stored, read again now (not only when it was added)
     if (selfCheck && (host ? store.decode(id) !== selfKeys[id] : !sameJson(s, JSON.parse(selfKeys[id])))) selfFail("decoded text at expansion", id);
-    // F6: a peer message takes every combination of the candidates of its ordered fields, which grow with the values
-    // present; more combinations than the state budget are not listed
-    const lim = orderedLimit(s);
-    if (lim) return orderedResult(lim);
+    // F6 and item 9: a peer message takes every combination of the candidates of its ordered fields, and a read those of
+    // its opaque and ordered parameters, which grow with the values present; more than the state budget are not listed
+    const lim = stateLimit(s);
+    if (lim) return limitResult(lim);
     let k = 0, over = false;
     const values = valuesOf(s, fresh(present.length), present);
     const f = expand(s, store ? null : zones[id], values, (x) => {
@@ -1158,7 +1171,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       /** what `stepSerial(id)` does with the outcome of a worker's expansion of state `id` */
       merge: (id: number, o: ParMerged): CheckResult | null => {
         for (const g of o.goals) goalReached[g] = true;
-        if (o.limit) return orderedResult(o.limit);
+        if (o.limit) return limitResult(o.limit);
         const before = count();
         let over = false;
         for (let k = 0; k < o.nSucc; k++) {

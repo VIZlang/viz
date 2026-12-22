@@ -247,7 +247,9 @@ export interface VarDecl { name: string; type: TypeRef; init: Expr | null; loc: 
  *  of a map entry (`on m[k].t`, F3: `port` is the map, `key` names the entry's key, `field` the timer) */
 export interface Handler { port: string; msg: string; params: string[]; body: Stmt[]; loc: Loc; key?: string; timer?: boolean; field?: string;
   /** item 9: `on cli?Pay from who`: the name bound to the message's sender. The typechecker adds it to `params` */
-  from?: string }
+  from?: string;
+  /** set by the typechecker once the sender is in `params`, so that checking the handler again takes it out first */
+  fromAdded?: boolean }
 /** item 9: `read Total = e`, `read Line(i) = e`: the component's definition of a read of its contracts */
 export interface ReadDef { name: string; params: string[]; e: Expr; loc: Loc }
 

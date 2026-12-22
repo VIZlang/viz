@@ -549,6 +549,8 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
     }
     const port = portByName.get(e.port);
     if (!port) err("type.unknown_port", `unknown port '${e.port}'`, e.loc, undefined, { values: { port: e.port } });
+    // item 9, SN3: a runtime event is the broker's or the port's, and nobody sends it
+    if (e.dir === "~" && e.from) err("type.sender_value", `'${e.port}~${e.msg}' is an event of the runtime, which no client sends; only what the component receives has a sender: remove 'from ${e.from.name}'`, e.from.loc, undefined, { values: { port: e.port, value: e.from.name } });
     if (e.dir === "~" && e.msg === "DeadLetter") {
       // F9: the broker gave up on a message after `dead_letter N` Nacks
       if (!s.broker?.some((b) => b.kind === "dead_letter" && b.on.some((o) => o.name === e.port))) err("type.dead_letter_event_needs_fault", `'${e.port}~DeadLetter' needs 'dead_letter N on ${e.port}' in the faults: only a broker that gives up on a message emits it`, e.loc, undefined, { values: { port: e.port } });
@@ -707,6 +709,8 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
   }
   // ---- item 9: `allow` names events of the ports with senders, each a message the component receives or a read
   for (const a of s.allow ?? []) {
+    // an outcome names an external, not a port
+    if (a.event.dir === "is") err("type.sender_value", `an entry of 'allow' names a message the component receives or a read, not the outcome of the external '${a.event.port}': write port?Msg by … or port@Read by …`, a.loc, undefined, { values: { port: a.event.port, value: a.by === "any" ? "any" : a.by[0].name } });
     checkEvent(a.event);
     const port = portByName.get(a.event.port)!;
     if (!port.from) err("type.sender_value", `port '${port.name}' declares no senders: write 'from T' after its contract, or remove it from 'allow'`, a.loc, undefined, { values: { port: port.name, value: a.by === "any" ? "any" : a.by[0].name } });
@@ -938,8 +942,8 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
     if (handlers.has(key)) cerr("type.duplicate_handler", `handler '${key}' declared twice`, h.loc);
     /** the fields the handler names: not the sender, which `from` names (item 9) */
     const declared = msg.fields.length - (port.from ? 1 : 0);
-    // a handler checked before (its sender is then its last parameter)
-    if (h.from !== undefined && h.params.length === declared + 1 && h.params[declared] === h.from) h.params.pop();
+    // a handler checked before: its sender, added below, is then its last parameter
+    if (h.fromAdded) { h.params.pop(); delete h.fromAdded; }
     if (h.params.length !== declared) {
       cerr("type.handler_param_count", `'${h.msg}' has ${declared} field(s) (${msg.fields.slice(0, declared).map((f) => f.name).join(", ") || "none"}); the handler declares ${h.params.length}`, h.loc, { values: { message: h.msg, expected: declared, found: h.params.length } });
     }
@@ -964,7 +968,8 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
       if (!port.from) cerr("type.sender_value", `port '${h.port}' declares no senders: write 'from T' after its contract in the service, or remove 'from ${h.from}'`, h.loc, { values: { port: h.port, value: h.from } });
       if (scope.has(h.from) || enumLits.has(h.from)) cerr("type.name_hidden", `the sender's name '${h.from}' hides another name; use another name`, h.loc, { values: { name: h.from } });
       scope.set(h.from, port.from.type);
-      if (h.params.length === declared) h.params.push(h.from);
+      h.params.push(h.from);
+      h.fromAdded = true;
     }
     const params = new Set(h.params);
     block(h, scope, params, fixed);

@@ -524,6 +524,9 @@ export class Semantics {
   readonly readNames: string[][];
   /** item 9: the states of the variables whose reads were all evaluated without an error (see `checkReads`) */
   private readsDone = new Set<string>();
+  /** item 9: the reads whose combinations of arguments grow with the values of the state, with those of their other
+   *  parameters, the same in every state (see `readsOver`) */
+  private growing: { read: string; kinds: ("opaque" | "ordered")[]; fixed: number }[];
   /** the component is the interpreter's own (isOwnComponent), which never writes into the variables it is given:
    *  a step may share them with its input (`share`) */
   private readonly ownVars: boolean;
@@ -549,6 +552,11 @@ export class Semantics {
     this.faults = list.map((f) => ({ kind: f.kind, n: f.n, ports: f.ports.map((n) => this.ports.findIndex((p) => p.name === n)) }));
     const decl = (impl as Partial<Pick<ComponentImpl, "declaration">>).declaration?.();
     this.reads = decl?.reads ?? new Map();
+    this.growing = [...this.reads.values()].map((r) => ({
+      read: r.name,
+      kinds: r.params.flatMap(({ type: t }) => (t.k === "opaque" || t.k === "ordered" ? [t.k] : [])),
+      fixed: r.params.reduce((x, { type: t }) => (t.k === "opaque" || t.k === "ordered" ? x : x * everyValue(t).length), 1),
+    })).filter((r) => r.kinds.length);
     const named = [...service.properties.flatMap((pr) => propEvents(pr.p)), ...service.goals.flatMap((g) => g.seq)].filter((e) => e.dir === "@");
     this.readNames = this.ports.map((p) => (p.contract.reads ?? []).map((r) => r.name).filter((r) => named.some((e) => e.port === p.name && e.msg === r)));
     this.dclocks = opts.clocks ?? decl?.clocks ?? [];
@@ -1000,6 +1008,32 @@ export class Semantics {
     const bad = this.observe(n, ev);
     if (bad) return { k: "violation", kind: "property", property: bad, state: n, events: [ev] };
     return { k: "ok", state: n, events: [ev] };
+  }
+
+  /** Item 9: the first read that `checkReads` would evaluate in `s` for more than `max` combinations of arguments, with
+   *  their number, or null. Only the reads with an opaque or ordered parameter: the combinations of the others are the
+   *  same in every state, and are counted once, before the search. With d values to choose from, an opaque parameter
+   *  takes one of the d or one new value, and an ordered one of the d or one in each of the d + 1 gaps; a new value is
+   *  one more to choose from for the later parameters of its kind. */
+  readsOver(s: State, max: number): { read: string; count: number } | null {
+    if (!this.growing.length) return null;
+    const own = [s.v, s.ik ?? null];
+    const present = { opaque: opaqueIn(own).size, ordered: orderedIn(own).length };
+    for (const r of this.growing) {
+      let count = r.fixed;
+      const ways = { opaque: new Map([[present.opaque, 1]]), ordered: new Map([[present.ordered, 1]]) };
+      for (const kind of r.kinds) {
+        const next = new Map<number, number>();
+        for (const [d, n] of ways[kind]) {
+          if (d) next.set(d, (next.get(d) ?? 0) + n * d);
+          next.set(d + 1, (next.get(d + 1) ?? 0) + n * (kind === "opaque" ? 1 : d + 1));
+        }
+        ways[kind] = next;
+      }
+      for (const w of [ways.opaque, ways.ordered]) count *= [...w.values()].reduce((a, b) => a + b, 0);
+      if (count > max) return { read: r.read, count };
+    }
+    return null;
   }
 
   /** Item 9, 2.3, "Checks on a state": the first read that has no value in `s`, for some value of its parameters, or

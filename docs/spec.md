@@ -886,7 +886,8 @@ whose contracts declare a read of one name and the same types share its definiti
   that fails there (a division by zero, a result outside its type or `none`) is a `runtime_error` whose detail names the
   read and its arguments. An opaque or ordered parameter takes each value of the variables, each new value an earlier
   parameter took, and one more new value (an ordered one in each gap), which gives every pattern of equality and order. A
-  read with more combinations of arguments than the state budget is `inconclusive` (`limit.read_arguments`).
+  read with more combinations of arguments than the state budget, in a state the search reaches, is `inconclusive`
+  (`limit.read_arguments`).
 - **The event.** `cli@Total(v)` is "the client of `cli` read `Total` and got `v`": the parameters, then the value. It fits
   where an event fits, and names no conversation (`type.read_key`), since a read is of the whole component. The client
   may read at any state; that moves the monitors and nothing else, and does not count as a possible action in the checks

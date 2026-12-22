@@ -14,6 +14,7 @@ import { comparePeriodic } from "./differential/periodic.js";
 import { check, generate, runComponent } from "../src/check/oracle.js";
 import { DslComponent } from "../src/check/impl.js";
 import { buildModel } from "../src/lang/typecheck.js";
+import { disposePools, parStats, parallelHooks } from "../src/check/par.js";
 import { entryTimersOf } from "../src/run/step.js";
 import { parse } from "../src/lang/parser.js";
 import { Semantics, type Action, type State } from "../src/run/step.js";
@@ -70,6 +71,25 @@ const gives = (name: string, want: string, s: string, c: string) => cases.push([
   if (got !== want && process.argv.includes("--verbose")) console.log(`    ${name}: ${got}`);
   return got === want;
 }]);
+/** the same with a state budget: "proved", or the code of the limit */
+const gives2 = (name: string, want: string, s: string, c: string, maxStates: number) => cases.push([`${name}: ${want}`, (a) => {
+  const r = a.check(s, c, { maxStates });
+  const got = r.result === "inconclusive" ? r.code : verdict(r);
+  if (got !== want && process.argv.includes("--verbose")) console.log(`    ${name}: ${got}`);
+  return got === want;
+}]);
+/** how many times the initial state evaluates the component's reads */
+const evaluated = (a: Api, s: string, c: string): number => {
+  const m = a.buildModel(a.parse(s, "service"), a.parse(c, "component"));
+  const impl = new a.Dsl(m.component!, m.service);
+  const read = impl.read.bind(impl);
+  let n = 0;
+  impl.read = (...x: Parameters<typeof read>) => { n++; return read(...x); };
+  const sem = new a.Sem(m.service, impl), start = sem.initial();
+  if (start.k !== "ok") return -1;
+  sem.checkState(start.state);
+  return n;
+};
 
 // ---------------------------------------------------------------- the type rules
 refuses("a clause for a message the provider sends (RR1)", "type.rr_request_clause", service({ contract: contract({ clauses: "  request Yes -> No within 5ms else Busy" }) }));
@@ -124,6 +144,21 @@ refuses("a sender type that is an integer (SN1)", "type.sender_type", from("cli?
 refuses("the sender of a reply (SN3)", "type.sender_value", from("cli?Ask by any  cli@N by any", undefined, "  property p: never cli!Yes from A"), FROM);
 refuses("a sender that is no value of the type, where no name is bound (SN3)", "type.sender_value", from("cli?Ask by any  cli@N by any", undefined, "  property p: never cli?Ask from Alice"), FROM);
 refuses("'from' in a handler of a port without senders (SN3)", "type.sender_value", service(), comp("  on cli?Ask from w { send cli!Yes }"));
+refuses("the sender of a refusal, on a port without senders (SN3)", "type.sender_value", service({ decls: KD, contract: contract({ key: KEY }), port: "provides cli: Shop max 1", items: "  property p: never cli~Refused from Alice" }), comp("  on cli[k]?Ask { send cli[k]!Yes }"));
+refuses("the sender of a refusal, on a port with senders (SN3)", "type.sender_value", service({ decls: `${ROLE}\n${KD}`, contract: contract({ key: KEY }), port: "provides cli: Shop max 1 from R", items: "  allow { cli?Ask by any }\n  property p: never cli~Refused from A" }), comp("  on cli[k]?Ask { send cli[k]!Yes }"));
+refuses("the sender of a dead letter (SN3)", "type.sender_value", `${KD}
+contract Q { key k: K  message Job  message Ack  message Nack  protocol { initial I  I ? Job -> W  W ! Ack -> I  W ! Nack -> I } }
+service S { provides cli: Q max 1  faults { dead_letter 1 on cli }  property p: never cli~DeadLetter from A }`, comp("  on cli[k]?Job { send cli[k]!Ack }"));
+refuses("an outcome in 'allow' (SN2)", "type.sender_value", from("cli?Ask by any  cli@N by any  ok() is true by any", undefined, "  external ok(): bool"), FROM);
+const ARG = service({ decls: ROLE, port: "provides cli: Shop from R", items: "  allow { cli?Ask by any }", contract: contract().replace("message Ask", "message Ask(i: int[0..1])") });
+gives("a handler with its fields and its sender", "proved", ARG, comp("  on cli?Ask(i) from who { send cli!Yes }"));
+refuses("the sender's name also among the fields (SN3)", "type.handler_param_count", ARG, comp("  on cli?Ask(i, who) from who { send cli!Yes }"));
+refuses("the sender's name hides a field (SN3)", "type.name_hidden", ARG, comp("  on cli?Ask(who) from who { send cli!Yes }"));
+cases.push(["a component checked twice keeps its handler's fields and sender", (a) => {
+  const s = a.parse(ARG, "service"), c = a.parse(comp("  on cli?Ask(i) from who { send cli!Yes }"), "component");
+  const params = () => JSON.stringify(a.buildModel(s, c).component!.handlers.get("cli?Ask")!.params);
+  return params() === '["i","who"]' && params() === '["i","who"]';
+}]);
 
 // ---------------------------------------------------------------- the generated property
 const G = "cli.Ask.answered";
@@ -178,6 +213,25 @@ cases.push(["viz run stops at a state whose read fails", (a) => {
   const r = a.run(RS("  read N: int[0..1]"), comp("  var n: int[0..3]\n  read N = n\n  on cli?Ask { n = 2 send cli!Yes }"), { trace: [{ act: { type: "env_send", port: "cli", msg: "Ask", values: [] } }, { act: { type: "deliver", port: "cli" } }] });
   return r.result === "violation" && r.kind === "runtime_error" && r.steps.length === 3;
 }]);
+/** a read of n parameters of one type, whose value does not fail */
+const MANY = (n: number, type: string, vars = "", on = "send cli!Yes") => {
+  const ps = Array.from({ length: n }, (_x, j) => `a${j}`);
+  return [service({ decls: `${KD}\ntype O = ordered`, contract: contract({ reads: `  read N(${ps.map((p) => `${p}: ${type}`).join(", ")}): bool`, clauses: "" }), time: "" }),
+    comp(`${vars}\n  read N(${ps.join(", ")}) = a0 == a1\n  on cli?Ask { ${on} }`)] as const;
+};
+// the combinations of n arguments with no value present: the Bell numbers for opaque ones (52, 203), the numbers of
+// weak orders for ordered ones (75, 541); the read is evaluated exactly that many times in a state
+for (const [n, type, count] of [[5, "K", 52], [6, "K", 203], [4, "O", 75], [5, "O", 541]] as [number, string, number][]) {
+  const [s, c] = MANY(n, type);
+  gives2(`a read of ${n} ${type === "K" ? "opaque" : "ordered"} arguments with a budget of its ${count} combinations`, "proved", s, c, count);
+  gives2(`a read of ${n} ${type === "K" ? "opaque" : "ordered"} arguments with a budget of one less`, "limit.read_arguments", s, c, count - 1);
+  cases.push([`the ${count} combinations of ${n} ${type === "K" ? "opaque" : "ordered"} arguments are those evaluated`, (a) => evaluated(a, s, c) === count]);
+}
+{ // the values of the state count: with one value present, three opaque arguments take 15 combinations, not 5
+  const [s, c] = MANY(3, "K", "  var k: K", "k = new  send cli!Yes");
+  gives2("a read past the budget in a later state", "limit.read_arguments", s, c, 14);
+  gives2("a read within the budget in every state", "proved", s, c, 15);
+}
 
 // ---------------------------------------------------------------- read events
 const COUNT = comp("  var n: int[0..2]\n  read N = n\n  on cli?Ask { if n < 2 { n = n + 1 } send cli!Yes }");
@@ -311,14 +365,22 @@ const line = (ok: boolean, what: string) => { if (ok) { passes++; console.log(` 
 bad = new Set(failing(real, false));
 for (const [name] of cases) line(!bad.has(name), name);
 
-// the parallel search gives the same bytes: a proof with senders and reads, and a read that fails in some state
-for (const [what, s, c] of [
-  ["a proof with reads and senders", from("cli?Ask by A or B  cli@N by any", undefined, "  property p: never cli!Busy"), WHO],
+// the parallel search gives the same bytes: a proof with senders and reads, a read that fails in some state, and one
+// past the budget in a later state. Without time (the search with time is serial), in chunks of any size, and each
+// time the workers expand states
+Object.assign(parallelHooks, { serialBelow: 0, minChunk: 1, maxChunk: 3 });
+for (const [what, s, c, maxStates] of [
+  ["a proof with reads and senders", service({ decls: ROLE, port: "provides cli: Shop from R", items: "  allow { cli?Ask by A or B  cli@N by any }\n  property p: never cli!Busy", contract: contract({ reads: "  read N: bool", clauses: "" }), time: "" }), WHO],
   ["a read that fails", RS("  read N: int[0..1]"), comp("  var n: int[0..3]\n  read N = n\n  on cli?Ask { if n < 2 { n = n + 1 } send cli!Yes }")],
-] as [string, string, string][]) {
-  const x = JSON.stringify(check(s, c)), y = JSON.stringify(check(s, c, { workers: 2 }));
+  ["a read past the budget in a later state", ...MANY(3, "K", "  var k: K", "k = new  send cli!Yes"), 14],
+] as [string, string, string, number?][]) {
+  const text = (r: ReturnType<typeof check>) => JSON.stringify(r, (k, v) => (k === "ms" ? undefined : v));
+  const opts = maxStates === undefined ? {} : { maxStates };
+  const x = text(check(s, c, opts)), sent = parStats.statesSent, y = text(check(s, c, { ...opts, workers: 2 }));
   line(x === y && !x.includes('"error"'), `${what}: the parallel search gives the same result`);
+  line(parStats.statesSent > sent, `${what}: the workers expanded ${parStats.statesSent - sent} states`);
 }
+disposePools();
 
 /** each breaks one rule in a copy of the sources: the file, the text (which occurs once) and what replaces it */
 const MUTATIONS: { name: string; file: string; from: string; to: string }[] = [
@@ -333,6 +395,13 @@ const MUTATIONS: { name: string; file: string; from: string; to: string }[] = [
   { name: "a read may call an external", file: "lang/typecheck.ts", from: "case \"call\": return bad(`the external ${e.name}`, \"keep the external's answer in a variable\");", to: "case \"call\": return;" },
   { name: "opaque arguments share one new value", file: "run/step.ts", from: "const present = [...new Set([...opaques, ...before(\"opaque\")])];\n          let m = 1;", to: "const present = [...new Set([...opaques])];\n          let m = 1;" },
   { name: "ordered arguments share the new values", file: "run/step.ts", from: "const present = [...new Set([...ordereds, ...before(\"ordered\")])].sort(compare);", to: "const present = [\"~0\"];\n          if (k) { args.push(args[0]); const f = go(k + 1); args.pop(); return f; }" },
+  { name: "opaque and ordered arguments are not counted", file: "run/step.ts", from: "if (count > max) return { read: r.read, count };", to: "" },
+  { name: "the values of the state are not counted", file: "run/step.ts", from: "const present = { opaque: opaqueIn(own).size, ordered: orderedIn(own).length };", to: "const present = { opaque: 0, ordered: 0 };" },
+  { name: "an ordered argument is counted without its gaps", file: "run/step.ts", from: "n * (kind === \"opaque\" ? 1 : d + 1)", to: "n" },
+  { name: "SN3: a runtime event may name a sender", file: "lang/typecheck.ts", from: "if (e.dir === \"~\" && e.from) err(", to: "if (false as boolean && e.from) err(" },
+  { name: "SN2: an outcome in 'allow' is not refused first", file: "lang/typecheck.ts", from: "if (a.event.dir === \"is\") err(", to: "if (false as boolean) err(" },
+  { name: "SN3: the sender is taken out of a handler's fields by its name", file: "lang/typecheck.ts", from: "if (h.fromAdded) {", to: "if (h.from !== undefined && h.params[declared] === h.from) {" },
+  { name: "SN3: a handler checked again keeps the sender twice", file: "lang/typecheck.ts", from: "if (h.fromAdded) {", to: "if (false as boolean) {" },
   { name: "the reads are not evaluated in each state", file: "run/step.ts", from: "if (!this.reads.size) return null;", to: "return null;" },
   { name: "RR-S: the reply joins the queue (plain port)", file: "run/step.ts", from: "if (isRR(pj) && pj.provided) { done.ev[j]", to: "if (false) { done.ev[j]" },
   { name: "RR-S: the reply joins the queue (keyed port)", file: "run/step.ts", from: "if (isRR(pj) && pj.provided) { c.ev", to: "if (false) { c.ev" },
