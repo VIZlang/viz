@@ -56,7 +56,7 @@ The code cited is `packages/vizlang/src/run/step.ts` (`Semantics`), `packages/vi
   the HTTP response is an unknown outcome at the client, resolved by its retry while the server retains the request's
   id (D-FT-1; open item OI-11, and OI-12, decided: retention by age on rr ports, durable-proof.md L9a). Item 9's
   durable part needs item 1's M4b-2 (finding ids, Q10's monitors, built) and M4c (retention by age, OI-12 (b), and
-  authenticated peers, OI-13 (a); designed) first.
+  authenticated peers, OI-13 (a); built) first.
 - **Twenty-one questions** for the owner (section 14), each with options, impacts and a recommendation.
 
 ## 1. Scope
@@ -352,7 +352,7 @@ item 1 (Q10: the last `R` commits that took inputs on the port, all conversation
 by the owner's decision on OI-12 ((b), 2026-12-20; its details, 2026-12-21), an rr port has retention by age
 instead, which item 9's M3 turns on:
 each entry kept until its commit's instant plus `E + σ`, never dropped by count, a full port deferring a new id,
-durable-proof.md Q10 amended and L9a, to be built with item 1's M4c), and the runtime's own replies on an rr port are
+durable-proof.md Q10 amended and L9a, built with item 1's M4c), and the runtime's own replies on an rr port are
 settled taken at their commit (RR-S): no publisher, no settlement, no `lost`.
 
 ### 3.2 The HTTP exchange of an rr port
@@ -1414,7 +1414,8 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
   And until M3 builds that check, `aged` is internal to the durable runtime, not one of its public options (built and
   gated with M4c, through an internal entry, settable by no host); M3 turns it on for rr ports together with the
   check, so no deployment runs an aged port that runs a late copy as new. Stated and proved in durable-proof.md: Q10
-  amended, 3.2, 3.7, L9a (the theorem), the gate `retention` and milestone M4c (designed, not built).
+  amended, 3.2, 3.7, L9a (the theorem), the gate `retention` and milestone M4c (built; the expiry check and turning
+  the option on are this item's M3).
 - **OI-13, fencing headers are accepted from any HTTP client.** The durable adapter reads `Viz-Store`,
   `Viz-Generation`, `Viz-Fence` and `Viz-Fence-Store` from every request that carries them (`senderHeaders` in
   `runtime/http.ts`), and nothing checks that the sender is the VIZ store it names. The attack: a client sends a

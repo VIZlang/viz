@@ -9,6 +9,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { generatePeriodic } from "./differential/generate-periodic.js";
+import { comparePeriodic } from "./differential/periodic.js";
 import { check, generate, runComponent } from "../src/check/oracle.js";
 import { DslComponent } from "../src/check/impl.js";
 import { buildModel } from "../src/lang/typecheck.js";
@@ -363,5 +365,36 @@ try {
 } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 
 console.log(`  ${cases.length} cases, ${MUTATIONS.length} mutations in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+// ------------------------------------------------------------------ with acceleration (item 7)
+// A read is a function of the variables and the key, and a clause is a property with a bound: skipping a period of a
+// timer changes the result of neither. A read that a property observes can happen in every period: none is skipped. The programs of generate-periodic.ts, with reads and a clause added.
+console.log("[--accelerate: programs with reads and clauses, with and without it]");
+{
+  const added: [string, (i: number) => string, string, string][] = [
+    ["a read that never fails", () => "read Live: bool", "read Live = live", ""],
+    ["a read that fails once a timer fired", () => "read Live: bool", "var z: int[0..1] = 1\n  read Live = live or 1 / z == 1", ""],
+    ["a read that a property observes", () => "read Live: bool", "read Live = live", "cli@Live precedes cli!Late"],
+    ["a clause", (i) => `request Req -> Resp within ${[2, 5, 9, 14][i % 4]}ms else Late\n  read Live: bool`, "read Live = live", ""],
+  ];
+  for (const [name, contract, component, property] of added) {
+    let jumps = 0, compared = 0, differ = "";
+    const verdicts = new Set<string>();
+    for (let seed = 1; seed <= 400; seed++) {
+      const g = generatePeriodic(seed);
+      // a contract with clauses has one for every request
+      if (name === "a clause" && g.service.includes("message Ping")) continue;
+      const s = g.service.replace(/\n\}\n/, `\n  ${contract(seed)}\n}\n`).replace(/\n\}\n$/, property ? `\n  property seen: ${property}\n}\n` : "\n}\n");
+      let c = g.component.replace("\n  on ", `\n  ${component}\n  on `);
+      if (component.startsWith("var z")) c = c.replace("\n  on tm {", "\n  on tm { z = 0 ");
+      const r = comparePeriodic(check, s, c, 6_000);
+      if (r.why) differ ||= `seed ${seed}: ${r.why}`;
+      if (r.verdict) { compared++; verdicts.add(r.verdict); }
+      jumps += r.jumps;
+    }
+    const met = (property ? jumps === 0 : jumps > 0) && verdicts.has("proved") && verdicts.has("property") && (!component.startsWith("var z") || verdicts.has("runtime_error"));
+    line(!differ && met, `${name}: ${compared} programs agree, ${jumps} chains skipped (${[...verdicts].sort().join(", ")})${differ && `; ${differ}`}`);
+  }
+}
+
 console.log(failures ? `\n${failures} FAILED, ${passes} passed` : `\nall ${passes} checks passed`);
 process.exit(failures ? 1 : 0);

@@ -5,6 +5,7 @@ export const LIMIT = {
   "limit.state_budget": { rule: "spec.md#search", summary: "The search found more states than its budget (--max-states)." },
   "limit.external_calls": { rule: "spec.md#actions", summary: "A handler run needs more than 12 external results: the search cuts it (D6)." },
   "limit.trace_rebuild": { rule: "spec.md#checker-output", summary: "A violation was found, and rebuilding its trace past a cut needs more runs than the state budget." },
+  "limit.accelerated_trace": { rule: "spec.md#what-the-checker-explores-with-time", summary: "With --accelerate, a violation was found, and the search without acceleration, which gives its counterexample, reached a limit first." },
   "limit.e4_resources": { rule: "spec.md#engine-e4-wide-integer-ranges-01", summary: "Engine E4's integer sets grew beyond its bounds (BDD nodes, depth)." },
   "limit.ordered_combinations": { rule: "spec.md#ordered-values-01", summary: "The orders of a message's ordered fields against the values present are more than the state budget." },
   "limit.date_stretches": { rule: "spec.md#the-clock-of-dates", summary: "The stretches a run with dates may start in are more than the state budget." },

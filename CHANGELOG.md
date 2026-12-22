@@ -23,6 +23,57 @@ breaking changes.
   until the runtime runs their rules. New codes `type.rr_*`, `type.read_*`, `type.sender_*`, `limit.read_arguments`,
   `syntax.request_clause_form` and `syntax.allow_form`; the example `examples/cart`; the gate `test/frontend.ts` with its
   mutations, and `run-timed.ts --frontend`, random programs against the reference explorer. No other program changes.
+- **Acceleration of periodic timers: `viz check --accelerate` (item 7 of 0.2, milestone M1; docs/design/item7-proof.md).**
+  Off by default; without it every output is as before, byte for byte. With it (`accelerate: true` in the library), the
+  search with time skips the whole periods of a timer that re-arms itself in which nothing else can happen (Theorem B):
+  the 5 s poll of `test/time.ts` takes 6 states whatever its deadline, against one per period. The result is the same
+  whenever both searches conclude, the counts differ, and a violation found after a skip is reported by the search
+  without acceleration, counterexample included; when that search reaches a limit first, the result is `inconclusive`
+  with the new code `limit.accelerated_trace`. The new key `acceleration` (`jumps`, `stepped`, `note`), only with the
+  option and only when the search met such a timer, says what was skipped and what is not accelerated yet: periods in
+  which something else can happen (milestone M2). `test/accelerate.ts`, with 12 mutations, and
+  `test/differential/run-timed.ts --periodic`.
+- **Engine E4 takes opaque values (item 5 of 0.2, milestone M1; docs/design/item5-proof.md, PO7).** `viz check
+  --engine bdd` accepts opaque types in variables, message fields and the arguments of externals that are not `pure`,
+  and properties that bind opaque fields; it refused such programs before (`type.outside_e4`). An opaque value stays in
+  the skeleton, in the default search's canonical names; a peer's message takes its opaque fields one after the other
+  (a value of the state, one a field before it took new, or one more new one); a counterexample gives each new value a
+  name not used before, and is replayed by `viz run`. Dates, durations beside opaque values, and the other forms of 0.1
+  are still refused. No result of a program E4 took before changes (gate G4: 1,000 random programs, those of
+  `test/e4.ts` and the corpus, byte for byte against outputs recorded with the engine as it was). New gates:
+  `test/differential/run-e4.ts --opaque` (G1 and G3: 3,000 random programs of `generate-opaque.ts` against the default
+  engine) and `test/e4-opaque.ts` (the corpus, directed programs and nine mutations). Open item O7: the ids of copied
+  messages on a requires port can give E4 more skeletons than the default search has states.
+- **A coded error for the calendar outside its domain (item 5 of 0.2, owner decision O6 (a);
+  docs/design/item5-proof.md section 12).** **Verdicts change for programs that reach it.** `add_months`,
+  `month_start`, `day_start` and `weekday` of an intermediate date outside the instants the calendar covers (wall time
+  before -271821-05-21 or from +275760-09-13 on, for example `d + 100000000` days) are now the runtime error
+  `runtime.calendar_out_of_range`, with the call's line, in `viz check`, `viz run`, the runtime and the generated code.
+  Before, all but `day_start` gave NaN: a comparison with it was silently false, so a program could be proved, or
+  refuted on a property, on a value that is no date, and an integer operation on it failed with the JavaScript
+  engine's own message. `day_start` still gave a right value there, and so did some calls of the others within 31 days
+  of the lower end; they are the same error now, so that the domain is one for all. No example, conformance or exactness
+  case that existed before changes. New: the code, the conformance case `calendar-domain`, the lemma checks
+  `date.domain`, and in `test/dates.ts` both ends of the domain with 13 mutations of the check.
+- **Retention by age in the durable runtime (item 1 of 0.2, milestone M4c's part on OI-12 (b); docs/design/durable-proof.md
+  Q10 amended, 3.2, 3.7, L9a).** Built as an option internal to the durable runtime (`aged`, per provides port:
+  `expiry`, `skew`, both required, and `capacity`, by default the id horizon), which no host can set before item 9's
+  milestone M3 builds the expiry check it is combined with: it is not part of `DurableOptions` or
+  `DurableHttpOptions`, the `runtime/durable` module stays outside the package's exports, and `serveDurable` refuses
+  an option `aged` with a TypeError (as the 0.1 `Runtime` refuses a key `age` in its option `retention`). On a port that has it, each commit's ids, response index entry and `dedup`
+  records stay until the first reading of the port's clock past the commit's stored expiry instant (its instant plus
+  the run's `expiry` and the largest skew any run used), never dropped by count, and leave together once the model
+  keeps none of the records; the clock never goes back (a step back of the host's clock is reported through
+  `onNotice`); a new id that finds the port full, or that arrives while an id an earlier run dropped could still be
+  let through after a raise of `expiry`, is deferred (503 `deferred`, reason `retention`, `retry_in` and
+  `Retry-After`), nothing committed or recorded; a unit with more ids than the capacity, none of them recorded, is
+  refused with 422 and the new code `runtime.unit_over_capacity`, which a VIZ sender takes as a refusal, once the
+  reading is past the drop bound plus `expiry` (deferred before). What a run without the option left is stamped by an
+  observation commit at the first request with ids that meets it; a request with no id adds no entry to the port's
+  response index; `expiry + skew` is at most 2^48 ms, and a reading whose expiry instant is not a safe integer is
+  refused (a RangeError) before the step. Ports without the option are unchanged. The gate `retention` of
+  `test/durable-runtime.ts` (on the reference store and on the engine) and 37 mutations, each failing it.
+
 - **Authenticated peers in the durable HTTP adapter (item 1 of 0.2, milestone M4c's part on OI-13 (a);
   docs/design/durable-op6.md section 11).** **Breaking: by default `serveDurable` refuses the fencing headers.** A
   request that carries `Viz-Store`, `Viz-Generation`, `Viz-Fence` or `Viz-Fence-Store` is answered 403 with the new

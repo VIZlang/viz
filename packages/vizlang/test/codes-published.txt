@@ -5,6 +5,7 @@ file.unreadable
 file.unwritable
 gen.generated
 gen.validation_failed
+limit.accelerated_trace
 limit.date_stretches
 limit.date_units
 limit.e4_resources
@@ -284,6 +285,8 @@ type.reserved_name
 runtime.module_version
 runtime.reentrant_delivery
 runtime.peer_unauthenticated
+runtime.unit_over_capacity
+runtime.calendar_out_of_range
 syntax.request_clause_form
 syntax.allow_form
 type.rr_request_clause

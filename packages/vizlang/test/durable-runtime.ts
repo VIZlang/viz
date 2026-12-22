@@ -89,6 +89,18 @@
 //             newer hold; a stale run's deferral unknown; a bare answer after a concurrent hand-off learned the peer
 //             no answer, reported (also a bare 404 after a signed 409, the next hand-off counted), and under "none"
 //             or on a port declared "outside" taken;
+//   retention retention by age (both stores; durable-proof.md Q10 amended, 3.2, 3.7, L9a, milestone M4c), the option
+//             `aged` given through the internal entry only: a full port (its ids, its index, its dedup records)
+//             deferring a new id until the first reading past the earliest stored expiry, nothing committed or
+//             recorded, a retry answered from the index, the entries leaving together past their expiry and never by
+//             count (the id, record and index horizons, evicted); ids seen with no entry stamped as one commit; a unit
+//             taking one slot per id, a unit over the capacity refused (OverCapacity, 422), a partly recorded one a
+//             breach; a lowered capacity, a raised E (the drop bound B), a lowered or raised skew across restarts and
+//             takeovers; the model's kept records outside the count (plain and keyed dedup ports, capacity 1 with no
+//             stall); a clock stepping back; a crash at each point of a commit that drops; over HTTP with keys the 503
+//             and the 422 signed, the VIZ sender's refusal and its queue going on, a unit answered from its record
+//             after a restart that lowered the capacity; the option refused when malformed, by serveDurable, and
+//             absent from the public option types (a type test); the payload bounded after every commit;
 //   f1        F1: the replay of a `dedup` copy sends the replies with the ids they were first sent with, on the traces
 //             of the examples and cases that have a `dedup` port; on the 0.1 runtime, a copy is settled by its own
 //             identity (a late settlement of its original changes nothing of it), and a record's ids are its own in
@@ -136,6 +148,7 @@ import type * as EngT from "../src/runtime/store/engine/index.js";
 import type * as HttpT from "../src/runtime/http.js";
 import type * as HarnessT from "../../../test/conformance/harness.js";
 import crypto from "node:crypto";
+import ts from "typescript";
 import http from "node:http";
 import { Emu } from "./durable-engine-fs.js";
 import type { Delivery, Generated, Outbound } from "../src/runtime/index.js";
@@ -222,7 +235,7 @@ const MUTATIONS: Mutation[] = [
   { name: "replay-ref-no-run", what: "F1: a copy's ref without its runtime's run: copies made by two runtimes over one instance share it", file: "runtime/index.ts",
     edits: [["o.ref = `${given}~r${this.run}.${++this.seq}`;", "o.ref = `${given}~r000000000000.${++this.seq}`;"]] },
   { name: "unit-no-horizon", what: "Q10 not applied to a unit: a unit whose ids left the response horizon is run again", file: DUR,
-    edits: [["else if (inp.ids.some((id) => this.seenOn(P, inp.port, id))", "else if (!unit && inp.ids.some((id) => this.seenOn(P, inp.port, id))"]] },
+    edits: [["else if (!ag && inp.ids.some((id) => this.seenOn(P, inp.port, id))", "else if (!ag && !unit && inp.ids.some((id) => this.seenOn(P, inp.port, id))"]] },
   { name: "unit-of-one-takes-rejected", what: "a unit of one message an ordinary delivery: a rejected one committed and answered taken", file: DUR,
     edits: [["o.ack, true);", "o.ack, msgs.length > 1);"]] },
   { name: "evicted-ignored", what: "Q10 judged by the index's length under this run's horizon only: a larger horizon after a restart runs an evicted retry again", file: DUR,
@@ -437,9 +450,9 @@ const MUTATIONS: Mutation[] = [
   { name: "copy-budget-unspent", what: "Theorem 1': an input copy spends no dup of its port's budget", file: DUR,
     edits: [["        if (this.spend(mon, inp.port, 1)) found(k, ","        if (false) found(k, "]] },
   { name: "monitors-not-stored", what: "Theorem 1': the monitors are not written with the commit (a restart forgets the copies counted)", file: DUR,
-    edits: [["peers, mon: o.mon ?? P.mon, ...(","peers, mon: P.mon, ...("]] },
+    edits: [["    let mon = o.mon ?? P.mon;\n", "    let mon = P.mon;\n"]] },
   { name: "seen-unbounded", what: "Q10: the ids a port has seen kept without bound", file: DUR,
-    edits: [["    const kept = seen.slice(-(this.opts.idHorizon ?? 4096));","    const kept = seen;"]] },
+    edits: [["seen : seen.slice(-(this.opts.idHorizon ?? 4096));", "seen : seen;"]] },
   { name: "last-unbounded", what: "Q10: a queue's last id kept after its id left the ids seen (the queues kept without bound)", file: DUR,
     edits: [["      if (!(own(mon.seen, port) ?? []).includes(mon.last[k])) delete mon.last[k];\n",""]] },
   { name: "copy-output-uncounted", what: "Theorem 1': a unit handed again is not counted (Q16)", file: DUR,
@@ -684,7 +697,90 @@ const MUTATIONS: Mutation[] = [
   { name: "peer-bound-stale-silent", what: "11.2: an answer the binding at settlement made no answer not reported when an earlier try's stale answer (R3) made the outcome unknown (no notice)", file: DUR,
     edits: [["        if (unbound) late = lateOf();\n", ""]] },
   { name: "peer-bound-unknown-retry", what: "11.2: the attempt reported unknown read after the notice (a host's wake from it hands the unit again, taken at once: the retry reported unknown)", file: DUR,
-    edits: [["      if (h) this.opts.onUnknown?.(x, h);", "      if (p.h) this.opts.onUnknown?.(x, p.h);"]] },
+    edits: [["      if (h) this.opts.onUnknown?.(x, h);", "      if (p.h) this.opts.onUnknown?.(x, p.h);"]] },  // M4c, retention by age (durable-proof.md 3.2, 3.7, L9a; durable-op6.md 11.7's capacity cases): each fails the gate
+  // retention
+  { name: "aged-drops-by-count", what: "Q10 amended: an aged port's ids dropped by count (the id horizon) in the 0.1 runtime's prune", file: "runtime/index.ts",
+    edits: [["        if (aged[p]) return;\n", ""]] },
+  { name: "aged-records-by-count", what: "Q10 amended: an aged port's dedup records dropped by count (the record horizon)", file: "runtime/index.ts",
+    edits: [["if (aged[r.p] || this.modelKeeps(s, r)) continue;", "if (this.modelKeeps(s, r)) continue;"]] },
+  { name: "aged-evicted-counted", what: "Q10 amended: the index of an aged port cut at R, the entries cut counted in evicted", file: DUR,
+    edits: [["      if (this.agedPorts.has(o.input.port)) { if (o.input.ids.length) setEntries(index, o.input.port, es); }\n      else {", "      {"]] },
+  { name: "aged-expiry-at-xi", what: "3.2: an entry past its expiry at the reading equal to its stored ξ (>= in place of >)", file: DUR,
+    edits: [["const past = (r: number, x: number): boolean => r > x;", "const past = (r: number, x: number): boolean => r >= x;"]] },
+  { name: "aged-xi-without-skew", what: "3.2: σ left out of ξ (an entry dropped before τ + E + σ)", file: DUR,
+    edits: [["const xi = r + a.E + st.sh;", "const xi = r + a.E;"]] },
+  { name: "aged-skew-of-run", what: "3.2: the run's σ in place of σ̂ in ξ (after a restart that lowers σ, an entry dropped early)", file: DUR,
+    edits: [["const xi = r + a.E + st.sh;", "const xi = r + a.E + a.skew;"]] },
+  { name: "aged-deferral-records", what: "3.7: a deferral that commits and records the id", file: DUR,
+    edits: [["          deferred = true;\n          if (ack) this.effect(x, \"refusal\", [], tell(shaped));", "          deferred = true;\n          yield* this.commitSteps(x, D, r6, P, P.inst, { step: \"observation\", breach: [], input: { ids: inp.ids, port: inp.port }, conv: inp.conv });\n          if (ack) this.effect(x, \"refusal\", [], tell(shaped));"]] },
+  { name: "aged-defer-not-full", what: "3.7: a new id deferred while the port has room for it (>= in place of >)", file: DUR,
+    edits: [["if (st.count + need > a.C) until.push(st.first + 1);", "if (st.count + need >= a.C) until.push(st.first + 1);"]] },
+  { name: "aged-capacity-ids-only", what: "3.2: the capacity applied to seen only", file: DUR,
+    edits: [["return a.dedup ? [ids, index, records] : [ids, index];", "return [ids];"]] },
+  { name: "aged-capacity-index-only", what: "3.2: the capacity applied to the index only", file: DUR,
+    edits: [["return a.dedup ? [ids, index, records] : [ids, index];", "return [index];"]] },
+  { name: "aged-unit-as-one", what: "3.7: a unit counted as one id", file: DUR,
+    edits: [["    const need = k;\n", "    const need = 1;\n"]] },
+  { name: "aged-expiry-from-reading", what: "3.2: an entry's expiry computed from the reading that counts it, not its stored ξ", file: DUR,
+    edits: [["...es.map((e) => ({ ids: e.ids, x: e.x ?? fresh, entry: true })),", "...es.map((e) => ({ ids: e.ids, x: fresh, entry: true })),"]] },
+  { name: "aged-count-run-e", what: "3.2: the count computed from the reading run's E in place of the stored ξ", file: DUR,
+    edits: [["...es.map((e) => ({ ids: e.ids, x: e.x ?? fresh, entry: true })),", "...es.map((e) => ({ ids: e.ids, x: e.t !== undefined ? e.t + a.E + e.s! : fresh, entry: true })),"]] },
+  { name: "aged-drop-run-e", what: "3.2: the drop computed from the reading run's E in place of the stored ξ", file: DUR,
+    edits: [["...es.filter((e) => past(r, e.x!)).map((e) => ({ ids: e.ids, t: e.t!, s: e.s!, key: e.key })),", "...es.filter((e) => past(r, e.t! + a.E + e.s!)).map((e) => ({ ids: e.ids, t: e.t!, s: e.s!, key: e.key })),"]] },
+  { name: "aged-bound-skew-at-drop", what: "L9a: B taken with the σ̂ at the drop in place of the commit's σ̂_c (a raise of σ alone defers new ids)", file: DUR,
+    edits: [["for (const g of gone) st.B = Math.max(st.B ?? -Infinity, g.t + g.s);", "for (const g of gone) st.B = Math.max(st.B ?? -Infinity, g.t + st.sh);"]] },
+  { name: "aged-bound-not-kept", what: "L9a: the drop bound B not kept in the payload", file: DUR,
+    edits: [["for (const g of gone) st.B = Math.max(st.B ?? -Infinity, g.t + g.s);", ""]] },
+  { name: "aged-bound-not-read", what: "L9a (iii): the drop bound B not read at admission (after a raise of E, a dropped id run as new)", file: DUR,
+    edits: [["    const B = own(P.aged, port)?.B ?? null;\n", "    const B = null as number | null;\n"]] },
+  { name: "aged-over-deferred", what: "3.7: a unit with more ids than the capacity deferred in place of refused (its queue stalls)", file: DUR,
+    edits: [["return k > a.C ? \"over\" : null;", "return k > a.C ? { wait: 1000 } : null;"]] },
+  { name: "aged-capacity-before-index", what: "3.7, 11.6: the capacity checked before the response index is read (a unit taken under capacity 2 refused 422 after a restart with capacity 1)", file: DUR,
+    edits: [["      if (inp && (inp.retry || ag) && inp.ids.length) {\n", "      if (inp && ag && inp.ids.length > ag.C) throw new OverCapacity(x, inp.port, inp.ids.length, ag.C);\n      if (inp && (inp.retry || ag) && inp.ids.length) {\n"]] },
+  { name: "aged-capacity-before-bound", what: "3.7: the capacity checked before the deferral at B + E (the retry of a dropped unit, after a restart that lowered the capacity and raised E, refused)", file: DUR,
+    edits: [["    if (until.length) return { wait: Math.max(...until) - r };\n    return k > a.C ? \"over\" : null;", "    if (k > a.C) return \"over\";\n    if (until.length) return { wait: Math.max(...until) - r };\n    return null;"]] },
+  { name: "aged-floor-not-raised", what: "L9a: a reading that commits nothing not raising the floor of the run", file: DUR,
+    edits: [["    this.floors.set(k, r);\n", ""]] },
+  { name: "aged-clock-back-honored", what: "L9a: a host clock that goes back honored", file: DUR,
+    edits: [["    const r = Math.max(h, floor);\n", "    const r = h;\n"]] },
+  { name: "aged-kept-record-dropped", what: "3.2, L0-F4: a record dropped past its expiry while the model keeps it", file: "runtime/index.ts",
+    edits: [["      if ((s.dd ?? []).some((r) => r.p === p && nums.has(r.id) && this.modelKeeps(s, r))) continue;\n", ""]] },
+  { name: "aged-record-left", what: "3.2: a record left behind by its id", file: "runtime/index.ts",
+    edits: [["      if (s.dd) s.dd = s.dd.filter((r) => !(r.p === p && nums.has(r.id)));\n", ""]] },
+  { name: "aged-id-left", what: "3.2: an id left behind by its record", file: "runtime/index.ts",
+    edits: [["      for (const id of g) seen.delete(id);\n", ""]] },
+  { name: "aged-kept-record-counted", what: "3.2: a record the model keeps past its expiry counted against the capacity (the capacity-1 dedup port stalls)", file: DUR,
+    edits: [["const counted = every.filter((g) => !past(r, g.x));", "const counted = every.filter((g) => !past(r, g.x) || g.ids.some((id) => seen.has(id)));"]] },
+  { name: "aged-public-option", what: "3.2: aged reachable from the public options before item 9's M3 (a field of DurableOptions)", file: DUR,
+    edits: [["export interface DurableOptions extends Omit<RuntimeOptions, \"output\" | \"onBreach\"> {\n", "export interface DurableOptions extends Omit<RuntimeOptions, \"output\" | \"onBreach\"> {\n  aged?: Record<string, AgedPort>;\n"]] },
+  { name: "age-public-key", what: "3.2: age reachable from the public 0.1 options (a key age of retention taken and used)", file: "runtime/index.ts",
+    edits: [
+      ["    if (opts.retention && typeof opts.retention === \"object\" && \"age\" in opts.retention) throw new TypeError(", "    if (opts === null) throw new TypeError("],
+      ["    this.ageFn = ageOf.get(opts);\n", "    this.ageFn = ageOf.get(opts) ?? (opts.retention as { age?: AgeOf } | undefined)?.age;\n"],
+    ] },
+  { name: "age-public-type", what: "3.2: age reachable from the public 0.1 options (the field age of RuntimeOptions' retention)", file: "runtime/index.ts",
+    edits: [["  retention?: { ids: number; records: number };", "  retention?: { ids: number; records: number; age?: AgeOf };"]] },
+  { name: "aged-serve-takes-option", what: "3.2: serveDurable not refusing an option aged", file: HTTP,
+    edits: [["  if (opts && typeof opts === \"object\" && \"aged\" in opts) throw new TypeError(", "  if (opts === null) throw new TypeError("]] },
+  { name: "aged-over-capacity-status", what: "11.6: a unit over the capacity answered as another refusal than 422 runtime.unit_over_capacity", file: HTTP,
+    edits: [["reply(422, { outcome: \"refused\", code: UNIT_OVER_CAPACITY, error: e.message });", "reply(429, { outcome: \"refused\", error: e.message });"]] },
+  { name: "aged-retry-after-one", what: "refusal-policy.md 4.2: a retention deferral's Retry-After not from its retry instant", file: HTTP,
+    edits: [["  return { \"retry-after\": d.reason === \"retention\" ? String(Math.floor((d.retryIn ?? 0) / 1000)) : \"1\" };", "  return { \"retry-after\": \"1\" };"]] },
+  // review of M4c's retention by age (PR #88): each fails the gate retention
+  { name: "aged-unstamped-left", what: "3.2: what a run without the option left not stamped before the admission (a new id it defers, retried alone, deferred for ever)", file: DUR,
+    edits: [["        if (this.unstamped(P, inp.port)) {\n", "        if (inp.ids.length < 0 && this.unstamped(P, inp.port)) {\n"]] },
+  { name: "aged-over-no-drain", what: "3.7, rule H: a unit over the capacity thrown with the settlements that waited for its window left waiting", file: DUR,
+    edits: [["      const e = over as OverCapacity;\n      yield* this.guardSteps(errs, this.drainWaiting(x));\n", "      const e = over as OverCapacity;\n"]] },
+  { name: "aged-entry-without-id", what: "3.2: an input with no id on an aged port given an entry of the response index (kept to its ξ, outside the capacity)", file: DUR,
+    edits: [["{ if (o.input.ids.length) setEntries(index, o.input.port, es); }", "setEntries(index, o.input.port, es);"]] },
+  { name: "aged-xi-unchecked", what: "3.2: an expiry instant that is not a safe integer not refused before the step (the commit throws after the handler ran)", file: DUR,
+    edits: [["      if (!Number.isSafeInteger(xi)) throw new RangeError(", "      if (xi !== xi) throw new RangeError("]] },
+  { name: "aged-xi-before-index", what: "3.2: an expiry instant that is not a safe integer refused before the response index is read (a retry the index answers, which stores no ξ, refused)", file: DUR,
+    edits: [["      if (this.agedPorts.size) this.agedAt(x, P);\n      // a retry of an acknowledged input", "      if (this.agedPorts.size) this.agedSafe(x, P);\n      // a retry of an acknowledged input"]] },
+  { name: "aged-xi-unchecked-step", what: "3.2: an expiry instant that is not a safe integer not refused before the step (the handler runs, then its commit is refused)", file: DUR,
+    edits: [["      if (this.agedPorts.size && !fromIndex && !found) this.agedSafe(x, P);\n", ""]] },
+  { name: "aged-max-unchecked", what: "3.2: expiry + skew beyond AGED_MAX taken when the runtime is made", file: DUR,
+    edits: [["        if (a.expiry + a.skew > AGED_MAX) throw new RangeError(", "        if (a.expiry < 0) throw new RangeError("]] },
 ];
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -4946,11 +5042,733 @@ const gateG1Engine = (mod: Mod, f: Fails) => g1Gate(G1_ENGINE_SPEC, mod, f);
 const both = (g: (mod: Mod, f: Fails, b: Backend) => Promise<void>) => async (mod: Mod, f: Fails) => { await g(mod, f, "memory"); if (!f.list.length) await g(mod, f, "engine"); };
 
 // ---------------------------------------------------------------------------------------------------------------
+// The gate retention (durable-proof.md section 9, milestone M4c): retention by age (Q10 amended, L9a), set through the
+// runtime's internal options (`InternalOptions.aged`, and `internalOf` for `serveDurable`), which no host reaches
+
+/** a provides port without `dedup`, whose `Stop` the protocol rejects in `I` (a committed rejection: its id in the
+ *  response index, not in the monitors' ids) */
+const AGED_SVC = `
+type N = int[0..3]
+contract Front {
+  message Go(n: N)
+  message Stop
+  protocol {
+    initial I
+    I ? Go -> J
+    J ? Go -> J
+    J ? Stop -> I
+  }
+}
+service S {
+  provides cli: Front
+  provides adm: Front
+}
+`;
+const AGED_COMP = `
+component C for S {
+  on cli?Go(n) { }
+  on cli?Stop { }
+  on adm?Go(n) { }
+  on adm?Stop { }
+}
+`;
+/** DEDUP_SVC's plain request and reply on a `dedup` port, with a message the protocol rejects in `Idle` */
+const AGED_DEDUP_SVC = DEDUP_SVC.replace("    Busy ! Ok -> Idle\n", "    Busy ! Ok -> Idle\n    Busy ? Ping -> Busy\n").replace("  message Ok(v: V)\n", "  message Ok(v: V)\n  message Ping\n");
+const AGED_DEDUP_COMP = DEDUP_COMP.replace("on cli?Req(v) { n = v  send cli!Ok(v) }", "on cli?Req(v) { n = v  send cli!Ok(v) }\n  on cli?Ping { }");
+/** the sender of the HTTP cases (the scenario's: two `log` messages per `Go`, one unit), with a loss budget on `log` */
+const AGED_SENDER_SVC = SVC.replace("  requires log: Log\n}", "  requires log: Log\n  faults { loss 4 on log }\n}");
+
+/** what the payload of an aged port holds, read by the test (not by src/): the counted entries' ids in each store, the
+ *  entries past their stored expiry that the model does not keep, and the ids and records left behind */
+function agedView(P: DurT.Payload, port: string, pi: number, kind: string, dedup: boolean): { ids: number; index: number; records: number; stale: string[]; orphans: string[] } {
+  const st = Object.hasOwn(P.aged, port) ? P.aged[port] : undefined;
+  const r = st?.mark ?? -Infinity;
+  const es = Object.hasOwn(P.index, port) ? P.index[port] : [];
+  const seenList = [...(P.inst?.seen[pi] ?? []).map(([i]) => i), ...((Object.hasOwn(P.mon.seen, port) ? P.mon.seen[port] : []))];
+  const seen = new Set(seenList);
+  const live = es.filter((e) => e.x === undefined || !(r > e.x));
+  const pre = st?.pre && !(r > st.pre.x) ? st.pre.ids : [];
+  const liveIds = [...live.flatMap((e) => e.ids), ...pre];
+  const nums = new Map(P.inst?.seen[pi] ?? []);
+  const liveNums = new Set(liveIds.flatMap((i) => (nums.has(i) ? [nums.get(i)!] : [])));
+  const recs = (P.inst?.state.dd ?? []).filter((d) => d.p === pi);
+  const keeps = (n: number) => recs.some((d) => d.id === n && (kind === "plain"
+    ? P.inst!.state.last[pi]?.id === n
+    : (P.inst!.state.cv?.[pi] ?? []).some((c) => strictEq(c.k, d.k) && (c.last?.id === n || c.rd?.id === n))));
+  const stale = es.filter((e) => e.x !== undefined && r > e.x && !e.ids.some((i) => nums.has(i) && keeps(nums.get(i)!))).map((e) => e.ids.join("+"));
+  const allIds = new Set([...es.flatMap((e) => e.ids), ...(st?.pre?.ids ?? [])]);
+  const orphans = [
+    ...seenList.filter((i) => !allIds.has(i)).map((i) => `id ${i} with no entry`),
+    ...recs.filter((d) => ![...nums.values()].includes(d.id)).map((d) => `record ${d.id} with no id`),
+    // on a `dedup` port every id an entry holds is seen (the 0.1 instance records it, a committed rejection's too)
+    ...(dedup ? [...allIds].filter((i) => !nums.has(i)).map((i) => `id ${i} of an entry, not seen`) : []),
+  ];
+  return { ids: liveIds.filter((i) => seen.has(i)).length, index: live.reduce((n, e) => n + e.ids.length, 0), records: recs.filter((d) => liveNums.has(d.id)).length, stale, orphans };
+}
+const strictEq = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+/** the gate retention, on the store `b` */
+async function gateRetention(mod: Mod, f: Fails, b: Backend): Promise<void> {
+  const tag = `[${b}]`;
+  const front = await generatedFor(mod, load(AGED_SVC, AGED_COMP), "aged-front");
+  const echo = await generatedFor(mod, load(AGED_DEDUP_SVC, AGED_DEDUP_COMP), "aged-echo");
+  const kecho = await generatedFor(mod, load(KEYED_SVC.replace("max 2", "max 4"), KEYED_COMP), "aged-kecho");
+  const S60 = 60_000, S5 = 5_000;
+  let now = 0;
+  type Run = { dr: DurT.DurableRuntime; notes: string[]; breaches: string[]; handed: DurT.HandOff[]; bad: string[]; settle(): void; store: StoreT.Store };
+  /** a run on `be` with the internal option `aged`; `cap` the capacity the payload must keep after every commit (the
+   *  run's, or the larger one under which the counted entries were admitted); `keep`: replies left in flight */
+  const mk = (gen: Generated, be: ReturnType<typeof backendOf>, g: number, aged: Record<string, DurT.AgedPort>, o: Partial<DurT.DurableOptions> & { cap?: number; keep?: boolean; ev0?: number } = {}): Run => {
+    const { cap, keep, ev0 = 0, ...rest } = o;
+    const run: Run = { dr: null as unknown as DurT.DurableRuntime, notes: [], breaches: [], handed: [], bad: [], store: be.forRun(), settle: () => { if (!keep) for (const h of run.handed.splice(0)) h.done("taken"); } };
+    run.dr = new mod.D.DurableRuntime(gen, {
+      store: run.store, generation: g, clock: () => now, transport: (h) => { run.handed.push(h); },
+      onNotice: (n) => { run.notes.push(n); }, onBreach: (_x, br) => { run.breaches.push(...br); },
+      // (ii) of L9a after every commit: at most the capacity in each store, counting the entries not past their stored
+      // ξ; past it only a commit whose record the model keeps; nothing left behind
+      observe: (e) => {
+        if (e.t !== "commit" || e.result !== "ok") return;
+        const P = mod.D.payloadOf(e.T.state)!;
+        for (const [port, a] of Object.entries(aged)) {
+          const pi = run.dr.inner.sem.ports.findIndex((q) => q.name === port);
+          const v = agedView(P, port, pi, run.dr.inner.sem.kind[pi], !!run.dr.inner.sem.ports[pi].dedup);
+          const C = cap ?? a.capacity ?? 4096;
+          if (v.ids > C || v.index > C || v.records > C || v.stale.length || v.orphans.length) run.bad.push(`${e.x}/${port} at ${P.aged[port]?.mark}: ${v.ids} ids, ${v.index} in the index, ${v.records} records (capacity ${C}); past ξ and not the model's: ${v.stale.join(", ")}; ${v.orphans.join(", ")}`);
+          if (Object.hasOwn(P.evicted, port) && P.evicted[port] > ev0) run.bad.push(`${e.x}/${port}: evicted counted on an aged port (${P.evicted[port]})`);
+        }
+      },
+      ...rest,
+    }, { aged });
+    run.dr.start();
+    return run;
+  };
+  type Out = { out: string; wait?: number; replayed: boolean; d?: Delivery; err?: Error };
+  const outOf = (d: Delivery, replayed: boolean): Out => ({ out: d.outcome, ...(d.retryIn !== undefined ? { wait: d.retryIn } : {}), replayed, d });
+  const one = (r: Run, x: string, port: string, msg: string, vals: unknown[], id: string, key?: string): Out => {
+    let replayed = false;
+    try {
+      const d = r.dr.receive(x, port, msg, vals, { id, retry: true, ...(key !== undefined ? { key } : {}), ack: (_d, rp) => { replayed = !!rp; } });
+      r.settle();
+      return outOf(d, replayed);
+    } catch (e) { r.settle(); return { out: "error", replayed, err: e as Error }; }
+  };
+  const unit = (r: Run, x: string, port: string, ids: string[]): Out => {
+    let replayed = false;
+    try {
+      const a = r.dr.receiveUnit(x, port, ids.map((id) => ({ msg: "Go", values: [1], id })), { ack: (_a, rp) => { replayed = !!rp; } });
+      r.settle();
+      const d = a.deliveries.find((m) => m.outcome !== "received") ?? a.deliveries[0];
+      return { out: a.outcome === "taken" ? "taken" : d?.outcome ?? "refused", ...(d?.retryIn !== undefined ? { wait: d.retryIn } : {}), replayed };
+    } catch (e) { r.settle(); return { out: "error", replayed, err: e as Error }; }
+  };
+  const ver = (r: Run, x: string) => r.store.read(x).state?.v ?? 0;
+  const ids = (r: Run, x: string, port: string) => (r.dr.payload(x)?.index[port] ?? []).flatMap((e) => e.ids);
+  const show = (o: Out) => `${o.out}${o.wait !== undefined ? ` in ${o.wait}` : ""}${o.replayed ? " (replayed)" : ""}${o.err ? `: ${o.err.message}` : ""}`;
+  const clean = (r: Run, what: string) => {
+    f.ok(!r.bad.length, `${tag} ${what}: the payload after every commit (${r.bad[0]})`);
+    f.ok(!r.breaches.length, `${tag} ${what}: no breach from the port's own commits (${r.breaches[0]})`);
+  };
+  const A = (capacity: number, expiry = S60, skew = S5) => ({ cli: { expiry, skew, capacity } });
+  /** a counter of the 0.1 handler runs of `r` (each message its 0.1 runtime receives, alone or in a unit) */
+  const handlerRuns = (r: Run): (() => number) => {
+    let n = 0;
+    const inner = r.dr.inner as unknown as { receive: (...a: unknown[]) => unknown };
+    const orig = inner.receive.bind(inner);
+    inner.receive = (...a: unknown[]) => { n++; return orig(...a); };
+    return () => n;
+  };
+
+  // ---- a full port (its ids and its index) defers a new id: 503's answer in the runtime, nothing committed and the id
+  // not recorded; a retry within E + σ answered from the index; taken at the first reading past the stored ξ, not at it
+  {
+    now = 0;
+    const r = mk(front, backendOf(mod, b), 1, A(2), { idHorizon: 1, horizon: 1 });
+    const a1 = one(r, "x", "cli", "Go", [1], "a1");
+    now = 1000;
+    const a2 = one(r, "x", "cli", "Go", [1], "a2");
+    const seen2 = [...(r.dr.payload("x")?.mon.seen.cli ?? [])];
+    now = 2000;
+    const v0 = ver(r, "x");
+    const d1 = one(r, "x", "cli", "Go", [1], "a3");
+    f.ok(a1.out === "received" && a2.out === "received" && d1.out === "deferred" && d1.d?.reason === "retention" && d1.wait === 63_001 && ver(r, "x") === v0
+      && !ids(r, "x", "cli").includes("a3") && !(r.dr.payload("x")?.mon.seen.cli ?? []).includes("a3") && seen2.join() === "a1,a2",
+      `${tag} a full port defers a new id until the first instant past the earliest stored ξ (63,001 ms), nothing committed or recorded; its ids not dropped by count (idHorizon 1 and the index horizon R = 1 not applied) (${show(a1)}, ${show(a2)}, ${show(d1)}; seen ${seen2.join()})`);
+    now = 65_000;
+    const re = one(r, "x", "cli", "Go", [1], "a1"), d2 = one(r, "x", "cli", "Go", [1], "a3");
+    f.ok(re.out === "received" && re.replayed && d2.out === "deferred" && d2.wait === 1 && ver(r, "x") === v0,
+      `${tag} at ξ, a retry answered from the response index (nothing run or committed), and the new id still deferred, 1 ms (${show(re)}, ${show(d2)})`);
+    now = 65_001;
+    const t3 = one(r, "x", "cli", "Go", [1], "a3");
+    const P = r.dr.payload("x")!;
+    f.ok(t3.out === "received" && !t3.replayed && ids(r, "x", "cli").join() === "a2,a3" && !(P.mon.seen.cli ?? []).includes("a1") && P.aged.cli?.B === 5000 && P.aged.cli.mark === 65_001 && P.aged.cli.sh === 5000,
+      `${tag} at the first reading past ξ the new id is taken, and what a1's commit added leaves together (its entry, its id); B = τ + σ̂ (${show(t3)}; ${JSON.stringify(P.index.cli)}; ${JSON.stringify(P.aged)})`);
+    now = 65_002;
+    const again = one(r, "x", "cli", "Go", [1], "a1");
+    f.ok(again.out === "deferred" && again.wait === 999, `${tag} the dropped id again: not recorded, so a new id, deferred while the port is full (${show(again)})`);
+    now = 66_001;
+    const a4 = one(r, "x", "cli", "Go", [1], "a4");
+    f.ok(a4.out === "received" && ids(r, "x", "cli").join() === "a3,a4", `${tag} a port with a free slot takes a new id (${show(a4)}; ${ids(r, "x", "cli").join()})`);
+    clean(r, "a full port");
+  }
+  // ---- the index full and the ids not (a committed rejection takes an index slot): deferred
+  {
+    now = 0;
+    const r = mk(front, backendOf(mod, b), 1, A(1));
+    const s1 = one(r, "x", "cli", "Stop", [], "s1");
+    now = 10;
+    const g1 = one(r, "x", "cli", "Go", [1], "g1");
+    f.ok(s1.out === "rejected" && g1.out === "deferred" && g1.wait === 64_991, `${tag} a committed rejection fills the index of a port of capacity 1 (not its ids): a new id deferred (${show(s1)}, ${show(g1)})`);
+    clean(r, "the index full");
+  }
+  // ---- the ids full and the index not: ids a run without the option kept with no entry (its horizon 1), stamped as one
+  // commit by the first commit under the option, reported when asked again (Q10, whatever evicted holds), and leaving
+  // together at their ξ
+  {
+    now = 0;
+    const be = backendOf(mod, b);
+    const r0 = new mod.D.DurableRuntime(front, { store: be.forRun(), generation: 1, clock: () => now, transport: () => {}, horizon: 1, onBreach: () => {} });
+    r0.start();
+    r0.receive("x", "cli", "Go", [1], { id: "l1", retry: true, ack: () => {} });
+    now = 10;
+    r0.receive("x", "cli", "Go", [1], { id: "l2", retry: true, ack: () => {} });
+    now = 20;
+    const r = mk(front, be, 2, A(2), { ev0: 1 });
+    const n1 = one(r, "x", "cli", "Go", [1], "n1");
+    now = 30;
+    const l1 = one(r, "x", "cli", "Go", [1], "l1");
+    const P = r.dr.payload("x")!;
+    now = 40;
+    const n2 = one(r, "x", "cli", "Go", [1], "n2");
+    now = 65_031;
+    const n3 = one(r, "x", "cli", "Go", [1], "n3");
+    const Q = r.dr.payload("x")!;
+    f.ok(n1.out === "deferred" && n1.wait === 65_001 && l1.out === "error" && /not run \(Q10/.test(l1.err?.message ?? "") && r.breaches.length === 1
+      && JSON.stringify(P.aged.cli?.pre?.ids) === '["l1"]' && P.aged.cli.pre?.t === 20 && P.index.cli?.[0]?.x === 65_020 && n2.out === "deferred" && n2.wait === 64_981
+      && n3.out === "received" && JSON.stringify(Q.mon.seen.cli) === '["n3"]' && Q.aged.cli?.pre === undefined && Q.aged.cli?.B === 5020 && !r.bad.length,
+      `${tag} ids seen with no entry (a run without the option): counted, a new id deferred while they fill the ids (not the index), the old id reported, stamped at the first request's reading (an observation commit before its admission), and leaving together past their ξ (${show(n1)}, ${show(l1)}, ${show(n2)}, ${show(n3)}; ${JSON.stringify(P.aged)}; ${JSON.stringify(Q.aged)}; ${r.bad[0]})`);
+  }
+  // ---- a unit of k messages takes k slots in each store; a unit over the capacity is refused (nothing committed or
+  // recorded, reported); a unit two of whose ids are in the index is a breach, not run, never refused
+  {
+    now = 0;
+    const r = mk(front, backendOf(mod, b), 1, A(3));
+    const u12 = unit(r, "x", "cli", ["u1", "u2"]);
+    now = 10;
+    const u34 = unit(r, "x", "cli", ["u3", "u4"]), u5 = one(r, "x", "cli", "Go", [1], "u5");
+    now = 65_000;
+    const ru = unit(r, "x", "cli", ["u1", "u2"]), r1 = one(r, "x", "cli", "Go", [1], "u1");
+    f.ok(u12.out === "taken" && u34.out === "deferred" && u34.wait === 64_991 && u5.out === "received" && ru.out === "taken" && ru.replayed && r1.out === "received" && r1.replayed,
+      `${tag} a unit of 2 takes 2 slots of a port of capacity 3 (the next unit of 2 deferred, a single message taken); its retries answered from its record (${[u12, u34, u5, ru, r1].map(show).join(", ")})`);
+    clean(r, "units");
+    now = 0;
+    const w = mk(front, backendOf(mod, b), 1, A(2));
+    const w12 = unit(w, "x", "cli", ["w1", "w2"]);
+    now = 10;
+    const part = unit(w, "x", "cli", ["w1", "w2", "w3"]);
+    f.ok(w12.out === "taken" && part.out === "error" && !(part.err instanceof mod.D.OverCapacity) && /partly taken before/.test(part.err?.message ?? "") && w.breaches.length === 1 && !w.notes.length,
+      `${tag} a unit of 3 on a port of capacity 2 two of whose ids are in the index: reported, not run, never 422 (${show(part)})`);
+    now = 0;
+    const o = mk(front, backendOf(mod, b), 1, A(1));
+    const over = unit(o, "x", "cli", ["v1", "v2"]);
+    const after = o.store.read("x").state;
+    now = 10;
+    const v3 = one(o, "x", "cli", "Go", [1], "v3");
+    f.ok(over.out === "error" && over.err instanceof mod.D.OverCapacity && after === null && o.notes.some((n) => /more than the port's capacity of 1/.test(n)) && v3.out === "received",
+      `${tag} a unit of 2 on a port of capacity 1: refused (OverCapacity, the 422), nothing committed or recorded, reported through onNotice; the port then takes a message (${show(over)}; ${JSON.stringify(o.notes)}; ${show(v3)})`);
+    clean(o, "a unit over the capacity");
+  }
+  // ---- a unit taken under capacity 2, then a restart with capacity 1: its retry answered from its record (never
+  // refused), its two ids counted until their ξ (a new id deferred meanwhile), then taken
+  {
+    now = 0;
+    const be = backendOf(mod, b);
+    const r1 = mk(front, be, 1, A(2));
+    const u = unit(r1, "x", "cli", ["p1", "p2"]);
+    now = 10;
+    const r = mk(front, be, 2, A(1), { cap: 2 });
+    const v0 = ver(r, "x");
+    const ru = unit(r, "x", "cli", ["p1", "p2"]);
+    const v1 = ver(r, "x");
+    now = 20;
+    const q1 = one(r, "x", "cli", "Go", [1], "q1");
+    now = 65_001;
+    const q1b = one(r, "x", "cli", "Go", [1], "q1");
+    f.ok(u.out === "taken" && ru.out === "taken" && ru.replayed && v1 === v0 && q1.out === "deferred" && q1.wait === 64_981 && q1b.out === "received" && ids(r, "x", "cli").join() === "q1",
+      `${tag} a unit taken under capacity 2, after a restart with capacity 1: its retry answered from its record (no 422), a new id deferred until its ids pass their ξ, then taken (${[u, ru, q1, q1b].map(show).join(", ")}; v ${v0} to ${v1}; ${ids(r, "x", "cli").join()})`);
+    clean(r, "a lowered capacity");
+  }
+  // ---- a unit taken under capacity 2 and E = 10 s, dropped past its ξ; a restart with capacity 1 and E = 60 s: its
+  // retry within B + E deferred, not refused
+  {
+    now = 0;
+    const be = backendOf(mod, b);
+    const r1 = mk(front, be, 1, A(2, 10_000));
+    unit(r1, "x", "cli", ["d1", "d2"]);
+    now = 15_001;
+    const d3 = one(r1, "x", "cli", "Go", [1], "d3");
+    const B1 = r1.dr.payload("x")?.aged.cli?.B;
+    now = 20_000;
+    const r = mk(front, be, 2, A(1));
+    const ru = unit(r, "x", "cli", ["d1", "d2"]);
+    f.ok(d3.out === "received" && B1 === 5000 && ru.out === "deferred" && ru.wait === 45_001 && !r.notes.some((n) => /capacity/.test(n)),
+      `${tag} a dropped unit of 2 retried after a restart that lowered the capacity to 1 and raised E: deferred until past B + E, not refused (${show(d3)}, B ${B1}, ${show(ru)})`);
+    clean(r, "B + E before the capacity");
+  }
+  // ---- a restart that raises E (60 s to 600 s): a retry of an id the earlier run dropped, and a new id, deferred until
+  // the first reading past B + E, nothing committed; then the new id taken
+  {
+    now = 0;
+    const be = backendOf(mod, b);
+    const r1 = mk(front, be, 1, A(1));
+    one(r1, "x", "cli", "Go", [1], "a1");
+    now = 66_000;
+    one(r1, "x", "cli", "Go", [1], "a2");
+    now = 100_000;
+    const r = mk(front, be, 2, A(1, 600_000));
+    const v0 = ver(r, "x");
+    const ra = one(r, "x", "cli", "Go", [1], "a1"), a3 = one(r, "x", "cli", "Go", [1], "a3");
+    now = 131_001;
+    const ra2 = one(r, "x", "cli", "Go", [1], "a1");
+    const v1 = ver(r, "x");
+    now = 605_001;
+    const a3b = one(r, "x", "cli", "Go", [1], "a3");
+    f.ok(ra.out === "deferred" && ra.wait === 505_001 && a3.out === "deferred" && a3.wait === 505_001 && ra2.out === "deferred" && ra2.wait === 474_000 && v1 === v0 && a3b.out === "received",
+      `${tag} after a restart that raises E: a dropped id and a new id deferred until past B + E (605,000), nothing committed, then taken (${[ra, a3, ra2, a3b].map(show).join(", ")})`);
+    clean(r, "a raise of E");
+  }
+  // ---- a restart that lowers σ: no entry dropped before its commit's instant plus E and the larger σ (σ̂, kept)
+  {
+    now = 0;
+    const be = backendOf(mod, b);
+    const r1 = mk(front, be, 1, A(4, 10_000, 50_000));
+    one(r1, "x", "cli", "Go", [1], "a1");
+    now = 1000;
+    const r = mk(front, be, 2, A(4, 10_000, 5_000));
+    now = 2000;
+    one(r, "x", "cli", "Go", [1], "a2");
+    now = 60_000;
+    const x1 = one(r, "x", "cli", "Go", [1], "a1");
+    now = 60_001;
+    one(r, "x", "cli", "Go", [1], "a3");
+    const after = ids(r, "x", "cli").join();
+    now = 62_000;
+    const x2 = one(r, "x", "cli", "Go", [1], "a2");
+    now = 62_001;
+    one(r, "x", "cli", "Go", [1], "a4");
+    const P = r.dr.payload("x")!;
+    f.ok(x1.replayed && after === "a2,a3" && x2.replayed && ids(r, "x", "cli").join() === "a3,a4" && P.aged.cli?.sh === 50_000 && P.index.cli?.[0]?.s === 50_000,
+      `${tag} after a restart that lowers σ (50 s to 5 s): each entry kept until τ + E + σ̂ (σ̂ = 50 s, never lowered), also one committed after the restart (${show(x1)}, ${after}, ${show(x2)}; ${JSON.stringify(P.index.cli)})`);
+    clean(r, "a lowered σ");
+  }
+  // ---- a restart that raises σ alone (5 s to 50 s, E unchanged): no new id deferred by B (B from each dropped commit's
+  // own σ̂_c); σ̂ and B the same across a restart and a takeover
+  {
+    now = 0;
+    const be = backendOf(mod, b);
+    const r1 = mk(front, be, 1, A(2));
+    one(r1, "x", "cli", "Go", [1], "a1");
+    now = 70_000;
+    const r = mk(front, be, 2, A(2, S60, 50_000));
+    const a2 = one(r, "x", "cli", "Go", [1], "a2");
+    now = 72_000;
+    const a3 = one(r, "x", "cli", "Go", [1], "a3");
+    const P = r.dr.payload("x")!;
+    now = 80_000;
+    const t = mk(front, be, 3, A(2, S60, S5));
+    const before = JSON.stringify(t.dr.payload("x")?.aged);
+    const a4 = one(t, "x", "cli", "Go", [1], "a4");
+    const Q = t.dr.payload("x")!;
+    f.ok(a2.out === "received" && a3.out === "received" && P.aged.cli?.B === 5000 && P.aged.cli.sh === 50_000 && before === JSON.stringify(P.aged) && a4.out === "deferred" && Q.aged.cli?.sh === 50_000 && Q.aged.cli.B === 5000,
+      `${tag} after a raise of σ alone, no new id deferred by B (B = 5 s from the dropped commit's own σ̂_c); σ̂ and B read the same by a takeover (${[a2, a3, a4].map(show).join(", ")}; ${JSON.stringify(P.aged)}; ${before}; ${JSON.stringify(Q.aged)})`);
+    clean(r, "a raised σ");
+  }
+  // ---- a dedup port: a copy answered from its record; the record the model keeps (L0-F4) stays past τ + E + σ, out of
+  // the count; the others leave with their ids at the first reading past ξ; recordHorizon not applied; no Q10 finding
+  {
+    now = 0;
+    const r = mk(echo, backendOf(mod, b), 1, A(4), { recordHorizon: 1, idHorizon: 1 });
+    const e1 = one(r, "e", "cli", "Req", [1], "e1");
+    now = 10;
+    const p1 = one(r, "e", "cli", "Ping", [], "p1");
+    now = 20;
+    const e3 = one(r, "e", "cli", "Req", [1], "e3");
+    now = 25;
+    const e5 = one(r, "e", "cli", "Req", [0], "e5");
+    now = 30;
+    const c1 = one(r, "e", "cli", "Req", [1], "e1");
+    const recs0 = r.dr.payload("e")!.inst!.state.dd?.length;
+    now = 40;
+    const e4 = one(r, "e", "cli", "Req", [1], "e4");
+    now = 65_011;
+    const e2 = one(r, "e", "cli", "Req", [0], "e2");
+    const P = r.dr.payload("e")!;
+    now = 65_012;
+    const c2 = one(r, "e", "cli", "Req", [0], "e2"), e1b = one(r, "e", "cli", "Req", [1], "e1");
+    f.ok(e1.out === "received" && p1.out === "rejected" && e3.out === "received" && e5.out === "received" && c1.out === "received" && c1.replayed && recs0 === 3 && e4.out === "deferred" && e4.wait === 64_961
+      && e2.out === "received" && JSON.stringify(P.inst!.state.dd?.map((d) => d.id)) === "[3,4,5]" && JSON.stringify(P.inst!.seen[0].map(([i]) => i)) === '["e3","e5","e2"]'
+      && c2.replayed && e1b.out === "received" && !e1b.replayed && !r.breaches.length,
+      `${tag} a dedup port of capacity 4: three records kept (recordHorizon 1 and idHorizon 1 not applied), a copy replayed from its record, a committed rejection taking a slot (a new id deferred), the first two commits left at the first reading past their ξ with their ids and records; a dropped id taken anew, no Q10 finding (${[e1, p1, e3, e5, c1, e4, e2, c2, e1b].map(show).join(", ")}; ${JSON.stringify(P.inst!.state.dd)}; ${r.breaches[0]})`);
+    clean(r, "a dedup port");
+    // the record the model keeps (the last on a plain port: L0-F4) stays past its ξ, out of the count
+    now = 0;
+    const k = mk(echo, backendOf(mod, b), 1, A(1));
+    one(k, "e", "cli", "Req", [1], "k1");
+    now = 65_001;
+    const kc = one(k, "e", "cli", "Req", [1], "k1");
+    const k2 = one(k, "e", "cli", "Req", [0], "k2");
+    const Q = k.dr.payload("e")!;
+    f.ok(kc.replayed && k2.out === "received" && Q.inst!.state.dd?.length === 1 && JSON.stringify(Q.inst!.seen[0].map(([i]) => i)) === '["k2"]',
+      `${tag} the record the model keeps stays past τ + E + σ with its id (a copy replayed), outside the count: a new id taken on capacity 1, and the kept record left once the model leaves it (${show(kc)}, ${show(k2)}; ${JSON.stringify(Q.inst!.seen[0])})`);
+    // DEDUP_SVC, capacity 1, repeated exchanges: every new id past the previous one's ξ taken, no stall
+    now = 0;
+    const s = mk(echo, backendOf(mod, b), 1, A(1, 1000, 0));
+    const outs: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      // at the previous commit's ξ the request is deferred; at the first reading past it, taken, though the model kept
+      // the previous record in `last` until this step: that commit's id, entry and record leave at this take
+      if (i) { now = i * 1001 - 1; outs.push(`${one(s, "e", "cli", "Req", [i % 2], `s${i}`).out}@ξ`); }
+      now = i * 1001;
+      outs.push(one(s, "e", "cli", "Req", [i % 2], `s${i}`).out);
+      const P = s.dr.payload("e")!;
+      outs.push(`${P.inst!.seen[0].length}/${P.inst!.state.dd?.length}/${P.index.cli?.length}`);
+    }
+    f.ok(outs.join() === ["received", "1/1/1", ...Array.from({ length: 5 }, () => ["deferred@ξ", "received", "1/1/1"]).flat()].join(),
+      `${tag} DEDUP_SVC on capacity 1: each request deferred at the previous commit's ξ, taken at the first reading past it, one id, record and entry kept, no stall (${outs.join(", ")})`);
+    clean(s, "DEDUP_SVC on capacity 1");
+  }
+  // ---- a keyed dedup port of capacity 1, E = 60 s, σ = 5 s: conversation 1 at 0, 2 at 66 s (1's commit dropped, B =
+  // 5 s); a restart at 100 s with E = 600 s: at most one id counted; conversation 3 deferred until past B + E, then taken
+  {
+    now = 0;
+    const be = backendOf(mod, b);
+    const r1 = mk(kecho, be, 1, A(1));
+    const c1 = one(r1, "k", "cli", "Req", [1], "q1", "#1");
+    now = 66_000;
+    const c2 = one(r1, "k", "cli", "Req", [1], "q2", "#2");
+    now = 100_000;
+    const r = mk(kecho, be, 2, A(1, 600_000));
+    const c3 = one(r, "k", "cli", "Req", [1], "q3", "#3"), c1b = one(r, "k", "cli", "Req", [1], "q1", "#1");
+    now = 131_000;
+    const c3a = one(r, "k", "cli", "Req", [1], "q3", "#3");
+    now = 131_001;
+    const c3b = one(r, "k", "cli", "Req", [1], "q3", "#3");
+    const P = r.dr.payload("k")!;
+    f.ok(c1.out === "received" && c2.out === "received" && c3.out === "deferred" && c3.wait === 31_001 && c1b.replayed && c3a.out === "deferred" && c3a.wait === 1 && c3b.out === "received" && !c3b.replayed
+      && JSON.stringify(P.index.cli.map((e) => e.ids)) === '[["q1"],["q2"],["q3"]]' && P.aged.cli?.B === null,
+      `${tag} a keyed dedup port across a restart that raises E: conversation 1's entry kept by the model, outside the count (its copy replayed), conversation 3 deferred until 131 s and taken at the first reading past it, at most one id counted after every commit (the records the model keeps stay, none dropped: B unset) (${[c1, c2, c3, c1b, c3a, c3b].map(show).join(", ")}; ${JSON.stringify(P.aged)})`);
+    clean(r, "a keyed dedup port");
+  }
+  // ---- the host's clock stepping back: reported, never honored (no early drop, no early take); the floor raised by
+  // every reading, a deferral read at 100 and a clock at 50 read as 100 within the run; the mark read by a takeover
+  {
+    now = 0;
+    const be = backendOf(mod, b);
+    const r = mk(front, be, 1, A(1));
+    one(r, "x", "cli", "Go", [1], "b1");
+    now = 65_001;
+    one(r, "x", "cli", "Go", [1], "b2");
+    now = 66_000;
+    const d1 = one(r, "x", "cli", "Go", [1], "b3");
+    now = 50;
+    const d2 = one(r, "x", "cli", "Go", [1], "b3"), rb = one(r, "x", "cli", "Go", [1], "b1");
+    const n0 = r.notes.filter((n) => /below the port's floor/.test(n)).length;
+    now = 10;
+    const t = mk(front, be, 2, A(1));
+    const d3 = one(t, "x", "cli", "Go", [1], "b3");
+    f.ok(d1.out === "deferred" && d1.wait === 64_002 && d2.out === "deferred" && d2.wait === 64_002 && rb.out === "deferred" && rb.wait === 64_002 && n0 >= 1 && d3.out === "deferred" && d3.wait === 65_001 && t.notes.some((n) => /below the port's floor/.test(n)),
+      `${tag} a clock that steps back (66 s, then 50 ms): reported, read as the floor (the deferral the same, the dropped id still deferred), the floor read again by a takeover from the stored mark (${[d1, d2, rb, d3].map(show).join(", ")}; ${n0} notices)`);
+    clean(r, "a clock stepping back");
+  }
+  // ---- a crash at every point of a commit on an aged port, then a takeover: ξ, the mark, B and the deferrals the same
+  // as without the crash (the store holds them, or the step is not taken and a retry runs it)
+  {
+    let points = 0, bad = "";
+    for (let k = 1; k < 40; k++) {
+      now = 0;
+      const be = backendOf(mod, b);
+      const r1 = mk(front, be, 1, A(1));
+      one(r1, "x", "cli", "Go", [1], "c1");
+      now = 65_001;
+      let hits = 0, crashed = false, armed = false;
+      const r2 = new mod.D.DurableRuntime(front, { store: be.forRun(), generation: 2, clock: () => now, transport: (h) => { h.done("taken"); }, onBreach: () => {},
+        hook: () => { if (armed && ++hits === k) { crashed = true; throw new Crash(); } } }, { aged: A(1) });
+      r2.start();
+      armed = true;
+      try { r2.receive("x", "cli", "Go", [1], { id: "c2", retry: true, ack: () => {} }); } catch (e) { if (!(e instanceof Crash)) throw e; }
+      if (!crashed) break;
+      points++;
+      now = 65_002;
+      const t = mk(front, be, 3, A(1));
+      const again = one(t, "x", "cli", "Go", [1], "c2"), nw = one(t, "x", "cli", "Go", [1], "c3");
+      const P = t.dr.payload("x")!;
+      // committed before the crash (τ = 65,001, the retry answered from the index) or not (taken by the takeover at 65,002)
+      const e = P.index.cli?.[0];
+      const ok = again.out === "received" && (e?.t === 65_001 ? again.replayed : !again.replayed && e?.t === 65_002) && e?.t !== undefined && e.x === e.t + 65_000 && e.s === 5000
+        && nw.out === "deferred" && nw.wait === e.x + 1 - 65_002 && P.index.cli.length === 1 && P.aged.cli?.B === 5000 && P.aged.cli.mark === e.t && !t.bad.length;
+      if (!ok && !bad) bad = `crash at point ${k}: ${show(again)}, ${show(nw)}; ${JSON.stringify(P.index.cli)}; ${JSON.stringify(P.aged)}; ${t.bad[0]}`;
+    }
+    f.ok(points > 0 && !bad, `${tag} a crash at each of ${points} points of a commit on an aged port, then a takeover: the instants, the mark, B and the deferrals consistent (${bad})`);
+  }
+  // ---- what a run without the option left (an entry with no stored ξ; ids seen with no entry) stamped once, by an
+  // observation commit at the first request under the option that meets it: a new id it defers, retried alone, waits
+  // for a fixed instant and is taken at the first reading past it (review of PR #88)
+  for (const [what, R0, cap] of [["an entry", 64, 1], ["an entry and an id seen with none", 1, 2]] as const) {
+    now = 0;
+    const be = backendOf(mod, b);
+    const r0 = new mod.D.DurableRuntime(front, { store: be.forRun(), generation: 1, clock: () => now, transport: () => {}, horizon: R0, onBreach: () => {} });
+    r0.start();
+    for (const id of cap === 1 ? ["o1"] : ["o1", "o2"]) r0.receive("x", "cli", "Go", [1], { id, retry: true, ack: () => {} });
+    now = 10;
+    const r = mk(front, be, 2, A(cap), { ev0: 1 });
+    const v0 = ver(r, "x");
+    const n1 = one(r, "x", "cli", "Go", [1], "n1");
+    const v1 = ver(r, "x");
+    now = 40_000;
+    const n2 = one(r, "x", "cli", "Go", [1], "n1");
+    const v2 = ver(r, "x");
+    now = 65_011;
+    const n3 = one(r, "x", "cli", "Go", [1], "n1");
+    const P = r.dr.payload("x")!;
+    f.ok(n1.out === "deferred" && n1.wait === 65_001 && v1 === v0 + 1 && n2.out === "deferred" && n2.wait === 25_011 && v2 === v1 && n3.out === "received" && !n3.replayed
+      && ids(r, "x", "cli").join() === "n1" && P.aged.cli?.B === 5010 && P.aged.cli.pre === undefined,
+      `${tag} ${what} of a run without the option, on a port of capacity ${cap}: stamped at the first request's reading by one observation commit, a new id deferred to a fixed instant (65,011), taken at the first reading past it (${[n1, n2, n3].map(show).join(", ")}; v ${v0}, ${v1}, ${v2}; ${JSON.stringify(P.aged)})`);
+    clean(r, `${what} of a run without the option`);
+  }
+  // ---- a settlement that comes in while the window of a unit over the capacity is held (the host's onNotice answers
+  // an outstanding hand-off): run once the window is released, the OverCapacity still thrown (review of PR #88)
+  {
+    now = 0;
+    const r: Run = mk(echo, backendOf(mod, b), 1, A(1), { keep: true, onNotice: (n) => { r.notes.push(n); for (const h of r.handed.splice(0)) h.done("taken"); } });
+    const e1 = one(r, "e", "cli", "Req", [1], "e1");
+    const handed = r.handed.length, open0 = openOf(r.store, "e");
+    let err: unknown;
+    try { r.dr.receiveUnit("e", "cli", [{ msg: "Req", values: [1], id: "u1" }, { msg: "Req", values: [1], id: "u2" }], { ack: () => {} }); } catch (e) { err = e; }
+    const open1 = openOf(r.store, "e");
+    f.ok(e1.out === "received" && handed === 1 && open0 === 1 && err instanceof mod.D.OverCapacity && open1 === 0,
+      `${tag} a hand-off answered from onNotice while a unit over the capacity holds the window: settled once the window is released, the OverCapacity thrown (${show(e1)}; ${handed} handed; open ${open0} then ${open1}; ${String(err)})`);
+  }
+  // ---- requests with no id on an aged port: committed, and no entry of the response index (no retry can name one; the
+  // index stays bounded by the capacity) (review of PR #88)
+  {
+    now = 0;
+    const r = mk(front, backendOf(mod, b), 1, A(1));
+    const outs: string[] = [];
+    for (let i = 0; i < 3; i++) { now = i * 10; outs.push(r.dr.receive("x", "cli", "Go", [1], { ack: () => {} }).outcome); }
+    const v = ver(r, "x");
+    now = 40;
+    const a1 = one(r, "x", "cli", "Go", [1], "a1");
+    f.ok(outs.join() === "received,received,received" && v === 3 && (r.dr.payload("x")?.index.cli ?? []).length === 1 && ids(r, "x", "cli").join() === "a1" && a1.out === "received",
+      `${tag} three requests with no id on a port of capacity 1: each committed, none in the response index; a new id then taken (${outs.join()}; v ${v}; ${JSON.stringify(r.dr.payload("x")?.index.cli)}; ${show(a1)})`);
+    clean(r, "requests with no id");
+  }
+  // ---- an expiry instant ξ or a drop bound plus E that is not a safe integer: E + σ bounded when the runtime is made,
+  // and a reading that would make either unsafe refused (a RangeError) before the step, nothing run or committed
+  // (review of PR #88)
+  {
+    let err: unknown;
+    try { new mod.D.DurableRuntime(front, { store: backendOf(mod, b).forRun(), generation: 1 }, { aged: { cli: { expiry: Number.MAX_SAFE_INTEGER - 1000, skew: S5 } } }); } catch (e) { err = e; }
+    f.ok(err instanceof RangeError && /expiry \+ skew/.test(err.message), `${tag} an expiry plus skew beyond the documented maximum: refused when the runtime is made (${String(err)})`);
+    now = Number.MAX_SAFE_INTEGER - 10;
+    let ran = 0;
+    const r = mk(front, backendOf(mod, b), 1, A(1), { hook: (p) => { if (p === "chi1") ran++; } });
+    const handled = handlerRuns(r);
+    const v0 = ver(r, "x");
+    const h1 = one(r, "x", "cli", "Go", [1], "h1");
+    f.ok(h1.out === "error" && h1.err instanceof RangeError && /not a safe integer/.test(h1.err.message) && /ξ|expiry/.test(h1.err.message) && ran === 0 && handled() === 0 && ver(r, "x") === v0,
+      `${tag} a reading that makes ξ unsafe: a RangeError before the step (no handler run), nothing committed (${show(h1)}; ${ran} commits begun; ${handled()} handler runs)`);
+    now = 0;
+  }
+  // ---- a retry answered from the response index at a reading that would make ξ unsafe: answered from its record
+  // (no step, no commit, so no ξ stored), the reading still raising the floor, so that a new id after it is refused
+  // before its step (review of PR #88)
+  {
+    now = 0;
+    let ran = 0;
+    const r = mk(front, backendOf(mod, b), 1, A(1), { hook: (p) => { if (p === "chi1") ran++; } });
+    const handled = handlerRuns(r);
+    const u1 = unit(r, "x", "cli", ["u1"]);
+    const v0 = ver(r, "x"), ran0 = ran, h0 = handled();
+    now = Number.MAX_SAFE_INTEGER - 10;
+    const again = unit(r, "x", "cli", ["u1"]);
+    const v1 = ver(r, "x");
+    now = 100;
+    const n1 = one(r, "x", "cli", "Go", [1], "n1");
+    f.ok(u1.out === "taken" && h0 === 1 && again.out === "taken" && again.replayed && v1 === v0
+      && n1.out === "error" && n1.err instanceof RangeError && /not a safe integer/.test(n1.err.message) && ver(r, "x") === v0 && ran === ran0 && handled() === h0,
+      `${tag} a retry of a committed unit at a reading that would make ξ unsafe: answered from the response index, nothing run or committed; the reading raises the floor, a new id after it refused before its step (${show(u1)}, ${show(again)}, ${show(n1)}; v ${v0}, ${v1}; ${ran - ran0} commits begun; ${handled() - h0} handler runs)`);
+    now = 0;
+  }
+  // ---- the option: set only through the internal entry; refused on a requires port, an unknown port, without E or σ,
+  // with a capacity not a whole number of at least 1; a port without it unchanged
+  if (b === "memory") {
+    const impl = await implGen(mod);
+    const bad: [string, Record<string, DurT.AgedPort>, RegExp][] = [
+      ["a requires port", { log: { expiry: 1, skew: 0 } }, /requires/],
+      ["an unknown port", { nope: { expiry: 1, skew: 0 } }, /not a port/],
+      ["no expiry", { cli: { skew: 0 } as DurT.AgedPort }, /expiry.*required/],
+      ["no skew", { cli: { expiry: 1 } as DurT.AgedPort }, /skew.*required/],
+      ["a capacity of 0", { cli: { expiry: 1, skew: 0, capacity: 0 } }, /capacity/],
+      ["a capacity of 1.5", { cli: { expiry: 1, skew: 0, capacity: 1.5 } }, /capacity/],
+      ["a negative expiry", { cli: { expiry: -1, skew: 0 } }, /expiry/],
+    ];
+    for (const [what, aged, re] of bad) {
+      let err: unknown;
+      try { new mod.D.DurableRuntime(impl, { store: new mod.S.MemoryStore(), generation: 1 }, { aged }); } catch (e) { err = e; }
+      f.ok(err instanceof Error && re.test(err.message), `the option aged with ${what}: refused when the runtime is made (${String(err)})`);
+    }
+    // a port without the option: Q10's count horizons, unchanged
+    now = 0;
+    const r = mk(front, backendOf(mod, b), 1, { cli: { expiry: 1, skew: 0, capacity: 1 } }, { idHorizon: 1 });
+    one(r, "x", "adm", "Go", [1], "m1"); one(r, "x", "adm", "Go", [1], "m2");
+    const Pm = r.dr.payload("x")!;
+    f.ok(JSON.stringify(Pm.mon.seen.adm) === '["m2"]' && Pm.index.adm?.length === 2 && Pm.aged.adm === undefined, `a port without the option keeps its count horizons (idHorizon 1 on its ids, R on its index: ${JSON.stringify(Pm.mon.seen.adm)}; ${JSON.stringify(Pm.index.adm)})`);
+  }
+  // ---- over HTTP, with keys (durable-op6.md 11.5 to 11.7): a deferral is a 503 with Retry-After and retry_in, signed,
+  // nothing committed; a unit over the capacity a 422 runtime.unit_over_capacity, signed, nothing committed or recorded,
+  // which the VIZ sender takes as a refusal (handed again within its tries, then settled lost on its loss budget) and
+  // its queue goes on; a unit taken under capacity 2 whose answer is lost, retried after a restart with capacity 1,
+  // answered from its record and settled taken
+  {
+    const sink = await sinkGen(mod), sender = await generatedFor(mod, load(AGED_SENDER_SVC, COMP), "aged-sender");
+    const pair = () => crypto.generateKeyPairSync("ed25519");
+    const kA = pair(), kB = pair();
+    const servers: HttpT.DurableHttp[] = [];
+    const cli = await recorder(), fake = await fakeServer();
+    const beA = backendOf(mod, b), beB = backendOf(mod, b);
+    let nowB = 1000;
+    const notesB: string[] = [];
+    const gens = new Map<unknown, number>();
+    const serveAged = async (g: Generated, be: typeof beA, o: Partial<HttpT.DurableHttpOptions>, aged?: Record<string, DurT.AgedPort>) => {
+      const n = (gens.get(be) ?? 0) + 1;
+      gens.set(be, n);
+      const opts: HttpT.DurableHttpOptions = { store: be.forRun(), generation: n, peers: {}, clock: () => 1000, onBreach: () => {}, onNotice: () => {}, ...o };
+      if (aged) mod.D.internalOf.set(opts, { aged });
+      const s = await mod.H.serveDurable(g, opts);
+      servers.push(s);
+      return s;
+    };
+    try {
+      const sidA = (await serveAged(sender, beA, { peerAuth: "none" })).runtime.storeId;
+      const sidB = (await serveAged(sink, beB, { peerAuth: "none" })).runtime.storeId;
+      for (const s of servers.splice(0)) await s.close();
+      const authB: HttpT.PeerAuth = { key: kB.privateKey, peers: { [sidA]: kA.publicKey } };
+      const optsB = (): Partial<HttpT.DurableHttpOptions> => ({ peerAuth: authB, clock: () => nowB, onNotice: (n) => { notesB.push(n); } });
+      const LOG = (C: number) => ({ log: { expiry: S60, skew: S5, capacity: C } });
+      let B = await serveAged(sink, beB, optsB(), LOG(1));
+      // a scripted VIZ sender's requests, signed with A's key: a single message and a unit
+      const sone = (x: string, id: string, gen = 1) => sreq(`/v0/${x}/log/Put`, { store: sidA, gen, key: kA.privateKey, id, body: { n: 1 } });
+      const sunit = (x: string, ids: string[]): SReq => {
+        const p = `/v0/${x}/log`;
+        const body = Buffer.from(JSON.stringify({ messages: ids.map((id) => ({ message: "Put", id, fields: { n: 1 } })) }));
+        const h: Record<string, string> = { "content-type": "application/json", "viz-store": sidA, "viz-generation": "1" };
+        h["viz-signature"] = crypto.sign(null, tReq("POST", p, h, body), kA.privateKey).toString("base64");
+        return { p, h, body };
+      };
+      const verB = (x: string) => beB.now().read(x).state?.v ?? 0;
+      const q1 = sone("w", "w1"), q2 = sone("w", "w2");
+      const a1 = await sendS(B.url, q1);
+      nowB = 2000;
+      const v1 = verB("w");
+      const a2 = await sendS(B.url, q2);
+      const j2 = JSON.parse(a2.body.toString("utf8")) as { outcome?: string; reason?: string; retry_in?: number };
+      f.ok(a1.status === 200 && a2.status === 503 && j2.outcome === "deferred" && j2.reason === "retention" && j2.retry_in === 64_001 && a2.headers["retry-after"] === "64"
+        && answerVerifies(a2, { method: "POST", ...q2 }, kB.publicKey) && verB("w") === v1 && !(B.runtime.payload("w")?.index.log ?? []).some((e) => e.ids.includes("w2")),
+        `${tag} over HTTP, a new id on a full port: 503 deferred, reason retention, retry_in 64,001 ms and Retry-After 64 s, signed, nothing committed or recorded (${a2.status} ${a2.body.toString()} ${JSON.stringify(a2.headers)})`);
+      const u = sunit("z", ["z1", "z2"]);
+      const a3 = await sendS(B.url, u);
+      f.ok(a3.status === 422 && codeOfRaw(a3) === mod.H.UNIT_OVER_CAPACITY && answerVerifies(a3, { method: "POST", ...u }, kB.publicKey) && beB.now().read("z").state === null && notesB.some((n) => /capacity of 1/.test(n)),
+        `${tag} over HTTP, a unit of 2 on a port of capacity 1: 422 runtime.unit_over_capacity, signed, nothing committed, reported (${a3.status} ${a3.body.toString()})`);
+      // the VIZ sender: its unit of 2 refused (422) within its tries, settled lost on its loss budget; its queue goes on
+      fake.target = B.url;
+      const authA: HttpT.PeerAuth = { key: kA.privateKey, peers: { [sidB]: kB.publicKey } };
+      const A = await serveAged(sender, beA, { peerAuth: authA, peers: { cli: cli.url, log: fake.url }, retryDelay: 20, attempts: 2, timeout: 3000 });
+      const sent = (e: string) => fake.reqs.filter((q) => q.e === e).length;
+      const open = (x: string) => openOf(beA.now(), x);
+      await post(A.url, "/v0/s/cli/Go", { n: 1 }, { "message-id": "s-1" });
+      const settled = await until(() => open("s") === 0 && sent("s") === 2);
+      const lostFound = beB.now().read("s").state === null;
+      f.ok(settled && lostFound, `${tag} the VIZ sender's unit of 2 on a port of capacity 1: refused (422) at each of its 2 tries, settled lost on its loss budget, nothing committed at the receiver (${sent("s")} tries; ${open("s")} open)`);
+      await B.close();
+      B = await serveAged(sink, beB, optsB(), LOG(2));
+      fake.target = B.url;
+      await post(A.url, "/v0/s/cli/Go", { n: 1 }, { "message-id": "s-2" });
+      const next = await until(() => open("s") === 0 && (B.runtime.payload("s")?.index.log ?? []).length === 1);
+      f.ok(next, `${tag} the sender's next unit on that queue handed and taken (no stall) once the receiver's capacity is 2 (${open("s")} open)`);
+      // a unit of 2 taken under capacity 2, its answer lost (the connection cut after the receiver answered); a restart
+      // with capacity 1: the sender's copy answered from the unit's record (no 422), settled taken
+      fake.by.set("y", (q, res) => {
+        if (q.n > 1) { void forwardTo(fake.target, q, res); return; }
+        void (async () => {
+          await rawSend(fake.target, q.path, Object.fromEntries(Object.entries(q.headers).filter(([k]) => k.startsWith("viz-") || PASS_REQ.includes(k))), q.body);
+          await B.close();
+          B = await serveAged(sink, beB, optsB(), LOG(1));
+          fake.target = B.url;
+          res.destroy();
+        })();
+      });
+      await post(A.url, "/v0/y/cli/Go", { n: 1 }, { "message-id": "y-1" });
+      const done = await until(() => open("y") === 0 && sent("y") >= 2, 5000);
+      const PB = B.runtime.payload("y");
+      f.ok(done && (PB?.index.log ?? []).length === 1 && PB?.index.log[0].ids.length === 2 && !notesB.some((n) => /'y'/.test(n) && /capacity/.test(n)),
+        `${tag} a unit taken under capacity 2 whose answer was lost, its copy after a restart with capacity 1: answered from its record (no 422), settled taken (${sent("y")} tries; ${open("y")} open; ${JSON.stringify(PB?.index.log)})`);
+      // a new id at that receiver: deferred while the unit's two ids count, taken at the first reading past their ξ
+      const gA = A.runtime.g;
+      const qn = sone("y", "y9", gA);
+      const d = await sendS(B.url, qn);
+      const xi = PB?.index.log[0].x ?? 0;
+      nowB = xi + 1;
+      const t = await sendS(B.url, sone("y", "y9", gA));
+      f.ok(d.status === 503 && t.status === 200 && JSON.stringify(B.runtime.payload("y")?.index.log.map((e) => e.ids)) === '[["y9"]]',
+        `${tag} and a new id deferred while its two ids count, then taken past their ξ (${d.status} ${d.body.toString()}; ${t.status} ${t.body.toString()})`);
+    } finally {
+      for (const s of servers) await s.close().catch(() => {});
+      await cli.close(); await fake.close();
+    }
+  }
+  // ---- the option is internal until item 9's M3: serveDurable refuses it, and the public option types have no `aged`
+  if (b === "memory") {
+    const sink = await sinkGen(mod);
+    let err: unknown;
+    try {
+      const s = await mod.H.serveDurable(sink, { store: new mod.S.MemoryStore(), generation: 1, peers: {}, peerAuth: "none", onNotice: () => {}, aged: { log: { expiry: 1, skew: 0 } } } as unknown as HttpT.DurableHttpOptions);
+      await s.close();
+    } catch (e) { err = e; }
+    f.ok(err instanceof TypeError && /aged/.test(err.message), `serveDurable refuses an option 'aged' (${String(err)})`);
+    const probe = agedTypeProbe(mod);
+    f.ok(probe.length === 0, `the public option types (DurableOptions, DurableHttpOptions) have no 'aged', nor RuntimeOptions' retention an 'age': ${probe.join("; ")}`);
+    // the 0.1 runtime (a public export): a host's key `age` in `retention` refused, so no host drops ids and records by
+    // age with no count, monitor or expiry check
+    let err0: unknown;
+    try { new mod.R.Runtime(sink, { retention: { ids: 1, records: 1, age: () => [["m1"]] } } as unknown as RtT.RuntimeOptions); } catch (e) { err0 = e; }
+    f.ok(err0 instanceof TypeError && /'age'/.test(err0.message), `the 0.1 runtime refuses a key 'age' in its option retention (${String(err0)})`);
+  }
+}
+
+/** a type test, compiled against `mod`'s sources: `aged` is not a key of `DurableOptions` nor of `DurableHttpOptions`,
+ *  nor `age` of the 0.1 runtime's `retention` (the option is internal until item 9's M3). The diagnostics, empty when
+ *  it holds */
+function agedTypeProbe(mod: Mod): string[] {
+  const dir = path.join(tmp(), "types", mod.name);
+  fs.mkdirSync(dir, { recursive: true });
+  const probe = path.join(dir, "probe.ts");
+  const at = (...p: string[]) => JSON.stringify(path.join(mod.src, ...p).replace(/\\/g, "/"));
+  fs.writeFileSync(probe, `import type { DurableHttpOptions } from ${at("runtime", "http.js")};
+import type { DurableOptions } from ${at("runtime", "durable", "index.js")};
+import type { RuntimeOptions } from ${at("runtime", "index.js")};
+export const a: "aged" extends keyof DurableHttpOptions ? 1 : 0 = 0;
+export const b: "aged" extends keyof DurableOptions ? 1 : 0 = 0;
+export const c: "age" extends keyof NonNullable<RuntimeOptions["retention"]> ? 1 : 0 = 0;
+`);
+  const prog = ts.createProgram([probe], { module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext, target: ts.ScriptTarget.ES2022, strict: true, noEmit: true, skipLibCheck: true, types: [] });
+  return prog.getSemanticDiagnostics(prog.getSourceFile(probe)).map((d) => ts.flattenDiagnosticMessageText(d.messageText, " "));
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 
 type Gate = (mod: Mod, f: Fails) => Promise<void>;
 const GATES: [string, Gate][] = [
   ["scenario", gateScenario], ["publish", gatePublish], ["unit", gateUnit], ["restart", gateRestart], ["fence", gateFence], ["r6", gateR6], ["clock", gateClock], ["ack", gateAck],
-  ["r3", both(gateR3)], ["ol", both(gateOL)], ["f3", both(gateF3)], ["copies", both(gateCopies)], ["identity", gateIdentity], ["http", both(gateHttp)], ["peer-auth", both(gatePeerAuth)], ["order", gateOrder], ["g1x", gateG1x], ["f1", gateF1], ["g1-engine", gateG1Engine], ["g1", gateG1],
+  ["r3", both(gateR3)], ["ol", both(gateOL)], ["f3", both(gateF3)], ["copies", both(gateCopies)], ["identity", gateIdentity], ["http", both(gateHttp)], ["peer-auth", both(gatePeerAuth)], ["retention", both(gateRetention)], ["order", gateOrder], ["g1x", gateG1x], ["f1", gateF1], ["g1-engine", gateG1Engine], ["g1", gateG1],
 ];
 
 
