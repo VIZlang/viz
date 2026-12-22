@@ -969,7 +969,7 @@ diagrams (BDDs, built in, with no dependency), instead of listing them value by 
 - **Output.** The result has `"engine": "bdd"`; `states` counts skeletons.
 - **Subset.** The forms of 0.x: integers, enums, bools and opaque values, `+` and `-`, plain ports, faults, externals
   that are not `pure`, and properties that bind no integer field (they may bind opaque ones). Any other program, one
-  with dates included, is refused with an error that says why, and is checked without `--engine`.
+  with dates or values of a `duration` type included, is refused with an error that says why, and is checked without `--engine`.
 - **Cost.** Sets that relate many integers can grow large. The search stops as `inconclusive`, with `"engine":
   "bdd"`, beyond 4,000,000 BDD nodes (checked as each node is made), beyond 64 integer places in a state, or beyond
   `--max-states` skeletons (the same default as the other engines).
