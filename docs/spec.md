@@ -895,8 +895,9 @@ whose contracts declare a read of one name and the same types share its definiti
   parameter took, and one more new value (an ordered one in each gap), which gives every pattern of equality and order. A
   read with more combinations of arguments than the state budget, in a state the search reaches, is `inconclusive`
   (`limit.read_arguments`), and so is a state where the client has more choices than that of the arguments and senders
-  of the reads the properties and goals name, together, or more than 67,108,864 whatever the budget. `viz run` has the same budget for the reads of each state of its
-  run.
+  of the reads the properties and goals name, together, or more than 67,108,864 whatever the budget. `viz run` has the same budget for the
+  arguments of each read, evaluated in each state of its run; it makes no list of the client's choices (it shows a read
+  once, with the types of its parameters, or draws one value of each), so neither limit on them applies to it.
 - **The event.** `cli@Total(v)` is "the client of `cli` read `Total` and got `v`": the parameters, then the value. It fits
   where an event fits, and names no conversation (`type.read_key`), since a read is of the whole component. The client
   may read at any state; that moves the monitors and nothing else, and does not count as a possible action in the checks
@@ -1182,6 +1183,7 @@ the clock, so the same input gives the same output, byte for byte.
   "enabled"}`, where `enabled` lists the actions possible next (a peer's send lists its `fields`).
 - With `--seed S`, the run goes on with actions, values and external results chosen pseudo-randomly from
   S, for at most `--steps N` steps (default 100), and stops with `reason` `step limit` or `no action enabled`.
+  It does not draw the reads that no property or goal names, which change nothing: at a stop, `enabled` lists them too.
 - A handler that calls an external predicate whose result the trace does not give stops the run with
   `reason` `external result needed` and `needs` (the step, its `act` and the `call`).
 - A violation, at a step or in the checks on a state, ends the run: `{"result": "violation", "kind",
@@ -1487,7 +1489,10 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   taken it: a unit handed again is a copy, which the runtime counts first (below). An answer counts as one that does not take the unit only
   when it proves it: a 3xx or 4xx, or any answer of a durable receiver (with its fencing headers) but the 500
   `runtime.recorded_not_run`; a 5xx of a receiver outside VIZ may come after it took the unit, and counts as no answer,
-  as does that 500 (reported through `onNotice`). A durable receiver never refuses an
+  as does that 500 (reported through `onNotice`; its unit is not handed again in that run, and its queue waits). A unit
+  that an earlier attempt may have handed is never settled lost: while its receiver goes on refusing it, it is handed
+  again after `retryDelay`, then after waits that double up to 1,024 times that, reported once per unit in a run. A
+  durable receiver never refuses an
   input past its take point (the commit of the input begun, or the input found in its response index): there only
   the step's own answer is written, and any other failure (a check after the commit, say) closes the connection, so
   that its sender sees no answer.
@@ -1540,7 +1545,8 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   `dedup`, the runtime keeps the ids taken and each queue's last id: a message whose id was taken before runs its
   handler as a copy, and is a breach when its id is not the last of its queue (a copy out of place; not under `order
   none` or a `reorder` budget of the port, whose copies may come after later messages, but in another conversation than
-  the original) or when no
+  the original, or, on a keyed port, when the original's commit has left the response horizon, so that its conversation
+  is no longer known) or when no
   `dup` budget of its port is left (each copy spends one; so does a copy the runtime answers from a `dedup` record
   or discards on a requires port, its id taken before or earlier in the same unit, but not a broker's redelivery on a port whose broker redelivers, nor a copy whose delivery changes
   nothing: rejected, or refused for a violation). Such a breach is in the copy's delivery (`breach`), as any other of

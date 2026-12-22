@@ -870,9 +870,10 @@ export class Semantics {
     return null;
   }
   /** Item 9: the first read with more than `max` combinations of the parameters whose values are the same in every
-   *  state, which every state evaluates, or more than LISTED_CHOICES of a read that `enabled` lists, with their number, or null. */
-  readsFixedOver(max: number): { read: string; count: number } | null {
-    const named = new Set(this.readNames.flat());
+   *  state, which every state evaluates, or, for a search that lists the client's choices (`lists`), more than
+   *  LISTED_CHOICES of a read that `enabled` lists, with their number, or null. */
+  readsFixedOver(max: number, lists = true): { read: string; count: number } | null {
+    const named = new Set(lists ? this.readNames.flat() : []);
     for (const r of this.reads.values()) {
       const count = r.params.reduce((x, { type: t }) => (t.k === "opaque" || t.k === "ordered" ? x : x * domainSize(t)), 1);
       if (count > (named.has(r.name) ? Math.min(max, LISTED_CHOICES) : max)) return { read: r.name, count };

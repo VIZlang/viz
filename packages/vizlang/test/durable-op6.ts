@@ -46,10 +46,9 @@
 // takes the stop record of one lower run for all of them; `late` reads them when the commit is made, after its check.
 // The exit code is 1 when a result differs from what durable-op6.md states.
 
-import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { checkArgs, isMain } from "./durable-args.js";
 /** run as a script, not imported (test/durable-store.ts imports the model to check the store's code against it) */
-const main = process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const main = isMain(import.meta.url);
 
 export type Key = string; // "C<id>": the commit record of commit <id>; "O<id>": its outbox entry (at most one per commit)
 export type Status = "none" | "pend" | "ack" | "uns" | "set";
@@ -497,6 +496,12 @@ const show = (name: string, r: Result) => {
 };
 const print = (title: string, tr: string[]) => { console.log(`  ${title} (${tr.length - 1} actions):`); tr.forEach((l, j) => console.log(`    ${j + 1}. ${l}`)); };
 
+// a bound the exploration does not have, a rule or a lift it does not know, would explore another model than was asked
+const count = /^(0|[1-9]\d*)$/, kindList = new RegExp(`^(${STEP_KINDS.map(([n]) => n.replace("+", "\\+")).join("|")})(,(${STEP_KINDS.map(([n]) => n.replace("+", "\\+")).join("|")}))*$`);
+if (main) checkArgs(process.argv.includes("--run") ? ["run", "external", "external-peer", "any-gen"] : ["full", "traces"], process.argv.includes("--run")
+  ? { kinds: kindList, execs: count, attempts: count, faults: count, crashes: count, R: count, retries: count, no: /^R[1-6](,R[1-6])*$/,
+    lift: ["stop", "commit", "time", "late"], "hold-lift": ["stop", "one", "late"] } : {});
+
 let failed = 0;
 const expect = (ok: boolean, what: string) => { if (!ok) failed++; console.log(`  ${ok ? "ok  " : "FAIL"} ${what}`); };
 const two = ["input", "timer+out"]; // an acknowledged input, and a message handed and settled
@@ -541,7 +546,7 @@ if (!main) {
     ["R6 lifted by time (a tombstone expires at the next commit)", { ...base, A: 3, external: true, lift: "time" }, misses("a tombstone expires")],
     ["R6 with the stop records read after the check, at the commit", { ...base, A: 3, external: true, lift: "late" }, misses("the stop records are read after the check")],
     ["O2 (b), the holds lifted by the stop records too", { ...base, A: 3, holdLift: "stop" }, holds],
-    ["O2 (b), one faulty commit, R = 1 and a retry", { ...base, A: 2, N: 1, R: 1, retries: 1, holdLift: "stop" }, holds],
+    ["O2 (b), one faulty commit", { ...base, A: 3, N: 1, holdLift: "stop" }, holds],
     ["O2 (b) with a hold lifted by the stop record of one lower run, another still paused", { ...base, A: 3, holdLift: "one" }, fails("N")],
     ["fencing, a faulty store that applies a commit of a fenced generation (SA2g broken)", { ...base, A: 3, N: 1, anyGen: true }, fails("N")],
     ["no fencing (OP-6 as it stood)", { ...base, A: 3, off: ["R1", "R2", "R3", "R4", "R5"] }, fails("N")],

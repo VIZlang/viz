@@ -1,7 +1,7 @@
 // Milestone M3 of docs/design/durable-proof.md (section 9): the gates of the store of the durable runtime,
 // src/runtime/store/ (the interface, the reference model, CHECK, the deletion rule with D1 and D2's holds, fencing at
 // the interface, the fault-injecting store). Each gate runs on the store's code as it is, and on each mutation of G6
-// that M3's code carries (and two beyond G6: K2 without its extra records, and no K0); every gate must pass on the code
+// that M3's code carries (and some beyond G6: K2 without its extra records, and no K0, among them); every gate must pass on the code
 // (the converse: no false alarm on an honest store), and every mutation must fail at least one gate.
 //
 //   ref     the reference model (2.3, durable-op6.md 3.1): fence, commit (ok, conflict, fenced), list, outbox, reads
@@ -37,6 +37,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { checkArgs, passed } from "./durable-args.js";
 import type * as Real from "../src/runtime/store/index.js";
 import type { CommitId, RecordKey, Snapshot, StoredRecord, Txn, CheckResult, Plan } from "../src/runtime/store/index.js";
 import * as P5 from "./durable-p5.js";
@@ -49,7 +50,7 @@ const quick = process.argv.includes("--quick");
 const argOf = (n: string) => { const i = process.argv.indexOf(`--${n}`); return i >= 0 ? process.argv[i + 1] : undefined; };
 
 // ---------------------------------------------------------------------------------------------------------------
-// The mutations of G6 that M3's code carries (section 9), and two beyond G6. Each is a text of src/runtime/store/
+// The mutations of G6 that M3's code carries (section 9), and some beyond G6. Each is a text of src/runtime/store/
 // replaced in a copy of the directory.
 
 interface Mutation { name: string; what: string; file: string; from: string; to: string }
@@ -71,6 +72,38 @@ const MUTATIONS: Mutation[] = [
     from: "if (extra.length) failed.push(", to: "if (false) failed.push(" },
   { name: "no-K0", what: "beyond G6: no K0 (the executor's expectation)", file: "check.ts",
     from: "if (o.expect !== undefined && (S?.c ?? null) !== o.expect)", to: "if (false)" },
+  // the witnesses of CHECK, each clause alone, and what the runtime takes from the records it writes
+  { name: "no-K1", what: "K1 removed: records without a state record", file: "check.ts", from: "if (D.records.size) failed.push(", to: "if (false) failed.push(" },
+  { name: "no-K4-above", what: "K4 without its bound: a key of live above the state record's version", file: "check.ts", from: "if (parseKey(e.key).v > S.v) failed.push", to: "if (false) failed.push" },
+  { name: "no-K4-manifest", what: "K4 without the comparison of the manifest and the state record", file: "check.ts", from: "if (S.man.v !== S.v || S.man.c !== S.c) failed.push", to: "if (false) failed.push" },
+  { name: "K3-outbox-only", what: "K3 on the outbox entries only: a commit record changed under its key passes", file: "check.ts",
+    from: "if (r && sha256(r) !== e.hash)", to: "if (r && r.kind === \"outbox\" && sha256(r) !== e.hash)" },
+  { name: "K5-key-order", what: "K5 with the entries of a commit in the order of their keys (10 before 2): a sound commit of ten messages is a breach", file: "check.ts",
+    from: ".sort((a, b) => parseKey(a.key).j - parseKey(b.key).j)", to: "" },
+  { name: "breach-settled-unnamed", what: "5.5: a settled unit named `may have been handed`", file: "check.ts", from: "e?.kind === \"outbox\" && e.status === \"settled\" ? \"settled\" : mem", to: "mem" },
+  { name: "breach-ids-unnamed", what: "5.5: a breach names an input without its ids", file: "check.ts", from: "ids: r.input.ids, response: r.response, status", to: "ids: [], response: r.response, status" },
+  { name: "breach-response-unnamed", what: "5.5: a breach names an input without its response", file: "check.ts", from: "ids: r.input.ids, response: r.response, status", to: "ids: r.input.ids, response: null, status" },
+  { name: "breach-tombs-unnamed", what: "R6: a breach does not name the tombstones", file: "check.ts", from: "tombs: [...(D.state?.man.tomb ?? [])]", to: "tombs: []" },
+  { name: "echo-any-sender", what: "O2 (a): the echo of one VIZ sender lifts the holds of another's records", file: "rule.ts",
+    from: " && r?.kind === \"commit\" && r.input?.from === s.echo.from)", to: ")" },
+  { name: "commit-hprev-lost", what: "3.3: the commit record and the manifest without the hash of the state record read", file: "rule.ts", from: "const hprev = read ? sha256(read) : null;", to: "const hprev = null;" },
+  { name: "commit-hstate-lost", what: "3.3: the commit record without the hash of its state record", file: "rule.ts", from: "hstate: sha256(state)", to: "hstate: \"\"" },
+  { name: "manifest-input-lost", what: "3.3: the manifest without the ids of its input", file: "rule.ts", from: "input: input ? [...input.ids] : null, n: outbox.length", to: "input: null, n: outbox.length" },
+  { name: "commit-trace-lost", what: "3.3: the commit record without the step's trace", file: "rule.ts", from: "trace: s.trace ?? null", to: "trace: null" },
+  { name: "live-unsorted", what: "5.6: live not in the order of its keys (two runs write different bytes for one state)", file: "rule.ts",
+    from: "const live = [...m.values()].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));", to: "const live = [...m.values()].reverse();" },
+  { name: "prepare-damaged-read", what: "3.3: a commit computed from a read without its own commit record", file: "rule.ts", from: "if (read && head?.kind !== \"commit\") throw", to: "if (false) throw" },
+  { name: "canonical-unsorted", what: "5.6: the keys of an object in the order they were written", file: "canonical.ts", from: "!== undefined).sort()", to: "!== undefined)" },
+  { name: "canonical-unsafe-number", what: "5.6: a number that is not a safe integer written", file: "canonical.ts", from: "if (!Number.isSafeInteger(v)) throw", to: "if (false) throw" },
+  { name: "model-conflict-first", what: "durable-op6.md 3.1: a commit of a fenced generation on another version answers conflict (a breach, where a fence is none)", file: "memory.ts",
+    from: "if (g < this.F) return \"fenced\";\n    if (this.version(x) !== expect || g !== this.F) return \"conflict\";", to: "if (this.version(x) !== expect) return \"conflict\";\n    if (g < this.F) return \"fenced\";\n    if (g !== this.F) return \"conflict\";" },
+  { name: "model-key-again", what: "2.3: the reference model takes a key it already holds", file: "memory.ts", from: "if (this.has(x, k) || recs.has(k)) throw", to: "if (recs.has(k)) throw" },
+  { name: "model-list-stateless", what: "2.3: list() without an instance that has records and no state record (its breach is never seen)", file: "memory.ts",
+    from: ".filter(([, i]) => i.reg !== null || i.recs.size > 0)", to: ".filter(([, i]) => i.reg !== null)" },
+  { name: "stop-record-again", what: "R6: a second stop record of a generation replaces the first", file: "memory.ts", from: "if (!this.stopRecs.has(g)) this", to: "this" },
+  { name: "faulty-ungated", what: "8.2: the faulty store applies an operation of a fenced generation though SA2g holds", file: "faulty.ts", from: "return this.anyGen || g >= this.inner.generation();", to: "return true;" },
+  { name: "faulty-stale-nothing", what: "8.2: the faulty store's lost update applies nothing", file: "faulty.ts",
+    from: "if (p.kind === \"stale\") { for (const o of ops) this.apply(x, o); return \"ok\"; }", to: "if (p.kind === \"stale\") return \"ok\";" },
   { name: "no-K6", what: "R2 removed: the check does not read the fence (no K6)", file: "check.ts",
     from: "if (D.F > o.g) return { verdict: \"fenced\"", to: "if (false) return { verdict: \"fenced\"" },
 ];
@@ -121,6 +154,52 @@ function gateRef(M: M, f: Fails): void {
   const throws = (fn: () => unknown) => { try { fn(); return false; } catch { return true; } };
   f.ok(throws(() => M.canonical(Array(2))) && throws(() => M.canonical([1, , 2])) && throws(() => M.canonical(new Date(0))) && throws(() => M.canonical({ a: new Map() }))
     && M.canonical({ a: 1, b: undefined }) === '{"a":1}' && M.canonical(Object.create(null)) === "{}", "canonical JSON refuses an array with a hole and an object that is not plain, and leaves out an undefined field");
+  f.ok(M.canonical({ b: 1, a: { d: [2, 1], c: -0 } }) === '{"a":{"c":0,"d":[2,1]},"b":1}' && [1.5, NaN, Infinity, 2 ** 53].every((v) => throws(() => M.canonical({ v }))) && M.canonical(2 ** 53 - 1) === "9007199254740991",
+    "canonical JSON sorts the keys of every object and refuses a number that is not a safe integer");
+  // the reference model's own refusals: a fenced commit is `fenced` whatever its version; a key it holds is not taken
+  // again; an instance with records and no state record is listed; a stop record is written once
+  const sf = new M.MemoryStore(); sf.fence(1); sf.commit(x, 0, 1, T1); sf.fence(2);
+  f.ok(sf.commit(x, 0, 1, T2) === "fenced", "a commit of a fenced generation on another version is fenced, not a conflict");
+  f.ok(throws(() => sf.commit(x, 1, 2, { ...T2, outbox: [structuredClone(T1.outbox[0])] })) && sf.read(x).state?.v === 1, "a key the store holds is not inserted again");
+  sf.insert("w", structuredClone(T1.commit));
+  f.ok(sf.list().sort().join() === "w,x", `an instance with a record and no state record is listed: ${sf.list()}`);
+  sf.stop(1, { why: "first" }); sf.stop(1, { why: "second" });
+  f.ok(JSON.stringify(sf.stopRecord(1)) === '{"why":"first"}', `a stop record is written once: ${JSON.stringify(sf.stopRecord(1))}`);
+  // what a commit writes for the chain and for a replay
+  const si = new M.MemoryStore(); si.fence(1);
+  const spec = { payload: { n: 1 }, step: "in", input: { ids: ["m1", "m2"], port: "p" }, response: { ok: 1 }, trace: { t: 1 }, index: new Set<RecordKey>(), acked: new Set<RecordKey>(), firstOfRun: false, g: 1 };
+  const I1 = M.prepare({ ...spec, read: si.read(x), c: M.commitId("i", 1) });
+  si.commit(x, 0, 1, I1);
+  const I2 = M.prepare({ ...spec, read: si.read(x), c: M.commitId("i", 2), outbox: Array.from({ length: 11 }, (_, j) => ({ queue: { port: "q" }, message: j })) });
+  si.commit(x, 1, 1, I2);
+  const keys = I2.state.man.live.map((e) => e.key);
+  // (the state record holds the commit record's hash and the commit record the state's: the state's is taken with that
+  // one hash empty)
+  const S2 = structuredClone(I2.state);
+  S2.man.live.find((e) => e.key === M.commitKey(2, I2.state.c))!.hash = "";
+  f.ok(I1.state.man.hprev === null && I2.state.man.hprev === M.sha256(I1.state) && I2.commit.hprev === I2.state.man.hprev && I2.commit.hstate === M.sha256(S2)
+    && I2.state.man.input?.join() === "m1,m2" && JSON.stringify(I2.commit.trace) === '{"t":1}' && JSON.stringify(I2.commit.response) === '{"ok":1}' && keys.join() === [...keys].sort().join(),
+    "a commit holds the hashes of the state record it read and of its own, the ids of its input, its response and its trace, and its live keys in order");
+  f.ok(M.check(si.read(x), { g: 1, expect: I2.state.c }).verdict === "pass", "a commit of eleven messages checks (K5 hashes them in the order of their numbers)");
+  const cut = si.read(x); cut.records.delete(M.commitKey(2, I2.state.c));
+  f.ok(throws(() => M.prepare({ ...spec, read: cut, c: M.commitId("i", 3) })), "a commit is not computed from a read without its own commit record");
+  // the faulty store: a lost update applies whole over the other; under SA2g nothing of a fenced generation applies, at
+  // once or landed later; without it, both do
+  const fs1 = new M.FaultyStore(); fs1.fence(1); fs1.commit(x, 0, 1, T1); fs1.plan = () => ({ kind: "stale" });
+  const T1b = M.prepare({ read: D0, c: M.commitId("b", 1), g: 1, payload: { n: 7 }, step: "timer", index: new Set(), acked: new Set(), firstOfRun: true });
+  f.ok(fs1.commit(x, 0, 1, T1b) === "ok" && fs1.read(x).state?.c === T1b.state.c && fs1.read(x).records.size === 3, "a lost update is applied whole over the commit it did not see, and answered ok");
+  for (const anyGen of [false, true]) {
+    const fg = new M.FaultyStore(); fg.anyGen = anyGen; fg.fence(1);
+    fg.plan = () => ({ kind: "ops", now: [], later: [0], answer: "ok" });
+    fg.commit(x, 0, 1, T1);
+    const own = [...fg.pending];
+    fg.fence(2);
+    fg.pending = own; // (the fence drops them under SA2g: `land` refuses them too)
+    const landed = fg.land(own[0].id), before = fg.read(x).state !== null;
+    fg.plan = () => ({ kind: "stale" });
+    fg.commit("y", 0, 1, T1);
+    f.ok(landed === anyGen && before === anyGen && (fg.read("y").state !== null) === anyGen, `an operation of a fenced generation applies only without SA2g (anyGen ${anyGen}: landed ${landed}, a lost update ${fg.read("y").state !== null})`);
+  }
   // a key holds its whole commit id, also one with the delimiter
   const odd = M.commitId("a:b", 1), pk = M.parseKey(M.outboxKey(3, odd, 2));
   f.ok(pk.kind === "O" && pk.v === 3 && pk.c === odd && pk.j === 2 && M.parseKey(M.commitKey(3, odd)).c === odd, "a key parses back to its whole commit id");
@@ -185,6 +264,29 @@ function gateCheck(M: M, f: Fails): void {
   f.ok(breach(D, { expect: T1.state.c }) !== null, "K0: another commit id than the expectation");
   f.ok(breach(D, { expect: null }) !== null, "K0: a register where none was expected");
   { const E = copy(D); E.state = null; f.ok(breach(E) !== null, "K1: records without a state record"); }
+  // the clause a damage is reported by: some of these fail other clauses too, and each is a defence of its own
+  const says = (E: Snapshot, k: string) => { const r = M.check(E, { g: 1 }); return r.verdict === "breach" && r.failed.some((x) => x.startsWith(k)); };
+  { const E = copy(D); E.state = null; f.ok(says(E, "K1: no state record, and 5"), "K1 names records without a state record"); }
+  { const E = copy(D); E.state!.man.v = 7; f.ok(says(E, "K4: the manifest names version 7"), "K4 compares the manifest's version with the state record's"); }
+  { const E = copy(D); E.state!.man.c = M.commitId("z", 9); f.ok(says(E, "K4: the manifest names"), "K4 compares the manifest's commit with the state record's"); }
+  { const E = copy(D); const k = M.commitKey(3, M.commitId("b", 1)), r: StoredRecord = { ...T2.commit, v: 3, c: M.commitId("b", 1) };
+    E.records.set(k, r); E.state!.man.live.push({ key: k, hash: M.sha256(r), kind: "commit", input: null });
+    f.ok(says(E, `K4: ${k} in live has a version above 2`), "K4 reports a key of live above the version"); }
+  { const E = copy(D); const r = E.records.get(M.commitKey(1, T1.state.c)) as Real.CommitRecord; r.response = { changed: true };
+    f.ok(says(E, `K3: ${M.commitKey(1, T1.state.c)}`), "K3 reports a commit record changed under its key"); }
+  { // naming (5.5): the input's ids and response, a settled unit, and every tombstone (R6)
+    const r = new M.MemoryStore(); r.fence(1);
+    const base = { g: 1, index: new Set<RecordKey>(), acked: new Set<RecordKey>(), firstOfRun: false };
+    const U1 = M.prepare({ ...base, read: r.read(x), c: M.commitId("n", 1), payload: 1, step: "s", input: { ids: ["i1", "i2"], port: "p" }, response: { r: 5 }, outbox: [{ queue: { port: "q" }, message: 1 }] });
+    r.commit(x, 0, 1, U1);
+    const o = M.outboxKey(1, U1.state.c, 1);
+    r.commit(x, 1, 1, M.prepare({ ...base, read: r.read(x), c: M.commitId("n", 2), payload: 2, step: "s", settles: [o] }));
+    const E = copy(r.read(x)), tomb = { key: o, g: 1 } as unknown as Real.Tombstone;
+    E.state!.man.tomb = [tomb]; E.state!.man.hout = "0";
+    const n = breach(E);
+    f.ok(n?.outbox.find((q) => q.key === o)?.status === "settled" && n.inputs[0]?.ids.join() === "i1,i2" && JSON.stringify(n.inputs[0]?.response) === '{"r":5}' && JSON.stringify(n.tombs) === JSON.stringify([tomb]),
+      `a breach names a settled unit as settled, an input's ids and response, and the tombstones: ${JSON.stringify(n)}`);
+  }
   { const E = copy(D); const k = M.outboxKey(1, T1.state.c, 1); E.records.delete(k); const n = breach(E);
     f.ok(n !== null && n.missing.some((e) => e.key === k), "K2: a missing record is named"); }
   { const E = copy(D); const extra = M.commitKey(2, M.commitId("b", 1)); E.records.set(extra, { ...T2.commit, c: M.commitId("b", 1) });
@@ -266,6 +368,8 @@ function gateRule(M: M, f: Fails): void {
   f.ok(!t12.del.includes(c9) && t12.del.includes(c10), "a held record is not released (D2); an unheld acknowledged one is");
   const t13 = commit(2, { index: [], input: { ids: ["x1"], port: "p", from: "peer" }, echo: { from: "peer", fence: 1 } });
   f.ok(live(t13, c9)?.held === 2, "an echo below the hold's generation does not lift it");
+  const t13b = commit(2, { index: [], input: { ids: ["x3"], port: "p", from: "other" }, echo: { from: "other", fence: 2 } });
+  f.ok(live(t13b, c9)?.held === 2, "the echo of another sender does not lift it");
   const t14 = commit(2, { index: [], input: { ids: ["x2"], port: "p", from: "peer" }, echo: { from: "peer", fence: 2 }, settles: [o9] });
   f.ok(live(t14, c9)?.held === undefined && live(t14, o9)?.held === undefined, "the sender's echo and the run's own settlement lift the holds");
   const t15 = commit(2, { index: [] });
@@ -727,6 +831,7 @@ const GATES: [string, (M: M, f: Fails) => void][] = [
 ];
 
 async function main(): Promise<number> {
+  checkArgs(["quick", "no-mutants"], { gate: GATES.map(([n]) => n), mutant: MUTATIONS.map((m) => m.name) });
   const only = argOf("gate"), onlyMutant = argOf("mutant");
   const noMutants = process.argv.includes("--no-mutants");
   // a selection that runs nothing is an error, never an empty pass
@@ -746,7 +851,7 @@ async function main(): Promise<number> {
     }
   }
   if (!noMutants) {
-    console.log("the mutations (those of G6 that M3 carries, and two beyond them); each must fail a gate:");
+    console.log("the mutations (those of G6 that M3 carries, and some beyond them); each must fail a gate:");
     for (const mu of MUTATIONS.filter((m) => !onlyMutant || m.name === onlyMutant)) {
       // with --quick, a mutation stops at the first gate that fails
       const Mu = await load(mu), res: { n: string; fails: string[] }[] = [];
@@ -757,7 +862,7 @@ async function main(): Promise<number> {
       else if (!only) failed++;
     }
   }
-  console.log(failed ? `durable-store: ${failed} FAILED` : `durable-store: ${only ? `gate ${only} passes` : "every gate passes, every mutation fails one"} (${((performance.now() - t0) / 1000).toFixed(1)} s)`);
+  console.log(failed ? `durable-store: ${failed} FAILED` : `durable-store: ${passed({ gate: only, code: !onlyMutant, mutants: noMutants ? 0 : MUTATIONS.length, one: onlyMutant })} (${((performance.now() - t0) / 1000).toFixed(1)} s)`);
   return failed ? 1 : 0;
 }
 let code = 1;

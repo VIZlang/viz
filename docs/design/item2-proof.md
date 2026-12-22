@@ -125,7 +125,8 @@ run and across restarts), and each timeline counter's reading (F6b). It produces
 the messages appended to the queues from the component (the outbox entries, with their ids), and a new component
 part.
 
-**Finding I2-F1.** The commit record's trace entry holds `{"deliveries": [{"outcome", "events"}]}` only
+**Finding I2-F1.** The commit record's trace entry holds `{"deliveries": [{"outcome", "events"}]}` only (and, on a
+keyed port whose queues may be reordered, `first`, the ids the commit took for the first time, durable-proof.md 4.7)
 (`packages/vizlang/src/runtime/durable/index.ts`, the step's `commitSteps`; `src/runtime/store/types.ts`, `trace`).
 The message's values are in no record once the next commit replaces the state record (the outbox holds only what was
 sent; the input's id is in the commit record, not its values); the externals' answers are in no record at all; the
@@ -228,10 +229,14 @@ and the entry; it says the log or the store is damaged, not that the run left th
   generation `g` applies once the store is fenced above `g`).
 - **W4, ids.** Every input that a step `received` has an id no earlier step of its port and conversation took, but on
   a `provides` port without `dedup`, where an input copy runs the handler (Theorem 1', durable-proof.md 4.7): there a
-  `received` step may repeat the id of the last input taken on its queue (`lastId`, durable-proof.md 3.2), a copy
-  that the checker explains as `resend` and that spends one `dup` of the port's budget (the explanation set has no
-  successor for a copy beyond it); a repeated id that is not the last is allowed only in a step whose commit records
-  the breach "a copy out of place", where the check stops (Q10). Every input `discarded` or `replayed` has the id of
+  `received` step may repeat the id of the message last taken for the first time on its queue (`lastId`,
+  durable-proof.md 3.2: a copy does not move it), a copy that the checker explains as `resend` and that spends one
+  `dup` of the port's budget (the explanation set has no successor for a copy beyond it); on a port with `order none`
+  or a `reorder` budget it may repeat the id of any input of its queue, a copy explained as rule 7's `dup`, made while
+  the original was in the queue and overtaken there; any other repeated id is allowed only in a step whose commit
+  records the breach "a copy out of place", where the check stops (Q10). The runtime records that breach too for a
+  copy whose first take left the response index (4.7: it cannot show the copy is of this queue), so the breach may be
+  on a copy the model has. Every input `discarded` or `replayed` has the id of
   one taken before on its port and conversation, or is a broker's redelivery (F9).
 - **W5, replays (F1).** The `sent` of a `replayed` step are copies (`copy: true`, each with its `ref`) with the ids
   the record's replies were first sent with.
@@ -257,7 +262,9 @@ record computed its `hstate` (`prepare` in `src/runtime/store/rule.ts`); the rec
 head: the state record is the one the last commit wrote, and the same input gives its `hstate`. W3: SA2g. W4: the
 runtime takes an id once (`seen`, the response index, durable-proof.md 3.2), and a copy is told by its id (L4), but on a
 `provides` port without `dedup`, where a copy runs the handler and the runtime compares its id with `lastId`, recording
-the breach when it is not the last (4.7 of durable-proof.md, M4b-2). W5: F1's fix (`Instance.replies`). W6: PUBLISH's
+the breach when it is not the last, unless the port's order allows it and the commit that first took the id, which the
+response index names (its trace's `first`), is of the same queue (4.7 of durable-proof.md). W5: F1's fix
+(`Instance.replies`). W6: PUBLISH's
 units (3.5) and settlement by `ref`. W7: lemma P of durable-l0.md and case 5 of 4.6 (an invisible step changes no
 component part but `now`), and the runtime rejects a message for one of three reasons only, `protocol`, `late` or
 `window` (`Delivery.reason`), each one W7 allows. W8: PO11 restated (a breach id names one occurrence). ∎

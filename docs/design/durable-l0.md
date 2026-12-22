@@ -1103,7 +1103,8 @@ passes the wire's values to `receive` and returns the `Delivery`.
 ## 8. The bounded check (G7)
 
 `packages/vizlang/test/durable-l0.ts` (`npm run test:durable-l0 --workspace vizlang`; `npm test` runs it with at
-most 2,000 states per program, with `--late-settle`, and `--findings`). For each
+most 2,000 states per program, with `--late-settle`, and `--findings`; an option or a filter that names nothing is an
+error). For each
 component of each example and each conformance case, the reference explorer's runs (`traces` of
 test/conformance/harness.ts: the shortest run to each coverage target, over the step function, at most 20,000 states)
 are played on the model and on the runtime, side by side. The runtime sees only what it sees in production: a delivery
@@ -1115,7 +1116,10 @@ state, the conversations the model keeps with something of the component, their 
 messages from the component (the network's copies left out), every `dedup` record the model keeps (renamed by σ), the
 memo where both keep an entry (the runtime's holds every entry of the model's, lemma M), `now`, the timers (a timer at a date the model's way), the timed monitors, the date
 clocks and the timelines (the budget of moves back with η). A step the model refuses must be refused with the same
-violation and leave `α` as it was; the outcome and the events of every delivery must agree. The renamings are the
+violation, message and events and leave `α` as it was; the outcome and the events of every delivery must agree. The
+other side is compared too (invariant I6): after every action, some configuration of the peer's side that the runtime
+keeps for a port reaches the model's peer state there, and, where the runtime has seen the port whole, one it follows.
+The renamings are the
 identity there: the runtime's `new` is given the model's values, its instance key is `#1`, its clock and counters
 start where the model's do, and σ is built at each delivery from the runtime's `seen`. One script of external results
 answers both sides: each call of the runtime to an external that is not `pure` must be the model's call of the same
@@ -1165,6 +1169,11 @@ the message of the same id. `--findings` adds three checks: CX1 in process (P de
 received after B's settlement, as the model's run in which the peer took A, then B), CX1 over HTTP (503 with Retry-After
 1, then 200 for the same request), and CX2 (M and N received, `G = {A}` between them, as the model's run). On the code
 before c2 (commit 41527f3), CX1's two checks fail (`queue_full`, HTTP 500), as do two of test/brokers.ts's new checks.
+
+**Since then**: the comparison of the peer's side (I6), and three pairs for what no other reaches: `inline/peer-loss`
+and `inline/peer-reorder` (the runtime's configurations of a peer when the network loses a message to it, or its
+messages overtake one another) and `inline/keyed-memo` (the memo of a `pure` external on a keyed port). With 2,000
+states per program, as `npm test` runs it: 58 pairs, 7,089 runs, no difference, also with `--late-settle`.
 
 What it does not cover: the runs are the model's, so the environment in them satisfies E1 to E5 and C4f by
 construction (the test settles each message when the model's peer takes it, in that order, or later with

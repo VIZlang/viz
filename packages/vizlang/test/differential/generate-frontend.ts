@@ -24,11 +24,13 @@ export function generateFrontend(seed: number): { service: string; component: st
   const keyed = kind === "keyed", per = kind === "per";
   // a request that ends the conversation, with a key: the conversation closes and may open again
   const closes = kind !== "plain" && some(0.5);
-  const window = some(0.25);
-  const sender = choose(["none", "none", "enum", "enum", "opaque"]);
+  // most keyed programs are small: a large one passes the budget of both searches, and nothing is compared
+  const small = keyed && some(0.8);
+  const window = some(0.25) && !small;
+  const sender = choose(small ? ["none", "none", "enum", "enum"] : ["none", "none", "enum", "enum", "opaque"]);
   const backend = !keyed && some(0.3);
-  const within = choose([1, 2, 3, 3]), lag = choose([0, 0, 1]);
-  const second = some(0.4);
+  const within = choose(small ? [1, 1, 2] : [1, 2, 3, 3]), lag = small ? 0 : choose([0, 0, 1]);
+  const second = some(0.4) && !small;
   const by = () => (sender === "opaque" ? "any" : choose(["A", "B", "A or B", "any"]));
   const askBy = by();
   const k = keyed ? "[k]" : "";
@@ -68,12 +70,12 @@ export function generateFrontend(seed: number): { service: string; component: st
     "}",
     ...(backend ? ["contract B {", "  key exchange", "  message Call", "  message Ok", "  protocol { initial I  I ? Call -> W  W ! Ok -> D }", "}"] : []),
     "service S {",
-    `  provides cli: C${keyed ? ` max ${choose([1, 1, 2])}` : ""}${some(0.3) ? " serve within 1ms" : ""}${sender === "enum" ? " from R" : sender === "opaque" ? " from U" : ""}`,
+    `  provides cli: C${keyed ? ` max ${choose(small ? [1] : [1, 1, 2])}` : ""}${some(0.3) ? " serve within 1ms" : ""}${sender === "enum" ? " from R" : sender === "opaque" ? " from U" : ""}`,
     ...(backend ? ["  requires be: B"] : []),
     `  time { timer lag ${lag}ms }`,
     ...(sender === "none" ? [] : [`  allow { cli?Ask by ${askBy}  ${second ? `cli?Get by ${by()}  ` : ""}cli@N by ${by()}  cli@Eq by ${by()} }`]),
     ...props.map((p, i) => `  property p${i}: ${p}`),
-    ...(some(0.35) ? [`  faults { ${choose(["loss 1 on cli", "dup 1 on cli", "dup 1 on cli"])} }`] : []),
+    ...(some(small ? 0.2 : 0.35) ? [`  faults { ${choose(["loss 1 on cli", "dup 1 on cli", "dup 1 on cli"])} }`] : []),
     "}",
     "",
   ].join("\n");
@@ -107,8 +109,8 @@ export function generateFrontend(seed: number): { service: string; component: st
     ...(usesTimer ? [keyed ? "  var owes: K" : "  var owes: bool"] : []),
     ...(how === "backend" ? ["  var calling: bool"] : []),
     ...(usesTimer ? ["  timer t"] : []),
-    `  read N = ${choose(["n", "n", "n", "n", "n", "n + 1", "2 - n"])}`,
-    `  read Eq(a, b) = ${choose(["a == b", "a == b", "(a == b) or (n < 2)", "(a != b) or (n > 0)", "a + b > n", "a + b > n", "(a == b) or (1 / (2 - n) >= 0)", "(a == b) or (1 / zero == 0)"])}`,
+    `  read N = ${choose(small ? ["n"] : ["n", "n", "n", "n", "n", "n + 1", "2 - n"])}`,
+    `  read Eq(a, b) = ${choose(small ? ["a == b", "a + b > n", "(a == b) or (n < 2)", "(a == b) or (1 / (2 - n) >= 0)"] : ["a == b", "a == b", "(a == b) or (n < 2)", "(a != b) or (n > 0)", "a + b > n", "a + b > n", "(a == b) or (1 / (2 - n) >= 0)", "(a == b) or (1 / zero == 0)"])}`,
     `  on cli${keyed ? "[c]" : ""}?Ask${window ? "(at)" : ""}${sender === "none" ? "" : " from who"} { ${onAsk.join("  ")} }`,
     ...(second ? [`  on cli${keyed ? "[c]" : ""}?Get { ${reply(some(0.9) ? "Got" : "Busy")} }`] : []),
     ...(usesTimer ? [`  on t { ${busyKey} }`] : []),

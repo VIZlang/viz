@@ -3,7 +3,7 @@ import type { CodeInfo } from "./types.js";
 /** The runtime errors: a handler's step refused as a `runtime_error`, in the checker, `viz run` and the runtime. */
 export const RUNTIME = {
   "runtime.out_of_range": { rule: "spec.md#values", summary: "An integer assigned, stored or sent outside the range of its type." },
-  "runtime.none_sent": { rule: "spec.md#values", summary: "A value that is none (an opaque, ordered or date value without a value) sent in a message." },
+  "runtime.none_sent": { rule: "spec.md#values", summary: "A value that is none (an opaque, ordered or date value without a value) sent in a message, or returned by a read." },
   "runtime.not_opaque": { rule: "spec.md#values", summary: "A value that should be an opaque value received in a message is not." },
   "runtime.date_out_of_range": { rule: "spec.md#dates-01", summary: "A date outside the range of its type." },
   "runtime.key_none": { rule: "spec.md#maps-sets-and-loops-01", summary: "The key of a map or the element of a set is none.", values: ["collection"] },

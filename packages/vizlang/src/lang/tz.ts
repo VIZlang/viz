@@ -46,7 +46,17 @@ export function readTzif(bytes: Uint8Array): ZoneData {
   for (let i = 0; i < h.type; i++) {
     const s = v.getInt32(types + i * 6);
     if (Math.abs(s) >= 86_400) bad(`an offset of ${s} s: an offset is less than a day`);
+    if (bytes[types + i * 6 + 4] > 1 || bytes[types + i * 6 + 5] >= h.char) bad("a local time type's mark or name is out of range");
     offs.push(s * 1000);
+  }
+  // the names and the marks change nothing here, but a file where they are wrong is not one to read
+  const names = types + h.type * 6, isstd = foot - h.isut - h.isstd, isut = foot - h.isut;
+  if (h.char === 0 || bytes[names + h.char - 1] !== 0) bad("the names of the local time types do not end");
+  if ((h.isstd !== 0 && h.isstd !== h.type) || (h.isut !== 0 && h.isut !== h.type)) bad("marks of standard time or of UT for some types only");
+  for (let i = 0; i < h.type; i++) {
+    // a type in UT is in standard time too
+    const std = h.isstd ? bytes[isstd + i] : 0, ut = h.isut ? bytes[isut + i] : 0;
+    if (std > 1 || ut > std) bad("the marks of standard time and of UT are out of range");
   }
   // before the first transition: type 0. Only the offset counts, so a transition that keeps it is not one here
   const u: number[] = [], o: number[] = [offs[0]];
@@ -98,7 +108,7 @@ export function readRule(text: string, extended: boolean): ZoneRule {
     const ok = rd.k === "M" ? rd.m >= 1 && rd.m <= 12 && rd.w >= 1 && rd.w <= 5 && rd.d <= 6 : rd.n >= (rd.k === "J" ? 1 : 0) && rd.n <= 365;
     if (!ok) bad(`the footer '${text}' has a day out of range`);
     const time = m[i + 2] === undefined ? 7_200_000 : ms(i + 1, extended ? 167 : 24);
-    if (!extended && time < 0) bad(`the footer '${text}' has a negative time, which needs version 3`);
+    if (!extended && m[i + 1]) bad(`the footer '${text}' has a time with a sign, which needs version 3`);
     return { day: rd, time, from, to };
   };
   const a = change(9, std, dst), b = change(14, dst, std);

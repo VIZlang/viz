@@ -63,10 +63,14 @@ export function build(pin: Pin, dir: string, exec: Run = run): { zones: Map<stri
     // the bytes that were hashed are the bytes that are unpacked
     for (const a of archives) {
       fs.writeFileSync(path.join(tmp, a.file), a.content);
+      // each archive holds the file `version`, and the next one is unpacked over it: each is asked on its own
+      const at = path.join(tmp, "version");
+      fs.rmSync(at, { force: true });
       exec("tar", ["-xzf", a.file], tmp);
+      if (!fs.existsSync(at)) throw new Error(`${a.file} does not say its release: it has no file 'version'`);
+      const version = fs.readFileSync(at, "utf8").trim();
+      if (version !== pin.release) throw new Error(`${a.file} is of release ${version}, not ${pin.release}`);
     }
-    const version = fs.readFileSync(path.join(tmp, "version"), "utf8").trim();
-    if (version !== pin.release) throw new Error(`the archives hold release ${version}, not ${pin.release}`);
     exec("make", ["zic", "zdump"], tmp);
     // the release's format, chosen here and not left to zic's default: the footer holds the rule, not 400 years of it
     exec("./zic", ["-b", "slim", "-d", "out", ...MAIN], tmp);
@@ -135,7 +139,10 @@ export function differences(b: ReturnType<typeof build>, at: Places): string[] {
   return out;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// import.meta.url has its links resolved, so the path the script was called by has them resolved too; that path may
+// leave out the extension
+const called = [process.argv[1], `${process.argv[1]}.ts`].find((f) => f && fs.statSync(f, { throwIfNoEntry: false })?.isFile());
+if (called && import.meta.url === pathToFileURL(fs.realpathSync(called)).href) {
   const args = process.argv.slice(2);
   const check = args.includes("--check"), rest = args.filter((a) => a !== "--check");
   if (rest.length !== 2 || rest[0] !== "--archives") {
