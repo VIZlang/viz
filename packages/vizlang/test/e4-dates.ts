@@ -262,7 +262,7 @@ console.log("[the mutations of section 9 on dates]");
     { name: "a value piece built with the wrong constant", file: "check/calendar-table.ts", from: "c: add ? first - (lo + k) : first", to: "c: add ? first - (lo + k) : first + 1", gates: ["check"] },
     { name: "the table budget skipped", file: E, from: "if (calls > BigInt(this.budget)) throw", to: "if (calls < 0n) throw", gates: ["budget"] },
     { name: "each table charged alone", file: E, from: "const calls = this.calls + callsOf(", to: "const calls = callsOf(", gates: ["budget"] },
-    { name: "a table charged at each use", file: E, from: "let t = this.made.get(key);", to: "let t = this.made.get(key); this.calls += t ? callsOf(lo, hi, nlo, nhi) : 0n;", gates: ["budget"] },
+    { name: "a table charged at each use", file: E, from: "if (!this.own.has(key)) {", to: "if (this.own.has(key)) this.calls += callsOf(lo, hi, nlo, nhi);\n    if (!this.own.has(key)) {", gates: ["budget"] },
     { name: "the interval of every place that of the program", file: E, from: "return { ...this.slotSym(Number(x.slice(1))), ...this.ranges.get(x) };", to: "return this.slotSym(Number(x.slice(1)));", gates: ["directed"] },
     { name: "'== none' that ignores the none", file: E, from: UNIT, to: `${UNIT} if (r === null && l !== null) r = this.cst(0n);`, gates: ["G2", "directed"] },
     { name: "two nones that are not equal", file: E, from: UNIT, to: `${UNIT} if (l === null && r === null) return e.op === "!=";`, gates: ["G2", "directed"] },

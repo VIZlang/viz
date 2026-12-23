@@ -8,6 +8,8 @@ import path from "node:path";
 import { check, runComponent } from "../src/check/oracle.js";
 import { Runtime } from "../src/runtime/index.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
+import { compareE4 } from "./differential/compare-e4.js";
+import { cutBad, generateCuts } from "./differential/generate-cuts.js";
 
 let failures = 0, passes = 0;
 const line = (ok: boolean, what: string) => {
@@ -61,6 +63,33 @@ console.log("[E4: the cut]");
   line(rp.result === "violation" && rp.property === "no_bad", `13 calls and a property broken elsewhere: that violation (${show(rp)})`);
   const rd = check(svc("", undefined, "reply"), comp(calls(13)), { engine: "bdd" });
   line(rd.result === "violation" && rd.kind === "deadlock", `13 calls and a deadlock at a state with no cut: the deadlock (${show(rd)})`);
+}
+
+console.log("[E4: a cut is of one action at one state, as in E2]");
+{
+  // which states are cut depends on the value received
+  const s = svc("  property no_reply: never cli!Reply\n", undefined, "reply").replace("message Bad\n", "message Bad(v: int[0..9])\n");
+  const c = (cut: string, send: string) => comp("").replace("on cli?Bad {  }", `on cli?Bad(v) { if v > 3 { ${cut} } else { ${send} } }`);
+  for (const [name, cp, want] of [
+    ["the values above 3 cut, the others break the property", c(calls(13), "send cli!Reply"), "violation property of no_reply"],
+    ["the values up to 3 cut, the others break the property", c("send cli!Reply", calls(13)), "violation property of no_reply"],
+    // E2 lists the result false first, so the run with true is listed in the second program only
+    ["false needs 13 results, true breaks the property", c(`if p(0) { send cli!Reply } else { ${calls(13)} }`, calls(13)), "inconclusive"],
+    ["true needs 13 results, false breaks the property", c(`if p(0) { ${calls(13)} } else { send cli!Reply }`, calls(13)), "violation property of no_reply"],
+  ]) {
+    const [r2, r4] = [check(s, cp), check(s, cp, { engine: "bdd" })];
+    line(show(r2).startsWith(want) && show(r4).startsWith(want), `${name}: ${want} in both (E2 ${show(r2)}; E4 ${show(r4)})`);
+  }
+  const n = new Map<string, number>();
+  let bad: string | null = null;
+  for (let seed = 1; seed <= 300 && !bad; seed++) {
+    const g = generateCuts(seed, false), e2 = check(g.service, g.component);
+    const why = cutBad(compareE4(g.service, g.component, e2), e2);
+    if (why) bad = `random program ${seed}: ${why}`;
+    n.set(e2.result, (n.get(e2.result) ?? 0) + 1);
+  }
+  const of = (k: string) => n.get(k) ?? 0;
+  line(!bad && of("violation") > 50 && of("inconclusive") > 50 && of("proved") > 10, bad ?? `300 random programs with runs of more than 12 results: ${of("violation")} violations, ${of("inconclusive")} cuts and ${of("proved")} proofs, the same in E2 and E4`);
 }
 
 console.log("[the keyed checker: the cut, and the memo of a pure external]");

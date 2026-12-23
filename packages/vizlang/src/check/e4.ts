@@ -102,22 +102,23 @@ function widthOf(lo: bigint, hi: bigint): number {
 /** the values of an integer or date type */
 const rangeOf = (t: Extract<RType, { k: "int" | "date" }>): { lo: bigint; hi: bigint } => (t.k === "int" ? { lo: BigInt(t.lo), hi: BigInt(t.hi) } : { lo: 0n, hi: BigInt(t.n - 1) });
 
-/** The calendar tables of a check, each built once; their calls are counted, and charged to one budget, before any is
- *  made (docs/design/item5-proof.md 3.3). */
+/** The calendar tables of a search; their calls are counted, and charged to its budget, before any is made
+ *  (docs/design/item5-proof.md 3.3). `made`: the tables of the check, each built once. The search by levels charges its
+ *  own budget for one that the first search built, so that its result does not depend on that search. */
 class CalendarTables {
-  private made = new Map<string, CalendarTable>();
+  private own = new Set<string>();
   private calls = 0n;
-  constructor(private budget: number) {}
+  constructor(private budget: number, private made: Map<string, CalendarTable>) {}
   get(name: string, spec: DateSpec, lo: bigint, hi: bigint, nlo: bigint, nhi: bigint): CalendarTable {
     const key = [name, spec.g, spec.a, lo, hi, nlo, nhi].join(" ");
-    let t = this.made.get(key);
-    if (!t) {
+    if (!this.own.has(key)) {
       const calls = this.calls + callsOf(lo, hi, nlo, nhi);
       if (calls > BigInt(this.budget)) throw new E4Limit(`the table of '${name}' over ${hi - lo + 1n} dates${nhi > nlo ? ` and ${nhi - nlo + 1n} numbers of months` : ""} takes the calls of the calendar to ${calls}, more than the state budget of ${this.budget}`, "limit.e4_calendar_calls");
       this.calls = calls;
-      this.made.set(key, t = buildTable(name, spec, Number(lo), Number(hi), nlo, nhi));
+      this.own.add(key);
+      if (!this.made.has(key)) this.made.set(key, buildTable(name, spec, Number(lo), Number(hi), nlo, nhi));
     }
-    return t;
+    return this.made.get(key)!;
   }
 }
 
@@ -464,6 +465,14 @@ class E4Limit extends Error {
   constructor(message: string, readonly code: "limit.e4_resources" | "limit.e4_calendar_calls" = "limit.e4_resources") { super(message); }
 }
 
+/** a run of an action at a skeleton: the results of its external calls and its other choices, the values of the state that
+ *  take them, what the step gave and the integers it made */
+interface Run { a: Act; ext: boolean[]; dec: boolean[]; G: Node; r: StepResult; made: Map<string, SymInt> }
+/** The limit of E4 that an error thrown by its search stands for (a stack overflow in the integer sets, or a table of the
+ *  engine that outgrows it, is one), or null for an error that is none. */
+const limitOf = (e: unknown): BddLimit | E4Limit | null => e instanceof BddLimit || e instanceof E4Limit ? e
+  : e instanceof RangeError && /call stack|maximum size|array length|allocation/i.test(e.message) ? new E4Limit(`the integer sets are too deep for engine E4 (${e.message})`) : null;
+
 /** a step of a witness: the action, and the results of its external calls */
 interface Step { act: Act; externals: { result: boolean }[] }
 
@@ -474,9 +483,9 @@ export function exploreBdd(service: RService, impl: ComponentImpl, opts: CheckOp
   const progress = { states: 0 };
   try {
     return { ...searchBdd(service, impl, opts, t0, maxStates, progress)!, engine: "bdd" };
-  } catch (e) {
-    if (e instanceof RangeError && /call stack/.test(e.message)) e = new E4Limit(`the integer sets are too deep for engine E4 (${e.message})`);
-    if (!(e instanceof BddLimit) && !(e instanceof E4Limit)) throw e;
+  } catch (error) {
+    const e = limitOf(error);
+    if (!e) throw error;
     const why = e instanceof BddLimit ? `the integer sets grew beyond ${e.limit} BDD nodes` : e.message;
     return {
       result: "inconclusive", reason: `${why}; this is a resource limit of engine E4, not a verdict: check without --engine`,
@@ -487,9 +496,9 @@ export function exploreBdd(service: RService, impl: ComponentImpl, opts: CheckOp
 
 /** With `timeless`, the list of the clock of dates: the first search of a program with one, which takes any number of
  *  boundary steps at once. It reaches the same states, in fewer rounds than the units a clock passes, but not at their
- *  levels: so it decides only that nothing fails, and gives null when something does (docs/design/item5-proof.md, Lemma
- *  10). Without, the search by levels. */
-function searchBdd(service: RService, impl: ComponentImpl, opts: CheckOptions, t0: number, maxStates: number, progress: { states: number }, timeless?: ClockList): CheckResult | null {
+ *  levels: so it decides only that nothing fails, and gives null when something does, and when it cannot say so, at a cut
+ *  or a limit (docs/design/item5-proof.md, Lemma 10). Without, the search by levels. `tables`: those of the check. */
+function searchBdd(service: RService, impl: ComponentImpl, opts: CheckOptions, t0: number, maxStates: number, progress: { states: number }, timeless?: ClockList, tables = new Map<string, CalendarTable>()): CheckResult | null {
   const comp = impl.declaration();
   const why = e4Refusal(service, comp);
   if (why) throw new LangError("type", `viz check --engine bdd: the program is outside engine E4 in 0.1: ${why}; check it without --engine`, { line: 1, col: 1 }, "component", { code: "type.outside_e4" });
@@ -500,11 +509,11 @@ function searchBdd(service: RService, impl: ComponentImpl, opts: CheckOptions, t
   const list = timeless ?? (clocks && clockList(clocks));
   if (list && !timeless) {
     try {
-      const r = searchBdd(service, impl, opts, t0, maxStates, { states: 0 }, list);
+      const r = searchBdd(service, impl, opts, t0, maxStates, { states: 0 }, list, tables);
       if (r) return r;
     } catch (e) {
       // a limit says nothing of a failure at a small level, which the search below may find
-      if (!(e instanceof BddLimit) && !(e instanceof E4Limit)) throw e;
+      if (!limitOf(e)) throw e;
     }
   }
 
@@ -561,7 +570,7 @@ function searchBdd(service: RService, impl: ComponentImpl, opts: CheckOptions, t
   const posOf = (s: Placed): number => Number(s.pos!.slice(1));
   // the step function has no clock of dates: its state is the position, and the search takes the clock's steps itself
   const bare = clocks ? { ...comp, clocks: [] } : comp;
-  const sym = new SymComponent(bare, service, bdd, (j) => placeSym(j), new CalendarTables(maxStates));
+  const sym = new SymComponent(bare, service, bdd, (j) => placeSym(j), new CalendarTables(maxStates, tables));
   const places = new Places(service, comp);
   /** the skeleton of a state: its opaque values in canonical form, then its integers numbered */
   const skeleton = (s: State): Canon => canon(places.opaque.length ? places.rename(s).state : s);
@@ -640,8 +649,42 @@ function searchBdd(service: RService, impl: ComponentImpl, opts: CheckOptions, t
 
   /** D6 (PO9): the first cut of the search */
   let firstCut: string | null = null;
+  /** the runs of action `a` from the values `set` of a skeleton. With `cuts` false, null when one of them is cut. With
+   *  `cuts`, the runs that the default search lists: at each state, false before true for each result, those before the
+   *  first that needs a 13th result, which cuts the action at that state and not at the others of the skeleton (D6, PO9) */
+  function runsOf(state: Placed, a: Action, set: Node, now: ((type: string) => SymInt) | undefined, cuts: boolean): Run[] | null {
+    const runs: Run[] = [];
+    /** the values at which the action is cut */
+    let cut: Node = 0;
+    const stack: { ext: boolean[]; dec: boolean[] }[] = [{ ext: [], dec: [] }];
+    while (stack.length) {
+      const { ext, dec } = stack.pop()!;
+      sym.begin(set, dec, now);
+      const r = sem.step(state, a, ext);
+      if (sym.internal) throw limitOf(sym.internal) ?? sym.internal;
+      if (r.k === "disabled") continue;
+      // the choices of `dec` are those of the whole set, so what is cut is taken off after them
+      const G = cut === 0 ? sym.path : bdd.and(sym.path, bdd.not(cut));
+      if (G === 0) continue;
+      if (r.k === "need_external") {
+        const [no, yes] = [false, true].map((x) => ({ ext: [...ext, x], dec }));
+        stack.push(...(cuts ? [yes, no] : [no, yes]));
+        continue;
+      }
+      if (r.k === "cut") {
+        if (!cuts) return null;
+        firstCut ??= `${a.type === "timer" ? `timer '${a.timer}' fires` : `${a.type} on '${(a as { port: string }).port}'`}: a call to ${r.name} needs a result beyond the ${MAX_EXTERNAL_CALLS}th of the run`; // E4's integers are symbolic: no arguments
+        cut = bdd.or(cut, G);
+        continue;
+      }
+      if (r.k === "need_test") { stack.push({ ext, dec: [...dec, false] }, { ext, dec: [...dec, true] }); continue; }
+      if (r.k !== "ok" && r.k !== "violation") throw new Error(`internal error: E4: a step gave ${r.k}`);
+      runs.push({ a, ext, dec, G, r, made: sym.made });
+    }
+    return runs;
+  }
   /** the successors of a skeleton and its set, per action and per path through the handler */
-  function* successors(state: Placed, set: Node): Generator<{ a: Act; ext: boolean[]; dec: boolean[]; G: Node; r: StepResult; made: Map<string, SymInt> }> {
+  function* successors(state: Placed, set: Node): Generator<Run> {
     let now: ((type: string) => SymInt) | undefined;
     if (list) {
       const own = (a: Act, pos: string, G: Node, made: Map<string, SymInt>) => ({ a, ext: [], dec: [], G, r: { k: "ok" as const, state: { ...state, pos } as State, events: [] }, made });
@@ -656,27 +699,8 @@ function searchBdd(service: RService, impl: ComponentImpl, opts: CheckOptions, t
       if (set === 0) return;
       now = (type) => { const c = comp.clocks!.findIndex((y) => y.name === type); return kept(shown, `${c} ${j}`, () => nowAt(c, j)); };
     }
-    for (const a of choices(state)) {
-      const stack: { ext: boolean[]; dec: boolean[] }[] = [{ ext: [], dec: [] }];
-      while (stack.length) {
-        const { ext, dec } = stack.pop()!;
-        sym.begin(set, dec, now);
-        const r = sem.step(state, a, ext);
-        if (sym.internal) throw sym.internal instanceof RangeError ? new E4Limit(`the integer sets are too deep for engine E4 (${sym.internal.message})`) : sym.internal;
-        if (r.k === "need_external") { stack.push({ ext: [...ext, false], dec }, { ext: [...ext, true], dec }); continue; }
-        // D6 (PO9): a run that needs a 13th result is cut, and no other run of this action at this skeleton is listed
-        if (r.k === "cut") {
-          firstCut ??= `${a.type === "timer" ? `timer '${a.timer}' fires` : `${a.type} on '${(a as { port: string }).port}'`}: a call to ${r.name} needs a result beyond the ${MAX_EXTERNAL_CALLS}th of the run`; // E4's integers are symbolic: no arguments
-          stack.length = 0;
-          continue;
-        }
-        if (r.k === "need_test") { stack.push({ ext, dec: [...dec, false] }, { ext, dec: [...dec, true] }); continue; }
-        if (r.k === "disabled") continue;
-        if (r.k !== "ok" && r.k !== "violation") throw new Error(`internal error: E4: a step gave ${r.k}`);
-        if (sym.path === 0) continue;
-        yield { a, ext, dec, G: sym.path, r, made: sym.made };
-      }
-    }
+    // the order of the runs of an action is seen only at a cut; elsewhere it is true before false
+    for (const a of choices(state)) yield* runsOf(state, a, set, now, false) ?? runsOf(state, a, set, now, true)!;
   }
 
   // ---- the initial state
@@ -720,7 +744,7 @@ function searchBdd(service: RService, impl: ComponentImpl, opts: CheckOptions, t
         if (skeletons.size > maxStates) return timeless ? null : inconclusive(`the search found more than ${maxStates} skeletons (states without their integers); this is a resource limit, not a verdict: raise it with --max-states <N>`);
       }
     }
-    if (failures.length && timeless) return null;
+    if (timeless && (failures.length || firstCut)) return null;
     opts.e4Failures?.push(...failures.map((f) => ({ level: f.level, kind: f.kind, ...(f.property !== undefined ? { property: f.property } : {}) })));
     // at one level, a check on a state has the shorter counterexample (no step after the state): it comes first
     if (failures.length) return violation(failures.find((f) => !f.step) ?? failures[0]);
@@ -774,6 +798,8 @@ function searchBdd(service: RService, impl: ComponentImpl, opts: CheckOptions, t
    *  before the end of the start's segment when a step follows there (the least time that is left), and then the earliest
    *  instant of each step; so does E4 (docs/design/item5-proof.md, Theorem 2). */
   function timing(steps: { act: Act }[], posAt: number[]): { start: number; passes: (number | null)[] } {
+    // a failure of the state before the start: the first instant a run can have, as the default search writes
+    if (!steps.length) return { start: 0, passes: [] };
     const { at } = list!, end = at[posAt[0]], before = steps.length > 1 && steps[1].act.type !== "boundary" ? 1 : 0;
     // the one place that writes the start: the end of its segment less whole ticks of 1 ms
     const start = end - before;

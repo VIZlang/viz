@@ -10,6 +10,12 @@ breaking changes.
 
 ### Fixed
 
+- **Engine E4 cut an action for every state of a skeleton when one of them needed more than 12 external results.** `viz
+  check --engine bdd` could answer `inconclusive` (`limit.external_calls`) where the default engine finds a violation at
+  another value of an integer, and, since it listed the results true before false, the reverse. It now cuts the action
+  at that state only, in the order of the default engine, and both give the same result (docs/design/item5-proof.md,
+  section 5; `test/d6.ts`, 300 random programs).
+
 - **The durable runtime: an episode that a refused unit found was reported twice, or the next one never
   (docs/design/po11-proof.md, section 9).** A unit refused whole kept nothing of what its attempt observed of the clock,
   of the host's tz data and of the counters. An episode of `outside_date_range` or of `tz_rules_differ`, or a timeline's
@@ -152,7 +158,8 @@ breaking changes.
   10).** `viz check --engine bdd` accepts `now(D)` and the windows of received fields, in fixed offsets and in named
   zones, in a program without `time`; it refused such programs before (`type.outside_e4`). The boundaries of the clocks
   are one list, and a state holds the number of those passed. Ten years of minutes with a window and a stored `now(D)`
-  are proved in seconds, where the default engine lists every start. The verdicts, the `range` of a proof and the
+  are proved in seconds, where the default engine lists every start. A range with more stretches than `--max-states`
+  ends `inconclusive` (`limit.date_stretches`), as without it. The verdicts, the `range` of a proof and the
   `start` of a counterexample are the default engine's. No result of a program E4 took before changes (gate G4). New
   gates: `test/differential/run-e4.ts --clock` (G2: random programs of `generate-clock.ts` against the default engine
   and the reference explorer, which walks every instant) and `test/e4-clock.ts` (the list of boundaries, directed

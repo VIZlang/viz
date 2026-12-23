@@ -5,6 +5,8 @@
 // it reports. Its kind, property, code and values are those of the replay, and its detail holds the replay's message
 // and line or, for a failure the replay gives no message for, is the text of its kind with the names of this trace; where E2 gives the same counterexample, they are E2's, the detail in E4's words (`inE4Words`). Where the two
 // engines report two failures of one level, each is a failure of the program, so only the replay judges E4's.
+// With a clock of dates, two counterexamples that pass the same units also have the same start and the same times
+// between.
 // Two results that are both inconclusive, or both errors, compare nothing: that is no agreement.
 // Used by run-e4.ts, test/e4.ts and test/e4-opaque.ts.
 import { check as checkNow, runComponent } from "../../src/check/oracle.js";
@@ -20,6 +22,8 @@ export interface Compared {
   /** E4's result and the failures of its level, when it gave one */
   e4?: E4Result; failures: { level: number; kind: string; property?: string }[];
   replayed?: true; counted?: true;
+  /** E2's counterexample passes the same units, so its times were compared too */
+  timed?: true;
 }
 
 /** E2's detail in E4's words. E4 writes a detail as the search of the forms of 0.1 does; the search of 0.x, which is E2
@@ -52,7 +56,8 @@ function wrongDetail(service: string, component: string, r: Extract<E4Result, { 
  *  and the boundaries the clocks pass, each one step of the search, in place of the steps where time passes. Counted on
  *  the units that the first and the last step show, a unit that has no instant left out. */
 function clockSteps(service: string, component: string, steps: readonly { act?: { type: string }; today?: Record<string, string> }[]): number {
-  if (!steps[0]?.today) return 0;
+  // (a deadlock shown by the start alone is one of the state before it)
+  if (!steps[0]?.today || steps.length === 1) return 0;
   const { component: c } = buildModel(parse(service, "service"), parse(component, "component")), clocks = new Clocks(c!.clocks!);
   let n = 1 - steps.filter((s) => s.act?.type === "advance").length;
   c!.clocks!.forEach((d, i) => {
@@ -61,6 +66,10 @@ function clockSteps(service: string, component: string, steps: readonly { act?: 
   });
   return n;
 }
+/** The units a counterexample passes: those of its start, and those after each of its steps where time passes */
+const passed = (steps: readonly unknown[]) => JSON.stringify((steps as { act?: { type: string }; start?: string; today?: unknown }[]).filter((s, k) => k === 0 || s.act?.type === "advance").map((s) => s.today));
+/** and its times: the start, and the ms that pass */
+const times = (steps: readonly unknown[]) => (steps as { act?: { ms?: number }; start?: string }[]).flatMap((s) => s.start ?? s.act?.ms ?? []).join(", ");
 const coded = (r: { code?: string; values?: Record<string, unknown> }) => JSON.stringify([r.code, r.values]);
 
 /** `check`: the checker whose E4 is compared (a mutant's, in the mutation tests); `bound` false: G3 is not compared */
@@ -91,5 +100,9 @@ export function compareE4(service: string, component: string, e2: E4Result, chec
   if (wrong) return no(`${said}; ${wrong}`);
   if (!failures.some((f) => f.level === level && f.kind === e4.kind && f.property === e4.property)) return no(`${said}; its failures are ${JSON.stringify(failures)}`);
   if (JSON.stringify(e4.steps) === JSON.stringify(e2.steps) && (e4.kind !== e2.kind || e4.property !== e2.property || coded(e4) !== coded(e2) || e4.detail !== inE4Words(e2.detail))) return no(`${said}; E2, on the same steps, ${showResult(e2)}, code ${e2.code}: ${e2.detail}`);
-  return { bad: null, e4, failures, replayed: true };
+  // a counterexample's times follow from the units it passes: one ms is left of the first ones, and then the earliest
+  // instants (Theorem 2), whatever the order of the other steps between
+  const timed = !!(e2.steps[0] as { today?: unknown } | undefined)?.today && passed(e4.steps) === passed(e2.steps);
+  if (timed && times(e4.steps) !== times(e2.steps)) return no(`E4's counterexample has the times ${times(e4.steps)}, and E2's, which passes the same units, ${times(e2.steps)}`);
+  return { bad: null, e4, failures, replayed: true, ...(timed ? { timed: true } : {}) };
 }

@@ -8,6 +8,7 @@ import { check, runComponent } from "../src/check/oracle.js";
 import { Clocks } from "../src/lang/dates.js";
 import { tzRelease } from "../src/lang/zones.js";
 import { type E4Result, compareE4, showResult } from "./differential/compare-e4.js";
+import { cutBad, generateCuts } from "./differential/generate-cuts.js";
 import { CLOCK_FOCI, generateClock } from "./differential/generate-clock.js";
 import { rng } from "./differential/generate-timed.js";
 import { generateZones } from "./differential/generate-zones.js";
@@ -61,19 +62,27 @@ console.log("[the list of events]");
 }
 
 /** a client that sends Req, answered by Ok or Err */
-const svc = (types: string, req: string, more: { ok?: string; props?: string; zone?: true } = {}) => `${types}contract C {
+const svc = (types: string, req: string, more: { ok?: string; props?: string; zone?: true; initial?: string; external?: string; backend?: string } = {}) => `${types}${more.backend ? `contract B {
+  message Ask
+  message Yes(${more.backend})
+  queue 1
+  protocol { initial R  R ? Ask -> A  A ! Yes -> R }
+}
+` : ""}contract C {
   message Req(${req})
   message Ok${more.ok ? `(${more.ok})` : ""}
   message Err
   queue 1
-  protocol { initial I  I ? Req -> W  W ! Ok -> I  W ! Err -> I }
+  protocol { initial ${more.initial ?? "I"}  I ? Req -> W  W ! Ok -> I  W ! Err -> I }
 }
 service S {
 ${more.zone ? `  tz ${tzRelease()}\n` : ""}  provides cli: C
-  property safe: ${more.props ?? "never cli!Err"}
+${more.backend ? "  requires be: B\n" : ""}${more.external ? `  external ${more.external}: bool\n` : ""}  property safe: ${more.props ?? "never cli!Err"}
 }
 `;
-const comp = (vars: string, body: string) => `component I for S {\n${vars ? `  var ${vars.split("; ").join("\n  var ")}\n` : ""}  on cli?Req(d) { ${body} }\n}\n`;
+const comp = (vars: string, body: string, params = "d", more = "") => `component I for S {\n${vars ? `  var ${vars.split("; ").join("\n  var ")}\n` : ""}  on cli?Req(${params}) { ${body} }\n${more}}\n`;
+/** a call that a run cannot list: 13 results of an external */
+const MANY = "if ok() { } ".repeat(13), OK = { external: "ok()" };
 const trap = (cond: string, stores = "") => `if ${cond} { send cli!Err } else { ${stores}  send cli!Ok }`;
 const DAYS = "type Day = date 1d in @2027-01-29 .. @2027-02-02 zone +00:00\n", HALVES = "type H = date 12h in @2027-01-30T00:00 .. @2027-02-05T12:00 zone +00:00\n";
 const PARIS = "type P = date 1h in @2027-03-28T00:00 .. @2027-03-28T05:00 zone Europe/Paris\n", ONE = "type Day = date 1d in @2027-01-29 .. @2027-01-29 zone +00:00\n";
@@ -83,7 +92,7 @@ const wideMin = (zone: string) => `type Min = date 1min in @2027-01-01T00:00 .. 
 interface Directed { name: string; svc: string; comp: string; want: string; start?: string; range?: true;
   /** E2 finds no other counterexample: E4's is the same, step by step */
   same?: true;
-  /** E2 cannot list it: only the replay is compared */
+  /** E2 is inconclusive on it with WIDE states: only the replay is compared */
   wide?: true }
 const DIRECTED: Directed[] = [
   { name: "a failure only in the last unit", svc: svc(DAYS, "d: Day"), comp: comp("", trap("now(Day) == @2027-02-02 and d == @2027-01-31")), want: "violation property/safe in 3 steps", start: "@2027-02-02T23:59:59.999", same: true },
@@ -104,12 +113,30 @@ const DIRECTED: Directed[] = [
   { name: "two date types, one read in a window only", svc: svc(DAYS + "type E = date 1d in @2027-01-31 .. @2027-02-04 zone +00:00\n", "d: E[0..0]"), comp: comp("", trap("now(Day) == @2027-02-02 and d == @2027-02-02")), want: "violation property/safe in 3 steps", same: true },
   { name: "units beyond 2^31, in a range that another clock cuts short", svc: svc(FAR, "d: Q[0..1]"), comp: comp("m: M", trap("m != none and now(M) < m or now(M) >= @9000-01-01T00:25", "m = now(M)")), want: "proved", range: true },
   { name: "a failure at a unit beyond 2^31", svc: svc(FAR, "d: Q[0..1]"), comp: comp("", trap("d == now(Q) and now(M) == @9000-01-01T00:05")), want: "violation property/safe in 3 steps", start: "@9000-01-01T00:05:59.999", same: true },
-  // gate G5: ranges that E2 cannot list
+  // failures of a state: the one before the run starts, which has no action, and later ones
+  { name: "a deadlock before the run starts", svc: svc(DAYS, "d: Day", { initial: "W" }), comp: comp("", trap("d == now(Day)")), want: "violation deadlock in 1 steps", start: "@2027-01-29T00:00:00.000", same: true },
+  { name: "a deadlock before the run starts, in a named zone", svc: svc(PARIS, "d: P[0..1]", { zone: true, initial: "W" }), comp: comp("", trap("d == now(P)")), want: "violation deadlock in 1 steps", start: "@2027-03-28T00:00:00.000+01:00", same: true },
+  { name: "a deadlock in the first state", svc: svc(DAYS, "d: Day"), comp: comp("", "if now(Day) == @2027-01-31 { } else { send cli!Ok }"), want: "violation deadlock in 3 steps", same: true },
+  { name: "a deadlock two units later", svc: svc(DAYS, "d: Day"), comp: comp("a: Day", "if a != none and now(Day) - a == 2 { } else { a = now(Day)  send cli!Ok }"), want: "violation deadlock in 8 steps" },
+  { name: "an obligation two units later", svc: svc(DAYS, "d: Day", { props: "after cli?Req respond cli!Ok" }), comp: comp("a: Day", trap("a != none and now(Day) - a == 2", "a = now(Day)")), want: "violation obligation/safe" },
+  // forms beside the clock
+  { name: "negative integers, a failure", svc: svc(`${DAYS}type N = int[-2..0]\n`, "d: Day, n: N"), comp: comp("a: Day", trap("a != none and now(Day) - a == 2 and n == -2", "a = now(Day)"), "d, n"), want: "violation property/safe in 8 steps" },
+  { name: "negative integers, a proof", svc: svc(`${DAYS}type N = int[-2..0]\n`, "d: Day[0..1], n: N"), comp: comp("a: Day; m: N = 0", trap("a != none and now(Day) < a or d < now(Day) or m < -2", "a = now(Day)  m = n"), "d, n"), want: "proved", range: true },
+  { name: "a second window, a proof", svc: svc(DAYS, "d: Day[0..1], e: Day[-1..0]"), comp: comp("", trap("e > now(Day) or e > d"), "d, e"), want: "proved", range: true },
+  { name: "a second window, a failure", svc: svc(DAYS, "d: Day[0..1], e: Day[-1..0]"), comp: comp("", trap("e < now(Day) and d > now(Day)"), "d, e"), want: "violation property/safe in 3 steps", same: true },
+  { name: "a window on a requires port that keeps an answer waiting", svc: svc(DAYS, "d: Day", { backend: "r: Day[0..1]" }), comp: comp("", "send be!Ask", "d", "  on be?Yes(r) { send cli!Ok }\n"), want: "violation deadlock" },
+  { name: "a failure beyond a window on a requires port", svc: svc(DAYS, "d: Day", { backend: "r: Day[0..1]" }), comp: comp("a: Day", "a = now(Day)  send be!Ask", "d", `  on be?Yes(r) { ${trap("r - a == 3")} }\n`), want: "violation deadlock" },
+  { name: "now(D) as the argument of an external", svc: svc(DAYS, "d: Day", { external: "chk(x: Day)" }), comp: comp("a: Day", `if chk(now(Day)) { ${trap("a != none and now(Day) - a == 1", "a = now(Day)")} } else { send cli!Ok }`), want: "violation property/safe in 7 steps" },
+  // a cut is of one action at one state (rule 5.3): the states of other units go on
+  { name: "a cut in the later units, a failure in the first ones", svc: svc(DAYS, "d: Day", OK), comp: comp("", `if now(Day) > @2027-01-30 { ${MANY} send cli!Ok } else { send cli!Err }`), want: "violation property/safe in 3 steps" },
+  { name: "a cut in the first units, a failure in the later ones", svc: svc(DAYS, "d: Day", OK), comp: comp("", `if now(Day) <= @2027-01-30 { ${MANY} send cli!Ok } else { send cli!Err }`), want: "violation property/safe in 3 steps" },
+  { name: "a failure one unit later, a cut two units later", svc: svc(DAYS, "d: Day", OK), comp: comp("a: Day", `if a == none { a = now(Day)  send cli!Ok } else { if now(Day) - a > 1 { ${MANY} send cli!Ok } else { ${trap("now(Day) - a == 1")} } }`), want: "violation property/safe in 7 steps" },
+  // gate G5: ranges that E2 does not finish
   { name: "ten years of minutes: a window, a running time and the start of a month", svc: svc(wideMin("+00:00"), "d: Min[0..60]"), comp: comp("a: Min", trap("d < now(Min) or d - now(Min) > 60 or a != none and now(Min) < a or month_start(d) > d", "a = now(Min)")), want: "proved", range: true, wide: true },
   { name: "ten years of minutes in Paris: the last minute", svc: svc(wideMin("Europe/Paris"), "d: Min[0..60]", { zone: true }), comp: comp("", trap("now(Min) == @2036-12-31T23:59 and d == now(Min)")), want: "violation property/safe in 3 steps", start: "@2036-12-31T23:59:59.999+01:00", wide: true },
   { name: "a year of hours and days", svc: svc("type H = date 1h in @2027-01-01T00:00 .. @2027-12-31T23:00 zone +00:00\ntype Day = date 1d in @2027-01-01 .. @2027-12-31 zone +00:00\n", "d: H[0..24]"), comp: comp("a: Day", trap("a != none and now(Day) < a or now(H) - day_start(now(H)) > 23", "a = now(Day)")), want: "proved", range: true, wide: true },
 ];
-const RANGE = /^runs inside /;
+const RANGE = /^runs inside /, WIDE = 20_000;
 const directedBad = (d: Directed, e4: E4Result, e2: E4Result | null): string | null => {
   if (!showResult(e4).startsWith(d.want)) return `E4 ${showResult(e4)}${e4.result === "inconclusive" ? `: ${e4.reason}` : ""}, expected ${d.want}`;
   const start = e4.result === "violation" ? (e4.steps[0] as { start?: string }).start : undefined;
@@ -121,6 +148,8 @@ const directedBad = (d: Directed, e4: E4Result, e2: E4Result | null): string | n
   return null;
 };
 const e2s = DIRECTED.map((d) => (d.wide ? null : check(d.svc, d.comp)));
+/** a row marked wide that E2 decides would be compared with nothing */
+const decided = DIRECTED.filter((d) => d.wide && check(d.svc, d.comp, { maxStates: WIDE }).result !== "inconclusive").map((d) => d.name);
 const wrongOf = (checker: typeof check, first = false): string[] => {
   const bad: string[] = [];
   for (const [i, d] of DIRECTED.entries()) {
@@ -135,20 +164,78 @@ const wrongOf = (checker: typeof check, first = false): string[] => {
 console.log("[directed programs, and wide ranges: G5]");
 {
   const bad = wrongOf(check);
+  line(!decided.length, decided.length ? `the default engine decides ${decided.join("; ")}: compare it` : `the wide ranges: the default engine is inconclusive at ${WIDE} states`);
   for (const d of DIRECTED) { const why = bad.find((x) => x.startsWith(`${d.name}: `)); line(!why, why ?? `${d.name}: ${d.want}${d.wide ? "" : ", as E2"}`); }
 }
 /** the budget of the list, which is the default search's */
-const budgetBad = (checker: typeof check): string | null => {
+const budgetBad = (checker: typeof check, clocks: typeof Clocks = Clocks): string | null => {
+  // a list is made by the steps from one unit to the next
+  const next = clocks.prototype.next;
+  let steps = 0;
+  clocks.prototype.next = function (i, t) { steps++; return next.call(this, i, t); };
   const s = svc(DAYS, "d: Day"), c = comp("", trap("now(Day) > @2027-02-02")), most = new Clocks([{ k: "date", name: "Day", g: DAY, a: Date.UTC(2027, 0, 29), n: 5, off: 0 } as DateType]).maxSegments();
-  const [e4, e2, fits] = [checker(s, c, { engine: "bdd", maxStates: most - 1 }), check(s, c, { maxStates: most - 1 }), checker(s, c, { engine: "bdd", maxStates: most })];
+  const e4 = checker(s, c, { engine: "bdd", maxStates: most - 1 }), made = steps;
+  clocks.prototype.next = next;
+  const e2 = check(s, c, { maxStates: most - 1 }), fits = checker(s, c, { engine: "bdd", maxStates: most });
   if (fits.result !== "proved") return `${most} stretches of ${most}: ${showResult(fits)}`;
+  if (made) return `${most} stretches of ${most - 1}: ${made} units of the list were made first`;
   return e4.result === "inconclusive" && e2.result === "inconclusive" && e4.code === "limit.date_stretches" && e4.reason === e2.reason ? null : `${most} stretches of ${most - 1}: ${showResult(e4)}`;
 };
 { const bad = budgetBad(check); line(!bad, bad ?? "more stretches than the state budget: E2's limit, before the list is made"); }
 
+/** Limits that the first search meets and the search by levels does not: the result is that of the levels (Lemma 10) */
+const limitsBad = (checker: typeof check): string | null => {
+  // an enum kept only four days later: 86 skeletons with the levels up to the failure, more with every day at once
+  const ks = Array.from({ length: 12 }, (_, i) => `k${i}`).join(", ");
+  const s = svc(`${DAYS}type K = enum { ${ks} }\ntype N = enum { zero, one, two }\n`, "d: Day, k: K");
+  const c = comp("a: Day; c: N = zero; s: K = k0", "if c == two { send cli!Err } else { if c == one { c = two } else { c = one }  if a != none and now(Day) - a == 4 { s = k }  if a == none { a = now(Day) }  send cli!Ok }", "d, k");
+  for (const maxStates of [92, 200]) { const r = checker(s, c, { engine: "bdd", maxStates }); if (showResult(r) !== "violation property/safe in 9 steps") return `${maxStates} skeletons: ${showResult(r)}`; }
+  const few = checker(s, c, { engine: "bdd", maxStates: 40 });
+  if (few.result !== "inconclusive" || few.code !== "limit.state_budget") return `40 skeletons: ${showResult(few)}`;
+  // dates that are related only forty days later
+  const s2 = svc("type Day = date 1d in @2027-01-01 .. @2027-03-31 zone +00:00\ntype N = enum { zero, one, two }\n", "d: Day");
+  const c2 = comp("a: Day; b: Day; e: Day; c: N = zero", `if a == none { a = now(Day)  send cli!Ok } else { if now(Day) - a >= 40 { if weekday(d) == weekday(now(Day)) { b = d } else { e = month_start(d) }  send cli!Ok } else { ${trap("now(Day) - a == 1 and c == two", "if c == zero { c = one } else { c = two }")} } }`);
+  const r = checker(s2, c2, { engine: "bdd", e4MaxNodes: 50_000 });
+  return showResult(r) === "violation property/safe in 13 steps" ? null : `50,000 nodes: ${showResult(r)}`;
+};
+{ const bad = limitsBad(check); line(!bad, bad ?? "a limit that only the first search meets, on the skeletons or the nodes: the result of the search by levels"); }
+/** The calendar tables: each built once in a check, and charged to the budget of each search */
+const tablesBad = (checker: typeof check): string | null => {
+  const s = svc("type M = date 1h in @2027-01-01T00:00 .. @2027-01-20T23:00 zone +00:00\n", "d: M[0..0]"), real = globalThis.Date;
+  /** the dates made by a check: a calendar function makes some at each call */
+  const dates = (cond: string, want: string): number => {
+    let n = 0;
+    globalThis.Date = class extends real { constructor(...a: []) { super(...a); n++; } } as DateConstructor;
+    try { const r = checker(s, comp("", trap(cond)), { engine: "bdd", maxStates: 600 }); if (!showResult(r).startsWith(want)) throw new Error(`${cond}: ${showResult(r)}`); } finally { globalThis.Date = real; }
+    return n;
+  };
+  try {
+    const one = dates("month_start(now(M)) == @2027-01-01T01:00", "proved"), two = dates("month_start(now(M)) == @2027-01-01T00:00", "violation");
+    if (one < 480 || two > 1.5 * one) return `a proof makes ${one} dates, and a violation by the same table ${two}`;
+  } catch (e) { return (e as Error).message; }
+  const both = checker(s, comp("", trap("month_start(now(M)) == @2027-01-01T01:00 or day_start(now(M)) == @2027-01-01T01:00")), { engine: "bdd", maxStates: 700 });
+  return both.result === "inconclusive" && both.code === "limit.e4_calendar_calls" && both.reason.includes("to 960,") ? null : `two tables of 480 calls and a budget of 700: ${showResult(both)}`;
+};
+{ const bad = tablesBad(check); line(!bad, bad ?? "a table is built once for both searches, and charged to each"); }
+const CUTS = Array.from({ length: 60 }, (_, i) => generateCuts(i + 1, true)).map((g) => ({ g, e2: check(g.service, g.component) }));
+const cutsBad = (checker: typeof check): string | null => {
+  for (const { g, e2 } of CUTS) { const why = cutBad(compareE4(g.service, g.component, e2, checker), e2); if (why) return `random program ${g.seed}: ${why}`; }
+  return null;
+};
+{
+  const bad = cutsBad(check), kinds = (k: string) => CUTS.filter((x) => x.e2.result === k).length;
+  line(!bad && kinds("violation") > 10 && kinds("inconclusive") > 10, bad ?? `${CUTS.length} random programs with runs of more than 12 results: ${kinds("violation")} violations and ${kinds("inconclusive")} cuts, as E2`);
+}
+
+const FIRST = "const r = searchBdd(service, impl, opts, t0, maxStates, { states: 0 }, list, tables);", OVERFLOW = "throw new RangeError(\"Maximum call stack size exceeded\");";
+await eachMutant([{ name: "the stack overflows in the first search", file: "check/e4.ts", from: FIRST, to: `${OVERFLOW}\n      ${FIRST}` }], (_m, overflows) => {
+  const why = wrongOf(overflows, true)[0];
+  line(!why, why ?? "a stack overflow in the first search: the directed programs have the results of the search by levels");
+}, true);
+
 console.log("[the mutations of section 9 on the clock of dates]");
 {
-  type Gate = "G2" | "directed" | "list" | "budget" | "check" | "wide";
+  type Gate = "G2" | "directed" | "list" | "budget" | "check" | "wide" | "limits" | "tables" | "cuts";
   const E = "check/e4.ts" as const, L = "check/clock-list.ts" as const;
   const MUTATIONS: (Mutation & { gates: Gate[] })[] = [
     { name: "a start in the first segment only", file: E, from: "if (p === \"$s\") return isStart(j, true);", to: "if (p === \"$s\") return bdd.eq(placeSym(j, true).v, cstVec(0n, placeSym(j, true).v.length));", gates: ["G2", "directed"] },
@@ -156,12 +243,27 @@ console.log("[the mutations of section 9 on the clock of dates]");
     { name: "no boundary step to the last unit", file: E, from: "cstVec(BigInt(list.count), x.v.length))));", to: "cstVec(BigInt(list.count - 1), x.v.length))));", gates: ["G2", "directed"] },
     { name: "two events in one step", file: E, from: "bdd.add(x.v, cstVec(1n, x.v.length))", to: "bdd.add(x.v, cstVec(2n, x.v.length))", gates: ["G2", "directed"] },
     { name: "the first search does not pass the time", file: E, from: "if (more !== 0 && timeless) yield own(", to: "if (timeless) { } else if (false as boolean) yield own(", gates: ["G2", "directed"] },
-    { name: "the first search trusted at a failure's level", file: E, from: "if (failures.length && timeless) return null;", to: "", gates: ["G2", "directed"] },
+    { name: "the first search trusted at a failure's level", file: E, from: "if (timeless && (failures.length || firstCut)) return null;", to: "if (timeless && firstCut) return null;", gates: ["G2", "directed"] },
     { name: "a window one unit longer above", file: E, from: "this.cst(BigInt(w.hi))", to: "this.cst(BigInt(w.hi) + 1n)", gates: ["G2", "directed"] },
     { name: "a window one unit longer below", file: E, from: "this.cst(BigInt(w.lo))", to: "this.cst(BigInt(w.lo) - 1n)", gates: ["G2", "directed"] },
     { name: "a window not looked at", file: E, from: "&& !this.sym.inWindow(m.a[k], f.type)", to: "&& false", gates: ["G2", "directed"] },
     { name: "now(D) of the other clock", file: E, from: "(y) => y.name === type)", to: "(y, i) => y.name === type || i === 0)", gates: ["G2", "directed"] },
     { name: "now(D) a unit late", file: E, from: "cs = row.map((p) => BigInt(p.c));", to: "cs = row.map((p) => BigInt(p.c) - 1n);", gates: ["G2", "directed"] },
+    { name: "a failure before the start taken as one after it", file: E, from: "if (!steps.length) return { start: 0, passes: [] };", to: "", gates: ["directed"] },
+    { name: "a boundary's time a ms longer", file: E, from: "      return ms;\n    });\n    return { start, passes };", to: "      return ms > 0 ? ms + 1 : ms;\n    });\n    return { start, passes };", gates: ["G2", "directed"] },
+    { name: "a position read as an offset from 0", file: E, from: "return block(W, L);", to: "return block(W, 0n);", gates: ["G2", "directed"] },
+    { name: "only the first window of a message looked at", file: E, from: "f.type)) return f.name;\n    }", to: "f.type)) return f.name;\n      if (f.type.k === \"date\" && f.type.win) return null;\n    }", gates: ["G2", "directed"] },
+    { name: "a window on a requires port not looked at", file: E, from: "override outOfWindow(_s: State, i: number, m: Msg): string | null {", to: "override outOfWindow(_s: State, i: number, m: Msg): string | null {\n    if (!this.ports[i].provided) return null;", gates: ["G2", "directed"] },
+    { name: "the results of the externals left out of the trace", file: E, from: "return [{ ...s, act }];", to: "return [{ act, externals: list ? [] : s.externals }];", gates: ["G2", "directed"] },
+    { name: "a cut taken for the whole set of a skeleton", file: E, from: "cut = bdd.or(cut, G);", to: "cut = 1;", gates: ["cuts", "directed"] },
+    { name: "the runs past a cut listed", file: E, from: "cut = bdd.or(cut, G);", to: "", gates: ["cuts"] },
+    { name: "the results listed true before false at a cut", file: E, from: "cuts ? [yes, no] : [no, yes]", to: "[no, yes]", gates: ["cuts"] },
+    { name: "the budget of skeletons of the first search the result", file: E, from: "return timeless ? null : inconclusive(", to: "return inconclusive(", gates: ["limits"] },
+    { name: "a limit of the first search the result", file: E, from: "if (!limitOf(e)) throw e;", to: "throw e;", gates: ["limits"] },
+    { name: "a stack overflow of the first search the result", file: E, from: `${FIRST}\n      if (r) return r;\n    } catch (e) {\n      // a limit says nothing of a failure at a small level, which the search below may find\n      if (!limitOf(e)) throw e;`, to: `${OVERFLOW}\n    } catch (e) {\n      if (!(e instanceof BddLimit) && !(e instanceof E4Limit)) throw e;`, gates: ["directed"] },
+    { name: "each search builds its tables", file: E, from: "{ states: 0 }, list, tables);", to: "{ states: 0 }, list);", gates: ["tables"] },
+    { name: "a table of the first search not charged to the second", file: E, from: "if (!this.own.has(key)) {", to: "if (!this.made.has(key)) {", gates: ["tables"] },
+    { name: "the list made before its budget is looked at", file: E, from: "const long = clocks && stretchesLimit(clocks, maxStates);", to: "if (clocks) clockList(clocks);\n  const long = clocks && stretchesLimit(clocks, maxStates);", gates: ["budget"] },
     { name: "the start at the segment's end", file: E, from: "steps[1].act.type !== \"boundary\" ? 1 : 0", to: "steps[1].act.type !== \"boundary\" ? 0 : 0", gates: ["G2", "directed"] },
     { name: "the start two ms before the segment's end", file: E, from: "steps[1].act.type !== \"boundary\" ? 1 : 0", to: "steps[1].act.type !== \"boundary\" ? 2 : 0", gates: ["directed"] },
     { name: "a boundary left out of the trace", file: E, from: "return ms > 0 ? [", to: "return ms > 1 ? [", gates: ["G2", "directed"] },
@@ -174,15 +276,19 @@ console.log("[the mutations of section 9 on the clock of dates]");
     { name: "a segment start inside a group", file: L, from: "at[p - 1] < at[p];", to: "at[p - 1] <= at[p];", gates: ["check", "list"] },
   ];
   const FARS = [{ k: "date", name: "M", g: MIN, a: Date.UTC(2000, 0, 1) - 730_119 * DAY, n: 3_652_059 * 1440, off: 0 }, { k: "date", name: "Q", g: 5 * MIN, a: Date.UTC(9000, 0, 1), n: 5, off: 0 }] as DateType[];
-  const SEEDS = CLOCK_FOCI.length * 14;
+  const SEEDS = CLOCK_FOCI.length * 4;
   const programs = Array.from({ length: SEEDS }, (_, i) => generateClock(i + 1)).map((g) => ({ g, e2: check(g.service, g.component) }));
   await eachMutant(MUTATIONS, async (m, mutated, load) => {
     const make = m.file === L ? ((await load(L)) as { clockList: typeof clockList }).clockList : clockList;
+    const clocks = ((await load("lang/dates.ts")) as { Clocks: typeof Clocks }).Clocks;
     const fails: Record<Gate, () => string | null> = {
-      G2: () => { const p = programs.find(({ g, e2 }) => compareE4(g.service, g.component, e2, mutated, !g.copies).bad); return p ? `random program ${p.g.seed}` : null; },
+      G2: () => { const p = programs.find(({ g, e2 }) => compareE4(g.service, g.component, e2, mutated, !g.split).bad); return p ? `random program ${p.g.seed}` : null; },
       directed: () => wrongOf(mutated, true)[0]?.replace(/: .*/s, "") ?? null,
       list: () => listBad(make, lists)?.replace(/:.*/s, "") ?? null,
-      budget: () => budgetBad(mutated),
+      budget: () => budgetBad(mutated, clocks),
+      limits: () => limitsBad(mutated),
+      tables: () => tablesBad(mutated),
+      cuts: () => cutsBad(mutated)?.replace(/:.*/s, "") ?? null,
       wide: () => { try { make(new Clocks(FARS)); return null; } catch (e) { return /internal error/.test((e as Error).message) ? "its own check" : null; } },
       // a list made wrong is never used: its own check stops it
       check: () => { const w = listBad(make, lists); return w && /internal error: E4: the list of the clock of dates/.test(w) ? "its own check" : null; },

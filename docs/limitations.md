@@ -196,8 +196,9 @@ suggests. The language reference is [spec.md](spec.md).
     does not commute cannot be reproduced by the runtime.
 - **Engine E4 (0.1).** `--engine bdd` takes the forms of 0.x, dates (their clock too, without `time`) and values of
   `duration` types, with properties that bind no integer and no date field; a state has at most 64 integer places, and
-  the search stops as `inconclusive` beyond 4,000,000 BDD nodes, or when its tables of the calendar functions would take
-  more calls than `--max-states`.
+  the search stops as `inconclusive` beyond 4,000,000 BDD nodes, when its tables of the
+  calendar functions would take more calls than `--max-states`, or when a run can start in more stretches of its date
+  types than that.
 - **Maps and sets (0.1).**
   - An entry's instant is stored as a time variable's is: `t + D` is not, and a timer starts at `now ± D` or at a
     stored instant without an offset.
