@@ -59,7 +59,7 @@
 // themselves, so that a test can pause a run at any point and resume it later (a pause is a delay, durable-op6.md
 // Lemma D). Everything is synchronous (decision Q13): the store's operations, the step, the checks.
 import { performance } from "node:perf_hooks";
-import { ClockWentBack, Runtime, RuntimeError, StepError, checkModuleVersion, clocksOff, describeThrown, recordDropped, recordElsewhere, recordsTaken, type Delivery, type Generated, type InstanceData, type Outbound, type RuntimeOptions, type Scheduled, type Value } from "../index.js";
+import { ClockWentBack, Runtime, RuntimeError, StepError, checkModuleVersion, clocksOff, describeThrown, recordDropped, recordElsewhere, roomFor, recordsTaken, type Delivery, type Generated, type InstanceData, type Outbound, type RuntimeOptions, type Scheduled, type Value } from "../index.js";
 import { ageOf, type AgeOf } from "../age.js";
 import { ErrorsRead, SeveralErrors, causeOf, giftsSoFar, holds } from "../errors.js";
 import { refuseForms } from "../frontend.js";
@@ -414,7 +414,7 @@ interface Frame { kept: unknown[]; came: Map<unknown, Set<unknown>>; clock: numb
 /** the entry going on, of whatever runtime of the process: a callback of one may take an entry of another */
 let going: Frame | undefined;
 /** the messages of `es`, each once, for a notice */
-const saysOf = (es: unknown[]): string => [...new Set(es.map(describeThrown))].join("; ");
+const saysOf = (es: unknown[]): string => { const room = roomFor(); return [...new Set(es.map((e) => describeThrown(e, room)))].join("; "); };
 export { SeveralErrors };
 
 /** What the executor remembers of an instance, all lost at a crash. */
@@ -858,7 +858,7 @@ export class DurableRuntime {
    *  read here, once; what is done with them after goes over what was read */
   private whole(x: string, e: unknown, { kept, came, since }: Frame, outer: Frame | undefined): void {
     const met = new ErrorsRead([e, ...kept], since), its = met.held.get(e)!;
-    const others = [...new Set(kept)].filter((k) => k !== e && !(its.step && k === its.cause));
+    const others = [...new Set(kept)].filter((k) => !Object.is(k, e) && !(its.step && Object.is(k, its.cause)));
     for (const k of met.held.keys()) for (const c of came.get(k) ?? []) if (!met.held.has(c)) { others.push(c); met.add(c); }
     const given = others.length > 0 && met.give(e, others);
     if (others.length && !given) giveNotice(this.opts, `an error in an entry on '${x}' that threw another: ${saysOf(met.list(others, true))}`);

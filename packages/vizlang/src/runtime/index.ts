@@ -411,14 +411,64 @@ export class OtherRules extends RuntimeErr {
   constructor(message: string, readonly runtime: object, values: Record<string, unknown>) { super(message, undefined, { code: "runtime.tz_stored_mismatch", values }); }
 }
 
-/** A thrown value as text, never throwing itself (a bigint, a circular object, an error whose `message` getter throws, an
- *  object whose toString throws). */
-export function describeThrown(v: unknown): string {
-  if (isA(v, Error)) { try { return String(v.message); } catch { return "an error whose message cannot be read"; } }
-  if (typeof v === "string") return v;
-  try { const j = JSON.stringify(v); if (j !== undefined) return j; } catch { /* not JSON: a bigint or a cycle */ }
-  try { return String(v); } catch { /* no text of its own */ }
-  try { return Object.prototype.toString.call(v); } catch { return "a value whose description throws"; }
+/** What the texts of the errors of one entry may still take together (rule H, docs/design/durable-proof.md 3.9): their
+ *  characters, and the values and fields read to write an object out. The host's errors may hold one another in any way, so
+ *  that each text is short and all of them have no end in practice */
+export interface Room { left: number }
+const ROOM = 10_000_000, LARGE = 10_000, SMALL = 100;
+export const roomFor = (): Room => ({ left: ROOM });
+
+/**
+ * A thrown value as text, never throwing itself (a bigint, a circular object, an error whose `message` getter throws, an
+ * object whose toString throws). A value that is no error is written as JSON, or by its first fields when that takes more
+ * than `LARGE` characters, values and fields. With `room`, the texts written with it are bounded together: a message takes a
+ * tenth of what is left at most, an object `LARGE` while nine tenths are left, and each `SMALL` at least, so that every one is
+ * named; once nothing is left an object is not opened.
+ */
+export function describeThrown(v: unknown, room?: Room): string {
+  const text = textOf(v, room);
+  if (!room) return text;
+  const most = Math.max(SMALL, Math.floor(room.left / 10));
+  room.left = Math.max(0, room.left - Math.min(most, text.length));
+  return text.length > most ? `${text.slice(0, most)}... (cut)` : text;
+}
+function textOf(v: unknown, room?: Room): string {
+  let of = v;
+  if (isA(v, Error)) { try { of = v.message; } catch { return "an error whose message cannot be read"; } }
+  if (typeof of === "string") return of;
+  if (typeof of === "object" && of !== null) {
+    if (room && !room.left) return "an object, not written out";
+    const j = jsonOf(of, !room || room.left > 0.9 * ROOM ? LARGE : SMALL, room);
+    if (j !== undefined) return j;
+  }
+  // (an array with a bigint or a cycle: its own text would go through all it holds)
+  try { if (!Array.isArray(of)) return String(of); } catch { /* no text of its own */ }
+  try { return Object.prototype.toString.call(of); } catch { return "a value whose description throws"; }
+}
+/** the JSON of the object `v`, or its first fields when it takes more than `most`; none when it has none (a bigint, a cycle) */
+function jsonOf(v: object, most: number, room?: Room): string | undefined {
+  const STOP = {}, seen: string[] = [], use = (n: number) => { if (room) room.left = Math.max(0, room.left - n); };
+  let left = most, root: unknown = STOP;
+  const spend = (n: number) => { left -= n; use(n); if (left < 0) throw STOP; };
+  try {
+    return JSON.stringify(v, function (this: unknown, k: string, x: unknown) {
+      if (root === STOP) root = x;
+      else if (this === root && seen.length < SMALL) {
+        const s = typeof x === "string" ? JSON.stringify(x.length > SMALL ? `${x.slice(0, SMALL)}...` : x) : typeof x === "object" && x !== null ? "..." : typeof x === "function" || typeof x === "symbol" || typeof x === "bigint" ? "..." : String(x);
+        seen.push(Array.isArray(root) ? s : `${JSON.stringify(k.slice(0, SMALL))}:${s}`);
+      }
+      // (an object's fields are listed whole before the first is read: they count too; a list, which its own `toJSON` may have
+      // made whole, counts for the texts written together alone, since its members are read one by one)
+      if (Array.isArray(x)) use(x.length);
+      spend(1 + k.length + (typeof x === "string" ? x.length : typeof x === "object" && x !== null && !Array.isArray(x) ? Object.keys(x).length : 0));
+      return x;
+    });
+  } catch (e) {
+    // (a depth the stack does not hold is too large too)
+    if (e !== STOP && !(isA(e, RangeError) && seen.length)) return undefined;
+    const all = [...seen, "..."].join();
+    return Array.isArray(root) ? `[${all}]` : `{${all}}`;
+  }
 }
 
 /** PO11: a step that ended with an exception after it found breaches. The runtime creates it, so it always carries

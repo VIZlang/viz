@@ -51,7 +51,7 @@ import { DurableRuntime, OverCapacity, RunStopped, StaleGeneration, StoreBreach,
 import { causeOf, errorsOf } from "./errors.js";
 import { refuseForms } from "./frontend.js";
 import { breachOf, heldBy, isA, optionsOver } from "./hooks.js";
-import { BadMessage, Delivery, Generated, OtherRules, Outbound, Runtime, RuntimeOptions, Scheduled, StepError, Violation, checkModuleVersion, describeThrown } from "./index.js";
+import { BadMessage, Delivery, Generated, OtherRules, Outbound, Runtime, Room, RuntimeOptions, Scheduled, StepError, Violation, checkModuleVersion, describeThrown, roomFor } from "./index.js";
 
 export interface HttpOptions {
   /** where to listen (default: port 0, any free port, on 127.0.0.1) */
@@ -106,23 +106,23 @@ class Told {
 }
 
 /** a thrown value as text, for a report, which never throws */
-const say = (x: unknown): string => { try { return String(describeThrown(x)); } catch { return "a value whose description throws"; } };
+const say = (x: unknown, room?: Room): string => { try { return String(describeThrown(x, room)); } catch { return "a value whose description throws"; } };
 /**
  * PO11: what the step of a timer that an adapter fires has to report, `e`, to the host's onError, or to standard error. The
  * one report of both adapters: it never throws, and leaves no rejection behind. An onError that cannot be read (a getter that
  * throws), that throws, or that returns a promise that rejects, is written to standard error with what it was to be given, and
- * not called again for it
+ * not called again for it. `room`: what the texts of the errors reported together may take (rule H)
  */
-function reportOf(opts: { onError?: (error: Error, timer: Scheduled) => void }, t: Scheduled, e: unknown): void {
-  const err = isA(e, Error) ? e : new Error(`the step threw ${say(e)}`);
+function reportOf(opts: { onError?: (error: Error, timer: Scheduled) => void }, t: Scheduled, e: unknown, room = roomFor()): void {
+  const err = isA(e, Error) ? e : new Error(`the step threw ${say(e, room)}`);
   const where = `viz runtime: ${"timer" in t ? `timer '${t.timer}'` : `timeout of '${t.port}'`} of '${t.entity}'`;
   try {
     const tell = opts.onError;
-    if (!tell) { console.error(`${where}: ${say(err)}`); return; }
+    if (!tell) { console.error(`${where}: ${say(err, room)}`); return; }
     const r: unknown = tell.call(opts, err, t);
     if (r !== null && (typeof r === "object" || typeof r === "function") && typeof (r as PromiseLike<unknown>).then === "function")
-      (r as PromiseLike<unknown>).then(undefined, (h: unknown) => { console.error(`${where}: onError rejected with ${say(h)} on: ${say(err)}`); });
-  } catch (h) { console.error(`${where}: onError threw ${say(h)} on: ${say(err)}`); }
+      (r as PromiseLike<unknown>).then(undefined, (h: unknown) => { console.error(`${where}: onError rejected with ${say(h, room)} on: ${say(err, room)}`); });
+  } catch (h) { console.error(`${where}: onError threw ${say(h, room)} on: ${say(err, room)}`); }
 }
 
 const PATH = /^\/v0\/([^/]+)\/([^/]+)\/([^/]+)$/;
@@ -158,22 +158,29 @@ function readBody(req: http.IncomingMessage, cap: number, tooLarge: () => void, 
 
 /** the longest wait of setTimeout: a longer one is taken in parts */
 const MAX_WAIT = 2 ** 31 - 1;
-/** a timer the adapter holds: when it was armed, and the least instant at which a reading of the clock put its deadline, both by
- *  the process's monotonic clock */
-interface Armed { since: number; due: number }
-const armedNow = (): Armed => ({ since: performance.now(), due: Infinity });
+/** a timer the adapter holds. Each reading of the clock puts its deadline at an instant of the process's monotonic clock: `due` is
+ *  the least of these still to come, `past` the last `due` that came with the timer not due by the clock (the arming, before any).
+ *  `left` is how far away the last reading put the deadline, and `still` the first reading that found the clock where the one
+ *  before had, of those that go on so to the last (`Infinity`: the last found it moved) */
+interface Armed { past: number; due: number; still: number; left: number }
+const armedNow = (): Armed => ({ past: performance.now(), due: Infinity, still: Infinity, left: Infinity });
 /**
  * How long the callback of the timer `a` waits, whose deadline is `left` ms away by the reading of the clock just made. A
  * callback that finds its deadline to come may be early by setTimeout's rounding, the end of one part of a long wait, or right
- * about a clock that was, or is, low: they look the same, so no reading is trusted with a wait it alone asks for. The wait is
- * `left` at most, and ends at `a.due`, or once the timer has been held twice as long as now, if that is sooner (`pause` at the
- * least): so, from the instant the clock reads right, a timer due is late by `pause` at most, and one whose every reading since
- * it was armed was low, by as long as they were (docs/spec.md, "The HTTP adapter fires timers")
+ * about a clock that was, or is, low or high: they look the same, so no reading is trusted with a wait it alone asks for. The
+ * wait is `left` at most, and ends at `a.due`, or once as long again has gone by as since `a.past`, if that is sooner (`pause` at
+ * the least). So, from the instant the clock reads right, a timer due is late by `pause` at most, or by as long as the readings
+ * before were wrong and a pause; and each wait doubles the time since `a.past`, which bounds their number (docs/spec.md, "The
+ * HTTP adapter fires timers"). A clock that stands has its readings spread in the same way, however near the deadline it stands
  */
 function partOf(a: Armed, left: number, pause: number): number {
   const now = performance.now();
+  a.still = left !== a.left ? Infinity : Math.min(a.still, now);
+  a.left = left;
+  if (a.due <= now) { a.past = a.due; a.due = Infinity; }
   a.due = Math.min(a.due, now + left);
-  return Math.max(0, Math.min(MAX_WAIT, left, Math.max(pause, Math.min(a.due, 2 * now - a.since) - now)));
+  const part = Math.min(a.due - now, now - a.past);
+  return Math.max(0, Math.min(MAX_WAIT, Math.max(now - a.still, Math.min(left, Math.max(pause, part)))));
 }
 
 export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "output">, opts: HttpOptions): Promise<HttpRuntime> {
@@ -276,7 +283,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     // the clock is read again after a pause
     const a = armedNow();
     let wait = pause;
-    try { wait = partOf(a, t.at - clock(), pause); } catch (e) { queueMicrotask(() => { reportOf(opts, t, e); }); }
+    try { wait = partOf(a, t.at - clock(), pause); } catch (e) { queueMicrotask(() => { if (!closed) reportOf(opts, t, e); }); }
     hold(t, wait, a);
   };
   /** the one handle of `t`, whose callback comes after `wait` ms (none after close, nor once a step that the host took
@@ -289,7 +296,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       // the clock could not be read: the timer, not fired, is tried again after `retryDelay`, as a message is, so a clock
       // that never can be is reported once in each pause for each timer.
       // Held first, then reported: onError may close the adapter, or take a step that arms the timer anew or drops it
-      const later = (e: unknown) => { hold(t, pause, a); reportOf(opts, t, e); };
+      const later = (e: unknown) => { if (closed) return; hold(t, pause, a); reportOf(opts, t, e); };
       let now: number;
       try { now = clock(); } catch (e) { later(e); return; }
       if (closed) return;
@@ -1132,12 +1139,13 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
   /** writes the errors of an entry to standard error: its own (`own` false: an answer tells it), and those that came with
    *  it. The run's stop is not an error to tell */
   const tell = (where: string, e: unknown, own = true) => {
-    errorsOf(e).forEach((x, k) => { if ((k || own) && !(isA(x, RunStopped))) console.error(`viz runtime: ${where}${k ? ", another error with it" : ""}: ${say(x)}`); });
+    const room = roomFor();
+    errorsOf(e).forEach((x, k) => { if ((k || own) && !(isA(x, RunStopped))) console.error(`viz runtime: ${where}${k ? ", another error with it" : ""}: ${say(x, room)}`); });
   };
   const told = new Told();
   // timers on the runtime's clock, as the 0.1 adapter arms them
-  const report = (e: unknown, t: Scheduled) => {
-    if (!isA(e, RunStopped)) reportOf(opts, t, e);
+  const report = (e: unknown, t: Scheduled, room?: Room) => {
+    if (!isA(e, RunStopped)) reportOf(opts, t, e, room);
   };
   const arm = (t: Scheduled) => {
     if (closed) return;
@@ -1160,7 +1168,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       // here no step is there to take a clock that throws: it is reported, and the timer is not fired
       let now: number;
       // (the timer is still due: the instance owes it, and a wake after `retryDelay` arms it again)
-      try { now = runtime.now(); } catch (e) { report(e, t); runtime.owe(t.entity); return; }
+      try { now = runtime.now(); } catch (e) { if (closed) return; report(e, t); runtime.owe(t.entity); return; }
       if (closed) return;
       if (t.at - now > 0) { hold(t, t.at - now, a); return; }
       try {
@@ -1171,7 +1179,8 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       } catch (e) {
         // a step that threw after its monitors found a breach (a hook that threw, say): the breach went to onBreach;
         // its cause, and the errors of the host's callbacks with it, are reported here
-        errorsOf(e).forEach((x, k) => { report(!k || isA(x, Error) ? x : new Error(`a callback of the host threw ${say(x)}`), t); });
+        const room = roomFor();
+        errorsOf(e).forEach((x, k) => { report(!k || isA(x, Error) ? x : new Error(`a callback of the host threw ${say(x, room)}`), t, room); });
       }
     }, partOf(a, left, Math.max(1, retryDelay))));
   };
