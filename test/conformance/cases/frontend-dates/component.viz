@@ -1,0 +1,15 @@
+component Book for Dates {
+  var last: Day
+  var best: Amount
+  timer wait
+  read Due(d) = last != none and d <= last
+  read Day(d) = d
+  read Above(a) = best != none and best < a
+  read Amount(a) = a
+  on cli?Put(due, a) {
+    if best == none { best = a } else { if best < a { best = a } }
+    if last == none { last = due  send cli!Done(due) }
+    else { if due > last { last = due  send cli!Done(due) } else { start wait after 1h } }
+  }
+  on wait { send cli!Later }
+}

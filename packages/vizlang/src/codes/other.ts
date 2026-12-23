@@ -48,5 +48,5 @@ export const CLI = {
   "gen.generated": { rule: "spec.md#generating-code-and-running-it", summary: "viz gen generated the module." },
   "gen.validation_failed": { rule: "spec.md#generating-code-and-running-it", summary: "viz gen refused to write a module its validator rejects (PO17): a bug of viz gen, not of the component." },
   "gen.named_zones": { rule: "spec.md#named-zones", summary: "Retired: before the generated code computed the clock of a named zone, viz gen refused a program whose date types name one.", values: ["zone"] },
-  "gen.frontend_forms": { rule: "spec.md#requests-reads-and-senders-01", summary: "viz gen refused a program with request clauses, reads or senders: the runtime does not run their rules yet, so no code is generated without them.", values: ["port"] },
+  "gen.frontend_forms": { rule: "spec.md#requests-reads-and-senders-01", summary: "viz gen refused a component that requires a contract with request clauses or reads: the runtime does not run a component as their client yet, so no code is generated without them.", values: ["port"] },
 } as const satisfies Record<string, CodeInfo>;

@@ -7,7 +7,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "../src/lang/parser.js";
-import { notRunYet } from "../../../test/conformance/harness.js";
 import { buildModel, type RComponent, type RService } from "../src/lang/typecheck.js";
 import { generate } from "./differential/generate.js";
 import { generateCollections } from "./differential/generate-collections.js";
@@ -33,7 +32,7 @@ export function corpusPrograms(): Program[] {
   for (const d of fs.readdirSync(path.join(root, "examples")).sort()) {
     const dir = path.join(root, "examples", d);
     if (!fs.existsSync(path.join(dir, "service.viz"))) continue;
-    for (const f of fs.readdirSync(dir).sort()) if (f.endsWith(".viz") && f !== "service.viz" && !notRunYet(`examples/${d}/${f}`, read(path.join(dir, "service.viz")), read(path.join(dir, f)))) out.push(loadProgram(`examples/${d}/${f}`, read(path.join(dir, "service.viz")), read(path.join(dir, f))));
+    for (const f of fs.readdirSync(dir).sort()) if (f.endsWith(".viz") && f !== "service.viz") out.push(loadProgram(`examples/${d}/${f}`, read(path.join(dir, "service.viz")), read(path.join(dir, f))));
   }
   const cases = path.join(root, "test", "conformance", "cases");
   for (const d of fs.readdirSync(cases).sort()) out.push(loadProgram(`cases/${d}`, read(path.join(cases, d, "service.viz")), read(path.join(cases, d, "component.viz"))));
@@ -83,6 +82,9 @@ export function gatePrograms(): Program[] {
         r = (x + 1) + neg  r = (x + 1) * z
         send cli!Ok
       } }`),
+    // item 9 (R69): a read of two parameters, whose places a mutation may swap, on a port with senders
+    own("two-parameters", "type R = enum { A, B }  contract F { message Go(n: int[0..3])  message Ok  queue 1  protocol { initial I  I ? Go -> W  W ! Ok -> I }  read Sub(a: int[0..3], b: int[0..3]): int[-3..3] } service S { provides cli: F from R  allow { cli?Go by A  cli@Sub by any } }",
+      "component C for S { var r: R = A  read Sub(a, b) = a - b  on cli?Go(n) from w { r = w  send cli!Ok } }"),
     // the branches of R38 (an instant field compared with none), R47 and R48 (none stored), R58 and R61 (at now)
     own("none-and-now", `type Height = timeline back 2 max 1 ${F} service S { provides cli: F  time { timer lag 1ms } }`, `component C for S {
       var t: time  var h: Height  var m: map int[0..3] -> { a: time, t: timer } max 2  var r: int[0..1] = 0  timer T
