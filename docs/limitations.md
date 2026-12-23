@@ -38,7 +38,9 @@ suggests. The language reference is [spec.md](spec.md).
   number, are refused (the step throws; over HTTP a 500). The first changes nothing; the second changes nothing but
   the counters, which keep their reading, as after any refused step (it is what the world did).
 - **A named time zone is fixed in the program** (docs/spec.md, "Named zones"): each date type has one zone, and a zone
-  chosen per instance is O1 of docs/design/item4-proof.md, section 11. `--engine bdd` refuses dates.
+  chosen per instance is O1 of docs/design/item4-proof.md, section 11. `--engine bdd` takes
+  the dates of a named zone as values, and refuses a program that reads the clock of dates (milestone M3 of
+  docs/design/item5-proof.md, section 10).
 
 ## Checks that are narrower than they look
 

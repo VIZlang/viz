@@ -62,6 +62,12 @@
       "summary": "The units a message's date fields may take are more than the state budget."
     },
     {
+      "code": "limit.e4_calendar_calls",
+      "area": "limit",
+      "rule": "spec.md#engine-e4-wide-integer-ranges-01",
+      "summary": "The tables of the calendar functions that engine E4 needs take more calls of the calendar than the state budget: the interval of the dates, times that of the months of an add_months."
+    },
+    {
       "code": "limit.e4_resources",
       "area": "limit",
       "rule": "spec.md#engine-e4-wide-integer-ranges-01",

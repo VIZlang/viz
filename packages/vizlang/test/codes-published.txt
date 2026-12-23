@@ -8,6 +8,7 @@ gen.validation_failed
 limit.accelerated_trace
 limit.date_stretches
 limit.date_units
+limit.e4_calendar_calls
 limit.e4_resources
 limit.external_calls
 limit.ordered_combinations
