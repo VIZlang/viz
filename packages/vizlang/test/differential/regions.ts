@@ -198,22 +198,26 @@ class RegionClock implements StepClock {
  *  what it was given, and what it returned (nothing: an error of the program, or a choice not made yet). `fresh`: it made a
  *  new value */
 export interface Ran { what: "run" | "read"; name: string; msg: string; vars: Vars; args: Value[]; key?: Value; inst?: Value; out?: { vars: Vars; sends: Send[]; timers?: TimerOp[] }; value?: Value; failed: boolean; fresh?: true }
+/** a copy of what the interpreter was given or gave, which no later write of the step function changes */
+const asWas = <T>(x: T): T => (x === null || typeof x !== "object" ? x : Array.isArray(x) ? x.map(asWas) as T : Object.fromEntries(Object.entries(x).map(([k, y]) => [k, asWas(y)])) as T);
 /** The interpreter, which keeps its runs in `ran` */
 export const recorded = (Own: typeof DslComponent) => class extends Own {
   ran: Ran[] = [];
   override run(vars: Vars, port: string, msg: string, args: Value[], choose: Chooser, ctx: RunContext = {}) {
-    const x: Ran = { what: "run", name: port, msg, vars, args: [...args], key: ctx.key, inst: ctx.inst, failed: true };
+    const x: Ran = { what: "run", name: port, msg, vars: asWas(vars), args: [...args], key: ctx.key, inst: ctx.inst, failed: true };
     this.ran.push(x);
-    x.out = super.run(vars, port, msg, args, choose, ctx.fresh ? { ...ctx, fresh: (t) => { x.fresh = true; return ctx.fresh!(t); } } : ctx);
+    const out = super.run(vars, port, msg, args, choose, ctx.fresh ? { ...ctx, fresh: (t) => { x.fresh = true; return ctx.fresh!(t); } } : ctx);
+    x.out = asWas(out);
     x.failed = false;
-    return x.out;
+    return out;
   }
   override read(vars: Vars, name: string, args: Value[], inst?: Value): Value {
-    const x: Ran = { what: "read", name, msg: "", vars, args: [...args], inst, failed: true };
+    const x: Ran = { what: "read", name, msg: "", vars: asWas(vars), args: [...args], inst, failed: true };
     this.ran.push(x);
-    x.value = super.read(vars, name, args, inst);
+    const value = super.read(vars, name, args, inst);
+    x.value = asWas(value);
     x.failed = false;
-    return x.value;
+    return value;
   }
 };
 const Recorded = recorded(DslComponent);

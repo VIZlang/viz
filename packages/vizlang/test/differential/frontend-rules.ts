@@ -1,7 +1,7 @@
 // The rules of requests, reads and senders (item 9, docs/design/item9-proof.md, sections 2.2 and 2.4), written from
 // the design and not from the step function. The two searches that run-timed.ts --frontend compares share that function,
 // so a wrong rule in it is the same in both: the reference gives each action it lists and each step it takes to these
-// rules (`rulesOf`). What they hold is the table of G9-1 in the design (`CELLS`), and each cell of it is counted when a
+// rules (`rulesOf`). What they hold is the table of G9-1 in the design (`CELLS`; `BACKEND_CELLS`), and each cell of it is counted when a
 // step or a state needs it. And the form in which the discrete states of the two are compared (`comparable`).
 //
 // Each rule is of one step: from the state before, whose monitors and conversations an earlier step was held to, and the
@@ -108,15 +108,20 @@ export const CELLS: string[] = [
   ...SENDER_FORMS.flatMap((f) => KINDS.flatMap((k) => [`SN3 ${f}: another sender | ${k}`, `SN3 ${f}: the sender | ${k}`])),
 ];
 
+/** The same for a fault on a port of the component's own backend ('requires'), by whether it is an exchange: the programs
+ *  written by hand reach these */
+const BACKEND_ROWS = ["a call is lost", "an answer is lost", "a call is copied", "an answer is copied", "rule 3: a copy is discarded", "a copy of a lost message is the message", "rule 2: the provider takes a copy", "rule 2: a copy of an idempotent call is discarded"];
+export const BACKEND_CELLS: string[] = BACKEND_ROWS.flatMap((r) => ["a plain backend", "an exchange"].map((k) => `${r} | ${k}`));
+
 // ---------------------------------------------------------------- the monitors
 /** What a property keeps: whether its A (or its scope) is open, a count or an amount, the values its A bound (its sender
  *  among them), and the instants it measures from, each the state's own or "new". `rest`: the places of those values, which
  *  keep the last ones when the property is not open, and are not read then */
 interface Mon { on: boolean; n: number | null; v: Value[]; at: (number | "new")[]; rest: Value[] }
 const TIMED = new Set(["at_most within", "precedes each within", "respond within", "after for"]);
-/** the names an event binds, each with its value in an event (the sender is the last one) */
+/** the names an event binds, each with its value in an event (the sender is the last one); '_' is no name */
 const bound = (r: Ref): { name: string; of: (e: Event) => Value }[] => [...r.binds.map((name, k) => ({ name, of: (e: Event) => e.values[k] })),
-  ...(r.from !== undefined && !isValue(r.from) ? [{ name: r.from, of: (e: Event) => e.values[e.values.length - 1] }] : [])];
+  ...(r.from !== undefined && !isValue(r.from) ? [{ name: r.from, of: (e: Event) => e.values[e.values.length - 1] }] : [])].filter((b) => b.name !== "_");
 /** the values bound by the first event of a form that compares them with those of a later one */
 const binding = (f: Form) => (f.k === "precedes each" || f.k === "precedes each within" || f.k === "first precedes each" || f.k === "respond" || f.k === "respond within" ? bound(f.a) : []);
 const NOTHING: Value[] = [];
@@ -290,7 +295,7 @@ interface Plan { events: Event[]; stop?: string; attempted?: Event; sides: (Side
  *  program needs. */
 export function rulesOf(text: string, service: RService, first: State, domain: (t: RType) => Value[], component: RComponent, impl: Pick<ComponentImpl, "init" | "read">, reached: Set<string> = new Set()): ReturnType<Inspect> {
   for (const p of service.ports) if (!requestPort(p) && (p.provided || p.dedup || p.max !== undefined || p.contract.timeouts?.size) || p.contract.orderNone) throw new Error(`frontend-rules: the port ${p.name} is not one it reads`);
-  for (const f of service.faults.list) if ((f.kind !== "loss" && f.kind !== "dup") || f.ports.some((n) => !requestPort(service.ports.find((p) => p.name === n)!))) throw new Error(`frontend-rules: a fault it does not read: ${f.kind} on ${f.ports.join(", ")}`);
+  for (const f of service.faults.list) if (f.kind !== "loss" && f.kind !== "dup") throw new Error(`frontend-rules: a fault it does not read: ${f.kind} on ${f.ports.join(", ")}`);
   const other = service.externals.size ? "an external" : component.clocks?.length ? "a clock of dates" : component.lines?.length ? "a timeline" : component.vars.some((v) => v.type.k === "map" || v.type.k === "set") ? "a collection" : "";
   if (other) throw new Error(`frontend-rules: a program with ${other} is not one it reads`);
   const perKey = !!component.per;
@@ -317,7 +322,7 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
   };
   /** the key of a conversation in the actions: the instance of a 'per' component is not written */
   const keyIn = (p: Port, k: Value): string => JSON.stringify(kindOf(p) === "per" ? null : k ?? null);
-  const cell = (row: string, p: Port) => reached.add(`${row} | ${kindOf(p)}`);
+  const cell = (row: string, p: Port) => reached.add(`${row} | ${p.provided ? kindOf(p) : p.contract.exchange ? "an exchange" : "a plain backend"}`);
   const main = service.ports.find(requestPort)!;
   const timed = (p: Port, m: string) => p.contract.messages.get(m)!.fields.some((f) => f.type.k === "time");
   /** The step `a` from `s` on the port that has it: the request or the read it takes as the event it must be (the instants
@@ -331,12 +336,17 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
     }
     if (a.type === "env_receive") {
       const c = conversations(s, i).find((x) => keyIn(p, x.k) === keyIn(p, a.key ?? null))!;
-      return { head: null, outcome: p.contract.trans.get(c.ev)!.has(`${back(p)}${c.co[a.index ?? 0].m}`) ? "received" : "ignored" };
+      const m = c.co[a.index ?? 0];
+      // rule 2: the provider processes an idempotent message once
+      if (m.d && !p.provided && p.contract.idempotent.has(m.m)) return { head: null, outcome: "discarded" };
+      return { head: null, outcome: p.contract.trans.get(c.ev)!.has(`${back(p)}${m.m}`) ? "received" : "ignored" };
     }
     if (a.type !== "deliver") return { head: null };
     const cs = conversations(s, i), c = cs.find((x) => keyIn(p, x.k) === keyIn(p, a.key ?? null))!, m = c.ci[a.index ?? 0];
     const key = kindOf(p) === "keyed" ? { key: c.k } : {};
     if (requestPort(p) && s.dd!.some((d) => d.p === i && d.k === c.k && d.id === m.id)) return { head: null, outcome: "replayed" };
+    // rule 3: the runtime discards a copy of an answer
+    if (m.d && !p.provided) return { head: null, outcome: "discarded" };
     // an instant outside its window; and a message the component's state does not take, which no request is (11.1)
     if (a.late) return { head: null, outcome: "rejected" };
     if (!p.contract.trans.get(c.mv)!.has(`${sent(p)}${m.m}`)) return { head: null, outcome: "rejected", ...(requestPort(p) ? { never: `${p.name}?${m.m} arrives in the state ${c.mv}, which does not take it` } : {}) };
@@ -361,8 +371,9 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
   const opened = (s: State, p: Port, key: Value | undefined, o: 0 | 1): Side => ({ k: kindOf(p) === "per" ? s.ik! : key ?? null, o, mv: p.contract.initial, ev: p.contract.initial, ci: [], co: [], last: null });
   const own = (cs: Side[]): Side[] => cs.map((c) => ({ ...c, ci: [...c.ci], co: [...c.co] }));
   /** The conversations of port `i` after its own part of a step: moved by the contract for the peer's message, and for its
-   *  delivery (or its refusal: RR-R). `id`: the identity of a new request. */
-  const moved = (s: State, i: number, a: Extract<Action, { port: string }>, outcome: string | undefined, id: number | undefined): Side[] => {
+   *  delivery (or its refusal: RR-R, unless the step `stops` at that event). `id`: the identity of a new request, or of a
+   *  backend's message that is copied. */
+  const moved = (s: State, i: number, a: Extract<Action, { port: string }>, outcome: string | undefined, id: number | undefined, stops: boolean): Side[] => {
     const p = service.ports[i], { trans } = p.contract, requests = requestPort(p), cs = own(conversations(s, i));
     let c = find(p, cs, a.key)!;
     if (!c) cs.push((c = opened(s, p, a.key, 0)));
@@ -372,14 +383,25 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
       c.ci.push(m);
       c.ev = trans.get(c.ev)!.get(`${sent(p)}${a.msg}`)!;
     }
-    if (a.type === "lose") c.ci.splice(a.index, 1);
-    if (a.type === "dup") c.ci.push(copy(c.ci[a.index]));
+    if (a.type === "lose" || a.type === "dup") {
+      const q = a.queue === "to_component" ? c.ci : c.co, m = q[a.index];
+      if (a.type === "dup") {
+        // a message of a backend has an identity once it is copied
+        if (!p.provided) q[a.index] = { ...m, id };
+        q.push(copy(q[a.index]));
+      } else {
+        q.splice(a.index, 1);
+        // the first copy of a message of a backend that is lost is the message now
+        const k = p.provided || m.d || m.id === undefined ? -1 : q.findIndex((x) => x.d && x.id === m.id);
+        if (k >= 0) { const { d: _, ...now } = q[k]; q[k] = now; }
+      }
+    }
     if (a.type === "resend") c.ci.push(copy(c.last!));
-    if (a.type === "env_receive") { const [m] = c.co.splice(a.index ?? 0, 1); c.ev = trans.get(c.ev)!.get(`${back(p)}${m.m}`) ?? c.ev; }
+    if (a.type === "env_receive") { const [m] = c.co.splice(a.index ?? 0, 1); if (outcome !== "discarded") c.ev = trans.get(c.ev)!.get(`${back(p)}${m.m}`) ?? c.ev; }
     if (a.type === "deliver") {
       const [m] = c.ci.splice(a.index ?? 0, 1);
       if (outcome === "received") { c.o = apart[i] ? 1 : 0; c.mv = trans.get(c.mv)!.get(`${sent(p)}${m.m}`)!; }
-      if (requests && (outcome === "rejected" || outcome === "refused")) c.ev = c.mv;
+      if (requests && (outcome === "rejected" || outcome === "refused") && !stops) c.ev = c.mv;
     }
     return cs;
   };
@@ -393,6 +415,8 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
     let c = find(p, cs, key);
     const to = trans.get(c?.mv ?? initial)!.get(`${back(p)}${snd.msg}`), full = !!c && c.co.filter((m) => !m.d).length >= p.contract.queue;
     const why = !to ? "send_outside_protocol" : apart[i] && !c?.o && cs.filter((x) => x.o === 1).length >= (kind === "keyed" ? p.max! : 1) ? "too_many_conversations" : !requestPort(p) && full ? "queue_full" : "";
+    // the component's side has moved, and begun its conversation, when the queue is found full (docs/spec.md, rule 5.4)
+    if (why === "queue_full") { c!.mv = to!; if (apart[i]) c!.o = 1; }
     if (why) { plan.attempted = e; return why; }
     if (!c) cs.push((c = opened(s, p, key, 1)));
     if (requestPort(p) && c.ev !== c.mv) return `the peer is in ${c.ev}, and the component replies in ${c.mv}`;
@@ -402,10 +426,11 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
     plan.events.push(e);
     return "";
   };
-  /** What the step must be. A message with no handler stops it. Its handler, or the timer's, runs once, on the variables
-   *  of the state and with the values of the message; and its sends follow in their order. */
-  const planOf = (s: State, a: Action, head: Event | null, outcome: string | undefined, id: number | undefined, ran: Ran[]): Plan | string => {
-    const plan: Plan = { events: head ? [head] : [], sides: service.ports.map((p, i) => ("port" in a && a.port === p.name && a.type !== "read" ? moved(s, i, a, outcome, id) : null)) };
+  /** What the step must be, or its part up to the event `most`. A message with no handler stops it. Its handler, or the
+   *  timer's, runs once, on the variables of the state and with the values of the message; and its sends follow in their
+   *  order. */
+  const planOf = (s: State, a: Action, head: Event | null, outcome: string | undefined, id: number | undefined, ran: Ran[], most = Infinity): Plan | string => {
+    const plan: Plan = { events: head ? [head] : [], sides: service.ports.map((p, i) => ("port" in a && a.port === p.name && a.type !== "read" ? moved(s, i, a, outcome, id, most < Infinity) : null)) };
     if (kindOfStep(a, outcome) !== "handled") { if (a.type !== "read" && ran.length) return `${a.type}${outcome ? ` (${outcome})` : ""} runs a handler`; return plan; }
     const name = head ? `${head.port}?${head.msg}` : `${(a as { timer: string }).timer}?`;
     if (!component.handlers.has(name)) { plan.stop = "missing_handler"; return ran.length ? `the handler of ${name} runs, and there is none` : plan; }
@@ -415,7 +440,7 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
     const key = !p || p.contract.exchange || !apart[service.ports.indexOf(p)] ? undefined : kindOf(p) === "per" ? s.ik : head!.key;
     if (ran.length !== 1 || r.what !== "run" || `${r.name}?${r.msg}` !== name || !same(r.args, head?.values ?? []) || r.key !== key || r.inst !== s.ik || !equal(r.vars, s.v)) return `the handler of ${name} does not run once, on the state and with the values of its message (${JSON.stringify(ran)})`;
     if (!r.out) { plan.stop = "runtime_error"; return plan; }
-    for (const snd of r.out.sends) { const why = sends(s, plan, snd); if (why) { plan.stop = why; break; } }
+    for (const snd of r.out.sends) { if (plan.events.length >= most) break; const why = sends(s, plan, snd); if (why) { plan.stop = why; break; } }
     return plan;
   };
   /** The timers after a step: as they were, but for the one that fires, and then as each statement of the handler says: armed
@@ -484,7 +509,7 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
         const at = `${p.name} ${keyIn(p, c.k)}`;
         if (c.co.length) out.add(`env_receive ${at} 0`);
         if (c.ci.length) { out.add(`deliver ${at} 0`); if (timed(p, c.ci[0].m)) out.add(`deliver ${at} 0 late`); }
-        c.ci.forEach((m, k) => { if (loss) out.add(`lose ${at} to_component ${k}`); if (dup && !m.d) out.add(`dup ${at} to_component ${k}`); });
+        for (const [name, q] of [["to_component", c.ci], ["from_component", c.co]] as const) q.forEach((m, k) => { if (loss) out.add(`lose ${at} ${name} ${k}`); if (dup && !m.d) out.add(`dup ${at} ${name} ${k}`); });
         if (dup && c.last) out.add(`resend ${at} 0`);
       }
       if (!requestPort(p)) for (const c of cs.length ? cs : [{ k: null, ev: p.contract.initial, ci: [] as Msg[] }]) {
@@ -620,17 +645,32 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
       if (r.k === "disabled" ? !early : early) return `${nameOf(a)} is ${r.k === "disabled" ? "possible" : "not due"}, and the step function says ${r.k}`;
       if (r.k !== "ok" && r.k !== "violation") return "";
       // a read without a value has no event (RD2)
-      if (a.type === "read" && ran[0]?.failed) return r.k === "violation" && r.kind === "runtime_error" && !r.events.length ? "" : `the read ${a.read} has no value, and its step is ${r.k}`;
+      if (a.type === "read" && ran[0]?.failed) return r.k === "violation" && r.kind === "runtime_error" && !r.events.length && equal(r.state, s) ? "" : `the read ${a.read} has no value, and its step is ${r.k}${r.k === "violation" ? ` in ${JSON.stringify(r.state)}` : ""}`;
       // ---- the events: those of the action and of the message taken, the sender in them; whether a refusal is due; and
       // the handler, with what it sends
       const { head: one, outcome, never } = due(s, a);
       if (never) return never;
-      if (r.k === "ok" ? r.outcome !== (a.type === "timer" ? "received" : outcome) : outcome === "replayed" || outcome === "rejected") return `a message of ${"port" in a ? a.port : a.type} is ${r.k === "ok" ? r.outcome : r.kind} by ${a.type}, and the design says ${outcome}`;
+      if (r.k === "ok" ? r.outcome !== (a.type === "timer" ? "received" : outcome) : outcome === "replayed" || outcome === "rejected" || outcome === "discarded") return `a message of ${"port" in a ? a.port : a.type} is ${r.k === "ok" ? r.outcome : r.kind} by ${a.type}, and the design says ${outcome}`;
       const head = one && taking(s, a, one, r.events, windows, ran);
       if (typeof head === "string") return head;
       const asks = a.type === "env_send" ? service.ports.findIndex((p) => p.name === a.port && requestPort(p)) : -1;
-      const id = asks >= 0 ? find(service.ports[asks], conversations(r.state, asks), (a as { key?: Value }).key)?.last?.id : undefined;
+      let id = asks >= 0 ? find(service.ports[asks], conversations(r.state, asks), (a as { key?: Value }).key)?.last?.id : undefined;
       if (asks >= 0 && (id === undefined || idsIn([s.ci, s.last, s.cv ?? [], s.dd ?? []]).has(id))) return "a new request has no identity of its own";
+      if (a.type === "dup" || a.type === "lose" || outcome === "discarded" || a.type === "env_receive") {
+        const i = service.ports.findIndex((p) => p.name === (a as { port: string }).port), p = service.ports[i], key = (a as { key?: Value }).key;
+        if (!p.provided) {
+          const answer = "queue" in a ? a.queue === "to_component" : a.type === "deliver", of = (x: State): Msg | undefined => { const c = find(p, conversations(x, i), key); return c && (answer ? c.ci : c.co)[("index" in a && a.index) || 0]; };
+          const m = of(s)!, what = answer ? "an answer" : "a call";
+          if (a.type === "dup") {
+            id = m.id ?? of(r.state)?.id;
+            if (m.id === undefined && (id === undefined || idsIn(s).has(id))) return `a copied message of ${p.name} has no identity of its own`;
+            cell(`${what} is copied`, p);
+          } else if (a.type === "lose") {
+            cell(`${what} is lost`, p);
+            if (!m.d && m.id !== undefined && (answer ? find(p, conversations(s, i), key)!.ci : find(p, conversations(s, i), key)!.co).some((x) => x.d && x.id === m.id)) cell("a copy of a lost message is the message", p);
+          } else if (m.d) cell(a.type === "deliver" ? "rule 3: a copy is discarded" : outcome === "discarded" ? "rule 2: a copy of an idempotent call is discarded" : "rule 2: the provider takes a copy", p);
+        }
+      }
       const plan = planOf(s, a, head, outcome, id, ran);
       if (typeof plan === "string") return plan;
       for (const [k, x] of r.events.entries()) if (!plan.events[k] || !sameEvent(x, plan.events[k])) return `${a.type} gives ${showEvents(r.events)}, and the design says ${showEvents(plan.events)}`;
@@ -638,6 +678,7 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
       if (typeof watches === "string") return watches;
       // ---- SN3: the monitors of the properties, and the goals
       let broken: { name: string; at: number } | null = null;
+      const keys: (Value | undefined)[] = [], mons: Mon[] = [];
       for (const p of props) {
         const mon = r.state.mon[p.i], was = s.mon[p.i];
         const watched = p.each && (mon as Value[])[0] === 1 ? (mon as Value[])[1] : undefined;
@@ -645,11 +686,8 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
         const old = kept(p, s), now = after(p, old, plan.events, watched, within, "right");
         // of the properties the same event breaks, the first is the one named
         if (now.bad && (!broken || now.at < broken.at)) broken = { name: p.name, at: now.at };
-        if (r.k === "ok" && !now.bad) {
-          // the whole monitor, and its instants: one the design starts now is the instant of this step
-          const want = written(p, now.mon, watched), tc = r.state.tc?.[p.i] ?? [];
-          if (!equal(want.mon, mon) || want.tc.length !== tc.length || want.tc.some((x, k) => (x === "new" ? tc[k] === null || !fresh(tc[k]!) : x !== tc[k]))) return `${p.name} keeps ${show(kept(p, r.state))} (${JSON.stringify([mon, tc])}) after ${r.events.length ? showEvents(r.events) : a.type}, and the design says ${show(now.mon)}${want.tc.includes("new") ? ", from the instant of the step" : ""}`;
-        }
+        keys.push(watched);
+        mons.push(now.mon);
         if (r.events.length && p.row !== null) {
           const row = p.row;
           for (const [how, what] of [["blind", "another sender"], ["deaf", "the sender"]] as const) {
@@ -671,7 +709,15 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
       if (r.events.length !== last) return `${a.type} gives ${showEvents(r.events)}, and the design says ${showEvents(plan.events.slice(0, last))}`;
       if (!broken && (r.k === "ok" ? plan.stop !== undefined : r.kind !== plan.stop)) return `${a.type} gives ${r.k === "ok" ? "a step" : r.kind}, and the design says ${plan.stop ?? "a step"}${plan.attempted ? ` at ${showEvent(plan.attempted)}` : ""}`;
       if (r.k === "violation" && !broken && plan.attempted && (!r.attempted || !sameEvent(r.attempted, plan.attempted))) return `the send that fails is ${r.attempted ? showEvent(r.attempted) : "not named"}, and the design says ${showEvent(plan.attempted)}`;
-      if (r.k !== "ok") return "";
+      // ---- the state after the step. Of a step that breaks a property it is the state at that event: every property has
+      // read it, and no later send is made. Of any violation it is the last one that a counterexample shows
+      const done = broken ? planOf(s, a, head, outcome, id, ran, last) as Plan : plan;
+      for (const [k, p] of props.entries()) {
+        // the whole monitor, and its instants: one the design starts now is the instant of this step
+        const now = last === plan.events.length ? mons[k] : after(p, kept(p, s), r.events, keys[k], within, "right").mon, mon = r.state.mon[p.i];
+        const want = written(p, now, keys[k]), tc = r.state.tc?.[p.i] ?? [];
+        if (!equal(want.mon, mon) || want.tc.length !== tc.length || want.tc.some((x, k) => (x === "new" ? tc[k] === null || !fresh(tc[k]!) : x !== tc[k]))) return `${p.name} keeps ${show(kept(p, r.state))} (${JSON.stringify([mon, tc])}) after ${r.events.length ? showEvents(r.events) : a.type}, and the design says ${show(now)}${want.tc.includes("new") ? ", from the instant of the step" : ""}`;
+      }
       for (const [j, g] of goals.entries()) {
         if (s.goal[j] > 0) { if (r.state.goal[j] !== s.goal[j]) return `the goal ${g.port}${g.dir}${g.msg} was reached, and ${a.type} forgets it`; continue; }
         const alike = r.events.filter((e) => e.port === g.port && e.dir === g.dir && e.msg === g.msg);
@@ -683,27 +729,29 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
       const kind = kindOfStep(a, outcome);
       for (const f in r.state) if (!Object.hasOwn(CHANGES, f)) return `the state has a field ${f} that no rule reads`;
       for (const [f, by] of FIELDS) if (!by.includes(kind) && !equal(s[f], r.state[f])) return `${a.type}${outcome ? ` (${outcome})` : ""} changes ${f} from ${JSON.stringify(s[f])} to ${JSON.stringify(r.state[f])}`;
-      if (!equal(r.state.v, plan.ran?.out ? plan.ran.out.vars : s.v)) return `the variables after ${a.type} are ${JSON.stringify(r.state.v)}, and ${plan.ran ? `its handler gives ${JSON.stringify(plan.ran.out!.vars)}` : `were ${JSON.stringify(s.v)}`}`;
-      const tm = timersAre(s, a, plan.ran);
+      if (!equal(r.state.v, done.ran?.out ? done.ran.out.vars : s.v)) return `the variables after ${a.type} are ${JSON.stringify(r.state.v)}, and ${done.ran?.out ? `its handler gives ${JSON.stringify(done.ran.out.vars)}` : `were ${JSON.stringify(s.v)}`}`;
+      const tm = timersAre(s, a, done.ran);
       if (tm.length !== (r.state.tm?.length ?? 0) || tm.some((x, k) => { const h = r.state.tm![k]; return x !== null && typeof x === "object" ? h === null || !fresh(h, x.after) : x !== h; })) return `the timers after ${a.type} are ${JSON.stringify(r.state.tm)}, and the design says ${JSON.stringify(tm)}`;
       const spent = kind === "fault" ? left(s, a.type === "lose" ? "loss" : "dup", service.ports.find((p) => p.name === a.port)!) : -1;
       if (r.state.fb.length !== s.fb.length || r.state.fb.some((n, x) => n !== (x === spent && s.fb[x] > 0 ? s.fb[x] - 1 : s.fb[x]))) return `the faults left are ${r.state.fb.join(", ")} after ${a.type}, and were ${s.fb.join(", ")}`;
-      // ---- the conversations: RR-S and RR-R
-      const records: Ded[] = [];
+      // ---- the conversations: RR-S and RR-R (a violation comes before a refusal returns the peer to its state, before a
+      // conversation ends, and before a record is left)
+      const violated = r.k === "violation";
+      let records: Ded[] = [...(s.dd ?? [])];
       for (const [i, p] of service.ports.entries()) {
         // the place of the other kind of port is never used
         for (const f of ["mv", "ev", "ci", "co", "last"] as const) if (apart[i] && !equal(r.state[f][i], first[f][i])) return `${a.type} changes ${f} of ${p.name}, which keeps its conversations apart`;
         if (!apart[i] && r.state.cv?.[i].length) return `${a.type} opens a conversation of ${p.name}, which has one only`;
-        const sides = plan.sides[i], got = conversations(r.state, i), want = sides ? ended(i, sides) : conversations(s, i);
+        const sides = done.sides[i], got = conversations(r.state, i), want = !sides ? conversations(s, i) : violated ? sides : ended(i, sides);
         if (!equal(want, got)) return `the conversations of ${p.name} after ${a.type} are ${showSides(got)}, and the contract says ${showSides(want)}`;
         if (!requestPort(p)) continue;
         // each request taken or refused leaves a record, with no reply (RR-S), while a copy of it may arrive; no other step
         // leaves one, which would answer a new request
-        const before = s.dd!.filter((d) => d.p === i);
-        if (a.type === "deliver" && a.port === p.name && outcome !== "replayed") { const c = conversations(s, i).find((x) => keyIn(p, x.k) === keyIn(p, a.key ?? null))!; before.push({ p: i, k: c.k, id: c.ci[a.index ?? 0].id!, r: [] }); }
-        records.push(...before.filter((d) => want.some((c) => c.k === d.k && (c.last?.id === d.id || c.ci.some((m) => m.id === d.id)))));
+        if (!violated && a.type === "deliver" && a.port === p.name && outcome !== "replayed") { const c = conversations(s, i).find((x) => keyIn(p, x.k) === keyIn(p, a.key ?? null))!; records.push({ p: i, k: c.k, id: c.ci[a.index ?? 0].id!, r: [] }); }
+        records = records.filter((d) => d.p !== i || violated || want.some((c) => c.k === d.k && (c.last?.id === d.id || c.ci.some((m) => m.id === d.id))));
       }
       if (r.state.dd && !equal(records, r.state.dd)) return `the records after ${a.type} are ${JSON.stringify(r.state.dd)}, and the design says ${JSON.stringify(records)}`;
+      if (violated) return "";
       for (const [i, p] of service.ports.entries()) {
         if (!requestPort(p)) continue;
         const then = conversations(s, i);
