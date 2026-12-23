@@ -23,18 +23,21 @@ breaking changes.
   object that holds them: `onViolation` for a late response, `clock`, `fresh`, `instanceKey`, `schedule` and
   `unschedule`, `copies`, `outside`, each counter and each external; and the durable runtime and the two HTTP adapters
   called others on a copy of the options, which left out what the object inherits, the methods of a class included. An
-  `onViolation` that reads `this` threw, the step was not taken, and the response counted as reported. Every option is
-  now read on the object the host gave, whatever its shape, each time it is used (`fresh`, when the runtime is made),
-  and called as its method. A hook that takes itself away is called no more, and what it was told goes to no other: a
-  second response late at the same step waits for the next hook, and a timer of an HTTP adapter gives `onError` only
-  what no hook was told. A late response whose `onViolation` throws still counts as reported, since the call was made;
-  each other one late at that step is told at a later step.
+  `onViolation` that reads `this` threw, the step was not taken, and the response counted as reported. Every function
+  among the options is now read on the object the host gave, whatever its shape, each time it is used (`fresh`, when the
+  runtime is made), and called as its method; one that cannot be read, a getter that throws, counts as one that throws:
+  an `onError` so made ended the process at a timer's report, in both HTTP adapters. Counters that are the static
+  methods of a class are read by every runtime. A hook that takes itself away is called no more, and what it was told
+  goes to no other: a second response late at the same step waits for the next hook, and a timer of an HTTP adapter
+  gives `onError` only what no hook was told. A late response whose `onViolation` throws still counts as reported, since
+  the call was made; each other one late at that step is told at a later step.
 - **A tick at a clock that went back lowered the instance's instant.** The next step could then be taken before one
   already taken, and `now(D)` go back. `Runtime.tick`, and the durable runtime's, now refuse such a reading inside the
   ranges of the date clocks as a step does; `snapshot` of the durable runtime then gives the state as committed.
 - **An episode of `tz_rules_differ` was told twice, or never, when a new release calls its zone by another name, splits
   the name or merges it with another.** An instance now keeps its episodes by clock, not by name (`InstanceData.tz`
-  holds places in `rules`); one that holds names is read. Statement and proof in docs/design/item4-proof.md, 5.8.
+  holds places in `rules`); one that holds names is read, and a tick that finds nothing new on it commits nothing.
+  Statement and proof in docs/design/item4-proof.md, 5.8.
 - **The durable runtime: a unit refused whole on a new entity asked `instanceKey` a second time.** One that threw then
   lost the breaches the unit had found, and another answer changed the key of the instance stored.
 - **A late response found by a run without `onViolation` was never reported (docs/design/po11-proof.md, section 9).**
@@ -47,7 +50,12 @@ breaking changes.
   again, without a bound. It now asks once in a turn, uses that answer on the state it reads again, and leaves the
   queue alone when the entry has handed its unit. Nothing is handed any more when an entry taken from `copies`
   quarantined the instance. An error of the host with thousands of causes behind it is thrown as it is, where a stack
-  overflow took its place, and the HTTP adapter writes each error of such a chain. The new gate `edges` of
+  overflow took its place, and it is not given one of its own causes a second time. The HTTP adapter writes each error
+  that came with another, up to 100,000, and says when there are more. An error of the host that cannot be read (a
+  getter or a proxy that throws, a `SeveralErrors` whose list throws or has no end) no longer takes the place of the
+  errors of the entry, hides a store breach or ends the process. An error let through by an entry of another runtime
+  keeps what came with it, also when a third has thrown the same object since. An attempt reported unknown after a later
+  one of its queue no longer takes back that one's wait. The new gate `edges` of
   `test/durable-runtime.ts` holds these; the gate `nested` now fails on a quarantine or a stop the test did not cause,
   on a store breach an entry does not give, and on an error only an entry already dealt with has met.
 - **The durable runtime: an episode that a refused unit found was reported twice, or the next one never

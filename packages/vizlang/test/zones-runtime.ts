@@ -575,8 +575,9 @@ function monitored(R: Rt, which: number): string | null {
   });
 }
 /** Theorem 3 (i), a zone under another name: an episode of A5 is of the rules, so it goes on where the zone's name changed */
-const renames = (a: string, b: string) => loadGenerated(load(`${["A", "B"].map((n, k) => `type ${n} = date 1h in @2024-06-01T00:00 .. @2024-06-02T00:00 zone ${[a, b][k]}`).join("\n")}\ncontract C { message Ping  message Go  message Nope  protocol { initial I  I ? Ping -> I  I ? Go -> K  K ? Nope -> I } }\nservice S {\n  tz ${REL}\n  provides cli: C\n}\n`,
-  "component X for S {\n  var a: A\n  var b: B\n  on cli?Ping { a = now(A)  b = now(B) }\n  on cli?Go { }\n  on cli?Nope { }\n}\n"), tmp, `m${++made}`);
+/** (the clock of a fixed offset comes first: a clock's place in the ledger is its place in the record, which has the named zones alone) */
+const renames = (a: string, b: string) => loadGenerated(load(`type F = date 1h in @2024-06-01T00:00 .. @2024-06-02T00:00 zone +01:00\n${["A", "B"].map((n, k) => `type ${n} = date 1h in @2024-06-01T00:00 .. @2024-06-02T00:00 zone ${[a, b][k]}`).join("\n")}\ncontract C { message Ping  message Go  message Nope  protocol { initial I  I ? Ping -> I  I ? Go -> K  K ? Nope -> I } }\nservice S {\n  tz ${REL}\n  provides cli: C\n}\n`,
+  "component X for S {\n  var f: F\n  var a: A\n  var b: B\n  on cli?Ping { f = now(F)  a = now(A)  b = now(B) }\n  on cli?Go { }\n  on cli?Nope { }\n}\n"), tmp, `m${++made}`);
 const gBefore = await renames("Europe/Paris", "Europe/Helsinki"), gAfter = await renames("Europe/Andorra", "Europe/Helsinki");
 /** the names of two clocks of the same rules before and after a release: one renamed, one name split in two, two merged into
  *  one of them or into a third, and the two exchanged */
@@ -595,7 +596,7 @@ function episodes(R: Rt, D: Dur): string | null {
   let away: string[] = [];
   RealFormat.prototype.formatToParts = function (this: Intl.DateTimeFormat, d?: Date | number) { return realParts.call(this, Number(d) + (away.includes(this.resolvedOptions().timeZone) ? HOUR : 0)); } as typeof realParts;
   try {
-    for (const [what, before, after] of NAMES) for (const [how, old] of [["the 0.1 runtime", false], ["the 0.1 runtime", true], ["the durable runtime", false]] as const) {
+    for (const [what, before, after] of NAMES) for (const [how, old] of [["the 0.1 runtime", false], ["the 0.1 runtime", true], ["the durable runtime", false], ["the durable runtime", true]] as const) {
       const used = (n: string[]) => sets.filter((s) => s.every((z) => n.includes(z)));
       for (const s1 of used(before)) for (const s2 of used(after)) {
         const going = [false, false], said: string[] = [], want: string[] = [], st = new MemoryStore();
@@ -617,6 +618,7 @@ function episodes(R: Rt, D: Dur): string | null {
             kept = h.rt.exportInstance("e");
           } else {
             const t = turn(D, gen, st, ++g, at, { onBreach: (_x, b) => { told.push(...b); } });
+            if (old && g === 1) storesNames(t);
             t.dr.receiveUnit("e", "cli", ["Ping", "Nope"].map((msg) => ({ msg, values: [], id: `${g}${msg}` }))); seen();
             t.dr.receive("e", "cli", "Ping", [], { id: `${g}p` }); seen();
           }
@@ -626,6 +628,11 @@ function episodes(R: Rt, D: Dur): string | null {
     }
     return null;
   } finally { RealFormat.prototype.formatToParts = realParts; }
+}
+/** the durable runtime of `t` stores each ledger by names, as a version before did */
+function storesNames(t: Turn): void {
+  const inner = (t.dr as unknown as { inner: RuntimeT.Runtime }).inner, real = inner.exportInstance.bind(inner);
+  inner.exportInstance = (x) => { const d = real(x); return d?.tz ? ({ ...d, tz: byName(d) } as unknown as RuntimeT.InstanceData) : d; };
 }
 /** A5's ledger as a version before stored it: the zones' names, by the record */
 const byName = (d: RuntimeT.InstanceData): string[] => [...new Set((d.tz ?? []).map((k) => (typeof k === "number" ? d.rules![k].zone : k)))];
@@ -652,6 +659,15 @@ function renamed(R: Rt, D: Dur): string | null {
       u.rt.importInstance("e", theirs, true);
       const back = u.rt.exportInstance("e")!;
       if (JSON.stringify([back.tz, back.rules]) !== JSON.stringify([theirs.tz, theirs.rules])) return `a settlement of an instance of other rules: ${JSON.stringify([back.tz, back.rules])}`;
+    }
+    // a tick on a ledger stored by names, of the clocks that differ still, commits nothing (durable-proof.md 3.7)
+    {
+      const kept = new MemoryStore(), t1 = turn(D, gBefore, kept, 1, at);
+      storesNames(t1);
+      for (const id of ["a1", "a2"]) t1.dr.receive("e", "cli", "Ping", [], { id });
+      const was = instOf(t1, "e"), t2 = turn(D, gBefore, kept, 2, at);
+      t2.dr.tick("e"); t2.dr.tick("e");
+      if (!/"tz":\["Europe\/Paris"\]/.test(was) || instOf(t2, "e") !== was || t2.breaches.length) return `ticks on a ledger stored by names: ${was}, then ${instOf(t2, "e")}, told ${JSON.stringify(t2.breaches)}`;
     }
     // the durable runtime: a refused unit that finds nothing new leaves what is stored, and one that finds the other zone's keeps both
     const st = new MemoryStore(), a = turn(D, gBefore, st, 1, at);
@@ -747,17 +763,19 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "entries", name: "the notice given at each payment", file: "runtime/durable/index.ts", from: "if (other && !m.told) {", to: "if (other) {" },
   { gate: "entries", name: "the refusal before the fence and the findings (in process)", file: "runtime/durable/index.ts", from: "      let P = this.payloadOf(D);\n      // R3: a message of a store at a generation below", to: "      let P = this.payloadOf(D);\n      { const o = this.inner.otherRules(x, P.inst); if (o && !(inp && inp.retry && inp.ids.length && entriesOf(P.index, inp.port).some((e) => inp.ids.every((id) => e.ids.includes(id))))) throw o; }\n      // R3: a message of a store at a generation below" },
   { gate: "storedHttp", name: "the refusal before the fence and the findings (over HTTP)", file: "runtime/durable/index.ts", from: "      let P = this.payloadOf(D);\n      // R3: a message of a store at a generation below", to: "      let P = this.payloadOf(D);\n      { const o = this.inner.otherRules(x, P.inst); if (o && !(inp && inp.retry && inp.ids.length && entriesOf(P.index, inp.port).some((e) => inp.ids.every((id) => e.ids.includes(id))))) throw o; }\n      // R3: a message of a store at a generation below" },
-  { gate: "storedHttp", name: "the refusal of another runtime taken for this one's", file: "runtime/http.ts", from: "const stored = e instanceof OtherRules && e.runtime === runtime.inner;", to: "const stored = e instanceof OtherRules;" },
+  { gate: "storedHttp", name: "the refusal of another runtime taken for this one's", file: "runtime/http.ts", from: "const stored = isA(e, OtherRules) && heldBy(e, \"runtime\") === runtime.inner;", to: "const stored = isA(e, OtherRules);" },
   { gate: "renamed", name: "a ledger stored by names is not read", file: "runtime/index.ts", from: "(d.rules ?? []).flatMap((r, k) => (r.zone === z ? [k] : []))", to: "[]" },
   { gate: "renamed", name: "a ledger stored by names is read for the first clock of a zone alone", file: "runtime/index.ts", from: "(d.rules ?? []).flatMap((r, k) => (r.zone === z ? [k] : []))", to: "(d.rules ?? []).flatMap((r, k) => (r.zone === z ? [k] : [])).slice(0, 1)" },
   { gate: "renamed", name: "a clock's episode hidden by that of another clock under its name", file: "runtime/index.ts", from: "const starts = clocks.filter((k) => !inst.tz?.includes(k));", to: "const starts = clocks.some((k) => inst.tz?.includes(k)) ? [] : clocks;" },
   { gate: "renamed", name: "an episode begun for the first clock of its zone alone", file: "runtime/index.ts", from: "(inst.tz ??= []).push(...starts);", to: "(inst.tz ??= []).push(...starts); inst.tz = inst.tz.filter((k) => k !== clocks[1]);" },
   { gate: "renamed", name: "an episode ended for the first clock of its zone alone", file: "runtime/index.ts", from: "inst.tz.filter((k) => !clocks.includes(k)); return; }", to: "inst.tz.filter((k) => k !== clocks[0]); return; }" },
+  { gate: "renamed", name: "a clock's place counted with the clocks of a fixed offset", file: "runtime/index.ts", from: "const clocks = this.rules.flatMap((r, k) => (r.zone === name ? [k] : []));", to: "const clocks = cl.cs.flatMap((x, k) => (x.zone?.name === name ? [k] : []));" },
+  { gate: "renamed", name: "a tick takes a ledger stored by names for a changed one", file: "runtime/durable/index.ts", from: "tz: i ? clocksOff(i) : []", to: "tz: i?.tz ?? []" },
   { gate: "renamed", name: "a refused unit takes a ledger stored by names for a new observation", file: "runtime/index.ts", from: "clocksOff(d), d.origin,", to: "d.tz ?? [], d.origin," },
   { gate: "stored", name: "the restart says nothing", file: "runtime/durable/index.ts", from: "if (other && !m.told) {", to: "if (false) {" },
   { gate: "stored", name: "a settlement is refused", file: "runtime/durable/index.ts", from: "this.inner.importInstance(x, P.inst, true);", to: "this.inner.importInstance(x, P.inst);" },
   { gate: "stored", name: "a snapshot passes time to it", file: "runtime/durable/index.ts", from: "if (!view.otherRules(entity, inst)) try", to: "try" },
-  { gate: "storedHttp", name: "the refusal over HTTP is a 500", file: "runtime/http.ts", from: "const stored = e instanceof OtherRules && e.runtime === runtime.inner;", to: "const stored = false;" },
+  { gate: "storedHttp", name: "the refusal over HTTP is a 500", file: "runtime/http.ts", from: "const stored = isA(e, OtherRules) && heldBy(e, \"runtime\") === runtime.inner;", to: "const stored = false;" },
   { gate: "storedHttp", name: "the refusal has no Retry-After", file: "runtime/http.ts", from: '{ "retry-after": STORED_RULES_WAIT }', to: "{}" },
   { gate: "monitor", name: "each zone compared with the first clock's offset", file: "runtime/index.ts", from: "cl.offsetAt(i, now)!", to: "cl.offsetAt(0, now)!" },
   { gate: "monitor", name: "only the first zone compared", file: "runtime/index.ts", from: "seen.has(c.zone.name)) return;", to: "seen.size) return;" },

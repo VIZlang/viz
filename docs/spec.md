@@ -1373,7 +1373,8 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   have it in any way: as its own field, as a method of its class, inherited, or through a getter. It is read each time
   it is to be called, so one that the host takes away is called no more, and one it puts in place is called from then on
   (`fresh` alone is read once, when the runtime is made). What a hook was told does not go where it would go without the
-  hook (`onError`, standard error); what it was not told does, or to the next hook.
+  hook (`onError`, standard error); what it was not told does, or to the next hook (a breach the durable runtime found
+  with no `onBreach` is in the call's own result, and goes to an `onBreach` after the next restart).
 - **Routing.** One instance per entity identifier, created on its first message; one message at a time
   per instance. The entity is the runtime's routing key; there are no ids in the model. A call that runs a step
   or changes an instance's state (`receive`, `fire`, `timeout`, `tick`, `settle`), made by a host callback while
@@ -1445,53 +1446,54 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   breach, never a verdict, reported once per arming (see "Breaches"). An instant in a message is a whole ms of the
   runtime's clock, checked against its window at arrival (outcome `rejected` outside it). `tick(entity)` lets time
   pass and returns the timed responses owed beyond their bound, and the breaches it found in its own `breach`. A clock
-  that reads less than the instance's last instant is refused by a tick, as by a step, with nothing changed. Outside the
-  ranges of the date clocks, before them included, the reading is not compared with that instant: the tick returns the
-  breach `outside_date_range`, and a step is refused with it.
-  `unschedule` tells the host that a scheduled entry is no longer armed. A message rejected for an instant outside
-  its window has `reason: "late"` (else `"protocol"`, with `state`). The HTTP adapter fires timers with
-  `setTimeout` (in steps, past the 24.8-day limit of `setTimeout`) unless `schedule` is given, keeps one handle per
-  timer, reports a timer's error to `onError`, and puts `breach` in its responses.
+  that reads less than the instance's last instant is refused, by a tick with nothing changed; by a step too, but the
+  step has looked at the host's tz data first ("Named zones"): what it found is kept and reported, and nothing else
+  changes. Outside the ranges of the date clocks, before them included, the reading is not compared with that instant:
+  the tick returns the breach `outside_date_range`, and a step is refused with it. `unschedule` tells the host that a
+  scheduled entry is no longer armed. A message rejected for an instant outside its window has `reason: "late"` (else
+  `"protocol"`, with `state`). The HTTP adapter fires timers with `setTimeout` (in steps, past the 24.8-day limit of
+  `setTimeout`) unless `schedule` is given, keeps one handle per timer, reports a timer's error to `onError`, and puts
+  `breach` in its responses.
 - **Breaches** (0.2, PO11; the proof is docs/design/po11-proof.md). A breach is a monitored assumption found false:
   a deadline passed beyond the lag, a timeline moved back beyond its budget, the clock outside the ranges of the
   date clocks, a host whose tz data differs from the program's release ("Named zones"), or a pure external answering two
   ways under `checkPure`. Each is reported exactly once, whatever
   found it (`receive`, `fire`, `timeout`, `tick`): a deadline once per arming, a timeline once per reading that
-  moved it back, the date ranges once per stretch outside them, a zone once per stretch in which the host differs, and a pure external once per pair of calls that
-  disagree. The report goes to `onBreach(entity, breach, delivery?)` when it is set, and in every case in the
+  moved it back, the date ranges once per stretch outside them, a date clock in a named zone once per stretch in which
+  the host differs (one report names the zone of all that start together), and a pure external once per pair of calls
+  that disagree. The report goes to `onBreach(entity, breach, delivery?)` when it is set, and in every case in the
   call's own result: `Delivery.breach`, `tick`'s `breach`, or, when the call throws after it found breaches, a
-  `StepError` with the list (`breach`) and the value the step threw (`cause`); with no breach, a thrown value
-  leaves unchanged. A step refused for the date ranges or for purity is still refused (a violation). The HTTP
-  adapter puts the list in its response (`breach`), also with the status of a step that threw; for a timer or a
-  timeout it fires itself, the breaches go to `onBreach`, or else to `onError` (a `StepError` with no `cause`), or
-  else to standard error (in the durable mode, always to `onBreach`: see below), and a timer's error goes to `onError` or standard error in every case. A step of
-  such a timer or timeout that is refused (a violation, nothing changed) goes to the runtime's `onViolation`, or
-  else to `onError` (a `RefusedStep`, with the violation) or standard error. The message of a `RefusedStep`, the
-  one standard error gets, has the violation's kind, property and code only, as a peer's 500; the violation's own
-  message is in its `violation`. An `onError` that throws, or returns a promise that rejects, is not called again
-  for that report: the adapter writes both to standard error, and the process goes on.
-  In the durable mode (`DurableRuntime`, `serveDurable`) every breach is recorded by a commit, and each report
-  through `onBreach` carries its id, `onBreach`'s fourth argument: a breach committed and not reported before a
-  crash is reported again after it with the same id (at least once across a crash, exactly once within a run,
-  docs/design/po11-proof.md section 9), so a host can drop repeats by the id. The id is the key of the commit that
-  recorded the breach; for an occurrence a unit refused whole found, it is derived from the occurrence's identity, and
-  what the unit's attempt observed of the clock, the host's tz data and the counters is kept, though nothing the unit
-  did is: a retry of the unit, and any step or tick after it, reports nothing again, and the next episode is reported
-  under its own id (a pure external that answers two ways is the exception: each attempt asks it again, so each mismatch
-  is a new occurrence, with an id of its own); for what the runtime
-  finds about a request before any step (a retry beyond the response horizon, a unit partly taken before, a copy
-  whose `dedup` record left the retention, also one a unit's earlier member dropped: the unit is then refused
-  whole), from the instance, the port, the conversation, the sorted message ids
-  and the kind of finding, so every request and every run that finds it has the same one; such a request is not
-  run, and throws a `StepError` with the finding and its id. The other carriers have no id: `Delivery.breach`,
-  `tick`'s `breach` and the `breach` of an HTTP response carry the list only; in process, `commitOf(answer)` gives
-  the id of the commit that recorded a returned answer, and a `StepError` has `ids`, the id each of its breaches
-  was recorded under, index for index with `breach` (each found by its occurrence, not its text, which two occurrences
-  may share; every one defined: the runtime throws a `StepError` only once
-  each of its breaches is recorded; undefined is the 0.1 runtime's, which records nothing), and `id`, the id of its attempt's own commit when that commit recorded any of them, else the one its
-  first breach was recorded under, when every one was recorded. `serveDurable` gives the runtime
-  an `onBreach` of its own when the host gives none, which writes each breach to standard error with its id; so
-  every breach is reported and marked reported, and none also goes to `onError`.
+  `StepError` with the list (`breach`) and the value the step threw (`cause`); with no breach, a thrown value leaves
+  unchanged. A step refused for the date ranges or for purity is still refused (a violation). The HTTP adapter puts the
+  list in its response (`breach`), also with the status of a step that threw; for a timer or a timeout it fires itself,
+  the breaches go to `onBreach`, or else to `onError` (a `StepError` with no `cause`), or else to standard error (in the
+  durable mode, always to `onBreach`: see below), and a timer's error goes to `onError` or standard error in every case.
+  A step of such a timer or timeout that is refused (a violation, nothing changed) goes to the runtime's `onViolation`,
+  or else to `onError` (a `RefusedStep`, with the violation) or standard error. The message of a `RefusedStep`, the one
+  standard error gets, has the violation's kind, property and code only, as a peer's 500; the violation's own message is
+  in its `violation`. An `onError` that throws (or cannot be read), or returns a promise that rejects, is not called
+  again for that report: the adapter writes both to standard error, and the process goes on. In the durable mode
+  (`DurableRuntime`, `serveDurable`) every breach is recorded by a commit, and each report through `onBreach` carries
+  its id, `onBreach`'s fourth argument: a breach committed and not reported before a crash is reported again after it
+  with the same id (at least once across a crash, exactly once within a run, docs/design/po11-proof.md section 9), so a
+  host can drop repeats by the id. The id is the key of the commit that recorded the breach; for an occurrence a unit
+  refused whole found, it is derived from the occurrence's identity, and what the unit's attempt observed of the clock,
+  the host's tz data and the counters is kept, though nothing the unit did is: a retry of the unit, and any step or tick
+  after it, reports nothing again, and the next episode is reported under its own id (a pure external that answers two
+  ways is the exception: each attempt asks it again, so each mismatch is a new occurrence, with an id of its own); for
+  what the runtime finds about a request before any step (a retry beyond the response horizon, a unit partly taken
+  before, a copy whose `dedup` record left the retention, also one a unit's earlier member dropped: the unit is then
+  refused whole), from the instance, the port, the conversation, the sorted message ids and the kind of finding, so
+  every request and every run that finds it has the same one; such a request is not run, and throws a `StepError` with
+  the finding and its id. The other carriers have no id: `Delivery.breach`, `tick`'s `breach` and the `breach` of an
+  HTTP response carry the list only; in process, `commitOf(answer)` gives the id of the commit that recorded a returned
+  answer, and a `StepError` has `ids`, the id each of its breaches was recorded under, index for index with `breach`
+  (each found by its occurrence, not its text, which two occurrences may share; every one defined: the runtime throws a
+  `StepError` only once each of its breaches is recorded; undefined is the 0.1 runtime's, which records nothing), and
+  `id`, the id of its attempt's own commit when that commit recorded any of them, else the one its first breach was
+  recorded under, when every one was recorded. `serveDurable` gives the runtime an `onBreach` of its own when the host
+  gives none, which writes each breach to standard error with its id; so every breach is reported and marked reported,
+  and none also goes to `onError`.
 - **Timelines** (0.1, F6b). The runtime reads each timeline's counter from `counters` (by the type's name, a
   function returning a whole number below 2^53) once at the start of each step: that reading is now(H) for the
   whole step, and an instance starts at its first reading. A move back by more than R, more than N times, or at all

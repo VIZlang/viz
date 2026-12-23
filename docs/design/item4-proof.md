@@ -446,12 +446,13 @@ What the design left open for the generated code and the runtime, each with its 
   its own breach. *A type that no clock reads* needs no monitor: a step reads of it labels alone, and the rules of its
   zone decided only that its range is not empty, which is a fact of the pinned table.
 - **Reported once.** The monitor is A5 of docs/design/po11-proof.md, whose theorem gives "exactly once": an occurrence
-  is a zone and an episode, which starts at the first observation that differs or finds no data and ends at the next one
-  that agrees. The ledger is in the instance, and the durable runtime stores it. "Reported at the start" for a host
-  without the zone (section 8) is the first observation of each instance, made before its first step: PO11's reports are
-  per instance, and the constructor has no instance to report to. The report itself is made when that entry ends, as
-  every report of PO11 (its section 3): the step the entry took, and the messages it sent, come before the call of
-  `onBreach`, so a host cannot use the report to hold the first step back.
+  is a clock and an episode, which starts at the first observation that differs or finds no data and ends at the next
+  one that agrees; the clocks of a zone whose episodes start together are told by one report, which names the zone (5.8,
+  Lemma 9). The ledger is in the instance, and the durable runtime stores it. "Reported at the start" for a host without
+  the zone (section 8) is the first observation of each instance, made before its first step: PO11's reports are per
+  instance, and the constructor has no instance to report to. The report itself is made when that entry ends, as every
+  report of PO11 (its section 3): the step the entry took, and the messages it sent, come before the call of `onBreach`,
+  so a host cannot use the report to hold the first step back.
 - **The conformance cases (G3)** are `test/conformance/cases/zone-*`: every trace of the coverage of each, in process and
   over HTTP. The instants of the timers are also written by hand in `test/zones-runtime.ts`, so an error that `viz run`
   and the runtime shared would be seen. The gates and mutations of M4 are there, and the durable runtime's in
@@ -504,8 +505,10 @@ told; a name is told at no other. ∎
 The three ways in which a release may change the names are cases of it.
 - *Renamed*: the clocks of `Europe/Paris` are now of a zone of another name. They stay in the ledger. An episode is told
   once over the rename, and ends when the host agrees under the new name.
-- *Split*: two clocks of one name are now of two. Both are in the ledger, or neither, so an episode of the one name is
-  told under neither of the two; and from then on each ends and begins by itself.
+- *Split*: two clocks of one name are now of two. After an observation under the one name both are in
+  the ledger, or neither, so an episode of the one name is told under neither of the two; and from then on each ends and
+  begins by itself. (With no observation since an earlier merge, one of them alone may be there: the ledger is that of
+  the last observation, made under other names, and the lemma holds of it as it is.)
 - *Merged*: clocks A and B of two names are now of one. When the host differed for B's old name alone, only B is in the
   ledger. If the host differs for the one name now, A's episode begins there, and is told; B's goes on. A ledger by
   names would have held the one name for B, and A's episode would never have been told.
@@ -537,6 +540,8 @@ one that the model of M′ reaches: if the new release starts the hour 04:00 of 
 did, and an instance stored under the old one was at 04:00, then `now(D)` under the new one is 03:00: it goes back,
 which the corollary of Lemma 1 excludes, and which the window rule and the program itself rely on. A report would leave
 the step taken, and its commit and its messages with it. The refusal takes nothing: it can be undone by the old version.
+(A settlement writes a ledger of A5 stored by names back by clocks. A build that knows names alone does not read those,
+and would tell an episode that goes on once more; it loses none.)
 
 **Each entry, on an instance of other rules.**
 - *The restart* checks it as any other, reports its pending breaches and runs its publishers. Its timers and timeouts

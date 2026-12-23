@@ -48,7 +48,7 @@ import http from "node:http";
 import https from "node:https";
 import { Value } from "../lang/typecheck.js";
 import { DurableRuntime, OverCapacity, RunStopped, SeveralErrors, StaleGeneration, StoreBreach, giveNotice, internalOf, type DurableOptions, type Answer, type HandOff, type Peer, type UnitAnswer } from "./durable/index.js";
-import { optionsOver } from "./hooks.js";
+import { CHAIN, breachOf, heldBy, isA, membersOf, optionsOver } from "./hooks.js";
 import { BadMessage, Delivery, Generated, OtherRules, Outbound, Runtime, RuntimeOptions, Scheduled, StepError, Violation, describeThrown } from "./index.js";
 
 export interface HttpOptions {
@@ -98,6 +98,26 @@ class Told {
   by<A extends object, R extends unknown[]>(host: object, tell: ((entity: string, x: A, ...rest: R) => void) | undefined): ((entity: string, x: A, ...rest: R) => void) | undefined {
     return tell && ((entity, x, ...rest) => { this.given.add(x); return tell.call(host, entity, x, ...rest); });
   }
+}
+
+/** a thrown value as text, for a report, which never throws */
+const say = (x: unknown): string => { try { return String(describeThrown(x)); } catch { return "a value whose description throws"; } };
+/**
+ * PO11: what the step of a timer that an adapter fires has to report, `e`, to the host's onError, or to standard error. The
+ * one report of both adapters: it never throws, and leaves no rejection behind. An onError that cannot be read (a getter that
+ * throws), that throws, or that returns a promise that rejects, is written to standard error with what it was to be given, and
+ * not called again for it
+ */
+function reportOf(opts: { onError?: (error: Error, timer: Scheduled) => void }, t: Scheduled, e: unknown): void {
+  const err = isA(e, Error) ? e : new Error(`the step threw ${say(e)}`);
+  const where = `viz runtime: ${"timer" in t ? `timer '${t.timer}'` : `timeout of '${t.port}'`} of '${t.entity}'`;
+  try {
+    const tell = opts.onError;
+    if (!tell) { console.error(`${where}: ${say(err)}`); return; }
+    const r: unknown = tell.call(opts, err, t);
+    if (r !== null && (typeof r === "object" || typeof r === "function") && typeof (r as PromiseLike<unknown>).then === "function")
+      (r as PromiseLike<unknown>).then(undefined, (h: unknown) => { console.error(`${where}: onError rejected with ${say(h)} on: ${say(err)}`); });
+  } catch (h) { console.error(`${where}: onError threw ${say(h)} on: ${say(err)}`); }
 }
 
 const PATH = /^\/v0\/([^/]+)\/([^/]+)\/([^/]+)$/;
@@ -188,7 +208,6 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
   // delivers is checked against the instance as it is then (its protocol, and the conversation on a keyed port), which
   // a delivery the host made in between may have moved on.
   const lost = (o: Outbound, why: string) => {
-    const say = (x: unknown): string => { try { return String(describeThrown(x)); } catch { return "a value whose description throws"; } };
     queueMicrotask(() => {
       try {
         const r: unknown = opts.onLost?.(o, why);
@@ -226,33 +245,18 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       if (t.at - now > 0) { arm(t); return; }
       // PO11: this timer's own report goes to the host: its breaches to the runtime's onBreach (which the runtime
       // already called) or else to onError or stderr; its error, in every case, to onError or stderr
-      // a report never throws, and leaves no rejection behind: an onError that throws, or returns a promise that
-      // rejects, is written to stderr with what it was given, and not called again for it; a thrown value whose
-      // description itself throws is named as such
-      const describe = (x: unknown): string => { try { return String(describeThrown(x)); } catch { return "a value whose description throws"; } };
-      const text = (x: Error): string => { try { return String(x.message); } catch { return describe(x); } };
-      const report = (e: unknown) => {
-        const err = e instanceof Error ? e : new Error(`the step threw ${describe(e)}`);
-        const where = `viz runtime: ${"timer" in t ? `timer '${t.timer}'` : `timeout of '${t.port}'`} of '${t.entity}'`;
-        const tell = opts.onError;
-        if (!tell) { console.error(`${where}: ${text(err)}`); return; }
-        try {
-          const r: unknown = tell.call(opts, err, t);
-          if (r !== null && (typeof r === "object" || typeof r === "function") && typeof (r as PromiseLike<unknown>).then === "function") {
-            (r as PromiseLike<unknown>).then(undefined, (h: unknown) => { console.error(`${where}: onError rejected with ${describe(h)} on: ${text(err)}`); });
-          }
-        } catch (h) { console.error(`${where}: onError threw ${describe(h)} on: ${text(err)}`); }
-      };
+      const report = (e: unknown) => { reportOf(opts, t, e); };
       try {
         const d = "timer" in t ? runtime.fire(t.entity, t.timer, t.generation, t.key) : runtime.timeout(t.entity, t.port, t.msg, t.generation, t.key);
         if (d.breach?.length && !told.has(d.breach)) report(new StepError(d.breach));
         // a refused step has no caller to answer: without onViolation, the host learns of it here
         if (d.outcome === "violation" && d.violation && !told.has(d.violation)) report(new RefusedStep(d.violation));
       } catch (e) {
-        if (e instanceof StepError) {
-          if (!told.has(e.breach)) report(new StepError(e.breach));
-          report(e.cause);
-          if (e.hookFailed) report(e.hookError instanceof Error ? e.hookError : new Error(`onBreach threw ${describeThrown(e.hookError)}`));
+        if (isA(e, StepError)) {
+          const breach = breachOf(e), hook = heldBy(e, "hookError");
+          if (breach && !told.has(breach)) report(new StepError(breach));
+          report(heldBy(e, "cause"));
+          if (heldBy(e, "hookFailed")) report(isA(hook, Error) ? hook : new Error(`onBreach threw ${describeThrown(hook)}`));
         } else report(e);
       }
     }, wait);
@@ -335,10 +339,10 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       } catch (e) {
         // PO11: a step that threw after it found breaches comes as a StepError; the response is its cause's, with
         // the same `breach` field as a delivery's
-        const cause = e instanceof StepError ? e.cause : e;
-        const breach = e instanceof StepError ? { breach: e.breach } : {};
-        if (cause instanceof BadMessage) { reply(400, { error: cause.message, ...breach }); return; }
-        reply(500, { outcome: "error", error: cause instanceof Error ? cause.message : `the step threw ${describeThrown(cause)}`, ...breach });
+        const cause = isA(e, StepError) ? heldBy(e, "cause") : e;
+        const breach = isA(e, StepError) ? { breach: breachOf(e) } : {};
+        if (isA(cause, BadMessage)) { reply(400, { error: describeThrown(cause), ...breach }); return; }
+        reply(500, { outcome: "error", error: isA(cause, Error) ? describeThrown(cause) : `the step threw ${describeThrown(cause)}`, ...breach });
         return;
       }
       const status = statusOf(d);
@@ -794,13 +798,12 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
   const sending = new Set<Promise<void>>();
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
   const wakes = new Set<ReturnType<typeof setTimeout>>();
-  const say = (x: unknown): string => { try { return String(describeThrown(x)); } catch { return "a value whose description throws"; } };
   /** `peerAuth`, read once the runtime is made (its ports are the service's) */
   let auth: Auth = { mode: "default", peers: new Map(), ports: new Map() };
   /** a notice of the adapter (durable-op6.md 11): to `onNotice`, or else to standard error; one that throws, or returns
    *  a promise that rejects, is ignored */
   const notice = (text: string) => {
-    if (!opts.onNotice) { console.error(`viz runtime: ${text}`); return; }
+    if (!heldBy(opts, "onNotice")) { console.error(`viz runtime: ${text}`); return; }
     giveNotice(opts, text);
   };
   /** 11.2: whether a VIZ peer learned on `port` binds it: not under "none", and not on a port `ports` declares
@@ -970,6 +973,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
   const transport = (h: HandOff) => {
     // rule S: after the shutdown nothing is sent or settled (a hand-off then stays in flight, as at a crash)
     if (closed) return;
+    turnOf.set(h, ++turns);
     const base = peerUrl(opts.peers, h.queue.port);
     // with no peer URL, the unit is never written: lost at once (D-FT-1 decides whether it may be settled so)
     if (!base) { lasting.set(h, { why: refusedWhy("the port has no peer URL") }); h.done("lost"); return; }
@@ -1066,44 +1070,37 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
   };
 
   /** rule H: the error an entry threw (a StepError's cause), then every other it came with, each once (a walk, and
-   *  one that ends, as the runtime's own: the host's errors may be a chain of any length, or make another at each reading) */
+   *  one that ends, as the runtime's own: the host's errors may be a chain of any length, or make another at each reading;
+   *  the last of the list says so when the walk was cut) */
   const errorsOf = (thrown: unknown): unknown[] => {
     const out: unknown[] = [], next = [thrown], seen = new Set<unknown>();
-    while (next.length && seen.size < 100_000) {
+    while (next.length && seen.size < CHAIN) {
       const e = next.pop();
       if (seen.has(e)) continue;
       seen.add(e);
-      const held = e instanceof SeveralErrors ? [...e.errors] : [
-        ...(e instanceof StepError ? [e.cause] : []),
-        ...((e instanceof StepError || e instanceof StoreBreach) && e.hookFailed ? [e.hookError] : []),
-        ...(typeof e === "object" && e !== null && "hostError" in e && e.hostError !== undefined ? [e.hostError] : []),
+      // (one of the host's whose members cannot be read is an error as any other)
+      const of = isA(e, SeveralErrors) ? membersOf(e) : undefined;
+      const held = of ?? [
+        ...(isA(e, StepError) ? [heldBy(e, "cause")] : []),
+        ...((isA(e, StepError) || isA(e, StoreBreach)) && heldBy(e, "hookFailed") ? [heldBy(e, "hookError")] : []),
+        ...[heldBy(e, "hostError")].filter((h) => h !== undefined),
       ];
-      if (!(e instanceof SeveralErrors || e instanceof StepError)) out.push(e);
+      if (!(of || isA(e, StepError))) out.push(e);
       for (const c of held.reverse()) next.push(c);
     }
+    if (next.some((k) => !seen.has(k))) out.push(new Error(`more than ${CHAIN} errors came with one entry: the others are not given`));
     return out;
   };
   /** writes the errors of an entry to standard error: its own (`own` false: an answer tells it), and those that came with
    *  it. The run's stop is not an error to tell */
   const tell = (where: string, e: unknown, own = true) => {
-    errorsOf(e).forEach((x, k) => { if ((k || own) && !(x instanceof RunStopped)) console.error(`viz runtime: ${where}${k ? ", another error with it" : ""}: ${say(x)}`); });
+    errorsOf(e).forEach((x, k) => { if ((k || own) && !(isA(x, RunStopped))) console.error(`viz runtime: ${where}${k ? ", another error with it" : ""}: ${say(x)}`); });
   };
   const told = new Told();
   // timers on the runtime's clock, as the 0.1 adapter arms them
   const MAX_WAIT = 2 ** 31 - 1;
   const report = (e: unknown, t: Scheduled) => {
-    if (e instanceof RunStopped) return;
-    const err = e instanceof Error ? e : new Error(`the step threw ${say(e)}`);
-    const where = `viz runtime: ${"timer" in t ? `timer '${t.timer}'` : `timeout of '${t.port}'`} of '${t.entity}'`;
-    const text = (x: Error): string => { try { return String(x.message); } catch { return say(x); } };
-    const tell = opts.onError;
-    if (!tell) { console.error(`${where}: ${text(err)}`); return; }
-    // as the 0.1 adapter: an onError that throws, or returns a promise that rejects, is written to stderr, not called again
-    try {
-      const r: unknown = tell.call(opts, err, t);
-      if (r !== null && (typeof r === "object" || typeof r === "function") && typeof (r as PromiseLike<unknown>).then === "function")
-        (r as PromiseLike<unknown>).then(undefined, (h: unknown) => { console.error(`${where}: onError rejected with ${say(h)} on: ${text(err)}`); });
-    } catch (h) { console.error(`${where}: onError threw ${say(h)} on: ${text(err)}`); }
+    if (!isA(e, RunStopped)) reportOf(opts, t, e);
   };
   const arm = (t: Scheduled) => {
     if (closed) return;
@@ -1134,7 +1131,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       } catch (e) {
         // a step that threw after its monitors found a breach (a hook that threw, say): the breach went to onBreach;
         // its cause, and the errors of the host's callbacks with it, are reported here
-        errorsOf(e).forEach((x, k) => { report(!k || x instanceof Error ? x : new Error(`a callback of the host threw ${say(x)}`), t); });
+        errorsOf(e).forEach((x, k) => { report(!k || isA(x, Error) ? x : new Error(`a callback of the host threw ${say(x)}`), t); });
       }
     }, wait));
   };
@@ -1172,12 +1169,18 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
   // 11.5: a unit that stays in flight is held, and one wake of its queue is to come, which releases it: the last attempt
   // moves it to its own wait after itself (what an earlier attempt asked for is taken back, its hold with it), so that
   // the wakes of a queue never add up. No other wake hands the unit sooner: neither rule O's nor another queue's
-  const waits = new Map<string, () => void>();
+  const waits = new Map<string, { turn: number; end: () => void }>();
+  /** the hand-offs in their order: an attempt may be reported after a later one of its queue (the host has the unit handed
+   *  again from the notice of the earlier one's answer, and that hand-off is refused at once) */
+  const turnOf = new WeakMap<HandOff, number>();
+  let turns = 0;
   const wait = (h: HandOff, ms: number, release: () => void) => {
-    const q = queueOf(h);
-    waits.get(q)?.();
+    const q = queueOf(h), turn = turnOf.get(h)!;
+    // (the later attempt's wait stands: this one has no hold left)
+    if ((waits.get(q)?.turn ?? 0) > turn) return;
+    waits.get(q)?.end();
     const stop = wake(h.entity, ms, () => { waits.delete(q); release(); });
-    waits.set(q, () => { stop(); release(); });
+    waits.set(q, { turn, end: () => { stop(); release(); } });
   };
 
   const runtime: DurableRuntime = new DurableRuntime(generated, optionsOver(opts, {
@@ -1312,31 +1315,31 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       let text: string, body: unknown;
       try { text = raw.toString("utf8"); body = text.trim() ? JSON.parse(text) : {}; } catch (e) { reply(400, { error: `the body is not JSON: ${(e as Error).message}` }); return; }
       const fail = (e: unknown) => {
-        const stored = e instanceof OtherRules && e.runtime === runtime.inner;
-        const known = stored || e instanceof RunStopped || e instanceof StaleGeneration || e instanceof OverCapacity || e instanceof StepError || e instanceof BadMessage;
-        const cause = e instanceof StepError ? e.cause : e;
+        const stored = isA(e, OtherRules) && heldBy(e, "runtime") === runtime.inner;
+        const known = stored || isA(e, RunStopped) || isA(e, StaleGeneration) || isA(e, OverCapacity) || isA(e, StepError) || isA(e, BadMessage);
+        const cause = isA(e, StepError) ? heldBy(e, "cause") : e;
         // what no answer tells the operator goes to standard error: an error of the store or of the clock (the client's
         // answer is a 500, or none), a store breach whose report to the host threw, any error past the take point (the
         // connection is cut, D-FT-1) or after the answer, and every error the entry's own came with (rule H)
         const mute = begun !== undefined && runtime.takesBegun !== begun;
-        tell(`a request on '${port}' of '${entity}'${answered ? ", after its answer" : ""}`, e, answered ? !known : mute || runtime.isOwedError(cause) || (cause instanceof StoreBreach && cause.hookFailed));
+        tell(`a request on '${port}' of '${entity}'${answered ? ", after its answer" : ""}`, e, answered ? !known : mute || runtime.isOwedError(cause) || (isA(cause, StoreBreach) && heldBy(cause, "hookFailed") === true));
         if (answered) return;
-        if (e instanceof RunStopped) { answered = true; req.socket.destroy(); return; } // R6: nothing is sent after the stop
-        if (e instanceof StaleGeneration) { reply(412, { outcome: "fenced", error: e.message }); return; }
+        if (isA(e, RunStopped)) { answered = true; req.socket.destroy(); return; } // R6: nothing is sent after the stop
+        if (isA(e, StaleGeneration)) { reply(412, { outcome: "fenced", error: describeThrown(e) }); return; }
         // durable-proof.md 3.7: a unit none of whose ids is recorded, with more ids than an aged port's capacity, after
         // the response index is read: refused, nothing committed or recorded (a refusal before the record)
-        if (e instanceof OverCapacity) { reply(422, { outcome: "refused", code: UNIT_OVER_CAPACITY, error: e.message }); return; }
+        if (isA(e, OverCapacity)) { reply(422, { outcome: "refused", code: UNIT_OVER_CAPACITY, error: describeThrown(e) }); return; }
         // no step is taken on such an instance, and nothing recorded: a 503: the message was not taken, and may be sent
         // again. A durable VIZ sender takes it as a deferral (11.5) and never settles it lost; one of `serveHttp` makes its
         // `attempts`, `retryDelay` apart, then settles the message lost and says so (`onLost`), as with any 5xx
         if (stored) { reply(503, { outcome: "refused", code: (e as OtherRules).code, error: (e as OtherRules).message }, { "retry-after": STORED_RULES_WAIT }); return; }
-        const breach = e instanceof StepError ? { breach: e.breach } : {};
-        if (cause instanceof BadMessage) { reply(400, { error: cause.message, ...breach }); return; }
+        const breach = isA(e, StepError) ? { breach: breachOf(e) } : {};
+        if (isA(cause, BadMessage)) { reply(400, { error: describeThrown(cause), ...breach }); return; }
         // Q10: an entry refused by a finding (an id the instance has recorded, with no record to answer it from; not
         // run) is thrown as a StepError whose cause is the finding itself. A step's own error is another than its breaches
-        if (e instanceof StepError && cause instanceof Error && cause.message === e.breach[0]) { reply(500, { outcome: "error", code: RECORDED_NOT_RUN, error: cause.message, ...breach }); return; }
-        if (cause instanceof StoreBreach) { reply(500, { outcome: "error", error: `the instance '${cause.entity}' is quarantined after a store breach (Q12)` }); return; }
-        reply(500, { outcome: "error", error: cause instanceof Error ? cause.message : `the step threw ${describeThrown(cause)}`, ...breach });
+        if (isA(e, StepError) && isA(cause, Error) && describeThrown(cause) === breachOf(e)?.[0]) { reply(500, { outcome: "error", code: RECORDED_NOT_RUN, error: describeThrown(cause), ...breach }); return; }
+        if (isA(cause, StoreBreach)) { reply(500, { outcome: "error", error: `the instance '${String(heldBy(cause, "entity"))}' is quarantined after a store breach (Q12)` }); return; }
+        reply(500, { outcome: "error", error: isA(cause, Error) ? describeThrown(cause) : `the step threw ${describeThrown(cause)}`, ...breach });
       };
       if (single) {
         let values: Value[];

@@ -1370,9 +1370,12 @@ for, the one of another queue of the instance, one of the host's, a retry answer
 request the protocol rejects hands it no sooner. A step taken (durable-proof.md 3.9 says which) hands it all the same,
 as it hands every queue, and ends the hold. **A queue has one wake to come, whatever its unit waits for** (this pause,
 the wait after a refusal, a deferral's instant): the last attempt moves it to its own wait after itself, and what an
-earlier attempt had asked for is taken back. Under a steady flow of steps the steps hand the unit, and the wake comes
-when they stop. Nothing is lost by it: the hold and the wake are made together at the attempt's end, and end together,
-and a wake that an error cuts leaves the instance owed (rule O of durable-proof.md 3.9).
+earlier attempt had asked for is taken back. The last is the last handed, not the last reported: when the host has the
+unit handed again from the notice of an attempt's answer, before that attempt is reported unknown, and the later one
+ends at once, the earlier one's report moves nothing and releases nothing. Under a steady flow of steps the steps hand
+the unit, and the wake comes when they stop. Nothing is lost by it: the hold and the wake are made together at the
+attempt's end, and end together, and a wake that an error cuts leaves the instance owed (rule O of durable-proof.md
+3.9).
 
 A **500** answer of a VIZ receiver with the code `runtime.recorded_not_run` is `unknown`. The receiver gives it to a
 request it did not run because it has recorded an id of it and has no record that answers it (Q10's findings, and a unit

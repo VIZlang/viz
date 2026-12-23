@@ -57,6 +57,7 @@ import { frontendPort, isFinal } from "../lang/typecheck.js";
 import { Renderer } from "../run/render.js";
 import { mapZones, serviceFromData } from "../gen/model.js";
 import { ageOf, type AgeOf } from "./age.js";
+import { isA } from "./hooks.js";
 import { VERSION } from "../version.js";
 
 /** A type as a generated module writes it: a date of a named zone has the hash of its rules, not their table */
@@ -152,7 +153,7 @@ export function checkAssign(t: RType, v: unknown, what: string, where: string): 
 /** The bound check of a value sent in a message. */
 export function checkSend(t: RType, v: unknown, what: string, where: string): Value {
   try { return checkValue(t, v, what); } catch (e) {
-    if (e instanceof RuntimeErr) e.where = where;
+    if (isA(e, RuntimeErr)) e.where = where;
     throw e;
   }
 }
@@ -391,12 +392,14 @@ export class OtherRules extends RuntimeErr {
   constructor(message: string, readonly runtime: object, values: Record<string, unknown>) { super(message, undefined, { code: "runtime.tz_stored_mismatch", values }); }
 }
 
-/** A thrown value as text, never throwing itself (a bigint, a circular object, an object whose toString throws). */
+/** A thrown value as text, never throwing itself (a bigint, a circular object, an error whose `message` getter throws, an
+ *  object whose toString throws). */
 export function describeThrown(v: unknown): string {
-  if (v instanceof Error) return v.message;
+  if (isA(v, Error)) { try { return String(v.message); } catch { return "an error whose message cannot be read"; } }
   if (typeof v === "string") return v;
   try { const j = JSON.stringify(v); if (j !== undefined) return j; } catch { /* not JSON: a bigint or a cycle */ }
-  try { return String(v); } catch { return Object.prototype.toString.call(v); }
+  try { return String(v); } catch { /* no text of its own */ }
+  try { return Object.prototype.toString.call(v); } catch { return "a value whose description throws"; }
 }
 
 /** PO11: a step that ended with an exception after it found breaches. The runtime creates it, so it always carries
@@ -418,7 +421,7 @@ export class StepError extends Error {
   ids: (string | undefined)[];
   constructor(readonly breach: string[], readonly cause?: unknown) {
     super(cause === undefined ? `assumption broken: ${breach.join("; ")}`
-      : cause instanceof Error ? cause.message : `the step threw ${describeThrown(cause)}`);
+      : isA(cause, Error) ? describeThrown(cause) : `the step threw ${describeThrown(cause)}`);
     this.name = "StepError";
     this.ids = breach.map(() => undefined);
   }
@@ -603,7 +606,7 @@ function dataOf(i: Instance): InstanceData {
   })) as InstanceData;
 }
 /** A5's ledger of `d`: the places of its clocks (one written before names a zone: every clock of that zone in `d`'s record) */
-function clocksOff(d: InstanceData): number[] {
+export function clocksOff(d: InstanceData): number[] {
   return (d.tz ?? []).flatMap((z) => (typeof z === "number" ? [z] : (d.rules ?? []).flatMap((r, k) => (r.zone === z ? [k] : []))));
 }
 /** an instance from its JSON (`InstanceData`), a copy */
@@ -1368,8 +1371,8 @@ export class Runtime {
       r = this.sem.step(s, act, answers);
     } catch (e) {
       // only what an answer threw is handled here; anything else the step throws leaves as before
-      if (!(e instanceof AnswerStop)) throw e;
-      if (!(e.cause instanceof RuntimeErr)) throw e.cause;
+      if (!isA(e, AnswerStop)) throw e;
+      if (!isA(e.cause, RuntimeErr)) throw e.cause;
       const v: Violation = { kind: "runtime_error", message: e.cause.message, ...errorCode(codedOf(e.cause)) };
       const d: Delivery = withBreach({ outcome: "violation", events: m ? [{ port: m.port, dir: "?", msg: m.msg, values: m.values, ...(m.key !== undefined ? { key: m.key } : {}) }] : [], sent: [], violation: v });
       att?.refused();
