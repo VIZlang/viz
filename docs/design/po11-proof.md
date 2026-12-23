@@ -334,6 +334,43 @@ rule S's (`http-close-leaves-tries`, `http-answer-after-close`, `http-no-peer-af
     The lag of the dropped one was found after its handle, so while the clock does not go back (durable-proof.md 1.3), an
     arming made after that has a later handle: another occurrence, with another identity. (A clock set back so that the
     same timer is armed for the same millisecond gives the same deadline, and it is reported as one.)
+  - *The responses reported late.* When time passes in a step, a response of a timed property owed beyond its bound is a
+    violation, not a breach: it goes to `onViolation`, once, by a ledger of its own, `late`, whose entry is the property
+    and the instant h of the trigger. An instance owes at most one response of each property at a time (the oldest
+    trigger without one, `Semantics.alarms`). The rule of the ledger, in the 0.1 runtime and in the durable one:
+    - an attempt reports a response owed beyond its bound exactly when the entry is not in the ledger, and adds it;
+    - a step taken, and a tick, drop the entries of what the instance then no longer owes;
+    - the commit of a refused unit holds the entries of what the instance before the unit owes, of those that were in its
+      ledger and those that the attempt reported, also the ones that a later member of the unit dropped (the unit
+      answered, say). It commits when that differs from the ledger before, whatever else the attempt observed.
+
+    **Lemma (late responses).** While the clock does not go back (durable-proof.md 1.3): (a) once a commit has followed
+    the report of the late response (p, h) that the instance before the attempt owes, no later attempt reports it, in
+    this run or in a later one; (b) no entry of the ledger hides a response that was not reported; (c) the ledger that a
+    commit leaves has at most one entry for each `respond … within` property of the service.
+
+    *Proof.* First, an entry (p, h) is added at an instant t with t − h > the bound of p, which is at least 0, so h < t.
+    A trigger that comes after the report has an instant of at least t, so it has another entry: once the response to
+    the trigger at h is no longer owed, nothing owes (p, h) again. (a) While the instances committed owe (p, h), each
+    keeps the entry: a step refused alone changes neither the state nor an entry, a step taken and a tick keep the
+    entries of what is owed, and a refused unit's commit keeps it by its rule. Every attempt starts from the committed
+    instance, in a later run too, so it finds the entry. When a commit no longer owes (p, h), nothing after it does, by
+    the first remark. (b) An entry the ledger holds was reported. If the response it would hide is of the same trigger, that
+    one was reported. If it is of another trigger with the same property and the same instant h, the clock stood still between
+    the two, and the first was answered at h; the entry was added at t > h, by the first remark after both, for the one owed
+    then. In an attempt of a unit the one owed then may be the second trigger, made inside the unit, while the
+    instance before the unit owes the first: the property, the bound and the instant are the same, so the first was past
+    its bound at t too, and the report, which names nothing else, says so. (c) What a step taken, a tick and a refused unit
+    leave is owed, and `alarms` gives one response for each such property; a step refused alone adds only what its instance
+    owes, and a settlement changes neither. ∎
+
+    So the ledger is bounded by the program, not by the length of the run. The clock standing still needs nothing more:
+    two triggers of one property at one instant are one entry, and at most one of them is still owed when the time
+    reaches the bound. The entry of a trigger inside a refused unit is dropped with it, unless the instance before owes a
+    response of the same property and instant. A payload written before this rule may hold entries of responses answered
+    long ago: by the first remark they hide nothing, and the first step taken, tick or refused unit drops them, by a
+    commit. A crash between the report and the commit lets the next run
+    report it again, as every report made before its commit: `onViolation` gives no id.
   - *Absorption.* An occurrence recorded is kept in the payload (`known`: each identity with its id) until the
     committed instance has passed its place (`Runtime.absorbed`, applied at every commit by `unabsorbed`): for A2, A3
     and A5, its monitor's count has reached its number, which the commit that records it does; for A1, the instance no
@@ -377,7 +414,9 @@ Their gates are `f3` (a unit refused whole, retried within a run and after a cra
 by a tick, a refused step and a taken step at the same clock; for A2, A3 and A5, an episode or a move back that begins,
 or ends, on a later member of a refused unit, its end or the next one seen by a step, a tick, another refused unit or a
 later run, also on a new entity; the instance its commit holds, compared field by field with the one before the unit
-and with the attempt's, by a list that a new field has to join, over attempts that change every field; an earlier entry,
+and with the attempt's, by a list that a new field has to join, over attempts that change every field; a response owed past its bound, reported once
+over the retries of a refused unit, in a run and in the next one, one of a trigger inside the unit, one that the unit
+answers, and a long run whose ledger stays bounded, of the 0.1 runtime too; an earlier entry,
 a timer armed before, the moves back left, a deferred member, two zones and a component's key after it; a deadline past its lag a refused unit found, its report gone from the
 payload, a later run's tick; a retry that finds it beside new occurrences, and beside another of the same text) and
 `copies`
@@ -397,7 +436,8 @@ occurrence the committed history has absorbed. Their mutations (`occurrence-id-b
 `a3-episode-unnumbered`, `unit-observations-dropped`, `unit-range-forgotten`, `unit-zones-forgotten`,
 `unit-reading-forgotten`, `unit-counts-forgotten`, `unit-found-uncounted`, `unit-end-uncommitted`,
 `unit-new-entity-forgotten`, `unit-time-kept`, `unit-made-at-zero`, `unit-key-forgotten`, `unit-key-default`,
-`unit-moves-unspent`, `unit-generations-kept`, `unit-deferral-forgotten`, `unit-one-zone`, `unit-responses-kept`,
+`unit-moves-unspent`, `unit-generations-kept`, `unit-deferral-forgotten`, `unit-one-zone`, `unit-responses-kept`, `unit-responses-forgotten`, `unit-responses-uncommitted`,
+`unit-responses-answered`, `responses-never-dropped`, `responses-all-dropped`,
 `instance-field-unlisted`, `a3-range-late`, `tick-observes-nothing`, `a5-host-instant`, `a5-never-absorbed`, `a2-identity-by-readings`, `known-unit-error-no-id`, `tick-occurrences-unsifted`,
 `known-not-kept`, `known-never-dropped`, `known-all-dropped`, `a2-shared-counter`, `a1-by-count`, `a1-absorbed-unobserved`, `a1-rearmed-kept`,
 `step-occurrences-unsifted`, `occurrences-skip-report`, `occurrences-second-error-wins`,

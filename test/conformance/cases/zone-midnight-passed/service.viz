@@ -1,0 +1,22 @@
+// G3 of item 4: a clock that goes back after it has shown midnight (St John's, 7 November 2010, 00:01 becomes 23:01 of the
+// day before): the later day starts at the first midnight and lasts 25 hours, and the hour 23:00 is not current again.
+type Day  = date 1d in @2010-11-06 .. @2010-11-08 zone America/St_Johns
+type Hour = date 1h in @2010-11-06T21:00 .. @2010-11-07T02:00 zone America/St_Johns
+type Half = date 30min in @2010-11-06T21:00 .. @2010-11-07T02:30 zone America/St_Johns
+contract Clock {
+  message Go(k: int[0..5])
+  message Now(day: Day, hour: Hour, half: Half)
+  message Due(at: Hour)
+  queue 1
+  protocol {
+    initial Idle
+    Idle ? Go    -> Wait
+    Wait ! Now   -> Armed
+    Armed ! Due  -> Idle
+  }
+}
+service Zones {
+  tz 2026f
+  provides cli: Clock
+  time { timer lag 0ms }
+}

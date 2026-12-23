@@ -561,9 +561,10 @@ whatever the wall clock does. Gate `clock`, with a mutation for each part of the
   outbox entries (decision Q17). For a unit refused whole it is the instance before the unit (the entity's initial one,
   of the instant the attempt made it, when there was none) with what the attempt observed of the clock, the host's tz
   data and the counters: `outside`, `tz`, the readings and the moves back they spent, and the counts of the
-  observations; and nothing its members did (po11-proof.md, section 9). The two ledgers that follow deadlines of the
-  state are not kept from the attempt: `lagged`, whose occurrences the payload knows by identity until they are absorbed,
-  and `late` (OP-10).
+  observations; and nothing its members did (po11-proof.md, section 9). Of the two ledgers that follow deadlines of the
+  state, `lagged` is not kept from the attempt: the payload knows its occurrences by identity until they are absorbed. Of
+  `late` it keeps the entries of the responses that the instance before the unit owes (po11-proof.md, section 9, "The
+  responses reported late").
 - **A retry of an acknowledged input** (the HTTP adapter, Q8: a request whose `Idempotency-Key`, the message id, is in
   an entry of the response index of its port, with its conversation). Inside the exclusive window: read, check, answer
   with the response of the commit record the index names, add that record to `acked(x)`, check (the answer is an
@@ -2152,17 +2153,22 @@ M4c needs M4b-2, and item 9's M3 needs M4c.
   hash comes before the id, so that no byte of an id is ever read as a hash: it closes the case and narrows nothing,
   at a new segment version; (c) the hash keyed by the store's id, which a client does not know. Recommended: (b), with
   the next change of the format.
-- **OP-10, a response owed past its bound is reported again by each retry of a refused unit.** A timed property
+- **OP-10, a response owed past its bound was reported again by each retry of a refused unit.** Closed by solution (a);
+  the statement and its proof are in po11-proof.md, section 9 ("The responses reported late"), and its gate is `f3`. A timed property
   (`respond … within`) whose response is late is a violation the runtime reports through `onViolation` when time passes
   in a step, once: `late` holds the property and the instant of its trigger. A refused step's observation commit keeps
-  `late`; a refused unit's does not, so each retry of the unit reports the same late response again, in one run and in
+  `late`; a refused unit's did not, so each retry of the unit reported the same late response again, in one run and in
   the next (a message taken, the bound passed, a unit refused three times: three reports, where three refused single
-  deliveries make one). No verdict and no state depends on it, and no
-  report is lost by it. PO11 speaks of the assumptions' breaches, and nothing here states how often a violation found as time passes is reported. Solutions: (a)
+  deliveries make one). No verdict and no state depended on it, and no
+  report was lost by it. PO11 speaks of the assumptions' breaches, and nothing stated how often a violation found as time passes is reported. Solutions: (a)
   the refused unit's commit also keeps the entries of the attempt's `late` whose response the instance before the unit
   still owes, the same trigger at the same instant, so that an entry of a trigger inside the unit is dropped with it; the
   statement to prove is that of A1's ledger; (b) an identity for these reports, known in the payload until absorbed, as
-  A1's; (c) state that `onViolation` reports a late response once per attempt that finds it. Recommended: (a).
+  A1's; (c) state that `onViolation` reports a late response once per attempt that finds it. Adopted: (a).
+- **OP-11, the ledger of the responses reported late grew with each of them.** Closed by solution (a), in the 0.1 runtime
+  and the durable one; the rule, what bounds it and the proof are in po11-proof.md, section 9 ("The responses reported
+  late"), and the gate is `f3`. Nothing dropped an entry of `late`, in memory or in the payload. Solutions: (a) a step
+  taken and a tick drop the entries of what the instance no longer owes; (b) one entry per property, the last. Adopted: (a).
 
 ### 10.2 Findings on the current runtime
 
