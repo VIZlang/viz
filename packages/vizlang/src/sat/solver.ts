@@ -1,6 +1,11 @@
 // A CDCL SAT solver (docs/design/0.3-m0-solver.md, section 3). It is untrusted: an "unsat" that VIZ relies on is checked
-// through its proof, a "sat" by evaluating the clauses. This is the core (M0.3): no proof is written yet (M0.4), and
-// there are no assumptions, cores or clauses added after a call (M0.5).
+// through its proof, a "sat" by evaluating the clauses. There are no assumptions, cores or clauses added after a call yet
+// (M0.5).
+//
+// The proof (the option `proof`; 3.8). A step is written where the clause that it adds or deletes changes: a learned
+// clause (`logLearned`), a literal of level 0 (`logUnits`), a clause shortened or removed at level 0 or by a reduction
+// (`strengthen`, `remove`), and the empty clause (`refute`). Each clause added is numbered with the solver's next id, so
+// the ids of the proof have no gaps, as the checker asks. With the option off or on, the search is the same.
 //
 // Inside, a variable is an index from 0 and a literal is 2v + s (s = 1: negative), so l ^ 1 is the complement.
 // A clause is a run of cells of the arena: its size, its flags, its id, then its literals. Its reference is the offset
@@ -10,6 +15,7 @@
 // The members marked "internal" are not part of the interface. They are visible for the tests, which check the
 // invariants between two steps of the search, and for the proof's emission.
 import { VarOrder } from "./order.js";
+import { Limit, ProofLog } from "./proof.js";
 import type { Answer, Budget, Solver, SolverStats } from "./types.js";
 
 export const HEADER = 3;
@@ -29,7 +35,10 @@ const LBD_MAX = 2 ** 26;
 const TIER1 = 2;
 const TIER2 = 6;
 const NO_REASON = -1;
-const MAX_VARS = 2 ** 30 - 1;
+/** the steps of the proof */
+const ADD = 1;
+const DELETE = 2;
+export const MAX_VARS = 2 ** 30 - 1;
 const MAX_CELLS = 2 ** 31 - 1;
 const MAX_ID = 2 ** 31 - 1;
 
@@ -50,12 +59,17 @@ export interface SolverOptions {
   reduceStep?: number;
   /** the most cells of the arena, and of the watch lists; past it the answer is "unknown" */
   maxCells?: number;
-  /** the largest clause id; past it the answer is "unknown" */
+  /** the largest clause id (with a proof, literals of level 0 take one too); past it the answer is "unknown" */
   maxId?: number;
+  /** writes the proof of an "unsat" */
+  proof?: boolean;
+  /** the most cells of the formula and its proof together, as the checker counts them (2 ** 31 - 1, its own limit);
+   *  past it the answer is "unknown" */
+  maxProof?: number;
 }
 
-/** A fixed limit of the solver was reached. */
-class Limit extends RangeError {}
+/** The DIMACS literal of an internal one. */
+const outside = (l: number): number => ((l & 1) === 0 ? (l >> 1) + 1 : -(l >> 1) - 1);
 
 export class CdclSolver implements Omit<Solver, "core" | "failed" | "freeze" | "melt"> {
   // internal: the variables
@@ -90,6 +104,15 @@ export class CdclSolver implements Omit<Solver, "core" | "failed" | "freeze" | "
   /** a clause falsified at level 0: the formula has no model; -1: none */
   refuted = -1;
 
+  // internal: the proof, or null. unitIds[v] is the unit clause of a variable of level 0, once the trail is logged up to it
+  proof: ProofLog | null = null;
+  unitIds = new Int32Array(0);
+  private loggedTo = 0;
+  /** the cells of the formula in the checker: the literals as given, and one more for each clause */
+  private formulaCells = 1;
+  private readonly maxProof: number;
+  private chain = new Int32Array(0);
+
   // internal: the watches. watches[watchStart[l] ..] holds watchSize[l] cells, in pairs: the blocker (a literal of the clause;
   // when it is true nothing is to be done) and the clause, or its complement ~ref for a clause of two literals
   watches: Int32Array<ArrayBuffer>;
@@ -107,6 +130,8 @@ export class CdclSolver implements Omit<Solver, "core" | "failed" | "freeze" | "
   marks = new Uint8Array(0);
   marked = new Int32Array(0);
   markedCount = 0;
+  /** the falsified clause it began with */
+  falsified = -1;
   private levelStamp = new Float64Array(0);
   private stamp = 0;
   private pathVar = new Int32Array(0);
@@ -136,7 +161,7 @@ export class CdclSolver implements Omit<Solver, "core" | "failed" | "freeze" | "
   private broken = false;
 
   constructor(options: SolverOptions = {}) {
-    const whole = (name: keyof SolverOptions, normal: number, least: number, most: number): number => {
+    const whole = (name: Exclude<keyof SolverOptions, "proof">, normal: number, least: number, most: number): number => {
       const n = options[name] ?? normal;
       if (!Number.isInteger(n) || n < least || n > most) throw new RangeError(`${name} must be an integer from ${least} to ${most}`);
       return n;
@@ -146,6 +171,8 @@ export class CdclSolver implements Omit<Solver, "core" | "failed" | "freeze" | "
     this.reduceStep = whole("reduceStep", 300, 0, MAX_ID);
     this.maxCells = whole("maxCells", MAX_CELLS, 0, MAX_CELLS);
     this.maxId = whole("maxId", MAX_ID, 0, MAX_ID);
+    this.maxProof = whole("maxProof", MAX_CELLS, 0, MAX_CELLS);
+    if (options.proof) this.proof = new ProofLog();
     this.arena = new Int32Array(Math.min(1024, this.maxCells));
     this.watches = new Int32Array(Math.min(1024, this.maxCells));
     this.restartAt = this.restartBase;
@@ -173,6 +200,7 @@ export class CdclSolver implements Omit<Solver, "core" | "failed" | "freeze" | "
     const given = Array.from(lits, (l) => this.inside(l));
     this.model = null;
     this.broken = true;
+    this.formulaCells += given.length + 1;
     const clause: number[] = [];
     let tautology = false;
     for (const l of given) {
@@ -203,6 +231,7 @@ export class CdclSolver implements Omit<Solver, "core" | "failed" | "freeze" | "
     if (this.refuted >= 0) return "unsat";
     if (this.limited) return "unknown";
     this.broken = true;
+    if (this.proof !== null) this.proof.limit = this.maxProof - this.formulaCells;
     let answer: Answer;
     try {
       answer = this.load() ? this.search(conflicts, propagations, ticks) : "unsat";
@@ -231,6 +260,12 @@ export class CdclSolver implements Omit<Solver, "core" | "failed" | "freeze" | "
     return { ...this.counts };
   }
 
+  /** The proof written so far, in the checker's stream: a refutation after "unsat". It is given once. */
+  takeProof(): Int32Array {
+    if (this.proof === null) throw new Error("the solver was made without the option proof");
+    return this.proof.take();
+  }
+
   /** Refuses a call after one that ended in an exception (no memory, for example). */
   private enter(): void {
     if (this.broken) throw new Error("the solver cannot be used after a call that failed");
@@ -249,10 +284,11 @@ export class CdclSolver implements Omit<Solver, "core" | "failed" | "freeze" | "
     const over = (): boolean => n.conflicts >= conflicts || n.propagations >= propagations || n.ticks >= ticks;
     for (;;) {
       const conflict = this.propagate();
+      if (this.level === 0) this.logUnits();
       if (conflict >= 0) {
         n.conflicts++;
         if (this.level === 0) {
-          this.refuted = conflict;
+          this.refute(conflict);
           return "unsat";
         }
         this.analyze(conflict);
@@ -296,7 +332,8 @@ export class CdclSolver implements Omit<Solver, "core" | "failed" | "freeze" | "
       }
       if (satisfied) continue; // the simplification below removes it
       if (open === 0) {
-        this.refuted = ref;
+        this.logUnits();
+        this.refute(ref);
         return false;
       }
       if (open === 1) this.assign(arena[base]!, ref);
@@ -304,9 +341,10 @@ export class CdclSolver implements Omit<Solver, "core" | "failed" | "freeze" | "
     }
     this.loadedTo = this.arenaUsed;
     const conflict = this.propagate();
+    this.logUnits();
     if (conflict >= 0) {
       this.counts.conflicts++;
-      this.refuted = conflict;
+      this.refute(conflict);
       return false;
     }
     this.simplify();
@@ -436,6 +474,7 @@ export class CdclSolver implements Omit<Solver, "core" | "failed" | "freeze" | "
    *  reasons of the RESOLVED and IMPLIED ones by their place on the trail, then the falsified clause (3.8). */
   analyze(conflict: number): void {
     const { arena, marks, levels, trail, learnt } = this;
+    this.falsified = conflict;
     let ref = conflict, at = this.trailSize, open = 0, size = 1, uip: number;
     for (;;) {
       this.use(ref);
@@ -559,18 +598,88 @@ export class CdclSolver implements Omit<Solver, "core" | "failed" | "freeze" | "
 
   /** Takes the analyzed clause in: back to the level where it implies its first literal, and that literal. */
   learn(): void {
+    if (this.proof !== null) this.logLearned(this.proof);
     for (let i = 0; i < this.markedCount; i++) this.marks[this.marked[i]!] = 0;
     this.markedCount = 0;
     if (this.learntSize === 1) {
-      this.newId(); // of the unit clause, which level 0 holds
+      const id = this.newId(); // of the unit clause, which level 0 holds
+      if (this.proof !== null) this.unitIds[this.learnt[0]! >> 1] = id;
       this.backtrack(0);
       this.assign(this.learnt[0]!, NO_REASON);
       return;
     }
     const ref = this.store(this.learnt, this.learntSize, LEARNED | USED_ONE | (Math.min(this.learntLbd, LBD_MAX) << LBD_SHIFT));
+    this.loadedTo = this.arenaUsed; // it is watched below: the next call must not take it in as a clause given
     this.backtrack(this.levels[this.learnt[1]! >> 1]!);
     this.attach(ref);
     this.assign(this.learnt[0]!, ref);
+  }
+
+  // ---- the proof ----
+
+  /** The learned clause, with the id that `learn` gives it. Under its complement the units of level 0 hold, then each
+   *  reason implies its literal, in the order of the trail, and the falsified clause is falsified. */
+  private logLearned(proof: ProofLog): void {
+    const { arena, marks, positions, trail, chain } = this;
+    proof.push(ADD);
+    proof.push(this.nextId);
+    for (let i = 0; i < this.learntSize; i++) proof.push(outside(this.learnt[i]!));
+    proof.push(0);
+    let n = 0;
+    for (let i = 0; i < this.markedCount; i++) {
+      const v = this.marked[i]!, mark = marks[v]!;
+      if (mark === ROOT) proof.push(this.unitIds[v]!);
+      else if (mark === RESOLVED || mark === IMPLIED) chain[n++] = positions[v]!;
+    }
+    chain.subarray(0, n).sort(); // of a typed array: by value
+    for (let i = 0; i < n; i++) proof.push(arena[this.reasons[trail[chain[i]!]! >> 1]! + ID]!);
+    proof.push(arena[this.falsified + ID]!);
+    proof.push(0);
+  }
+
+  /** A unit clause for each new literal of level 0, so that a later step names it and not the clauses that imply it. A
+   *  learned unit has its clause already, and a clause given that has one literal is one. */
+  private logUnits(): void {
+    const proof = this.proof;
+    if (proof === null) return;
+    for (; this.loggedTo < this.trailSize; this.loggedTo++) {
+      const l = this.trail[this.loggedTo]!, ref = this.reasons[l >> 1]!;
+      if (ref === NO_REASON) continue;
+      if (this.arena[ref] === 1) {
+        this.unitIds[l >> 1] = this.arena[ref + ID]!;
+        continue;
+      }
+      const id = this.newId();
+      proof.push(ADD);
+      proof.push(id);
+      proof.push(outside(l));
+      this.logRootHints(proof, ref, l);
+      this.unitIds[l >> 1] = id;
+    }
+  }
+
+  /** The end of a step whose clause follows at level 0 from the clause `ref`: the units that make its literals false,
+   *  `but` one and those not assigned, then the clause itself. */
+  private logRootHints(proof: ProofLog, ref: number, but: number): void {
+    const arena = this.arena, end = ref + HEADER + arena[ref]!;
+    proof.push(0);
+    for (let at = ref + HEADER; at < end; at++) {
+      const l = arena[at]!;
+      if (l !== but && this.values[l]! < 0) proof.push(this.unitIds[l >> 1]!);
+    }
+    proof.push(arena[ref + ID]!);
+    proof.push(0);
+  }
+
+  /** Level 0 falsifies the clause: the formula has no model. The proof ends with the empty clause. */
+  private refute(ref: number): void {
+    if (this.proof !== null) {
+      const id = this.newId();
+      this.proof.push(ADD);
+      this.proof.push(id);
+      this.logRootHints(this.proof, ref, -1);
+    }
+    this.refuted = ref; // last: with a proof cut by a limit the answer is, and stays, "unknown"
   }
 
   // ---- the clause database ----
@@ -638,6 +747,14 @@ export class CdclSolver implements Omit<Solver, "core" | "failed" | "freeze" | "
     this.arena[ref + FLAGS] = flags | GARBAGE;
     if (flags & LEARNED) this.counts.learned--;
     else this.counts.clauses--;
+    // a unit clause given stays in the proof: it is the one that level 0 names
+    if (this.proof !== null && this.arena[ref] !== 1) this.logDeletion(this.proof, this.arena[ref + ID]!);
+  }
+
+  private logDeletion(proof: ProofLog, id: number): void {
+    proof.push(DELETE);
+    proof.push(id);
+    proof.push(0);
   }
 
   /** Removes learned clauses, at a fixpoint of propagation. An LBD of 2 or less stays for good; one of 6 or less stays if
@@ -696,8 +813,15 @@ export class CdclSolver implements Omit<Solver, "core" | "failed" | "freeze" | "
   /** Takes the false literals of level 0 out of a clause, in place. This makes another clause, with an id of its own.
    *  At least the two watched literals stay: nothing else is left to propagate. */
   strengthen(ref: number): void {
-    const arena = this.arena, end = ref + HEADER + arena[ref]!;
+    const arena = this.arena, end = ref + HEADER + arena[ref]!, id = this.newId();
     let to = ref + HEADER;
+    if (this.proof !== null) {
+      this.proof.push(ADD);
+      this.proof.push(id);
+      for (let at = to; at < end; at++) if (this.values[arena[at]!]! >= 0) this.proof.push(outside(arena[at]!));
+      this.logRootHints(this.proof, ref, -1);
+      this.logDeletion(this.proof, arena[ref + ID]!);
+    }
     for (let at = to; at < end; at++) {
       const l = arena[at]!;
       if (this.values[l]! >= 0) arena[to++] = l;
@@ -705,7 +829,7 @@ export class CdclSolver implements Omit<Solver, "core" | "failed" | "freeze" | "
     arena.fill(PAD, to, end);
     const size = to - ref - HEADER, flags = arena[ref + FLAGS]!;
     arena[ref] = size;
-    arena[ref + ID] = this.newId();
+    arena[ref + ID] = id;
     if (flags >> LBD_SHIFT > size) arena[ref + FLAGS] = (flags & (LEARNED | USED)) | (size << LBD_SHIFT);
     this.counts.strengthened++;
   }
@@ -777,6 +901,10 @@ export class CdclSolver implements Omit<Solver, "core" | "failed" | "freeze" | "
     this.watchSize = larger(this.watchSize, 2 * n);
     this.watchRoom = larger(this.watchRoom, 2 * n);
     this.learnt = larger(this.learnt, n + 1);
+    if (this.proof !== null) {
+      this.unitIds = larger(this.unitIds, n);
+      this.chain = larger(this.chain, n);
+    }
     this.marks = larger(this.marks, n);
     this.marked = larger(this.marked, n);
     this.levelStamp = new Float64Array(n + 1); // `stamp` only grows, so an old one never matters

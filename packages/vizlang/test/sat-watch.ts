@@ -1,13 +1,12 @@
 // An observer of the CDCL solver, for its tests only: it runs beside a search and compares each step with its definition,
 // computed again here in the plainest way. No production code calls it. It wraps methods of one solver object:
 //   - the clauses: a list of its own, by id, of every clause given, learned or shortened. The arena must agree with it;
-//   - each literal of level 0, each learned clause and the final conflict follow from the clauses of that list by unit
-//     propagation, with the clauses that the solver names (3.8 of the design). So an "unsat" is refuted here too;
 //   - minimization, LBD, the level to go back to, the scores, the decisions and their phases, the restarts, and what
 //     a reduction removes;
 //   - the invariants of the data at a fixpoint: trail, levels, reasons, watches, heap.
+// That each clause follows from the ones before it is not looked at here: the proof says so, and the checker judges it.
 // The first difference is thrown as an error.
-import { FAILED, GARBAGE, HEADER, IMPLIED, KEPT, LBD_SHIFT, LEARNED, RESOLVED, ROOT, USED } from "../src/sat/solver.js";
+import { GARBAGE, HEADER, LBD_SHIFT, LEARNED, RESOLVED, USED } from "../src/sat/solver.js";
 import type { CdclSolver } from "../src/sat/solver.js";
 import { random } from "./sat-cnf.js";
 
@@ -29,7 +28,7 @@ export function luby(i: number): number {
   return i === 2 ** k - 1 ? 2 ** (k - 1) : luby(i - 2 ** (k - 1) + 1);
 }
 
-export interface Watched { check: () => void; finish: (answer: string) => void; seen: { chains: number; removed: number; checks: number; deepest: number } }
+export interface Watched { conflicts: number; fixpoints: number }
 
 /** Watches a solver to which `clauses` were added and that has not run yet. The invariants of the data are checked at one
  *  fixpoint of `every`, drawn from a seed, and after every compaction. */
@@ -43,11 +42,11 @@ export function watch(s: CdclSolver, clauses: number[][], every: number, restart
     known.set(i + 1, lits);
     if (![...lits].some((l) => lits.has(l ^ 1))) due.add(i + 1);
   });
-  const units = new Set<number>(); // the literals shown at level 0
+  const units = new Set<number>(); // the literals of level 0
   let unitsTo = 0;
   const learnedUnits = new Set<number>();
   const phase = new Map<number, number>();
-  const seen = { chains: 0, removed: 0, checks: 0, deepest: 0 };
+  const seen: Watched = { conflicts: 0, fixpoints: 0 };
 
   const cells = (ref: number): number[] => Array.from(s.arena.subarray(ref + HEADER, ref + HEADER + s.arena[ref]!));
   const id = (ref: number): number => s.arena[ref + 2]!;
@@ -62,24 +61,16 @@ export function watch(s: CdclSolver, clauses: number[][], every: number, restart
     return refs;
   };
 
-  /** The new literals of level 0, each implied by its reason and the ones before it. */
-  const showUnits = (): void => {
+  const readUnits = (): void => {
     const end = s.level > 0 ? s.levelStart[0]! : s.trailSize;
-    for (; unitsTo < end; unitsTo++) {
-      const l = s.trail[unitsTo]!, reason = s.reasons[l >> 1]!;
-      if (reason < 0) must(learnedUnits.has(l), () => `level 0: literal ${l} has no reason`);
-      else {
-        const c = clauseOf(reason);
-        must(c.has(l) && [...c].every((x) => x === l || units.has(x ^ 1)), () => `level 0: clause ${id(reason)} does not imply literal ${l}`);
-      }
-      units.add(l);
-    }
+    for (; unitsTo < end; unitsTo++) units.add(s.trail[unitsTo]!);
   };
 
   const invariants = (): void => {
-    seen.checks++;
+    seen.fixpoints++;
     // the trail, the levels and the values
     must(s.head === s.trailSize, "a literal of the trail was not propagated");
+    must(s.loadedTo === s.arenaUsed, "a clause was not taken in");
     let assigned = 0;
     for (let v = 0; v < s.vars; v++) {
       must(s.values[2 * v]! === -s.values[2 * v + 1]!, () => `variable ${v}: its two literals disagree`);
@@ -161,7 +152,7 @@ export function watch(s: CdclSolver, clauses: number[][], every: number, restart
 
   wrap("propagate", (original) => () => {
     const conflict = original();
-    showUnits();
+    readUnits();
     if (conflict >= 0) must([...clauseOf(conflict)].every((l) => s.values[l] === -1), () => `clause ${id(conflict)} is not falsified`);
     else if (s.stats().simplifications > 0 && rnd(every) === 0) invariants();
     return conflict;
@@ -171,8 +162,7 @@ export function watch(s: CdclSolver, clauses: number[][], every: number, restart
   wrap("analyze", (original) => (conflict) => {
     const scores = s.order.score.slice(), increment = s.order.increment;
     original(conflict);
-    seen.chains++;
-    seen.deepest = Math.max(seen.deepest, s.level);
+    seen.conflicts++;
     analyzed = Array.from(s.learnt.subarray(0, s.learntSize));
     const marked = Array.from(s.marked.subarray(0, s.markedCount)), level = (l: number): number => s.levels[l >> 1]!;
     must(new Set(marked).size === marked.length, "a variable was marked twice");
@@ -180,24 +170,6 @@ export function watch(s: CdclSolver, clauses: number[][], every: number, restart
     must(analyzed.filter((l) => level(l) === s.level).length === 1 && level(analyzed[0]!) === s.level, "the learned clause does not have one literal of the last level, in front");
     must(analyzed.length === 1 || level(analyzed[1]!) === Math.max(...analyzed.slice(1).map(level)), "the second literal is not of the level to go back to");
     must(s.learntLbd === new Set(analyzed.map(level)).size, "the LBD is wrong");
-
-    // the clauses that show it: the units, the reasons in the order of the trail, the conflict (3.8)
-    const truths = new Set(analyzed.map((l) => l ^ 1));
-    for (const v of marked) {
-      if (s.marks[v] !== ROOT) continue;
-      const l = units.has(2 * v) ? 2 * v : 2 * v + 1;
-      must(units.has(l), () => `variable ${v} is not of level 0`);
-      truths.add(l);
-    }
-    const used = marked.filter((v) => s.marks[v] === RESOLVED || s.marks[v] === IMPLIED).sort((a, b) => s.positions[a]! - s.positions[b]!);
-    for (const v of used) {
-      const reason = s.reasons[v]!;
-      must(reason >= 0, () => `variable ${v} has no reason and was left out of the learned clause`);
-      const open = [...clauseOf(reason)].filter((l) => !truths.has(l ^ 1));
-      must(open.length === 1 && open[0]! >> 1 === v && !truths.has(open[0]!), () => `clause ${id(reason)} is not unit in the chain of a learned clause`);
-      truths.add(open[0]!);
-    }
-    must([...clauseOf(conflict)].every((l) => truths.has(l ^ 1)), "the chain of a learned clause does not end in a conflict");
 
     // what the resolution gives without minimization, and what may leave it: every path back ends in the clause or at level 0
     const met = new Set<number>();
@@ -214,8 +186,6 @@ export function watch(s: CdclSolver, clauses: number[][], every: number, restart
     };
     const minimal = [...kept].filter((v) => v === analyzed[0]! >> 1 || !fromOthers(v, true));
     must(minimal.length === analyzed.length && analyzed.every((l) => minimal.includes(l >> 1)), "minimization did not remove exactly what the others imply");
-    for (const v of marked) must([KEPT, RESOLVED, IMPLIED, ROOT, FAILED].includes(s.marks[v]!), "an unknown mark");
-    seen.removed += kept.size - minimal.length;
 
     // the scores: every variable met gets the increment, and the next increment is larger
     if (s.order.increment > increment) {
@@ -283,15 +253,5 @@ export function watch(s: CdclSolver, clauses: number[][], every: number, restart
     invariants();
   });
 
-  return {
-    check: invariants,
-    /** After the answer: an "unsat" must have a clause that level 0 falsifies. */
-    finish: (answer) => {
-      showUnits();
-      must(s.level === 0, "the solver did not go back to level 0");
-      if (answer === "unsat") must(s.refuted >= 0 && [...clauseOf(s.refuted)].every((l) => units.has(l ^ 1)), "unsat, and no clause is falsified at level 0");
-      else must(s.refuted < 0, "a clause is falsified at level 0, and the answer is not unsat");
-    },
-    seen,
-  };
+  return seen;
 }
