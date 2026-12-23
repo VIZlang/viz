@@ -172,3 +172,110 @@ export function generateFrontend(seed: number): { service: string; component: st
   ].join("\n");
   return { service, component };
 }
+
+/** A program written by hand, with its verdict */
+export interface Program { what: string; service: string; component: string; verdict: string }
+/** `key`: the contract is keyed; `ask`, `yes`: the fields of the request and of its reply; `end`: the state after Yes; `arg`: the type of the
+ *  read's parameter */
+interface Parts { key?: true; arg?: string; ask?: string; yes?: string; end?: string; port?: string; backend?: string; items?: string; is?: string; per?: string }
+const programOf = (what: string, verdict: string, o: Parts, body: string): Program => ({
+  what, verdict,
+  service: `type K = opaque
+type U = opaque
+type R = enum { A, B }
+type M = int[0..2]
+contract C {
+${o.key ? "  key k: K\n" : ""}  message Ask${o.ask ?? ""}
+  message Yes${o.yes ?? ""}
+  message Busy
+  protocol { initial I  I ? Ask -> W  W ! Yes -> ${o.end ?? "I"}  W ! Busy -> I }
+  request Ask -> Yes within 1ms else Busy
+  read N: M
+  read Was: M
+  read Is(u: ${o.arg ?? "U"}): bool
+}
+${o.backend ?? ""}service S {
+  provides cli: C${o.port ?? ""}
+${o.backend ? "  requires be: B\n" : ""}  time { timer lag 0ms }
+${o.items ?? ""}}
+`,
+  component: `component W for S${o.per ?? ""} {
+  var n: M = 0
+  read N = n
+  read Was = n
+  read Is(u) = ${o.is ?? "u == u"}
+${body}}
+`,
+});
+const backend = (protocol: string, key = "", queue = 1) => `contract B {
+${key}  message Call
+${protocol.includes("More") ? "  message More\n" : ""}  message Ok
+  queue ${queue}
+  protocol { ${protocol} }
+}
+`;
+const EXCHANGE = "  key exchange\n", SENDERS = "  allow { cli?Ask by any  cli@N by any  cli@Was by any  cli@Is by any }\n";
+const YES = "  on cli?Ask { send cli!Yes }\n", OWED = "  property p: after cli?Ask respond cli!Yes\n", LATER = "  timer t\n  on cli?Ask { start t after 1ms }\n  on t { send cli!Busy }\n";
+/** The programs for the rules that no random program needs: run-timed.ts --frontend checks each, its verdict too */
+export const PROGRAMS: Program[] = [
+  programOf("a second send finds the queue of an exchange full", "queue_full", { backend: backend("initial I  I ? Call -> V  V ? More -> W  W ! Ok -> D", EXCHANGE) }, "  on cli?Ask { if n == 0 { n = 1  send be!Call  send be!More }  send cli!Yes }\n  on be?Ok { }\n"),
+  programOf("a second send finds the queue of a plain backend full", "queue_full", { backend: backend("initial I  I ? Call -> I  I ? More -> W  W ! Ok -> I") }, "  on cli?Ask { if n == 0 { n = 1  send be!Call  send be!Call }  send cli!Yes }\n  on be?Ok { }\n"),
+  programOf("a plain backend asked again after it answered", "proved", { backend: backend("initial I  I ? Call -> W  W ! Ok -> I  I ? More -> W") }, "  on cli?Ask { if n == 0 { n = 1  send be!Call }  send cli!Yes }\n  on be?Ok { n = 0 }\n"),
+  programOf("a send the exchange does not have", "send_outside_protocol", { backend: backend("initial I  I ? Call -> W  W ! Ok -> D  D ? More -> D2", EXCHANGE) }, "  on cli?Ask { send be!Call  send be!Call  send cli!Yes }\n  on be?Ok { }\n"),
+  programOf("the backend's answer has no handler", "missing_handler", { backend: backend("initial I  I ? Call -> W  W ! Ok -> D", EXCHANGE) }, "  on cli?Ask { if n == 0 { n = 1  send be!Call }  send cli!Yes }\n"),
+  programOf("a request has no handler", "missing_handler", {}, "  timer t\n  on t { }\n"),
+  programOf("an answer with no bound is owed, and never comes", "obligation/p", { port: " from R", items: SENDERS + "  property q: after cli?Ask from B respond cli!Busy\n  property p: after cli?Ask from A respond cli!Yes\n" }, "  on cli?Ask from who { send cli!Busy }\n"),
+  programOf("an answer with no bound is owed for a key, and never comes", "obligation/p", { key: true, port: " max 1", items: "  property p: for each k: after cli[k]?Ask respond cli[k]!Yes\n" }, "  on cli[c]?Ask { send cli[c]!Busy }\n"),
+  programOf("an answer with no bound that a timer gives", "proved", { items: "  property p: after cli?Ask respond cli!Yes\n" }, "  timer t\n  on cli?Ask { start t after 1ms }\n  on t { send cli!Yes }\n"),
+  programOf("an answer with no bound that the backend may give", "property/cli.Ask.answered", { backend: backend("initial I  I ? Call -> W  W ! Ok -> I"), items: "  property p: after cli?Ask respond cli!Yes\n" }, "  on cli?Ask { send be!Call }\n  on be?Ok { send cli!Yes }\n"),
+  programOf("a request that is never answered", "deadlock", {}, "  on cli?Ask { }\n"),
+  programOf("one key is never answered, and another may ask", "property/cli.Ask.answered", { key: true, port: " max 2" }, "  on cli[c]?Ask { if n == 0 { n = 1 } else { send cli[c]!Yes } }\n"),
+  programOf("a handler that fails after a send", "runtime_error", {}, "  on cli?Ask { send cli!Yes  n = n + 1 }\n"),
+  programOf("a timer's handler that fails", "runtime_error", {}, "  timer t\n  on cli?Ask { start t after 1ms }\n  on t { n = n + 3 }\n"),
+  programOf("a timer started again, stopped, and started by its own handler", "proved", {}, "  timer t\n  timer z\n  on cli?Ask { start z after 0ms  start t after 2ms  start t after 0ms  cancel z }\n  on t { if n == 0 { n = 1  start t after 1ms } else { n = 0  send cli!Yes } }\n  on z { n = 2 }\n"),
+  programOf("a read that fails on a sender not met", "runtime_error", { port: " from U", items: SENDERS, is: "u == seen or 1 / (1 - n) == 1" }, "  var seen: U\n  on cli?Ask from who { seen = who  n = 1  send cli!Yes }\n"),
+  programOf("the values of a read, bound twice", "property/p", { items: "  property p: cli@N(x) precedes each cli@N(x)\n" }, "  on cli?Ask { send cli!Yes }\n"),
+  programOf("another value than the one bound", "property/p", { port: " from U", items: SENDERS + "  property p: cli@Was(x) from w precedes each cli@N(x) from w\n" }, "  on cli?Ask from who { if n < 2 { n = n + 1 }  send cli!Yes }\n"),
+  programOf("requests lost without end, and one copied", "proved", { items: "  faults { loss any on cli  dup 1 on cli }\n" }, "  on cli?Ask { send cli!Yes }\n"),
+  // the two sides of a backend: its queues, its messages not taken, and a conversation that begins again
+  programOf("a plain backend that answers twice", "proved", { backend: backend("initial I  I ? Call -> W  W ! Ok -> V  V ! More -> I") }, "  on cli?Ask { if n == 0 { n = 1  send be!Call }  send cli!Yes }\n  on be?Ok { }\n  on be?More { n = 0 }\n"),
+  programOf("an exchange whose backend answers twice", "proved", { backend: backend("initial I  I ? Call -> W  W ! Ok -> V  V ! More -> D", EXCHANGE) }, "  on cli?Ask { if n == 0 { n = 1  send be!Call }  send cli!Yes }\n  on be?Ok { }\n  on be?More { n = 0 }\n"),
+  programOf("a plain backend answers what is called back", "proved", { backend: backend("initial I  I ? Call -> W  W ! Ok -> D  W ? More -> E", "", 2) }, "  timer t\n  on cli?Ask { if n == 0 { n = 1  send be!Call  start t after 1ms }  send cli!Yes }\n  on be?Ok { cancel t }\n  on t { send be!More }\n"),
+  programOf("an exchange ended by the component, and begun again", "proved", { backend: backend("initial I  I ? Call -> W  W ? More -> D  W ! Ok -> D", EXCHANGE, 4) }, "  on cli?Ask { if n < 2 { n = n + 1  send be!Call  send be!More }  send cli!Yes }\n  on be?Ok { }\n"),
+  // obligation and deadlock: what may still happen, on each kind of port
+  programOf("an answer with no bound that an exchange may give", "property/cli.Ask.answered", { backend: backend("initial I  I ? Call -> W  W ! Ok -> D", EXCHANGE), items: OWED }, "  on cli?Ask { send be!Call }\n  on be?Ok { send cli!Yes }\n"),
+  programOf("an answer owed beside an exchange not begun", "obligation/p", { backend: backend("initial I  I ? Call -> W  W ! Ok -> D", EXCHANGE), items: OWED }, "  on cli?Ask { if n == 1 { send be!Call }  send cli!Busy }\n  on be?Ok { }\n"),
+  programOf("an answer owed beside an exchange that waits", "obligation/p", { backend: backend("initial I  I ? Call -> V  V ? More -> W  W ! Ok -> D", EXCHANGE), items: OWED }, "  on cli?Ask { if n == 0 { n = 1  send be!Call }  send cli!Busy }\n  on be?Ok { }\n"),
+  programOf("a key answered otherwise while another asks", "obligation/p", { key: true, port: " max 2", items: "  property p: for each k: after cli[k]?Ask respond cli[k]!Yes\n" }, "  on cli[c]?Ask { send cli[c]!Busy }\n"),
+  programOf("a request of an instance that is never answered", "deadlock", { key: true, per: " per id: K" }, "  on cli?Ask { }\n"),
+  programOf("a conversation that ends, on a plain port", "proved", { end: "E" }, YES),
+  // copies
+  programOf("a request copied twice", "proved", { items: "  faults { dup 2 on cli }\n" }, LATER),
+  programOf("a request of a key copied twice", "proved", { key: true, end: "E", port: " max 1", items: "  faults { dup 2 on cli }\n" }, "  on cli[c]?Ask { send cli[c]!Yes }\n"),
+  programOf("an opening refused beyond max, and copied", "proved", { key: true, port: " max 1", items: "  faults { dup 1 on cli }\n" }, "  on cli[c]?Ask { send cli[c]!Yes }\n"),
+  // the forms of a property, and what they bind
+  programOf("an answer that asks again", "property/p", { items: "  property p: after cli@N respond cli@N within 1ms\n" }, YES),
+  programOf("three requests in the time of two", "property/p", { items: "  property p: at_most 2 cli?Ask within 1ms\n" }, YES),
+  programOf("a sum of what was read", "property/p", { items: "  property p: always sum(cli@N(x): x) bound 2 <= 2\n" }, "  on cli?Ask { if n < 2 { n = n + 1 }  send cli!Yes }\n"),
+  programOf("the first value read", "property/p", { items: "  property p: always first(cli@N(x): x) <= 1\n" }, "  on cli?Ask { if n < 2 { n = n + 1 }  send cli!Yes }\n"),
+  programOf("a reply with the value of its request", "property/p", { ask: "(v: M)", yes: "(v: M)", port: " from R", items: "  allow { cli?Ask by B  cli@N by any  cli@Was by any  cli@Is by any }\n  property p: cli!Yes(x) only if cli?Ask(x)\n" }, "  on cli?Ask(v) { if v == 2 { send cli!Yes(1) } else { send cli!Yes(v) } }\n"),
+  programOf("a reply only once asked, for each key", "proved", { key: true, end: "E", port: " max 1", items: "  property p: for each k: cli[k]!Yes only if cli[k]?Ask\n" }, "  on cli[c]?Ask { send cli[c]!Yes }\n"),
+  programOf("a read of an identity is counted", "property/p", { items: "  property p: at_most 1 cli@Is\n" }, YES),
+  programOf("a request that names another key", "proved", { key: true, ask: "(o: K)", end: "E", port: " max 1", items: "  property p: for each k: never cli[k]!Busy\n" }, "  on cli[c]?Ask(o) { send cli[c]!Yes }\n"),
+  programOf("a count beyond its bound", "property/p", { items: "  property p: always count(cli?Ask) bound 1 <= 2\n" }, YES),
+  programOf("an amount before its first value", "proved", { items: "  property p: always first(cli@N(x): x) == 0\n" }, YES),
+  programOf("a value that the reply does not repeat", "property/p", { ask: "(v: M)", yes: "(v: M)", items: "  property p: after cli?Ask(x) respond cli!Yes(x) within 1ms\n" }, "  on cli?Ask(v) { send cli!Yes(1) }\n"),
+  programOf("a value of the second read, owed an answer", "property/p", { items: "  property p: after cli@Is(x) respond cli!Yes within 1ms\n" }, YES),
+  programOf("requests one ms apart", "proved", { items: "  property p: at_most 2 cli?Ask within 1ms\n" }, LATER),
+  programOf("reads counted for a time", "property/p", { items: "  property p: after cli?Ask for 1ms: at_most 1 cli@N\n" }, YES),
+  programOf("requests counted for a time", "proved", { items: "  property p: after cli!Busy for 1ms: at_most 2 cli?Ask\n" }, LATER),
+  programOf("requests counted until a reply", "proved", { items: "  property p: after cli?Ask until cli!Busy: at_most 1 cli?Ask\n" }, LATER),
+  programOf("a reply for the key asked before", "property/cli.Ask.answered", { key: true, end: "E", port: " max 2", items: "  property p: for each k: cli[k]!Yes only if cli[k]?Ask\n" }, "  var was: K\n  on cli[c]?Ask { if was == none { was = c } else { if was != c { send cli[was]!Yes } } }\n"),
+  programOf("a read that names a key", "property/q", { key: true, arg: "K", end: "E", port: " max 1", items: "  property q: never cli@Is\n  property p: for each k: never cli[k]!Busy\n" }, "  on cli[c]?Ask { send cli[c]!Yes }\n"),
+  programOf("a message of the same name on two ports", "proved", { backend: "contract B {\n  message Busy\n  protocol { initial I  I ? Busy -> I }\n}\n", items: "  property p: never cli!Busy\n" }, "  on cli?Ask { if n == 0 { n = 1  send be!Busy }  send cli!Yes }\n"),
+  programOf("a first value that is not the one asked", "property/p", { items: "  property p: always first(cli@N(x): x) == 0\n" }, "  on cli?Ask { if n < 2 { n = n + 1 }  send cli!Yes }\n"),
+  programOf("an instance asked about another key", "proved", { key: true, per: " per id: K", ask: "(o: K)" }, "  on cli?Ask(o) { send cli!Yes }\n"),
+  (({ service, ...p }) => ({ ...p, service: service.replaceAll("Busy", "Refused") }))(programOf("a message named as the refusal of an opening", "proved", { key: true, port: " max 1", items: "  property p: never cli!Busy\n" }, "  on cli[c]?Ask { send cli[c]!Yes }\n")),
+  programOf("a backend that names a key", "property/cli.Ask.answered", { key: true, end: "E", port: " max 1", backend: "contract B {\n  message Call\n  message Ok(o: K)\n  protocol { initial I  I ? Call -> W  W ! Ok -> D }\n}\n", items: "  property p: for each k: never cli[k]!Busy\n" }, "  on cli[c]?Ask { if n == 0 { n = 1  send be!Call } else { send cli[c]!Yes } }\n  on be?Ok(o) { }\n"),
+  programOf("an exchange that the backend opens", "proved", { backend: backend("initial I  I ! Ok -> V  V ? Call -> D", EXCHANGE) }, YES + "  on be?Ok { send be!Call }\n"),
+];
