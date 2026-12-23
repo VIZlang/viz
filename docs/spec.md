@@ -625,8 +625,8 @@ send cli!Due(add_months(d, 1), weekday(d))
   - The calendar covers more than the years 0001 to 9999 for its operand, so that intermediate dates have a value: the
     units whose wall time is from -271821-05-21T00:00 up to, not including, +275760-09-13T00:00 (the instants a
     JavaScript `Date` holds, less 31 days at the start). A calendar function of a date outside them is a runtime
-    error, whatever reads the result, in the checker, `viz run`, the runtime and the generated code. It comes after both arguments are evaluated and after the test of none, and before the result of
-    `add_months` is looked at: that result is in the years 0001 to 9999, or it is the runtime error above.
+    error, whatever reads the result, in the checker, `viz run`, the runtime and the generated code. The test of none comes
+    before it, and after it the one of the result of `add_months`, which is in the years 0001 to 9999 or a runtime error.
   - Intermediate dates may lie outside the range (`add_months(d, 1) - d`); the range is checked where a date is
     stored or sent. Arithmetic on the integer results is the arithmetic of "Arithmetic".
 - **In traces and on the wire.** A trace writes a date as its literal, `"@2027-01-31"` (or `"@2027-01-31T09:30"` when
@@ -1035,8 +1035,8 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   timeline values as whole numbers, exactly.
 - **Pure externals** (0.1, F7). An instance keeps the result of each call to a pure external, as the memo of the
   semantics, and answers a later call with the same arguments from it, without calling the adapter. An entry leaves
-  when its opaque or ordered argument is no longer in the instance's state (a message on its way to the runtime is
-  not), so a pure adapter may be called again with arguments it saw: it must answer alike. With `checkPure: true`
+  when an opaque or ordered argument of it, other than none, is no longer in the instance's state (a message on its
+  way to the runtime is not), so a pure adapter may be called again with arguments it saw: it must answer alike. With `checkPure: true`
   the runtime calls a pure external twice with the same arguments and refuses the step as a `runtime_error` when
   the results differ; the conformance suite runs with it. It compares only those two calls, one right after the
   other: an adapter whose answer changes between steps (true twice, then false twice) passes it, so it is a test of

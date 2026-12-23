@@ -66,7 +66,7 @@ export interface State {
   /** the records of the `dedup` ports (present only when a port has `dedup`) */
   dd?: Ded[];
   /** the results of the pure externals (F7) seen so far (present only when an external is pure); an entry leaves when
-   *  an opaque or ordered argument of it is nowhere else in the state */
+   *  an opaque or ordered argument of it, other than none, is nowhere else in the state */
   px?: Memo[];
   /** with time (F5): the step's instant, in ticks of the clock (see `SemanticsOptions.scale`); a checker's symbolic
    *  clock keeps it 0 */

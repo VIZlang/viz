@@ -18,8 +18,7 @@ change, and of no other.
 ### Fixed
 
 - **`viz check --engine bdd` could prove a program that fails.** Engine E4 did not check that an integer passed to an
-  external is within the exact integers (2^53 - 1 in absolute value), as `viz run`, the runtime and the default engine
-  do. A program with `e(a + 1)`, `a` up to 9007199254740991, was `proved` with `--engine bdd`; it is now the violation
+  external is within the exact integers (2^53 - 1 in absolute value), as `viz run` and the default engine do. A program with `e(a + 1)`, `a` up to 9007199254740991, was `proved` with `--engine bdd`; it is now the violation
   `runtime_error`, as without the option. The same gap could name another failure than the default engine's, or stop
   with an internal error. **Check again, without `--engine` or with this version, any proof made with `--engine bdd` of
   a program that passes to an external a computed integer that can be beyond 2^53 - 1.** Tested at both ends of the
@@ -28,13 +27,16 @@ change, and of no other.
 - **A pure external asked about `none` was asked again.** The checker forgot the answer about a variable that is not set
   after each step, so a second answer could differ from the first: `viz check` reported a violation that is not one of
   the program, ended in an internal error with time, or proved a goal that only two different answers reach. The answer
-  now stays, as in `viz run`, and the runtime asks the host once.
+  now stays, in `viz run` and in the runtime too, which asks the host once. Tested by `test/externals.ts`, with two
+  mutations.
 - **A calendar function of a date the calendar does not cover could make a false proof.** `add_months`, `month_start` and
-  `weekday` of an intermediate date before -271821-05-21 or from +275760-09-13 on (`d + 100000000` days, for example)
-  gave no number, and a comparison with it was silently false, so a program could be `proved`, or refuted, on a value
-  that is no date. They are now a runtime error there, and so is `day_start`, in `viz check`, `viz run`, the runtime and
-  the generated code. Tested at both ends of the calendar by `test/dates.ts`, with 12 mutations, and by the conformance
-  case `calendar-domain`.
+  `weekday` of an intermediate date far outside the calendar (`d + 100000000` days, for example) gave no number, and a
+  comparison with it was silently false, so a program could be `proved`, or refuted, on a value that is no date. The
+  calendar now has one domain for all four functions, from -271821-05-21 up to, not including, +275760-09-13, and any
+  of them of a date outside it is a runtime error, in `viz check`, `viz run`, the runtime and the generated code. That
+  includes calls that 0.1.0 answered rightly: `day_start`, and the others of a date at most 31 days before the domain
+  or at the first instant after it. Tested at both ends of the calendar by `test/dates.ts`, with 12 mutations; the
+  conformance case `calendar-domain` compares `viz run` with the generated code there.
 - `viz gen` writes every literal of the generated module with `<`, `>`, U+2028 and U+2029 as escapes, so the
   module stays the same value wherever it is embedded (an HTML script, an engine before ES2019). The values are
   unchanged; a test reads 4,019 literals back and compares them.

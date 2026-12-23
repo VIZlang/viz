@@ -1,7 +1,7 @@
-// The comparison of engine E4 with the default engine (E2) on one program, in the sense of docs/design/item5-proof.md
-// (section 2): the same result; for a violation, a failure at the same breadth-first level, with E2's kind and property
+// The comparison of engine E4 with the default engine (E2) on one program, as the test of
+// engine E4 needs it: the same result; for a violation, a failure at the same breadth-first level, with E2's kind and property
 // among those E4 finds at that level, and a counterexample of that level's length that `viz run` replays; and gate G3
-// on a program both prove: E4 keeps no more skeletons than E2 keeps states. Used by run-e4.ts and test/e4-opaque.ts.
+// on a program both prove: E4 keeps no more skeletons than E2 keeps states. Used by test/e4.ts.
 import { check as checkNow, runComponent } from "../../src/check/oracle.js";
 
 export type E4Result = ReturnType<typeof checkNow>;
