@@ -1,0 +1,47 @@
+// Item 9: a keyed port with request clauses, reads and senders. A request may be refused: outside its window of time, by
+// `max`, or, for a copy, by its record. The backend may answer after the reply that the bound asks for.
+type Table = opaque
+type Who = opaque
+type Kind = enum { Guest, Staff }
+contract Booking {
+  key table: Table
+  message Ask(n: int[0..1], at: time[0ms..1ms])
+  message Yes(left: int[0..1])
+  message No
+  message Late
+  message End
+  message Bye
+  queue 1
+  protocol {
+    initial Idle
+    Idle ? Ask -> Asked
+    Asked ! Yes -> Held
+    Asked ! No -> Idle
+    Asked ! Late -> Idle
+    Held ? End -> Ending
+    Ending ! Bye -> Done
+    Ending ! Late -> Done
+  }
+  request Ask -> Yes, No within 2ms else Late
+  request End -> Bye within 1ms else Late
+  read Left(n: int[0..1]): int[-1..1]
+  read Held(t: Table): bool
+}
+contract Kitchen {
+  key exchange
+  message Cook(n: int[0..1])
+  message Cooked
+  queue 1
+  protocol { initial I  I ? Cook -> W  W ! Cooked -> F }
+}
+service Tables {
+  provides book: Booking from Kind max 1
+  requires kitchen: Kitchen
+  allow {
+    book?Ask by Guest or Staff
+    book?End by Staff
+    book@Left by any
+    book@Held by Staff
+  }
+  time { timer lag 0ms }
+}

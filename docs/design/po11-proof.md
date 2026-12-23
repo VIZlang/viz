@@ -43,6 +43,9 @@ instance of an assumption being false, with an identity:
 | A2, timeline budget | (the timeline, the reading that moved it back). Every reading is a new event. |
 | A3, date ranges | (the date clocks, the episode). An episode starts with the first observation outside the ranges and ends with the next observation inside them. |
 | A5, tz rules (item 4, A-TZ1a of docs/design/item4-proof.md) | (the zone, the episode). An episode starts with the first observation, inside the ranges, where the host's tz data gives the zone another offset than the pinned table, or has no data for it, and ends with the next observation that agrees. |
+| A6, a client that leaves its contract (item 9, docs/design/item9-proof.md 6.5) | (the port, the conversation, the request id, `protocol` or `id_reuse`). A retry of the request is the same occurrence. |
+| A7, a sender outside the port's type (item 9) | the attempt: the host's answer for one request is one event. |
+| A9, a request whose bound passes the end of the date ranges (item 9, rule RR-H) | (the port, the request, the episode). An episode starts with the first refusal of the port's request and ends with the next one whose bound ends inside the ranges. (A8, the service time, is item 9's M3.) |
 | A4, purity (with `checkPure`) | (the external, its arguments, the attempt): each pair of calls that answers two ways is one event. A refused step keeps no result, so a retry calls the external again, and a new mismatch is a new event, as a new reading is for A2. |
 
 **Entry points.** The calls that run a step or let time pass: `receive`, `fire`, `timeout` and `tick`. The HTTP
@@ -98,6 +101,10 @@ The ledger forgets an identity only when its occurrence can no longer be observe
 - A5: when an observation where the host agrees ends the zone's episode (`Instance.tz` holds the zones whose episode
   is going on). An attempt outside the ranges observes nothing for A5, so it neither starts nor ends one.
 - A4: never needed, as for A2: each mismatch is one event, not read again. The ledger does not store A4 identities.
+- A6: when the record of the request id leaves the instance, with the id itself (`Instance.rr`, whose records are the
+  ledger): a request answered from its record observes nothing, and an id that is no longer seen is a new request.
+- A7: never needed, as for A4: the attempt ends before it reads the instance.
+- A9: when a request of the same port and message arrives whose bound ends inside the ranges.
 
 The same rule classifies D4: leaving the date ranges is an A3 breach in a step as in `tick`, and the step outside
 them is still refused (the model does not cover it); a purity failure under `checkPure` is an A4 breach, and the
@@ -118,6 +125,10 @@ By cases on the assumption, an identity leaves the ledger only when its occurren
 - A5: the same, for each zone: while the zone is in the ledger, an observation that differs belongs to the episode,
   whatever offset the host gives; one that agrees takes the zone out, and a later one that differs is a new identity.
 - A4: each mismatch is observed once, in the attempt that made the two calls, so no identity recurs.
+- A6: a `protocol` rejection commits the id's record, which answers every later arrival of the id before the protocol is
+  looked at; a reuse marks the record, and a marked one reports no other.
+- A7: each attempt observes the sender once, so no identity recurs.
+- A9: as A3, for each port and request.
 
 The lemma reads the ledger and the counters where the attempt left them, in the instance. The runtime of 0.1 never puts
 an instance back to an earlier one, so that holds. The durable runtime does, after a unit it refuses whole: section 9
@@ -318,7 +329,13 @@ rule S's (`http-close-leaves-tries`, `http-answer-after-close`, `http-no-peer-af
     (`Instance.obs`), which moves only when that monitor observes; their occurrence is placed by the number of the
     observation that found it (A2: with the timeline and the readings it moved between; A3: nothing more; A5: with the
     zone). Each attempt that finds one commits its count, so no two occurrences have one number, and the id derived from
-    it (below) is of one occurrence. A1 (the lags) places its occurrence by the deadline's arming:
+    it (below) is of one occurrence. A9 (a request refused at the end of the range
+    of dates) has a count of its own, moved when a request of a port with request clauses is held against the end, and
+    its identity has the port, the request and that number. A6 (a client that left its contract) is placed by the
+    record of the request: the port, the conversation of the record, the request's id and the kind. A7 (a sender that is
+    no value of its type), found before the instance is read, has none, as A4. (The durable runtime refuses the programs
+    of A6 to A9 until item 9's M3, which adds A9's count to what a refused unit's commit keeps, below.) A1 (the lags)
+    places its occurrence by the deadline's arming:
     the deadline and its handle, with the name of its generations and the generation the runtime gave it (`arming`;
     a timer's, an entry timer's, a timeout's; the end of a date unit is its own), which moves only when the deadline
     is armed again or forgotten, never by an observation: a retry of a refused unit whose clock moved on, finding the
@@ -372,8 +389,9 @@ rule S's (`http-close-leaves-tries`, `http-answer-after-close`, `http-no-peer-af
     commit. A crash between the report and the commit lets the next run
     report it again, as every report made before its commit: `onViolation` gives no id.
   - *Absorption.* An occurrence recorded is kept in the payload (`known`: each identity with its id) until the
-    committed instance has passed its place (`Runtime.absorbed`, applied at every commit by `unabsorbed`): for A2, A3
-    and A5, its monitor's count has reached its number, which the commit that records it does; for A1, the instance no
+    committed instance has passed its place (`Runtime.absorbed`, applied at every commit by `unabsorbed`): for A2, A3,
+    A5 and A9, its monitor's count has reached its number, which the commit that records it does; for A6, the record of
+    the request holds it (the refusal by the protocol, or the mark that its id was used again); for A1, the instance no
     longer holds the arming (its deadline at that handle and generation: armed again, fired or forgotten), or its lag
     ledger holds it. No later attempt from that instance finds it again. So `known` holds only deadlines past their lag
     that a refused unit found and the instance still has armed. A payload written before the counts has none, and its

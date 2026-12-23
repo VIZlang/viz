@@ -149,6 +149,9 @@ export const MUTATIONS: Mutation[] = [
   m("r59-where", ["R59"], "R59: the timer of a date started without the line", "${js({ name, g, a, n, off })}, ${where});`);", "${js({ name, g, a, n, off })}, \"\");`);"),
   m("r63-runtime", ["R63"], "R63: the module imports another runtime", "} from ${q(runtime)};`;", "} from ${q(runtime + \"/index.js\")};`;"),
   m("r64-types", ["R64"], "R64: the type data declared in the reverse order", "const decl = types.map((t, i) => `const T${i}: RType = ${t};`);", "const decl = types.map((t, i) => `const T${types.length - 1 - i}: RType = ${t};`);"),
+  m("r69-unchecked", ["R69"], "R69: a read's value checked against another type than the read's",
+    "checkRead(${typeRef(read.type)},", "checkRead(${typeRef({ k: \"int\", lo: -99, hi: 99 })},"),
+  m("r69-params", ["R69"], "R69: a read's parameter taken from the wrong place", "params: r.params.map((p) => p.name), body: [] }, r])", "params: r.params.map((p) => p.name).reverse(), body: [] }, r])"),
   m("r68-params", ["R68"], "R68: a handler's parameters reordered", "${q(key)}: (v, a, x) => {", "${q(key)}: (v, x, a) => {"),
 ];
 

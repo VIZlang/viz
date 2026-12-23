@@ -21,8 +21,6 @@ let failures = 0, passes = 0;
 const line = (ok: boolean, msg: string) => { if (ok) { passes++; console.log(`  ok   ${msg}`); } else { failures++; console.log(`  FAIL ${msg}`); } };
 
 const ex = path.join(REPO_ROOT, "examples");
-/** the examples with the forms the runtime does not run yet */
-const REFUSED = ["cart"];
 const list: { name: string; svc: string; comp: string; file: string }[] = [];
 for (const d of fs.readdirSync(ex).sort()) {
   const dir = path.join(ex, d);
@@ -31,14 +29,6 @@ for (const d of fs.readdirSync(ex).sort()) {
     if (!f.endsWith(".viz") || f === "service.viz") continue;
     const file = path.join(out, `${d}-${f.replace(/\.viz$/, "")}.ts`);
     const r = spawnSync(process.execPath, [dist, "gen", "--out", file, path.join(dir, "service.viz"), path.join(dir, f)], { encoding: "utf8" });
-    // item 9: until the runtime runs the rules of requests, reads and senders, viz gen refuses their programs with its
-    // code and writes nothing; every other example must be generated
-    if (REFUSED.includes(d)) {
-      let code: unknown;
-      try { code = (JSON.parse(r.stdout) as { errors: { code: string }[] }).errors[0].code; } catch { /* reported below */ }
-      line(r.status === 2 && code === "gen.frontend_forms" && !fs.existsSync(file), `viz gen examples/${d}/${f} is refused (exit ${r.status}, ${String(code)})`);
-      continue;
-    }
     line(r.status === 0 && r.stdout === "" && fs.existsSync(file), `viz gen examples/${d}/${f} (exit ${r.status})`);
     list.push({ name: `examples/${d}/${f}`, svc: path.join(dir, "service.viz"), comp: path.join(dir, f), file });
   }
