@@ -1344,7 +1344,8 @@ and a message whose own event breaks a property has no handler run.
 **Every field of a result is held, there or not**: a violation names a property when a property is broken and only then,
 and the send that failed when a send failed and only then; an error of the program has its text and its code; and a field
 that no kind of result has is an error. The same is held of what is said of a state alone (a read, an obligation, a
-deadlock). The words of the texts are not held (OI-16).
+deadlock). A read that a step takes has a value, since it had one in the state. The words of the texts, and which code
+and values an error has, are not held (OI-16).
 
 **A fault on the way to a backend** (`loss` and `dup` on a `requires` port, and `idempotent`) is read too: each message
 of both queues may be lost, and copied unless it is a copy; the first copy gives the message an identity; the first copy
@@ -1361,7 +1362,7 @@ that it changes nothing for any program the rules read, or with what is not held
 a mutant of that list is caught, or no program reaches it; when one with a proof has another search on some program
 (where the proof is that only names differ, the two are compared with their identities and opaque values numbered as
 they come); when no random program has a fault on the way to a backend; when no mutant is run; and when the numbers of
-the next sentence are not its own. As of this version it makes 3048 mutants, and 1705 are in a place that a program
+the next sentence are not its own. As of this version it makes 3047 mutants, and 1705 are in a place that a program
 reaches: all are caught but 83 that have a proof and 92 that are not held. The others are in a place that no program of
 it reaches (`--unreached` lists them): forms that the rules do not read or no program has (OI-16), tests of an action
 that no search asks for, what an earlier check stops first, and conditions that have one value in all of these
@@ -1671,7 +1672,7 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
   contract's timeouts, `reorder` and `order none` (so `newTexts` too), an instant in a
   backend's message, and a `provides` port without request clauses. (3) *What the interpreter computes*: the value of a
   read, and what a handler returns from what it is given. (4) *Around the verdict*: the text of a message (the
-  amount beyond its bound, the arguments of a read that fails, the place of an error), the resource limit on the
+  amount beyond its bound, the arguments of a read that fails, the place of an error, which code it has and the values of its text), the resource limit on the
   arguments of the reads, a step that runs inside another one, -0 and an instant given by a host, and how the
   variables are copied (`test/share.ts` and `test/clone.ts` hold that). The mutants that show each point of (2) and
   (4) in a place the programs reach are the `open` ones of `sweep-accepted.ts`. Other tests run most of these forms

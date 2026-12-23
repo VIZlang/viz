@@ -203,6 +203,7 @@ if (frontend) {
   if (least) console.log(`  the random programs reach the ${BACKEND_RANDOM.length} of them that are of an exchange with no idempotent message`);
   const empty = CELLS.filter((c) => (tally.get(`rule ${c}`) ?? 0) < Math.max(least, 1));
   if (least && empty.length) { console.log(`timed differential test FAILED: no program reaches ${empty.length} of ${CELLS.length} cells of the table of rules: ${empty.join("; ")}`); process.exit(1); }
+  if (!least) console.log(`  the random programs are NOT held to reach the ${BACKEND_RANDOM.length} cells of an exchange with no idempotent message: these miss ${unmet.length}`);
   if (!least) console.log(`  the ${CELLS.length} cells of the table of rules are NOT held by a run of fewer than 150 programs: this one reaches ${CELLS.length - empty.length} of them`);
   else console.log(`  the ${CELLS.length} cells of the table of rules are reached, the least by ${Math.min(...CELLS.map((c) => tally.get(`rule ${c}`) ?? 0))} program(s)`);
   // proofs of keyed programs, and with opaque values, whose states are compared by the type of their place
