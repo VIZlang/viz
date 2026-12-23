@@ -695,7 +695,8 @@ and what the text above left open or said otherwise:
   key and request id, also from `fire`, `timeout` and the answers of a backend, for an adapter that holds requests), the
   outcome `pending` (the request was taken and has no reply yet), `replayed` on a refusal given again from its record, and
   `code` for `runtime.id_reuse`. Replies are not in `sent`, are not handed to `output` and are not settled (RR-S). A host
-  that misses `replies` loses nothing: the request asked again gets the reply.
+  that misses `replies` loses nothing while the id is on record: the request asked again gets the reply. With `retention`, whose
+  count may drop the record, a request asked again after that is a new one, and may run a second time (OI-11).
 - **A rejection before the step.** A timeline value outside its window is refused before the step function runs. On an rr
   port that refusal records the id and its `ref` as the gate's refusals do.
 - **RR-H** is A9: refused before the step when `t + D >= t_end`, kind `outside_date_range`, nothing recorded. It has its own
@@ -708,7 +709,8 @@ and what the text above left open or said otherwise:
   and thrown. A sender given on a port without `from` is malformed (`BadMessage`).
 - **A read** is answered from the instance's committed state, or, for an entity that has none, from the initial state,
   without making the instance. It is refused with `runtime.reentrant_delivery` while an entry of the instance is going on,
-  up to and including the hand-over to `output`; `onViolation` and `onBreach`, called when the entry is done, may read.
+  up to and including the hand-over to `output`; `onBreach`, and `onViolation` for a refused step, are called when the entry is
+  done and may read. `onViolation` for a late response is called as time passes, before the step, and may not.
 - **A key used again, under `key fresh`.** An opening whose key a closed conversation had is refused before the step: `rejected`
   with `code` `runtime.key_reuse`, its record written as the gate's refusals write theirs (so a retry gets the same answer,
   with `replayed`), nothing else of the instance changed, and A6 reported once (6.5). It stands after check 8, so a retry of

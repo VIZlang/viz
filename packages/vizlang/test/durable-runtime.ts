@@ -728,6 +728,16 @@ const MUTATIONS: Mutation[] = [
     edits: [["    queueMicrotask(() => {\n      try {\n        const r: unknown = opts.onLost?.(o, why);", "    if (opts.onLost) queueMicrotask(() => {\n      try {\n        const r: unknown = opts.onLost!(o, why);"]] },
   { name: "hook-error-detached", what: "`onError` called apart from the options of either adapter", file: HTTP,
     edits: [["    const r: unknown = tell.call(opts, err, t);\n    if (r !== null && (typeof r === \"object\" || typeof r === \"function\") && typeof (r as PromiseLike<unknown>).then === \"function\")\n", "    const r: unknown = tell(err, t);\n    if (r !== null && (typeof r === \"object\" || typeof r === \"function\") && typeof (r as PromiseLike<unknown>).then === \"function\")\n"]] },
+  { name: "hook-request-error-detached", what: "`onRequestError` called apart from the adapter's options", file: "runtime/http-frontend.ts",
+    edits: [["tell.call(opts, e, where);", "tell(e, where);"]] },
+  { name: "hook-authenticate-detached", what: "`authenticate` called apart from the adapter's options", file: "runtime/http-frontend.ts",
+    edits: [["asked = opts.authenticate!({", "asked = (0, opts.authenticate!)({"]] },
+  { name: "hook-authenticate-read-once", what: "`authenticate` read once, at the start (one that takes itself away goes on)", file: "runtime/http-frontend.ts",
+    edits: [["  const asks = opts.authenticate !== undefined;\n", "  const asks = opts.authenticate !== undefined, first = opts.authenticate;\n"], ["asked = opts.authenticate!({", "asked = first!.call(opts, {"]] },
+  { name: "request-error-lost-thrown", what: "rule H: the error of a request is lost when `onRequestError` throws, or cannot be read", file: "runtime/http-frontend.ts",
+    edits: [["onRequestError threw ${say(x)} on: ${say(e)}`", "onRequestError threw ${say(x)}`"]] },
+  { name: "request-error-lost-rejected", what: "rule H: the error of a request is lost when `onRequestError` rejects", file: "runtime/http-frontend.ts",
+    edits: [["onRequestError rejected with ${say(x)} on: ${say(e)}`", "onRequestError rejected with ${say(x)}`"]] },
   { name: "late-hook-read-once", what: "PO11: onViolation read once for the responses late at a step (one that takes itself away is called again)", file: "runtime/index.ts",
     edits: [["    for (const x of this.sem.alarms(s)) {\n      if (now - x.h > x.b && !inst.late", "    const tell = this.opts.onViolation;\n    for (const x of this.sem.alarms(s)) {\n      if (now - x.h > x.b && !inst.late"], ["        const tell = this.opts.onViolation;\n", ""]] },
   { name: "late-entered-untold", what: "PO11: a response late is entered before onViolation is found gone", file: "runtime/index.ts",
@@ -4892,18 +4902,20 @@ async function refusedUnitsKeep(mod: Mod, f: Fails, b: Backend): Promise<void> {
 }
 
 /** the hooks of the options `name` of src/runtime, read from its type: each member that is a function, or may be one, or is a
- *  record of functions. What the type leaves out of the one it extends is not of it */
-function hooksOfType(name: "RuntimeOptions" | "HttpOptions" | "DurableOptions" | "DurableHttpOptions"): string[] {
-  const file = { RuntimeOptions: "index.ts", HttpOptions: "http.ts", DurableOptions: "durable/index.ts", DurableHttpOptions: "http.ts" }[name];
-  const src = ts.createSourceFile(file, fs.readFileSync(path.join(srcDir, "runtime", file), "utf8"), ts.ScriptTarget.Latest, true);
-  const it = src.statements.find((s): s is ts.InterfaceDeclaration => ts.isInterfaceDeclaration(s) && s.name.text === name)!;
+ *  record of functions; and those of each interface it extends, but what it leaves out of one (`Omit`) */
+const HOOK_FILES = ["index.ts", "durable/index.ts", "http.ts", "http-frontend.ts"] as const;
+function hooksOfType(name: string): string[] {
+  const its = HOOK_FILES.flatMap((file) => ts.createSourceFile(file, fs.readFileSync(path.join(srcDir, "runtime", file), "utf8"), ts.ScriptTarget.Latest, true).statements.filter((s): s is ts.InterfaceDeclaration => ts.isInterfaceDeclaration(s) && s.name.text === name));
+  if (its.length !== 1) throw new Error(`the options ${name} are declared ${its.length} times in ${HOOK_FILES.join(", ")}`);
+  const it = its[0];
   const isHook = (t: ts.TypeNode | undefined): boolean => !!t && (ts.isFunctionTypeNode(t) || (ts.isParenthesizedTypeNode(t) && isHook(t.type)) || (ts.isUnionTypeNode(t) && t.types.some(isHook)) || (ts.isTypeReferenceNode(t) && t.typeName.getText() === "Record" && isHook(t.typeArguments?.[1])));
   const own = it.members.filter((m): m is ts.PropertySignature | ts.MethodSignature => ts.isMethodSignature(m) || (ts.isPropertySignature(m) && isHook(m.type))).map((m) => m.name.getText());
   const above = (it.heritageClauses ?? []).flatMap((h) => h.types).flatMap((t) => {
     const [of, less] = t.typeArguments ?? [];
+    if (ts.isIdentifier(t.expression) && !t.typeArguments) return hooksOfType(t.expression.text);
     if (t.expression.getText() !== "Omit" || !of || !less) throw new Error(`the options ${name} extend ${t.getText()}, which this test does not read`);
     const out = [...less.getText().matchAll(/"(\w+)"/g)].map((m) => m[1]);
-    return hooksOfType(of.getText() as "RuntimeOptions").filter((x) => !out.includes(x));
+    return hooksOfType(of.getText()).filter((x) => !out.includes(x));
   });
   return [...new Set([...above, ...own])];
 }
@@ -4913,11 +4925,15 @@ function hooksOfType(name: "RuntimeOptions" | "HttpOptions" | "DurableOptions" |
 function hooksReadApart(src: string, hooks: Set<string>): { places: number; apart: string[] } {
   const HOSTS = new Set(["this.opts", "opts", "rt", "host", "options", "hooks"]), apart: string[] = [];
   let places = 0;
-  for (const file of ["index.ts", "durable/index.ts", "http.ts"]) {
+  for (const file of HOOK_FILES) {
     const sf = ts.createSourceFile(file, fs.readFileSync(path.join(src, "runtime", ...file.split("/")), "utf8"), ts.ScriptTarget.Latest, true);
     const called = (e: ts.Expression, host: string): boolean => {
       const p = e.parent;
-      if (ts.isCallExpression(p) && p.expression === e) return ts.isPropertyAccessExpression(e);
+      if (ts.isCallExpression(p) && p.expression === e) return ts.isPropertyAccessExpression(ts.isNonNullExpression(e) ? e.expression : e);
+      if (ts.isNonNullExpression(p)) return called(p, host);
+      // (whether it is there, and whether it is a function)
+      if (ts.isTypeOfExpression(p)) return true;
+      if (ts.isBinaryExpression(p) && p.left === e && [ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken].includes(p.operatorToken.kind) && p.right.getText() === "undefined") return true;
       if (ts.isPropertyAccessExpression(p) && p.expression === e && (p.name.text === "call" || p.name.text === "apply") && ts.isCallExpression(p.parent)) return p.parent.arguments[0]?.getText() === host;
       if (ts.isParenthesizedExpression(p) || (ts.isBinaryExpression(p) && p.left === e && p.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)) return called(p, host);
       if (ts.isCallExpression(p) && p.arguments[1] === e) return p.arguments[0].getText() === host;
@@ -4978,9 +4994,9 @@ function hookHost(): HookHost {
   let n = 0;
   const h: HookHost = { now: 1000, down: false, due: [], handed: [], called: new Map(), apart: new Set(), stale: new Set(), next: new Set(), impl: {
     clock: () => h.now, fresh: () => `#p${++n}`, instanceKey: (x: string) => `#${x}`, schedule: (t: RtT.Scheduled) => { h.due.push(t); }, unschedule: () => {}, output: () => {},
-    transport: (u: DurT.HandOff) => { h.handed.push(u); }, copies: () => false, outside: () => true, binds: () => true, counters: () => { if (h.down) throw new Error("the counter is down"); return 5; }, externals: () => true,
+    transport: (u: DurT.HandOff) => { h.handed.push(u); }, copies: () => false, outside: () => true, binds: () => true, counters: () => { if (h.down) throw new Error("the counter is down"); return 5; }, externals: () => true, authenticate: () => "a caller",
     onDeferred: (_x: string, _h: DurT.HandOff, release: () => void) => { release(); },
-    ...Object.fromEntries(["onViolation", "onBreach", "onOccurrences", "onLost", "onError", "onStoreBreach", "onUnknown", "onOwed", "onNotice", "hook", "observe"].map((x) => [x, () => {}])),
+    ...Object.fromEntries(["onViolation", "onBreach", "onOccurrences", "onLost", "onError", "onStoreBreach", "onUnknown", "onOwed", "onNotice", "hook", "observe", "onRequestError"].map((x) => [x, () => {}])),
   } };
   return h;
 }
@@ -5019,12 +5035,12 @@ const HOOKS_OF: Record<HowRun, () => string[]> = {
   "serveDurable": () => hooksOfType("DurableHttpOptions").filter((x) => x !== "onOccurrences" && x !== "binds"),
 };
 /** a runtime made as `how` over the options `o` (of serveHttp: `o` for the runtime, `ad` for the adapter) */
-async function madeAs(mod: Mod, how: HowRun, gen: Generated, o: Record<string, unknown>, ad: Record<string, unknown> = { peers: {} }): Promise<{ rt: RtT.Runtime | DurT.DurableRuntime; close: () => Promise<void> }> {
+async function madeAs(mod: Mod, how: HowRun, gen: Generated, o: Record<string, unknown>, ad: Record<string, unknown> = { peers: {} }): Promise<{ rt: RtT.Runtime | DurT.DurableRuntime; close: () => Promise<void>; url?: string }> {
   const none = async () => {};
   if (how === "the 0.1 runtime") return { rt: new mod.R.Runtime(gen, o), close: none };
   if (how === "the durable runtime") { const rt = new mod.D.DurableRuntime(gen, o as unknown as DurT.DurableOptions); rt.start(); return { rt, close: none }; }
   const srv = how === "serveHttp" ? await mod.H.serveHttp(gen, o, ad as unknown as Parameters<typeof HttpT.serveHttp>[2]) : await mod.H.serveDurable(gen, o as unknown as Parameters<typeof HttpT.serveDurable>[1]);
-  return { rt: srv.runtime, close: () => srv.close() };
+  return { rt: srv.runtime, close: () => srv.close(), url: srv.url };
 }
 
 /** every function of the host's options, whatever the shape of the object that has them, is called as a method of it (`counters`
@@ -5051,7 +5067,7 @@ async function hooksAreMethods(mod: Mod, f: Fails, b: Backend): Promise<void> {
     /** a runtime over the options without `less`, and what `act` does with it on an instance `x`; with the hooks `replaced`, on a
      *  second one too, where each that the first had called is another (`last`: the last instance; `seen`: the calls it waits for) */
     let last = true, seen: { has(k: string): boolean } = h.called;
-    const play = async (gen: Generated, less: string[], act: (rt: RtT.Runtime | DurT.DurableRuntime, go: (m: string, key?: string) => unknown, x: string, st: StoreT.Store) => unknown) => {
+    const play = async (gen: Generated, less: string[], act: (rt: RtT.Runtime | DurT.DurableRuntime, go: (m: string, key?: string) => unknown, x: string, st: StoreT.Store, url?: string) => unknown) => {
       const st = backendOf(mod, b).forRun(), mine = names.filter((x) => !less.includes(x) && !adapter.includes(x));
       const o = optionsIn(shape, h, mine, { checkPure: !replaced, ...(durable ? { store: st, generation: 1 } : {}), ...(how === "serveDurable" ? { peers, peerAuth: "none", retryDelay: 1 } : {}) }, replaced);
       const made = await madeAs(mod, how, gen, o, optionsIn(shape, h, adapter, { peers }, replaced));
@@ -5060,7 +5076,7 @@ async function hooksAreMethods(mod: Mod, f: Fails, b: Backend): Promise<void> {
           h.now = 1000; h.due.length = h.handed.length = 0;
           peer = (res) => { res.destroy(); };
           last = x === "f" || !replaced; seen = x === "f" ? h.next : h.called;
-          await act(made.rt, (m, key) => tryIt(() => made.rt.receive(x, "cli", m, [], { id: `i${++n}`, ...(key !== undefined ? { key } : {}) })), x, st);
+          await act(made.rt, (m, key) => tryIt(() => made.rt.receive(x, "cli", m, [], { id: `i${++n}`, ...(key !== undefined ? { key } : {}) })), x, st, made.url);
         }
       } finally { await made.close(); }
     };
@@ -5098,6 +5114,13 @@ async function hooksAreMethods(mod: Mod, f: Fails, b: Backend): Promise<void> {
         go("Req", "#a"); go("Req", "#b");
         const [u, v] = [...h.handed];
         u?.done("taken", { store: "SQ", generation: 1 }); v?.done("lost", undefined, undefined, true);
+      });
+      // (a request over HTTP, whose step throws)
+      if (how === "serveHttp") await play(g, [], async (_rt, _go, x, _st, url) => {
+        h.down = true;
+        const r = await fetch(`${url}/v0/${x}/cli/Ask`, { method: "POST" });
+        h.down = false;
+        if (r.status !== 500) h.apart.add(`(a step that throws is answered ${r.status})`);
       });
       // (a timer the adapter fires, whose step throws)
       if (how === "serveHttp" || how === "serveDurable") await play(g, ["schedule", "unschedule"], async (_rt, go) => {
@@ -5172,6 +5195,35 @@ async function hooksTakenAway(mod: Mod, f: Fails, b: Backend): Promise<void> {
       try { rt.receive("e", "cli", "Go", [], { id: "g" }); now = 1001; for (let k = 0; k < 100 && !lines.length; k++) await new Promise((r) => setTimeout(r, 2)); await new Promise((r) => setTimeout(r, 5)); } finally { await close(); }
     } finally { console.error = say; process.off("uncaughtException", uncaught); }
     f.ok(lines.filter((x) => /onError threw the sink is closed on: the step was refused/.test(x)).length === 1 && !lines.some((x) => x.startsWith("uncaught")), `[${b}] ${how}: an onError whose getter throws, at a timer's refused step: written once to standard error (${JSON.stringify(lines)})`);
+  }
+  // the hooks of a request: `authenticate` is read at each, and one that is gone, throws or cannot be read refuses it (500, not
+  // run) and is told; `onRequestError` is read at each report, and one that is gone, throws, rejects or cannot be read leaves the
+  // error, and its own, on standard error
+  {
+    const g = await generatedFor(mod, load("contract F {\n  message Go\n  protocol { initial I  I ? Go -> I }\n}\nservice S { provides cli: F }\n", "component C for S {\n  var n: int[0..9] = 0\n  on cli?Go { n = min(n + 1, 9) }\n}\n"), "hooks-request");
+    const unread = (o: object, k: string) => Object.defineProperty(o, k, { configurable: true, enumerable: true, get() { throw new Error(`${k} cannot be read`); } });
+    const lost = /the lookup is down/, hooks: [string, (o: Record<string, unknown>, told: string[]) => void, RegExp[]][] = [
+      ["goes away", (o, told) => { o.onRequestError = function (this: Record<string, unknown>, e: unknown) { told.push(says(e)); delete this.onRequestError; }; }, [lost]],
+      ["throws", (o, told) => { o.onRequestError = (e: unknown) => { told.push(says(e)); throw new Error("the sink is closed"); }; }, [/onRequestError threw the sink is closed on: .*the lookup is down/, /onRequestError threw the sink is closed on: .*the lookup is down/]],
+      ["rejects", (o, told) => { o.onRequestError = (e: unknown) => { told.push(says(e)); return Promise.reject(new Error("the sink is closed")); }; }, [/onRequestError rejected with the sink is closed on: .*the lookup is down/, /onRequestError rejected with the sink is closed on: .*the lookup is down/]],
+      ["cannot be read", (o) => { unread(o, "onRequestError"); }, [/onRequestError threw onRequestError cannot be read on: .*the lookup is down/, /onRequestError threw onRequestError cannot be read on: .*the lookup is down/]],
+    ];
+    for (const [what, put, want] of hooks) {
+      const told: string[] = [], lines: string[] = [], o: Record<string, unknown> = { peers: {}, authenticate: () => { throw new Error("the lookup is down"); } }, say = console.error;
+      put(o, told);
+      const { rt, close, url } = await madeAs(mod, "serveHttp", g, {}, o), got: number[] = [];
+      console.error = (x: unknown) => { lines.push(String(x)); };
+      try { for (let k = 0; k < 2; k++) got.push((await fetch(`${url}/v0/e/cli/Go`, { method: "POST" })).status); await new Promise((r) => setTimeout(r, 5)); } finally { console.error = say; await close(); }
+      const calls = what === "cannot be read" ? 0 : what === "goes away" ? 1 : 2;
+      f.ok(got.join() === "500,500" && told.length === calls && told.every((x) => lost.test(x)) && lines.length === want.length && want.every((w, k) => w.test(lines[k])) && !(rt as RtT.Runtime).exportInstance("e"), `[${b}] serveHttp: an onRequestError that ${what}, at two requests: the error is told each time, to it or on standard error (${got.join()}; ${JSON.stringify(told)}; ${JSON.stringify(lines)})`);
+    }
+    const seen: string[] = [], o: Record<string, unknown> = { peers: {}, authenticate(this: Record<string, unknown>) { delete this.authenticate; return "a"; }, onRequestError: (e: unknown) => { seen.push(says(e)); } };
+    const { rt, close, url } = await madeAs(mod, "serveHttp", g, {}, o), got: string[] = [];
+    const n = () => ((rt as RtT.Runtime).exportInstance("e")?.state.v as { n?: number } | undefined)?.n ?? 0;
+    try {
+      for (const put of [() => {}, () => {}, () => { unread(o, "authenticate"); }, () => { Object.defineProperty(o, "authenticate", { value: () => "b", writable: true, configurable: true }); }]) { put(); got.push(`${(await fetch(`${url}/v0/e/cli/Go`, { method: "POST" })).status} ${n()} ${seen.length}`); }
+    } finally { await close(); }
+    f.ok(got.join() === "200 1 0,500 1 1,500 1 2,200 2 2", `[${b}] serveHttp: an authenticate that takes itself away, one that cannot be read, then another: read at each request, none run without it, each told (status, steps, reports: ${got.join()}; ${JSON.stringify(seen)})`);
   }
   // counters, and externals, that are a class with static methods: an object of them as any other, for each runtime
   for (const how of HOW_RUN) {
@@ -12311,6 +12363,7 @@ const OWN_GATE: Record<string, string[]> = {
     "hooks-kept-over", "http-onbreach-read-once", "http-schedule-read-once", "externals-read-once", "http-onerror-getter-thrown",
     "class-counters-lost", "avoid-detached", "snapshot-throws-back", "snapshot-tells-occurrences", "unknown-hook-destructured",
     "unknown-hook-aliased", "hook-unknown-detached", "hook-lost-detached", "hook-lost-tested-before", "hook-error-detached",
+    "hook-request-error-detached", "hook-authenticate-detached", "hook-authenticate-read-once", "request-error-lost-thrown", "request-error-lost-rejected",
     "late-hook-read-once", "late-entered-untold", "late-all-entered-first", "told-breach-by-presence",
     "told-error-by-presence", "told-refusal-by-presence", "told-refusal-by-presence-durable",
     "told-commit-by-presence", "view-tells-the-host",

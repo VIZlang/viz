@@ -14,6 +14,10 @@ breaking changes.
   keyed by the instance, the header was a part of what a retry is known by, so a request with one `Idempotency-Key`, sent once with it and
   once without, ran twice. It now gets the first response, as docs/spec.md says. A client that used one `Idempotency-Key` for two requests
   on such a port, told apart by that header alone, has to use two.
+- **A reply with a field named `from` lost its last field (item 9).** On a port with senders the runtime took the field for the
+  sender, in the messages that the component sends too, and expected one value less. Only a message received has a sender.
+- **An error was lost when `onRequestError` failed (item 9).** When the hook of `serveHttp` threw, rejected or could not be read,
+  standard error had the hook's error alone. It now has both.
 - **`viz run` with a `scale` below 1 reported violations that are not of the program.** Only the API has that option. A
   duration that is no whole number of ticks was rounded: at 0.1 ticks per ms a timer of 4 ms fired with one of 1 ms, and a
   property that `viz check` proves was broken. Such a scale is now refused (`trace.invalid`), for programs with and without

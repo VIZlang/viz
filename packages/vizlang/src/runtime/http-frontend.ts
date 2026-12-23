@@ -177,8 +177,8 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
         const tell = opts.onRequestError;
         if (!tell) { console.error(`${name}: ${say(e)}`); return; }
         const r: unknown = tell.call(opts, e, where);
-        if (r !== null && (typeof r === "object" || typeof r === "function") && typeof (r as PromiseLike<unknown>).then === "function") (r as PromiseLike<unknown>).then(undefined, (x: unknown) => { console.error(`${name}: onRequestError rejected with ${say(x)}`); });
-      } catch (x) { console.error(`${name}: onRequestError threw ${say(x)}`); }
+        if (r !== null && (typeof r === "object" || typeof r === "function") && typeof (r as PromiseLike<unknown>).then === "function") (r as PromiseLike<unknown>).then(undefined, (x: unknown) => { console.error(`${name}: onRequestError rejected with ${say(x)} on: ${say(e)}`); });
+      } catch (x) { console.error(`${name}: onRequestError threw ${say(x)} on: ${say(e)}`); }
     };
     const failed = (e: unknown, error: string) => { report(e); answer(500, { outcome: "error", error }); };
     /** what the runtime threw: its breaches, unless `onBreach` had them, and each error that came with them (rule H);

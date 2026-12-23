@@ -805,8 +805,9 @@ export class Runtime {
     const p = this.sem.ports[this.port(port)];
     const m = p.contract.messages.get(msg);
     if (!m) throw new BadMessage(`port '${port}' has no message '${msg}'`);
-    // item 9: the sender of a message is not one of its fields (`receive` takes it apart, and adds it as the last)
-    const fields = p.from && m.fields.at(-1)?.name === SENDER ? m.fields.slice(0, -1) : m.fields;
+    // item 9: the sender of a message received is not one of its fields (`receive` takes it apart, and adds it as the last).
+    // A message sent has none: a field of it may be named `from`
+    const fields = p.from && p.contract.msgDir.get(msg) === "?" ? m.fields.slice(0, -1) : m.fields;
     return this.wireValues(msg, fields, values);
   }
   /** the values of `what` (a message, or a read's parameters) from their wire form, each checked against its field */

@@ -778,7 +778,7 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "apart", name: "a report that cannot be read", file: F, from: "      try {\n        const tell = opts.onRequestError;\n", to: "      const tell = opts.onRequestError;\n      try {\n" },
   { gate: "senders", name: "authenticate taken away opens the port", file: F, from: "if (!asks) { run(undefined)", to: "if (!opts.authenticate) { run(undefined)" },
   { gate: "apart", name: "the host is not told of a refused step", file: F, from: "if (d.violation && !told(d.violation)) report", to: "if (false && d.violation) report" },
-  { gate: "apart", name: "a report that rejects", file: F, from: "(r as PromiseLike<unknown>).then(undefined, (x: unknown) => { console.error(`${name}: onRequestError rejected with ${say(x)}`); });", to: "(r as PromiseLike<unknown>).then(undefined, () => {});" },
+  { gate: "apart", name: "a report that rejects", file: F, from: "(r as PromiseLike<unknown>).then(undefined, (x: unknown) => { console.error(`${name}: onRequestError rejected with ${say(x)} on: ${say(e)}`); });", to: "(r as PromiseLike<unknown>).then(undefined, () => {});" },
   { gate: "bounded", name: "a decimal in quadratic time", file: "lang/ordered.ts", from: "  return canonical(v);\n}\n\n/** An ordered value as", to: "  return text(parse(v));\n}\n\n/** An ordered value as" },
   { gate: "bounded", name: "an error's text is not cut", file: F, from: "answer(400, { error: clip((e as Error).message) })", to: "answer(400, { error: (e as Error).message })" },
   { gate: "bounded", name: "a body of any size", file: F, from: "readBody(req, read ? 0 : maxBody,", to: "readBody(req, read ? 0 : Infinity," },

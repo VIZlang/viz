@@ -683,6 +683,9 @@ function spied(rt: RuntimeT.Runtime): () => number {
   x.instances = new Proxy(x.instances, { get: (t, k) => { n++; const v = Reflect.get(t, k, t) as unknown; return typeof v === "function" ? v.bind(t) : v; } });
   return () => n;
 }
+// a reply with a field named 'from'; and a response that is late, then a step that is refused
+const replyFrom = await gen("type Role = enum { A, B }\ncontract C { message Ping  message Pong(from: int[0..3])  protocol { initial I  I ? Ping -> W  W ! Pong -> I } }\nservice S { provides cli: C from Role  allow { cli?Ping by A } }", "component X for S { on cli?Ping from who { send cli!Pong(2) } }");
+const lateReply = await gen("contract C { message Ping  message Trap  message Pong  protocol { initial I  I ? Ping -> W  W ? Trap -> W  W ! Pong -> I }  read N: int[0..3] }\nservice S { provides cli: C  property quick: after cli?Ping respond cli!Pong within 5s  time { timer lag 1s } }", "component X for S { var n: int[0..3] = 0  timer T  read N = n  on cli?Ping { start T after 1s }  on cli?Trap { n = n + 9 }  on T { send cli!Pong } }");
 function senders(R: Rt) {
   const { rt, h } = hosted(R, plain), looks = spied(rt);
   const events: [string, unknown[], string[]][] = [["?Ask", [1], ["A"]], ["?Stop", [], ["B"]], ["@Sum", [], ["A", "B"]], ["@Near", [1], ["B"]]];
@@ -716,6 +719,10 @@ function senders(R: Rt) {
   must(json((go("f", "?Ask", [1], "A") as Delivery).events[0].values) === '[1,"A"]', "the message's event has no sender");
   must(thrown(() => rt.receive("g", "cli", "Ask", [1, "A"], { id: "y", ...A })) instanceof R.BadMessage, "a sender is taken as a field");
   must(thrown(() => rt.receive("g", "bank", "Ok", [], { id: "y", ...A })) instanceof R.BadMessage, "a port without senders takes one");
+  // the sender is a value of the messages received alone: a reply's own field may be named 'from'
+  const own = new R.Runtime(replyFrom, {}), form = (msg: string, values: unknown[]) => { const x = thrown(() => own.message("cli", msg, values)); return x === null ? "taken" : x instanceof R.BadMessage ? "refused" : x.message; };
+  must(json([form("Pong", [1]), form("Pong", []), form("Ping", []), form("Ping", ["A"])]) === '["taken","refused","taken","refused"]', `the forms of a message received and of a reply with a field 'from': ${json([form("Pong", [1]), form("Pong", []), form("Ping", []), form("Ping", ["A"])])}`);
+  must(json(own.receive("e", "cli", "Ping", [], A).events[1].values) === "[2]", "the field 'from' of a reply is lost");
 }
 
 // ---------------------------------------------------------------- G9-3: the reads
@@ -750,6 +757,12 @@ function reads(R: Rt) {
   step((r) => r.fire("e", "T", r.exportInstance("e")!.gen.find(([t]) => t === "T")![1])); same();
   step((r) => r.receive("e", "cli", "Stop", [], { id: "6", ...B })); same();
   must(sum() === 6 && n > 40, `the sum read at the end is ${sum()}`);
+  // (the hook is called for a late response while the entry goes on, and with a refused step once it is done)
+  let now = 0;
+  const said: string[] = [], late: RuntimeT.Runtime = new R.Runtime(lateReply, { clock: () => now, onBreach: () => {}, onViolation: (_e, v) => { const x = thrown(() => late.read("e", "cli", "N")); said.push(`${v.kind}: ${x === null ? "read" : x.code ?? x.message}`); } });
+  late.receive("e", "cli", "Ping", []);
+  now = 6000; late.receive("e", "cli", "Trap", []);
+  must(json(said) === '["property: runtime.reentrant_delivery","runtime_error: read"]', `a read from onViolation gives ${json(said)}`);
   for (const w of ["clock", "external", "output", "schedule", "unschedule"]) must(json([...seen.get(w) ?? []]) === '["runtime.reentrant_delivery"]', `a read from '${w}' during a step gives ${json([...seen.get(w) ?? []])}`);
   must(json([...seen.get("onBreach") ?? []]) === '["read"]', `a read from onBreach gives ${json([...seen.get("onBreach") ?? []])}`);
   // another instance may be read during a step
@@ -934,6 +947,10 @@ console.log("[the module beside the interpreter]");
   let had = false;
   const same = search(undefined, zero[0], zero[1]), minus = search((c) => { had = c.includes(arg); return c.replace(arg, 'x.call("ok", [-v["n"]])'); }, zero[0], zero[1]);
   line(had && !same.differs && same.runs > 0 && /number -0/.test(minus.differs), `a module that asks an external about -0 for 0 differs: ${minus.differs.slice(0, 160)}`);
+  // an enum's value may be named 'undefined': it is not the value of a module that returns none
+  const none = ["type E = enum { undefined, b }\ncontract C { message Go  protocol { initial I  I ? Go -> I }  read N: E }\nservice S { provides cli: C }", "component X for S { read N = undefined  on cli?Go { } }"], of = 'checkRead(T0, "undefined", "the read \'N\'", "line 1")';
+  const named = search(undefined, none[0], none[1]), lost = search((c) => { had = c.includes(of); return c.replace(of, "undefined"); }, none[0], none[1]);
+  line(had && !named.differs && named.runs > 0 && lost.differs !== "", `a module whose read returns nothing, for the value 'undefined': ${lost.differs.slice(0, 160) || "passes"}`);
   line(!right.differs && right.runs > 200, right.differs || `they agree on ${right.runs} runs and reads`);
   for (const [what, from, to] of [
     ["a reply of another kind", 'x.send("cli", "No", []);\n      } else', 'x.send("cli", "Late", []);\n      } else'],
@@ -963,6 +980,8 @@ const USED = `    // item 9, RR-K: an opening with a used key, which no peer of 
     }
 `;
 const MUTANTS: (Mutation & { gate: Gate | null })[] = [
+  { gate: "senders", name: "the last field of a reply named 'from' is taken for the sender", file: RT, from: 'const fields = p.from && p.contract.msgDir.get(msg) === "?" ?', to: 'const fields = p.from && m.fields.at(-1)?.name === SENDER ?' },
+  { gate: "reads", name: "the hook of a late response is called once the entry is done", file: RT, from: "tell.call(this.opts, this.entityOf(inst), v,", to: "this.holds.delete(this.entityOf(inst)); tell.call(this.opts, this.entityOf(inst), v," },
   { gate: null, name: "none", file: RT, from: "const keep = this.opts.retention;", to: "const keep = this.opts.retention;" },
   { gate: "exchange", name: "no record is looked up", file: RT, from: "const again = was && this.recorded(was, i, opts.id!, rk, h, fresh);", to: "const again = null as Delivery | null;" },
   { gate: "exchange", name: "a request that waits is not said to", file: RT, from: "{ outcome: \"pending\", ...none };", to: "{ outcome: \"replayed\", ...none };" },
