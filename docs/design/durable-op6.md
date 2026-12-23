@@ -1680,3 +1680,12 @@ given for a peer as encoded PEM refused.
   the unit was taken by any run of its store (an entry kept beyond the horizon, a hash per unit), which ends the wait
   with no operator where every receiver is VIZ's. Recommended: (a) and (b), and (c) with retention by age, which keeps
   the ids long enough.
+- **PA-4, the wakes of a unit whose receiver does not answer add up.** Found on the merged code (2026-12-23). Each
+  hand-off with no known outcome asks for a wake after `retryDelay`, and a step taken meanwhile hands the unit again, so
+  asks for another: each goes on by itself while the receiver is away. With `retryDelay` 200 ms, ten messages taken in
+  an outage make about 26 hand-offs a second of one unit in place of 5, each counted against the port's `dup` budget; a
+  wake that finds the unit in flight ends its round, so there are at most as many as the tries of one hand-off fit in a
+  `retryDelay`. Nothing is lost. Solutions: (a) one such wake per instance at a time, as rule O's (durable-proof.md
+  3.9): the unit then may be handed sooner than `retryDelay` after its last attempt, by the wake an earlier one asked
+  for; (b) one per queue, which the last attempt moves to `retryDelay` after itself; under a steady flow of steps the
+  steps hand the unit. Recommended: (b), which keeps the pause after each attempt.

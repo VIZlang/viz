@@ -582,7 +582,7 @@ export class DurableRuntime {
   private readonly owedErrors = new WeakSet<object>();
   /** rule H: the errors met by the entry going on (`entry`), and what each error thrown was given to carry (`whole`) */
   private frame: Frame | null = null;
-  private readonly carried = new WeakMap<object, unknown>();
+  private readonly carried = new WeakMap<object, { hook?: unknown; host?: unknown }>();
   private owedValue: { e: unknown } | null = null;
   /** R6: the stop records found and the generations that fenced the store, as of the last listing */
   private found = new Set<number>();
@@ -818,16 +818,23 @@ export class DurableRuntime {
   private whole(x: string, e: unknown, { kept, through }: Frame): unknown {
     // (an error object the host throws again carries what an earlier entry gave it: taken off, unless it came to this one)
     for (const o of [e, ...kept]) if (typeof o === "object" && o !== null && !through.has(o) && this.carried.has(o)) {
-      if ((o as { hostError?: unknown }).hostError === this.carried.get(o)) Reflect.deleteProperty(o, "hostError");
+      const had = this.carried.get(o)!;
+      if (had.host !== undefined && (o as { hostError?: unknown }).hostError === had.host) Reflect.deleteProperty(o, "hostError");
+      if (had.hook !== undefined && o instanceof StepError && o.hookError === had.hook) { o.hookFailed = false; o.hookError = undefined; }
       this.carried.delete(o);
     }
     const others = [...new Set(kept)].filter((k) => k !== e && !(e instanceof StepError && k === e.cause));
     if (!others.length) return e;
-    if (e instanceof StepError && !e.hookFailed) { e.hookFailed = true; e.hookError = others.length > 1 ? new SeveralErrors(others) : others[0]; return e; }
+    if (e instanceof StepError && !e.hookFailed) {
+      e.hookFailed = true;
+      e.hookError = others.length > 1 ? new SeveralErrors(others) : others[0];
+      this.carried.set(e, { ...this.carried.get(e), hook: e.hookError });
+      return e;
+    }
     const held = typeof e === "object" && e !== null ? (e as { hostError?: unknown }).hostError : undefined;
     const all = held === undefined ? others : [held, ...others], h = all.length > 1 ? new SeveralErrors(all) : all[0];
     if (typeof e !== "object" || e === null || !Reflect.set(e, "hostError", h)) giveNotice(this.opts, `an error in an entry on '${x}' that threw another: ${describeThrown(h)}`);
-    else this.carried.set(e, h);
+    else this.carried.set(e, { ...this.carried.get(e), host: h });
     return e;
   }
 
@@ -1140,9 +1147,12 @@ export class DurableRuntime {
     }
     if (this.opts.onBreach) for (const b of P.breaches) try { this.reportCommitted(x, b); } catch (e) { kept(e); }
   }
+  /** rule O, the pause: a firing (no input) whose step is refused leaves what `x` owes to the wake the host was asked for
+   *  (`onOwed`), and the mark with it. Its timer is still due: a payment here would arm it, to go off at once and be
+   *  refused again, without end while an error goes on marking x (a `copies` that throws at every hand-off, say) */
+  private later(x: string, inp: Inp | null): boolean { return !inp && this.mem(x).owes === "all"; }
   /** the end of an entry that hands nothing of its own: what `x` owes, if anything, else the settlements that waited. One
-   *  the clock cut (`failed`) pays nothing: x is marked, and the next entry pays (a timer it could not run is armed again
-   *  after the host's delay, and not at once, which would have no end) */
+   *  the clock cut pays nothing (`failed`; as `later`): x is marked, and the next entry pays */
   private *restSteps(x: string, failed = false): Gen<void> { yield* this.owing(x) && !failed ? this.pumpAll(x) : this.drainWaiting(x); }
 
   // -----------------------------------------------------------------------------------------------------------------
@@ -1343,6 +1353,7 @@ export class DurableRuntime {
       // (an error of the store or of the clock, and this run's own stop or store breach, cut the entry: x is marked, or
       // nothing more is done on it)
       if (!checked || this.isOwedError(e) || this.cuts(e)) throw e;
+      this.frame?.kept.push(e);
       refusal = { e };
     } finally {
       this.cap.delete(x);
@@ -1393,7 +1404,7 @@ export class DurableRuntime {
     // (a step the 0.1 runtime refused by throwing hands nothing of its own: its state is the one before; its error is its
     // answer; what an earlier error kept from the host is given all the same, rule O)
     if (thrown !== undefined) {
-      yield* this.guardSteps(errs, this.restSteps(x, failed));
+      yield* this.guardSteps(errs, this.restSteps(x, failed || this.later(x, inp)));
       // PO11: a StepError whose breaches are all recorded carries the id of their record: the refused step's own
       // observation commit's (the one its report has, and a later run reports them with) when that commit recorded any
       // of them, also when the others were recorded before (a retry of a unit refused whole that finds an occurrence
@@ -1415,8 +1426,8 @@ export class DurableRuntime {
       // keeps it (`hookFailed`, `hookError`); the step's own error stays the one thrown
       throw thrown;
     }
-    // line 14: the publishers of every queue
-    yield* this.guardSteps(errs, this.pumpAll(x));
+    // line 14: the publishers of every queue (none at a firing refused on an instance owed, as above)
+    yield* this.guardSteps(errs, refused(answer) && this.later(x, inp) ? this.drainWaiting(x) : this.pumpAll(x));
     this.rethrow(errs, done ?? undefined);
     // the answer's commit, for `commitOf` (in-process only: no answer written to the wire carries it)
     if (done && typeof shaped === "object" && shaped !== null) this.commitIds.set(shaped, done.id);
@@ -1439,9 +1450,12 @@ export class DurableRuntime {
     let ds: Delivery[] = [];
     try { ds = run(); } catch (e) {
       thrown = e;
-      // (rule O: a reading below the instance's last instant is one the 0.1 runtime refuses: the clock's error)
+      // (rule O: a reading below the instance's last instant is one the 0.1 runtime refuses: the clock's error; one of
+      // another runtime's clock, which an external passes on, is an error of the external)
       const c = e instanceof StepError ? e.cause : e;
-      if (c instanceof ClockWentBack) this.clockError(c);
+      if (c instanceof ClockWentBack && c.runtime === this.inner) this.clockError(c);
+      // (rule H: noted, for the entry to give it with an error that cuts it from here; `RecordGone` is internal)
+      if (!(e instanceof RecordGone)) this.frame?.kept.push(e);
     }
     const last = ds[ds.length - 1];
     // a stale firing of a timer or timeout changes nothing: it commits nothing, as a refusal; a unit is refused whole

@@ -969,20 +969,22 @@ breaking changes.
   reported. The runtime tells the host (`onOwed`, new), and the HTTP adapter wakes the instance after `retryDelay`; it
   also serves when only the recovery of one instance failed, once every instance has passed its check. A store breach
   found on one instance after those checks quarantines it alone, and the restart goes on. An entry that meets
-  several errors, of the store, the clock or the host's callbacks, loses none: every other goes with the one it throws
+  several errors, of the store, the clock, the host's callbacks or its own refusal, loses none (an `onOwed` or an
+  `onNotice` that throws is ignored, by design): every other goes with the one it throws
   (`hostError`, or a StepError's `hookError`), and the adapter writes each to standard error, also one of the store the
   client got as a 500. A `copies` that throws before a hand-off, and a clock of the host that went back at a timer's
-  step, leave the instance owed too: the unit is handed, and the timer armed, at a later wake. The notice of a 412 is
+  step, leave the instance owed too: the unit is handed, and the timer armed, at a later wake. While an error lasts, an
+  instance is tried again at most once per `retryDelay` for each cause. The notice of a 412 is
   given once the answer is judged (one of a stale run of the receiver said the run stopped), also when the stop record
   cannot be written; the longer waits of a refused unit go on through a 2xx that settles nothing, and grow from 1 ms
   with `retryDelay` 0; `peerAuth` refuses a private key as encoded PEM too; a wall clock that stepped back by less than
   the time since its last reading is reported (beyond 50 ms and an eighth of that time, more than a clock slewed at the
-  usual rates loses); a storage engine that was closed refuses a fence. New gates `owes`, `peer-waits`, `refused`
-  (`test/durable-runtime.ts`) and `edges` (`test/durable-engine.ts`), and mutations in the three suites; the check of L0
-  compares the peer's side too, also one the runtime does not keep, and fails on a pair with no run; the durable suites
-  refuse an option they do not know. The design documents record as open, with solutions: the operator's command for a
-  unit that waits for ever, the monitor of a finite `reorder` budget, and a cut frame of an id made to hold a header's
-  hash.
+  usual rates loses); a storage engine that was closed refuses a fence. New gates `owes`, `owes-rate`, `peer-waits`,
+  `refused` (`test/durable-runtime.ts`) and `edges` (`test/durable-engine.ts`), and mutations in the three suites; the
+  check of L0 compares the peer's side too, also one the runtime does not keep, and fails on a pair with no run; the
+  durable suites refuse an option they do not know. The design documents record as open, with solutions: the operator's
+  command for a unit that waits for ever, the monitor of a finite `reorder` budget, and a cut frame of an id made to
+  hold a header's hash.
 - **Hand-offs between durable services over HTTP, at the edges of what HTTP and a host carry (item 1 of 0.2, after
   milestone M4c; docs/design/durable-op6.md 11.2, 11.5).** With `peerAuth` keys, a hand-off whose message id (which
   holds the instance's name) or `Conversation-Key` has a character of U+0080 to U+00FF now verifies: the body was
