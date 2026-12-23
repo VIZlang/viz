@@ -33,46 +33,63 @@ export class Bytes {
   take(): Uint8Array { return this.cells.slice(0, this.length); }
 }
 
-const NEWLINE = 10, MINUS = 45, ZERO = 48, NINE = 57, C = 99;
+const NEWLINE = 10, MINUS = 45, ZERO = 48, NINE = 57;
 const isSpace = (b: number): boolean => b === 32 || (b >= 9 && b <= 13);
+const isDigit = (b: number | undefined): boolean => b !== undefined && b >= ZERO && b <= NINE;
 
-/** Words of a text file, one after another; a word that starts with `c` begins a comment, up to the end of its line. */
+/** The tokens of a text file, by the rules that the design states in 5.1: a token is all that stands between two
+ *  spaces, and a comment is a line whose first token is `c` alone. A `c` anywhere else is a token like any other, so
+ *  nothing of a damaged line is left out in silence. */
 export class TextReader {
   private pos = 0;
+  /** whether no token of this line has been read */
+  private fresh = true;
+  /** the end of the last token */
+  private last = 0;
   constructor(private readonly bytes: Uint8Array) {}
-  /** moves to the next word that is not in a comment (with `comments` false: to the next word); false at the end */
-  more(comments = true): boolean {
+  /** moves to the next token that is not in a comment; false at the end of the file */
+  more(): boolean {
     const b = this.bytes;
     for (;;) {
-      while (this.pos < b.length && isSpace(b[this.pos]!)) this.pos++;
+      for (; this.pos < b.length && isSpace(b[this.pos]!); this.pos++) if (b[this.pos] === NEWLINE) this.fresh = true;
       if (this.pos >= b.length) return false;
-      if (!comments || b[this.pos] !== C) return true;
+      if (!this.fresh || !this.is("c")) return true;
       while (this.pos < b.length && b[this.pos] !== NEWLINE) this.pos++;
     }
   }
-  /** the next word, as text */
+  /** moves to the next token if there is one on this line */
+  moreOnLine(): boolean { return this.more() && !this.fresh; }
+  /** whether the next token is the first of its line */
+  startsLine(): boolean { return this.fresh; }
+  private end(): number {
+    let end = this.pos;
+    while (end < this.bytes.length && !isSpace(this.bytes[end]!)) end++;
+    return end;
+  }
+  /** whether the next token is this character alone */
+  is(char: string): boolean { return this.bytes[this.pos] === char.charCodeAt(0) && this.end() === this.pos + 1; }
+  /** the next token, as text; of a long one, its start */
   word(): string {
     const from = this.pos;
-    while (this.pos < this.bytes.length && !isSpace(this.bytes[this.pos]!)) this.pos++;
+    this.pos = this.last = this.end();
+    this.fresh = false;
     return String.fromCharCode(...this.bytes.subarray(from, Math.min(this.pos, from + 40)));
   }
-  /** whether the next word starts with this character */
-  starts(char: string): boolean { return this.bytes[this.pos] === char.charCodeAt(0); }
-  /** the next word, an integer that a JavaScript number holds exactly */
+  /** The next token, an integer that a JavaScript number holds exactly: 0, or digits that do not start with 0, after a
+   *  `-` or not. So -0, +1 and 01 are none. */
   int(): number {
     const b = this.bytes, from = this.pos, negative = b[from] === MINUS;
-    if (negative) this.pos++;
-    const digits = this.pos;
-    let n = 0;
-    while (this.pos < b.length && b[this.pos]! >= ZERO && b[this.pos]! <= NINE) n = 10 * n + b[this.pos++]! - ZERO;
-    const ended = this.pos >= b.length || isSpace(b[this.pos]!);
-    if (this.pos === digits || !ended || n > Number.MAX_SAFE_INTEGER) {
-      this.pos = from;
-      this.fail(`an integer is expected, not '${this.word()}'`, from);
-    }
-    return negative && n !== 0 ? -n : n;
+    let i = negative ? from + 1 : from, n = 0;
+    const digits = i;
+    while (isDigit(b[i])) n = 10 * n + b[i++]! - ZERO;
+    const ended = i >= b.length || isSpace(b[i]!), leading = b[digits] === ZERO && (negative || i > digits + 1);
+    if (i === digits || !ended || leading || n > Number.MAX_SAFE_INTEGER) this.fail(`an integer is expected, not '${this.word()}'`, from);
+    this.pos = this.last = i;
+    this.fresh = false;
+    return negative ? -n : n;
   }
-  fail(message: string, at = this.pos): never {
+  /** refuses the file; the place is the end of the last token, unless another is given */
+  fail(message: string, at = this.last): never {
     let line = 1;
     for (let i = 0; i < at; i++) if (this.bytes[i] === NEWLINE) line++;
     throw new FormatError(`line ${line}: ${message}`, at);
