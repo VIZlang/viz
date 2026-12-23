@@ -538,6 +538,13 @@ directed["a period that is one only with the result true"] = beat({ service: "  
 // the violation needs an instant that is no whole ms, so the solver's instants are in tenths, the delay of the tail too
 directed["a violation at a fraction of a ms, after a tail"] = beat({ vars: "  var r: time\n", req: "r = now", service: "  property ok: never cli!Late\n", contract: "  message Stop\n  protocol { initial I  I ? Req -> W  W ? Stop -> P  P ! Resp -> D  P ! Late -> D }",
   rest: "on tm { }\n  on cli?Stop { cancel hb  if now > r + 40ms and now < r + 41ms { send cli!Late } else { send cli!Resp } }" });
+/** two entries with a timer each, put in out of the order of their keys, so the run has their clocks in another order than
+ *  the stored state (item3-proof.md, 9.1, Lemma R): `per`, whose timer is periodic, and `oth` */
+const outOfOrder = (per: number, oth: number, hb: string) => beat({ service: "  property ok: never cli!Late\n", vars: "  var m: map int[0..2] -> { t: timer } max 3\n", req: `m[2] = { }  m[1] = { }  m[0] = { }  start m[${oth}].t after 90ms `,
+  rest: `on tm { cancel m[${per}].t  cancel m[${oth}].t  send cli!Late }` }).map((x) => x.replace("  timer hb\n", "").replace("start hb after 2ms  start tm", `start m[${per}].t after 2ms  start tm`)
+  .replace("on hb { start hb after 2ms }", `on m[x].t { if x == ${per} { ${hb}  start m[x].t after 2ms } }`)) as unknown as readonly [string, string];
+directed["two timers of entries put in out of order"] = outOfOrder(2, 0, "");
+directed["the same, and the entry put back in each period"] = outOfOrder(1, 0, "remove m[x]  m[x] = { }");
 /** a program with a clock of dates, which reads now(D) if nothing else is given: its hours are long, so are the periods */
 const dated = (zone: string, o: { service?: string; msg?: string; vars?: string; req?: string; rest?: string } = {}) =>
   beat({ types: `type Hour = date 1h in @2027-03-28T00:00 .. @2027-03-28T04:00 zone ${zone}\n`, vars: "  var h: Hour\n", req: "h = now(Hour)", rest: reply, ...o })
@@ -580,6 +587,8 @@ const EXPECTED: Record<string, readonly [verdict: string, reach: "jump" | "tail"
   "a value made in each period that a `for each` may watch": ["property", "tail"],
   "a period that is one only with the result true": ["property", "tail"],
   "a violation at a fraction of a ms, after a tail": ["property", "tail"],
+  "two timers of entries put in out of order": ["property", "tail"],
+  "the same, and the entry put back in each period": ["property", "tail"],
 };
 /** the one whose tail holds too few periods to be taken, and is taken with the rule of cost off: the mutations need it */
 const SHORT = "a gap after a firing at one instant";

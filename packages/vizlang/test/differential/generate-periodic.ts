@@ -66,14 +66,16 @@ function withBeside(g: { service: string; component: string }, seed: number): Ge
   if (entry) {
     const key = rekey ? "zk" : "0";
     vars.push(`var zh: map ${rekey ? "Tok" : "int[0..1]"} -> { q: int[0..1], t: timer } max ${rekey ? 1 : 2}`, ...(rekey ? ["var zk: Tok"] : []));
-    atReq.push(rekey ? "zk = new  zh[zk] = { q: 0 }" : "zh[1] = { q: 0 }  zh[0] = { q: 1 }");
+    atReq.push(rekey ? "zk = new  zh[zk] = { q: 0 }" : "zh[1] = { q: 0 }  zh[0] = { q: 1 }  start zh[1].t after 9ms");
     component = component.replace("  timer hb\n", "").replace("  on hb { ", "  on zh[ze].t { ")
       .replace(/start hb after/g, `start zh[${key}].t after`).replace(/cancel hb/g, `cancel zh[${key}].t`);
+    // the other entry's timer is armed too, and does nothing
+    if (!rekey) component = component.replace(/  on zh\[ze\]\.t \{ (.*) \}\n/, (_m, body: string) => `  on zh[ze].t { if ze == 0 { ${body} } }\n`);
     if (rekey) component = component.replace("if live { start zh[zk].t after", "if live { remove zh[ze]  zk = new  zh[zk] = { q: 0 }  start zh[zk].t after");
   }
   component = component.replace("  var live: bool\n", ["  var live: bool", ...vars.map((v) => `  ${v}`), ""].join("\n"))
     .replace("{ live = true", `{ ${[...atReq, "live = true"].join("  ")}`)
-    .replace(entry ? "  on zh[ze].t { " : "  on hb { ", (m) => m + atHb.map((x) => `${x}  `).join(""));
+    .replace(entry && !rekey ? "  on zh[ze].t { if ze == 0 { " : entry ? "  on zh[ze].t { " : "  on hb { ", (m) => m + atHb.map((x) => `${x}  `).join(""));
   return { service, component, beside: BESIDE.filter(has) };
 }
 

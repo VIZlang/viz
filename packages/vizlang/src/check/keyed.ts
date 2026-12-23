@@ -22,7 +22,7 @@
 import { errorCode } from "../codes/index.js";
 import { EventSet, eventText } from "../lang/ast.js";
 import { RService, RType, Value, typeName } from "../lang/typecheck.js";
-import { datesOf, format, startBefore } from "../lang/dates.js";
+import { Clocks, datesOf, format, startBefore } from "../lang/dates.js";
 import { gaps, ordOut, orderedIn } from "../lang/ordered.js";
 import { Renderer } from "../run/render.js";
 import { Action, Conv, Ded, MAX_EXTERNAL_CALLS, Msg, Semantics, State, StepResult, entryTimersOf, readLimitText, termText } from "../run/step.js";
@@ -165,6 +165,20 @@ function sortEntries(xs: unknown[], vmap: { get(x: string): string | undefined }
   const items = xs.map((e, i) => ({ e, i, key: sortKey(e) }));
   items.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.i - b.i));
   return items.map((it) => it.e);
+}
+/** `s` with the entries of its maps and sets in the order of its canonical form, and its own names: a renaming of the
+ *  stored state, entry for entry. (The names met first are those of the variables, in their order, as in `canonical`) */
+function inStoredOrder(s: State, colls: ReadonlySet<string>, ow: number): State {
+  const names = new Map<string, string>(), ranks = new Map(orderedIn(s).map((v, r) => [v, `~${r * (ow + 1)}`]));
+  const name = (x: unknown): void => {
+    if (typeof x === "string") { if (x.startsWith("#") && !names.has(x)) names.set(x, `#${names.size + 1}`); } else if (x && typeof x === "object") for (const y of Object.values(x)) name(y);
+  };
+  const v = { ...s.v } as Record<string, unknown>;
+  for (const k of Object.keys(v)) {
+    if (colls.has(k)) v[k] = sortEntries(v[k] as unknown[], names, (y) => ranks.get(y));
+    name(v[k]);
+  }
+  return { ...s, v: v as State["v"] };
 }
 /** The order of the memo's entries (F7): by their text. Shared by `canonical` and `stateEncoder`. */
 const byText = (a: unknown, b: unknown) => { const x = JSON.stringify(a), y = JSON.stringify(b); return x < y ? -1 : x > y ? 1 : 0; };
@@ -368,7 +382,7 @@ function choices(present: string[], fresh: string[], ordered: () => string[] = (
 
 /** A duration in its largest whole unit: 86400000 is "1d", 1500 is "1500ms". */
 /** A counterexample that its replay did not rebuild (an internal error, unless a replay that lists every run past a
- *  cut rebuilds it). */
+ *  cut, or one by pairs, rebuilds it). */
 class ReplayMiss extends Error {}
 /** `viz run` does not give the rebuilt counterexample, or gives it with other names. */
 class NotReproduced extends Error {}
@@ -428,6 +442,19 @@ interface Failure {
  *  G*) and clock operations. */
 interface Succ { n: State; a: Action; ext: boolean[]; r: Extract<StepResult, { k: "ok" }>; zone?: Zone; whole?: Zone; ops?: ClockOp[]; atoms?: Atom[]; lp?: PathStep }
 
+/** The limit on the stretches a run with date clocks may start in, told before they are listed, or null. Engine E4 has it
+ *  too (check/e4.ts). */
+export function stretchesLimit(clocks: Clocks, maxStates: number) {
+  const n = clocks.maxSegments();
+  return n <= maxStates ? null : {
+    result: "inconclusive" as const,
+    reason: `a run starts in any of up to ${n} stretches of ${clocks.cs.map((c) => typeName(c as unknown as RType)).join(" and ")}, more than the state budget of ${maxStates} states; ` +
+      `this is a resource limit, not a verdict: narrow the range or coarsen the unit, or raise it with --max-states <N> (command line) or the maxStates option (API)`,
+    states: 0,
+    max_states: maxStates, code: "limit.date_stretches" as const,
+  };
+}
+
 /** The search. `worker`: internal, for a worker of the parallel search (par-worker.ts): the search is not run, and
  *  `worker` receives the store and the expansion of one state instead. */
 export function exploreKeyed(service: RService, impl: ComponentImpl, opts: CheckOptions = {}, worker?: (api: ParWorkerApi) => void): CheckResult {
@@ -454,16 +481,8 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   const colls = new Set(impl.variables().filter((v) => v.type.k === "map" || v.type.k === "set").map((v) => v.name));
   const K = timed ? timeConstants(service, decl) : { shift: 0, M: 0, K: [] as number[] };
   // a run with date clocks starts in any stretch between their boundaries (F5b): more than the budget cannot be listed
-  if (sem.clocks && sem.clocks.maxSegments() > maxStates) {
-    return {
-      result: "inconclusive",
-      reason: `a run starts in any of up to ${sem.clocks.maxSegments()} stretches of ${sem.dclocks.map((c) => typeName(c)).join(" and ")}, more than the state budget of ${maxStates} states; ` +
-        `this is a resource limit, not a verdict: narrow the range or coarsen the unit, or raise it with --max-states <N> (command line) or the maxStates option (API)`,
-      states: 0,
-      max_states: maxStates, code: "limit.date_stretches" as const,
-      ...ms(),
-    };
-  }
+  const long = sem.clocks && stretchesLimit(sem.clocks, maxStates);
+  if (long) return { ...long, ...ms() };
   // a date field of a message the peer sends takes every unit of its range (F5b), in every combination with the
   // message's other date fields: more combinations than the state budget cannot be searched
   for (const p of ports) {
@@ -498,7 +517,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   /** The search prunes at a cut, and the counterexample's replay first does the same, so that it lists what the search
    *  listed. With collections the replay keeps their entries in insertion order, not sorted as the search's, so its
    *  runs of an action can come in another order, and the pruning can drop the run the search took. Only then
-   *  (`rebuild`) it replays again listing every run past a cut, each a run of the program, ignoring the violations of
+   *  (`violation`) it replays again listing every run past a cut, each a run of the program, ignoring the violations of
    *  the steps before the last (`others`); the cut runs it lists are bounded by the state budget (`cutRuns`). */
   let pruneCuts = true;
   let cutRuns = 0;
@@ -896,8 +915,53 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     if (!handlesOf(x.n, slots).every((h, i) => h === (i + 1 === k.c.h ? arm.h : was[i]))) return false;
     return landing(own, k, x, parentOf(id)).key === states[id];
   };
+  /** The replay follows the search by the pairs of 9.1 (item3-proof.md), and not by the stored forms alone */
+  let paired = false;
   /** The maps, whose entries are pairs of a key and a record; an entry of a set is its key */
   const maps = new Set(impl.variables().filter((v) => v.type.k === "map").map((v) => v.name));
+  /** `s` with the entries of each collection in the order that `by` has their keys; null when their keys differ */
+  const orderedAs = (s: State, by: State): State | null => {
+    const v = { ...s.v } as Record<string, unknown>;
+    for (const c of colls) {
+      const key = (e: unknown) => JSON.stringify(maps.has(c) ? (e as unknown[])[0] : e), xs = v[c] as unknown[], ys = by.v[c] as unknown[];
+      const of = new Map(xs.map((e) => [key(e), e]));
+      if (xs.length !== ys.length || !ys.every((e) => of.has(key(e)))) return null;
+      v[c] = ys.map((e) => of.get(key(e)));
+    }
+    return { ...s, v: v as State["v"] };
+  };
+  /** The replay's way from one state of the chain to the next: given the state `cur` of the run and its zone, its successor
+   *  with the stored form of state `id`: the one of the same number, or with collections (whose entries the stored state has
+   *  sorted, so that the successors may come in another order) the first one. The stored form leaves two entries with no
+   *  name yet in the order they have, which in the run may not be the search's: the forms of the two then differ. `paired`
+   *  keeps beside `cur` its `mate`, the same state with the entries in the search's order, whose successors are the search's */
+  const follower = () => {
+    let mate = init;
+    /** The next step starts from `y`, the state after the periods of a skip with its entries as the stored form has them */
+    const after = (y: State, z: Zone): void => { if (paired) mate = orderedAs(y, inStoredOrder(normalize(y, z, slots, K, true).state, colls, owidth))!; };
+    const follow = (cur: State, zone: Zone | null, id: number, values: (t: RType) => Value[], ids?: () => number): { got: Succ | null; fl: Failure | null; pair: { from: State; to: State } } => {
+      const want = howOf(id);
+      const find = (s: State, is: (x: Succ) => boolean, others?: (f: Failure) => boolean) => {
+        let k = 0, got: Succ | null = null;
+        const fl = expand(s, zone, values, (x) => {
+          const mine = k++ === want;
+          if (!got && (mine || colls.size) && is(x)) got = x;
+        }, ids, lined ? () => got !== null : undefined, others); // (the pieces after the one taken are not made)
+        return { got: got as Succ | null, fl };
+      };
+      if (!paired) { const r = find(cur, (x) => reaches(x, id, cur), others()); return { ...r, pair: { from: cur, to: r.got?.n ?? cur } }; }
+      const was = pruneCuts;
+      pruneCuts = true; // as the search listed them
+      const from = mate, to = find(from, (x) => reaches(x, id, from)).got;
+      pruneCuts = was;
+      if (!to) return { got: null, fl: null, pair: { from, to: from } };
+      let n: State | null = null;
+      const r = find(cur, (x) => { const y = orderedAs(x.n, to.n); if (!y || !reaches({ ...x, n: y }, id, from)) return false; n = y; return true; }, others());
+      if (n && r.got) mate = orderedAs(n, inStoredOrder(timed ? normalize(n, r.got.zone!, slots, K, true, r.got.atoms).state : n, colls, owidth))!;
+      return { ...r, pair: { from, to: n ?? from } };
+    };
+    return Object.assign(follow, { after });
+  };
   /** The trace to state `id`, with real values: from the initial state, the successor that led to each state of the
    *  chain. A value the environment brings in is one the trace never used before. */
   const replay = (id: number): { state: State; steps: Step[]; top: number } => {
@@ -906,22 +970,11 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     let top = 0;
     const saw = (s: State) => { for (const v of namesIn(s)) { const n = Number(v.slice(1)); if (Number.isInteger(n)) top = Math.max(top, n); } };
     saw(cur);
-    const steps: Step[] = [view.step(cur, 0, "initial state")];
+    const steps: Step[] = [view.step(cur, 0, "initial state")], follow = follower();
     for (let j = 1; j < chain.length; j++) {
-      const want = howOf(chain[j]);
-      let k = 0;
-      let pick: Succ | null = null;
-      // the successor of the same number, or with collections (whose entries the stored state has sorted, so that
-      // the successors may come in another order) the first one with the same stored form
-      const f = expand(cur, null, valuesOf(cur, fresh(top)), (x) => {
-        const mine = k++ === want;
-        if (pick) return;
-        if (mine && sameAs(x.n, chain[j])) pick = x;
-        else if (colls.size && sameAs(x.n, chain[j])) pick = x;
-      }, undefined, undefined, others());
-      if (!pick && f) throw new ReplayMiss(`internal error: the counterexample cannot be replayed at step ${j}`);
-      const got = pick as Succ | null;
-      if (!got || !sameAs(got.n, chain[j])) throw new ReplayMiss(`internal error: the replayed state at step ${j} differs from the state found by the search`);
+      const { got, fl } = follow(cur, null, chain[j], valuesOf(cur, fresh(top)));
+      if (!got && fl) throw new ReplayMiss(`internal error: the counterexample cannot be replayed at step ${j}`);
+      if (!got) throw new ReplayMiss(`internal error: the replayed state at step ${j} differs from the state found by the search`);
       steps.push(view.step(got.n, j, view.actionText(cur, got.a, got.r), got.a, view.eventNames(got.r), got.r.calls));
       cur = got.n;
       saw(cur);
@@ -935,15 +988,22 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   const same = (f: Failure) => (g: Failure) => g.kind === f.kind && g.property === f.property;
   const violation = (id: number, f: Failure, count: number): CheckResult => {
     pruneCuts = true;
+    paired = false;
+    let cut = false;
     try {
       return violationOnce(id, f, count);
     } catch (e) {
-      if (!(e instanceof ReplayMiss) || !colls.size || firstCut === null && cutHere === null) throw e;
-      pruneCuts = false;
+      if (!(e instanceof ReplayMiss) || !colls.size) throw e;
+      cut = firstCut !== null || cutHere !== null;
+    }
+    pruneCuts = false;
+    for (;;) {
+      paired = !cut;
       cutRuns = 0;
       try {
         return violationOnce(id, f, count);
       } catch (e2) {
+        if (cut && e2 instanceof ReplayMiss && !(e2 instanceof ReplayBudget)) { cut = false; continue; }
         if (!(e2 instanceof ReplayBudget)) throw e2;
         // the violation is one of the program, but its trace is not rebuilt within the budget: a resource limit
         return {
@@ -1011,17 +1071,9 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     let top = 0;
     const saw = (s: State) => { for (const v of namesIn(s)) { const n = Number(v.slice(1)); if (Number.isInteger(n)) top = Math.max(top, n); } };
     saw(cur);
-    const path: { a: Action; ext: boolean[]; lp: PathStep; names: string }[] = [];
+    const path: { a: Action; ext: boolean[]; lp: PathStep; names: string }[] = [], follow = follower();
     for (let j = 1; j < chain.length; j++) {
-      const want = howOf(chain[j]);
-      let k = 0;
-      let pick: Succ | null = null;
-      expand(cur, null, valuesOf(cur, fresh(top)), (x) => {
-        const mine = k++ === want;
-        if (pick) return;
-        if ((mine || colls.size) && sameAs(x.n, chain[j])) pick = x;
-      }, undefined, () => pick !== null, others()); // the pieces after the one taken are not made
-      const got = pick as Succ | null;
+      const { got } = follow(cur, null, chain[j], valuesOf(cur, fresh(top)));
       if (!got) throw new ReplayMiss(`internal error: the counterexample cannot be replayed at step ${j}`);
       path.push({ a: got.a, ext: got.ext, lp: got.lp!, names: namedIn(got.n, got.r) });
       cur = got.n;
@@ -1163,25 +1215,17 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     };
     saw(cur);
     const trace: { act: Action; ext: boolean[]; windows: number[]; names: string }[] = [];
-    const tsteps: TraceStep[] = [];
+    const tsteps: TraceStep[] = [], follow = follower();
     // item 7: the same steps with one for all the periods of a skip, which has their delay (section 8), and where they are
     const compact: TraceStep[] = [], at: { step: number; k: Skip }[] = [];
     /** the characters that the steps of the skipped periods take */
     let text = 0;
     const windowsOf = (ops: ClockOp[]) => ops.filter((o): o is Extract<ClockOp, { k: "make" }> => o.k === "make" && !!o.w).map((o) => o.h);
     for (let j = 1; j < chain.length; j++) {
-      const want = howOf(chain[j]);
-      let k = 0;
-      let pick: Succ | null = null;
       const inv = sem.invariants(cur).map((x) => ({ h: x.h, b: x.b }));
       const skip = skips.get(chain[j]);
       const from = cur, fromZone = zone;
-      const fl = expand(cur, zone, valuesOf(cur, fresh(top)), (x) => {
-        const mine = k++ === want;
-        if (pick) return;
-        if ((mine || colls.size) && reaches(x, chain[j], from)) pick = x;
-      }, ids, undefined, others());
-      const got = pick as Succ | null;
+      const { got, fl, pair } = follow(cur, zone, chain[j], valuesOf(cur, fresh(top)), ids);
       if (!got) throw new ReplayMiss(`internal error: the counterexample cannot be replayed at step ${j}${fl ? ` (${fl.kind})` : ""}`);
       const c = normalize(got.n, got.zone!, slots, K, false, got.atoms);
       tsteps.push({ inv, ops: got.ops! });
@@ -1193,7 +1237,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       if (!skip) continue;
       // the periods: each the firing `got` carried to the state it starts from (section 8, "The same firing"), then the zone
       // of the stored state, on the clocks of the last one
-      const pair = { from, to: got.n }, carried = carry(from, fromZone, got, pair, keyOf(pair.to, got.zone, got.atoms).discrete!);
+      const carried = carry(from, fromZone, got, pair, keyOf(pair.to, got.zone, got.atoms).discrete!);
       // (C1: each period's two steps, the time passing and the firing, are as long as these, but for the digits of a number)
       text += 2 * periods[at.length] * JSON.stringify({ steps: [view.step(cur, tsteps.length, view.actionText(from, got.a, got.r), got.a, view.eventNames(got.r), got.r.calls)] }, null, 2).length;
       if (text > MAX_TEXT) throw new TooManyPeriods(`the steps of its own take about ${text} characters, and the most is ${MAX_TEXT}`);
@@ -1210,6 +1254,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       const live = handlesOf(carried.mate(cur), slots), { lo, hi } = delayOf(skip, sem.lag), P = skip.c.P;
       zone = zones[chain[j]]!.copy();
       zone.ids = [0, ...live];
+      follow.after(carried.mate(cur), zone);
       at.push({ step: compact.length, k: skip });
       compact.push({ inv: others2, ops: [
         // the clock of T's deadline is the delay less P

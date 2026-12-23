@@ -1,17 +1,15 @@
 // Engine E4 on opaque values (item 5 of 0.2, milestone M1; docs/design/item5-proof.md, PO7): the corpus, directed
 // programs, and the mutations of section 9 that belong to opaque values, each of which must fail a gate. The random
-// programs of gate G1 are run by test/differential/run-e4.ts --opaque; here they are what the mutations are tried on.
-//   tsx test/e4-opaque.ts [--record]
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+// programs of gate G1 are run by test/differential/run-e4.ts --opaque; here the ones that find a mutation, which
+// is tried on these and no other.
+//   tsx test/e4-opaque.ts [--record | --find]
 import { check, runComponent } from "../src/check/oracle.js";
 import { generateInts } from "./differential/generate-ints.js";
 import { compareE4, showResult, type E4Result } from "./differential/compare-e4.js";
 import { RECORDED_SEEDS, digestOf, golden, mergeSeeds, record, wholeRecord } from "./differential/e4-golden.js";
 import { generate } from "./differential/generate.js";
 import { generateOpaque } from "./differential/generate-opaque.js";
+import { type FoundBy, type Mutation, type MutantGate, eachMutant, foundBy } from "./mutant.js";
 import { corpusPrograms, gatePrograms } from "./po17-programs.js";
 
 let failures = 0, passes = 0;
@@ -32,9 +30,16 @@ console.log("[the corpus: the examples, the conformance and exactness cases, the
     "cases/every-form": "violation send_outside_protocol in 9 steps",
     "exactness/opaque-third-value": "violation property/no_error in 9 steps",
   };
+  const BOUND = "viz check --engine bdd: the program is outside engine E4 in 0.1: property 'same_amount' binds an integer field (cli?Authorize(a)); check it without --engine";
+  const OTHER_TEXT: Readonly<Record<string, string>> = {
+    "examples/payment/component-small-amounts.viz": BOUND,
+    "examples/payment/component.viz": BOUND,
+    "own/none-and-now": "viz check: a timeline and time or a date clock in one program are not in 0.1 yet; check them in separate programs",
+  };
   const ADDED: ReadonlySet<string> = new Set(["opaque", "date", "duration"]);
   const digests: Record<string, string> = {};
   let same = 0, taken = 0;
+  const refused: string[] = [], other: string[] = [];
   for (const p of corpus) {
     const r = check(p.svc, p.comp, { engine: "bdd" });
     const key = digestOf([p.svc, p.comp]);
@@ -42,6 +47,9 @@ console.log("[the corpus: the examples, the conformance and exactness cases, the
     if (old[key] !== undefined && !process.argv.includes("--record")) {
       if (old[key] === digestOf(r)) same++; else line(false, `${p.name}: E4's output is not the one of before item 5 (G4)`);
     }
+    // a refused program has the text, but for those refused by another rule, whose texts are given,
+    // for the forms of 0.1, or for those of item 9
+    if (r.result === "error") { if (/: it uses (forms of 0\.1 \(keys, time, maps and sets, \* \/ %, dates, [^)]*\)|request clauses, reads or senders); check it without --engine$/.test(refusal(r))) refused.push(p.name); else if (OTHER_TEXT[p.name] !== refusal(r)) other.push(`${p.name}: ${refusal(r)}`); }
     if (r.result === "error") { if (p.name in NEW) line(false, `${p.name}: refused: ${refusal(r)}`); continue; }
     taken++;
     const e2 = check(p.svc, p.comp);
@@ -52,6 +60,7 @@ console.log("[the corpus: the examples, the conformance and exactness cases, the
   }
   if (process.argv.includes("--record")) record({ corpus: digests });
   else line(same >= 45 && Object.keys(old).every((k) => k in digests), `every recorded program is in the corpus, and ${same} programs of the corpus, taken or refused, with the output of before item 5, byte for byte (G4)`);
+  line(!other.length && refused.length >= 12, `${refused.length} programs refused for forms of 0.1 or of item 9${other.length ? `; with another text: ${other.join(", ")}` : ""}`);
   line(taken >= 8, `E4 takes ${taken} of the ${corpus.length} programs of the corpus`);
 }
 
@@ -185,71 +194,56 @@ console.log("[opaque values beside the types that milestone M2 added]");
 // The mutations: a copy of src/ with one edit of check/e4.ts, whose verdicts are compared with E2's (the unmodified
 // checker's). Each must fail the gates named: G1 (the verdicts, the levels, the replay), G3 (the count bound) on the
 // random programs, or a directed program.
-// `seeds`: how many of the random programs it is tried on, for one that a few of them, or a directed program, tell.
-interface Mutation { name: string; what: string; edits: [string, string][]; gates: ("G1" | "G3" | "directed")[]; seeds?: number }
-const MUTATIONS: Mutation[] = [
-  { name: "renaming-skipped", what: "the canonical renaming skipped", gates: ["G1", "G3"],
-    edits: [["canon(places.opaque.length ? places.rename(s).state : s)", "canon(s)"], ["const c = canon(places.map(places.rename(s).state, ", "const c = canon(places.map(s, "]] },
-  { name: "fresh-among-present", what: "the fresh value taken among the present ones", gates: ["G1", "directed"],
+// `by`: the programs that find it, on which it is tried and on no other (test/mutant.ts; --find prints them again).
+type Gate = "G1" | "G3" | "directed";
+const MUTATIONS: { name: string; what: string; edits: [string, string][]; by: FoundBy<Gate> }[] = [
+  { name: "renaming-skipped", what: "the canonical renaming skipped", by: { G1: [169], G3: [23] },
+    edits: [["canon(places.opaque.length ? places.rename(s).state : s)", "canon(s)"], ["const c = canon(places.map(places.rename(own).state, ", "const c = canon(places.map(own, "]] },
+  { name: "fresh-among-present", what: "the fresh value taken among the present ones", by: { G1: [44], directed: ["a second type's values counted on their own"] },
     edits: [["        values[k] = `#${++known[c]}`;", "        known[c]++; values[k] = `#${Math.max(1, known[c] - 1)}`;"]] },
-  { name: "one-fresh-per-message", what: "one fresh value per message instead of one per field", gates: ["G1", "directed"],
+  { name: "one-fresh-per-message", what: "one fresh value per message instead of one per field", by: { G1: [25], directed: ["two fields of one message that differ"] },
     edits: [["        values[k] = `#${++known[c]}`;", "        if (known[c] > present[c]) return;\n        values[k] = `#${++known[c]}`;"]] },
-  { name: "not-equal-as-equal", what: "!= on opaque values decided as ==", gates: ["G1", "directed"],
+  { name: "not-equal-as-equal", what: "!= on opaque values decided as ==", by: { G1: [32], directed: ["a value that left the state never comes back: each new one has a name not used before"] },
     edits: [["return e.op === \"==\" ? l === r : l !== r;", "return l === r;"]] },
-  { name: "monitor-dropped", what: "a monitor's bound value dropped from the traversal", gates: ["G1", "directed"],
+  { name: "monitor-dropped", what: "a monitor's bound value dropped from the traversal", by: { G1: [209], directed: ["a value only a monitor holds"] },
     edits: [["return ts ? (m as Value[]).map((x, k) => (ts[k] ? f(ts[k]!, x) : x)) : m; });", "return m; });"]] },
-  { name: "monitor-second-kept", what: "a monitor's second bound value left out of the renaming", gates: ["directed"], seeds: 30,
+  { name: "monitor-second-kept", what: "a monitor's second bound value left out of the renaming", by: { directed: ["a monitor that binds two values, which the component stores the other way round"] },
     edits: [["(ts[k] ? f(ts[k]!, x) : x)", "(ts[k] && k < 2 ? f(ts[k]!, x) : x)"]] },
-  { name: "last-dropped", what: "a client's last message dropped from the traversal (a resend carries it)", gates: ["G1"],
+  { name: "last-dropped", what: "a client's last message dropped from the traversal (a resend carries it)", by: { G1: [29] },
     edits: [["const last = s.last.map((m, i) => m && msg(i, m));", "const last = s.last;"]] },
-  { name: "types-shared", what: "the fresh values of one type counted among those of another", gates: ["directed"],
+  { name: "types-shared", what: "the fresh values of one type counted among those of another", by: { directed: ["a second type's values counted on their own"] },
     edits: [["        const c = places.opaque.indexOf(t.name);\n        for (let j", "        const c = 0;\n        for (let j"]] },
-  { name: "trace-name-reused", what: "a new value of the counterexample given a name used before in it", gates: ["directed"],
+  { name: "trace-name-reused", what: "a new value of the counterexample given a name used before in it", by: { directed: ["a third value of the second type: a name not used before"] },
     edits: [["      names.saw(now.map((m) => [...m.keys()]));\n", ""]] },
-  { name: "trace-types-shared", what: "a new value of the counterexample named among those of the first type", gates: ["directed"], seeds: 30,
+  { name: "trace-types-shared", what: "a new value of the counterexample named among those of the first type", by: { directed: ["a third value of the second type: a name not used before"] },
     edits: [["names.opaque(c, new Set", "names.opaque(0, new Set"]] },
-  { name: "code-dropped", what: "a counterexample without the code of its error", gates: ["G1", "directed"], seeds: 30,
+  { name: "code-dropped", what: "a counterexample without the code of its error", by: { G1: [5], directed: ["none sent"] },
     edits: [["...errorCode(r.result === \"violation\" ? r : undefined) };", "};"]] },
-  { name: "detail-wrong", what: "a detail that is not that of the failure", gates: ["G1", "directed"], seeds: 30,
-    edits: [["detail: detailOf(dsl, steps, f),", "detail: \"a failure\","]] },
-  { name: "none-refused", what: "none assigned to an opaque variable raises the error of sending it", gates: ["G1", "directed"],
+  { name: "detail-wrong", what: "a detail that is not that of the failure", by: { G1: [5], directed: ["none sent"] },
+    edits: [["detail: detailOf(semantics(), dsl, steps.flatMap((_s, k) => runs(k)), f),", "detail: \"a failure\","]] },
+  { name: "none-refused", what: "none assigned to an opaque variable raises the error of sending it", by: { G1: [37], directed: ["a variable set to none again"] },
     edits: [["st[s.name] = (t.k === \"opaque\" || t.k === \"date\") && (v === null || v === undefined) ? null : this.checked(", "st[s.name] = t.k === \"date\" && (v === null || v === undefined) ? null : this.checked("]] },
 ];
 console.log("[the mutations of section 9 on opaque values]");
 {
-  const SEEDS = 300;
-  const src = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "src");
-  const e4File = path.join("check", "e4.ts");
-  const programs = Array.from({ length: SEEDS }, (_, i) => generateOpaque(i + 1)).map((g) => ({ g, e2: check(g.service, g.component) }));
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-e4-opaque-"));
-  try {
-    for (const mu of MUTATIONS) {
-      const dir = path.join(tmp, mu.name);
-      fs.cpSync(src, dir, { recursive: true });
-      let text = fs.readFileSync(path.join(dir, e4File), "utf8").replace(/\r\n/g, "\n");
-      for (const [from, to] of mu.edits) {
-        const n = text.split(from).length - 1;
-        if (n !== 1) throw new Error(`mutation ${mu.name}: the text to replace occurs ${n} times in ${e4File}`);
-        text = text.replace(from, () => to);
-      }
-      fs.writeFileSync(path.join(dir, e4File), text);
-      const m = (await import(pathToFileURL(path.join(dir, "check", "oracle.ts")).href)) as { check: typeof check };
-      const caught = { G1: 0, G3: 0, directed: 0 };
-      const seeds = mu.seeds ?? SEEDS;
-      for (const { g, e2 } of programs.slice(0, seeds)) {
-        const c = compareE4(g.service, g.component, e2, m.check, !g.copies);
-        if (c.bad) caught[c.bad.gate]++;
-      }
-      for (const d of DIRECTED) {
-        let e4: E4Result;
-        try { e4 = m.check(d.svc, d.comp, { engine: "bdd" }); } catch { caught.directed++; continue; }
-        if (directedOk(d, e4)) caught.directed++;
-        // what a counterexample says of its failure is what its replay says
-        else if (e4.result === "violation") { const r = runComponent(d.svc, d.comp, { trace: e4.steps }); if (r.result !== "violation" || r.code !== e4.code || !e4.detail.includes((r as { message?: string }).message ?? r.property ?? "")) caught.directed++; }
-      }
-      line(mu.gates.every((x) => caught[x] > 0), `${mu.name} (${mu.what}): fails G1 on ${caught.G1} and G3 on ${caught.G3} of ${seeds} programs, and ${caught.directed} of ${DIRECTED.length} directed ones (must fail: ${mu.gates.join(", ")})`);
-    }
-  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+  const seeds = Array.from({ length: 300 }, (_, i) => i + 1), programs = new Map<number, { g: ReturnType<typeof generateOpaque>; e2: E4Result }>();
+  const program = (seed: number) => { if (!programs.has(seed)) { const g = generateOpaque(seed); programs.set(seed, { g, e2: check(g.service, g.component) }); } return programs.get(seed)!; };
+  const mutations = MUTATIONS.map((m): Mutation => ({ name: m.name, file: "check/e4.ts", from: m.edits[0][0], to: m.edits[0][1], also: m.edits.slice(1) }));
+  await eachMutant(mutations, (m, mutated) => {
+    const mu = MUTATIONS.find((x) => x.name === m.name)!;
+    const random = (gate: "G1" | "G3"): MutantGate => ({ programs: () => seeds, bad: (x) => { const { g, e2 } = program(x as number), { bad } = compareE4(g.service, g.component, e2, mutated, !g.copies); return bad?.gate === gate ? bad.why : null; } });
+    const { ok, text } = foundBy(mu.name, mu.by, { G1: random("G1"), G3: random("G3"), directed: { programs: () => DIRECTED.map((d) => d.name), bad: (x) => {
+      const d = DIRECTED.find((y) => y.name === x)!;
+      let e4: E4Result;
+      try { e4 = mutated(d.svc, d.comp, { engine: "bdd" }); } catch (e) { return (e as Error).message; }
+      const why = directedOk(d, e4);
+      if (why || e4.result !== "violation") return why;
+      // what a counterexample says of its failure is what its replay says
+      const r = runComponent(d.svc, d.comp, { trace: e4.steps });
+      return r.result !== "violation" || r.code !== e4.code || !e4.detail.includes((r as { message?: string }).message ?? r.property ?? "") ? "its replay says something else" : null;
+    } } }, process.argv.includes("--find"));
+    line(ok, `${text} (${mu.what})`);
+  }, true);
 }
 
 // recording a part of the seeds keeps the digests of the others

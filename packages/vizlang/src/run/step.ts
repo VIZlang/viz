@@ -266,31 +266,44 @@ export class Disabled extends Error {}
 /** `ms` in ticks, `scale` per ms, or null when it is between two. A number of ms stands for the decimal it is written as,
  *  the shortest that reads back as it: with a power of 10 ticks per ms, its digits are shifted, which is exact at any
  *  size, and a whole number of ms is a whole number of ticks or it is not. Otherwise the product is taken as whole up to the
- *  error of binary floating point: 0.1 + 0.2 ms, which is written 0.30000000000000004, is 3 ticks of a tenth. */
+ *  error of binary floating point, 2^-50 of its size and a millionth of a tick at most: 0.1 + 0.2 ms, which is written
+ *  0.30000000000000004, is 3 ticks of a tenth. */
 export function ticksOf(ms: number, scale: number): number | null {
   const k = Math.round(Math.log10(scale)), ten = Number(`1e${k}`) === scale, m = ten ? /^(-?)(\d+)(?:\.(\d+))?(?:e([+-]\d+))?$/.exec(String(ms)) : null;
+  if (ms === 0) return 0;
   if (m) {
-    const zeros = k - (m[3]?.length ?? 0) + Number(m[4] ?? 0);
-    if (zeros >= 0) return Number(`${m[1]}${m[2]}${m[3] ?? ""}e${zeros}`);
+    const digits = m[2] + (m[3] ?? ""), zeros = k - (m[3]?.length ?? 0) + Number(m[4] ?? 0);
+    if (zeros >= 0) return Number(`${m[1]}${digits}e${zeros}`);
+    if (digits.endsWith("0".repeat(-zeros))) return Number(m[1] + digits.slice(0, zeros));
+    if (k < 0 && Number.isInteger(ms)) return null;
   }
   const ticks = Math.round(ms * scale);
-  if (ten && k < 0 && Number.isInteger(ms)) return ms % Number(`1e${-k}`) === 0 ? ticks : null;
   return Math.abs(ms * scale - ticks) > Math.min(1e-6, Math.abs(ticks) * 2 ** -50) ? null : ticks;
 }
 /** `ticks` in ms: the inverse, with a power of 10 ticks per ms. (3 / 0.1 is 29.999999999999996) */
 export const ticksInMs = (ticks: number, scale: number): number => (scale < 1 ? Number(`${ticks}e${-Math.round(Math.log10(scale))}`) : ticks / scale);
 /** a duration of the program in ticks. It is a whole number of them (`run` refuses another scale), which the product with
- *  a scale below 1 may miss by the error of floating point (30 * 0.1 = 3.0000000000000004) */
+ *  a scale below 1 may miss by the error of floating point (300000 * 0.00001 = 3.0000000000000004) */
 export const whole = (ms: number, scale: number): number => Math.round(ms * scale);
+/** the ticks to the end of a unit, `ms` away. The ends inside the range of a run are ticks (`run` refuses another scale), and
+ *  one after it may be between two: it comes at the later one, so that it is never the end of the range */
+const toUnitEnd = (ms: number, scale: number): number => (scale < 1 ? ticksOf(ms, scale) ?? Math.ceil(ms * scale) : whole(ms, scale));
 /** whether a refusal says that a number would leave the exact integers: of the clock, or of a timeline's counter */
 export const inexact = (why: string): boolean => /2\^53|beyond the exact integers/.test(why);
 
 /** The concrete clock: instants are whole ticks (`scale` per ms), `now` is the state's. */
 export class ConcreteClock implements StepClock {
   constructor(private s: State, private scale: number) {}
-  private at(r: TimeRef) { return (r.base === "now" ? this.s.now! : r.base) + whole(r.off, this.scale); }
+  private at(r: TimeRef) { return r.base === "now" ? this.s.now! : r.base; }
   make(off: number) { return exact(this.s.now! + whole(off, this.scale)); }
-  test(a: TimeRef, op: string, b: TimeRef) { return cmp(this.at(a), op, this.at(b)); }
+  /** a + d against b + e as a - b against e - d. An instant is an exact integer, so where either side is one the other is
+   *  exact too, or rounded to 2^53 or more, which keeps the order; the sums themselves may both round to one number
+   *  (item4-proof.md 5.7, Lemma 9) */
+  test(a: TimeRef, op: string, b: TimeRef) {
+    const x = this.at(a), y = this.at(b), off = whole(b.off - a.off, this.scale);
+    if (Number.isSafeInteger(x - y) || Number.isSafeInteger(off)) return cmp(x - y, op, off);
+    return cmp(Number(BigInt(x) - BigInt(y) - BigInt(b.off - a.off) * BigInt(this.scale)), op, 0);
+  }
   require(a: TimeRef, op: string, b: TimeRef) { return this.test(a, op, b); }
   window(lo: number, hi: number, given: number | undefined) {
     const o = given ?? lo;
@@ -823,7 +836,7 @@ export class Semantics {
         // (an end is whole ms: the ticks from the start's whole ms to it, less the start's decimals, are exact below 2^53,
         // item4-proof.md 5.7. The ticks of either from the start of the range may be past it)
         const part = Math.round(Number(`0.${dec}`) * scale);
-        state.dk.h = end.map((e) => whole(e - ms, scale) - part);
+        state.dk.h = end.map((e) => toUnitEnd(e - ms, scale) - part);
       }
     }
     return { k: "ok", state };
@@ -1231,7 +1244,7 @@ export class Semantics {
         const h = dk.h[i]!;
         if (h > till) return;
         const to = cl.pass(i, dk.t[i], Math.floor(ticksInMs(till - h, scale)), dk.ta.flatMap((x) => (x !== null && x.c === i ? [x.d] : [])));
-        if (to) { dk.t[i] = to.unit; dk.h[i] = h + whole(to.ms, scale); }
+        if (to) { dk.t[i] = to.unit; dk.h[i] = h + toUnitEnd(to.ms, scale); }
       });
     }
     while (n.dk && n.dk.t[0] >= 0) {
@@ -1247,7 +1260,7 @@ export class Semantics {
       }
       n.now = at;
       const to = cl.next(due[0], dk.t[due[0]]);
-      this.boundary(n, due[0], to.unit, at + whole(to.ms, scale), at);
+      this.boundary(n, due[0], to.unit, at + toUnitEnd(to.ms, scale), at);
     }
     n.now = target;
     if (!Number.isSafeInteger(n.now!)) throw new Error(`advance ${ms} ms: the clock would pass 2^53 ticks, beyond which a small step is lost; use fewer decimals of ms or a shorter run`);

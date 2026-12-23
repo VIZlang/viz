@@ -489,6 +489,8 @@ ${time}}
   on cli?Use(l) { send cli!Hit }
 }
 `];
+  // the keys are in the steps' protocols and events only: the variables hold them no more
+  const gone = opens("  time { timer lag 0ms }\n").map((x) => x.replace("send up[x]!Open  send up[y]!Open", "send up[x]!Open  x = none  send up[y]!Open  y = none"));
   const wrong = (c: typeof check): string => {
     for (const [what, [s, x], used] of [["a value made after two were dropped", TOKEN, ""], ["the same, with a timeline", LINE, ""], ["the same, with an answer owed", OWED, ""],
       ["a value brought with another answer", OTHER, ""], ["an ordered value, with time", GAP, ""], ["a value brought after one was dropped", dropped(""), "#1"], ["a value brought after one was dropped, with time", dropped("  time { timer lag 0ms }\n"), "#1"]] as [string, string[], string][]) {
@@ -500,7 +502,7 @@ ${time}}
       const use = r.steps.map((y) => y.act as { msg?: string; values?: unknown[] } | undefined).find((y) => y?.msg === "Use");
       if (used && use?.values?.[0] !== used) return `${what}: it is named ${String(use?.values?.[0])}`;
     }
-    for (const [what, [s, x]] of [["", opens("")], [", with time", opens("  time { timer lag 0ms }\n")], [", with a timeline", opens("", true)]] as [string, string[]][]) {
+    for (const [what, [s, x]] of [["", opens("")], [", with time", opens("  time { timer lag 0ms }\n")], [", with a timeline", opens("", true)], [", in the protocols only", gone]] as [string, string[]][]) {
       let r: R;
       try { r = c(s, x); } catch (e) { return `a key too many${what}: ${(e as Error).message.slice(0, 100)}`; }
       if (r.result !== "violation" || r.kind !== "too_many_conversations") return `a key too many${what}: ${show(r)}`;
@@ -517,6 +519,7 @@ ${time}}
     { name: "the counterexample keeps the names of the search", file: "check/keyed.ts", from: "{ ...sem.opts, noteForgotten: true }", to: "{ ...sem.opts }" },
     { name: "the runs past a cut of the first build are counted in the second", file: "check/keyed.ts", from: "not the second one's\n      cutRuns = 0;", to: "not the second one's" },
     { name: "the names of a build with time or a timeline are not compared", file: "check/keyed.ts", from: "    if (!forgets) return;\n", to: "    return;\n" },
+    { name: "only the names of the variables are compared", file: "check/keyed.ts", from: "JSON.stringify([x.variables, x.protocol, x.timers, x.events, x.externals, x.in_flight])", to: "JSON.stringify([x.variables])" },
     { name: "only what is broken is compared, not the steps", file: "check/keyed.ts", from: " && ran.steps.length === r.steps.length && ran.steps.every((x, i) => JSON.stringify(x) === JSON.stringify(r.steps[i]))) return r;", to: ") return r;" },
     { name: "the environment brings the name of a value that was dropped", file: "check/keyed.ts", from: "(s.fg ?? []).slice(k).filter((x) => x[0] === \"#\");", to: "[];" },
     { name: "the values forgotten at a step take the place of those before", file: "run/step.ts", from: "[...new Set([...(s.fg ?? []), ...own])]", to: "[...new Set(own)]" },
@@ -525,11 +528,113 @@ ${time}}
   ], (m, mutated) => { const why = wrong(mutated); line(!!why, `the mutation '${m.name}' fails: ${why || "nothing fails"}`); });
   // a second build that has wrong names (here one that notes nothing) is an internal error, never a counterexample
   const unnoted = { name: "the second build notes nothing", file: "check/keyed.ts" as const, from: "{ ...sem.opts, noteForgotten: true }", to: "{ ...sem.opts }" };
-  await eachMutant([unnoted, { ...unnoted, name: "and is given as it is", also: ["    return replayed();\n  };", "    return build(id, f, count);\n  };"] }], (m, mutated) => {
+  await eachMutant([unnoted, { ...unnoted, name: "and is given as it is", also: [["    return replayed();\n  };", "    return build(id, f, count);\n  };"]] }], (m, mutated) => {
     let said: string;
     try { const r = mutated(TOKEN[0], TOKEN[1]); said = r.result === "violation" ? `a counterexample, for which viz run gives ${runComponent(TOKEN[0], TOKEN[1], { trace: r.steps }).result}` : show(r); } catch (e) { said = (e as Error).message; }
     line(m.also ? said === "a counterexample, for which viz run gives stopped" : /^internal error: viz run does not reproduce the counterexample step for step/.test(said), `${m.name}: ${said.slice(0, 120)}`);
   });
+}
+
+// Two values of a set with no name left in the variables have the same place in the stored form, which keeps them in the order
+// they have: the replay's, the order they came in, is not the search's (item3-proof.md, 9.1)
+console.log("[a counterexample with two entries that only a message tells apart]");
+{
+  const service = (items = "", types = "", go = "") => `type L = opaque
+${types}contract C {
+  message Go${go}
+  message Use(l: L)
+  message Yes
+  protocol { initial I  I ? Go -> W  I ? Use -> W  W ! Yes -> I }
+}
+service S {
+  provides cli: C
+${items}}
+`;
+  const component = (o: { vars?: string; add?: string; arg?: string; go?: string; use?: string } = {}) => `component X for S {
+  var x: L
+${o.vars ?? "  var s: set L max 2\n"}  on cli?Go${o.arg ?? ""} { ${o.go ?? ""}if x != none { ${o.add ?? "add x to s"} }  send cli!Yes }
+  on cli?Use(l) { ${o.use ?? ""}x = new  send cli!Yes }
+}
+`;
+  const time = "  time { timer lag 0ms }\n", calls = Array.from({ length: 13 }, (_, i) => `if q(${i + 1}) { hit = true }`).join("  ");
+  const programs: [string, string, string][] = [
+    ["a set", service(), component()],
+    ["a map", service(), component({ vars: "  var s: map L -> { n: int[0..1] } max 2\n", add: "s[x] = { n: 0 }" })],
+    ["a set, with a pure external", service("  external pure good(l: L): bool\n"), component()],
+    ["a set, with time", service(time), component()],
+    ["a map of instants", service(time), component({ vars: "  var s: map L -> { t: time } max 2\n", add: "s[x] = { t: now }" })],
+    ["a set, with a timeline", service("", "type H = timeline back 1 max 1\n", "(h: H[0..2])"), component({ vars: "  var s: set L max 2\n  var hh: H\n", arg: "(h)", go: "hh = h  " })],
+    ["a set that a 'for' reads", service(), component({ vars: "  var s: set L max 2\n  var y: L\n", use: "for e in s { y = e }  " })],
+    ["a set, past a cut", service("  external q(x: int[0..20]): bool\n"), component({ vars: "  var s: set L max 2\n  var y: L\n  var hit: bool = false\n", use: `y = none  for e in s { if y == none { y = e } }  if size(s) == 2 { if y == l { ${calls} } }  y = none  ` })],
+  ];
+  // tied entries whose place needs more: the names an earlier set gives (two), the ranks of ordered values (ranked), the
+  // second build, with the notes of forgotten values (noted), and the budget of the runs past a cut (late)
+  const hit = (msgs = "", trans = "", items = "") => `type L = opaque
+type O = ordered
+contract C {
+  message Go
+  message Use(l: L)
+${msgs}  message Yes
+  message Hit
+  protocol { initial I  I ? Go -> W  I ? Use -> W  ${trans}W ! Yes -> I  W ! Hit -> I }
+}
+service S {
+  provides cli: C
+  property p: never cli!Hit
+${items}}
+`;
+  const named = (o: { top?: number; vars?: string; end?: string } = {}) => `component X for S {
+  var n: int[0..${o.top ?? 2}] = 0
+${o.vars ?? ""}  var x: L
+  var y: L
+  var s: set L max 1
+  var m: map L -> { k: int[0..1] } max 2
+  on cli?Go { if n == 0 { x = new  y = new  m[y] = { k: 0 }  m[x] = { k: 0 }  add x to s  x = none  y = none  n = 1 }
+    ${o.end ?? "if n == 2 { send cli!Hit } else { send cli!Yes }"} }
+  on cli?Use(l) { if n == 1 and l in s { remove l from s  n = 2 }  send cli!Yes }
+}
+`;
+  const ranked = `component X for S {
+  var n: int[0..3] = 0
+  var w: O
+  var m: map L -> { o: O } max 2
+  on cli?Go { if n == 3 { send cli!Hit } else { send cli!Yes } }
+  on cli?Put(l, o) { if n == 0 { m[l] = { o: o }  w = o  n = 1 } else { if n == 1 and o < w and not (l in m) { m[l] = { o: o }  w = none  n = 2 } }  send cli!Yes }
+  on cli?Use(l) { if n == 2 and l in m { if (all e in m: m[e].o >= m[l].o) { for e in m { m[e].o = none }  n = 3 } }  send cli!Yes }
+}
+`;
+  const noted = "if n == 4 { send cli!Hit } else { if n == 2 { x = new  if good(x) { } else { n = 3 }  x = none } else { if n == 3 { x = new  if good(x) { y = x  n = 4 }  x = none } }  send cli!Yes }";
+  programs.push(
+    ["entries named by an earlier set", hit(), named()],
+    ["entries of ordered values", hit("  message Put(l: L, o: O)\n", "I ? Put -> W  "), ranked],
+    ["entries, and a pure external asked about values forgotten", hit("", "", "  external pure good(l: L): bool\n"), named({ top: 4, end: noted })],
+  );
+  const LATE = [hit("", "", "  external q(x: int[0..20]): bool\n"), named({ top: 3, vars: "  var hit: bool = false\n", end: `if n == 3 { send cli!Hit } else { if n == 2 { n = 3  if q(0) { ${calls} } }  send cli!Yes }` })] as const;
+  const wrong = (c: typeof check): string => {
+    const late = c(LATE[0], LATE[1], { maxStates: 2000 });
+    if (late.result !== "inconclusive" || late.code !== "limit.trace_rebuild") return `more runs past a cut than the budget: ${show(late)}`;
+    for (const [what, s, x] of programs) {
+      let r: R;
+      try { r = c(s, x); } catch (e) { return `${what}: ${(e as Error).message.slice(0, 100)}`; }
+      if (r.result !== "violation" || !(s.includes("property p") ? r.kind === "property" : r.kind === "runtime_error" && r.detail?.includes("'s' is full (max 2)"))) return `${what}: ${show(r)}`;
+      const v = runComponent(s, x, { trace: r.steps });
+      if (v.result !== "violation" || JSON.stringify(v.steps) !== JSON.stringify(r.steps)) return `${what}: viz run gives ${v.result}, or other steps`;
+    }
+    return "";
+  };
+  const bad = wrong(check);
+  line(!bad, bad || `${programs.length} programs: viz run gives each counterexample`);
+  await eachMutant([
+    { name: "the replay goes by the stored forms alone", file: "check/keyed.ts", from: "      paired = !cut;\n", to: "      paired = false;\n      if (!cut) throw new ReplayMiss(\"internal error: the counterexample cannot be replayed\");\n" },
+    { name: "a replay past a cut that misses ends the check", file: "check/keyed.ts", from: "if (cut && e2 instanceof ReplayMiss && !(e2 instanceof ReplayBudget))", to: "if (cut && !e2)" },
+    { name: "the mate keeps the order of the step, not the stored one", file: "check/keyed.ts", from: "mate = orderedAs(n, inStoredOrder(timed ? normalize(n, r.got.zone!, slots, K, true, r.got.atoms).state : n, colls, owidth))!;", to: "mate = n;" },
+    { name: "the ranks of ordered values are left out of the stored order", file: "check/keyed.ts", from: "v[k] = sortEntries(v[k] as unknown[], names, (y) => ranks.get(y));", to: "v[k] = sortEntries(v[k] as unknown[], names, () => undefined);" },
+    { name: "a map or a set names no value for the ones after it", file: "check/keyed.ts", from: "names, (y) => ranks.get(y));\n    name(v[k]);", to: "names, (y) => ranks.get(y));\n    if (!colls.has(k)) name(v[k]);" },
+    { name: "the replay by pairs has no bound", file: "check/keyed.ts", from: "else if (++cutRuns > maxStates)", to: "else if (!paired && ++cutRuns > maxStates)" },
+    { name: "the replay by pairs ends in an error at its bound", file: "check/keyed.ts", from: "if (!(e2 instanceof ReplayBudget)) throw e2;", to: "if (!(e2 instanceof ReplayBudget) || paired) throw e2;" },
+    { name: "the replay by pairs is not built again with the notes", file: "check/keyed.ts", from: "if (!(e instanceof NotReproduced)) throw e; }", to: "if (!(e instanceof NotReproduced) || paired) throw e; }" },
+    { name: "the mate has the order of the run", file: "check/keyed.ts", from: "{ const y = orderedAs(x.n, to.n); if", to: "{ const y = orderedAs(x.n, x.n) && x.n; if" },
+  ], (m, mutated) => { let why: string; try { why = wrong(mutated); } catch (e) { why = (e as Error).message.slice(0, 100); } line(!!why, `the mutation '${m.name}' fails: ${why || "nothing fails"}`); });
 }
 
 console.log(failures ? `\n${failures} FAILED, ${passes} passed` : `\nall ${passes} checks passed`);

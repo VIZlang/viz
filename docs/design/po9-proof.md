@@ -31,7 +31,9 @@ The cap becomes a bound of the search, not a rule of the semantics:
    goes to the keyed checker. The keyed checker counts only the results it asks for, so a call that the memo of a
    `pure` external answers does not count (`step.ts`); E4 refuses a program with a `pure` external. The count is the one each
    engine has today; a run that 0.1 did not cap is not cut. The search records the cut (the handler, the state,
-   the 12 results so far) and does not follow that run. A cut counts as a successor that the search does not
+   the 12 results so far) and does not follow that run. (E4 lists the runs of an action from a set of states: it cuts
+   the states of the cut run, and no other of the skeleton; docs/design/item5-proof.md, section 5.) A cut counts as a
+   successor that the search does not
    follow (section 3). Every other successor of the state is followed as before, except one: once a run of an
    action at a state is cut, the search lists no more runs of that same action at that state (its remaining
    choices of external results, of order in a `for` that does not commute, of watch). This bounds the work a cut
