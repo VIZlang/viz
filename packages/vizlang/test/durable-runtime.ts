@@ -1115,7 +1115,7 @@ const MUTATIONS: Mutation[] = [
   { name: "zone-ledger-not-compared", what: "PO11, A5: a tick that ends or begins an episode of another host's tz rules does not store it", file: DUR,
     edits: [["tz: i?.tz ?? [], ", ""]] },
   { name: "a5-never-absorbed", what: "PO11 (i): an occurrence of A5 never taken as absorbed (the payload keeps every one a refused unit found)", file: "runtime/index.ts",
-    edits: [["    if (/^A[235]\\|/.test(occ)) return", "    if (occ.startsWith(\"A5|\")) return false;\n    if (/^A[235]\\|/.test(occ)) return"]] },
+    edits: [["    if (/^A[2359]\\|/.test(occ)) return", "    if (occ.startsWith(\"A5|\")) return false;\n    if (/^A[2359]\\|/.test(occ)) return"]] },
   { name: "owes-read-unmarked", what: "rule O: a read of the store that throws leaves the instance owing nothing (the timer whose firing met it is lost)", file: DUR,
     edits: [["return this.ofStore(x, () => this.store.read(x)); }", "return this.store.read(x); }"]] },
   { name: "owes-commit-unmarked", what: "rule O: a commit of the store that throws leaves the instance owing nothing", file: DUR,
@@ -10653,6 +10653,8 @@ async function main(): Promise<number> {
   const jobs = jobsArg ? Number(jobsArg) : Math.max(1, Math.min(10, os.availableParallelism() - 1));
   const gates = GATES.filter(([n]) => !only || n === only);
   const mutants = noMutants ? [] : MUTATIONS.filter((m) => !onlyMutant || m.name === onlyMutant);
+  // every text to replace is in its file, said before anything runs: one that is not would end the suite at its turn
+  for (const mu of mutants) mutated(mu, fs.readFileSync(mu.file === HARNESS ? harnessFile : path.join(SRC, mu.file), "utf8"));
   if (jobs > 1) return mainParallel(jobs, onlyMutant ? [] : gates.map(([n]) => n), gates.map(([n]) => n), mutants, only);
   let failed = 0;
   const t0 = performance.now();
