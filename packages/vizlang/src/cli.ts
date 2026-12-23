@@ -34,9 +34,9 @@ Options:
   --engine bdd     check with engine E4: the integers as sets, in BDDs, for wide
                    ranges such as int[0..1000000000]. It gives the verdict of the
                    default engine and adds "engine": "bdd". It takes the forms of
-                   0.x and dates without their clock (no now(D), no window),
-                   except properties that bind an integer or a date field, and
-                   refuses other programs. Its --max-states counts states
+                   0.x, dates (now(D) and windows too, without 'time') and
+                   values of duration types, except properties that bind an
+                   integer or a date field, and refuses other programs. Its --max-states counts states
                    without their integers (same default), and the calls that its
                    tables of the calendar functions take; beyond it, or beyond
                    4,000,000 BDD nodes, it ends "inconclusive".

@@ -39,8 +39,7 @@ suggests. The language reference is [spec.md](spec.md).
   the counters, which keep their reading, as after any refused step (it is what the world did).
 - **A named time zone is fixed in the program** (docs/spec.md, "Named zones"): each date type has one zone, and a zone
   chosen per instance is O1 of docs/design/item4-proof.md, section 11. `--engine bdd` takes
-  the dates of a named zone as values, and refuses a program that reads the clock of dates (milestone M3 of
-  docs/design/item5-proof.md, section 10).
+  the dates of a named zone and their clock, in a program without `time`.
 
 ## Checks that are narrower than they look
 
@@ -74,7 +73,7 @@ suggests. The language reference is [spec.md](spec.md).
   value of its range, and a wide range multiplies the states by its size. Integers that are only stored,
   forwarded and compared with `==` and `!=` cost no more than opaque values (see "Values" in
   [spec.md](spec.md)). When the budget runs out, the `inconclusive` reason names the fields sent in full.
-  Engine E4 (`--engine bdd`) keeps them as sets instead, for programs without 0.1 forms (see "Engine E4" in
+  Engine E4 (`--engine bdd`) keeps them as sets instead, in a program of its subset (see "Engine E4" in
   [spec.md](spec.md)).
 - **State budget.** The search stops when it has found more states than its budget (`--max-states`,
   10,000,000 by default) and returns `inconclusive`, with the budget in `max_states` and the variables
@@ -195,8 +194,10 @@ suggests. The language reference is [spec.md](spec.md).
   - The generated code runs a `for` in the collection's order only. That order is one the checker explores, so every
     run of the code is a run of the model; but a trace of `viz run` that gives another `order` for a loop whose body
     does not commute cannot be reproduced by the runtime.
-- **Engine E4 (0.1).** `--engine bdd` takes the forms of 0.x, with properties that bind no integer field; a state
-  has at most 64 integer places, and the search stops as `inconclusive` beyond 4,000,000 BDD nodes.
+- **Engine E4 (0.1).** `--engine bdd` takes the forms of 0.x, dates (their clock too, without `time`) and values of
+  `duration` types, with properties that bind no integer and no date field; a state has at most 64 integer places, and
+  the search stops as `inconclusive` beyond 4,000,000 BDD nodes, or when its tables of the calendar functions would take
+  more calls than `--max-states`.
 - **Maps and sets (0.1).**
   - An entry's instant is stored as a time variable's is: `t + D` is not, and a timer starts at `now ± D` or at a
     stored instant without an offset.

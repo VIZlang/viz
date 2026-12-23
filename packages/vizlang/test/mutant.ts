@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { check } from "../src/check/oracle.js";
 
-export interface Mutation { name: string; file: "check/e4.ts" | "check/calendar-table.ts" | "check/encode.ts" | "check/timed.ts" | "lang/typecheck.ts" | "lang/dates.ts" | "lang/zones.ts" | "gen/model.ts" | "gen/validate/index.ts" | "runtime/index.ts" | "runtime/host-zone.ts" | "run/step.ts" | "run/render.ts" | "run/run.ts"; from: string; to: string }
+export interface Mutation { name: string; file: "check/e4.ts" | "check/calendar-table.ts" | "check/clock-list.ts" | "check/encode.ts" | "check/timed.ts" | "lang/typecheck.ts" | "lang/dates.ts" | "lang/zones.ts" | "gen/model.ts" | "gen/validate/index.ts" | "runtime/index.ts" | "runtime/host-zone.ts" | "run/step.ts" | "run/render.ts" | "run/run.ts"; from: string; to: string }
 
 /** Runs `f` with the `check` of each mutant, and `load`, which imports another file of its copy ("check/encode.ts");
  *  the copies are removed at the end. With `tz`, the copies find the vendored tz data (lang/zones.ts). */

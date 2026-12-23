@@ -1,4 +1,4 @@
-// Engine E4 on date values (item 5 of 0.2, milestone M2; docs/design/item5-proof.md, PO8, without the clock of dates):
+// Engine E4 on date values (item 5 of 0.2, milestone M2; docs/design/item5-proof.md, PO8; the clock of dates has test/e4-clock.ts):
 // the calendar tables (gate G6), directed programs, the refusals and the mutations of section 9 on dates, each of which
 // must fail a gate. The random programs of gate G2 are run by test/differential/run-e4.ts --dates; here a few of them
 // are what the mutations are tried on.
@@ -119,6 +119,14 @@ const DIRECTED: Directed[] = [
   { name: "months beyond 2^53", svc: svc(DAYS, "d: Day"), comp: comp("", "d", "if add_months(d, 9007199254740991 + 1) == d { }  send cli!Ok"), want: "violation runtime_error in 3 steps", says: /add_months\(…, 9007199254740992\) is beyond the years/ },
   { name: "one table read by two integers", svc: svc(DAYS, "d: Day, n: N, m: N"), comp: comp("", "d, n, m", trap("n == 0 and m == 1 and add_months(d, n) == add_months(d, m)")), want: "proved" },
   { name: "two date types of one length", svc: svc(DAYS + "type E = date 1d in @2027-01-01 .. @2027-01-05 zone +00:00\n", "d: Day, e: E"), comp: comp("", "d, e", trap("d == @2027-01-29 and d - month_start(d) != 28 or e - month_start(e) == 28")), want: "proved" },
+  { name: "a calendar function beyond 2^53 units", svc: svc(DAYS, "d: Day"), comp: comp("", "d", "if weekday(d + 9007199254740991 + 5) == 0 { }  send cli!Ok"), want: "violation runtime_error in 3 steps", says: /beyond the dates the calendar covers/ },
+  { name: "a calendar function before -2^53 units", svc: svc(DAYS, "d: Day"), comp: comp("", "d", "if day_start(d - 9007199254740991 - 5) == d { }  send cli!Ok"), want: "violation runtime_error in 3 steps", says: /beyond the dates the calendar covers/ },
+  { name: "two date types of one first instant and two lengths", svc: svc("type A = date 1d in @2027-01-28 .. @2027-02-01 zone +00:00\ntype H = date 6h in @2027-01-28T00:00 .. @2027-01-29T00:00 zone +00:00\n", "a: A, h: H"), comp: comp("", "a, h", trap("day_start(a) == a and h < @2027-01-29T00:00 and day_start(h) != @2027-01-28T00:00")), want: "proved" },
+  { name: "a calendar function of a date that the handler stored", svc: svc(DAYS, "d: Day"), comp: comp("a: Day", "d", `if d > @2027-01-29 { a = d - 1  a = a + 1  ${trap("a == @2027-02-02 and a - month_start(a) == 1 and weekday(a) != 1")} } else { send cli!Ok }`), want: "proved" },
+  { name: "a number of months that the handler stored", svc: svc(DAYS, "d: Day, n: N"), comp: comp("m: N = 0", "d, n", `if n < 2 { m = n + 1  ${trap("n == 1 and add_months(d, m) == add_months(d, 1)")} } else { send cli!Ok }`), want: "proved" },
+  { name: "units outside the domain cost no call", svc: svc(DAYS, "d: Day"), comp: comp("", "d", `if weekday(d + ${DHI - 2n}) == 9 { }  send cli!Ok`), want: "violation runtime_error in 3 steps", says: /beyond the dates the calendar covers/, opts: { maxStates: 3 } },
+  { name: "a property that binds a duration", svc: svc(DAYS + "type G = duration { 1d, 3d }\n", "d: Day, g: G", { ok: "x: G", props: "cli?Req(_, v) precedes each cli!Ok(v)" }), comp: comp("", "d, g", "send cli!Ok(g)"), want: "proved" },
+  { name: "a none given to an external", svc: svc(DAYS, "d: Day", { service: "  external chk(x: Day): bool\n" }), comp: comp("a: Day", "d", "if chk(a) { a = d }  send cli!Ok"), want: "proved" },
   { name: "a table of the date's range, beside an integer of range 10^9", svc: svc("type Day = date 1d in @2027-01-29 .. @2027-02-02 zone +00:00\ntype Big = int[-5..1000000000]\n", "d: Day, b: Big"), comp: comp("k: Big = 0", "d, b", trap("k + b == 1234567890 and add_months(d, 1) == @2027-02-28 and d == @2027-01-30", "k = b")), want: "violation property/safe in 6 steps", wide: true, opts: { maxStates: 100 } },
   { name: "a hundred years of minutes: a running maximum", svc: svc("type Min = date 1min in @2000-01-01T00:00 .. @2099-12-31T23:59 zone +00:00\n", "d: Min"), comp: comp("a: Min", "d", "if a == none { a = d } else { if d > a { a = d } }  if a < d or a - d > 52596000 { send cli!Err } else { send cli!Ok }"), want: "proved", wide: true },
   { name: "forty years of days: a leap day on a Sunday", svc: svc("type Day = date 1d in @2001-01-01 .. @2040-12-31 zone +00:00\n", "d: Day"), comp: comp("", "d", trap("d > @2020-01-01 and weekday(d) == 6 and add_months(d, 12) - month_start(add_months(d, 12)) == 27 and d - month_start(d) == 28 and add_months(d, 1) - d == 29")), want: "violation property/safe in 3 steps", wide: true },
@@ -202,17 +210,23 @@ const budgetBad = (checker: typeof check): string[] => {
   line(r.result === "inconclusive" && r.code === "limit.e4_calendar_calls" && /5 dates and 1000000001 numbers of months/.test(r.reason) && /not a verdict/.test(r.reason) && Date.now() - t0 < 5000, `months in [0, 10^9]: ${r.result === "inconclusive" ? r.reason : r.result}`);
 }
 
+/** the rows kept: beyond the years they are one, however many numbers of months lead there */
+const rowsBad = (build: typeof buildTable): string | null => {
+  const t = build("add_months", { g: DAY, a: Date.UTC(9999, 0, 1), n: 1, off: 0 }, 0, 0, -20n, 20_000n), kept = new Set(t.rows).size;
+  return t.rows.length === 20_021 && kept === 33 ? null : `${kept} rows kept of ${t.rows.length}, expected 33`;
+};
+{ const bad = rowsBad(buildTable); line(!bad, bad ?? "20,021 numbers of months, 32 of them with a date in the years: 33 rows kept"); }
+
 console.log("[the programs with dates still outside E4]");
 {
   const refused = (what: string, s: string, c: string, says: RegExp) => {
     const r = check(s, c, { engine: "bdd" }), e2 = check(s, c), text = r.result === "error" ? r.errors[0].message : r.result;
     line(r.result === "error" && r.errors[0].code === "type.outside_e4" && says.test(text) && e2.result !== "error", `${what}: ${text}`);
   };
-  refused("now(D)", svc(DAYS, "d: Day"), comp("", "d", trap("d == now(Day)")), /it reads the clock of dates \(now\(…\) or a window of a received field\) of Day, which E4 does not take yet/);
-  refused("now(D) of a named zone", svc("type Day = date 1d in @2027-03-27 .. @2027-03-29 zone Europe/Paris\n", "d: Day", { service: `  tz ${tzRelease()}\n` }), comp("", "d", trap("d == now(Day)")), /it reads the clock of dates/);
-  refused("a window", svc(DAYS, "d: Day[0..1]"), comp("", "d", "send cli!Ok"), /it reads the clock of dates/);
   refused("a date a property binds", svc(DAYS, "d: Day", { ok: "x: Day", props: "cli?Req(v) precedes each cli!Ok(v)" }), comp("", "d", "send cli!Ok(d)"), /property 'safe' binds a date field \(cli\?Req\(v\)\)/);
   refused("a timer at a date", svc(DAYS, "d: Day", { service: "  time { timer lag 0ms }\n" }), "component I for S {\n  timer T\n  on cli?Req(d) { if d > now(Day) { start T at d }  send cli!Ok }\n  on T { }\n}\n", /it uses forms of 0\.1 \(keys, time/);
+  refused("the clock beside a form of 0.1", svc(DAYS, "d: Day, n: N"), comp("", "d, n", trap("d == now(Day) and n * 2 == 4")), /it uses forms of 0\.1 \(keys, time, maps and sets, \* \/ %, dates, /);
+  refused("the clock beside a pure external", svc(DAYS, "d: Day", { service: "  external pure chk(x: Day): bool\n" }), comp("", "d", trap("chk(now(Day))")), /it uses forms of 0\.1 \(keys, time, maps and sets/);
   refused("a map with dates", svc(DAYS, "d: Day"), "component I for S {\n  var m: map int[0..1] -> { d: Day } max 1\n  on cli?Req(d) { send cli!Ok }\n}\n", /it uses forms of 0\.1/);
   refused("min of two integers, beside a date", svc(DAYS, "d: Day, n: N"), comp("", "d, n", trap("weekday(d + min(n, 0)) == 9")), /it uses forms of 0\.1/);
 }
@@ -220,15 +234,23 @@ console.log("[the programs with dates still outside E4]");
 // ----------------------------------------------------------------------------------------------- the mutations
 console.log("[the mutations of section 9 on dates]");
 {
-  type Gate = "G2" | "directed" | "bits" | "budget" | "check";
+  type Gate = "G2" | "directed" | "bits" | "budget" | "check" | "rows";
   const E = "check/e4.ts" as const, NONE = "if ((l === null || r === null) && e.op !== \"==\" && e.op !== \"!=\") throw", UNIT = "if (e.unit) r = (r as number) / e.unit;";
   const MUTATIONS: (Mutation & { gates: Gate[] })[] = [
-    { name: "a piece of a table one unit longer", file: E, from: "this.cst(BigInt(t.rows[i][k].hi))", to: "this.cst(BigInt(t.rows[i][k].hi + 1))", gates: ["G2", "bits"] },
-    { name: "one n's row selected for another", file: E, from: "this.cst(t.nlo + BigInt(i))", to: "this.cst(t.nlo + BigInt(i) - 1n)", gates: ["G2", "bits", "directed"] },
+    { name: "a piece of a table one unit longer", file: E, from: "this.cst(BigInt(rows[i].row[k].hi))", to: "this.cst(BigInt(rows[i].row[k].hi + 1))", gates: ["G2", "bits"] },
+    { name: "one n's row selected for another", file: E, from: "this.cst(t.nlo + BigInt(rows[i].hi))", to: "this.cst(t.nlo + BigInt(rows[i].hi) - 1n)", gates: ["G2", "bits", "directed"] },
     { name: "an error piece taken as a value piece", file: E, from: "for (const [code, at] of r.errors) if (this.branch(at)) throw", to: "for (const [code, at] of r.errors) if (at === 1) throw", gates: ["G2", "bits", "directed"] },
     { name: "the date added on a constant piece too", file: E, from: "map((y) => b.and(y, at[0]))", to: "map((y) => y)", gates: ["G2", "bits"] },
     { name: "a week that starts on Sunday", file: E, from: "    return r.x;\n", to: "    return name === \"weekday\" ? this.add(r.x, this.cst(1n), false) : r.x;\n", gates: ["G2", "bits"] },
     { name: "a table's result kept for another integer", file: E, from: "const key = `${x.v.join(\" \")}/${n.v.join(\" \")}`;", to: "const key = x.v.join(\" \");", gates: ["directed"] },
+    { name: "a table kept for a date type of another unit", file: E, from: "[name, spec.g, spec.a, lo,", to: "[name, spec.a, lo,", gates: ["directed"] },
+    { name: "a value for an operand beyond 2^53", file: E, from: "const x = this.int(d), D = calendarDomain(spec);", to: "const x = this.int(d), D = calendarDomain(spec);\n    if (x.lo > EXACT || x.hi < -EXACT) return this.cst(0n);", gates: ["directed"] },
+    { name: "a stored date taken as before its last unit", file: E, from: "hi: x.hi < hi ? x.hi : hi });", to: "hi: x.hi < hi ? x.hi : t.k === \"date\" ? hi - 1n : hi });", gates: ["directed"] },
+    { name: "a stored integer taken as below its last value", file: E, from: "hi: x.hi < hi ? x.hi : hi });", to: "hi: x.hi < hi ? x.hi : t.k === \"int\" ? hi - 1n : hi });", gates: ["directed"] },
+    { name: "the units outside the domain charged", file: E, from: "if (x.lo < D.lo || x.hi > D.hi) {", to: "if (x.lo < D.lo || x.hi > D.hi) {\n      (this.tables as unknown as { calls: bigint }).calls += (x.lo < D.lo ? D.lo - x.lo : 0n) + (x.hi > D.hi ? x.hi - D.hi : 0n);", gates: ["directed"] },
+    { name: "a duration that a property binds refused", file: E, from: "b !== null && fs[i]?.type.k === \"date\"))", to: "b !== null && (fs[i]?.type.k === \"date\" || fs[i]?.type.k === \"duration\")))", gates: ["directed"] },
+    { name: "a none argument of an external refused", file: E, from: "          if (!isSym(v)) return v;\n", to: "          if (v === null) throw new RuntimeErr(\"none\", undefined, { code: \"runtime.date_none\" });\n          if (!isSym(v)) return v;\n", gates: ["directed"] },
+    { name: "each row of a table kept", file: "check/calendar-table.ts", from: "before && samePieces(before, row) ? before : row", to: "before ? row : row", gates: ["rows"] },
     { name: "a table kept for another date type", file: E, from: "[name, spec.g, spec.a, lo,", to: "[name, lo,", gates: ["directed"] },
     { name: "the choice on the calendar's domain skipped", file: E, from: "if (!this.branch(inside)) throw", to: "if (inside === 0) throw", gates: ["G2", "directed"] },
     { name: "the domain one unit shorter above", file: "check/calendar-table.ts", from: "hi: BigInt(hi) };", to: "hi: BigInt(hi) - 1n };", gates: ["directed"] },
@@ -258,7 +280,8 @@ console.log("[the mutations of section 9 on dates]");
   ];
   const SEEDS = FOCI.length * 20;
   const programs = Array.from({ length: SEEDS }, (_, i) => generateDates(i + 1)).map((g) => ({ g, e2: check(g.service, g.component) }));
-  await eachMutant(MUTATIONS, (m, mutated) => {
+  await eachMutant(MUTATIONS, async (m, mutated, load) => {
+    const build = m.file === "check/calendar-table.ts" ? ((await load(m.file)) as { buildTable: typeof buildTable }).buildTable : buildTable;
     /** what fails first in each gate, or null */
     const fails: Record<Gate, () => string | null> = {
       G2: () => { const p = programs.find(({ g, e2 }) => compareE4(g.service, g.component, e2, mutated, !g.copies).bad); return p ? `random program ${p.g.seed}` : null; },
@@ -268,6 +291,7 @@ console.log("[the mutations of section 9 on dates]");
         const d = DIRECTED.find((x) => x.name === "two date types of one length")!;
         try { mutated(d.svc, d.comp, { engine: "bdd" }); return null; } catch (e) { return /^internal error: E4: a calendar table gives/.test((e as Error).message) ? (e as Error).message : null; }
       },
+      rows: () => rowsBad(build),
       budget: () => { try { return budgetBad(mutated)[0] ?? null; } catch { return "an internal error"; } },
     };
     const got = (m as (typeof MUTATIONS)[number]).gates.map((x) => [x, fails[x]()] as const);

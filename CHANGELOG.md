@@ -148,15 +148,24 @@ breaking changes.
   `test/differential/run-e4.ts --opaque` (G1 and G3: 3,000 random programs of `generate-opaque.ts` against the default
   engine) and `test/e4-opaque.ts` (the corpus, directed programs and 13 mutations). Open item O7: the ids of copied
   messages on a requires port can give E4 more skeletons than the default search has states.
+- **Engine E4 takes the clock of dates (item 5 of 0.2, milestone M3; docs/design/item5-proof.md, PO8, Lemmas 9 and
+  10).** `viz check --engine bdd` accepts `now(D)` and the windows of received fields, in fixed offsets and in named
+  zones, in a program without `time`; it refused such programs before (`type.outside_e4`). The boundaries of the clocks
+  are one list, and a state holds the number of those passed. Ten years of minutes with a window and a stored `now(D)`
+  are proved in seconds, where the default engine lists every start. The verdicts, the `range` of a proof and the
+  `start` of a counterexample are the default engine's. No result of a program E4 took before changes (gate G4). New
+  gates: `test/differential/run-e4.ts --clock` (G2: random programs of `generate-clock.ts` against the default engine
+  and the reference explorer, which walks every instant) and `test/e4-clock.ts` (the list of boundaries, directed
+  programs, wide ranges, the mutations).
 - **Engine E4 takes dates, without their clock (item 5 of 0.2, milestone M2; docs/design/item5-proof.md, PO8).** `viz
   check --engine bdd` accepts date types and values of `duration` types in variables, message fields and the arguments
   of externals that are not `pure`; it refused such programs before (`type.outside_e4`). A range of a hundred years of
   minutes costs 26 bits a place, where the default engine lists its units. The four calendar functions are tables made
   with the calendar and checked at every point before they are used; every error of a date is the default engine's, with
   its text and line. The dates of a named zone are taken too. The new code `limit.e4_calendar_calls` (`inconclusive`)
-  says that the tables of a check would take more calls of the calendar than `--max-states`. A program that reads the
-  clock of dates (`now(D)`, a window) is still refused, now with that reason, and so is a property that binds a date
-  (open item O8). No result of a program E4 took before changes (gate G4). New gates: `test/differential/run-e4.ts
+  says that the tables of a check would take more calls of the calendar than `--max-states`; equal rows of a table are
+  kept once, so a table within the budget does not exhaust the memory. A property that binds a date is refused (open
+  item O8). No result of a program E4 took before changes (gate G4). New gates: `test/differential/run-e4.ts
   --dates` (G2: random programs of `generate-dates.ts` against the default engine and the reference explorer) and
   `test/e4-dates.ts` (G6: the tables; directed programs and the mutations).
 - **A coded error for the calendar outside its domain (item 5 of 0.2, owner decision O6 (a);

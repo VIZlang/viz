@@ -8,6 +8,9 @@
 // Two results that are both inconclusive, or both errors, compare nothing: that is no agreement.
 // Used by run-e4.ts, test/e4.ts and test/e4-opaque.ts.
 import { check as checkNow, runComponent } from "../../src/check/oracle.js";
+import { Clocks, parseUnit } from "../../src/lang/dates.js";
+import { parse } from "../../src/lang/parser.js";
+import { buildModel } from "../../src/lang/typecheck.js";
 
 export type E4Result = ReturnType<typeof checkNow>;
 export const showResult = (r: E4Result) => r.result === "violation" ? `violation ${r.kind}${r.property ? `/${r.property}` : ""} in ${r.steps.length} steps` : r.result === "error" ? `error ${r.errors.map((e) => e.message).join(" | ")}` : r.result;
@@ -45,6 +48,19 @@ function wrongDetail(service: string, component: string, r: Extract<E4Result, { 
   const m = f[0].exec(r.detail);
   return m && f[1](m) ? null : `the detail is not that of the failure ${r.kind} of this trace`;
 }
+/** With clocks of dates and without `time`, what the length of a counterexample lacks of the search's level: the start,
+ *  and the boundaries the clocks pass, each one step of the search, in place of the steps where time passes. Counted on
+ *  the units that the first and the last step show, a unit that has no instant left out. */
+function clockSteps(service: string, component: string, steps: readonly { act?: { type: string }; today?: Record<string, string> }[]): number {
+  if (!steps[0]?.today) return 0;
+  const { component: c } = buildModel(parse(service, "service"), parse(component, "component")), clocks = new Clocks(c!.clocks!);
+  let n = 1 - steps.filter((s) => s.act?.type === "advance").length;
+  c!.clocks!.forEach((d, i) => {
+    const [from, to] = [steps[0], steps[steps.length - 1]].map((s) => parseUnit(s.today![d.name], d, d.name) as number);
+    for (let u = from; u < to; u = clocks.next(i, u).unit) n++;
+  });
+  return n;
+}
 const coded = (r: { code?: string; values?: Record<string, unknown> }) => JSON.stringify([r.code, r.values]);
 
 /** `check`: the checker whose E4 is compared (a mutant's, in the mutation tests); `bound` false: G3 is not compared */
@@ -60,11 +76,12 @@ export function compareE4(service: string, component: string, e2: E4Result, chec
   }
   if (e2.result !== "violation" || e4.result !== "violation") return no(`both engines give ${e2.result}: nothing was compared`);
   if (e2.kind === "unreachable_goal") return e4.kind !== "unreachable_goal" || e4.detail !== e2.detail ? no(`E2 ${showResult(e2)}: ${e2.detail}; E4 ${showResult(e4)}: ${e4.detail}`) : { bad: null, e4, failures };
-  const levelOf = (r: Extract<E4Result, { result: "violation" }>) => r.steps.length - 1 - (r.kind === "deadlock" || r.kind === "obligation" ? 0 : 1);
+  const levelOf = (r: Extract<E4Result, { result: "violation" }>) => r.steps.length - 1 - (r.kind === "deadlock" || r.kind === "obligation" ? 0 : 1) + clockSteps(service, component, r.steps);
   const level = levelOf(e2);
   if (!failures.some((f) => f.level === level && f.kind === e2.kind && f.property === e2.property)) return no(`E2 ${showResult(e2)} at level ${level}; E4 found ${JSON.stringify(failures)}`);
   // the same failure has a counterexample of the same length; at one level E4 reports a check on a state first
-  if (levelOf(e4) !== level || (e4.kind === e2.kind && e4.property === e2.property && e4.steps.length !== e2.steps.length)) return no(`E2 ${showResult(e2)}, E4 ${showResult(e4)}: levels or lengths differ`);
+  // (with a clock of dates the length counts the boundaries: how often time passes differs with the start)
+  if (levelOf(e4) !== level) return no(`E2 ${showResult(e2)}, E4 ${showResult(e4)}: levels or lengths differ`);
   const run = runComponent(service, component, { trace: e4.steps });
   if (run.result !== "violation" || JSON.stringify(run.steps) !== JSON.stringify(e4.steps)) return no(`viz run does not reproduce E4's counterexample (${run.result})`);
   const said = `E4 reports ${showResult(e4)}, code ${e4.code}: ${e4.detail}`;

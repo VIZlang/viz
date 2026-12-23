@@ -35,6 +35,7 @@ console.log("[the corpus: the examples, the conformance and exactness cases, the
   const ADDED: ReadonlySet<string> = new Set(["opaque", "date", "duration"]);
   const digests: Record<string, string> = {};
   let same = 0, taken = 0;
+  const unrecorded: string[] = [], other: string[] = [];
   for (const p of corpus) {
     const r = check(p.svc, p.comp, { engine: "bdd" });
     const key = digestOf([p.svc, p.comp]);
@@ -42,6 +43,9 @@ console.log("[the corpus: the examples, the conformance and exactness cases, the
     if (old[key] !== undefined && !process.argv.includes("--record")) {
       if (old[key] === digestOf(r)) same++; else line(false, `${p.name}: E4's output is not the one of before item 5 (G4)`);
     }
+    // a refused program that the record does not have (added since, or named zones, whose text changed with them) has the text
+    // for the forms of 0.1
+    if (r.result === "error" && old[key] === undefined) (/: it uses forms of 0\.1 \(keys, time, maps and sets, \* \/ %, dates, [^)]*\); check it without --engine$/.test(refusal(r)) ? unrecorded : other).push(p.name);
     if (r.result === "error") { if (p.name in NEW) line(false, `${p.name}: refused: ${refusal(r)}`); continue; }
     taken++;
     const e2 = check(p.svc, p.comp);
@@ -52,6 +56,7 @@ console.log("[the corpus: the examples, the conformance and exactness cases, the
   }
   if (process.argv.includes("--record")) record({ corpus: digests });
   else line(same >= 45 && Object.keys(old).every((k) => k in digests), `every recorded program is in the corpus, and ${same} programs of the corpus, taken or refused, with the output of before item 5, byte for byte (G4)`);
+  line(!other.length && unrecorded.length >= 12, `${unrecorded.length} refused programs that the record does not have, each for forms of 0.1${other.length ? `; with another text: ${other.join(", ")}` : ""}`);
   line(taken >= 8, `E4 takes ${taken} of the ${corpus.length} programs of the corpus`);
 }
 
@@ -189,7 +194,7 @@ console.log("[opaque values beside the types that milestone M2 added]");
 interface Mutation { name: string; what: string; edits: [string, string][]; gates: ("G1" | "G3" | "directed")[]; seeds?: number }
 const MUTATIONS: Mutation[] = [
   { name: "renaming-skipped", what: "the canonical renaming skipped", gates: ["G1", "G3"],
-    edits: [["canon(places.opaque.length ? places.rename(s).state : s)", "canon(s)"], ["const c = canon(places.map(places.rename(s).state, ", "const c = canon(places.map(s, "]] },
+    edits: [["canon(places.opaque.length ? places.rename(s).state : s)", "canon(s)"], ["const c = canon(places.map(places.rename(own).state, ", "const c = canon(places.map(own, "]] },
   { name: "fresh-among-present", what: "the fresh value taken among the present ones", gates: ["G1", "directed"],
     edits: [["        values[k] = `#${++known[c]}`;", "        known[c]++; values[k] = `#${Math.max(1, known[c] - 1)}`;"]] },
   { name: "one-fresh-per-message", what: "one fresh value per message instead of one per field", gates: ["G1", "directed"],
@@ -211,7 +216,7 @@ const MUTATIONS: Mutation[] = [
   { name: "code-dropped", what: "a counterexample without the code of its error", gates: ["G1", "directed"], seeds: 30,
     edits: [["...errorCode(r.result === \"violation\" ? r : undefined) };", "};"]] },
   { name: "detail-wrong", what: "a detail that is not that of the failure", gates: ["G1", "directed"], seeds: 30,
-    edits: [["detail: detailOf(dsl, steps, f),", "detail: \"a failure\","]] },
+    edits: [["detail: detailOf(semantics(), dsl, steps.flatMap((_s, k) => runs(k)), f),", "detail: \"a failure\","]] },
   { name: "none-refused", what: "none assigned to an opaque variable raises the error of sending it", gates: ["G1", "directed"],
     edits: [["st[s.name] = (t.k === \"opaque\" || t.k === \"date\") && (v === null || v === undefined) ? null : this.checked(", "st[s.name] = t.k === \"date\" && (v === null || v === undefined) ? null : this.checked("]] },
 ];

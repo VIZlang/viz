@@ -5,14 +5,16 @@
 // `states` (skeletons) is at most E2's (gate G3 of docs/design/item5-proof.md). With --opaque, the programs of
 // generate-opaque.ts (gate G1: opaque values). With --dates, those of generate-dates.ts (gate G2, without a clock of
 // dates), which the reference explorer checks too when they have no opaque value (reference.ts: every value listed): each kind and property
-// it finds at the first failing level is among E4's. With --edge, those of generate-ints.ts at the edges of the exact
+// it finds at the first failing level is among E4's. With --clock, those of generate-clock.ts (gate G2, the clock of
+// dates without `time`), with the reference explorer too, which computes the clocks by itself. With --edge, those of generate-ints.ts at the edges of the exact
 // integers, 2^53 - 1 and -(2^53 - 1). Without any of them, the outputs of seeds 1..1000 are also compared, byte for byte,
 // with those of before item 5 (gate G4, e4-golden.ts); --record writes them again instead of comparing.
 //
-//   tsx packages/vizlang/test/differential/run-e4.ts [--opaque | --dates | --edge] [--count N] [--from SEED] [--verbose] [--record]
+//   tsx packages/vizlang/test/differential/run-e4.ts [--opaque | --dates | --clock | --edge] [--count N] [--from SEED] [--verbose] [--record]
 import { check } from "../../src/check/oracle.js";
 import { compareE4, showResult as show } from "./compare-e4.js";
 import { digestOf, golden, goldenText, mergeSeeds, record, wholeRecord } from "./e4-golden.js";
+import { CLOCK_FOCI, generateClock } from "./generate-clock.js";
 import { FOCI, generateDates } from "./generate-dates.js";
 import { generateInts } from "./generate-ints.js";
 import { generateOpaque } from "./generate-opaque.js";
@@ -28,12 +30,13 @@ const from = Number(opt("--from") ?? 1);
 const opaque = args.includes("--opaque");
 const edge = args.includes("--edge");
 const dates = args.includes("--dates");
-if (Number(opaque) + Number(edge) + Number(dates) > 1) throw new Error("--opaque, --dates and --edge do not go together");
+const clock = args.includes("--clock");
+if (Number(opaque) + Number(edge) + Number(dates) + Number(clock) > 1) throw new Error("--opaque, --dates, --clock and --edge do not go together");
 /** the programs of the recorded outputs */
-const plain = !opaque && !edge && !dates;
+const plain = !opaque && !edge && !dates && !clock;
 const recording = args.includes("--record");
 // a run that records nothing would compare nothing either
-if (recording && (!plain || from !== 1 || args.includes("--shard") || args.includes("--merge"))) throw new Error("--record writes the outputs of the seeds from 1, in one process: not with --opaque, --dates, --edge, --from, --shard or --merge");
+if (recording && (!plain || from !== 1 || args.includes("--shard") || args.includes("--merge"))) throw new Error("--record writes the outputs of the seeds from 1, in one process: not with --opaque, --dates, --clock, --edge, --from, --shard or --merge");
 // one read of the file: the digest a part reports is that of the baseline it compared with
 const baseline = goldenText();
 const old = !plain ? [] : recording ? golden(baseline).seeds : wholeRecord(golden(baseline).seeds);
@@ -47,7 +50,7 @@ const digests: string[] = [];
 const t0 = Date.now();
 
 for (const seed of sh.seeds) {
-  const dated = dates ? generateDates(seed) : null;
+  const ticking = clock ? generateClock(seed) : null, dated = dates ? generateDates(seed) : ticking;
   const g = dated ?? (opaque ? generateOpaque(seed) : generateInts(seed, edge));
   const fail = (why: string) => {
     disagreements++;
@@ -76,10 +79,19 @@ for (const seed of sh.seeds) {
       if (missed && ref.result === "violation") { fail(`the reference explorer finds ${missed.kind}${missed.property ? `/${missed.property}` : ""} at level ${ref.level}, and E4 ${JSON.stringify(c.failures)}`); continue; }
       bump("the reference explorer agrees");
     }
-    if (e2.result === "proved") bump(`cell: ${dated.focus}, proved`);
-    if (dated.trap && e2.result === "violation" && e2.property === "p0") bump(`cell: ${dated.focus}, trapped`);
+    // a cell counts a program whose verdict depends on the focus: `never cli!Err` holds or fails by its condition, and where
+    // the generator gives the program with another operation, that one has another verdict (tried until the cell has one)
+    const other = "other" in dated && dated.other ? (typeof dated.other === "string" ? { service: g.service, component: dated.other } : (e2.result !== "proved" && ticking?.shut) || dated.other) : null;
+    const cell = `cell: ${dated.focus}, ${e2.result === "proved" ? "proved" : "trapped"}`, own = e2.result === "proved" || (e2.result === "violation" && (e2.property === "p0" || (e2.kind === "runtime_error" && typeof (dated as { other?: unknown }).other === "string")));
+    if (own && (other ? tally.has(cell) || show(check(other.service, other.component)) !== show(e2) : dated.trap)) bump(cell);
     if (e2.result === "violation" && e2.code !== undefined) bump(`cell: ${e2.code}`);
     if (dated.named) bump(`cell: a named zone, ${e2.result}`);
+    if (ticking?.two) bump(`cell: two clocks, ${e2.result}`);
+    if (ticking && c.e4?.result === "violation" && e2.result === "violation") {
+      const passes = c.e4.steps.filter((s) => s.act?.type === "advance").length;
+      if (passes) bump(`cell: a counterexample where time passes${passes > 1 ? " twice" : ""}`);
+      if (JSON.stringify(c.e4.steps) === JSON.stringify(e2.steps)) bump("cell: the counterexample of the default engine, step by step");
+    }
   }
   digests[seed - 1] = digestOf([c.e4, c.failures]);
   if (old[seed - 1] !== undefined && !recording) {
@@ -92,7 +104,7 @@ for (const seed of sh.seeds) {
 }
 if (recording) record({ seeds: mergeSeeds(old, digests) });
 ({ disagreements } = endOfSeeds(sh, { disagreements, tally }));
-console.log(`E4 differential test${opaque ? ", opaque values" : dates ? ", dates" : edge ? ", edges of the exact integers" : ""}: ${count} random programs (seeds ${from}..${from + count - 1}) in ~${((Date.now() - t0) / 1000).toFixed(1)} s`);
+console.log(`E4 differential test${opaque ? ", opaque values" : dates ? ", dates" : clock ? ", the clock of dates" : edge ? ", edges of the exact integers" : ""}: ${count} random programs (seeds ${from}..${from + count - 1}) in ~${((Date.now() - t0) / 1000).toFixed(1)} s`);
 for (const [k, v] of [...tally].sort()) console.log(`  ${k}: ${v}`);
 if (disagreements) { console.log(`E4 differential test FAILED: ${disagreements} disagreement(s)`); process.exit(1); }
 // the programs must exercise what the gate is for: pairs the default engine can finish, and proofs where the count
@@ -107,8 +119,10 @@ if (edge && count >= 100) {
   if (short.length) { console.log(`E4 differential test FAILED: too few of ${short.join(", ")}`); process.exit(1); }
 }
 // and those of --dates every cell: each operation in a proof and in a failure that depends on it, each error of a date
-if (dates && count >= 1000) {
-  const cells = [...FOCI.flatMap((f) => [`${f}, proved`, `${f}, trapped`]), "a named zone, proved", "a named zone, violation",
+if ((dates && count >= 1000) || (clock && count >= 400)) {
+  const cells = clock ? [...CLOCK_FOCI.flatMap((f) => [`${f}, proved`, `${f}, trapped`]), ...["a named zone", "two clocks"].flatMap((x) => [`${x}, proved`, `${x}, violation`]),
+    "a counterexample where time passes", "a counterexample where time passes twice", "the counterexample of the default engine, step by step", "runtime.date_out_of_range"]
+    : [...FOCI.flatMap((f) => [`${f}, proved`, `${f}, trapped`]), "a named zone, proved", "a named zone, violation",
     ...["date_none", "none_sent", "date_out_of_range", "calendar_out_of_range", "months_out_of_range", "beyond_exact", "out_of_range"].map((c) => `runtime.${c}`)];
   const empty = cells.filter((k) => !of(`cell: ${k}`));
   if (empty.length) { console.log(`E4 differential test FAILED: no program reached ${empty.join("; ")}`); process.exit(1); }

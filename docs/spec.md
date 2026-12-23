@@ -747,8 +747,7 @@ on cli?Cancel { if now(Day) < end { send cli!Refund(round_div(price * (end - now
 
 ### Named zones
 
-**In 0.2.** `--engine bdd` takes the values of these types and refuses a program that reads their clock, as with any
-date type (`type.outside_e4`).
+**In 0.2.** `--engine bdd` takes these types, their values and their clock, as any date type.
 
 ```
 type Hour = date 1h in @2027-03-01T00:00 .. @2027-03-31T23:00 zone Europe/Paris
@@ -1159,7 +1158,8 @@ diagrams (BDDs, built in, with no dependency), instead of listing them value by 
   and each check that an external's argument is an exact integer is tried both ways, each under its condition. The
   verdict is the default engine's. The differential test compares
   both on random programs (`test/differential/run-e4.ts`, with `--opaque` on programs with opaque values, with `--dates`
-  on programs with dates, and with `--edge` on ranges at 2^53 - 1 and -(2^53 - 1)).
+  on programs with dates, with `--clock` on programs that read their clock, and with `--edge` on ranges at 2^53 - 1 and
+  -(2^53 - 1)).
 - **Opaque values.** They are not in the sets: a skeleton (a state without its integers) keeps them, renamed as in the
   default search ("Values"), so two states that differ only by a renaming have one skeleton. A peer's message takes, in
   each opaque field, a value present in the state, a new one that an earlier field of the message took, or one more new
@@ -1172,6 +1172,11 @@ diagrams (BDDs, built in, with no dependency), instead of listing them value by 
   engine's, a date beyond the calendar included. The calls that a check's tables take are counted before they are made:
   beyond `--max-states`, the search stops as `inconclusive` (`limit.e4_calendar_calls`). The dates of a named zone are
   values like the others. The proof is in [design/item5-proof.md](design/item5-proof.md) (PO8).
+- **The clock of dates**, in a program without `time`. The boundaries of all the clocks are one list, and a state holds
+  the number of those passed: one more integer of the sets. A run starts at any instant ("The clock of dates"), and
+  `now(D)` and the windows are read from that number. The list is bounded as the default search bounds the starts of a
+  run (`limit.date_stretches`). A proof has the same `range`, and a counterexample the `start` that the default search
+  writes.
 - **Counterexamples.** A failure is found at the first breadth-first level where it is possible. Its witness picks
   values in the failing set and a predecessor at each level before. `viz run` replays it, so the counterexample has
   the usual format, with concrete values, such as `Set(n=500000001)`. At one level, E4 reports a check on a state
@@ -1179,8 +1184,8 @@ diagrams (BDDs, built in, with no dependency), instead of listing them value by 
 - **Output.** The result has `"engine": "bdd"`; `states` counts skeletons.
 - **Subset.** The forms of 0.x: integers, enums, bools and opaque values, `+` and `-`, plain ports, faults, externals
   that are not `pure`, dates and values of `duration` types, and properties that bind no integer and no date field (they
-  may bind opaque ones). A program that reads the clock of dates (`now(D)`, or a window `D[a..b]` of a received field)
-  is refused, and so is any other program, with an error that says why; it is checked without `--engine`.
+  may bind opaque ones). `now(D)` and the windows of received fields are taken in a program without `time`. Any other
+  program is refused, with an error that says why; it is checked without `--engine`.
 - **Cost.** Sets that relate many integers can grow large. The search stops as `inconclusive`, with `"engine":
   "bdd"`, beyond 4,000,000 BDD nodes (checked as each node is made), beyond 64 integer places in a state, or beyond
   `--max-states` skeletons (the same default as the other engines).
