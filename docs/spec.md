@@ -1718,7 +1718,8 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   times that, reported once per unit in a run. The operator ends such a wait, when what the receiver did is known, with
   `settleUnit(entity, { unit, as, reason, log })` of the durable runtime (`server.runtime`): it settles the unit at the
   head of the queue, by its name (the adapter's notice gives it, with the ids of the unit's messages; it is
-  `HandOff.unit`, the same whatever a reply has settled of the unit), as `"taken"` or as `"lost"`. The runtime cannot check that word (a false one loses a message, or repeats it): it logs it with its reason,
+  `HandOff.unit`, the same whatever a reply has settled of the unit, and gives of its conversation a hash, not the key),
+  as `"taken"` or as `"lost"`. The runtime cannot check that word (a false one loses a message, or repeats it): it logs it with its reason,
   counts it (`monitors().operatorUnits`), and refuses `"lost"` while an earlier run with no stop record may still hand
   the unit (`operatorStop`, once that process has ended). A durable receiver never refuses an input past its take point
   (the commit of the input begun, or the input found in its response index): there only the step's own answer is
@@ -1748,7 +1749,8 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   `"none"`, with its fencing headers) keeps the unit in flight, outside the tries, never lost: it is handed again at the
   body's `retry_in` (ms) or `Retry-After` (a 503; whole seconds or an HTTP date, in any other form `retryDelay`), or
   after `retryDelay` (a 403, reported). A hand-off whose header values HTTP does not carry as they are is never written,
-  and its unit is lost after its tries, with a notice that names the cause: a `Conversation-Key`, or the id of a unit of
+  and its unit is lost after its tries, with a notice that names the cause and the unit's messages (never the value of a
+  `Conversation-Key`, which may be personal data): a `Conversation-Key`, or the id of a unit of
   one message (which holds the sending instance's name), with a space or tab at an end, a control character or a
   character beyond Latin-1 (U+00FF). **Without `peerAuth` every request with a fencing header gets 403, and the sender
   takes no answer with fencing headers**: two durable services that exchange hand-offs configure keys, or `peerAuth:

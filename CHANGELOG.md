@@ -165,6 +165,11 @@ breaking changes.
   the same id and text in every run (a replay's copy, another unit with the same message ids, has its own), reported once in a run; each copy is still counted by a commit before its hand-off
   (docs/design/durable-op6.md 11.5). And the first hand-off of a unit was counted as a copy when a step had settled,
   before this run handed it, the unit before it that an earlier run may have handed.
+- **A run of the durable runtime stopped by a callback of the host within a step still committed that step after its stop
+  record.** Nothing was lost and no answer was sent, but a copy could be counted and never handed, and the next run then
+  report one copy too many. The step now ends with `RunStopped` before its commit (docs/design/durable-op6.md, Fact S).
+- **The notice of a `Conversation-Key` that HTTP does not carry printed the key**, on standard error for a host with no
+  `onNotice`. It now names the reason and the unit's messages.
 - **The ledger of the responses reported late grew with each of them, in the runtime and in the durable store (OP-11).** An
   instance now keeps the entries of what it still owes, at most one for each `respond … within` property. What is
   reported does not change.
@@ -178,7 +183,8 @@ breaking changes.
   that its receiver refuses for ever, or has recorded and cannot answer, held its queue with no way to end the wait.
   `DurableRuntime.settleUnit` settles it `taken` or `lost` on the operator's word, with a reason that is logged first;
   the adapter's notices give the unit's name (`HandOff.unit`, made of the commit that sent it and its queue: the same
-  whichever messages of it a reply settles, and no other unit's) and its messages. It ends the unit's last attempt for
+  whichever messages of it a reply settles, and no other unit's; the key of a conversation is in it as a hash with the
+  store's id, a pseudonym) and its messages. It ends the unit's last attempt for
   good, one that was answered or threw included, and is refused when a callback of the host has the unit handed before
   the commit. It is refused for a unit not at the head of its queue, and as `lost`
   while an earlier run with no stop record may hand the unit. Nothing on the wire changes, nor the form of the store.

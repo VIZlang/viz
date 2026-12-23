@@ -916,9 +916,10 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       resolve("unwritten");
       return;
     }
+    // (the key of a conversation may be personal data: the notice names its messages, not the value)
     const odd = Object.entries(headers).find(([, v]) => !travels(v));
     if (odd) {
-      notice(`a hand-off of '${h.entity}' on '${h.queue.port}': its ${odd[0] === "conversation-key" ? "Conversation-Key" : odd[0]} ${JSON.stringify(odd[1])} does not travel as it is in an HTTP header (${untravelled(odd[1])}): the hand-off is never written (its unit is settled lost after the tries, unless an earlier attempt of it may have reached the receiver)`);
+      notice(`a hand-off of '${h.entity}' on '${h.queue.port}': its ${odd[0] === "conversation-key" ? `Conversation-Key (its messages: ${h.messages.map((m) => m.id).join(", ")})` : `${odd[0]} ${JSON.stringify(odd[1])}`} does not travel as it is in an HTTP header (${untravelled(odd[1])}): the hand-off is never written (its unit is settled lost after the tries, unless an earlier attempt of it may have reached the receiver)`);
       resolve("unwritten");
       return;
     }

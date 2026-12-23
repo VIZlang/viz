@@ -2225,6 +2225,8 @@ amplification. Reported, not promised (the design's step 9).
 | `peer-auth` | authenticated peers, durable-op6.md 11.7 | OI-13 (a), Lemmas AP, AR and AT |
 | `peer-handoffs` | the hand-offs of authenticated peers at the edges of what HTTP and a host carry, durable-op6.md 11.7 | 11.2, 11.5, D-FT-1 |
 | `peer-waits` | the units that wait, over HTTP, durable-op6.md 11.7 | Lemma U, 11.2, 11.5 |
+| `stop` | nothing committed, answered or handed after the stop record, whichever call of the host stops the run, durable-op6.md 11.7 | R6, Fact S (durable-op6.md 6.3) |
+| `stderr` | neither the key of a conversation nor a field of a message on standard error, for a host with no hook, durable-op6.md 11.7 | durable-op6.md 11.2, 11.5 |
 | `operator` | the units no answer settles, on the runtime and over HTTP, durable-op6.md 11.7: the operator's settlement of one, and the copies of one beyond the `dup` budget as one finding | OU, Lemma U, 4.7, PO11 (ii) |
 
 | | Milestone | Size |

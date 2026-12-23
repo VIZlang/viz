@@ -230,8 +230,8 @@ RESTART (fenced)
 **R6 (tombstones and stop records; decision O5).** Section 6.2 states it with its reasons; in short:
 - **Stop.** A run that stops (a fenced check, a commit answered `fenced`, or a clean stop) first sets its stop flag,
   then writes its stop record `STOP-g` (its generation, nonce and notice). Every effect of a run is handed to the
-  network only if the flag is unset, tested in the same synchronous turn as the hand-off. So every effect of run `g`
-  precedes `STOP-g`.
+  network only if the flag is unset, tested in the same synchronous turn as the hand-off; and so is every commit, in the
+  same synchronous turn as the store's operation. So every effect and every commit of run `g` precedes `STOP-g`.
 - **Mark.** A commit `d` of run `h` computed from a state record of a lower generation (as in R4) leaves a tombstone
   for every key of the live set it read that a lower run may still act on and whose receiver cannot be fenced: every
   commit record with an input from a client outside VIZ (`from` unset) that is `pending`, or `acknowledged` within the
@@ -678,7 +678,10 @@ R6 is stated in 2.3. Its parts, with their reasons:
   commit answered `fenced`, or at a clean stop; it sets its stop flag, and only then writes `STOP-g` with its notice
   (R2). Every hand-off and every answer tests the flag in the same synchronous turn as it hands its bytes to the
   network; the runtime is one process with one thread of JavaScript, so the test and the hand-off are not separated
-  by any other action of the run. Hence **every effect of run `g` precedes `STOP-g`** (S, below). `STOP-g` is not a
+  by any other action of the run. A step's commit tests it too, right before the store's operation, once no callback of
+  the host is called any more (the clock, a counter, an external, `new`, `instanceKey`, `outside`, a notice): any of them
+  may stop the run after the entry began. The entry then ends with `RunStopped` and nothing of it is in the store, as at a
+  crash before χ2. Hence **every effect and every commit of run `g` precedes `STOP-g`** (S, below). `STOP-g` is not a
   commit: it is outside the log and changes no instance, so R1 does not refuse it, and a fenced run can write it.
   This is the "notice after the answer point" of the fenced check, made durable and readable by the next run.
 - **The mark** is set where R4 sets its holds: by a commit computed from a lower generation's state record. It covers
@@ -705,10 +708,21 @@ only from a takeover of a run that did not stop cleanly: a crash, or a pause.
 
 ### 6.3 The proof
 
-**Fact S (stop records).** Every effect of run `g` is sent before `STOP-g` is written, and a commit whose read was
-preceded by a listing that found `STOP-g` is computed after every effect of `g`. Proof: the flag test and the
-hand-off are one synchronous turn of the run's one thread, the flag is set before the stop record is written, and a
-listing finds the record only after it is written (FM3). With an operator's stop record, this is OL (6.4). ∎
+**Fact S (stop records).** No effect and no commit of run `g` follows `STOP-g`: every effect of `g` is sent, and every
+commit of `g` is linearized, before `STOP-g` is written. And a commit whose read was preceded by a listing that found
+`STOP-g` is computed after every effect and every commit of `g`. Proof: the flag is set before the stop record is
+written, in one synchronous turn, and never unset. The flag's test and the hand-off are one synchronous turn of the
+run's one thread, with nothing of the host between them; so are the flag's test and the store's `commit`, which is one
+synchronous operation of the store and calls nothing of the run or of the host. So an effect or a commit whose test
+found the flag unset is over before the flag is set, and one whose test comes later is not made. A listing finds the
+record only after it is written (FM3). With an operator's stop record, this is OL (6.4): the process it names has ended. ∎
+
+The part on commits is not used by the lemmas below: a commit of `g` after `STOP-g` would still be one of a run not
+fenced, on the version its check read (SA2, SA2g), so no record would be lost and no verdict changed by it. It is what
+lets a host, and a later run, read the record as it says: the run is done. A run that stopped itself has sent and
+committed all it ever will, so the state found with `STOP-g` holds everything that run did, the count of a copy
+included: without the test at the commit, a stop from a callback of the count left a copy counted and never handed, and
+the next run's own copy went beyond the budget, a finding of nothing.
 
 **Lemma T (a tombstone names a late effect).** Under the model of 5.1 with R6, let `ε` be an effect of run `g` on the
 record `k`, sent after its pass `π_ε` (RD2), where `k` is of a kind R6 marks (the commit record of an input of a
@@ -824,7 +838,8 @@ honor the generation as an option.
 ### 6.7 What is left
 
 - **OL**, for lifts by the operator (6.4). With no operator lift, Theorem P4F holds with R6 and no assumption beyond
-  5.1: the order of Fact S is the runtime's own (the stop flag tested with each hand-off), like RD1 and RD2.
+  5.1: the order of Fact S is the runtime's own (the stop flag tested with each hand-off and each commit), like RD1 and
+  RD2.
 - **Tombstones of a crashed run** stay until the operator lifts them: at most the bound of section 7 per takeover
   without a stop record, counted.
 - **Theorem 1'** for a peer outside VIZ without EF that acts on copies (6.5).
@@ -1052,7 +1067,7 @@ commit that wrote it; (5) check R4's hold set against every record a lower run c
 head only is handed, but every unsettled one is held; a record with an input: first acknowledgements and retries).
 (6) check Lemma T's Claim C (6.3) for a run whose first commit is a retry's answer, and its case (iii) for a unit
 behind another; check Fact S against every place the runtime hands bytes to the network (an answer, a hand-off, each
-retry of the transport), each of which must test the stop flag in the same synchronous turn; and check that R6's set
+retry of the transport) and against the one place it commits, each of which must test the stop flag in the same synchronous turn; and check that R6's set
 of generations misses no run that may still act on a key (a run that fenced and never committed on `x`).
 
 ## 11. Authenticated peers (OI-13 (a))
@@ -1212,7 +1227,8 @@ rather than the sender being taken silently for a client outside VIZ. The sender
 does not verify. A signed value that HTTP does not carry as it is (a space or a tab at either end, which the receiver's
 parser drops, a control character, or a character beyond Latin-1, U+00FF, which no header value can hold) is never sent:
 a `Conversation-Key` read trimmed would be another conversation, and its signature would not verify, so the hand-off is
-not written (the try is unwritten, as one whose request cannot be built, and reported with its cause), and its unit is
+not written (the try is unwritten, as one whose request cannot be built, and reported with its cause and the ids of its
+messages; the value of a `Conversation-Key`, which may be personal data, is not in the report), and its unit is
 settled `lost` after the tries as any unit never written is; `serveDurable` does not start with a store id that HTTP
 does not carry as it is. The same is done, with keys or without, for an instance named `.` or `..`: a URL drops such a
 segment, percent-encoded or not, and the hand-off would go to another path. The values this concerns are a
@@ -1440,7 +1456,8 @@ unit that acted at the peer and that this side goes on as if it had not. What th
 the command, with nothing changed, when it fails:
 - `unit` is the name of the unit at the head of a queue of `x`: a command for a unit settled meanwhile, or for one behind
   the head, settles nothing, and is told the name and the messages of each head. The name (`HandOff.unit`, "A unit's
-  name", below) is the same whatever is left of the unit, and no other unit of the store ever has it. The ids of its
+  name", below) is the same whatever is left of the unit, and no other unit of the store ever has it, but for a collision
+  of the hash in it: a name that two heads have is refused, since which of them is meant is not known. The ids of its
   messages are what the operator reads, not the name: a replay on a `dedup` port repeats a reply under its id, as
   another unit (F1);
 - for `lost`, every earlier run that may still hand the unit has its stop record (its own, or the operator's, OL): a
@@ -1470,8 +1487,9 @@ the next unit come. Nor does the store change its form: a run of an earlier vers
 lazy receipt made, and a pending finding as any other.
 
 **A unit's name.** It is the version and the id of the commit that sent the unit, with the unit's queue, its port and, on a
-keyed port, its conversation: `U:v:queue:c`, the queue as canonical JSON. A unit is what one commit wrote on one queue
-(durable-proof.md 3.5), and no more than what is left of it once a step has settled a part.
+keyed port, its conversation: `U:v:port:h:c`, where `h` is the SHA-256, in hexadecimal, of the canonical JSON of
+`[S, queue]`, `S` the id of the store. A unit is what one commit wrote on one queue (durable-proof.md 3.5), and no more
+than what is left of it once a step has settled a part.
 
 - *It is the same whatever is left, in every run.* Each outbox entry `O(x, v, c, j)` of the unit holds `v`, `c` and its
   queue, and no commit changes an entry: a settlement changes its status in the manifest alone (durable-proof.md 2.2). So
@@ -1479,13 +1497,33 @@ keyed port, its conversation: `U:v:queue:c`, the queue as canonical JSON. A unit
   any of them: on a port with `order none`, or within a `reorder` budget, the peer's reply may show that it took the
   last message alone, or one in the middle. So no entry's own key is a name, nor is anything that says which messages, or
   how many, are left. A later run reads the same entries from the store.
-- *It is the unit's own.* Take two units, of any instances and at any two times. If one commit sent both, their queues
-  differ, since what one commit wrote on one queue is one unit; if two commits did, their ids differ, a run using each
-  value of its counter once and two runs drawing different nonces (NU). And two different triples have different names: the
-  version ends at the first `:` after `U:`, the queue is the one JSON value that follows, the commit id is all the
-  rest, and canonical JSON writes two different queues in two ways.
+- *It is the unit's own, unless two hashes collide.* Take two units of the store, of any instances and at any two times.
+  If two commits sent them, their ids differ, a run using each value of its counter once and two runs drawing different
+  nonces (NU), and so do their names: the version, the port and the hash hold no `:` and the commit id is all the rest. If
+  one commit sent both, their queues differ, since what one commit wrote on one queue is one unit, and canonical JSON
+  writes two different queues in two ways; if they are of two ports, the names differ by the port. There remain two
+  conversations of one port, in one commit: their names differ unless SHA-256 collides on the two texts. So what is
+  assumed is that it does not, between the queues of one commit only. The runtime checks the part of it that it can: a
+  command whose name two heads have is refused (`settleUnit`), with nothing changed. When one of two such units is settled
+  already, the name is the other's alone, and a command meant for the first would settle the second: that is the assumption
+  itself. The findings of two such units keep different ids, since the id is computed from the conversation too.
+- *It is a pseudonym of the conversation, not anonymous.* The key of a conversation may be personal data (an address, an
+  account), and the name goes where the host may not expect it: a host with no `onNotice` and no `onBreach` has the notices
+  and the breaches on standard error. So the name does not hold the key. But the hash is of a value that may be guessed:
+  whoever has the line and the id of the store can compute the name of a guess and compare. The id of the store is known to
+  who reads the store, to each peer (`Viz-Store`), and to who reads the notice of the start with keys, which gives it; it is
+  no secret. It is in the hash so that one table of guesses does not serve for two stores, and so that one key does not
+  show as the same hash in the logs of two stores. Within one store the same conversation has the same hash, in every
+  commit: two lines can be seen to be of one conversation. Who must have no such link keeps the lines from its logs, with
+  its own hooks. The port, the version and the commit are readable, for the operator.
+- *It is the name in the store that holds the entry.* The hash is computed at each reading, from the id of the store that
+  is read. A store keeps its id for its life, and so does a copy of its directory. Nothing in VIZ carries an entry to a
+  store of another id: the engine's recovery refuses a segment or a base of another store as damage. Would a host's tool
+  make the same commits in another store, each entry has there the name of that store, the same in each run, and the name it
+  had in the first settles nothing there: the refusal gives the names of the heads. The finding of its copies, whose id holds
+  the name, would have another id there too.
 
-Nothing is stored for it: the entries have held these three since the first form of the store.
+Nothing is stored for it: the entries have held these since the first form of the store.
 
 **One finding per unit.** The copies of one unit handed again beyond the port's `dup` budget are one finding, with an id
 computed from the instance, the port, the conversation and the unit's name (`f-…`, as Q10's findings have it from the
@@ -1670,9 +1708,25 @@ hand-off itself. One finding per unit: six copies, five beyond the budget, each 
 the same id in the next run; pending once with no `onBreach`; another unit, another finding. A unit's name: each part of a
 unit of three that replies may leave, under `order none` and within a `reorder` budget, in the same run and in the next,
 with one name, one finding and the command by the name first given; two units of one commit, on two ports and in two
-conversations, each with its own. And over HTTP, one notice for a unit whose last message is taken between two rounds; a unit refused for ever and one recorded and never answered: the ids and the command in
+conversations, each with its own; the name without the key in it, and with another hash than the queue's alone; two heads
+given one name by a hash made to collide, the command refused with nothing logged or changed; an entry whose commits are
+made again in another store, named by that store in each run. And over HTTP, one notice for a unit whose last message is taken between two rounds; a unit refused for ever and one recorded and never answered: the ids and the command in
 the notice, no request of the unit after it, the next one taken. The gate `owes` plays the command with the store
 throwing at each operation. A mutation for each.
+
+**Gate `stop`** (same file and stores), Fact S (6.3): every kind of entry with a commit (a message, with and without the
+first commit of the run and retention by age, and with a stop record of an earlier run that cannot be read; one to a new
+instance with a key; a unit; a retry that raises the fence; a finding before any step, and one within a unit, which
+commits twice; a timer, a timeout and a tick; a settlement; the count of the copies, at a wake and at the restart; the
+operator's command), the clock forward and gone back, the run stopped from each call of the host the entry makes, in
+turn: nothing committed, answered or handed after the stop record, and the next run starts. The calls each entry makes
+before its commit are named, so that one that is made no more, or one more, is seen.
+
+**Gate `stderr`** (same file and stores), what the adapters write to standard error for a host with no hook: a marked value
+as the key of a conversation, one as the field of a message and one as the client's message id, on keyed ports, through each
+finding, each refusal of a request, a timer's step refused, an error of the store at each kind of entry, and each notice of
+a hand-off: the text is written, and neither the key nor the field is in it, the message id allowed. One text gives a key on
+purpose, and is named in the gate: the lateness of the timer of an entry of a map, which the entry's key names.
 
 **Mutations**, each of which must fail the gate: the verification skipped (every signature taken); the body left out of
 the signed string (or its length prefix left out); the request's string left out of the answer's; the generation left
@@ -1857,7 +1911,9 @@ its log line, since a receiver that never answers has nearly always one under wa
 the head, by its name, which its commit and its queue make (not by its message ids, which a replay's copy has too, nor by
 the key of an entry, which a lazy receipt may settle). (33) PA-3 (b), one finding per unit for its copies beyond the budget (11.5). Not
 taken: a finding whose text is written again with the new count at each later one (a report made twice under one id
-would say two things).
+would say two things). (34) The conversation is in a unit's name as a hash with the store's id, not as its key: the name
+goes to standard error where the host has no hook. Not taken: a random name stored with the entry, which would change the
+form of the store and give the entries already stored none. (35) The stop flag is tested at a commit too (Fact S, 6.3).
 
 ### 11.10 Open items
 

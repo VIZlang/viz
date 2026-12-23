@@ -453,7 +453,7 @@ rule S's (`http-close-leaves-tries`, `http-answer-after-close`, `http-no-peer-af
   not occurrences of a step's monitors, and the request is not run. Solution (ii): the finding is committed in an
   observation commit that changes no state, with a deterministic id (`f-…`, from the instance, the port, the
   conversation, the sorted message ids and the kind of finding, no generation; of a unit handed, in the place of the ids,
-  its name, made of its commit and its queue, which whatever a lazy receipt leaves of it keeps, and a replay's copy, with the
+  its name, made of its commit and its queue (a hash of it, with the store's id), which whatever a lazy receipt leaves of it keeps, and a replay's copy, with the
   same message ids, does not have: durable-op6.md 11.5, "A unit's name"), unless it is pending in the payload
   already or this run has reported it; it is reported with that id, and the request is refused with a `StepError` that
   carries it. So it is reported once within a run, at least once across a crash, and never twice under different ids,
