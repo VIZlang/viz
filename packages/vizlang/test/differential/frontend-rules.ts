@@ -77,8 +77,12 @@ function textOf(service: string, s: RService, per: boolean) {
     return { name, each: !!each, form, row, i: s.properties.findIndex((p) => p.name === name), key: each && k?.k === "opaque" ? k.name : null };
   });
   const goals = [...service.matchAll(/^ *goal \w+: reach (.*)$/gm)].map(([, e]) => ref(e));
+  /** the ports whose contract has 'key fresh' (RR-K) */
+  const once = new Set<string>();
   for (const p of s.ports.filter(requestPort)) {
-    const body = new RegExp(`^contract ${p.contract.name} \\{$([\\s\\S]*?)^\\}`, "m").exec(service)?.[1] ?? "", each = !!p.contract.key && !per, k = p.contract.key?.type as RType | undefined;
+    const body = new RegExp(`^contract ${p.contract.name} \\{$([\\s\\S]*?)^\\}`, "m").exec(service)?.[1] ?? "";
+    if (/^ *key fresh \w+ *:/m.test(body)) once.add(p.name);
+    const each = !!p.contract.key && !per, k = p.contract.key?.type as RType | undefined;
     for (const [, asked, replies, d, other] of body.matchAll(/^ *request (\w+) -> ([\w, ]+) within (\d+)ms else (\w+)$/gm)) {
       const ev = (dir: string, msg: string): Ref => ({ port: p.name, ...(each ? { key: "k" } : {}), dir, msg, binds: [] });
       const [b, ...or] = [...replies.split(",").map((x) => x.trim()), other].map((m) => ev("!", m)), name = `${p.name}.${asked}.answered`;
@@ -90,7 +94,7 @@ function textOf(service: string, s: RService, per: boolean) {
   const read = new Set(props.map((p) => p.name)), missed = s.properties.find((p) => !read.has(p.name));
   if (missed || goals.length !== s.goals.length) throw new Error(`frontend-rules: ${missed ? `the property ${missed.name}` : "a goal"} is not at the start of a line, and is not read`);
   const reads = new Set([...props.flatMap((p) => refsOf(p.form)), ...goals].filter((r) => r.dir === "@").map((r) => `${r.port}@${r.msg}`));
-  return { allow, props, goals, reads };
+  return { allow, props, goals, reads, once };
 }
 
 // ---------------------------------------------------------------- the table
@@ -105,6 +109,7 @@ const RULE_ROWS = ["rule 1: a first request", "rule 1: a next request", "RR-S: a
  *  all, and as one that never matches), by a kind of port. `max` refuses on keyed ports only. */
 export const CELLS: string[] = [
   ...RULE_ROWS.flatMap((r) => KINDS.map((k) => `${r} | ${k}`)), "RR-R: beyond max | keyed", "a key to watch | keyed",
+  ...["keyed", "per"].map((k) => `RR-K: a used key opens nothing | ${k}`), "RR-K: a used key is forgotten | keyed",
   ...SENDER_FORMS.flatMap((f) => KINDS.flatMap((k) => [`SN3 ${f}: another sender | ${k}`, `SN3 ${f}: the sender | ${k}`])),
 ];
 
@@ -112,6 +117,8 @@ export const CELLS: string[] = [
  *  written by hand reach these */
 const BACKEND_ROWS = ["a call is lost", "an answer is lost", "a call is copied", "an answer is copied", "rule 3: a copy is discarded", "a copy of a lost message is the message", "rule 2: the provider takes a copy", "rule 2: the provider ignores a copy", "rule 2: a copy of an idempotent call is discarded"];
 export const BACKEND_CELLS: string[] = BACKEND_ROWS.flatMap((r) => ["a plain backend", "an exchange"].map((k) => `${r} | ${k}`));
+/** And for `key fresh`, a used key while a copy of a request of its conversation is in flight */
+export const COPY_CELLS: string[] = ["keyed", "per"].map((k) => `RR-K: a used key opens nothing, with a copy in flight | ${k}`);
 /** Those that the random programs reach too, whose backend is an exchange with no idempotent message */
 export const BACKEND_RANDOM = BACKEND_CELLS.filter((c) => c.endsWith("an exchange") && !c.includes("idempotent"));
 
@@ -266,10 +273,11 @@ type StepKind = "read" | "send" | "fault" | "turned away" | "taken by the peer" 
  *  step it is as it was. "computed": a rule says its value after each step. A field of `State` that is not here does not
  *  compile, and fails at the first step. */
 const CHANGES: Record<keyof State, "computed" | readonly StepKind[]> = {
-  mv: "computed", ev: "computed", ci: "computed", co: "computed", last: "computed", cv: "computed", dd: "computed", fb: "computed",
+  mv: "computed", ev: "computed", ci: "computed", co: "computed", last: "computed", cv: "computed", dd: "computed", uk: "computed", fb: "computed",
   mon: "computed", tc: "computed", goal: "computed", v: "computed", tm: "computed",
-  // a program with a pure external, with dates or with timelines is not one the rules read
-  now: ["time"], ik: [], px: [], dk: [], tl: [],
+  // a program with a pure external, with dates or with timelines is not one the rules read; what was forgotten is noted
+  // only in the replay of a counterexample
+  now: ["time"], ik: [], px: [], dk: [], tl: [], fg: [],
 };
 const FIELDS = Object.entries(CHANGES).filter((x): x is [keyof State, readonly StepKind[]] => x[1] !== "computed");
 const kindOfStep = (a: Action, outcome: string | undefined): StepKind =>
@@ -281,6 +289,15 @@ const NONE: Map<string, Value> = new Map();
 const holds = (x: unknown, v: Value): boolean => { if (x === v) return true; if (x && typeof x === "object") for (const y of Object.values(x)) if (holds(y, v)) return true; return false; };
 /** the fields of a runtime error: its text, its place when it is known, its code and the values of its text */
 const ERROR = ["message", "where?", "code", "values?"];
+/** The rest of a runtime error is what the interpreter's error says: its text (after `before`), its place, its code and the
+ *  values of its text; where it has none, the result has none */
+const sayAs = (r: object, e: unknown, before = ""): string => {
+  const x = e as { message: string; where?: string; coded?: { code?: string; values?: unknown } }, got = r as Record<string, unknown>;
+  for (const [f, want] of Object.entries({ message: before + x.message, where: x.where, code: x.coded?.code, values: x.coded?.values })) if (!equal(got[f], want)) return `an error has the ${f} ${JSON.stringify(got[f])}, and what failed says ${JSON.stringify(want)}`;
+  return "";
+};
+/** the fields of an event that no event has */
+const odd = (e: Event): string => { const f = Object.entries(e).find(([k, x]) => x !== undefined && !["port", "dir", "msg", "values", "key"].includes(k)); return f ? `the event ${showEvent(e)} has the field ${f[0]}, and the design has none` : ""; };
 /** whether a result of the step function has these fields and no other ('?': one that may be absent) */
 const only = (r: object, fields: string[]): string => {
   const has = Object.entries(r).flatMap(([k, x]) => (x === undefined ? [] : [k]));
@@ -313,7 +330,7 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
   const other = service.externals.size ? "an external" : component.clocks?.length ? "a clock of dates" : component.lines?.length ? "a timeline" : component.vars.some((v) => v.type.k === "map" || v.type.k === "set") ? "a collection" : "";
   if (other) throw new Error(`frontend-rules: a program with ${other} is not one it reads`);
   const perKey = !!component.per;
-  const { allow, props, goals, reads } = textOf(text, service, perKey);
+  const { allow, props, goals, reads, once } = textOf(text, service, perKey);
   /** the values an event of the client may have, its sender one that 'allow' lists (SN2) */
   const choices = new Map<string, string[]>();
   const choicesOf = (p: Port, ev: string): string[] => {
@@ -331,6 +348,8 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
   const kindOf = (p: Port): Kind => (p.max !== undefined ? "keyed" : perKey && p.contract.key ? "per" : apart.includes(true) ? "plain beside a keyed port" : "plain");
   /** the directions of the peer's messages and of the component's */
   const sent = (p: Port) => (p.provided ? "?" : "!"), back = (p: Port) => (p.provided ? "!" : "?");
+  /** RR-K: whether the key `k` of port `i` was used by a conversation that closed */
+  const used = (s: State, i: number, k: Value): boolean => once.has(service.ports[i].name) && s.uk![i].includes(k);
   const conversations = (s: State, i: number): Side[] => {
     return apart[i] ? s.cv![i] : [{ k: null, o: 0, mv: s.mv[i], ev: s.ev[i], ci: s.ci[i], co: s.co[i], last: s.last[i] }];
   };
@@ -469,11 +488,11 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
     return tm;
   };
   /** The same at the end of the step: a final state ends the conversation of its side, and one with no side is forgotten */
-  const ended = (i: number, cs: Side[]): Side[] => {
+  const ended = (i: number, cs: Side[], closed: Value[] = []): Side[] => {
     if (!apart[i]) return cs;
     const p = service.ports[i], { initial } = p.contract;
     for (const c of cs) {
-      if (c.o === 1 && over(p, c.mv)) { c.o = 0; c.mv = initial; }
+      if (c.o === 1 && over(p, c.mv)) { c.o = 0; c.mv = initial; closed.push(c.k); }
       if (over(p, c.ev)) c.ev = initial;
     }
     return cs.filter((c) => c.o === 1 || c.ci.length || c.co.length);
@@ -510,7 +529,8 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
   const nameOf = (a: Action): string => `${a.type} ${a.port ?? ""} ${JSON.stringify(a.key ?? null)} ${"timer" in a ? a.timer : "queue" in a ? `${a.queue} ${a.index}` : "msg" in a ? `${a.msg} ${JSON.stringify(a.type === "env_send" ? a.values : null)}` : "index" in a ? a.index ?? 0 : 0}${a.late ? " late" : ""}`;
   const left = (s: State, kind: string, p: Port) => service.faults.list.findIndex((f, x) => f.kind === kind && f.ports.includes(p.name) && s.fb[x] !== 0);
   /** Every action that is possible in a state, but the client's requests and reads: the oldest message of each queue is
-   *  taken, one with an instant also outside its window; each fault left, on each message; each armed timer; and what the
+   *  taken, one with an instant also outside its window (but a copy of a backend's answer, which is discarded and never
+   *  looked at, rule 3); each fault left, on each message; each armed timer; and what the
    *  peer of another port may send */
   let seen: State | null = null, can: Set<string> = new Set();
   const possible = (s: State): Set<string> => {
@@ -522,7 +542,7 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
       for (const c of cs) {
         const at = `${p.name} ${keyIn(p, c.k)}`;
         if (c.co.length) out.add(`env_receive ${at} 0`);
-        if (c.ci.length) { out.add(`deliver ${at} 0`); if (timed(p, c.ci[0].m)) out.add(`deliver ${at} 0 late`); }
+        if (c.ci.length) { out.add(`deliver ${at} 0`); if (timed(p, c.ci[0].m) && !(c.ci[0].d && !p.provided)) out.add(`deliver ${at} 0 late`); }
         for (const [name, q] of [["to_component", c.ci], ["from_component", c.co]] as const) q.forEach((m, k) => { if (loss) out.add(`lose ${at} ${name} ${k}`); if (dup && !m.d) out.add(`dup ${at} ${name} ${k}`); });
         if (dup && c.last) out.add(`resend ${at} 0`);
       }
@@ -536,7 +556,9 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
   /** the first read, in their order, that has no value in a state for some arguments, and whether it has one for `args`:
    *  an argument of an opaque type is each value that the variables have or an earlier argument is, and one new */
   const failing = new Map<string, string | null>();
-  const valueless = (s: State, name: string, args: Value[]): boolean => { try { impl.read!(s.v, name, args, s.ik); return false; } catch { return true; } };
+  /** the error of a read in a state; null: it has a value */
+  const errorOf = (s: State, name: string, args: Value[]): { e: unknown } | null => { try { impl.read!(s.v, name, args, s.ik); return null; } catch (e) { return { e }; } };
+  const valueless = (s: State, name: string, args: Value[]): boolean => !!errorOf(s, name, args);
   const noValue = (s: State): string | null => {
     if (!component.reads?.size) return null;
     const at = JSON.stringify([s.v, s.ik]), known = failing.get(at);
@@ -556,7 +578,7 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
     const none = service.ports.map((): Msg[] => []), at = service.ports.map((p) => p.contract.initial), mons = props.map((p) => written(p, unmoved(p), undefined));
     const want: State = {
       v: impl.init(), mv: at, ev: at, ci: none, co: none, last: at.map(() => null), fb: service.faults.list.map((f) => (f.n === "any" ? -1 : f.n)), mon: mons.map((m) => m.mon), goal: goals.map(() => 0),
-      ...(apart.includes(true) ? { cv: at.map(() => []) } : {}), ...(perKey ? { ik: "#1" } : {}), ...(service.ports.some((p) => p.dedup) ? { dd: [] } : {}),
+      ...(apart.includes(true) ? { cv: at.map(() => []) } : {}), ...(perKey ? { ik: "#1" } : {}), ...(service.ports.some((p) => p.dedup) ? { dd: [] } : {}), ...(once.size ? { uk: at.map(() => []) } : {}),
       ...(service.time ? { now: 0, tm: component.timers.map(() => null), tc: mons.map((m) => m.tc as null[]) } : {}),
     };
     if (!equal(want, first)) throw new Error(`a rule of the design is broken: the first state is ${JSON.stringify(first)}, and the design says ${JSON.stringify(want)}`);
@@ -576,11 +598,12 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
     checked(s, said) {
       const read = noValue(s), extra = said && only(said, ["kind", ...(said.kind === "runtime_error" ? ["read", "args", ...ERROR] : said.kind === "obligation" ? ["property"] : [])]);
       if (extra) return extra;
-      if (read !== null) return said?.kind === "runtime_error" && said.read === read && valueless(s, read, said.args) ? "" : `the read ${read} has no value in a state, and the step function says ${JSON.stringify(said)}`;
+      const fails = read !== null && said?.kind === "runtime_error" && said.read === read && errorOf(s, read, said.args);
+      if (read !== null) return fails ? sayAs(said as object, fails.e, `the read ${read}${(said as { args: Value[] }).args.length ? `(${(said as { args: Value[] }).args.join(", ")})` : ""}: `) : `the read ${read} has no value in a state, and the step function says ${JSON.stringify(said)}`;
       // what is possible beside a fault: with no message of the client's, and with one
       const quiet = ![...possible(s)].some((x) => !/^(lose|dup|resend) /.test(x));
       const asks = (p: Port, st: string) => [...p.contract.trans.get(st)!.keys()].some((e) => e[0] === sent(p));
-      const still = quiet && !service.ports.some((p, i) => requestPort(p) && (conversations(s, i).some((c) => c.ci.length < p.contract.queue && asks(p, c.ev)) || (apart[i] && s.cv![i].length <= (kindOf(p) === "keyed" ? p.max! : 0) && asks(p, p.contract.initial))));
+      const still = quiet && !service.ports.some((p, i) => requestPort(p) && (conversations(s, i).some((c) => c.ci.length < p.contract.queue && asks(p, c.ev) && !used(s, i, c.k)) || (apart[i] && s.cv![i].length <= (kindOf(p) === "keyed" ? p.max! : 0) && asks(p, p.contract.initial) && !(kindOf(p) === "per" && used(s, i, s.ik!)))));
       const owed = quiet && props.find((p) => p.form.k === "respond" && kept(p, s).on);
       const owes = (p: Port, st: string) => { const out = [...p.contract.trans.get(st)!.keys()]; return out.length > 0 && out.every((e) => e[0] === "!"); };
       const want = owed ? `obligation ${owed.name}` : still && service.ports.some((p, i) => p.provided && conversations(s, i).some((c) => (!apart[i] || c.o === 1) && owes(p, c.mv))) ? "deadlock" : "no violation";
@@ -629,7 +652,11 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
         const requests = (st: string) => [...p.contract.trans.get(st)!.keys()].filter((e) => e[0] === "?");
         const room = (c: Side) => c.ci.filter((m) => !m.d).length < p.contract.queue;
         // rule 1: in each conversation, each request the client's state has, while the queue has room
-        for (const c of cs) if (room(c)) for (const e of requests(c.ev)) {
+        // (RR-K: but none with a used key, whose conversation is over: what is left of it is a copy)
+        for (const c of cs) if (used(s, i, c.k)) {
+          if (c.o || c.ev !== p.contract.initial) return `${p.name}[${c.k}] is open, and its key was used`;
+          cell("RR-K: a used key opens nothing, with a copy in flight", p);
+        } else if (room(c)) for (const e of requests(c.ev)) {
           const why = need(e, `${e} ${keyIn(p, c.k)}`);
           if (why) return why;
           cell(c.last ? "rule 1: a next request" : "rule 1: a first request", p);
@@ -638,7 +665,8 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
           // and each opening, with each key no conversation has, up to one opening beyond `max`, which is refused
           const own = new Set(cs.map((c) => keyIn(p, c.k)));
           const keys = kind === "per" ? (own.size ? [] : [keyIn(p, s.ik!)]) : cs.length > p.max! ? [] : domain(p.contract.key!.type).map((k) => keyIn(p, k)).filter((k) => !own.has(k));
-          for (const k of keys) for (const e of requests(p.contract.initial)) {
+          const usedKeys = new Set((once.has(p.name) ? s.uk![i] : []).map((k) => keyIn(p, k)));
+          for (const k of keys) if (usedKeys.has(k)) cell("RR-K: a used key opens nothing", p); else for (const e of requests(p.contract.initial)) {
             const why = need(e, `${e} ${k}`);
             if (why) return why;
             cell("rule 1: a first request", p);
@@ -731,6 +759,8 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
       const handled = a.type !== "read" && ran.length > 0;
       const extra = only(r, ["k", "state", "events", ...(handled ? ["calls"] : []), ...(r.k === "ok" ? (r.outcome ? ["outcome"] : []) : ["kind", ...(broken ? ["property", ...(broken.past ? ["message"] : [])] : []), ...(!broken && plan.attempted ? ["attempted"] : []), ...(r.kind === "runtime_error" ? ERROR : [])])]);
       if (extra) return extra;
+      if (r.k === "violation" && r.kind === "runtime_error") { const bad = sayAs(r, plan.ran?.error); if (bad) return bad; }
+      for (const e of [...r.events, ...(r.k === "violation" && r.attempted ? [r.attempted] : [])]) if (odd(e)) return odd(e);
       if (r.calls?.length) return `${a.type} calls ${r.calls[0].name}, and no program read here has an external`;
       // ---- the state after the step. Of a step that breaks a property it is the state at that event: every property has
       // read it, and no later send is made. Of any violation it is the last one that a counterexample shows
@@ -761,11 +791,12 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
       // conversation ends, and before a record is left)
       const violated = r.k === "violation";
       let records: Ded[] = [...(s.dd ?? [])];
+      const usedNow: Value[][] = (s.uk ?? []).map((ks) => [...ks]);
       for (const [i, p] of service.ports.entries()) {
         // the place of the other kind of port is never used
         for (const f of ["mv", "ev", "ci", "co", "last"] as const) if (apart[i] && !equal(r.state[f][i], first[f][i])) return `${a.type} changes ${f} of ${p.name}, which keeps its conversations apart`;
         if (!apart[i] && r.state.cv?.[i].length) return `${a.type} opens a conversation of ${p.name}, which has one only`;
-        const sides = done.sides[i], got = conversations(r.state, i), want = !sides ? conversations(s, i) : violated ? sides : ended(i, sides);
+        const sides = done.sides[i], got = conversations(r.state, i), want = !sides ? conversations(s, i) : violated ? sides : ended(i, sides, once.has(p.name) ? usedNow[i] : undefined);
         if (!equal(want, got)) return `the conversations of ${p.name} after ${a.type} are ${showSides(got)}, and the contract says ${showSides(want)}`;
         if (!requestPort(p)) continue;
         // each request taken or refused leaves a record, with no reply (RR-S), while a copy of it may arrive; no other step
@@ -774,6 +805,11 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
         records = records.filter((d) => d.p !== i || violated || want.some((c) => c.k === d.k && (c.last?.id === d.id || c.ci.some((m) => m.id === d.id))));
       }
       if (r.state.dd && !equal(records, r.state.dd)) return `the records after ${a.type} are ${JSON.stringify(r.state.dd)}, and the design says ${JSON.stringify(records)}`;
+      // RR-K: the keys used before, and those of the conversations that this step closed; one that nothing else in the state
+      // holds is forgotten (Lemma K), but in a step that is a violation
+      const rest = { ...r.state, uk: null }, uses = violated ? usedNow : usedNow.map((ks) => ks.filter((k) => holds(rest, k)));
+      if (!equal(once.size ? uses : undefined, r.state.uk)) return `the used keys after ${a.type} are ${JSON.stringify(r.state.uk)}, and the design says ${JSON.stringify(uses)}`;
+      for (const [i, p] of service.ports.entries()) if (usedNow[i]?.length > uses[i]?.length) cell("RR-K: a used key is forgotten", p);
       if (violated) return "";
       for (const [i, p] of service.ports.entries()) {
         if (!requestPort(p)) continue;
@@ -845,6 +881,8 @@ export function comparable(service: RService, vars: { name: string; type: RType 
       mon: s.mon.map((m, i) => (typeof m === "number" ? m : (m.map((x, k) => v(x, inMonitor[i](k))) as Value[]))),
       ...(s.dd ? { dd: s.dd.map((d) => ({ ...d, k: key(service.ports[d.p], d.k), id: id(d.id), r: all(d.p, d.r) })) } : {}),
     };
+    // each is elsewhere in the state, so it has its name: their order says nothing
+    if (s.uk) out.uk = s.uk.map((ks, i) => ks.map((k) => key(service.ports[i], k)).sort());
     return canon(out);
   };
 }

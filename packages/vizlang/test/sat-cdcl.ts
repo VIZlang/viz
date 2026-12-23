@@ -295,7 +295,7 @@ console.log("[the sources]");
   const bad = files.flatMap((f) => {
     const text = fs.readFileSync(path.join(dir, f), "utf8");
     const imports = [...text.matchAll(/(?:from|import)\s*\(?\s*["']([^"']+)["']/g)].map((m) => m[1]!).filter((m) => !/^\.\/[\w-]+\.js$/.test(m));
-    const uses = text.replace(/\/\/.*|\/\*[^]*?\*\//g, "").match(/\b(?:Math\.(?!min|max|abs)\w+|Date|performance|process|globalThis|crypto|setTimeout)\b/g) ?? [];
+    const uses = text.replace(/\/\/.*|\/\*[^]*?\*\//g, "").match(/\b(?:Math\.(?!(?:min|max|abs|floor)\b)\w+|Date|performance|process|globalThis|crypto|setTimeout)\b/g) ?? [];
     return [...imports, ...uses].map((x) => `${f}: ${x}`);
   });
   line(files.length >= 3 && bad.length === 0, `src/sat imports only itself, and uses no clock, no randomness and no inexact function (${files.length} files)${bad.length ? `: ${bad.join(", ")}` : ""}`);

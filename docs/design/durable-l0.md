@@ -110,7 +110,8 @@ carries a statement on one instance to many. Everything below is about one entit
 
 `M(P)` is the transition system of `Semantics` (step.ts) with the options `viz check` gives it for the program
 (`check/keyed.ts`): no `keepRecords` (a `dedup` record goes once no copy of its message can arrive, `tidy`), no
-`keepMemo` (a memo entry goes once an opaque or ordered argument of it is nowhere in the state, `forget`), no `fresh`
+`keepMemo` (a memo entry goes once an opaque or ordered argument of it, other than `none`, is nowhere in the state,
+`forget`), no `fresh`
 (a `new` value is the smallest `#n` absent from the state, `freshValue`), no `epoch`. `viz run` (run/run.ts) differs
 only by `keepMemo: true` and by where a run with date clocks starts (`dateStart`); section 8 checks both.
 
@@ -224,8 +225,8 @@ that changes nothing). The cases of each entry, by the code that decides them:
 | T5 | `receive`: the step function's `deliver` | `receiveIn`, then `apply` (`lazyReceipt`) | see T9 to T12 | |
 | T6 | `fire` / `timeout` of a stale generation | `fire`, `fireIn`, `timeout`, `timeoutIn` | nothing | discarded |
 | T7 | `fire` / `timeout` of the current generation | `fireIn`, `timeoutIn`, then `apply` | see T9 to T12 | |
-| T8 | `tick` | `tickIn` | `now`, `dk`; the ledgers | time passes |
-| T9 | a reading more than 2^53 − 1 from the instance's first (L0-F7); `apply`: the clock went back; the host fired too early, or a delivery the model cannot take (`disabled`); a timeline value not exact as an absolute number (L0-F7); an internal error | `observeLines`, `passTime`, `apply`, `absoluteLines` | nothing (`forget`) | thrown |
+| T8 | `tick` | `tickIn` | `now`, `dk`; the ledgers | time passes; outside the date ranges (F5b), the ledgers alone |
+| T9 | a reading more than 2^53 − 1 from the instance's first (L0-F7); `apply` or `tick`, inside the date ranges: the clock went back; the host fired too early, or a delivery the model cannot take (`disabled`); a timeline value not exact as an absolute number (L0-F7); an internal error | `observeLines`, `passTime`, `tickIn`, `notBack`, `apply`, `absoluteLines` | nothing (`forget`) | thrown |
 | T10 | `apply`: the host's external answered with an error, or not a boolean, or impurely (`checkPure`), or the adapter's delivery was reentrant | `apply`'s `answers`, `AnswerStop` | nothing (`forget`) | refused, `runtime_error` |
 | T11 | `apply`: `Semantics.step` gives `violation` | `apply` | nothing (`forget`) | refused, the step's violation |
 | T12 | `apply`: `Semantics.step` gives `ok` | `apply`, `prune`, `reschedule` | `r.state` (with the lazy receipts); ids; `inflight`; `peer` | the step's outcome |
@@ -647,8 +648,8 @@ mapped by σ. ∎
 *`I.state.px` holds every entry of the model's `px` along `ρ`, with the same result, and every call the handler makes
 gets the same result on both sides.*
 
-*Proof.* Both drop an entry when one of its opaque or ordered arguments is nowhere in their state (`forget`, called by
-`tidy`). The runtime's state is `α`'s component part with `last` (I2), plus the records of D's surplus, the copies and
+*Proof.* Both drop an entry when one of its opaque or ordered arguments, other than `none`, is nowhere in their state
+(`forget`, called by `tidy`); neither drops one for an argument that is `none`. The runtime's state is `α`'s component part with `last` (I2), plus the records of D's surplus, the copies and
 the conversations `α` leaves out, and the messages of `G`; the model's adds to `α` only its `ev`s and `fb`, which
 hold no value, and the early sends of lemma F waiting in `ci`, whose only opaque value is a key that a conversation
 of both holds. So every value
@@ -820,10 +821,11 @@ next transition `t`:
   after `advance` (if `now` is past the deadline plus the lag, the runtime has reported A1: the prefix ends). Lemma P
   applies with nothing in a queue to the component; T9 to T12 as above. A timeout drops its conversation in both
   (`Semantics.timeout` splices it; `apply` deletes its `inflight`).
-- **T8, `tick`.** `tickIn` sets `now` and `dk` as `passTime` would, and commits the state: `ρ` takes `advance(now -
-  α.now)`. `advance` is enabled unless a deadline is past its lag (A1, reported: the prefix ends) or an owed response
-  is past its bound (the model's violation; `tick` returns it in `late`, and the next step's `passTime` reports it
-  through `onViolation`: the cut at a violation).
+- **T8, `tick`.** At a clock that went back it is T9: thrown, with nothing changed, so `now - α.now` below is not
+  negative. Outside the date ranges it keeps the state, and `ρ` takes no action. Otherwise `tickIn` sets `now` and `dk`
+  as `passTime` would, and commits the state: `ρ` takes `advance(now - α.now)`. `advance` is enabled unless a deadline
+  is past its lag (A1, reported: the prefix ends) or an owed response is past its bound (the model's violation; `tick`
+  returns it in `late`, and the next step's `passTime` reports it through `onViolation`: the cut at a violation).
 - **T13, `settle`.** `settleIn` removes the message at index `k` of its queue (I3: the index of the id in `inflight`)
   and runs `tidy` and `prune`. A message `lazyReceipt` settled already is not in flight: the settlement finds nothing
   and changes nothing (`ρ` took its `env_receive` before the message that implied it). A message of `G` leaves `G`:
