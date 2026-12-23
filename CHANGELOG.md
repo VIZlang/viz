@@ -31,6 +31,11 @@ breaking changes.
   goes to no other: a second response late at the same step waits for the next hook, and a timer of an HTTP adapter
   gives `onError` only what no hook was told. A late response whose `onViolation` throws still counts as reported, since
   the call was made; each other one late at that step is told at a later step.
+- **A clock that throws in a timer's callback ended the process of `serveHttp`.** Nothing caught it there, and a clock
+  that could not be read at the firing, or when a step armed the timer, lost the timer. The error now goes to `onError`,
+  and the timer is kept and tried again after `retryDelay`, until the clock can be read or the adapter closes. `peers`
+  that cannot be read (a getter that throws) ended the process at a message sent, and is now a try that failed. In the
+  durable runtime, a clock given by a getter that throws counts as one that throws: its timer was lost too.
 - **A tick at a clock that went back lowered the instance's instant.** The next step could then be taken before one
   already taken, and `now(D)` go back. `Runtime.tick`, and the durable runtime's, now refuse such a reading inside the
   ranges of the date clocks as a step does; `snapshot` of the durable runtime then gives the state as committed.

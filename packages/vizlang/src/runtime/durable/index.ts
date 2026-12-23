@@ -815,10 +815,9 @@ export class DurableRuntime {
   get takesBegun(): number { return this.takes; }
   /** the runtime's clock: the host's, or the monotonic clock of Q7 (the HTTP adapter arms its timers by it) */
   now(): number {
-    const clock = this.opts.clock;
-    if (!clock) return this.monotonic();
-    let t: number;
-    try { t = clock.call(this.opts); } catch (e) { throw this.clockError(e); }
+    // (a clock that cannot be read, a getter that throws, is one that throws)
+    let t: number | undefined;
+    try { const clock = this.opts.clock; if (clock) t = clock.call(this.opts); else return this.monotonic(); } catch (e) { throw this.clockError(e); }
     // (a reading the 0.1 runtime refuses, in its words: refused here, where it is known as the clock's error)
     if (!Number.isInteger(t)) throw this.clockError(new Error(`the runtime's clock gave ${t}, not whole ms`));
     return t;

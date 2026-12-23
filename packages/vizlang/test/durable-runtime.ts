@@ -106,6 +106,10 @@
 //             no further try, a port named `constructor` with no peer URL, a restart that fails or a server that
 //             cannot listen leaving no timer, and each way a hand-off's tries end (a stale refusal at any try, a
 //             request that cannot be built, an answer after the close, a transport that throws);
+//   timers    what both HTTP adapters read of the host outside a step, that cannot be read (both stores): the clock in a
+//             timer's callback, at the firing and when a timer is armed (it throws, also as a getter, gives no whole ms or
+//             goes back), and serveHttp's and serveDurable's `peers`: nothing uncaught, the timer kept and fired once, a
+//             pause between two reports, close ends it; the message sent at a later try, or lost and said so;
 //   peer-auth authenticated peers (both stores; durable-op6.md 11.7, milestone M4c), over HTTP with durable services,
 //             scripted clients and a scripted receiver at the sender's peer URL, which sign and verify with the
 //             strings of 11.2 written here again from the design: the store's id and key in a notice at the start;
@@ -1638,6 +1642,30 @@ const MUTATIONS: Mutation[] = [
     edits: [["      get externals() { const given = host.externals; return given && externalsOf(given); },", "      externals: host.externals && externalsOf(host.externals),"]] },
   { name: "http-onerror-getter-thrown", what: "an onError that cannot be read ends the process at a timer's report", file: HTTP,
     edits: [["  try {\n    const tell = opts.onError;\n", "  const tell = opts.onError;\n  try {\n"]] },
+  { name: "timer-clock-uncaught", what: "serveHttp reads the clock in a timer's callback outside a try", file: HTTP,
+    edits: [["        now = clock();\n      } catch (e) { later(e); return; }\n", "      } catch (e) { later(e); return; }\n      now = clock();\n"]] },
+  { name: "timer-clock-lost", what: "a timer of serveHttp whose clock throws is reported, and never tried again", file: HTTP,
+    edits: [["=> { hold(t, retryDelay); reportOf(opts, t, e); };", "=> { reportOf(opts, t, e); };"]] },
+  { name: "timer-clock-at-once", what: "a timer of serveHttp whose clock throws is tried again with no pause", file: HTTP,
+    edits: [["=> { hold(t, retryDelay); reportOf(", "=> { hold(t, 0); reportOf("]] },
+  { name: "timer-clock-silent", what: "a clock that throws in a timer's callback of serveHttp is not reported", file: HTTP,
+    edits: [["=> { hold(t, retryDelay); reportOf(opts, t, e); };", "=> { hold(t, retryDelay); };"]] },
+  { name: "timer-clock-two-handles", what: "a timer of serveHttp that a step of onError arms anew has two handles, one of which close leaves", file: HTTP,
+    edits: [["=> { hold(t, retryDelay); reportOf(opts, t, e); };", "=> { reportOf(opts, t, e); hold(t, retryDelay); };"], ["if (closed || timers.has(name)) return;", "if (closed) return;"]] },
+  { name: "timer-clock-firing-lost", what: "a timer of serveHttp whose firing reads a clock that throws is not tried again", file: HTTP,
+    edits: [["(bad !== undefined && Object.is(e, bad.e)) || (isA(e, ClockWentBack)", "(isA(e, ClockWentBack)"]] },
+  { name: "timer-clock-back-lost", what: "a timer of serveHttp whose firing finds the clock back is not tried again", file: HTTP,
+    edits: [["Object.is(e, bad.e)) || (isA(e, ClockWentBack) && e.isOf(runtime));", "Object.is(e, bad.e));"]] },
+  { name: "timer-clock-cuts-step", what: "a clock that throws when serveHttp arms a timer cuts the step, which is taken, and the timer is lost", file: HTTP,
+    edits: [["catch (e) { failed = { e }; }", "catch (e) { throw e; }"]] },
+  { name: "timer-clock-part-ms", what: "serveHttp's timers take a reading that is no whole ms", file: HTTP,
+    edits: [["if (!Number.isInteger(now)) throw new Error(`the runtime's clock gave ${now}, not whole ms`);\n      return now;", "return now;"]] },
+  { name: "peers-uncaught", what: "serveHttp reads `peers` outside a try when it sends", file: HTTP,
+    edits: [["catch (e) { unread = true; why = `the peer URL", "catch (e) { if (e) throw e; unread = true; why = `the peer URL"]] },
+  { name: "peers-lost-at-once", what: "a message of serveHttp whose peers cannot be read at the first try is lost", file: HTTP,
+    edits: [["if (!base && !unread) {", "if (!base) {"]] },
+  { name: "clock-getter-unmarked", what: "rule O: a clock of the durable runtime that cannot be read (a getter that throws) is no error of the clock, and leaves nothing owed", file: DUR,
+    edits: [["try { const clock = this.opts.clock; if (clock)", "const clock = this.opts.clock;\n    try { if (clock)"]] },
   { name: "class-counters-lost", what: "counters that are the static methods of a class are not read", file: "runtime/hooks.ts",
     edits: [[" && k !== \"counters\" && k !== \"externals\"", ""]] },
   { name: "avoid-detached", what: "fresh.avoid called apart from its object", file: "runtime/index.ts",
@@ -7263,6 +7291,104 @@ async function fakeServer(): Promise<Fake> {
   return fk;
 }
 
+/** The gate timers: a clock (or `peers`) of the host that cannot be read outside a step, where both HTTP adapters read it on
+ *  their own: in the callback of a timer, before the firing and at it; when a timer is armed; before a message is sent. Nothing
+ *  goes uncaught, the timer is kept and fires once, a clock that never can be read is reported once in each pause, and
+ *  `close` ends it. The cases run side by side (they wait) */
+async function gateTimers(mod: Mod, f: Fails, b: Backend): Promise<void> {
+  const g = await generatedFor(mod, load("contract Front {\n  message Go\n  protocol { initial I  I ? Go -> I }\n}\nservice S {\n  provides cli: Front\n  time { timer lag 60000ms }\n}\n",
+    "component C for S {\n  var n: int[0..9] = 0\n  timer T\n  on cli?Go { start T after 15ms }\n  on T { n = n + 1 }\n}\n"), "timers");
+  const out = await generatedFor(mod, load("contract F {\n  message Go\n  protocol { initial I  I ? Go -> I }\n}\ncontract Out {\n  message O\n  queue 4\n  protocol { initial I  I ! O -> I }\n}\nservice S { provides cli: F  provides out: Out }\n",
+    "component C for S {\n  on cli?Go { send out!O }\n}\n"), "timers-out");
+  const says = (x: unknown) => (x instanceof Error ? x.message : String(x)), sleep = (ms: number) => new Promise((r) => setTimeout(r, ms)), PAUSE = 25;
+  const uncaught: string[] = [], lines: string[] = [], say = console.error, catching = (e: unknown) => { uncaught.push(says(e)); };
+  process.on("uncaughtException", catching);
+  process.on("unhandledRejection", catching);
+  console.error = (x: unknown) => { lines.push(String(x)); };
+  type Read = "ok" | "throws" | "early" | "NaN" | "back";
+  /** an adapter whose clock gives the readings of `plan` once it is set, the last one for ever, and `onError`'s reports with
+   *  their instants */
+  const made = async (how: "serveHttp" | "serveDurable", getter: boolean, onError?: () => void) => {
+    const h = { plan: ["ok"] as Read[], reads: 0, told: [] as { text: string; at: number }[] }, t0 = performance.now();
+    const read = () => {
+      h.reads++;
+      const now = 1000 + Math.floor(performance.now() - t0), what = h.plan.length > 1 ? h.plan.shift()! : h.plan[0]!;
+      if (what === "throws") throw new Error("the clock is down");
+      return what === "NaN" ? NaN : what === "early" ? now - 30 : what === "back" ? 0 : now;
+    };
+    const host: Record<string, unknown> = getter ? Object.defineProperty({}, "clock", { enumerable: true, get() { const v = read(); return () => v; } }) : { clock: read };
+    const ad = { peers: {}, retryDelay: PAUSE, onError: (e: Error) => { h.told.push({ text: says(e), at: performance.now() }); onError?.(); } };
+    if (how === "serveDurable") Object.assign(host, ad, { store: backendOf(mod, b).forRun(), generation: 1, peerAuth: "none", onNotice: () => {} });
+    const { rt, close } = await madeAs(mod, how, g, host, ad);
+    const n = () => { h.plan = ["ok"]; return (rt.snapshot("e").variables as { n: number }).n; };
+    return { h, rt, close, n, go: (id: string) => (rt.receive("e", "cli", "Go", [], { id }) as Delivery).outcome };
+  };
+  const cases: Promise<void>[] = [];
+  // after the step that arms the timer, the readings: the callback's own, the firing's
+  const PLANS: [string, Read[], number][] = [["the callback's reading throws", ["throws", "ok"], 1], ["it throws three times", ["throws", "throws", "throws", "ok"], 3], ["the firing's reading throws", ["ok", "throws", "ok"], 1],
+    ["the reading after an early one throws", ["early", "throws", "ok"], 1], ["no whole ms", ["NaN", "ok"], 1], ["no whole ms at the firing", ["ok", "NaN", "ok"], 1], ["a clock back at the firing", ["ok", "back", "ok"], 1]];
+  for (const how of ["serveHttp", "serveDurable"] as const) for (const getter of [false, true]) for (const [what, plan, reports] of PLANS) {
+    cases.push((async () => {
+      const s = await made(how, getter);
+      let t = 0, n = -1;
+      try {
+        s.go("g1"); s.h.plan = [...plan]; t = performance.now();
+        await until(() => s.h.plan.length === 1 && s.n() > 0, 1500); await sleep(3 * PAUSE); n = s.n();
+      } finally { await s.close(); }
+      const at = s.h.told.map((x) => x.at), gaps = at.slice(1).map((x, k) => Math.round(x - at[k]!));
+      f.ok(n === 1 && at.length >= (how === "serveHttp" ? reports : 1) && (how === "serveDurable" || at.length === reports) && gaps.every((x) => x >= PAUSE - 2), `[${b}] ${how}, ${getter ? "a getter of the clock" : "the clock"}, ${what}: the timer fires once (${n}), ${reports} reports, a pause apart (${JSON.stringify(s.h.told.map((x) => x.text))}; gaps ${gaps.join()}; after ${Math.round(performance.now() - t)} ms)`);
+    })());
+  }
+  // a clock down when the step arms the timer: the step is taken, and the timer fires
+  cases.push((async () => {
+    const s = await made("serveHttp", false);
+    let took: unknown, n = -1;
+    // (the readings of the step: the instance's, the step's, the timer's)
+    try { s.h.plan = ["ok", "ok", "throws", "ok"]; try { took = s.go("g1"); } catch (e) { took = e; } await until(() => s.h.told.length > 0 && s.n() > 0, 1500); await sleep(3 * PAUSE); n = s.n(); } finally { await s.close(); }
+    f.ok(took === "received" && n === 1 && s.h.told.length === 1, `[${b}] serveHttp, a clock down when a step arms its timer: the step is taken (${says(took)}), the error reported once (${JSON.stringify(s.h.told.map((x) => x.text))}), the timer fired once (${n})`);
+  })());
+  // a clock down for ever: one report in a pause, and none after close, nor a reading
+  for (const how of ["serveHttp", "serveDurable"] as const) cases.push((async () => {
+    const s = await made(how, false), t = performance.now();
+    s.go("g1"); s.h.plan = ["throws"];
+    await until(() => s.h.reads > 12, 1500);
+    const most = Math.ceil((performance.now() - t) / PAUSE) + 1, told = s.h.told.length;
+    await s.close();
+    const reads = s.h.reads;
+    await sleep(3 * PAUSE);
+    f.ok(told >= 1 && told <= most && (how === "serveDurable" || told >= 3) && s.h.reads === reads && s.h.told.length === told, `[${b}] ${how}, a clock down for ever: ${told} reports, at most ${most} in that time; after close ${s.h.told.length - told} more, and ${s.h.reads - reads} readings`);
+  })());
+  // what onError does at the report stands: a close ends the timer; a step that arms it anew leaves one handle, which close (right after
+  // the timer's callback) clears
+  for (const what of ["closes", "steps, then closes"] as const) cases.push((async () => {
+    let done = false, closing: Promise<void> | undefined, reads = 0;
+    const s: Awaited<ReturnType<typeof made>> = await made("serveHttp", false, () => { if (done) return; done = true; const end = () => { closing = s.close(); reads = s.h.reads; }; if (what === "closes") { end(); return; } s.h.plan = ["ok"]; s.go("g2"); queueMicrotask(end); });
+    s.go("g1"); s.h.plan = ["throws"];
+    await until(() => closing !== undefined, 1500); await closing; await sleep(3 * PAUSE);
+    f.ok(done && s.h.reads === reads && s.h.told.length === 1, `[${b}] serveHttp, an onError that ${what} at the report: ${s.h.reads - reads} readings after it, ${s.h.told.length} reports`);
+  })());
+  // `peers` that cannot be read: a try that failed, tried again; the message lost after the tries; the queue goes on
+  for (const how of ["serveHttp", "serveDurable"] as const) for (const times of how === "serveHttp" ? [1, Infinity] : [1]) cases.push((async () => {
+    const got: string[] = [], lost: string[] = [], sink = http.createServer((q, r) => { got.push(String(q.headers["message-id"])); q.resume(); q.on("end", () => { r.writeHead(200, { "content-type": "application/json" }); r.end("{}"); }); });
+    await new Promise<void>((r) => sink.listen(0, "127.0.0.1", r));
+    const url = `http://127.0.0.1:${(sink.address() as { port: number }).port}`;
+    let n = 0;
+    const ad: Record<string, unknown> = { retryDelay: PAUSE, onLost: (_o: unknown, why: string) => { lost.push(why); } };
+    Object.defineProperty(ad, "peers", { enumerable: true, get() { if (n++ < times) throw new Error("the peers are down"); return { out: url }; } });
+    const s = how === "serveHttp" ? await mod.H.serveHttp(out, {}, ad as unknown as Parameters<typeof HttpT.serveHttp>[2])
+      : await mod.H.serveDurable(out, Object.defineProperties({ store: backendOf(mod, b).forRun(), generation: 1, peerAuth: "none", onNotice: () => {} }, Object.getOwnPropertyDescriptors(ad)) as unknown as Parameters<typeof HttpT.serveDurable>[1]);
+    try {
+      // (in the durable adapter an error of the transport goes to the entry, rule H: its step is taken)
+      for (const id of ["g1", "g2"]) try { s.runtime.receive("e", "cli", "Go", [], { id }); } catch (e) { if (how === "serveHttp" || says(e) !== "the peers are down") throw e; }
+      await until(() => got.length + lost.length >= 2, 1500);
+    } finally { await s.close(); sink.closeAllConnections(); sink.close(); }
+    f.ok((times === 1 ? got.length === 2 && got[0]! < got[1]! && !lost.length : !got.length && lost.length === 2 && lost.every((x) => /cannot be read: the peers are down/.test(x))),
+      `[${b}] ${how}, peers that cannot be read ${times === 1 ? "at the first try" : "at any"}: ${times === 1 ? "both messages arrive, in order" : "both messages lost, and said so"} (${got.join()} arrived; lost ${JSON.stringify(lost)})`);
+  })());
+  try { await Promise.all(cases); await sleep(5); } finally { console.error = say; process.off("uncaughtException", catching); process.off("unhandledRejection", catching); }
+  f.ok(!uncaught.length, `[${b}] nothing goes uncaught (${JSON.stringify(uncaught.slice(0, 3))})`);
+}
+
 /** durable-op6.md 11.7, the gate peer-auth, on the store `b` */
 async function gatePeerAuth(mod: Mod, f: Fails, b: Backend): Promise<void> {
   const sink = await sinkGen(mod), impl = await implGen(mod);
@@ -11746,7 +11872,7 @@ export const c: "age" extends keyof NonNullable<RuntimeOptions["retention"]> ? 1
 type Gate = (mod: Mod, f: Fails) => Promise<void>;
 const GATES: [string, Gate][] = [
   ["scenario", gateScenario], ["publish", gatePublish], ["unit", gateUnit], ["restart", gateRestart], ["fence", gateFence], ["r6", gateR6], ["clock", gateClock], ["ack", gateAck],
-  ["r3", both(gateR3)], ["ol", both(gateOL)], ["f3", both(gateF3)], ["copies", both(gateCopies)], ["settle", both(gateSettle)], ["owes", both(gateOwes)], ["edges", both(gateEdges)], ["nested", both(gateNested)], ["identity", gateIdentity], ["http", both(gateHttp)], ["peer-auth", both(gatePeerAuth)], ["peer-handoffs", both(gatePeerHandoffs)], ["peer-waits", both(gatePeerWaits)], ["retention", both(gateRetention)], ["refused", gateRefused], ["order", gateOrder], ["g1x", gateG1x], ["f1", gateF1], ["owes-rate", both(gateOwesRate)], ["g1-engine", gateG1Engine], ["g1", gateG1],
+  ["r3", both(gateR3)], ["ol", both(gateOL)], ["f3", both(gateF3)], ["copies", both(gateCopies)], ["settle", both(gateSettle)], ["owes", both(gateOwes)], ["edges", both(gateEdges)], ["nested", both(gateNested)], ["identity", gateIdentity], ["http", both(gateHttp)], ["timers", both(gateTimers)], ["peer-auth", both(gatePeerAuth)], ["peer-handoffs", both(gatePeerHandoffs)], ["peer-waits", both(gatePeerWaits)], ["retention", both(gateRetention)], ["refused", gateRefused], ["order", gateOrder], ["g1x", gateG1x], ["f1", gateF1], ["owes-rate", both(gateOwesRate)], ["g1-engine", gateG1Engine], ["g1", gateG1],
 ];
 
 
@@ -11854,6 +11980,11 @@ const OWN_GATE: Record<string, string[]> = {
     "refused-each-round", "step-error-coded", "refusal-500-unknown", "recorded-not-run-none",
     "wake-rearmed-once", "wakes-pile-up", "wake-quarantined",
     "receiver-403-late", "dot-segment-sent", "fence-unsaid", "retry-after-leap-second", "owed-no-wake",
+  ],
+  "timers": [
+    "timer-clock-uncaught", "timer-clock-lost", "timer-clock-at-once", "timer-clock-silent", "timer-clock-two-handles",
+    "timer-clock-firing-lost", "timer-clock-back-lost", "timer-clock-cuts-step", "timer-clock-part-ms",
+    "peers-uncaught", "peers-lost-at-once", "clock-getter-unmarked",
   ],
   "peer-auth": ["overtaken-attempt-waits"],
   "peer-handoffs": [

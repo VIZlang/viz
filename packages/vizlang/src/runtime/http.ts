@@ -49,7 +49,7 @@ import https from "node:https";
 import { Value } from "../lang/typecheck.js";
 import { DurableRuntime, OverCapacity, RunStopped, SeveralErrors, StaleGeneration, StoreBreach, giveNotice, internalOf, type DurableOptions, type Answer, type HandOff, type Peer, type UnitAnswer } from "./durable/index.js";
 import { CHAIN, breachOf, heldBy, isA, membersOf, optionsOver } from "./hooks.js";
-import { BadMessage, Delivery, Generated, OtherRules, Outbound, Runtime, RuntimeOptions, Scheduled, StepError, Violation, describeThrown } from "./index.js";
+import { BadMessage, ClockWentBack, Delivery, Generated, OtherRules, Outbound, Runtime, RuntimeOptions, Scheduled, StepError, Violation, describeThrown } from "./index.js";
 
 export interface HttpOptions {
   /** where to listen (default: port 0, any free port, on 127.0.0.1) */
@@ -59,7 +59,7 @@ export interface HttpOptions {
   peers: Record<string, string>;
   /** tries for each message sent (default 3) */
   attempts?: number;
-  /** ms between tries (default 200) */
+  /** ms between tries (default 200); also before a timer whose clock could not be read is tried again (`onError`) */
   retryDelay?: number;
   /** ms before a try is given up (default 10,000) */
   timeout?: number;
@@ -67,9 +67,11 @@ export interface HttpOptions {
    *  settled, in a microtask after the call that sent it returns, so it may deliver to the same entity; nothing waits
    *  for it, and its error goes to stderr */
   onLost?: (m: Outbound, why: string) => void;
-  /** an error of a timer or timeout that the adapter fired (default: written to stderr); the process goes on. Also,
-   *  when the runtime has no `onBreach`, the breaches such a timer found, as a `StepError` without a `cause` (PO11),
-   *  and when it has no `onViolation`, a step of such a timer that was refused, as a `RefusedStep` */
+  /** an error of a timer or timeout that the adapter fired (default: written to stderr); the process goes on. A clock that
+   *  cannot be read (it throws, gives no whole ms, or went back at the firing) is one: the timer is kept, and tried again
+   *  after `retryDelay`, until it can be. Also, when the runtime has no `onBreach`, the breaches such a timer found, as a
+   *  `StepError` without a `cause` (PO11), and when it has no `onViolation`, a step of such a timer that was refused, as
+   *  a `RefusedStep` */
   onError?: (e: Error, t: Scheduled) => void;
   /** the largest request body taken, in bytes (default `MAX_BODY`, 1 MiB): a larger one is answered 413 and not
    *  buffered */
@@ -169,15 +171,20 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
   /** sends `o`, settles it, and calls `done` right after (so that, with no peer URL, the next message of its queue
    *  starts inside the same call) */
   const send = async (o: Outbound, done: () => void) => {
-    const base = peerUrl(opts.peers, o.port);
+    // the host's peers: read by the first try, and by each later one while they cannot be read (a getter that throws: a try
+    // that failed)
+    let base: string | undefined, why = "";
     const fields = runtime.service.portByName.get(o.port)!.contract.messages.get(o.msg)!.fields;
     const body = JSON.stringify(Object.fromEntries(fields.map((f, k) => [f.name, o.values[k]])));
-    let why = base ? "" : `no peer URL for port '${o.port}'`;
     let taken = false;
     // after close, no request is started (a first try or a retry): the message is lost, settled and reported
-    for (let k = 0; base && k < attempts; k++) {
+    for (let k = 0; k < attempts; k++) {
       if (k) await new Promise((r) => setTimeout(r, retryDelay));
+      let unread = false;
+      try { base ??= peerUrl(opts.peers, o.port); } catch (e) { unread = true; why = `the peer URL of port '${o.port}' cannot be read: ${say(e)}`; }
+      if (!base && !unread) { why = `no peer URL for port '${o.port}'`; break; }
       if (closed) { why = "the HTTP adapter is closed"; break; }
+      if (!base) continue;
       try {
         const res = await fetch(`${base.replace(/\/$/, "")}/v0/${encodeURIComponent(o.entity)}/${encodeURIComponent(o.port)}/${encodeURIComponent(o.msg)}`, {
           method: "POST",
@@ -225,27 +232,51 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
   const MAX_WAIT = 2 ** 31 - 1;
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
   let closed = false;
-  const clock = () => { const read = rt.clock; return read ? read.call(rt) : Date.now(); };
+  // the host's clock as the runtime reads it: a reading that is no whole ms is an error too, in the runtime's words
+  // (`bad`: the last error of a reading, by which one that cut a timer's step is known)
+  let bad: { e: unknown } | undefined;
+  const clock = () => {
+    try {
+      const read = rt.clock, now = read ? read.call(rt) : Date.now();
+      if (!Number.isInteger(now)) throw new Error(`the runtime's clock gave ${now}, not whole ms`);
+      return now;
+    } catch (e) { bad = { e }; throw e; }
+  };
   const told = new Told();
   const nameOf = scheduledName;
   const arm = (t: Scheduled) => {
     // after close, no timer is armed: a step run then (an onLost queued before close, an in-process delivery) leaves
     // its timers to the host
     if (closed) return;
+    unarm(t);
+    // the wait is read first (the host's clock may close the adapter). A clock that cannot be read cuts nothing of the
+    // step, which is taken: the timer's callback comes at once, reports the error, and tries again
+    let wait = 0, failed: { e: unknown } | undefined;
+    try { wait = Math.max(0, t.at - clock()); } catch (e) { failed = { e }; }
+    hold(t, wait, failed);
+  };
+  /** the one handle of `t`, whose callback comes after `wait` ms (none after close, nor once a step that the host took
+   *  meanwhile has armed the timer anew); `failed`: an error of the clock it has to report */
+  const hold = (t: Scheduled, wait: number, failed?: { e: unknown }) => {
     const name = nameOf(t);
-    const old = timers.get(name);
-    if (old) clearTimeout(old);
-    // the host's clock may close the adapter: the wait is read first, and closed checked again after it
-    const wait = Math.min(MAX_WAIT, Math.max(0, t.at - clock()));
-    if (closed) return;
+    if (closed || timers.has(name)) return;
     const h = setTimeout(() => {
       timers.delete(name);
-      const now = clock();
+      // the clock could not be read: the timer, not fired, is tried again after `retryDelay`, as a message is (1 ms at the
+      // least, the shortest wait of setTimeout), so a clock that never can be is reported once in each pause for each timer.
+      // Held first, then reported: onError may close the adapter, or take a step that arms the timer anew or drops it
+      const later = (e: unknown) => { hold(t, retryDelay); reportOf(opts, t, e); };
+      let now: number;
+      try {
+        if (failed) throw failed.e;
+        now = clock();
+      } catch (e) { later(e); return; }
       if (closed) return;
-      if (t.at - now > 0) { arm(t); return; }
+      if (t.at - now > 0) { hold(t, t.at - now); return; }
       // PO11: this timer's own report goes to the host: its breaches to the runtime's onBreach (which the runtime
       // already called) or else to onError or stderr; its error, in every case, to onError or stderr
       const report = (e: unknown) => { reportOf(opts, t, e); };
+      bad = undefined;
       try {
         const d = "timer" in t ? runtime.fire(t.entity, t.timer, t.generation, t.key) : runtime.timeout(t.entity, t.port, t.msg, t.generation, t.key);
         if (d.breach?.length && !told.has(d.breach)) report(new StepError(d.breach));
@@ -255,19 +286,24 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
         if (isA(e, StepError)) {
           const breach = breachOf(e), hook = heldBy(e, "hookError");
           if (breach && !told.has(breach)) report(new StepError(breach));
-          report(heldBy(e, "cause"));
+          const cause = heldBy(e, "cause");
+          (clocked(cause) ? later : report)(cause);
           if (heldBy(e, "hookFailed")) report(isA(hook, Error) ? hook : new Error(`onBreach threw ${describeThrown(hook)}`));
-        } else report(e);
+        } else (clocked(e) ? later : report)(e);
       }
-    }, wait);
+    }, Math.min(MAX_WAIT, wait));
     timers.set(name, h);
   };
+  /** whether `e`, which cut a timer's step, is the clock's: its reading threw, or went back (the step was not taken, and
+   *  the timer is still due) */
+  const clocked = (e: unknown) => (bad !== undefined && Object.is(e, bad.e)) || (isA(e, ClockWentBack) && e.isOf(runtime));
   const unarm = (t: Scheduled) => {
     const h = timers.get(nameOf(t));
     if (h) { clearTimeout(h); timers.delete(nameOf(t)); }
   };
   runtime = new Runtime(generated, optionsOver(rt, {
-    // the host's hooks where it has them, and the adapter's own timers where it has none
+    // the host's hooks where it has them, and the adapter's own timers where it has none; its clock, as the timers read it
+    clock,
     schedule: (t: Scheduled) => { const arms = rt.schedule; if (arms) arms.call(rt, t); else arm(t); },
     unschedule: (t: Scheduled) => { const drops = rt.unschedule; if (drops) drops.call(rt, t); else unarm(t); },
     get onBreach() { return told.by(rt, rt.onBreach); },

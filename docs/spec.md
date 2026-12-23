@@ -1462,7 +1462,11 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   scheduled entry is no longer armed. A message rejected for an instant outside its window has `reason: "late"` (else
   `"protocol"`, with `state`). The HTTP adapter fires timers with `setTimeout` (in steps, past the 24.8-day limit of
   `setTimeout`) unless `schedule` is given, keeps one handle per timer, reports a timer's error to `onError`, and puts
-  `breach` in its responses.
+  `breach` in its responses. A clock that cannot be read for a timer (it throws, gives no whole ms, or went back when
+  the timer fires) is such an error: the timer is kept, not fired, and tried again after `retryDelay` (200 ms by
+  default, at least 1 ms), until the clock can be read or the adapter closes, so it is fired once, and reported at most
+  once in each pause. One that cannot be read when a step arms a timer cuts nothing of the step: it is reported in the
+  same way, after the step.
 - **Breaches** (0.2, PO11; the proof is docs/design/po11-proof.md). A breach is a monitored assumption found false:
   a deadline passed beyond the lag, a timeline moved back beyond its budget, the clock outside the ranges of the
   date clocks, a host whose tz data differs from the program's release ("Named zones"), or a pure external answering two
@@ -1557,7 +1561,8 @@ The HTTP adapter (`vizlang/runtime/http`, `serveHttp`) carries every message, in
   `Idempotency-Key` set to its id, and `Conversation-Key` on a keyed port. A 2xx or 4xx answer settles it; a network error, a timeout or a 5xx is
   retried (3 tries by default), and then the message is lost: settled as lost, and passed to `onLost`. One queue
   (an entity's port, and on a keyed or `key exchange` port one conversation) is sent one message at a time, in order: a message
-  is POSTed once the one before it on its queue is settled, whatever its retries. A message on a port
+  is POSTed once the one before it on its queue is settled, whatever its retries. `peers` that cannot be read (a getter
+  that throws) is a try that failed. A message on a port
   with no peer URL is settled at once, before the call that sent it returns. `onLost` is called in a microtask after
   that call, so it may deliver a fallback to the same entity; the fallback is checked against the instance as it is
   then (a delivery the host made in between may have moved it on). Neither `idle` nor `settled` waits for `onLost`,
