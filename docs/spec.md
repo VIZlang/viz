@@ -625,15 +625,19 @@ component C for S {
 - **Acceleration** (0.2). `viz check --accelerate` (`accelerate: true` in the library, off by default) skips whole
   periods of a timer that re-arms itself for the same duration and changes nothing else, while nothing else can happen
   (no message, fault, other timer or timeout, and no bound of a timed property): a 5 s poll inside a deadline has the
-  same number of states whatever the deadline. The result is the same whenever both searches conclude; `states` and
-  `transitions` differ. A violation found after a skip is reported by the search without acceleration, which then
-  runs: it is that search's, counterexample included, byte for byte. If that search reaches a limit first (the state
+  same number of states whatever the deadline. When something else can happen in the period (a client that may send at any
+  time) and the timer lag L is not 0, the periods P are explored one at a time up to the ⌈P / L⌉-th after the firing, and
+  all the later ones together, as one zone: a 1 s heartbeat with a lag of 50 ms has the same number of states inside a
+  minute or a month. The result is the same whenever both searches conclude; `states` and `transitions` differ. A
+  violation found after either is reported by the search without acceleration, which then runs: it is that search's,
+  counterexample included, byte for byte. If that search reaches a limit first (the state
   budget), the result is `inconclusive` with the code `limit.accelerated_trace`, and its reason names the violation
   found. When the search met such a timer, a result other than a counterexample has `acceleration`: `jumps`, the chains
-  of periods skipped; `stepped`, the firings explored one at a time because something else could happen in the period,
-  which are not accelerated yet (a client that may send at any time, for example); and a `note` that says so when there
-  are any. The option changes nothing on a program without time or without such a timer. The definitions and the proof
-  are in docs/design/item7-proof.md.
+  of periods skipped; `tails`, the firings whose later periods were taken as one zone (or are none, when another deadline
+  comes first); `stepped`, the firings with a lag of 0 explored one at a time because something else could happen in the
+  period, which are not accelerated yet; and a `note` that says so when there are any. The option changes nothing on a
+  program without time, without such a timer, or with a clock of dates (`now(D)`, a timer at a date, a window of a date
+  field). The definitions and the proof are in docs/design/item7-proof.md.
 - **Two stored instants compared** (D2). Every constant of such a comparison, positive and negative, is a constant
   of G*. Each successor zone is split, before the extrapolation, on the difference of each pair of instants held in
   variables: below each constant, equal to it, or between two; each piece is a successor, and after the

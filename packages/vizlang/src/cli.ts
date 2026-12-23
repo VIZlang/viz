@@ -49,12 +49,13 @@ Options:
                    stack: docs/limitations.md). It applies to the search without time; other
                    checks (with time, the forms of 0.x, --engine bdd) are serial.
   --accelerate     skip whole periods of a timer that re-arms itself (a poll, a
-                   heartbeat) while nothing else can happen. The result is the same
-                   whenever both searches conclude; the counts differ. A period in
-                   which something else can happen (a message, another timer) is not
-                   accelerated yet: "acceleration" in the output counts both. A
-                   counterexample is the one found without the option, which runs
-                   the search again without it.
+                   heartbeat) while nothing else can happen, and explore the
+                   others together from the (period / lag)-th on. The result is the
+                   same whenever both searches conclude; the counts differ. With a
+                   timer lag of 0, a period in which something else can happen (a
+                   message, another timer) is not accelerated yet: "acceleration" in
+                   the output counts each kind. A counterexample is the one found
+                   without the option, which runs the search again without it.
   --brokers MODE   how the search treats brokers (ports with redeliver or
                    dead_letter): "reference" (the default) or "native". Given, the
                    output has "search": the mode and, for native, each broker port

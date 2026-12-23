@@ -112,9 +112,10 @@ suggests. The language reference is [spec.md](spec.md).
     (reviewed; two cited results still to be checked against the papers before the release).
   - A timer re-armed periodically inside a long deadline costs about deadline / period zones (a 5 s poll inside
     24 h is about 17,000); a year of 1 s polls exhausts the default budget. `--accelerate` (0.2) skips the periods in
-    which nothing else can happen, and the poll's cost no longer depends on the deadline. Periods in which something
-    else can happen (clients that may send at any time) keep the cost, until milestone M2 of
-    docs/design/item7-proof.md.
+    which nothing else can happen, and with a timer lag it explores the others (clients that may send at any time)
+    together from the (period / lag)-th on: the cost no longer depends on the deadline. The others keep the cost when the
+    lag is 0, and so does every timer of a program with a clock of dates (`now(D)`, a timer at a date, a window of a
+    date field; docs/design/item7-proof.md, O4 and O3).
   - An instant cannot be sent, passed to an external or bound in a property.
   - The runtime checks the timed responses (`within`) when time passes (`tick`) and at each step, not between.
 - **Faults (0.1).**

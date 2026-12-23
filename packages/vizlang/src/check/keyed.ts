@@ -31,7 +31,7 @@ import { Zone } from "./dbm.js";
 import { Atom, ClockOp, TraceStep, ZoneClock, alarmAllowed, elapse, normalize, solveTrace, splitDiagonal, storedInstants, timeConstants, timeSlots } from "./timed.js";
 import { Acceleration, CheckOptions, CheckResult, DEFAULT_MAX_STATES, Step, cutResult } from "./explore.js";
 import { ComponentImpl, isOwnComponent } from "./impl.js";
-import { cycleOf, jump, sameRun } from "./accelerate.js";
+import { cycleOf, jump, sameRun, tail } from "./accelerate.js";
 import { StateStore, encodingHooks, omitted, sameJson } from "./encode.js";
 import { ParMerged, ParWorkerApi, StateLimit, parallelSearch, programKey } from "./par.js";
 import { Choices, LineOp, LineZoneClock, PathStep, canonical as lineCanonical, emptyZones, lineConstants, solveLines, storeZone, zoneOf } from "./lines.js";
@@ -781,17 +781,19 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   };
   let transitions = 0;
 
-  // ---- item 7 (docs/design/item7-proof.md, M1): acceleration of periodic timers, with `opts.accelerate` only
+  // ---- item 7 (docs/design/item7-proof.md): acceleration of periodic timers, with `opts.accelerate` only
   const accelerate = !!opts.accelerate && timed;
-  /** the chains skipped (Theorem B), and the firings of a periodic cycle taken as without acceleration */
-  let jumps = 0, stepped = 0;
+  /** the chains skipped (Theorem B), the firings of a cycle followed by a tail (Theorem A), and those taken as without
+   *  acceleration (no lag, so no tail) */
+  let jumps = 0, tails = 0, stepped = 0;
   /** What stands for the successor `x` of state `id` (`s`, whose choices are `values`; `k`: its stored form) in the
-   *  accelerated search: `k` itself, unless `x` is a periodic cycle and its successor is pass-through; then the first
-   *  iterate where something else can happen, or null if there is none. */
-  const accelerated = (id: number, s: State, values: (t: RType) => Value[], x: Succ, k: ReturnType<typeof keyOf>): ReturnType<typeof keyOf> | null => {
+   *  accelerated search, in order (section 7): `k` itself, unless `x` is a periodic cycle. Then, if its successor is
+   *  pass-through, the first iterate where something else can happen, or nothing if there is none; otherwise `k` and,
+   *  with a lag, the tail right after it, unless it is empty. */
+  const accelerated = (id: number, s: State, values: (t: RType) => Value[], x: Succ, k: ReturnType<typeof keyOf>): ReturnType<typeof keyOf>[] => {
     const c = cycleOf({ a: x.a, ops: x.ops!, n: x.n, whole: x.whole! }, slots, opts.noSplit ? [] : K.K);
     // C1: the successor's discrete part is the state's
-    if (!c || states[id] !== `${k.discrete}|${zones[id]!.encode()}`) return k;
+    if (!c || states[id] !== `${k.discrete}|${zones[id]!.encode()}`) return [k];
     /** pass-through: from the elapsed zone, no alarm can pass and the only run of any action is the cycle's */
     const pass = (z: Zone): boolean => {
       const outer = cutHere; // the expansion of `s` this one runs inside
@@ -803,22 +805,29 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
         throw e;
       } finally { cutHere = outer; }
     };
-    if (!pass(k.zone!)) { stepped++; return k; }
-    const inv = sem.invariants(s);
-    const j = jump(k.zone!, c, sem.lag, K.M, inv.filter((y) => y.h !== c.h), pass);
+    const inv = sem.invariants(s).filter((y) => y.h !== c.h);
+    // the new zone is normalized as every successor is (its handles are in canonical order already)
+    const as = (z: Zone) => keyOf(normalize(x.n, x.zone!, slots, K, true, x.atoms).state, z, x.atoms);
+    if (!pass(k.zone!)) {
+      // Theorem A needs a lag: without one the periods never meet (item7-proof.md O4)
+      if (!(sem.lag > 0)) { stepped++; return [k]; }
+      tails++;
+      const t = tail(k.zone!, c, sem.lag, K, inv);
+      return t ? [k, as(t)] : [k];
+    }
+    const j = jump(k.zone!, c, sem.lag, K.M, inv, pass);
     jumps++;
-    // the iterate is normalized as every successor is (its handles are in canonical order already)
-    return j && keyOf(normalize(x.n, x.zone!, slots, K, true, x.atoms).state, j.zone, x.atoms);
+    return j ? [as(j.zone)] : [];
   };
   /** with acceleration, the key it adds to a result that is not a counterexample, when the search met a periodic cycle */
-  const acceleration = (): { acceleration?: Acceleration } => (jumps || stepped ? {
+  const acceleration = (): { acceleration?: Acceleration } => (jumps || tails || stepped ? {
     acceleration: {
-      jumps, stepped,
-      ...(stepped ? { note: "a period of a timer in which something else can happen (a message, a fault, another timer or timeout, the bound of a property) is not accelerated yet: each such firing is explored one at a time, as without --accelerate" } : {}),
+      jumps, tails, stepped,
+      ...(stepped ? { note: "with a timer lag of 0 ms, a period of a timer in which something else can happen (a message, a fault, another timer or timeout, the bound of a property) is not accelerated yet: each such firing is explored one at a time, as without --accelerate" } : {}),
     },
   } : {});
-  /** Q2 (b): once a chain was skipped, a violation is reported by the search without acceleration, so that it is the
-   *  one, and the counterexample, of that search. */
+  /** Q2 (b): once a chain was skipped or a tail was looked for, a violation is reported by the search without
+   *  acceleration, so that it is the one, and the counterexample, of that search. */
   const plainViolation = (f: Failure, count: number): CheckResult => {
     const r = exploreKeyed(service, impl, { ...opts, accelerate: false, discrete: undefined, stats: undefined });
     if (r.result === "violation" && r.kind !== "unreachable_goal") return opts.timing ? { ...r, ...ms() } : r;
@@ -1139,15 +1148,14 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       if (store) addEncoded(x.n, id, k++);
       else {
         const own = keyOf(x.n, x.zone, x.atoms);
-        const next = accelerate ? accelerated(id, s, values, x, own) : own;
-        if (next) add(next, id, k);
+        for (const next of accelerate ? accelerated(id, s, values, x, own) : [own]) add(next, id, k);
         k++;
       }
       if (count() > maxStates) over = true;
     }, undefined, () => over);
     firstCut = keepCut ?? cutHere;
-    if (opts.stats) { opts.stats.jumps = jumps; opts.stats.stepped = stepped; }
-    if (f) return jumps ? plainViolation(f, before) : violation(id, f, before);
+    if (opts.stats) { opts.stats.jumps = jumps; opts.stats.tails = tails; opts.stats.stepped = stepped; }
+    if (f) return jumps || tails ? plainViolation(f, before) : violation(id, f, before);
     if (over) return budgetResult();
     return null;
   };
