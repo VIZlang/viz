@@ -13,7 +13,8 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { generatePeriodic } from "./differential/generate-periodic.js";
 import { SENDER_FORMS, rulesOf } from "./differential/frontend-rules.js";
-import { generateFrontend, madeFor } from "./differential/generate-frontend.js";
+import { recorded } from "./differential/regions.js";
+import { type Program, generateFrontend, madeFor } from "./differential/generate-frontend.js";
 import { comparePeriodic } from "./differential/periodic.js";
 import { check, generate, runComponent } from "../src/check/oracle.js";
 import { DslComponent } from "../src/check/impl.js";
@@ -491,23 +492,25 @@ cases.push(["a seeded run sends only what 'allow' lists", (a) => {
 function lemma(a: Api, s: string, c: string, depth: number, values: (t: RType) => Value[]): { ok: boolean; outcomes: Set<string>; states: number } {
   const m = a.buildModel(a.parse(s, "service"), a.parse(c, "component"));
   const comp1 = m.component!;
-  const sem = new a.Sem(m.service, new a.Dsl(comp1, m.service), { ...(comp1.per ? { per: comp1.per.type } : {}), timers: comp1.timers ?? [], entryTimers: entryTimersOf(comp1.vars) });
+  const impl = new (recorded(a.Dsl))(comp1, m.service);
+  const sem = new a.Sem(m.service, impl, { ...(comp1.per ? { per: comp1.per.type } : {}), timers: comp1.timers ?? [], entryTimers: entryTimersOf(comp1.vars) });
   const init = sem.initial();
   if (init.k !== "ok") return { ok: false, outcomes: new Set(), states: 0 };
   const outcomes = new Set<string>();
   let ok = true;
-  const rules = rulesOf(s, m.service, init.state, values, comp1);
+  const rules = rulesOf(s, m.service, init.state, values, comp1, impl);
   const seen = new Set([JSON.stringify(init.state)]);
   let level = [init.state];
   for (let d = 0; d < depth && level.length && ok; d++) {
     const next: State[] = [];
     for (const st of level) {
       const acts: Action[] = sem.enabled(st, values);
-      if (rules.listed(st, acts)) ok = false;
+      if (rules.checked(st, sem.checkState(st)) || rules.bounds(st, sem.invariants(st), sem.alarms(st)) || rules.listed(st, acts)) ok = false;
       for (const x of [...acts, { type: "advance", ms: 1 } as Action]) {
         let r;
+        impl.ran = [];
         try { r = sem.step(st, x); } catch (e) { if (x.type === "advance") continue; throw e; }
-        if (x.type !== "advance" || r.k !== "disabled") if (rules.stepped(st, x, r, { within: (h, ms, strict) => (strict ? st.now! - h < ms : st.now! - h <= ms), fresh: (h) => h === st.now })) ok = false;
+        if (x.type !== "advance" || r.k !== "disabled") if (rules.stepped(st, x, r, { within: (h, ms, strict) => (strict ? st.now! - h < ms : st.now! - h <= ms), fresh: (h, after = 0) => h === st.now! + after, ran: impl.ran })) ok = false;
         if (r.k !== "ok") { if (r.k === "disabled") continue; ok = false; continue; }
         if (r.outcome) outcomes.add(r.outcome);
         if (x.type === "lose") outcomes.add("lost");
@@ -771,21 +774,21 @@ try {
   }
   // run-timed.ts --frontend compares two searches that share the step function: it is its rules (frontend-rules.ts), not
   // the comparison, that see a wrong step. Random programs until one breaks a rule; on the sources, none does
-  type Judge = (seeds: number[]) => string;
+  type Judge = (seeds: (number | string)[]) => string;
   const judge = async (a: string | null): Promise<Judge> => {
     const dir = a === null ? path.join(pkgDir, "test", "differential") : path.join(tmp, a, "test", "differential");
     if (a !== null) fs.cpSync(path.join(pkgDir, "test", "differential"), dir, { recursive: true });
     const at = (f: string) => import(pathToFileURL(path.join(dir, f)).href);
-    const [{ generateFrontend }, { referenceTimed }, rules] = await Promise.all([at("generate-frontend.ts"), at("regions.ts"), at("frontend-rules.ts")]);
+    const [{ PROGRAMS, generateFrontend }, { referenceTimed }, rules] = await Promise.all([at("generate-frontend.ts"), at("regions.ts"), at("frontend-rules.ts")]);
     return (seeds) => {
       for (const seed of seeds) {
-        const g = generateFrontend(seed);
-        try { referenceTimed(g.service, g.component, { maxStates: 1_000, inspect: (service: RService, first: State, domain: (t: RType) => Value[], component: RComponent) => rules.rulesOf(g.service, service, first, domain, component) }); } catch (e) { return `seed ${seed}: ${(e as Error).message}`; }
+        const g = typeof seed === "number" ? generateFrontend(seed) : PROGRAMS.find((p: Program) => p.what === seed);
+        try { referenceTimed(g.service, g.component, { maxStates: 1_000, inspect: (service: RService, first: State, domain: (t: RType) => Value[], component: RComponent, impl: DslComponent) => rules.rulesOf(g.service, service, first, domain, component, impl) }); } catch (e) { return `${typeof seed === "number" ? `seed ${seed}` : `'${seed}'`}: ${(e as Error).message}`; }
       }
       return "";
     };
   };
-  const breaks = (name: string, why: string) => line(why.includes("a rule of the design is broken"), `mutation "${name}" breaks a rule of run-timed.ts --frontend: ${why || "none"}`);
+  const breaks = (name: string, why: string, needs = "") => line(why.includes("a rule of the design is broken") && why.includes(needs), `mutation "${name}" breaks a rule of run-timed.ts --frontend: ${why || "none"}`);
   const FIRST = Array.from({ length: 5 * SENDER_FORMS.length }, (_, k) => k + 1);
   const none = (await judge(null))(FIRST);
   line(none === "", `the rules of run-timed.ts --frontend hold on random programs${none && `: ${none}`}`);
@@ -793,7 +796,7 @@ try {
   for (const [what, text] of [["a property", "\n  property "], ["a goal", "\n  goal "]]) {
     const g = generateFrontend(madeFor(what === "a goal" ? "goal" : "never")[0]), moved = g.service.replace(text, text.slice(2)), m = buildModel(parse(moved, "service"), parse(g.component, "component"));
     let why = "";
-    try { rulesOf(moved, m.service, {} as State, () => [], m.component!); } catch (e) { why = (e as Error).message; }
+    try { rulesOf(moved, m.service, {} as State, () => [], m.component!, new DslComponent(m.component!, m.service)); } catch (e) { why = (e as Error).message; }
     line(moved !== g.service && /is not at the start of a line, and is not read/.test(why), `the rules refuse a program with ${what} that does not begin its line: ${why || "it is skipped"}`);
   }
   const refuse = "if (!isRR(p) || !p.provided) return;", offer = "for (const c of cs) if (used(c.ci) < p.contract.queue) sends(c.ev, this.keyProp(i, c.k));";
@@ -836,9 +839,24 @@ try {
     { name: "the backend's answer is lost when the client asks", seed: 35, file: "run/step.ts", from: "        n.ev[i] = to;\n        if (p.provided) n.last[i]", to: "        if (isRR(p) && n.cv) n.cv.forEach((cs) => { for (const c of cs) c.ci = []; });\n        n.ev[i] = to;\n        if (p.provided) n.last[i]" },
     { name: "a lost request is free", seed: 20, file: "run/step.ts", from: "  private spend(n: State, x: number) { if (n.fb[x] > 0) n.fb[x]--; }", to: "  private spend(n: State, x: number) { if (n.fb[x] > 0 && n.last[0]) n.fb[x]--; }" },
     { name: "a goal does not read a sender (SN3)", seed: 91, file: "run/step.ts", from: "matches(g.seq[s.goal[i]], port", to: "matches({ ...g.seq[s.goal[i]], sender: undefined }, port" },
-  ] as { name: string; seed?: number; file: string; from: string; to: string }[]).entries()) {
-    // `seed`: the program that breaks a rule today, tried first
-    if (await mutated(`r${k}`, [mu])) breaks(mu.name, (await judge(`r${k}`))([...(mu.seed ? [mu.seed] : []), ...FIRST]));
+    // what the handler is given and gives, the checks on a state, the bounds of time, and the places a state does not use:
+    // one for each check of the rules that no mutation above needs (`needs`: what that check says)
+    { name: "a request's handler does not run", file: "run/step.ts", from: "      out = this.impl.run(n.v, timer", to: "      out = !timer ? { vars: n.v, sends: [] } : this.impl.run(n.v, timer", needs: "handler" },
+    { name: "a timer's handler does not run", seed: "an answer with no bound that a timer gives", file: "run/step.ts", from: "    return this.handle(n, [], { timer }, null, externals, watch);", to: "    return { k: \"ok\", state: n, events: [], outcome: \"received\" };", needs: "handler" },
+    { name: "a message without a handler is taken", seed: "a request has no handler", file: "run/step.ts", from: "if (!this.impl.hasHandler(p.name, m.m)) return { k: \"violation\", kind: \"missing_handler\", state: n, events };", to: "if (!this.impl.hasHandler(p.name, m.m)) return { k: \"ok\", state: n, events, outcome: \"received\" };", needs: "missing_handler" },
+    { name: "a full queue takes a message more", seed: "a second send finds the queue of a plain backend full", file: "run/step.ts", from: "if (used(done.co[j]) >= pj.contract.queue) return { k: \"queue_full\", ev };", to: "", needs: "the design says cli?Ask(), be!Call()" },
+    { name: "a full queue of an exchange takes a message more", seed: "a second send finds the queue of an exchange full", file: "run/step.ts", from: "if (used(c.co) >= pj.contract.queue) return { k: \"queue_full\", ev };", to: "", needs: "the design says cli?Ask(), be!Call()" },
+    { name: "an answer owed for ever is no violation", seed: "an answer with no bound is owed, and never comes", file: "run/step.ts", from: "      if (open >= 0) return { kind: \"obligation\"", to: "      if (open >= 9) return { kind: \"obligation\"", needs: "obligation" },
+    { name: "a reply owed for ever is no deadlock", seed: "a request that is never answered", file: "run/step.ts", from: "        return { kind: \"deadlock\" };", to: "        return null;", needs: "deadlock" },
+    { name: "a timer may fire 1 ms late", file: "run/step.ts", from: "out.push({ h, b: this.lag, what: `timer '${this.timers[k]}'`", to: "out.push({ h, b: this.lag + 1, what: `timer '${this.timers[k]}'`", needs: "time is bounded by" },
+    { name: "a timer fires before its deadline", file: "run/step.ts", from: "    if (!this.clock.require(NOW, \">=\", { base: n.tm![k]!, off: 0 })) return { k: \"disabled\", why: `timer ${timer} is not due` };\n", to: "", needs: "is not due" },
+    { name: "a timer that fired is still armed", file: "run/step.ts", from: "    n.tm![k] = null;\n    return this.handle(n, [], { timer }", to: "    return this.handle(n, [], { timer }", needs: "the timers" },
+    { name: "a record outlives the copies of its message", file: "run/step.ts", from: "      s.dd = s.dd.filter((r) => {\n", to: "      s.dd = s.dd.filter((r) => {\n        if (r.id > 0) return true;\n", needs: "the records after" },
+    { name: "a request of a key moves the unused place of its port", file: "run/step.ts", from: "        if (p.provided) c.last = { ...m, a: [...m.a] };", to: "        if (p.provided) c.last = { ...m, a: [...m.a] };\n        n.ev[i] = to;", needs: "keeps its conversations apart" },
+    { name: "a request of a plain port opens a conversation too", file: "run/step.ts", from: "        if (p.provided) n.last[i] = { ...m, a: [...m.a] };", to: "        if (p.provided) n.last[i] = { ...m, a: [...m.a] };\n        if (n.cv) n.cv[i] = [{ k: null, o: 1, mv: to, ev: to, ci: [], co: [], last: null }];", needs: "which has one only" },
+  ] as { name: string; seed?: number | string; file: string; from: string; to: string; needs?: string }[]).entries()) {
+    // `seed`: the program that breaks a rule today, random or written by hand, tried first
+    if (await mutated(`r${k}`, [mu])) breaks(mu.name, (await judge(`r${k}`))([...(mu.seed ? [mu.seed] : []), ...FIRST]), mu.needs);
   }
   // and each form of property alone, its sender not read or read as one that no event has: one copy, whose step function
   // gives the events of a property to `change` first, and the programs made for the form

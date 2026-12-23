@@ -251,6 +251,22 @@ export class NeedTest extends Error { constructor() { super("need-test"); } }
 /** Thrown by a clock when the action is not enabled at this instant. */
 export class Disabled extends Error {}
 
+/** `ms` in ticks, `scale` per ms, or null when it is between two. A number of ms stands for the decimal it is written as,
+ *  the shortest that reads back as it: with a power of 10 ticks per ms, its digits are shifted, which is exact at any
+ *  size. Otherwise, or when it has more decimals than the scale, the product is taken as whole up to the error of binary
+ *  floating point (0.07 * 100 = 7.000000000000001). */
+export function ticksOf(ms: number, scale: number): number | null {
+  const k = Math.round(Math.log10(scale)), m = 10 ** k === scale ? /^(-?)(\d+)(?:\.(\d+))?(?:e([+-]\d+))?$/.exec(String(ms)) : null;
+  if (m) {
+    const zeros = k - (m[3]?.length ?? 0) + Number(m[4] ?? 0);
+    if (zeros >= 0) return Number(`${m[1]}${m[2]}${m[3] ?? ""}e${zeros}`);
+  }
+  const ticks = Math.round(ms * scale);
+  return Math.abs(ms * scale - ticks) > 1e-6 ? null : ticks;
+}
+/** whether a refusal says that a number would leave the exact integers: of the clock, or of a timeline's counter */
+export const inexact = (why: string): boolean => /2\^53|beyond the exact integers/.test(why);
+
 /** The concrete clock: instants are whole ticks (`scale` per ms), `now` is the state's. */
 export class ConcreteClock implements StepClock {
   constructor(private s: State, private scale: number) {}
@@ -261,9 +277,8 @@ export class ConcreteClock implements StepClock {
   require(a: TimeRef, op: string, b: TimeRef) { return this.test(a, op, b); }
   window(lo: number, hi: number, given: number | undefined) {
     const o = given ?? lo;
-    // a decimal of ms is whole ticks up to the error of binary floating point (0.07 * 100 = 7.000000000000001)
-    const ticks = Math.round(o * this.scale);
-    if (!(o >= lo && o <= hi) || Math.abs(o * this.scale - ticks) > 1e-6) throw new Disabled(`the offset ${o} ms is outside the window ${lo}..${hi} ms, or between ticks`);
+    const ticks = ticksOf(o, this.scale);
+    if (!(o >= lo && o <= hi) || ticks === null) throw new Disabled(`the offset ${o} ms is outside the window ${lo}..${hi} ms, or between ticks`);
     return exact(this.s.now! + ticks);
   }
 }
@@ -778,7 +793,10 @@ export class Semantics {
         if (!(at >= 0 && at < cl.span)) throw new Error(`the run's first instant is outside ${cl.text().replace(/^runs inside /, "")}`);
         const { t, end } = cl.at(at);
         state.dk.t = t;
-        state.dk.h = end.map((e) => Math.round((e - at) * scale));
+        // (an end is whole ms: the ticks from the start's whole ms to it, less the start's decimals, are exact below 2^53.
+        // The ticks of either from the start of the range may be past it, and the difference in ms may be rounded)
+        const whole = Math.floor(at), part = Math.round((at - whole) * scale);
+        state.dk.h = end.map((e) => (e - whole) * scale - part);
       }
     }
     return { k: "ok", state };
@@ -1160,10 +1178,8 @@ export class Semantics {
   private advance(n: State, ms: number): StepResult {
     const scale = this.opts.scale ?? 1;
     if (!this.timed) throw new Error("advance: the program does not use time");
-    // whole ticks up to the error of binary floating point, as for an offset in a window
-    // (relative to its size: a number of ms and its product with the scale are each off by half a unit in the last place)
-    const ticks = Math.round(ms * scale);
-    if (!(ms >= 0) || Math.abs(ms * scale - ticks) > Math.max(1e-6, ticks * 2 ** -51)) throw new Error(`advance: ${ms} ms is not a whole number of ticks (${scale} per ms)`);
+    const ticks = ticksOf(ms, scale);
+    if (!(ms >= 0) || ticks === null) throw new Error(`advance: ${ms} ms is not a whole number of ticks (${scale} per ms)`);
     const target = n.now! + ticks;
     // F5b: the units that end on the way, each at its instant (at one instant, in the clocks' order); time stops at
     // the end of the first range that ends. A boundary that starts no timer and ends no range only moves its clock

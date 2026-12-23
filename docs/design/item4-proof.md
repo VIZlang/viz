@@ -631,6 +631,13 @@ M1 is independent of everything else in 0.2. M3 and M4 need M2.
   equal. Those digests are then written again, which asks for the owner's review; (b) the list stays, and docs/spec.md
   says what it holds. Proposed: (a).
 
+- **O7. A start finer than its number.** The start of a run is held as a number of ms since the start of the range. Far
+  into the range its last decimals do not fit: a start 21 h 35 min in, written `…:00.000000000008`, runs as
+  `…:00.000000000015`, which is the start the trace shows and replays. No verdict reads it: `viz check` covers every
+  start. Solutions: (a) hold a start as whole ms and its decimals apart, and count the ticks from the two, so that
+  every start of at most 9 decimals of ms is the one written; (b) refuse such a start with `trace.decimals`.
+  Proposed: (a).
+
 ## 12. Decisions for the owner
 
 **Decided by the owner (2026-12-19):** Q1 as recommended, (a): the O-mono semantics. **The other questions, decided by the owner (2026-12-19) under the condition that each obeys the principles of the design:** Q2 (b), Q3 (a), Q4 (a) in 0.2, with (b) after under O1, Q5 (a), Q6 (a), Q7 (a, changed under the owner's condition: principle 5 of the design, the closed loop: a monitor off by default leaves A-TZ1, an assumption the verdict rests on and that can be watched, neither proven nor monitored in a default run; the monitor is therefore always on for a program with a named zone, and also reports a host without data for the zone; it reads the host's data in the monitor only, never in the semantics, so no verdict changes), Q8 (a).

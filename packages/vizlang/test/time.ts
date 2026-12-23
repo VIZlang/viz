@@ -4,7 +4,7 @@
 // The random programs are in differential/run-timed.ts (the region-graph differential).
 import { check, runComponent as runAny } from "../src/check/oracle.js";
 import type { Step } from "../src/check/explore.js";
-import { Semantics } from "../src/run/step.js";
+import { Semantics, ticksOf } from "../src/run/step.js";
 
 type R = ReturnType<typeof check>;
 let failures = 0, passes = 0;
@@ -501,14 +501,107 @@ console.log("[viz run --seed at the limits of exact numbers]");
   };
   const fine = runs("1min in @2027-01-01T00:00 .. @2027-01-01T01:00", "@2027-01-01T00:07:07.1231327356", "stopped") || runs("1d in @2027-01-01 .. @2027-01-20", "@2027-01-01T00:07:07.12310598", "stopped");
   line(!fine, fine || "starts with 7 and 5 decimals of ms: the time to the end of a unit is a whole number of ticks, and the runs replay");
-  const far = runs("1d in @2027-01-01 .. @2027-01-20", "@2027-01-01T00:00:00.000000000001", "trace.decimals");
-  line(!far, far || "a day at 9 decimals of ms is past 2^53 ticks: trace.decimals, not a crash");
+  const far = runs("1d in @2027-01-01 .. @2027-01-20", "@2027-01-01T00:00:00.000000000001", "stopped");
+  line(!far, far || "a day at 9 decimals of ms is past 2^53 ticks: that step is not taken, and the run goes on with the others");
   let back = "";
   for (let seed = 1; seed <= 30; seed++) {
     const r = runAny("type L = timeline back 4503599627370497 max 3\ncontract C { message Go  message Ok  queue 1  protocol { initial I  I ? Go -> W  W ! Ok -> I } }\nservice S {\n  provides cli: C\n}\n", "component X for S {\n  var l: L\n  on cli?Go { l = now(L)  send cli!Ok }\n}\n", { seed, steps: 60 }) as R;
     if (r.result !== "stopped") back ||= `seed ${seed}: ${r.message}`;
   }
   line(!back, back || "a timeline's move back past the exact integers is not drawn");
+}
+
+console.log("[viz run --seed near 2^53: a step that would pass it is drawn again]");
+{
+  type R = { result: string; code?: string; message?: string; steps?: unknown[]; enabled?: { type: string }[] };
+  const svc = (type: string, go = "message Go") => `${type}\ncontract C { ${go}  message Ok  queue 1  protocol { initial I  I ? Go -> W  W ! Ok -> I } }\nservice S {\n  provides cli: C\n  time { timer lag 0ms }\n}\n`;
+  const dated = "component X for S {\n  var d: D\n  timer t\n  on cli?Go { d = now(D)  start t after 3h }\n  on t { send cli!Ok }\n}\n";
+  /** the first seed whose run does not end as `want`, gives no steps, does not replay, or lists a move that is refused */
+  const runs = (service: string, component: string, start: string | null, steps: number, want: string): string => {
+    for (let seed = 1; seed <= 40; seed++) {
+      let r: R;
+      try { r = runAny(service, component, { seed, steps, ...(start ? { trace: [{ action: "initial state", start }] as never } : {}) }) as R; } catch (e) { return `seed ${seed} throws ${(e as Error).message}`; }
+      if (r.code !== want) return `seed ${seed}: ${r.result} ${r.code} ${r.message ?? ""}`;
+      if (!r.steps) return `seed ${seed}: no steps`;
+      if (JSON.stringify((runAny(service, component, { trace: r.steps as never }) as R).steps) !== JSON.stringify(r.steps)) return `seed ${seed}: its trace does not replay`;
+      for (const act of (r.enabled ?? []).filter((x) => x.type === "move")) {
+        const next = runAny(service, component, { trace: [...r.steps, { act }] as never }) as R;
+        if (next.result === "error") return `seed ${seed}: lists ${JSON.stringify(act)}, which is refused: ${next.message}`;
+      }
+    }
+    return "";
+  };
+  const day = "type D = date 1d in @2027-01-01 .. @2027-01-01 zone +00:00", days = "type D = date 1d in @2027-01-01 .. @2027-01-20 zone +00:00", hours = "type D = date 1h in @2027-01-01T00:00 .. @2027-01-01T04:00 zone +00:00";
+  const moves = "component X for S {\n  var l: L\n  on cli?Go { l = now(L)  send cli!Ok }\n}\n", takes = "component X for S {\n  var l: L\n  on cli?Go(x) { l = x  send cli!Ok }\n}\n";
+  for (const [what, service, component, start, steps, want] of [
+    ["the time to the end of a unit is exact where the product with the scale is not", svc(day), dated, "@2027-01-01T00:00:00.00000000001", 60, "stop.no_action"],
+    ["two instants a tick apart that are one number of ms: time passes in exact parts", svc("type D = date 144min in @2027-01-01T00:00 .. @2027-01-01T00:00 zone +00:00"), dated, "@2027-01-01T00:00:00.000000000008", 60, "stop.no_action"],
+    ["a run that ends before a deadline past 2^53 is not refused for it", svc(days), dated, "@2027-01-01T00:00:00.000000000001", 1, "stop.step_limit"],
+    ["when every step left passes 2^53: trace.decimals, with the steps, not trace.invalid", svc(hours), dated, "@2027-01-01T00:00:00.000000000001", 40, "trace.decimals"],
+    ["the offset of a delivery on a timeline near the exact integers", svc("type L = timeline back 9007199254740990 max 1", "message Go(x: L[-10..10])"), takes, null, 60, "stop.step_limit"],
+    ["a move that is refused is not listed at the stop", svc("type L = timeline back 4503599627370497 max 3"), moves, null, 4, "stop.step_limit"],
+  ] as const) {
+    const bad = runs(service, component, start, steps, want);
+    line(!bad, bad ? `${what}: ${bad}` : what);
+  }
+  // the last tick of a day, far into the range: its end is counted from the start's whole ms and its decimals, since the
+  // ticks of either from the start of the range are past 2^53
+  const far = "component X for S {\n  var d: D\n  on cli?Go { d = now(D)  send cli!Ok }\n}\n", twoYears = svc("type D = date 1d in @2027-01-01 .. @2028-12-31 zone +00:00");
+  let wrong = "";
+  for (let day = 0; day < 700; day += 7) {
+    const iso = (k: number) => new Date(Date.UTC(2027, 0, 1 + day + k)).toISOString().slice(0, 10);
+    for (const [ms, want] of [[[0.999999999], iso(0)], [[0.999999999, 0.000000001], iso(1)]] as const) {
+      const trace = [{ action: "initial state", start: `@${iso(0)}T23:59:59.999` }, ...ms.map((x) => ({ act: { type: "advance", ms: x } })), { act: { type: "env_send", port: "cli", msg: "Go", values: [] } }, { act: { type: "deliver", port: "cli" } }];
+      const last = JSON.stringify((runAny(twoYears, far, { trace: trace as never }) as R).steps?.at(-1));
+      if (!last?.includes(`"d":"@${want}"`)) wrong ||= `after ${ms.join(" and ")} ms from @${iso(0)}T23:59:59.999, now(D) is not ${want}: ${last}`;
+    }
+  }
+  line(!wrong, wrong || "the last tick of a day and the first of the next, 9 decimals of ms, on 100 days of two years");
+  // a run to the end of the range: its advances add up to the ticks from the start to the end, not to one more or less
+  let short = "";
+  for (const [ms, scale] of [["1008.29348951", 1e8], ["5000.00000007", 1e8], ["3456.123456789", 1e9], ["77.000000008", 1e9]] as const) {
+    const type = scale === 1e8 ? day : "type D = date 144min in @2027-01-01T00:00 .. @2027-01-01T00:00 zone +00:00", [whole, part] = ms.split(".");
+    const start = `@2027-01-01T00:00:${String(Math.floor(Number(whole) / 1000)).padStart(2, "0")}.${String(Number(whole) % 1000).padStart(3, "0")}${part}`;
+    const want = BigInt(scale) * (scale === 1e8 ? 86_400_000n : 8_640_000n) - BigInt(whole) * BigInt(scale) - BigInt(part);
+    for (let seed = 1; seed <= 10; seed++) {
+      const r = runAny(svc(type), dated, { seed, steps: 60, trace: [{ action: "initial state", start }] as never }) as R;
+      const sum = ((r.steps ?? []) as { act?: { type: string; ms: number } }[]).reduce((n, x) => n + (x.act?.type === "advance" ? BigInt(ticksOf(x.act.ms, scale)!) : 0n), 0n);
+      if (r.code !== "stop.no_action" || sum !== want) short ||= `from ${start}, seed ${seed}: ${r.code}, ${sum} ticks, ${want} expected`;
+    }
+  }
+  line(!short, short || "a run to the end of a range takes the exact number of ticks");
+  // a delivery whose window passes the exact integers in part: its offset is drawn from the rest
+  const edge = "type L = timeline back 1 max 1\ncontract C { message Go(x: L[-10..10])  message Ok  queue 1  protocol { initial I  I ? Go -> W  W ! Ok -> F } }\nservice S {\n  provides cli: C\n}\n";
+  const upTo = [{ act: { type: "move", line: "L", delta: 1 } }, { act: { type: "move", line: "L", delta: -1 } }, { act: { type: "move", line: "L", delta: Number.MAX_SAFE_INTEGER } }, { act: { type: "env_send", port: "cli", msg: "Go", values: [null] } }];
+  let ends = "";
+  for (let seed = 1; seed <= 40; seed++) {
+    const r = runAny(edge, takes, { trace: upTo as never, seed, steps: 5 }) as R;
+    if (r.result !== "stopped") ends ||= `seed ${seed}: ${r.result} ${r.message}`;
+  }
+  line(!ends, ends || "a delivery with a part of its window past the exact integers is drawn in the other part");
+  const step = Semantics.prototype.step;
+  let hidden = "";
+  Semantics.prototype.step = function (...a: Parameters<typeof step>) { if (a[1].type === "deliver") throw new TypeError("boom 2^53"); return step.apply(this, a); };
+  try { hidden = JSON.stringify(runAny(svc(days), dated, { seed: 1, steps: 20 })).slice(0, 160); } catch (e) { if ((e as Error).message !== "boom 2^53") hidden = (e as Error).message; } finally { Semantics.prototype.step = step; }
+  line(!hidden, hidden || "a crash in a seeded step is not passed over as a step past the exact integers");
+  const offset = runAny(svc("", "message Go(t: time[0ms..2h])"), "component X for S {\n  var e: time\n  on cli?Go(t) { e = t  send cli!Ok }\n}\n", { trace: [{ act: { type: "env_send", port: "cli", msg: "Go", values: [null] } }, { act: { type: "deliver", port: "cli", times: [33202.2715604] } }] as never }) as R;
+  line(offset.result === "stopped", `an offset with 7 decimals of ms is taken, as an advance is: ${offset.result} ${offset.message ?? ""}`);
+}
+
+console.log("[a number of ms in ticks]");
+{
+  const bad: string[] = [];
+  for (const [ms, scale, want] of [[0.07, 100, 7], [0.07, 10, null], [43199999.99999999, 1e8, 4319999999999999], [33202.2715604, 1e7, 332022715604], [1e-7, 1e7, 1], [1.5e-7, 1e7, null], [0, 1, 0], [-0.5, 10, -5], [86400000, 1, 86400000], [0.5, 1, null], [0.5, 2, 1], [0.25, 2, null]] as const) {
+    const got = ticksOf(ms, scale);
+    if (got !== want) bad.push(`${ms} ms at ${scale}: ${got}, ${want} expected`);
+  }
+  // every whole number of ticks of at most 15 digits comes back from its ms (with more, two of them may be one number)
+  for (const scale of [1, 10, 1000, 1e6, 1e9]) for (let k = 0; k < 2000; k++) {
+    const t = 999_999_999_999_999 - k * 123_456_789;
+    if (ticksOf(t / scale, scale) !== t) bad.push(`${t} ticks at ${scale}`);
+    if (ticksOf((k * 7 + 1) / scale, scale) !== k * 7 + 1) bad.push(`${k * 7 + 1} ticks at ${scale}`);
+  }
+  line(!bad.length, bad.length ? bad.slice(0, 3).join("; ") : "the decimals of ms are read as they are written, at any size");
 }
 
 console.log("[a crash of the checker in a trace's step]");
@@ -526,6 +619,20 @@ console.log("[a crash of the checker in a trace's step]");
     const bad = crashes(act);
     line(!bad, bad || `a crash in the step of '${act.type}' is not reported as an invalid trace`);
   }
+}
+
+console.log("[a crash of the checker in the list of steps at the end of a trace]");
+{
+  const service = "contract C { message Go  message Ok  queue 1  protocol { initial I  I ? Go -> W  W ! Ok -> I } }\nservice S {\n  provides cli: C\n  time { timer lag 0ms }\n}\n";
+  const component = "component X for S {\n  timer t\n  on cli?Go { start t after 1s }\n  on t { send cli!Ok }\n}\n";
+  const trace = [{ act: { type: "env_send", port: "cli", msg: "Go", values: [] } }, { act: { type: "deliver", port: "cli" } }, { act: { type: "advance", ms: 1000 } }];
+  const step = Semantics.prototype.step, sane = runAny(service, component, { trace: trace as never }) as { enabled?: { type: string }[] };
+  let got = "";
+  for (const E of [TypeError, RangeError]) {
+    Semantics.prototype.step = function (...a: Parameters<typeof step>) { if (a[1].type === "timer") throw new E("boom"); return step.apply(this, a); };
+    try { got ||= `${E.name} hidden: ${JSON.stringify(runAny(service, component, { trace: trace as never })).slice(0, 160)}`; } catch (e) { if ((e as Error).message !== "boom") got ||= (e as Error).message; } finally { Semantics.prototype.step = step; }
+  }
+  line(!!sane.enabled?.some((x) => x.type === "timer") && !got, got || "a timer that is due is listed, and a crash of its step is not hidden");
 }
 
 console.log("[viz run --seed with two timers]");
