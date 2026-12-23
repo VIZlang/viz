@@ -339,6 +339,8 @@ export function generateForgotten(seed: number): Program {
   const asKey = lease === "K" && !per && pure !== "asked" && of([false, true]);
   const back = "cli", other = form === "one port" ? "cli" : "web";
   const property = of(["never cli!Busy", "at_most 0 cli!Busy", ...(per ? [] : ["for each j: never cli[j]!Busy"])]);
+  // the keys of the second port have a type of their own, or the first's: with one of their own the program is smaller
+  const own = form === "two ports" && of([false, true]);
   // a value that is asked about and dropped before the reply, so that the client, which sends after it, brings one that
   // is not it: the one value that the state holds then, the key, breaks nothing
   if (pure === "asked") return {
@@ -375,7 +377,7 @@ ${open ? "  request Open -> Yes within 1ms else Busy\n" : ""}${use ? "  request 
 `;
   const service = `type K = opaque
 type L = opaque
-${form === "one port" ? contract("C", true, true) : contract("C", false, true) + contract("D", true, false)}service S {
+${own ? "type J = opaque\n" : ""}${form === "one port" ? contract("C", true, true) : contract("C", false, true) + contract("D", true, false).replace("k: K", own ? "k: J" : "k: K")}service S {
   provides cli: C${per ? "" : " max 1"}
 ${form === "one port" ? "" : `  provides web: D${per ? "" : " max 1"}\n`}${pure ? `  external pure ok(l: ${lease}): bool\n` : ""}  property p: ${property}
   time { timer lag 0ms }
@@ -394,5 +396,5 @@ ${once ? "" : "  var made: bool = false\n"}${late ? "  timer t\n" : ""}  on ${at
   on ${at(back)}?Use(l) { if ${told} { send ${at(back)}!Yes } else { send ${at(back)}!Busy } }
 ${late ? `  on t { tok = new }\n` : ""}}
 `;
-  return { what: [form, late ? "a timer" : "a handler", lease === "K" ? asKey ? "its key" : "a key" : "a lease", pure || "no external"].join(", "), verdict: "property p", service, component };
+  return { what: [form, late ? "a timer" : "a handler", lease === "K" ? asKey ? "its key" : "a key" : "a lease", pure || "no external", ...(own ? ["two key types"] : [])].join(", "), verdict: "property p", service, component };
 }
