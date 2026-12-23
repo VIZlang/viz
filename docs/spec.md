@@ -628,14 +628,17 @@ component C for S {
   same number of states whatever the deadline. When something else can happen in the period (a client that may send at any
   time) and the timer lag L is not 0, the periods P are explored one at a time up to the ⌈P / L⌉-th after the firing, and
   all the later ones together, as one zone: a 1 s heartbeat with a lag of 50 ms has the same number of states inside a
-  minute or a month. The result is the same whenever both searches conclude; `states` and `transitions` differ. A
+  minute or a month. The later ones are taken together only when no other deadline comes before there are more than four of
+  them. A second periodic timer is such a deadline: two heartbeats of 1 s with a lag of 300 ms cost the same with and
+  without the option, and the cost grows with the deadline (391 states inside 10 s, 3,631 inside 80 s; an open item, O6
+  of the document below). The result is the same whenever both searches conclude; `states` and `transitions` differ. A
   violation found after either is reported by the search without acceleration, which then runs: it is that search's,
   counterexample included, byte for byte. If that search reaches a limit first (the state
   budget), the result is `inconclusive` with the code `limit.accelerated_trace`, and its reason names the violation
   found. When the search met such a timer, a result other than a counterexample has `acceleration`: `jumps`, the chains
-  of periods skipped; `tails`, the firings whose later periods were taken as one zone (or are none, when another deadline
-  comes first); `stepped`, the firings with a lag of 0 explored one at a time because something else could happen in the
-  period, which are not accelerated yet; and a `note` that says so when there are any. The option changes nothing on a
+  of periods skipped; `tails`, the firings whose later periods were taken as one zone; `stepped`, the firings explored one
+  at a time because something else could happen in the period and the lag is 0 or another deadline comes too soon, which
+  are not accelerated yet; and a `note` that says so, and why, when there are any. The option changes nothing on a
   program without time, without such a timer, or with a clock of dates (`now(D)`, a timer at a date, a window of a date
   field). The definitions and the proof are in docs/design/item7-proof.md.
 - **Two stored instants compared** (D2). Every constant of such a comparison, positive and negative, is a constant

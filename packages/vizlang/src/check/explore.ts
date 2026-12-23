@@ -69,9 +69,9 @@ export function faultBudgets(service: RService): FaultBudget[] {
 
 /** Item 7: what `accelerate` did, on a result that is not a counterexample, when the search met a periodic timer:
  *  `jumps`, the chains of whole periods it skipped, in which nothing else could happen; `tails`, the firings, with
- *  something else possible in the period, whose later periods it took as one zone from the ceil(P / lag)-th on (none when
- *  another deadline comes before that period); `stepped`, such firings with a lag of 0, explored one at a time as without
- *  the option; `note` says so when there are any of these. */
+ *  something else possible in the period, whose later periods it took as one zone from the ceil(P / lag)-th on; `stepped`,
+ *  such firings explored one at a time as without the option, since the lag is 0 or another deadline comes before enough
+ *  later periods; `note` says so, and why, when there are any of these. */
 export interface Acceleration { jumps: number; tails: number; stepped: number; note?: string }
 
 /** `ms` (the time the check took) is only present when the `timing` option is set: without it, the result is the
@@ -146,9 +146,10 @@ export interface CheckOptions {
    *  only) */
   everyOrder?: boolean;
   /** item 7 (docs/design/item7-proof.md): skip whole periods of a periodic timer in which nothing else can happen (Theorem
-   *  B), and with a timer lag take its periods, from one on, as one zone (Theorem A). Off by default. The result is the
-   *  same whenever both searches conclude; the counts differ. A counterexample is the one of the search without it,
-   *  which runs again when a violation is found after either. It applies to programs with time. */
+   *  B), and with a timer lag take its periods, from one on, as one zone (Theorem A), if no other deadline comes first.
+   *  Off by default. The result is the same whenever both searches conclude; the counts differ. A counterexample is the
+   *  one of the search without it, which runs again when a violation is found after either. It applies to programs with
+   *  time. */
   accelerate?: boolean;
   /** PO16: the search without time on this many worker threads besides the caller's (docs/design/item11-parallel.md).
    *  Off by default; it needs `sources`, and is off with time, with a host's own component and with the tests' hooks

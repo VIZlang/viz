@@ -7,7 +7,8 @@
 //
 // With `forms`, about four programs in ten have a form that came after the proof of Theorem A (its section 5.1): the
 // period is a value of a duration type, taken from the message, in a variable or in the entry of a map; or the client's
-// contract has a request clause. The other choices of a seed are the same with and without it.
+// contract has a request clause. And half the programs have longer waits. The other choices of a seed are the same with and
+// without it.
 import { rng } from "./generate-timed.js";
 
 export function generatePeriodic(seed: number, forms = false): { service: string; component: string } {
@@ -18,7 +19,10 @@ export function generatePeriodic(seed: number, forms = false): { service: string
   const choose = <T>(xs: T[]) => xs[Math.floor(rnd() * xs.length)];
   const p = (x: number) => rnd() < x;
   const c = () => choose([0, 1, 2, 3]);
-  const long = () => choose([1, 2, 4, 5, 6, 7, 8, 9, 11, 13]);
+  // with `forms`, half the programs have every long duration 12 ms longer: a tail is taken only where more than four
+  // periods fit in it (section 7)
+  const far = forms && rng(seed * 17 + 3)() < 0.5 ? 12 : 0;
+  const long = () => choose([1, 2, 4, 5, 6, 7, 8, 9, 11, 13]) + far;
   const lag = choose([0, 0, 1, 2, 3]);
   const period = p(0.08) ? 0 : choose([1, 2, 3]);
   const first = p(0.6) ? period : c();
@@ -33,7 +37,7 @@ export function generatePeriodic(seed: number, forms = false): { service: string
     ...(ping ? ["at_most 1 cli!Pong within 2ms"] : []),
   ].filter(() => p(0.28));
   // a contract with clauses has one for every request, and the bound of its reply
-  const clause = form === "clause" && !ping ? `  request Req -> Resp within ${1 + Math.floor(rndForm() * 14)}ms else Late` : "";
+  const clause = form === "clause" && !ping ? `  request Req -> Resp within ${1 + Math.floor(rndForm() * 14) + far}ms else Late` : "";
   const byValue = form === "variable" || form === "entry";
   const other2 = period === 0 ? 0 : 1 + (period % 3);
   const armed = form === "variable" ? "per" : form === "entry" ? "m[0].per" : `${period}ms`;

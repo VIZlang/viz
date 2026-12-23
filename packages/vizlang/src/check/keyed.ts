@@ -31,7 +31,7 @@ import { Zone } from "./dbm.js";
 import { Atom, ClockOp, TraceStep, ZoneClock, alarmAllowed, elapse, normalize, solveTrace, splitDiagonal, storedInstants, timeConstants, timeSlots } from "./timed.js";
 import { Acceleration, CheckOptions, CheckResult, DEFAULT_MAX_STATES, Step, cutResult } from "./explore.js";
 import { ComponentImpl, isOwnComponent } from "./impl.js";
-import { cycleOf, jump, sameRun, tail } from "./accelerate.js";
+import { cycleOf, jump, sameRun, tail, worthATail } from "./accelerate.js";
 import { StateStore, encodingHooks, omitted, sameJson } from "./encode.js";
 import { ParMerged, ParWorkerApi, StateLimit, parallelSearch, programKey } from "./par.js";
 import { Choices, LineOp, LineZoneClock, PathStep, canonical as lineCanonical, emptyZones, lineConstants, solveLines, storeZone, zoneOf } from "./lines.js";
@@ -779,12 +779,12 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   // ---- item 7 (docs/design/item7-proof.md): acceleration of periodic timers, with `opts.accelerate` only
   const accelerate = !!opts.accelerate && timed;
   /** the chains skipped (Theorem B), the firings of a cycle followed by a tail (Theorem A), and those taken as without
-   *  acceleration (no lag, so no tail) */
+   *  acceleration (no tail: no lag, or another deadline cuts it) */
   let jumps = 0, tails = 0, stepped = 0;
   /** What stands for the successor `x` of state `id` (`s`, whose choices are `values`; `k`: its stored form) in the
    *  accelerated search, in order (section 7): `k` itself, unless `x` is a periodic cycle. Then, if its successor is
    *  pass-through, the first iterate where something else can happen, or nothing if there is none; otherwise `k` and,
-   *  with a lag, the tail right after it, unless it is empty. */
+   *  with a lag, the tail right after it, if the other deadlines leave room for it. */
   const accelerated = (id: number, s: State, values: (t: RType) => Value[], x: Succ, k: ReturnType<typeof keyOf>): ReturnType<typeof keyOf>[] => {
     const c = cycleOf({ a: x.a, ops: x.ops!, n: x.n, whole: x.whole! }, slots, opts.noSplit ? [] : K.K);
     // C1: the successor's discrete part is the state's
@@ -806,9 +806,10 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     if (!pass(k.zone!)) {
       // Theorem A needs a lag: without one the periods never meet (item7-proof.md O4)
       if (!(sem.lag > 0)) { stepped++; return [k]; }
-      tails++;
-      const t = tail(k.zone!, c, sem.lag, K, inv);
-      return t ? [k, as(t)] : [k];
+      const t = worthATail(k.zone!, c, sem.lag, K, inv) ? tail(k.zone!, c, sem.lag, K, inv) : null;
+      const next = t ? [k, as(t)] : [k];
+      if (next.length > 1) tails++; else stepped++;
+      return next;
     }
     const j = jump(k.zone!, c, sem.lag, K.M, inv, pass);
     jumps++;
@@ -818,10 +819,12 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   const acceleration = (): { acceleration?: Acceleration } => (jumps || tails || stepped ? {
     acceleration: {
       jumps, tails, stepped,
-      ...(stepped ? { note: "with a timer lag of 0 ms, a period of a timer in which something else can happen (a message, a fault, another timer or timeout, the bound of a property) is not accelerated yet: each such firing is explored one at a time, as without --accelerate" } : {}),
+      ...(stepped ? { note: `${sem.lag > 0
+        ? "a period of a timer in which something else can happen (a message, a fault, another timer or timeout, the bound of a property) is not accelerated yet when another deadline comes before enough later periods to take together"
+        : "with a timer lag of 0 ms, a period of a timer in which something else can happen (a message, a fault, another timer or timeout, the bound of a property) is not accelerated yet"}: each such firing is explored one at a time, as without --accelerate` } : {}),
     },
   } : {});
-  /** Q2 (b): once a chain was skipped or a tail was looked for, a violation is reported by the search without
+  /** Q2 (b): once a chain was skipped or a tail was taken, a violation is reported by the search without
    *  acceleration, so that it is the one, and the counterexample, of that search. */
   const plainViolation = (f: Failure, count: number): CheckResult => {
     const r = exploreKeyed(service, impl, { ...opts, accelerate: false, discrete: undefined, stats: undefined });

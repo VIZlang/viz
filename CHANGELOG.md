@@ -162,13 +162,15 @@ breaking changes.
   the 5 s poll of `test/time.ts` takes 6 states whatever its deadline, against one per period. Where something else can
   happen in the period (a client that may send at any time), and the timer lag is not 0, it explores all the periods from
   the (period / lag)-th on as one zone (Theorem A): a 1 s heartbeat with a lag of 50 ms takes 116 states inside a minute or
-  a month. The result is the same whenever both searches conclude, the counts differ, and a violation found after either is
-  reported by the search without acceleration, counterexample included; when that search reaches a limit first, the result
-  is `inconclusive` with the new code `limit.accelerated_trace`. The new key `acceleration` (`jumps`, `tails`,
-  `stepped`, `note`), only with the option and only when the search met such a timer, says what was skipped, what was
-  taken as one zone, and what is not accelerated yet: with a lag of 0, periods in which something else can happen. A
-  program with a clock of dates (`now(D)`, a timer at a date, a window of a date field) is searched as before (section
-  5.1 of the document goes through the forms of 0.2). `test/accelerate.ts`, with 24 mutations, and
+  a month. It does so only when more than four of them come before any other deadline: taking fewer stored more states
+  than the plain search in programs with two periodic timers. There the cost still grows with the deadline (O6). The
+  result is the same whenever both searches conclude, the counts differ, and a violation found after either is reported
+  by the search without acceleration, counterexample included; when that search reaches a limit first, the result is
+  `inconclusive` with the new code `limit.accelerated_trace`. The new key `acceleration` (`jumps`, `tails`, `stepped`,
+  `note`), only with the option and only when the search met such a timer, says what was skipped, what was taken as one
+  zone, and what is not accelerated yet: periods in which something else can happen, with a lag of 0 or with another
+  deadline too soon. A program with a clock of dates (`now(D)`, a timer at a date, a window of a date field) is searched
+  as before (section 5.1 of the document goes through the forms of 0.2). `test/accelerate.ts`, with 24 mutations, and
   `test/differential/run-timed.ts --periodic`.
 - **Engine E4 takes opaque values (item 5 of 0.2, milestone M1; docs/design/item5-proof.md, PO7).** `viz check
   --engine bdd` accepts opaque types in variables, message fields and the arguments of externals that are not `pure`,

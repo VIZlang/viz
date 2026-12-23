@@ -11,7 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { check } from "../src/check/oracle.js";
-import { iterate, tail } from "../src/check/accelerate.js";
+import { iterate, tail, worthATail } from "../src/check/accelerate.js";
 import { Zone, le } from "../src/check/dbm.js";
 import { renderText } from "../src/text.js";
 import { comparePeriodic } from "./differential/periodic.js";
@@ -70,7 +70,7 @@ console.log("[Theorem A: the tail is the periods from the n0-th on]");
     for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) { const b = z.at(i, j), d = v[i] - v[j]; if (b !== Infinity && (b % 2 !== 0 ? d > (b - 1) / 2 : d >= b / 2)) return false; }
     return true;
   };
-  let inside = 0, outside = 0, wrong = 0, empty = 0, beyond = 0, differ = 0;
+  let inside = 0, outside = 0, wrong = 0, empty = 0, beyond = 0, differ = 0, taken = 0, left = 0, rule = 0;
   for (let k = 0; k < 150; k++) {
     const P = int(1, 4), L = int(1, 3), n0 = Math.ceil(P / L), c = { h: 2, P };
     const z = new Zone();
@@ -83,6 +83,9 @@ console.log("[Theorem A: the tail is the periods from the n0-th on]");
     if (!T) empty++;
     // up to 24 the periods after the 30th begin later than every point
     const its = Array.from({ length: 31 - n0 }, (_, i) => iterate(R, c, L, 1e6, inv, n0 + i));
+    // the rule of cost: a tail is taken when it holds more than four periods
+    const worth = worthATail(R, c, L, { shift: 1e6, M: 1e6 }, inv);
+    if (worth !== its.slice(4).some((i) => i !== null)) rule++; else if (worth) taken++; else if (T) left++;
     for (let x = -4; x <= 24; x += 0.5) for (let y = Math.max(-4, x - 9); y <= Math.min(24, x + 9); y += 0.5) {
       const a = holds(T, x, y, -P), b = its.some((i) => holds(i, x, y, -P));
       if (a !== b) wrong++; else if (a) inside++; else outside++;
@@ -97,6 +100,7 @@ console.log("[Theorem A: the tail is the periods from the n0-th on]");
     for (const more of [M + shift + 1, M + shift + 2, M + 1000, 1e9]) if (far(more) !== cut) differ++; else beyond++;
   }
   line(wrong === 0 && inside > 5_000 && outside > 50_000 && empty > 5, `${inside} points in the tail and in a period, ${outside} in neither, ${wrong} in one alone; ${empty} tails empty`);
+  line(rule === 0 && taken > 20 && left > 5, `the rule of cost: ${taken} tails taken, ${left} that are not empty left out, ${rule} against the count of its periods`);
   line(differ === 0 && beyond > 400, `beyond M: ${beyond} zones the same as the one of M + shift + 1, ${differ} different`);
 }
 
@@ -183,6 +187,24 @@ console.log("[G3: the cost of a heartbeat, with a client that may send at any ti
   line(far.result === "proved", `30 d with a lag of 100 s inside 8,000 d: ${far.result}, ${states(far)} states`);
 }
 
+/** Two periodic timers, every `P` ms and every `Q` ms, with a lag of `L` ms, a client that may send at any time, and the end after `D` ms */
+const twoTimers = (P: number, Q: number, L: number, D: number) => heartbeat(P, L, D).map((x) => x.replace("  timer deadline\n", "  timer poll\n  timer deadline\n")
+  .replace("  start deadline after", `  start poll after ${Q}ms  start deadline after`).replace("  on deadline { cancel hb", `  on poll { start poll after ${Q}ms }\n  on deadline { cancel hb  cancel poll`)) as [string, string];
+
+console.log("[G3: the cost with two periodic timers]");
+{
+  // each cuts the other's wait: no tail fits, the cost is the one without acceleration, and it grows with the deadline
+  // (item7-proof.md, O6). Every tail that is not empty, taken, stores more than twice as many states
+  const budget = twoTimers(3, 2, 1, 20), plain = check(...budget), fast = check(...budget, { accelerate: true, maxStates: states(plain) });
+  line(plain.result === "proved" && fast.result === "proved" && states(plain) === states(fast), `3 ms and 2 ms inside 20 ms: ${states(plain)} states without, ${states(fast)} with, inside the same budget`);
+  const grow = [10_000, 20_000].map((D) => [check(...twoTimers(1000, 1000, 300, D)), check(...twoTimers(1000, 1000, 300, D), { accelerate: true })]);
+  line(grow.every(([a, b]) => a.result === "proved" && b.result === "proved" && states(a) === states(b)) && states(grow[1][1]) > 1.5 * states(grow[0][1]),
+    `two of 1 s with a lag of 300 ms inside 10 s and 20 s: ${grow.map(([a, b]) => `${states(a)} without, ${states(b)} with`).join("; ")}`);
+  // when one is much slower than the other, the tails of the faster one fit
+  const slow = twoTimers(1000, 30_000, 300, 60_000), a = check(...slow), b = check(...slow, { accelerate: true });
+  line(a.result === "proved" && b.result === "proved" && states(b) * 3 < states(a) && (accel(b)?.tails ?? 0) > 0, `1 s and 30 s inside 1 min: ${states(a)} states without, ${states(b)} with`);
+}
+
 console.log("[what the output says]");
 {
   const off = check(...poll(20)), given = check(...poll(20), { accelerate: false });
@@ -199,6 +221,10 @@ console.log("[what the output says]");
   const lagged = check(...heartbeat(1000, 300, 60_000), { accelerate: true }), l = accel(lagged);
   line(l?.jumps === 0 && l.tails > 0 && l.stepped === 0 && l.note === undefined && / firings with their later periods as one zone, 0 firings explored one at a time$/m.test(renderText(lagged as unknown as Record<string, unknown>)),
     `the same with a lag: ${l?.tails} firings with a tail, ${l?.stepped} one at a time, no note`);
+  // no tail fits: none is counted, and the text does not say that later periods were taken together
+  const cut2 = check(...twoTimers(3, 2, 1, 20), { accelerate: true }), t2 = accel(cut2);
+  line(t2?.jumps === 0 && t2.tails === 0 && t2.stepped > 0 && /another deadline comes before enough later periods/.test(t2.note ?? "") && / 0 firings with their later periods as one zone, [1-9]/.test(renderText(cut2 as unknown as Record<string, unknown>)),
+    `two periodic timers: ${t2?.tails} firings with a tail, ${t2?.stepped} one at a time, and a note that says why`);
   const lateBeat = heartbeat(1000, 300, 20_000).map((x) => x.replace("within 20300ms", "within 20299ms")) as [string, string];
   const lv = check(...lateBeat), lw = check(...lateBeat, { accelerate: true });
   line(lv.result === "violation" && JSON.stringify(lv) === JSON.stringify(lw), `a violation in a tail: the same bytes (${lv.result === "violation" ? lv.steps.length : 0} steps)`);
@@ -461,6 +487,31 @@ const DATED: Record<string, readonly [string, string]> = { "the clock of dates":
   "a timer at a date, now(D) not read": dated("+00:00", { msg: "(p: Hour)", vars: "  timer al\n", req: "start al at p", rest: `${reply}\n  on al { }` }),
   "a window of a date field, now(D) not read": dated("+00:00", { msg: "(p: Hour[0..1])", req: "h = p" }) };
 
+/** What each directed program is for: its verdict, and what the accelerated search must do in it: skip a chain ("jump"), take
+ *  a tail that is not empty ("tail"), try Theorem A or B and leave the firing as it is ("stepped"), or find no cycle */
+const EXPECTED: Record<string, readonly [verdict: string, reach: "jump" | "tail" | "stepped" | "no cycle"]> = {
+  "two instants exchanged each period": ["property", "no cycle"],
+  "another timer's run is cut (more than 12 external results)": ["inconclusive", "jump"],
+  "a timer of an entry, with another entry's": ["proved", "jump"],
+  "the phase of the timer when another one fires": ["property", "jump"],
+  "a message whose answer depends on the instant": ["proved", "jump"],
+  "an external result whose effect depends on the instant": ["proved", "stepped"],
+  "G2: the gap of section 5": ["proved", "stepped"],
+  "G2: the gap of section 5, in its own numbers": ["proved", "stepped"],
+  "the same with nothing else possible: a jump": ["proved", "jump"],
+  "a gap after a firing at one instant": ["proved", "stepped"],
+  "a period before the tail's first": ["property", "tail"],
+  "a gap above the largest offset": ["proved", "tail"],
+  "another timer that ends the wait, observed": ["proved", "tail"],
+  "a deadline only a late period can pass": ["property", "tail"],
+  "a request clause kept": ["proved", "tail"],
+  "a request clause missed by 1 ms": ["property", "tail"],
+  "a period in the entry of a map": ["proved", "tail"],
+  "dates as values, with no clock of dates": ["proved", "tail"],
+};
+/** the one whose tail holds too few periods to be taken, and is taken with the rule of cost off: the mutations need it */
+const SHORT = "a gap after a firing at one instant";
+
 /** G1 on the directed programs, then on the seeds, up to the first failure. */
 const gate = (chk: typeof check, n: number): { why: string | null; where: string; jumps: number; tails: number; ran: number } => {
   let jumps = 0, tails = 0;
@@ -479,6 +530,8 @@ const gate = (chk: typeof check, n: number): { why: string | null; where: string
   }
   return { why: null, where: "", jumps, tails, ran: n };
 };
+/** whether the programs of a run of the gate skip periods, and take tails that are not empty, often enough */
+const reached = (g: { jumps: number; tails: number }): boolean => g.jumps > seeds / 20 && g.tails > seeds / 20;
 /** G3's heartbeat: how its cost grows with the deadline, or null */
 const cost = (chk: typeof check): string | null => {
   const [a, b] = [40, 80].map((n) => states(chk(...heartbeat(1000, 300, n * 1000), { accelerate: true })));
@@ -488,7 +541,9 @@ const cost = (chk: typeof check): string | null => {
 console.log("[G1 on the directed programs]");
 for (const [name, [s, c]] of Object.entries(directed)) {
   const r = comparePeriodic(check, s, c, 20_000);
-  line(!r.why && r.verdict !== "error" && r.verdict !== null, `${name}: ${r.verdict}, ${r.jumps} skipped, ${r.tails} with a tail, ${r.stepped} one at a time${r.why ? `: ${r.why}` : ""}`);
+  const [verdict, reach] = EXPECTED[name] ?? [];
+  const does = r.jumps ? "jump" : r.tails ? "tail" : r.stepped ? "stepped" : "no cycle";
+  line(!r.why && r.verdict === verdict && does === reach, `${name}: ${r.verdict}, ${r.jumps} skipped, ${r.tails} with a tail, ${r.stepped} one at a time${r.why ? `: ${r.why}` : ""}`);
 }
 // section 5.1: a program with a clock of dates has no cycle, by C2 (the guard on the end of the unit is in the log)
 for (const [name, [s, c]] of Object.entries(DATED)) {
@@ -498,9 +553,12 @@ for (const [name, [s, c]] of Object.entries(DATED)) {
 
 // ---------------------------------------------------------------- the mutations
 
-/** A mutation: what it breaks (`cost`: no verdict, only the cost that G3 pins), and the texts it replaces (each occurs once in its file of src/check). */
-interface Mutation { name: string; what: string; cost?: true; edits: [file: string, from: string, to: string][] }
+/** A mutation: what it breaks (`cost`: no verdict, only the cost that G3 pins; `every`: nothing, the control of `EVERY`), and the texts it replaces (each occurs once in its file of src/check). */
+interface Mutation { name: string; what: string; cost?: true; every?: true; edits: [file: string, from: string, to: string][] }
 const A = "accelerate.ts", K = "keyed.ts";
+/** the rule of cost off: every tail that is not empty is taken. The mutations of Theorem A carry it, so that they show on
+ *  programs of short deadlines too; the code with it alone must agree with the plain search as the code does */
+const EVERY: [file: string, from: string, to: string] = [K, "worthATail(k.zone!, c, sem.lag, K, inv) ? tail(", "true ? tail("];
 const HANDLES = "if (!handlesOf(r.n, slots).every((x, i) => x === (i + 1 === h ? arm.h : i + 1))) return null;";
 const MUTATIONS: Mutation[] = [
   { name: "stores-now", what: "a cycle that also stores `now` in a variable is accelerated", edits: [
@@ -519,28 +577,30 @@ const MUTATIONS: Mutation[] = [
   { name: "lag-once", what: "the lag is counted once, not once per period", edits: [[A, "hi = j * (c.P + L);", "hi = j * c.P + L;"]] },
   { name: "one-too-far", what: "the jump lands one period after m", edits: [[A, "return { m, zone: at(m)! };", "return { m, zone: at(m + 1) ?? at(m)! };"]] },
   // Theorem A
-  { name: "tail-floor", what: "n0 is P / L rounded down", edits: [[A, "Math.ceil(c.P / L)", "Math.floor(c.P / L)"]] },
-  { name: "tail-from-1", what: "the tail starts at the first period", edits: [[A, "const n0 = Math.ceil(c.P / L);", "const n0 = 1;"]] },
-  { name: "tail-early", what: "the tail is counted from the firing before R1", edits: [[A, "Math.min(n0 * c.P,", "Math.min((n0 - 1) * c.P,"]] },
-  { name: "tail-lag-0", what: "a tail is taken with a lag of 0, as if it were 1 ms", edits: [[K, "if (!(sem.lag > 0)) { stepped++; return [k]; }", ""], [A, "Math.ceil(c.P / L)", "Math.ceil(c.P / Math.max(L, 1))"]] },
-  { name: "tail-invariants", what: "the invariants of the other clocks are not applied to the tail", edits: [[K, "tail(k.zone!, c, sem.lag, K, inv)", "tail(k.zone!, c, sem.lag, K, [])"]] },
+  { name: "every-tail", what: "the rule of cost off: no mutation, the control of the ones below", every: true, edits: [EVERY] },
+  { name: "tail-floor", what: "n0 is P / L rounded down", edits: [EVERY, [A, "Math.ceil(c.P / L)", "Math.floor(c.P / L)"]] },
+  { name: "tail-from-1", what: "the tail starts at the first period", edits: [EVERY, [A, "const n0 = firstInTail(c, L);", "const n0 = 1;"]] },
+  { name: "tail-early", what: "the tail is counted from the firing before R1", edits: [EVERY, [A, "Math.min(n0 * c.P,", "Math.min((n0 - 1) * c.P,"]] },
+  { name: "tail-lag-0", what: "a tail is taken with a lag of 0, as if it were 1 ms", edits: [EVERY, [K, "if (!(sem.lag > 0)) { stepped++; return [k]; }", ""], [A, "Math.ceil(c.P / L)", "Math.ceil(c.P / Math.max(L, 1))"]] },
+  { name: "tail-invariants", what: "the invariants of the other clocks are not applied to the tail", edits: [EVERY, [K, "tail(k.zone!, c, sem.lag, K, inv)", "tail(k.zone!, c, sem.lag, K, [])"]] },
   { name: "tail-alarms", what: "the alarms of timed properties are not checked on a tail", edits: [
-    [K, "const t = tail(k.zone!, c, sem.lag, K, inv);", "const t = tail(k.zone!, c, sem.lag, K, inv);\n      if (t) noAlarm.add(as(t).zone!.encode());"],
+    EVERY,
+    [K, "const next = t ? [k, as(t)] : [k];", "const next = t ? [k, as(t)] : [k];\n      if (t) noAlarm.add(as(t).zone!.encode());"],
     [K, "let jumps = 0, tails = 0, stepped = 0;", "let jumps = 0, tails = 0, stepped = 0;\n  const noAlarm = new Set<string>();"],
     [K, "for (const x of sem.alarms(s)) {\n        if (alarmAllowed", "for (const x of sem.alarms(s)) {\n        if (!noAlarm.has(z!.encode()) && alarmAllowed"]] },
-  { name: "tail-alone", what: "the tail replaces R1, and the periods before n0 are lost", edits: [[K, "return t ? [k, as(t)] : [k];", "return t ? [as(t)] : [k];"]] },
-  { name: "not-re-armed", what: "the timer's clock is not at its reset in the tail or the iterate", edits: [[A, ".addClock(c.h, -c.P, -c.P)", ".addClock(c.h, -c.P, 0)"]] },
-  { name: "beyond-m", what: "the bound that stands for a delay beyond M is only the largest offset", edits: [[A, "k.M + k.shift + 1)", "k.shift + 1)"]] },
+  { name: "tail-alone", what: "the tail replaces R1, and the periods before n0 are lost", edits: [EVERY, [K, "const next = t ? [k, as(t)] : [k];", "const next = t ? [as(t), as(t)] : [k];"]] },
+  { name: "not-re-armed", what: "the timer's clock is not at its reset in the tail or the iterate", edits: [EVERY, [A, ".addClock(c.h, -c.P, -c.P)", ".addClock(c.h, -c.P, 0)"]] },
+  { name: "beyond-m", what: "the bound that stands for a delay beyond M is only the largest offset", edits: [EVERY, [A, "Math.min(n0 * c.P, k.M + k.shift + 1)", "Math.min(n0 * c.P, k.shift + 1)"]] },
   { name: "tail-trace", what: "a violation found after a tail is reported by the accelerated search", edits: [[K, "if (f) return jumps || tails ? plain", "if (f) return jumps ? plain"]] },
-  { name: "tail-ends", what: "the tail has only its first period", cost: true, edits: [[A, "k.M + k.shift + 1), null);", "k.M + k.shift + 1), n0 * (c.P + L));"]] },
-  { name: "no-tail", what: "no tail is stored", cost: true, edits: [[K, "return t ? [k, as(t)] : [k];", "return [k];"]] },
+  { name: "tail-ends", what: "the tail has only its first period", cost: true, edits: [[A, "Math.min(n0 * c.P, k.M + k.shift + 1), null);", "Math.min(n0 * c.P, k.M + k.shift + 1), n0 * (c.P + L));"]] },
+  { name: "no-tail", what: "no tail is stored", cost: true, edits: [[K, "const next = t ? [k, as(t)] : [k];", "const next = [k];"]] },
 ];
 
 console.log(`[the mutations; each must fail G1 on the directed programs or on ${seeds} seeds]`);
 {
   const t0 = Date.now();
   const base = gate(check, seeds);
-  line(!base.why && base.jumps > seeds / 20 && base.tails > seeds / 20 && cost(check) === null, `the code as it is: ${base.why ? `${base.where}: ${base.why}` : `every program agrees, periods skipped in ${base.jumps}, a tail in ${base.tails}`} (~${((Date.now() - t0) / 1000).toFixed(1)} s)`);
+  line(!base.why && reached(base) && cost(check) === null, `the code as it is: ${base.why ? `${base.where}: ${base.why}` : `every program agrees, periods skipped in ${base.jumps}, a tail in ${base.tails}`} (~${((Date.now() - t0) / 1000).toFixed(1)} s)`);
   const src = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "src");
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-accelerate-"));
   try {
@@ -555,9 +615,19 @@ console.log(`[the mutations; each must fail G1 on the directed programs or on ${
         fs.writeFileSync(f, text.replace(from, () => to));
       }
       const mod = await import(pathToFileURL(path.join(root, "check", "oracle.ts")).href) as { check: typeof check };
+      if (mu.every) {
+        const g = gate(mod.check, seeds), r = comparePeriodic(mod.check, ...directed[SHORT], 20_000);
+        line(!g.why && g.tails > base.tails && r.tails > 0, `${mu.name}: ${mu.what}: ${g.why ? `${g.where}: ${g.why}` : `every program agrees, a tail in ${g.tails}`}`);
+        continue;
+      }
       if (mu.cost) {
         const r = cost(mod.check);
         line(r !== null, `${mu.name}: ${mu.what}: ${r ?? "SURVIVES"}`);
+        // the gate itself must notice a checker that takes no tail: it changes no verdict
+        if (mu.name === "no-tail") {
+          const g = gate(mod.check, seeds);
+          line(!g.why && !reached(g), `${mu.name}: too few tails for the gate: ${g.why ?? `${g.tails} programs with a tail`}`);
+        }
         continue;
       }
       const r = gate(mod.check, seeds);

@@ -192,7 +192,8 @@ are the same, and the products stay within exact integers.
 (s, R₁) (R₁ has τ = 0), it emits, in this order:
 1. if (s, R₁) is pass-through: (s, Post^m(R₁)) in place of (s, R₁), with m as in Theorem B, and nothing else for ρ
    (nothing at all if m = ∞);
-2. otherwise (s, R₁) as before and, if L > 0, the tail (s, ⋃_{j ≥ n₀} Post^j(R₁)) right after it (Theorem A).
+2. otherwise (s, R₁) as before and, if L > 0 and the tail holds more than four periods, the tail
+   (s, ⋃_{j ≥ n₀} Post^j(R₁)) right after it (Theorem A).
 
 Either new successor is reached from (s, Z) by ρ's own firing (from Z to R₁, with its delay and guard as in 0.1)
 followed by m further periods (a jump) or by j ≥ n₀ further periods (a tail): j + 1 firings of T in all, which is
@@ -202,6 +203,14 @@ Each is normalized (extrapolated with M, renamed) and stored by inclusion, as ev
 Post^j(R₁) with j < n₀ are found by the ordinary search, one period per level; every later iterate is inside the
 tail and is dropped by inclusion, and so is every tail computed from them.
 
+**When a tail is left out.** The tail holds the periods n₀, n₀ + 1, … up to the last j with Post^j(R₁) not empty, which
+an invariant of another clock sets. It is emitted only when Post^{n₀ + 4}(R₁) is not empty, that is, when a delay d ≥
+(n₀ + 4)P is within Inv (by Lemma 1, d = jP is the least delay of the j-th iterate, so the j-th is not empty iff some d
+≥ jP is within Inv). This is a rule of cost (section 9), and any rule in its place is as exact: without the tail, (s,
+R₁) is stored, or inside a stored zone, as in the search of 0.1, and its expansion finds Post^1(R₁) by ρ, the expansion
+of that one finds Post^2(R₁), and so on, so every iterate is covered as in 0.1. Theorem C's proof uses the tail only
+where it is emitted.
+
 **Theorem C.** Explored to the end, the accelerated search reaches exactly the discrete states of the search of 0.1;
 and a violation is reachable in one iff it is in the other, so each reports a violation iff the other does whenever
 both conclude (a search stops at its first violation, so the states the two have reached by then may differ).
@@ -210,11 +219,11 @@ both conclude (a search stops at its first violation, so the states the two have
 (soundness), and every valuation of a stored zone is ≈-equivalent to a valuation that a concrete run reaches
 (completeness), where ≈ is AT14's time-abstract bisimulation (regions up to M and the atoms of G*, its Lemma 1).
 Both carry over.
-- *Soundness.* A concrete run that traverses the cycle j times from a valuation of R₁ is at a valuation of
-  Post^j(R₁). If j < n₀ it is covered as in 0.1; if j ≥ n₀ it is in the tail (Theorem A). In case 1, a run in the
-  chain can only continue by ρ until it reaches Post^m(R₁) (pass-through), which is stored. Inclusion drops only
-  zones inside stored ones, which AT14's D3 argument covers (every operation, the new ones included, is monotone for
-  inclusion: a delay with a lower bound, an intersection, a reset).
+- *Soundness.* A concrete run that traverses the cycle j times from a valuation of R₁ is at a valuation of Post^j(R₁).
+  If j < n₀, or if the tail was left out, it is covered as in 0.1; if j ≥ n₀ it is in the tail (Theorem A). In case 1, a
+  run in the chain can only continue by ρ until it reaches Post^m(R₁) (pass-through), which is stored. Inclusion drops
+  only zones inside stored ones, which AT14's D3 argument covers (every operation, the new ones included, is monotone
+  for inclusion: a delay with a lower bound, an intersection, a reset).
 - *Completeness.* Let v be in the tail. By Theorem A, v ∈ Post^j(R₁) for some j ≥ n₀, so some u ∈ R₁ reaches v by j
   traversals of ρ. R₁ is a stored zone, so u ≈ u′ for a valuation u′ a concrete run reaches (AT14). ≈ is a
   bisimulation for every operation of a step (AT14, Lemma 1), so from u′ the same j traversals reach a v′ ≈ v. The
@@ -236,11 +245,11 @@ regression gate runs the corpus at 0 differences.
 
 | | Same | May differ |
 |---|---|---|
-| result | `proved`, `violation`, `unreachable_goal`: the same (Theorem C) | a search that ran out of its budget without acceleration may now finish (`inconclusive` becomes a verdict); in a contrived case near the budget the reverse is possible, since a tail adds one zone per cycle start |
+| result | `proved`, `violation`, `unreachable_goal`: the same (Theorem C) | a search that ran out of its budget without acceleration may now finish (`inconclusive` becomes a verdict); the reverse is possible near the budget, since a tail is a zone that the search without acceleration does not store: the rule of section 7 leaves out the tails that cost more in every program measured, but it is not proven to for every program (section 9, O6) |
 | violation | it is a violation of the program; `viz run` replays it | which violation is reported, when several are reachable: the first found in the accelerated order, which counts a tail or a jump as one level |
 | counterexample | concrete, in the trace format of 0.1, with every period as its own `timer` step | the run itself, its length, and its instants; with acceleration it is shortest in accelerated levels, not in steps |
 | counts | — | `states` and `transitions`; `cut`, the first run past 12 external results of an `inconclusive`, may name another run |
-| the key `acceleration` | absent with the option off, on a counterexample, and when the search met no periodic cycle | otherwise present: `jumps` (chains skipped, Theorem B); `tails` (firings of a cycle, with something else possible in the period, to which Theorem A was applied: the later periods are one more zone, or none when an invariant ends the wait before the n₀-th); `stepped` (such firings with a lag of 0, taken one at a time: O4) and, when there are any of these, `note`, which says that they are not accelerated yet |
+| the key `acceleration` | absent with the option off, on a counterexample, and when the search met no periodic cycle | otherwise present: `jumps` (chains skipped, Theorem B); `tails` (firings of a cycle, with something else possible in the period, whose later periods were taken as one more zone, Theorem A); `stepped` (such firings with no tail, taken one at a time: the lag is 0, O4, or another deadline leaves no room for a tail, section 7 and O6) and, when there are any of these, `note`, which says that they are not accelerated yet, and why |
 | semantics, `viz run`, the generated code, the runtime | unchanged | — |
 
 **The counterexample, concretely.** The solver of counterexamples (`solveTrace`, `check/timed.ts`) treats a jump or a
@@ -263,7 +272,7 @@ exceeds the budget, and then the accelerated counterexample is reported, marked 
 acceleration saves the most, differs from 0.1 only in its counts.
 
 **As built in M1 and M2.** The accelerated counterexample (the solver's delay variable and the expansion into periods)
-is M3's. Until then, once a jump was taken or Theorem A was applied, a violation is always reported by the search without
+is M3's. Until then, once a jump or a tail was taken, a violation is always reported by the search without
 acceleration (Q2 (b)); when that search stops at a limit first, the result is `inconclusive` with the code
 `limit.accelerated_trace`, whose reason names the violation found. When neither happened the search is that of 0.1, and it
 reports the violation itself.
@@ -283,6 +292,31 @@ would end as an internal error, never as a verdict.
   24 h, with clients sending at any time: 86,400 zones per starting zone today, at most 21 with Theorem A. Measured in
   M2: 116 states in all, for a deadline of 1 minute, 24 hours or 30 days (301 without acceleration for the minute,
   growing with the deadline).
+- **Two periodic timers.** Each timer's deadline is an invariant of the other's cycle, due again within its own period
+  and lag, so the wait never lasts to the end of the component's work, only to the other's next firing. When the tail
+  from R₁ is empty or short there, the search is the one without acceleration, and its cost grows with the deadline: two
+  heartbeats of 1 s with a lag of 300 ms and a client that may send at any time take 391, 871, 1,771 and 3,631 states
+  inside 10, 20, 40 and 80 s, the same with and without the option. When one timer is much slower than the other, the
+  tails of the faster one fit between two firings of the slower: 1 s and 30 s inside 1 minute take 76 states, and 396
+  without.
+- **Why a short tail is left out** (section 7). As first built, every tail that is not empty was taken. Each is a wide
+  zone that the plain search does not store, expanded in its turn, and with two cycles at one state they multiply:
+  timers of 3 ms and 2 ms with a lag of 1 ms inside 20 ms took 1,061 states against 472 without acceleration, so a proof
+  within a budget of 1,000 became `inconclusive`; two timers of entries took 4,323 against 2,609. With the rule both
+  take what the plain search takes. The least number of periods was chosen by measure, on 38 programs with one or two
+  periodic timers and on the proved ones among 400 random programs of G1. The columns are the rules "more than n
+  periods":
+
+  | | plain | every tail | n = 1 | n = 2 | n = 3 | n = 4 | n = 6 | n = 8 |
+  |---|---|---|---|---|---|---|---|---|
+  | states of the 38 programs | 9,493 | 11,887 | 9,440 | 8,234 | 8,464 | 8,647 | 8,788 | 8,973 |
+  | the most, against the plain search | 1 | 2.86 | 1.51 | 1.11 | 1.00 | 1.00 | 1.00 | 1.00 |
+  | random programs with more states than the plain search | 0 | 1 | 1 | 1 | 1 | 0 | 0 | 0 |
+
+  The random programs are those of the generator before it had longer waits (section 12); with them, 400 give one
+  program with more states for every tail and for n = 1, and none from n = 2 on. Four is the least with which no program
+  measured takes more states than without acceleration. It is a measure, not a proof (O6). It costs a constant: a wait
+  of at most four periods past the n₀-th is walked one period at a time.
 - **The ratio P / L.** The zones of Theorem A grow with it: a period of 30 days with a lag of 1 ms has n₀ = 2.6 · 10⁹,
   and gains only from M, past which the iterates are one zone as in 0.1.
 - **The cost of the detection.** Checking C1 to C4 reads the run's clock log and compares the canonical discrete key,
@@ -323,7 +357,9 @@ Acceleration adds no assumption: T-LAG is the lag every timed verdict of 0.1 alr
   start at n = 1 from R₁, it must report the spurious `Late` (the gate shows the test can fail).
 - **G3. The cost.** The poll of `test/time.ts`: with acceleration, the same `states` for n = 10, 20 and 40; a 1 s
   heartbeat with a 50 ms lag over 24 h with a client that may send at any time: at most ⌈P / L⌉ + 1 zones at the
-  cycle's state besides the starting one, and a verdict within the default budget.
+  cycle's state besides the starting one, and a verdict within the default budget. Two periodic timers: the states of
+  the search without acceleration when no tail fits, never more, and their growth with the deadline (O6); fewer when one
+  timer is much slower than the other.
 - **G4. Regression.** The corpus at 0 differences with acceleration off; with it on, the same results, and the
   differences listed by field (counts, counterexamples), for the owner.
 - **G5. Counterexamples.** Every violation of G1 and G3 with acceleration on is replayed by `viz run`, including
@@ -359,6 +395,14 @@ Acceleration adds no assumption: T-LAG is the lag every timed verdict of 0.1 alr
   tail's constants come from stored zones, so there are finitely many either way, and Extra_M only merges them), the
   tail before R₁ (the order of two successors), and the atoms of G* not intersected again
   (AT14, section 6: no program found shows it).
+
+- **After M2's review.** `tails` counts only tails taken, and the gates that ask for enough programs with one
+  (`run-timed.ts --periodic`, `test/accelerate.ts`) count those: with no tail ever stored they fail, which a mutation
+  holds. Half the programs of the generator have waits 12 ms longer, so that enough of them have room for a tail. Each
+  directed program states its verdict and what the accelerated search must do in it. The rule of section 7 is compared
+  with the periods of the tail on random zones. The mutations of Theorem A run with the rule off, so that they show on
+  short deadlines too; the checker with the rule off and nothing else changed must agree with the plain search on every
+  program, which also holds that the rule is one of cost alone.
 
 ## 13. Milestones
 
@@ -420,3 +464,12 @@ with clients that may send at any time.
   with lag 0 while clients may send at any time keeps the cost of 0.1. Proposed research: the exact periodicity of
   τ makes the other clocks matter only modulo P below M, which suggests a quotient of the iterates by their offset
   modulo P; it needs a proof that the discrete successors depend only on that offset.
+- **O6. Two periodic timers.** Where another periodic timer cuts the wait, no tail fits, and the cost grows with the
+  deadline as without acceleration (section 9); and that the accelerated search never stores more than the plain one is
+  measured, not proven. Proposed: (a) for the growth, the cycle of the pair: with periods P and Q, the runs in which
+  both timers fire and nothing else changes are a cycle of several actions (O1) that resets two clocks; its iterates are
+  the sums of windows [P, P + L] and [Q, Q + L] that keep the two deadlines in phase, and from some iterate on every
+  phase is reached, so their union should be one zone per order of the two deadlines; it needs a lemma that takes the
+  place of Lemma 1 for two reset clocks. (b) For the bound, when the accelerated search passes the state budget after
+  taking a tail, run the plain search with the same budget and give its result: a proof within the budget is then never
+  lost, at the cost of a second search where the answer would have been `inconclusive`.

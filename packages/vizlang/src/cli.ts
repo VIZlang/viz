@@ -50,7 +50,8 @@ Options:
                    heartbeat) while nothing else can happen, and explore the
                    others together from the (period / lag)-th on. The result is the
                    same whenever both searches conclude; the counts differ. With a
-                   timer lag of 0, a period in which something else can happen (a
+                   timer lag of 0, or another deadline soon after (a second
+                   periodic timer), a period in which something else can happen (a
                    message, another timer) is not accelerated yet: "acceleration" in
                    the output counts each kind. A counterexample is the one found
                    without the option, which runs the search again without it.
