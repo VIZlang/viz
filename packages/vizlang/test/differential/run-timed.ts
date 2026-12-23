@@ -38,7 +38,7 @@ import type { State } from "../../src/run/step.js";
 import type { Value } from "../../src/lang/typecheck.js";
 import { type Inspect, referenceTimed } from "./regions.js";
 import { canon } from "./reference.js";
-import { CELLS, comparable, rulesOf } from "./frontend-rules.js";
+import { BACKEND_CELLS, CELLS, comparable, rulesOf } from "./frontend-rules.js";
 import { parse } from "../../src/lang/parser.js";
 import { buildModel } from "../../src/lang/typecheck.js";
 import { endOfSeeds, shardOf } from "./shard.js";
@@ -75,21 +75,26 @@ const reached: Set<string>[] = [];
 const t0 = Date.now();
 // a search throws once for each choice of a step, and only the messages of its errors are read: no stacks
 if (frontend) Error.stackTraceLimit = 0;
-const HAND = "agree: written by hand", SMALL = 1_000;
+const HAND = "agree: written by hand", ALONE = "written by hand: the verdict of the checker alone";
+const byHand = new Set<string>();
 if (frontend && sh.first) for (const p of PROGRAMS) {
-  // the programs for the rules that no random one needs: both searches give the verdict written beside each, and the
-  // rules hold on every step, and past the first violation or the budget on a part of each level
-  const inspect: Inspect = (service, first, domain, component, impl) => rulesOf(p.service, service, first, domain, component, impl);
+  // the programs for the rules that no random one needs: both searches give the verdict written beside each, but for
+  // those that say that the reference cannot (`alone`), and the rules hold on every step, and past the first violation or the budget on a part of each level
+  const inspect: Inspect = (service, first, domain, component, impl) => rulesOf(p.service, service, first, domain, component, impl, byHand);
   const said = (r: { result: string; kind?: string; property?: string }) => (r.result === "violation" ? `${r.kind}${r.property ? `/${r.property}` : ""}` : r.result);
   let why = "";
   try {
-    const main = check(p.service, p.component, { maxStates: BUDGET }), ref = referenceTimed(p.service, p.component, { maxStates: SMALL, inspect });
-    if (ref.result !== "proved") referenceTimed(p.service, p.component, { maxStates: SMALL, inspect, narrow: { width: 12, depth: 8 }, target: { kind: "none" } });
-    const theirs = ref.result === "violation" ? said({ result: "violation", ...ref.failures![0] }) : ref.result;
-    // the reference keeps every opaque name, and may stop at its budget
-    if (said(main) !== p.verdict || (theirs !== p.verdict && theirs !== "inconclusive")) why = `the checker says ${said(main)}, the reference ${theirs}, and it is ${p.verdict}`;
+    const main = check(p.service, p.component, { maxStates: BUDGET }), ref = referenceTimed(p.service, p.component, { maxStates: p.states ?? 1_000, inspect });
+    if (ref.result !== "proved") referenceTimed(p.service, p.component, { maxStates: 1_000, inspect, narrow: { width: 12, depth: 8 }, target: { kind: "none" } });
+    let theirs = ref.result === "violation" ? said({ result: "violation", ...ref.failures![0] }) : ref.result;
+    // the reference may meet another violation first, as below: it looks for that of the checker alone
+    if (ref.result === "violation" && theirs !== p.verdict && main.result === "violation") {
+      const alone = referenceTimed(p.service, p.component, { maxStates: p.states ?? 1_000, inspect, target: { kind: main.kind!, ...(main.property !== undefined ? { property: main.property } : {}) } });
+      if (alone.result === "violation") theirs = said(main);
+    }
+    if (said(main) !== p.verdict || theirs !== (p.alone ? "inconclusive" : p.verdict)) why = `the checker says ${said(main)}, the reference ${theirs}, and it is ${p.verdict}${p.alone ? ", which the reference does not reach" : ""}`;
   } catch (e) { why = (e as Error).message; }
-  if (!why) { bump(HAND); continue; }
+  if (!why) { bump(p.alone ? ALONE : HAND); continue; }
   disagreements++;
   console.log(`DISAGREE '${p.what}': ${why}`);
 }
@@ -175,6 +180,7 @@ for (const seed of sh.seeds) {
   bump(`agree: ${main.result === "proved" ? "proved" : `violation/${main.kind}`}`);
 }
 for (const cells of reached) for (const c of cells) bump(`rule ${c}`);
+for (const c of byHand) if (BACKEND_CELLS.includes(c)) bump(`rule ${c}`);
 ({ disagreements } = endOfSeeds(sh, { disagreements, tally }));
 console.log(`timed differential test: ${count} random programs (seeds ${from}..${from + count - 1}) in ~${((Date.now() - t0) / 1000).toFixed(1)} s`);
 for (const [k, v] of [...tally].sort()) if (verbose || !k.startsWith("rule ")) console.log(`  ${k}: ${v}`);
@@ -185,7 +191,11 @@ if (disagreements) { console.log(`timed differential test FAILED: ${disagreement
 if (skipped > count / 5) { console.log(`timed differential test FAILED: too many skipped (${skipped})`); process.exit(1); }
 if (proved < count / 10 || violated < count / 10) { console.log(`timed differential test FAILED: too few proofs (${proved}) or violations (${violated})`); process.exit(1); }
 if (frontend) {
-  if (tally.get(HAND) !== PROGRAMS.length) { console.log(`timed differential test FAILED: ${tally.get(HAND) ?? 0} of the ${PROGRAMS.length} programs written by hand were compared`); process.exit(1); }
+  const both = tally.get(HAND) ?? 0, alone = tally.get(ALONE) ?? 0;
+  if (both + alone !== PROGRAMS.length || alone > 3) { console.log(`timed differential test FAILED: of the ${PROGRAMS.length} programs written by hand, ${both} were compared, and ${alone} have the checker's verdict alone (at most 3 may)`); process.exit(1); }
+  const missed = BACKEND_CELLS.filter((c) => !tally.get(`rule ${c}`));
+  if (missed.length) { console.log(`timed differential test FAILED: no program has these faults on a backend's port: ${missed.join("; ")}`); process.exit(1); }
+  console.log(`  the programs written by hand reach the ${BACKEND_CELLS.length} cells of the faults on a backend's port`);
   // each rule on each kind of port, and each form of property that reads a sender (the table of G9-1): a rule no program
   // needs is not held. The table takes 150 programs: a run of fewer does not hold it, and says so
   const least = Math.floor(count / 150), empty = CELLS.filter((c) => (tally.get(`rule ${c}`) ?? 0) < Math.max(least, 1));

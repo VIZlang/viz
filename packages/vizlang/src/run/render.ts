@@ -7,7 +7,7 @@
 import { MapValue, RPort, RType, Value, isRR } from "../lang/typecheck.js";
 import type { Step } from "../check/explore.js";
 import { Vars } from "../check/impl.js";
-import { Action, Call, Conv, Event, Msg, Semantics, State, StepResult } from "./step.js";
+import { Action, Call, Conv, Event, Msg, Semantics, State, StepResult, ticksOf } from "./step.js";
 import { format } from "../lang/dates.js";
 import { ordOut } from "../lang/ordered.js";
 
@@ -45,7 +45,12 @@ export class Renderer {
   ms(t: number): string {
     const scale = this.sem.opts.scale ?? 1;
     const digits = Math.round(Math.log10(scale));
-    return digits ? String(Number((t / scale).toFixed(digits))) : String(t);
+    if (!digits) return String(t);
+    if (10 ** digits !== scale || !Number.isSafeInteger(t)) return String(Number((t / scale).toFixed(digits)));
+    // (a power of 10 ticks per ms: the digits of the ticks, with the point put in, which no division rounds)
+    const d = String(Math.abs(t)).padStart(digits + 1, "0"), part = d.slice(-digits).replace(/0+$/, "");
+    const text = `${t < 0 ? "-" : ""}${d.slice(0, -digits)}${part && `.${part}`}`, short = String(Number(text));
+    return short.includes("e") ? short : text; // (below 1e-6 ms, as a number is written: 1e-7)
   }
 
   showMsg(port: RPort, m: Msg): string {
@@ -178,7 +183,7 @@ export class Renderer {
       const i = cs.findIndex((c) => c.name === a.date);
       return `@${format(s.dk!.t[i], cs[i])} ends: now(${cs[i].name}) is @${format(this.sem.clocks!.next(i, s.dk!.t[i]).unit, cs[i])}`;
     }
-    if (a.type === "advance") return `time passes: ${this.ms(Math.round(a.ms * (this.sem.opts.scale ?? 1)))} ms`;
+    if (a.type === "advance") return `time passes: ${this.ms(ticksOf(a.ms, this.sem.opts.scale ?? 1) ?? Math.round(a.ms * (this.sem.opts.scale ?? 1)))} ms`;
     if (a.type === "timer") return a.key !== undefined ? `timer '${a.timer.replace(".", `[${a.key}].`)}' fires` : `timer '${a.timer}' fires`;
     const i = this.sem.ports.findIndex((p) => p.name === a.port);
     const p = this.sem.ports[i];
