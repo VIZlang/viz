@@ -340,13 +340,15 @@ function storedRules(R: Rt, D: Dur, stores: () => () => StoreT.Store): string | 
   const run = stores(), a = turn(durOther, gOther, run(), 1, at);
   a.dr.receive("idle", "cli", "Ping", [], { id: "p1" });
   a.dr.receive("armed", "cli", "Go", [`${H}4:00`], { id: "g1" });
-  a.dr.receive("sent", "cli", "Go", [`${H}0:00`], { id: "s1" });
-  const s0 = a.due.at(-1)!;
-  a.dr.fire("sent", "T", s0.generation); // (due at once; its message is handed, and not answered)
-  a.dr.receive("sent", "cli", "Go", [`${H}4:00`], { id: "s2" });
+  for (const x of ["sent", "asked"]) {
+    a.dr.receive(x, "cli", "Go", [`${H}0:00`], { id: "s1" });
+    const s0 = a.due.at(-1)!;
+    a.dr.fire(x, "T", s0.generation); // (due at once; its message is handed, and not answered)
+    a.dr.receive(x, "cli", "Go", [`${H}4:00`], { id: "s2" });
+  }
   const old = a.due.find((t) => t.entity === "armed")!;
   if (old.at !== T("2027-03-28T03:00Z")) return `the old rules arm the timer at ${new Date(old.at).toISOString()}`;
-  const before = new Map(["idle", "armed", "sent"].map((x) => [x, instOf(a, x)]));
+  const before = new Map(["idle", "armed", "sent", "asked"].map((x) => [x, instOf(a, x)]));
   const b = turn(D, gParis, run(), 2, at + MIN);
   if (b.due.length) return `the restart arms a timer of other rules, for ${new Date(b.due[0].at).toISOString()} (the new rules: 2027-03-28T02:00:00.000Z)`;
   for (const x of before.keys()) if (b.notes.filter((n) => n.includes(`'${x}'`) && n.includes(STORED)).length !== 1) return `the restart's notices about '${x}': ${JSON.stringify(b.notes)}`;
@@ -376,6 +378,13 @@ function storedRules(R: Rt, D: Dur, stores: () => () => StoreT.Store): string | 
   h2.done("taken");
   const inst = b.dr.payload("sent")!.inst as RuntimeT.InstanceData & { rules?: { sha256: string }[] };
   if (inst.inflight.some(([, ids]) => ids.length) || inst.rules?.[0].sha256 !== othersHash) return `the settlement leaves ${JSON.stringify([inst.inflight, inst.rules])}`;
+  // the same, settled by the operator
+  const byWord = b.handed.find((x) => x.entity === "asked");
+  if (!byWord) return "a message committed under the old rules is not handed";
+  const word = thrown(() => b.dr.settleUnit("asked", { unit: byWord.keys.at(-1)!, as: "taken", reason: "the receiver has it", log: () => {} }));
+  if (word) return `the operator's settlement: ${String(word.code)} ${word.message}`;
+  const told = b.dr.payload("asked")!.inst as typeof inst;
+  if (told.inflight.some(([, ids]) => ids.length) || told.rules?.[0].sha256 !== othersHash) return `the operator's settlement leaves ${JSON.stringify([told.inflight, told.rules])}`;
   // a new instance beside them, under the new rules
   b.dr.receive("fresh", "cli", "Go", [`${H}4:00`], { id: "f1" });
   if (b.due.length !== 1 || b.due[0].at !== T("2027-03-28T02:00Z")) return `a new instance beside them: ${JSON.stringify(b.due)}`;
@@ -773,7 +782,8 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "renamed", name: "a tick takes a ledger stored by names for a changed one", file: "runtime/durable/index.ts", from: "tz: i ? clocksOff(i) : []", to: "tz: i?.tz ?? []" },
   { gate: "renamed", name: "a refused unit takes a ledger stored by names for a new observation", file: "runtime/index.ts", from: "clocksOff(d), d.origin,", to: "d.tz ?? [], d.origin," },
   { gate: "stored", name: "the restart says nothing", file: "runtime/durable/index.ts", from: "if (other && !m.told) {", to: "if (false) {" },
-  { gate: "stored", name: "a settlement is refused", file: "runtime/durable/index.ts", from: "this.inner.importInstance(x, P.inst, true);", to: "this.inner.importInstance(x, P.inst);" },
+  { gate: "stored", name: "a settlement is refused", file: "runtime/durable/index.ts", from: "this.inner.importInstance(x, P.inst, true); // (a settlement", to: "this.inner.importInstance(x, P.inst); // (a settlement" },
+  { gate: "stored", name: "the operator's settlement is refused", file: "runtime/durable/index.ts", from: "this.inner.importInstance(x, P.inst, true);\n      for", to: "this.inner.importInstance(x, P.inst);\n      for" },
   { gate: "stored", name: "a snapshot passes time to it", file: "runtime/durable/index.ts", from: "if (!view.otherRules(entity, inst)) try", to: "try" },
   { gate: "storedHttp", name: "the refusal over HTTP is a 500", file: "runtime/http.ts", from: "const stored = isA(e, OtherRules) && heldBy(e, \"runtime\") === runtime.inner;", to: "const stored = false;" },
   { gate: "storedHttp", name: "the refusal has no Retry-After", file: "runtime/http.ts", from: '{ "retry-after": STORED_RULES_WAIT }', to: "{}" },
