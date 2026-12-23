@@ -251,12 +251,20 @@ const tablesBad = (checker: typeof check): string | null => {
   // beyond the budget in a listed run, and in one that comes after a cut: the first is the reason
   const which = checker(s2, comp("m: M", `if m == none { m = @2027-01-01T00:00  send cli!Ok } else { if ok() { if ok() { if month_start(m) == m { } } else { ${MANY} } } else { if day_start(m) == m { } }  send cli!Ok }`, "n"), { engine: "bdd", maxStates: 300 });
   if (!(which.result === "inconclusive" && which.reason.includes("'day_start'"))) return `a listed run and one after a cut beyond the budget: ${showResult(which)}, ${(which as { reason?: string }).reason}`;
+  // two listed runs beyond the budget and then a cut, and a listed run beyond it, a cut and a run beyond the nodes: the first limit
+  const first = checker(s2, comp("m: M", `if m == none { m = @2027-01-01T00:00  send cli!Ok } else { if ok() { if ok() { ${MANY} } else { if month_start(m) == m { } } } else { if day_start(m) == m { } }  send cli!Ok }`, "n"), { engine: "bdd", maxStates: 300 });
+  if (!(first.result === "inconclusive" && first.reason.includes("'day_start'"))) return `two listed runs beyond the budget, before a cut: ${showResult(first)}, ${(first as { reason?: string }).reason}`;
+  const s3 = svc("type M = date 1h in @2027-01-01T00:00 .. @2027-01-20T23:00 zone +00:00\ntype W = int[0..1099511627775]\ntype Q = int[0..1023]\n", "d: M, n: Q, p: W", OK);
+  const nodes = comp("t: W = 0", `if d == d { }  if n == 0 { }  if ok() { if ok() { t = n  ${"t = t + t  ".repeat(10)}if t == p { } } else { if n == 0 { ${MANY} } } } else { if month_start(d) == d { } }  send cli!Ok`, "d, n, p");
+  const [calls, sets] = [300, 10_000].map((maxStates) => checker(s3, nodes, { engine: "bdd", maxStates, e4MaxNodes: 20_000 }) as { code?: string });
+  if (calls.code !== "limit.e4_calendar_calls" || sets.code !== "limit.e4_resources") return `the calls and then the nodes: ${calls.code}, and with calls enough ${sets.code}`;
   return cut.result === "inconclusive" && cut.cut === cutText("ok") ? null : `a table of 480 calls, one that no listed run reads and a budget of 700: ${showResult(cut)}, ${(cut as { code?: string }).code}`;
 };
 /** the calls of the calendar's functions counted, one for each point of a table */
 const COUNT: [string, string, "check/calendar-table.ts"] = ["out.push(outcomeOf(name, spec, x, n));", "{ (globalThis as { calls?: number }).calls!++; out.push(outcomeOf(name, spec, x, n)); }", "check/calendar-table.ts"];
-/** The calls that a check makes are bounded by the budget, twice (3.3): a table for each value of a duration, 480 calls, read
- *  only by a run that comes after a cut, or by every run of a later action too. `counted`: a checker with COUNT. */
+/** The calls that a search makes are at most twice the budget, and a check has one search, or two with a clock (3.3): a
+ *  table for each value of a duration, 480 calls, read only by a run that comes after a cut, or by every run of a later
+ *  action too. `counted`: a checker with COUNT. */
 const callsBad = (counted: typeof check): string | null => {
   const g = globalThis as { calls?: number }, B = 1000, H = "type M = date 1h in @2027-01-01T00:00 .. @2027-01-20T23:00 zone +00:00\n";
   for (const K of [4, 40]) {
@@ -266,6 +274,23 @@ const callsBad = (counted: typeof check): string | null => {
     if (r.result !== "inconclusive" || r.cut !== cutText("ok")) return `${K} tables that no listed run reads: ${showResult(r)}`;
     if (made < 480 || made > 2 * B) return `${K} tables that no listed run reads: ${made} calls, for a budget of ${B}`;
   }
+  // one table dropped, then two of one listing, then two that listed runs read
+  const F = `${H}type K = enum { a, b, c }\ntype F = enum { x, y }\n`, at = (h: number) => `if month_start(d + ${h}h) == d { }`;
+  g.calls = 0;
+  const several = counted(svc(F, "d: M, k: K", OK), comp("f: F = x", `if f == x { f = y  if k == a { if ok() { ${at(1)} } else { ${MANY} } }  if k == b { if ok() { ${at(2)} ${at(3)} } else { ${MANY} } }  send cli!Ok } else { ${at(4)} ${at(5)} send cli!Ok }`, "d, k"), { engine: "bdd", maxStates: B });
+  if (several.result !== "inconclusive" || several.cut !== cutText("ok") || g.calls > 2 * B) return `a listing that builds two tables: ${showResult(several)}, ${g.calls} calls, for a budget of ${B}`;
+  // with a clock, two cuts, so two searches: forty tables that no listed run reads
+  const WEEK = "type Day = date 1d in @2027-01-29 .. @2027-02-04 zone +00:00\n", KO = MANY.replaceAll("ok", "ko"), TWO = { external: "ko(): bool\n  external ok()" };
+  g.calls = 0;
+  const forty = counted(svc(`${WEEK}${H}type G = duration { ${Array.from({ length: 40 }, (_, i) => `${i + 1}h`).join(", ")} }\n`, "d: M, g: G", TWO),
+    comp("a: Day", `if a == none { a = now(Day) } else { if ok() { if month_start(d + g) == d { } } else { if now(Day) - a == 2 { ${KO} } else { ${MANY} } } }  send cli!Ok`, "d, g"), { engine: "bdd", maxStates: B });
+  if (forty.result !== "inconclusive" || forty.cut !== cutText("ok") || g.calls < 480 || g.calls > 4 * B) return `40 tables that no listed run reads, with a clock: ${showResult(forty)}, ${g.calls} calls, for a budget of ${B}`;
+  // each search drops tables of its own, the two days' order not being the same in both: more than twice the budget
+  const drop = (k: string, h: number, many: string) => `if k == ${k} { if ok() { ${at(h)} } else { ${many} } }`;
+  g.calls = 0;
+  const both = counted(svc(`${WEEK}${H}type K = enum { p, q, r, s }\ntype F = enum { x, y, z }\n`, "d: M, k: K", TWO),
+    comp("a: Day; f: F = x", `if f == x { f = y  a = now(Day) } else { if f == y { f = z  if now(Day) - a == 2 { ${drop("p", 1, MANY)} ${drop("q", 2, MANY)} } else { if now(Day) - a == 1 { ${drop("r", 3, KO)} ${drop("s", 4, KO)} } } } else { if month_start(d) == d { }  if day_start(d) == d { } } }  send cli!Ok`, "d, k"), { engine: "bdd", maxStates: B });
+  if (both.result !== "inconclusive" || both.cut !== cutText("ko") || g.calls <= 2 * B || g.calls > 4 * B) return `two searches that drop other tables: ${showResult(both)}, ${both.result === "inconclusive" ? both.cut : ""}, ${g.calls} calls, for a budget of ${B}`;
   // past the budget of the dropped listings, an action with no cut: its runs in the order they always had, and its tables charged
   const s = svc(`${H}type N = int[0..1]\ntype K = enum { a, b, c }\n`, "d: M, k: K", OK);
   const body = (t: string) => `if k == a { if ok() { if month_start(d) == d { } } else { ${MANY} }  send cli!Ok } else { if k == b { if ok() { if day_start(d) == d { } } else { ${MANY} }  send cli!Ok } else { ${t} } }`;
@@ -274,7 +299,7 @@ const callsBad = (counted: typeof check): string | null => {
   const over = counted(s, comp("", body("if weekday(d) == 0 { }  if month_start(d) == d { }  if day_start(d) == d { }  send cli!Ok"), "d, k"), { engine: "bdd", maxStates: B });
   return over.result === "inconclusive" && over.code === "limit.e4_calendar_calls" && over.reason.includes("to 1440,") ? null : `a listing given up, and tables beyond the budget: ${showResult(over)}, ${(over as { reason?: string }).reason}`;
 };
-await eachMutant([{ name: "the calls counted", file: COUNT[2], from: COUNT[0], to: COUNT[1] }], (_m, counted) => { const bad = callsBad(counted); line(!bad, bad ?? "the calls made are at most twice the budget, with the tables of the runs that no state lists"); }, true);
+await eachMutant([{ name: "the calls counted", file: COUNT[2], from: COUNT[0], to: COUNT[1] }], (_m, counted) => { const bad = callsBad(counted); line(!bad, bad ?? "the calls a search makes are at most twice the budget, with the tables of the runs that no state lists; a check with a clock, at most four times"); }, true);
 { const bad = tablesBad(check); line(!bad, bad ?? "a table is built once for both searches, and charged to each, but not when no listed run reads it"); }
 /** as E2, and as E4's search by levels alone, the count of skeletons included (Lemma 10) */
 const cutsBad = (checker: typeof check, n: number): string | null => {
@@ -318,6 +343,8 @@ console.log("[the mutations of section 9 on the clock of dates]");
 {
   type Gate = "G2" | "directed" | "list" | "budget" | "check" | "wide" | "limits" | "tables" | "calls" | "cuts" | "faults";
   const E = "check/e4.ts" as const, L = "check/clock-list.ts" as const;
+  const BOUND = "if (this.tried !== null && !this.idle.has(key)) {", TABLES = "  const calendar = new CalendarTables(maxStates, tables);";
+  const FREE: [string, string] = ["  private tried: bigint | null = null;\n", "  private tried: bigint | null = null;\n  free = false;\n"];
   const MUTATIONS: (Mutation & { by: FoundBy<Gate> })[] = [
     { name: "a start in the first segment only", file: E, from: "if (p === \"$s\") return isStart(j, true);", to: "if (p === \"$s\") return bdd.eq(placeSym(j, true).v, cstVec(0n, placeSym(j, true).v.length));", by: { G2: [18], directed: ["a deadlock in the first state"] } },
     { name: "another step between two boundaries of one instant", file: E, from: "set = bdd.and(set, kept(started, j, () => isStart(j, false)));", to: "", by: { G2: [43], directed: ["no step between two boundaries of one instant"] } },
@@ -357,6 +384,11 @@ console.log("[the mutations of section 9 on the clock of dates]");
     { name: "the limit of the second listing told where no run is cut", file: E, from: "limit && !cutMet ? limit : over ?? e;", to: "over ?? e;", by: { tables: [] } },
     { name: "the second listing stopped by its first limit, a cut after it not seen", file: E, from: "if (cuts && e instanceof E4Limit", to: "if ((false as boolean) && e instanceof E4Limit", by: { tables: [] } },
     { name: "the calls of the dropped listings without a bound", file: E, from: "throw new GivenUp();", to: "{ }", also: [COUNT], by: { calls: [] } },
+    { name: "the calls of the dropped listings without a bound in a program with a clock", file: E, from: BOUND, to: "if (this.tried !== null && !this.free && !this.idle.has(key)) {", also: [COUNT, FREE, [TABLES, `${TABLES}\n  calendar.free = !!list;`]], by: { calls: [] } },
+    { name: "the calls of the dropped listings without a bound in the search by levels of such a program", file: E, from: BOUND, to: "if (this.tried !== null && !this.free && !this.idle.has(key)) {", also: [COUNT, FREE, [TABLES, `${TABLES}\n  calendar.free = !!list && !timeless;`]], by: { calls: [] } },
+    { name: "the tables that a listing built itself not in its bound", file: E, from: "this.idleCalls + this.tried + its >", to: "this.idleCalls + its >", also: [COUNT], by: { calls: [] } },
+    { name: "the last limit of the calls told at a cut", file: E, from: "{ over ??= e; continue; }", to: "{ over = e; continue; }", by: { tables: [] } },
+    { name: "a limit met after the calls' told at a cut", file: E, from: "limit && !cutMet ? limit : over ?? e;", to: "limit && !cutMet ? limit : e;", by: { tables: [] } },
     { name: "the calls of the dropped listings not kept", file: E, from: "this.idleCalls += its;", to: "", also: [COUNT], by: { calls: [] } },
     { name: "a listing given up told as a limit", file: E, from: "limit = givenUp ? null : first.error;", to: "limit = givenUp ? new E4Limit(\"given up\", \"limit.e4_calendar_calls\") : first.error;", also: [COUNT], by: { calls: [] } },
     { name: "the runs of a listing given up in the other order", file: E, from: "if (givenUp && !cutMet) runs = runsOf(state, a, set, now, false)!;", to: "", also: [COUNT], by: { calls: [] } },
