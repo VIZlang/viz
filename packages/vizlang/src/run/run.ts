@@ -9,7 +9,7 @@ import { RPort, RService, RType, Value, typeName } from "../lang/typecheck.js";
 import { DEFAULT_MAX_STATES, type Step } from "../check/explore.js";
 import { ComponentImpl, checkValue } from "../check/impl.js";
 import { Renderer } from "./render.js";
-import { Action, AnswerStop, Call, Semantics, State, StepResult, entryTimersOf, readLimitText } from "./step.js";
+import { Action, AnswerStop, Call, Semantics, State, StepResult, entryTimersOf, readLimitText, inexact, ticksOf } from "./step.js";
 import { Clocks, parseUnit } from "../lang/dates.js";
 import { gaps, ordOf, orderedIn } from "../lang/ordered.js";
 
@@ -341,7 +341,7 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
   /** `seeded`: at the stop of a seeded run, the list leaves out the end of a unit of dates (the checker's tick), which is
    *  no action of a trace, and at the end of a range of dates every step but a move, which is refused. At the end of a trace
    *  it has them still (item4-proof.md, O6). */
-  const listEnabled = (s: State, seeded = false): Enabled[] => [...sem.enabled(s, () => [null]).filter((a) => due(s, a)), ...openings(s), ...unnamed].filter((a) => !seeded || (a.type === "move" && fits(s, a)) || (a.type !== "tick" && sem.ended(s) < 0)).flatMap((a): Enabled[] => {
+  const listEnabled = (s: State, seeded = false): Enabled[] => [...sem.enabled(s, () => [null]).filter((a) => due(s, a)), ...openings(s), ...unnamed].filter((a) => !seeded || (fits(s, a) && (a.type === "move" || (a.type !== "tick" && sem.ended(s) < 0)))).flatMap((a): Enabled[] => {
     if (a.type !== "env_send" && a.type !== "read") return [a];
     const p = portOf(a.port)[0];
     /** each field with its type, and the sender (item 9) with the values `allow` lists */
@@ -488,43 +488,55 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
       // its own, which comes first
       if (sem.timed) {
         const next = Math.min(...sem.invariants(s).map((x) => x.h + x.b * scale - s.now!));
-        if (Number.isFinite(next) && !Number.isSafeInteger(s.now! + next)) {
-          return { result: "error", message: `the next deadline is ${next} ticks away (${scale} per ms), and the clock would pass 2^53, beyond which a small step is lost: use fewer decimals of ms`, code: "trace.decimals" };
-        }
-        if (next > 0 && Number.isFinite(next)) choices.push({ type: "advance", ms: next / scale });
+        // (near 2^53 ticks, two instants a tick apart may be one number of ms: a part that is exact passes, then the rest)
+        let part = next;
+        while (Number.isSafeInteger(part) && part > 0 && ticksOf(part / scale, scale) !== part) part = Math.floor(part / 2);
+        if (part > 0 && Number.isFinite(part)) choices.push({ type: "advance", ms: part / scale });
       }
       // a read no property names is still possible and is listed; it is not drawn, since it changes nothing
       if (!choices.length) return { result: "stopped", reason: "no action enabled", steps, enabled: listEnabled(s, true), code: "stop.no_action" };
-      let a = choices[below(choices.length)];
-      // F6b: a message with timeline values takes each in its window, drawn at random
-      if (a.type === "deliver" && s.tl && sem.kind[portOf(a.port)[1]] === "plain") {
-        const [p, i] = portOf(a.port);
-        const head = s.ci[i][a.index ?? 0];
-        const ws = head ? p.contract.messages.get(head.m)!.fields.flatMap((f) => (f.type.k === "timeline" ? [f.type.win!] : [])) : [];
-        if (ws.length) a = { ...a, lines: ws.map((w) => w.lo + below(w.hi - w.lo + 1)) };
-      }
-      if (a.type === "env_send" || a.type === "read") {
-        const [p, i] = portOf(a.port);
-        const fields = a.type === "read" ? sem.readSent(p, a.read) : p.contract.messages.get(a.msg)!.fields;
-        if (a.type === "env_send" && a.key === null) {
-          // an opening: a key that no conversation of the port has, an earlier one of the run or a new one
-          const kt = p.contract.key!.type;
-          let k = value(kt);
-          while (s.cv![i].some((c) => c.k === k)) k = `#${++top}`;
-          note(kt, k);
-          a = { ...a, key: k };
+      // a step that would leave the exact integers is refused; another one is drawn, and when none is left the run ends
+      let end: RunResult | null, far = "";
+      for (;;) {
+        if (!choices.length) return { result: "error", message: `${far}: no step of the run is left`, steps, code: "trace.decimals" };
+        const drawn = below(choices.length);
+        let a = choices[drawn];
+        // F6b: a message with timeline values takes each in its window, drawn at random
+        if (a.type === "deliver" && s.tl && sem.kind[portOf(a.port)[1]] === "plain") {
+          const [p, i] = portOf(a.port);
+          const head = s.ci[i][a.index ?? 0];
+          const ws = head ? p.contract.messages.get(head.m)!.fields.flatMap((f) => (f.type.k === "timeline" ? [f.type.win!] : [])) : [];
+          if (ws.length) a = { ...a, lines: ws.map((w) => w.lo + below(w.hi - w.lo + 1)) };
         }
-        // F6: a pool with as many values in each gap as the message has ordered fields, drawn from independently, so
-        // that equal values and both orders are possible
-        const w = fields.filter((f) => f.type.k === "ordered").length;
-        ordPool = w ? [...orderedIn(s), ...gaps(orderedIn(s), w).flat()] : null;
-        // item 9, SN2: the sender (the last field) is one that `allow` lists
-        const by = p.from?.allow.find((x) => x.ev === (a.type === "read" ? `@${a.read}` : `?${(a as { msg: string }).msg}`))?.by;
-        const values = fields.map((f, j) => (Array.isArray(by) && j === fields.length - 1 ? by[below(by.length)] : value(f.type)));
-        fields.forEach((f, j) => note(f.type, values[j]));
-        a = { ...a, values };
+        if (a.type === "env_send" || a.type === "read") {
+          const [p, i] = portOf(a.port);
+          const fields = a.type === "read" ? sem.readSent(p, a.read) : p.contract.messages.get(a.msg)!.fields;
+          if (a.type === "env_send" && a.key === null) {
+            // an opening: a key that no conversation of the port has, an earlier one of the run or a new one
+            const kt = p.contract.key!.type;
+            let k = value(kt);
+            while (s.cv![i].some((c) => c.k === k)) k = `#${++top}`;
+            note(kt, k);
+            a = { ...a, key: k };
+          }
+          // F6: a pool with as many values in each gap as the message has ordered fields, drawn from independently, so
+          // that equal values and both orders are possible
+          const w = fields.filter((f) => f.type.k === "ordered").length;
+          ordPool = w ? [...orderedIn(s), ...gaps(orderedIn(s), w).flat()] : null;
+          // item 9, SN2: the sender (the last field) is one that `allow` lists
+          const by = p.from?.allow.find((x) => x.ev === (a.type === "read" ? `@${a.read}` : `?${(a as { msg: string }).msg}`))?.by;
+          const values = fields.map((f, j) => (Array.isArray(by) && j === fields.length - 1 ? by[below(by.length)] : value(f.type)));
+          fields.forEach((f, j) => note(f.type, values[j]));
+          a = { ...a, values };
+        }
+        try { end = apply(a, [], () => below(2) === 1); } catch (e) {
+          if (isCrash(e) || !inexact((e as Error).message)) throw e;
+          far = (e as Error).message;
+          choices.splice(drawn, 1);
+          continue;
+        }
+        break;
       }
-      const end = apply(a, [], () => below(2) === 1);
       if (end) return end;
     }
     return { result: "stopped", reason: "step limit", steps, enabled: listEnabled(s, true), code: "stop.step_limit" };

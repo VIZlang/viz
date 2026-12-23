@@ -30,7 +30,9 @@ breaking changes.
   dates. Now what is due comes first, time also passes from unit to unit, and the run stops at the end of the range
   (`stop.no_action`). A step refused there says that the range has ended, whichever clock is declared first, and a
   crash of the checker inside a trace's step is no longer reported as an invalid trace. A start with many decimals of a
-  ms no longer ends a seeded run with a plain error: it runs on, or, past the exact integers, gives `trace.decimals`.
+  ms no longer ends a seeded run with a plain error: a number of ms is read as the decimal it is written as, in an
+  `advance` and in the `times` of a delivery alike, a step that would pass the exact integers is not taken (another is
+  drawn), and a run with no other step left gives `trace.decimals`, with its steps.
 - **The last instant of a run with several clocks of dates (docs/design/item4-proof.md, O4).** When `viz run` advances
   to the exact end of a date range, every other clock now shows the unit that ends there, as in the checker; before, a
   clock with a boundary at that instant showed its next unit unless a timer waited for it. The same holds

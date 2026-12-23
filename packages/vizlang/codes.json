@@ -705,7 +705,7 @@
       "code": "trace.decimals",
       "area": "trace",
       "rule": "spec.md#time-01",
-      "summary": "An instant of the trace has more decimals of ms than are exact."
+      "summary": "An instant of the trace has more decimals of ms than are exact, or every step left to a seeded run would pass the exact integers."
     },
     {
       "code": "trace.invalid",
