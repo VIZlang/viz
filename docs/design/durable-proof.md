@@ -129,7 +129,9 @@ The rows item 1 adds to the assumption ledger (the design's "The closed loop"):
 | the receivers refuse a stale generation | proven for VIZ receivers (R3); EF named for peers outside VIZ; against a sender that forges the fencing headers, proven with `peerAuth` keys given PK and EU (built, M4c) | durable-op6.md 2.3, 2.6; 11 (Lemmas AP and AR); with `peerAuth: "none"` a forged raise or echo is not refused (item9-proof.md OI-13) |
 | PK, the private key of a store is known only to that store's runs, and `peerAuth.peers` binds each store id to that store's public key | assumed, named | durable-op6.md 11.3; a leaked key exposes only its own store's fencing headers |
 | EU, Ed25519 signatures cannot be forged (the signed strings carry the bodies and the request themselves, so no hash function is assumed) | assumed, named | `node:crypto`; durable-op6.md 11.3 |
-| PD, on a port not bound to a VIZ peer (none configured in `peerAuth.ports`, none learned yet, or the port declared `"outside"`), an answer at the port's peer URL is the receiver's that the operator chose there | assumed, named | durable-op6.md 11.3: the URL is the operator's, and `https:` keeps a party on the path from answering in its place; not needed on a bound port, where an answer that does not verify, one without fencing headers included, settles nothing (Lemma AP (c)) |
+| NT, two tries of one run draw different values of `Viz-Try` | assumed, named | 128 random bits from `node:crypto`, as NU; durable-op6.md 11.3 |
+| NR, the bytes of a request that a VIZ receiver refused have no other arrival at a VIZ receiver: nobody sends them again | assumed, named | durable-op6.md 11.3: `https:` between the peers gives it, and a proxy between them that sends a request again on its own breaks it; used only for a `lost` on a verified refusal (its Lemma AT) |
+| PD, on a port not bound to a VIZ peer (none configured in `peerAuth.ports`, none learned with keys, or the port declared `"outside"`), an answer at the port's peer URL is the receiver's that the operator chose there | assumed, named | durable-op6.md 11.3: the URL is the operator's, and `https:` keeps a party on the path from answering in its place; not needed on a bound port, where an answer that does not verify, one without fencing headers included, settles nothing (Lemma AP (c)) |
 | W-ext, an HTTP response to a client outside VIZ sent by a fenced run after its last check (and W-peer, a hand-off to a peer outside VIZ without EF) | proven with R6 (decision O5); named, not covered by P4, without it | durable-op6.md 6: a tombstone outlives the record, a breach names it (Lemma T), and only the stop records of the runs that may still act on it lift it |
 | OL, an operator writes a run's stop record only after its process has ended | assumed, named | durable-op6.md 6.4 (O5 (b)), the same assertion as O2 (b) for holds; the command is logged, counted, and listed in every breach report (`operatorStop`, built with M4b-1); O2 (b)'s lift of holds by it, and by a run's own stop record, built with M4b-2 |
 | FS1, FS2, the local file system's operations are linearizable and an unlinked open file has no links; FS3, `fsync` of a file and of its directory make its content and entry durable (the fence's, as SA3 for commits) | assumed, named | with EO (durable-op6.md 4.6); FS2 observed on Windows in M5, where a name deleted while open stays listed until it is closed (section 6.7) |
@@ -1427,20 +1429,19 @@ model action:
   durable-op6.md; with `peerAuth` keys, M4c, only headers whose signature verified count, durable-op6.md 11, so that no
   party without the peer's key can make a receiver outside VIZ look like one); a receiver not heard from yet is
   counted, and one that takes a unit without fencing headers is forgotten as a VIZ peer, so it is counted again (under
-  `"none"`, as built; with `peerAuth` keys an answer without fencing headers on a port whose VIZ peer is learned, or
-  configured in `peerAuth.ports`, takes nothing: it is no answer, `unknown`, and the peer stays learned, durable-op6.md
-  11.2). The one rule of the default: a unit handed again goes uncounted
-  only when every earlier attempt of it was handed by this run and answered with the fencing headers of one VIZ store,
-  the port's learned peer or, where none is learned yet, any one (the publisher's `heard`), since only then is every
-  receiver the unit reached known to be a VIZ peer, which acts on no copy (a peer is learned by a unit it takes; one
-  that has only deferred the port's first unit, or answered it 403, has answered with its headers all the same). A unit
-  a lazy receipt settled in part is the same unit: what is left of it was in each of its attempts, so it is handed
-  again, counted under the same rule. An attempt with no such answer (an answer lost: `unknown` without the headers, a
-  transport that threw; an attempt of an earlier run, which this run never heard) may have reached a receiver outside
-  VIZ that took the unit and has replaced the peer, its answer never seen, so the peer stays learned and each later
-  hand-off of the unit is counted. An explicit `copies` option overrides the default. A copy beyond
-  the budget is a breach of the monitored fault budgets (the design's ledger). N7 in 0.4 (copy insensitivity) is
-  the way to remove the budget.
+  `"none"`, as built; with `peerAuth` keys an answer without fencing headers on a port whose VIZ peer is learned with
+  keys, or configured in `peerAuth.ports`, takes nothing: it is no answer, `unknown`, and the peer stays learned,
+  durable-op6.md 11.2). The one rule of the default: a unit handed again goes uncounted only when every earlier attempt
+  of it was handed by this run and answered with the fencing headers of one VIZ store, the port's learned peer or, where
+  none is learned yet, any one (the publisher's `heard`), since only then is every receiver the unit reached known to be
+  a VIZ peer, which acts on no copy (a peer is learned by a unit it takes; one that has only deferred the port's first
+  unit, or answered it 403, has answered with its headers all the same). A unit a lazy receipt settled in part is the
+  same unit: what is left of it was in each of its attempts, so it is handed again, counted under the same rule. An
+  attempt with no such answer (an answer lost: `unknown` without the headers, a transport that threw; an attempt of an
+  earlier run, which this run never heard) may have reached a receiver outside VIZ that took the unit and has replaced
+  the peer, its answer never seen, so the peer stays learned and each later hand-off of the unit is counted. An explicit
+  `copies` option overrides the default. A copy beyond the budget is a breach of the monitored fault budgets (the
+  design's ledger). N7 in 0.4 (copy insensitivity) is the way to remove the budget.
 - **Why a VIZ peer needs no count.** Only the durable mode answers with fencing headers, and it takes a hand-off
   of a VIZ sender as a unit that may be a retry (3.7): a copy of a unit it took is answered from its response index,
   with no step and no commit (gate `unit`); a copy whose commit left the response horizon is a finding, not run
@@ -2195,7 +2196,7 @@ amplification. Reported, not promised (the design's step 9).
 | `nested` | the rules of 3.9 on random runs, in `test/durable-runtime.ts`, on the reference store and on the engine: three instances after a restart, entries of every kind (a request, a unit, a retry, a refusal, a rejection, one beyond `max`, a firing, a tick, a wake asked for, an answer), taken by the host and, up to three deep, by each of its callbacks (the clock and the externals included), which let the errors of these through or not; the store, the clock and the callbacks throwing at random, at times one error object again and again, or what can hold no other error, and a store that goes back. (a) Nothing owed once the wakes asked for have run, no instance quarantined whose store did not go back, no run stopped but by a callback; (b) every error met given by the entry that met it, with all that came with it, a store breach too, and none else; (c) no unit handed while in flight, nor in its pause but by a step taken. Every callback is seen to take entries, to let an error through and to throw, on each store; a mutation for each rule | rules O and H, 11.5 |
 | `refused` | what the other gates do not ask of the runtime, in `test/durable-runtime.ts`: a refused or deferred step is not recorded and its retry runs; a stale firing commits nothing; an answer of an earlier hand-off, or a second one, settles nothing; an entry inside another entry's window on its instance is refused; a store that misbehaves (a commit answered `ok` and not made, a store that goes back) at each point where an effect follows: nothing acknowledged or handed after the check that finds it; a mutation for each | 3.3, 3.5, 5.4 |
 | `timers` | what both HTTP adapters read of the host outside a step, in `test/durable-runtime.ts`, on the reference store and on the engine: a clock that throws (a getter too), gives no whole ms, goes back, is low once, twice or for a while, or closes the adapter, in the callback of a timer or of a contract timeout, at the firing, when a timer is armed, or for ever, the lateness of the timer and the number of its readings bounded, also after a high reading and on a clock that stands before the deadline (rule O (5)), an error of another instance's entry that a hook lets through, and `peers` that cannot be read: nothing uncaught, the timer kept and fired once, reports a pause apart, none after `close`; and a port already taken refused with nothing left running, and a later error of the server not swallowed | rule O at the adapters |
-| `peer-auth` | authenticated peers, durable-op6.md 11.7 | OI-13 (a), Lemmas AP and AR |
+| `peer-auth` | authenticated peers, durable-op6.md 11.7 | OI-13 (a), Lemmas AP, AR and AT |
 | `peer-handoffs` | the hand-offs of authenticated peers at the edges of what HTTP and a host carry, durable-op6.md 11.7 | 11.2, 11.5, D-FT-1 |
 | `peer-waits` | the units that wait, over HTTP, durable-op6.md 11.7 | Lemma U, 11.2, 11.5 |
 
