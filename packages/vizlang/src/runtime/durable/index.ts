@@ -61,6 +61,7 @@
 import { performance } from "node:perf_hooks";
 import { ClockWentBack, Runtime, RuntimeError, StepError, describeThrown, recordDropped, recordElsewhere, recordsTaken, type Delivery, type Generated, type InstanceData, type Outbound, type RuntimeOptions, type Scheduled, type Value } from "../index.js";
 import { ageOf, type AgeOf } from "../age.js";
+import { hooksOf } from "../hooks.js";
 import {
   canonical, check, commitId, commitKey, holdsWait, newNonce, outboxKey, prepare, sha256, stopLifts, type StepSpec,
   type CheckResult, type CommitId, type CommitRecord, type CommitResult, type Json, type OutboxEntry, type Queue, type RecordKey, type Snapshot, type StateRecord, type Store, type Txn,
@@ -690,7 +691,7 @@ export class DurableRuntime {
    *  choice where the design is silent: the dates of a date clock come from this model time, as in 0.1; D-FT-3's wall
    *  clock for dates only is not applied */
   private innerOptions(): RuntimeOptions {
-    const { store: _s, generation: _g, horizon: _h, idHorizon: _ih, recordHorizon: _rh, copies: _c, transport: _t, outside: _o, onBreach: _b, onStoreBreach: _sb, onUnknown: _u, onOwed: _ow, onDeferred: _df, onNotice: _n, hook: _k, observe: _v, schedule: _sc, unschedule: _us, ...rest } = this.opts;
+    const { store: _s, generation: _g, horizon: _h, idHorizon: _ih, recordHorizon: _rh, copies: _c, transport: _t, outside: _o, onBreach: _b, onStoreBreach: _sb, onUnknown: _u, onOwed: _ow, onDeferred: _df, onNotice: _n, hook: _k, observe: _v, schedule: _sc, unschedule: _us, ...rest } = hooksOf(this.opts);
     // Q10: the seen ids and the `dedup` records kept, and the records dropped remembered
     // and, on a port with retention by age, the groups of the commits past their expiry instant (3.2; none outside
     // an entry on the instance: a view drops nothing)
@@ -700,7 +701,7 @@ export class DurableRuntime {
     const given = rest.externals, externals = given && new Proxy(Object.create(given) as typeof given, { get: (_o, k) => {
       const f = Reflect.get(given, k) as unknown;
       return typeof f !== "function" ? f : (...a: unknown[]): unknown => {
-        try { return (f as (...a: unknown[]) => unknown)(...a); } catch (e) {
+        try { return (f as (...a: unknown[]) => unknown).apply(given, a); } catch (e) {
           const came = e instanceof RuntimeError ? [...carriedBy(e)].slice(1) : [];
           if (came.length) giveNotice(this.opts, `the errors that came with one of the external '${String(k)}': ${saysOf(came)}`);
           throw e;
@@ -798,6 +799,12 @@ export class DurableRuntime {
   }
   /** an error of the clock (rule O): the step it cuts leaves its instance owing (`enter`) */
   private clockError(e: unknown): unknown { if (this.frame) this.frame.clock++; this.owedError(e); return e; }
+  /** rule O: a reading below the instance's last instant is one the 0.1 runtime refuses: the clock's error; one of another
+   *  runtime's clock, which an external passes on, is an error of the external */
+  private wentBack(e: unknown): void {
+    const c = e instanceof StepError ? e.cause : e;
+    if (c instanceof ClockWentBack && c.isOf(this.inner)) this.clockError(c);
+  }
   private owedError(e: unknown): void { this.frame?.own.add(e); if (typeof e === "object" && e !== null) this.owedErrors.add(e); else this.owedValue = { e }; }
   /** rule O (3.9): whether an error of the store or of the clock left `entity` with something its committed state owes the
    *  host (a timer, a breach, a unit), which the next entry on it that reads the store gives */
@@ -840,7 +847,7 @@ export class DurableRuntime {
     const inst = this.payload(entity)?.inst ?? null;
     view.importInstance(entity, inst, true);
     // (one stored under other rules of a named zone: as committed, 3.7)
-    if (!view.otherRules(entity, inst)) try { view.tick(entity); } catch { /* a clock outside the date ranges, say: the state as committed */ }
+    if (!view.otherRules(entity, inst)) try { view.tick(entity); } catch { /* a clock that went back, say: the state as committed */ }
     return view.snapshot(entity);
   }
 
@@ -1023,7 +1030,7 @@ export class DurableRuntime {
     const m = this.mem(x);
     if (!m.listed || m.waits || this.unread) this.ofStore(x, () => this.listStops());
     m.listed = true;
-    const r6 = { outside: this.opts.outside ?? (() => true), fenced: [...this.fenced], stopped: new Set(this.found) };
+    const r6 = { outside: (q: Queue) => (this.opts.outside ? this.opts.outside(q) : true), fenced: [...this.fenced], stopped: new Set(this.found) };
     const D = this.readOf(x);
     return { D, r6 };
   }
@@ -1225,7 +1232,7 @@ export class DurableRuntime {
         this.arm(x, m, list.slice(i).filter((o) => (o.un ? !names.has(name(o.t)) : still.has(canonical(o.t as unknown as Json)))), kept);
         return;
       }
-      try { (s.un ? this.opts.unschedule : this.opts.schedule)?.(s.t); } catch (e) { kept(e); }
+      try { if (s.un) this.opts.unschedule?.(s.t); else this.opts.schedule?.(s.t); } catch (e) { kept(e); }
     }
   }
   /** rule O, the pause: a firing (no input) whose step is refused leaves what `x` owes to the wake the host was asked for
@@ -1534,10 +1541,7 @@ export class DurableRuntime {
     let ds: Delivery[] = [];
     try { ds = run(); } catch (e) {
       thrown = e;
-      // (rule O: a reading below the instance's last instant is one the 0.1 runtime refuses: the clock's error; one of
-      // another runtime's clock, which an external passes on, is an error of the external)
-      const c = e instanceof StepError ? e.cause : e;
-      if (c instanceof ClockWentBack && c.isOf(this.inner)) this.clockError(c);
+      this.wentBack(e);
       // (rule H: noted, for the entry to give it with an error that cuts it from here; `RecordGone` is internal)
       if (!(e instanceof RecordGone)) this.frame?.kept.push(e);
     }
@@ -2067,7 +2071,7 @@ export class DurableRuntime {
       const P = this.payloadOf(D);
       if (this.agedPorts.size) this.agedSafe(x, P);
       this.inner.importInstance(x, P.inst);
-      out = this.inner.tick(x);
+      try { out = this.inner.tick(x); } catch (e) { this.wentBack(e); throw e; }
       // PO11 (i): an occurrence recorded already (by a unit refused whole at the same clock, say) is not again
       const sifted = this.sift(x, P, cap.breach, cap.occ);
       occ = sifted.occ.filter((o) => !o.startsWith("A4|"));
@@ -2235,7 +2239,7 @@ export class DurableRuntime {
       if (p.heard?.unit !== u.keys.join()) p.heard = { unit: u.keys.join(), ok: !again };
       const learned = p.heard.ok && p.heard.store !== undefined && (peer === undefined || p.heard.store === peer);
       const at = m.expect, turn = p.token;
-      const count = again && (this.opts.copies ?? (() => !learned))(u.queue);
+      const count = again && (this.opts.copies ? this.opts.copies(u.queue) : !learned);
       // (the host may have taken an entry from `copies`: a step since, or a hand-off, and this publisher's read is of the past)
       if (m.expect !== at || p.token !== turn) continue;
       if (count && this.held.has(x)) return;
@@ -2562,7 +2566,7 @@ export class DurableRuntime {
     // starts no timer, so neither list is filled today and no host callback is called here; one that ever is must free
     // the publisher, as STEP does, before its error is thrown)
     if (c) {
-      for (const s of cap.sched) (s.un ? this.opts.unschedule : this.opts.schedule)?.(s.t);
+      for (const s of cap.sched) if (s.un) this.opts.unschedule?.(s.t); else this.opts.schedule?.(s.t);
       if (cap.breach.length) this.reportCommitted(x, { id: c, breach: cap.breach });
     }
     yield "pi3";

@@ -560,12 +560,15 @@ whatever the wall clock does. Gate `clock`, with a mutation for each part of the
 
 - **An instance stored under other rules of a named zone** (item4-proof.md 5.8, Theorem 3): a message, a unit, a timer,
   a timeout and a tick are refused before any step (`runtime.tz_stored_mismatch`; over HTTP 503 with `Retry-After: 60`,
-  so a sender keeps the message), after what is answered without a step: a stale run's request, a retry in the response
+  which a durable VIZ sender takes as a deferral, durable-op6.md 11.5; what another sender does with a 503 is its own
+  rule, item4-proof.md 5.8), after what is answered without a step: a stale run's request, a retry in the response
   index, a finding. A wake, a settlement and every commit that takes no step go on, and keep the rules the instance has.
 - **`settle`** (0.1: the transport calls it) becomes line 6 of PUBLISH and its commit (line 7).
 - **`tick`** lets time pass and reports. It changes the state (`now`, the date units) but no model action depends on
   that change being kept: the next step passes time again (`passTime`). It commits only when a ledger of PO11
-  changed (an observation commit).
+  changed (an observation commit). At a reading below the instance's instant it is refused as a step is, before anything
+  is observed, and leaves the instance owing (rule O, 3.9): a tick that passed time backwards would let a step be taken
+  before one already taken, and `now(D)` go back.
 - **An observation commit** keeps what a monitor recorded in an attempt that commits no step: the counters' readings
   of a timeline (`observeLines` keeps them at once, even for a refused step), the ledgers. It has no input and no
   outbox entries (decision Q17). For a unit refused whole it is the instance before the unit (the entity's initial one,

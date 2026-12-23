@@ -448,8 +448,10 @@ What the design left open for the generated code and the runtime, each with its 
 - **Reported once.** The monitor is A5 of docs/design/po11-proof.md, whose theorem gives "exactly once": an occurrence
   is a zone and an episode, which starts at the first observation that differs or finds no data and ends at the next one
   that agrees. The ledger is in the instance, and the durable runtime stores it. "Reported at the start" for a host
-  without the zone (section 8) is the first observation of each instance, before its first step: PO11's reports are per
-  instance, the constructor has no instance to report to, and no step of a run comes before that report.
+  without the zone (section 8) is the first observation of each instance, made before its first step: PO11's reports are
+  per instance, and the constructor has no instance to report to. The report itself is made when that entry ends, as
+  every report of PO11 (its section 3): the step the entry took, and the messages it sent, come before the call of
+  `onBreach`, so a host cannot use the report to hold the first step back.
 - **The conformance cases (G3)** are `test/conformance/cases/zone-*`: every trace of the coverage of each, in process and
   over HTTP. The instants of the timers are also written by hand in `test/zones-runtime.ts`, so an error that `viz run`
   and the runtime shared would be seen. The gates and mutations of M4 are there, and the durable runtime's in
@@ -481,7 +483,11 @@ were.
 before any step (`runtime.tz_stored_mismatch`). An instance with no record counts as an empty list: it was stored by a
 program with no named zone, or by a build from before the record, whose rules are not known. The release, the zone's
 name and the type's name are not compared: by Lemma 7 the hash alone fixes what a clock reads, so a release that changed
-another zone, or a zone that the new release calls by another name, changes nothing.
+another zone, or a zone that the new release calls by another name, changes no step. The one part of an instance that
+holds names of zones besides the record is the ledger of A5, the episodes of `tz_rules_differ` that are going on. An
+episode is of the rules of a clock, not of the name: the instance taken has the ledger under the module's names, each
+name of the old record replaced by the module's name of the zone of the same clock. So an episode is reported once over
+a rename, and ends under the new name.
 
 **Theorem 3.** Let runs of a module M, and then of a module M′, act on one store, the two generated from programs that
 differ at most in the release and in the names of their zones. (i) *Equal rules.* Every history of an instance over all
@@ -495,7 +501,10 @@ rules of M. So a later run of M continues it, and Theorem 1 holds for the whole 
 instant, the ends and lengths of units, a timer at a date, the range), and W over the span (the monitor A-TZ1a; the
 offset in which an instant is written). By Lemma 7 equal hashes give equal values of all of them, clock by clock. The
 labels, the calendar and the windows read no zone. So the step functions of M and M′ are equal, on every state and
-input, and so are the initial states: a history of one is a history of the other. (ii) Every step of the runtime (a
+input, and so are the initial states: a history of one is a history of the other. The ledger of A5 is read by no step,
+and taking it under the module's names (the rule above) is a function of the two records, which have the same clocks at
+the same places. A refused unit's commit writes the ledger with the record it is named by, and the instance before it is
+compared with it under one record's names. (ii) Every step of the runtime (a
 message or a unit, a timer, a timeout, a tick) runs on the instance that `importInstance` gave it, so none runs. What
 the durable runtime does with no step reads no rule: the check of the store, the answer of a retry from its commit
 record, the pending reports, the hand-off of a committed message (its text was fixed by the commit), its settlement
@@ -516,9 +525,12 @@ the step taken, and its commit and its messages with it. The refusal takes nothi
   on with the others.
 - *A message or a unit*: a retry of one taken before is answered from its record. Any other is refused before any step,
   nothing committed or recorded: the error `runtime.tz_stored_mismatch`, and over HTTP 503 with `Retry-After: 60`. A 503
-  says that the message was not taken and may be sent again, so a client keeps it; a durable VIZ sender keeps it in
-  flight, never settled `lost`, and hands it again after that delay (docs/design/durable-op6.md, 11.5). No message is
-  lost, and nothing repeats faster than that.
+  says that the message was not taken and may be sent again. What the sender then does is its own rule. A durable VIZ
+  sender keeps it in flight, never settled `lost`, and hands it again after that delay (docs/design/durable-op6.md,
+  11.5): from it no message is lost, and none repeats faster. A sender of `serveHttp` does what it does with any 5xx: it
+  reads no `Retry-After`, makes its `attempts` (3 unless set), `retryDelay` apart (200 ms), then settles the message
+  lost and tells its host (`onLost`), which has the message and may keep it. A client outside VIZ is asked to wait by
+  the header, and nothing here rests on its doing so.
 - *A timer or a timeout* that the host fires all the same, and *a tick*, are refused by the same error. The runtime
   arms nothing again after one: its timers are not a due of this run (rule O).
 - *A wake* and *a settlement* go on, by (ii). A message committed under the old rules reaches its receiver.
@@ -534,8 +546,10 @@ instance itself meets the same refusal.
 
 **What the record does not see.** Any other change of the program between the two runs: the durable store does not know
 which program wrote it (OP-12 of docs/design/durable-proof.md). A named-zone range that is made longer over a new
-transition changes its hash and is refused too; one that changes its first unit and no transition may not be, since the
-hash is of the rules, not of the labels.
+transition changes its hash and is refused too. So does a first unit that begins at another instant, which the hash
+holds. What the hash does not hold is the labels and the end of the range: a range made longer, or shorter, at its end
+with the same transitions keeps its hash, and so does another size of the unit, or a first label moved inside one gap,
+where the first instant is the same. The instance then goes on under the new program, as under any other change of it.
 
 **The arming again (O5 (b)): design, not built.** Let M′ have other rules, and let t be the last instant of the stored
 state (`now`). Say that the rules *agree up to t* when, for every clock and every label L_i, i ≤ n, f(L_i) = f′(L_i) or
@@ -641,9 +655,12 @@ it is built, takes them from there.
   date armed before a gap and before an overlap for a label after it (5.2 (5)); an hourly range ending at the empty
   02:00 of a spring transition (5.2 (1)), alone and as the later-declared of two clocks, the earlier one with a
   boundary at its end; a window `D[0..2]` across a gap; two clocks in different zones. In every one whose clock goes
-  back, a step of the component a quarter into the stretch shown again, where `now(D)` read from the wall clock would be
-  a unit that has passed (`test/zones-runtime.ts` steps there too, with that mutation). Each is a
-  trace `viz run` replays and the runtime reproduces, step by step, over HTTP and in process.
+  back, a step of the component a quarter into the stretch shown again; the runner fails when one of these cases has no
+  such step. Read from the wall clock, `now(D)` would there be a unit that has passed in `zone-midnight`,
+  `zone-midnight-passed` and `zone-october`. In `zone-half-hour`, `zone-seconds` and `zone-two` the clock goes back
+  inside the unit it shows, and the two readings give one unit: their steps show that no unit begins and no timer fires
+  in the stretch. `test/zones-runtime.ts` steps at each quarter of an hour of the two midnights, with that mutation.
+  Each is a trace `viz run` replays and the runtime reproduces, step by step, over HTTP and in process.
 - **G4. No host zone.** The test suite and the corpus run under `TZ=UTC`, `TZ=Pacific/Kiritimati` and
   `TZ=America/St_Johns` with identical output, byte for byte, but for what differs between two runs under one zone (a
   duration a test measured, which it prints with `~` before it, and a random name: a deadline or an instant must be the
@@ -657,9 +674,12 @@ it is built, takes them from there.
   (a test build with a changed release tag), and a module whose table hash was edited: both refused before any step.
 - **G7. Regression.** The whole corpus at 0 differences, every field of every verdict (PO18).
 - **G9. A stored instance** (5.8), on the durable stores, over HTTP and in process: the same hashes under another
-  release and other names go on; others (one, their order, their number, none recorded) are refused at a message, a
-  unit, a timer, a timeout and a tick, with no timer armed and one notice; a retry, a snapshot, a hand-off and a
-  settlement go on; the version that stored the instance continues it (`test/zones-runtime.ts`).
+  release and other names go on, an episode of A5 with them; others (one, their order, their number, none recorded) are
+  refused at a message, a unit, a timer, a timeout and a tick, with no timer and no timeout armed and one notice, also
+  when the instance is paid again; a stale run's request is fenced and a finding thrown before the refusal; a retry, a
+  snapshot, a hand-off, a pending breach and a settlement, taken or lost, go on; the refusal of another runtime, which a
+  hook passes on, is not taken for this one's; the version that stored the instance continues it
+  (`test/zones-runtime.ts`).
 - **Mutations**, each of which must fail at least one gate: a transition moved by 1 ms (G1); the footer rule dropped
   (G1, for years after the explicit list); the sign of an offset flipped (G1); offsets in seconds rounded to minutes
   (G1, G3); M replaced by W, the wall-clock semantics (G2's monotony, G3's 30-minute and midnight cases); the first

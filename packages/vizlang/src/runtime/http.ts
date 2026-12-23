@@ -48,6 +48,7 @@ import http from "node:http";
 import https from "node:https";
 import { Value } from "../lang/typecheck.js";
 import { DurableRuntime, OverCapacity, RunStopped, SeveralErrors, StaleGeneration, StoreBreach, giveNotice, internalOf, type DurableOptions, type Answer, type HandOff, type Peer, type UnitAnswer } from "./durable/index.js";
+import { hooksOf } from "./hooks.js";
 import { BadMessage, Delivery, Generated, OtherRules, Outbound, Runtime, RuntimeOptions, Scheduled, StepError, Violation, describeThrown } from "./index.js";
 
 export interface HttpOptions {
@@ -195,7 +196,8 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
   const MAX_WAIT = 2 ** 31 - 1;
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
   let closed = false;
-  const clock = rt.clock ?? Date.now;
+  // (each hook called as a method of the host's own options)
+  const hooks = hooksOf(rt), clock = hooks.clock ?? Date.now;
   const nameOf = scheduledName;
   const arm = (t: Scheduled) => {
     // after close, no timer is armed: a step run then (an onLost queued before close, an in-process delivery) leaves
@@ -245,13 +247,13 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     }, wait);
     timers.set(name, h);
   };
-  const schedule = rt.schedule ?? arm;
-  const unschedule = rt.unschedule ?? (rt.schedule ? undefined : (t: Scheduled) => {
+  const schedule = hooks.schedule ?? arm;
+  const unschedule = hooks.unschedule ?? (rt.schedule ? undefined : (t: Scheduled) => {
     const h = timers.get(nameOf(t));
     if (h) { clearTimeout(h); timers.delete(nameOf(t)); }
   });
   runtime = new Runtime(generated, {
-    ...rt,
+    ...hooks,
     schedule,
     ...(unschedule ? { unschedule } : {}),
     output: (o) => {
@@ -1157,14 +1159,14 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     waits.set(q, () => { stop(); release(); });
   };
 
-  const { port: _p, host: _h, peers: _pe, attempts: _a, retryDelay: _r, timeout: _t, onError: _e, maxBody: _m, peerAuth: _pa, ...rest } = opts;
+  const { port: _p, host: _h, peers: _pe, attempts: _a, retryDelay: _r, timeout: _t, onError: _e, maxBody: _m, peerAuth: _pa, ...rest } = hooksOf(opts);
   const runtime: DurableRuntime = new DurableRuntime(generated, {
     ...rest,
     // PO11: the host's onBreach, or the adapter's own (see Breaches above)
-    onBreach: opts.onBreach ?? breachToStderr,
+    onBreach: rest.onBreach ?? breachToStderr,
     transport,
-    schedule: opts.schedule ?? arm,
-    unschedule: opts.unschedule ?? (opts.schedule ? undefined : unarm),
+    schedule: rest.schedule ?? arm,
+    unschedule: rest.unschedule ?? (opts.schedule ? undefined : unarm),
     // 11.5: a unit held is not woken; one that goes on being refused is held between its rounds, a step's hand-off
     // included; any other waits `retryDelay`, unless a step taken hands it before
     onUnknown: (x, h) => {
@@ -1304,8 +1306,9 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         // durable-proof.md 3.7: a unit none of whose ids is recorded, with more ids than an aged port's capacity, after
         // the response index is read: refused, nothing committed or recorded (a refusal before the record)
         if (e instanceof OverCapacity) { reply(422, { outcome: "refused", code: UNIT_OVER_CAPACITY, error: e.message }); return; }
-        // no step is taken on such an instance, and nothing recorded: a 503, so that every sender keeps the message (a durable
-        // VIZ sender takes it as a deferral, 11.5, and never settles it lost)
+        // no step is taken on such an instance, and nothing recorded: a 503: the message was not taken, and may be sent
+        // again. A durable VIZ sender takes it as a deferral (11.5) and never settles it lost; one of `serveHttp` makes its
+        // `attempts`, `retryDelay` apart, then settles the message lost and says so (`onLost`), as with any 5xx
         if (stored) { reply(503, { outcome: "refused", code: (e as OtherRules).code, error: (e as OtherRules).message }, { "retry-after": STORED_RULES_WAIT }); return; }
         const breach = e instanceof StepError ? { breach: e.breach } : {};
         if (cause instanceof BadMessage) { reply(400, { error: cause.message, ...breach }); return; }

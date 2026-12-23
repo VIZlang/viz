@@ -42,7 +42,7 @@ instance of an assumption being false, with an identity:
 | A1, lag: a deadline fires within the lag | (the deadline's name, its arming). An arming starts when the runtime gives the deadline a new generation (it is armed anew, or fired and re-armed) and ends when the deadline fires or is forgotten. |
 | A2, timeline budget | (the timeline, the reading that moved it back). Every reading is a new event. |
 | A3, date ranges | (the date clocks, the episode). An episode starts with the first observation outside the ranges and ends with the next observation inside them. |
-| A5, tz rules (item 4, A-TZ1a of docs/design/item4-proof.md) | (the zone, the episode). An episode starts with the first observation, inside the ranges, where the host's tz data gives the zone another offset than the pinned table, or has no data for it, and ends with the next observation that agrees. |
+| A5, tz rules (item 4, A-TZ1a of docs/design/item4-proof.md) | (the zone, the episode; the zone is that of a clock's rules, so a release that calls it by another name goes on with the episode: docs/design/item4-proof.md 5.8). An episode starts with the first observation, inside the ranges, where the host's tz data gives the zone another offset than the pinned table, or has no data for it, and ends with the next observation that agrees. |
 | A4, purity (with `checkPure`) | (the external, its arguments, the attempt): each pair of calls that answers two ways is one event. A refused step keeps no result, so a retry calls the external again, and a new mismatch is a new event, as a new reading is for A2. |
 
 **Entry points.** The calls that run a step or let time pass: `receive`, `fire`, `timeout` and `tick`. The HTTP
@@ -340,10 +340,13 @@ rule S's (`http-close-leaves-tries`, `http-answer-after-close`, `http-no-peer-af
     trigger without one, `Semantics.alarms`). The rule of the ledger, in the 0.1 runtime and in the durable one:
     - an entry means that the response was reported. When time passes in a step, a run that has `onViolation` reports
       each response owed beyond its bound whose entry is not in the ledger, and adds the entry; a run without it adds
-      none, since nothing was reported;
+      none, since nothing was reported. A hook that throws was called, so its response is reported, as a call of
+      `onBreach` counts whatever the hook then does (section 2): the entry stays, the step ends with the hook's error
+      and is not taken, and the next one finds the entry;
     - a step taken, and a tick, drop the entries of what the instance then no longer owes;
     - a tick returns the responses owed beyond their bound to its caller, each time; it does not call `onViolation`, and
-      adds no entry;
+      adds no entry. One at a clock that went back is refused before any monitor looks, so it finds and changes nothing
+      (durable-proof.md 3.7);
     - outside the ranges of the date clocks no time passes in the instance: a step is refused there as
       `outside_date_range`, and neither it nor a tick reports a response, adds an entry or drops one. The next step
       inside the ranges, if there is one, finds the response;
@@ -457,7 +460,9 @@ occurrence the committed history has absorbed. Their mutations (`occurrence-id-b
 `unit-moves-unspent`, `unit-generations-kept`, `unit-deferral-forgotten`, `unit-one-zone`, `unit-responses-kept`, `unit-responses-forgotten`, `unit-responses-uncommitted`,
 `unit-responses-answered`, `responses-never-dropped`, `responses-all-dropped`, `responses-untold-entered`, `responses-tick-forgets`,
 `responses-timer-forgets`, `responses-one-property`, `responses-refused-alone`, `responses-deferred-forgotten`,
-`responses-tick-uncommitted`,
+`responses-tick-uncommitted`, `responses-timeout-forgets`, `responses-tick-outside-forgets`,
+`responses-tick-outside-told`, `responses-entered-after-hook`, `hook-late-detached`, `tick-clock-back`,
+`tick-clock-back-observed`, `unit-key-asked-again`, `steperror-ids-equal-exchanged`,
 `instance-field-unlisted`, `a3-range-late`, `tick-observes-nothing`, `a5-host-instant`, `a5-never-absorbed`, `a2-identity-by-readings`, `known-unit-error-no-id`, `tick-occurrences-unsifted`,
 `known-not-kept`, `known-never-dropped`, `known-all-dropped`, `a2-shared-counter`, `a1-by-count`, `a1-absorbed-unobserved`, `a1-rearmed-kept`,
 `step-occurrences-unsifted`, `occurrences-skip-report`, `occurrences-second-error-wins`,

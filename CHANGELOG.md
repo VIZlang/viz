@@ -15,9 +15,23 @@ breaking changes.
   back. An instance of a program with a named zone now carries the hashes of the rules its clocks read, in the durable
   store and in `Runtime.exportInstance`. One of the same hashes goes on, whatever the release; one of others, or with
   none, is refused before any step with the new code `runtime.tz_stored_mismatch` (503 and `Retry-After` in the durable
-  HTTP adapter), its timers not armed, its sent messages still handed on, and the refusal changes nothing stored, so the
-  version that stored it can go on with it. What a program with no named zone stores is the same, byte for byte.
-  Statement and proof in 5.8 there; tested, with mutations, by `test/zones-runtime.ts`.
+  HTTP adapter: a durable sender keeps the message, one of `serveHttp` makes its tries and then calls `onLost`), its
+  timers not armed, its sent messages still handed on, and the refusal changes nothing stored, so the version that
+  stored it can go on with it. What a program with no named zone stores is the same, byte for byte. Statement and proof
+  in 5.8 there; tested, with mutations, by `test/zones-runtime.ts`.
+- **A hook written as a method lost its `this`.** Both runtimes called some of the host's functions apart from the
+  object that holds them: `onViolation` for a late response, `clock`, `fresh`, `instanceKey`, `schedule` and
+  `unschedule`, `copies`, `outside`, each counter and each external; and the durable runtime and the two HTTP adapters
+  called others on a copy of the options. An `onViolation` that reads `this` threw, the step was not taken, and the
+  response counted as reported. Every one is now called on the object the host gave. A late response whose `onViolation`
+  throws still counts as reported, since the call was made, and the next step is taken.
+- **A tick at a clock that went back lowered the instance's instant.** The next step could then be taken before one
+  already taken, and `now(D)` go back. `Runtime.tick`, and the durable runtime's, now refuse such a reading as a step
+  does.
+- **An episode of `tz_rules_differ` was told twice, or its next one never, when a new release calls its zone by another
+  name.** An instance taken by the new module now has its episodes under the module's names of the zones.
+- **The durable runtime: a unit refused whole on a new entity asked `instanceKey` a second time.** One that threw then
+  lost the breaches the unit had found, and another answer changed the key of the instance stored.
 - **A late response found by a run without `onViolation` was never reported (docs/design/po11-proof.md, section 9).**
   The run entered it in the ledger of the responses reported late, though it had reported nothing, so a later run over
   the same instance that has the hook took it as told. Such a run now enters none, and the later one reports the

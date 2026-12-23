@@ -804,11 +804,12 @@ service S {
   by VIZ's own CI, not by `viz check`.
 - **In the runtime.** A generated module records each zone's name, the release and a hash of the rules its dates read.
   `new Runtime` computes them from its own data and throws `runtime.tz_mismatch` on any difference (`values`: `zone`, and
-  the release or the hash of the `module` and of the `runtime`, `none` when the runtime's release has no such zone): check the program and generate the module again. The
-  clock never reads the host's tz data. It is only compared: when the host gives a zone of the component's clocks another
-  offset at the instant of a step, or does not know the zone, the breach `tz_rules_differ` is reported (see "Breaches"),
-  and the step follows the program's release all the same. Such a breach says that the pinned rules, or the host's, may be
-  out of date.
+  the release or the hash of the `module` and of the `runtime`: the two releases when they differ, whether or not the
+  runtime has the zone; else the two hashes, with `none` for the runtime's when that release has no such zone): check
+  the program and generate the module again. The clock never reads the host's tz data. It is only compared: when the
+  host gives a zone of the component's clocks another offset at the instant of a step, or does not know the zone, the
+  breach `tz_rules_differ` is reported (see "Breaches"), and the step follows the program's release all the same. Such a
+  breach says that the pinned rules, or the host's, may be out of date.
 - **A new release of the database** comes with a new version of VIZ, which then refuses `tz 2026f`. Write the release that
   the message names, run `viz check` again, since the verdict can change, and generate the module again: the runtime
   refuses one of another version of VIZ (`runtime.module_version`) and one of other rules (`runtime.tz_mismatch`). When
@@ -821,8 +822,10 @@ service S {
   the new proof does not cover its state. One stored without the hashes, by a program with a named zone, is refused too.
   The refusal changes nothing stored. In the durable runtime the timers of such an instance are not armed, `onNotice`
   names it once when the run starts, the messages it had sent are still handed on, a retry of a request it took is
-  answered, and any other request gets 503 with `Retry-After: 60`, so that its sender keeps it. To go on with the
-  instance, run the version that stored it on that store, and give the new version a store of its own.
+  answered, and any other request gets 503 with `Retry-After: 60`: it was not taken, and may be sent again. A sender of
+  `serveDurable` keeps the message and sends it again after that time; one of `serveHttp` makes its `attempts`, then
+  settles the message lost and calls `onLost`, as after any 5xx. To go on with the instance, run the version that stored
+  it on that store, and give the new version a store of its own.
 - The rules and their proof are in [docs/design/item4-proof.md](design/item4-proof.md).
 
 ## Ordered values (0.1)
@@ -1365,6 +1368,8 @@ const rt = new Runtime(generated, {
 const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.events, d.sent
 ```
 
+- **Hooks.** Each function of the options is called as a method of the object the host gave (an external, of
+  `externals`; a counter, of `counters`), by the runtime and by the HTTP adapters, so it may read `this`.
 - **Routing.** One instance per entity identifier, created on its first message; one message at a time
   per instance. The entity is the runtime's routing key; there are no ids in the model. A call that runs a step
   or changes an instance's state (`receive`, `fire`, `timeout`, `tick`, `settle`), made by a host callback while
@@ -1435,7 +1440,8 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   re-armed since) is discarded. A deadline (of a timer or a timeout) passed beyond the lag is an assumption
   breach, never a verdict, reported once per arming (see "Breaches"). An instant in a message is a whole ms of the
   runtime's clock, checked against its window at arrival (outcome `rejected` outside it). `tick(entity)` lets time
-  pass and returns the timed responses owed beyond their bound, and the breaches it found in its own `breach`.
+  pass and returns the timed responses owed beyond their bound, and the breaches it found in its own `breach`. A clock
+  that reads less than the instance's last instant is refused by a tick, as by a step, with nothing changed.
   `unschedule` tells the host that a scheduled entry is no longer armed. A message rejected for an instant outside
   its window has `reason: "late"` (else `"protocol"`, with `state`). The HTTP adapter fires timers with
   `setTimeout` (in steps, past the 24.8-day limit of `setTimeout`) unless `schedule` is given, keeps one handle per

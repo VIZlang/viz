@@ -8,6 +8,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { generate } from "../../packages/vizlang/test/differential/generate.js";
+import { unitStart, wallAt } from "../../packages/vizlang/src/lang/dates.js";
+import { namedZone } from "../../packages/vizlang/src/lang/zones.js";
 import { REPO_ROOT } from "../lib/run.js";
 import { Pair, Transport, allTransitions, compare, inProcess, load, loadGenerated, notRunYet, traces } from "./harness.js";
 
@@ -26,6 +28,17 @@ const nets: [string, Net][] = [["in process", async (p, g) => ({ session: (e) =>
 if (http) {
   const { overHttp } = await import("./http.js");
   nets.push(["http", (p, g) => overHttp(g, p.service)]);
+}
+
+/** the zones of the program's clocks whose wall clock shows again, inside the ranges, what it has shown: by a scan of every
+ *  minute, with none of the harness's own reading of the tables */
+function goesBack(g: Awaited<ReturnType<typeof loadGenerated>>): string[] {
+  const cs = (g.component.clocks ?? []).flatMap((c) => (c.zone ? [{ ...c, zone: namedZone(c.zone.name, c)! }] : []));
+  const from = Math.max(...cs.map((c) => unitStart(0, c))), to = Math.min(...cs.map((c) => unitStart(c.n, c)));
+  return [...new Set(cs.filter((c) => {
+    for (let t = from, top = -Infinity; t < to; t += 60_000) { const w = wallAt(t, c.zone.table); if (w < top) return true; top = w; }
+    return false;
+  }).map((c) => c.zone.name))];
 }
 
 async function one(name: string, svc: string, comp: string, example = false) {
@@ -56,6 +69,8 @@ async function one(name: string, svc: string, comp: string, example = false) {
   }
   if (example) {
     const covered = new Set(t.traces.map((x) => x.target));
+    // without a step there, a runtime whose now(D) is what the wall clock shows would agree on every trace
+    for (const z of goesBack(g)) if (![...covered].some((x) => x.endsWith(` in a stretch shown again in ${z}`))) { failures++; console.log(`FAIL ${name}: the clock of ${z} goes back, and no trace has a step in the stretch it shows again`); }
     const miss = allTransitions(pair.service).filter((x) => !covered.has(x));
     if (!miss.length) examplesFull++;
     else missing.push(...miss.map((m) => `${name}: ${m}`));

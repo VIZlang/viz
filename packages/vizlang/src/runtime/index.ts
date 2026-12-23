@@ -531,7 +531,7 @@ interface Instance {
   /** PO11, the ledger of A3: an episode outside the ranges of the date clocks, already reported, is going on */
   outside?: true;
   /** PO11, the ledger of A5: the zones for which an episode of disagreement with the host's tz data, already reported,
-   *  is going on */
+   *  is going on, by the names of `rules` */
   tz?: string[];
   /** L0-F1: the peer's side of each queue from the component, by `qkey`, while its conversation lives (none: the
    *  contract's initial state) */
@@ -691,7 +691,7 @@ export class Runtime {
         for (const v of f.avoid()) taken.add(String(v));
         for (let k = 1; ; k++) if (!taken.has(`#${k}`)) return `#${k}`;
       }
-      : typeof f === "function" ? (type) => f(type) : () => `#${crypto.randomUUID()}`;
+      : typeof f === "function" ? (type) => f.call(opts, type) : () => `#${crypto.randomUUID()}`;
     checkModuleVersion(generated);
     // item 4: every named zone of the module's types, under the rules the module was generated with (before any step)
     const service = serviceFromData(withTables(generated.service)), tz = service.tz;
@@ -743,7 +743,7 @@ export class Runtime {
     return inst;
   }
   /** The initial state of the instance of `entity`. */
-  private initialOf(entity: string) { return this.sem.initial(this.sem.opts.per ? { key: (this.opts.instanceKey ?? Runtime.instanceKey)(entity) } : {}); }
+  private initialOf(entity: string) { return this.sem.initial(this.sem.opts.per ? { key: this.opts.instanceKey ? this.opts.instanceKey(entity) : Runtime.instanceKey(entity) } : {}); }
   /** An instance in state `state`, nothing else recorded. */
   private instanceIn(state: State): Instance {
     return { state, inflight: new Map(), seen: this.sem.ports.map(() => new Map()), exch: this.sem.ports.map(() => null), gen: new Map(), due: new Map(), late: new Set(), lagged: new Set(), peer: new Map(), replies: new Map(), ...(this.rules.length ? { rules: this.rules } : {}) };
@@ -1093,9 +1093,9 @@ export class Runtime {
   private readLines(): number[] | null {
     if (!this.sem.lines.length) return null;
     return this.sem.lines.map((l) => {
-      const read = this.opts.counters?.[l.name];
+      const counters = this.opts.counters, read = counters?.[l.name];
       if (!read) throw new Error(`the runtime has no counter for timeline ${l.name} (RuntimeOptions.counters)`);
-      const v = read();
+      const v = read.call(counters);
       if (!Number.isSafeInteger(v)) throw new Error(`the counter of timeline ${l.name} gave ${v}, not a whole number below 2^53`);
       return v;
     });
@@ -1172,7 +1172,7 @@ export class Runtime {
 
   /** The clock, in whole ms. */
   private now(): number {
-    const t = (this.opts.clock ?? Date.now)();
+    const t = this.opts.clock ? this.opts.clock() : Date.now();
     if (!Number.isInteger(t)) throw new Error(`the runtime's clock gave ${t}, not whole ms`);
     return t;
   }
@@ -1180,29 +1180,33 @@ export class Runtime {
   /** Before a step at `now`: time passes in the instance's state; a deadline passed beyond its lag is a breach. */
   private passTime(inst: Instance, s: State, now: number, fresh: string[]) {
     if (!this.sem.timed) return;
-    if (now < s.now!) throw new ClockWentBack(`the runtime's clock went back, from ${s.now} to ${now}`, this);
+    this.notBack(s, now);
     s.now = now;
     this.sem.syncDates(s);
     this.observeLag(inst, s, now, fresh);
     // an entry of the ledger means that the response was reported: without the hook there is none, and a later run that has
-    // it reports the response while it is owed (po11-proof.md, section 9)
-    const report = this.opts.onViolation;
-    if (report) for (const x of this.sem.alarms(s)) {
+    // it reports the response while it is owed (po11-proof.md, section 9). A hook that throws was called, so its entry
+    // stays (rule H): the step ends with its error, and no later one reports the response again
+    if (this.opts.onViolation) for (const x of this.sem.alarms(s)) {
       if (now - x.h > x.b && !inst.late.has(`${x.property}|${x.h}`)) {
         inst.late.add(`${x.property}|${x.h}`);
         const v: Violation = { kind: "property", property: x.property, message: `no response within ${x.b} ms` };
-        report(this.entityOf(inst), v, { outcome: "violation", events: [], sent: [], violation: v });
+        this.opts.onViolation(this.entityOf(inst), v, { outcome: "violation", events: [], sent: [], violation: v });
       }
     }
+  }
+  /** a reading below the state's instant is refused, by a step and a tick alike: time passes forwards alone */
+  private notBack(s: State, now: number) {
+    if (now < s.now!) throw new ClockWentBack(`the runtime's clock went back, from ${s.now} to ${now}`, this);
   }
   private entityOf(inst: Instance): string {
     for (const [e, x] of this.instances) if (x === inst) return e;
     return "";
   }
 
-  /** Time passes for `entity` up to the clock's now: returns the timed responses it owes beyond their bound (a
-   *  violation of the property) and the deadlines passed beyond their lag. Outside the ranges of its date clocks
-   *  (F5b) the state is kept: `breach` says outside_date_range, and no response is reported late. */
+  /** Time passes for `entity` up to the clock's now (a clock that went back is refused, as by a step): returns the timed
+   *  responses it owes beyond their bound (a violation of the property) and the deadlines passed beyond their lag. Outside
+   *  the ranges of its date clocks (F5b) the state is kept: `breach` says outside_date_range, and no response is reported late. */
   tick(entity: string): { late: string[]; breach: string[] } {
     const r = this.exclusive(entity, "tick", (hold) => this.attempt<{ late: string[]; breach?: string[] }>(entity, hold, (fresh) => this.tickIn(entity, fresh)));
     return { late: r.late, breach: r.breach ?? [] };
@@ -1214,6 +1218,8 @@ export class Runtime {
     if (!this.sem.timed) return { late: [] };
     // F5b: outside the ranges of the date clocks, time does not pass in the state (a step there is refused too)
     const out = this.outsideDates(inst.state, now);
+    // (before anything is observed, so that a tick refused leaves all as it was)
+    if (!out) this.notBack(s, now);
     this.observeClock(inst, now, out, fresh);
     if (out) return { late: [] };
     s.now = now;
@@ -1328,12 +1334,12 @@ export class Runtime {
     // it untouched (AnswerStop), and it is handled here
     const answers = (name: string, args: Value[]): boolean => {
       try {
-        const f = this.opts.externals?.[name];
+        const externals = this.opts.externals, f = externals?.[name];
         if (!f) throw new RuntimeErr(`no implementation of the external predicate '${name}'`, undefined, { code: "runtime.no_adapter", values: { external: name } });
-        const got = f(...args);
+        const got = f.apply(externals, args);
         if (typeof got !== "boolean") throw new RuntimeErr(`the external predicate '${name}' returned ${describeThrown(got)}, not a boolean`, undefined, { code: "runtime.adapter_not_boolean", values: { external: name } });
         if (this.opts.checkPure && this.sem.pure.has(name)) {
-          const again = f(...args);
+          const again = f.apply(externals, args);
           if (again !== got) this.found(fresh, `purity: the external predicate '${name}' is declared pure, and answered ${got} then ${describeThrown(again)} for the same arguments`, null);
           if (again !== got) throw new RuntimeErr(`the external predicate '${name}' is declared pure, and answered ${got} then ${describeThrown(again)} for the same arguments`, undefined, { code: "runtime.impure_answer", values: { external: name } });
         }
@@ -1887,7 +1893,14 @@ export class Runtime {
     const other = this.otherRules(entity, d);
     if (other && !settling) throw other;
     // (the same rules, under this module's release and names)
-    this.instances.set(entity, { ...instanceOf(d), ...(other || !this.rules.length ? {} : { rules: this.rules }), past: { owed: this.owedLate(d.state), dropped: [] } });
+    const inst = instanceOf(d);
+    if (inst.tz && !other) inst.tz = this.zonesOf(inst.tz, d);
+    this.instances.set(entity, { ...inst, ...(other || !this.rules.length ? {} : { rules: this.rules }), past: { owed: this.owedLate(d.state), dropped: [] } });
+  }
+  /** A5's ledger `tz` of the instance `d`, made under this module's rules, by this module's names of the zones: an episode
+   *  is of the rules of a clock, which `d`'s record and the module have at the same place, whatever the zone is called */
+  private zonesOf(tz: string[], d: InstanceData): string[] {
+    return [...new Set(tz.flatMap((z) => this.rules.filter((_r, k) => d.rules?.[k]?.zone === z).map((r) => r.zone)))];
   }
   /** item4-proof.md 5.8: the refusal of the instance `d` of `entity` when it was made under other rules than this module's,
    *  else null. The rules are the same when the hashes are, clock by clock (Lemma 7: a hash fixes all that a clock
@@ -1918,17 +1931,19 @@ export class Runtime {
     const a = dataOf(i);
     let b = before;
     if (!b) {
-      const s = this.initialOf(entity);
+      // (with the key its attempt was given: the host's `instanceKey` is not asked again, and may answer another)
+      const s = this.sem.initial(i.state.ik !== undefined ? { key: i.state.ik } : {});
       if (s.k !== "ok") return before;
       b = dataOf(this.instanceIn({ ...s.state, ...(i.made !== undefined ? { now: i.made } : {}) }));
     }
-    const seen = (d: InstanceData) => JSON.stringify([d.outside, d.tz ?? [], d.origin, d.state.tl ?? null]);
+    const seen = (d: InstanceData) => JSON.stringify([d.outside, this.zonesOf(d.tz ?? [], d), d.origin, d.state.tl ?? null]);
     // of a trigger inside the unit, no entry; one the attempt reported, also when a later member dropped it
     const owed = this.owedLate(b.state);
     const late = [...new Set([...b.late, ...(i.past?.dropped ?? []), ...a.late])].filter((e) => owed.has(e));
     if (seen(a) === seen(b) && late.join() === b.late.join() && !found.some((o) => o !== null && /^A[235]\|/.test(o))) return before;
     const { tz: _tz, obs: _obs, ...rest } = b;
-    return { ...rest, state: { ...b.state, ...(a.state.tl ? { tl: a.state.tl } : {}) }, late, origin: a.origin, outside: a.outside, ...(a.tz ? { tz: a.tz } : {}), ...(a.obs ? { obs: a.obs } : {}) };
+    // (A5's ledger names the zones as the attempt's record does)
+    return { ...rest, state: { ...b.state, ...(a.state.tl ? { tl: a.state.tl } : {}) }, late, origin: a.origin, outside: a.outside, ...(a.tz ? { tz: a.tz } : {}), ...(a.rules ? { rules: a.rules } : {}), ...(a.obs ? { obs: a.obs } : {}) };
   }
   /** The durable runtime's retention by age (durable-proof.md 3.2), at a commit: the instance `d` (unchanged) with each
    *  group of `groups` on port `p` dropped as `prune` drops it (whole, unless the model keeps one of its records) */

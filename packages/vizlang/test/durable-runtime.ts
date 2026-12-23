@@ -412,7 +412,7 @@ const MUTATIONS: Mutation[] = [
   { name: "http-onerror-rejection", what: "an onError that returns a rejected promise leaves an unhandled rejection", file: HTTP,
     edits: [["=== \"function\")\n        (r as PromiseLike<unknown>).then(undefined,", "=== \"function\" && r === 0)\n        (r as PromiseLike<unknown>).then(undefined,"]] },
   { name: "http-timer-breach-dropped", what: "PO11, option (a): serveDurable without the host's onBreach reports a breach to no one (it stays pending, unreported)", file: HTTP,
-    edits: [["    onBreach: opts.onBreach ?? breachToStderr,\n",""]] },
+    edits: [["    onBreach: rest.onBreach ?? breachToStderr,\n",""]] },
   { name: "http-timer-violation-dropped", what: "a timer's refused step, without onViolation, reported to no one", file: HTTP,
     edits: [["        if (d.outcome === \"violation\" && d.violation && !opts.onViolation) report(new RefusedStep(d.violation), t);\n", ""]] },
   { name: "f3-report-marks-silent", what: "PO11: a commit's breaches marked reported with no onBreach (the next commit drops them)", file: DUR,
@@ -428,7 +428,7 @@ const MUTATIONS: Mutation[] = [
   { name: "restart-report-cuts", what: "F3: a restart report that throws cuts the other pending reports of its instance", file: DUR,
     edits: [["    if (this.opts.onBreach) for (const b of P.breaches) {\n      if (this.stopped || m.quarantined) return;\n      try { this.reportCommitted(x, b); } catch (e) { kept(e); }\n    }", "    if (this.opts.onBreach) for (const b of P.breaches) this.reportCommitted(x, b);"]] },
   { name: "restart-schedule-cuts", what: "Q7: a restart schedule that throws cuts the recovery of the other instances", file: DUR,
-    edits: [["try { (s.un ? this.opts.unschedule : this.opts.schedule)?.(s.t); } catch (e) { kept(e); }", "(s.un ? this.opts.unschedule : this.opts.schedule)?.(s.t);"]] },
+    edits: [["try { if (s.un) this.opts.unschedule?.(s.t); else this.opts.schedule?.(s.t); } catch (e) { kept(e); }", "if (s.un) this.opts.unschedule?.(s.t); else this.opts.schedule?.(s.t);"]] },
   { name: "restart-error-swallowed", what: "a host error at the restart is swallowed, not thrown at its end", file: DUR,
     edits: [["    this.rethrow(errs);\n    this.rethrow(cut);", "    this.rethrow(cut);"]] },
   { name: "store-breach-report-cuts", what: "Q12: a report of a store breach that throws hides the breach (and cuts the restart)", file: DUR,
@@ -522,11 +522,11 @@ const MUTATIONS: Mutation[] = [
   { name: "last-unbounded", what: "Q10: a queue's last id kept after its id left the ids seen (the queues kept without bound)", file: DUR,
     edits: [["      if (!(own(mon.seen, port) ?? []).includes(mon.last[k])) delete mon.last[k];\n",""]] },
   { name: "copy-output-uncounted", what: "Theorem 1': a unit handed again is not counted (Q16)", file: DUR,
-    edits: [["    const count = again && (this.opts.copies ?? (() => !learned))(u.queue);","    const count = false;"]] },
+    edits: [["    const count = again && (this.opts.copies ? this.opts.copies(u.queue) : !learned);","    const count = false;"]] },
   { name: "copies-default-none", what: "Theorem 1': by default no receiver acts on copies (a peer that does is not monitored)", file: DUR,
-    edits: [["(this.opts.copies ?? (() => !learned))(u.queue)","(this.opts.copies ?? (() => false))(u.queue)"]] },
+    edits: [["(this.opts.copies ? this.opts.copies(u.queue) : !learned)","(this.opts.copies ? this.opts.copies(u.queue) : false)"]] },
   { name: "copies-default-counts-vizpeer", what: "Q16: by default a learned VIZ peer is counted too (its copies spend budgets the model does not spend)", file: DUR,
-    edits: [["(this.opts.copies ?? (() => !learned))(u.queue)","(this.opts.copies ?? (() => true))(u.queue)"]] },
+    edits: [["(this.opts.copies ? this.opts.copies(u.queue) : !learned)","(this.opts.copies ? this.opts.copies(u.queue) : true)"]] },
   { name: "copies-default-skips-unheard", what: "Q16: by default only a receiver known outside VIZ is counted (one not heard from yet is not)", file: DUR,
     edits: [["const learned = p.heard.ok && p.heard.store !== undefined && (peer === undefined || p.heard.store === peer);","const learned = peer === undefined || (p.heard.ok && p.heard.store === peer);"]] },
   { name: "copies-peer-by-port", what: "Q16: a unit handed again uncounted whenever the port names a VIZ peer, whatever answered its earlier attempts (a receiver outside VIZ that took it, its answer lost, acts on the copy uncounted)", file: DUR,
@@ -580,7 +580,7 @@ const MUTATIONS: Mutation[] = [
   { name: "copy-monitor-rejected", what: "Theorem 1': a rejected delivery's id recorded by the copy monitors (its first receipt later taken for a copy out of place)", file: DUR,
     edits: [["      const mon = inp && took ? this.takeCopies(","      const mon = inp ? this.takeCopies("]] },
   { name: "copies-option-ignored", what: "Q16: an explicit copies option is ignored for the default", file: DUR,
-    edits: [["(this.opts.copies ?? (() => !learned))(u.queue)","((() => !learned))(u.queue)"]] },
+    edits: [["(this.opts.copies ? this.opts.copies(u.queue) : !learned)","!learned"]] },
   { name: "count-not-committed", what: "Theorem 1': the count of a unit handed again is not committed (a later run counts from zero)", file: DUR,
     edits: [["{ step: \"observation\", breach, mon, trace: { copies: { port, ids } } });","{ step: \"observation\", breach, mon: P.mon, trace: { copies: { port, ids } } });"]] },
   { name: "count-after-handoff", what: "Theorem 1': a unit handed again is handed before its count is committed (a crash between hands a copy uncounted)", file: DUR,
@@ -616,7 +616,7 @@ const MUTATIONS: Mutation[] = [
   { name: "unit-range-forgotten", what: "PO11 (i), A3: a refused unit's commit keeps the ledger of the date ranges as before the unit", file: "runtime/index.ts",
     edits: [["origin: a.origin, outside: a.outside, ", "origin: a.origin, "]] },
   { name: "unit-zones-forgotten", what: "PO11 (i), A5: a refused unit's commit keeps the ledger of the host's tz data as before the unit", file: "runtime/index.ts",
-    edits: [["...(a.tz ? { tz: a.tz } : {}), ...(a.obs", "...(b.tz ? { tz: b.tz } : {}), ...(a.obs"]] },
+    edits: [["...(a.tz ? { tz: a.tz } : {}), ...(a.rules", "...(b.tz ? { tz: b.tz } : {}), ...(a.rules"]] },
   { name: "unit-reading-forgotten", what: "PO11 (i), A2: a refused unit's commit keeps the counters as before the unit", file: "runtime/index.ts",
     edits: [["...(a.state.tl ? { tl: a.state.tl } : {}) }, late, origin: a.origin,", "}, late, origin: a.origin,"]] },
   { name: "unit-counts-forgotten", what: "PO11 (i): a refused unit's commit keeps the counts of the observations as before the unit (the next occurrence gets the number of one recorded)", file: "runtime/index.ts",
@@ -632,9 +632,9 @@ const MUTATIONS: Mutation[] = [
   { name: "unit-made-at-zero", what: "PO11 (i): the instance a refused unit leaves on a new entity has no instant (0), not the one it was made at", file: "runtime/index.ts",
     edits: [["{ ...s.state, ...(i.made !== undefined ? { now: i.made } : {}) }", "s.state"]] },
   { name: "unit-key-forgotten", what: "PO11 (i): the instance a refused unit leaves on a new entity of a component with a key has the initial key, not the entity's", file: "runtime/index.ts",
-    edits: [["      const s = this.initialOf(entity);\n      if (s.k !== \"ok\") return before;", "      const s = this.sem.initial({});\n      if (s.k !== \"ok\") return before;"]] },
+    edits: [["      const s = this.sem.initial(i.state.ik !== undefined ? { key: i.state.ik } : {});\n      if (s.k !== \"ok\") return before;", "      const s = this.sem.initial({});\n      if (s.k !== \"ok\") return before;"]] },
   { name: "unit-key-default", what: "PO11 (i): the instance a refused unit leaves on a new entity has the runtime's key of the entity, not the host's (instanceKey)", file: "runtime/index.ts",
-    edits: [["      const s = this.initialOf(entity);\n      if (s.k !== \"ok\") return before;", "      const s = this.sem.initial(this.sem.opts.per ? { key: Runtime.instanceKey(entity) } : {});\n      if (s.k !== \"ok\") return before;"]] },
+    edits: [["      const s = this.sem.initial(i.state.ik !== undefined ? { key: i.state.ik } : {});\n      if (s.k !== \"ok\") return before;", "      const s = this.sem.initial(this.sem.opts.per ? { key: Runtime.instanceKey(entity) } : {});\n      if (s.k !== \"ok\") return before;"]] },
   { name: "unit-moves-unspent", what: "PO11 (i), A2: a refused unit's commit keeps the counter's reading and not the moves back it spent", file: "runtime/index.ts",
     edits: [["{ tl: a.state.tl } : {}) }, late", "{ tl: { ...a.state.tl, r: b.state.tl!.r } } : {}) }, late"]] },
   { name: "unit-generations-kept", what: "PO11 (i): a refused unit's commit keeps the generations it gave (the timer armed before it is stale)", file: "runtime/index.ts",
@@ -642,7 +642,7 @@ const MUTATIONS: Mutation[] = [
   { name: "unit-deferral-forgotten", what: "PO11 (i): a unit refused because a member is deferred keeps nothing of what it observed", file: DUR,
     edits: [["const inst = refused && unit ? this.inner.observed(", "const inst = refused && unit ? last?.outcome === \"deferred\" ? P.inst : this.inner.observed("]] },
   { name: "unit-one-zone", what: "PO11 (i), A5: a refused unit's commit keeps the episode of one zone alone", file: "runtime/index.ts",
-    edits: [["{ tz: a.tz } : {}), ...(a.obs", "{ tz: a.tz.slice(0, 1) } : {}), ...(a.obs"]] },
+    edits: [["{ tz: a.tz } : {}), ...(a.rules", "{ tz: a.tz.slice(0, 1) } : {}), ...(a.rules"]] },
   { name: "unit-responses-kept", what: "PO11 (i): a refused unit's commit keeps every response reported late, also of a trigger inside the unit", file: "runtime/index.ts",
     edits: [["...(i.past?.dropped ?? []), ...a.late])].filter((e) => owed.has(e))", "...(i.past?.dropped ?? []), ...a.late])]"]] },
   { name: "unit-responses-forgotten", what: "PO11 (i): a refused unit's commit forgets the responses it reported late (each retry reports them again)", file: "runtime/index.ts",
@@ -656,11 +656,55 @@ const MUTATIONS: Mutation[] = [
   { name: "responses-all-dropped", what: "PO11: a step forgets the responses reported late that are still owed (the next one reports them again)", file: "runtime/index.ts",
     edits: [["if (!owed.has(e)) { inst.late.delete(e);", "if (true) { inst.late.delete(e);"]] },
   { name: "responses-untold-entered", what: "PO11: a run without onViolation enters the responses it found late as reported (a later run that has it never reports them)", file: "runtime/index.ts",
-    edits: [["if (report) for (const x of this.sem.alarms(s)) {", "for (const x of this.sem.alarms(s)) {"], ["        report(this.entityOf(inst), v,", "        report?.(this.entityOf(inst), v,"]] },
+    edits: [["if (this.opts.onViolation) for (const x of this.sem.alarms(s)) {", "for (const x of this.sem.alarms(s)) {"], ["        this.opts.onViolation(this.entityOf(inst), v,", "        this.opts.onViolation?.(this.entityOf(inst), v,"]] },
   { name: "responses-tick-forgets", what: "PO11: a tick forgets the responses reported late that are still owed", file: "runtime/index.ts",
     edits: [["    this.forgetLag(inst, null);\n    this.forgetLate(inst);", "    this.forgetLag(inst, null);\n    inst.late.clear();"]] },
   { name: "responses-timer-forgets", what: "PO11: a timer's step forgets the responses reported late that are still owed", file: "runtime/index.ts",
     edits: [["    this.forgetLag(inst, act);\n    this.forgetLate(inst);", "    this.forgetLag(inst, act);\n    if (act.type !== \"deliver\") inst.late.clear(); else this.forgetLate(inst);"]] },
+  { name: "hook-late-detached", what: "a late response's report calls onViolation apart from the host's options (a hook that reads `this` throws, and the response is never reported)", file: "runtime/index.ts",
+    edits: [["        this.opts.onViolation(this.entityOf(inst), v,", "        (0, this.opts.onViolation)(this.entityOf(inst), v,"]] },
+  { name: "hook-clock-detached", what: "the host's clock called apart from its options by the 0.1 runtime", file: "runtime/index.ts",
+    edits: [["this.opts.clock ? this.opts.clock() : Date.now()", "(this.opts.clock ?? Date.now)()"]] },
+  { name: "hook-counter-detached", what: "a timeline's counter called apart from `counters`", file: "runtime/index.ts",
+    edits: [["const v = read.call(counters);", "const v = read();"]] },
+  { name: "hook-external-detached", what: "an external called apart from `externals` by the 0.1 runtime", file: "runtime/index.ts",
+    edits: [["const got = f.apply(externals, args);", "const got = f(...args);"]] },
+  { name: "hook-fresh-detached", what: "the host's source of new values called apart from its options", file: "runtime/index.ts",
+    edits: [["(type) => f.call(opts, type) :", "(type) => f(type) :"]] },
+  { name: "hook-key-detached", what: "`instanceKey` called apart from the host's options", file: "runtime/index.ts",
+    edits: [["this.opts.instanceKey ? this.opts.instanceKey(entity) : Runtime.instanceKey(entity)", "(this.opts.instanceKey ?? Runtime.instanceKey)(entity)"]] },
+  { name: "hook-copies-detached", what: "`copies` called apart from the host's options", file: DUR,
+    edits: [["(this.opts.copies ? this.opts.copies(u.queue) : !learned)", "(this.opts.copies ?? (() => !learned))(u.queue)"]] },
+  { name: "hook-outside-detached", what: "`outside` called apart from the host's options", file: DUR,
+    edits: [["(q: Queue) => (this.opts.outside ? this.opts.outside(q) : true)", "this.opts.outside ?? (() => true)"]] },
+  { name: "hook-schedule-detached", what: "`schedule` called apart from the host's options by the durable runtime", file: DUR,
+    edits: [["else this.opts.schedule?.(s.t); } catch (e) { kept(e); }", "else (0, this.opts.schedule)?.(s.t); } catch (e) { kept(e); }"]] },
+  { name: "hook-external-durable-detached", what: "an external called apart from `externals` by the durable runtime", file: DUR,
+    edits: [["(f as (...a: unknown[]) => unknown).apply(given, a)", "(f as (...a: unknown[]) => unknown)(...a)"]] },
+  { name: "hooks-of-a-copy", what: "the durable runtime's 0.1 runtime calls the host's hooks on a copy of its options", file: DUR,
+    edits: [["...rest } = hooksOf(this.opts);", "...rest } = this.opts;"]] },
+  { name: "hooks-of-the-adapter", what: "serveHttp's runtime calls the host's hooks on a copy of its options", file: HTTP,
+    edits: [["const hooks = hooksOf(rt),", "const hooks = rt,"]] },
+  { name: "hooks-of-the-durable-adapter", what: "serveDurable's runtime calls the host's hooks on a copy of its options", file: HTTP,
+    edits: [["peerAuth: _pa, ...rest } = hooksOf(opts);", "peerAuth: _pa, ...rest } = opts;"]] },
+  { name: "responses-timeout-forgets", what: "PO11: a contract timeout's step forgets the responses reported late that are still owed", file: "runtime/index.ts",
+    edits: [["    this.forgetLag(inst, act);\n    this.forgetLate(inst);", "    this.forgetLag(inst, act);\n    if (act.type === \"timeout\") inst.late.clear(); else this.forgetLate(inst);"]] },
+  { name: "responses-tick-outside-forgets", what: "PO11: a tick outside the ranges of the date clocks forgets the responses reported late", file: "runtime/index.ts",
+    edits: [["    if (out) return { late: [] };\n    s.now = now;", "    if (out) { inst.late.clear(); return { late: [] }; }\n    s.now = now;"]] },
+  { name: "responses-tick-outside-told", what: "PO11: a tick outside the ranges of the date clocks returns the responses owed as late", file: "runtime/index.ts",
+    edits: [["    if (out) return { late: [] };\n    s.now = now;", "    if (out) return { late: this.sem.alarms(s).filter((x) => now - x.h > x.b).map((x) => x.property) };\n    s.now = now;"]] },
+  { name: "responses-entered-after-hook", what: "PO11, rule H: a late response entered after the hook is called (one that throws is called, and throws, at every step)", file: "runtime/index.ts",
+    edits: [["        inst.late.add(`${x.property}|${x.h}`);\n", ""], ["{ outcome: \"violation\", events: [], sent: [], violation: v });\n      }", "{ outcome: \"violation\", events: [], sent: [], violation: v });\n        inst.late.add(`${x.property}|${x.h}`);\n      }"]] },
+  { name: "tick-clock-back", what: "a tick at a clock that went back lowers the instance's instant (a step before one already taken is then taken)", file: "runtime/index.ts",
+    edits: [["    if (!out) this.notBack(s, now);\n", ""]] },
+  { name: "tick-clock-back-observed", what: "PO11, A5: a tick refused for a clock that went back observes the host's tz data all the same, and the occurrence it found is not committed", file: "runtime/index.ts",
+    edits: [["    if (!out) this.notBack(s, now);\n    this.observeClock(inst, now, out, fresh);\n", "    this.observeClock(inst, now, out, fresh);\n    if (!out) this.notBack(s, now);\n"]] },
+  { name: "tick-clock-back-unmarked", what: "rule O: a tick at a clock that went back leaves the instance owing nothing", file: DUR,
+    edits: [["try { out = this.inner.tick(x); } catch (e) { this.wentBack(e); throw e; }", "out = this.inner.tick(x);"]] },
+  { name: "unit-key-asked-again", what: "PO11 (i): the instance a refused unit leaves on a new entity asks the host's instanceKey again (one that throws loses what the unit observed; another answer changes the key)", file: "runtime/index.ts",
+    edits: [["      const s = this.sem.initial(i.state.ik !== undefined ? { key: i.state.ik } : {});", "      const s = this.initialOf(entity);"]] },
+  { name: "steperror-ids-equal-exchanged", what: "PO11: the ids of a StepError whose breaches all have one text given to each other's", file: DUR,
+    edits: [["        const had = thrown.ids;\n", "        const had = thrown.ids;\n        if (new Set(thrown.breach).size === 1) ids.reverse();\n"]] },
   { name: "responses-one-property", what: "PO11: the ledger of the responses reported late keeps that of the first property alone", file: "runtime/index.ts",
     edits: [["new Set(this.sem.alarms(s).map((x) =>", "new Set(this.sem.alarms(s).slice(0, 1).map((x) =>"]] },
   { name: "responses-refused-alone", what: "PO11: a step refused alone forgets the response it reported late (each retry reports it again)", file: DUR,
@@ -3679,8 +3723,8 @@ component C for W {
       const w1 = unitW([1150], ["Run"]), w2 = unitW([1000, 1150], ["Ask", "Run"]);
       f.ok(w1 instanceof mod.R.StepError && w2 instanceof mod.R.StepError && w1.breach.length === 1 && w2.breach.length === 2 && w2.breach.every((s) => s === w1.breach[0])
         && wCalls.length === 2 && wCalls[1].breach.length === 1 && wCalls[0].id !== wCalls[1].id && idsJson(w1) === JSON.stringify([wCalls[0].id])
-        && JSON.stringify([...(w2.ids ?? [])].sort()) === JSON.stringify([wCalls[0].id, wCalls[1].id].sort()) && w2.id === wCalls[1].id,
-        `[${b}] a retry's StepError with two breaches of one text, one recorded before and one new, gives the record of each by its occurrence (${JSON.stringify(w2?.breach)}; ${w1?.id} ${idsJson(w1)}, ${w2?.id} ${idsJson(w2)}; ${JSON.stringify(wCalls)})`);
+        && idsJson(w2) === JSON.stringify([wCalls[0].id, wCalls[1].id]) && w2.id === wCalls[1].id,
+        `[${b}] a retry's StepError with two breaches of one text, one recorded before and one new, gives the record of each by its occurrence, index for index (the first message's timeout first) (${JSON.stringify(w2?.breach)}; ${w1?.id} ${idsJson(w1)}, ${w2?.id} ${idsJson(w2)}; ${JSON.stringify(wCalls)})`);
     }
     // A3: two episodes outside the ranges, each observed only by a refused unit, with a step inside the ranges
     // committed between them: two occurrences, each reported (the step inside numbers the next episode apart)
@@ -3879,6 +3923,7 @@ component C for W {
       } finally { Intl.DateTimeFormat.prototype.formatToParts = real; }
     }
     await refusedUnitsKeep(mod, f, b);
+    await hooksAreMethods(mod, f, b);
     for (const after of ["tick", "refused", "taken"] as const) {
       const aCalls: { breach: string[]; id?: string }[] = [];
       const da = new mod.D.DurableRuntime(refGen, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => Date.parse("2027-01-06T00:00:00.000Z"), transport: () => {},
@@ -4322,6 +4367,22 @@ async function refusedUnitsKeep(mod: Mod, f: Fails, b: Backend): Promise<void> {
         `[${b}] two zones that differ from the host in one refused unit: each reported once, not again by a step and a tick (${String(u)}; ${JSON.stringify(r.got)})`);
     } finally { Intl.DateTimeFormat.prototype.formatToParts = real; }
   }
+  // a tick at a clock that went back is refused with nothing observed: the disagreement of the host's tz data is found, and
+  // reported, by the next entry
+  {
+    const g = await generatedFor(mod, load(`type A = date 1h in @2027-01-02T00:00 .. @2027-01-03T00:00 zone Europe/Rome\n${FRONT}service S {\n  tz ${tzRelease()}\n  provides cli: Front\n}\n`,
+      "component C for S {\n  var a: A\n  on cli?Ping { a = now(A) }\n  on cli?Arm { }\n  on cli?Go { }\n  on cli?Nope { }\n}\n"), "kept-back");
+    const real = Intl.DateTimeFormat.prototype.formatToParts;
+    let off = 0, now = at + 10 * 3_600_000;
+    Intl.DateTimeFormat.prototype.formatToParts = function (this: Intl.DateTimeFormat, d?: Date | number) { return real.call(this, Number(d) + off); } as typeof real;
+    try {
+      const r = runOf(g, { clock: () => now });
+      r.go("Ping"); off = 3_600_000; now -= 1000;
+      const e = tryIt(() => r.d.tick("e")), none = r.got.length;
+      now += 2000; r.go("Ping"); r.go("Ping");
+      f.ok(e instanceof Error && !(e instanceof mod.R.StepError) && /clock went back/.test(e.message) && none === 0 && r.got.length === 1 && /gives Europe\/Rome /.test(r.got[0].text), `[${b}] a tick at a clock that went back observes nothing: what the host's tz data differs in is reported once, by the next step (${String(e)}; ${none}; ${JSON.stringify(r.got)})`);
+    } finally { Intl.DateTimeFormat.prototype.formatToParts = real; }
+  }
   // a response owed past its bound is reported once over the retries of a refused unit, whatever else they observe; that
   // of a trigger inside the unit goes with it (OP-10 of durable-proof.md)
   {
@@ -4428,7 +4489,8 @@ async function refusedUnitsKeep(mod: Mod, f: Fails, b: Backend): Promise<void> {
       two.go("Ping"); two.go("Ping"); two.bad("Ping");
       const told = took();
       f.ok(got === `${want},${want}` && left === "" && told === "first", `[${b}] a response found late by ${how} of a run without onViolation: the next run, which has it, reports it once (${got}; ${left}; ${told})`);
-      // the same instance, exported by a 0.1 runtime without the hook
+      // the same instance, exported by a 0.1 runtime without the hook (which has no units)
+      if (how === "a refused unit") continue;
       now = 1000;
       const a = new mod.R.Runtime(g, { clock: () => now, output: () => {} }), c = new mod.R.Runtime(g, { clock: () => now, output: () => {}, onViolation });
       a.receive("e", "cli", "Ask", []); now = 1200;
@@ -4452,6 +4514,42 @@ async function refusedUnitsKeep(mod: Mod, f: Fails, b: Backend): Promise<void> {
     r.go("Ping");
     const after = took();
     f.ok(fired === "received" && after === "" && r.ledger() === "first|1000", `[${b}] nor the step after a timer's (${String(fired)}; ${after}; ${r.ledger()})`);
+    // a contract timeout's step keeps the entry too; and a tick outside the ranges of the date clocks, which passes no time,
+    // keeps it and returns no response
+    {
+      const gt = await generatedFor(mod, load("type D = date 1d in @2027-01-01 .. @2027-01-02 zone +00:00\ncontract Front {\n  message Ask\n  message Ping\n  message Ans\n  protocol { initial I  I ? Ask -> W  W ? Ping -> W  W ! Ans -> I }\n}\ncontract Back {\n  key exchange\n  message Req\n  message Late\n  message Ok\n  protocol { initial I  I ? Req -> W  W ! Ok -> E  W after 1s ! Late -> E }\n}\nservice S {\n  provides cli: Front\n  requires be: Back\n  time { timer lag 10s }\n  property first: after cli?Ask respond cli!Ans within 100ms\n}\n",
+        "component C for S {\n  var d: D\n  on cli?Ask { send be!Req }\n  on cli?Ping { d = now(D) }\n  on be?Ok { }\n  on be?Late { }\n}\n"), "late-timeout");
+      const t0 = Date.parse("2027-01-01T00:00:00.000Z"), entry = `first|${t0}`;
+      now = t0;
+      const e = start(gt);
+      e.go("Ask"); now = t0 + 200; e.go("Ping");
+      const one = took();
+      now = t0 + 1000;
+      const lapse = e.due.find((x) => "port" in x) as Extract<RtT.Scheduled, { port: string }>, step = tryIt(() => e.d.timeout("e", lapse.port, lapse.msg, lapse.generation, lapse.key).outcome), left = e.ledger();
+      e.go("Ping");
+      const two = took();
+      f.ok(one === "first" && step === "received" && left === entry && two === "", `[${b}] nor the step after a contract timeout's (${one}; ${String(step)}; ${left}; ${two || "nothing"})`);
+      now = t0;
+      const o = start(gt);
+      o.go("Ask"); now = t0 + 200; o.go("Ping"); took();
+      now = t0 + 3 * DAY_MS;
+      const out = tryIt(() => o.d.tick("e")) as { late: string[]; breach: string[] }, kept = o.ledger();
+      now = t0 + 300; o.go("Ping");
+      const three = took();
+      f.ok(out.late?.length === 0 && out.breach?.length === 1 && kept === entry && three === "", `[${b}] a tick outside the date ranges returns no response late and keeps the entry: the step inside after it reports nothing (${JSON.stringify(out)}; ${kept}; ${three || "nothing"})`);
+    }
+    // an onViolation that throws was called: the entry stays, the step ends with its error, and the next one is taken with no
+    // second report (rule H), of both runtimes, and after a refused unit too
+    for (const how of ["the 0.1 runtime", "a step", "a unit"]) {
+      now = 1000;
+      const calls: string[] = [], boom = (_x: string, v: { property?: string; message?: string }) => { if (/no response within/.test(v.message ?? "")) { calls.push(v.property!); throw new Error("the sink is down"); } };
+      const old = how === "the 0.1 runtime" ? new mod.R.Runtime(g, { clock: () => now, output: () => {}, onViolation: boom }) : null, d = old ? null : runOf(g, { clock: () => now, onViolation: boom });
+      const go = (m: string) => { const r = old ? tryIt(() => old.receive("e", "cli", m, []).outcome) : how === "a unit" && m === "Bad" ? d!.bad("Ping") : d!.go(m); return r instanceof Error ? r.message : String(r); };
+      const ledger = () => (old ? old.exportInstance("e") : d!.d.payload("e")?.inst)?.late.join() ?? "none";
+      go("Ask"); now = 1200;
+      const got = [go("Bad"), ledger(), go("Ping"), go("Ping"), ledger()].join();
+      f.ok(got === "the sink is down,first|1000,received,received,first|1000" && calls.join() === "first", `[${b}] an onViolation that throws on a late response, found by ${how}: it was called, so the response counts as reported, and the next step is taken (${got}; ${calls.join()})`);
+    }
     // two timed properties: an entry for each
     now = 1000;
     const t = start(g2);
@@ -4482,11 +4580,62 @@ async function refusedUnitsKeep(mod: Mod, f: Fails, b: Backend): Promise<void> {
   {
     const g = await generatedFor(mod, load("type O = opaque\ntype H = timeline\ncontract Shop {\n  key order: O\n  message Open\n  message Bad\n  message Close\n  message Done\n  protocol { initial I  I ? Open -> B  B ! Done -> I  I ? Close -> E  E ? Bad -> E }\n}\nservice S { provides cli: Shop }\n",
       "component C for S per order: O {\n  var h: H\n  on cli?Open { h = now(H)  send cli!Done }\n  on cli?Bad { }\n  on cli?Close { }\n}\n"), "kept-key");
+    // the key the attempt was given: `instanceKey` is asked once, and one that would throw, or answer another, when asked again
+    // loses nothing of what the unit observed
+    for (const again of ["throws", "answers another"]) {
+      let asked = 0, hv = 30;
+      const r = runOf(g, { counters: { H: () => (hv -= 10) + 10 }, instanceKey: () => { if (++asked > 1 && again === "throws") throw new Error("the key's lookup is down"); return `#k${asked}`; } });
+      const u = unit(r.d, "order-17", "u", ["Open", "Bad"]), kept = r.d.payload("order-17")?.inst?.state.ik;
+      f.ok(u === "refused" && asked === 1 && kept === "#k1" && r.got.length === 1 && /moved back by 10/.test(r.got[0].text), `[${b}] a first unit refused, its instanceKey one that ${again} when asked twice: asked once, the key and the move back kept (${String(u)}; ${asked}; ${String(kept)}; ${JSON.stringify(r.got)})`);
+    }
     for (const [what, key, instanceKey] of [["", "#order-17", undefined], [" of the host's `instanceKey`", "#17", (x: string) => `#${x.slice(6)}`]] as const) {
       const r = runOf(g, { counters: { H: () => 20 }, ...(instanceKey ? { instanceKey } : {}) });
       const u = unit(r.d, "order-17", "u", ["Open", "Bad"]), kept = r.d.payload("order-17")?.inst?.state.ik, s = r.go("Open", "order-17");
       f.ok(u === "refused" && kept === key && s === "received", `[${b}] a first unit refused on 'order-17': the instance it leaves has its key${what} (${String(u)}; ${String(kept)}; ${String(s)})`);
     }
+  }
+}
+
+/** every function of the host's options is called as a method of the object the host gave (`counters` and `externals`: of that
+ *  object), by both runtimes and both adapters */
+async function hooksAreMethods(mod: Mod, f: Fails, b: Backend): Promise<void> {
+  const g = await generatedFor(mod, load("type H = timeline\ntype P = opaque\ncontract Front {\n  message Ask\n  message Ping\n  message Go\n  message Ans\n  message Fired\n  queue 4\n  protocol { initial I  I ? Ask -> W  W ? Ping -> W  W ? Go -> W  W ! Fired -> W  W ! Ans -> I }\n}\ncontract Out {\n  message O(p: P)\n  protocol { initial I  I ! O -> I }\n}\nservice S {\n  provides cli: Front\n  provides out: Out\n  time { timer lag 10ms }\n  external ok(): bool\n  property first: after cli?Ask respond cli!Ans within 100ms\n}\n",
+    "component C for S {\n  var h: H\n  var p: P\n  timer T\n  on cli?Ask { h = now(H) }\n  on cli?Ping { }\n  on cli?Go { start T after 50ms  if ok() { p = new  send out!O(p) } }\n  on T { send cli!Fired }\n}\n"), "hooks");
+  const keyed = await generatedFor(mod, load("type O = opaque\ncontract Shop {\n  key order: O\n  message Open\n  message Done\n  protocol { initial I  I ? Open -> B  B ! Done -> I }\n}\nservice S { provides cli: Shop }\n",
+    "component C for S per order: O {\n  on cli?Open { send cli!Done }\n}\n"), "hooks-keyed");
+  for (const how of ["the 0.1 runtime", "serveHttp", "the durable runtime", "serveDurable"]) {
+    const called = new Set<string>(), apart = new Set<string>(), due: RtT.Scheduled[] = [];
+    let now = 1000, n = 0;
+    const o: Record<string, unknown> = {};
+    const on = (at: Record<string, unknown>, name: string, h: (...a: never[]) => unknown) => { at[name] = function (this: unknown, ...a: never[]) { called.add(name); if (this !== at) apart.add(name); return h(...a); }; };
+    const { counters, externals } = Object.assign(o, { counters: {}, externals: {} });
+    on(counters, "H", () => 5); on(externals, "ok", () => true);
+    on(o, "clock", () => now); on(o, "fresh", () => `#p${++n}`); on(o, "instanceKey", (x: string) => `#${x}`); on(o, "onViolation", () => {}); on(o, "onBreach", () => {}); on(o, "schedule", (t: RtT.Scheduled) => { due.push(t); }); on(o, "unschedule", () => {});
+    const durable = how === "the durable runtime" || how === "serveDurable", peers = {};
+    if (how === "the 0.1 runtime") on(o, "output", () => {});
+    if (durable) { on(o, "copies", () => false); on(o, "onUnknown", () => {}); on(o, "onNotice", () => {}); on(o, "outside", () => true); }
+    if (how === "the durable runtime") on(o, "transport", (h: DurT.HandOff) => { h.done("unknown"); });
+    const close: (() => Promise<void>)[] = [];
+    try {
+      for (const gen of [g, keyed]) {
+        Object.assign(o, durable ? { store: backendOf(mod, b).forRun(), generation: 1 } : {}, how === "serveDurable" ? { peers, peerAuth: "none" } : {});
+        const srv = how === "serveHttp" ? await mod.H.serveHttp(gen, o, { peers }) : how === "serveDurable" ? await mod.H.serveDurable(gen, o as unknown as Parameters<typeof HttpT.serveDurable>[1]) : null;
+        if (srv) close.push(() => srv.close());
+        const rt = srv ? srv.runtime : how === "the 0.1 runtime" ? new mod.R.Runtime(gen, o) : new mod.D.DurableRuntime(gen, o as unknown as DurT.DurableOptions);
+        if (how === "the durable runtime") (rt as DurT.DurableRuntime).start();
+        const go = (m: string) => { rt.receive("e", "cli", m, [], { id: `i${++n}`, ...(gen === keyed ? { key: "#e" } : {}) }); };
+        if (gen === keyed) { go("Open"); continue; }
+        now = 1000; go("Ask"); go("Go"); now = 1030; go("Go"); now = 2000; go("Ping");
+        const t = due.at(-1) as Extract<RtT.Scheduled, { timer: string }>;
+        rt.fire("e", "T", t.generation);
+        if (how === "the durable runtime") (rt as DurT.DurableRuntime).wake("e");
+        // (asked only of a queue with a tombstone or a hold: the read a commit is computed from gives it)
+        if (durable) (rt as unknown as { readFor(x: string): { r6: { outside(q: StoreT.Queue): boolean } } }).readFor("e").r6.outside({ port: "out", conv: null });
+      }
+    } catch (e) { apart.add(`(${(e as Error).message})`); }
+    for (const c of close) await c();
+    const want = ["H", "ok", "clock", "fresh", "instanceKey", "onViolation", "onBreach", "schedule", ...(how === "the durable runtime" ? ["copies", "onUnknown", "transport"] : []), ...(durable ? ["outside"] : [])].filter((x) => !called.has(x));
+    f.ok(!want.length && !apart.size, `[${b}] ${how}: each hook called as a method of the host's object (apart from it: ${[...apart].join() || "none"}; not called: ${want.join() || "none"})`);
   }
 }
 
@@ -8866,6 +9015,16 @@ async function owesEdges(mod: Mod, f: Fails, b: Backend, gen: Generated): Promis
     const e = tryIt(() => (msg === "Beat" ? send(r, msg, "b1") : r.dr.receiveUnit("x", "cli", [1, 2].map((k) => ({ msg: "Beat", values: [], id: `u${k}` })))));
     f.ok(/clock went back/.test(says(e)) && r.told.join() === "x" && r.dr.owing("x"), `[${b}] ${msg} at a clock that went back leaves its instance owed (${says(e)}; told ${r.told.join() || "nothing"}; owing ${r.dr.owing("x")})`);
   }
+  // (nor a tick, which leaves the instant stored as it was)
+  {
+    const r = make(backendOf(mod, b), 1);
+    r.at.t = 1300;
+    send(r, "Go", "g1");
+    const was = JSON.stringify(r.dr.payload("x"));
+    r.at.t = 1200;
+    const e = tryIt(() => r.dr.tick("x")), told = r.told.join(), next = tryIt(() => send(r, "Beat", "b1"));
+    f.ok(/clock went back/.test(says(e)) && told === "x" && r.dr.owing("x") && JSON.stringify(r.dr.payload("x")) === was && /clock went back/.test(says(next)), `[${b}] a tick at a clock that went back is refused, as a step is: the instance is owed, and as it was (${says(e)}; told ${told || "nothing"}; owing ${r.dr.owing("x")}; then ${says(next)})`);
+  }
   // the pause: a firing whose step is refused (an answer, or an error thrown), while the host's hook goes on throwing at
   // every hand-off: its end arms nothing (its timer would go off at once, and be refused again), and the instance goes on
   // owing; the next wake gives everything
@@ -10627,6 +10786,14 @@ type MutantResult = { n: string; fails: string[] } | null;
 /** the gate written for a mutation, where the gates before it take long: it runs first, then the others in their order (a
  *  mutation it does not fail meets every gate all the same) */
 const OWN_GATE: Record<string, string[]> = {
+  "f3": [
+    "hook-late-detached", "hook-clock-detached", "hook-counter-detached", "hook-external-detached", "hook-fresh-detached",
+    "hook-key-detached", "hook-copies-detached", "hook-outside-detached", "hook-schedule-detached",
+    "hook-external-durable-detached", "hooks-of-a-copy", "hooks-of-the-adapter", "hooks-of-the-durable-adapter",
+    "responses-timeout-forgets", "responses-tick-outside-forgets", "responses-tick-outside-told",
+    "responses-entered-after-hook", "tick-clock-back", "tick-clock-back-observed", "unit-key-asked-again",
+    "steperror-ids-equal-exchanged",
+  ],
   "copies": [
     "record-gone-told",
   ],
@@ -10653,7 +10820,7 @@ const OWN_GATE: Record<string, string[]> = {
     "restart-breach-let-through", "tick-refusal-lost", "pause-rejected-step",
   ],
   "owes": [
-    "pause-unit-no-step", "pause-timer-no-step", "covered-any-mark",
+    "tick-clock-back-unmarked", "pause-unit-no-step", "pause-timer-no-step", "covered-any-mark",
     "frozen-error-replaced", "error-half-attached", "error-getter-thrown", "frozen-ids-assigned", "stop-arms-the-rest", "stop-reports-the-rest",
     "drain-settlement-cuts", "restart-errors-before-breach", "step-timers-stale", "pause-twice-by-step", "owed-error-swallowed", "settlement-error-of-another", "entry-through-cause-bare", "external-came-lost",
     "clock-error-of-another", "settlement-pumps-all", "pump-forgets-cut",
