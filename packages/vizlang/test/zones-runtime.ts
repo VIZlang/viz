@@ -18,6 +18,7 @@ import * as zones from "../src/lang/zones.js";
 import { hostOffset } from "../src/runtime/host-zone.js";
 import type * as RuntimeT from "../src/runtime/index.js";
 import * as runtime from "../src/runtime/index.js";
+import { serveHttp } from "../src/runtime/http.js";
 import { type Pair, load, loadGenerated } from "../../../test/conformance/harness.js";
 import { rng } from "./differential/generate-timed.js";
 import { type Mutation, eachMutant } from "./mutant.js";
@@ -100,16 +101,18 @@ function rulesHold(D: typeof DatesT, Z: typeof ZonesT, draws: number, seen: { ch
       if (Math.max(rules.from, dates.firstInstant(L, alone)) !== f) return `${name}, ${dates.format(0, spec)}, unit ${k} of ${g} ms: the rules alone give another first instant`;
       if (f < to && dates.wallAt(f, alone) !== dates.wallAt(f, z)) return `${name}, ${dates.format(0, spec)}, unit ${k}: the rules alone give another offset`;
     }
-    // a table with one transition or one offset moved: when a label's first instant changes, so does the hash
+    // a table with one transition or one offset moved, by quarters of an hour or by seconds: when a label's first
+    // instant changes, or the wall clock at an instant of the span, so does the hash
     for (let m = 0; m < 6; m++) {
-      const u = [...z.u], o = [...z.o], by = (1 + below(4)) * 15 * MIN * (r() < 0.5 ? -1 : 1);
+      const u = [...z.u], o = [...z.o], by = (1 + below(4)) * (r() < 0.5 ? 15 * MIN : 7_000) * (r() < 0.5 ? -1 : 1);
       const lo = Math.max(0, z.u.findIndex((x) => x >= from) - 1), j = Math.min(u.length - 1, lo + below(3));
       if (u.length && r() < 0.5) u[j] += by; else o[Math.min(o.length - 1, lo + below(3))] += by;
       if (u.some((x, k) => k > 0 && x <= u[k - 1])) continue;
       const other = { ...s, zone: { ...zone, table: dates.tableOf(u, o, z.end, z.until) } };
       let differs: boolean, h: string;
-      try { differs = firsts.some((f, k) => dates.firstInstant(a + k * g, other.zone.table) !== f); h = Z.zoneRef(other).sha256; } catch { continue; }
-      if (differs) { seen.changed++; if (h === hash) return `${name}, ${dates.format(0, spec)}, ${n} units of ${g} ms: a table with other first instants has the same hash`; }
+      const inside = [...z.u, ...u].filter((t) => t >= from && t < to);
+      try { differs = firsts.some((f, k) => dates.firstInstant(a + k * g, other.zone.table) !== f) || inside.some((t) => dates.wallAt(t, other.zone.table) !== dates.wallAt(t, z)); h = Z.zoneRef(other).sha256; } catch { continue; }
+      if (differs) { seen.changed++; if (h === hash) return `${name}, ${dates.format(0, spec)}, ${n} units of ${g} ms: a table with other first instants, or another wall clock in the span, has the same hash`; }
     }
     // what the zone does after the span is not a rule of the type
     const after = z.u.findIndex((x) => x > to);
@@ -119,6 +122,11 @@ function rulesHold(D: typeof DatesT, Z: typeof ZonesT, draws: number, seen: { ch
       if (Z.zoneRef(other).sha256 !== hash) return `${name}, ${dates.format(0, spec)}: a transition after the span changes the hash`;
     }
   }
+  // two hours inside one day, with no first instant of a label in them: the wall clock there is a rule of the type
+  const a = Date.UTC(2000, 0, 1), short = (by: number) => ({ g: DAY, a, n: 4, zone: { name: "X/Y", release: REL, table: dates.tableOf([a + 30 * HOUR, a + 32 * HOUR], [0, by, 0]) } });
+  const x = short(HOUR), y = short(HOUR / 2);
+  if ([0, 1, 2, 3, 4].some((k) => dates.unitStart(k, x) !== dates.unitStart(k, y))) return "the offset inside a day moves the start of a day";
+  if (Z.zoneRef(x).sha256 === Z.zoneRef(y).sha256) return "another wall clock inside a day, no day's start moved, has the same hash";
   return null;
 }
 console.log("[Lemma 7: the hash holds what the clock reads]");
@@ -161,6 +169,32 @@ function timersAtDates(R: Rt): string | null {
 console.log("[a timer at a date, across a transition]");
 { const bad = timersAtDates(runtime); line(bad === null, bad ?? "armed at the date's first instant, before a gap, at an empty date, before an overlap and at the end of the range"); }
 
+const kase = (name: string): Promise<Generated> => {
+  const f = (x: string) => fs.readFileSync(path.resolve(src, "../../../test/conformance/cases", name, x), "utf8");
+  return loadGenerated(load(f("service.viz"), f("component.viz")), tmp, `m${++made}`);
+};
+const gLater = await kase("zone-end-in-gap-later"), gWindow = await kase("zone-window");
+/** The instants no trace of the conformance cases reaches: the end of the range that ends first, declared second, and
+ *  each date of a window that crosses an empty unit */
+function atEdges(R: Rt): string | null {
+  // Hour, Paris, ends at 02:00 local, the first instant of the jump, 01:00 UTC; Five, declared first, goes on
+  for (const [t, want] of [["2027-03-28T00:59:59.999Z", "received"], ["2027-03-28T01:00Z", "violation"]]) {
+    const h = host(R, gLater, T(t)), d = h.rt.receive("e", "cli", "Go", [0]);
+    if (d.outcome !== want) return `the range that ends first, declared second: a message at ${t} is ${d.outcome}`;
+    if (want === "violation" && (d.violation?.kind !== "outside_date_range" || d.breach?.length !== 1 || !/^outside_date_range/.test(d.breach[0]) || JSON.stringify(h.calls) !== JSON.stringify(d.breach))) return `at the end of the range that ends first: ${JSON.stringify(d)}, ${JSON.stringify(h.calls)}`;
+  }
+  // Hour[0..2] counts labels: from 01:00 in Paris, to 03:00, the empty 02:00 one of them
+  const wants: [string, string, string][] = [["2027-03-28T00:00Z", "2027-03-28T00:00", "rejected"], ["2027-03-28T00:00Z", "2027-03-28T01:00", "received"], ["2027-03-28T00:00Z", "2027-03-28T02:00", "received"], ["2027-03-28T00:00Z", "2027-03-28T03:00", "received"],
+    ["2027-03-28T00:00Z", "2027-03-28T04:00", "rejected"], ["2027-03-28T01:00Z", "2027-03-28T02:00", "rejected"], ["2027-03-28T01:00Z", "2027-03-28T04:00", "received"]];
+  for (const [t, d, want] of wants) {
+    const got = host(R, gWindow, T(t)).rt.receive("e", "cli", "Go", [d]).outcome;
+    if (got !== want) return `Hour[0..2] at ${t}: ${d} is ${got}, not ${want}`;
+  }
+  return null;
+}
+console.log("[the end of the range that ends first, and a window over an empty unit]");
+{ const bad = atEdges(runtime); line(bad === null, bad ?? "a message at the end is refused, with its violation and breach; a window counts labels, an empty one too"); }
+
 /** a copy of the generated data, edited as text */
 const edited = (g: Generated, f: (s: string) => string): Generated => ({ ...JSON.parse(f(JSON.stringify({ service: g.service, component: g.component }))), version: g.version, component: { ...g.component, ...(JSON.parse(f(JSON.stringify(g.component))) as object) } } as Generated);
 const only = (g: Generated, part: "service" | "variables" | "clocks", f: (s: string) => string): Generated => {
@@ -183,6 +217,10 @@ function loads(R: Rt): string | null {
       if (JSON.stringify([g.service, g.component]) === JSON.stringify([gParis.service, gParis.component])) return `the ${part} hold no ${what}`;
       const got = refused(g);
       if (got !== "runtime.tz_mismatch") return `another ${what} in the ${part}: ${got}`;
+      // the values say what the module has and what the runtime has
+      const v = thrown(() => new R.Runtime(g))!.coded?.values, sha = /"sha256":"([0-9a-f]{64})"/, first = (x: Generated) => sha.exec(JSON.stringify(part === "service" ? x.service : x.component[part]))![1];
+      const lutetia = /not in/.test(what), want = { zone: what === "zone" ? "Europe/London" : lutetia ? "Europe/Lutetia" : "Europe/Paris", module: what === "release" ? "1999a" : first(g), runtime: what === "release" ? REL : lutetia ? "none" : what === "hash" ? first(gParis) : v?.runtime };
+      if (JSON.stringify(v) !== JSON.stringify(want) || v?.module === v?.runtime) return `another ${what} in the ${part}, the values: ${JSON.stringify(v)}, not ${JSON.stringify(want)}`;
     }
   }
   // of another version and another release, the version is what the refusal says
@@ -231,6 +269,13 @@ function onHost<X>(zone: string, skew: ((t: number) => number) | null, f: () => 
  *  Their rules at these instants are in every release a supported Node has. */
 const gRome = await gen(`${hours("Europe/Rome", "2024-06-01T00:00", "2024-06-02T00:00")}\ntype E = date 1d in @2024-06-01 .. @2024-06-03 zone Europe/Rome`,
   COMP.replace("var d: D", "var d: D\n  var e: E").replace("on cli?Ping { d = now(D) }", "on cli?Ping { d = now(D)  e = now(E) }"));
+const PAIR = "contract C { message Ping  message Fired  protocol { initial I  I ? Ping -> I  I ! Fired -> I } }";
+const two = (a: string, b: string): Promise<Generated> => loadGenerated(load(`type A = date 1h in @2024-06-01T00:00 .. @2024-06-02T00:00 zone ${a}\ntype B = date 1h in @2024-06-01T00:00 .. @2024-06-02T00:00 zone ${b}\n${PAIR}\nservice S {\n  tz ${REL}\n  provides cli: C\n}\n`,
+  "component X for S {\n  var a: A\n  var b: B\n  on cli?Ping { a = now(A)  b = now(B) }\n}\n"), tmp, `m${++made}`);
+const gTwo = await two("Europe/Helsinki", "Europe/Dublin"), gBeside = await two("+05:00", "Europe/Dublin");
+/** a contract timeout an hour after a message */
+const gLate = await loadGenerated(load(`${hours("Europe/Rome", "2024-06-01T00:00", "2024-06-02T00:00")}\ncontract C { message Ping  protocol { initial I  I ? Ping -> I } }\ncontract B { key exchange  message Req  message Late  message Ok  queue 1  protocol { initial I  I ? Req -> W  W ! Ok -> E  W after 1h ! Late -> E } }\nservice S {\n  tz ${REL}\n  provides cli: C\n  requires be: B\n  time { timer lag 0ms }\n}\n`,
+  "component X for S {\n  var d: D\n  on cli?Ping { d = now(D)  send be!Req }\n  on be?Ok { }\n  on be?Late { }\n}\n"), tmp, `m${++made}`);
 const NONE = ["Europe/Lisbon", "Europe/Madrid", "Europe/Vienna", "Europe/Berlin"], gNone = await Promise.all(NONE.map((z) => gen(hours(z, "2024-06-01T00:00", "2024-06-02T00:00"))));
 /** `which`: the case without the zone reads a new zone each time it runs in one process */
 function monitored(R: Rt, which: number): string | null {
@@ -252,8 +297,8 @@ function monitored(R: Rt, which: number): string | null {
     h2.rt.importInstance("e", h.rt.exportInstance("e")!);
     h2.rt.receive("e", "cli", "Ping", []);
     if (h2.calls.length) return `the same episode, of an instance restored: ${said(h2)}`;
-    // the host agrees again, then differs again: a new episode; another entity has its own
-    h.at = at + 3 * HOUR; step(); h.at = at + 3 * HOUR;
+    // the host agrees again: the episode ends
+    h.at = at + 3 * HOUR; step();
     if (h.calls.length !== 1) return `a host that agrees again: ${said(h)}`;
     h.rt.receive("f", "cli", "Ping", []);
     return h.calls.length === 1 ? null : `another entity, a host that agrees: ${said(h)}`;
@@ -267,7 +312,39 @@ function monitored(R: Rt, which: number): string | null {
     if (r.breach.length !== 1 || t.calls.length !== 1) return `a tick that finds it: ${said(t)}`;
     // outside the range the table answers for nothing: the step is refused for the range alone
     const o = host(R, gRome, at + 100 * DAY), v = o.rt.receive("e", "cli", "Ping", []);
-    return v.outcome === "violation" && v.breach?.length === 1 && /^outside_date_range/.test(v.breach[0]) ? null : `outside the range: ${JSON.stringify(v)}`;
+    if (!(v.outcome === "violation" && v.breach?.length === 1 && /^outside_date_range/.test(v.breach[0]))) return `outside the range: ${JSON.stringify(v)}`;
+    // a step refused outside the range says nothing of the host: the episode before it goes on after it
+    const k = host(R, gRome, at);
+    k.rt.tick("e"); k.at = at + 100 * DAY; k.rt.receive("e", "cli", "Ping", []); k.at = at + 2 * HOUR; k.rt.receive("e", "cli", "Ping", []);
+    const tz = k.calls.filter((c) => /^tz_rules_differ/.test(c)).length;
+    return tz === 1 && k.calls.length === 2 ? null : `an episode, a step outside the range, a step inside it: ${said(k)}`;
+  });
+  if (bad) return bad;
+  // each entity has its own episode, and each zone; a clock with a fixed offset beside them has none
+  bad = onHost("Europe/Dublin", () => HOUR, () => {
+    const h = host(R, gTwo, at), names = () => h.calls.map((c) => /gives (\S+) /.exec(c)?.[1]).join();
+    h.rt.receive("e", "cli", "Ping", []);
+    if (names() !== "Europe/Dublin") return `two zones, the host's second one differs: ${said(h)}`;
+    h.rt.receive("f", "cli", "Ping", []);
+    if (names() !== "Europe/Dublin,Europe/Dublin") return `two entities where the host differs: ${said(h)}`;
+    const b = host(R, gBeside, at);
+    b.rt.receive("e", "cli", "Ping", []);
+    return b.calls.length === 1 && / \+02:00, and tz .* \+01:00$/.test(b.calls[0]) ? null : `a zone beside a fixed offset: ${said(b)}`;
+  });
+  if (bad) return bad;
+  { const b = host(R, gBeside, at); b.rt.receive("e", "cli", "Ping", []); if (b.calls.length) return `a zone beside a fixed offset, a host that agrees: ${said(b)}`; }
+  // a timer, and a timeout, that find the difference first
+  bad = onHost("Europe/Rome", (t) => (t >= at + HOUR ? HOUR : 0), () => {
+    for (const [what, g] of [["timer", gRome], ["timeout", gLate]] as [string, Generated][]) {
+      const h = host(R, g, at);
+      if (what === "timer") h.rt.receive("e", "cli", "Go", ["2024-06-01T13:00"]); else h.rt.receive("e", "cli", "Ping", []);
+      const s = h.due.at(-1)!;
+      if (h.calls.length || s?.at !== at + HOUR) return `a ${what} armed for an hour later: ${JSON.stringify(s)}, ${said(h)}`;
+      h.at = s.at;
+      const d = "timer" in s ? h.rt.fire("e", s.timer, s.generation) : h.rt.timeout("e", s.port, s.msg, s.generation);
+      if (d.outcome !== "received" || d.breach?.length !== 1 || !/^tz_rules_differ/.test(d.breach[0]) || h.calls.length !== 1) return `a ${what} that finds the difference first: ${JSON.stringify(d)}, ${said(h)}`;
+    }
+    return null;
   });
   if (bad) return bad;
   return onHost(NONE[which], null, () => {
@@ -281,7 +358,20 @@ function monitored(R: Rt, which: number): string | null {
 console.log("[Q7: the host's tz data against the pinned table]");
 {
   const bad = monitored(runtime, 0);
-  line(bad === null, bad ?? "an hour apart, or no data: reported once an episode, by a message, a tick or a restored instance, and no step follows the host");
+  line(bad === null, bad ?? "an hour apart, or no data: reported once an episode of an entity and a zone, by a message, a timer, a timeout, a tick or a restored instance, and no step follows the host");
+  // a timer the HTTP adapter fires finds it first (no other path of the adapter's own)
+  {
+    const errors: string[] = [], seen: string[] = [], at = T("2024-06-01T10:59:59.950Z");
+    RealFormat.prototype.formatToParts = function (this: Intl.DateTimeFormat, d?: Date | number) { return realParts.call(this, Number(d) + (Number(d) >= at + 50 ? HOUR : 0)); } as typeof realParts;
+    try {
+      const begun = Date.now(), srv = await serveHttp(gRome, { clock: () => at + (Date.now() - begun), onBreach: (_e, b) => { seen.push(...b); } }, { peers: {}, onError: (e) => { errors.push(e.message); } });
+      const res = await fetch(`${srv.url}/v0/e/cli/Go`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ d: "2024-06-01T13:00" }) });
+      for (let k = 0; k < 100 && !seen.length; k++) await new Promise((r) => setTimeout(r, 20));
+      await srv.close();
+      const tz = seen.filter((x) => /^tz_rules_differ/.test(x));
+      line(res.status === 200 && tz.length === 1 && errors.every((x) => !/tz_rules/.test(x)), `a timer the HTTP adapter fires finds the difference: reported once (${res.status}; ${JSON.stringify(seen)}; ${JSON.stringify(errors)})`);
+    } finally { RealFormat.prototype.formatToParts = realParts; }
+  }
   // the reading itself, against instants whose offsets every release has had for decades
   const known: [string, string, string][] = [["Europe/Paris", "2020-07-01T00:00Z", "+02:00"], ["Europe/Paris", "1911-03-01T00:00Z", "+00:09:21"], ["America/St_Johns", "2020-01-01T00:00Z", "-03:30"], ["Asia/Kolkata", "2020-01-01T23:59:59.999Z", "+05:30"], ["America/New_York", "1000-01-01T00:00Z", "-04:56:02"], ["America/New_York", "0001-01-01T00:00Z", "-04:56:02"]];
   const wrong = known.filter(([z, t, o]) => { const h = hostOffset(z, T(t)); return h === null || dates.offsetText(h) !== o; });
@@ -291,7 +381,7 @@ console.log("[Q7: the host's tz data against the pinned table]");
 
 // ---------------------------------------------------------------- the mutations
 
-type Gate = "module" | "rules" | "timers" | "loads" | "monitor";
+type Gate = "module" | "rules" | "timers" | "edges" | "loads" | "monitor";
 const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: null, name: "none", file: "lang/zones.ts", from: '.digest("hex")', to: '.digest("hex")' },
   { gate: "rules", name: "the hash without the first instant", file: "lang/zones.ts", from: "[r.from, r.u, r.o]", to: "[r.u, r.o]" },
@@ -299,6 +389,10 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "rules", name: "the hash without the offsets", file: "lang/zones.ts", from: "[r.from, r.u, r.o]", to: "[r.from, r.u]" },
   { gate: "rules", name: "the rules end a stretch early", file: "lang/dates.ts", from: "u: z.u.slice(a, b), o: z.o.slice(a, b + 1)", to: "u: z.u.slice(a, Math.max(a, b - 1)), o: z.o.slice(a, Math.max(a + 1, b))" },
   { gate: "rules", name: "the hash of the whole table", file: "lang/dates.ts", from: "u: z.u.slice(a, b), o: z.o.slice(a, b + 1)", to: "u: z.u.slice(a), o: z.o.slice(a)" },
+  { gate: "rules", name: "the hash of offsets rounded to minutes", file: "lang/zones.ts", from: "JSON.stringify([r.from, r.u, r.o])", to: "JSON.stringify([r.from, r.u, r.o.map((x) => Math.round(x / 60000))])" },
+  { gate: "rules", name: "the hash without the stretches that hold no label's first instant", file: "lang/zones.ts", from: "export function zoneRef(s: DateSpec & { zone: NamedZone }): ZoneRef {\n  const r = spanRules(s);", to: "import { unitStart } from \"./dates.js\";\nexport function zoneRef(s: DateSpec & { zone: NamedZone }): ZoneRef {\n  const r0 = spanRules(s), kept = r0.o.map((_o, k) => { for (let L = 0; L <= s.n; L++) { const f = unitStart(L, s); if (f >= (r0.u[k - 1] ?? -Infinity) && f < (r0.u[k] ?? Infinity)) return true; } return false; });\n  const r = { from: r0.from, u: r0.u.filter((_u, k) => kept[k + 1]), o: r0.o.filter((_o, k) => kept[k]) };" },
+  { gate: "edges", name: "the ranges end with the first clock's", file: "run/step.ts", from: "if (!(rel >= 0 && rel < cl.span)) return false;", to: "if (!(rel >= 0 && rel < (cl.cs[0].zone ? unitStart(cl.cs[0].n, cl.cs[0] as never) : unitStart(0, cl.cs[0] as never) + cl.cs[0].n * cl.cs[0].g) - cl.from)) return false;" },
+  { gate: "edges", name: "a window counts the units that are not empty", file: "run/step.ts", from: "      if (d < today + t.win.lo || d > today + t.win.hi) {", to: "      let top = today;\n      for (let q = 0; q < t.win.hi && top < t.n;) { top++; if (top >= t.n || unitStart(top + 1, t as never) > unitStart(top, t as never)) q++; }\n      if (d < today + t.win.lo || d > top) {" },
   { gate: "module", name: "the validator compares the types without their zones", file: "gen/validate/index.ts", from: "deepEq(types.get(n.v), inModule(t))", to: "deepEq({ ...(types.get(n.v) as object), zone: 0 }, { ...(inModule(t) as object), zone: 0 })" },
   { gate: "module", name: "the validator computes the hash of the zone's name", file: "gen/model.ts", from: "mapZones(x, (t) => zoneRef(", to: "mapZones(x, (t) => ((r) => ({ ...r, sha256: r.name }))(" },
   { gate: "timers", name: "a timer at a date armed at absStart + d G", file: "run/step.ts", from: "this.clock.make(unitStart(op.date, this.dclocks[c]) - done.now!)", to: "this.clock.make(unitStart(0, this.dclocks[c]) + op.date * this.dclocks[c].g - done.now!)" },
@@ -308,6 +402,13 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "loads", name: "the runtime does not check the release of the service's record", file: "runtime/index.ts", from: "if (tz && tz.release !== tzRelease()) throw", to: "if (false) throw" },
   { gate: "loads", name: "the runtime does not check the zones of the service", file: "runtime/index.ts", from: "serviceFromData(withTables(generated.service))", to: "serviceFromData(generated.service)" },
   { gate: "loads", name: "the runtime does not check the zones of the variables", file: "runtime/index.ts", from: "variables: generated.component.variables }) as", to: "variables: [] }) as" },
+  { gate: "loads", name: "the hash of the module and the runtime's exchanged in the refusal", file: "runtime/index.ts", from: "throw mismatch(name, hash, mine,", to: "throw mismatch(name, mine, hash," },
+  { gate: "loads", name: "a zone the release lacks gives one value twice", file: "runtime/index.ts", from: 'mismatch(name, hash, "none",', to: "mismatch(name, release, tzRelease()," },
+  { gate: "monitor", name: "each zone compared with the first clock's offset", file: "runtime/index.ts", from: "cl.offsetAt(i, now)!", to: "cl.offsetAt(0, now)!" },
+  { gate: "monitor", name: "only the first zone compared", file: "runtime/index.ts", from: "seen.has(c.zone.name)) return;", to: "seen.size) return;" },
+  { gate: "monitor", name: "an entity's episode hidden by another's", file: "runtime/index.ts", from: "      this.found(fresh, `tz_rules_differ", to: "      if ([...this.instances.values()].some((x) => x !== inst && x.tz?.includes(name))) return;\n      this.found(fresh, `tz_rules_differ" },
+  { gate: "monitor", name: "a timer or a timeout does not look at the host", file: "runtime/index.ts", from: "if (this.sem.timed) this.observeClock(inst, now, v, fresh);", to: "if (this.sem.timed) this.observeRange(inst, v, fresh);" },
+  { gate: "monitor", name: "a step outside the ranges ends the episode", file: "runtime/index.ts", from: "if (!out) this.observeZones(inst, now, fresh);", to: "if (!out) this.observeZones(inst, now, fresh); else delete inst.tz;" },
   { gate: "monitor", name: "the monitor off", file: "runtime/index.ts", from: "if (!out) this.observeZones(inst, now, fresh);", to: "" },
   { gate: "monitor", name: "an episode reported at each step", file: "runtime/index.ts", from: "if (inst.tz?.includes(name)) return;", to: "" },
   { gate: "monitor", name: "an episode that never ends", file: "runtime/index.ts", from: "if (host === pinned) { if (inst.tz) inst.tz = inst.tz.filter((z) => z !== name); return; }", to: "if (host === pinned) return;" },
@@ -323,7 +424,7 @@ await eachMutant(MUTANTS, async (x, _check, loadFile) => {
   const m = x as (typeof MUTANTS)[number];
   const D = (await loadFile("lang/dates.ts")) as typeof DatesT, Z = (await loadFile("lang/zones.ts")) as typeof ZonesT, R = (await loadFile("runtime/index.ts")) as Rt, V = (await loadFile("gen/validate/index.ts")) as typeof ValidateT;
   const gates: Record<Gate, () => string | null> = {
-    module: () => moduleChecks(V), rules: () => rulesHold(D, Z, 600, { changed: 0, jumped: 0, crossed: 0, outside: 0 }), timers: () => timersAtDates(R), loads: () => loads(R), monitor: () => monitored(R, 1),
+    module: () => moduleChecks(V), rules: () => rulesHold(D, Z, 600, { changed: 0, jumped: 0, crossed: 0, outside: 0 }), timers: () => timersAtDates(R), edges: () => atEdges(R), loads: () => loads(R), monitor: () => monitored(R, 1),
   };
   run++;
   if (m.gate === null) {

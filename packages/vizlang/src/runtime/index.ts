@@ -182,7 +182,7 @@ function withTables(x: unknown): unknown {
     const name = String(ref?.name), release = String(ref?.release), hash = String(ref?.sha256);
     if (release !== tzRelease()) throw releaseMismatch(name, release);
     const zone = namedZone(name, d);
-    if (!zone) throw mismatch(name, release, tzRelease(), `tz ${release} has no zone '${name}'`);
+    if (!zone) throw mismatch(name, hash, "none", `tz ${release} has no zone '${name}'`);
     const mine = zoneRef({ ...d, zone }).sha256;
     if (hash !== mine) throw mismatch(name, hash, mine, `the rules of ${d.name} have the sha256 ${hash} in the module, and ${mine} in tz ${release}`);
     return zone;
@@ -531,9 +531,10 @@ interface Instance {
    *  instance (A2 of the timelines' counters, A3 of the clock against the ranges of the date clocks, A5 of the host's tz
    *  data against the pinned rules; `observation`), and place an occurrence by the number of the observation that found
    *  it; A1 places it by its arming (`arming`: the generation the runtime gave the deadline). A
-   *  count moves only when its monitor observes, a generation only when the deadline is armed again or forgotten, and both are kept only when the instance is committed: the retry of a
-   *  refused unit, which starts from the same committed instance, places what it finds as the first attempt did,
-   *  whatever steps its observations fall on. (None: no observation yet, each count 0.) */
+   *  count moves only when its monitor observes, and every attempt that finds an occurrence commits it, a unit refused
+   *  whole too (`observed`), so no two occurrences have one number. A generation moves only when the deadline is armed again
+   *  or forgotten, and is kept only when the step is: the retry of a refused unit places a deadline past its lag as the
+   *  first attempt did, whatever step finds it. (None: no observation yet, each count 0.) */
   obs?: Counts;
 }
 
@@ -703,13 +704,19 @@ export class Runtime {
   private instance(entity: string): Instance {
     let inst = this.instances.get(entity);
     if (!inst) {
-      const s = this.sem.initial(this.sem.opts.per ? { key: (this.opts.instanceKey ?? Runtime.instanceKey)(entity) } : {});
+      const s = this.initialOf(entity);
       if (s.k !== "ok") throw new RuntimeErr(`error creating the initial state of '${entity}'`);
-      inst = { state: s.state, inflight: new Map(), seen: this.sem.ports.map(() => new Map()), exch: this.sem.ports.map(() => null), gen: new Map(), due: new Map(), late: new Set(), lagged: new Set(), peer: new Map(), replies: new Map() };
+      inst = this.instanceIn(s.state);
       if (this.sem.timed) inst.state.now = this.now();
       this.instances.set(entity, inst);
     }
     return inst;
+  }
+  /** The initial state of the instance of `entity`. */
+  private initialOf(entity: string) { return this.sem.initial(this.sem.opts.per ? { key: (this.opts.instanceKey ?? Runtime.instanceKey)(entity) } : {}); }
+  /** An instance in state `state`, nothing else recorded. */
+  private instanceIn(state: State): Instance {
+    return { state, inflight: new Map(), seen: this.sem.ports.map(() => new Map()), exch: this.sem.ports.map(() => null), gen: new Map(), due: new Map(), late: new Set(), lagged: new Set(), peer: new Map(), replies: new Map() };
   }
 
   /** Where the messages in flight of port `i` and conversation key `k` are kept (one queue per conversation). */
@@ -956,8 +963,7 @@ export class Runtime {
 
   /** PO11, A3: an observation of the clock against the ranges of the date clocks; the first one outside starts an
    *  episode, which is reported once, and one inside ends it. The episode is identified by the number of the
-   *  observation that started it: an observation inside, committed, numbers the next episode apart, even when the
-   *  episode before it was observed only by a refused unit, which commits nothing. */
+   *  observation that started it. */
   private observeRange(inst: Instance, out: Violation | null, fresh: string[]) {
     if (!this.sem.clocks) return;
     const n = this.observation(inst, "A3");
@@ -1831,6 +1837,28 @@ export class Runtime {
     if (this.holds.has(entity)) throw new Error(`internal error: an instance replaced while an entry on '${entity}' is going on`);
     if (!d) { this.instances.delete(entity); return; }
     this.instances.set(entity, instanceOf(d));
+  }
+  /**
+   * The durable runtime, PO11 (i): the instance `before` a unit refused whole (null: none), with what the unit's
+   * attempt observed of the world, the instance of `entity` being the attempt's: the ledgers of A3 and A5, the counters'
+   * readings and moves back spent (A2), as an attempt of a single refused step leaves them, and the counts of the
+   * observations. Nothing the unit did is in it. When the attempt found nothing these monitors report (`found`: its
+   * occurrences' identities) and left their ledgers as they were, it is `before` itself.
+   */
+  observed(entity: string, before: InstanceData | null, found: (string | null)[]): InstanceData | null {
+    const i = this.instances.get(entity);
+    if (!i) return before;
+    const a = dataOf(i);
+    let b = before;
+    if (!b) {
+      const s = this.initialOf(entity);
+      if (s.k !== "ok") return before;
+      b = dataOf(this.instanceIn({ ...s.state, ...(i.state.now !== undefined ? { now: i.state.now } : {}) }));
+    }
+    const seen = (d: InstanceData) => JSON.stringify([d.outside, d.tz ?? [], d.origin, d.state.tl ?? null]);
+    if (seen(a) === seen(b) && !found.some((o) => o !== null && /^A[235]\|/.test(o))) return before;
+    const { tz: _tz, obs: _obs, ...rest } = b;
+    return { ...rest, state: { ...b.state, ...(a.state.tl ? { tl: a.state.tl } : {}) }, origin: a.origin, outside: a.outside, ...(a.tz ? { tz: a.tz } : {}), ...(a.obs ? { obs: a.obs } : {}) };
   }
   /** The durable runtime's retention by age (durable-proof.md 3.2), at a commit: the instance `d` (unchanged) with each
    *  group of `groups` on port `p` dropped as `prune` drops it (whole, unless the model keeps one of its records) */

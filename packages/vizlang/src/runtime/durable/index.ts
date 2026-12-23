@@ -146,8 +146,8 @@ export interface Payload {
   /** PO11 (i): each occurrence recorded (its identity, the id it was recorded under) whose place the committed
    *  instance has not passed (`Runtime.absorbed`, applied by `unabsorbed` at every commit): an attempt from the instance
    *  committed (a unit refused whole and retried, a tick, a step) can find it again with the same identity, also once
-   *  its report has left `breaches`; once the instance has passed it, no attempt finds it again. A tick commits when it
-   *  would drop one (`tickSteps`) */
+   *  its report has left `breaches`; once the instance has passed it, no attempt finds it again. A deadline past its lag
+   *  that a refused unit found (A1): what the other monitors find is in the instance the unit's commit keeps */
   known: Record<string, string>;
   /** retention by age (3.2): per port that has had it, its mark, σ̂, drop bound and the ids it stamped (`AgedState`) */
   aged: Record<string, AgedState>;
@@ -1463,11 +1463,11 @@ export class DurableRuntime {
     // when a member does not take its message (or one is missing: the unit stopped at it)
     const refused = thrown !== undefined || !last || last.outcome === "violation" || last.outcome === "deferred" || (!inp && last.outcome === "discarded")
       || (unit && (ds.length !== inp!.ids.length || !ds.every(takes)));
-    // a refused unit is not committed at all (whole or not at all); its monitors' records go with it, as at a crash
-    // before its commit (the reports are made)
-    const inst = refused && unit ? P.inst : this.inner.exportInstance(x);
+    // nothing of a refused unit is committed (whole or not at all); what its attempt observed of the world is, as a
+    // single refused step's (PO11 (i), `Runtime.observed`)
+    const inst = refused && unit ? this.inner.observed(x, P.inst, cap.occ) : this.inner.exportInstance(x);
     // PO11 (i): an occurrence already recorded is not recorded or reported again (`sift`): a unit refused whole keeps
-    // the ledgers before it, so its retry, and any step at the same clock after it, observes the same occurrences again
+    // the timers and the lag ledger before it, so its retry, and any step after it, finds the same deadline past its lag
     const sifted = this.sift(x, P, cap.breach, cap.occ);
     const breach = sifted.breach;
     known = sifted.known;
@@ -1479,7 +1479,8 @@ export class DurableRuntime {
       const id = unit && occ.length ? occurrenceId(x, occ) : undefined;
       // line 5: an observation commit, when the monitors recorded something (Q17)
       if (canonical(inst as unknown as Json) !== canonical(P.inst as unknown as Json) || breach.length) {
-        // a refused step's instance is its attempt's (it observed); a unit refused whole keeps the one before
+        // a refused step's instance is its attempt's (it observed); a unit refused whole keeps the one before, with what
+        // its attempt observed
         const c = yield* this.commitSteps(x, D, r6, P, inst, { step: "observation", breach, ...(id !== undefined ? { id } : {}), ...(occ.length ? { occ } : {}) });
         committed = { c, id: id ?? c, breach, ...(occ.length ? { occ } : {}) };
       }
@@ -1993,10 +1994,7 @@ export class DurableRuntime {
       const ledgers = (i: InstanceData | null) => canonical({ lagged: i?.lagged ?? [], outside: i?.outside ?? false, tz: i?.tz ?? [], late: i?.late ?? [], origin: i?.origin ?? null, tl: (i?.state.tl ?? null) as unknown as Json });
       // an entity with no stored instance commits one when its tick found a breach (its first tick outside the date
       // ranges, say): otherwise the next tick starts from no instance again, and reports the same episode again
-      // and one commits when it absorbed an occurrence the payload knows (`known`, `unabsorbed`): its observation passed
-      // the one that found it (it observed it again, or ended its episode), and its commit carries that into the
-      // instance's counts and ledgers (else a later attempt from the instance before would take a new episode for it)
-      if ((P.inst && (ledgers(inst) !== ledgers(P.inst) || sifted.breach.length)) || (!P.inst && inst && cap.breach.length) || (inst && Object.keys(this.unabsorbed(P.known, inst)).length < Object.keys(P.known).length))
+      if ((P.inst && (ledgers(inst) !== ledgers(P.inst) || sifted.breach.length)) || (!P.inst && inst && cap.breach.length))
         c = yield* this.commitSteps(x, D, r6, P, inst, { step: "observation", breach: sifted.breach, ...(occ.length ? { occ } : {}) });
     } catch (e) {
       if (!checked || this.isOwedError(e) || this.cuts(e)) throw e; // (as in a step)

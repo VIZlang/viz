@@ -558,7 +558,9 @@ whatever the wall clock does. Gate `clock`, with a mutation for each part of the
   changed (an observation commit).
 - **An observation commit** keeps what a monitor recorded in an attempt that commits no step: the counters' readings
   of a timeline (`observeLines` keeps them at once, even for a refused step), the ledgers. It has no input and no
-  outbox entries (decision Q17).
+  outbox entries (decision Q17). For a unit refused whole it keeps the same of the attempt, on the instance before the
+  unit: what its members observed of the clock, the host's tz data and the counters, and nothing they did
+  (po11-proof.md, section 9).
 - **A retry of an acknowledged input** (the HTTP adapter, Q8: a request whose `Idempotency-Key`, the message id, is in
   an entry of the response index of its port, with its conversation). Inside the exclusive window: read, check, answer
   with the response of the commit record the index names, add that record to `acked(x)`, check (the answer is an
@@ -641,7 +643,8 @@ whatever the wall clock does. Gate `clock`, with a mutation for each part of the
   `Semantics.step` as line 4 runs one, and one commit holds the state after the last, one commit record (each
   delivery's input id, trace entry and outcome, and the unit's response), and the outbox entries of all of them, in
   order. The answer follows that commit and its check. If any delivery of the unit does not take its message (a
-  violation, a deferral, a rejection, a refusal beyond `max`) or throws, nothing of the unit is committed and the
+  violation, a deferral, a rejection, a refusal beyond `max`) or throws, nothing of the unit is committed (what its
+  attempt observed is, by an observation commit) and the
   request is not answered with success: the unit is taken whole or not at all. A
   unit whose ids are partly in the response index (some seen, some not) is not one the sending publisher makes: it is
   reported as a breach, not run. A unit of one message is a unit: taken whole in its commit (a unit's commit record),
