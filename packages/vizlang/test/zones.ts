@@ -244,6 +244,14 @@ function clocksAgree(D: typeof DatesT, count: number, seen: { compared: number; 
   const three: DatesT.ZoneTable = dates.tableOf([100 * HOUR, 200 * HOUR, 300 * HOUR], [0, HOUR, 2 * HOUR, 3 * HOUR]);
   const long = new D.Clocks([{ name: "D", g: HOUR, a: 30 * MIN, n: 3900, zone: { name: "Synthetic", release: "none", table: three } }]);
   if (long.maxSegments() < long.segments) return `three shifts forward: at most ${long.maxSegments()} segments, and there are ${long.segments}`;
+  // the ends of units held to a tick: a fixed offset, whose first end is on one and the second is not, and an end that the
+  // jump of the clock at 0:01 reaches 1 min after an hour, with those before and after it 5 min apart
+  const off = (name: string, days: number, min: number): Zoned => ({ k: "date", name, g: days * DAY, a: Date.UTC(2027, 0, 1), n: days === 1 ? 5 : 11, off: min }) as unknown as Zoned;
+  const spring = { g: 5 * MIN, a: Date.UTC(2007, 2, 10, 23), n: 49 };
+  for (const [what, tick, cs] of [["a fixed offset", 1e7, [off("E", 10, 0), off("D", 1, 440)]], ["the jump at 0:01", 1e5, [{ k: "date", name: "D", ...spring, zone: namedZone("America/St_Johns", spring)! }]]] as [string, number, Zoned[]][]) {
+    const c = new D.Clocks(cs), ends = Array.from({ length: c.segments }, (_, k) => c.segment(k).hi).filter((t) => t % tick !== 0), got = c.between(tick);
+    if (!ends.length || !got || !ends.includes(got.ms)) return `${what}: ${got ? `${got.ms} ms` : "no end"} is between two ticks of ${tick} ms, and ${ends.length} ends are`;
+  }
   const rnd = rng(77), below = (n: number) => Math.floor(rnd() * n), choose = <T>(xs: readonly T[]) => xs[below(xs.length)];
   const names = zoneNames();
   const pick = (near?: number): Zoned => {
@@ -590,7 +598,7 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: null, name: "none", file: "lang/dates.ts", from: ALIVE, to: ALIVE },
   { gate: "G7", name: "a fixed offset's boundaries 1 ms late", file: "lang/dates.ts", from: ": L - s.off! * 60_000);", to: ": L - s.off! * 60_000 + 1);" },
   { gate: "runs", name: "a boundary inside advance begins the unit after, empty or not", file: "run/step.ts", from: "this.boundary(n, due[0], to.unit,", to: "this.boundary(n, due[0], dk.t[due[0]] + 1," },
-  { gate: "runs", name: "the units passed at once end at ms, not at ticks", file: "run/step.ts", from: "dk.h[i] = h + whole(to.ms, scale);", to: "dk.h[i] = h + to.ms;" },
+  { gate: "runs", name: "the units passed at once end at ms, not at ticks", file: "run/step.ts", from: "dk.h[i] = h + toUnitEnd(to.ms, scale);", to: "dk.h[i] = h + to.ms;" },
   { gate: "definition", name: "only the first date waited for stops the units passed at once", file: "lang/dates.ts", from: "for (const d of dates) unit = Math.min(", to: "for (const d of dates.slice(0, 1)) unit = Math.min(" },
   { gate: "start", name: "the gap of its first wall time is the change before it", file: "lang/dates.ts", from: "(j) => z.p[j] > w)", to: "(j) => z.p[j] >= w)" },
   { gate: "start", name: "the seconds of an offset west of Greenwich read as 0", file: "lang/dates.ts", from: "Number(z[2].slice(7, 9))) * 1000", to: '(z[2][0] === "-" ? 0 : Number(z[2].slice(7, 9)))) * 1000' },
@@ -614,6 +622,8 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "definition", name: "the units passed at once pass a timer's date", file: "lang/dates.ts", from: "for (const d of dates) unit = Math.min(", to: "for (const d of []) unit = Math.min(" },
   { gate: "definition", name: "the units passed at once stop at the unit before the date, empty or not", file: "lang/dates.ts", from: "unitOf(unitStart(d, c) - 1, c)", to: "d - 1" },
   { gate: "definition", name: "the ends of units held to a tick at the first after a transition only", file: "lang/dates.ts", from: "for (const j of [i, s, s + 1])", to: "for (const j of [i, s])" },
+  { gate: "definition", name: "the ends of units held to a tick at the first one only in a fixed offset", file: "lang/dates.ts", from: "for (const j of [i, s, s + 1])", to: "for (const j of c.zone ? [i, s, s + 1] : [i])" },
+  { gate: "definition", name: "the ends of units held to a tick but for the one a jump reaches", file: "lang/dates.ts", from: "for (const j of [i, s, s + 1])", to: "for (const j of [s, s + 1])" },
   { gate: "definition", name: "the ends of units held to a tick at the ones a jump reaches only", file: "lang/dates.ts", from: "for (const j of [i, s, s + 1])", to: "for (const j of [i, i + 1])" },
   { gate: "definition", name: "the ends of units held to a tick before the first transition only", file: "lang/dates.ts", from: "i < last; i = end)", to: "i < last; i = last)" },
   { gate: "definition", name: "the segments cut at a + k G", file: "lang/dates.ts", from: "const at = unitStart(k, c) - this.from;", to: "const at = absStart(c) + k * c.g - this.from;" },
@@ -628,7 +638,7 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "exact", name: "the checker's start as one number", file: "check/keyed.ts", from: "startBefore(sem.clocks!.segment(x.act.unit).hi, left, sol.digits)", to: '{ ms: sem.clocks!.segment(x.act.unit).hi - Math.ceil(left / sol.scale), dec: String(((sem.clocks!.segment(x.act.unit).hi - left / sol.scale) % 1).toFixed(9)).slice(2).replace(/0+$/, "") }' },
   { gate: "exact", name: "the ticks of a start's decimals cut off, not rounded", file: "run/step.ts", from: "Math.round(Number(`0.${dec}`) * scale)", to: "Math.floor(Number(`0.${dec}`) * scale)" },
   { gate: "exact", name: "the checker's start with one decimal at most", file: "check/keyed.ts", from: "left, sol.digits)", to: "left, Math.min(sol.digits, 1))" },
-  { gate: "exact", name: "a start after the year 9999 ends its unit a tick late", file: "run/step.ts", from: "whole(e - ms, scale) - part", to: "whole(e - ms, scale) - part + (cl.from + ms >= 253402300800000 ? 1 : 0)" },
+  { gate: "exact", name: "a start after the year 9999 ends its unit a tick late", file: "run/step.ts", from: "toUnitEnd(e - ms, scale) - part", to: "toUnitEnd(e - ms, scale) - part + (cl.from + ms >= 253402300800000 ? 1 : 0)" },
   { gate: "exact", name: "a number before the range is a start", file: "run/run.ts", from: "(at as number) >= 0 && ", to: "" },
   { gate: "exact", name: "a text up to 1 ms before the range is a start", file: "lang/dates.ts", from: "if (!(ms >= 0 && ms < this.span)) return `${what} ${v}", to: "if (!(ms >= -1 && ms < this.span)) return `${what} ${v}" },
   { gate: "exact", name: "a year that no Date holds is taken for a gap", file: "lang/dates.ts", from: "if (Number.isNaN(day)) return", to: "if (day === Infinity) return" },

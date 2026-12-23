@@ -502,6 +502,40 @@ takes are ordinary actions of it). The rebuild costs the length of the path time
 when the second listing runs, at most the state budget in cut runs. Under A alone it is today's counterexample; under
 B it has `R`'s length but may be another run; under C it is a run whose non-take steps are fewer.
 
+### 9.1 Two entries that the stored form cannot tell apart
+
+The stored form of today (`canonical`) sorts the entries of a map or a set by their text, in which a value has the name it has
+so far, or none when nothing before it in the state holds it. Entries of the same text keep the order they have. The replay's
+state x keeps them in the order they came in, and the stored state r in the order of its own form, so two such entries may
+stand in x in the other order than in r. The names after them then differ, and when a value of one is also elsewhere (in the
+last message, say) the forms of two states with the same futures differ too: no successor of x has the stored form of the next
+state, and the check ended in an internal error, with the violation found and not shown. An example: the set {a, b} and a
+last message with a, once the variable that held a has another value.
+
+The replay is then made again by pairs. Beside x it keeps its *mate* y: x with the entries of each collection in the order of
+r. At each step:
+1. it lists the successors of y as the search listed those of r, and takes y', the one the search took;
+2. it lists the successors of x, past every cut, and takes the first x' whose collections have the keys of those of y'
+   and that has the stored form of the next state once its entries are put in the order of y';
+3. the next mate is x' with its entries in that order, and then sorted as the stored form sorts them.
+
+**Lemma R.** (i) At every step y is r with its values renamed one to one, entry for entry, and x is y up to the order of the
+entries. (ii) y' and x' exist.
+
+*Proof.* (i) At the start the collections are empty, and x = y. After a step, the state of 3 before the sorting has the
+stored form of the next state r', and sorting it first changes no form, since ties keep their place; so its entries, sorted,
+are those of r' one by one, and the names of the form are the renaming. x' has the same entries, in another order. (ii) The step
+function reads names by equality alone, so y, a renaming of r with the same order of entries, has the successors of r in
+their order, y' among them. x is y up to the order of the entries, which changes nothing that can happen: an aggregate
+reads every entry, a `for` whose body commutes gives the same state, and any other is listed in every order (9, step 2). So the
+run of y' is one of x, with the same values, since both make their new values of the same names; its state x' is y' up
+to the order of the entries, and in the order of y' it is y', which has the stored form of r'. ∎
+
+The steps are those of x, a run of the program, and with time or timelines `viz run` replays them. The pairs are used only when
+the replays before them, which go by the stored forms alone, find no successor, so every counterexample found without
+them is the same. The cut runs of 2 count against the budget as above. `test/keyed.ts` has the programs, one for each of the
+builds, with mutations.
+
 ## 10. The effect on the search
 
 - **State count.** Of the whole graph: under A, equal; under B, the number of orbits; under C, the closed states only

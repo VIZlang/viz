@@ -4,7 +4,7 @@
 // The random programs are in differential/run-timed.ts (the region-graph differential).
 import { check, runComponent as runAny } from "../src/check/oracle.js";
 import type { Step } from "../src/check/explore.js";
-import { Semantics, ticksOf } from "../src/run/step.js";
+import { ConcreteClock, Semantics, type State, cmp, ticksOf } from "../src/run/step.js";
 import { type Mutation, eachMutant } from "./mutant.js";
 
 type R = ReturnType<typeof check>;
@@ -643,18 +643,92 @@ console.log("[viz run --seed near 2^53: a step that would pass it is drawn again
 
 console.log("[a number of ms in ticks]");
 {
+  const wrong = (of: typeof ticksOf): string => {
   const bad: string[] = [];
-  for (const [ms, scale, want] of [[0.07, 100, 7], [0.07, 10, null], [43199999.99999999, 1e8, 4319999999999999], [33202.2715604, 1e7, 332022715604], [1e-7, 1e7, 1], [1.5e-7, 1e7, null], [0.1 + 0.2, 10, 3], [1.0000001, 1, null], [10_000_001, 1e-7, null], [300_000, 1e-5, 3], [120, 0.1, 12], [125, 0.1, null], [0, 1, 0], [-0.5, 10, -5], [86400000, 1, 86400000], [0.5, 1, null], [0.5, 2, 1], [0.25, 2, null]] as const) {
-    const got = ticksOf(ms, scale);
+  for (const [ms, scale, want] of [[0.07, 100, 7], [0.07, 10, null], [43199999.99999999, 1e8, 4319999999999999], [33202.2715604, 1e7, 332022715604], [1e-7, 1e7, 1], [1.5e-7, 1e7, null], [0.1 + 0.2, 10, 3], [1.0000001, 1, null], [10_000_001, 1e-7, null], [300_000, 1e-5, 3], [120, 0.1, 12], [125, 0.1, null], [0, 1, 0], [-0.5, 10, -5], [86400000, 1, 86400000], [0.5, 1, null], [0.5, 2, 1], [0.25, 2, null],
+    // above 2^53 ms, and at the edge of what the error of a product may be
+    [30000000000000010, 0.1, 3000000000000001], [30000000000000012, 0.1, null], [900719925474099100000, 1e-5, 9007199254740991], [1e21, 1e-7, 1e14], [0, 1e-5, 0],
+    [100000000.00000001, 1, 100000000], [1.00000001, 1, null], [2000000000.0000014, 1, null]] as const) {
+    const got = of(ms, scale);
     if (got !== want) bad.push(`${ms} ms at ${scale}: ${got}, ${want} expected`);
   }
   // every whole number of ticks of at most 15 digits comes back from its ms (with more, two of them may be one number)
   for (const scale of [1, 10, 1000, 1e6, 1e9]) for (let k = 0; k < 2000; k++) {
     const t = 999_999_999_999_999 - k * 123_456_789;
-    if (ticksOf(t / scale, scale) !== t) bad.push(`${t} ticks at ${scale}`);
-    if (ticksOf((k * 7 + 1) / scale, scale) !== k * 7 + 1) bad.push(`${k * 7 + 1} ticks at ${scale}`);
+    if (of(t / scale, scale) !== t) bad.push(`${t} ticks at ${scale}`);
+    if (of((k * 7 + 1) / scale, scale) !== k * 7 + 1) bad.push(`${k * 7 + 1} ticks at ${scale}`);
   }
-  line(!bad.length, bad.length ? bad.slice(0, 3).join("; ") : "the decimals of ms are read as they are written, at any size");
+  return bad.slice(0, 3).join("; ");
+  };
+  const bad = wrong(ticksOf);
+  line(!bad, bad || "the decimals of ms are read as they are written, at any size");
+  await eachMutant([
+    { name: "a whole number of ms is divided as a double", file: "run/step.ts", from: 'if (digits.endsWith("0".repeat(-zeros)))', to: "if (k < 0 && ms % Number(`1e${-k}`) === 0)" },
+    { name: "a tolerance of one size", file: "run/step.ts", from: "Math.min(1e-6, Math.abs(ticks) * 2 ** -50)", to: "9e-8" },
+    { name: "a tolerance that grows without end", file: "run/step.ts", from: "Math.min(1e-6, Math.abs(ticks) * 2 ** -50)", to: "Math.abs(ticks) * 2 ** -50" },
+    { name: "no tolerance", file: "run/step.ts", from: "Math.min(1e-6, Math.abs(ticks) * 2 ** -50)", to: "0" },
+  ], async (m, _check, load) => { const why = wrong(((await load("run/step.ts")) as { ticksOf: typeof ticksOf }).ticksOf); line(!!why, `the mutation '${m.name}' fails: ${why || "nothing fails"}`); });
+}
+
+console.log("[two instants plus durations, past the exact integers]");
+{
+  const service = `contract C {
+  message Go
+  message Ok
+  message Bad
+  protocol { initial I  I ? Go -> W  W ! Ok -> I  W ! Bad -> I }
+}
+service S {
+  provides cli: C
+  property p: never cli!Bad
+  time { timer lag 0ms }
+}
+`;
+  const compared = (test: string) => `component X for S {
+  var a: time
+  var b: time
+  on cli?Go {
+    if a == none { a = now  send cli!Ok } else {
+      b = now
+      if a < b { if ${test} { send cli!Ok } else { send cli!Bad } } else { send cli!Ok }
+    }
+  }
+}
+`;
+  const TESTS = ["a + 1d < b + 1d", "b + 3h > a + 3h", "a + 1d != now + 1d"];
+  type M = { runs: typeof runAny; Clock: typeof ConcreteClock };
+  const wrong = ({ runs, Clock }: M): string => {
+    for (const test of TESTS) {
+      const go = [{ act: { type: "env_send", port: "cli", msg: "Go", values: [] } }, { act: { type: "deliver", port: "cli" } }];
+      const r = runs(service, compared(test), { trace: [...go, { act: { type: "env_receive", port: "cli" } }, { act: { type: "advance", ms: 1e-9 } }, ...go] as never }) as { result: string; property?: string; message?: string };
+      if (r.result !== "stopped") return `${test}, 1e-9 ms apart: ${r.result} ${r.property ?? r.message ?? ""}`;
+    }
+    // against the definition, on integers of any size: instants near both ends of the exact ones, and offsets of every size
+    let x = 12345;
+    const rnd = () => (x = (Math.imul(x, 1103515245) + 12345) >>> 0) / 2 ** 32, MAX = Number.MAX_SAFE_INTEGER;
+    const near = () => { const v = [0, MAX, -MAX, 5e15, -5e15][Math.floor(rnd() * 5)] + Math.floor(rnd() * 5) - 2; return Math.max(-MAX, Math.min(MAX, v)); };
+    for (let k = 0; k < 20000; k++) {
+      const scale = 10 ** Math.floor(rnd() * 10), now = near(), clock = new Clock({ now } as State, scale);
+      const at = (base: number | "now", off: number) => BigInt(base === "now" ? now : base) + BigInt(off) * BigInt(scale);
+      const a = { base: rnd() < 0.3 ? "now" as const : near(), off: Math.floor((rnd() * 2 - 1) * 1e15) }, base = rnd() < 0.3 ? "now" as const : near();
+      // (an offset that brings the two together, or near)
+      const to = Number((at(a.base, a.off) - at(base, 0)) / BigInt(scale)), b = { base, off: Math.abs(to) < 4e15 ? to + Math.floor(rnd() * 3) - 1 : a.off };
+      const sign = at(a.base, a.off) - at(b.base, b.off), op = ["<", "<=", ">", ">=", "==", "!="][k % 6];
+      if (clock.test(a, op, b) !== cmp(sign < 0n ? -1 : sign > 0n ? 1 : 0, op, 0)) return `${a.base} + ${a.off} ms ${op} ${b.base} + ${b.off} ms at ${scale}, now ${now}`;
+    }
+    return "";
+  };
+  for (const test of TESTS) { const r = check(service, compared(test)); line(r.result === "proved", `${test}: ${show(r)}`); }
+  const bad = wrong({ runs: runAny, Clock: ConcreteClock });
+  line(!bad, bad || "viz run compares them exactly, at 9 decimals of ms and over 20,000 random pairs");
+  const fast = "if (Number.isSafeInteger(x - y) || Number.isSafeInteger(off)) return cmp(x - y, op, off);";
+  await eachMutant([
+    { name: "each sum is rounded", file: "run/step.ts", from: fast, to: "return cmp(x + whole(a.off, this.scale), op, y + whole(b.off, this.scale));" },
+    { name: "two differences past the exact integers are compared rounded", file: "run/step.ts", from: fast, to: "return cmp(x - y, op, off);" },
+  ], async (m, _check, load) => {
+    const why = wrong({ runs: ((await load("check/oracle.ts")) as { runComponent: typeof runAny }).runComponent, Clock: ((await load("run/step.ts")) as { ConcreteClock: typeof ConcreteClock }).ConcreteClock });
+    line(!!why, `the mutation '${m.name}' fails: ${why || "nothing fails"}`);
+  });
 }
 
 console.log("[a clock whose tick is more than 1 ms]");
@@ -735,11 +809,14 @@ ${o.handlers ?? ""}}
     ["a duration in a map", program({ decls: "type W = duration { 14ms }\ntype K = opaque\n", vars: "  var m: map K -> { w: W } max 1\n" }), 0.1, "14 ms (a value of W)"],
     ["a timeout", program({ decls: late(14), items: "  requires up: U\n", handlers: "  on up?Late { }\n" }), 0.1, "14 ms (a timeout of up)"],
     ["the bound of a response", program({ items: "  property q: after cli?Go respond cli!Ok within 104ms\n" }), 0.1, "104 ms (the bound of q)"],
+    ["the bound of a count", program({ items: "  property q: at_most 5 cli!Ok within 104ms\n" }), 0.1, "104 ms (the bound of q)"],
+    ["the bound of a precedence", program({ items: "  property q: cli?Go precedes each cli!Ok within 104ms\n" }), 0.1, "104 ms (the bound of q)"],
+    ["the scope of a count", program({ items: "  property q: after cli?Go for 104ms: at_most 5 cli!Ok\n" }), 0.1, "104 ms (the bound of q)"],
     ["the bound of a scope", program({ items: "  property q: after cli!Ok for 14ms: never cli!Bad\n" }), 0.1, "14 ms (the bound of q)"],
     ["the unit of a date", [day + DAYS, `component X for S {\n${today}  on cli?Go { d = now(D)  send cli!Ok }\n}\n`], 1e-6, "86400000 ms (the end of a unit of D, from @2027-01-01T00:00:00.000)"],
     ["the first unit of a second clock", [`${day}type E = date 1d in @2027-01-01 .. @2027-01-03 zone +00:01\n${DAYS}`, `component X for S {\n${today}  var e: E\n  on cli?Go { d = now(D)  e = now(E)  send cli!Ok }\n}\n`], 1e-5, "86340000 ms (the end of a unit of E, from @2027-01-01T00:00:00.000)"],
   ];
-  type Out = { result: string; code?: string; message?: string; property?: string; errors?: { message: string }[]; steps?: { act?: { type: string; ms?: number }; action: string; now?: string; variables?: Record<string, unknown> }[] };
+  type Out = { result: string; code?: string; message?: string; property?: string; errors?: { message: string }[]; steps?: { act?: { type: string; ms?: number }; action: string; now?: string; today?: unknown; timers?: unknown; variables?: Record<string, unknown> }[] };
   const refusals = (runs: typeof runAny): string => {
     for (const [what, [s, c], scale, said] of between) {
       const r = runs(s, c, { scale, trace: [] }) as Out;
@@ -763,6 +840,16 @@ ${o.handlers ?? ""}}
       }
     }
     const go = [{ act: { type: "env_send", port: "cli", msg: "Go", values: [] } }, { act: { type: "deliver", port: "cli" } }], pass = (ms: number) => ({ act: { type: "advance", ms } });
+    // the day that each end of a unit brings, and the timer that waits for it, where a day is 864 ticks and its product is not
+    const DAY = 86_400_000, days = [day.replace("01-03", "01-05") + DAYS.replace("provides cli: C", "provides cli: C  time { timer lag 0ms }"), `component X for S {\n${today}  timer t\n  on cli?Go { d = now(D)  start t at now(D) + 1  send cli!Ok }\n  on t { }\n}\n`] as const;
+    for (const trace of [[pass(DAY)], [pass(DAY), pass(DAY)], [pass(DAY), pass(DAY), pass(DAY)], [pass(3 * DAY)], [pass(DAY - 100_000)], [...go, pass(DAY)], [pass(DAY), ...go, pass(DAY)]]) {
+      const seen = (scale: number) => { const r = runs(days[0], days[1], { scale, trace: trace as never }) as Out, l = r.steps?.at(-1); return JSON.stringify([r.result, r.message ?? r.errors?.[0].message, l?.now, l?.today, l?.timers]); };
+      if (seen(1e-5) !== seen(1)) return `days at 0.00001 ticks per ms: ${seen(1e-5)}, and at 1 ${seen(1)}`;
+    }
+    // the range that ends first is named, though the end of the other, after it, is between two ticks
+    const weeks = "type D = date 7d in @2027-01-04 .. @2027-01-04 zone +00:00\ntype E = date 7d in @2027-01-04 .. @2027-01-04 zone +01:20\n" + DAYS;
+    const over = runs(weeks, `component X for S {\n${today}  var e: E\n  on cli?Go { d = now(D)  e = now(E)  send cli!Ok }\n}\n`, { scale: 1e-7, trace: [pass(610_000_000)] as never }) as Out;
+    if (!over.message?.includes("the end of the range of E,")) return `the range that ends first: ${over.message ?? over.result}`;
     // an instant compared at its very end: 3 ticks after another, where 300,000 * 0.00001 is 3.0000000000000004
     const s = "contract C {\n  message Go\n  message Ok\n  protocol { initial I  I ? Go -> W  W ! Ok -> I }\n}\nservice S {\n  provides cli: C\n  time { timer lag 0ms }\n}\n";
     const at = runs(s, "component X for S {\n  var t: time\n  var late: bool = false\n  on cli?Go { if t == none { t = now } else { if now >= t + 300s { late = true } }  send cli!Ok }\n}\n", { scale: 1e-5, trace: [...go, { act: { type: "env_receive", port: "cli" } }, pass(300_000), ...go] as never }) as Out;
@@ -789,6 +876,11 @@ ${o.handlers ?? ""}}
     { name: "the fields of a map are not looked at", file: "check/timed.ts", from: 'if (t.k === "map") t.fields.forEach((f) => type(', to: 'if (t.k === "map") t.fields.slice(0, 0).forEach((f) => type(' },
     { name: "the timeouts are not looked at", file: "check/timed.ts", from: "list.forEach((x) => see(x.d, ", to: "list.slice(0, 0).forEach((x) => see(x.d, " },
     { name: "the bounds of properties are not looked at", file: "check/timed.ts", from: "p.within !== undefined) see(p.within, ", to: "p.within === -1) see(p.within, " },
+    { name: "the bounds of responses only are looked at", file: "check/timed.ts", from: '(p.k === "respond" || p.k === "precedes" || p.k === "at_most") && p.within', to: 'p.k === "respond" && p.within' },
+    { name: "the bounds of counts are not looked at", file: "check/timed.ts", from: '(p.k === "respond" || p.k === "precedes" || p.k === "at_most") && p.within', to: '(p.k === "respond" || p.k === "precedes") && p.within' },
+    { name: "the scopes of counts are not looked at", file: "check/timed.ts", from: '(p.k === "never" || p.k === "at_most") && p.scope?.k === "for"', to: 'p.k === "never" && p.scope?.k === "for"' },
+    { name: "the end of a unit keeps the error of the product", file: "run/step.ts", from: "ticksOf(ms, scale) ?? Math.ceil(ms * scale)", to: "ms * scale" },
+    { name: "the end of a unit between two ticks comes at the nearer one", file: "run/step.ts", from: "ticksOf(ms, scale) ?? Math.ceil(ms * scale)", to: "Math.round(ms * scale)" },
     { name: "the bounds of scopes are not looked at", file: "check/timed.ts", from: 'p.scope?.k === "for") see(p.scope.d, ', to: 'p.scope?.k === "for" && !name) see(p.scope.d, ' },
     { name: "a duration in ticks keeps the error of the product", file: "run/step.ts", from: "=> Math.round(ms * scale);", to: "=> ms * scale;" },
     { name: "a seeded run writes the ms of 3 ticks as 3 / 0.1", file: "run/step.ts", from: "(scale < 1 ? Number(", to: "(scale < 0 ? Number(" },
