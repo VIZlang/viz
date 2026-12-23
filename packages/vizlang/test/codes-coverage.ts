@@ -151,6 +151,7 @@ const err = (code: string, s: string, c: string = comp()) => { E.push([code, s, 
   err("type.rr_alternation", rr(REQ, "    I ? Ping -> W\n    W ! Pong -> W\n    W ! Busy -> I"));
   err("type.rr_timeout_or_idempotent", rr(`${REQ}\n  idempotent Ping`));
   err("type.rr_port_side", svc("", "", echo(), "  provides cli: Echo serve within 1s"));
+  err("type.key_fresh", svc("", "type Id = opaque", echo({ extra: "  key fresh k: Id" }), "  provides cli: Echo max 1"));
   err("type.read_impure", svc(TIME, "", echo({ extra: "  read N: bool" })), comp(`read N = t < now\n  ${HANDLER}`, "  var t: time"));
   err("type.read_type", ...rd("  read N: bool", "read N = 1"));
   err("type.read_definition", ...rd("  read N: bool", ""));
@@ -567,6 +568,14 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
     expect("runtime.sender_refused", "a request by a sender that allow does not list", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
     rt.receive("e", "cli", "Ping", [1], { id: "r", sender: "A" });
     expect("runtime.id_reuse", "a request with the id of another", { code: String(rt.receive("e", "cli", "Ping", [2], { id: "r", sender: "A" }).code) });
+  }
+  // and, under 'key fresh', an opening with a used key
+  {
+    const clause = echo({ extra: "  key fresh k: Id\n  message Busy\n  request Ping -> Pong within 1s else Busy", proto: "    I ? Ping -> W\n    W ! Pong -> E\n    W ! Busy -> E" });
+    const g = await loadGenerated(load(svc("  time { timer lag 0ms }", "type Id = opaque", clause, "  provides cli: Echo max 1"), comp(HANDLER.replaceAll("cli", "cli[c]"))), dir, `case${++k}`);
+    const rt = new Runtime(g, { onBreach: () => {} });
+    rt.receive("e", "cli", "Ping", [1], { id: "r", key: "#a" });
+    expect("runtime.key_reuse", "an opening with a used key", { code: String(rt.receive("e", "cli", "Ping", [1], { id: "s", key: "#a" }).code) });
   }
   // item 4: a module generated under other rules of a zone is refused when the runtime is made
   {

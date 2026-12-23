@@ -19,6 +19,24 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
     ],
   },
   {
+    proof: "a used key opens nothing, so a conversation of it is over, and is kept only while one of its messages is in flight (tidy): the next line then says the same",
+    names: [
+      "checkState: !this.usedKey(s, i, c.k) -> true",
+    ],
+  },
+  {
+    proof: "only a provides port has used keys (RR6), and a keyed one is of a component without instances: no state of it has the key of an instance, and no used key is undefined",
+    names: [
+      "checkState: this.kind[i] === \"inst\" -> true",
+    ],
+  },
+  {
+    proof: "a number or a boolean has no values of its own (Object.values gives none), and null does not get here",
+    names: [
+      "textsIn: typeof x === \"object\" -> true",
+    ],
+  },
+  {
     proof: "an identity is used once in a state (freshId), so a record with it is of that port and conversation; and a message without one finds no record",
     names: [
       "deliver: p.dedup && head.id !== undefined -> true",
@@ -38,7 +56,7 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
     proof: "this checks an action that a caller made up (viz run, the runtime). The search asks only for actions that are listed, and the rules hold the list",
     names: [
       "allowed: !p.from -> true",
-      "stepConv: a.type === \"env_send\" -> true",
+      "stepConv: a.type === \"env_send\" -> true (2)",
     ],
   },
   {
@@ -277,15 +295,6 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
     ],
   },
   {
-    open: "no program has an instant in a backend's message",
-    names: [
-      "delivers: this.timed && !(m.d && !this.ports[i].provided) -> true",
-      "delivers: (m.d && !this.ports[i].provided) -> false",
-      "delivers: !(m.d && !this.ports[i].provided) -> true",
-      "delivers: m.d -> true",
-    ],
-  },
-  {
     open: "no program has a 'provides' port without request clauses",
     names: [
       "stepConv: !p.provided -> true (2)",
@@ -322,13 +331,9 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
       "step: r.kind === \"property\" -> true",
       "step: r.k === \"violation\" -> true",
       "step: note -> true",
-      "handle: e instanceof RuntimeErr && e.where -> false",
       "amountText: a.x !== undefined -> true",
       "amountText: a.bound !== undefined -> false",
       "amountText: a.x !== undefined -> false",
-      "readError: t.k === \"date\" -> true",
-      "readError: args.length -> false",
-      "readError: args.length -> true",
     ],
   },
   {

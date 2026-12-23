@@ -198,6 +198,12 @@
       ]
     },
     {
+      "code": "runtime.key_reuse",
+      "area": "runtime",
+      "rule": "spec.md#requests-reads-and-senders-01",
+      "summary": "A request that opens a conversation, under 'key fresh', with the key of a conversation that closed. It is not run (the 'code' of a rejected Delivery)."
+    },
+    {
       "code": "runtime.missing_entry",
       "area": "runtime",
       "rule": "spec.md#maps-sets-and-loops-01",
@@ -756,7 +762,7 @@
       "code": "trace.invalid",
       "area": "trace",
       "rule": "spec.md#running-a-component",
-      "summary": "A step of the trace cannot happen (an action not enabled, a value outside its type, more results than calls)."
+      "summary": "A step of the trace cannot happen (an action not enabled, a value outside its type, more results than calls), or the scale given for the run is not a power of 10, or has no whole number of ticks for a duration of the program."
     },
     {
       "code": "trace.start",
@@ -1738,6 +1744,15 @@
       "summary": "Two durations added to one instant."
     },
     {
+      "code": "type.key_fresh",
+      "area": "type",
+      "rule": "spec.md#requests-reads-and-senders-01",
+      "summary": "'key fresh' in a contract without request clauses (RR6).",
+      "values": [
+        "contract"
+      ]
+    },
+    {
       "code": "type.key_hidden",
       "area": "type",
       "rule": "spec.md#keys-conversations-and-instances-01",
@@ -2158,7 +2173,7 @@
       "code": "type.rr_port_side",
       "area": "type",
       "rule": "spec.md#requests-reads-and-senders-01",
-      "summary": "A clause or a broker's freedom that the port cannot take: 'serve within' only on a 'provides' port with request clauses, 'redeliver' and 'dead_letter' only on a port without them (RR5).",
+      "summary": "A clause or a broker's freedom that the port cannot take: 'serve within' only on a 'provides' port with request clauses, 'redeliver' and 'dead_letter' only on a port without them (RR5), and 'key fresh' only on a 'provides' port (RR6).",
       "values": [
         "port",
         "contract"

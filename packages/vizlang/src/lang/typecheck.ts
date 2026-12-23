@@ -47,8 +47,9 @@ export interface RContract {
   trans: Map<string, Map<string, string>>;
   /** messages the provider receives and promises to process once: a network copy is discarded */
   idempotent: Set<string>;
-  /** `key k: K`: the protocol runs once per key value, a conversation per key */
-  key?: { name: string; type: RType };
+  /** `key k: K`: the protocol runs once per key value, a conversation per key. `fresh` (item 9, RR-K): the key of a
+   *  conversation that closed opens no other */
+  key?: { name: string; type: RType; fresh?: true };
   /** `key exchange`: a hidden key, fresh at each opening; one conversation at a time */
   exchange?: boolean;
   /** `order none`: any message in flight may arrive next */
@@ -502,6 +503,7 @@ export function buildModel(specProgram: Program, componentProgram: Program | nul
     // item 9, RR5: an rr contract on a provides port is `dedup` whether or not it says so
     const rr = !!c.requests;
     if (p.serve !== undefined && !(rr && p.provided)) err("type.rr_port_side", `'serve within' is the time the server takes to answer a request, on a 'provides' port whose contract has request clauses; ${p.provided ? `contract '${c.name}' has none` : `'${p.name}' is a 'requires' port`}`, p.loc, undefined, { values: { port: p.name, contract: c.name } });
+    if (c.key?.fresh && !p.provided) err("type.rr_port_side", `contract '${c.name}' has 'key fresh', which binds the client of a 'provides' port; on '${p.name}', a 'requires' port, the component is the client: use a contract with 'key ${c.key.name}'`, p.loc, undefined, { values: { port: p.name, contract: c.name } });
     const bk = rr && p.provided ? s.broker?.find((b) => b.on.some((o) => o.name === p.name)) : undefined;
     if (bk) err("type.rr_port_side", `'${bk.kind} on ${p.name}': the peer of a request/response port waits for the reply to its request, and a broker does not; contract '${c.name}' has request clauses`, bk.loc, undefined, { values: { port: p.name, contract: c.name } });
     const from = p.from ? senderOf(p, c) : undefined;
@@ -1256,7 +1258,9 @@ function buildContract(
     if (t.k === "date" && t.win) err("type.key_window", `a key is not a message field: its type takes no window`, d.key.loc);
     if (t.k !== "opaque") err("type.key_not_opaque", `the key of contract '${d.name}' must be an opaque type; ${typeName(t)} is not`, d.key.loc, { values: { contract: d.name, type: typeName(t) } });
     if (messages.get(d.key.name)) err("type.key_named_as_message", `the key '${d.key.name}' has the name of a message of '${d.name}'`, d.key.loc, { values: { name: d.key.name } });
-    key = { name: d.key.name, type: t };
+    // item 9, RR6: only a request has a record, which tells a copy of an opening from an opening with a used key
+    if (d.key.fresh && !requests) err("type.key_fresh", `'key fresh' in contract '${d.name}', which has no request clauses: a late copy of a conversation's first message could not be told from a key used again; give each request a clause ('request Req -> … within … else …'), or write 'key ${d.key.name}'`, d.key.loc, { values: { contract: d.name } });
+    key = { name: d.key.name, type: t, ...(d.key.fresh ? { fresh: true } : {}) };
   }
   return {
     name: d.name, messages, msgDir, queue: d.queue, initial: d.initial, trans, idempotent,

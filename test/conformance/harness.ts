@@ -62,18 +62,38 @@ export function inProcessOnly(name: string, service: RService): boolean {
 }
 
 /** Small domains: both booleans, every enum value, two opaque values (one more than the most conversations a
- *  keyed port takes, if that is more: so that an opening beyond `max` is refused), and for an int range its ends and
- *  every integer literal of the component (and the one on each side) inside the range. */
+ *  keyed port takes, if that is more: so that an opening beyond `max` is refused; two more under `key fresh`, whose
+ *  keys open once), and for an int range its ends and
+ *  every integer literal of the component (and the one on each side) inside the range, with its sign; and of a comparison in
+ *  a read, each sum of some of its literals, added or taken away, where `abs(n - 50) <= 5` turns. More than 4,000 such
+ *  sums are an error, since a comparison would be tried on one side only without a word. */
 export function domains(pair: Pair): (t: RType) => Value[] {
   const lits = new Set<number>();
   const expr = (e: Expr) => {
     if (e.k === "int") lits.add(e.v);
-    if (e.k === "un") expr(e.e);
+    if (e.k === "un") { expr(e.e); if (e.op === "-" && e.e.k === "int") lits.add(-e.e.v); }
+    if (e.k === "fn") e.args.forEach(expr);
     if (e.k === "bin") { expr(e.l); expr(e.r); }
     if (e.k === "call") e.args.forEach(expr);
     if (e.k === "field") expr(e.key);
     if (e.k === "in") expr(e.e);
     if (e.k === "agg") { expr(e.e); if (e.where) expr(e.where); }
+  };
+  /** the literals of an expression of integers, each with its sign */
+  const ints = (e: Expr): number[] => (e.k === "int" ? [e.v] : e.k === "un" ? ints(e.e).map((v) => (e.op === "-" ? -v : v)) : e.k === "bin" ? [...ints(e.l), ...ints(e.r)] : e.k === "fn" ? e.args.flatMap(ints) : []);
+  const turns = (e: Expr) => {
+    if (e.k === "un") turns(e.e);
+    if (e.k !== "bin") return;
+    if (["==", "!=", "<", "<=", ">", ">="].includes(e.op)) {
+      let sums = new Set<number>([0]);
+      for (const v of ints(e)) {
+        sums = new Set([...sums].flatMap((x) => [x, x + v, x - v]));
+        if (sums.size > 4000) throw new Error("a comparison in a read has too many literals for the domains of this suite: write it in parts");
+      }
+      sums.forEach((v) => lits.add(v));
+    }
+    turns(e.l);
+    turns(e.r);
   };
   const stmt = (s: Stmt) => {
     if (s.k === "assign") expr(s.e);
@@ -86,9 +106,9 @@ export function domains(pair: Pair): (t: RType) => Value[] {
     else if (s.k === "for") s.body.forEach(stmt);
   };
   for (const h of pair.component.handlers.values()) h.body.forEach(stmt);
-  for (const r of pair.component.reads?.values() ?? []) expr(r.e);
+  for (const r of pair.component.reads?.values() ?? []) { expr(r.e); turns(r.e); }
   for (const v of pair.component.vars) if (typeof v.init === "number") lits.add(v.init);
-  const opaque = Array.from({ length: Math.max(2, ...pair.service.ports.map((p) => (p.max ?? 0) + 1)) }, (_x, n) => `#${n + 1}`);
+  const opaque = Array.from({ length: Math.max(2, ...pair.service.ports.map((p) => (p.max ?? 0) + (p.contract.key?.fresh ? 3 : 1))) }, (_x, n) => `#${n + 1}`);
   return (t) => {
     switch (t.k) {
       case "bool": return [false, true];
@@ -112,11 +132,11 @@ export function domains(pair: Pair): (t: RType) => Value[] {
   };
 }
 
-/** The semantics of a pair: a `per` component has its instance key. */
-export function semantics(pair: Pair, impl = new DslComponent(pair.component, pair.service)): Semantics {
+/** The semantics of a pair: a `per` component has its instance key. `keep`: nothing is forgotten, as in viz run. */
+export function semantics(pair: Pair, impl = new DslComponent(pair.component, pair.service), keep = false): Semantics {
   // with date clocks (F5b): a trace starts at the first instant where their ranges overlap, as viz run's default
   const clocks = pair.component.clocks?.length ? { clocks: pair.component.clocks, dateStart: { ms: 0, dec: "" } } : {};
-  return new Semantics(pair.service, impl, { ...(pair.component.per ? { per: pair.component.per.type } : {}), timers: pair.component.timers, entryTimers: entryTimersOf(pair.component.vars), ...clocks });
+  return new Semantics(pair.service, impl, { ...(pair.component.per ? { per: pair.component.per.type } : {}), timers: pair.component.timers, entryTimers: entryTimersOf(pair.component.vars), ...clocks, ...(keep ? { keepMemo: true, keepUsed: true } : {}) });
 }
 
 /** With date clocks (F5b): the runtime's clock when a trace starts, ms since 1970-01-01 UTC; 0 without them. The clocks
@@ -257,7 +277,9 @@ export function allTransitions(service: RService): string[] {
 /** Breadth-first search over the step function; the shortest trace to each target. */
 export function traces(pair: Pair, maxStates = 20_000): { traces: Trace[]; states: number; complete: boolean } {
   // without `fork`, the `for each` monitors watch no key: the runtime does not monitor `for each` properties
-  const sem = semantics(pair);
+  // the values are a fixed few, which come again, so a used key and an answer of a pure external are kept: the checker
+  // forgets them with their value, which it never brings again, and viz run would refuse the trace
+  const sem = semantics(pair, undefined, true);
   const values = domains(pair);
   const start = sem.initial();
   if (start.k !== "ok") return { traces: [], states: 0, complete: true };

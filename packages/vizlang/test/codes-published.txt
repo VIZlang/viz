@@ -320,3 +320,5 @@ type.unknown_zone
 type.zone_needs_tz
 runtime.sender_refused
 runtime.id_reuse
+type.key_fresh
+runtime.key_reuse

@@ -379,8 +379,8 @@ What the code needs beyond the text above, each with its argument.
 - **The record of a proof.** The checker has no ledger object yet (item 10). As section 8 says, a proof of a program
   with a named zone names the release and the zones: in `range`, when a clock of the program is in one, and as data in
   the key `tz`, always, a zone that no clock reads included, since its rules decided that its range is not empty.
-- **What is refused.** Engine E4, for a program that reads the clock of a date type (`type.outside_e4`; it takes their
-  values, docs/design/item5-proof.md, 3.2). `viz gen` and the runtime refused a named zone
+- **What is refused.** Nothing for the zone alone: engine E4 refused these programs until item 5 took dates and their
+  clock (docs/design/item5-proof.md, 3.2 and 3.4). `viz gen` and the runtime refused a named zone
   until M4 (5.6).
 - **The reference of G5** (`test/differential/reference.ts`, `refUnits`, and `regions.ts`) shares nothing with
   `Clocks`, f or the peaks: it walks the instants of the span on a grid and keeps the greatest label shown so far, the
@@ -503,8 +503,9 @@ run has reached, below 2^53, so it is exact or at least 2^53 by the same argumen
 *What changes for a program.* Where one number held the start exactly, or to the 9 decimals shown, s, D and the text are
 what they were. Elsewhere the start shown was not the one written, or not the one the checker solved: a counterexample
 whose start has decimals, one day into the range, was shown at `…:59.999900000006` for `…:59.9999`. Its verdict, steps
-and count do not change, and its start is now the one solved. A given scale that is not a power of 10 keeps its own rule
-(the start is on a tick up to the error of its product).
+and count do not change, and its start is now the one solved. A given scale is a power of 10. One below 1 has ticks of
+10, 100, … ms, and is refused when the end of a unit of a clock is on none of them (`Clocks.between`), so that D is a whole
+number of ticks there too.
 
 ### 5.8 A stored instance across a new release (O5)
 
@@ -671,9 +672,9 @@ The release is the input every proof above takes as given. What VIZ does with it
   choice per non-empty segment (empty units remove choices), and a program whose only date is `now(D)` has a fixed
   number of states per unit. The extrapolation constant grows from G to max ℓ_i (25 h instead of 24 h for days in a
   zone with a one-hour overlap), which can only refine zones where a constant of the program lies between the two.
-- **E4** (item 5) takes the values of dates, those of a named zone included, and refuses their clock for now
-  (`type.outside_e4`). Its proof treats the clock of dates by its
-  boundary list (docs/design/item5-proof.md, section 3.4), so named zones need no further change there.
+- **E4** (item 5) takes the values of dates and, in a program without `time`, their clock, those of a named zone
+  included. Its proof treats the clock of dates by its boundary list (docs/design/item5-proof.md, section 3.4), made
+  with the boundaries of this document.
 - **Acceleration of periodic timers** (item 7) does not touch the tickers in 0.2 (docs/design/item7-proof.md, open
   item O3).
 

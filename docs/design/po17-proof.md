@@ -203,7 +203,7 @@ always. So R is a relation, and the validator is not a second generator.
 
 - **Trusted base:** the validator (rules, side conditions, the interval analysis), the parser of the generated
   subset, the lemmas (reviewed proofs), the runtime's handler wrapper (`componentImpl`) and helpers, and A1/A2. The
-  helpers that both sides call (`iadd`, `entryOf`, `ordLess` and 21 more) are the interpreter's own functions,
+  helpers that both sides call (`iadd`, `entryOf`, `ordLess` and 22 more) are the interpreter's own functions,
   re-exported (`runtime/index.ts`): for them the lemma needs no proof of the helper, only of its use.
 - **Completeness:** every program whose code is an image under R, which by construction is every program the
   generator handles, once the rules cover its forms; the prototype validates all 38 programs of the corpus and 1,800

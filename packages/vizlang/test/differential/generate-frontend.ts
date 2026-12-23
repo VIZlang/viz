@@ -91,7 +91,7 @@ export function generateFrontend(seed: number): { service: string; component: st
   if (form === "only if") props.push(`${each}${yes} only if ${ask} from A`, `${each}${no} only if ${ask} from A`); // one holds, one does not
   else if (form !== null) props.push(about(form));
   if (sender === "enum" && !chain && some(form === null ? 0.5 : 0.35)) props.push(about(choose(SENDER_FORMS.filter((f) => !f.endsWith(" =")))));
-  const service = [
+  let service = [
     "type K = opaque",
     "type U = opaque",
     "type R = enum { A, B }",
@@ -174,15 +174,17 @@ export function generateFrontend(seed: number): { service: string; component: st
     "}",
     "",
   ].join("\n");
+  // one of three with a conversation that ends has fresh keys, chosen by the seed too (RR-K)
+  if (closes && Math.floor(seed / 5) % 3 === 0) service = service.replace("  key k: K", "  key fresh k: K");
   return { service: !fault ? service : service.includes("  faults { ") ? service.replace("  faults { ", `  faults { ${fault}  `) : service.replace(/\}\n$/, `  faults { ${fault} }\n}\n`), component };
 }
 
 /** A program written by hand, with its verdict, and what the reference, which keeps every opaque name, needs to give it:
  *  the states of its search (without, 1,000), or too many (`alone`: the checker alone gives the verdict) */
 export interface Program { what: string; service: string; component: string; verdict: string; states?: number; alone?: true }
-/** `key`: the contract is keyed; `ask`, `yes`: the fields of the request and of its reply; `end`: the state after Yes; `arg`: the type of the
+/** `key`: the contract is keyed, and its keys fresh; `ask`, `yes`: the fields of the request and of its reply; `end`: the state after Yes; `arg`: the type of the
  *  read's parameter */
-interface Parts { key?: true; arg?: string; ask?: string; yes?: string; end?: string; port?: string; backend?: string; items?: string; is?: string; per?: string; states?: number; alone?: true }
+interface Parts { key?: true | "fresh"; arg?: string; ask?: string; yes?: string; end?: string; port?: string; backend?: string; items?: string; is?: string; per?: string; states?: number; alone?: true }
 const programOf = (what: string, verdict: string, o: Parts, body: string): Program => ({
   what, verdict, ...(o.states ? { states: o.states } : {}), ...(o.alone ? { alone: true as const } : {}),
   service: `type K = opaque
@@ -190,7 +192,7 @@ type U = opaque
 type R = enum { A, B }
 type M = int[0..2]
 contract C {
-${o.key ? "  key k: K\n" : ""}  message Ask${o.ask ?? ""}
+${o.key ? `  key${o.key === "fresh" ? " fresh" : ""} k: K\n` : ""}  message Ask${o.ask ?? ""}
   message Yes${o.yes ?? ""}
   message Busy
   protocol { initial I  I ? Ask -> W  W ! Yes -> ${o.end ?? "I"}  W ! Busy -> I }
@@ -221,6 +223,9 @@ ${protocol.includes("More") ? "  message More\n" : ""}  message Ok
 `;
 const EXCHANGE = "  key exchange\n", SENDERS = "  allow { cli?Ask by any  cli@N by any  cli@Was by any  cli@Is by any }\n";
 const YES = "  on cli?Ask { send cli!Yes }\n", OWED = "  property p: after cli?Ask respond cli!Yes\n", LATER = "  timer t\n  on cli?Ask { start t after 1ms }\n  on t { send cli!Busy }\n";
+/** the same program with a second request port, `two` */
+const twoPorts = ({ service, ...p }: Program): Program => ({ ...p, service: service.replace("service S {\n", "contract D {\n  key k: K\n  message Go\n  message Late\n  message Ok\n  protocol { initial I  I ? Go -> W  W ! Ok -> I  W ! Late -> I }\n  request Go -> Ok within 1ms else Late\n}\nservice S {\n  provides two: D\n") });
+
 /** The programs for the rules that no random program needs: run-timed.ts --frontend checks each, its verdict too */
 export const PROGRAMS: Program[] = [
   programOf("a second send finds the queue of an exchange full", "queue_full", { backend: backend("initial I  I ? Call -> V  V ? More -> W  W ! Ok -> D", EXCHANGE) }, "  on cli?Ask { if n == 0 { n = 1  send be!Call  send be!More }  send cli!Yes }\n  on be?Ok { }\n"),
@@ -242,6 +247,7 @@ export const PROGRAMS: Program[] = [
   programOf("the values of a read, bound twice", "property/p", { items: "  property p: cli@N(x) precedes each cli@N(x)\n" }, "  on cli?Ask { send cli!Yes }\n"),
   programOf("another value than the one bound", "property/p", { port: " from U", items: SENDERS + "  property p: cli@Was(x) from w precedes each cli@N(x) from w\n" }, "  on cli?Ask from who { if n < 2 { n = n + 1 }  send cli!Yes }\n"),
   programOf("requests lost without end, and one copied", "proved", { items: "  faults { loss any on cli  dup 1 on cli }\n" }, "  on cli?Ask { send cli!Yes }\n"),
+  programOf("a backend's answer with an instant, copied", "proved", { states: 3_000, backend: backend("initial I  I ? Call -> W  W ! Ok -> I", "", 2).replace("message Ok", "message Ok(at: time[0ms..1ms])"), items: "  faults { dup 1 on be }\n" }, "  on cli?Ask { if n == 0 { n = 1  send be!Call }  send cli!Yes }\n  on be?Ok(at) { n = 0 }\n"),
   // the two sides of a backend: its queues, its messages not taken, and a conversation that begins again
   programOf("a plain backend that answers twice", "proved", { backend: backend("initial I  I ? Call -> W  W ! Ok -> V  V ! More -> I") }, "  on cli?Ask { if n == 0 { n = 1  send be!Call }  send cli!Yes }\n  on be?Ok { }\n  on be?More { n = 0 }\n"),
   programOf("an exchange whose backend answers twice", "proved", { backend: backend("initial I  I ? Call -> W  W ! Ok -> V  V ! More -> D", EXCHANGE) }, "  on cli?Ask { if n == 0 { n = 1  send be!Call }  send cli!Yes }\n  on be?Ok { }\n  on be?More { n = 0 }\n"),
@@ -259,6 +265,16 @@ export const PROGRAMS: Program[] = [
   programOf("a request copied twice", "proved", { items: "  faults { dup 2 on cli }\n" }, LATER),
   programOf("a request of a key copied twice", "proved", { states: 10_000, key: true, end: "E", port: " max 1", items: "  faults { dup 2 on cli }\n" }, "  on cli[c]?Ask { send cli[c]!Yes }\n"),
   programOf("an opening refused beyond max, and copied", "proved", { states: 8_000, key: true, port: " max 1", items: "  faults { dup 1 on cli }\n" }, "  on cli[c]?Ask { send cli[c]!Yes }\n"),
+  // fresh keys: what a key opens once its conversation closed, beside the same program without 'fresh'
+  programOf("each key asks once, with fresh keys", "proved", { states: 8_000, key: "fresh", end: "E", port: " max 1", items: "  property p: for each k: at_most 1 cli[k]?Ask\n" }, "  on cli[c]?Ask { send cli[c]!Yes }\n"),
+  programOf("a key asks twice, without them", "property/p", { states: 8_000, key: true, end: "E", port: " max 1", items: "  property p: for each k: at_most 1 cli[k]?Ask\n" }, "  on cli[c]?Ask { send cli[c]!Yes }\n"),
+  programOf("the last key never asks again", "proved", { states: 8_000, key: "fresh", end: "E", port: " max 1", items: "  property p: never cli!Busy\n" }, "  var was: K\n  on cli[c]?Ask { if was == c { send cli[c]!Busy } else { was = c  send cli[c]!Yes } }\n"),
+  programOf("an instance with one conversation in its life", "proved", { key: "fresh", per: " per id: K", end: "E", items: "  property p: at_most 1 cli!Yes\n" }, YES),
+  twoPorts(
+    programOf("an instance whose conversation is over, and an answer owed on another port", "deadlock", { key: "fresh", per: " per id: K", end: "E" }, "  on cli?Ask { n = 1  send cli!Yes }\n  on two?Go { if n == 0 { send two!Ok } }\n")),
+  twoPorts(programOf("an answer owed on another port, before an instance has its one conversation", "property/p", { key: "fresh", per: " per id: K", end: "E", items: "  property p: never cli?Ask\n" }, "  on cli?Ask { n = 1  send cli!Yes }\n  on two?Go { if n == 1 { send two!Ok } }\n")),
+  programOf("a copy of the request of a used key", "proved", { states: 10_000, key: "fresh", end: "E", port: " max 1", items: "  faults { dup 1 on cli }\n" }, "  on cli[c]?Ask { send cli[c]!Yes }\n"),
+  programOf("a copy of the one request of an instance", "proved", { key: "fresh", per: " per id: K", end: "E", items: "  property p: at_most 1 cli?Ask\n  faults { dup 1 on cli }\n" }, YES),
   // the forms of a property, and what they bind
   programOf("an answer that asks again", "property/p", { items: "  property p: after cli@N respond cli@N within 1ms\n" }, YES),
   programOf("three requests in the time of two", "property/p", { items: "  property p: at_most 2 cli?Ask within 1ms\n" }, YES),
@@ -309,3 +325,83 @@ export const PROGRAMS: Program[] = [
     ];
   }),
 ];
+
+/** The counterexamples of `key fresh` (item9-proof.md, 6.12): small programs, each with a violation that comes after
+ *  conversations closed whose keys the search forgot, and that needs a new value then: a key that the client opens with,
+ *  or one that `new` makes, in a handler or in a timer, of the key's type or of another (a lease), which a later client
+ *  gives back in a message or as its key. One or two ports with fresh keys, or a `per` component; some with a pure
+ *  external asked about a value that is dropped, whose answer `viz run` keeps. */
+export function generateForgotten(seed: number): Program {
+  const rnd = rng(seed * 7919 + 13), of = <T>(xs: readonly T[]): T => xs[Math.floor(rnd() * xs.length)];
+  const form = of(["one port", "two ports", "per"]), per = form === "per", lease = of(["K", "L"]);
+  // (a `per` component holds its key for ever, so only a value that was asked about is forgotten there)
+  const drawn = of(["", "dropped", "asked"]), pure = per ? drawn || "dropped" : drawn, late = pure === "dropped" || of([false, true]);
+  const asKey = lease === "K" && !per && pure !== "asked" && of([false, true]);
+  const back = "cli", other = form === "one port" ? "cli" : "web";
+  const property = of(["never cli!Busy", "at_most 0 cli!Busy", ...(per ? [] : ["for each j: never cli[j]!Busy"])]);
+  // the keys of the second port have a type of their own, or the first's: with one of their own the program is smaller
+  const own = form === "two ports" && of([false, true]);
+  const at = (p: string) => (per ? p : `${p}[c]`), ask = "tok = new  if ok(tok) { seen = true }  tok = none";
+  // a value that is asked about and dropped before the client brings its own, which is then not it. On one port, and in a
+  // `per` component, the client brings two in the conversation of the question, whose reply comes after it: the state holds
+  // one value then, the key, so one of the two is new. With a second port, which has the question, a conversation of the
+  // first goes on only once the value was asked about, and the client then brings one that is no key of the two
+  if (pure === "asked") {
+    const two = form === "two ports", asks = two ? "web" : "cli", of2 = two ? "K" : lease;
+    const put = `${ask}  send ${per ? asks : `${asks}[${late || two ? "who" : "c"}]`}!Yes`, who = !per && (late || two);
+    const shop = (name: string, use: string, no = false) => `contract ${name} {
+  key fresh k: K
+  message Open
+${use ? `  message ${use}\n` : ""}${no ? "  message No\n" : ""}  message Yes
+  message Busy
+  protocol { initial I  I ? Open -> W  W ! Yes -> ${use ? "J" : "E"}  ${no ? "W ! No -> E  " : ""}W ! Busy -> E  ${use ? `J ? Use -> U  U ! Yes -> E  U ! Busy -> E ` : ""}}
+  request Open -> Yes${no ? ", No" : ""} within 1ms else Busy
+${use ? "  request Use -> Yes within 1ms else Busy\n" : ""}}
+`;
+    return {
+      what: [form, late ? "a timer" : "a handler", of2 === "K" ? "a key" : "a lease", pure].join(", "), verdict: "property p", service: `type K = opaque
+type L = opaque
+${two ? shop("C", "Use(l: K)", true) + shop("D", "") : shop("C", `Use(l: ${lease}, m: ${lease})`)}service S {
+  provides cli: C${per ? "" : " max 1"}
+${two ? "  provides web: D max 1\n" : ""}  external pure ok(l: ${of2}): bool
+  property p: ${property}
+  time { timer lag 0ms }
+}
+`, component: `component X for S${per ? " per id: K" : ""} {
+  var seen: bool = false
+  var tok: ${of2}
+${who ? "  var who: K\n" : ""}${late ? "  timer t\n" : ""}  on ${at(asks)}?Open { ${who ? "who = c  " : ""}${late ? "start t after 1ms" : put} }
+${two ? "  on cli[c]?Open { if seen { send cli[c]!Yes } else { send cli[c]!No } }\n" : ""}  on ${at("cli")}?Use(${two ? "l" : "l, m"}) { if ${two ? "l == c or l == who or ok(l)" : "not seen or l == m or ok(l) or ok(m)"} { send ${at("cli")}!Yes } else { send ${at("cli")}!Busy } }
+${late ? `  on t { ${put} }\n` : ""}}
+`,
+    };
+  }
+  const contract = (name: string, open: boolean, use: boolean) => `contract ${name} {
+  key fresh k: K
+${open ? "  message Open\n" : ""}${use ? `  message Use(l: ${lease})\n` : ""}  message Yes
+  message Busy
+  protocol { initial I ${open ? " I ? Open -> W  W ! Yes -> E  W ! Busy -> E " : ""}${use ? " I ? Use -> U  U ! Yes -> E  U ! Busy -> E " : ""}}
+${open ? "  request Open -> Yes within 1ms else Busy\n" : ""}${use ? "  request Use -> Yes within 1ms else Busy\n" : ""}}
+`;
+  const service = `type K = opaque
+type L = opaque
+${own ? "type J = opaque\n" : ""}${form === "one port" ? contract("C", true, true) : contract("C", false, true) + contract("D", true, false).replace("k: K", own ? "k: J" : "k: K")}service S {
+  provides cli: C${per ? "" : " max 1"}
+${form === "one port" ? "" : `  provides web: D${per ? "" : " max 1"}\n`}${pure ? `  external pure ok(l: ${lease}): bool\n` : ""}  property p: ${property}
+  time { timer lag 0ms }
+}
+`;
+  // the value is made once another was forgotten: by a timer that the first opening starts, or by the second opening; in
+  // a `per` component, which has one, by the first. One that a pure external was asked about at the first is dropped
+  const make = late ? "start t after 1ms" : "tok = new", once = late || per, told = `${asKey ? "c" : "l"} != tok`;
+  const first = [pure === "dropped" ? ask : "", once ? make : ""].filter(Boolean).join("  ");
+  const component = `component X for S${per ? " per id: K" : ""} {
+  var n: bool = false
+  var seen: bool = false
+  var tok: ${lease}
+${once ? "" : "  var made: bool = false\n"}${late ? "  timer t\n" : ""}  on ${at(other)}?Open { if not n { n = true  ${first} }${once ? "" : ` else { if not made { made = true  ${make} } }`}  send ${at(other)}!Yes }
+  on ${at(back)}?Use(l) { if ${told} { send ${at(back)}!Yes } else { send ${at(back)}!Busy } }
+${late ? `  on t { tok = new }\n` : ""}}
+`;
+  return { what: [form, late ? "a timer" : "a handler", lease === "K" ? asKey ? "its key" : "a key" : "a lease", pure || "no external", ...(own ? ["two key types"] : [])].join(", "), verdict: "property p", service, component };
+}

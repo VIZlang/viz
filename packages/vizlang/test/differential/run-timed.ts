@@ -39,7 +39,7 @@ import type { Value } from "../../src/lang/typecheck.js";
 import { Beside } from "./beside.js";
 import { type Inspect, referenceTimed } from "./regions.js";
 import { canon } from "./reference.js";
-import { BACKEND_CELLS, BACKEND_RANDOM, CELLS, comparable, rulesOf } from "./frontend-rules.js";
+import { BACKEND_CELLS, BACKEND_RANDOM, CELLS, COPY_CELLS, comparable, rulesOf } from "./frontend-rules.js";
 import { parse } from "../../src/lang/parser.js";
 import { buildModel } from "../../src/lang/typecheck.js";
 import { endOfSeeds, shardOf } from "./shard.js";
@@ -68,6 +68,8 @@ const BUDGET = frontend ? 12_000 : 100_000;
 /** the port of a program of generate-frontend.ts */
 const kindOf = (g: { service: string; component: string }) => (/ max \d/.test(g.service) ? "keyed" : / per id/.test(g.component) ? "per" : "plain");
 
+/** the forms of generate-periodic.ts that came after the proof of Theorem A */
+const FORMS: [string, RegExp][] = [["a period in a variable", /start hb after per /], ["a period in an entry of a map", /start hb after m\[0\]\.per /], ["a request clause", / request Req /]];
 const tally = new Map<string, number>();
 const bump = (k: string) => tally.set(k, (tally.get(k) ?? 0) + 1);
 let disagreements = 0;
@@ -112,7 +114,7 @@ if (frontend && sh.first) for (const p of PROGRAMS) {
   console.log(`DISAGREE '${p.what}': ${why}`);
 }
 for (const seed of sh.seeds) {
-  const g = periodic ? generatePeriodic(seed) : entries ? generateEntryTime(seed) : frontend ? generateFrontend(seed) : zones ? generateZones(seed) : generateTimed(seed);
+  const g = periodic ? generatePeriodic(seed, true) : entries ? generateEntryTime(seed) : frontend ? generateFrontend(seed) : zones ? generateZones(seed) : generateTimed(seed);
   const fail = (why: string) => {
     disagreements++;
     console.log(`DISAGREE seed ${seed}: ${why}`);
@@ -124,7 +126,9 @@ for (const seed of sh.seeds) {
     if (r.verdict === null) { bump("skipped: checker budget exhausted"); continue; }
     bump(`agree: ${r.verdict === "proved" || r.verdict === "inconclusive" ? r.verdict : `violation/${r.verdict}`}`);
     if (r.jumps) bump(`periods skipped: ${r.verdict === "proved" ? "proved" : "violation"}`);
+    if (r.tails) bump(`later periods as one zone: ${r.verdict === "proved" ? "proved" : "violation"}`);
     if (r.stepped) bump("periods explored one at a time");
+    if (r.jumps || r.tails) for (const [what, has] of FORMS) if (has.test(g.service + g.component)) bump(`accelerated, with ${what}`);
     continue;
   }
   if (zones) {
@@ -195,7 +199,7 @@ for (const seed of sh.seeds) {
   bump(`agree: ${main.result === "proved" ? "proved" : `violation/${main.kind}`}`);
 }
 for (const cells of reached) for (const c of cells) bump(`rule ${c}`);
-for (const c of byHand) if (BACKEND_CELLS.includes(c)) bump(`by hand: ${c}`);
+for (const c of byHand) if (BACKEND_CELLS.includes(c) || COPY_CELLS.includes(c)) bump(`by hand: ${c}`);
 ({ disagreements } = endOfSeeds(sh, { disagreements, tally }));
 console.log(`timed differential test: ${count} random programs (seeds ${from}..${from + count - 1}) in ~${((Date.now() - t0) / 1000).toFixed(1)} s`);
 for (const [k, v] of [...tally].sort()) if (verbose || !/^(rule|by hand:) /.test(k)) console.log(`  ${k}: ${v}`);
@@ -211,6 +215,8 @@ if (frontend) {
   const missed = BACKEND_CELLS.filter((c) => !tally.get(`by hand: ${c}`));
   if (missed.length) { console.log(`timed differential test FAILED: no program has these faults on a backend's port: ${missed.join("; ")}`); process.exit(1); }
   console.log(`  the programs written by hand reach the ${BACKEND_CELLS.length} cells of the faults on a backend's port`);
+  const uncopied = COPY_CELLS.filter((c) => !tally.get(`by hand: ${c}`));
+  if (uncopied.length) { console.log(`timed differential test FAILED: no program written by hand reaches: ${uncopied.join("; ")}`); process.exit(1); }
   if ((tally.get(BESIDE) ?? 0) !== count) { console.log(`timed differential test FAILED: the module ran beside the interpreter in ${tally.get(BESIDE) ?? 0} of ${count} programs`); process.exit(1); }
   // each rule on each kind of port, and each form of property that reads a sender (the table of G9-1): a rule no program
   // needs is not held. The table takes 150 programs: a run of fewer does not hold it, and says so
@@ -233,9 +239,15 @@ if (zones) {
   if (empty < count / 20 || longer < count / 10) { console.log(`timed differential test FAILED: too few programs compared where a unit is empty (${empty}) or longer than G (${longer})`); process.exit(1); }
 }
 if (periodic) {
-  // the gate is about programs where periods are skipped: enough of them, with each kind of verdict
-  const skips = (k: string) => tally.get(`periods skipped: ${k}`) ?? 0;
-  if (skips("proved") < count / 20 || skips("violation") < count / 50) { console.log(`timed differential test FAILED: too few programs where periods are skipped (${skips("proved")} proofs, ${skips("violation")} violations)`); process.exit(1); }
+  // the gate is about programs where periods are skipped, or taken as one zone: enough of each, with each kind of verdict
+  for (const what of ["periods skipped", "later periods as one zone"]) {
+    const [proofs, violations] = ["proved", "violation"].map((k) => tally.get(`${what}: ${k}`) ?? 0);
+    if (proofs < count / 20 || violations < count / 50) { console.log(`timed differential test FAILED: too few programs with ${what} (${proofs} proofs, ${violations} violations)`); process.exit(1); }
+  }
+  for (const [what] of FORMS) {
+    const n = tally.get(`accelerated, with ${what}`) ?? 0;
+    if (n < count / 50) { console.log(`timed differential test FAILED: too few accelerated programs with ${what} (${n})`); process.exit(1); }
+  }
   console.log("timed differential test PASSED: the checker with and without acceleration agree on every program");
   process.exit(0);
 }

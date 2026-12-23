@@ -112,10 +112,11 @@ hashing, not for a permission that can be revoked during a run.
 - The state keeps the result of each pure call, by external and arguments (the memo). A later call with the same
   arguments is answered from it: the call takes no result from a trace and makes no choice, and a trace's
   `externals` lists it with `"memo": true`.
-- In `viz check`, an entry leaves the memo when an opaque or ordered argument of it is nowhere else in the state: the
-  checker's environment sends values of the state or new ones, so such a value never comes back and the entry would
-  never be read again. Entries whose arguments are enums, bools and integers stay; there are finitely many. `viz
-  run` keeps every entry, since a trace or a seeded run may send a value again after it left.
+- In `viz check`, an entry leaves the memo when an opaque or ordered argument of it, other than `none`, is nowhere
+  else in the state: the checker's environment sends values of the state or new ones, so such a value never comes back
+  and the entry would never be read again. `none` does come back, so it drops no entry. Entries whose arguments are
+  enums, bools and integers stay; there are finitely many. `viz run` keeps every entry, since a trace or a seeded run
+  may send a value again after it left.
 - A program with a pure external is checked by the 0.1 search (see "What the checker explores with keys"): it renames
   opaque values with the rest of the state, memo included, and no integers, so equal arguments stay equal and
   different ones stay different.
@@ -363,6 +364,9 @@ service Orders {
   implicit (`on cli?Open`, `send cli!Done`) and readable as `k`. Properties are per instance. The checker
   checks one instance, whose key is `#1`; instances share nothing, so one instance's verdict is every
   instance's (see "Cutoff" below).
+- **`key fresh k: K`** (0.2), in a contract with request clauses, says that a key is used by one conversation only: once a
+  conversation closed, no other opens with its key ("Requests, reads and senders"). `fresh` is a word of the language only
+  there, before a name: `key fresh: K` is a key named `fresh`.
 - **`new`** is a value of an opaque type never seen before: `lease = new`. Comparing with `new` is an error
   (it is always different); assign it first. In the checker, `new` is the smallest `#n` that appears
   nowhere in the state (variables, monitors, keys, messages in flight, records). The runtime uses
@@ -408,6 +412,10 @@ breadth-first search (`src/check/keyed.ts`):
   chosen forever still give a finite search. Integers are not renamed: every value of the range is sent.
 - Each keyed port has at most `max + 1` conversations in the state at once: the open ones and one opening
   that may be refused. A `key exchange` port and a port keyed by the instance key have one.
+- With `key fresh`, the state also has the used keys, each while its value is somewhere else in the state (a variable, a
+  monitor, a message, another conversation, an answer of a pure external that is remembered). The peer opens none of
+  them. A used key that is nowhere else is forgotten: nothing of the program could tell it from a new value, so the
+  search stays finite and its verdict is the one with every key remembered (docs/design/item9-proof.md, 6.12).
 - A `for each k:` monitor decides to watch a key when a new value of the key's type enters the state (a
   peer's key or field, or `new`); the checker tries both choices. One watched key stands for all of them.
 - `act` gains `key` on a keyed port (`{"type": "env_send", "port": "cli", "key": "#1", "msg": "Open",
@@ -625,15 +633,19 @@ component C for S {
 - **Acceleration** (0.2). `viz check --accelerate` (`accelerate: true` in the library, off by default) skips whole
   periods of a timer that re-arms itself for the same duration and changes nothing else, while nothing else can happen
   (no message, fault, other timer or timeout, and no bound of a timed property): a 5 s poll inside a deadline has the
-  same number of states whatever the deadline. The result is the same whenever both searches conclude; `states` and
-  `transitions` differ. A violation found after a skip is reported by the search without acceleration, which then
-  runs: it is that search's, counterexample included, byte for byte. If that search reaches a limit first (the state
+  same number of states whatever the deadline. When something else can happen in the period (a client that may send at any
+  time) and the timer lag L is not 0, the periods P are explored one at a time up to the ⌈P / L⌉-th after the firing, and
+  all the later ones together, as one zone: a 1 s heartbeat with a lag of 50 ms has the same number of states inside a
+  minute or a month. The result is the same whenever both searches conclude; `states` and `transitions` differ. A
+  violation found after either is reported by the search without acceleration, which then runs: it is that search's,
+  counterexample included, byte for byte. If that search reaches a limit first (the state
   budget), the result is `inconclusive` with the code `limit.accelerated_trace`, and its reason names the violation
   found. When the search met such a timer, a result other than a counterexample has `acceleration`: `jumps`, the chains
-  of periods skipped; `stepped`, the firings explored one at a time because something else could happen in the period,
-  which are not accelerated yet (a client that may send at any time, for example); and a `note` that says so when there
-  are any. The option changes nothing on a program without time or without such a timer. The definitions and the proof
-  are in docs/design/item7-proof.md.
+  of periods skipped; `tails`, the firings whose later periods were taken as one zone (or are none, when another deadline
+  comes first); `stepped`, the firings with a lag of 0 explored one at a time because something else could happen in the
+  period, which are not accelerated yet; and a `note` that says so when there are any. The option changes nothing on a
+  program without time, without such a timer, or with a clock of dates (`now(D)`, a timer at a date, a window of a date
+  field). The definitions and the proof are in docs/design/item7-proof.md.
 - **Two stored instants compared** (D2). Every constant of such a comparison, positive and negative, is a constant
   of G*. Each successor zone is split, before the extrapolation, on the difference of each pair of instants held in
   variables: below each constant, equal to it, or between two; each piece is a successor, and after the
@@ -747,8 +759,7 @@ on cli?Cancel { if now(Day) < end { send cli!Refund(round_div(price * (end - now
 
 ### Named zones
 
-**In 0.2.** `--engine bdd` takes the values of these types and refuses a program that reads their clock, as with any
-date type (`type.outside_e4`).
+**In 0.2.** `--engine bdd` takes these types, their values and their clock, as any date type.
 
 ```
 type Hour = date 1h in @2027-03-01T00:00 .. @2027-03-31T23:00 zone Europe/Paris
@@ -943,6 +954,13 @@ no property is generated.
 proves nothing of it. `serve within` on another port, and `redeliver` or `dead_letter` on this one, are
 `type.rr_port_side`.
 
+**Fresh keys.** With `key fresh k: K` in place of `key k: K`, the client opens each conversation with a key that no closed
+conversation of the port had. The checker's client never does otherwise, so a component may rely on it: `at_most 1
+cli[k]?Pay` for each `k` holds without a variable that remembers the keys. In a `per` component the instance has one
+conversation on the port in its life. An opening that was lost, or refused, does not use its key. The runtime
+refuses an opening with a used key while it remembers it ("In the runtime"). `key fresh` in a contract without request clauses is
+`type.key_fresh`; a `requires` port of such a contract is `type.rr_port_side`.
+
 **Semantics.** On a `provides` port with a request/response contract:
 
 - *A reply is taken when it is sent* (rule 5.4): the peer's protocol state moves with the component's, in the same step,
@@ -1033,9 +1051,19 @@ rt.read("cart-7", "cli", "Line", ["#milk"], { sender: "Customer" });
   every reply the step sent, each with its `port`, `key` and `request` (the id), also from `fire`, `timeout` and a
   backend's message. They are not in `sent`, not handed to `output`, and need no `settle`.
 - **A client that leaves its contract** is refused, changes nothing, and is reported as the breach `client_deviation`, once
-  per request id for each of two kinds: a request the protocol does not take in its state, the name of a reply included
-  (`rejected`, `reason: "protocol"`), and an id used again with another content, conversation or sender
-  (`rejected`, `code: "runtime.id_reuse"`; never the other request's reply).
+  per request id for each of its kinds: a request the protocol does not take in its state, the name of a reply included
+  (`rejected`, `reason: "protocol"`; one with an instant, a date or a timeline value outside its window is `late` or
+  `window` whatever the state is, and is not reported), and an id used again with another content, conversation or
+  sender (`rejected`, `code: "runtime.id_reuse"`; never the other request's reply).
+- **A used key**, under `key fresh`: a request that opens a conversation with the key of one that closed is refused
+  (`rejected`, `code: "runtime.key_reuse"`), changes nothing else, and is reported as `client_deviation`, once per
+  request id. The key is remembered while a request taken in its conversation is on record, or the instance's state
+  holds it: without `retention`, for ever; with it, as long as its requests' ids. A key that is not remembered is taken
+  as a new one, with no report. The proof assumes that no client does this: the checker's never opens a used key. A
+  property that compares the two conversations of the key, such as `at_most 1` for each key, may be false of such a run.
+  The generated client draws a new key for each conversation; where other clients call, leave `retention` out. With
+  `retention`, a retry that comes after its request's id was dropped is a new request, so a late retry of an opening
+  that was taken may be refused, and reported, as a used key: a client must not ask again past the retention.
 - **The end of the range of dates.** A request whose `within` does not end before the range does is refused as a violation of kind
   `outside_date_range`, and reported once per stretch, by port and message; it is not remembered.
 - **The sender** is given by the host, which authenticated it, to `receive` and `read` on a port with `from`. It is
@@ -1044,8 +1072,9 @@ rt.read("cart-7", "cli", "Line", ["#milk"], { sender: "Customer" });
   value of the type, or none, is the breach `sender_form`, and the call throws.
 - **A read** gives the value on the state between steps (the initial state for an entity that has received nothing). It
   changes nothing, and calls nothing of the host but `instanceKey`, for the key of a `per` component's entity that has
-  received nothing, and `onBreach`, for a sender that is no value of its type. One made by a host callback during a step
-  of the same entity is refused (`runtime.reentrant_delivery`); `onViolation` of a refused step and `onBreach` may read.
+  received nothing, and `onOccurrences` and `onBreach`, for a sender that is no value of its type. One made by a host
+  callback during a step of the same entity is refused (`runtime.reentrant_delivery`); `onViolation` of a refused step
+  and `onBreach` may read.
 
 ## Semantics (what the checker explores)
 
@@ -1062,6 +1091,7 @@ implements them with one case per rule, and the reference explorer is breadth-fi
 - For each port, two FIFO queues of messages in flight: **to the component** and **from the component**. A
   message made by a fault is marked as a **copy**. Copies do not count toward the `queue` limit.
 - For each `provides` port, the last message its client sent (for the resend fault).
+- For each port with `key fresh`, the keys of its closed conversations that are somewhere else in the state.
 - The fault budgets left: one per fault of `faults { … }` (see "Faults"); an `any` budget is never spent.
 - One monitor per property and one position per goal.
 
@@ -1201,7 +1231,8 @@ diagrams (BDDs, built in, with no dependency), instead of listing them value by 
   and each check that an external's argument is an exact integer is tried both ways, each under its condition. The
   verdict is the default engine's. The differential test compares
   both on random programs (`test/differential/run-e4.ts`, with `--opaque` on programs with opaque values, with `--dates`
-  on programs with dates, and with `--edge` on ranges at 2^53 - 1 and -(2^53 - 1)).
+  on programs with dates, with `--clock` on programs that read their clock, and with `--edge` on ranges at 2^53 - 1 and
+  -(2^53 - 1)).
 - **Opaque values.** They are not in the sets: a skeleton (a state without its integers) keeps them, renamed as in the
   default search ("Values"), so two states that differ only by a renaming have one skeleton. A peer's message takes, in
   each opaque field, a value present in the state, a new one that an earlier field of the message took, or one more new
@@ -1212,8 +1243,16 @@ diagrams (BDDs, built in, with no dependency), instead of listing them value by 
   integers. A calendar function is a table, made with the calendar itself and checked at every date of the interval its
   argument can take (for `add_months`, for every number of months of its interval too); its errors are the default
   engine's, a date beyond the calendar included. The calls that a check's tables take are counted before they are made:
-  beyond `--max-states`, the search stops as `inconclusive` (`limit.e4_calendar_calls`). The dates of a named zone are
-  values like the others. The proof is in [design/item5-proof.md](design/item5-proof.md) (PO8).
+  beyond `--max-states`, the search stops as `inconclusive` (`limit.e4_calendar_calls`). Tables that only runs after a
+  cut read (rule 5.3), which the search does not list, are not in that count; their calls are bounded by as many again.
+  A program with a clock of dates can take two searches, each with these two bounds: a check makes at most 4 times
+  `--max-states` calls. The dates of a named zone are values like the others. The proof is in
+  [design/item5-proof.md](design/item5-proof.md) (PO8).
+- **The clock of dates**, in a program without `time`. The boundaries of all the clocks are one list, and a state holds
+  the number of those passed: one more integer of the sets. A run starts at any instant ("The clock of dates"), and
+  `now(D)` and the windows are read from that number. The list is bounded as the default search bounds the starts of a
+  run (`limit.date_stretches`). A proof has the same `range`, and a counterexample the `start` that the default search
+  writes.
 - **Counterexamples.** A failure is found at the first breadth-first level where it is possible. Its witness picks
   values in the failing set and a predecessor at each level before. `viz run` replays it, so the counterexample has
   the usual format, with concrete values, such as `Set(n=500000001)`. At one level, E4 reports a check on a state
@@ -1221,8 +1260,8 @@ diagrams (BDDs, built in, with no dependency), instead of listing them value by 
 - **Output.** The result has `"engine": "bdd"`; `states` counts skeletons.
 - **Subset.** The forms of 0.x: integers, enums, bools and opaque values, `+` and `-`, plain ports, faults, externals
   that are not `pure`, dates and values of `duration` types, and properties that bind no integer and no date field (they
-  may bind opaque ones). A program that reads the clock of dates (`now(D)`, or a window `D[a..b]` of a received field)
-  is refused, and so is any other program, with an error that says why; it is checked without `--engine`.
+  may bind opaque ones). `now(D)` and the windows of received fields are taken in a program without `time`. Any other
+  program is refused, with an error that says why; it is checked without `--engine`.
 - **Cost.** Sets that relate many integers can grow large. The search stops as `inconclusive`, with `"engine":
   "bdd"`, beyond 4,000,000 BDD nodes (checked as each node is made), beyond 64 integer places in a state, or beyond
   `--max-states` skeletons (the same default as the other engines).
@@ -1347,7 +1386,10 @@ the clock, so the same input gives the same output, byte for byte.
 With time, a `deliver` of a message with instants may have `times`, the offset of each instant after arrival in
 ms (default: the start of its window), or `late: true`: an instant is outside its window and the runtime rejects
 the message (a copy that a `dedup` record answers is replayed instead). `viz run` keeps a virtual clock that only `advance` moves; its ticks are as fine as the decimals of
-the trace.
+the trace. The option `scale` of the API sets them, a power of 10 per ms. With one below 1 a tick is 10 ms or more, and the
+run is refused (`trace.invalid`) when a duration of the program (the lag, a window, a timeout, the bound of a property, a
+value of a duration type or a duration in a handler) or the end of a unit of its dates is no whole number of ticks: a timer
+of 4 ms would fire with one of 1 ms. An `advance` or an offset of the trace that is none is refused at its step.
 
 On a keyed port every `act` but `read` has `key`, the conversation's key, and a step may have `watch` (see "Keys,
 conversations and instances").
@@ -1573,7 +1615,7 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   numbers, exactly.
 - **Pure externals** (0.1, F7). An instance keeps the result of each call to a pure external, as the memo of the
   semantics, and answers a later call with the same arguments from it, without calling the adapter. An entry leaves
-  when its opaque or ordered argument is no longer in the instance's state, which holds, as the semantics' does,
+  when an opaque or ordered argument of it, other than `none`, is no longer in the instance's state, which holds, as the semantics' does,
   the last message the runtime took from each client (a message on its way to the runtime is not in it), so the
   runtime asks the adapter again only where the semantics would; a pure adapter must answer alike. With `checkPure: true`
   the runtime calls a pure external twice with the same arguments and refuses the step as a `runtime_error` when

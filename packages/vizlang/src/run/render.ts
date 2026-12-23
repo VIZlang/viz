@@ -7,7 +7,7 @@
 import { MapValue, RPort, RType, Value, isRR } from "../lang/typecheck.js";
 import type { Step } from "../check/explore.js";
 import { Vars } from "../check/impl.js";
-import { Action, Call, Conv, Event, Msg, Semantics, State, StepResult, ticksOf } from "./step.js";
+import { Action, Call, Conv, Event, Msg, Semantics, State, StepResult, ticksOf, whole } from "./step.js";
 import { format } from "../lang/dates.js";
 import { ordOut } from "../lang/ordered.js";
 
@@ -46,6 +46,8 @@ export class Renderer {
     const scale = this.sem.opts.scale ?? 1;
     const digits = Math.round(Math.log10(scale));
     if (!digits) return String(t);
+    // (a tick of 10 ms or more: its zeros are after the digits)
+    if (digits < 0) return t ? `${t}${"0".repeat(-digits)}` : "0";
     if (10 ** digits !== scale || !Number.isSafeInteger(t)) return String(Number((t / scale).toFixed(digits)));
     // (a power of 10 ticks per ms: the digits of the ticks, with the point put in, which no division rounds)
     const d = String(Math.abs(t)).padStart(digits + 1, "0"), part = d.slice(-digits).replace(/0+$/, "");
@@ -196,7 +198,7 @@ export class Renderer {
       const cv = s.cv![i].find((x) => x.te !== undefined && x.te !== null && (this.sem.kind[i] === "exchange" || x.k === k));
       const st = cv ? cv.mv : "?";
       const d = cv ? this.sem.cto[i].get(st)!.find((x) => x.msg === a.msg)!.d : 0;
-      return `runtime delivers ${lab}?${a.msg} to the component: the timeout of ${this.ms(d * (this.sem.opts.scale ?? 1))} ms in state '${st}' (the conversation closes; what is still in flight on it is discarded)`;
+      return `runtime delivers ${lab}?${a.msg} to the component: the timeout of ${this.ms(whole(d, this.sem.opts.scale ?? 1))} ms in state '${st}' (the conversation closes; what is still in flight on it is discarded)`;
     }
     switch (a.type) {
       case "read": {

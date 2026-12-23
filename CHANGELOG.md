@@ -10,6 +10,24 @@ breaking changes.
 
 ### Fixed
 
+- **`viz run` with a `scale` below 1 reported violations that are not of the program.** Only the API has that option. A
+  duration that is no whole number of ticks was rounded: at 0.1 ticks per ms a timer of 4 ms fired with one of 1 ms, and a
+  property that `viz check` proves was broken. Such a scale is now refused (`trace.invalid`), for programs with and without
+  dates: those with a timer, lag, window, timeout, bound, duration type or unit of dates that is no whole number of ticks.
+  Where each is whole, the comparison of two instants no longer misses by the error of a product (300 s at 0.00001), the
+  `ms` of a seeded step is exact, and an `advance` that is between two ticks by less than a millionth of one is refused.
+- **A counterexample with a pure external had names that `viz run` does not give.** The checker forgets an answer with
+  its value and `viz run` keeps it, so a value made later had another name there: the trace did not break the property in
+  `viz run`, or, with time, the check ended in an internal error. When `viz run` does not give a counterexample name by
+  name, it is now built again with its names, and replayed before it is given; every other one is as before. With time or a
+  timeline the text of the violation names each key as the steps do.
+- **A pure external asked about `none` was asked again.** The checker forgot the answer about a variable that is not set
+  after each step, so a second answer could differ from the first: `viz check` reported a violation that is not one of
+  the program, ended in an internal error with time, or proved a goal that only two different answers reach. The answer
+  now stays, as in `viz run`, and the runtime asks the host once.
+- **A list of values with a hole is malformed (item 9).** `receive` and `read` took `new Array(1)` for a list of one
+  value, and the handler ran with `undefined`; it is a `BadMessage`, as `[undefined]` is.
+- **`viz run` with a `scale` below 1** wrote ticks where it says ms: 10 ms read "time passes: 1 ms".
 - **An instance stored under one release of the tz database went on under another as if its rules had not changed (item
   O5 of docs/design/item4-proof.md).** A timer at a date fired at the instant of the old rules, and `now(D)` could go
   back. An instance of a program with a named zone now carries the hashes of the rules its clocks read, in the durable
@@ -61,6 +79,14 @@ breaking changes.
   the same instance that has the hook took it as told. Such a run now enters none, and the later one reports the
   response while it is owed. The entry of a run without the hook that a store already holds cannot be told from a
   reported one: it hides that one response until it is answered.
+- **Engine E4 cut an action for every state of a skeleton when one of them needed more than 12 external results.** `viz
+  check --engine bdd` could answer `inconclusive` (`limit.external_calls`) where the default engine finds a violation at
+  another value of an integer or, since it listed the results true before false, for the other result of an external,
+  and the reverse. It now cuts the action at that state only, in the order of the default engine, and both give the same
+  result (docs/design/item5-proof.md, section 5; `test/d6.ts`, 300 random programs). A calendar table that only a run
+  after the cut reads no longer ends the check with `limit.e4_calendar_calls`; the calls made for such tables have a
+  bound of their own, `--max-states` again in each search, so a check makes at most 4 times `--max-states` calls.
+  **Results of `--engine bdd` change for programs with such a run**, those without dates or opaque values included.
 - **A run started at an instant with decimals of ms ran from another one, far into its range (item O7 of
   docs/design/item4-proof.md).** One day in, `…:59.9999` was run and shown as `…:59.999900000006`, in `viz run` and in
   the first step of a counterexample whose start has decimals. Every start of at most 9 decimals of ms is now the one
@@ -147,6 +173,13 @@ breaking changes.
   the adapter's notices give the unit's name (the key of its last outbox entry, which no other unit has) and its
   messages. It ends the attempt under way for good. It is refused for a unit not at the head of its queue, and as `lost`
   while an earlier run with no stop record may hand the unit. Nothing on the wire changes, nor the form of the store.
+- **`key fresh` in a contract with request clauses (item 9 of 0.2, decision Q17 (a); docs/spec.md, "Fresh keys";
+  docs/design/item9-proof.md, 6.12).** `key fresh k: K` says that a key is used by one conversation only. The checker's client
+  never opens a conversation with a used key, and its state keeps a used key only while the program can compare it (Lemma
+  K, checked against the search that keeps them all). The runtime refuses such an opening while it remembers the key
+  (`runtime.key_reuse`, reported as `client_deviation`). A counterexample gives each new value, one that `new` makes
+  included, the name that `viz run` gives it, which keeps every used key. New codes `type.key_fresh` and
+  `runtime.key_reuse`. A program without `key fresh` has the same verdict, the same states and the same module.
 - **Requests, reads and senders in the generated code and the runtime, in process (item 9 of 0.2, milestone M2;
   docs/spec.md, "In the runtime"; docs/design/item9-proof.md, 3.8).** `viz gen` and `Runtime` take programs with request
   clauses, reads and senders. A request is answered once: `Delivery` has its `reply` (and `replies`, those of the step,
@@ -195,7 +228,9 @@ breaking changes.
   crash of the checker inside a trace's step is no longer reported as an invalid trace. A start with many decimals of a
   ms no longer ends a seeded run with a plain error: a number of ms is read as the decimal it is written as, in an
   `advance` and in the `times` of a delivery alike, a step that would pass the exact integers is not taken (another is
-  drawn), and a run with no other step left gives `trace.decimals`, with its steps.
+  drawn), when only time is left it passes up to the last exact instant, and a run with no other step left gives
+  `trace.decimals`, with its steps. The API's `scale` of a run must be a power of 10, as it says: another is refused
+  (`trace.invalid`), and one below 1 now runs a program with dates.
 - **The last instant of a run with several clocks of dates (docs/design/item4-proof.md, O4).** When `viz run` advances
   to the exact end of a date range, every other clock now shows the unit that ends there, as in the checker; before, a
   clock with a boundary at that instant showed its next unit unless a timer waited for it. The same holds
@@ -246,38 +281,52 @@ breaking changes.
   corpus (the design document, 15.1), `scripts/bench.ts` has the broker family in both modes and `scripts/bench-scale.ts` takes
   `--brokers`. Two rows of the document's section 1.3 are corrected (92,028 and
   209,450 states in the reference; no count of the checker changed). Layer A is not built (Q7).
-- **Acceleration of periodic timers: `viz check --accelerate` (item 7 of 0.2, milestone M1; docs/design/item7-proof.md).**
+- **Acceleration of periodic timers: `viz check --accelerate` (item 7 of 0.2, milestones M1 and M2; docs/design/item7-proof.md).**
   Off by default; without it every output is as before, byte for byte. With it (`accelerate: true` in the library), the
   search with time skips the whole periods of a timer that re-arms itself in which nothing else can happen (Theorem B):
-  the 5 s poll of `test/time.ts` takes 6 states whatever its deadline, against one per period. The result is the same
-  whenever both searches conclude, the counts differ, and a violation found after a skip is reported by the search
-  without acceleration, counterexample included; when that search reaches a limit first, the result is `inconclusive`
-  with the new code `limit.accelerated_trace`. The new key `acceleration` (`jumps`, `stepped`, `note`), only with the
-  option and only when the search met such a timer, says what was skipped and what is not accelerated yet: periods in
-  which something else can happen (milestone M2). `test/accelerate.ts`, with 12 mutations, and
+  the 5 s poll of `test/time.ts` takes 6 states whatever its deadline, against one per period. Where something else can
+  happen in the period (a client that may send at any time), and the timer lag is not 0, it explores all the periods from
+  the (period / lag)-th on as one zone (Theorem A): a 1 s heartbeat with a lag of 50 ms takes 116 states inside a minute or
+  a month. The result is the same whenever both searches conclude, the counts differ, and a violation found after either is
+  reported by the search without acceleration, counterexample included; when that search reaches a limit first, the result
+  is `inconclusive` with the new code `limit.accelerated_trace`. The new key `acceleration` (`jumps`, `tails`,
+  `stepped`, `note`), only with the option and only when the search met such a timer, says what was skipped, what was
+  taken as one zone, and what is not accelerated yet: with a lag of 0, periods in which something else can happen. A
+  program with a clock of dates (`now(D)`, a timer at a date, a window of a date field) is searched as before (section
+  5.1 of the document goes through the forms of 0.2). `test/accelerate.ts`, with 24 mutations, and
   `test/differential/run-timed.ts --periodic`.
-- **Engine E4 takes opaque values (item 5 of 0.2, milestone M1; docs/design/item5-proof.md, PO7).** `viz check
-  --engine bdd` accepts opaque types in variables, message fields and the arguments of externals that are not `pure`,
-  and properties that bind opaque fields; it refused such programs before (`type.outside_e4`). An opaque value stays in
-  the skeleton, in the default search's canonical names; a peer's message takes its opaque fields one after the other
-  (a value of the state, one a field before it took new, or one more new one); a counterexample gives each new value a
-  name not used before, and is replayed by `viz run`. Dates, durations beside opaque values, and the other forms of 0.1
-  are still refused. No result of a program E4 took before changes (gate G4: 1,000 random programs, those of
-  `test/e4.ts` and the corpus, byte for byte against outputs recorded with the engine as it was). New gates:
-  `test/differential/run-e4.ts --opaque` (G1 and G3: 3,000 random programs of `generate-opaque.ts` against the default
-  engine) and `test/e4-opaque.ts` (the corpus, directed programs and 13 mutations). Open item O7: the ids of copied
-  messages on a requires port can give E4 more skeletons than the default search has states.
+- **Engine E4 takes opaque values (item 5 of 0.2, milestone M1; docs/design/item5-proof.md, PO7).** `viz check --engine
+  bdd` accepts opaque types in variables, message fields and the arguments of externals that are not `pure`, and
+  properties that bind opaque fields; it refused such programs before (`type.outside_e4`). An opaque value stays in the
+  skeleton, in the default search's canonical names; a peer's message takes its opaque fields one after the other (a
+  value of the state, one a field before it took new, or one more new one); a counterexample gives each new value a name
+  not used before, and is replayed by `viz run`. Dates, durations beside opaque values, and the other forms of 0.1 are
+  still refused. No result of a program E4 took before changes, but at a cut (Fixed, above; gate G4: 1,000 random
+  programs, those of `test/e4.ts` and the corpus, byte for byte against outputs recorded with the engine as it was). New
+  gates: `test/differential/run-e4.ts --opaque` (G1 and G3: 3,000 random programs of `generate-opaque.ts` against the
+  default engine) and `test/e4-opaque.ts` (the corpus, directed programs and 13 mutations). Open item O7: the ids of
+  copied messages on a requires port can give E4 more skeletons than the default search has states.
+- **Engine E4 takes the clock of dates (item 5 of 0.2, milestone M3; docs/design/item5-proof.md, PO8, Lemmas 9 and
+  10).** `viz check --engine bdd` accepts `now(D)` and the windows of received fields, in fixed offsets and in named
+  zones, in a program without `time`; it refused such programs before (`type.outside_e4`). The boundaries of the clocks
+  are one list, and a state holds the number of those passed. Ten years of minutes with a window and a stored `now(D)`
+  are proved in seconds, where the default engine lists every start. A range with more stretches than `--max-states`
+  ends `inconclusive` (`limit.date_stretches`), as without it. The verdicts, the `range` of a proof and the `start` of a
+  counterexample are the default engine's. No result of a program E4 took before changes, but at a cut (Fixed, above;
+  gate G4). New gates: `test/differential/run-e4.ts --clock` (G2: random programs of `generate-clock.ts` against the
+  default engine and the reference explorer, which walks every instant) and `test/e4-clock.ts` (the list of boundaries,
+  directed programs, wide ranges, the mutations).
 - **Engine E4 takes dates, without their clock (item 5 of 0.2, milestone M2; docs/design/item5-proof.md, PO8).** `viz
   check --engine bdd` accepts date types and values of `duration` types in variables, message fields and the arguments
   of externals that are not `pure`; it refused such programs before (`type.outside_e4`). A range of a hundred years of
   minutes costs 26 bits a place, where the default engine lists its units. The four calendar functions are tables made
   with the calendar and checked at every point before they are used; every error of a date is the default engine's, with
   its text and line. The dates of a named zone are taken too. The new code `limit.e4_calendar_calls` (`inconclusive`)
-  says that the tables of a check would take more calls of the calendar than `--max-states`. A program that reads the
-  clock of dates (`now(D)`, a window) is still refused, now with that reason, and so is a property that binds a date
-  (open item O8). No result of a program E4 took before changes (gate G4). New gates: `test/differential/run-e4.ts
-  --dates` (G2: random programs of `generate-dates.ts` against the default engine and the reference explorer) and
-  `test/e4-dates.ts` (G6: the tables; directed programs and the mutations).
+  says that the tables of a check would take more calls of the calendar than `--max-states`; equal rows of a table are
+  kept once, so a table within the budget does not exhaust the memory. A property that binds a date is refused (open
+  item O8). No result of a program E4 took before changes, but at a cut (Fixed, above; gate G4). New gates:
+  `test/differential/run-e4.ts --dates` (G2: random programs of `generate-dates.ts` against the default engine and the
+  reference explorer) and `test/e4-dates.ts` (G6: the tables; directed programs and the mutations).
 - **A coded error for the calendar outside its domain (item 5 of 0.2, owner decision O6 (a);
   docs/design/item5-proof.md section 12).** **Verdicts change for programs that reach it.** `add_months`,
   `month_start`, `day_start` and `weekday` of an intermediate date outside the instants the calendar covers (wall time

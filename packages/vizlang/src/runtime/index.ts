@@ -54,7 +54,7 @@ import { namedZone, tzRelease, zoneRef } from "../lang/zones.js";
 import { hostOffset } from "./host-zone.js";
 import { Action, AnswerStop, Conv, Ded, Event, Msg, Semantics, State, StepResult, entryTimersOf, opaqueIn } from "../run/step.js";
 import { SENDER, frontendPort, isFinal, type RPort } from "../lang/typecheck.js";
-import { type Exchanges, type ExchangesData, type Refusal, type Reply, type SentReply, pairsReplies, exchangeKey, exchangesData, exchangesOf, noExchanges } from "./frontend.js";
+import { type Exchanges, type ExchangesData, type Refusal, type Reply, type SentReply, pairsReplies, exchangeKey, exchangesData, exchangesOf, noExchanges, wasTaken } from "./frontend.js";
 import { Renderer } from "../run/render.js";
 import { mapZones, serviceFromData } from "../gen/model.js";
 import { ageOf, type AgeOf } from "./age.js";
@@ -320,7 +320,8 @@ export interface Delivery {
   replies?: SentReply[];
   /** item 9: this refusal is the one on record for the request's id; nothing ran */
   replayed?: true;
-  /** item 9, for rejected: `runtime.id_reuse`, the request's id is another request's (breach `client_deviation`) */
+  /** item 9, for rejected (each with the breach `client_deviation`): `runtime.id_reuse`, the request's id is another
+   *  request's; `runtime.key_reuse`, under `key fresh`, it opens a conversation with the key of one that closed */
   code?: RuntimeCode;
   /** the events of the step: the message received, then each message sent */
   events: Event[];
@@ -873,7 +874,8 @@ export class Runtime {
   private wireValues(what: string, fields: { name: string; type: LangType }[], values: unknown[]): Value[] {
     if (!Array.isArray(values)) throw new BadMessage(`the values of ${what} must be a list, one per field`);
     if (values.length !== fields.length) throw new BadMessage(`${what} has ${fields.length} field(s), got ${values.length}`);
-    return values.map((v, k) => {
+    // (a place that the list does not have is a value that is undefined: `map` would pass it by)
+    return Array.from(values, (v, k) => {
       const t = fields[k].type;
       if (t.k === "opaque" && typeof v !== "string") throw new BadMessage(`field '${fields[k].name}' must be a string`);
       if (t.k === "time" && !Number.isInteger(v)) throw new BadMessage(`field '${fields[k].name}' is an instant: whole ms of the runtime's clock`);
@@ -1003,7 +1005,7 @@ export class Runtime {
     return x.ref ? { ...x.ref, replayed: true, ...none } : { outcome: "pending", ...none };
   }
   /** PO11, A6: a client left its contract; its ledger is the request's record, which the caller writes */
-  private deviation(fresh: string[], i: number, k: Value | null, id: string, kind: "protocol" | "id_reuse", what: string) {
+  private deviation(fresh: string[], i: number, k: Value | null, id: string, kind: "protocol" | "id_reuse" | "key_reuse", what: string) {
     const port = this.sem.ports[i].name;
     this.found(fresh, `client_deviation: ${what} (port '${port}'${k === null ? "" : `, conversation ${shownValue(k)}`}, id ${JSON.stringify(id)})`, `A6|${JSON.stringify([port, k, id, kind])}`);
   }
@@ -1011,6 +1013,20 @@ export class Runtime {
   private refuse(inst: Instance, i: number, id: string, k: Value | null, h: string, ref: Refusal, fresh: string[]) {
     (inst.rr ??= noExchanges()).x.set(exchangeKey(i, id), { k, h, ref });
     if (ref.reason === "protocol") this.deviation(fresh, i, k, id, "protocol", `a request came outside the protocol, in state '${ref.state}'`);
+    if (ref.code) this.deviation(fresh, i, k, id, "key_reuse", "a request opens a conversation with a key whose conversation closed");
+  }
+  /** Item 9: the same before any step: the id is seen, as the step has it seen on the gate's refusals. */
+  private refuseEarly(entity: string, inst: Instance, i: number, id: string, k: Value | null, h: string, ref: Refusal, fresh: string[]) {
+    inst.seen[i].set(id, this.opts.retention ? highest(inst.seen[i]) + 1 : inst.seen[i].size + 1);
+    this.refuse(inst, i, id, k, h, ref, fresh);
+    this.prune(inst, entity);
+  }
+  /** Item 9, RR-K (3.8): under `key fresh`, whether `msg` would open a conversation of port `i` with a used key: the state
+   *  holds it as used, or a request taken in a conversation of it is on record. */
+  private opensUsed(inst: Instance, i: number, msg: string, key: Value | undefined, rk: Value | null): boolean {
+    const c = this.sem.ports[i].contract;
+    if (!c.key?.fresh || !c.trans.get(c.initial)!.has(`?${msg}`) || inst.state.cv![i].some((x) => x.k === key && x.o === 1)) return false;
+    return this.sem.usedKey(inst.state, i, key) || (!!inst.rr && wasTaken(inst.rr, i, rk));
   }
   /** Item 9, RR-H (3.2): the refusal of a request at `now` whose reply may be due only at or after the end of the range
    *  of dates; reported once per stretch, by port and message (A9). */
@@ -1071,6 +1087,12 @@ export class Runtime {
       this.opts.onViolation?.(entity, out, d);
       return d;
     }
+    // item 9, RR-K: an opening with a used key, which no peer of the model sends
+    if (rr && this.opensUsed(inst, i, msg, key, rk)) {
+      const ref: Refusal = { outcome: "rejected", code: "runtime.key_reuse" };
+      this.refuseEarly(entity, inst, i, opts.id!, rk, h, ref, fresh);
+      return { ...ref, events: [], sent: [] };
+    }
     // L0-F3: the model's peers open a conversation only while the port has fewer than max + 1 entries (`cap`); an
     // entry of a closed conversation stays while a message the component sent on it is in flight (a copy of a replay
     // aside, which the model does not have). An opening beyond that is not taken, and nothing is recorded: a delay
@@ -1098,11 +1120,7 @@ export class Runtime {
         // L0-F6: no event, as every rejection (the message is not taken: in the model its peer could not send it)
         if (!t.win || o < BigInt(t.win.lo) || o > BigInt(t.win.hi)) {
           // item 9: a refusal like the gate's: the id is seen, and its record answers a retry
-          if (rr) {
-            inst.seen[i].set(opts.id!, this.opts.retention ? highest(inst.seen[i]) + 1 : inst.seen[i].size + 1);
-            this.refuse(inst, i, opts.id!, rk, h, { outcome: "rejected", reason: "window" }, fresh);
-            this.prune(inst, entity);
-          }
+          if (rr) this.refuseEarly(entity, inst, i, opts.id!, rk, h, { outcome: "rejected", reason: "window" }, fresh);
           return { outcome: "rejected", reason: "window", events: [], sent: [] };
         }
         offs.push(Number(o));
@@ -1283,7 +1301,7 @@ export class Runtime {
     if (occ.startsWith("A6|")) {
       const [port, , id, kind] = JSON.parse(occ.slice(3)) as [string, Value, string, string];
       const x = d?.rr?.x.find(([k]) => k === exchangeKey(this.port(port), id))?.[1];
-      return !!x && (kind === "id_reuse" ? !!x.reused : x.ref?.reason === "protocol");
+      return !!x && (kind === "id_reuse" ? !!x.reused : kind === "key_reuse" ? !!x.ref?.code : x.ref?.reason === "protocol");
     }
     if (!occ.startsWith("A1|")) return true;
     const [name, g, id] = JSON.parse(occ.slice(3)) as [string, number, string];
@@ -1662,6 +1680,7 @@ export class Runtime {
     if (att?.request && r.outcome === "received") {
       const { id, h, k } = att.request, rr = (inst.rr ??= noExchanges());
       rr.x.set(exchangeKey(i, id), { k, h });
+      rr.taken?.add(`${i}|${k}`);
       rr.pend.set(this.qkey(i, key), id);
     }
     if (r.outcome === "replayed") {
@@ -2046,7 +2065,7 @@ export class Runtime {
         if (!nums.has(n)) inst.dropped.delete(k);
       }
       // item 9: the record of an exchange leaves with its request's id
-      if (inst.rr) for (const k of inst.rr.x.keys()) if (!inst.seen[Number(k.slice(0, k.indexOf("|")))].has(k.slice(k.indexOf("|") + 1))) inst.rr.x.delete(k);
+      if (inst.rr) for (const k of inst.rr.x.keys()) if (!inst.seen[Number(k.slice(0, k.indexOf("|")))].has(k.slice(k.indexOf("|") + 1))) { inst.rr.x.delete(k); delete inst.rr.taken; }
     }
   }
   /** the `dedup` records beyond those the model keeps: the last `retention.records` per port (64 without it) */
