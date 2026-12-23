@@ -48,7 +48,7 @@ import crypto from "node:crypto";
 import type { RType as LangType } from "../lang/typecheck.js";
 import { Value, typeName } from "../lang/typecheck.js";
 import { ordOf, shownValue } from "../lang/ordered.js";
-import { CollRun, ComponentImpl, RuntimeErr, TimeRef, TimerOp, Vars, armAt, checkValue, collFromRun, collToRun, dateTimer } from "../check/impl.js";
+import { CollRun, ComponentImpl, Int, RuntimeErr, TimeRef, TimerOp, Vars, armAt, checkValue, collFromRun, collToRun, dateTimer } from "../check/impl.js";
 import { type InModule, datesOf, offsetText, parseUnit } from "../lang/dates.js";
 import { namedZone, tzRelease, zoneRef } from "../lang/zones.js";
 import { hostOffset } from "./host-zone.js";
@@ -118,8 +118,8 @@ export interface HandlerContext {
   arm(at: TimeRef | null, what: string, where: string): number;
   /** with a date clock (F5b): now(D), the unit of the step's instant in date type `type` */
   today(type: string): number;
-  /** `start T at d`, d a date of type `spec` */
-  startDate(timer: string, d: Value, spec: DateSpec & { name: string }, where: string): void;
+  /** `start T at d`, d a date of type `spec`: its unit, or the result of date arithmetic */
+  startDate(timer: string, d: Value | Int, spec: DateSpec & { name: string }, where: string): void;
 }
 export type Handler = (v: Record<string, Value>, a: Value[], x: HandlerContext) => void;
 /** a read (item 9): the value of its expression on the variables `v`, its parameters `a` and the instance's key */
@@ -190,7 +190,7 @@ function withTables(x: unknown): unknown {
     const name = String(ref?.name), release = String(ref?.release), hash = String(ref?.sha256);
     if (release !== tzRelease()) throw releaseMismatch(name, release);
     const zone = namedZone(name, d);
-    if (!zone) throw mismatch(name, release, tzRelease(), `tz ${release} has no zone '${name}'`);
+    if (!zone) throw mismatch(name, hash, "none", `tz ${release} has no zone '${name}'`);
     const mine = zoneRef({ ...d, zone }).sha256;
     if (hash !== mine) throw mismatch(name, hash, mine, `the rules of ${d.name} have the sha256 ${hash} in the module, and ${mine} in tz ${release}`);
     return zone;
@@ -514,6 +514,9 @@ interface Hold { p: "step" | "out" | null; outer?: Hold }
 
 interface Instance {
   state: State;
+  /** with time: the clock's reading when this runtime made the instance, before any step of it (none: an instance taken
+   *  from the durable payload). Not a part of what is persisted: `observed` alone reads it */
+  made?: number;
   /** the ids of the messages in flight from the component, per port and conversation (see `qkey`), in queue order */
   inflight: Map<string, string[]>;
   /** per port, the ids received (requires ports, to tell copies; `dedup` ports, to tell copies and number them), each
@@ -525,8 +528,12 @@ interface Instance {
   gen: Map<string, number>;
   /** what was scheduled, by the same names */
   due: Map<string, Scheduled>;
-  /** the owed timed responses already reported late, by property */
+  /** the owed timed responses already reported late, as "property|instant of the trigger", while owed (at most one for
+   *  each property: po11-proof.md, section 9) */
   late: Set<string>;
+  /** not persisted: since `importInstance` made this instance (none: it did not), the entries dropped from `late` of what
+   *  the instance imported owed (`owed`), for a unit refused whole (`Runtime.observed`) */
+  past?: { owed: Set<string>; dropped: string[] };
   /** F6b, L0-F7: each timeline's first reading (in the order of `Semantics.lines`), once a step has read the
    *  counters: the instance's origin. The state holds each counter, and each timeline value, less its origin, as the
    *  model starts each counter at 0 (durable-l0.md, lemma R's η), so that the step function's exactness checks are
@@ -555,9 +562,10 @@ interface Instance {
    *  instance (A2 of the timelines' counters, A3 of the clock against the ranges of the date clocks, A5 of the host's tz
    *  data against the pinned rules; `observation`), and place an occurrence by the number of the observation that found
    *  it; A1 places it by its arming (`arming`: the generation the runtime gave the deadline). A
-   *  count moves only when its monitor observes, a generation only when the deadline is armed again or forgotten, and both are kept only when the instance is committed: the retry of a
-   *  refused unit, which starts from the same committed instance, places what it finds as the first attempt did,
-   *  whatever steps its observations fall on. (None: no observation yet, each count 0.) */
+   *  count moves only when its monitor observes, and every attempt that finds an occurrence commits it, a unit refused
+   *  whole too (`observed`), so no two occurrences have one number. A generation moves only when the deadline is armed again
+   *  or forgotten, and is kept only when the step is: the retry of a refused unit places a deadline past its lag as the
+   *  first attempt did, whatever step finds it. (None: no observation yet, each count 0.) */
   obs?: Counts;
   /** item 9: the exchanges of the ports with request clauses, and the ledgers of A6 and A9 (./frontend.ts); none: no
    *  request yet */
@@ -732,18 +740,24 @@ export class Runtime {
   static instanceKey(entity: string): string { return entity.startsWith("#") ? entity : `#${entity}`; }
 
   private initial(entity: string): State {
-    const s = this.sem.initial(this.sem.opts.per ? { key: (this.opts.instanceKey ?? Runtime.instanceKey)(entity) } : {});
+    const s = this.initialOf(entity);
     if (s.k !== "ok") throw new RuntimeErr(`error creating the initial state of '${entity}'`);
     return s.state;
   }
   private instance(entity: string): Instance {
     let inst = this.instances.get(entity);
     if (!inst) {
-      inst = { state: this.initial(entity), inflight: new Map(), seen: this.sem.ports.map(() => new Map()), exch: this.sem.ports.map(() => null), gen: new Map(), due: new Map(), late: new Set(), lagged: new Set(), peer: new Map(), replies: new Map() };
-      if (this.sem.timed) inst.state.now = this.now();
+      inst = this.instanceIn(this.initial(entity));
+      if (this.sem.timed) inst.state.now = inst.made = this.now();
       this.instances.set(entity, inst);
     }
     return inst;
+  }
+  /** The initial state of the instance of `entity`. */
+  private initialOf(entity: string) { return this.sem.initial(this.sem.opts.per ? { key: (this.opts.instanceKey ?? Runtime.instanceKey)(entity) } : {}); }
+  /** An instance in state `state`, nothing else recorded. */
+  private instanceIn(state: State): Instance {
+    return { state, inflight: new Map(), seen: this.sem.ports.map(() => new Map()), exch: this.sem.ports.map(() => null), gen: new Map(), due: new Map(), late: new Set(), lagged: new Set(), peer: new Map(), replies: new Map() };
   }
 
   /** Where the messages in flight of port `i` and conversation key `k` are kept (one queue per conversation). */
@@ -1100,8 +1114,7 @@ export class Runtime {
 
   /** PO11, A3: an observation of the clock against the ranges of the date clocks; the first one outside starts an
    *  episode, which is reported once, and one inside ends it. The episode is identified by the number of the
-   *  observation that started it: an observation inside, committed, numbers the next episode apart, even when the
-   *  episode before it was observed only by a refused unit, which commits nothing. */
+   *  observation that started it. */
   private observeRange(inst: Instance, out: Violation | null, fresh: string[]) {
     if (!this.sem.clocks) return;
     const n = this.observation(inst, "A3");
@@ -1188,6 +1201,17 @@ export class Runtime {
       : `timer '${act.timer}'`) : null;
     const armed = new Set(this.sem.invariants(inst.state).filter((x) => x.what !== fired).map((x) => `${x.id ?? x.what}@${x.h}`));
     for (const id of inst.lagged) if (!armed.has(id)) inst.lagged.delete(id);
+  }
+  /** The entries of `Instance.late` that the responses owed in `s` have: one for each property that owes one */
+  private owedLate(s: State): Set<string> {
+    return new Set(this.sem.alarms(s).map((x) => `${x.property}|${x.h}`));
+  }
+  /** After a step taken or a tick, the ledger of the responses reported late keeps only those still owed: a later
+   *  trigger has a later instant, so an entry dropped is never needed again (po11-proof.md, section 9) */
+  private forgetLate(inst: Instance) {
+    if (!inst.late.size) return;
+    const owed = this.owedLate(inst.state);
+    for (const e of inst.late) if (!owed.has(e)) { inst.late.delete(e); if (inst.past?.owed.has(e)) inst.past.dropped.push(e); }
   }
 
 
@@ -1321,6 +1345,7 @@ export class Runtime {
     const late = this.sem.alarms(s).filter((x) => now - x.h > x.b).map((x) => x.property);
     inst.state = s;
     this.forgetLag(inst, null);
+    this.forgetLate(inst);
     return { late };
   }
 
@@ -1544,6 +1569,7 @@ export class Runtime {
     }
     if (att) att.committed = true;
     this.forgetLag(inst, act);
+    this.forgetLate(inst);
     this.prune(inst, entity);
     this.peerRestarts(inst);
     this.reschedule(entity, inst, act);
@@ -2024,7 +2050,35 @@ export class Runtime {
   importInstance(entity: string, d: InstanceData | null): void {
     if (this.holds.has(entity)) throw new Error(`internal error: an instance replaced while an entry on '${entity}' is going on`);
     if (!d) { this.instances.delete(entity); return; }
-    this.instances.set(entity, instanceOf(d));
+    this.instances.set(entity, { ...instanceOf(d), past: { owed: this.owedLate(d.state), dropped: [] } });
+  }
+  /**
+   * The durable runtime, PO11 (i): the instance `before` a unit refused whole (null: none), with what the unit's
+   * attempt observed of the world, the instance of `entity` being the attempt's: the ledgers of A3 and A5, the counters'
+   * readings and moves back spent (A2), as the attempt's observations left them, and the counts of the observations;
+   * and, of the responses the attempt reported late, those that `before` owes (each reported once).
+   * Nothing the unit did is in it: with no instance before the unit, the rest is the initial one, whose instant is the
+   * clock's reading when the attempt made it, before any member of the unit; the time a member passed is no more kept there
+   * than on an instance the unit found, whose instant stays the one before the unit. When the attempt found nothing these
+   * monitors report (`found`: its occurrences' identities) and left these ledgers as they were, it is `before` itself.
+   */
+  observed(entity: string, before: InstanceData | null, found: (string | null)[]): InstanceData | null {
+    const i = this.instances.get(entity);
+    if (!i) return before;
+    const a = dataOf(i);
+    let b = before;
+    if (!b) {
+      const s = this.initialOf(entity);
+      if (s.k !== "ok") return before;
+      b = dataOf(this.instanceIn({ ...s.state, ...(i.made !== undefined ? { now: i.made } : {}) }));
+    }
+    const seen = (d: InstanceData) => JSON.stringify([d.outside, d.tz ?? [], d.origin, d.state.tl ?? null]);
+    // of a trigger inside the unit, no entry; one the attempt reported, also when a later member dropped it
+    const owed = this.owedLate(b.state);
+    const late = [...new Set([...b.late, ...(i.past?.dropped ?? []), ...a.late])].filter((e) => owed.has(e));
+    if (seen(a) === seen(b) && late.join() === b.late.join() && !found.some((o) => o !== null && /^A[235]\|/.test(o))) return before;
+    const { tz: _tz, obs: _obs, ...rest } = b;
+    return { ...rest, state: { ...b.state, ...(a.state.tl ? { tl: a.state.tl } : {}) }, late, origin: a.origin, outside: a.outside, ...(a.tz ? { tz: a.tz } : {}), ...(a.obs ? { obs: a.obs } : {}) };
   }
   /** The durable runtime's retention by age (durable-proof.md 3.2), at a commit: the instance `d` (unchanged) with each
    *  group of `groups` on port `p` dropped as `prune` drops it (whole, unless the model keeps one of its records) */

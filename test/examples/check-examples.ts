@@ -3,10 +3,15 @@
 //
 //   tsx test/examples/check-examples.ts [--cli dist|src]     (default: dist; run `npm run build` first)
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { REPO_ROOT, runProcess, vizCommand } from "../lib/run.js";
 
-interface Expect { service: string; component: string; result: string; kind?: string; property?: string; states: number }
+interface Expect {
+  service: string; component: string; result: string; kind?: string; property?: string; states: number;
+  /** The service with this text, which it must hold, in place of the first one: what the example says of a variant */
+  change?: [from: string, to: string];
+}
 
 const EXPECTED: Expect[] = [
   { service: "payment/service.viz", component: "payment/component.viz", result: "proved", states: 537 },
@@ -27,6 +32,10 @@ const EXPECTED: Expect[] = [
   { service: "cart/service.viz", component: "cart/component-late-timer.viz", result: "violation", kind: "property", property: "cli.Pay.answered", states: 133 },
   { service: "prorated-refund/service.viz", component: "prorated-refund/component.viz", result: "proved", states: 1153 },
   { service: "prorated-refund/service.viz", component: "prorated-refund/component-ceil-extra-day.viz", result: "violation", kind: "property", property: "refund_cap", states: 409 },
+  { service: "daily-cutoff/service.viz", component: "daily-cutoff/component.viz", result: "proved", states: 1143 },
+  { service: "daily-cutoff/service.viz", component: "daily-cutoff/component-next-van.viz", result: "violation", kind: "property", property: "promise", states: 1096 },
+  // only the named zone shows the defect: with vans 24 hours apart the same component is right
+  { service: "daily-cutoff/service.viz", component: "daily-cutoff/component-next-van.viz", change: ["zone Europe/Paris", "zone +01:00"], result: "proved", states: 1111 },
 ];
 
 const args = process.argv.slice(2);
@@ -48,15 +57,24 @@ for (const f of walk(dir).filter((f) => f.endsWith(".viz"))) {
   if (!listed.has(rel)) { failures++; console.log(`  FAIL examples/${rel} is not listed in test/examples/check-examples.ts`); }
 }
 
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-examples-"));
 for (const e of EXPECTED) {
-  const p = await runProcess(cmd, [...pre, "check", path.join(dir, e.service), path.join(dir, e.component)], REPO_ROOT);
+  let service = path.join(dir, e.service);
+  if (e.change) {
+    const text = fs.readFileSync(service, "utf8");
+    if (!text.includes(e.change[0])) { failures++; console.log(`  FAIL examples/${e.service} has no '${e.change[0]}' to change`); continue; }
+    service = path.join(tmp, "service.viz");
+    fs.writeFileSync(service, text.replace(e.change[0], e.change[1]));
+  }
+  const p = await runProcess(cmd, [...pre, "check", service, path.join(dir, e.component)], REPO_ROOT);
   let r: Record<string, unknown> = {};
   try { r = JSON.parse(p.stdout); } catch { /* reported below */ }
   const ok = r.result === e.result && r.kind === e.kind && r.property === e.property && r.states === e.states &&
     p.exit === ({ proved: 0, violation: 1, error: 2, inconclusive: 3 } as Record<string, number>)[e.result];
   if (!ok) failures++;
   const got = `${r.result ?? "no JSON"}${r.kind ? "/" + r.kind : ""}${r.property ? "/" + r.property : ""}, ${r.states} states, exit ${p.exit}`;
-  console.log(`${ok ? "  ok  " : "  FAIL"} examples/${e.component}: ${got}${ok ? "" : ` (expected ${e.result}${e.kind ? "/" + e.kind : ""}${e.property ? "/" + e.property : ""}, ${e.states} states)`}`);
+  console.log(`${ok ? "  ok  " : "  FAIL"} examples/${e.component}${e.change ? ` with '${e.change[1]}'` : ""}: ${got}${ok ? "" : ` (expected ${e.result}${e.kind ? "/" + e.kind : ""}${e.property ? "/" + e.property : ""}, ${e.states} states)`}`);
 }
+fs.rmSync(tmp, { recursive: true, force: true });
 console.log(failures ? `${failures} example check(s) FAILED` : `all ${EXPECTED.length} examples give the expected verdict (cli = ${mode})`);
 process.exit(failures ? 1 : 0);

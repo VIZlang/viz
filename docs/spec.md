@@ -760,8 +760,8 @@ service S {
 
 - **The zone and the release.** `zone Europe/Paris` names a zone of the IANA time zone database, with daylight saving
   and every other change of its offset. The service states the release of the database, `tz 2026f`, as soon as a date
-  type names a zone (`type.zone_needs_tz`). VIZ ships one release, reads no data of the host, and refuses a program
-  that states another (`type.tz_release`): a new release of the rules is a visible change to the program. The names are
+  type names a zone (`type.zone_needs_tz`). VIZ ships one release, takes no rule from the host's own data (the runtime
+  compares the two, below), and refuses a program that states another (`type.tz_release`): a new release of the rules is a visible change to the program. The names are
   the canonical ones, with their case; a name that only links to another zone (`Asia/Calcutta`) is refused
   (`type.unknown_zone`). Each type has one zone. `tz` is a word only here.
 - **What a unit is.** A unit begins the first time the zone's wall clock shows its label or jumps over it, and ends
@@ -773,9 +773,16 @@ service S {
   | `1h` | the hour 02:00 is empty: 03:00 comes after 01:00 | the hour 02:00 lasts two hours |
   | `30min` | 02:00 and 02:30 are empty | 02:30 lasts an hour and a half: the repeated hour is in it |
 
+  When a clock goes back after it has shown midnight (St John's, 7 November 2010, 00:01 became 23:01), the new day stays
+  current: it is the one that lasts 25 hours. When it goes back at midnight (Sao Paulo, 17 February 2019, 00:00 became
+  23:00), the day before lasts 25 hours, since midnight was not shown yet.
+
 - **An empty unit** has no instant, so `now(D)` is never one, but it is a value like any other: a date is a label, and
-  `d + 1`, `d1 - d2`, comparisons and the calendar count labels, in every zone. An elapsed time is a `time` or a
-  `duration`, never a number of units. A range whose units are all empty is refused (`type.date_range_empty`).
+  `d + 1`, `d1 - d2`, comparisons, windows and the calendar count labels, in every zone. With `1h` units, `d + 24` is
+  the same hour of the next day, and so is `d + 24h`, although 23 or 25 hours may pass until then. An elapsed time is a
+  `time` or a `duration`, never a number of units: `start T after 24h` waits for 24 hours that pass.
+  [examples/daily-cutoff](../examples/daily-cutoff) uses both; its wrong component is proved with `zone +01:00` and has a
+  counterexample in Paris, on the day of 25 hours. A range whose units are all empty is refused (`type.date_range_empty`).
 - **Timers at a date.** `start T at d` fires at the first instant of unit d; for an empty unit that is the instant of
   the jump, where the next unit begins. **At the end of the range** there may be no next unit: a range that ends inside a
   jump (hours `01:00 .. 02:00` of 28 March 2027 in Paris) ends at the instant of the jump, which is also the first
@@ -790,13 +797,24 @@ service S {
 - **A proof** names the rules it rests on: `"range": "runs inside @2027-03-01T00:00 .. @2027-03-31T23:00, the range of
   Hour, under the rules of tz 2026f for Europe/Paris"`,
   and as data, for every program that names a zone, `"tz": { "release": "2026f", "zones": ["Europe/Paris"] }`.
+- **What the proof assumes.** The rules of the release are the ones the world follows during the range. A government
+  can change its rules after a release, so a range in the future is where this can fail. The runtime compares the
+  release with the host's tz data at each step (`tz_rules_differ`, below); it cannot see a change that the host's data
+  does not have either, so keep that data updated. That the data VIZ ships is the compilation of the release is checked
+  by VIZ's own CI, not by `viz check`.
 - **In the runtime.** A generated module records each zone's name, the release and a hash of the rules its dates read.
   `new Runtime` computes them from its own data and throws `runtime.tz_mismatch` on any difference (`values`: `zone`, and
-  the release or the hash of the `module` and of the `runtime`): check the program and generate the module again. The
+  the release or the hash of the `module` and of the `runtime`, `none` when the runtime's release has no such zone): check the program and generate the module again. The
   clock never reads the host's tz data. It is only compared: when the host gives a zone of the component's clocks another
   offset at the instant of a step, or does not know the zone, the breach `tz_rules_differ` is reported (see "Breaches"),
   and the step follows the program's release all the same. Such a breach says that the pinned rules, or the host's, may be
   out of date.
+- **A new release of the database** comes with a new version of VIZ, which then refuses `tz 2026f`. Write the release that
+  the message names, run `viz check` again, since the verdict can change, and generate the module again: the runtime
+  refuses one of another version of VIZ (`runtime.module_version`) and one of other rules (`runtime.tz_mismatch`). When
+  the `sha256` that the new module records for a date type is the one the old module had, the rules that type reads did not
+  change, and each of its units begins at the same instant. A timer at a date that is already armed keeps its instant: an
+  instance stored under one release and continued under another is open item O5 of docs/design/item4-proof.md.
 - The rules and their proof are in [docs/design/item4-proof.md](design/item4-proof.md).
 
 ## Ordered values (0.1)
@@ -1465,9 +1483,11 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   through `onBreach` carries its id, `onBreach`'s fourth argument: a breach committed and not reported before a
   crash is reported again after it with the same id (at least once across a crash, exactly once within a run,
   docs/design/po11-proof.md section 9), so a host can drop repeats by the id. The id is the key of the commit that
-  recorded the breach; for an occurrence a unit refused whole found, it is derived from the occurrence's identity in
-  the monitors' ledger, so every retry of the unit, and any step or tick at the same clock after it, has the same
-  one and reports nothing again; for what the runtime
+  recorded the breach; for an occurrence a unit refused whole found, it is derived from the occurrence's identity, and
+  what the unit's attempt observed of the clock, the host's tz data and the counters is kept, though nothing the unit
+  did is: a retry of the unit, and any step or tick after it, reports nothing again, and the next episode is reported
+  under its own id (a pure external that answers two ways is the exception: each attempt asks it again, so each mismatch
+  is a new occurrence, with an id of its own); for what the runtime
   finds about a request before any step (a retry beyond the response horizon, a unit partly taken before, a copy
   whose `dedup` record left the retention, also one a unit's earlier member dropped: the unit is then refused
   whole), from the instance, the port, the conversation, the sorted message ids
@@ -1564,7 +1584,8 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   the receiver's fence and lets its `Viz-Fence` lift holds; one it rejects, committed as in 0.1, does neither.
 - The messages a step sends on one queue are handed as one unit. A unit of one message is POSTed as above, and a
   durable receiver takes such a request, when it carries the fencing headers and an id, as a unit of one: whole or
-  not at all (a message its step rejects, refuses or defers commits nothing, and gets that step's status). A unit
+  not at all (a message its step rejects, refuses or defers is not taken and changes nothing of the component, and gets that
+  step's status; what the attempt observed of the clock, the host's tz data and the counters may be committed). A unit
   of several is one `POST {base}/v0/{entity}/{port}` with body `{"messages": [{"message", "id", "fields"}, ...]}`,
   taken whole in one step (200, `"outcome": "taken"`, with each message's delivery) or not at all (`"outcome":
   "refused"`, with the status of the first message not taken, and its `Retry-After` when that is a 503). A unit is taken only on a 2xx answer (a redirect is

@@ -213,7 +213,7 @@ export function sumOf(terms: readonly Int[]): Int {
  *  `now + D` is a new instant D later (at once for a negative D); a stored instant already past fires at once. */
 /** `start T at d`, d a date of type `spec` (F5b): at the first instant of unit d; a date outside the range is not
  *  stored. Shared by the interpreter and the generated code. */
-export function dateTimer(timer: string, v: Value, spec: DateSpec & { name: string }, where: string): TimerOp {
+export function dateTimer(timer: string, v: Value | Int, spec: DateSpec & { name: string }, where: string): TimerOp {
   const d = dateArg(v, `start ${timer} at`, where);
   if (typeof d !== "number") throw new RuntimeErr(`'start ${timer} at' a date ${d} units from the first, outside ${spec.name}`, where, { code: "runtime.date_out_of_range" });
   if (d < 0 || d >= spec.n) throw new RuntimeErr(`'start ${timer} at' @${format(d, spec)} is outside ${spec.name} (@${format(0, spec)} .. @${format(spec.n - 1, spec)})`, where, { code: "runtime.date_out_of_range" });

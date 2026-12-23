@@ -138,7 +138,7 @@ Proved in 537 states:
 
 These files are in [examples/payment](examples/payment), with a wrong component that the checker rejects, and
 [docs/guide/getting-started.md](docs/guide/getting-started.md) walks through both. [examples/](examples) has one
-example per feature of 0.1, each with a correct component and a broken one.
+example per feature of 0.1 and one of 0.2 (named time zones), each with a correct component and a broken one.
 
 Let small amounts skip the acquirer, `if amount <= 2 { send cli!Authorized }`, and the answer is a counterexample
 in three steps: the initial state, the client sends `Authorize(amount=1)`, and the component answers `Authorized`

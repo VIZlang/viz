@@ -1,0 +1,11 @@
+// Every order waits for the next van: "the vans are 24 hours apart, so the promise holds". It does when the zone is a
+// fixed offset (`zone +01:00`), and it fails in Paris: an order placed just after 16:00 on 30 October waits 25 hours.
+component Desk for Dispatch {
+  timer van
+  on cli?Order {
+    if now(Hour) >= @2027-11-01T16:00 { send cli!Closed }        // the last van of this calendar has left
+    else if now(Hour) < day_start(now(Hour)) + 16 { start van at day_start(now(Hour)) + 16 }
+    else { start van at day_start(now(Hour) + 24) + 16 }
+  }
+  on van { send cli!Shipped(Van) }
+}
