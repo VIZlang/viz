@@ -316,6 +316,7 @@ In `"result": "violation"` with `"kind": "runtime_error"`, in viz check, viz run
 | `runtime.reentrant_delivery` | A delivery (or another entry that runs a step or changes the state) to an instance while a step of that instance is going on, from a host callback; refused, nothing changes. | `entity`, `entry` | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `runtime.timeline_none` | A timeline value that is none, compared. |  | [timelines-01](spec.md#timelines-01) |
 | `runtime.tz_mismatch` | The runtime was given a module generated under other rules of a time zone than the ones it has: another release of the tz database, or another hash of the zone's rules. | `zone`, `module`, `runtime` | [named-zones](spec.md#named-zones) |
+| `runtime.tz_stored_mismatch` | An instance was stored under other rules of a time zone than the module's: no step is taken on it, and what is stored is kept as it is. The version that stored it can go on with it. | `entity`, `zone`, `stored`, `module` | [named-zones](spec.md#named-zones) |
 | `runtime.unit_over_capacity` | A unit of messages to the durable HTTP adapter, none of whose ids the instance has recorded, with more ids than the capacity of a port with retention by age: it can never be taken, so it is refused with 422, nothing committed or recorded. |  | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 
 ## Limits

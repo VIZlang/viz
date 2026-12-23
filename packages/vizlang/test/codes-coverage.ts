@@ -565,6 +565,16 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
     try { new Runtime({ ...g, component: { ...g.component, clocks } }); } catch (e) { got = e; }
     expect("runtime.tz_mismatch", "new Runtime of a module with another hash of a zone's rules", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
   }
+  // and an instance stored under other rules, when it is given to the runtime
+  {
+    const g = await loadGenerated(load(svc(TZ, PARIS), comp(h("d = now(Day)"), "  var d: Day")), dir, `case${++k}`);
+    const a = new Runtime(g);
+    a.tick("e");
+    const d = a.exportInstance("e")!;
+    let got: unknown;
+    try { new Runtime(g).importInstance("e", { ...d, rules: d.rules!.map((r) => ({ ...r, sha256: "0" })) }); } catch (e) { got = e; }
+    expect("runtime.tz_stored_mismatch", "importInstance of an instance stored under other rules", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+  }
   // one message at a time per instance: an adapter that delivers to the entity whose step runs is refused; an
   // adapter that lets the error out refuses its own step with the same code
   {

@@ -32,6 +32,7 @@ runtime.ordered_none
 runtime.out_of_range
 runtime.timeline_none
 runtime.tz_mismatch
+runtime.tz_stored_mismatch
 stop.end_of_trace
 stop.external_needed
 stop.no_action

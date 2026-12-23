@@ -315,6 +315,9 @@ rebuild it (lemma L2):
 - `exch`: the exchange id of each `key exchange` port;
 - `gen`: the generation of each timer and timeout (`due` is rebuilt from `state` and `gen` by `reschedule`);
 - `inflight`: per queue, the outbox keys of the unsettled messages, in queue order;
+- `rules`, of a program with a clock in a named zone only: the hash of the rules that each such clock reads, with its
+  type, zone and release (item4-proof.md 5.8). The instance keeps the list of the module that took its last step, and a
+  run whose module has another list takes no step on it (3.7);
 - the ledgers of PO11 (`lagged`, `outside`, `tz`, `late`, `read`), and the breaches found by the step and not yet reported
   (section 10.2, F3);
 - `lastId`: per provides queue, the id of the client's last message (for rule 8, section 4.7): the last one taken there
@@ -538,6 +541,9 @@ error of the store or of the clock is thrown at the end, and that instance stays
 entries all the same: the HTTP adapter reports the error, serves, and wakes the instance after `retryDelay`. An error
 of the host in step 4 is thrown in its place when there are both, and the adapter then does not start.
 
+An instance stored under other rules of a named zone (3.7) is checked, its breaches reported and its units handed, but
+no timer or timeout of it is armed, and a notice names it, once in the run.
+
 **The wall clock (Q7).** Without a clock of the host, a step back of the wall clock is a notice, one for each. It is
 found at a reading, against the monotonic clock: the wall clock reads less than at the last reading, or it advanced
 since by less than the monotonic clock did, by more than 50 ms plus an eighth of the time passed. The tolerance is what
@@ -552,6 +558,10 @@ whatever the wall clock does. Gate `clock`, with a mutation for each part of the
 
 ### 3.7 The other entries
 
+- **An instance stored under other rules of a named zone** (item4-proof.md 5.8, Theorem 3): a message, a unit, a timer,
+  a timeout and a tick are refused before any step (`runtime.tz_stored_mismatch`; over HTTP 503 with `Retry-After: 60`,
+  so a sender keeps the message), after what is answered without a step: a stale run's request, a retry in the response
+  index, a finding. A wake, a settlement and every commit that takes no step go on, and keep the rules the instance has.
 - **`settle`** (0.1: the transport calls it) becomes line 6 of PUBLISH and its commit (line 7).
 - **`tick`** lets time pass and reports. It changes the state (`now`, the date units) but no model action depends on
   that change being kept: the next step passes time again (`passTime`). It commits only when a ledger of PO11
@@ -699,7 +709,8 @@ PAY(x)                                       before the publishers of any entry 
   2  D := read(x); CHECK(x, D) or stop       a read that throws leaves the mark
   3  mark x `units`
   4  arm each timer and timeout of due(x) with its generation; once the host has taken a step from line 4 itself (a late
-     timer fired at once), read and check again, and leave out those no longer due at that generation
+     timer fired at once), read and check again, and leave out those no longer due at that generation (none on an
+     instance stored under other rules of a named zone, 3.7: no firing could be taken, so they are no due of this run)
   5  report each breach the payload holds as pending and this run has not reported (F3)
 then, but for the exception below
   6  PUBLISH every queue of x (3.5)
@@ -2164,11 +2175,21 @@ M4c needs M4b-2, and item 9's M3 needs M4c.
   the refused unit's commit also keeps the entries of the attempt's `late` whose response the instance before the unit
   still owes, the same trigger at the same instant, so that an entry of a trigger inside the unit is dropped with it; the
   statement to prove is that of A1's ledger; (b) an identity for these reports, known in the payload until absorbed, as
-  A1's; (c) state that `onViolation` reports a late response once per attempt that finds it. Adopted: (a).
+  A1's; (c) state that `onViolation` reports a late response once per attempt that finds it. Adopted: (a). An entry is
+  written only by a run that has `onViolation`: one written without a report would be committed by a refused unit too,
+  and silence the next run that has the hook.
 - **OP-11, the ledger of the responses reported late grew with each of them.** Closed by solution (a), in the 0.1 runtime
   and the durable one; the rule, what bounds it and the proof are in po11-proof.md, section 9 ("The responses reported
   late"), and the gate is `f3`. Nothing dropped an entry of `late`, in memory or in the payload. Solutions: (a) a step
   taken and a tick drop the entries of what the instance no longer owes; (b) one entry per property, the last. Adopted: (a).
+- **OP-12, a store continued by another program.** Theorem 1 is about the runs of one program. Nothing in the store says
+  which program made an instance: a module with other variables, protocols or ranges, started on it, takes its state as
+  its own. Item 4 closes the part of the rules of named zones (item4-proof.md 5.8), which change with no edit of the
+  program but its release. Solutions: (a) the instance records a hash of the program (the module's data and its
+  handlers, without the release), and a run of another one refuses it, as with other rules; (b) with (a), a migration
+  written in the program, from the old state to the new one, with the obligation that the state it gives is one the new
+  model reaches; (c) an operator's command that accepts the state as it is, recorded as a breach. Proposed: (a) before
+  the durable runtime is exported, then (b).
 
 ### 10.2 Findings on the current runtime
 

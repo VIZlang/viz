@@ -813,8 +813,16 @@ service S {
   the message names, run `viz check` again, since the verdict can change, and generate the module again: the runtime
   refuses one of another version of VIZ (`runtime.module_version`) and one of other rules (`runtime.tz_mismatch`). When
   the `sha256` that the new module records for a date type is the one the old module had, the rules that type reads did not
-  change, and each of its units begins at the same instant. A timer at a date that is already armed keeps its instant: an
-  instance stored under one release and continued under another is open item O5 of docs/design/item4-proof.md.
+  change, and each of its units begins at the same instant.
+- **A stored instance across a new release.** An instance carries the hashes of the rules its clocks read. When the new
+  module has the same ones, the instance goes on, and the new proof covers it, with the steps taken before. When they
+  differ, the new version takes no step on it (`runtime.tz_stored_mismatch`; `values`: `entity`, `zone`, and the hashes
+  `stored` and of the `module`, `none` where there is none): its dates and its timers were made under the old rules, so
+  the new proof does not cover its state. One stored without the hashes, by a program with a named zone, is refused too.
+  The refusal changes nothing stored. In the durable runtime the timers of such an instance are not armed, `onNotice`
+  names it once when the run starts, the messages it had sent are still handed on, a retry of a request it took is
+  answered, and any other request gets 503 with `Retry-After: 60`, so that its sender keeps it. To go on with the
+  instance, run the version that stored it on that store, and give the new version a store of its own.
 - The rules and their proof are in [docs/design/item4-proof.md](design/item4-proof.md).
 
 ## Ordered values (0.1)
@@ -1625,6 +1633,9 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   with `Retry-After` in whole seconds, rounded down. A unit with more ids than the port's capacity, none of them
   recorded, gets 422 (`"outcome": "refused"`, `"code": "runtime.unit_over_capacity"`), which a VIZ sender takes as
   a refusal, but only once the reading is past `B + E`: until then it is deferred (503) as above.
+- An instance stored under other rules of a named zone ("Named zones"): a request that no record answers gets 503 with
+  `Retry-After: 60` (`"outcome": "refused"`, `"code": "runtime.tz_stored_mismatch"`), nothing committed or recorded. A
+  VIZ sender takes it as a deferral.
 - A timer's step has no caller: its breaches go to `onBreach` (the host's, or the adapter's own, see "Breaches"),
   never to `onError` as well; without `onViolation`, its refusal goes to `onError` (or standard error), as with
   `serveHttp`.

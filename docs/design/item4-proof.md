@@ -5,7 +5,7 @@ The proof document of item 4 of the 0.2 design (docs/design/0.2-design.md, "Name
 wall clock jumps forward (a gap) or back (an overlap), proves that the checker stays exact with it and that the
 runtime computes the same clock, and lists what the proof rests on. **Status: reviewed, and section 12
 decided (2026-12-19); M1 to M5 are built (section 10;
-what was decided while building them is in 5.5 and 5.6); O1, O3 and O5 to O8 of section 11 are open.**
+what was decided while building them is in 5.5 to 5.8); O1, O3, O5 (b), O6, O8 and O9 of section 11 are open.**
 
 ## 1. Goal
 
@@ -461,6 +461,143 @@ What the design left open for the generated code and the runtime, each with its 
   (`zone-end-in-gap-later`), a message at its last millisecond and one at its end, refused with its violation and its
   breach.
 
+### 5.7 The start of a run is the one written (O7)
+
+A start x is s + d: s the whole ms from `Clocks.from` to it, and 0 ≤ d < 1 its decimals of ms, at most 9. As one binary
+number it loses decimals when s is large (one day in, 0.9999 is held as 0.999900000006), so the two are held apart
+(`RunStart` of `lang/dates.ts`): s as a number, d as the digits written. With k digits in d and 10^K ticks per ms, K ≥ k
+(`viz run` counts the start's decimals in its scale), D = d·10^K is a whole number of ticks.
+
+**Lemma 8.** (i) `parseStart` and `startText` are inverse on the starts of at most 9 decimals, up to the zeros at the
+end and the offset the start is written in. (ii) x is in the unit of s, for every clock. (iii) The end e of a unit,
+counted from the start in ticks as (e − s)·10^K − D in binary floating point, is exact when it is at most 2^53, and
+otherwise the value computed is at least 2^53. (iv) The checker's start, the end e of its segment less a whole number q
+of ticks, is held exactly.
+
+*Proof.* (i) Both move s by whole ms alone (the range's first instant and an offset are whole ms) and copy the digits.
+The last unit of a range may end after the year 9999, the last one a literal writes: a start there is written with its
+year, of 5 digits or 6 (Date's last is 275760), and read so (`parseLocal`); no literal of the language is. (ii) A
+boundary f(L) is a whole ms (Lemma 2), so f(L) ≤ s + d iff f(L) ≤ s; the unit of an instant is the last with f(L_i) at
+or before it (Lemma 1). (iii) P = (e − s)·10^K is a multiple of 2^K, so it is a double, computed without rounding, when
+P ≤ 2^(53+K). If P − D ≤ 2^53, then P < 2^53 + 10^K ≤ 2^(53+K) for K from 1 to 9, and with K = 0 D is 0 and P ≤ 2^53: P
+is exact, and the difference is a whole number of at most 2^53, so exact too. If P − D > 2^53, rounding keeps the order:
+with P exact, the difference is rounded to 2^53 or more; with P > 2^(53+K), its rounded value is at least 2^(53+K), and
+less D it is above 2^53. (iv) q < 2^53 is whole, so its remainder r by 10^K is exact, and so is (q − r)/10^K, a whole
+number of at most q; the start is s = e − (q − r)/10^K, D = 0 when r = 0, and s = e − (q − r)/10^K − 1, D = 10^K − r
+otherwise. ∎
+
+**Theorem 2.** The run from a start of at most 9 decimals of ms is the run from the instant written.
+
+*Proof.* The state after the start holds the units, right by (ii), the ends of the units, and the run's instants, which
+are counted from the start and do not name it. An end is compared with instants below 2^53 (`advance` refuses to pass
+it), so by (iii) each comparison is the one of the exact ends. An end made later adds a whole number of ms to an end the
+run has reached, below 2^53, so it is exact or at least 2^53 by the same argument. The start is shown and read back by
+(i), and the checker's by (iv). ∎
+
+*What changes for a program.* Where one number held the start exactly, or to the 9 decimals shown, s, D and the text are
+what they were. Elsewhere the start shown was not the one written, or not the one the checker solved: a counterexample
+whose start has decimals, one day into the range, was shown at `…:59.999900000006` for `…:59.9999`. Its verdict, steps
+and count do not change, and its start is now the one solved. A given scale that is not a power of 10 keeps its own rule
+(the start is on a tick up to the error of its product).
+
+### 5.8 A stored instance across a new release (O5)
+
+A store outlives the version of the package that wrote it. The host writes the new release in the program's `tz` clause,
+checks it again, generates the module and starts it on the same store. What may the new module do with an instance that
+the old one stored?
+
+**What a state holds of the rules.** Of a program with named zones, a stored state holds the current unit of each clock
+and its end, the deadline (not the date) of a timer started at a date, and values that steps chose by reading `now(D)`:
+a date kept, a window taken, a branch. A state with no timer at a date armed holds the other ones all the same.
+
+**The record.** The *rules* of a module are the list, over the clocks of the component with a named zone, in the order
+of the clocks, of their hashes (5.6). An instance carries the rules of the module that made it (`InstanceData.rules`,
+each with the type, the zone and the release, for the message): an initial one gets the module's, and the export of an
+instance writes the ones it carries. A program with no named zone records nothing, so its stored bytes are what they
+were.
+
+**The rule.** `Runtime.importInstance` takes an instance whose list of hashes is the module's, and refuses any other
+before any step (`runtime.tz_stored_mismatch`). An instance with no record counts as an empty list: it was stored by a
+program with no named zone, or by a build from before the record, whose rules are not known. The release, the zone's
+name and the type's name are not compared: by Lemma 7 the hash alone fixes what a clock reads, so a release that changed
+another zone, or a zone that the new release calls by another name, changes nothing.
+
+**Theorem 3.** Let runs of a module M, and then of a module M′, act on one store, the two generated from programs that
+differ at most in the release and in the names of their zones. (i) *Equal rules.* Every history of an instance over all
+the runs is a history of the durable runtime of M′ (and of M). So Theorem 1 of docs/design/durable-proof.md holds for it
+with the model of M′, and what `viz check` proved of the new program covers it, the steps before the upgrade included.
+(ii) *Different rules.* No run of M′ takes a step on an instance that M stored. Its history is one of M in which, from
+the upgrade on, only messages already committed are handed to their receivers and settled; the record still names the
+rules of M. So a later run of M continues it, and Theorem 1 holds for the whole with the model of M.
+
+*Proof.* (i) The step function reads the rules only through the clocks: the first instants f(L_i), i ≤ n (the unit of an
+instant, the ends and lengths of units, a timer at a date, the range), and W over the span (the monitor A-TZ1a; the
+offset in which an instant is written). By Lemma 7 equal hashes give equal values of all of them, clock by clock. The
+labels, the calendar and the windows read no zone. So the step functions of M and M′ are equal, on every state and
+input, and so are the initial states: a history of one is a history of the other. (ii) Every step of the runtime (a
+message or a unit, a timer, a timeout, a tick) runs on the instance that `importInstance` gave it, so none runs. What
+the durable runtime does with no step reads no rule: the check of the store, the answer of a retry from its commit
+record, the pending reports, the hand-off of a committed message (its text was fixed by the commit), its settlement
+(`settle` takes the message off its queue and off the peer's side; it reads no clock), and the observation commits (a
+fence, the copies counted, a finding about a request). The commits of these keep the instance, or what `settle` made of
+it, with the rules it carries. In the model of M they are the receiver's take of a message, its loss and a copy by the
+network, or no action; each was open to M's own run. ∎
+
+**Why refuse, and not report.** The theorem that covers a run is of one model. With other rules the state need not be
+one that the model of M′ reaches: if the new release starts the hour 04:00 of tomorrow one hour later than the old one
+did, and an instance stored under the old one was at 04:00, then `now(D)` under the new one is 03:00: it goes back,
+which the corollary of Lemma 1 excludes, and which the window rule and the program itself rely on. A report would leave
+the step taken, and its commit and its messages with it. The refusal takes nothing: it can be undone by the old version.
+
+**Each entry, on an instance of other rules.**
+- *The restart* checks it as any other, reports its pending breaches and runs its publishers. Its timers and timeouts
+  are not armed: a firing could only be refused. One notice per instance and run names it (`onNotice`). The restart goes
+  on with the others.
+- *A message or a unit*: a retry of one taken before is answered from its record. Any other is refused before any step,
+  nothing committed or recorded: the error `runtime.tz_stored_mismatch`, and over HTTP 503 with `Retry-After: 60`. A 503
+  says that the message was not taken and may be sent again, so a client keeps it; a durable VIZ sender keeps it in
+  flight, never settled `lost`, and hands it again after that delay (docs/design/durable-op6.md, 11.5). No message is
+  lost, and nothing repeats faster than that.
+- *A timer or a timeout* that the host fires all the same, and *a tick*, are refused by the same error. The runtime
+  arms nothing again after one: its timers are not a due of this run (rule O).
+- *A wake* and *a settlement* go on, by (ii). A message committed under the old rules reaches its receiver.
+- *`snapshot`* gives the state as committed, with no time passed to it.
+
+**What the host does.** It runs the version that stored the instance, on that store, until what must end there has
+ended, and gives the new version another store for the new entities (one store has one run at a time, so the two
+versions do not share it). Or it decides itself that the state fits the new rules, which VIZ cannot do for it today:
+item O9 of section 11.
+
+**In process.** `Runtime.exportInstance` and `importInstance` carry the record too, so a host that kept the exported
+instance itself meets the same refusal.
+
+**What the record does not see.** Any other change of the program between the two runs: the durable store does not know
+which program wrote it (OP-12 of docs/design/durable-proof.md). A named-zone range that is made longer over a new
+transition changes its hash and is refused too; one that changes its first unit and no transition may not be, since the
+hash is of the rules, not of the labels.
+
+**The arming again (O5 (b)): design, not built.** Let M′ have other rules, and let t be the last instant of the stored
+state (`now`). Say that the rules *agree up to t* when, for every clock and every label L_i, i ≤ n, f(L_i) = f′(L_i) or
+both are after t, and W = W′ on the part of the span up to t. A government's change is published before its first
+effect, so this is the common case. Let φ(s) be the stored state s in which the end of each current unit, and the
+deadline of each timer started at a date d whose first instant is after t, are computed again with f′; every other field
+is s's.
+
+*Obligation.* If the rules agree up to t and s is reached by M by a history σ whose last instant is t, then φ(s) is
+reached by M′ by σ. The sketch: by induction on σ. The units shown, the windows and the monitor up to t read only f at
+labels reached by t, and W up to t, which agree; so M′ takes the same steps with the same outcomes. A timer at a date
+armed at a step at t₀ ≤ t has the deadline f′(L_d) in M′: the same as in M when f(L_d) ≤ t, and φ's when it is after. A
+firing in σ was at an instant from f(L_d) to its lag after it, all at most t, so it is open to M′ too. What is left to
+prove: that a deadline of M that has not fired by t is not past its lag in one and not in the other; the units that the
+two make empty after t; the end of the range, which may move; and the ledgers of the monitors (an occurrence is named by
+its arming, and φ must keep the generation, or arm with a new one and prove that no firing of the old one is taken).
+
+*What it needs stored.* The clock and the label d of each timer started at a date (a deadline alone does not say whether
+it came from `at d` or `after`), and the rules themselves up to t, or their list [f(L_0), u, o] whole: a hash of the
+whole span cannot say where two rules part. An instance stored before that has neither, and stays with the refusal. A
+gate compares φ(s) with the state that M′ reaches by replaying σ, over random changes of the rules after and before t; a
+change before t must be refused.
+
 ## 6. The tz data and its provenance
 
 The release is the input every proof above takes as given. What VIZ does with it (Q2, decided (b)):
@@ -542,7 +679,9 @@ it is built, takes them from there.
   (the earlier day lasting 25 hours: `zone-midnight`); a zone with a historical offset in seconds; a timer at an empty label; a timer at a
   date armed before a gap and before an overlap for a label after it (5.2 (5)); an hourly range ending at the empty
   02:00 of a spring transition (5.2 (1)), alone and as the later-declared of two clocks, the earlier one with a
-  boundary at its end; a window `D[0..2]` across a gap; two clocks in different zones. Each is a
+  boundary at its end; a window `D[0..2]` across a gap; two clocks in different zones. In every one whose clock goes
+  back, a step of the component a quarter into the stretch shown again, where `now(D)` read from the wall clock would be
+  a unit that has passed (`test/zones-runtime.ts` steps there too, with that mutation). Each is a
   trace `viz run` replays and the runtime reproduces, step by step, over HTTP and in process.
 - **G4. No host zone.** The test suite and the corpus run under `TZ=UTC`, `TZ=Pacific/Kiritimati` and
   `TZ=America/St_Johns` with identical output, byte for byte, but for what differs between two runs under one zone (a
@@ -556,6 +695,13 @@ it is built, takes them from there.
 - **G6. The runtime refuses another release.** A module generated with one release and a runtime built with another
   (a test build with a changed release tag), and a module whose table hash was edited: both refused before any step.
 - **G7. Regression.** The whole corpus at 0 differences, every field of every verdict (PO18).
+- **G8. The start as written** (5.7): starts of 1 to 9 decimals of ms, far into three ranges and in a unit that ends
+  after the year 9999, shown, run to the end of their unit tick by tick and read back; the checker's, solved and
+  replayed (`test/zones.ts`).
+- **G9. A stored instance** (5.8), on the durable stores, over HTTP and in process: the same hashes under another
+  release and other names go on; others (one, their order, their number, none recorded) are refused at a message, a
+  unit, a timer, a timeout and a tick, with no timer armed and one notice; a retry, a snapshot, a hand-off and a
+  settlement go on; the version that stored the instance continues it (`test/zones-runtime.ts`).
 - **Mutations**, each of which must fail at least one gate: a transition moved by 1 ms (G1); the footer rule dropped
   (G1, for years after the explicit list); the sign of an offset flipped (G1); offsets in seconds rounded to minutes
   (G1, G3); M replaced by W, the wall-clock semantics (G2's monotony, G3's 30-minute and midnight cases); the first
@@ -618,16 +764,11 @@ M1 is independent of everything else in 0.2. M3 and M4 need M2.
   with them the comparison of G5 at that instant and the cases and the mutation of `test/zones.ts`.
 
 - **O5. An instance stored under one release and restored by another.** A durable store keeps an instance across an
-  upgrade of the package. A timer at a date is stored by its deadline, and a new release may move the first instant of
-  that date: the restored timer then fires at the instant of the old rules. The program was checked again under the new
-  release (its `tz` clause and its module name it), but the stored state is one that the old rules made. Nothing
-  reports it today, except the monitor when the host already has the new rules before the upgrade. The durable runtime is
-  not exported yet, and `Runtime.exportInstance` and `importInstance`, which it uses, are not documented for a host, so no
-  documented use can meet it. Solutions: (a) the store records the release and the hashes of
-  the zones with each instance, and the runtime refuses, or reports as a breach, an instance of other rules; (b) the
-  date each timer waits for is stored too, and a restore arms it again at f(L_d) under the new rules, after a proof that
-  the state so changed is one the new model reaches; (c) an upgrade across releases drains the timers at dates first.
-  Proposed: (a) before the durable runtime is exported, then (b).
+  upgrade of the package, and its state is one that the old rules made. **(a) is built** (5.8, Theorem 3): each instance
+  carries the release and the hashes of the rules its clocks read; one of the same hashes goes on under another release,
+  and one of others is refused before any step (`runtime.tz_stored_mismatch`). Open: (b) the date each timer waits for
+  is stored too, with the rules themselves, and a restore arms it again at f(L_d) under the new rules when the two agree
+  up to the state's instant. Its design and its proof obligation are at the end of 5.8; no code.
 
 - **O6. Steps listed that no trace may have.** At the end of a trace, `enabled` of `viz run` lists the checker's boundary
   step (`tick`) of each clock of dates, which a trace may not name, and at the end of a range the steps that are refused
@@ -637,18 +778,28 @@ M1 is independent of everything else in 0.2. M3 and M4 need M2.
   equal. Those digests are then written again, which asks for the owner's review; (b) the list stays, and docs/spec.md
   says what it holds. Proposed: (a).
 
-- **O7. A start finer than its number.** The start of a run is held as a number of ms since the start of the range. Far
-  into the range its last decimals do not fit: a start 21 h 35 min in, written `…:00.000000000008`, runs as
-  `…:00.000000000015`, which is the start the trace shows and replays. No verdict reads it: `viz check` covers every
+- **O7. A start finer than its number.** The start of a run was held as a number of ms since the start of the range. Far
+  into the range its last decimals did not fit: a start 21 h 35 min in, written `…:00.000000000008`, ran as
+  `…:00.000000000015`, which was the start the trace showed and replayed. No verdict reads it: `viz check` covers every
   start. Solutions: (a) hold a start as whole ms and its decimals apart, and count the ticks from the two, so that
   every start of at most 9 decimals of ms is the one written; (b) refuse such a start with `trace.decimals`.
-  Proposed: (a).
+  **Closed by (a):** 5.7.
 
 - **O8. The release in the key of a verdict cache.** No cache exists, so no verdict can be reused under other rules.
   When item 10 builds it, its key must hold the release and, for each date type of a named zone, the hash of its rules
   (5.6). By Lemma 7 the hash alone keeps the verdict; the release is in the text of the proof. Solutions: (a) both in the
   key; (b) the version of the package, which fixes the release, and so every table. Proposed: (b) if the key has the
   version anyway, which a change of the checker needs, else (a).
+
+- **O9. Going on with an instance of other rules.** An instance that 5.8 refuses can only go on under the version that
+  stored it. If it lives long (a subscription) and its rules changed, that version must then be kept as long as the
+  instance. Solutions: (a) O5 (b): the runtime makes the state that the new rules give, where the two agree up to its
+  instant, with no decision to take; (b) a command of the operator, run with the runtime stopped, that names an instance
+  and the rules it has and is to have, writes the new record and, with it, a breach that says which rules made the
+  state: the theorem does not cover what follows, and the report says so for good; (c) a move of single instances to
+  another store, so that one store holds those of the old rules and the new version takes the rest without waiting for
+  them. (a) does not cover a change that reaches back before the instance's instant (a release that corrects the past,
+  or an upgrade made after the change took effect), which leaves (b). Proposed: (a), then (b) for what is left.
 
 ## 12. Decisions for the owner
 

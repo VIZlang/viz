@@ -443,6 +443,8 @@ interface Mem {
    *  the committed state may not be armed, a breach not reported, a unit not handed; `units` once a payment has armed and
    *  reported (`pay`), until the publishers of every queue have run (`pumpAll`) */
   owes: "nothing" | "units" | "all";
+  /** the notice of an instance stored under other rules of a named zone was given (3.7) */
+  told?: boolean;
   /** a payment is arming and reporting: an entry the host takes from its callbacks does not drop the mark */
   paying: boolean;
 }
@@ -788,8 +790,10 @@ export class DurableRuntime {
    *  clock's now as the next step would pass it (a `tick` commits only what its monitors record, 3.7). */
   snapshot(entity: string): ReturnType<Runtime["snapshot"]> {
     const view = this.runtimeOf({ ...this.innerOptions(), onViolation: undefined });
-    view.importInstance(entity, this.payload(entity)?.inst ?? null);
-    try { view.tick(entity); } catch { /* a clock outside the date ranges, say: the state as committed */ }
+    const inst = this.payload(entity)?.inst ?? null;
+    view.importInstance(entity, inst, true);
+    // (one stored under other rules of a named zone: as committed, 3.7)
+    if (!view.otherRules(entity, inst)) try { view.tick(entity); } catch { /* a clock outside the date ranges, say: the state as committed */ }
     return view.snapshot(entity);
   }
 
@@ -1133,7 +1137,10 @@ export class DurableRuntime {
   }
   /** lines 4 and 5 of PAY */
   private give(x: string, m: Mem, P: Payload, kept: (e: unknown) => void): void {
-    let due = (P.inst?.due ?? []).map(([, t]) => t), at = m.expect;
+    // 3.7: an instance stored under other rules of a named zone: no firing could be taken, so none is armed; said once a run
+    const other = this.inner.otherRules(x, P.inst);
+    if (other && !m.told) { m.told = true; giveNotice(this.opts, `${other.code}: ${other.message}`); }
+    let due = other ? [] : (P.inst?.due ?? []).map(([, t]) => t), at = m.expect;
     for (let i = 0; i < due.length; i++) {
       try { this.opts.schedule?.(due[i]); } catch (e) { kept(e); }
       // a step the host took from it (a late timer fired at once, say) has armed what it started: of the others, only
@@ -2434,7 +2441,7 @@ export class DurableRuntime {
       } else if (open.length) {
         s.judged = true;
         if (this.agedPorts.size) this.agedSafe(x, P);
-        this.inner.importInstance(x, P.inst);
+        this.inner.importInstance(x, P.inst, true); // (a settlement reads no rule of a zone: 3.7)
         for (const k of open) {
           const o = messageOf(D.records.get(k) as OutboxEntry);
           this.inner.settle(x, o.port, o.ref ?? o.id, how);

@@ -293,6 +293,18 @@
       ]
     },
     {
+      "code": "runtime.tz_stored_mismatch",
+      "area": "runtime",
+      "rule": "spec.md#named-zones",
+      "summary": "An instance was stored under other rules of a time zone than the module's: no step is taken on it, and what is stored is kept as it is. The version that stored it can go on with it.",
+      "values": [
+        "entity",
+        "zone",
+        "stored",
+        "module"
+      ]
+    },
+    {
       "code": "runtime.unit_over_capacity",
       "area": "runtime",
       "rule": "spec.md#generating-code-and-running-it",

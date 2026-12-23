@@ -22,7 +22,7 @@
 import { errorCode } from "../codes/index.js";
 import { EventSet, eventText } from "../lang/ast.js";
 import { RService, RType, Value, typeName } from "../lang/typecheck.js";
-import { datesOf, format } from "../lang/dates.js";
+import { datesOf, format, startBefore } from "../lang/dates.js";
 import { gaps, ordOut, orderedIn } from "../lang/ordered.js";
 import { Renderer } from "../run/render.js";
 import { Action, Conv, Ded, MAX_EXTERNAL_CALLS, Msg, Semantics, State, StepResult, entryTimersOf, readLimitText, termText } from "../run/step.js";
@@ -1012,12 +1012,12 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     const acts: unknown[] = [];
     // F5b: the model starts a run with a date clock by `begin`, and ends its units by `tick`; viz run starts at the
     // run's first instant, and a unit ends as time passes
-    let start: number | undefined;
+    let start: string | undefined;
     trace.forEach((x, j) => {
       if (x.act.type === "begin") {
         // the first window is the time left in the start's segment
         const left = sol.clock.get(x.windows[0])! - T[j + 1];
-        start = Number((sem.clocks!.segment(x.act.unit).hi - left / sol.scale).toFixed(sol.digits));
+        start = sem.clocks!.startText(startBefore(sem.clocks!.segment(x.act.unit).hi, left, sol.digits));
         return;
       }
       const d = T[j + 1] - T[j];

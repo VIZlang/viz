@@ -48,7 +48,7 @@ import http from "node:http";
 import https from "node:https";
 import { Value } from "../lang/typecheck.js";
 import { DurableRuntime, OverCapacity, RunStopped, SeveralErrors, StaleGeneration, StoreBreach, giveNotice, internalOf, type DurableOptions, type Answer, type HandOff, type Peer, type UnitAnswer } from "./durable/index.js";
-import { BadMessage, Delivery, Generated, Outbound, Runtime, RuntimeOptions, Scheduled, StepError, Violation, describeThrown } from "./index.js";
+import { BadMessage, Delivery, Generated, OtherRules, Outbound, Runtime, RuntimeOptions, Scheduled, StepError, Violation, describeThrown } from "./index.js";
 
 export interface HttpOptions {
   /** where to listen (default: port 0, any free port, on 127.0.0.1) */
@@ -452,6 +452,9 @@ export function scheduledName(t: Scheduled): string {
 //     deferred delivery in the shape above); past that drop bound plus E, a unit of more ids than the capacity, none
 //     of them recorded, is answered 422 {"outcome": "refused", "code": "runtime.unit_over_capacity"}, nothing
 //     committed or recorded (a VIZ sender takes it as a refusal: handed again within its tries, then lost).
+//   - An instance stored under other rules of a named zone than the module's (item4-proof.md 5.8): no step is taken on it. A
+//     request that no record answers gets 503 {"outcome": "refused", "code": "runtime.tz_stored_mismatch"} with
+//     Retry-After: 60, nothing committed or recorded (a VIZ sender takes it as a deferral); its timers are not armed.
 //   - Units (Q1, EA5). The publisher hands each commit's messages of a queue as one unit. A unit of one message is POSTed
 //     on the message's path (so that a peer outside VIZ takes it); a receiver in durable mode takes a request there
 //     that carries the fencing headers and an id as a unit of one, whole or not at all (of a message its step does not
@@ -542,6 +545,9 @@ export type PeerAuth = { key: PrivateKeyLike; peers: Record<string, PublicKeyLik
 /** the code of the 422 to a unit with more ids than an aged port's capacity, none of them recorded (durable-proof.md
  *  3.7; retention by age, internal until item 9's M3) */
 export const UNIT_OVER_CAPACITY = "runtime.unit_over_capacity";
+/** The Retry-After, in seconds, of the 503 to a message for an instance stored under other rules of a named zone
+ *  (item4-proof.md 5.8): only another version of the service can take the message */
+const STORED_RULES_WAIT = "60";
 
 /** the code of the 403 to a request whose fencing headers are not authenticated (durable-op6.md 11.2) */
 export const PEER_UNAUTHENTICATED = "runtime.peer_unauthenticated";
@@ -1271,7 +1277,8 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       let text: string, body: unknown;
       try { text = raw.toString("utf8"); body = text.trim() ? JSON.parse(text) : {}; } catch (e) { reply(400, { error: `the body is not JSON: ${(e as Error).message}` }); return; }
       const fail = (e: unknown) => {
-        const known = e instanceof RunStopped || e instanceof StaleGeneration || e instanceof OverCapacity || e instanceof StepError || e instanceof BadMessage;
+        const stored = e instanceof OtherRules && e.runtime === runtime.inner;
+        const known = stored || e instanceof RunStopped || e instanceof StaleGeneration || e instanceof OverCapacity || e instanceof StepError || e instanceof BadMessage;
         const cause = e instanceof StepError ? e.cause : e;
         // what no answer tells the operator goes to standard error: an error of the store or of the clock (the client's
         // answer is a 500, or none), a store breach whose report to the host threw, any error past the take point (the
@@ -1284,6 +1291,9 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         // durable-proof.md 3.7: a unit none of whose ids is recorded, with more ids than an aged port's capacity, after
         // the response index is read: refused, nothing committed or recorded (a refusal before the record)
         if (e instanceof OverCapacity) { reply(422, { outcome: "refused", code: UNIT_OVER_CAPACITY, error: e.message }); return; }
+        // no step is taken on such an instance, and nothing recorded: a 503, so that every sender keeps the message (a durable
+        // VIZ sender takes it as a deferral, 11.5, and never settles it lost)
+        if (stored) { reply(503, { outcome: "refused", code: (e as OtherRules).code, error: (e as OtherRules).message }, { "retry-after": STORED_RULES_WAIT }); return; }
         const breach = e instanceof StepError ? { breach: e.breach } : {};
         if (cause instanceof BadMessage) { reply(400, { error: cause.message, ...breach }); return; }
         // Q10: an entry refused by a finding (an id the instance has recorded, with no record to answer it from; not

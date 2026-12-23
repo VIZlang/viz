@@ -335,7 +335,8 @@ export interface RuntimeOptions {
   /** hands a sent message to the transport, which calls `settle` once the peer took it, or `settle(…, "lost")` once
    *  it was lost */
   output?: (m: Outbound) => void;
-  /** called for every refused step, besides the returned Delivery */
+  /** called for every refused step, besides the returned Delivery, and once for a timed response owed beyond its bound,
+   *  when a step finds it (a run without it records no report: a later one that has it makes it) */
   onViolation?: (entity: string, v: Violation, d: Delivery) => void;
   /** the values of `new`: a function of the opaque type's name, whose values must never repeat (default: "#" and a
    *  random UUID); or "model", the rule of the step function (the smallest "#n" not in the instance's state), for
@@ -379,6 +380,12 @@ export class BadMessage extends Error {}
  *  runtime tells its own apart from one that an external passes on). */
 export class ClockWentBack extends Error {
   constructor(message: string, readonly runtime: object) { super(message); }
+}
+
+/** The refusal of an instance stored under other rules of a named zone than the module's (`Runtime.otherRules`);
+ *  `runtime`: whose module (as `ClockWentBack`). */
+export class OtherRules extends RuntimeErr {
+  constructor(message: string, readonly runtime: object, values: Record<string, unknown>) { super(message, undefined, { code: "runtime.tz_stored_mismatch", values }); }
 }
 
 /** A thrown value as text, never throwing itself (a bigint, a circular object, an object whose toString throws). */
@@ -504,7 +511,7 @@ interface Instance {
   gen: Map<string, number>;
   /** what was scheduled, by the same names */
   due: Map<string, Scheduled>;
-  /** the owed timed responses already reported late, as "property|instant of the trigger", while owed (at most one for
+  /** the owed timed responses already reported late (to `onViolation`; a run without it adds none), as "property|instant of the trigger", while owed (at most one for
    *  each property: po11-proof.md, section 9) */
   late: Set<string>;
   /** not persisted: since `importInstance` made this instance (none: it did not), the entries dropped from `late` of what
@@ -543,6 +550,9 @@ interface Instance {
    *  or forgotten, and is kept only when the step is: the retry of a refused unit places a deadline past its lag as the
    *  first attempt did, whatever step finds it. (None: no observation yet, each count 0.) */
   obs?: Counts;
+  /** item4-proof.md 5.8: the rules of each clock in a named zone, of the module that made this state (none: the module has
+   *  no such clock) */
+  rules?: StoredRule[];
 }
 
 /** PO11: the monitors that count their observations (A1's occurrences are placed by their arming, A4's by their
@@ -572,14 +582,21 @@ export interface InstanceData {
   dropped?: string[];
   /** PO11: the count of each monitor's observations (`Instance.obs`; an instance written before has none) */
   obs?: Counts;
+  /** the rules the instance was made under (`Instance.rules`; none: a program with no clock in a named zone, or an
+   *  instance written before the record) */
+  rules?: StoredRule[];
 }
+
+/** The rules of a named zone that a clock of the module reads, as an instance carries them (item4-proof.md 5.8): the
+ *  hash is what is compared; the clock's type, the zone and the release say which rules they are */
+export interface StoredRule { type: string; zone: string; release: string; sha256: string }
 
 /** an instance as JSON (`InstanceData`), a copy */
 function dataOf(i: Instance): InstanceData {
   return JSON.parse(JSON.stringify({
     state: i.state, inflight: [...i.inflight], seen: i.seen.map((m) => [...m]), exch: i.exch, gen: [...i.gen], due: [...i.due],
     late: [...i.late], origin: i.origin ?? null, lagged: [...i.lagged], outside: !!i.outside, ...(i.tz?.length ? { tz: i.tz } : {}), peer: [...i.peer], replies: [...i.replies],
-    ...(i.dropped?.size ? { dropped: [...i.dropped] } : {}), ...(i.obs ? { obs: i.obs } : {}),
+    ...(i.dropped?.size ? { dropped: [...i.dropped] } : {}), ...(i.obs ? { obs: i.obs } : {}), ...(i.rules ? { rules: i.rules } : {}),
   })) as InstanceData;
 }
 /** an instance from its JSON (`InstanceData`), a copy */
@@ -589,7 +606,7 @@ function instanceOf(d: InstanceData): Instance {
     state: x.state, inflight: new Map(x.inflight), seen: x.seen.map((e) => new Map(e)), exch: x.exch, gen: new Map(x.gen), due: new Map(x.due),
     late: new Set(x.late), lagged: new Set(x.lagged), peer: new Map(x.peer),
     ...(x.origin ? { origin: x.origin } : {}), ...(x.outside ? { outside: true as const } : {}), ...(x.tz?.length ? { tz: x.tz } : {}), replies: new Map(x.replies),
-    ...(x.dropped?.length ? { dropped: new Set(x.dropped) } : {}), ...(x.obs ? { obs: x.obs } : {}),
+    ...(x.dropped?.length ? { dropped: new Set(x.dropped) } : {}), ...(x.obs ? { obs: x.obs } : {}), ...(x.rules ? { rules: x.rules } : {}),
   };
 }
 
@@ -641,6 +658,8 @@ export function recordTaken(d: InstanceData | null, i: number, id: string): bool
 export class Runtime {
   readonly sem: Semantics;
   readonly variables: { name: string; type: LangType }[];
+  /** item4-proof.md 5.8: the rules of each clock in a named zone, in the clocks' order, which each instance carries */
+  private readonly rules: StoredRule[];
   private view: Renderer;
   private instances = new Map<string, Instance>();
   private seq = 0;
@@ -693,6 +712,7 @@ export class Runtime {
       } } : {}),
       keepRecords: true,
     });
+    this.rules = (clocks ?? []).flatMap((c) => { if (!c.zone) return []; const { name: zone, ...r } = zoneRef({ ...c, zone: c.zone }); return [{ type: c.name, zone, ...r }]; });
     this.variables = variables;
     this.view = new Renderer(this.sem, this.variables);
   }
@@ -723,7 +743,7 @@ export class Runtime {
   private initialOf(entity: string) { return this.sem.initial(this.sem.opts.per ? { key: (this.opts.instanceKey ?? Runtime.instanceKey)(entity) } : {}); }
   /** An instance in state `state`, nothing else recorded. */
   private instanceIn(state: State): Instance {
-    return { state, inflight: new Map(), seen: this.sem.ports.map(() => new Map()), exch: this.sem.ports.map(() => null), gen: new Map(), due: new Map(), late: new Set(), lagged: new Set(), peer: new Map(), replies: new Map() };
+    return { state, inflight: new Map(), seen: this.sem.ports.map(() => new Map()), exch: this.sem.ports.map(() => null), gen: new Map(), due: new Map(), late: new Set(), lagged: new Set(), peer: new Map(), replies: new Map(), ...(this.rules.length ? { rules: this.rules } : {}) };
   }
 
   /** Where the messages in flight of port `i` and conversation key `k` are kept (one queue per conversation). */
@@ -1161,11 +1181,14 @@ export class Runtime {
     s.now = now;
     this.sem.syncDates(s);
     this.observeLag(inst, s, now, fresh);
-    for (const x of this.sem.alarms(s)) {
+    // an entry of the ledger means that the response was reported: without the hook there is none, and a later run that has
+    // it reports the response while it is owed (po11-proof.md, section 9)
+    const report = this.opts.onViolation;
+    if (report) for (const x of this.sem.alarms(s)) {
       if (now - x.h > x.b && !inst.late.has(`${x.property}|${x.h}`)) {
         inst.late.add(`${x.property}|${x.h}`);
         const v: Violation = { kind: "property", property: x.property, message: `no response within ${x.b} ms` };
-        this.opts.onViolation?.(this.entityOf(inst), v, { outcome: "violation", events: [], sent: [], violation: v });
+        report(this.entityOf(inst), v, { outcome: "violation", events: [], sent: [], violation: v });
       }
     }
   }
@@ -1852,11 +1875,29 @@ export class Runtime {
     return dataOf(i);
   }
   /** The durable runtime: replaces the instance of `entity` with `d` (none: forgets it, and the next entry starts
-   *  from the initial instance). Not while an entry on `entity` is going on. */
-  importInstance(entity: string, d: InstanceData | null): void {
+   *  from the initial instance). Not while an entry on `entity` is going on. One made under other rules of a named zone
+   *  is refused (`otherRules`), so no step is taken on it; `settling`: it is taken all the same, with the rules it has,
+   *  for what reads no rule (a settlement, a view of the state) */
+  importInstance(entity: string, d: InstanceData | null, settling = false): void {
     if (this.holds.has(entity)) throw new Error(`internal error: an instance replaced while an entry on '${entity}' is going on`);
     if (!d) { this.instances.delete(entity); return; }
-    this.instances.set(entity, { ...instanceOf(d), past: { owed: this.owedLate(d.state), dropped: [] } });
+    const other = this.otherRules(entity, d);
+    if (other && !settling) throw other;
+    // (the same rules, under this module's release and names)
+    this.instances.set(entity, { ...instanceOf(d), ...(other || !this.rules.length ? {} : { rules: this.rules }), past: { owed: this.owedLate(d.state), dropped: [] } });
+  }
+  /** item4-proof.md 5.8: the refusal of the instance `d` of `entity` when it was made under other rules than this module's,
+   *  else null. The rules are the same when the hashes are, clock by clock (Lemma 7: a hash fixes all that a clock
+   *  reads), whatever the release and the names; an instance with no record has none */
+  otherRules(entity: string, d: InstanceData | null): OtherRules | null {
+    if (!d) return null;
+    const had = d.rules ?? [], n = Math.max(had.length, this.rules.length);
+    let k = 0;
+    while (k < n && had[k]?.sha256 === this.rules[k]?.sha256) k++;
+    if (k === n) return null;
+    const was = had[k], is = this.rules[k], says = (r: StoredRule | undefined) => (r ? `the rules of ${r.zone} in tz ${r.release} (sha256 ${r.sha256})` : "no rules of a named zone");
+    return new OtherRules(`the instance '${entity}' was stored under other rules than this module's: for ${(is ?? was)!.type}, it records ${says(was)}, and the module has ${says(is)}. No step is taken on it, since its dates and timers were made under the rules it was stored under: go on with it in the version that stored it (docs/spec.md, "Named zones")`,
+      this, { entity, zone: (is ?? was)!.zone, stored: was?.sha256 ?? "none", module: is?.sha256 ?? "none" });
   }
   /**
    * The durable runtime, PO11 (i): the instance `before` a unit refused whole (null: none), with what the unit's

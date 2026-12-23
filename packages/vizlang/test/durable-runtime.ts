@@ -646,6 +646,20 @@ const MUTATIONS: Mutation[] = [
     edits: [["if (!owed.has(e)) { inst.late.delete(e);", "if (false) { inst.late.delete(e);"]] },
   { name: "responses-all-dropped", what: "PO11: a step forgets the responses reported late that are still owed (the next one reports them again)", file: "runtime/index.ts",
     edits: [["if (!owed.has(e)) { inst.late.delete(e);", "if (true) { inst.late.delete(e);"]] },
+  { name: "responses-untold-entered", what: "PO11: a run without onViolation enters the responses it found late as reported (a later run that has it never reports them)", file: "runtime/index.ts",
+    edits: [["if (report) for (const x of this.sem.alarms(s)) {", "for (const x of this.sem.alarms(s)) {"], ["        report(this.entityOf(inst), v,", "        report?.(this.entityOf(inst), v,"]] },
+  { name: "responses-tick-forgets", what: "PO11: a tick forgets the responses reported late that are still owed", file: "runtime/index.ts",
+    edits: [["    this.forgetLag(inst, null);\n    this.forgetLate(inst);", "    this.forgetLag(inst, null);\n    inst.late.clear();"]] },
+  { name: "responses-timer-forgets", what: "PO11: a timer's step forgets the responses reported late that are still owed", file: "runtime/index.ts",
+    edits: [["    this.forgetLag(inst, act);\n    this.forgetLate(inst);", "    this.forgetLag(inst, act);\n    if (act.type !== \"deliver\") inst.late.clear(); else this.forgetLate(inst);"]] },
+  { name: "responses-one-property", what: "PO11: the ledger of the responses reported late keeps that of the first property alone", file: "runtime/index.ts",
+    edits: [["new Set(this.sem.alarms(s).map((x) =>", "new Set(this.sem.alarms(s).slice(0, 1).map((x) =>"]] },
+  { name: "responses-refused-alone", what: "PO11: a step refused alone forgets the response it reported late (each retry reports it again)", file: DUR,
+    edits: [["this.inner.observed(x, P.inst, cap.occ) : this.inner.exportInstance(x);", "this.inner.observed(x, P.inst, cap.occ) : refused && P.inst && this.inner.exportInstance(x) ? { ...this.inner.exportInstance(x)!, late: P.inst.late } : this.inner.exportInstance(x);"]] },
+  { name: "responses-deferred-forgotten", what: "PO11 (i): a unit refused because a member waits for a receipt forgets the response it reported late", file: DUR,
+    edits: [["const inst = refused && unit ? this.inner.observed(x, P.inst, cap.occ) :", "const inst = refused && unit ? ((o) => last?.outcome === \"deferred\" && o && P.inst ? { ...o, late: P.inst.late } : o)(this.inner.observed(x, P.inst, cap.occ)) :"]] },
+  { name: "responses-tick-uncommitted", what: "PO11: a tick that only drops entries of responses answered commits nothing", file: DUR,
+    edits: [[" late: i?.late ?? [], origin: i?.origin", " origin: i?.origin"]] },
   { name: "instance-field-unlisted", what: "PO11 (i): a new field of the persisted instance, of which nothing says whether a refused unit's commit keeps it", file: "runtime/index.ts",
     edits: [["    state: i.state, inflight: [...i.inflight],", "    state: i.state, entries: i.gen.size, inflight: [...i.inflight],"]] },
   { name: "a3-range-late", what: "PO11, A3: the ranges of the date clocks judged 20 ms late (an episode begins, and ends, after the clock did)", file: "runtime/index.ts",
@@ -734,7 +748,7 @@ const MUTATIONS: Mutation[] = [
   { name: "notice-step-back-each-reading", what: "Q7: one step back of the wall clock reported at every reading until it is ahead again", file: DUR,
     edits: [["    this.lastWall = w;\n", "    this.lastWall = Math.max(this.lastWall, w);\n"]] },
   { name: "restart-timer-stale", what: "the restart arms the payload's timers after its reports (a timer a step from a report started again is armed at its old generation, and never fires its handler)", file: DUR,
-    edits: [["    if (this.opts.onBreach) for (const b of P.breaches) try { this.reportCommitted(x, b); } catch (e) { kept(e); }\n", ""], ["kept: (e: unknown) => void): void {\n    let due", "kept: (e: unknown) => void): void {\n    if (this.opts.onBreach) for (const b of P.breaches) try { this.reportCommitted(x, b); } catch (e) { kept(e); }\n    let due"]] },
+    edits: [["    if (this.opts.onBreach) for (const b of P.breaches) try { this.reportCommitted(x, b); } catch (e) { kept(e); }\n", ""], ["kept: (e: unknown) => void): void {\n    // 3.7", "kept: (e: unknown) => void): void {\n    if (this.opts.onBreach) for (const b of P.breaches) try { this.reportCommitted(x, b); } catch (e) { kept(e); }\n    // 3.7"]] },
   { name: "restart-cut-started", what: "Lemma U: a restart cut by a read takes entries (a unit an earlier run handed, not noted, is settled lost)", file: DUR,
     edits: [["    this.begun = true;\n    yield \"rho1\";", "    this.begun = true;\n    this.started = true;\n    yield \"rho1\";"]] },
   { name: "restart-read-cuts-all", what: "a read that throws after the checks of a restart leaves the other instances with no unit handed", file: DUR,
@@ -3939,7 +3953,7 @@ component C for W {
 type From = "before" | "attempt" | "fixed" | "owed";
 const KEPT_OF_REFUSED: Record<Exclude<keyof RtT.InstanceData, "state">, From> = {
   inflight: "before", seen: "before", exch: "before", gen: "before", due: "before", late: "owed", lagged: "before",
-  peer: "before", replies: "before", dropped: "before",
+  peer: "before", replies: "before", dropped: "before", rules: "fixed",
   origin: "attempt", outside: "attempt", tz: "attempt", obs: "attempt",
 };
 const KEPT_OF_REFUSED_STATE: Record<Exclude<keyof RtT.InstanceData["state"], "tl">, From> & { "tl.h": From; "tl.r": From; "tl.z": From } = {
@@ -4088,7 +4102,7 @@ async function refusedUnitsKeep(mod: Mod, f: Fails, b: Backend): Promise<void> {
     Intl.DateTimeFormat.prototype.formatToParts = function (this: Intl.DateTimeFormat, d?: Date | number) { return real.call(this, Number(d) + off); } as typeof real;
     const got: unknown[] = [];
     try {
-      const d = new mod.D.DurableRuntime(g, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => { const t = now; now += step; return t; }, counters: { H: () => hv++ }, transport: () => {}, externals: { ok: () => true }, recordHorizon: 1 });
+      const d = new mod.D.DurableRuntime(g, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => { const t = now; now += step; return t; }, counters: { H: () => hv++ }, transport: () => {}, externals: { ok: () => true }, recordHorizon: 1, onViolation: () => {} });
       d.start();
       const refuse = (x: string, msgs: Parameters<typeof unit>[3], port?: string, key?: string) => { got.push(unit(d, x, `u${++n}`, msgs, port, key)); };
       const take = (x: string, msg: string, ...values: unknown[]) => { got.push(tryIt(() => d.receive(x, "cli", msg, values, { id: `s${++n}`, ack: () => {} }).outcome)); };
@@ -4271,6 +4285,79 @@ async function refusedUnitsKeep(mod: Mod, f: Fails, b: Backend): Promise<void> {
     inProcess.importInstance("e", old); inProcess.tick("e");
     const ticked = inProcess.exportInstance("e")!.late.length;
     f.ok(late.length === 2 && stepped === `answered|${asked}` && kept === stepped && ticked === 0, `[${b}] an instance with entries of answered responses: the one owed is reported, and a step, a refused unit and a tick drop them (${late.length}; ${stepped}; ${kept}; ${ticked})`);
+  }
+  // the ledger at every kind of entry (po11-proof.md, section 9): an entry means that the response was reported, so a run
+  // without `onViolation` adds none and the next run that has it reports; and what is owed stays in it, whatever the entry
+  {
+    const service = (two: boolean) => `contract Front {\n  message Ask\n  message Ping\n  message Arm\n  message Bad\n  message Nope\n  message Say\n  message Ans\n  queue 4\n  protocol { initial I  I ? Ask -> W  W ? Ping -> W  W ? Arm -> W  W ? Bad -> W  W ? Say -> S  S ! Ans -> I  I ? Nope -> I }\n}\nservice S {\n  provides cli: Front\n  time { timer lag 10s }\n  property first: after cli?Ask respond cli!Ans within 100ms\n${two ? "  property second: after cli?Ask respond cli!Ans within 150ms\n" : ""}}\n`;
+    const comp = "component C for S {\n  timer T\n  on cli?Ask { }\n  on cli?Ping { }\n  on cli?Arm { start T after 10ms }\n  on cli?Bad { send cli!Ans }\n  on cli?Nope { }\n  on cli?Say { send cli!Ans }\n  on T { }\n}\n";
+    const g = await generatedFor(mod, load(service(false), comp), "late-entries"), g2 = await generatedFor(mod, load(service(true), comp), "late-two");
+    let now = 1000;
+    const late: string[] = [], onViolation = (_x: string, v: { property?: string; message?: string }) => { if (/no response within/.test(v.message ?? "")) late.push(v.property!); };
+    const start = (gen: Generated, store = backendOf(mod, b).forRun(), generation = 1, hook = true, transport: (h: DurT.HandOff) => void = () => {}) => {
+      const r = runOf(gen, { store, generation, clock: () => now, transport, ...(hook ? { onViolation } : {}) });
+      return { ...r, store, ledger: () => r.d.payload("e")?.inst?.late.join() ?? "none" };
+    };
+    const took = () => late.splice(0).join();
+    for (const [how, act, want] of [["a step", (r: ReturnType<typeof start>) => r.go("Ping"), "received"], ["a step refused alone", (r: ReturnType<typeof start>) => r.go("Bad"), "violation"], ["a refused unit", (r: ReturnType<typeof start>) => r.bad("Ping"), "refused"],
+      ["a tick", (r: ReturnType<typeof start>) => tryIt(() => r.d.tick("e").late.join()), "first"]] as const) {
+      now = 1000; late.length = 0;
+      const one = start(g, undefined, 1, false);
+      one.go("Ask"); now = 1200;
+      const got = [act(one), act(one)].join(), left = one.ledger();
+      const two = start(g, one.store, 2);
+      two.go("Ping"); two.go("Ping"); two.bad("Ping");
+      const told = took();
+      f.ok(got === `${want},${want}` && left === "" && told === "first", `[${b}] a response found late by ${how} of a run without onViolation: the next run, which has it, reports it once (${got}; ${left}; ${told})`);
+      // the same instance, exported by a 0.1 runtime without the hook
+      now = 1000;
+      const a = new mod.R.Runtime(g, { clock: () => now, output: () => {} }), c = new mod.R.Runtime(g, { clock: () => now, output: () => {}, onViolation });
+      a.receive("e", "cli", "Ask", []); now = 1200;
+      if (how === "a tick") a.tick("e"); else a.receive("e", "cli", how === "a step" ? "Ping" : "Bad", []);
+      c.importInstance("e", a.exportInstance("e"));
+      for (const m of ["Ping", "Ping"]) c.receive("e", "cli", m, []);
+      const told2 = took();
+      f.ok(told2 === "first", `[${b}] ${how} of a 0.1 runtime without onViolation, then a runtime that has it: reported once (${told2})`);
+    }
+    // a tick, a timer's step and a step refused alone keep the entry of what is owed
+    now = 1000;
+    const r = start(g);
+    r.go("Ask"); now = 1200;
+    const bad = [1, 2, 3].map(() => r.go("Bad")).join(), alone = took();
+    f.ok(bad === "violation,violation,violation" && alone === "first" && r.ledger() === "first|1000", `[${b}] a step refused alone three times: the response is reported once (${bad}; ${alone}; ${r.ledger()})`);
+    const ticks = [1, 2].map(() => tryIt(() => r.d.tick("e").late.join())).join();
+    r.go("Ping");
+    f.ok(ticks === "first,first" && took() === "" && r.ledger() === "first|1000", `[${b}] a tick returns the response and keeps its entry: the step after it does not report it again (${ticks}; ${r.ledger()})`);
+    r.go("Arm"); now = 1210;
+    const fired = tryIt(() => r.d.fire("e", "T", r.due.at(-1)!.generation).outcome);
+    r.go("Ping");
+    const after = took();
+    f.ok(fired === "received" && after === "" && r.ledger() === "first|1000", `[${b}] nor the step after a timer's (${String(fired)}; ${after}; ${r.ledger()})`);
+    // two timed properties: an entry for each
+    now = 1000;
+    const t = start(g2);
+    t.go("Ask"); now = 1120; t.go("Ping"); const at1 = took(); now = 1200;
+    t.go("Ping"); t.go("Ping"); t.bad("Ping"); t.bad("Ping");
+    const at2 = took();
+    f.ok(at1 === "first" && at2 === "second" && t.ledger() === "first|1000,second|1000", `[${b}] two timed properties of one trigger: each response reported once, at its own bound (${at1}; ${at2}; ${t.ledger()})`);
+    // a payload written before the rule: a tick of the durable runtime drops the entry of a response answered, by a commit
+    now = 1000;
+    const old = start(g), inner = (old.d as unknown as { inner: { exportInstance(x: string): RtT.InstanceData | null } }).inner, real = inner.exportInstance;
+    inner.exportInstance = function (this: unknown, x: string) { const d = real.call(this, x); return d && { ...d, late: ["first|1"] }; };
+    old.go("Ask"); old.go("Say");
+    const before = old.ledger(), next = start(g, old.store, 2);
+    next.d.tick("e");
+    const ticked = next.ledger(), again = start(g, old.store, 3).ledger();
+    f.ok(before === "first|1" && ticked === "" && again === "", `[${b}] a tick on a payload with the entry of a response answered: dropped, and committed (${before}; ${ticked}; ${again})`);
+    // a unit refused because its message waits for a receipt
+    const gd = await generatedFor(mod, load("contract Cli { message Go message Ask message Ans protocol { initial I  I ? Go -> I I ? Ask -> W W ! Ans -> I } }\ncontract Back {\n  message A  message B  message C  message M  message N  message P\n  queue 1\n  protocol {\n    initial I\n    I ! M -> J  J ! N -> K  K ? A -> L  L ! P -> Q\n    I ? A -> IA  IA ! M -> JA  JA ! N -> L2  L2 ? B -> L2B  L2B ! P -> Q\n    Q ? C -> Z\n  }\n}\nservice S { provides cli: Cli  requires be: Back time { timer lag 10s } property first: after cli?Ask respond cli!Ans within 100ms }\n",
+      "component C for S { on cli?Go { send be!A } on cli?Ask { } on be?M { } on be?N { send be!B }  on be?P { send be!C } }"), "late-deferred");
+    now = 1000;
+    const w = start(gd, undefined, 1, true, (h) => { if (h.messages[0].msg === "A") h.done("taken"); }), be = (m: string, id: string) => w.d.receive("e", "be", m, [], { id, ack: () => {} });
+    w.go("Go"); be("M", "m"); be("N", "n"); w.go("Ask"); now = 1200;
+    const deferred = [1, 2, 3].map((k) => tryIt(() => { const a = w.d.receiveUnit("e", "be", [{ msg: "P", values: [], id: `p${k}` }], { ack: () => {} }); return `${a.outcome}/${a.deliveries?.at(-1)?.reason}`; })).join();
+    const told3 = took();
+    f.ok(deferred === "refused/receipt,refused/receipt,refused/receipt" && told3 === "first" && w.ledger() === "first|1000", `[${b}] a unit deferred for a receipt three times: the response is reported once (${deferred}; ${told3}; ${w.ledger()})`);
   }
   // the initial instance a refused unit leaves on a component with a key is the entity's
   {

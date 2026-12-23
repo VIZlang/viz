@@ -338,15 +338,23 @@ rule S's (`http-close-leaves-tries`, `http-answer-after-close`, `http-no-peer-af
     violation, not a breach: it goes to `onViolation`, once, by a ledger of its own, `late`, whose entry is the property
     and the instant h of the trigger. An instance owes at most one response of each property at a time (the oldest
     trigger without one, `Semantics.alarms`). The rule of the ledger, in the 0.1 runtime and in the durable one:
-    - an attempt reports a response owed beyond its bound exactly when the entry is not in the ledger, and adds it;
+    - an entry means that the response was reported. When time passes in a step, a run that has `onViolation` reports
+      each response owed beyond its bound whose entry is not in the ledger, and adds the entry; a run without it adds
+      none, since nothing was reported;
     - a step taken, and a tick, drop the entries of what the instance then no longer owes;
+    - a tick returns the responses owed beyond their bound to its caller, each time; it does not call `onViolation`, and
+      adds no entry;
+    - outside the ranges of the date clocks no time passes in the instance: a step is refused there as
+      `outside_date_range`, and neither it nor a tick reports a response, adds an entry or drops one. The next step
+      inside the ranges, if there is one, finds the response;
     - the commit of a refused unit holds the entries of what the instance before the unit owes, of those that were in its
       ledger and those that the attempt reported, also the ones that a later member of the unit dropped (the unit
       answered, say). It commits when that differs from the ledger before, whatever else the attempt observed.
 
     **Lemma (late responses).** While the clock does not go back (durable-proof.md 1.3): (a) once a commit has followed
     the report of the late response (p, h) that the instance before the attempt owes, no later attempt reports it, in
-    this run or in a later one; (b) no entry of the ledger hides a response that was not reported; (c) the ledger that a
+    this run or in a later one; (b) no entry that this rule wrote hides a response that was not reported, also when some
+    of the runs over the store have no `onViolation`; (c) the ledger that a
     commit leaves has at most one entry for each `respond … within` property of the service.
 
     *Proof.* First, an entry (p, h) is added at an instant t with t − h > the bound of p, which is at least 0, so h < t.
@@ -355,7 +363,9 @@ rule S's (`http-close-leaves-tries`, `http-answer-after-close`, `http-no-peer-af
     keeps the entry: a step refused alone changes neither the state nor an entry, a step taken and a tick keep the
     entries of what is owed, and a refused unit's commit keeps it by its rule. Every attempt starts from the committed
     instance, in a later run too, so it finds the entry. When a commit no longer owes (p, h), nothing after it does, by
-    the first remark. (b) An entry the ledger holds was reported. If the response it would hide is of the same trigger, that
+    the first remark. (b) An entry is added only
+    with the call of `onViolation` that reports it, so an entry the ledger holds was reported (a call that throws is
+    made: rule H). If the response it would hide is of the same trigger, that
     one was reported. If it is of another trigger with the same property and the same instant h, the clock stood still between
     the two, and the first was answered at h; the entry was added at t > h, by the first remark after both, for the one owed
     then. In an attempt of a unit the one owed then may be the second trigger, made inside the unit, while the
@@ -363,6 +373,14 @@ rule S's (`http-close-leaves-tries`, `http-answer-after-close`, `http-no-peer-af
     its bound at t too, and the report, which names nothing else, says so. (c) What a step taken, a tick and a refused unit
     leave is owed, and `alarms` gives one response for each such property; a step refused alone adds only what its instance
     owes, and a settlement changes neither. ∎
+
+    *A host without `onViolation`* gets no report of a late response from a step: `tick` returns it to who asks, and
+    nothing else says it. The other rule, an entry with no report, would let a run started without the hook silence the
+    next one that has it, for good. This one costs a run without the hook nothing (it reads no response). A later run
+    that has the hook reports the response if it is still owed; one answered before is reported by no run, as the host
+    chose. A payload written before this rule by a run without the hook may hold the entry of a response that is still
+    owed and was never reported: nothing in it tells that entry from a reported one, so it hides that one response,
+    until it is answered.
 
     So the ledger is bounded by the program, not by the length of the run. The clock standing still needs nothing more:
     two triggers of one property at one instant are one entry, and at most one of them is still owed when the time
@@ -437,7 +455,9 @@ occurrence the committed history has absorbed. Their mutations (`occurrence-id-b
 `unit-reading-forgotten`, `unit-counts-forgotten`, `unit-found-uncounted`, `unit-end-uncommitted`,
 `unit-new-entity-forgotten`, `unit-time-kept`, `unit-made-at-zero`, `unit-key-forgotten`, `unit-key-default`,
 `unit-moves-unspent`, `unit-generations-kept`, `unit-deferral-forgotten`, `unit-one-zone`, `unit-responses-kept`, `unit-responses-forgotten`, `unit-responses-uncommitted`,
-`unit-responses-answered`, `responses-never-dropped`, `responses-all-dropped`,
+`unit-responses-answered`, `responses-never-dropped`, `responses-all-dropped`, `responses-untold-entered`, `responses-tick-forgets`,
+`responses-timer-forgets`, `responses-one-property`, `responses-refused-alone`, `responses-deferred-forgotten`,
+`responses-tick-uncommitted`,
 `instance-field-unlisted`, `a3-range-late`, `tick-observes-nothing`, `a5-host-instant`, `a5-never-absorbed`, `a2-identity-by-readings`, `known-unit-error-no-id`, `tick-occurrences-unsifted`,
 `known-not-kept`, `known-never-dropped`, `known-all-dropped`, `a2-shared-counter`, `a1-by-count`, `a1-absorbed-unobserved`, `a1-rearmed-kept`,
 `step-occurrences-unsifted`, `occurrences-skip-report`, `occurrences-second-error-wins`,

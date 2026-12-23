@@ -32,6 +32,9 @@ export const RUNTIME = {
   "runtime.named_zones": { rule: "spec.md#named-zones", summary: "Retired: before it computed the clock of a named zone, the runtime refused a program whose date types name one.", values: ["zone"] },
   // not a step's error either: the runtime's constructor throws it (A-TZ3 of docs/design/item4-proof.md), and no handler runs
   "runtime.tz_mismatch": { rule: "spec.md#named-zones", summary: "The runtime was given a module generated under other rules of a time zone than the ones it has: another release of the tz database, or another hash of the zone's rules.", values: ["zone", "module", "runtime"] },
+  // not a step's error: the runtime takes no step on such an instance (docs/design/item4-proof.md 5.8); the durable HTTP
+  // adapter answers it with 503
+  "runtime.tz_stored_mismatch": { rule: "spec.md#named-zones", summary: "An instance was stored under other rules of a time zone than the module's: no step is taken on it, and what is stored is kept as it is. The version that stored it can go on with it.", values: ["entity", "zone", "stored", "module"] },
   "runtime.frontend_forms": { rule: "spec.md#requests-reads-and-senders-01", summary: "The runtime was given a program with request clauses, reads or senders, whose rules it does not run yet.", values: ["port"] },
   // not a step's error: the durable HTTP adapter's answer (422) to a unit with more ids than the capacity of a port
   // with retention by age, none of them recorded (docs/design/durable-proof.md 3.7), after the response index is read

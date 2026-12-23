@@ -10,6 +10,24 @@ breaking changes.
 
 ### Fixed
 
+- **An instance stored under one release of the tz database went on under another as if its rules had not changed (item
+  O5 of docs/design/item4-proof.md).** A timer at a date fired at the instant of the old rules, and `now(D)` could go
+  back. An instance of a program with a named zone now carries the hashes of the rules its clocks read, in the durable
+  store and in `Runtime.exportInstance`. One of the same hashes goes on, whatever the release; one of others, or with
+  none, is refused before any step with the new code `runtime.tz_stored_mismatch` (503 and `Retry-After` in the durable
+  HTTP adapter), its timers not armed, its sent messages still handed on, and the refusal changes nothing stored, so the
+  version that stored it can go on with it. What a program with no named zone stores is the same, byte for byte.
+  Statement and proof in 5.8 there; tested, with mutations, by `test/zones-runtime.ts`.
+- **A run started at an instant with decimals of ms ran from another one, far into its range (item O7 of
+  docs/design/item4-proof.md).** One day in, `…:59.9999` was run and shown as `…:59.999900000006`, in `viz run` and in
+  the first step of a counterexample whose start has decimals. Every start of at most 9 decimals of ms is now the one
+  written, or the one the checker solved. A start in the last unit of a range that ends after the year 9999 is read back
+  too: `viz run` refused the start it had shown. No verdict, count or step changes.
+- **A late response found by a run without `onViolation` was never reported (docs/design/po11-proof.md, section 9).**
+  The run entered it in the ledger of the responses reported late, though it had reported nothing, so a later run over
+  the same instance that has the hook took it as told. Such a run now enters none, and the later one reports the
+  response while it is owed. The entry of a run without the hook that a store already holds cannot be told from a
+  reported one: it hides that one response until it is answered.
 - **The durable runtime: an episode that a refused unit found was reported twice, or the next one never
   (docs/design/po11-proof.md, section 9).** A unit refused whole kept nothing of what its attempt observed of the clock,
   of the host's tz data and of the counters. An episode of `outside_date_range` or of `tz_rules_differ`, or a timeline's
