@@ -61,7 +61,7 @@
 import { performance } from "node:perf_hooks";
 import { ClockWentBack, Runtime, RuntimeError, StepError, describeThrown, recordDropped, recordElsewhere, recordsTaken, type Delivery, type Generated, type InstanceData, type Outbound, type RuntimeOptions, type Scheduled, type Value } from "../index.js";
 import { ageOf, type AgeOf } from "../age.js";
-import { hooksOf } from "../hooks.js";
+import { optionsOver } from "../hooks.js";
 import {
   canonical, check, commitId, commitKey, holdsWait, newNonce, outboxKey, prepare, sha256, stopLifts, type StepSpec,
   type CheckResult, type CommitId, type CommitRecord, type CommitResult, type Json, type OutboxEntry, type Queue, type RecordKey, type Snapshot, type StateRecord, type Store, type Txn,
@@ -678,14 +678,13 @@ export class DurableRuntime {
     wholeOption("idHorizon", opts.idHorizon, 1);
     wholeOption("recordHorizon", opts.recordHorizon, 0);
     const capOf = (e: string) => { let c = this.cap.get(e); if (!c) this.cap.set(e, (c = { out: [], sched: [], breach: [], occ: [], at: new Map() })); return c; };
-    this.inner = this.runtimeOf({
-      ...this.innerOptions(),
+    this.inner = this.runtimeOf(this.innerOptions({
       output: (o) => { capOf(o.entity).out.push(o); },
       schedule: (t) => { capOf(t.entity).sched.push({ t, un: false }); },
       unschedule: (t) => { capOf(t.entity).sched.push({ t, un: true }); },
       onBreach: (e, b) => { const c = capOf(e); c.at.set(b, c.breach.length); c.breach.push(...b); },
       onOccurrences: (e, ids) => { capOf(e).occ.push(...ids); },
-    });
+    }));
     // retention by age (3.2): a provides port, with or without `dedup`, with `E` and `σ` (no defaults) and a capacity
     // of at least 1; anything else is refused when the runtime is made
     const aged = internal.aged;
@@ -710,15 +709,14 @@ export class DurableRuntime {
   /** the options of a 0.1 runtime over the payload: the host's, with the clock of Q7 when the host gives none. A
    *  choice where the design is silent: the dates of a date clock come from this model time, as in 0.1; D-FT-3's wall
    *  clock for dates only is not applied */
-  private innerOptions(): RuntimeOptions {
-    const { store: _s, generation: _g, horizon: _h, idHorizon: _ih, recordHorizon: _rh, copies: _c, transport: _t, outside: _o, onBreach: _b, onStoreBreach: _sb, onUnknown: _u, onOwed: _ow, onDeferred: _df, onNotice: _n, hook: _k, observe: _v, schedule: _sc, unschedule: _us, ...rest } = hooksOf(this.opts);
+  private innerOptions(caught: { [K in "output" | "schedule" | "unschedule" | "onBreach" | "onOccurrences"]: RuntimeOptions[K] } & { onViolation?: undefined }): RuntimeOptions {
     // Q10: the seen ids and the `dedup` records kept, and the records dropped remembered
     // and, on a port with retention by age, the groups of the commits past their expiry instant (3.2; none outside
     // an entry on the instance: a view drops nothing)
     // (rule H: the 0.1 runtime makes of a RuntimeError that an external throws a violation, with its message alone: what
     // came with it, the errors of an entry the external took, is given in a notice)
     // (the proxy is of an object of its own: one of a frozen `externals` may answer nothing but the frozen function)
-    const given = rest.externals, externals = given && new Proxy(Object.create(given) as typeof given, { get: (_o, k) => {
+    const externalsOf = (given: NonNullable<RuntimeOptions["externals"]>) => new Proxy(Object.create(given) as typeof given, { get: (_o, k) => {
       const f = Reflect.get(given, k) as unknown;
       return typeof f !== "function" ? f : (...a: unknown[]): unknown => {
         try { return (f as (...a: unknown[]) => unknown).apply(given, a); } catch (e) {
@@ -728,7 +726,11 @@ export class DurableRuntime {
         }
       };
     } });
-    return { ...rest, ...(externals ? { externals } : {}), clock: () => this.now(), retention: { ids: this.opts.idHorizon ?? 4096, records: this.opts.recordHorizon ?? 64 } };
+    const host = this.opts;
+    return optionsOver(host, {
+      ...caught, clock: () => this.now(), retention: { ids: host.idHorizon ?? 4096, records: host.recordHorizon ?? 64 },
+      get externals() { const given = host.externals; return given && externalsOf(given); },
+    });
   }
   /** retention by age's rule for the 0.1 runtime (`ageOf`, internal: ../age.ts) */
   private readonly ageRule: AgeOf = (e, i) => {
@@ -810,9 +812,10 @@ export class DurableRuntime {
   get takesBegun(): number { return this.takes; }
   /** the runtime's clock: the host's, or the monotonic clock of Q7 (the HTTP adapter arms its timers by it) */
   now(): number {
-    if (!this.opts.clock) return this.monotonic();
+    const clock = this.opts.clock;
+    if (!clock) return this.monotonic();
     let t: number;
-    try { t = this.opts.clock(); } catch (e) { throw this.clockError(e); }
+    try { t = clock.call(this.opts); } catch (e) { throw this.clockError(e); }
     // (a reading the 0.1 runtime refuses, in its words: refused here, where it is known as the clock's error)
     if (!Number.isInteger(t)) throw this.clockError(new Error(`the runtime's clock gave ${t}, not whole ms`));
     return t;
@@ -863,7 +866,8 @@ export class DurableRuntime {
   /** The state of an instance as `Runtime.snapshot` gives it, from its committed payload, with time passed to the
    *  clock's now as the next step would pass it (a `tick` commits only what its monitors record, 3.7). */
   snapshot(entity: string): ReturnType<Runtime["snapshot"]> {
-    const view = this.runtimeOf({ ...this.innerOptions(), onViolation: undefined });
+    // (a view tells the host nothing: what the tick finds is for the step that commits it)
+    const view = this.runtimeOf(this.innerOptions({ output: undefined, schedule: undefined, unschedule: undefined, onBreach: undefined, onOccurrences: undefined, onViolation: undefined }));
     const inst = this.payload(entity)?.inst ?? null;
     view.importInstance(entity, inst, true);
     // (one stored under other rules of a named zone: as committed, 3.7)
@@ -1025,10 +1029,11 @@ export class DurableRuntime {
     const m = this.mem(x);
     // (reported already by this run: by the payment of rule O, made in an entry the host took from a callback of the
     // step that committed it)
-    if (!this.opts.onBreach || m.reported.has(b.id)) return;
+    const tell = this.opts.onBreach;
+    if (!tell || m.reported.has(b.id)) return;
     m.reported.add(b.id);
     for (const o of b.occ ?? []) m.occ.set(o, b.id);
-    this.opts.onBreach(x, b.breach, d, b.id);
+    tell.call(this.opts, x, b.breach, d, b.id);
   }
   /** OL: the operator's stop records the store holds now, listed in a breach report */
   private operatorRecords(): { g: number; notice: Json }[] {
@@ -1104,11 +1109,11 @@ export class DurableRuntime {
    *  O), or this run's own lifecycle error there */
   private cutsEntry(e: unknown, x: string): boolean { return this.frame!.own.has(e) || this.cuts(e, x); }
   /** rule H, at the end of the work: the first host error, if any, thrown; as a StepError with the breaches and the id
-   *  of the commit that recorded them when that commit recorded any and there is no onBreach, else unchanged */
-  private rethrow(errs: HostErrors, done?: { id: string; breach: string[] }): void {
+   *  of the commit on `x` that recorded them when that commit recorded any and no onBreach was told them, else unchanged */
+  private rethrow(errs: HostErrors, done?: { x: string; id: string; breach: string[] }): void {
     if (!errs.first) return;
     const e = errs.first.e;
-    if (done?.breach.length && !this.opts.onBreach) {
+    if (done?.breach.length && !this.mem(done.x).reported.has(done.id)) {
       const se = new StepError(done.breach, e);
       se.id = done.id;
       se.ids = done.breach.map(() => done.id);
@@ -1539,7 +1544,7 @@ export class DurableRuntime {
     }
     // line 14: the publishers of every queue (none at a firing refused on an instance owed, as above)
     yield* this.guardSteps(errs, refused(answer) && this.later(x, inp) ? this.drainWaiting(x) : this.pumpAll(x, undefined, done !== null && taken(answer)));
-    this.rethrow(errs, done ?? undefined);
+    this.rethrow(errs, done ? { x, id: done.id, breach: done.breach } : undefined);
     // the answer's commit, for `commitOf` (in-process only: no answer written to the wire carries it)
     if (done && typeof shaped === "object" && shaped !== null) this.commitIds.set(shaped, done.id);
     return shaped;
@@ -2119,7 +2124,7 @@ export class DurableRuntime {
     });
     yield* this.guardSteps(errs, this.restSteps(x, failed));
     if (refusal) throw (refusal as { e: unknown }).e;
-    this.rethrow(errs, c ? { id: c, breach: out.breach } : undefined);
+    this.rethrow(errs, c ? { x, id: c, breach: out.breach } : undefined);
     return out;
   }
 
@@ -2489,9 +2494,10 @@ export class DurableRuntime {
       // tries, and is handed again once the host releases it; nothing is committed. The attempt entered `heard` above
       // as any answer with the peer's fencing headers does (Q16's one rule, 4.7: it vouches for this attempt only)
       p.busy = false;
-      if (p.h && this.opts.onDeferred) {
+      const tell = this.opts.onDeferred;
+      if (p.h && tell) {
         const release = this.holdUnit(p, p.unit);
-        try { this.opts.onDeferred(x, p.h, release); } catch (e) { release(); throw e; }
+        try { tell.call(this.opts, x, p.h, release); } catch (e) { release(); throw e; }
       }
       return;
     }

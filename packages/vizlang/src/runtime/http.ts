@@ -48,7 +48,7 @@ import http from "node:http";
 import https from "node:https";
 import { Value } from "../lang/typecheck.js";
 import { DurableRuntime, OverCapacity, RunStopped, SeveralErrors, StaleGeneration, StoreBreach, giveNotice, internalOf, type DurableOptions, type Answer, type HandOff, type Peer, type UnitAnswer } from "./durable/index.js";
-import { hooksOf } from "./hooks.js";
+import { optionsOver } from "./hooks.js";
 import { BadMessage, Delivery, Generated, OtherRules, Outbound, Runtime, RuntimeOptions, Scheduled, StepError, Violation, describeThrown } from "./index.js";
 
 export interface HttpOptions {
@@ -87,6 +87,17 @@ export interface HttpRuntime {
    *  replay sent with the same id (F1) */
   settled(id: string): Promise<void>;
   close(): Promise<void>;
+}
+
+/** what the host's onBreach (a list of breaches) or onViolation (a violation) was called with: a timer's step, which has no
+ *  caller, tells the adapter's own way what neither was, whether the host has the hook or not when the step returns */
+class Told {
+  private readonly given = new WeakSet<object>();
+  has(x: object): boolean { return this.given.has(x); }
+  /** the hook `tell` of `host` (none: none), called as its method, and noted */
+  by<A extends object, R extends unknown[]>(host: object, tell: ((entity: string, x: A, ...rest: R) => void) | undefined): ((entity: string, x: A, ...rest: R) => void) | undefined {
+    return tell && ((entity, x, ...rest) => { this.given.add(x); return tell.call(host, entity, x, ...rest); });
+  }
 }
 
 const PATH = /^\/v0\/([^/]+)\/([^/]+)\/([^/]+)$/;
@@ -177,11 +188,10 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
   // delivers is checked against the instance as it is then (its protocol, and the conversation on a keyed port), which
   // a delivery the host made in between may have moved on.
   const lost = (o: Outbound, why: string) => {
-    if (!opts.onLost) return;
     const say = (x: unknown): string => { try { return String(describeThrown(x)); } catch { return "a value whose description throws"; } };
     queueMicrotask(() => {
       try {
-        const r: unknown = opts.onLost!(o, why);
+        const r: unknown = opts.onLost?.(o, why);
         if (r !== null && (typeof r === "object" || typeof r === "function") && typeof (r as PromiseLike<unknown>).then === "function") {
           (r as PromiseLike<unknown>).then(undefined, (h: unknown) => { console.error(`viz runtime: onLost rejected with ${say(h)} for message '${o.id}'`); });
         }
@@ -196,8 +206,8 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
   const MAX_WAIT = 2 ** 31 - 1;
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
   let closed = false;
-  // (each hook called as a method of the host's own options)
-  const hooks = hooksOf(rt), clock = hooks.clock ?? Date.now;
+  const clock = () => { const read = rt.clock; return read ? read.call(rt) : Date.now(); };
+  const told = new Told();
   const nameOf = scheduledName;
   const arm = (t: Scheduled) => {
     // after close, no timer is armed: a step run then (an onLost queued before close, an in-process delivery) leaves
@@ -224,9 +234,10 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       const report = (e: unknown) => {
         const err = e instanceof Error ? e : new Error(`the step threw ${describe(e)}`);
         const where = `viz runtime: ${"timer" in t ? `timer '${t.timer}'` : `timeout of '${t.port}'`} of '${t.entity}'`;
-        if (!opts.onError) { console.error(`${where}: ${text(err)}`); return; }
+        const tell = opts.onError;
+        if (!tell) { console.error(`${where}: ${text(err)}`); return; }
         try {
-          const r: unknown = opts.onError(err, t);
+          const r: unknown = tell.call(opts, err, t);
           if (r !== null && (typeof r === "object" || typeof r === "function") && typeof (r as PromiseLike<unknown>).then === "function") {
             (r as PromiseLike<unknown>).then(undefined, (h: unknown) => { console.error(`${where}: onError rejected with ${describe(h)} on: ${text(err)}`); });
           }
@@ -234,12 +245,12 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       };
       try {
         const d = "timer" in t ? runtime.fire(t.entity, t.timer, t.generation, t.key) : runtime.timeout(t.entity, t.port, t.msg, t.generation, t.key);
-        if (d.breach?.length && !rt.onBreach) report(new StepError(d.breach));
+        if (d.breach?.length && !told.has(d.breach)) report(new StepError(d.breach));
         // a refused step has no caller to answer: without onViolation, the host learns of it here
-        if (d.outcome === "violation" && d.violation && !rt.onViolation) report(new RefusedStep(d.violation));
+        if (d.outcome === "violation" && d.violation && !told.has(d.violation)) report(new RefusedStep(d.violation));
       } catch (e) {
         if (e instanceof StepError) {
-          if (!rt.onBreach) report(new StepError(e.breach));
+          if (!told.has(e.breach)) report(new StepError(e.breach));
           report(e.cause);
           if (e.hookFailed) report(e.hookError instanceof Error ? e.hookError : new Error(`onBreach threw ${describeThrown(e.hookError)}`));
         } else report(e);
@@ -247,16 +258,17 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     }, wait);
     timers.set(name, h);
   };
-  const schedule = hooks.schedule ?? arm;
-  const unschedule = hooks.unschedule ?? (rt.schedule ? undefined : (t: Scheduled) => {
+  const unarm = (t: Scheduled) => {
     const h = timers.get(nameOf(t));
     if (h) { clearTimeout(h); timers.delete(nameOf(t)); }
-  });
-  runtime = new Runtime(generated, {
-    ...hooks,
-    schedule,
-    ...(unschedule ? { unschedule } : {}),
-    output: (o) => {
+  };
+  runtime = new Runtime(generated, optionsOver(rt, {
+    // the host's hooks where it has them, and the adapter's own timers where it has none
+    schedule: (t: Scheduled) => { const arms = rt.schedule; if (arms) arms.call(rt, t); else arm(t); },
+    unschedule: (t: Scheduled) => { const drops = rt.unschedule; if (drops) drops.call(rt, t); else unarm(t); },
+    get onBreach() { return told.by(rt, rt.onBreach); },
+    get onViolation() { return told.by(rt, rt.onViolation); },
+    output: (o: Outbound) => {
       // L0-F2: one message at a time per queue. A message whose queue is idle starts at once (with no peer URL it
       // settles inside this call, as before); a later one starts once the earlier one has settled. A queue is the
       // model's: an entity's port, and on a port with conversations (keyed, key exchange) one conversation
@@ -280,7 +292,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       sends.push(p);
       pending.set(o.id, sends);
     },
-  });
+  }));
 
   /** responses kept for Idempotency-Key, per entity, port and key */
   const replies = new Map<string, { status: number; body: string }>();
@@ -1076,6 +1088,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
   const tell = (where: string, e: unknown, own = true) => {
     errorsOf(e).forEach((x, k) => { if ((k || own) && !(x instanceof RunStopped)) console.error(`viz runtime: ${where}${k ? ", another error with it" : ""}: ${say(x)}`); });
   };
+  const told = new Told();
   // timers on the runtime's clock, as the 0.1 adapter arms them
   const MAX_WAIT = 2 ** 31 - 1;
   const report = (e: unknown, t: Scheduled) => {
@@ -1083,10 +1096,11 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     const err = e instanceof Error ? e : new Error(`the step threw ${say(e)}`);
     const where = `viz runtime: ${"timer" in t ? `timer '${t.timer}'` : `timeout of '${t.port}'`} of '${t.entity}'`;
     const text = (x: Error): string => { try { return String(x.message); } catch { return say(x); } };
-    if (!opts.onError) { console.error(`${where}: ${text(err)}`); return; }
+    const tell = opts.onError;
+    if (!tell) { console.error(`${where}: ${text(err)}`); return; }
     // as the 0.1 adapter: an onError that throws, or returns a promise that rejects, is written to stderr, not called again
     try {
-      const r: unknown = opts.onError(err, t);
+      const r: unknown = tell.call(opts, err, t);
       if (r !== null && (typeof r === "object" || typeof r === "function") && typeof (r as PromiseLike<unknown>).then === "function")
         (r as PromiseLike<unknown>).then(undefined, (h: unknown) => { console.error(`${where}: onError rejected with ${say(h)} on: ${text(err)}`); });
     } catch (h) { console.error(`${where}: onError threw ${say(h)} on: ${text(err)}`); }
@@ -1116,7 +1130,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         const d = "timer" in t ? runtime.fire(t.entity, t.timer, t.generation, t.key) : runtime.timeout(t.entity, t.port, t.msg, t.generation, t.key);
         // a timer's step has no caller: its breaches went to onBreach (the host's, or the adapter's own), and, without
         // onViolation, its refusal is reported here
-        if (d.outcome === "violation" && d.violation && !opts.onViolation) report(new RefusedStep(d.violation), t);
+        if (d.outcome === "violation" && d.violation && !told.has(d.violation)) report(new RefusedStep(d.violation), t);
       } catch (e) {
         // a step that threw after its monitors found a breach (a hook that threw, say): the breach went to onBreach;
         // its cause, and the errors of the host's callbacks with it, are reported here
@@ -1166,30 +1180,29 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     waits.set(q, () => { stop(); release(); });
   };
 
-  const { port: _p, host: _h, peers: _pe, attempts: _a, retryDelay: _r, timeout: _t, onError: _e, maxBody: _m, peerAuth: _pa, ...rest } = hooksOf(opts);
-  const runtime: DurableRuntime = new DurableRuntime(generated, {
-    ...rest,
-    // PO11: the host's onBreach, or the adapter's own (see Breaches above)
-    onBreach: rest.onBreach ?? breachToStderr,
+  const runtime: DurableRuntime = new DurableRuntime(generated, optionsOver(opts, {
+    // PO11: the host's onBreach, or the adapter's own (see Breaches above); and the host's timers, or the adapter's
+    onBreach: (x: string, breach: string[], d?: Delivery, id?: string) => { (opts.onBreach ?? breachToStderr).call(opts, x, breach, d, id); },
+    get onViolation() { return told.by(opts, opts.onViolation); },
+    schedule: (t: Scheduled) => { const arms = opts.schedule; if (arms) arms.call(opts, t); else arm(t); },
+    unschedule: (t: Scheduled) => { const drops = opts.unschedule; if (drops) drops.call(opts, t); else unarm(t); },
     transport,
-    schedule: rest.schedule ?? arm,
-    unschedule: rest.unschedule ?? (opts.schedule ? undefined : unarm),
     // 11.5: a unit held is not woken; one that goes on being refused is held between its rounds, a step's hand-off
     // included; any other waits `retryDelay`, unless a step taken hands it before
-    onUnknown: (x, h) => {
+    onUnknown: (x: string, h: HandOff) => {
       recall(h);
       const l = lasting.get(h);
       if (l === undefined) wait(h, retryDelay, h.hold(true));
       else if (l !== "held") { const release = h.hold(); wait(h, backoff(h, l.why), release); }
       opts.onUnknown?.(x, h);
     },
-    onOwed: (x) => { rewake(x); opts.onOwed?.(x); },
+    onOwed: (x: string) => { rewake(x); opts.onOwed?.(x); },
     // 11.2: the binding of a port a learned peer binds, judged again at the settlement, and its notice
     binds,
     onNotice: notice,
     // 11.5: a deferred unit is released, and its publisher woken, at the instant its receiver asked for
-    onDeferred: (x, h, release) => { wait(h, deferrals.get(h) ?? retryDelay, release); opts.onDeferred?.(x, h, release); },
-  }, internalOf.get(opts) ?? {});
+    onDeferred: (x: string, h: HandOff, release: () => void) => { wait(h, deferrals.get(h) ?? retryDelay, release); opts.onDeferred?.(x, h, release); },
+  }), internalOf.get(opts) ?? {});
   auth = authOf(opts.peerAuth, (p) => runtime.inner.service.portByName.has(p));
   /**
    * Rule S, the shutdown (a restart that fails, a server that cannot listen, `close`), here and only here: `closed` is

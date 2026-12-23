@@ -41,6 +41,16 @@ function goesBack(g: Awaited<ReturnType<typeof loadGenerated>>): string[] {
   }).map((c) => c.zone.name))];
 }
 
+/** the programs in which a clock of each of these zones goes back inside the ranges: written here, since a case whose dates are
+ *  moved off the night of its transition has no such stretch, and nothing else would tell */
+const GOES_BACK: Record<string, string[]> = {
+  "examples/daily-cutoff/component.viz": ["Europe/Paris"], "examples/daily-cutoff/component-next-van.viz": ["Europe/Paris"],
+  "test/conformance/cases/zone-half-hour": ["Australia/Lord_Howe"], "test/conformance/cases/zone-midnight": ["America/Sao_Paulo"],
+  "test/conformance/cases/zone-midnight-passed": ["America/St_Johns"], "test/conformance/cases/zone-october": ["Europe/Paris"],
+  "test/conformance/cases/zone-seconds": ["Europe/Paris"], "test/conformance/cases/zone-two": ["America/New_York", "America/Havana"],
+};
+const unread = new Set(Object.keys(GOES_BACK));
+
 async function one(name: string, svc: string, comp: string, example = false) {
   let pair: Pair;
   try { pair = load(svc, comp); } catch (e) {
@@ -70,7 +80,10 @@ async function one(name: string, svc: string, comp: string, example = false) {
   if (example) {
     const covered = new Set(t.traces.map((x) => x.target));
     // without a step there, a runtime whose now(D) is what the wall clock shows would agree on every trace
-    for (const z of goesBack(g)) if (![...covered].some((x) => x.endsWith(` in a stretch shown again in ${z}`))) { failures++; console.log(`FAIL ${name}: the clock of ${z} goes back, and no trace has a step in the stretch it shows again`); }
+    const back = goesBack(g), must = GOES_BACK[name] ?? [];
+    unread.delete(name);
+    if ([...back].sort().join() !== [...must].sort().join()) { failures++; console.log(`FAIL ${name}: the zones whose clock goes back inside its ranges are ${back.join() || "none"}, not ${must.join() || "none"}`); }
+    for (const z of back) if (![...covered].some((x) => x.endsWith(` in a stretch shown again in ${z}`))) { failures++; console.log(`FAIL ${name}: the clock of ${z} goes back, and no trace has a step in the stretch it shows again`); }
     const miss = allTransitions(pair.service).filter((x) => !covered.has(x));
     if (!miss.length) examplesFull++;
     else missing.push(...miss.map((m) => `${name}: ${m}`));
@@ -101,6 +114,7 @@ for (let seed = 1; seed <= count; seed++) {
   const g = generate(seed);
   await one(`seed ${seed}`, g.service, g.component);
 }
+if (unread.size) { failures++; console.log(`FAIL not run: ${[...unread].join()}`); }
 fs.rmSync(tmp, { recursive: true, force: true });
 
 console.log(`conformance: ${pairs} pairs, ${ran} trace runs (${nets.map((n) => n[0]).join(", ")}), ${partial} search(es) cut at the budget`);

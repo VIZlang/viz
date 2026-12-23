@@ -22,14 +22,19 @@ breaking changes.
 - **A hook written as a method lost its `this`.** Both runtimes called some of the host's functions apart from the
   object that holds them: `onViolation` for a late response, `clock`, `fresh`, `instanceKey`, `schedule` and
   `unschedule`, `copies`, `outside`, each counter and each external; and the durable runtime and the two HTTP adapters
-  called others on a copy of the options. An `onViolation` that reads `this` threw, the step was not taken, and the
-  response counted as reported. Every one is now called on the object the host gave. A late response whose `onViolation`
-  throws still counts as reported, since the call was made, and the next step is taken.
+  called others on a copy of the options, which left out what the object inherits, the methods of a class included. An
+  `onViolation` that reads `this` threw, the step was not taken, and the response counted as reported. Every option is
+  now read on the object the host gave, whatever its shape, each time it is used (`fresh`, when the runtime is made),
+  and called as its method. A hook that takes itself away is called no more, and what it was told goes to no other: a
+  second response late at the same step waits for the next hook, and a timer of an HTTP adapter gives `onError` only
+  what no hook was told. A late response whose `onViolation` throws still counts as reported, since the call was made;
+  each other one late at that step is told at a later step.
 - **A tick at a clock that went back lowered the instance's instant.** The next step could then be taken before one
-  already taken, and `now(D)` go back. `Runtime.tick`, and the durable runtime's, now refuse such a reading as a step
-  does.
-- **An episode of `tz_rules_differ` was told twice, or its next one never, when a new release calls its zone by another
-  name.** An instance taken by the new module now has its episodes under the module's names of the zones.
+  already taken, and `now(D)` go back. `Runtime.tick`, and the durable runtime's, now refuse such a reading inside the
+  ranges of the date clocks as a step does; `snapshot` of the durable runtime then gives the state as committed.
+- **An episode of `tz_rules_differ` was told twice, or never, when a new release calls its zone by another name, splits
+  the name or merges it with another.** An instance now keeps its episodes by clock, not by name (`InstanceData.tz`
+  holds places in `rules`); one that holds names is read. Statement and proof in docs/design/item4-proof.md, 5.8.
 - **The durable runtime: a unit refused whole on a new entity asked `instanceKey` a second time.** One that threw then
   lost the breaches the unit had found, and another answer changed the key of the instance stored.
 - **A late response found by a run without `onViolation` was never reported (docs/design/po11-proof.md, section 9).**

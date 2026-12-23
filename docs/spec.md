@@ -1369,7 +1369,11 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
 ```
 
 - **Hooks.** Each function of the options is called as a method of the object the host gave (an external, of
-  `externals`; a counter, of `counters`), by the runtime and by the HTTP adapters, so it may read `this`.
+  `externals`; a counter, of `counters`), by the runtime and by the HTTP adapters, so it may read `this`. The object may
+  have it in any way: as its own field, as a method of its class, inherited, or through a getter. It is read each time
+  it is to be called, so one that the host takes away is called no more, and one it puts in place is called from then on
+  (`fresh` alone is read once, when the runtime is made). What a hook was told does not go where it would go without the
+  hook (`onError`, standard error); what it was not told does, or to the next hook.
 - **Routing.** One instance per entity identifier, created on its first message; one message at a time
   per instance. The entity is the runtime's routing key; there are no ids in the model. A call that runs a step
   or changes an instance's state (`receive`, `fire`, `timeout`, `tick`, `settle`), made by a host callback while
@@ -1441,7 +1445,9 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   breach, never a verdict, reported once per arming (see "Breaches"). An instant in a message is a whole ms of the
   runtime's clock, checked against its window at arrival (outcome `rejected` outside it). `tick(entity)` lets time
   pass and returns the timed responses owed beyond their bound, and the breaches it found in its own `breach`. A clock
-  that reads less than the instance's last instant is refused by a tick, as by a step, with nothing changed.
+  that reads less than the instance's last instant is refused by a tick, as by a step, with nothing changed. Outside the
+  ranges of the date clocks, before them included, the reading is not compared with that instant: the tick returns the
+  breach `outside_date_range`, and a step is refused with it.
   `unschedule` tells the host that a scheduled entry is no longer armed. A message rejected for an instant outside
   its window has `reason: "late"` (else `"protocol"`, with `state`). The HTTP adapter fires timers with
   `setTimeout` (in steps, past the 24.8-day limit of `setTimeout`) unless `schedule` is given, keeps one handle per

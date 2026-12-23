@@ -42,7 +42,7 @@ instance of an assumption being false, with an identity:
 | A1, lag: a deadline fires within the lag | (the deadline's name, its arming). An arming starts when the runtime gives the deadline a new generation (it is armed anew, or fired and re-armed) and ends when the deadline fires or is forgotten. |
 | A2, timeline budget | (the timeline, the reading that moved it back). Every reading is a new event. |
 | A3, date ranges | (the date clocks, the episode). An episode starts with the first observation outside the ranges and ends with the next observation inside them. |
-| A5, tz rules (item 4, A-TZ1a of docs/design/item4-proof.md) | (the zone, the episode; the zone is that of a clock's rules, so a release that calls it by another name goes on with the episode: docs/design/item4-proof.md 5.8). An episode starts with the first observation, inside the ranges, where the host's tz data gives the zone another offset than the pinned table, or has no data for it, and ends with the next observation that agrees. |
+| A5, tz rules (item 4, A-TZ1a of docs/design/item4-proof.md) | (the clock in a named zone, the episode; the clock and not its zone's name, so an episode goes on under a release that calls the zone by another name, splits the name or merges it with another: docs/design/item4-proof.md 5.8). The clocks of one name read the same host's data, so the episodes that start at one observation are one report, which names the zone. An episode starts with the first observation, inside the ranges, where the host's tz data gives the zone another offset than the pinned table, or has no data for it, and ends with the next observation that agrees. |
 | A4, purity (with `checkPure`) | (the external, its arguments, the attempt): each pair of calls that answers two ways is one event. A refused step keeps no result, so a retry calls the external again, and a new mismatch is a new event, as a new reading is for A2. |
 
 **Entry points.** The calls that run a step or let time pass: `receive`, `fire`, `timeout` and `tick`. The HTTP
@@ -95,8 +95,9 @@ The ledger forgets an identity only when its occurrence can no longer be observe
 - A2: never needed: the reading that moved the counter back is not read again, so its identity cannot recur. The
   ledger does not store A2 identities at all.
 - A3: when an observation inside the ranges ends the episode.
-- A5: when an observation where the host agrees ends the zone's episode (`Instance.tz` holds the zones whose episode
-  is going on). An attempt outside the ranges observes nothing for A5, so it neither starts nor ends one.
+- A5: when an observation where the host agrees ends the clock's episode (`Instance.tz` holds the clocks whose episode
+  is going on, by their places in the instance's record of rules). An attempt outside the ranges observes nothing for
+  A5, so it neither starts nor ends one.
 - A4: never needed, as for A2: each mismatch is one event, not read again. The ledger does not store A4 identities.
 
 The same rule classifies D4: leaving the date ranges is an A3 breach in a step as in `tick`, and the step outside
@@ -115,8 +116,9 @@ By cases on the assumption, an identity leaves the ledger only when its occurren
   identity recurs.
 - A3: while the episode lasts, every observation outside the ranges belongs to it; one inside ends it, and a later
   one outside starts a new episode, a new identity.
-- A5: the same, for each zone: while the zone is in the ledger, an observation that differs belongs to the episode,
-  whatever offset the host gives; one that agrees takes the zone out, and a later one that differs is a new identity.
+- A5: the same, for each clock in a named zone: while the clock is in the ledger, an observation that differs belongs to
+  the episode, whatever offset the host gives; one that agrees takes the clock out, and a later one that differs is a
+  new identity.
 - A4: each mismatch is observed once, in the attempt that made the two calls, so no identity recurs.
 
 The lemma reads the ledger and the counters where the attempt left them, in the instance. The runtime of 0.1 never puts
@@ -287,7 +289,7 @@ rule S's (`http-close-leaves-tries`, `http-answer-after-close`, `http-no-peer-af
   observed the world: the clock, the host's tz data, the counters. Solution (i), one rule of what is kept, of occurrence
   identity and of absorption:
   - *What is kept.* The observation commit of a refused unit holds the instance before the unit with what the attempt
-    observed (`Runtime.observed`): the ledgers of A3 and A5 (whether an episode is going on, and for which zones), the
+    observed (`Runtime.observed`): the ledgers of A3 and A5 (whether an episode is going on, and for which clocks), the
     counters' readings with the moves back they spent and the origin (A2), and the counts of the observations (below).
     So every attempt leaves these ledgers as the sequence of its observations does, whether its step is taken, refused
     alone or refused in a unit, and Lemma 1's cases A2, A3 and A5 hold in the durable runtime as they stand. A refused
@@ -338,18 +340,22 @@ rule S's (`http-close-leaves-tries`, `http-answer-after-close`, `http-no-peer-af
     violation, not a breach: it goes to `onViolation`, once, by a ledger of its own, `late`, whose entry is the property
     and the instant h of the trigger. An instance owes at most one response of each property at a time (the oldest
     trigger without one, `Semantics.alarms`). The rule of the ledger, in the 0.1 runtime and in the durable one:
-    - an entry means that the response was reported. When time passes in a step, a run that has `onViolation` reports
-      each response owed beyond its bound whose entry is not in the ledger, and adds the entry; a run without it adds
-      none, since nothing was reported. A hook that throws was called, so its response is reported, as a call of
-      `onBreach` counts whatever the hook then does (section 2): the entry stays, the step ends with the hook's error
-      and is not taken, and the next one finds the entry;
+    - an entry means that `onViolation` was called with the response. When time passes in a step, each response owed
+      beyond its bound whose entry is not in the ledger is taken in turn: the hook is read then, and, when it is there,
+      the entry is added and the hook called. It is read at each response, not once a step: a host may take it away from
+      the call for the one before (a hook that serves once), and what is no longer there is not called. Then, as in a
+      run without the hook, no entry is added, since nothing was reported, and the next step or run that has it reports
+      the response while it is owed. A hook that throws was called, so its response is reported, as a call of `onBreach`
+      counts whatever the hook then does (section 2): the entry stays, the step ends with the hook's error and is not
+      taken, and the next one finds the entry;
     - a step taken, and a tick, drop the entries of what the instance then no longer owes;
     - a tick returns the responses owed beyond their bound to its caller, each time; it does not call `onViolation`, and
-      adds no entry. One at a clock that went back is refused before any monitor looks, so it finds and changes nothing
-      (durable-proof.md 3.7);
-    - outside the ranges of the date clocks no time passes in the instance: a step is refused there as
-      `outside_date_range`, and neither it nor a tick reports a response, adds an entry or drops one. The next step
-      inside the ranges, if there is one, finds the response;
+      adds no entry. Inside the ranges of the date clocks, one at a clock that went back is refused before any monitor
+      looks, so it finds and changes nothing (durable-proof.md 3.7);
+    - outside the ranges of the date clocks no time passes in the instance, so the reading is not compared with its
+      instant, also when it is before the ranges and below that instant: the clock is observed (A3), a step is refused
+      there as `outside_date_range`, and neither it nor a tick reports a response, adds an entry or drops one. The next
+      step inside the ranges, if there is one, finds the response;
     - the commit of a refused unit holds the entries of what the instance before the unit owes, of those that were in its
       ledger and those that the attempt reported, also the ones that a later member of the unit dropped (the unit
       answered, say). It commits when that differs from the ledger before, whatever else the attempt observed.

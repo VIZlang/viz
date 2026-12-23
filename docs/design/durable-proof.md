@@ -566,9 +566,11 @@ whatever the wall clock does. Gate `clock`, with a mutation for each part of the
 - **`settle`** (0.1: the transport calls it) becomes line 6 of PUBLISH and its commit (line 7).
 - **`tick`** lets time pass and reports. It changes the state (`now`, the date units) but no model action depends on
   that change being kept: the next step passes time again (`passTime`). It commits only when a ledger of PO11
-  changed (an observation commit). At a reading below the instance's instant it is refused as a step is, before anything
-  is observed, and leaves the instance owing (rule O, 3.9): a tick that passed time backwards would let a step be taken
-  before one already taken, and `now(D)` go back.
+  changed (an observation commit). At a reading inside the ranges of the date clocks and below the instance's instant it
+  is refused as a step is, before anything is observed, and leaves the instance owing (rule O, 3.9): a tick that passed
+  time backwards would let a step be taken before one already taken, and `now(D)` go back. Outside the ranges, before
+  them included, it passes no time: the instant stays, so no later step is let through, and what it commits is that the
+  clock was seen there (A3), as a step refused there does.
 - **An observation commit** keeps what a monitor recorded in an attempt that commits no step: the counters' readings
   of a timeline (`observeLines` keeps them at once, even for a refused step), the ledgers. It has no input and no
   outbox entries (decision Q17). For a unit refused whole it is the instance before the unit (the entity's initial one,

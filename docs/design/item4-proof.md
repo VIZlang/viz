@@ -483,11 +483,32 @@ were.
 before any step (`runtime.tz_stored_mismatch`). An instance with no record counts as an empty list: it was stored by a
 program with no named zone, or by a build from before the record, whose rules are not known. The release, the zone's
 name and the type's name are not compared: by Lemma 7 the hash alone fixes what a clock reads, so a release that changed
-another zone, or a zone that the new release calls by another name, changes no step. The one part of an instance that
-holds names of zones besides the record is the ledger of A5, the episodes of `tz_rules_differ` that are going on. An
-episode is of the rules of a clock, not of the name: the instance taken has the ledger under the module's names, each
-name of the old record replaced by the module's name of the zone of the same clock. So an episode is reported once over
-a rename, and ends under the new name.
+another zone, or a zone that the new release calls by another name, changes no step. No other part of an instance holds
+the name of a zone. The ledger of A5, the episodes of `tz_rules_differ` that are going on, holds places in the record:
+an episode is of the rules of a clock, and equal lists have the same rules at the same place, whatever each release
+calls them. (An instance stored before the ledger was by places has names there: each is read as every place that its
+own record gives that name.)
+
+**Lemma 9.** Over runs of modules whose lists of hashes are equal, each episode of each clock (a longest run of the
+observations of A5 at which the host's data for the clock's zone, by the name that the module of the run gives it,
+differs from the pinned rules) is told once, by a report that names that zone, and nothing else is told.
+
+*Proof.* At an observation, all the clocks of one name are compared alike: they have one zone, whose pinned offset and
+whose host's offset at that instant are one each. The step takes a clock out of the ledger when the two agree. When they
+differ it puts in the clocks of the name that are not there, and tells the name when there is one. So, by induction on
+the observations, after each of them the ledger is the set of the clocks that differ at it, since the step reads no name
+but its own module's, and the import between two runs keeps the places, which name the same clocks in both. A clock's
+episode begins at an observation where it differs and was not in the ledger, and at such an observation its name is
+told; a name is told at no other. ∎
+
+The three ways in which a release may change the names are cases of it.
+- *Renamed*: the clocks of `Europe/Paris` are now of a zone of another name. They stay in the ledger. An episode is told
+  once over the rename, and ends when the host agrees under the new name.
+- *Split*: two clocks of one name are now of two. Both are in the ledger, or neither, so an episode of the one name is
+  told under neither of the two; and from then on each ends and begins by itself.
+- *Merged*: clocks A and B of two names are now of one. When the host differed for B's old name alone, only B is in the
+  ledger. If the host differs for the one name now, A's episode begins there, and is told; B's goes on. A ledger by
+  names would have held the one name for B, and A's episode would never have been told.
 
 **Theorem 3.** Let runs of a module M, and then of a module M′, act on one store, the two generated from programs that
 differ at most in the release and in the names of their zones. (i) *Equal rules.* Every history of an instance over all
@@ -502,9 +523,7 @@ instant, the ends and lengths of units, a timer at a date, the range), and W ove
 offset in which an instant is written). By Lemma 7 equal hashes give equal values of all of them, clock by clock. The
 labels, the calendar and the windows read no zone. So the step functions of M and M′ are equal, on every state and
 input, and so are the initial states: a history of one is a history of the other. The ledger of A5 is read by no step,
-and taking it under the module's names (the rule above) is a function of the two records, which have the same clocks at
-the same places. A refused unit's commit writes the ledger with the record it is named by, and the instance before it is
-compared with it under one record's names. (ii) Every step of the runtime (a
+and by Lemma 9 its reports are those of one run, but for the names of the zones. (ii) Every step of the runtime (a
 message or a unit, a timer, a timeout, a tick) runs on the instance that `importInstance` gave it, so none runs. What
 the durable runtime does with no step reads no rule: the check of the store, the answer of a retry from its commit
 record, the pending reports, the hand-off of a committed message (its text was fixed by the commit), its settlement
@@ -527,7 +546,9 @@ the step taken, and its commit and its messages with it. The refusal takes nothi
   nothing committed or recorded: the error `runtime.tz_stored_mismatch`, and over HTTP 503 with `Retry-After: 60`. A 503
   says that the message was not taken and may be sent again. What the sender then does is its own rule. A durable VIZ
   sender keeps it in flight, never settled `lost`, and hands it again after that delay (docs/design/durable-op6.md,
-  11.5): from it no message is lost, and none repeats faster. A sender of `serveHttp` does what it does with any 5xx: it
+  11.5): from it no message is lost, and one run of it does not hand the message again sooner. (It holds the instant in
+  memory. A sender that restarts hands its messages in flight at its restart, so it may ask again before the delay is
+  over, and is refused again.) A sender of `serveHttp` does what it does with any 5xx: it
   reads no `Retry-After`, makes its `attempts` (3 unless set), `retryDelay` apart (200 ms), then settles the message
   lost and tells its host (`onLost`), which has the message and may keep it. A client outside VIZ is asked to wait by
   the header, and nothing here rests on its doing so.
@@ -659,8 +680,10 @@ it is built, takes them from there.
   such step. Read from the wall clock, `now(D)` would there be a unit that has passed in `zone-midnight`,
   `zone-midnight-passed` and `zone-october`. In `zone-half-hour`, `zone-seconds` and `zone-two` the clock goes back
   inside the unit it shows, and the two readings give one unit: their steps show that no unit begins and no timer fires
-  in the stretch. `test/zones-runtime.ts` steps at each quarter of an hour of the two midnights, with that mutation.
-  Each is a trace `viz run` replays and the runtime reproduces, step by step, over HTTP and in process.
+  in the stretch. The runner holds the list of these cases, each with its zones, and fails when a case's clocks do not
+  go back as the list says, so one whose dates are moved off its transition is found. `test/zones-runtime.ts` steps at
+  each quarter of an hour of the two midnights, with that mutation. Each is a trace `viz run` replays and the runtime
+  reproduces, step by step, over HTTP and in process.
 - **G4. No host zone.** The test suite and the corpus run under `TZ=UTC`, `TZ=Pacific/Kiritimati` and
   `TZ=America/St_Johns` with identical output, byte for byte, but for what differs between two runs under one zone (a
   duration a test measured, which it prints with `~` before it, and a random name: a deadline or an instant must be the
