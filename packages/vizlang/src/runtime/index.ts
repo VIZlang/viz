@@ -375,6 +375,11 @@ export interface RuntimeOptions {
 /** A message the runtime cannot take: unknown port or message, a value outside its type, or no key on a keyed
  *  port. */
 export class BadMessage extends Error {}
+/** A step refused because the clock reads less than the instance's last instant; `runtime`: whose clock (the durable
+ *  runtime tells its own apart from one that an external passes on). */
+export class ClockWentBack extends Error {
+  constructor(message: string, readonly runtime: object) { super(message); }
+}
 
 /** A thrown value as text, never throwing itself (a bigint, a circular object, an object whose toString throws). */
 export function describeThrown(v: unknown): string {
@@ -1128,7 +1133,7 @@ export class Runtime {
   /** Before a step at `now`: time passes in the instance's state; a deadline passed beyond its lag is a breach. */
   private passTime(inst: Instance, s: State, now: number, fresh: string[]) {
     if (!this.sem.timed) return;
-    if (now < s.now!) throw new Error(`the runtime's clock went back, from ${s.now} to ${now}`);
+    if (now < s.now!) throw new ClockWentBack(`the runtime's clock went back, from ${s.now} to ${now}`, this);
     s.now = now;
     this.sem.syncDates(s);
     this.observeLag(inst, s, now, fresh);
