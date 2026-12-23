@@ -8,8 +8,8 @@ import type { check as Check } from "../../src/check/oracle.js";
 export interface Compared { verdict: string | null; why: string | null; jumps: number; tails: number; stepped: number; periods: number }
 
 export function comparePeriodic(check: typeof Check, service: string, component: string, maxStates: number): Compared {
-  const stats = { jumps: 0, tails: 0, stepped: 0 };
-  const out = (verdict: string | null, why: string | null): Compared => ({ verdict, why, ...stats, periods });
+  const stats = { jumps: 0, tails: 0, stepped: 0, again: false };
+  const out = (verdict: string | null, why: string | null): Compared => ({ verdict, why, jumps: stats.jumps, tails: stats.tails, stepped: stats.stepped, periods });
   let periods = 0;
   const plainStates = new Set<string>(), fastStates = new Set<string>();
   // a counterexample of either search was replayed by `viz run` inside it: one it cannot replay is thrown
@@ -19,6 +19,8 @@ export function comparePeriodic(check: typeof Check, service: string, component:
   const verdict = plain.result === "violation" ? plain.kind : plain.result;
   try { fast = check(service, component, { maxStates, discrete: fastStates, accelerate: true, stats }); } catch (e) { return out(verdict, `with acceleration: ${(e as Error).message}`); }
   if (plain.result === "inconclusive" && plain.code === "limit.state_budget") return out(null, null);
+  // the result would be the other search's, and the comparison one of it with itself
+  if (stats.again) return out(verdict, "the accelerated search stops at a limit that the search without acceleration does not reach");
   if (fast.result !== plain.result) return out(verdict, `${plain.result} without acceleration, ${fast.result} with it`);
   if (plain.result === "violation" && fast.result === "violation" && plain.kind !== fast.kind) return out(verdict, `${plain.kind} without acceleration, ${fast.kind} with it`);
   if (plain.result === "violation" && plain.kind !== "unreachable_goal") {
@@ -41,4 +43,42 @@ export function comparePeriodic(check: typeof Check, service: string, component:
   if (rest(plain) !== rest(fast)) return out(verdict, "the results differ beyond the counts");
   if (!stats.jumps && !stats.tails && (plain as { states: number }).states !== (fast as { states: number }).states) return out(verdict, "no period was accelerated, and the counts differ");
   return out(verdict, null);
+}
+
+/** The comparison of the gate of Proposition D (docs/design/item7-proof.md, section 8): one program, with small budgets
+ *  around the number of states that the search without acceleration needs. What that search concludes, the check with
+ *  acceleration and the same budget concludes. `saved`: the budgets where the accelerated search stopped at a limit and the
+ *  other one, run after it, did not; `both`: where both stopped; `gained`: where only the other one stopped. */
+export interface Budgets { why: string | null; ran: number; saved: number; both: number; gained: number }
+
+export function compareBudgets(check: typeof Check, service: string, component: string, only?: number[]): Budgets {
+  const out: Budgets = { why: null, ran: 0, saved: 0, both: 0, gained: 0 };
+  const whole = check(service, component, { maxStates: 20_000 });
+  if (whole.result === "error") return { ...out, why: `does not typecheck: ${JSON.stringify(whole.errors)}` };
+  const n = "states" in whole ? whole.states : 0;
+  for (const maxStates of only ?? [...new Set([n >> 1, n - 1, n, n + 2, n + 6, Math.ceil(n * 1.3)])].filter((b) => b >= 1 && b <= 20_000)) {
+    const stats: { jumps?: number; tails?: number; again?: boolean } = {};
+    const plain = check(service, component, { maxStates }), fast = check(service, component, { maxStates, accelerate: true, stats });
+    out.ran++;
+    const bad = (why: string): Budgets => ({ ...out, why: `with ${maxStates} states: ${why}` });
+    if (plain.result === "error" || fast.result === "error") return bad("an error");
+    const acc = "acceleration" in fast ? fast.acceleration : undefined;
+    const same = JSON.stringify(plain) === JSON.stringify({ ...fast, acceleration: undefined });
+    if (plain.result !== "inconclusive") {
+      if (fast.result !== plain.result || (plain.result === "violation" && fast.result === "violation" && plain.kind !== fast.kind)) return bad(`${plain.result} without acceleration, ${fast.result} with it`);
+      // a verdict of the other search is given byte for byte
+      if ((stats.again || (plain.result === "violation" && plain.kind !== "unreachable_goal")) && (!same || acc)) return bad("the verdict of the search without acceleration is not given byte for byte");
+      if (stats.again) out.saved++;
+    } else if (fast.result !== "inconclusive") {
+      if (whole.result !== "inconclusive" && whole.result !== fast.result) return bad(`${fast.result} with acceleration, and it is ${whole.result}`);
+      out.gained++;
+    } else if (stats.again) {
+      if (!same || !/^the accelerated search stopped first, /.test(acc?.note ?? "")) return bad("both stopped, and the result is not the one without acceleration, with the note");
+      out.both++;
+    } else if (stats.jumps || stats.tails) {
+      // explored to the end past a cut run, or with a violation whose counterexample is not given
+      if (fast.code !== "limit.external_calls" && fast.code !== "limit.accelerated_trace") return bad(`the accelerated search stopped (${fast.code}), and the other one did not run`);
+    } else if (!same) return bad("nothing was accelerated, and the results differ");
+  }
+  return out;
 }

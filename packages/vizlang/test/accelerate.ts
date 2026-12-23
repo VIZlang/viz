@@ -1,7 +1,8 @@
 // Item 7 of 0.2, milestones M1 to M3: acceleration of periodic timers (docs/design/item7-proof.md): the periods where
 // nothing else can happen (Theorem B), and all the periods from one on as one zone (Theorem A). The closed form of the
 // iterates against the periods one at a time (Lemma 1), the tail against the iterates, G3's poll and heartbeat, G2's gap,
-// programs that each aim at one condition, G5's counterexamples of the accelerated search, what the output says, and the
+// programs that each aim at one condition, G5's counterexamples of the accelerated search, small budgets (Proposition D:
+// a result is never lost to the option), what the output says, and the
 // mutations of section 12 that the code carries: each must fail G1 or G5 (differential/periodic.ts, on the seeds of
 // generate-periodic.ts and on the programs here), or, for those that change no verdict, the cost of G3.
 //
@@ -14,7 +15,7 @@ import { check } from "../src/check/oracle.js";
 import { iterate, tail, worthATail } from "../src/check/accelerate.js";
 import { Zone, le } from "../src/check/dbm.js";
 import { renderText } from "../src/text.js";
-import { comparePeriodic } from "./differential/periodic.js";
+import { compareBudgets, comparePeriodic } from "./differential/periodic.js";
 import { generatePeriodic } from "./differential/generate-periodic.js";
 import { rng } from "./differential/generate-timed.js";
 
@@ -196,7 +197,8 @@ console.log("[G3: the cost with two periodic timers]");
   // each cuts the other's wait: no tail fits, the cost is the one without acceleration, and it grows with the deadline
   // (item7-proof.md, O6). Every tail that is not empty, taken, stores more than twice as many states
   const budget = twoTimers(3, 2, 1, 20), plain = check(...budget), fast = check(...budget, { accelerate: true, maxStates: states(plain) });
-  line(plain.result === "proved" && fast.result === "proved" && states(plain) === states(fast), `3 ms and 2 ms inside 20 ms: ${states(plain)} states without, ${states(fast)} with, inside the same budget`);
+  // (`acceleration` in the result: it is the accelerated search's own, not the one that runs when it stops)
+  line(plain.result === "proved" && fast.result === "proved" && !!accel(fast) && states(plain) === states(fast), `3 ms and 2 ms inside 20 ms: ${states(plain)} states without, ${states(fast)} with, inside the same budget`);
   const grow = [10_000, 20_000].map((D) => [check(...twoTimers(1000, 1000, 300, D)), check(...twoTimers(1000, 1000, 300, D), { accelerate: true })]);
   line(grow.every(([a, b]) => a.result === "proved" && b.result === "proved" && states(a) === states(b)) && states(grow[1][1]) > 1.5 * states(grow[0][1]),
     `two of 1 s with a lag of 300 ms inside 10 s and 20 s: ${grow.map(([a, b]) => `${states(a)} without, ${states(b)} with`).join("; ")}`);
@@ -545,6 +547,9 @@ const outOfOrder = (per: number, oth: number, hb: string) => beat({ service: "  
   .replace("on hb { start hb after 2ms }", `on m[x].t { if x == ${per} { ${hb}  start m[x].t after 2ms } }`)) as unknown as readonly [string, string];
 directed["two timers of entries put in out of order"] = outOfOrder(2, 0, "");
 directed["the same, and the entry put back in each period"] = outOfOrder(1, 0, "remove m[x]  m[x] = { }");
+// the corpus's program with a periodic timer: its tail while the client may send, its jump once it may not
+const CASE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "test", "conformance", "cases", "heartbeat");
+directed["the heartbeat of the conformance cases"] = [fs.readFileSync(path.join(CASE, "service.viz"), "utf8"), fs.readFileSync(path.join(CASE, "component.viz"), "utf8")];
 /** a program with a clock of dates, which reads now(D) if nothing else is given: its hours are long, so are the periods */
 const dated = (zone: string, o: { service?: string; msg?: string; vars?: string; req?: string; rest?: string } = {}) =>
   beat({ types: `type Hour = date 1h in @2027-03-28T00:00 .. @2027-03-28T04:00 zone ${zone}\n`, vars: "  var h: Hour\n", req: "h = now(Hour)", rest: reply, ...o })
@@ -566,8 +571,8 @@ const EXPECTED: Record<string, readonly [verdict: string, reach: "jump" | "tail"
   "G2: the gap of section 5, in its own numbers": ["proved", "stepped"],
   "the same with nothing else possible: a jump": ["proved", "jump"],
   "a gap after a firing at one instant": ["proved", "stepped"],
-  "a period before the tail's first": ["property", "tail"],
-  "a gap above the largest offset": ["proved", "tail"],
+  "a period before the tail's first": ["property", "stepped"],
+  "a gap above the largest offset": ["proved", "stepped"],
   "another timer that ends the wait, observed": ["proved", "tail"],
   "a deadline only a late period can pass": ["property", "tail"],
   "a request clause kept": ["proved", "tail"],
@@ -589,7 +594,10 @@ const EXPECTED: Record<string, readonly [verdict: string, reach: "jump" | "tail"
   "a violation at a fraction of a ms, after a tail": ["property", "tail"],
   "two timers of entries put in out of order": ["property", "tail"],
   "the same, and the entry put back in each period": ["property", "tail"],
+  "the heartbeat of the conformance cases": ["proved", "jump"],
 };
+/** the seeds for the gate of small budgets */
+const SMALL = 130;
 /** the one whose tail holds too few periods to be taken, and is taken with the rule of cost off: the mutations need it */
 const SHORT = "a gap after a firing at one instant";
 
@@ -613,10 +621,61 @@ const gate = (chk: typeof check, n: number): { why: string | null; where: string
 };
 /** whether the programs of a run of the gate skip periods, and take tails that are not empty, often enough */
 const reached = (g: { jumps: number; tails: number }): boolean => g.jumps > seeds / 20 && g.tails > seeds / 20;
-/** G3's heartbeat: how its cost grows with the deadline, or null */
+/** the one whose tail would start beyond the constants of the program: it would save nothing */
+const BEYOND = "a gap above the largest offset";
+/** G3's heartbeat: how its cost grows with the deadline; or a tail beyond the constants, taken; or null */
 const cost = (chk: typeof check): string | null => {
   const [a, b] = [40, 80].map((n) => states(chk(...heartbeat(1000, 300, n * 1000), { accelerate: true })));
-  return a === b ? null : `${a} states inside 40 periods, ${b} inside 80`;
+  if (a !== b) return `${a} states inside 40 periods, ${b} inside 80`;
+  const [c, d] = [false, true].map((accelerate) => states(chk(...directed[BEYOND], { accelerate })));
+  return c === d ? null : `${BEYOND}: ${c} states without, ${d} with`;
+};
+
+/** A wait of 60 periods in which nothing else can happen, and then a message with many values or, `ordered`, with more
+ *  orders than a budget; beside them, a violation in 9 steps. The search without acceleration meets the violation first; a
+ *  jump puts the message one level away. */
+const beside = (ordered: boolean) => [`
+${ordered ? "type T = ordered\n" : ""}contract C {
+  message Slow
+  message Go
+  message Late
+  message Many(${ordered ? "a: T, b: T, c: T, d: T, e: T" : "n: int[0..40]"})
+  message B
+  message Bad
+  queue 1
+  protocol { initial I  I ? Slow -> W  W ! Late -> X  X ? Many -> Y  I ? Go -> G1  G1 ? B -> G2  G2 ? B -> G3  G3 ? B -> G4  G4 ? B -> G5  G5 ! Bad -> D }
+}
+service S {
+  provides cli: C
+  time { timer lag 0ms }
+  property no: never cli!Bad
+}
+`, `
+component K for S {
+  timer hb
+  timer tm
+  var n: int[0..5] = 0
+  on cli?Slow { start hb after 1ms  start tm after 60ms }
+  on hb { start hb after 1ms }
+  on tm { cancel hb  send cli!Late }
+  on cli?Go { }
+  on cli?Many(${ordered ? "a, b, c, d, e" : "m"}) { }
+  on cli?B { n = n + 1  if n >= 4 { send cli!Bad } }
+}
+`] as const;
+/** Proposition D on the programs above, the directed ones and `n` seeds, up to the first failure */
+const budgets = (chk: typeof check, n: number): { why: string | null; saved: number; both: number; gained: number; ran: number } => {
+  const sum = { why: null as string | null, saved: 0, both: 0, gained: 0, ran: 0 };
+  const one = (where: string, x: readonly [string, string], only?: number[]) => {
+    const r = compareBudgets(chk, x[0], x[1], only);
+    if (r.why) sum.why = `${where}: ${r.why}`;
+    for (const k of ["saved", "both", "gained", "ran"] as const) sum[k] += r[k];
+    return !r.why;
+  };
+  if (!one("a jump, and a message with many values", beside(false), [40, 80]) || !one("a jump, and a message with too many orders", beside(true), [20_000])) return sum;
+  for (const [name, x] of Object.entries(directed)) if (!one(name, x)) return sum;
+  for (let seed = 1; seed <= n; seed++) { const g = generatePeriodic(seed, true); if (!one(`seed ${seed}`, [g.service, g.component])) return sum; }
+  return sum;
 };
 
 console.log("[G1 on the directed programs]");
@@ -625,6 +684,10 @@ for (const [name, [s, c]] of Object.entries(directed)) {
   const [verdict, reach] = EXPECTED[name] ?? [];
   const does = r.jumps ? "jump" : r.tails ? "tail" : r.stepped ? "stepped" : "no cycle";
   line(!r.why && r.verdict === verdict && does === reach, `${name}: ${r.verdict}, ${r.jumps} skipped, ${r.tails} with a tail, ${r.stepped} one at a time${r.periods ? `, ${r.periods} periods in its own counterexample` : ""}${r.why ? `: ${r.why}` : ""}`);
+}
+{
+  const [s, c] = directed["the heartbeat of the conformance cases"], a = check(s, c), b = check(s, c, { accelerate: true }), k = accel(b);
+  line((k?.jumps ?? 0) > 0 && (k?.tails ?? 0) > 0 && states(b) < states(a), `the heartbeat of the conformance cases: ${states(a)} states without, ${states(b)} with; ${k?.jumps} chains skipped, ${k?.tails} tails`);
 }
 // section 5.1: a program with a clock of dates has no cycle, by C2 (the guard on the end of the unit is in the log)
 for (const [name, [s, c]] of Object.entries(DATED)) {
@@ -695,10 +758,30 @@ console.log("[G5: the counterexamples of the accelerated search]");
   line(asks.result === "violation" && asks.steps.length > 10_000 && took < 60_000, `8,000 periods that each ask about a new value: ${asks.result}, ${asks.result === "violation" ? asks.steps.length : 0} steps (~${(took / 1000).toFixed(1)} s)`);
 }
 
+console.log("[small budgets: what the search without acceleration concludes is never lost to the option (Proposition D)]");
+{
+  for (const [ordered, maxStates, code] of [[false, 80, "state budget of 80 states"], [true, 20_000, "ordered fields"]] as const) {
+    const x = beside(ordered), stats: { jumps?: number; tails?: number; again?: boolean } = {};
+    const plain = check(...x, { maxStates }), fast = check(...x, { maxStates, accelerate: true, stats });
+    line(plain.result === "violation" && stats.again === true && stats.jumps === 1 && stats.tails === 0 && JSON.stringify(plain) === JSON.stringify(fast),
+      `a jump puts ${code} before a violation: the other search runs, and gives it byte for byte (${states(plain)} states)`);
+  }
+  // both stop: the other search's result, and what the accelerated one did
+  const x = heartbeat(1000, 50, 60_000), y = check(...x, { maxStates: 100 }), z = check(...x, { maxStates: 100, accelerate: true }), note = accel(z)?.note ?? "";
+  line(y.result === "inconclusive" && z.result === "inconclusive" && accel(y) === undefined && (accel(z)?.tails ?? 0) > 0 && JSON.stringify({ ...z, acceleration: undefined }) === JSON.stringify(y) &&
+    /^the accelerated search stopped first, and this is the result of the search without acceleration, which ran then: state budget of 100 states/.test(note),
+    `both stop at 100 states: the result of the search without acceleration, and the note: ${note.slice(0, 60)}`);
+  // nothing skipped: the search is the one without acceleration, and does not run twice
+  const stats: { again?: boolean } = {}, w = check(...twoTimers(3, 2, 1, 20), { maxStates: 50, accelerate: true, stats });
+  line(w.result === "inconclusive" && !stats.again && accel(w)?.jumps === 0 && accel(w)?.tails === 0, "with nothing skipped before the limit, no second search");
+  const b = budgets(check, SMALL);
+  line(!b.why && b.saved >= 5 && b.both > 20 && b.gained > 20, b.why ?? `${b.ran} budgets: ${b.saved} where only the accelerated search stops, ${b.both} where both do, ${b.gained} where only the other does`);
+}
+
 // ---------------------------------------------------------------- the mutations
 
-/** A mutation: what it breaks (`cost`: no verdict, only the cost that G3 pins; `every`: nothing, the control of `EVERY`; `bound`: only that of BOUNDS), and the texts it replaces (each occurs once in its file of src/check). */
-interface Mutation { name: string; what: string; cost?: true; every?: true; bound?: string; edits: [file: string, from: string, to: string][] }
+/** A mutation: what it breaks (`cost`: no verdict, only the cost that G3 pins; `budget`: the results at a limit, which `budgets` compares; `every`: nothing, the control of `EVERY`; `bound`: only that of BOUNDS), and the texts it replaces (each occurs once in its file of src/check). */
+interface Mutation { name: string; what: string; cost?: true; every?: true; budget?: true; bound?: string; edits: [file: string, from: string, to: string][] }
 const A = "accelerate.ts", K = "keyed.ts";
 /** the rule of cost off: every tail that is not empty is taken. The mutations of Theorem A carry it, so that they show on
  *  programs of short deadlines too; the code with it alone must agree with the plain search as the code does */
@@ -755,6 +838,12 @@ const MUTATIONS: Mutation[] = [
   { name: "other-bound", what: "a bound that passes first must be the one of the violation found", edits: [[K, "if (at.length && r.result", "if (at.length < 0 && r.result"]] },
   { name: "one-build", what: "a tail always has its first number of periods", edits: [[K, "if (need.some((x, i) => x !== periods[i])) return need;", ""]] },
   { name: "tail-ends", what: "the tail has only its first period", cost: true, edits: [[A, "Math.min(n0 * c.P, k.M + k.shift + 1), null);", "Math.min(n0 * c.P, k.M + k.shift + 1), n0 * (c.P + L));"]] },
+  { name: "beyond-constants", what: "a tail is taken also where it starts beyond the constants", cost: true, edits: [[A, "  if (firstInTail(c, L) * c.P > k.M + k.shift) return false;\n", ""]] },
+  // Proposition D
+  { name: "no-second-search", what: "nothing runs after the state budget stops the accelerated search", budget: true, edits: [[K, "if (over) return stopped(budgetResult());", "if (over) return budgetResult();"]] },
+  { name: "other-limit", what: "nothing runs after another limit stops the accelerated search", budget: true, edits: [[K, "if (lim) return stopped(limitResult(lim));", "if (lim) return limitResult(lim);"]] },
+  { name: "after-a-tail-only", what: "the other search runs only if a tail was taken", budget: true, edits: [[K, "if (!jumps && !tails) return own;", "if (!tails) return own;"]] },
+  { name: "both-silent", what: "both searches stop, and the result does not say so", budget: true, edits: [[K, "if (plain.result !== \"inconclusive\") return plain;", "if (plain) return plain;"]] },
   { name: "no-tail", what: "no tail is stored", cost: true, edits: [[K, "const next = t ? [k, as(t)] : [k];", "const next = [k];"]] },
 ];
 
@@ -777,8 +866,16 @@ console.log(`[the mutations; each must fail G1 on the directed programs or on ${
         fs.writeFileSync(f, text.replace(from, () => to));
       }
       const mod = await import(pathToFileURL(path.join(root, "check", "oracle.ts")).href) as { check: typeof check };
+      if (mu.budget) {
+        const r = budgets(mod.check, SMALL);
+        line(!!r.why, `${mu.name}: ${mu.what}: ${r.why ? `fails at ${r.why.slice(0, 170)}` : "SURVIVES"}`);
+        continue;
+      }
       if (mu.every) {
         const g = gate(mod.check, seeds), r = comparePeriodic(mod.check, ...directed[SHORT], 20_000);
+        // every tail costs more than the plain search here: a proof within its budget is kept
+        const two = twoTimers(3, 2, 1, 20), plain = check(...two), stats: { again?: boolean } = {}, kept = mod.check(...two, { maxStates: states(plain), accelerate: true, stats });
+        line(plain.result === "proved" && stats.again === true && JSON.stringify(kept) === JSON.stringify(plain), `${mu.name}: a proof of ${states(plain)} states, within that budget: kept, byte for byte`);
         line(!g.why && g.tails > base.tails && r.tails > 0, `${mu.name}: ${mu.what}: ${g.why ? `${g.where}: ${g.why}` : `every program agrees, a tail in ${g.tails}`}`);
         continue;
       }

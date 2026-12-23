@@ -64,11 +64,13 @@ function later(R: Zone, c: Cycle, inv: Inv, lo: number, hi: number | null): Zone
 /** n0 = ceil(P / L), for a lag L > 0: from the n0-th period on, the delays [jP, j(P + L)] of consecutive periods meet. */
 const firstInTail = (c: Cycle, L: number): number => Math.ceil(c.P / L);
 
-/** Whether the tail from `R` is worth a zone: whether it holds more than four periods, that is, whether the invariants of
- *  the other clocks leave room for the period n0 + 4. A rule of cost: a tail left out changes no result, since the
+/** Whether the tail from `R` is worth a zone: whether it starts within the constants of the program (past them the periods
+ *  are one zone already, extrapolated, and the ordinary search reaches it no later), and holds more than four periods,
+ *  that is, whether the invariants of the other clocks leave room for the period n0 + 4. A rule of cost: a tail left out changes no result, since the
  *  ordinary search finds its periods one by one (item7-proof.md, section 7). A tail is one more wide zone to expand, and
  *  where a second periodic timer cuts every wait short, such zones cost more than the few periods they stand for. */
 export function worthATail(R: Zone, c: Cycle, L: number, k: { shift: number; M: number }, inv: Inv): boolean {
+  if (firstInTail(c, L) * c.P > k.M + k.shift) return false;
   return later(R, c, inv, Math.min((firstInTail(c, L) + 4) * c.P, k.M + k.shift + 1), null) !== null;
 }
 

@@ -117,9 +117,9 @@ suggests. The language reference is [spec.md](spec.md).
     where clients may send at any time and the lag is 0, or a second periodic timer cuts the first one's waits short
     (two heartbeats of 1 s with a lag of 300 ms: 391 states inside 10 s, 3,631 inside 80 s, with and without the
     option), and for every timer of a program with a clock of dates (`now(D)`, a timer at a date, a window of a date
-    field). In some programs a few more states are stored with the option than without it, so a proof close to the state
-    budget may be lost with it: try without. These are open items, with their proposed solutions:
-    docs/design/item7-proof.md, O4, O6 and O3.
+    field). A result that the search without the option reaches within the state budget is not lost with it: that search
+    runs when the accelerated one stops, so a check that ends `inconclusive` may take twice the time. These are open
+    items, with their proposed solutions: docs/design/item7-proof.md, O4, O6 and O3.
   - With `--accelerate`, a counterexample marked `counterexample: "accelerated"` is a real run of the program, replayed
     by `viz run`, but it may not be the shortest: the search that finds the shortest stopped at the state budget first.
     A larger `--max-states` may give the shorter one. One that skips more than 100,000 periods, or whose steps in them

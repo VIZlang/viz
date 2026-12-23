@@ -454,6 +454,7 @@ export function stretchesLimit(clocks: Clocks, maxStates: number) {
     max_states: maxStates, code: "limit.date_stretches" as const,
   };
 }
+type Inconclusive = Extract<CheckResult, { result: "inconclusive" }>;
 
 /** The search. `worker`: internal, for a worker of the parallel search (par-worker.ts): the search is not run, and
  *  `worker` receives the store and the expansion of one state instead. */
@@ -816,7 +817,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   // ---- item 7 (docs/design/item7-proof.md): acceleration of periodic timers, with `opts.accelerate` only
   const accelerate = !!opts.accelerate && timed;
   /** the chains skipped (Theorem B), the firings of a cycle followed by a tail (Theorem A), and those taken as without
-   *  acceleration (no tail: no lag, or another deadline cuts it) */
+   *  acceleration (no tail: no lag, another deadline cuts it, or it starts beyond the constants) */
   let jumps = 0, tails = 0, stepped = 0;
   /** What stands for the successor `x` of state `id` (`s`, whose choices are `values`; `k`: its stored form) in the
    *  accelerated search, in order (section 7): `k` itself, unless `x` is a periodic cycle. Then, if its successor is
@@ -857,7 +858,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     acceleration: {
       jumps, tails, stepped,
       ...(stepped ? { note: `${sem.lag > 0
-        ? "a period of a timer in which something else can happen (a message, a fault, another timer or timeout, the bound of a property) is not accelerated yet when another deadline comes before enough later periods to take together"
+        ? "a period of a timer in which something else can happen (a message, a fault, another timer or timeout, the bound of a property) is not accelerated yet when another deadline comes before enough later periods to take together, or when they would start after every duration of the program"
         : "with a timer lag of 0 ms, a period of a timer in which something else can happen (a message, a fault, another timer or timeout, the bound of a property) is not accelerated yet"}: each such firing is explored one at a time, as without --accelerate` } : {}),
     },
   } : {});
@@ -890,6 +891,22 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       ...ms(),
       ...acceleration(),
     };
+  };
+  /** The result when the search stops at a limit (`own`). After a jump or a tail, the search without acceleration may
+   *  conclude with the same budget, so it runs then, and the result is its own; when it is `inconclusive` too,
+   *  `acceleration` says what this search did and why it stopped (item7-proof.md, section 8, Proposition D). */
+  const stopped = (own: Inconclusive): CheckResult => {
+    if (!jumps && !tails) return own;
+    if (opts.stats) opts.stats.again = true;
+    // the search is over: its tables are not kept beside those of the next one
+    for (const x of [states, bodies, zones, parent, how]) x.length = 0;
+    for (const x of [index, byDiscrete, skips]) x.clear();
+    const r: CheckResult = exploreKeyed(service, impl, { ...opts, accelerate: false, stats: undefined });
+    const plain = opts.timing ? { ...r, ...ms() } : r;
+    if (plain.result !== "inconclusive") return plain;
+    const a = acceleration().acceleration!;
+    const note = `the accelerated search stopped first, and this is the result of the search without acceleration, which ran then: ${own.reason}`;
+    return { ...plain, acceleration: { ...a, note: a.note === undefined ? note : `${note}; ${a.note}` } };
   };
   const goalReached = service.goals.map(() => false);
 
@@ -1356,10 +1373,10 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     const over = sem.readsOver(s, maxStates) ?? sem.readChoicesOver(values, maxStates);
     return over && { code: "limit.read_arguments", reason: readLimitText(over, maxStates) };
   };
-  const limitResult = (l: StateLimit): CheckResult => ({
+  const limitResult = (l: StateLimit): Inconclusive => ({
     result: "inconclusive", reason: l.reason, states: count(), max_states: maxStates, code: l.code, ...ms(), ...acceleration(),
   });
-  const budgetResult = (): CheckResult => ({
+  const budgetResult = (): Inconclusive => ({
     result: "inconclusive",
     reason: `state budget of ${maxStates} states exhausted before the search ended; this is a resource limit, not a verdict: ` +
       `raise it with --max-states <N> (command line) or the maxStates option (API)`,
@@ -1413,7 +1430,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     // its opaque and ordered parameters, which grow with the values present; more than the state budget are not listed
     const values = valuesOf(s, fresh(present.length), present);
     const lim = stateLimit(s, values);
-    if (lim) return limitResult(lim);
+    if (lim) return stopped(limitResult(lim));
     let k = 0, over = false;
     const f = expand(s, store ? null : zones[id], values, (x) => {
       transitions++;
@@ -1429,7 +1446,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     firstCut = keepCut ?? cutHere;
     if (opts.stats) { opts.stats.jumps = jumps; opts.stats.tails = tails; opts.stats.stepped = stepped; }
     if (f) return jumps || tails ? plainViolation(id, f, before) : violation(id, f, before);
-    if (over) return budgetResult();
+    if (over) return stopped(budgetResult());
     return null;
   };
 

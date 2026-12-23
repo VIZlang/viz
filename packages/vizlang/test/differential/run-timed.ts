@@ -22,7 +22,8 @@
 // fails when no program reaches one of the cells of its table (each rule, and each form of property that reads a sender,
 // by each kind of port: docs/design/item9-proof.md, 11.1).
 // With --periodic, the programs have a timer that re-arms itself (generate-periodic.ts), and the checker is compared with
-// itself, with and without `accelerate` (item 7, gate G1 of docs/design/item7-proof.md; differential/periodic.ts).
+// itself, with and without `accelerate` (item 7, gate G1 of docs/design/item7-proof.md; differential/periodic.ts),
+// and one program in four with small budgets too (its Proposition D).
 //
 //   tsx packages/vizlang/test/differential/run-timed.ts [--count N] [--from SEED] [--entries | --periodic | --frontend | --zones] [--verbose]
 import { check } from "../../src/check/oracle.js";
@@ -32,7 +33,7 @@ import { BESIDE as BESIDES, generatePeriodic } from "./generate-periodic.js";
 import { PROGRAMS, generateFrontend } from "./generate-frontend.js";
 import { generateZones } from "./generate-zones.js";
 import { compareZones } from "./zones.js";
-import { comparePeriodic } from "./periodic.js";
+import { compareBudgets, comparePeriodic } from "./periodic.js";
 import { handlesOf, renameHandles } from "../../src/check/timed.js";
 import type { State } from "../../src/run/step.js";
 import type { Value } from "../../src/lang/typecheck.js";
@@ -70,6 +71,7 @@ const kindOf = (g: { service: string; component: string }) => (/ max \d/.test(g.
 
 /** the forms of generate-periodic.ts that came after the proof of Theorem A */
 const FORMS: [string, RegExp][] = [["a period in a variable", /start hb after per /], ["a period in an entry of a map", /start hb after m\[0\]\.per /], ["a request clause", / request Req /]];
+const SAVED = "a small budget that stops the accelerated search alone: the other's result";
 const tally = new Map<string, number>();
 const bump = (k: string) => tally.set(k, (tally.get(k) ?? 0) + 1);
 let disagreements = 0;
@@ -145,6 +147,13 @@ for (const seed of sh.seeds) {
     if (r.tails) bump(`later periods as one zone: ${r.verdict === "proved" ? "proved" : "violation"}`);
     if (r.periods) bump("its own counterexample has periods skipped");
     if (r.stepped) bump("periods explored one at a time");
+    // one program in four also with small budgets (Proposition D, section 8 of the document)
+    if (seed % 4 === 0) {
+      const b = compareBudgets(check, g.service, g.component);
+      if (b.why) { fail(b.why); continue; }
+      if (b.saved) bump(SAVED);
+      if (b.both) bump("a small budget that stops both searches");
+    }
     if (r.jumps || r.tails) for (const [what, has] of FORMS) if (has.test(g.service + g.component)) bump(`accelerated, with ${what}`);
     continue;
   }
@@ -261,6 +270,8 @@ if (periodic) {
     const [proofs, violations] = ["proved", "violation"].map((k) => tally.get(`${what}: ${k}`) ?? 0);
     if (proofs < count / 20 || violations < count / 50) { console.log(`timed differential test FAILED: too few programs with ${what} (${proofs} proofs, ${violations} violations)`); process.exit(1); }
   }
+  const saved = tally.get(SAVED) ?? 0;
+  if (saved < count / 500) { console.log(`timed differential test FAILED: too few programs with a budget that stops the accelerated search alone (${saved})`); process.exit(1); }
   const own = tally.get("its own counterexample has periods skipped") ?? 0;
   if (own < count / 50) { console.log(`timed differential test FAILED: too few counterexamples of the accelerated search with periods skipped (${own})`); process.exit(1); }
   for (const [what] of FORMS) {

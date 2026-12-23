@@ -58,7 +58,8 @@ Options:
                    the output counts each kind. A counterexample is the one found
                    without the option, which runs the search again without it;
                    if that search stops at a limit, the accelerated one's own,
-                   marked in "acceleration".
+                   marked in "acceleration". When the accelerated search stops at a
+                   limit, the search without it runs too: no verdict is lost.
   --brokers MODE   how the search treats brokers (ports with redeliver or
                    dead_letter): "reference" (the default) or "native". Given, the
                    output has "search": the mode and, for native, each broker port
