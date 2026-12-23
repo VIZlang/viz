@@ -67,6 +67,9 @@ export interface State {
   ik?: Value;
   /** the records of the `dedup` ports (present only when a port has `dedup`) */
   dd?: Ded[];
+  /** item 9, RR-K: by port, the keys of the conversations that closed, on a port whose contract has `key fresh` (present
+   *  only when there is one); a key leaves when its value is nowhere else in the state (item9-proof.md, 6.12) */
+  uk?: Value[][];
   /** the results of the pure externals (F7) seen so far (present only when an external is pure); an entry leaves when
    *  an opaque or ordered argument of it is nowhere else in the state */
   px?: Memo[];
@@ -205,6 +208,8 @@ export interface SemanticsOptions {
   /** F7: keep every memo entry of the pure externals: `viz run`, whose traces and seeded runs may send a value again
    *  after it left the state, and the reference explorer */
   keepMemo?: boolean;
+  /** item 9, RR-K: keep every used key: `viz run`, whose traces name the keys */
+  keepUsed?: boolean;
   /** where `new` takes its values (the runtime: values that never repeat). Default: the smallest `#n` not present in
    *  the state, nor made before in the same step. `n` counts the `new`s of the step, from 0. */
   fresh?: (type: string, n: number) => Value;
@@ -492,6 +497,13 @@ export function opaqueIn(x: unknown, out: Set<string> = new Set()): Set<string> 
   return out;
 }
 
+/** Every text in a part of a state. */
+function textsIn(x: unknown, out: Set<string> = new Set()): Set<string> {
+  if (typeof x === "string") out.add(x);
+  else if (x && typeof x === "object") for (const y of Object.values(x)) textsIn(y, out);
+  return out;
+}
+
 class NeedWatch extends Error { constructor(public property: string, public value: Value) { super("need-watch"); } }
 class NeedOrder extends Error { constructor(public n: number) { super("need-order"); } }
 
@@ -774,6 +786,7 @@ export class Semantics {
     if (this.keyed) state.cv = ports.map(() => []);
     if (this.opts.per) state.ik = opts.key ?? "#1";
     if (this.dedup) state.dd = [];
+    if (ports.some((p) => p.contract.key?.fresh)) state.uk = ports.map(() => []);
     if (this.pure.size) state.px = [];
     if (this.lines.length) state.tl = { h: this.lines.map(() => 0), r: this.lines.map((l) => l.N) };
     if (this.timed) {
@@ -812,6 +825,11 @@ export class Semantics {
     const cs = s.cv![i];
     if (this.kind[i] === "exchange") return cs.length ? 0 : -1;
     return cs.findIndex((c) => c.k === key);
+  }
+
+  /** Item 9, RR-K: the key `k` of port `i` was used by a conversation that closed, so it opens no other. */
+  usedKey(s: State, i: number, k: Value | undefined): boolean {
+    return !!s.uk && s.uk[i].includes(k!);
   }
 
   /** Every action enabled in `s`, in the fixed order of docs/spec.md "Search": ports in declaration order, rules in
@@ -941,10 +959,10 @@ export class Semantics {
         for (const vs of product(this.offered(p, dm, fields, values))) out.push({ type: "env_send", port, ...key, msg, values: vs });
       }
     };
-    for (const c of cs) if (used(c.ci) < p.contract.queue) sends(c.ev, this.keyProp(i, c.k));
+    for (const c of cs) if (used(c.ci) < p.contract.queue && !this.usedKey(s, i, c.k)) sends(c.ev, this.keyProp(i, c.k));
     if (cs.length < this.cap(i)) {
       const keys = kind === "exchange" ? [null] : kind === "inst" ? [s.ik!] : values(p.contract.key!.type).filter((v) => v !== null && !cs.some((c) => c.k === v));
-      for (const k of keys) sends(p.contract.initial, this.keyProp(i, k));
+      for (const k of keys) if (!this.usedKey(s, i, k)) sends(p.contract.initial, this.keyProp(i, k));
     }
     for (const c of cs) if (c.co.length) out.push({ type: "env_receive", port, ...this.keyProp(i, c.k) });
     for (const c of cs) if (c.ci.length) this.delivers(i, c.ci[0], { type: "deliver", port, ...this.keyProp(i, c.k) }, out);
@@ -1405,6 +1423,7 @@ export class Semantics {
     if (kind === "inst" && a.key !== undefined && a.key !== n.ik) throw new Error(`${a.type} ${a.port}: the key of this instance is ${JSON.stringify(n.ik)}`);
     const cs = n.cv![i];
     let ci = this.convIndex(n, i, key);
+    if (a.type === "env_send" && this.usedKey(n, i, key)) throw new Error(`env_send ${a.port}: a conversation of the key ${JSON.stringify(key)} closed, and 'key fresh' opens no other with it`);
     if (a.type === "env_send" && ci < 0) { // a new conversation
       if (cs.length >= this.cap(i)) throw new Error(`env_send ${a.port}: no room for another conversation`);
       cs.push({ k: key!, o: 0, mv: p.contract.initial, ev: p.contract.initial, ci: [], co: [], last: null });
@@ -1784,7 +1803,7 @@ export class Semantics {
    *  conversation of that key: a late copy of an opening opens a new one, unless a `dedup` record answers it. The
    *  entry goes once the component is out of it and nothing is in flight (an opening that was lost or refused
    *  leaves nothing either). A record of a `dedup` port goes once no copy of its message can arrive, even after its
-   *  conversation closed. */
+   *  conversation closed. With `key fresh`, the key of a conversation that closes is a used one (item 9, RR-K). */
   tidy(s: State): void {
     if (s.px?.length && !this.opts.keepMemo) this.forget(s);
     if (s.cv) {
@@ -1795,6 +1814,7 @@ export class Semantics {
           if (x.o === 1 && final(c, x.mv)) {
             x.o = 0;
             x.mv = c.initial;
+            if (c.key?.fresh) s.uk![i].push(x.k);
             delete x.te;
           }
           if (x.ev !== c.initial && final(c, x.ev)) x.ev = c.initial;
@@ -1809,6 +1829,11 @@ export class Semantics {
         // F9: also while a broker may still redeliver the message (`rd`, until the component's Ack)
         return !!c && (c.ci.some((m) => m.id === r.id) || c.last?.id === r.id || c.rd?.id === r.id);
       });
+    }
+    // item 9: a used key whose value nothing else holds is forgotten (item9-proof.md, Lemma K)
+    if (s.uk && !this.opts.keepUsed) {
+      const present = textsIn({ ...s, uk: null });
+      s.uk = s.uk.map((ks) => ks.filter((k) => present.has(k as string)));
     }
   }
 
@@ -1867,7 +1892,8 @@ export class Semantics {
     this.ports.forEach((p, i) => {
       if (this.kind[i] !== "plain") {
         const cs = s.cv![i];
-        const can = (cs.length < this.cap(i) && peerSends(p, p.contract.initial)) || cs.some((c) => used(c.ci) < p.contract.queue && peerSends(p, c.ev));
+        // (a new key is never a used one; the key of an instance may be)
+        const can = (cs.length < this.cap(i) && peerSends(p, p.contract.initial) && !(this.kind[i] === "inst" && this.usedKey(s, i, s.ik))) || cs.some((c) => used(c.ci) < p.contract.queue && peerSends(p, c.ev) && !this.usedKey(s, i, c.k));
         if (can) { free = true; if (!p.provided) quiet = true; }
         if (cs.some((c) => c.ci.length || c.co.length)) free = quiet = true;
         return;
@@ -1932,13 +1958,8 @@ export class Semantics {
   private forget(s: State): void {
     const px = s.px!;
     delete s.px;
-    const present = new Set<string>();
-    const walk = (x: unknown): void => {
-      if (typeof x === "string") present.add(x);
-      else if (Array.isArray(x)) x.forEach(walk);
-      else if (x && typeof x === "object") Object.values(x).forEach(walk);
-    };
-    walk(s);
+    // (a used key is no place of its value: it is forgotten itself when no other holds it)
+    const present = textsIn({ ...s, uk: null });
     s.px = px.filter((m) => this.pure.get(m.n)!.every((k) => present.has(m.a[k] as string)));
   }
 

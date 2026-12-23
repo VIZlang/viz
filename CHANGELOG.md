@@ -40,6 +40,12 @@ breaking changes.
 
 ### Added
 
+- **`key fresh` in a contract with request clauses (item 9 of 0.2, decision Q17 (a); docs/spec.md, "Fresh keys";
+  docs/design/item9-proof.md, 6.12).** `key fresh k: K` says that a key is used by one conversation only. The checker's client
+  never opens a conversation with a used key, and its state keeps a used key only while the program can compare it (Lemma
+  K, checked against the search that keeps them all). The runtime refuses such an opening while it remembers the key
+  (`runtime.key_reuse`, reported as `client_deviation`). New codes `type.key_fresh` and `runtime.key_reuse`. A program without
+  `key fresh` has the same verdict, the same states and the same module.
 - **Requests, reads and senders in the generated code and the runtime, in process (item 9 of 0.2, milestone M2;
   docs/spec.md, "In the runtime"; docs/design/item9-proof.md, 3.8).** `viz gen` and `Runtime` take programs with request
   clauses, reads and senders. A request is answered once: `Delivery` has its `reply` (and `replies`, those of the step,

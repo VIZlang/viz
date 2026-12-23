@@ -156,6 +156,11 @@ contract Cart {
 most `D` after the component receives it, and that `T` is the reply the component sends when it cannot give one of
 the others in time (O2). `within` and `else` are required.
 
+`key fresh cart: CartId` in place of `key cart: CartId` says that a key is used by one conversation only: the client opens
+each conversation with a key that no closed conversation of the port had (decision Q17 (a)). `fresh` is a word of the
+language only there, before a name: `key fresh: K` is a key named `fresh`. The model's peer never does otherwise (RR-K,
+2.2), and the runtime refuses the client that does (3.8).
+
 Type rules (codes in section 2.7). Let `Q` be the states of the protocol, `I` its **idle** states and `P` its
 **pending** states.
 
@@ -171,6 +176,10 @@ Type rules (codes in section 2.7). Let `Q` be the states of the protocol, `I` it
   own (OI-1).
 - **RR5 (ports).** An rr contract is used on a `provides` port, which is `dedup` whether or not it says so (section
   3.1 needs the records), or on a `requires` port of a component that calls such a service (section 8.6).
+- **RR6 (fresh keys).** `key fresh` is in a contract with request clauses, used on `provides` ports. In another contract
+  nothing tells a client that opens a key again from a copy of its first message that the network brings late, since only
+  these ports have a record of each request; and on a `requires` port it is the component that opens, which RR-K says
+  nothing of (OI-18).
 
 The clause generates, for each request `Req` of port `p`, the property (named `p.Req.answered`, listed in the
 verdict):
@@ -201,6 +210,16 @@ Three rules change the semantics (docs/spec.md, "Semantics"), on rr ports only; 
   record (check 8, 3.2) with the same refusal, so a request is refused at most once and never taken after its refusal.
 - **RR-F (faults).** `loss`, `dup` and `reorder` budgets that name an rr port apply to its requests only. With RR-S
   and the records of section 3.1 they are not needed for HTTP clients (Theorem F); a program may still declare them.
+
+A contract with `key fresh` has one rule more:
+
+- **RR-K (a used key opens nothing).** A key is **used** on port `p` when a conversation of it that the component took part
+  in closed (the component's side reached a final state). Rule 1 offers no message that opens a conversation of `p` with a
+  used key, and a trace that sends one is refused as not enabled. An opening that the component did not take does not use
+  its key: one that was refused (RR-R) or lost leaves the client where it was, free to ask again, with a new request id. In
+  a `per` component the port has one key, the instance's, so it has one conversation in the life of the instance. The
+  state keeps the used keys of each such port, and forgets one when nothing else in the state holds its value: Lemma K
+  (6.12) says why the verdict is the same as with all of them.
 
 The generated property needs `for each` with a timed `respond` on keyed ports. If the checker of 0.1 does not take
 that combination, M1 adds it with a differential test against the reference explorer (OI-9).
@@ -320,7 +339,8 @@ New codes, in the registry's areas (`src/codes/`), never renamed once released:
 | `type.rr_state_mixed` | RR2: a state with both `?` and `!` transitions out, or a pending state with none (`state`) |
 | `type.rr_alternation` | RR3: a `?` into a non-pending state, a `!` into a non-idle one, a pending state reached by two requests, or a reply outside its clause (`state`, `message`) |
 | `type.rr_timeout_or_idempotent` | RR4 |
-| `type.rr_port_side` | RR5: `serve within` on a port that is not a `provides` port with request clauses, or `redeliver` or `dead_letter` on a port with them (`port`, `contract`) |
+| `type.rr_port_side` | RR5: `serve within` on a port that is not a `provides` port with request clauses, or `redeliver` or `dead_letter` on a port with them; RR6: a contract with `key fresh` on a `requires` port (`port`, `contract`) |
+| `type.key_fresh` | RR6: `key fresh` in a contract without request clauses (`contract`) |
 | `type.read_impure` | RD1 (`read`, `construct`) |
 | `type.read_type` | RD2 (`read`, `type`) |
 | `type.read_definition` | RD3: a read undefined, defined twice, or clashing with a message (`read`) |
@@ -334,6 +354,7 @@ New codes, in the registry's areas (`src/codes/`), never renamed once released:
 | `runtime.sender_refused` | 403, PO14 |
 | `runtime.unauthenticated` | 401: the host's `authenticate` refused the request |
 | `runtime.id_reuse` | 409: a request id seen with another content (section 3.2) |
+| `runtime.key_reuse` | 409: an opening, under `key fresh`, with a key whose conversation closed (3.8) |
 | `runtime.contract_mismatch` | 409, section 2.5 |
 | `runtime.origin_refused` | 403, section 3.5 |
 | `runtime.rr_needs_durable` | `serveHttp` refuses to start a service with an rr port (decision Q5) |
@@ -496,6 +517,7 @@ it, not at the answer.
 | 202 `parked` | set aside (refusal policy) | definite | the request is not answered; state as before it | `~Parked`, RR-R |
 | 409 `rejected`, `reason` `protocol` | not taken | definite | `client.desync` (never for a conformant client: Lemma D) | rule 4, RR-R; breach A6 |
 | 409 `rejected`, `reason` `late`, `early`, `window` | not taken | definite | state as before; the reason to the application | rule 4, RR-R |
+| 409 `rejected`, `code` `runtime.key_reuse` (`key fresh`) | not taken | definite | `client.desync` (never for a conformant client: Lemma D) | none: RR-K has no such opening; breach A6 |
 | 409 `id_reuse`, `contract_mismatch` | this attempt not taken | definite on a first attempt, a client fault; on a retry, unknown (below) | first attempt: error to the application; retry: as unknown, the code to the application | first attempt: none; retry: as unknown |
 | 429 `refused` | an opening beyond `max`, not taken | definite | the conversation is not open | `~Refused`, RR-R |
 | 503 `deferred` | not taken yet (also a new id on an rr port whose retention is full, reason `retention`: OI-12 (b), durable-proof.md 3.7) | transient | asks again with the same id, at `Retry-After`; when that instant is past `t0 + E` (a full port may ask for up to `E + σ`), the retry is refused as expired (OI-11's check, M3): an unknown outcome, no longer a delay | none (a delay, or a request that stays in flight) |
@@ -633,6 +655,21 @@ and what the text above left open or said otherwise:
 - **A read** is answered from the instance's committed state, or, for an entity that has none, from the initial state,
   without making the instance. It is refused with `runtime.reentrant_delivery` while an entry of the instance is going on,
   up to and including the hand-over to `output`; `onViolation` and `onBreach`, called when the entry is done, may read.
+- **A key used again, under `key fresh`.** An opening whose key a closed conversation had is refused before the step: `rejected`
+  with `code` `runtime.key_reuse`, its record written as the gate's refusals write theirs (so a retry gets the same answer,
+  with `replayed`), nothing else of the instance changed, and A6 reported once (6.5). It stands after check 8, so a retry of
+  the first conversation's opening is answered from its record and is no reuse; after the ranges of dates and RR-H, which
+  record nothing; and before the `max + 1` entries are counted, for a delay would not make the key a fresh one. *How long
+  a key is remembered.* The runtime takes a key for used while the instance's state holds it as used (RR-K) or while one
+  record of a request that was taken in a conversation of it is kept; nothing else is stored. So without `retention` a key
+  is remembered as long as the instance, and with it at least as long as the last request of its conversation; in a `per`
+  component, always. *When it no longer is*, the opening is taken as
+  one of a new key, and nothing is reported. **The proof assumes that this does not happen** (assumption FK): the model's
+  peer never opens a used key (RR-K), so an instance whose client does it after the key was forgotten has left the
+  assumption, and no monitor says so. What still holds of that run is what Lemma K gives and no more: it is a run of the
+  model in which the key's second life has another name, so every property holds that does not compare the two lives, and
+  one that does, a `for each` of that key such as `at_most 1`, may be false, as may what the host or a backend concludes
+  from having seen the key once. The options that remember longer, and what each costs, are OI-19.
 - **The generated properties** `p.Req.answered` of a keyed port are `for each`, which the runtime does not monitor (0.1); on
   an unkeyed port a late reply is reported as every timed response.
 
@@ -693,7 +730,9 @@ the library (not stored: 3.7).
   `r`, with backoff, until a definite answer, or until the application gives up: `x = unknown(…)`, and every later
   `request` on the conversation is refused (`client.unknown_outcome`) until `resolve()`, which asks again with the
   same `r` as an attempt does, gets a definite answer.
-- `open()` draws a fresh key; a conversation is never reopened with a key the client used (decision Q17).
+- `open()` draws a fresh key; a conversation is never reopened with a key the client used (decision Q17), whether or not
+  the contract says `key fresh`. So the generated client keeps RR-K, given that `crypto.randomUUID` draws distinct ids,
+  which PO19 assumes.
 - Reads: retried freely (they change nothing); the client keeps per instance the highest `version` it saw and asks
   again when an answer is older (monotonic reads, D-REP-6).
 
@@ -922,7 +961,9 @@ request in flight on `c`), the component's state on `c` is `i`; it cannot move b
 of Lemma A), and the contract allows `? Req` in `i` on both sides. A retry of a taken request, or of one the gate
 refused, never reaches the gate (check 8: `rep`, `pend`, `ref`); one of a request with no record is the same message
 in the same state. A conversation that closed (a final
-state) is never sent on by a conformant client, which opens a new one. ∎
+state) is never sent on by a conformant client, which opens a new one, under `key fresh` with a key it did not use, so it
+is never refused with `key_reuse` either: a key is used only once a conversation of it closed (RR-K), and the client that
+opened that conversation is the only one of its key. ∎
 
 So on an rr port, a rejection with reason `protocol`, and a request id reused with another content (check 8), are
 observations no conformant client produces. Each is a **breach of E1 or E3 by that client**, or, on an unkeyed port, of
@@ -930,9 +971,9 @@ the one-owner premise by the clients of the conversation together (4.3), or of t
 application (a retry whose credentials authenticate as another sender: its `h` differs, 4.3) (A6, `client_deviation`),
 reported exactly once through `onBreach` under PO11's rule, with the occurrence identity `(instance, port,
 conversation, request id, kind)` (no generation: the same id is the same occurrence at every retry; this uses the
-deterministic finding ids approved for item 1's M4b-2). The kind is `protocol` or `id_reuse`, and the conversation is the
-one of the id's record. The ledger is the records themselves, so it is as bounded as they are: a `protocol` rejection is
-reported by the attempt that writes its `ref`, and every retry is answered from there; an id reused is reported once per
+deterministic finding ids approved for item 1's M4b-2). The kind is `protocol`, `id_reuse` or, under `key fresh`,
+`key_reuse`, and the conversation is the one of the id's record. The ledger is the records themselves, so it is as bounded as they are: a `protocol` rejection, and one
+for a used key, is reported by the attempt that writes its `ref`, and every retry is answered from there; an id reused is reported once per
 id, by a mark on its record, whatever contents or conversations it is reused with. The request is answered 409 and changes nothing, so the
 instance's run is still a run of `M(P)` (a rejection changes nothing of `α`: durable-l0.md, Theorem L0, item 3): the breach
 says that the run of that **client** has left the model, not the instance's (decision Q11).
@@ -1203,6 +1244,65 @@ mutation of the gate removes the headers from one status (section 11).
   runtime"), and a request whose bound reaches `t_end` is not taken (RR-H).
 - PO13 is linearizable on one node; replicated reads are 0.5's (D-REP-6).
 - PO15 is about requests; responses are gated (OI-5).
+- Lemma K is about what a client does to the component. That two clients never draw one key is the premise that a key is
+  fresh (4.2), which `key fresh` monitors only while the key is remembered (the assumption FK of 3.8, OI-19).
+
+### 6.12 Lemma K (a used key may be forgotten with its value)
+
+RR-K needs the set `U(p)` of the keys used on each port `p`, which grows for ever. The checker keeps of it only what the
+rest of the state still holds. Write `s` for a state without its used keys, `|s|` for the opaque values in it (in the
+variables, the messages, the conversations, the records, the memo of the pure externals, the monitors and the keys that
+they watch), and let two searches differ in this alone: in `F`, `U(p)` has every key used; in `A`, after each step,
+`U(p)` is cut to `U(p) ∩ |s|`. In both, the environment gives a key or an opaque field any value.
+
+*Lemma K. On ports that the component provides, `F` and `A` have the same verdict for every property, goal and check on a
+state; and `A` has finitely many states whenever the program without `fresh` has.*
+
+*Proof.* Opaque values are only compared, so a bijection of them maps runs to runs.
+
+*(1) What `F` does, `A` does.* Relate `(s, U)` of `F` to `(t, V)` of `A` when `t = π(s)` and `V ⊆ π(U)` for a bijection
+`π`. A step of `F` is one of `A` by `π`: the used keys stop openings and nothing else, and `A` has fewer. The relation
+holds after it: a conversation that closes adds the same key to both, and `A` only takes keys out. The events are the
+same, so a property broken in `F` is broken in `A`, and a goal reached is reached. *The checks on a state* ask whether
+something can still happen, which more openings could change. On a keyed port with room for a conversation, a client can
+always open one with a key never used, in `F` and in `A`; and one with no room has a conversation that the component is in,
+whose requests the used keys do not touch (its key is not used: it is open), or a message in flight, which can still
+happen. In a `per` component the one key is the instance's, which is in every state, so it is in `U` and `V` alike. So
+the checks say the same.
+
+*(2) What `A` does, `F` does.* Take a run of `A`, and build one of `F` with the same `π`: where the environment, or `new`,
+brings a value that is not in `|t|`, let `F` bring one that never was in the run. This is a choice `F` has. Then
+`V = π(U ∩ |s|)` at every state: a value that left `|s|` never comes back in this run, so a used key that is in `|s|` was in
+it at every state since its conversation closed, and `A` never cut it. An opening that `A` takes has a key that is not in
+`V`: if it is in `|t|`, its key in `F` is not in `U`, by that equality; if it is not, the key in `F` is new. So `F` takes it
+too, and the checks agree as above. So what `A` reports, `F` has, and the counterexample is a run of `viz run`, which
+keeps every used key and to which the trace gives a new name for each new value.
+
+*(3) The number of states.* `V(p) ⊆ |t|`, a set of values that are in the state already, so a state of the program without
+`fresh` has at most `2^(|t|)` forms for each port, and finitely many up to the names. The canonical form writes the used
+keys last, sorted by the names that the rest of the state gave them, so they give no name, and two states that differ in
+their order are one. ∎
+
+*What it costs, and what it does to the other forms.* A state is new only when it holds a key that is used, beside the same
+one with the key not used: a variable, a queue or a watched key that keeps the key of a closed conversation. Without that
+the states are those of the program without `fresh`, and there are fewer runs. **`for each k`**: the monitor's key is part
+of `|s|`, so the key it watches is remembered for as long as it watches, and a property such as `for each k: at_most 1
+cli[k]?Open` is proved for the reason one would give. **`respond`** and the property of a clause speak of requests that were
+taken, and RR-K takes none away once it is sent. **`max`** counts conversations that are open; the used keys are of those
+that are not. **A conversation that ends by a refusal, or by the loss of its opening**, never began for the component, and
+does not use its key. **A copy** of an opening that arrives after the conversation closed opens nothing: its record is
+kept while the copy may arrive (rule 5, RR5). **The memo of the pure externals** (F7) forgets an entry whose key is nowhere
+else, and the used keys do not count as a place, nor would they be forgotten otherwise: each would keep the other.
+**The proof engine E4** takes no program with request clauses, and the generated code differs in the service's data alone:
+no handler reads whether a key was used.
+
+*Why only on a port that the component provides.* On a `requires` port the component opens, and step (1) fails: `A` forgets
+a used key, the environment of `F` may send that very value to the component again, and the component then opens it: `F`
+has a run that `A` calls an opening with a new key. This is OI-18.
+
+*The gate.* `test/frontend.ts` runs the two searches side by side to a depth, on programs that keep the key of a closed
+conversation in a variable, in a message and in a monitor, and compares each level, the used keys cut to what the state
+holds.
 
 ## 7. The closed loop: the ledger rows of item 9
 
@@ -1214,6 +1314,7 @@ mutation of the gate removes the headers from one status (section 11).
 | network faults on an rr port are delays or absorbed copies | proven, given E3 and the horizon | Theorem F |
 | E3 for the client (one id per request, kept on retries) | proven for the generated client (PO19), given one sender per request (OI-14); monitored for others where observable (an id with another content: A6) | |
 | E1 for the client (it follows its contract) | proven for the generated client (PO19); monitored for others where observable (A6: a `protocol` rejection on an rr port); harmless where not (Lemma ET) | |
+| FK: under `key fresh`, no key opens a second conversation (RR-K) | proven for the generated client, given distinct ids from `crypto.randomUUID`; for others **assumed**, and monitored while the key is remembered (A6 `key_reuse`: the opening refused, 409): for the instance's life without `retention`, and in a `per` component; with `retention`, while a request of the first conversation is on record or the state holds the key. After that a used key is taken with no report, and the properties that compare its two lives are not proved of that run (3.8) | open item OI-19 |
 | a reply is taken when sent (RR-S) | proven given E1 | Lemma ET |
 | D-FT-1 at the client (an unknown outcome is never taken as "not taken"; in the model the request is in flight, delivered, replied or refused by the gate, as the server left it) | proven for the generated client, for attempts that arrive while the server retains their id | PO19 (v); a later arrival is open item OI-11 |
 | the reply records cover every retry | proven up to `E + σ` after the commit on rr ports, which have retention by age (OI-12 (b), decided 2026-12-21: durable-proof.md L9a, item 1's M4c), Q10's breach staying as its monitor; beyond it, undetectable without OI-11's expiry check: open item OI-11 | 3.7 |
@@ -1335,7 +1436,7 @@ providers (the `authenticate` side of A-ID) and databases. They use the publishe
 | G9-5 | the adapter's checks and an independent JSON Schema 2020-12 evaluator (written in the test, for the subset `viz openapi` prints) on every message and read of the examples, at every boundary value, with each field and header mutated (a wrong `Viz-Contract` included: refused by check 4 and by the `const`), with I-JSON violations and oversized bodies; the date patterns exhaustively (Lemma O3); an `ordered` field in both forms (Lemma O2): the numbers `12.5`, `0`, `-0`, `1e-400`, `0.10000000000000001`, `±(L - 1)` written as integers, `±L` and `±1e400` (refused by both sides), an integer beyond 2^53 written as a number (refused by the I-JSON rule on both sides), the strings `"12.5"`, `"-0.0"`, `"18446744073709551617"`, and the strings δ refuses (`"01"`, `"1."`, `".5"`, `"+1"`, `"1e3"`, `" 1"`, `"1\n"`, `"-"`), each against `Runtime.message`'s `ordOf` and the printed fragment; `time` and timeline fields at negative values (a counter reading `-10` with `-9` in `H[1..1]`, taken; `-10` and `-8`, accepted by checks 1, 3 and 4 and by the schema, then 409 at the window; a negative instant, 409 at its window) and at `±(2^53 - 1)` (accepted) and `±2^53` (refused by both sides); raw number tokens sent as request text, the evaluator given `JSON.parse`'s value of the same text (rule N, Lemma O2): for `int[0..1]` the tokens `1.00000000000000001`, `0.99999999999999999`, `1e-400`, `-1e-400` (taken by both sides as 1, 1, 0, `-0`) and `-0.00000000000000001`, `1.0000000000000002` (refused by both), for a `time` or timeline field `9007199254740991.4` (taken) and `9007199254740991.5` (2^53: refused), for an `ordered` field `9007199254740991.5` (refused by the I-JSON rule on both sides); the printed description carries `x-viz-numbers` | PO15 |
 | G9-6 | the client library against a scripted server that answers every class of 3.6 at every attempt, and fails, at a bound (every sequence of at most `n` answers per conversation, `n = 6`, two conversations), with crashes of the client at every point (between an outcome's write and the application's acknowledgement included: the outcome given again after the restart), the application's calls at every point (a `request` on a conversation whose stored outcome is not yet given included: refused, `client.outcome_pending`), both storage adapters (the memory adapter on keyed ports, 4.3), the sequences in which a 202 precedes the reply (held, or a 200 `replayed`), and refusals before the record (401, 403, 409 `contract_mismatch`) on a first attempt and on a retry after a lost answer of a taken request, and a retry after a lost answer whose `auth` authenticates as another sender (409 `id_reuse` or 403: kept unknown, never "not taken"), a 500 `outside_date_range` (RR-H) on a first attempt and on a retry after a lost answer of an attempt RR-H refused, each followed by a request with a shorter bound on the same conversation, and a retry after a lost answer of a taken request answered 200 `replayed` from its record (check 8, before RR-H), every attempt of a request lost before the server and the application giving up (its send in flight in the image, `x = unknown`), and a first attempt lost before the server followed by a retry refused by RR-H, with that answer taken (no action in the image, case NS2 of 6.9, and the next request on the conversation a transition of the peer) and with that answer lost and the application giving up (its send in flight in the image), every attempt of a request lost before the server and the application giving up, then a retry sent by a resume after a restart (4.3) and, separately, by `resolve()` (4.2), refused by RR-H with that answer taken (no action in the image of the whole execution, case NS2 of 6.9, while the image of every prefix that ends during the give-up has its send in flight; the next request on the conversation a transition of the peer) and answered 200 `received` with its reply taken (its send, delivery and reply in the image, J2a throughout), a request taken and answered with its reply committed (200 `received`), that answer and the answer of every retry (200 `replayed`) lost, then the application giving up (its send, delivery and reply in the image of every prefix from the reply's step on, the peer past the reply by RR-S, while the client holds `x = unknown` with the `s` before the send and sends nothing more on the conversation; case (c) of PO19 (v)), the same after a 202 whose later answers are lost (case (b), then (c) once the reply is sent), and a request refused by the gate (409 `rejected` `late`) with that answer and every retry's answer lost, then the application giving up (case (d)), each also followed by `resolve()` whose answer is taken (the reply, or the refusal, given then, and the next request a transition of the peer); its wire trace mapped by `ι` and replayed against the model's free peer through `viz run`'s step function, for the whole execution and for every prefix of it (each image built with hindsight over its own prefix), and, in the image of every prefix, every request whose outcome the client holds as unknown at the prefix's end checked to have its send in the image, in flight, delivered with its reply not yet sent, delivered and replied, or refused by the gate, with the client's `s` the state before the send and no new request on the conversation (PO19 (v), cases (a) to (d)); then end to end, the library against `serveDurable` with G9-2's faults | PO19 |
 | G9-7 | every preflight and every refused `Origin` leaves the runtime's entry log and the store unchanged; every status of 3.6 carries the CORS headers for an allowed `Origin` | Lemma X |
-| G9-8 | scripted deviating clients (a request in a pending state, an id reused with another content, a retry of an id with another sender): each breach reported once, also across retries and (M3) a restart; a key reused after its conversation closed, once `key fresh` is in the language (OI-17) | A6 |
+| G9-8 | scripted deviating clients (a request in a pending state, an id reused with another content, a retry of an id with another sender): each breach reported once, also across retries and (M3) a restart; under `key fresh`, a key reused after its conversation closed, on a keyed port and in a `per` component, with and without `retention`, and once it is forgotten | A6 |
 | regression | the corpus at 0 differences: no program of the corpus uses the new forms, and the new rules apply to rr ports only | O5 |
 
 Mutations, each of which must fail a gate: RR2 or RR3 not enforced (G9-1); the generated property not generated, or
@@ -1434,8 +1535,8 @@ that it changes nothing for any program the rules read, or with what is not held
 a mutant of that list is caught, or no program reaches it; when one with a proof has another search on some program
 (where the proof is that only names differ, the two are compared with their identities and opaque values numbered as
 they come); when no random program has a fault on the way to a backend; when no mutant is run; and when the numbers of
-the next sentence are not its own. As of this version it makes 3047 mutants, and 1705 are in a place that a program
-reaches: all are caught but 83 that have a proof and 92 that are not held. The others are in a place that no program of
+the next sentence are not its own. As of this version it makes 3076 mutants, and 1744 are in a place that a program
+reaches: all are caught but 86 that have a proof and 92 that are not held. The others are in a place that no program of
 it reaches (`--unreached` lists them): forms that the rules do not read or no program has (OI-16), tests of an action
 that no search asks for, what an earlier check stops first, and conditions that have one value in all of these
 programs. **So 11.1 claims the rules above for the mutants of those operators on those programs, and nothing of the
@@ -1492,6 +1593,8 @@ backend or another keyed port: the step function keeps a store of conversations,
 | RR-R: once a loss is spent | the same in a state with no loss left: **a loss excuses a peer that is ahead only when a step lost that very request**, and only until the next one is taken |
 | RR-R: a copy of a refused request | the refused request has a copy in flight, whose record answers it |
 | a lost request | the peer is ahead with nothing in flight, because its request was lost |
+| RR-K: a used key opens nothing (keyed and `per`) | under `key fresh`, a key whose conversation closed is in the state, and no opening with it is offered |
+| RR-K: a used key is forgotten (keyed ports only) | a step takes the last place that held a used key's value out of the state (Lemma K) |
 | SN2: a request; a read; an identity asks; an identity reads | the action is offered by each sender that `allow` lists and by no other; by each opaque identity that the reference has |
 | a key to watch (keyed ports only) | a `for each` property may start to watch the key of a request |
 | a deadline passed: a property; a clause | an answer is owed beyond the bound of a `respond … within`; of a request clause |
@@ -1501,7 +1604,8 @@ backend or another keyed port: the step function keeps a store of conversations,
 The forms: `never`, `at_most`, `at_most … within`, `precedes`, `precedes each`, `precedes each … within`, the last two
 with the sender bound in both events, `first … precedes each` with a value and with the sender bound, `after … never`,
 `respond`, `respond … within`, `per …: at_most`, `after … until …: never`, `after … for …: never`, `always`,
-`only if`, and `reach`. That is 210 cells.
+`only if`, and `reach`. That is 213 cells. Two more, on a keyed port and in a `per` component, are for a used key whose
+conversation's last request has a copy in flight, which the programs written by hand reach.
 
 The faults on a backend's port have a table of their own, each row by **a plain backend** and **an exchange**, 18 cells
 that the programs written by hand reach: a call lost; an answer lost; a call copied; an answer copied; a copy of a lost
@@ -1755,13 +1859,32 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
   time, `reorder` and `order none` first, which change what every queue offers; (b) if the forms grow; (c) after (a);
   (d) with the next change of a message.
 
-- **OI-17, a key used again after its conversation closed.** Section 11 listed it among the deviations G9-8 scripts, but
-  nothing can tell it yet: decision Q17 (a) makes it a breach only under `key fresh` in the contract, which M1 did not
-  build, and without it the model's free peer may open a closed key again, so the runtime takes the opening, correctly and
-  with no report. Records are kept by request id, so the new conversation gets no old reply (Lemma C). Proposed: (a) `key
-  fresh` as Q17 decided it (the syntax, the checker's peer that never opens a closed key, a refusal by the runtime with A6
-  while the key is remembered), with its case in G9-8; (b) the same as a property of the port in the service. Recommendation:
-  (a), before M5, whose client always draws a fresh key.
+- **OI-17, a key used again after its conversation closed.** Closed: `key fresh` is in the language as Q17 (a) decided it
+  (2.1, RR6, RR-K; Lemma K of 6.12; 3.8), with its case in G9-8. Without `fresh` the model's free peer may open a closed
+  key again, so the runtime takes the opening, correctly and with no report; records are kept by request id, so the new
+  conversation gets no old reply (Lemma C).
+- **OI-18, `key fresh` where the component is the client, or without request clauses.** RR6 refuses both
+  (`type.rr_port_side`, `type.key_fresh`). On a `requires` port it is the component that opens, so freshness is a claim about
+  the component, to be checked and not assumed: a used key that the search forgot (Lemma K) may come back to the component
+  in a message of another port, and its opening would then have to be a violation, which the bounded state cannot tell from
+  an opening with a key never used. Proposed: (a) the environment may mark a value it brings as used before, one bit that
+  the value keeps while it is in the state, so an opening with it is the violation, with its proof and with the renaming
+  of a value that comes back with its bit; (b) the set of all used keys kept in the state, exact and unbounded, for a search with
+  a budget; (c) `new` as the only key an opening may have on such a port, which is syntax and needs no state. Without
+  request clauses the runtime has no records to remember a used key by, beyond its state. Recommendation: (c) for the client,
+  with 8.6 in M3, which is where a VIZ component opens rr conversations, and (a) if a component has to open with keys it is given;
+  nothing for the second until a program asks for it.
+- **OI-19, a used key that the runtime forgot.** Under `key fresh` with `retention`, a client that opens a used key once its
+  records left and the state holds it no more has left the assumption FK, and nothing reports it (3.8). Proposed: (a) the
+  used keys kept for the instance's life, an option of the runtime: FK is then monitored without a horizon, at the cost of
+  one key for each conversation that ever closed (some 40 bytes for the generated client's keys), in memory and, in the
+  durable mode, in rows of their own beside the payload, since in it each commit would write them all; (b) the used keys
+  kept by age, as the records are from M3 on (OI-12 (b)): bounded by the conversations closed in that time, and
+  FK is monitored for that time; (c) keys that say when they were made, issued or signed by the server, an opening refused
+  when its key is older than what (b) keeps: complete and bounded, at the cost of a form of the key on the wire, of a round
+  trip or a secret, and of the server's clock. Recommendation: (b) with M3, where the records' age gives it with no new state,
+  and (a) as an option for a component whose properties compare the lives of a key; (c) only if a client that is not the
+  generated one has to be served with a bounded state.
 
 ## 14. Decisions for the owner
 
@@ -1877,6 +2000,18 @@ RR-H's refusals have a ledger of their own (A9); a sender outside its type, or m
 is refused also while `output` is being called; `serveHttp` refuses all the forms until M3, reads and senders included,
 which 3.2 gives it later; a `requires` port whose contract has reads is refused with the ones with request clauses.
 
+**Taken with `key fresh` (2026-12-23), for the owner's veto** (Q17 (a) leaves these open): it is refused on a `requires`
+port, where it would be a claim about the component that the bounded state cannot decide, and without request clauses,
+where the runtime has no records to know a used key by (RR6, OI-18); a key is used when its conversation **closes**, for
+only then can the same key open again, and what the component never took part in is nothing it can have relied on, so an
+opening that was lost, or refused by `max` or by a window, uses nothing, and a request of an open conversation is no
+reuse; a used key is remembered by the state, which holds it while the program can compare it, and by the records of the
+requests taken with it, so for the horizon of `retention` and, without `retention`, for ever; after that an opening with
+it is taken as one of a new key with nothing said, since nothing kept tells the two apart, and refusing every key not
+known to be new would refuse the new ones: that a client does not do it is the assumption FK of the proof (3.8, 7), and
+OI-19 has what would shorten it; the refusal is a kind of its own, `runtime.key_reuse`, and comes after the record of
+the id, the dates and RR-H, and before the room for a new conversation, so it does not depend on `max`.
+
 ## 15. For the reviewer
 
 1. Check Lemma A against `Semantics.deliver` and the send path of `handle` in step.ts: the component's state on a
@@ -1899,3 +2034,6 @@ which 3.2 gives it later; a `requires` port whose contract has reads is refused 
    200 `replayed` (the reply, in `ι`, at the component's step that sent it, revealed by the first answer that brings
    it), the 409 rows (RR-R), and the refusals
    before the record on a retry (unknown, not "not taken").
+8. Check Lemma K's list of the places a value may be (6.12) against `State` in step.ts, field by field: a field that holds
+   an opaque value and is not a place would let a used key be forgotten while the program can still compare it. The memo
+   of a pure external is on the list for the other reason: it is no place, nor is `uk` one for it.

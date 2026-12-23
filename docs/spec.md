@@ -363,6 +363,9 @@ service Orders {
   implicit (`on cli?Open`, `send cli!Done`) and readable as `k`. Properties are per instance. The checker
   checks one instance, whose key is `#1`; instances share nothing, so one instance's verdict is every
   instance's (see "Cutoff" below).
+- **`key fresh k: K`** (0.2), in a contract with request clauses, says that a key is used by one conversation only: once a
+  conversation closed, no other opens with its key ("Requests, reads and senders"). `fresh` is a word of the language only
+  there, before a name: `key fresh: K` is a key named `fresh`.
 - **`new`** is a value of an opaque type never seen before: `lease = new`. Comparing with `new` is an error
   (it is always different); assign it first. In the checker, `new` is the smallest `#n` that appears
   nowhere in the state (variables, monitors, keys, messages in flight, records). The runtime uses
@@ -408,6 +411,10 @@ breadth-first search (`src/check/keyed.ts`):
   chosen forever still give a finite search. Integers are not renamed: every value of the range is sent.
 - Each keyed port has at most `max + 1` conversations in the state at once: the open ones and one opening
   that may be refused. A `key exchange` port and a port keyed by the instance key have one.
+- With `key fresh`, the state also has the used keys, each while its value is somewhere else in the state (a variable, a
+  monitor, a message, another conversation). The peer opens none of them. A used key that is nowhere else is forgotten: nothing
+  of the program could tell it from a new value, so the search stays finite and its verdict is the one with every key
+  remembered (docs/design/item9-proof.md, 6.12).
 - A `for each k:` monitor decides to watch a key when a new value of the key's type enters the state (a
   peer's key or field, or `new`); the checker tries both choices. One watched key stands for all of them.
 - `act` gains `key` on a keyed port (`{"type": "env_send", "port": "cli", "key": "#1", "msg": "Open",
@@ -931,6 +938,13 @@ no property is generated.
 proves nothing of it. `serve within` on another port, and `redeliver` or `dead_letter` on this one, are
 `type.rr_port_side`.
 
+**Fresh keys.** With `key fresh k: K` in place of `key k: K`, the client opens each conversation with a key that no closed
+conversation of the port had. The checker's client never does otherwise, so a component may rely on it: `at_most 1
+cli[k]?Pay` for each `k` holds without a variable that remembers the keys. In a `per` component the instance has one
+conversation on the port in its life. An opening that was lost, or refused, does not use its key. The runtime
+refuses an opening with a used key while it remembers it ("In the runtime"). `key fresh` in a contract without request clauses is
+`type.key_fresh`; a `requires` port of such a contract is `type.rr_port_side`.
+
 **Semantics.** On a `provides` port with a request/response contract:
 
 - *A reply is taken when it is sent* (rule 5.4): the peer's protocol state moves with the component's, in the same step,
@@ -1023,6 +1037,13 @@ rt.read("cart-7", "cli", "Line", ["#milk"], { sender: "Customer" });
 - **A client that leaves its contract** is refused, changes nothing, and is reported once per request id as the breach
   `client_deviation`: a request the protocol does not take in its state (`rejected`, `reason: "protocol"`), and an id
   used again with another content, conversation or sender (`rejected`, `code: "runtime.id_reuse"`; never the other request's reply).
+- **A used key**, under `key fresh`: a request that opens a conversation with the key of one that closed is refused
+  (`rejected`, `code: "runtime.key_reuse"`), changes nothing else, and is reported as `client_deviation`, once per
+  request id. The key is remembered while a request taken in its conversation is on record, or the instance's state
+  holds it: without `retention`, for ever; with it, as long as its requests' ids. A key that is not remembered is taken
+  as a new one, with no report. The proof assumes that no client does this: the checker's never opens a used key. A
+  property that compares the two conversations of the key, such as `at_most 1` for each key, may be false of such a run.
+  The generated client draws a new key for each conversation; where other clients call, leave `retention` out.
 - **The end of the range of dates.** A request whose `within` does not end before the range does is refused as a violation of kind
   `outside_date_range`, and reported once per stretch, by port and message; it is not remembered.
 - **The sender** is given by the host, which authenticated it, to `receive` and `read` on a port with `from`. It is
@@ -1047,6 +1068,7 @@ implements them with one case per rule, and the reference explorer is breadth-fi
 - For each port, two FIFO queues of messages in flight: **to the component** and **from the component**. A
   message made by a fault is marked as a **copy**. Copies do not count toward the `queue` limit.
 - For each `provides` port, the last message its client sent (for the resend fault).
+- For each port with `key fresh`, the keys of its closed conversations that are somewhere else in the state.
 - The fault budgets left: one per fault of `faults { … }` (see "Faults"); an `any` budget is never spent.
 - One monitor per property and one position per goal.
 

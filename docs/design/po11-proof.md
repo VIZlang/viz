@@ -43,7 +43,7 @@ instance of an assumption being false, with an identity:
 | A2, timeline budget | (the timeline, the reading that moved it back). Every reading is a new event. |
 | A3, date ranges | (the date clocks, the episode). An episode starts with the first observation outside the ranges and ends with the next observation inside them. |
 | A5, tz rules (item 4, A-TZ1a of docs/design/item4-proof.md) | (the zone, the episode). An episode starts with the first observation, inside the ranges, where the host's tz data gives the zone another offset than the pinned table, or has no data for it, and ends with the next observation that agrees. |
-| A6, a client that leaves its contract (item 9, docs/design/item9-proof.md 6.5) | (the port, the conversation, the request id, `protocol` or `id_reuse`). A retry of the request is the same occurrence. |
+| A6, a client that leaves its contract (item 9, docs/design/item9-proof.md 6.5) | (the port, the conversation, the request id, `protocol`, `id_reuse` or, under `key fresh`, `key_reuse`). A retry of the request is the same occurrence. |
 | A7, a sender outside the port's type (item 9) | the attempt: the host's answer for one request is one event. |
 | A9, a request whose bound passes the end of the date ranges (item 9, rule RR-H) | (the port, the request, the episode). An episode starts with the first refusal of the port's request and ends with the next one whose bound ends inside the ranges. (A8, the service time, is item 9's M3.) |
 | A4, purity (with `checkPure`) | (the external, its arguments, the attempt): each pair of calls that answers two ways is one event. A refused step keeps no result, so a retry calls the external again, and a new mismatch is a new event, as a new reading is for A2. |

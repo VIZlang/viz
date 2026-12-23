@@ -105,6 +105,8 @@ export function canonical(s: State, colls: ReadonlySet<string> = new Set(), ow =
   // F7: the memo of the pure externals, renamed with the rest of the state (each opaque or ordered argument is
   // elsewhere in it, so it has its name already) and sorted: the order of its entries changes nothing
   if (s.px) out.px = s.px.map((m) => ({ n: m.n, a: m.a.map(rv) as Value[], r: m.r })).sort(byText);
+  // item 9, RR-K: the used keys, each elsewhere in the state, so named already, and sorted: their order changes nothing
+  if (s.uk) out.uk = s.uk.map((ks) => (ks.map(rv) as Value[]).sort());
   return { key: JSON.stringify(out), values: [...vmap.keys()] };
 }
 
@@ -178,7 +180,7 @@ const byText = (a: unknown, b: unknown) => { const x = JSON.stringify(a), y = JS
  *  (VIZ_SELFCHECK_ENCODING=1, run on the corpus by test/encode-corpus.ts) and test/encode.ts catch a miss. */
 export function stateEncoder(w: StateStore, colls: ReadonlySet<string>, ow: number): (s: State) => number {
   // the shapes, by the bits of the keys present: the state, a message, a conversation, a record of a dedup port
-  const TOP = ["v", "mv", "ev", "ci", "co", "last", "fb", "mon", "goal", "cv", "ik", "now", "tm", "tc", "dk", "tl", "dd", "px"];
+  const TOP = ["v", "mv", "ev", "ci", "co", "last", "fb", "mon", "goal", "cv", "ik", "now", "tm", "tc", "dk", "tl", "dd", "px", "uk"];
   const MSG = ["m", "a", "d", "id"];
   const CONV = ["k", "o", "mv", "ev", "ci", "co", "last", "te", "rd", "nk"];
   const DED = ["p", "k", "id", "r"];
@@ -242,7 +244,7 @@ export function stateEncoder(w: StateStore, colls: ReadonlySet<string>, ow: numb
       1 | (omitted(s.mv) ? 0 : 2) | (omitted(s.ev) ? 0 : 4) | 8 | 16 | 32 | (omitted(s.fb) ? 0 : 64) | 128 | (omitted(s.goal) ? 0 : 256) |
       (s.cv ? 1 << 9 : 0) | (s.ik !== undefined && !omitted(s.ik) ? 1 << 10 : 0) |
       (timedNow && !omitted(s.now) ? 1 << 11 : 0) | (timedNow && !omitted(s.tm) ? 1 << 12 : 0) | (timedNow && !omitted(s.tc) ? 1 << 13 : 0) |
-      (s.dk && !omitted(s.dk) ? 1 << 14 : 0) | (s.tl && !omitted(s.tl) ? 1 << 15 : 0) | (s.dd ? 1 << 16 : 0) | (s.px ? 1 << 17 : 0)));
+      (s.dk && !omitted(s.dk) ? 1 << 14 : 0) | (s.tl && !omitted(s.tl) ? 1 << 15 : 0) | (s.dd ? 1 << 16 : 0) | (s.px ? 1 << 17 : 0) | (s.uk ? 1 << 18 : 0)));
     // v: canonical keeps every own key, '__proto__' as data, so the encoder writes each as it is
     const vs = s.v as Record<string, unknown>;
     const ks = Object.keys(vs);
@@ -330,6 +332,7 @@ export function stateEncoder(w: StateStore, colls: ReadonlySet<string>, ow: numb
       for (const x of xs) w.json(x);
       w.field(17, a);
     }
+    if (s.uk) { a = w.mark(); w.json(s.uk.map((ks) => (ks.map(rv) as Value[]).sort())); w.field(18, a); }
     return vn.size;
   };
 }

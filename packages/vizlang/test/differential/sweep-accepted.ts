@@ -19,6 +19,24 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
     ],
   },
   {
+    proof: "a used key opens nothing, so a conversation of it is over, and is kept only while one of its messages is in flight (tidy): the next line then says the same",
+    names: [
+      "checkState: !this.usedKey(s, i, c.k) -> true",
+    ],
+  },
+  {
+    proof: "only a provides port has used keys (RR6), and a keyed one is of a component without instances: no state of it has the key of an instance, and no used key is undefined",
+    names: [
+      "checkState: this.kind[i] === \"inst\" -> true",
+    ],
+  },
+  {
+    proof: "a number or a boolean has no values of its own (Object.values gives none), and null does not get here",
+    names: [
+      "textsIn: typeof x === \"object\" -> true",
+    ],
+  },
+  {
     proof: "an identity is used once in a state (freshId), so a record with it is of that port and conversation; and a message without one finds no record",
     names: [
       "deliver: p.dedup && head.id !== undefined -> true",
@@ -39,7 +57,7 @@ export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { o
     names: [
       "allowed: a.ev === ev -> false",
       "step: a.type === \"env_send\" -> true",
-      "stepConv: a.type === \"env_send\" -> true",
+      "stepConv: a.type === \"env_send\" -> true (2)",
     ],
   },
   {

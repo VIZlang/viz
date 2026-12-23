@@ -72,6 +72,15 @@ const KCOMP = `component C for K {
   on cli[c]?Stop from who { send cli[c]!Bye }
   on T { if w != none { send cli[w]!Late  w = none } }
 }`;
+// the same with fresh keys, the component keeping the key of the last Stop; and an instance with one conversation
+const FRESH = KEYED.replace("key id: Id", "key fresh id: Id");
+const FCOMP = KCOMP.replace("var w: Id", "var w: Id  var last: Id").replace("on cli[c]?Stop from who {", "on cli[c]?Stop from who { last = c ");
+const ONCE = FRESH.replace(" max 2", ""), ONCECOMP = `component C for K per id: Id {
+  read Sum = 0
+  read Near(n) = n == 0
+  on cli?Ask(n) from who { send cli!Yes(n) }
+  on cli?Stop from who { send cli!Bye }
+}`;
 // a range of two days; Slow is due within a day, Quick within an hour; the backend answers at any time
 const DATED = `type Day = date 1d in @2026-01-01 .. @2026-01-02 zone +00:00
 contract Desk { message Slow(d: Day)  message Quick  message Done(d: Day)  message Ok  message Late  queue 1
@@ -97,6 +106,7 @@ const ONLY: [string, string, string][] = [
 let made = 0;
 const gen = (svc: string, comp: string) => loadGenerated(load(svc, comp), tmp, `m${++made}`);
 const plain = await gen(SERVICE, COMP), keyed = await gen(KEYED, KCOMP), dated = await gen(DATED, DCOMP);
+const fresh = await gen(FRESH, FCOMP), once = await gen(ONCE, ONCECOMP);
 const only = await Promise.all(ONLY.map(async ([what, s, c]) => [what, await gen(s, c)] as const));
 const asClient = await Promise.all([[CLIENT, CLIENTCOMP], [READER, READERCOMP]].map(([s, c]) => gen(s, c)));
 
@@ -259,6 +269,77 @@ async function twoSenders(R: Rt) {
 }
 const both = await gen(SERVICE.replace("cli?Ask by A", "cli?Ask by any"), COMP);
 
+/** RR-K: under 'key fresh' an opening with a used key is refused while the key is remembered */
+function freshKeys(R: Rt) {
+  const { rt, h } = hosted(R, fresh);
+  let live = rt;
+  const at = (key: string, msg: string, n: number[], id: string, sender = msg === "Stop" ? "B" : "A") => live.receive("e", "cli", msg, n, { id, key, sender });
+  const same = (f: () => Delivery): Delivery => { const x = json({ ...live.exportInstance("e"), rr: 0, seen: 0 }); const d = f(); must(json({ ...live.exportInstance("e"), rr: 0, seen: 0 }) === x, "an opening with a used key changes the instance"); return d; };
+  const reused = (d: Delivery) => d.outcome === "rejected" && d.code === "runtime.key_reuse" && !d.reason && !d.reply && !d.events.length && !d.sent.length;
+  // an open conversation takes its requests; its key is used once it closed
+  must(at("#a", "Ask", [1], "a1").outcome === "received" && at("#a", "Ask", [1], "a2").outcome === "received", "a second request of an open conversation is refused");
+  must(at("#a", "Stop", [], "a3").reply?.message === "Bye" && live.exportInstance("e")!.state.cv![0].length === 0, "the conversation does not close");
+  const before = live.exportInstance("e"), d = same(() => at("#a", "Ask", [1], "a4"));
+  must(reused(d) && !d.replayed && d.breach?.length === 1 && d.breach[0].startsWith("client_deviation: a request opens a conversation with a key whose conversation closed"), `an opening with a used key gives ${json(d)}`);
+  must(h.ids.length === 1 && h.ids[0] === `A6|${json(["cli", "#a", "a4", "key_reuse"])}` && !live.absorbed(before, h.ids[0]!) && live.absorbed(live.exportInstance("e"), h.ids[0]!), `its occurrence is ${h.ids[0]}, or is not absorbed by its record`);
+  must(records(live, "e") === null, records(live, "e") ?? "");
+  // its retry is answered from the record; the closed conversation's requests keep their replies
+  const again = same(() => at("#a", "Ask", [1], "a4"));
+  must(reused(again) && again.replayed === true && !again.breach && h.breaches.length === 1, `the retry of a refused opening gives ${json(again)}`);
+  must(at("#a", "Ask", [1], "a1").reply?.message === "Yes" && at("#a", "Stop", [], "a3").reply?.message === "Bye", "a retry of a closed conversation's request is refused");
+  // another opening, by another message, is reported by its own id; another key opens
+  must(reused(at("#a", "Stop", [], "a5")) && h.breaches.length === 2, "an opening by another message is taken");
+  must(at("#b", "Ask", [1], "b1").outcome === "received", "a new key is refused");
+  // a message that opens nothing is the protocol's; a refused opening does not use its key
+  must(at("#b", "Ask", [2], "b2").outcome === "received" && at("#c", "Ask", [2], "c1").reply?.message === "Yes", "two conversations are not taken");
+  must(at("#b", "Ask", [1], "b3").reason === "protocol", "a request in a pending state of an open conversation is taken for a key used again");
+  const full = at("#d", "Ask", [1], "d1");
+  must(full.outcome === "refused", `an opening beyond max gives ${full.outcome}`);
+  must(at("#c", "Stop", [], "c2").outcome === "received" && at("#d", "Ask", [1], "d2").outcome === "received", "an opening refused by max uses its key");
+  // refused for its key even when there is no room
+  must(reused(at("#a", "Ask", [1], "a6")), "beyond max, an opening with a used key is not refused for its key");
+  // a restart keeps what is remembered
+  const n = h.breaches.length, next = hosted(R, fresh, { onBreach: (_e, b) => { h.breaches.push(...b); } });
+  next.rt.importInstance("e", JSON.parse(json(rt.exportInstance("e"))) as never);
+  live = next.rt;
+  must(at("#a", "Ask", [1], "a4").replayed === true && h.breaches.length === n && reused(at("#a", "Ask", [1], "a7")) && h.breaches.length === n + 1, "a restart forgets the used keys, or reports one again");
+  // a key that the state holds no more, its record of answers having left, is known by the records of its requests
+  const { rt: long } = hosted(R, fresh);
+  live = long;
+  at("#a", "Stop", [], "s1"); at("#b", "Ask", [1], "b"); at("#c", "Stop", [], "s2"); at("#d", "Stop", [], "s3");
+  for (let i = 0; i < 80; i++) at("#b", "Ask", [1], `b${i}`);
+  must(json(long.exportInstance("e")!.state.uk) === '[["#d"]]', `the state holds ${json(long.exportInstance("e")!.state.uk)}`);
+  for (const key of ["#a", "#c"]) must(reused(at(key, "Ask", [1], `${key}2`)), `the used key ${key}, on record, opens`);
+  // without 'fresh' the key opens again
+  const any = hosted(R, keyed);
+  any.rt.receive("e", "cli", "Stop", [], { id: "1", key: "#a", ...B });
+  must(any.rt.receive("e", "cli", "Ask", [1], { id: "2", key: "#a", ...A }).outcome === "received" && !any.h.breaches.length, "a key used again is refused without 'fresh'");
+  // with retention the key is remembered while a request of it is on record, or while the state holds it
+  const { rt: r, h: rh } = hosted(R, fresh, { retention: { ids: 3, records: 1 } });
+  live = r;
+  const fill = (tag: string) => { for (let i = 0; i < 6; i++) must(at(`#${tag}`, "Ask", [1], `${tag}${i}`).outcome === "received", "a request is refused"); };
+  at("#a", "Stop", [], "s1");
+  must(reused(at("#a", "Ask", [1], "a1")) && rh.breaches.length === 1, "a used key on record opens");
+  fill("x");
+  must(!r.exportInstance("e")!.rr!.x.some(([, x]) => x.k === "#a") && json(r.exportInstance("e")!.state.uk) === '[["#a"]]', `the state holds ${json(r.exportInstance("e")!.state.uk)}`);
+  must(reused(at("#a", "Ask", [1], "a2")) && rh.breaches.length === 2, "a used key that the state holds opens once its records are gone");
+  // ... and once neither does, it is any key: taken, with nothing said
+  at("#x", "Stop", [], "s2");
+  fill("y");
+  must(json(r.exportInstance("e")!.state.uk) === '[["#x"]]', `the state holds ${json(r.exportInstance("e")!.state.uk)}`);
+  must(at("#a", "Ask", [1], "a3").outcome === "received" && rh.breaches.length === 2 && records(r, "e") === null, "a key that is remembered no more is refused, or reported");
+  // a 'per' component's instance has one conversation; its key is the state's own, so no retention forgets it
+  for (const more of [{}, { retention: { ids: 1, records: 1 } }]) {
+    const o = hosted(R, once, more), to = (msg: string, n: number[], id: string) => o.rt.receive("e", "cli", msg, n, { id, sender: msg === "Stop" ? "B" : "A" });
+    must(to("Ask", [1], "1").outcome === "received" && to("Stop", [], "2").reply?.message === "Bye", "an instance takes no conversation");
+    for (let i = 3; i < 7; i++) must(reused(to("Ask", [1], String(i))) && o.h.breaches.length === i - 2, `an instance whose conversation closed takes another${json(more)}`);
+    must(json(o.h.ids[0]) === json(`A6|${json(["cli", null, "3", "key_reuse"])}`) && records(o.rt, "e") === null, `its occurrence is ${o.h.ids[0]}`);
+    const other = hosted(R, once, more);
+    other.rt.importInstance("e", JSON.parse(json(o.rt.exportInstance("e"))) as never);
+    must(reused(other.rt.receive("e", "cli", "Ask", [1], { id: "9", ...A })), "a restarted instance takes another conversation");
+  }
+}
+
 // ---------------------------------------------------------------- RR-H
 
 function rangeEnd(R: Rt) {
@@ -394,7 +475,9 @@ function walks(R: Rt, seeds: number): Record<string, number> {
   const did: Record<string, number> = {};
   const note = (w: string) => { did[w] = (did[w] ?? 0) + 1; };
   for (let seed = 1; seed <= seeds; seed++) {
-    const r = rng(seed), below = (n: number) => Math.floor(r() * n), byKey = seed % 2 === 0, g = byKey ? keyed : plain;
+    const r = rng(seed), below = (n: number) => Math.floor(r() * n), byKey = seed % 2 === 0, single = seed % 4 === 0, g = single ? fresh : byKey ? keyed : plain;
+    // the keys whose conversation closed (a conversation closes with the reply to Stop)
+    const used = new Set<string>();
     const said: string[] = [];
     const host = () => hosted(R, g, { onBreach: (_e, b) => { said.push(...b); } }, clock);
     let clock = 0, { rt, h } = host();
@@ -410,7 +493,7 @@ function walks(R: Rt, seeds: number): Record<string, number> {
       }
     };
     for (let n = 0; n < 40; n++) {
-      const key = byKey ? `#${1 + below(3)}` : "", what = below(10);
+      const key = byKey ? `#${1 + below(single ? 6 : 3)}` : "", what = below(10);
       if (what < 7) {
         const ids = [...book.keys()], old = ids.length > 0 && r() < 0.45, id = old ? ids[below(ids.length)] : `r${seed}.${n}`;
         const stop = below(byKey ? 4 : 14) === 0;
@@ -421,13 +504,16 @@ function walks(R: Rt, seeds: number): Record<string, number> {
           must(d.code === "runtime.id_reuse" && !d.reply, `seed ${seed}: ${id} used again gives ${json(d)}`);
           want.add(`${id} id_reuse`); note("an id reused");
         } else if (b) {
-          const got = d.reply ? json(d.reply) : d.outcome === "pending" ? "pending" : json([d.outcome, d.reason, d.state]);
+          const got = d.reply ? json(d.reply) : d.outcome === "pending" ? "pending" : json([d.outcome, d.reason, d.state, d.code]);
           must(got === b.answer && !d.breach && !d.events.length && (d.outcome === "replayed" || d.outcome === "pending" || !!d.replayed), `seed ${seed}: the retry of ${id} gives ${got}, and was answered ${b.answer}`);
           note("a retry");
         } else if (d.outcome === "deferred") note("deferred");
         else {
-          book.set(id, { q: json(q), answer: d.outcome === "received" ? "pending" : json([d.outcome, d.reason, d.state]) });
+          book.set(id, { q: json(q), answer: d.outcome === "received" ? "pending" : json([d.outcome, d.reason, d.state, d.code]) });
+          must((d.code === "runtime.key_reuse") === (single && used.has(q.key)), `seed ${seed}: '${q.msg}' on '${q.key}', ${used.has(q.key) ? "used" : "not used"}, gives ${json(d)}`);
+          if (d.outcome === "received" && stop) used.add(q.key);
           if (d.outcome === "received") { must(!open.has(q.key), `seed ${seed}: two requests wait on '${q.key}'`); open.set(q.key, id); note("taken"); }
+          else if (d.code) { want.add(`${id} key_reuse`); note("a used key"); }
           else { must(d.outcome === "refused" || d.reason === "protocol", `seed ${seed}: ${json(d)}`); if (d.reason === "protocol") { want.add(`${id} protocol`); note("out of the protocol"); } else note("beyond max"); }
           settle(d);
         }
@@ -461,10 +547,11 @@ async function refusals(R: Rt, H: typeof HttpT, D: typeof DurableT) {
 
 // ---------------------------------------------------------------- run
 
-type Gate = "exchange" | "deviations" | "twoSenders" | "rangeEnd" | "senders" | "reads" | "walks" | "refusals";
+type Gate = "exchange" | "deviations" | "freshKeys" | "twoSenders" | "rangeEnd" | "senders" | "reads" | "walks" | "refusals";
 const SAYS: Record<Gate, string> = {
   exchange: "check 8: a request is answered once, and every retry from its record, which lives as long as its id",
   deviations: "G9-8: a request in a pending state and an id used again are refused, change nothing, and are reported once, across retries and a restart",
+  freshKeys: "G9-8: under 'key fresh' an opening with a used key is refused and reported once while the key is remembered, and taken as any key's after",
   twoSenders: "G9-8: a retry by another sender gets no reply, and is reported",
   rangeEnd: "RR-H: a request is taken only when its bound ends before the range of dates, refused with one report a stretch, and a retry is answered at any instant",
   senders: "G9-4: a sender not allowed, or outside its type, is refused at every message and read with nothing of the instance read",
@@ -473,14 +560,14 @@ const SAYS: Record<Gate, string> = {
   refusals: "serveHttp, the durable runtime and a component that is the client refuse the forms (runtime.frontend_forms)",
 };
 const gates = (R: Rt, H: typeof HttpT, D: typeof DurableT, seeds: number): Record<Gate, () => unknown> => ({
-  exchange: () => exchange(R), deviations: () => deviations(R), twoSenders: () => twoSenders(R), rangeEnd: () => rangeEnd(R), senders: () => senders(R), reads: () => reads(R), walks: () => walks(R, seeds), refusals: () => refusals(R, H, D),
+  exchange: () => exchange(R), deviations: () => deviations(R), freshKeys: () => freshKeys(R), twoSenders: () => twoSenders(R), rangeEnd: () => rangeEnd(R), senders: () => senders(R), reads: () => reads(R), walks: () => walks(R, seeds), refusals: () => refusals(R, H, D),
 });
 console.log("[the gates]");
 for (const [name, f] of Object.entries(gates(runtime, http, durable, 400)) as [Gate, () => unknown][]) {
   try {
     const did = await f() as Record<string, number> | undefined;
     line(true, SAYS[name]);
-    if (did) { console.log(`        ${Object.entries(did).map(([k, n]) => `${k}: ${n}`).join("; ")}`); line(["a reply", "a retry", "taken", "an id reused", "out of the protocol", "beyond max", "a restart"].every((k) => did[k] > 20), "the random clients do each of these more than 20 times"); }
+    if (did) { console.log(`        ${Object.entries(did).map(([k, n]) => `${k}: ${n}`).join("; ")}`); line(["a reply", "a retry", "taken", "an id reused", "out of the protocol", "beyond max", "a restart", "a used key"].every((k) => did[k] > 20), "the random clients do each of these more than 20 times"); }
   } catch (e) { line(false, `${name}: ${(e as Error).stack?.split("\n").slice(0, e instanceof Fails ? 1 : 4).join(" ")}`); }
 }
 {
@@ -530,7 +617,7 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "exchange", name: "the records are not exported", file: RT, from: "    ...(i.rr ? { rr: exchangesData(i.rr) } : {}),\n", to: "" },
   { gate: "exchange", name: "the records are not restored", file: RT, from: "    ...(x.rr ? { rr: exchangesOf(x.rr) } : {}),\n", to: "" },
   { gate: "exchange", name: "a request out of the protocol is its client's last message, so the pending one's record may be dropped", file: RT, from: "    if (to === undefined) return;\n    const last", to: "    if (to === undefined) { if (conv) conv.last = { m: m.m, a: [...m.a], id: m.id! }; return; }\n    const last" },
-  { gate: "exchange", name: "a record outlives its id", file: RT, from: ".has(k.slice(k.indexOf(\"|\") + 1))) inst.rr.x.delete(k);", to: ".has(k.slice(k.indexOf(\"|\") + 1))) void 0;" },
+  { gate: "exchange", name: "a record outlives its id", file: RT, from: ".has(k.slice(k.indexOf(\"|\") + 1))) { inst.rr.x.delete(k);", to: ".has(k.slice(k.indexOf(\"|\") + 1))) { void 0;" },
   { gate: "exchange", name: "a request without an id is taken", file: RT, from: "if (rr && opts.id === undefined) throw", to: "if (false) throw" },
   { gate: "deviations", name: "the content is not compared", file: RT, from: "if (x.h !== h) {", to: "if (false) {" },
   { gate: "deviations", name: "the conversation is not part of the content", file: RT, from: "(v === 0 ? 0 : v)), rk]) : \"\";", to: "(v === 0 ? 0 : v))]) : \"\";" },
@@ -542,6 +629,17 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "deviations", name: "the client's state does not follow its requests", file: RT, from: "    if (conv) { conv.ev = to; conv.last = last; } else { s.ev[i] = to; s.last[i] = last; }\n", to: "    void last;\n" },
   { gate: "deviations", name: "the occurrence of a reused id is absorbed by any record", file: RT, from: "kind === \"id_reuse\" ? !!x.reused :", to: "kind === \"id_reuse\" ? true :" },
   { gate: "deviations", name: "the occurrence of a refusal is absorbed by any record", file: RT, from: ": x.ref?.reason === \"protocol\");", to: ": !x.ref);" },
+  { gate: "freshKeys", name: "an opening with a used key is taken", file: RT, from: "if (rr && this.opensUsed(", to: "if (false && this.opensUsed(" },
+  { gate: "freshKeys", name: "every key is asked, not the fresh ones alone", file: RT, from: "if (!c.key?.fresh || !c.trans", to: "if (!c.trans" },
+  { gate: "freshKeys", name: "an open conversation's request is taken for an opening", file: RT, from: " || inst.state.cv![i].some((x) => x.k === key && x.o === 1)) return false;", to: ") return false;" },
+  { gate: "freshKeys", name: "the used keys of the state are not asked", file: RT, from: "return this.sem.usedKey(inst.state, i, key) || (", to: "return (" },
+  { gate: "freshKeys", name: "the records are not asked for a used key", file: RT, from: " || (!!inst.rr && wasTaken(inst.rr, i, rk));", to: ";" },
+  { gate: "freshKeys", name: "the refusal of a used key is not on record", file: RT, from: "      this.refuseEarly(entity, inst, i, opts.id!, rk, h, ref, fresh);\n", to: "" },
+  { gate: "freshKeys", name: "a used key is not reported", file: RT, from: "if (ref.code) this.deviation(", to: "if (false) this.deviation(" },
+  { gate: "freshKeys", name: "the occurrence of a used key is absorbed by any refusal", file: RT, from: "kind === \"key_reuse\" ? !!x.ref?.code : ", to: "kind === \"key_reuse\" ? x.ref?.reason === \"protocol\" : " },
+  { gate: "freshKeys", name: "a key taken after the first question is not remembered", file: RT, from: "      rr.taken?.add(`${i}|${k}`);\n", to: "" },
+  { gate: "freshKeys", name: "a key is remembered after its records left", file: RT, from: "{ inst.rr.x.delete(k); delete inst.rr.taken; }", to: "inst.rr.x.delete(k);" },
+  { gate: "walks", name: "a refused opening uses its key", file: "runtime/frontend.ts", from: "(x.ref ? [] : [", to: "(false ? [] : [" },
   { gate: "twoSenders", name: "the sender is not part of the content", file: RT, from: "const h = rr ? JSON.stringify([msg, vals.map(", to: "const h = rr ? JSON.stringify([msg, vals.slice(0, p.from ? -1 : undefined).map(" },
   { gate: "rangeEnd", name: "RR-H is not checked", file: RT, from: "if (!out && rr) out = this.pastEnd(", to: "if (false) out = this.pastEnd(" },
   { gate: "rangeEnd", name: "a request due at the end is taken", file: RT, from: "if (now + within < end) {", to: "if (now + within <= end) {" },

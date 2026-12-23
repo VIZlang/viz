@@ -148,8 +148,8 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
     return { result: "error", message: `the run starts ${dateStart} ms after ${clocks!.startText(0)}, between two ticks of the clock (${scale} per ms)`, code: "trace.start" };
   }
   // F7: a run (a trace or a seed) may send again a value that left the state, so it keeps every result of a pure
-  // external; only the checker, whose values never come back, drops them
-  const sem = new Semantics(service, impl, { ...(per ? { per: per.type } : {}), timers: decl.timers ?? [], entryTimers: entryTimersOf(impl.variables()), scale, ...(dateStart !== undefined ? { dateStart } : {}), keepMemo: true });
+  // external; only the checker, whose values never come back, drops them (and so for the used keys of 'key fresh')
+  const sem = new Semantics(service, impl, { ...(per ? { per: per.type } : {}), timers: decl.timers ?? [], entryTimers: entryTimersOf(impl.variables()), scale, ...(dateStart !== undefined ? { dateStart } : {}), keepMemo: true, keepUsed: true });
   const ports = service.ports;
   const portOf = (name: string): [RPort, number] => {
     const i = ports.findIndex((p) => p.name === name);
@@ -521,7 +521,7 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
             // an opening: a key that no conversation of the port has, an earlier one of the run or a new one
             const kt = p.contract.key!.type;
             let k = value(kt);
-            while (s.cv![i].some((c) => c.k === k)) k = `#${++top}`;
+            while (s.cv![i].some((c) => c.k === k) || sem.usedKey(s, i, k)) k = `#${++top}`;
             note(kt, k);
             a = { ...a, key: k };
           }

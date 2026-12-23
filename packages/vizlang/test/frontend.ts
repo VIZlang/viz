@@ -18,6 +18,7 @@ import { type Program, generateFrontend, madeFor } from "./differential/generate
 import { comparePeriodic } from "./differential/periodic.js";
 import { check, generate, runComponent } from "../src/check/oracle.js";
 import { DslComponent } from "../src/check/impl.js";
+import { canonical } from "../src/check/keyed.js";
 import { buildModel } from "../src/lang/typecheck.js";
 import { disposePools, parStats, parallelHooks } from "../src/check/par.js";
 import { entryTimersOf } from "../src/run/step.js";
@@ -228,6 +229,133 @@ cases.push(["a component checked twice keeps its handler's fields and sender", (
   const params = () => JSON.stringify(a.buildModel(s, c).component!.handlers.get("cli?Ask")!.params);
   return params() === '["i","who"]' && params() === '["i","who"]';
 }]);
+
+// ---------------------------------------------------------------- fresh keys (RR6, RR-K and Lemma K)
+const FRESH = "  key fresh k: K", ENDS = "    I ? Ask -> W\n    W ! Yes -> E\n    W ! No -> E\n    W ! Busy -> E";
+/** a port whose conversation ends with its reply; `key`: its key clause */
+const once = (key: string, o: { port?: string; items?: string; messages?: string; decls?: string } = {}) =>
+  service({ decls: `${KD}${o.decls ?? ""}`, contract: contract({ key, protocol: ENDS }).replace("  message Ask", o.messages ?? "  message Ask"), port: `provides cli: Shop${o.port ?? " max 1"}`, items: o.items, time: "time { timer lag 0ms }" });
+const YESK = comp("  on cli[k]?Ask { send cli[k]!Yes }");
+refuses("'key fresh' in a contract without request clauses (RR6)", "type.key_fresh", service({ decls: KD, contract: contract({ key: FRESH, clauses: "" }), port: "provides cli: Shop max 1" }), YESK);
+refuses("'key fresh' on a 'requires' port (RR6)", "type.rr_port_side", `${once(FRESH, { port: " max 1\n  requires be: Shop max 1" })}`, YESK);
+refuses("'key fresh' beside 'key'", "syntax.duplicate_clause", once(`${FRESH}\n${KEY}`), YESK);
+cases.push(["'key fresh' is kept with the contract, and a key may be named fresh", (a) => {
+  const key = (k: string) => a.buildModel(a.parse(once(k), "service"), null).service.ports[0].contract.key as { name: string; fresh?: true };
+  return JSON.stringify(key(FRESH)) === '{"name":"k","type":{"k":"opaque","name":"K"},"fresh":true}' && JSON.stringify(key("  key fresh: K")) === '{"name":"fresh","type":{"k":"opaque","name":"K"}}';
+}]);
+{
+  // each verdict beside that of the program without 'fresh'
+  const both = (what: string, want: [string, string], o: Parameters<typeof once>[1], c: string) => { gives(`${what}, with any key`, want[0], once(KEY, o), c); gives(`${what}, with fresh keys`, want[1], once(FRESH, o), c); };
+  both("a key asks once", ["property p", "proved"], { items: "  property p: for each j: at_most 1 cli[j]?Ask" }, YESK);
+  both("the key that the component keeps does not come back", ["property p", "proved"], { items: "  property p: never cli!Busy" }, comp("  var was: K\n  on cli[k]?Ask { if was == k { send cli[k]!Busy } else { was = k  send cli[k]!Yes } }"));
+  both("an instance has one conversation", ["property p", "proved"], { port: "", items: "  property p: at_most 1 cli!Yes" }, comp("  on cli?Ask { send cli!Yes }", "component C for S per id: K"));
+  // nothing else can happen once the instance's conversation is over; before, its client may ask
+  const two = "\n  provides two: Two", D = "\ncontract Two {\n  key k: K\n  message Go\n  message Ok\n  message Late\n  protocol { initial I  I ? Go -> W  W ! Ok -> I  W ! Late -> I }\n  request Go -> Ok within 1ms else Late\n}";
+  both("an answer owed once an instance's conversation is over", ["property two.Go.answered", "deadlock"], { port: two, decls: D }, comp("  var done: bool = false\n  on cli?Ask { done = true  send cli!Yes }\n  on two?Go { if not done { send two!Ok } }", "component C for S per id: K"));
+  // a used key and the memo of a pure external are no places of each other's values, so both are forgotten
+  gives2("a used key asked of a pure external is forgotten", "proved", once(FRESH, { items: "  external pure ok(k: K): bool" }), comp("  on cli[k]?Ask { if ok(k) { send cli[k]!Yes } else { send cli[k]!No } }"), 60);
+}
+cases.push(["with fresh keys and none kept, the states are those with any key, and two keys kept are used in one order", (a) => {
+  const n = (key: string, c: string, o = {}) => { const r = a.check(once(key, o), c); return r.result === "proved" ? r.states : 0; };
+  // two keys kept, which closed in either order: one state for the two, not one for each order
+  const two = n(FRESH, comp("  var x: K\n  var y: K\n  on cli[k]?Ask(i) { if i { x = k } else { y = k }  send cli[k]!Yes }"), { messages: "  message Ask(i: bool)" });
+  if (process.argv.includes("--verbose")) console.log(`    ${n(FRESH, YESK)} states, ${n(KEY, YESK)} with any key; two keys kept: ${two}`);
+  return n(FRESH, YESK) === n(KEY, YESK) && n(KEY, YESK) > 0 && two === 117;
+}]);
+{
+  const ask = (key: string) => ({ type: "env_send", port: "cli", key, msg: "Ask", values: [] }), take = (key: string) => ({ type: "deliver", port: "cli", key });
+  cases.push(["viz run refuses an opening with a used key, whenever its conversation closed", (a) => {
+    const r = acted(a, once(FRESH), YESK, [ask("#1"), take("#1"), ask("#2"), take("#2"), ask("#1")]);
+    return r.result === "error" && /^step 5: .*"key":"#1".* is not enabled$/.test(r.actions[0]) && acted(a, once(KEY), YESK, [ask("#1"), take("#1"), ask("#2"), take("#2"), ask("#1")]).result === "stopped";
+  }]);
+  cases.push(["an opening that was lost, or refused, does not use its key", (a) => {
+    const s = once(FRESH, { items: "  faults { loss 1 on cli }" }), wait = comp("  timer t  var w: K\n  on cli[k]?Ask { w = k  start t after 1ms }\n  on t { if w != none { send cli[w]!Busy } }");
+    const lost = acted(a, s, YESK, [ask("#1"), { type: "lose", port: "cli", key: "#1", queue: "to_component", index: 0 }, ask("#1"), take("#1")]);
+    const refused = acted(a, s, wait, [ask("#1"), take("#1"), ask("#2"), take("#2"), { type: "advance", ms: 1 }, { type: "timer", timer: "t" }, ask("#2"), take("#2")]);
+    return lost.result === "stopped" && refused.result === "stopped" && refused.events[4].join() === "cli[#2]~Refused" && refused.events[8].join() === "cli[#2]?Ask";
+  }]);
+  cases.push(["a seeded run opens with keys that no conversation used", (a) => {
+    for (let seed = 1; seed <= 20; seed++) {
+      const r = a.run(once(FRESH), YESK, { seed, steps: 60 });
+      if (r.result === "error" || r.result === "violation") return false;
+    }
+    return true;
+  }]);
+}
+/** Lemma K: the search that keeps every used key and the one that forgets those the state does not hold, level by level.
+ *  Each state of the second is one of the first, the used keys cut to those the state holds; each of the first has the
+ *  same state in the second, with those used keys or fewer; and both meet the same violations and outcomes of the checks. How many
+ *  states of the first the second has with fewer: a used key that left the state and came back */
+function forgets(a: Api, s: string, c: string, depth: number): { why: string; back: number; states: number } {
+  const m = a.buildModel(a.parse(s, "service"), a.parse(c, "component"));
+  const texts = (x: unknown, out = new Set<string>()): Set<string> => { if (typeof x === "string") out.add(x); else if (x && typeof x === "object") for (const y of Object.values(x)) texts(y, out); return out; };
+  /** the state without its used keys, and those it holds */
+  const cut = (st: State): { key: string; rest: string; used: string[] } => {
+    const has = texts({ ...st, uk: null }), key = canonical({ ...st, uk: st.uk!.map((ks) => ks.filter((k) => has.has(k as string))) }).key, o = JSON.parse(key) as State, used = o.uk!.flatMap((ks, i) => ks.map((k) => `${i}${k}`));
+    delete o.uk;
+    return { key, rest: JSON.stringify(o), used };
+  };
+  const search = (keepUsed: boolean) => {
+    const sem = new a.Sem(m.service, new a.Dsl(m.component!, m.service), { keepUsed }), first = sem.initial();
+    if (first.k !== "ok") throw new Error("no first state");
+    let level = [first.state];
+    const seen = new Set<string>(), levels: { states: Map<string, ReturnType<typeof cut>>; found: Set<string> }[] = [];
+    for (let d = 0; d <= depth; d++) {
+      const states = new Map<string, ReturnType<typeof cut>>(), found = new Set<string>(), next: State[] = [];
+      for (const st of level) {
+        // the search that keeps them all tells apart two states that differ in keys no longer held
+        const x = cut(st), id = keepUsed ? `${x.key}${st.uk!.map((ks) => ks.length)}` : canonical(st).key;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        states.set(x.key, x);
+        const said = sem.checkState(st);
+        if (said) found.add(JSON.stringify(said));
+        // the client's values: those in the state, two new (a key and a field), and for the search that keeps them, the used ones too
+        const have = [...texts(st)].filter((v) => /^#\d+$/.test(v)), top = Math.max(0, ...have.map((v) => +v.slice(1))), values = (t: RType): Value[] => (t.k === "opaque" ? [...have, `#${top + 1}`, `#${top + 2}`] : dom(t));
+        for (const act of sem.enabled(st, values)) {
+          const stack: boolean[][] = [[]];
+          while (stack.length) {
+            const watch = stack.pop()!, r = sem.step(st, { ...act, watch } as Action, [], { fork: true });
+            if (r.k === "need_watch") { stack.push([...watch, true], [...watch, false]); continue; }
+            if (r.k === "violation") found.add(`${r.kind} ${r.property ?? ""}`);
+            if (r.k === "ok") next.push(r.state);
+          }
+        }
+      }
+      levels.push({ states, found });
+      level = next;
+    }
+    return levels;
+  };
+  const all = search(true), few = search(false);
+  // a state may be met a level later by one of them: what is compared is all that was met up to each level
+  const upTo = (ls: typeof all, d: number) => ls.slice(0, d + 1);
+  let back = 0;
+  for (let d = 0; d <= depth; d++) {
+    const F = new Map(upTo(all, d).flatMap((l) => [...l.states])), A = new Map(upTo(few, d).flatMap((l) => [...l.states])), of = (ls: typeof all) => JSON.stringify([...new Set(upTo(ls, d).flatMap((l) => [...l.found]))].sort());
+    if (of(all) !== of(few)) return { why: `up to level ${d}, ${of(all)} against ${of(few)}`, back, states: 0 };
+    for (const k of A.keys()) if (!F.has(k)) return { why: `level ${d}: ${k} is met only when used keys are forgotten`, back, states: 0 };
+    const byRest = new Map<string, string[][]>();
+    for (const x of A.values()) byRest.set(x.rest, [...(byRest.get(x.rest) ?? []), x.used]);
+    for (const x of F.values()) {
+      if (!byRest.get(x.rest)?.some((u) => u.every((k) => x.used.includes(k)))) return { why: `level ${d}: ${x.key} is met only when used keys are kept`, back, states: 0 };
+      if (d === depth && !A.has(x.key)) back++;
+    }
+  }
+  return { why: "", back, states: few.reduce((n, l) => n + l.states.size, 0) };
+}
+for (const [what, o, c, depth, back] of [
+  ["in a variable", {}, "  var was: K\n  on cli[k]?Ask { if was != k { was = k }  send cli[k]!Yes }", 8, false],
+  ["in a monitor", { items: "  property p: for each j: at_most 1 cli[j]?Ask" }, "  on cli[k]?Ask { send cli[k]!Yes }", 8, false],
+  ["in a request", { messages: "  message Ask(o: K)", items: "  faults { dup 1 on cli }" }, "  on cli[k]?Ask(o) { send cli[k]!Yes }", 5, true],
+  ["in a variable that a request gives, with an answer that tells", { messages: "  message Ask(o: K)", items: "  property p: at_most 1 cli!Busy" }, "  var was: K\n  on cli[k]?Ask(o) { if was == k { send cli[k]!Busy } else { was = o  send cli[k]!Yes } }", 5, true],
+] as [string, Parameters<typeof once>[1], string, number, boolean][]) {
+  cases.push([`Lemma K, a used key ${what}: the search that forgets it meets what the one that keeps it does`, (a) => {
+    const r = forgets(a, once(FRESH, o), comp(c), depth);
+    if (process.argv.includes("--verbose")) console.log(`    ${what}: ${r.why || "equal"}, ${r.states} states, ${r.back} with a key that came back`);
+    return r.why === "" && r.states > 15 && (r.back > 0) === back;
+  }]);
+}
 
 // ---------------------------------------------------------------- the generated property
 const G = "cli.Ask.answered";
@@ -533,6 +661,10 @@ cases.push(["Lemma ET, a plain port with copies: no reply in flight, one state o
   return r.ok && r.outcomes.has("replayed") && r.outcomes.has("received");
 }]);
 const REFUSED = service({ decls: KD, contract: contract({ key: KEY, protocol: "    I ? Ask -> W\n    W ! Yes -> J\n    W ! No -> I\n    W ! Busy -> I\n    J ? Ask -> W" }), port: "provides cli: Shop max 1", items: "  faults { dup 1 on cli }" });
+cases.push(["Lemma ET, with fresh keys: a used key opens nothing, and a copy of its request is answered", (a) => {
+  const r = lemma(a, once(FRESH, { items: "  faults { dup 1 on cli }" }), comp("  var was: K\n  on cli[k]?Ask { was = k  send cli[k]!Yes }"), 7, dom);
+  return r.ok && r.outcomes.has("replayed") && r.outcomes.has("received");
+}]);
 cases.push(["Lemma ET, a refused opening returns the peer to its state (RR-R)", (a) => {
   const r = lemma(a, REFUSED, comp("  on cli[k]?Ask { send cli[k]!Yes }"), 7, dom);
   return r.ok && r.outcomes.has("refused") && r.outcomes.has("replayed");
@@ -594,7 +726,7 @@ const real: Api = { check, run: runComponent, generate, parse, buildModel, Dsl: 
 let bad = new Set<string>();
 /** The cases that search for longer than the others. A mutation ends at the first case that fails, so it meets them last:
  *  in an order written here, never by a measured time, so that two runs print the same lines */
-const SLOW = /^Lemma ET|^the choices of the client of a read a goal names, within|past the default budget/;
+const SLOW = /^Lemma [EK]|^the choices of the client of a read a goal names, within|past the default budget/;
 const byCost = [...cases.filter(([name]) => !SLOW.test(name)), ...cases.filter(([name]) => SLOW.test(name))];
 const failing = (a: Api, stopAtFirst: boolean): string[] => {
   const out: string[] = [];
@@ -700,6 +832,18 @@ const MUTATIONS: { name: string; file: string; from: string; to: string }[] = [
   { name: "RR-R: a request outside its date window leaves the peer ahead", file: "run/step.ts", from: "if (this.outOfWindow(n, i, m)) { refused(); return", to: "if (this.outOfWindow(n, i, m)) { return" },
   { name: "RR-R: a refused opening leaves the peer ahead and is not recorded", file: "run/step.ts", from: "      refused();\n      return { k: \"ok\", state: n, events, outcome: \"refused\" };", to: "      return { k: \"ok\", state: n, events, outcome: \"refused\" };" },
   { name: "RR-R: the refusal of a conversation is not recorded", file: "run/step.ts", from: "n.dd!.push({ p: i, k: conv ? conv.k : null, id: head.id!, r: [] });", to: "if (!conv) n.dd!.push({ p: i, k: null, id: head.id!, r: [] });" },
+  { name: "RR6: 'key fresh' without request clauses", file: "lang/typecheck.ts", from: "if (d.key.fresh && !requests) err(", to: "if (false as boolean) err(" },
+  { name: "RR6: 'key fresh' on a 'requires' port", file: "lang/typecheck.ts", from: "if (c.key?.fresh && !p.provided) err(", to: "if (false as boolean) err(" },
+  { name: "a key named fresh is a fresh key without a name", file: "lang/parser.ts", from: "const fresh = this.is(\"fresh\") && this.ahead(1).kind === \"id\";", to: "const fresh = this.is(\"fresh\");" },
+  { name: "'fresh' is read and forgotten", file: "lang/typecheck.ts", from: "...(d.key.fresh ? { fresh: true } : {})", to: "" },
+  { name: "every key is fresh", file: "lang/parser.ts", from: "...(fresh ? { fresh: true } : {})", to: "fresh: true" },
+  { name: "RR-K: a trace opens with a used key", file: "run/step.ts", from: "if (a.type === \"env_send\" && this.usedKey(n, i, key)) throw", to: "if (false as boolean) throw" },
+  { name: "RR-K: viz run forgets a used key", file: "run/run.ts", from: "keepMemo: true, keepUsed: true }", to: "keepMemo: true }" },
+  { name: "RR-K: a seeded run draws a used key", file: "run/run.ts", from: "c.k === k) || sem.usedKey(s, i, k)) k =", to: "c.k === k)) k =" },
+  { name: "RR-K: an opening that was refused uses its key", file: "run/step.ts", from: "    const refused = () => {\n", to: "    const refused = () => {\n      if (n.uk && conv) n.uk[i].push(conv.k);\n" },
+  { name: "Lemma K: the used keys are places of the values of the memo", file: "run/step.ts", from: "    // (a used key is no place of its value: it is forgotten itself when no other holds it)\n    const present = textsIn({ ...s, uk: null });", to: "    const present = textsIn(s);" },
+  { name: "Lemma K: the order in which the used keys closed tells states apart", file: "check/keyed.ts", from: "if (s.uk) out.uk = s.uk.map((ks) => (ks.map(rv) as Value[]).sort());", to: "if (s.uk) out.uk = s.uk.map((ks) => ks.map(rv) as Value[]);" },
+  { name: "Lemma K: the used keys are not part of the state", file: "check/keyed.ts", from: "if (s.uk) out.uk = s.uk.map((ks) => (ks.map(rv) as Value[]).sort());", to: "" },
   { name: "a 'requires' port takes a reply when it is sent", file: "run/step.ts", from: "if (isRR(pj) && pj.provided) { done.ev[j]", to: "if (isRR(pj)) { done.ev[j]" },
   { name: "a 'requires' port of exchanges takes a reply when it is sent", file: "run/step.ts", from: "if (isRR(pj) && pj.provided) { c.ev", to: "if (isRR(pj)) { c.ev" },
   { name: "a 'requires' port gets the generated property", file: "lang/typecheck.ts", from: "return ports.filter((p) => p.provided).flatMap((p) => (p.contract.requests", to: "return ports.flatMap((p) => (p.contract.requests" },
@@ -811,7 +955,7 @@ try {
     try { rulesOf(moved, m.service, {} as State, () => [], m.component!, new DslComponent(m.component!, m.service)); } catch (e) { why = (e as Error).message; }
     line(moved !== g.service && /is not at the start of a line, and is not read/.test(why), `the rules refuse a program with ${what} that does not begin its line: ${why || "it is skipped"}`);
   }
-  const refuse = "if (!isRR(p) || !p.provided) return;", offer = "for (const c of cs) if (used(c.ci) < p.contract.queue) sends(c.ev, this.keyProp(i, c.k));";
+  const refuse = "if (!isRR(p) || !p.provided) return;", offer = "for (const c of cs) if (used(c.ci) < p.contract.queue && !this.usedKey(s, i, c.k)) sends(c.ev, this.keyProp(i, c.k));";
   for (const [k, mu] of ([
     { name: "a refusal does nothing (RR-R)", file: "run/step.ts", from: refuse, to: "return;" },
     { name: "a reply joins the queue (RR-S)", file: "run/step.ts", from: "if (isRR(pj) && pj.provided) { done.ev[j]", to: "if (false) { done.ev[j]" },
@@ -821,7 +965,14 @@ try {
     { name: "a reply joins the queue of a plain port beside a keyed one (RR-S)", file: "run/step.ts", from: "if (isRR(pj) && pj.provided) { done.ev[j]", to: "if (isRR(pj) && pj.provided && !done.cv) { done.ev[j]" },
     { name: "a refusal does nothing on a plain port beside a keyed one (RR-R)", file: "run/step.ts", from: refuse, to: "if (!isRR(p) || !p.provided || (n.cv && !conv)) return;" },
     { name: "a refusal does nothing once a loss is spent (RR-R)", file: "run/step.ts", from: refuse, to: "if (!isRR(p) || !p.provided || this.faults.some((f, x) => f.kind === \"loss\" && n.fb[x] === 0)) return;" },
-    { name: "a conversation has one request (rule 1)", file: "run/step.ts", from: offer, to: offer.replace("p.contract.queue)", "p.contract.queue && !isRR(p))") },
+    { name: "a conversation has one request (rule 1)", file: "run/step.ts", from: offer, to: offer.replace("p.contract.queue &&", "p.contract.queue && !isRR(p) &&") },
+    // fresh keys (RR-K)
+    { name: "a used key opens a conversation (RR-K)", seed: "each key asks once, with fresh keys", file: "run/step.ts", from: "for (const k of keys) if (!this.usedKey(s, i, k)) sends(", to: "for (const k of keys) sends(", needs: "the client may not send it" },
+    { name: "a used key opens a conversation while a copy of its request is in flight (RR-K)", seed: "a copy of the request of a used key", file: "run/step.ts", from: "p.contract.queue && !this.usedKey(s, i, c.k)) sends(c.ev", to: "p.contract.queue) sends(c.ev", needs: "the client may not send it" },
+    { name: "a conversation that closes does not use its key (RR-K)", seed: "each key asks once, with fresh keys", file: "run/step.ts", from: "if (c.key?.fresh) s.uk![i].push(x.k);", to: "", needs: "the used keys after" },
+    { name: "a used key is never forgotten (Lemma K)", seed: "the last key never asks again", file: "run/step.ts", from: "if (s.uk && !this.opts.keepUsed) {", to: "if (s.uk && this.opts.keepUsed) {", needs: "the used keys after" },
+    { name: "a used key that the state holds is forgotten (Lemma K)", seed: "the last key never asks again", file: "run/step.ts", from: "ks.filter((k) => present.has(k as string))", to: "ks.filter(() => false)", needs: "the used keys after" },
+    { name: "an instance whose key is used is said to be able to ask (RR-K)", seed: "an instance whose conversation is over, and an answer owed on another port", file: "run/step.ts", from: " && !(this.kind[i] === \"inst\" && this.usedKey(s, i, s.ik))) ||", to: ") ||", needs: "deadlock" },
     { name: "two senders are not compared (SN3)", seed: 26, file: "run/step.ts", from: "if (v !== m[1 + names.indexOf(nm)]) bad = true;", to: "if (false as boolean && v !== m[1 + names.indexOf(nm)]) bad = true;" },
     { name: "'only if' does not read a sender (SN3)", seed: 68, file: "run/step.ts", from: "set.filter((r) => matches(r, port, dir, msg, e.values)", to: "set.filter((r) => matches({ ...r, sender: undefined }, port, dir, msg, e.values)" },
     // the events against the action, the choices offered, the windows, the refusals and each move of a conversation
