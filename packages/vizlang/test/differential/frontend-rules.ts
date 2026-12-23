@@ -289,9 +289,11 @@ const only = (r: object, fields: string[]): string => {
   return more ? `a result ${what} has the field ${more}, and the design has none: ${JSON.stringify((r as Record<string, unknown>)[more])}` : less ? `a result ${what} has no field ${less}` : "";
 };
 
-/** the identities in a state, of messages and of records */
-const idsIn = (x: unknown, out: Set<number> = new Set()): Set<number> => {
-  if (x && typeof x === "object") for (const [k, y] of Object.entries(x)) if (k === "id") out.add(y as number); else idsIn(y, out);
+/** the identities in a state, of messages and of records (a variable of the component may be named `id` too) */
+const idsIn = (s: State): Set<number> => {
+  const out = new Set<number>();
+  const walk = (x: unknown) => { if (x && typeof x === "object") for (const [k, y] of Object.entries(x)) if (k === "id") out.add(y as number); else walk(y); };
+  walk([s.ci, s.co, s.last, s.cv, s.dd]);
   return out;
 };
 
@@ -658,8 +660,8 @@ export function rulesOf(text: string, service: RService, first: State, domain: (
       if (r.k === "disabled" ? !early : early) return `${nameOf(a)} is ${r.k === "disabled" ? "possible" : "not due"}, and the step function says ${r.k}`;
       if (r.k === "disabled") return only(r, ["k", "why"]);
       if (r.k !== "ok" && r.k !== "violation") return `${a.type} gives ${r.k}, which no program read here may need`;
-      // a read without a value has no event (RD2)
-      if (a.type === "read" && ran[0]?.failed) return only(r, ["k", "kind", "state", "events", "read", "args", ...ERROR]) || r.k === "violation" && r.kind === "runtime_error" && !r.events.length && equal(r.state, s) ? "" : `the read ${a.read} has no value, and its step is ${r.k}${r.k === "violation" ? ` in ${JSON.stringify(r.state)}` : ""}`;
+      // every read had a value in this state (the check of the state, above), so its step has it too (RD2)
+      if (a.type === "read" && ran[0]?.failed) return `the read ${a.read} has no value in its step, and it has one in the state`;
       // ---- the events: those of the action and of the message taken, the sender in them; whether a refusal is due; and
       // the handler, with what it sends
       const { head: one, outcome, never } = due(s, a);

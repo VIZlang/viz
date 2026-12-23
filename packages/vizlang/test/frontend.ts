@@ -778,7 +778,7 @@ try {
   }
   // run-timed.ts --frontend compares two searches that share the step function: it is its rules (frontend-rules.ts), not
   // the comparison, that see a wrong step. Random programs until one breaks a rule; on the sources, none does
-  type Judge = (seeds: (number | string)[]) => string;
+  type Judge = (seeds: (number | string | Program)[]) => string;
   const judge = async (a: string | null): Promise<Judge> => {
     const dir = a === null ? path.join(pkgDir, "test", "differential") : path.join(tmp, a, "test", "differential");
     if (a !== null) fs.cpSync(path.join(pkgDir, "test", "differential"), dir, { recursive: true });
@@ -786,8 +786,8 @@ try {
     const [{ PROGRAMS, generateFrontend }, { referenceTimed }, rules] = await Promise.all([at("generate-frontend.ts"), at("regions.ts"), at("frontend-rules.ts")]);
     return (seeds) => {
       for (const seed of seeds) {
-        const g = typeof seed === "number" ? generateFrontend(seed) : PROGRAMS.find((p: Program) => p.what === seed);
-        try { referenceTimed(g.service, g.component, { maxStates: 1_000, inspect: (service: RService, first: State, domain: (t: RType) => Value[], component: RComponent, impl: DslComponent) => rules.rulesOf(g.service, service, first, domain, component, impl) }); } catch (e) { return `${typeof seed === "number" ? `seed ${seed}` : `'${seed}'`}: ${(e as Error).message}`; }
+        const g = typeof seed === "number" ? generateFrontend(seed) : typeof seed === "string" ? PROGRAMS.find((p: Program) => p.what === seed) : seed;
+        try { referenceTimed(g.service, g.component, { maxStates: 1_000, inspect: (service: RService, first: State, domain: (t: RType) => Value[], component: RComponent, impl: DslComponent) => rules.rulesOf(g.service, service, first, domain, component, impl) }); } catch (e) { return `${typeof seed === "number" ? `seed ${seed}` : `'${typeof seed === "string" ? seed : seed.what}'`}: ${(e as Error).message}`; }
       }
       return "";
     };
@@ -796,6 +796,14 @@ try {
   const FIRST = Array.from({ length: 5 * SENDER_FORMS.length }, (_, k) => k + 1);
   const none = (await judge(null))(FIRST);
   line(none === "", `the rules of run-timed.ts --frontend hold on random programs${none && `: ${none}`}`);
+  // a variable of the component named as the field of an identity is no identity
+  const small = (what: string, items: string): Program => ({
+    what, verdict: "proved", service: "contract C {\n  message Ask\n  message Yes\n  message Busy\n  protocol { initial I  I ? Ask -> W  W ! Yes -> I  W ! Busy -> I }\n  request Ask -> Yes within 1ms else Busy\n  read N: int[0..2]\n}\nservice S {\n  provides cli: C\n  time { timer lag 0ms }\n  property p: always last(cli@N(x): x) <= 2\n}\n",
+    component: `component W for S {\n  ${items}\n  on cli?Ask { send cli!Yes }\n}\n`,
+  });
+  const divides = small("a read that divides", "var n: int[0..2] = 0\n  read N = 1 / (1 - n) * 0 + n");
+  const named = (await judge(null))([small("a variable named id", "var id: int[0..2] = 1\n  read N = id"), divides]);
+  line(named === "", `the rules hold on a program with a variable named id${named && `: ${named}`}`);
   // a property or a goal that does not begin its line is not skipped
   for (const [what, text] of [["a property", "\n  property "], ["a goal", "\n  goal "]]) {
     const g = generateFrontend(madeFor(what === "a goal" ? "goal" : "never")[0]), moved = g.service.replace(text, text.slice(2)), m = buildModel(parse(moved, "service"), parse(g.component, "component"));
@@ -885,8 +893,9 @@ try {
     { name: "a handler runs after the property its message breaks", seed: "three requests in the time of two", file: "run/step.ts", from: "    if (vprop) return { k: \"violation\", kind: \"property\", property: vprop, state: n, events };\n    if (!this.impl.hasHandler", to: "    if (vprop) {\n      if (this.impl.hasHandler(p.name, m.m)) { try { const o = this.impl.run(n.v, p.name, m.m, args, () => true, { ...(conv && this.kind[i] !== \"exchange\" ? { key: conv.k } : {}), ...(n.ik !== undefined ? { inst: n.ik } : {}), ...(this.ck ? { clock: this.ck } : {}) }); n.v = o.vars; } catch (e) { if (!(e instanceof RuntimeErr)) throw e; } }\n      return { k: \"violation\", kind: \"property\", property: vprop, state: n, events };\n    }\n    if (!this.impl.hasHandler", needs: "and that event breaks" },
     { name: "a property broken by a send names a send that failed", seed: "a reply with the value of its request", file: "run/step.ts", from: "if (vp) return { k: \"violation\", kind: \"property\", property: vp, state: done, events, calls };", to: "if (vp) { return { k: \"violation\", kind: \"property\", property: vp, state: done, events, calls, attempted: r.ev }; }", needs: "has the field attempted" },
     { name: "a handler that fails names a property", seed: "a handler that fails after a send", file: "run/step.ts", from: "return { k: \"violation\", kind: \"runtime_error\", state: n, events, calls,", to: "return { k: \"violation\", kind: \"runtime_error\", property: this.service.properties[0]?.name, state: n, events, calls,", needs: "has the field property" },
+    { name: "a read is evaluated on other variables than the state's", seed: divides, file: "run/step.ts", from: "try { v = this.impl.read!(n.v, a.read, args, n.ik); }", to: "try { v = this.impl.read!({ ...n.v, n: 1 }, a.read, args, n.ik); }", needs: "has no value in its step" },
     { name: "a deadlock names a property", seed: "a request that is never answered", file: "run/step.ts", from: "return { kind: \"deadlock\" };", to: "return { kind: \"deadlock\", property: \"p\" };", needs: "has the field property" },
-  ] as { name: string; seed?: number | string; file: string; from: string; to: string; needs?: string }[]).entries()) {
+  ] as { name: string; seed?: number | string | Program; file: string; from: string; to: string; needs?: string }[]).entries()) {
     // `seed`: the program that breaks a rule today, random or written by hand, tried first
     if (await mutated(`r${k}`, [mu])) breaks(mu.name, (await judge(`r${k}`))([...(mu.seed ? [mu.seed] : []), ...FIRST]), mu.needs);
   }
