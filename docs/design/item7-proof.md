@@ -335,6 +335,27 @@ the landing. So a successor is the one sought when it is a firing of a timer tha
 leaves the handles of every other clock, its discrete part is the stored one, and its zone, moved as the search moved
 it, is the stored one. The landing is computed for no other successor: one that cancels T has no clock to move.
 
+*When the run is another one.* The build first follows the run in its own order of the entries, and asks of each step
+only that the state it leads to has the stored form. Two entries with the same text may then stand in another order than
+in the stored state, and after the periods of a skip they often do: that state has another form, and the build goes on
+from it as long as the next stored form is met. Lemma 3 does not hold from there: it needs a first firing that starts
+from a state of the stored form. So a skip is written only from such a state, and when the run's is not one, as in a
+skip right after another, this build has not found the search's run. It is then made again by the pairs of Lemma R
+(docs/design/item3-proof.md, 9.1), which keep beside the run the same state in the order of the stored one; there every
+skip starts from the stored form.
+
+What a failure of the first build means follows from what it rests on.
+- *Another build may succeed*: no successor has the next stored form; a skip starts from another form; the last state
+  does not have the violation found. Each asks for the search's order of the entries, which the run need not have.
+- *An error of the checker, in either build*: a period that does not run, that visits an entry not there, or that leads
+  to another form (Lemma 3, once the first firing starts from the stored form); no instants for the trace, whole or
+  compact (each step is one of the program from the stored zone, and the two paragraphs above); a violating step that
+  does not violate when it is run again (the same step from the same state); a trace that `viz run` does not give with
+  the notes `N` (it makes the same steps from the same states).
+- *A bound* (below) is one on the periods and the size of the search's chain, which both builds follow; it is the result
+  `inconclusive`. In 1,200 random programs with a bound of 3 and of 8 periods, the build by the pairs met it in each of
+  the 456 cases where the first one did.
+
 *The alarms.* An alarm is not an invariant: time may pass its bound. The search stops at the first stored state whose
 elapsed zone passes one, but in a tail the solved run may pass it in an earlier period than the last, and with two
 alarms the first that passes may be of another property than the one the search met first. The counterexample given is
@@ -359,7 +380,23 @@ value that depends on itself is a cycle of positive weight, so there is no solut
 before: fixing the instants in order, each at its earliest value given the ones before, gives each the least solution's
 value, by induction. That order fails where an instant is raised only by the choice of 0 for a later one, and the solver
 finds this case (no path to the instant starts at T₀ or at a choice made before it) and tries the next number of
-decimals, as before. `test/solve-trace.ts` compares the two on random traces. 20,000 periods take 0.1 s.
+decimals, as before. `test/solve-trace.ts` compares the two on random traces.
+
+*The order of the bounds.* The least solution does not depend on the order in which the bounds are taken: a value rises
+only to what a bound asks of values that are themselves no higher than the least solution's, so none goes past it, and
+when no bound raises a value the values are a solution. The solver takes the bounds of one step at a time, in the order
+of the trace, and settles all the values before the next step. A value that rises is looked at again with the bounds
+taken so far that start from it, and only with those. If a set of bounds has no solution, some value rises for ever, or
+T₀ has to rise. While the bounds that last raised each value make no cycle, each value is at most the sum of the bounds
+on a path of distinct instants, and every rise is of a whole tick; so there are finitely many rises before a cycle, and
+the solver looks for one after every n rises, n being the number of instants.
+
+The cost is the bounds of the trace and the rises after the first value of each instant. A bound that goes back (a
+deadline armed later than another) raises the few instants before it that are too early, and not the whole trace: 20,000
+periods take 0.1 to 0.2 s, also when only the last instant needs every period to be late, and 24,000 steps whose longest
+path goes on and back for every other step take 0.1 s. Taken all at once, in passes over all the bounds, those need as
+many passes as turns, and 16,000 steps took 21 s. No bound better than the square of the steps is proven: a trace in
+which each step makes all the ones before it later would cost that. None is known.
 
 **The bound.** A trace of the accelerated search has at most 100,000 firings in its skips, in all, and their steps, as
 they are given, at most 100,000,000 characters. The second bound is needed because each step shows the whole state: with
@@ -574,14 +611,28 @@ Acceleration adds no assumption: T-LAG is the lag every timed verdict of 0.1 alr
   The generator has, with `beside`, the forms that show it: a map, a set, a `for` whose order matters, the timer of an
   entry, with the same key or a new one each period, a value of `new`, a pure external asked about it, and a `for each`
   that may watch it. `run-timed.ts --periodic` checks one seed in four with one to three of them, beside the program
-  without, and asks for enough counterexamples expanded with each: a map 25, a set 15, an order of `for` 15, the timer
-  of an entry 31, a new key of it 19, a value of `new` 33, a pure external 9, a `for each` 9, over 3,000 seeds. The
+  without, and asks for enough counterexamples expanded with each: a map 22, a set 15, an order of `for` 13, the timer
+  of an entry 26, a new key of it 19, a value of `new` 31, a pure external 9, a `for each` 7, over 3,000 seeds. The
   checker before the correction fails 42 of 1,000 of these programs. Directed programs hold each part of the firing,
   with a mutation for each: the landing computed for a successor that cancels the timer, the key of the first firing,
   the first firing's places in a `for`, no answer to whether to watch, other external results. Also: the delay of a tail
   in tenths of a ms; the bound on the periods of two skips together; the bound on the size of the steps; 8,000 periods
   that ask about a new value each; a trace of 20,000 periods each as late as it can be, which takes the solver a minute
   when it goes through the bounds in one direction only; and instants of two and three decimals.
+
+- **After the review of the whole.** A skip right after another could start from the run in another order of the entries
+  than the stored state's, and ended the check in an internal error; it now asks for the build by the pairs ("When the
+  run is another one", section 8). The generator has a family for this shape (`generateInTurn`): two timers whose
+  periods are skipped one after the other, entries of equal text, and both timers put them in another order.
+  `run-timed.ts --periodic` checks one seed in eight with a program of it: over 3,000 seeds, 375 programs, 181 of them
+  with two skips and a counterexample that only the pairs build. The checker before the correction failed 14 of its
+  first 300. The other gates that were missing, each with a mutation: the key `acceleration` is there exactly when a
+  periodic cycle was met, and says what the search counted, in every comparison and over the corpus (G4 is now in
+  `test/accelerate.ts`); with two searches, the time is that of both and the tables of the first are released; a memo of
+  80 answers is found again and shared without a write (`test/linear.ts`); the command prints a counterexample longer
+  than a string may be (`test/cli.ts`, with a smaller limit on strings); and a trace whose longest path turns back at
+  every other step (`test/solve-trace.ts`). The least counts of `run-timed.ts --periodic` are held from 3,000 programs
+  on; a run of fewer says that it does not hold them.
 
 - **Built in M4.** G4 over the corpus of this repository (69 programs of the examples, the conformance cases and the
   exactness cases, 26 of them with time), with the default budget and with 300 states: every output is the same with the

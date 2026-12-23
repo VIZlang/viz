@@ -79,6 +79,38 @@ function withBeside(g: { service: string; component: string }, seed: number): Ge
   return { service, component, beside: BESIDE.filter(has) };
 }
 
+/** Two timers whose periods are skipped one after the other, over a map with entries of equal text that both put in another
+ *  order: after the first skip the run may have them in another order than the stored state, and the second skip starts
+ *  there ("What the build does when the run is another one", section 8). `one` gives each entry's part to another, `two`,
+ *  armed later and with a shorter period, puts the equal entries back, and `tm` ends it with a violation. */
+export function generateInTurn(seed: number): { service: string; component: string } {
+  const rnd = rng(seed * 23 + 17), int = (a: number, b: number) => a + Math.floor(rnd() * (b - a + 1)), p = (x: number) => rnd() < x;
+  const mix = <T>(xs: T[]): T[] => { const a = [...xs]; for (let i = a.length - 1; i > 0; i--) { const j = int(0, i); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+  const equal = p(0.7) ? 2 : 3, P = int(5, 10), Q = int(1, 2), first = P * int(2, 9) + 1, end = first + int(2, 3) * Q + (p(0.5) ? 1 : 0), lag = p(0.8) ? 0 : 1;
+  const own = p(0.8) ? ["k0", "k1"] : ["k0"], same = Array.from({ length: equal }, (_, i) => `t${i}`), all = [...own, ...same];
+  const n = (v: string) => (same.includes(v) ? 2 : own.indexOf(v));
+  // mostly the parts go round, so that the equal entries come from others and their order is another one in each period
+  const turn = [...mix(same), ...own], to = p(0.8) ? turn : mix(all), back = mix(same).slice(0, p(0.7) ? equal : 1);
+  const put = (v: string) => `m[${v}] = { n: ${n(v)} }`;
+  const service = [
+    "type Tok = opaque",
+    "contract C {", "  message Req", "  message Late", "  queue 1", "  protocol { initial I  I ? Req -> W  W ! Late -> D }", "}",
+    "service S {", "  provides cli: C", `  time { timer lag ${lag}ms }`, "  property ok: never cli!Late", "}", "",
+  ].join("\n");
+  const component = [
+    "component K for S {",
+    `  var m: map Tok -> { n: int[0..2] } max ${all.length}`,
+    ...all.flatMap((v) => [`  var ${v}: Tok`, `  var x${v}: Tok`]),
+    "  timer one", "  timer two", "  timer tm",
+    `  on cli?Req { ${mix(all).map((v) => `${v} = new`).join("  ")}  ${mix(all).map(put).join("  ")}  start one after ${P}ms  start two after ${first}ms  start tm after ${end}ms }`,
+    `  on one { ${all.map((v) => `x${v} = ${v}`).join("  ")}  ${all.map((v, i) => `${v} = x${to[i]}`).join("  ")}  ${all.map((v) => `m[${v}].n = ${n(v)}`).join("  ")}  ${all.map((v) => `x${v} = none`).join("  ")}  start one after ${P}ms }`,
+    `  on two { ${back.map((v) => `remove m[${v}]  ${put(v)}`).join("  ")}  start two after ${Q}ms }`,
+    "  on tm { cancel one  cancel two  send cli!Late }",
+    "}", "",
+  ].join("\n");
+  return { service, component };
+}
+
 export interface Generated { service: string; component: string; beside: Beside[] }
 
 export function generatePeriodic(seed: number, forms = false, beside = false): Generated {

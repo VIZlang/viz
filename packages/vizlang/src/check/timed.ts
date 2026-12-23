@@ -317,9 +317,10 @@ export function solveTrace(steps: TraceStep[], last: { h: number; b: number; inv
 
 /** The least solution of the trace's bounds, each of the form w >= u - c: every instant at the longest path to it from
  *  T_0 = 0, and none before 0. Bounds of differences have one least solution, which gives every instant its earliest value
- *  at once, so it is also the earliest in order. The edges are relaxed until none raises a value, forwards and backwards
- *  in turn: a trace's bounds join near steps, so a few passes do, and the cost grows with the steps and not with their
- *  cube. There is no solution when a value depends on itself (a cycle of `from`) or T_0 would have to rise. */
+ *  at once, so it is also the earliest in order. The bounds of one step are taken at a time, and every value settled before
+ *  the next step, so a bound that goes back raises the instants near it and not all of them again (item7-proof.md, section
+ *  8, "The order of the bounds"). There is no solution when a value depends on itself (a cycle of `from`) or T_0 would have
+ *  to rise. */
 function trySolve(steps: TraceStep[], last: { h: number; b: number; inv: { h: number; b: number }[] } | null, scale: number):
   { at: number[]; clock: Map<number, number> } | null {
   // variables: 0 = T_0, then T_j and the clocks in the order they appear
@@ -338,6 +339,8 @@ function trySolve(steps: TraceStep[], last: { h: number; b: number; inv: { h: nu
   /** the instants to choose, in order: T_1 … T_k and the clocks made in a window */
   const order: number[] = [], at: number[] = [];
   let before = 0;
+  /** where the bounds of each step end */
+  const ends: number[] = [];
   const instant = (): number => { const T = n++; order.push(T); at.push(T); add(before, T, le(0)); before = T; return T; };
   for (const st of steps) {
     const T = instant();
@@ -353,11 +356,13 @@ function trySolve(steps: TraceStep[], last: { h: number; b: number; inv: { h: nu
       else if (o.a !== 0) add(T, c(o.a), o.bound); // T - ta
       else if (o.b !== 0) add(c(o.b), T, o.bound); // tb - T
     }
+    ends.push(to.length);
   }
   if (last) {
     const T = instant();
     for (const x of last.inv) add(T, c(x.h), le(x.b));
     add(c(last.h), T, lt(-last.b));
+    ends.push(to.length);
   }
   if (contradiction) return null;
   for (const x of clocks.values()) if (!made.has(x)) return null;
@@ -365,17 +370,33 @@ function trySolve(steps: TraceStep[], last: { h: number; b: number; inv: { h: nu
   value[0] = 0;
   for (const x of order) value[x] = 0;
   const edges = to.length;
-  for (let pass = 0, moved = true; moved; pass++) {
-    moved = false;
-    for (let i = 0; i < edges; i++) {
-      const e = pass % 2 ? edges - 1 - i : i, w = to[e], v = value[from0[e]] - less[e];
-      if (v <= value[w]) continue;
-      if (w === 0) return null;
+  // the bounds taken so far, by the variable that each starts from, and the variables whose value rose
+  const next = new Array<number>(edges).fill(-1), first = new Array<number>(n).fill(-1), waits = new Array<boolean>(n).fill(false);
+  /** the rises since `from` was last looked at */
+  let raised = 0;
+  for (let e = 0, step = 0; step < ends.length; step++) {
+    const todo: number[] = [];
+    /** false when T_0 would have to rise */
+    const relax = (i: number): boolean => {
+      const w = to[i], v = value[from0[i]] - less[i];
+      if (v <= value[w]) return true;
+      if (w === 0) return false;
       value[w] = v;
-      from[w] = from0[e];
-      moved = true;
+      from[w] = from0[i];
+      raised++;
+      if (!waits[w]) { waits[w] = true; todo.push(w); }
+      return true;
+    };
+    for (; e < ends[step]; e++) {
+      next[e] = first[from0[e]];
+      first[from0[e]] = e;
+      if (!relax(e)) return null;
     }
-    if (moved && cyclic(from)) return null;
+    for (let k = 0; k < todo.length; k++) {
+      waits[todo[k]] = false;
+      for (let i = first[todo[k]]; i >= 0; i = next[i]) if (!relax(i)) return null;
+      if (raised >= n) { if (cyclic(from)) return null; raised = 0; }
+    }
   }
   // a value of 0 that no bound asks for is a choice, made in order: an instant that has to wait for a later choice was
   // chosen too early, and there is no solution at this scale

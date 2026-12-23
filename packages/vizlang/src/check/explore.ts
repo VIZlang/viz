@@ -128,7 +128,7 @@ export interface CheckOptions {
   /** add `ms`, the time the check took, to the result */
   timing?: boolean;
   /** filled with internal statistics of the search (for measurements; not part of the result) */
-  stats?: { states?: number; storeBytes?: number; payloadBytes?: number; jumps?: number; tails?: number; stepped?: number; periods?: number; /** item 7: the accelerated search stopped at a limit, and the one without acceleration ran */ again?: boolean };
+  stats?: { states?: number; storeBytes?: number; payloadBytes?: number; jumps?: number; tails?: number; stepped?: number; periods?: number; /** item 7: its own counterexample was built by the pairs of Lemma R */ pairs?: boolean; /** item 7: the accelerated search stopped at a limit, and the one without acceleration ran */ again?: boolean; /** and what its tables still held then */ kept?: number };
   /** E4 (step 15): "bdd" checks with the BDD engine, for wide integer ranges (a subset of the language; see e4.ts) */
   engine?: "bdd";
   /** item 3 (docs/design/item3-proof.md): how the search treats brokers. Given, the result has `search`: the mode and,

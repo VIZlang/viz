@@ -29,7 +29,7 @@
 import { check } from "../../src/check/oracle.js";
 import { generateTimed } from "./generate-timed.js";
 import { generateEntryTime } from "./generate-entry-time.js";
-import { BESIDE as BESIDES, generatePeriodic } from "./generate-periodic.js";
+import { BESIDE as BESIDES, generateInTurn, generatePeriodic } from "./generate-periodic.js";
 import { PROGRAMS, generateFrontend } from "./generate-frontend.js";
 import { generateZones } from "./generate-zones.js";
 import { compareZones } from "./zones.js";
@@ -72,6 +72,7 @@ const kindOf = (g: { service: string; component: string }) => (/ max \d/.test(g.
 /** the forms of generate-periodic.ts that came after the proof of Theorem A */
 const FORMS: [string, RegExp][] = [["a period in a variable", /start hb after per /], ["a period in an entry of a map", /start hb after m\[0\]\.per /], ["a request clause", / request Req /]];
 const SAVED = "a small budget that stops the accelerated search alone: the other's result";
+const TURN = "two skips, one after the other, whose counterexample is built by the pairs";
 const tally = new Map<string, number>();
 const bump = (k: string) => tally.set(k, (tally.get(k) ?? 0) + 1);
 let disagreements = 0;
@@ -137,6 +138,17 @@ for (const seed of sh.seeds) {
           bump(`beside the timer, ${what}: compared`);
           if (r.periods) bump(`beside the timer, ${what}: its own counterexample has periods skipped`);
         }
+      }
+    }
+    // and one in eight with two timers whose periods are skipped one after the other, over entries of equal text
+    if (seed % 8 === 1) {
+      const t = generateInTurn(seed), r = comparePeriodic(check, t.service, t.component, 2_000);
+      if (r.why || r.verdict !== "property") {
+        fail(`with two timers in turn: ${r.why ?? r.verdict}`);
+        if (verbose) console.log(`--- service\n${t.service}--- component\n${t.component}`);
+      } else {
+        bump("two timers in turn: compared");
+        if (r.pairs && r.jumps > 1) bump(TURN);
       }
     }
     const r = comparePeriodic(check, g.service, g.component, BUDGET);
@@ -265,23 +277,19 @@ if (zones) {
   if (empty < count / 20 || longer < count / 10) { console.log(`timed differential test FAILED: too few programs compared where a unit is empty (${empty}) or longer than G (${longer})`); process.exit(1); }
 }
 if (periodic) {
-  // the gate is about programs where periods are skipped, or taken as one zone: enough of each, with each kind of verdict
-  for (const what of ["periods skipped", "later periods as one zone"]) {
-    const [proofs, violations] = ["proved", "violation"].map((k) => tally.get(`${what}: ${k}`) ?? 0);
-    if (proofs < count / 20 || violations < count / 50) { console.log(`timed differential test FAILED: too few programs with ${what} (${proofs} proofs, ${violations} violations)`); process.exit(1); }
-  }
-  const saved = tally.get(SAVED) ?? 0;
-  if (saved < count / 500) { console.log(`timed differential test FAILED: too few programs with a budget that stops the accelerated search alone (${saved})`); process.exit(1); }
-  const own = tally.get("its own counterexample has periods skipped") ?? 0;
-  if (own < count / 50) { console.log(`timed differential test FAILED: too few counterexamples of the accelerated search with periods skipped (${own})`); process.exit(1); }
-  for (const [what] of FORMS) {
-    const n = tally.get(`accelerated, with ${what}`) ?? 0;
-    if (n < count / 50) { console.log(`timed differential test FAILED: too few accelerated programs with ${what} (${n})`); process.exit(1); }
-  }
-  for (const what of BESIDES) {
-    const n = tally.get(`beside the timer, ${what}: its own counterexample has periods skipped`) ?? 0;
-    if (n < count / 1000) { console.log(`timed differential test FAILED: too few counterexamples with periods skipped and ${what} beside the timer (${n})`); process.exit(1); }
-  }
+  // the gate is about programs where periods are skipped, or taken as one zone: enough of each, with each kind of verdict and
+  // with each form. The least counts are a part of what 3,000 programs have: a run of fewer does not hold them, and says so
+  const short: string[] = [], n = (k: string) => tally.get(k) ?? 0;
+  const least = (what: string, has: number, part: number) => { if (has < Math.floor(count / part)) short.push(`${what}: ${has}, and not ${Math.floor(count / part)}`); };
+  for (const what of ["periods skipped", "later periods as one zone"]) { least(`${what}, proofs`, n(`${what}: proved`), 20); least(`${what}, violations`, n(`${what}: violation`), 50); }
+  least("a budget that stops the accelerated search alone", n(SAVED), 500);
+  least("counterexamples of the accelerated search with periods skipped", n("its own counterexample has periods skipped"), 50);
+  for (const [what] of FORMS) least(`accelerated, with ${what}`, n(`accelerated, with ${what}`), 50);
+  // (the rarest of these forms has some 7 in 3,000)
+  for (const what of BESIDES) least(`counterexamples with periods skipped and ${what} beside the timer`, n(`beside the timer, ${what}: its own counterexample has periods skipped`), 3000);
+  least(TURN, n(TURN), 50);
+  if (short.length && count >= 3000) { console.log(`timed differential test FAILED: too few programs: ${short.join("; ")}`); process.exit(1); }
+  if (count < 3000) console.log(`  the least counts of programs are NOT held by a run of fewer than 3,000: this one is short of ${short.length ? short.join("; ") : "none"}`);
   console.log("timed differential test PASSED: the checker with and without acceleration agree on every program");
   process.exit(0);
 }

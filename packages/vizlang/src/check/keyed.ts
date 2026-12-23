@@ -901,6 +901,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     // the search is over: its tables are not kept beside those of the next one
     for (const x of [states, bodies, zones, parent, how]) x.length = 0;
     for (const x of [index, byDiscrete, skips]) x.clear();
+    if (opts.stats) opts.stats.kept = [states, bodies, zones, parent, how].reduce((a, x) => a + x.length, 0) + index.size + byDiscrete.size + skips.size;
     const r: CheckResult = exploreKeyed(service, impl, { ...opts, accelerate: false, stats: undefined });
     const plain = opts.timing ? { ...r, ...ms() } : r;
     if (plain.result !== "inconclusive") return plain;
@@ -1018,7 +1019,9 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       paired = !cut;
       cutRuns = 0;
       try {
-        return violationOnce(id, f, count);
+        const r = violationOnce(id, f, count);
+        if (opts.stats) opts.stats.pairs = paired;
+        return r;
       } catch (e2) {
         if (cut && e2 instanceof ReplayMiss && !(e2 instanceof ReplayBudget)) { cut = false; continue; }
         if (!(e2 instanceof ReplayBudget)) throw e2;
@@ -1159,7 +1162,9 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     const { order: own = [], ...bare } = got.a, visited: Value[] = [];
     const { made: made0 } = run(x0, z0, got.a, () => aside--, (left) => { const i = own[visited.length] ?? 0; visited.push(left[i]); return i; });
     const base = formOf(pair.from, z0), at = new Map(base.values.map((v, i) => [v, i])), rank = new Map(base.ordered.map((v, i) => [v, i])), new0 = new Map(made0.map((v, i) => [v as string, i]));
-    if (base.form !== form) throw new Error("internal error: a skip of the counterexample starts from another state");
+    // the run's own state may have another form after a skip before this one, or a tie of 9.1: the build by the pairs starts
+    // from the stored one (item7-proof.md, section 8, "When the run is another one"). Past this line Lemma 3 holds
+    if (base.form !== form) throw new ReplayMiss("internal error: a skip of the counterexample starts from another state");
     /** the entries of `s`, which is the image of pair.to, in the order of that image: the state then has the stored form, which
      *  two entries of the same text in another order need not have */
     const inOrder = (s: State, to: (v: Value) => Value): State => {

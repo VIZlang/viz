@@ -4,6 +4,10 @@
 // grows with the steps of the trace and not with their cube.
 //
 //   tsx packages/vizlang/test/solve-trace.ts [--count N]
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { ClockOp, TraceStep, solveTrace } from "../src/check/timed.js";
 import { INF, Zone, bc, bns, le, lt } from "../src/check/dbm.js";
 import { rng } from "./differential/generate-timed.js";
@@ -149,6 +153,26 @@ console.log("[the cost of a long trace]");
   const t1 = Date.now(), l = solveTrace(late(20_000), null), last = Date.now() - t1;
   line(!!l && l.at[20_001] === 120_000 && last < 20_000, `20,000 periods, each as late as it can be: solved (~${(last / 1000).toFixed(1)} s), the last instant at ${l?.at[20_001]} ms`);
   line(show(solveTrace(late(12), null)) === show(direct(late(12), null)), "12 of them: the instants of the direct one");
+  // two timers of 10 ms that overlap, and a clock that ends each of the pauses: the longest path goes 10 ms on and 3 ms back
+  // for every other step, so passes over all the bounds would take as many as there are turns
+  const turns = (n: number): TraceStep[] => Array.from({ length: 2 * n + 2 }, (_, k): TraceStep => (k % 2 ? {
+    inv: k >= 3 ? [{ h: 2 * k - 1, b: 0 }] : [], ops: k >= 3 ? [{ k: "bound", a: 0, b: 2 * k - 6, bound: le(0) }] : [],
+  } : { inv: [], ops: [{ k: "make", h: 2 * k, lo: 10, hi: 10 }, { k: "make", h: 2 * k + 1, lo: 3, hi: 3 }] }));
+  const cost = (solve: typeof solveTrace, n: number): [number, number] => { const t = Date.now(), r = solve(turns(n), null); return [Date.now() - t, r?.at[r.at.length - 1] ?? -1]; };
+  const [ms, end] = cost(solveTrace, 12_000);
+  line(end === 83_996 && ms < 4_000, `24,002 steps whose longest path turns back 12,000 times: solved (~${(ms / 1000).toFixed(1)} s), the last instant at ${end} ms`);
+  line(show(solveTrace(turns(12), null)) === show(direct(turns(12), null)), "12 of its turns: the instants of the direct one");
+  {
+    const src = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "src"), tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-solve-"));
+    try {
+      fs.cpSync(src, tmp, { recursive: true });
+      const file = path.join(tmp, "check", "timed.ts"), text = fs.readFileSync(file, "utf8"), from = "for (; e < ends[step]; e++) {";
+      if (text.split(from).length !== 2) throw new Error(`the text to replace occurs ${text.split(from).length - 1} times in timed.ts`);
+      fs.writeFileSync(file, text.replace(from, "for (; e < edges; e++) {"));
+      const [quick, there] = cost(solveTrace, 5_000), [slow, same] = cost((await import(pathToFileURL(file).href) as { solveTrace: typeof solveTrace }).solveTrace, 5_000);
+      line(same === there && slow > 5 * Math.max(quick, 20), `mutation 'the bounds of every step are taken at once': 5,000 turns take ${slow} ms, and ${quick} ms without it, to the same instants`);
+    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+  }
   // `n` strict steps inside 1 ms: 12 need hundredths, 105 thousandths
   const strict = (n: number): TraceStep[] => [{ inv: [], ops: [{ k: "make", h: 1, lo: 0, hi: 0 }] }, ...Array.from({ length: n }, (_, i): TraceStep => (
     { inv: [], ops: [{ k: "bound", a: 0, b: i + 1, bound: lt(0) }, { k: "make", h: i + 2, lo: 0, hi: 0 }, ...(i === n - 1 ? [{ k: "bound", a: 1, b: 0, bound: lt(1) } as const] : [])] }))];

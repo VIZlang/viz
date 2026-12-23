@@ -547,6 +547,41 @@ const outOfOrder = (per: number, oth: number, hb: string) => beat({ service: "  
   .replace("on hb { start hb after 2ms }", `on m[x].t { if x == ${per} { ${hb}  start m[x].t after 2ms } }`)) as unknown as readonly [string, string];
 directed["two timers of entries put in out of order"] = outOfOrder(2, 0, "");
 directed["the same, and the entry put back in each period"] = outOfOrder(1, 0, "remove m[x]  m[x] = { }");
+/** Two timers whose periods are skipped one after the other: `one` moves the entries round, and `two`, from 61 ms on, puts the
+ *  two of equal text back. After the first skip the run has those two in another order than the stored state, and the
+ *  second skip starts there: only the build by the pairs of Lemma R gives this counterexample */
+const TURN = "a skip right after another, with two equal entries in another order";
+directed[TURN] = [`
+type Tok = opaque
+contract C {
+  message Req
+  message Late
+  queue 1
+  protocol { initial I  I ? Req -> W  W ! Late -> D }
+}
+service S {
+  provides cli: C
+  time { timer lag 0ms }
+  property ok: never cli!Late
+}
+`, `
+component K for S {
+  var m: map Tok -> { n: int[0..2] } max 4
+  var k0: Tok
+  var k1: Tok
+  var t1: Tok
+  var t2: Tok
+  var a: Tok
+  var b: Tok
+  timer one
+  timer two
+  timer tm
+  on cli?Req { t1 = new  t2 = new  k1 = new  k0 = new  m[k0] = { n: 0 }  m[k1] = { n: 1 }  m[t1] = { n: 2 }  m[t2] = { n: 2 }  start one after 10ms  start two after 61ms  start tm after 69ms }
+  on one { a = k0  b = k1  k0 = t2  k1 = t1  t1 = a  t2 = b  m[k0].n = 0  m[k1].n = 1  m[t1].n = 2  m[t2].n = 2  a = none  b = none  start one after 10ms }
+  on two { remove m[t1]  m[t1] = { n: 2 }  remove m[t2]  m[t2] = { n: 2 }  start two after 2ms }
+  on tm { send cli!Late }
+}
+`];
 // the corpus's program with a periodic timer: its tail while the client may send, its jump once it may not
 const CASE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "test", "conformance", "cases", "heartbeat");
 directed["the heartbeat of the conformance cases"] = [fs.readFileSync(path.join(CASE, "service.viz"), "utf8"), fs.readFileSync(path.join(CASE, "component.viz"), "utf8")];
@@ -595,6 +630,7 @@ const EXPECTED: Record<string, readonly [verdict: string, reach: "jump" | "tail"
   "two timers of entries put in out of order": ["property", "tail"],
   "the same, and the entry put back in each period": ["property", "tail"],
   "the heartbeat of the conformance cases": ["proved", "jump"],
+  [TURN]: ["property", "jump"],
 };
 /** the seeds for the gate of small budgets */
 const SMALL = 130;
@@ -697,7 +733,8 @@ for (const [name, [s, c]] of Object.entries(DATED)) {
 
 /** `n` periods, each with a new value that a pure external is asked about */
 const asking = (n: number) => token(2, "  external pure ok(t: Tok): bool\n", "tok = new  if ok(tok) { }").map((x) => x.replace("after 98ms", `after ${5 * n + 3}ms`)) as unknown as readonly [string, string];
-/** The two bounds of section 8: null, or what a checker does past one */
+/** What no verdict shows: the two bounds of section 8, and the time and the tables of a check with two searches. Null, or
+ *  what a checker does instead */
 const BOUNDS: Record<string, (chk: typeof check) => string | null> = {
   // two polls, one after the other, of 60,000 periods each
   "the bound is on the periods of all the skips together": (chk) => {
@@ -728,6 +765,21 @@ component K for S {
 `, { accelerate: true, maxStates: 100 });
     return r.result === "inconclusive" && r.code === "limit.accelerated_trace" && /its own has more than 100000 periods/.test(r.reason) ? null : `${r.result} (${r.result === "inconclusive" ? r.reason : ""})`;
   },
+  "the time is that of both searches": (chk) => {
+    const real = Date.now;
+    let t = 0;
+    try {
+      Date.now = () => (t += 1000); // each reading is a second after the one before
+      const stats: { again?: boolean } = {}, r = chk(...heartbeat(1000, 50, 60_000), { maxStates: 100, accelerate: true, timing: true, stats }), last = t;
+      // the first search reads the clock first, and nothing reads it after the last search
+      return stats.again && "ms" in r && r.ms === last - 1000 ? null : `${"ms" in r ? r.ms : "no"} ms of ${last - 1000}`;
+    } finally { Date.now = real; }
+  },
+  "the tables of the search that stopped are released before the other one runs": (chk) => {
+    const stats: { again?: boolean; kept?: number } = {};
+    chk(...heartbeat(1000, 50, 60_000), { maxStates: 100, accelerate: true, stats });
+    return stats.again && stats.kept === 0 ? null : `${stats.kept} entries kept`;
+  },
   // 9,000 periods of a state with 100 entries: some 177 million characters
   "the bound is on the size of the steps too": (chk) => {
     const r = chk(...(beat({ vars: "  var m: map int[0..99] -> { n: int[0..1] } max 100\n", req: Array.from({ length: 100 }, (_, i) => `m[${i}] = { n: 1 } `).join(" "), rest: "on tm { cancel hb  send cli!Late }", service: "  property ok: never cli!Late\n", lag: 0 })
@@ -736,8 +788,30 @@ component K for S {
   },
 };
 
+console.log("[G4: the corpus, with the option and without]");
+{
+  // a program in which the search meets no periodic cycle gives the same bytes; in another, the key says what was done
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+  let same = 0, timed = 0, wrong = "";
+  const met: string[] = [];
+  for (const d of ["examples", "test/conformance/cases", "test/exactness"].flatMap((x) => fs.readdirSync(path.join(root, x)).sort().map((y) => `${x}/${y}`))) {
+    if (!fs.existsSync(path.join(root, d, "service.viz"))) continue;
+    const svc = fs.readFileSync(path.join(root, d, "service.viz"), "utf8");
+    for (const f of fs.readdirSync(path.join(root, d)).filter((x) => /^component.*\.viz$/.test(x)).sort()) {
+      const comp = fs.readFileSync(path.join(root, d, f), "utf8"), stats: { jumps?: number; tails?: number; stepped?: number } = {};
+      const plain = check(svc, comp), fast = check(svc, comp, { accelerate: true, stats });
+      if (stats.jumps !== undefined && / time \{/.test(svc)) timed++;
+      if (stats.jumps || stats.tails || stats.stepped) { met.push(`${d}/${f}`); if (!accel(fast) && fast.result !== "violation") wrong ||= `${d}/${f}: no key`; } else if (JSON.stringify(plain) === JSON.stringify(fast)) same++; else wrong ||= `${d}/${f}: other bytes`;
+    }
+  }
+  line(!wrong && same > 50 && timed > 3 && met.join() === "test/conformance/cases/heartbeat/component.viz", `${same} programs give the same bytes, ${timed} of them with time; a periodic timer in ${met.join(", ")}${wrong ? `; ${wrong}` : ""}`);
+}
+
 console.log("[G5: the counterexamples of the accelerated search]");
 {
+  // (the comparison above replays it; here, that the shape is still the one that needs the pairs)
+  const turn: { pairs?: boolean } = {}, r = check(...(directed[TURN] as [string, string]), { accelerate: true, maxStates: 8, stats: turn });
+  line(r.result === "violation" && r.steps.length === 25 && turn.pairs === true, `${TURN}: ${r.result === "violation" ? r.steps.length : 0} steps, built by the pairs`);
   // each is replayed by viz run inside the check: one that it does not give is an internal error
   const [svc, comp] = directed["two bounds that pass in a tail"];
   const two = check(svc, comp, { accelerate: true, ownTrace: true });
@@ -832,6 +906,10 @@ const MUTATIONS: Mutation[] = [
   { name: "order-index", what: "each period visits the entries at the first one's places", edits: [[K, "const i = left.indexOf(to(visited[order.length], made));", "const i = own[order.length] ?? 0;"]] },
   { name: "no-answers", what: "the choices that a step was not given stop the replay", edits: [[K, "{ ...plainStep, fork: false, clock", "{ ...plainStep, clock"]] },
   { name: "externals-once", what: "the periods do not have the first one's external results", edits: [[K, "stepper.step(s, a, got.ext, { ...plainStep, fork", "stepper.step(s, a, got.ext.map((x) => x && s === x0), { ...plainStep, fork"]] },
+  { name: "other-start", what: "a skip that starts from another order of the entries ends the check", edits: [[K, "if (base.form !== form) throw new ReplayMiss(", "if (base.form !== form) throw new Error("]] },
+  { name: "key-always", what: "the key `acceleration` is given where no periodic cycle was met", edits: [[K, "=> (jumps || tails || stepped ? {\n", "=> (timed ? {\n"]] },
+  { name: "second-time", what: "the time is that of the second search alone", bound: "the time is that of both searches", edits: [[K, "const plain = opts.timing ? { ...r, ...ms() } : r;", "const plain = r;"]] },
+  { name: "tables-kept", what: "the tables of the first search stay beside those of the second", bound: "the tables of the search that stopped are released before the other one runs", edits: [[K, "for (const x of [states, bodies, zones, parent, how]) x.length = 0;", ""]] },
   { name: "tenths", what: "the delay of a tail is read as whole ms where the solver gives tenths", edits: [[A, "Math.ceil(d / ((k.c.P + L) * scale))", "Math.ceil(d / (k.c.P + L))"]] },
   { name: "longest-skip", what: "the bound is on the periods of the longest skip", bound: "the bound is on the periods of all the skips together", edits: [[K, "if (periods.reduce((a, b) => a + b, 0) > MAX_PERIODS)", "if (Math.max(0, ...periods) > MAX_PERIODS)"]] },
   { name: "any-size", what: "the size of the steps has no bound", bound: "the bound is on the size of the steps too", edits: [[K, "if (text > MAX_TEXT) ", "if (text < 0) "]] },
