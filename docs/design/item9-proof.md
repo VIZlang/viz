@@ -533,7 +533,7 @@ it, not at the answer.
 | 409 `rejected`, `reason` `late`, `early`, `window` | not taken | definite | state as before; the reason to the application | rule 4, RR-R |
 | 409 `rejected`, `code` `runtime.key_reuse` (`key fresh`) | this attempt not taken; the request was, when it is a retry of a taken opening whose id left the records (3.8, OI-11) | definite, within the retention | `client.desync` (within the retention, never for a conformant client: Lemma D) | none: RR-K has no such opening; breach A6 |
 | 409 `id_reuse`, `contract_mismatch` | this attempt not taken | definite on a first attempt, a client fault; on a retry, unknown (below) | first attempt: error to the application; retry: as unknown, the code to the application | first attempt: none; retry: as unknown |
-| 409 `runtime.received_before` (a host of `serveDurable` that now gives `authenticate`: 3.11, 7) | this attempt not taken; a request with this id was received before, from a sender that nobody knows | unknown | error to the application, which finds out by a read; the same id is not sent again | as unknown |
+| 409 `runtime.received_before` (a host of `serveDurable` that now gives `authenticate`, or no longer does: 3.11, 7) | this attempt not taken; a request with this id was received before, and nobody knows whether from this sender | unknown | error to the application, which finds out by a read; the same id is not sent again | as unknown |
 | 429 `refused` | an opening beyond `max`, not taken | definite | the conversation is not open | `~Refused`, RR-R |
 | 503 `deferred` | not taken yet (also a new id on an rr port whose retention is full, reason `retention`: OI-12 (b), durable-proof.md 3.7) | transient | asks again with the same id, at `Retry-After`; when that instant is past `t0 + E` (a full port may ask for up to `E + σ`), the retry is refused as expired (OI-11's check, M3): an unknown outcome, no longer a delay | none (a delay, or a request that stays in flight) |
 | 400, 401, 403, 404, 405, 413 | this attempt not taken | definite on a first attempt; on a retry, unknown (below) | first attempt: error to the application (a generated client never sends 400, 404, 405 or 413: PO15); retry: as unknown, the code to the application | first attempt: none; retry: as unknown |
@@ -889,7 +889,8 @@ the owner's standing approval; all are for the owner's veto.
 2. *The signed string* is the one of durable-op6.md 11.2, whose first line is `viz-request-2` and which holds the try (`Viz-Try`), with up to two
    lines more between the one of `Conversation-Key` and the body's length: `viz-contract:` and the header's value, when the request has a `Viz-Contract`; then
    `authorization:` and its value, when it has an `Authorization`. A header that is not there has no line, so the string of a
-   hand-off, which has neither, is the one of item 1. Each of the two lines has its name, where the others are `-` or `+value` in a fixed
+   hand-off, which has neither, is the one of item 1. (One case has the second: a peer URL with a user and a password. Node adds an `Authorization` from it to what it is given, so the sender reads the string off the
+   request that Node made, and signs what it sends. `Host` and `Connection`, which Node adds too, are read by no check, and `authenticate` is not given them.) Each of the two lines has its name, where the others are `-` or `+value` in a fixed
    place: with a bare value, a request with one of the two headers could be read as one with the other. No two requests
    that differ in what a check reads have one string (Lemma M, 6.13). (Rejected: another first line for these requests, a second form to verify for nothing.)
 3. *Who a VIZ peer is to `authenticate`.* The host is asked for a hand-off as for any request, with the store that the signature
@@ -910,14 +911,19 @@ the owner's standing approval; all are for the owner's veto.
    existence, and refuse a request that nobody has made; and a mark on the record, which the ids that are only `seen` do not have.)
 7. *An id taken before the host gave `authenticate`* is on record as it came, and nobody knows who sent it. A request whose id, as
    it came, is on record on that instance's port so, in the response index or among the ids seen, does not run. It is answered 409
-   `runtime.received_before`, which says that a request with this id was received before and nothing of what became of it, whoever asks: the
+   `runtime.received_before`, which says that a request with this id was received when the callers were told apart otherwise than now, and nothing of what became of it, whoever asks: the
    asker may be another sender. *One caller is known*: a VIZ peer. The commit's record names the store that handed a
    unit (`from`, durable-op6.md 2.2), and with keys the signature says that the same store asks; its unit, taken before, is
    answered as a retry of its own, or its queue would wait for ever behind a unit that was taken. (Under `"none"` the store is the one the
    request names, as in everything that option takes on trust. Such an answer is the same for every unit taken: that each message was received.)
    The id as it came is looked up in the form it has, which no pair has (6): what is found was written without a sender.
    A unit whose ids are seen and whose commit left the response index is Q10's finding, 500 `runtime.recorded_not_run`, as before.
-   Without `authenticate` a retry is answered as it is today. (Rejected: to run it, a second run after an upgrade, against E3; and to answer with the first
+   *The reverse*: a host that no longer gives `authenticate`. The id as it came is looked up as it is, and one found so is answered as it is today. One that is not is looked for inside the pairs of every sender, in
+   the response index and among the ids seen: a pair of any sender with this id is on record, so the request does not run. A VIZ peer whose store the record names, for the same content, is answered as a retry of its own; anyone else gets the same 409, since
+   nobody says who asks, and the first such answer in a run is told to the operator (`onNotice`). A pair that is only among the ids seen gives a VIZ peer Q10's finding. This is so for every program of `serveDurable`, one of 0.1 included, whose records a
+   run with `authenticate` may have written. *In that program* the body of a unit may give any text as an id (6 refuses it on the requests of point 1 alone): the text of a pair that is on record with its hash is answered 409 too. Its hash tells it from a text that somebody chose before there were callers. A text so chosen and only seen
+   keeps the id in it from running, as giving that id would. In both directions the content of a VIZ peer's unit is compared when its record has the hash, computed for the sender that the record has: another content is 409 `runtime.id_reuse`, and is not told as received.
+   So over any sequence of starts with and without `authenticate`, with a crash anywhere between, what was taken under an id is not run a second time for the same request (Lemma S, its converse). (Rejected: to run it, a second run after an upgrade, against E3; and to answer with the first
    response, which may be another's.)
 8. *An id used again for another request.* The commit's record gets one optional field, `input.content`: for each id, a hash of its
    sender (when the host is asked), its message and its content. A retry whose hash differs from the one on record is 409 `runtime.id_reuse`, and does
@@ -984,8 +990,8 @@ a store with a pair, its notice, and a third name; and the bytes of a store of a
 
 ### 3.13 A start that does not name its callers (OI-24 (c))
 
-The ids of a store served with `authenticate` are each on record under a caller. A run of `serveDurable` without it would take a retry of one, given bare, for a new
-request. So the store says that its ids are by caller, and such a start is refused. The points are for the owner's veto.
+The ids of a store served with `authenticate` are each on record under a caller. A run of `serveDurable` without it refuses a retry of one, given bare (3.11, 7): nothing runs twice, but no
+client is told any more what became of a request that it made. So the store says that its ids are by caller, and such a start is refused. The points are for the owner's veto.
 
 1. *The member.* The payload of an instance has one more optional member, `callers`, always `true`. A commit writes it when it records an id under a sender (3.11, 6), and every later commit on the instance
    keeps it. It is absent otherwise: a store whose host never gave `authenticate` has the bytes that it had. It is kept by instance since the store has no record of the whole, and one more would be a new assumption of every backend.
@@ -994,15 +1000,15 @@ request. So the store says that its ids are by caller, and such a start is refus
    `runtime.callers_unnamed`, whose text and values name the first such instance and their number. By the first look the store is as it was, and the run that serves goes on; the second is for a commit between the two, and this
    run then stops, having taken no input and handed nothing. A store that is read only once it is fenced, as VIZ's engine, has the second look alone: the start is refused all the same, but a run that served the store is then
    fenced and over (OI-26); a first look that throws leaves it to the second too. A start with `authenticate` looks for nothing.
-3. *To go on all the same* a host gives the option `unnamedCallers: true`, at each such start. The ids on record under a caller are then nobody's: a retry of one runs again, and a notice (`onNotice`) says so, with the first such instance and
-   their number. The member stays. With `authenticate` the option changes nothing. (Rejected: that one such start removes the member. A start after it would run a retry again with nothing said.)
+3. *To go on all the same* a host gives the option `unnamedCallers: true`, at each such start. The ids on record under a caller are then nobody's: a retry of one is refused (3.11, 7), and a notice (`onNotice`) says so, with the first such instance and
+   their number. The member stays. With `authenticate` the option changes nothing. (Rejected: that one such start removes the member. A start after it would refuse a retry with nothing said at the start.)
 4. *A version before* knows no such member: it ignores it, and drops it at its next commit on the instance. So a host may go back a version, as before; what is refused after it came again is said by Lemma N.
    (Rejected: a format that the version before refuses, with which no host could go back.)
 5. *What it costs*: a start without `authenticate` reads each instance once more; no request costs more.
 6. *What it does not find*: a host that gives the same caller another name (OI-25).
 
 **Tests** (`test/frontend-durable.ts`, gate `unnamed`), each point with a mutation: the start refused with the store's bytes and the run that serves as they were; a commit between the two looks; the option, its
-notice and the second run it accepts; a client's id that is the text of a pair, and a host that never gives `authenticate`; a commit without an id after one with; a store on VIZ's engine; and a store that the version before wrote to.
+notice and the retry it refuses; a client's id that is the text of a pair, and a host that never gives `authenticate`; a commit without an id after one with; a store on VIZ's engine; and a store that the version before wrote to.
 
 ## 4. The generated client
 
@@ -1719,6 +1725,17 @@ that. No record or id seen that was written with a sender equals it, so what it 
 store asks, and it handed the unit on record. The store's
 errors are told as constants too: a finding, a quarantine and other rules by their code. A run fenced or stopped tells nothing. ∎
 
+*The converse, a host that no longer gives `authenticate`.* *Let an id `b` be on record on a port, as it came or in the pair of any sender. Then no later request with the id `b` on that port runs, whoever sends it and whether the host gives
+`authenticate` or not, but one of a sender `s` that `authenticate` names when what is on record are pairs of others alone. And a request without `authenticate` is told of a request that was made under a sender only that its id was received, unless it is
+of the VIZ store that the record names.* *Proof.* Three forms can answer or stop a request. With `authenticate`: `p`, its own pair, answered or refused as above; and `b`, refused as above; a pair of
+another sender is no record of it. Without: `b`, answered as a retry when the index has it, and Q10's finding (or, on a port that the component requires, the step's own discard of a copy) when it is only seen; and any pair whose second member is `b`. The pairs are recognized without a doubt: a text on
+record that begins with a line feed is one that this adapter wrote, or that somebody chose before (which can stop a request and never answers one, since its record has no hash); in the JSON text of a pair every quote inside a string has a `\` before it, so
+the last `,"` that is not the end of the last string opens the last member, and that member's text is one for each id. The test of the ids is made on the whole record of the port, the index of every conversation and the ids seen, after the retry is looked for and before a step; so
+what is found does not run. Every id taken is on record from its commit on (E3, 3.2), and that commit is applied or not, whatever ends the run after it: so a crash between two starts changes nothing of the argument, which reads the store
+alone. What is told: the answer from a pair's record is given only when the record's `from` is the store that asks (with keys, by EU and PK), for the same hash; else the 409, a constant. The text of a pair given as an id finds the pair's record itself: it has a hash, and is refused. ∎
+
+It holds as far as the ids are kept: one that left the ids seen (`idHorizon`) is on record no more, as in Q10. It says nothing between the requests made without `authenticate`, which have one sender.
+
 It does not say that a program keeps its callers apart: an outcome depends on the state that others made, and a read may
 show it. That is the program's own, written in `allow`, its handlers and its reads, and the host's, which is asked with the
 entity's name.
@@ -1805,8 +1822,8 @@ has checked every instance. (4) The start throws that error at the two looks alo
 recorded so is looked for only under what `authenticate` gave, and with the host's promise that this is the same value for the same caller, a retry of a request on record is found (3.11, 6 to 8), or is Q10's finding.
 
 **After a version before.** Let one run the store in between. By (2) an instance on which it committed nothing is still marked, and (3) holds of it. One on which it committed lost the mark, and by (1) nothing is refused for it: if no other
-is marked, a start without `authenticate` serves, and a retry of an id under a sender on that instance runs again, which is what every start did before 3.13. The next id recorded under a sender marks it again. So going back and coming again never has a start refused that (4)
-does not allow, and loses the guarantee for the instances written meanwhile, and no other.
+is marked, a start without `authenticate` serves with nothing said at its start; a retry of an id under a sender on that instance is refused all the same (3.11, 7: the ids are on record in the payload, which the version before keeps), and the first one is told to the operator. The next id recorded under a sender marks it again. So going back and coming again never has a start refused that (4)
+does not allow, and loses the refusal of the start for the instances written meanwhile, and no other. What the version before itself does with such an id is in 3.11, 8.
 
 ## 7. The closed loop: the ledger rows of item 9
 

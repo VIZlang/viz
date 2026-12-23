@@ -369,7 +369,7 @@ async function unnamed(h: H) {
     const told = s.log.notices.filter((x) => x.includes("by caller"));
     must(told.length === 1 && told[0].includes("2 instances") && told[0].includes("'e'"), `with unnamedCallers the host is told ${json(s.log.notices)}`);
     const was = Number(await s.sum());
-    must((await post(s, "c")).status === 200 && (await s.sum()) === was + (n === 1 ? 1 : 0), "a retry with unnamedCallers is not a request of nobody's");
+    must((await post(s, "c")).status === 409 && (await s.sum()) === was, `a retry at the start ${n} with unnamedCallers is taken, or runs`);
   }, store);
   await refused(store, "e", 2, "after a start with the option");
   for (const o of [{ authenticate: who }, { authenticate: who, unnamedCallers: true }]) await withServer(h, open, o, async (s) => { must(replayed(await post(s, "d", A)) && !s.log.notices.some((x) => x.includes("by caller")), `a start that names its callers says ${json(s.log.notices)}`); }, store);
@@ -462,8 +462,96 @@ async function bounded(h: H) {
   });
 }
 
-type Gate = "order" | "peers" | "pages" | "callers" | "apart" | "upgraded" | "faults" | "versions" | "handOff" | "bounded" | "unnamed";
+/** a peer URL with a user and a password: Node adds an Authorization from it, and what the sender signs is what it sends (Lemma M) */
+async function credentials(h: H) {
+  for (const [what, g, none] of [["a program of 0.1", plain, false], ["a program with senders", shop, false], ["a program with senders, none", shop, true]] as const) {
+    const at = new Counted(), sender = new Counted(), auths: unknown[] = [], sees = new Set<unknown>();
+    const to = await served(h, g, { ...(none ? { peerAuth: "none" as const } : { peerAuth: { key: own.privateKey, peers: { [sender.id()]: peer.publicKey } } }), ...(g === shop ? { authenticate: (r: HttpT.AuthRequest) => { auths.push(r.headers.authorization); return "A"; } } : {}) }, at);
+    to.s.server.on("request", (r: nodeHttp.IncomingMessage) => { sees.add(r.headers.authorization); });
+    try {
+      const from = await served(h, peerOfShop, { peers: { cli: to.s.url.replace("http://", "http://us%40er:s%3Aecret@") }, peerAuth: none ? "none" : { key: peer.privateKey, peers: { [at.id()]: own.publicKey } }, attempts: 1, retryDelay: 5 } as never, sender);
+      try {
+        for (const id of ["g1", "g2"]) await from.ask("POST", "/v0/e/go/Go", { "message-id": id }, put(3));
+        for (let i = 0; i < 200 && inputs(to).length < 2; i++) await new Promise((r) => setTimeout(r, 10));
+        const basic = `Basic ${Buffer.from("us@er:s:ecret").toString("base64")}`;
+        must(inputs(to).length === 2, `${what}: of two units to a peer URL with credentials, ${inputs(to).length} are taken: ${json(to.log.notices.filter((x) => x.includes("refused")))}`);
+        must(json([...sees]) === json([basic]) && auths.every((x) => x === basic), `${what}: the receiver sees ${json([...sees])}, and authenticate ${json(auths)}`);
+        must(![...from.log.notices, ...to.log.notices].some((x) => x.includes("ecret") || x.includes(basic)), `${what}: a notice has the password`);
+      } finally { await from.close(); }
+    } finally { await to.close(); }
+  }
+}
+
+/** a store that a later run fences right after the next commit is applied, as when the run ends there: its caller gets no answer */
+class Cut extends Counted {
+  cut = 0;
+  override commit(...a: Parameters<MemoryStore["commit"]>) { const r = super.commit(...a); if (!this.cut) return r; this.cut = 0; super.fence(++gens); return "fenced"; }
+}
+/** the host gives `authenticate`, stops giving it, and gives it again (3.11, 7; Lemma S): what each start took runs once, whoever asks after it */
+async function withdrawn(h: H) {
+  const post = (s: Served, id: string, as: Record<string, string> = {}, n = 1, by?: Signer) => s.ask("POST", "/v0/e/cli/Put", { ...as, "message-id": id }, put(n), by);
+  const SR: Signer = { store: "SR", key: other.privateKey };
+  const sumOf = (s: Served) => (s.s.runtime.payload("e") as { inst?: { state: { v: { n?: unknown } } } } | null)?.inst?.state.v.n ?? 0;
+  const before409 = (r: Answer, what: string) => must(r.status === 409 && r.body.code === "runtime.received_before" && json(Object.keys(r.body)) === '["outcome","code","error"]' && !replayed(r), `${what} is answered ${seen(r)}`);
+  for (const g of [open, plain]) {
+    const store = new Cut(), whats = ["never given", "given", "withdrawn", "given again"];
+    for (let now = 0; now < 4; now++) {
+      const names = now % 2 === 1;
+      await withServer(h, g, names ? { authenticate: who } : { unnamedCallers: true }, async (s) => {
+        const total = now ? sumOf(s) : 0;
+        for (let was = 0; was < now; was++) {
+          const what = `(${g === open ? "a read" : "0.1"}) taken when ${whats[was]}, asked when ${whats[now]}`;
+          for (const [r, u] of [[await post(s, `h${was}`, {}, 1, SQ), "a hand-off"], [await s.ask("POST", "/v0/e/cli", {}, unit([`u${was}`, 1], [`v${was}`, 1]), SQ), "a unit"], [await s.ask("POST", "/v0/e/cli", {}, unit([`v${was}`, 1]), SQ), "a part of a unit"]] as const)
+            must(r.status === 200 && replayed(r) && r.text.includes("received"), `${u} ${what} is answered ${seen(r)}`);
+          const c = await post(s, `c${was}`, A);
+          if (was % 2 === now % 2) must(c.status === 200 && replayed(c), `a client's id ${what} is answered ${seen(c)}`); else before409(c, `a client's id ${what}`);
+          if (was % 2 !== now % 2) {
+            before409(await post(s, `h${was}`, {}, 1, SR), `another store's id ${what}`);
+            before409(await post(s, `c${was}`, B, 5), `a client's id with another content ${what}`);
+            before409(await s.ask("POST", "/v0/e/cli", A, unit([`c${was}`, 1])), `a client's id in a unit ${what}`);
+          }
+          if (names || was % 2 === 1) { const r = await post(s, `h${was}`, {}, 7, SQ); if (g === open || was % 2 === 1) must(r.status === 409 && r.body.code === "runtime.id_reuse", `a hand-off with another content ${what} is answered ${seen(r)}`); }
+        }
+        if (now === 2) {
+          // the text of a caller's id, in the body of a unit: nobody's to give
+          const r = await s.ask("POST", "/v0/e/cli", {}, unit(["\n" + json(["A", "c1"]), 1]));
+          if (g === open) must(r.status === 400, `the text of a caller's id is answered ${seen(r)}`); else before409(r, "the text of a caller's id");
+        }
+        must(sumOf(s) === total, `a retry when ${whats[now]} runs: ${sumOf(s)}, ${total} before`);
+        must(s.log.breaches.length === 0 && s.log.said.length === 0, `the host is told ${json(s.log.breaches)} ${String(s.log.said[0])}`);
+        const told = s.log.notices.filter((x) => x.includes("reported once in this run") && x.includes("runtime.received_before")).length;
+        must(told === (now === 2 ? 1 : 0), `when ${whats[now]}, the operator is told ${told} times that a retry was refused`);
+      }, store);
+      // what is taken under this configuration, each by a run that ends right after the commit
+      for (const f of [(s: Served) => post(s, `c${now}`, A), (s: Served) => post(s, `h${now}`, {}, 1, SQ), (s: Served) => s.ask("POST", "/v0/e/cli", {}, unit([`u${now}`, 1], [`v${now}`, 1]), SQ)])
+        await withServer(h, g, names ? { authenticate: who } : { unnamedCallers: true }, async (s) => { store.cut = 1; must(await f(s).then(() => false, () => true) && store.cut === 0, `a request when ${whats[now]} is answered by a run that is over`); }, store);
+    }
+    const s = await served(h, g, { authenticate: who }, store);
+    try { must(sumOf(s) === 16, `sixteen messages of four starts give ${sumOf(s)}`); } finally { await s.close(); }
+  }
+  // an id that is only among the ids seen, and one on a port that the component requires
+  const far = new Counted();
+  await withServer(h, open, { horizon: 1, authenticate: who }, async (s) => { for (const i of ["a", "b"]) must((await post(s, i, {}, 1, SQ)).status === 200, "a hand-off is refused"); must((await s.ask("POST", "/v0/e/bank/Ok", { ...A, "message-id": "k" }, put(1))).status === 200, "the backend's message is refused"); }, far);
+  await withServer(h, open, { horizon: 1, unnamedCallers: true }, async (s) => {
+    before409(await post(s, "a"), "an id seen under a caller, whose commit left the index,");
+    before409(await s.ask("POST", "/v0/e/bank/Ok", { "message-id": "k" }, put(1)), "a backend's id under a caller");
+    const p = await post(s, "a", {}, 1, SQ);
+    must(p.status === 500 && p.body.code === "runtime.recorded_not_run" && s.log.breaches.length === 1, `a unit whose commit left the index is answered ${seen(p)}, with ${json(s.log.breaches)}`);
+    must(sumOf(s) === 3 && (await post(s, "new")).status === 200 && sumOf(s) === 4, "an id past the horizon runs, or a new one does not");
+  }, far);
+  // ids that hold what the text on record is made of
+  const odd = new Counted(), ids = ['x,', ',"m', '"', '","', "\\", 'm"]', "\u00e9"];
+  await withServer(h, open, { authenticate: who }, async (s) => { for (const i of ids) must((await s.ask("POST", "/v0/e/cli", {}, unit([i, 1]), SQ)).status === 200, "a unit is refused"); }, odd);
+  await withServer(h, open, { unnamedCallers: true }, async (s) => {
+    for (const i of ids) { const r = await s.ask("POST", "/v0/e/cli", {}, unit([i, 1]), SQ); must(r.status === 200 && replayed(r), `the id ${i} is answered ${seen(r)}`); }
+    for (const i of ["m", ",", "x"]) { const r = await s.ask("POST", "/v0/e/cli", {}, unit([i, 0]), SQ); must(r.status === 200 && !replayed(r), `the id ${i}, which is part of another, is answered ${seen(r)}`); }
+  }, odd);
+}
+
+type Gate = "credentials" | "withdrawn" | "order" | "peers" | "pages" | "callers" | "apart" | "upgraded" | "faults" | "versions" | "handOff" | "bounded" | "unnamed";
 const SAYS: Record<Gate, string> = {
+  credentials: "a peer URL with a user and a password: the string signed has the Authorization that is sent",
+  withdrawn: "what is taken before the host gives `authenticate`, while it does, after it stops and when it gives it again runs once, with a crash between",
   order: "PO14: the first check that fails answers, and none before `allow` reads the store; a read writes nothing; the instance's key is the one on record",
   peers: "a VIZ peer is known by its signature: the string that it signs, and what authenticate is given",
   unnamed: "a start that does not name the callers of a store whose ids are by caller is refused before it changes anything, unless the host says to go on",
@@ -476,7 +564,7 @@ const SAYS: Record<Gate, string> = {
   handOff: "a VIZ peer's message is taken once by a program with senders",
   bounded: "Lemma W: a unit costs its size",
 };
-const GATES: Record<Gate, (h: H) => Promise<void>> = { order, peers, pages, callers, apart, upgraded, faults, versions, handOff, bounded, unnamed };
+const GATES: Record<Gate, (h: H) => Promise<void>> = { credentials, withdrawn, order, peers, pages, callers, apart, upgraded, faults, versions, handOff, bounded, unnamed };
 
 // ---------------------------------------------------------------- the mutations
 
@@ -485,7 +573,7 @@ type Mutant = Mutation & { gate: Gate | "none" | "before" };
 const WRITES = '...(inp.content ? { content: inp.content } : {})';
 const MUTANTS: Mutant[] = [
   // the version before, for `versions`: it neither writes nor compares the field
-  { gate: "before", name: "the version before", file: DUR, from: `, ${WRITES} }`, to: " }", also: [["if (had && inp.content && (had.content || inp.before)) {", "if (false as boolean && had && inp.content) {"],
+  { gate: "before", name: "the version before", file: DUR, from: `, ${WRITES} }`, to: " }", also: [["if (had && inp.content && (had.content || inp.callers)) {", "if (false as boolean && had && inp.content) {"], [", ...(o.before ? { before: o.before } : {}) });", " });"],
     [", ...(P.callers || o.callers ? { callers: true } : {})", ""], ["      if (marked(D)) byCaller.push(x);\n", ""], ["if (this.opts.unnamedCallers === false) {", "if (false as boolean) {"]] },
   { gate: "none", name: "none", file: F, from: "const AUTH_WAIT = 10_000;", to: "const AUTH_WAIT = 10_000; // the control" },
   { gate: "order", name: "the signature is looked at after the body", file: F, from: "      const peer = wire?.peer(raw);\n      if (wire && !peer) return;\n", to: "      if (wire) { try { JSON.parse(raw.toString() || \"{}\"); } catch { answer(400, {}); return; } }\n      const peer = wire?.peer(raw);\n      if (wire && !peer) return;\n" },
@@ -515,28 +603,42 @@ const MUTANTS: Mutant[] = [
   { gate: "callers", name: "an id used again is a fault", file: HTTP, from: "    if (isA(e, IdReuse)) return", to: "    if (false) return" },
   { gate: "apart", name: "the pair on record is a text that a caller can give", file: HTTP, from: "`\\n${JSON.stringify([...by, id])}`", to: "JSON.stringify([...by, id])" },
   { gate: "apart", name: "an id in the form of a pair is taken", file: F, from: "if (msgs.some((x) => x.id?.startsWith(\"\\n\"))) throw", to: "if (false) throw" },
-  { gate: "upgraded", name: "an id received before runs", file: HTTP, from: "...(by && bare.length ? { before: bare } : {})", to: "" },
+  { gate: "upgraded", name: "an id received before runs", file: HTTP, from: "const k = named ? at.get(text) :", to: "const k = named ? undefined :" },
   { gate: "upgraded", name: "an id received before is looked for in the index alone", file: DUR, from: "if (inp?.before && !fromIndex && !found) {", to: "if (false as boolean && inp?.before) {" },
-  { gate: "upgraded", name: "the first response is given to whoever asks", file: DUR, from: "if (inp.from === undefined || r?.input?.from !== inp.from || !a || !taken(a)) throw", to: "if (!a || !taken(a)) throw" },
-  { gate: "upgraded", name: "the first response is given to every store", file: DUR, from: "|| r?.input?.from !== inp.from ||", to: "||" },
-  { gate: "upgraded", name: "a unit's own store is refused", file: DUR, from: "    if (inp.from === undefined || r?.input?.from !== inp.from || !a || !taken(a)) throw", to: "    if (true as boolean) throw" },
-  { gate: "upgraded", name: "a pair's text that is only seen runs", file: DUR, from: "else if (!ag && inp.ids.some((id) => this.seenOn(P, inp.port, id)) && (", to: "else if (!ag && !inp.before && inp.ids.some((id) => this.seenOn(P, inp.port, id)) && (" },
-  { gate: "upgraded", name: "a pair's text that is only seen is called a retry", file: DUR, from: "\"horizon\", inp.before\n", to: "\"horizon\", false\n" },
+  { gate: "upgraded", name: "the first response is given to whoever asks", file: DUR, from: "inp.from === undefined ? undefined : all.find((e) => of(e)?.input?.from === inp.from), r", to: "all[0] as IndexEntry | undefined, r" },
+  { gate: "upgraded", name: "the first response is given to every store", file: DUR, from: "all.find((e) => of(e)?.input?.from === inp.from), r", to: "all.find((e) => of(e)?.input?.from !== undefined), r" },
+  { gate: "upgraded", name: "a unit's own store is refused", file: DUR, from: "    if (!own || !a ||", to: "    if (true as boolean || !own || !a ||" },
+  { gate: "upgraded", name: "a pair's text that is only seen runs", file: DUR, from: "else if (!ag && inp.ids.some((id) => this.seenOn(P, inp.port, id)) && (", to: "else if (!ag && !inp.callers && inp.ids.some((id) => this.seenOn(P, inp.port, id)) && (" },
+  { gate: "upgraded", name: "a pair's text that is only seen is called a retry", file: DUR, from: "\"horizon\", inp.callers\n", to: "\"horizon\", false\n" },
   { gate: "upgraded", name: "an id that is a pair's text is the pair's", file: DUR, from: "      if (!had.content) throw new ReceivedBefore(x, inp.port, inp.ids[0]);", to: "      if (!had.content) return { hit, ids: hit!.ids };" },
-  { gate: "versions", name: "a retry without authenticate is refused", file: HTTP, from: "...(by && bare.length ? { before: bare } : {})", to: "...(bare.length ? { before: bare } : {})" },
-  { gate: "upgraded", name: "a unit past the horizon is refused as a client's", file: DUR, from: "if (was.length && inp.from === undefined) throw", to: "if (was.length) throw" },
+  { gate: "versions", name: "a retry without authenticate is refused", file: HTTP, from: "...(named && bare.length ? { callers: true } : {})", to: "...(bare.length ? { callers: true } : {})" },
+  { gate: "upgraded", name: "a unit past the horizon is refused as a client's", file: DUR, from: "if (was.size && inp.from === undefined) throw", to: "if (was.size) throw" },
   { gate: "faults", name: "a host that cannot say is a 500 to a VIZ peer", file: F, from: "= fenced ? [503,", to: "= false ? [503," },
   { gate: "faults", name: "a sender outside its type is a 500 to a VIZ peer", file: F, from: "fault(e, \"the sender could not be established\", false, unsaid);", to: "fault(e, \"the sender could not be established\", false);" },
   { gate: "faults", name: "a breach of a sender is taken for an id on record", file: HTTP, from: "if (entered && isA(e, StepError)", to: "if (isA(e, StepError)" },
   { gate: "faults", name: "a run that is over keeps the connection", file: F, from: "else if (wire) req.socket.destroy(); };", to: "};" },
   { gate: "handOff", name: "a unit is lost when the host cannot say", file: F, from: "= fenced ? [503,", to: "= false ? [503," },
   { gate: "handOff", name: "the sender signs another string", file: HTTP, from: "const head = [\"viz-request-2\",", to: "const head = [\"viz-request-3\" + String(Math.random())," },
+  { gate: "credentials", name: "the string signed is of the headers given to Node", file: HTTP, from: "requestString(req.method, req.path, headerOf(req.getHeaders()), bytes)", to: "requestString(req.method, req.path, headerOf(headers), bytes)" },
+  { gate: "credentials", name: "the credentials are not sent", file: HTTP, from: "      if (auth.key) headers[\"viz-try\"] = newTry();\n", to: "      if (auth.key) headers[\"viz-try\"] = newTry();\n      url.username = url.password = \"\";\n" },
+  { gate: "withdrawn", name: "an id under a caller is a new one", file: HTTP, from: ": text.startsWith(\"\\n\") ? at.get(", to: ": false ? at.get(" },
+  { gate: "withdrawn", name: "a program of 0.1 takes a client's id under a caller for a new one", file: HTTP, from: "...sender, ...beforeOf([{ msg, values, ...(id !== undefined ? { id } : {}) }], false),", to: "...sender," },
+  { gate: "withdrawn", name: "a program of 0.1 takes a hand-off's id under a caller for a new one", file: HTTP, from: "...sender, ...beforeOf([{ msg, values, id }], false),", to: "...sender," },
+  { gate: "withdrawn", name: "a program of 0.1 takes a unit's ids under a caller for new ones", file: HTTP, from: "...sender, ...beforeOf(msgs, false),", to: "...sender," },
+  { gate: "withdrawn", name: "the first response is given to every store", file: DUR, from: "all.find((e) => of(e)?.input?.from === inp.from), r", to: "all.find((e) => of(e)?.input?.from !== undefined), r" },
+  { gate: "withdrawn", name: "an id under a caller is looked for in the index alone", file: DUR, from: "if (inp?.before && !fromIndex && !found) {", to: "if (false as boolean && inp?.before) {" },
+  { gate: "withdrawn", name: "another content of a hand-off is told as received", file: DUR, from: "kept !== was.content()) throw", to: "false as boolean) throw" },
+  { gate: "withdrawn", name: "the text of a caller's id gives its record", file: DUR, from: "    if (had?.content && !inp.content && inp.before && inp.ids", to: "    if (false as boolean && inp.ids" },
+  { gate: "withdrawn", name: "the operator is not told that a retry was refused", file: HTTP, from: "  let toldOfRetry = named;", to: "  let toldOfRetry = true;" },
+  { gate: "withdrawn", name: "the operator is told at each retry", file: HTTP, from: "    toldOfRetry = true;\n", to: "" },
+  { gate: "withdrawn", name: "an id that ends with a comma is not found", file: HTTP, from: "text.lastIndexOf(\",\\\"\", text.length - 4)", to: "text.lastIndexOf(\",\\\"\")" },
+  { gate: "withdrawn", name: "an id that ends as another is that one", file: HTTP, from: "at.get(text.slice(text.lastIndexOf(\",\\\"\", text.length - 4) + 1, -1))", to: "[...at].find(([q]) => text.endsWith(`${q.slice(1)}]`))?.[1]" },
   { gate: "unnamed", name: "a start is refused after its fence alone", file: DUR, from: "if (this.opts.unnamedCallers === false) {", to: "if (false as boolean) {" },
   { gate: "unnamed", name: "a store that is read only once it is fenced starts no run", file: DUR, from: "} catch { /* the look after the fence */ }", to: "} finally { /* thrown */ }" },
   { gate: "unnamed", name: "a start looks before its fence alone", file: DUR, from: "    try { this.unnamed(byCaller, false); } catch", to: "    try { /* no look */ } catch" },
   { gate: "unnamed", name: "the mark leaves with the next commit", file: DUR, from: "...(P.callers || o.callers ? {", to: "...(o.callers ? {" },
-  { gate: "unnamed", name: "any id marks its instance", file: DUR, from: "callers: inp.before !== undefined }", to: "callers: inp.ids.length > 0 }" },
-  { gate: "unnamed", name: "any request marks its instance", file: DUR, from: "callers: inp.before !== undefined }", to: "callers: true }" },
+  { gate: "unnamed", name: "any id marks its instance", file: DUR, from: "callers: inp.callers === true }", to: "callers: inp.ids.length > 0 }" },
+  { gate: "unnamed", name: "any request marks its instance", file: DUR, from: "callers: inp.callers === true }", to: "callers: true }" },
   { gate: "unnamed", name: "the host is not told that it goes on", file: DUR, from: "    this.unnamed(byCaller, true);\n", to: "" },
   { gate: "unnamed", name: "the option is not heard", file: HTTP, from: "unnamedCallers: named ? undefined : goOn,", to: "unnamedCallers: named ? undefined : false," },
   { gate: "unnamed", name: "a start with authenticate is refused", file: HTTP, from: "unnamedCallers: named ? undefined : goOn,", to: "unnamedCallers: goOn," },

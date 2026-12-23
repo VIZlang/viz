@@ -263,17 +263,20 @@ export interface ReceiveOptions extends Sender, Asked { id?: string; key?: strin
  *  it is of: R4's lift). A client outside VIZ sends none. */
 export interface Sender { from?: string; generation?: number; echo?: Peer }
 /** What an adapter that keeps the ids of its callers apart says of a request with ids (item9-proof.md 3.11), a list with one for each id:
- *  `content`, a hash of what it asks, kept on record, so that the id come again with another is refused (`IdReuse`); and `before`, the ids
- *  that the same request would be on record by from a time when the adapter did not tell its callers apart. One on record by
- *  those does not run, and nobody knows whose it is (`ReceivedBefore`), but a unit of the store that the record names. */
-export interface Asked { content?: string[]; before?: string[] }
+ *  `content`, a hash of what it asks, kept on record, so that the id come again with another is refused (`IdReuse`); `callers`, that each
+ *  id names its caller, which marks the instance (3.13); and `before`, which says of an id on record whether it is one that the same request
+ *  would have from a time when the adapter told its callers apart and now does not, or the reverse. One on record by
+ *  such an id does not run, and nobody knows whose it is (`ReceivedBefore`), but a unit of the store that the record names. */
+export interface Asked { content?: string[]; callers?: boolean; before?: (recorded: string) => Was | undefined }
+/** what an id on record is to a request: the place of its id in the request, and the hash that the request would have under it */
+export interface Was { k: number; content: () => string }
 /** The options of a unit receipt (3.7): its conversation's key, its store, who sends it on a port with `from`, and the acknowledgement. */
 export interface UnitOptions extends Sender, Asked { key?: string; sender?: Value; ack?: (a: UnitAnswer, replayed?: boolean) => void }
 /** the sender's fields of an entry's options, only those it gives */
 const senderOf = (o: Sender): Sender => ({
   ...(o.from !== undefined ? { from: o.from } : {}), ...(o.generation !== undefined ? { generation: o.generation } : {}), ...(o.echo !== undefined ? { echo: o.echo } : {}),
 });
-const askedOf = (o: Asked): Asked => ({ ...(o.content ? { content: o.content } : {}), ...(o.before ? { before: o.before } : {}) });
+const askedOf = (o: Asked): Asked => ({ ...(o.content ? { content: o.content } : {}), ...(o.callers ? { callers: true } : {}), ...(o.before ? { before: o.before } : {}) });
 /** the input of a step: its port, conversation and ids, its sender, and whether it may be a retry */
 type Inp = { port: string; conv: Json; key?: string; ids: string[]; retry: boolean } & Sender & Asked;
 
@@ -364,14 +367,14 @@ export class IdReuse extends Error {
  *  instance, and how many there are. Nothing is run */
 export class CallersUnnamed extends RuntimeError {
   constructor(readonly entity: string, readonly instances: number) {
-    super(`the store has the ids of its requests by caller (${instances} ${instances === 1 ? "instance" : "instances"}, the first '${entity}'), and this start gives no 'authenticate': a retry of a request taken before would run again. Give 'authenticate', or 'unnamedCallers: true' to go on all the same`,
+    super(`the store has the ids of its requests by caller (${instances} ${instances === 1 ? "instance" : "instances"}, the first '${entity}'), and this start gives no 'authenticate': a retry of a request taken before is not run, and its caller is not told what became of it. Give 'authenticate', or 'unnamedCallers: true' to go on all the same`,
       undefined, { code: "runtime.callers_unnamed", values: { entity, instances } });
   }
 }
-/** Item 9 (item9-proof.md 3.11): a request with this id was received before the adapter told its callers apart (`Asked.before`): it is
- *  not run, and nobody knows who sent the first one, so nothing of it is told */
+/** Item 9 (item9-proof.md 3.11): a request with this id was received before the adapter told its callers apart, or while it did and now does
+ *  not (`Asked.before`): it is not run, and nobody knows whether the same caller sent the first one, so nothing of it is told */
 export class ReceivedBefore extends Error {
-  constructor(readonly entity: string, readonly port: string, readonly id: string) { super(`the id '${id}' on '${port}' of '${entity}' was received before its senders were told apart: not run`); this.name = "ReceivedBefore"; }
+  constructor(readonly entity: string, readonly port: string, readonly id: string) { super(`the id '${id}' on '${port}' of '${entity}' was received when its senders were told apart otherwise than now: not run`); this.name = "ReceivedBefore"; }
 }
 /** Q10 within a unit (internal): a member whose `dedup` record an earlier member of the same unit dropped beyond the
  *  retention (an id repeated in the unit); thrown by the unit's run before that member runs, so that the unit stops
@@ -1188,7 +1191,7 @@ export class DurableRuntime {
   private unnamed(marked: string[], tell: boolean): void {
     if (!marked.length || this.opts.unnamedCallers === undefined) return;
     if (!this.opts.unnamedCallers) throw new CallersUnnamed(marked[0], marked.length);
-    if (tell) giveNotice(this.opts, `${marked.length} ${marked.length === 1 ? "instance has" : "instances have"} ids on record by caller (the first is '${marked[0]}'), and this run does not name its callers: a retry of a request taken before runs again`);
+    if (tell) giveNotice(this.opts, `${marked.length} ${marked.length === 1 ? "instance has" : "instances have"} ids on record by caller (the first is '${marked[0]}'), and this run does not name its callers: a retry of a request taken before is not run, and is answered 409 runtime.received_before, but to the VIZ peer that handed it`);
   }
 
   /** R2, R6: the run stops: its flag first, then its stop record with its notice (the effects of each instance since
@@ -1515,7 +1518,7 @@ export class DurableRuntime {
         const mine = entriesOf(P.index, inp.port).filter((e) => canonical(e.conv) === canonical(inp.conv));
         // the last commit that took them: a copy of a message (the same id) committed after it answers for it
         const last = (ids: string[]) => [...mine].reverse().find((e) => ids.every((id) => e.ids.includes(id)));
-        const { hit, ids: entryIds } = this.asked(x, D, inp, last(inp.ids), inp.before && last(inp.before));
+        const { hit, ids: entryIds } = this.asked(x, D, inp, last(inp.ids), mine);
         if (hit) {
           this.takes++; // the take point: the input was committed before (`takesBegun`)
           const rec = D.records.get(hit.key);
@@ -1554,17 +1557,17 @@ export class DurableRuntime {
         // run's (the payload counts them), or (a payload from before that count) when it is full. The ids seen are
         // the 0.1 instance's on a port where 0.1 keeps them, and the monitors' on a provides port without `dedup`
         else if (!ag && inp.ids.some((id) => this.seenOn(P, inp.port, id)) && (evictedOf(P.evicted, inp.port) > 0 || entriesOf(P.index, inp.port).length >= this.R))
-          found = yield* this.findingSteps(x, D, r6, P, inp, "horizon", inp.before
+          found = yield* this.findingSteps(x, D, r6, P, inp, "horizon", inp.callers
             // (item9-proof.md 3.11: an id seen has no mark of who gave it, and its text may be from a time without senders)
             ? `a request of '${inp.ids.join(", ")}' on '${inp.port}', an id recorded by its sender, or before the senders were told apart, whose commit left the response horizon (${this.R}): not run (Q10)`
             : `a retry of '${inp.ids.join(", ")}' on '${inp.port}', whose commit left the response horizon (${this.R}): not run (Q10)`);
       }
-      // item 9 (item9-proof.md 3.11): an id on record from a time without senders, in any conversation, does not run. A unit of a VIZ
-      // sender may have been taken by a commit that left the index: Q10's finding, not a refusal
+      // item 9 (item9-proof.md 3.11): an id on record from a time without senders, or, when there are none now, under one, in any
+      // conversation, does not run. A unit of a VIZ sender may have been taken by a commit that left the index: Q10's finding, not a refusal
       if (inp?.before && !fromIndex && !found) {
-        const known = this.idsOn(P, inp.port), was = inp.before.filter((id) => known.has(id));
-        if (was.length && inp.from === undefined) throw new ReceivedBefore(x, inp.port, was[0]);
-        if (was.length) found = yield* this.findingSteps(x, D, r6, P, inp, "horizon", `a unit on '${inp.port}' with ids received before its senders were told apart (${was.join(", ")}), and no answer on record for it: not run (Q10)`);
+        const was = new Set([...this.idsOn(P, inp.port)].flatMap((id) => inp.before!(id)?.k ?? []));
+        if (was.size && inp.from === undefined) throw new ReceivedBefore(x, inp.port, inp.ids[Math.min(...was)]);
+        if (was.size) found = yield* this.findingSteps(x, D, r6, P, inp, "horizon", `a unit on '${inp.port}' with ids received when its senders were told apart otherwise than now (${inp.ids.filter((_, k) => was.has(k)).join(", ")}), and no answer on record for it: not run (Q10)`);
       }
       // retention by age (3.2): from here a step may run or a commit store an expiry instant (the stamping observation
       // commit, a deferral's reading, the step's commit): a reading whose ξ is not a safe integer is refused here, before
@@ -1781,7 +1784,7 @@ export class DurableRuntime {
       const sent = ds.flatMap((d) => d.sent);
       const c = yield* this.commitSteps(x, D, r6, P, inst, {
         step: inp ? (unit ? "unit" : "delivery") : "timer", breach, sent, mon, ...(occ.length ? { occ } : {}),
-        ...(inp ? { input: { ids: inp.ids, port: inp.port, ...(inp.from !== undefined ? { from: inp.from } : {}), ...(inp.content ? { content: inp.content } : {}) }, conv: inp.conv, callers: inp.before !== undefined } : {}),
+        ...(inp ? { input: { ids: inp.ids, port: inp.port, ...(inp.from !== undefined ? { from: inp.from } : {}), ...(inp.content ? { content: inp.content } : {}) }, conv: inp.conv, callers: inp.callers === true } : {}),
         // R3: the step that takes the message (or discards or replays it as a copy) sets fence[S] in its commit; and a
         // request's echo of this store lifts the holds of its sender's records (R4)
         ...(took && inp && inp.from !== undefined && inp.generation !== undefined ? { took: { store: inp.from, generation: inp.generation } } : {}),
@@ -1935,21 +1938,30 @@ export class DurableRuntime {
   }
 
   /** Item 9 (item9-proof.md 3.11): the entry of the response index that answers `inp`, with its ids as `inp` has them: `hit`, by its ids, when it is on
-   *  record for the same content; else `was`, by its ids of before, when it is a unit that the record says this store handed. An
-   *  entry of another request, or of nobody knows whom, is refused */
-  private asked(x: string, D: Snapshot, inp: Inp, hit: IndexEntry | undefined, was: IndexEntry | undefined): { hit?: IndexEntry; ids?: string[] } {
+   *  record for the same content; else the last of `mine` that has them as `before` says, when it is a unit that the record says this store
+   *  handed, for the same content. An entry of another request, or of nobody knows whom, is refused */
+  private asked(x: string, D: Snapshot, inp: Inp, hit: IndexEntry | undefined, mine: IndexEntry[]): { hit?: IndexEntry; ids?: string[] } {
     const of = (e: IndexEntry) => { const r = D.records.get(e.key); return r?.kind === "commit" ? r : undefined; };
     const had = hit && of(hit)?.input;
-    if (had && inp.content && (had.content || inp.before)) {
+    if (had && inp.content && (had.content || inp.callers)) {
       if (!had.content) throw new ReceivedBefore(x, inp.port, inp.ids[0]);
       const kept = new Map(had.ids.map((id, k) => [id, had.content![k]])), other = inp.ids.find((id, k) => kept.get(id) !== inp.content![k]);
       if (other !== undefined) throw new IdReuse(x, inp.port, other);
     }
-    if (hit || !was) return hit ? { hit, ids: hit.ids } : {};
-    const r = of(was), a = r && responseOf(r);
-    if (inp.from === undefined || r?.input?.from !== inp.from || !a || !taken(a)) throw new ReceivedBefore(x, inp.port, inp.before![0]);
-    const now = new Map(inp.before!.map((id, k) => [id, inp.ids[k]]));
-    return { hit: was, ids: was.ids.map((id) => now.get(id) ?? id) };
+    // (a unit whose body gives as an id the text that a caller's own is on record by, to a program whose units are not refused for it)
+    if (had?.content && !inp.content && inp.before && inp.ids.some((id) => id.startsWith("\n"))) throw new ReceivedBefore(x, inp.port, inp.ids[0]);
+    if (hit || !inp.before) return hit ? { hit, ids: hit.ids } : {};
+    const before = inp.before, places = (e: IndexEntry) => new Set(e.ids.flatMap((id) => before(id)?.k ?? []));
+    const all = [...mine].reverse().filter((e) => places(e).size === inp.ids.length);
+    if (!all.length) return {};
+    const own = inp.from === undefined ? undefined : all.find((e) => of(e)?.input?.from === inp.from), r = own && of(own), a = r && responseOf(r);
+    // (without the hash, the text of a caller's id is one that somebody chose, before there were callers)
+    if (!own || !a || !taken(a) || !(inp.callers || r?.input?.content)) throw new ReceivedBefore(x, inp.port, inp.ids[0]);
+    r!.input!.ids.forEach((id, n) => {
+      const was = before(id), kept = r!.input!.content?.[n];
+      if (was && kept !== undefined && kept !== was.content()) throw new IdReuse(x, inp.port, inp.ids[was.k]);
+    });
+    return { hit: own, ids: own.ids.map((id) => { const w = before(id); return w ? inp.ids[w.k] : id; }) };
   }
 
   /** the ids seen on `port` (Q10): the 0.1 instance's where 0.1 keeps them (a requires port, a `dedup` port), the

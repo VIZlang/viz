@@ -1170,9 +1170,11 @@ this section says; every other program as "Generating code and running it" does.
   run, and is answered 409 `runtime.received_before`, with nothing of what became of the first: who asks may be another
   caller. The client then does not know the outcome of its request: it finds out by a read, or asks its user, and does not send the
   request with a new id before that, which may do it twice. A unit of a VIZ peer whose store the record names is answered
-  as a retry. Without `authenticate` a retry is answered as it was.
-- **When a host stops giving `authenticate`**, the start fails with `runtime.callers_unnamed`, before anything is run: the ids on record are by caller, and a
-  retry of a request taken before would run again. (On VIZ's engine the start fences the store first, so a run that served it is over.) `unnamedCallers: true` goes on all the same, with a notice at each such start. A store that an
+  as a retry.
+- **When a host stops giving `authenticate`**, the start fails with `runtime.callers_unnamed`, before anything is run: the ids on record are by caller, and
+  no client could be told any more what became of a request taken before. (On VIZ's engine the start fences the store first, so a run that served it is over.) `unnamedCallers: true` goes on all the same, with a notice at each such start: a request with an id that is
+  on record under any caller does not run, and is answered 409 `runtime.received_before`, but to the VIZ peer whose store the record names, which is answered as a retry; the first one refused in a run is told by `onNotice`. When the host gives `authenticate` again,
+  each caller's ids are its own as before, and those received meanwhile are of nobody known. A store that an
   earlier version wrote to meanwhile has lost the mark on the instances it wrote. That a caller keeps its name, across starts too, is the
   host's to see to: under another name its retries are another caller's.
 - **Answers written before the body is read** (404, 405, 413, a preflight, `runtime.origin_refused`) have no fencing header with

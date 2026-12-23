@@ -977,8 +977,12 @@ const MUTATIONS: Mutation[] = [
     edits: [["  else if (auth.mode === \"none\") notice(", "  else if (auth.mode === \"never\") notice("]] },
   { name: "peer-key-notice-absent", what: "11.2: no notice of the store's id and public key at the start", file: HTTP,
     edits: [["  if (auth.mode === \"keys\") notice(", "  if (auth.mode === \"never\") notice("]] },
+  { name: "look-reads-twice", what: "item9-proof.md 3.13: the look of a start before its fence reads each instance twice", file: DUR,
+    edits: [["marked(this.store.read(x))", "[this.store.read(x), this.store.read(x)].some(marked)"]] },
+  { name: "look-with-authenticate", what: "item9-proof.md 3.13: a start with authenticate looks at each instance before its fence", file: HTTP,
+    edits: [["unnamedCallers: named ? undefined : goOn,", "unnamedCallers: goOn,"]] },
   { name: "peer-sender-unsigned", what: "11.2: the sender does not sign its hand-offs", file: HTTP,
-    edits: [["      if (auth.key) headers[\"viz-signature\"] = signed(mq, auth.key);\n", ""]] },
+    edits: [["    if (auth.key) req.setHeader(\"viz-signature\", signed(mq, auth.key));\n", ""]] },
   { name: "peer-answer-unverified", what: "11.2: the sender does not verify an answer's signature", file: HTTP,
     edits: [["        if (!verifies(answerString(status, headerOf(res.headers), mq, body), key, typeof sig === \"string\" ? sig : undefined)) {", "        if (false) {"]] },
   { name: "peer-bound-bare-outside", what: "11.2: on a bound port, an answer without fencing headers taken as a receiver outside VIZ's (a fake 2xx settles the unit and forgets the peer)", file: HTTP,
@@ -988,7 +992,7 @@ const MUTATIONS: Mutation[] = [
   { name: "peer-early-signed", what: "11.2: the early answers (404, 405, 413) signed over the request line and headers, and such a signature taken (a 413 obtained for a hand-off's headers refuses it)", file: HTTP,
     edits: [
       ["    let mq: Buffer | undefined;\n", "    let mq: Buffer | undefined = requestString(req.method ?? \"\", req.url ?? \"\", headerOf(req.headers), Buffer.alloc(0));\n"],
-      ["        if (!verifies(answerString(status, headerOf(res.headers), mq, body), key, typeof sig === \"string\" ? sig : undefined)) {", "        if (!verifies(answerString(status, headerOf(res.headers), mq, body), key, typeof sig === \"string\" ? sig : undefined) && !verifies(answerString(status, headerOf(res.headers), requestString(\"POST\", wire, headerOf(headers), Buffer.alloc(0)), body), key, typeof sig === \"string\" ? sig : undefined)) {"],
+      ["        if (!verifies(answerString(status, headerOf(res.headers), mq, body), key, typeof sig === \"string\" ? sig : undefined)) {", "        if (!verifies(answerString(status, headerOf(res.headers), mq, body), key, typeof sig === \"string\" ? sig : undefined) && !verifies(answerString(status, headerOf(res.headers), requestString(req.method, req.path, headerOf(req.getHeaders()), Buffer.alloc(0)), body), key, typeof sig === \"string\" ? sig : undefined)) {"],
     ] },
   { name: "peer-412-unverified-stops", what: "Lemma AP (b): a 412 without fencing headers stops the run outside \"none\"", file: HTTP,
     edits: [["const how = r.status === 412 && (r.from || auth.mode === \"none\") ? \"fenced\"", "const how = r.status === 412 ? \"fenced\""]] },
@@ -11935,7 +11939,7 @@ async function gateOwesRate(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const mine: { of?: string } = armed = {};
     return Reflect.apply(t, self, [() => { off = mine; try { a[0](); } finally { off = undefined; } }, a[1] === APART ? APART * (1 + late() / 2) : PAUSE]) as unknown;
   } });
-  const cell = async (e: string, fault: typeof RATE_FAULTS[number], entry: RateEntry, R = PAUSE, SPAN = 5, how = ""): Promise<void> => {
+  const cell = async (e: string, fault: typeof RATE_FAULTS[number], entry: RateEntry, R = PAUSE, SPAN = 5, how = "", named = false): Promise<void> => {
     const be = backendOf(mod, b), calls = new Map<string, number>(), ids = new Set<string>();
     // what the pause is judged by: the causes of a wake not yet given one (the mark, and each queue's last attempt with
     // no known outcome), when each unit's last attempt ended, whether a step taken is running, and the payments
@@ -11959,10 +11963,19 @@ async function gateOwesRate(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const down = (n: string) => on && fault.fails.includes(n);
     const count = (n: string) => { if (on) calls.set(n, (calls.get(n) ?? 0) + 1); };
     const call = (n: string) => { count(n); if (down(n)) throw new Error(`the ${n} is down`); };
-    const store = () => new Proxy(be.forRun(), { get(t, k) {
+    // what a start asks of the store before its fence, while something fails: its look for the ids by caller (3.13 of
+    // item9-proof.md), told apart from what the run asks after the fence, whose bounds are those of every entry
+    const look: string[] = [];
+    const store = (fenced = false) => new Proxy(be.forRun(), { get(t, k) {
       const v = Reflect.get(t, k, t) as unknown;
       if (typeof v !== "function") return v;
       return (...a: unknown[]) => {
+        fenced ||= k === "fence";
+        if (!fenced) {
+          if (on) look.push(String(k));
+          if (down(String(k))) throw new Error(`the ${String(k)} is down`);
+          return (v as (...a: unknown[]) => unknown).apply(t, a);
+        }
         call(String(k));
         if (k === "commit" && before && g === 2 && !begun) throw new Error("the store takes no commit yet");
         const r = (v as (...a: unknown[]) => unknown).apply(t, a);
@@ -11981,7 +11994,7 @@ async function gateOwesRate(mod: Mod, f: Fails, b: Backend): Promise<void> {
       causes = new Map();
       ended.clear();
       pays++;
-      const s: HttpT.DurableHttp = await mod.H.serveDurable(gen, { store: store(), generation: ++g, port: 0, peerAuth: "none", peers: { cli: "http://127.0.0.1:1", log: fake.url, aud: fake.url }, retryDelay: R, attempts: 1,
+      const s: HttpT.DurableHttp = await mod.H.serveDurable(gen, { store: store(), generation: ++g, port: 0, peerAuth: "none", peers: { cli: "http://127.0.0.1:1", log: fake.url, aud: fake.url }, retryDelay: R, attempts: 1, ...(named ? { authenticate: () => "A" } : {}),
         externals: { ok: () => { call("external"); return on && entry !== "a firing whose step is taken"; } },
         clock: () => { call("clock"); if (down("back")) { count("back"); return 1200; } return now; },
         copies: () => { call("copies"); return !before || entry !== "a settlement"; }, outside: () => { call("outside"); return true; },
@@ -12060,6 +12073,10 @@ async function gateOwesRate(mod: Mod, f: Fails, b: Backend): Promise<void> {
     if (!acts) { await s?.close(); s = await serve(); }
     const many = [...seen].filter(([k, n]) => k !== "wake" && n > (RATE_ROUND[k] ?? RATE_ELSE) * (own + wakes));
     f.ok(!many.length, `[${b}] ${fault.name} for ever, at ${entry}${how}: nothing is called without a pause (in ${own} entries and ${wakes} wakes ${many.map(([k, n]) => `${k} ${n} times`).join(", ")})`);
+    // (one start while it fails: the instances listed once and the one instance read once; VIZ's engine answers neither before its
+    // fence. A start with `authenticate` looks for nothing)
+    const looks = entry !== "the restart" || named ? [] : b === "memory" && !fault.fails.includes("list") ? ["list", "read"] : ["list"];
+    f.ok(look.join() === looks.join(), `[${b}] ${fault.name} for ever, at ${entry}${how}: before its fence a start asks the store for ${looks.join(", ") || "nothing"} (${look.join(", ") || "nothing"})`);
     const early = soon.splice(0);
     f.ok(!early.length, `[${b}] ${fault.name} for ever, at ${entry}${how}: the instance is tried again at most once per retryDelay for each cause (${early.slice(0, 3).join("; ")}; ${early.length} in all)`);
     const never = RATE_NEVER.find(([x, y]) => x.test(fault.name) && y.test(entry));
@@ -12087,6 +12104,7 @@ async function gateOwesRate(mod: Mod, f: Fails, b: Backend): Promise<void> {
     // forty of them, in which wakes that each start another would add up
     const apart = RATE_APART.flatMap((n) => { const x = RATE_FAULTS.find((o) => o.name === n)!; return (["a request", "a wake", "the restart"] as const).filter((e) => e !== "the restart" || !RATE_UNMADE.test(n)).map((e) => [x, e] as const); });
     await Promise.all(apart.map(([x, n], j) => cell(`A${j}`, x, n, APART, 40, ", the waits spread")));
+    await cell("N0", RATE_FAULTS.find((x) => x.fails.includes("gone back"))!, "the restart", PAUSE, 5, ", with authenticate", true);
   } finally {
     globalThis.setTimeout = real;
     console.error = realError;
@@ -12889,6 +12907,7 @@ const OWN_GATE: Record<string, string[]> = {
     "unknown-held-from-steps",
     "owes-refused-at-once", "owes-violation-at-once", "owes-throw-at-once",
     "owes-refused-dropped", "owed-wake-at-once", "clock-back-others",
+    "look-reads-twice", "look-with-authenticate",
   ],
   "edges": [
     "stale-notice-after-stop", "stale-notice-after-quarantine",

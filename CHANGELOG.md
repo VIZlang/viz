@@ -190,10 +190,11 @@ breaking changes.
   id used again for another request is 409 `runtime.id_reuse`, by a hash in the commit's record (`input.content`, optional: a store
   without it is read as before, and the version before reads one with it). An id received before the host gave `authenticate` is not
   run again: 409 `runtime.received_before` (new), which tells nothing of the first. The signed string of a request has a line for
-  `Viz-Contract` and one for `Authorization` when it has them. *Answers that change*: a request with a fencing header and an `Origin` is
+  `Viz-Contract` and one for `Authorization` when it has them (a hand-off has the second when its peer's URL has a user and a password). *Answers that change*: a request with a fencing header and an `Origin` is
   403 `runtime.peer_unauthenticated`, for every program and under `peerAuth: "none"` too, where it was taken. Tested by `test/frontend-durable.ts` and its mutations.
 - **`serveDurable` refuses a start that no longer names its callers (item 9; `runtime.callers_unnamed`, new; docs/design/item9-proof.md, 3.13).** With `authenticate`
-  the ids on record are by caller, and a start without it ran a retry again. The option `unnamedCallers: true` goes on all the same, with a notice.
+  the ids on record are by caller, and a start without it ran a retry again. The option `unnamedCallers: true` goes on all the same, with a notice; a retry is then
+  409 `runtime.received_before`, and does not run, for every program of `serveDurable`; a VIZ peer's own is answered from its record.
   An instance has one more optional member in the store (`callers`), which the version before ignores and drops.
 - **Reads and senders in `DurableRuntime` (item 9 of 0.2, milestone M3; docs/spec.md, "In the durable runtime";
   docs/design/item9-proof.md, 3.10).** `read` gives a value on the last committed state, with the instance's count of commits, and

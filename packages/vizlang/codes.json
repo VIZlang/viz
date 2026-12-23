@@ -134,7 +134,7 @@
       "code": "runtime.callers_unnamed",
       "area": "runtime",
       "rule": "spec.md#requests-reads-and-senders-01",
-      "summary": "serveDurable was started without 'authenticate' on a store whose ids are on record by caller, so a retry of a request taken before would run again. Nothing is run; 'unnamedCallers: true' goes on all the same.",
+      "summary": "serveDurable was started without 'authenticate' on a store whose ids are on record by caller, so a retry of a request taken before would be refused and its caller not told what became of it. Nothing is run; 'unnamedCallers: true' goes on all the same.",
       "values": [
         "entity",
         "instances"
@@ -313,7 +313,7 @@
       "code": "runtime.received_before",
       "area": "runtime",
       "rule": "spec.md#requests-reads-and-senders-01",
-      "summary": "A request to serveDurable with an id received before its host gave 'authenticate', so nobody knows from whom; answered with 409. It is not run, and what became of the first one is not told."
+      "summary": "A request to serveDurable with an id on record from a time when its host gave 'authenticate' and now does not, or the reverse, so nobody knows whether the same caller sent it; answered with 409. It is not run, and what became of the first one is not told."
     },
     {
       "code": "runtime.recorded_not_run",

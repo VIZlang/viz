@@ -1126,7 +1126,7 @@ own string, and give it to `q`'s sender, which takes the unit as not taken. The 
 three more. Item 9's checks 4 and 5 (item9-proof.md 3.4) read `Viz-Contract` and a credential, `Authorization`: a request
 that has the first has one line more after that of `Conversation-Key`, `viz-contract:` and its value; one that has the
 second, a line `authorization:` and its value, after that one. A request with neither has neither line, so a VIZ
-sender's string is as said above; and requests that differ in either header have different strings (item9-proof.md,
+sender's string is as said above, unless its peer's URL has a user and a password, which are sent as an `Authorization` and so signed; and requests that differ in either header have different strings (item9-proof.md,
 Lemma M). The host's `authenticate` is given no header of a request with fencing headers that is not in `m(q)`. The third
 is `Origin` (11.6, step 5), which is not in the string: a party that adds it to `q` gets a signed 403
 `runtime.peer_unauthenticated` over `q`'s own string, and that answer keeps the unit in flight (11.5): it says nothing that

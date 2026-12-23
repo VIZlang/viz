@@ -52,7 +52,7 @@ import { KeyObject, createHash, createPrivateKey, createPublicKey, randomBytes, 
 import http from "node:http";
 import https from "node:https";
 import { Value } from "../lang/typecheck.js";
-import { DurableRuntime, IdReuse, OverCapacity, ReceivedBefore, RunStopped, StaleGeneration, StoreBreach, giveNotice, internalOf, type DurableOptions, type Answer, type HandOff, type Peer, type UnitAnswer } from "./durable/index.js";
+import { DurableRuntime, IdReuse, OverCapacity, ReceivedBefore, RunStopped, StaleGeneration, StoreBreach, giveNotice, internalOf, type DurableOptions, type Answer, type Asked, type HandOff, type Peer, type UnitAnswer } from "./durable/index.js";
 import { causeOf, errorsOf } from "./errors.js";
 import { frontendOf, refusePairs, type FrontendOptions, type Taken } from "./http-frontend.js";
 import { breachOf, heldBy, isA, optionsOver } from "./hooks.js";
@@ -639,7 +639,7 @@ export function scheduledName(t: Scheduled): string {
 
 export interface DurableHttpOptions extends Omit<DurableOptions, "transport" | "output" | "unnamedCallers">, FrontendOptions {
   /** a start without `authenticate` on a store whose ids are on record by caller is refused (`runtime.callers_unnamed`): `true` goes
-   *  on all the same, and a retry of a request taken before runs again. With `authenticate` it changes nothing */
+   *  on all the same, and a retry of a request taken before is refused (`runtime.received_before`). With `authenticate` it changes nothing */
   unnamedCallers?: boolean;
   port?: number;
   host?: string;
@@ -796,6 +796,20 @@ export function requestString(method: string, path: string, h: HeaderOf, body: B
 export function answerString(status: number, h: HeaderOf, mq: Buffer, body: Buffer): Buffer {
   const head = ["viz-answer-1", String(status), h("viz-store") ?? "", h("viz-generation") ?? "", opt(h("retry-after")), opt(h("idempotent-replayed")), String(mq.length)].join("\n");
   return Buffer.concat([Buffer.from(`${head}\n`, "latin1"), mq, Buffer.from(`\n${body.length}\n`, "latin1"), body]);
+}
+
+/** the hash of what a message asks (item9-proof.md 3.11, 8): its sender, when the host is asked, its message and its fields */
+const contentOf = (by: Value[] | undefined | null, m: { msg: string; values: Value[] }): string => createHash("sha256").update(JSON.stringify([by ?? null, m.msg, m.values])).digest("base64");
+/** what an id on record is to a request of `msgs` (item9-proof.md 3.11, 7): for a request whose ids name its caller, one that is its id as it
+ *  came; for one whose ids do not (`named` false), one that names any caller and has that id. The text of such an id is a line feed and the JSON
+ *  text of a list whose last member is the id: its last `,"` (but for one that ends the id) opens that member, since a quote within a text has a `\` before it */
+function beforeOf(msgs: { msg: string; values: Value[]; id?: string }[], named: boolean): Asked {
+  const at = new Map(msgs.flatMap((m, k) => (m.id === undefined ? [] : [[named ? m.id : JSON.stringify(m.id), k] as const])));
+  if (!at.size) return {};
+  return { before: (text) => {
+    const k = named ? at.get(text) : text.startsWith("\n") ? at.get(text.slice(text.lastIndexOf(",\"", text.length - 4) + 1, -1)) : undefined;
+    return k === undefined ? undefined : { k, content: () => contentOf(named ? null : (JSON.parse(text) as Value[]).slice(0, -1), msgs[k]) };
+  } };
 }
 
 /** a try's `Viz-Try` (durable-op6.md 11.2): 128 bits of the operating system's generator, so that no two tries have the
@@ -973,18 +987,18 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     // 11.2: the request's string m(q), over the path as it goes on the wire and the body's bytes; signed with keys (the
     // fencing headers are sent in every mode: without keys a VIZ receiver refuses them, and both sides report it), with a
     // value of this try alone, drawn here
-    let mq: Buffer, wire = "";
     // the body goes to the socket as bytes: with a string, Node writes the header block in the string's encoding (UTF-8)
     // together with it, and a header with a character of U+0080 to U+00FF would not travel as the latin1 bytes signed
     const bytes = Buffer.from(body);
     try {
       const url = new URL(`${base.replace(/\/$/, "")}${where}`);
-      wire = `${url.pathname}${url.search}`;
       if (auth.key) headers["viz-try"] = newTry();
-      mq = requestString("POST", wire, headerOf(headers), bytes);
-      if (auth.key) headers["viz-signature"] = signed(mq, auth.key);
       req = (url.protocol === "https:" ? https : http).request(url, { method: "POST", headers });
     } catch { resolve("unwritten"); return; }
+    // the string is read off the request that Node made, and not off `headers`: Node adds an Authorization for a peer URL with a
+    // user and a password, and what a receiver checks is what is sent
+    const mq = requestString(req.method, req.path, headerOf(req.getHeaders()), bytes);
+    if (auth.key) req.setHeader("viz-signature", signed(mq, auth.key));
     let done = false;
     // `timeout` bounds the whole try, the connection included (a socket's own timeout is armed only once it connects)
     const deadline = setTimeout(() => { req.destroy(new Error("timeout")); }, Math.min(MAX_WAIT, timeout));
@@ -1364,6 +1378,14 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     notice(`a request with the fencing headers of store ${shown(store)} refused (403 ${PEER_UNAUTHENTICATED}): ${why}; if it is a peer of this service, check the peerAuth of both sides (reported once in this run)`);
   };
 
+  /** item9-proof.md 3.11, 7: the first request of a run without `authenticate` that is refused for an id on record under a caller is told to the
+   *  operator, after its answer (what the host does from a notice may take an input, past which nothing is refused) */
+  let toldOfRetry = named;
+  const unnamedRetry = (e: ReceivedBefore) => {
+    if (toldOfRetry) return;
+    toldOfRetry = true;
+    queueMicrotask(() => { notice(`a request on '${e.port}' of '${e.entity}' was refused (409 runtime.received_before): its id is on record under a caller, from a run whose host gave 'authenticate', and this one's does not. Every such retry is refused until the host gives it again (reported once in this run)`); });
+  };
   /** the answer to an error of the runtime that a caller is told by a code, in the new order: nothing of it is of another caller, and
    *  `own`, whether the host is to be told the error itself (else the runtime told it, or it is an answer like another). `entered`: the
    *  runtime was given the message (before, a breach is of its sender) */
@@ -1375,7 +1397,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     if (isA(e, OtherRules) && heldBy(e, "runtime") === runtime.inner) return { status: 503, body: { outcome: "refused", code: e.code, error: "the instance is stored under other rules of a time zone: only another version of the service can go on with it" }, headers: { "retry-after": STORED_RULES_WAIT } };
     if (keyTaken(e, runtime.inner, entity)) return { status: 409, body: KEY_TAKEN_ANSWER };
     if (isA(e, IdReuse)) return { status: 409, body: { outcome: "rejected", code: "runtime.id_reuse", error: "the id names another request" } };
-    if (isA(e, ReceivedBefore)) return { status: 409, body: { outcome: "unknown", code: "runtime.received_before", error: "a request with this id was received before the service told its callers apart: it is not run, and what became of the first one is not told" } };
+    if (isA(e, ReceivedBefore)) { unnamedRetry(e); return { status: 409, body: { outcome: "unknown", code: "runtime.received_before", error: "a request with this id was received when the service told its callers apart otherwise than now: it is not run, and what became of the first one is not told" } }; }
     if (entered && isA(e, StepError) && isA(cause, Error) && describeThrown(cause) === breachOf(e)?.[0]) return { status: 500, body: { outcome: "error", code: RECORDED_NOT_RUN, error: "the id is on record, and its answer is not" } };
     if (isA(cause, StoreBreach)) return { status: 500, body: { outcome: "error", error: "the instance is quarantined after a store breach" }, own: heldBy(cause, "hookFailed") === true };
     return undefined;
@@ -1384,9 +1406,9 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
    *  tells callers apart, in a form that no request can give as its own id (it begins with a line feed) */
   const take = (t: Taken, ack: (status: number, body: Record<string, unknown>, headers: Record<string, string>) => void): void => {
     const { entity, port, msgs, by, sender: { from } } = t, bare = msgs.flatMap((m) => (m.id === undefined ? [] : [m.id]));
-    const ids = by ? bare.map((id) => `\n${JSON.stringify([...by, id])}`) : bare;
+    const ids = by ? bare.map((id) => `\n${JSON.stringify([...by, id])}`) : bare, named = by !== undefined;
     const asks = { ...t.sender, ...(t.key !== undefined ? { key: t.key } : {}), ...(t.from ? { sender: by![0] } : {}),
-      ...(bare.length ? { content: msgs.map((m) => createHash("sha256").update(JSON.stringify([by ?? null, m.msg, m.values])).digest("base64")) } : {}), ...(by && bare.length ? { before: bare } : {}) };
+      ...(bare.length ? { content: msgs.map((m) => contentOf(by, m)) } : {}), ...(named && bare.length ? { callers: true } : {}), ...beforeOf(msgs, named) };
     const headers = (d: Delivery | undefined, replayed: boolean | undefined) => ({ ...(d ? retryAfterOf(d) : {}), ...(replayed ? { "idempotent-replayed": "true" } : {}) });
     if (t.unit || (from !== undefined && bare.length)) {
       runtime.receiveUnit(entity, port, msgs.map((m, k) => ({ msg: m.msg, values: m.values, id: ids[k] })), { ...asks, ack: (a, replayed) => {
@@ -1503,7 +1525,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       const fail = (e: unknown) => {
         const stored = isA(e, OtherRules) && heldBy(e, "runtime") === runtime.inner;
         const taken = keyTaken(e, runtime.inner, entity);
-        const known = stored || taken || isA(e, RunStopped) || isA(e, StaleGeneration) || isA(e, OverCapacity) || isA(e, StepError) || isA(e, BadMessage);
+        const known = stored || taken || isA(e, RunStopped) || isA(e, StaleGeneration) || isA(e, OverCapacity) || isA(e, ReceivedBefore) || isA(e, IdReuse) || isA(e, StepError) || isA(e, BadMessage);
         const cause = causeOf(e);
         // what no answer tells the operator goes to standard error: an error of the store or of the clock (the client's
         // answer is a 500, or none), a store breach whose report to the host threw, any error past the take point (the
@@ -1515,6 +1537,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         if (isA(e, StaleGeneration)) { reply(412, { outcome: "fenced", error: describeThrown(e) }); return; }
         // durable-proof.md 3.7: a unit none of whose ids is recorded, with more ids than an aged port's capacity, after
         // the response index is read: refused, nothing committed or recorded (a refusal before the record)
+        if (isA(e, ReceivedBefore) || isA(e, IdReuse)) { const f = failure(e, true, entity) as { status: number; body: Record<string, unknown> }; reply(f.status, f.body); return; }
         if (isA(e, OverCapacity)) { reply(422, { outcome: "refused", code: UNIT_OVER_CAPACITY, error: describeThrown(e) }); return; }
         // no step is taken on such an instance, and nothing recorded: a 503: the message was not taken, and may be sent
         // again. A durable VIZ sender takes it as a deferral (11.5) and never settles it lost; one of `serveHttp` makes its
@@ -1541,7 +1564,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         if (sender.from !== undefined && id) {
           try {
             runtime.receiveUnit(entity, port, [{ msg, values, id }], {
-              ...key, ...sender,
+              ...key, ...sender, ...beforeOf([{ msg, values, id }], false),
               ack: (a: UnitAnswer, replayed) => {
                 const d = a.deliveries[0];
                 if (!d) { reply(500, { outcome: "error", error: "the unit was not answered" }); return; }
@@ -1555,7 +1578,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         }
         try {
           runtime.receive(entity, port, msg, values, {
-            ...(id !== undefined ? { id } : {}), ...key, ...sender,
+            ...(id !== undefined ? { id } : {}), ...key, ...sender, ...beforeOf([{ msg, values, ...(id !== undefined ? { id } : {}) }], false),
             // Q8: on a provides port a request with an id may repeat one whose step committed; on a requires port a copy
             // of a reply is discarded by the step (rule 3), as in 0.1
             retry: id !== undefined && p.provided,
@@ -1581,7 +1604,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       } catch (e) { reply(400, { error: (e as Error).message }); return; }
       try {
         runtime.receiveUnit(entity, port, msgs, {
-          ...key, ...sender,
+          ...key, ...sender, ...beforeOf(msgs, false),
           ack: (a: UnitAnswer, replayed) => {
             const bad = a.deliveries.find((d) => statusOf(d) !== 200);
             const status = a.outcome === "taken" ? 200 : bad ? statusOf(bad) : 500;
