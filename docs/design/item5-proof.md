@@ -3,7 +3,8 @@
 The proof document of item 5 of the 0.2 design (docs/design/0.2-design.md, "Engine E4 for opaque values and dates",
 obligations PO7 and PO8). It extends engine E4, the BDD engine of 0.1 (`viz check --engine bdd`), to opaque values
 and to dates, and proves that its verdicts are those of the default search. **Status: reviewed and decided
-(section 12); milestone M1, opaque values, is built (section 10).** "Today" below is E4 before M1.
+(section 12); milestones M1, opaque values, and M2, date values without the clock of dates, are built (section 10).**
+"Today" below is E4 before M1.
 
 ## 1. Goal
 
@@ -85,6 +86,19 @@ tried both ways under its condition; `!=` is the negation in each case. Any othe
 (`<`, `<=`, `>`, `>=`, `d ± n`, `d1 − d2`, a calendar function) is the runtime error `runtime.date_none` of 0.1, and sending a `none` date is
 `runtime.none_sent`, each raised explicitly.
 
+The place's range is the one of its own type, not of the program: a stored or sent date passed the range check of its
+type, a date of a peer's message was chosen in it, and an initial value was checked by the typechecker. So a handler
+that reads a place knows the interval [0, N − 1] of its value (and [lo, hi] for an integer place), although every place
+has the bits of the widest range of the program. The intervals of 3.3 start from these.
+
+**Named zones** (item 4). A date value of a type with a named zone is the same integer: its unit index in the labels
+`a + i·G`. What a value can do reads the labels only, never the zone's table: the range check (`checkValue`: "a date is
+checked by its label alone"), the arithmetic, the comparisons, and the calendar functions and the text of a date, whose
+code takes only G and the first unit (`Pick<DateSpec, "g" | "a">` in `lang/dates.ts`). A unit that the zone's clock
+never shows (an *empty* unit) is a value like the others: E2 lets a peer send every index of the range, and the
+arithmetic gives it. Units of unequal length are instants of the clock, not values. So Lemmas 6 to 8 hold for a named
+zone as they are, with no table of E4 for it, and only the clock (3.4) needs item 4's boundaries.
+
 ### 3.3 The date operations
 
 - `d ± n`, `d1 − d2`, and the comparisons are the integer circuits of E4 (two's complement adders on a width that
@@ -102,50 +116,47 @@ tried both ways under its condition; `!=` is the negation in each case. Any othe
   v/G. The typechecker tests every value of the type (`dateOp` refuses the program if any of them is not a whole
   number of units), so v/G is whole for every skeleton. A duration place multiplies skeletons by at most the size of
   its type's set.
-- The calendar functions (`add_months(d, n)` with n a constant or an integer place, `month_start`, `day_start`,
+- The calendar functions (`add_months(d, n)` with n a constant or any integer expression, `month_start`, `day_start`,
   `weekday`) are **piecewise-affine tables**. For a function F and the interval [lo, hi] the operand can take (E4's
-  `SymInt` carries it), the encoder computes, with the functions of `lang/dates.ts` themselves (through `calendar` in
-  `check/impl.ts`, which raises their runtime errors), the maximal pieces [a_p, b_p] of [lo, hi] of two kinds: **value
-  pieces**, on which F returns F(x) = x + c_p or F(x) = c_p, and **error pieces**, on which F raises a runtime error
-  of 0.1 with code e_p (`add_months(@9999-12-01, 1)` raises `runtime.months_out_of_range`, the dates beyond the years
-  0001 to 9999); for `add_months` with an integer place n, the pieces are taken for each value v of n's interval, one
-  table per v. The encoding is a multiplexer: with an integer place n, the table of v is guarded by n = v (a
-  comparison on n's bits), and within it, as for every other function, the operand's piece is selected by
-  comparisons on the operand's bits; each comparison is tried both ways under its condition, as every comparison of
-  E4 (so `add_months(@9999-12-01, n)` returns on the path n = 0 and raises `runtime.months_out_of_range` on the path
-  n = 1, the same operand on both); on a value piece the result is its affine form, and on an error piece the
-  path ends in the runtime error with code e_p, the violation E2 reports for the same operand. The table is **checked
+  `SymInt` carries it, from the ranges of the places' types through the arithmetic), the encoder computes, with the
+  functions of `lang/dates.ts` themselves (through `calendar` in `check/impl.ts`, which raises their runtime errors),
+  the maximal pieces [a_p, b_p] of [lo, hi] of two kinds: **value pieces**, on which F returns F(x) = x + c_p or F(x) =
+  c_p, and **error pieces**, on which F raises a runtime error of 0.1 with code e_p (`add_months(@9999-12-01, 1)` raises
+  `runtime.months_out_of_range`, the dates beyond the years 0001 to 9999); for `add_months` with an n that is not a
+  constant, the pieces are taken for each value v of n's interval, one row per v. The encoding is a multiplexer on the
+  bits: n's row and, in it, the operand's piece are selected by comparisons of n and of the operand with the bounds, and
+  give three things as functions of the bits: the code raised, if any, whether x is added, and c_p. First each code is
+  one choice, tried both ways as a range check is: on the path that takes it the handler ends in the runtime error, the
+  violation E2 reports for the same operand; on the other the result is a bit-vector, the sum of c_p and of x where the
+  piece adds it, with no choice (so `add_months(@9999-12-01, n)` returns on the path n = 0 and raises
+  `runtime.months_out_of_range` on the path n = 1, the same operand on both). The pieces are not paths of the handler: a
+  table of a thousand months gives one path that returns, not a thousand with the same skeleton. The table is **checked
   exhaustively** when it is built: for every x in [lo, hi] (and every n), F(x) is computed once; if it returns, x lies
-  in a value piece that gives that value; if it raises, x lies in an error piece with that code. Only a table that
-  fails this check (a disagreement between the table and F, never F's own runtime error) stops the build, with an
-  internal error. The number of pieces
-  is about the number of months (for `add_months` and `month_start`), of days (`day_start`) or of weeks times 7
-  (`weekday`) in the interval.
+  in a value piece that gives that value; if it raises, x lies in an error piece with that code; and the pieces of a row
+  are a partition of [lo, hi]. Only a table that fails this check (a disagreement between the table and F, never F's own
+  runtime error) stops the build, with an internal error. The number of pieces is about the number of months (for
+  `add_months` and `month_start`; twice it where the days are clamped to a month's end), of days (`day_start`) or of
+  weeks (`weekday`, with units of a day; with shorter ones, of days) in the interval.
 
-  **The calendar's domain.** (What this paragraph says of 0.1 is how it was before O6 was built: since then `calendar`
-  raises `runtime.calendar_out_of_range` for every operand outside D, `inCalendar` in `lang/dates.ts` is D, and M2
-  encodes D's complement as an error piece with that code in place of the stop `limit.e4_calendar_domain`; section
-  12.) An operand is an intermediate date, which no range check bounds (`d + k` with k up to the
-  bounds of an integer type), and F returns an integer or raises a 0.1 error only inside the range of JavaScript's
-  `Date` (|t| ≤ 8.64·10^15 ms, less a month at its start, where `month_start` would leave it). Beyond it, `add_months`,
-  `month_start` and `weekday` return NaN today (with G = 1d, the unit 10^8 days after 2027-01-01 already does), which
-  is neither a value nor a runtime error of 0.1. What E2 does next depends on the operation that reads it: an integer
-  operation (`add_months(d + k, 1) − d`) fails with the JavaScript engine's own message, not a code of 0.1, and a
-  comparison (`add_months(d + k, 1) > d`) is false, silently. E4 does not encode that case. Let D be the indices x
-  whose local instant lies in [−8.64·10^15 ms + 31 days, 8.64·10^15 ms): on D every F returns an integer or raises
-  its 0.1 error. Before a table is built, if the operand's interval [lo, hi] is not inside D (n's interval plays no
-  part: `add_months` checks its result's year itself), E4 stops with `inconclusive` and the code
-  `limit.e4_calendar_domain`, which is not a verdict, so ≡ is kept. Defining the case in the shared calendar is open
-  item O6.
+  **The calendar's domain.** An operand is an intermediate date, which no range check bounds (`d + k` with k up to the
+  bounds of an integer type), and F is defined on the domain D of the shared calendar only: the indices x whose local
+  instant lies in [−8.64·10^15 ms + 31 days, 8.64·10^15 ms) (`inCalendar` in `lang/dates.ts`; O6). For any other operand
+  `calendar` raises `runtime.calendar_out_of_range`, after the test for `none` and before it looks at n. D is an
+  interval of indices, [D_lo, D_hi] (`calendarRange` in `lang/dates.ts`), since the local instant grows with the index.
+  So D's complement needs no table: when the operand's interval is not inside D, E4 first makes the choice D_lo ≤ x ≤
+  D_hi on the operand's bits, whatever their width; the path outside ends in `runtime.calendar_out_of_range`, and the
+  path inside builds the table on [lo, hi] ∩ D. An operand beyond 2^53 units is an exact integer of the circuits and
+  lies outside D, as the interpreter's exact integer does. (Before O6 was built this was a stop, `inconclusive` with a
+  code `limit.e4_calendar_domain`; no operand is left for it, so the code does not exist.)
 
-  **The table budget.** The calls of F are counted before any is made: a table costs hi − lo + 1 calls, times the
-  size of n's interval for `add_months` with an integer place n. A table is built once per function, date type and
-  pair of intervals and kept, and the calls of all the tables of a check are charged to one budget, the state budget
-  (`--max-states`, 10,000,000 by default), as the state budget bounds the stretches of a start (`limit.date_stretches`)
-  and the units of a message's dates (`limit.date_units`) before they are listed. A table that would take the total
-  beyond the budget is not built: E4 stops with `inconclusive` and the code `limit.e4_calendar_calls`, whatever the
-  order in which the BDD's node limit would meet the guards. (`add_months(d, n)` with n in [0, 10^9] needs 10^9 + 1
-  calls for a single date, hours of work; the budget stops it before the first call.)
+  **The table budget.** The calls of F are counted before any is made: a table costs the size of [lo, hi] ∩ D, times
+  the size of n's interval for `add_months` (one for a constant). A table is built once per function, date type (its G
+  and first unit) and pair of intervals and kept, and the calls of all the tables of a check are charged to one budget,
+  the state budget (`--max-states`, 10,000,000 by default), as the state budget bounds the stretches of a start
+  (`limit.date_stretches`) and the units of a message's dates (`limit.date_units`) before they are listed. A table that
+  would take the total beyond the budget is not built: E4 stops with `inconclusive` and the code
+  `limit.e4_calendar_calls`, whatever the order in which the BDD's node limit would meet the guards. (`add_months(d, n)`
+  with n in [0, 10^9] needs 10^9 + 1 calls for a single date, hours of work; the budget stops it before the first call.)
 - A window `D[a..b]` on a message field is a comparison with `now(D) + a` and `now(D) + b`, tried both ways, the
   outside branch being the rejection of 0.1 (`Delivery.reason` `"window"`).
 
@@ -182,7 +193,25 @@ plain ports, faults, externals that are not `pure`, properties that bind no inte
 fields and the arguments of externals that are not `pure`, and properties that bind opaque fields; date types in
 variables and fields, values of `duration` types in variables and fields (explicit in the skeleton, 3.3), the
 operations of 3.3 (the right operand of `d ± ·` an integer, a duration literal or a value of a `duration` type), and
-`now(D)` and windows under the conditions of 3.4. `e4Refusal` keeps refusing everything else, with the reason.
+`now(D)` and windows under the conditions of 3.4 (milestone M3: until then a program that reads a clock of dates is
+refused, with that reason). `e4Refusal` keeps refusing everything else, with the reason. In particular:
+
+- a property that binds a date field, like one that binds an integer field (open item O8): the monitors of the step
+  function compare what they bind with `===`, and two placeholders are not two values;
+- request clauses, reads and senders (item 9): their rules, their deadlines and the values a read is evaluated for are
+  not in the proof; no date changes that;
+- `start T at d` and every other timer, and all of `time` (O3): a timer needs `time { timer lag … }`.
+
+### 3.6 What was built since this document was reviewed, and what it changes here
+
+| Change of 0.1 or 0.2 | Effect on the encoding and the theorems |
+|---|---|
+| `runtime.calendar_out_of_range` (O6) | D's complement is an error piece selected by two comparisons, not a stop: 3.3, Lemma 8, G6; the code `limit.e4_calendar_domain` is dropped |
+| Named zones (item 4) | none for values (3.2). For the clock, 3.4 already takes item 4's boundaries, one event per tick; units of unequal length and empty units are there only |
+| `start T at d` and its date arithmetic | none: a timer (O3). Its deadline is an instant of the clock, not a value |
+| Requests, reads and senders (item 9) | none: refused (3.5) |
+| The order of evaluation (PO17): both operands before a `none` in either, every argument of a calendar function before its `none`, the domain before n | `SymComponent` keeps it, so that the first error of a path is the interpreter's (Lemma 7, Lemma 8) |
+| The empty unit of a first or last unit of a range (item 4) | none for values: `N` counts it, and E2 lists it |
 
 ## 4. The proof of PO7
 
@@ -296,6 +325,15 @@ placeholder whose BDD value is the unit index) is a bijection onto the skeleton-
 [0, N − 1], and E4 adds no other value: the range check of 3.3 makes every out-of-range store or send the runtime
 error of 0.1 on the path where it fails.
 
+*Proof.* A date enters a state in four ways: an initial value, which the typechecker keeps in the range; a field of a
+peer's message, for which E2 lists every index of [0, N − 1] (`choices` in `check/keyed.ts`; never `none`, and empty
+units of a named zone included) and E4 takes the whole interval as one set; a store, and a send, after the range check.
+The check is `checkValue`'s: `none` is stored and not sent (`runtime.none_sent`), a computed index outside [0, N − 1],
+beyond 2^53 or not, is `runtime.date_out_of_range`, any other is kept. E4 reads `none` on the skeleton and makes the
+other test one choice under its condition. Every other step moves a date without reading it (queues, the clients' last
+messages, faults); a program whose monitors would read one is refused (3.5). So at every place the index lies in its own
+type's interval, as 3.2 uses it. ∎
+
 **Lemma 7 (linear operations).** `d ± n`, `d1 − d2` and the comparisons are E4's integer operations on unit
 indices (for `==` and `!=`, once 3.2 has decided the cases with a `none` on the skeleton), after a duration operand
 of `d ± ·` is converted to its number of units; 0.1 defines them as exactly these operations (docs/spec.md, "Dates":
@@ -312,21 +350,36 @@ duration place is explicit, as an enum place is: the skeleton holds the concrete
 induction treats it as it treats an enum place). In both cases E4's constant v/G is the interpreter's right operand, and the integer operation that
 follows is the same on both sides. ∎
 
-**Lemma 8 (calendar functions).** For every calendar function F and operand interval [lo, hi] inside the calendar's
-domain D of 3.3, and for `add_months` with an integer place n also n's interval [n_lo, n_hi], the paths of the
-multiplexer of 3.3 are exact: the value paths relate the arguments' bits and the result's bits by exactly { (x, n,
-F(x, n)) : lo ≤ x ≤ hi, n_lo ≤ n ≤ n_hi, F returns at (x, n) }, and the error paths are taken by exactly the arguments
-{ (x, n) : lo ≤ x ≤ hi, n_lo ≤ n ≤ n_hi, F raises at (x, n) }, each ending in the runtime error with F's code (for a
-function of the operand alone, or `add_months` with a constant n, the same with n fixed).
+*Order of the errors.* The interpreter evaluates both operands, left first, then raises `runtime.date_none` if either
+is `none` (never for `==` and `!=`), then converts and computes. `SymComponent` does the same in the same order, and the
+choices of a path are made in that order, so on every valuation of a path that ends in an error the interpreter ends in
+the same one: its code, its line, and (through the replay, which is the interpreter's run) its text. ∎
 
-*Proof.* For each value v of n, the guard n = v selects v's table, and the guards of the values of [n_lo, n_hi] are
-disjoint and cover it; within a table, the pieces cover [lo, hi] and are disjoint (they are built as a partition of [lo,
-hi] into value and error pieces); the selection by comparisons on n and on the operand is exact (E4's comparison
-circuits, each tried both ways under its condition), on each value piece the affine form equals F at every point, and on
-each error piece F raises the piece's code at every point, which the exhaustive check of 3.3 verifies for every x (and
-every n) before the search starts; a table that fails the check stops the build with an internal error, never a verdict.
-On D, F returns an integer or raises its 0.1 error at every point, so the check meets no third outcome; an interval
-that leaves D, or a table beyond the budget, is not built and E4 stops with `inconclusive` (3.3), which ≡ leaves out.
+**Lemma 8 (calendar functions).** Let F be a calendar function, [lo, hi] an interval that holds the operand on the path
+and, for `add_months`, [n_lo, n_hi] one that holds n. The encoding of 3.3 is exact: of the valuations of the path,
+exactly those whose operand x lies outside D take the error `runtime.calendar_out_of_range`; of the others, exactly
+those where F raises at (x, n) take the error with F's code; and on the rest the result's bits are those of F(x, n).
+
+*Proof.* The interpreter evaluates every argument, raises `runtime.date_none` for a `none` operand, which E4 decides on
+the skeleton at the same point, and calls `calendar`, which tests D before n. `inCalendar` is a + x·G ∈ [T_0, T_1) for
+two constants, G > 0, so D is the interval of the indices between ⌈(T_0 − a)/G⌉ and ⌈(T_1 − a)/G⌉ − 1; `calendarRange`
+computes these two, and E4 checks before it uses them that `inCalendar` holds of both and not of the index before the
+first nor of the one after the last, which, for an interval, makes them its ends. The comparison circuits are exact on
+operands of any width, so the first choice splits the path as the interpreter does (an exact integer beyond 2^53 is
+outside D for both: |D_lo|, |D_hi| < 2^53). When the interval is inside D the choice is not made, and no valuation would
+take its other side.
+
+On the inside path x ∈ [lo, hi] ∩ D and n ∈ [n_lo, n_hi]. The selection by the comparisons n ≤ v and x ≤ b_p, in halves
+over the rows and over the pieces of a row, reaches for each such (x, n) the row of n and the first piece with x ≤ b_p,
+which is the piece that holds x, since the pieces of a row are a partition of the interval in increasing order. The
+exhaustive check has established, before the table is used, that this piece gives the outcome of F at (x, n): the code
+it raises, or its value as x + c_p or c_p. So the choice on a code is taken by exactly the valuations where F raises it,
+and on the other side the vector (x or 0) + c_p is F(x, n), on a width that holds both terms, cut to the width that
+holds the least and the greatest value of the value pieces. A table that fails the check stops the check of the program
+with an internal error, and a table beyond the budget with `inconclusive`, neither a verdict. On D, F returns an integer
+or raises its 0.1 error at every point (O6), so the check meets no third outcome; it would stop at one. n is given to F
+as the interpreter has it, a number within ±(2^53 − 1) and an exact integer beyond, where `add_months` raises
+`runtime.months_out_of_range` for every operand, as it does for each n that leaves the years 0001 to 9999.
 F itself is the function of `lang/dates.ts`, the one implementation shared with the interpreter, `viz run`, the runtime
 and the generated code. ∎
 
@@ -372,8 +425,17 @@ breadth-first order, so these first levels are those of the search over (discret
 
 **Theorem 2 (PO8).** For every program P in the subset, E4(P) ≡ E2(P).
 
-*Proof.* Lemmas 6 to 9 make every date operation and the clock exact relations on the BDD, which is the hypothesis of
-Lemma 5 for the new operations; Theorem 1's induction then applies unchanged. The windows are comparisons (Lemma 7).
+*Without a clock of dates (M2).* E2 is then the search of `check/keyed.ts` (a date makes a program one of the forms of
+0.1), over the same step function: it lists the indices of a date field as it lists an integer's values and a duration's
+as an enum's, renames opaque values, and has no zone, since the program has no `time` and no clock. Lemmas 6 to 8 make
+each date operation and each of its errors an exact relation, which is the hypothesis of Lemma 5, and Theorem 1's
+induction applies. The counterexample is Theorem 1's, with each date of a peer's message written as a trace writes it
+(`@2027-03-28`, `datesOf` in `lang/dates.ts`, as E2 writes it), which `viz run` reads back to the same index. A named
+zone changes none of this (3.2); the result names it (`tz`), as E2's does.
+
+*With it (M3).* Lemmas 6 to 9 make every date operation and the clock exact relations on the BDD, which is the
+hypothesis of Lemma 5 for the new operations; Theorem 1's induction then applies unchanged. The windows are comparisons
+(Lemma 7).
 
 The witness of a program with a clock of dates holds the checker's actions `begin` and boundary steps (`tick`), which
 `viz run` refuses (`run/run.ts`: "action 'begin' is the checker's: a trace gives the start of the run as 'start',
@@ -401,12 +463,12 @@ other action is kept, at the current instant. The level, and so the length ≡ c
 - **The clock of dates**: one skeleton for every start, where E2 has one state per segment (3.4).
 - **The limits** are E4's: 4,000,000 BDD nodes, 64 integer places, `--max-states` skeletons; dates and `pos` count as
   places. A calendar table is built in time linear in the operand's interval (the exhaustive check), which a program
-  with a wide interval and many calendar calls pays once per call site; `add_months(d, n)` with an integer place n
-  builds one table per value of n's interval, so its build checks every pair and costs the product of the two
-  interval sizes (a date interval of ten years of days, about 3,650 units, and n in [−120, 120] are about 880,000
-  calls of `add_months`); beyond the place limit the result is E4's `inconclusive`. These calls are counted before any
-  is made and charged to the state budget (3.3, "The table budget"): beyond it, `inconclusive` with
-  `limit.e4_calendar_calls`; an operand interval outside the calendar's domain gives `limit.e4_calendar_domain`.
+  with a wide interval and many calendar calls pays once per function, type and interval; `add_months(d, n)` with an n
+  that is not a constant builds one row per value of n's interval, so its build checks every pair and costs the product
+  of the two interval sizes (a date interval of ten years of days, about 3,650 units, and n in [−120, 120] are about
+  880,000 calls of `add_months`); beyond the place limit the result is E4's `inconclusive`. These calls are counted
+  before any is made and charged to the state budget (3.3, "The table budget"): beyond it, `inconclusive` with
+  `limit.e4_calendar_calls`. The part of an interval outside the calendar's domain costs no call.
 
 ## 7. The generated code and the runtime
 
@@ -436,6 +498,11 @@ E4 adds no assumption about the world. What its verdicts rest on, beyond E2's ow
   of `duration` types, which it assigns from literals, variables and message fields and adds to dates; comparisons,
   every calendar function, windows, one or two clocks (with boundaries that coincide, a day and an hour clock), fixed
   offsets and, once item 4 lands, named zones), 3,000 seeds: E4 ≡ E2. Ranges kept small enough for E2 to finish.
+  Its part without the clock is `run-e4.ts --dates` (M2, `generate-dates.ts`). The reference explorer (`reference.ts`,
+  every value listed) checks each program without an opaque value too: what it finds at the first failing level is among
+  E4's failures. A run of 1,000 programs or more counts the cells they reach (each operation in a proof and in a failure
+  that depends on it, each runtime error of a date, a named zone in a proof and in a violation) and fails if one is
+  empty.
 - **G3. The count bound.** On every program of G1, G2 and the corpus that E4 accepts and both engines prove, E4's
   `states` is at most E2's. (On a violation the bound is not claimed: E4 finishes the failing level, E2 may stop
   inside it.) Nor where copies on a requires port give messages ids that split skeletons (open item O7); the counts of
@@ -447,14 +514,15 @@ E4 adds no assumption about the world. What its verdicts rest on, beyond E2's ow
   the same output, byte for byte.
 - **G5. Wide ranges.** A date type of ten years of minutes with arithmetic and a calendar function, and an opaque
   program with an integer of range 10^9: E4 decides them within the default budget, where E2 is `inconclusive`.
-- **G6. Calendar tables.** For each function and 1,000 random intervals and granularities (intervals that reach the
-  ends of the years 0001 to 9999 included, where `add_months` raises its error), and for `add_months` with an integer
-  place, 1,000 random pairs of an operand interval and an interval of n (n's intervals that cross 0 and that take the
-  operand beyond 9999-12 or before 0001-01 for some n only), and short intervals at both ends of the calendar's
-  domain D, the table's exhaustive check passes over every (x, n), and a table with one piece moved by one unit, an
-  error piece taken as a value piece, or one n's table selected for another n, fails it. An interval one unit beyond
-  D builds no table and stops with `limit.e4_calendar_domain`, and a table whose count of calls exceeds what is left
-  of the budget stops with `limit.e4_calendar_calls`, both before any call of F.
+- **G6. Calendar tables** (`test/e4-dates.ts`). For each function and 1,000 random intervals and granularities
+  (intervals that reach the ends of the years 0001 to 9999 included, where `add_months` raises its error), and for
+  `add_months` with an integer place, 1,000 random pairs of an operand interval and an interval of n (n's intervals that
+  cross 0 and that take the operand beyond 9999-12 or before 0001-01 for some n only), and short intervals at both ends
+  of the calendar's domain D, the table's exhaustive check passes over every (x, n), and a table with one piece moved by
+  one unit, an error piece taken as a value piece, or one n's row selected for another n, fails it. The multiplexer on
+  the bits is compared with F at every (x, n) of small tables. An operand one unit beyond D on either side raises
+  `runtime.calendar_out_of_range`, with E2's text and line, and costs no call; and a table whose count of calls exceeds
+  what is left of the budget stops with `limit.e4_calendar_calls` before any call of F.
 - **Mutations**, each of which must fail a gate: the canonical renaming skipped (G3 by the count bound, and G1 on a
   program whose verdict depends on two equal values arriving apart); the fresh value taken among the present ones
   (G1); one fresh value per message instead of one per field (G1, on a handler that fails only when two fields of a
@@ -467,8 +535,9 @@ E4 adds no assumption about the world. What its verdicts rest on, beyond E2's ow
   range check of a stored date skipped (G2); the start restricted to the first segment (G2, on a program violated
   only when it starts late); a boundary step allowed after the last event (G2); a duration literal, or a value of a
   `duration` type, added in ms instead of in units (G2); the environment's choices of a `duration` field restricted
-  to one value of its type (G2, on a handler that fails only for another value); the domain test or the budget
-  skipped (G6); the witness's `begin` or a boundary step left in the trace given to `viz run` (G2, on any violation
+  to one value of its type (G2, on a handler that fails only for another value); the choice on the calendar's domain
+  skipped, or its ends moved by one, or the budget skipped (G6); the witness's `begin` or a boundary step left in the
+  trace given to `viz run` (G2, on any violation
   of a program with a clock); two boundary events
   at one instant taken in one step, or another action allowed between them (G2, with two clocks whose boundaries
   coincide and a property that sees the state between them); a clock's boundaries at one instant (an empty unit of a
@@ -481,7 +550,7 @@ E4 adds no assumption about the world. What its verdicts rest on, beyond E2's ow
 | M0 | This document reviewed, section 12 decided (2026-12-19) | — |
 | M1 | Opaque values (built 2026-12-21) | canonical skeletons, the opaque domain of the environment, the replay with fresh names; G1, G3, G4. In `check/e4.ts` (`Places`, `choices`, `nameValues`); G1 and G3 in `test/differential/run-e4.ts --opaque` (3,000 seeds, in `npm test`), G3 and the mutations on opaque values also in `test/e4-opaque.ts` with the corpus, G4 in `run-e4.ts`, `test/e4.ts` and `test/e4-opaque.ts` against `test/differential/e4-golden.json`, recorded with E4 as it was |
 | O6 | The calendar's domain in 0.1 (built) | `runtime.calendar_out_of_range` for an operand of a calendar function outside D, in every engine, before M2 (section 12) |
-| M2 | Date values | `none` in the skeleton, the range check, the linear operations (duration literals and values of `duration` types in units); the calendar tables, their check, the calendar's domain and the table budget (`limit.e4_calendar_domain`, `limit.e4_calendar_calls`); G2 (without the clock), G6 |
+| M2 | Date values (built 2026-12-23) | `none` in the skeleton, the range check, the linear operations (duration literals and values of `duration` types in units); the calendar tables, their check, the calendar's domain as an error piece and the table budget (`limit.e4_calendar_calls`); named zones, for values; G2 (without the clock), G6. In `check/e4.ts` and `check/calendar-table.ts`; G2 in `test/differential/run-e4.ts --dates` (`generate-dates.ts`), G6, the directed programs and the mutations in `test/e4-dates.ts`. The clock of dates is refused, with its reason |
 | M3 | The clock of dates | the event list and `pos`, `begin`, the boundary step, `now(D)` as a table, windows, the witness's `start` and `advance`; G2 complete, G5 |
 | M4 | Documentation | docs/spec.md "Engine E4" (the subset), the refusal messages |
 
@@ -535,6 +604,20 @@ M1 and M2 are independent. M3 needs M2; with item 4, the boundary list is item 4
   first appearance, as the opaque values, which joins only a part of the skeletons; (c) keep them and the exception to
   G3. Impact: (a) gives the bound back and changes `states` and `transitions` of programs E4 accepted before item 5
   (G4's record, a review by a human). **Recommended: (a)**, in its own change.
+- **O8. Properties that bind an integer or a date.** `cli?Set(d) precedes each cli!Ok(d)` with d a date is refused, as
+  with d an integer: the monitor would compare placeholders, not values. Solutions: (a) the bound values become places
+  of the state (the traversal of Lemma 3 already visits them) and the monitor's comparison a choice of the BDD, tried
+  both ways under its condition, through the step function's channel for symbolic tests, with the proof that a set of
+  open entries whose equality depends on the valuation is split into skeletons that each decide it; (b) refused, as now.
+  Impact: (a) covers these programs and can multiply skeletons by the equality patterns of the entries; (b) leaves them
+  to E2. **Recommended: (a)**, in its own change, for integers and dates together.
+- **O9. A table on the values of the path.** The interval of a table comes from the types, not from the guards:
+  `if n <= 12 { x = add_months(d, n) }` with n in [0, 10^9] stops at the table budget, although only 13 rows can be
+  used. Solutions: (a) the least and the greatest value of the operand in the path's set, read from the BDD (exact, and
+  linear in its size), as the interval: Lemma 8 asks only that the interval hold the operand on the path; (b) every n
+  beyond the 9,999 years on either side in one error row. Impact: (a) builds more tables, one per interval met, each
+  charged to the budget; (b) bounds the rows by 240,000 whatever n's type. **Recommended: (a)**, when a program needs
+  it: no verdict depends on it, only which programs end `inconclusive`.
 
 ## 12. Decisions for the owner
 
@@ -582,3 +665,14 @@ outside D was still an integer) and for an operand beyond 2^53 units. D is `inCa
 `test/dates.ts` (both ends of D on seven date types, 13 mutations of the check, and `viz check` with `viz run`), the
 lemma checks `date.domain` (`test/po17-lemmas.ts`) and the conformance case `calendar-domain`. No example, conformance
 or exactness case that existed before changes its verdict: none reaches a date outside D.
+
+**Decided while building M2 (2026-12-23), each for the owner's veto:**
+
+- **No code `limit.e4_calendar_domain`.** The domain's complement is an error piece (O6 as decided), so no operand is
+  left that would give it, and a code that nothing gives would be a promise of the registry that no test can hold.
+- **The pieces of a table are selected on the bits, not by paths** (3.3). One path per piece would be as exact and would
+  run the handler once per month of the interval, for the same skeleton each time.
+- **Dates of named zones are taken** in a program that reads no clock (3.2): their values need nothing of the zone.
+- **The refusal of a program with other forms of 0.1 keeps its text**, dates in its list included, so that gate G4 holds
+  for refusals too, byte for byte; a program refused only for its clock of dates, or for a date a property binds, says
+  that.
