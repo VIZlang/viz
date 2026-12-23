@@ -1318,36 +1318,36 @@ cost of a nonce cache in the payload or of an assumption on the peers' clocks. â
 
 ### 11.5 The sender's answers: a deferral and a refusal of the peer
 
-A **503** answer (`deferred`; `serveDurable` answers 503 only for a deferral) and a **403** answer with the code
-`runtime.peer_unauthenticated`, each from a VIZ receiver (an answer whose fencing headers verified; under `"none"`,
-whose fencing headers are present, and of a generation of that store not below the one the instance has taken: a stale
-run's 503 is `unknown`, as R3 makes its 412), **keep the unit in flight: it is never settled `lost`**, and neither answer counts
-against `attempts`. The transport answers the hand-off with a new answer, `deferred`, carrying the instant at which to
-hand it again: for a 503, `Retry-After` (and `retry_in`, in milliseconds, from the body when present, as
-refusal-policy.md 4.2 asks), at which the publisher is woken (not after `retryDelay`; a wait longer than a timer's
-longest is armed in parts, never cut short, and only the release of a hold ends that hold), and with neither header nor
-`retry_in`, or with a `Retry-After` that is neither whole seconds nor an HTTP date (`1.5`, `-5`, 31 February),
-`retryDelay` (a leap second, 23:59:60, is an HTTP date: the instant after 23:59:59); for a 403,
-`retryDelay`, and the
-adapter reports the answer through `onNotice` (`onError`'s signature names a timer, `Scheduled`; the decision allows
-either, and the notice is the one whose signature fits). For decision Q16 such an attempt is one answered with the
-peer's verified headers, and nothing more: it enters the publisher's `heard` as any such answer does, and the next
-hand-off of the unit goes uncounted only under 4.7's one rule, when **every** earlier attempt of the unit was handed by
-this run and answered with one VIZ store's verified headers, the port's learned peer or, where none is learned, that
-store (a deferral or a 403 of the port's first unit learns no peer: it takes nothing). An earlier attempt answered
-`unknown` without them, one whose transport threw, or one of an earlier run (before a restart or takeover, never heard
-by this run) may have reached a receiver outside VIZ that took the unit; a later verified deferral says nothing of
-that receiver, so every later hand-off of the unit stays counted against the port's `dup` budget (the run: attempt 1
-answered `unknown` after a receiver outside VIZ took the unit, attempt 2 answered 503 by the verified peer, attempt 3
-routed to the first receiver again, which acts on a copy: counted, as 4.7 requires). A 403 of a receiver outside VIZ
-(no fencing headers, on a port that is not bound, 11.2) is a refusal as built (the unit handed again, then `lost`),
-and a 503 of one is `unknown` (5xx, D-FT-1). Every other 4xx of a VIZ receiver is a refusal as built too, among them
-the 422 `runtime.unit_over_capacity` of a unit with more ids than an aged port's capacity (durable-proof.md 3.7):
+A **503** answer (`serveDurable` answers 503 for a deferral, `deferred`, and for an instance stored under other rules of
+a named zone, `runtime.tz_stored_mismatch`, with `Retry-After: 60`: durable-proof.md 3.7; the sender's rule is one) and
+a **403** answer with the code `runtime.peer_unauthenticated`, each from a VIZ receiver (an answer whose fencing headers
+verified; under `"none"`, whose fencing headers are present, and of a generation of that store not below the one the
+instance has taken: a stale run's 503 is `unknown`, as R3 makes its 412), **keep the unit in flight: it is never settled
+`lost`**, and neither answer counts against `attempts`. The transport answers the hand-off with a new answer,
+`deferred`, carrying the instant at which to hand it again: for a 503, `Retry-After` (and `retry_in`, in milliseconds,
+from the body when present, as refusal-policy.md 4.2 asks), at which the publisher is woken (not after `retryDelay`; a
+wait longer than a timer's longest is armed in parts, never cut short, and only the release of a hold ends that hold),
+and with neither header nor `retry_in`, or with a `Retry-After` that is neither whole seconds nor an HTTP date (`1.5`,
+`-5`, 31 February), `retryDelay` (a leap second, 23:59:60, is an HTTP date: the instant after 23:59:59); for a 403,
+`retryDelay`, and the adapter reports the answer through `onNotice` (`onError`'s signature names a timer, `Scheduled`;
+the decision allows either, and the notice is the one whose signature fits). For decision Q16 such an attempt is one
+answered with the peer's verified headers, and nothing more: it enters the publisher's `heard` as any such answer does,
+and the next hand-off of the unit goes uncounted only under 4.7's one rule, when **every** earlier attempt of the unit
+was handed by this run and answered with one VIZ store's verified headers, the port's learned peer or, where none is
+learned, that store (a deferral or a 403 of the port's first unit learns no peer: it takes nothing). An earlier attempt
+answered `unknown` without them, one whose transport threw, or one of an earlier run (before a restart or takeover,
+never heard by this run) may have reached a receiver outside VIZ that took the unit; a later verified deferral says
+nothing of that receiver, so every later hand-off of the unit stays counted against the port's `dup` budget (the run:
+attempt 1 answered `unknown` after a receiver outside VIZ took the unit, attempt 2 answered 503 by the verified peer,
+attempt 3 routed to the first receiver again, which acts on a copy: counted, as 4.7 requires). A 403 of a receiver
+outside VIZ (no fencing headers, on a port that is not bound, 11.2) is a refusal as built (the unit handed again, then
+`lost`), and a 503 of one is `unknown` (5xx, D-FT-1). Every other 4xx of a VIZ receiver is a refusal as built too, among
+them the 422 `runtime.unit_over_capacity` of a unit with more ids than an aged port's capacity (durable-proof.md 3.7):
 given only to a unit none of whose ids the receiver has recorded, after its response index is read (a retry of a
 recorded unit is answered from its record whatever the capacity, so a unit taken under a larger capacity before a
 restart that lowered it is never refused), it proves the unit not taken, so the unit is handed again, then settled
-`lost` (3.5 of durable-proof.md), and the next unit of its queue goes on, where a deferral would hold the queue for
-ever (the unit never fits). This holds of a unit whose every attempt this run made and had answered so.
+`lost` (3.5 of durable-proof.md), and the next unit of its queue goes on, where a deferral would hold the queue for ever
+(the unit never fits). This holds of a unit whose every attempt this run made and had answered so.
 
 **A refusal of a unit an earlier attempt may have handed** (one answered `unknown`, or one of an earlier run) does not
 settle it (Lemma U of durable-proof.md 3.5): it proves nothing of the receiver that attempt reached. The unit stays in
@@ -1370,9 +1370,12 @@ for, the one of another queue of the instance, one of the host's, a retry answer
 request the protocol rejects hands it no sooner. A step taken (durable-proof.md 3.9 says which) hands it all the same,
 as it hands every queue, and ends the hold. **A queue has one wake to come, whatever its unit waits for** (this pause,
 the wait after a refusal, a deferral's instant): the last attempt moves it to its own wait after itself, and what an
-earlier attempt had asked for is taken back. Under a steady flow of steps the steps hand the unit, and the wake comes
-when they stop. Nothing is lost by it: the hold and the wake are made together at the attempt's end, and end together,
-and a wake that an error cuts leaves the instance owed (rule O of durable-proof.md 3.9).
+earlier attempt had asked for is taken back. The last is the last handed, not the last reported: when the host has the
+unit handed again from the notice of an attempt's answer, before that attempt is reported unknown, and the later one
+ends at once, the earlier one's report moves nothing and releases nothing. Under a steady flow of steps the steps hand
+the unit, and the wake comes when they stop. Nothing is lost by it: the hold and the wake are made together at the
+attempt's end, and end together, and a wake that an error cuts leaves the instance owed (rule O of durable-proof.md
+3.9).
 
 A **500** answer of a VIZ receiver with the code `runtime.recorded_not_run` is `unknown`. The receiver gives it to a
 request it did not run because it has recorded an id of it and has no record that answers it (Q10's findings, and a unit

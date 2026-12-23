@@ -68,9 +68,11 @@ export function faultBudgets(service: RService): FaultBudget[] {
 }
 
 /** Item 7: what `accelerate` did, on a result that is not a counterexample, when the search met a periodic timer:
- *  `jumps`, the chains of whole periods it skipped; `stepped`, the firings of such a timer it explored one at a time, as
- *  without the option, because something else could happen in the period; `note` says so when there are any. */
-export interface Acceleration { jumps: number; stepped: number; note?: string }
+ *  `jumps`, the chains of whole periods it skipped, in which nothing else could happen; `tails`, the firings, with
+ *  something else possible in the period, whose later periods it took as one zone from the ceil(P / lag)-th on (none when
+ *  another deadline comes before that period); `stepped`, such firings with a lag of 0, explored one at a time as without
+ *  the option; `note` says so when there are any of these. */
+export interface Acceleration { jumps: number; tails: number; stepped: number; note?: string }
 
 /** `ms` (the time the check took) is only present when the `timing` option is set: without it, the result is the
  *  same, byte for byte, on every run and every machine. */
@@ -123,7 +125,7 @@ export interface CheckOptions {
   /** add `ms`, the time the check took, to the result */
   timing?: boolean;
   /** filled with internal statistics of the search (for measurements; not part of the result) */
-  stats?: { states?: number; storeBytes?: number; payloadBytes?: number; jumps?: number; stepped?: number };
+  stats?: { states?: number; storeBytes?: number; payloadBytes?: number; jumps?: number; tails?: number; stepped?: number };
   /** E4 (step 15): "bdd" checks with the BDD engine, for wide integer ranges (a subset of the language; see e4.ts) */
   engine?: "bdd";
   /** item 3 (docs/design/item3-proof.md): how the search treats brokers. Given, the result has `search`: the mode and,
@@ -143,10 +145,10 @@ export interface CheckOptions {
   /** for tests of collections (F3): explore every order of every `for`, also of a body that commutes (keyed search
    *  only) */
   everyOrder?: boolean;
-  /** item 7 (docs/design/item7-proof.md, Theorem B): skip whole periods of a periodic timer in which nothing else can
-   *  happen. Off by default. The result is the same whenever both searches conclude; the counts differ. A counterexample
-   *  is the one of the search without it, which runs again when a violation is found after a skip. It applies to
-   *  programs with time. */
+  /** item 7 (docs/design/item7-proof.md): skip whole periods of a periodic timer in which nothing else can happen (Theorem
+   *  B), and with a timer lag take its periods, from one on, as one zone (Theorem A). Off by default. The result is the
+   *  same whenever both searches conclude; the counts differ. A counterexample is the one of the search without it,
+   *  which runs again when a violation is found after either. It applies to programs with time. */
   accelerate?: boolean;
   /** PO16: the search without time on this many worker threads besides the caller's (docs/design/item11-parallel.md).
    *  Off by default; it needs `sources`, and is off with time, with a host's own component and with the tests' hooks
