@@ -570,6 +570,13 @@ console.log("[viz run --seed near 2^53: a step that would pass it is drawn again
     }
   }
   line(!short, short || "a run to the end of a range takes the exact number of ticks");
+  // the end of a day past 2^53 ticks away, whose number of ms is rounded to one beyond it: the time to it passes in parts
+  let thrown = "";
+  for (let k = 1; k < 400; k += 7) for (let seed = 1; seed <= 3; seed++) {
+    const start = `@2027-01-01T00:00:00.${String(k * 1234568).padStart(12, "0")}`;
+    try { runAny(svc(day), dated, { seed, steps: 12, trace: [{ action: "initial state", start }] as never }); } catch (e) { thrown ||= `from ${start}, seed ${seed}: ${(e as Error).message}`; }
+  }
+  line(!thrown, thrown || "the time to a deadline past 2^53 ticks away is never past it");
   // a delivery whose window passes the exact integers in part: its offset is drawn from the rest
   const edge = "type L = timeline back 1 max 1\ncontract C { message Go(x: L[-10..10])  message Ok  queue 1  protocol { initial I  I ? Go -> W  W ! Ok -> F } }\nservice S {\n  provides cli: C\n}\n";
   const upTo = [{ act: { type: "move", line: "L", delta: 1 } }, { act: { type: "move", line: "L", delta: -1 } }, { act: { type: "move", line: "L", delta: Number.MAX_SAFE_INTEGER } }, { act: { type: "env_send", port: "cli", msg: "Go", values: [null] } }];
