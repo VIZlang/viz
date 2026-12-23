@@ -8,6 +8,13 @@ breaking changes.
 
 ## [Unreleased]
 
+## [0.1.1] - Unreleased
+
+**Three false proofs of 0.1.0 are fixed: check again, with this version, what 0.1.0 proved** of a program that uses
+`--engine bdd` with computed arguments of externals, that asks a pure external about a value that may be `none`, or that
+applies a calendar function to a date very far from its range. Each is described below. The results of these programs
+change, and of no other.
+
 ### Fixed
 
 - **`viz check --engine bdd` could prove a program that fails.** Engine E4 did not check that an integer passed to an
@@ -22,6 +29,12 @@ breaking changes.
   after each step, so a second answer could differ from the first: `viz check` reported a violation that is not one of
   the program, ended in an internal error with time, or proved a goal that only two different answers reach. The answer
   now stays, as in `viz run`, and the runtime asks the host once.
+- **A calendar function of a date the calendar does not cover could make a false proof.** `add_months`, `month_start` and
+  `weekday` of an intermediate date before -271821-05-21 or from +275760-09-13 on (`d + 100000000` days, for example)
+  gave no number, and a comparison with it was silently false, so a program could be `proved`, or refuted, on a value
+  that is no date. They are now a runtime error there, and so is `day_start`, in `viz check`, `viz run`, the runtime and
+  the generated code. Tested at both ends of the calendar by `test/dates.ts`, with 12 mutations, and by the conformance
+  case `calendar-domain`.
 - `viz gen` writes every literal of the generated module with `<`, `>`, U+2028 and U+2029 as escapes, so the
   module stays the same value wherever it is embedded (an HTML script, an engine before ES2019). The values are
   unchanged; a test reads 4,019 literals back and compares them.
@@ -255,4 +268,5 @@ First public preview.
   the component could be the same type, so a component could compare or assign values across them. Every
   place that writes an anonymous type is now its own type; such programs are rejected with a type error.
 
+[0.1.1]: https://github.com/VIZlang/viz/releases/tag/v0.1.1
 [0.1.0]: https://github.com/VIZlang/viz/releases/tag/v0.1.0

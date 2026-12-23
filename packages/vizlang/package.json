@@ -1,6 +1,6 @@
 {
   "name": "vizlang",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "VIZ: a contract and verification language for agent-written components. Checker and the `viz` CLI.",
   "license": "Apache-2.0",
   "type": "module",

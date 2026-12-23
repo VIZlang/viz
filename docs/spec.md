@@ -622,6 +622,11 @@ send cli!Due(add_months(d, 1), weekday(d))
     day n months later, clamped to that month's last day, with the time of day kept (Jan 31 plus one month is
     Feb 28, or Feb 29 in a leap year); `month_start(d)` and `day_start(d)`, the first unit of d's month or day;
     `weekday(d)`, an integer, 0 for Monday to 6 for Sunday.
+  - The calendar covers more than the years 0001 to 9999 for its operand, so that intermediate dates have a value: the
+    units whose wall time is from -271821-05-21T00:00 up to, not including, +275760-09-13T00:00 (the instants a
+    JavaScript `Date` holds, less 31 days at the start). A calendar function of a date outside them is a runtime
+    error, whatever reads the result, in the checker, `viz run`, the runtime and the generated code. It comes after both arguments are evaluated and after the test of none, and before the result of
+    `add_months` is looked at: that result is in the years 0001 to 9999, or it is the runtime error above.
   - Intermediate dates may lie outside the range (`add_months(d, 1) - d`); the range is checked where a date is
     stored or sent. Arithmetic on the integer results is the arithmetic of "Arithmetic".
 - **In traces and on the wire.** A trace writes a date as its literal, `"@2027-01-31"` (or `"@2027-01-31T09:30"` when

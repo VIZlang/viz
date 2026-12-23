@@ -1,5 +1,5 @@
 import { Expr, Stmt } from "../lang/ast.js";
-import { DateSpec, addMonths, dayStart, format, monthStart, weekday } from "../lang/dates.js";
+import { DateSpec, addMonths, dayStart, format, inCalendar, monthStart, weekday } from "../lang/dates.js";
 import { compare as ordCompare, isOrdered } from "../lang/ordered.js";
 import { MapValue, RComponent, RService, RType, SetValue, Value, typeName } from "../lang/typecheck.js";
 
@@ -230,8 +230,10 @@ export function dateArg(v: unknown, op: string, where?: string): number {
   if (v === null || v === undefined) throw new RuntimeErr(/^[a-z]/.test(op) ? `'${op}' of a date that is none` : `a date in '${op}' is none; test it with '== none' first`, where);
   return v as number;
 }
-/** A calendar function of a date (F5b), on unit indices */
+/** A calendar function of a date (F5b), on unit indices. A date outside the calendar's domain is a runtime error, before
+ *  add_months looks at its months */
 export function calendar(name: string, i: number, n: number, spec: DateSpec, where?: string): number {
+  if (!inCalendar(i, spec)) throw new RuntimeErr(`'${name}' of a date ${i} units from the first, beyond the dates the calendar covers`, where);
   switch (name) {
     case "add_months":
       try { return addMonths(i, n, spec); } catch { throw new RuntimeErr(`add_months(…, ${n}) is beyond the years 0001 to 9999`, where); }
