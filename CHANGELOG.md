@@ -28,6 +28,54 @@ breaking changes.
 - **A list of values with a hole is malformed (item 9).** `receive` and `read` took `new Array(1)` for a list of one
   value, and the handler ran with `undefined`; it is a `BadMessage`, as `[undefined]` is.
 - **`viz run` with a `scale` below 1** wrote ticks where it says ms: 10 ms read "time passes: 1 ms".
+- **An instance stored under one release of the tz database went on under another as if its rules had not changed (item
+  O5 of docs/design/item4-proof.md).** A timer at a date fired at the instant of the old rules, and `now(D)` could go
+  back. An instance of a program with a named zone now carries the hashes of the rules its clocks read, in the durable
+  store and in `Runtime.exportInstance`. One of the same hashes goes on, whatever the release; one of others, or with
+  none, is refused before any step with the new code `runtime.tz_stored_mismatch` (503 and `Retry-After` in the durable
+  HTTP adapter: a durable sender keeps the message, one of `serveHttp` makes its tries and then calls `onLost`), its
+  timers not armed, its sent messages still handed on, and the refusal changes nothing stored, so the version that
+  stored it can go on with it. What a program with no named zone stores is the same, byte for byte. Statement and proof
+  in 5.8 there; tested, with mutations, by `test/zones-runtime.ts`.
+- **A hook written as a method lost its `this`.** Both runtimes called some of the host's functions apart from the
+  object that holds them: `onViolation` for a late response, `clock`, `fresh`, `instanceKey`, `schedule` and
+  `unschedule`, `copies`, `outside`, each counter and each external; and the durable runtime and the two HTTP adapters
+  called others on a copy of the options, which left out what the object inherits, the methods of a class included. An
+  `onViolation` that reads `this` threw, the step was not taken, and the response counted as reported. Every function
+  among the options is now read on the object the host gave, whatever its shape, each time it is used (`fresh`, when the
+  runtime is made), and called as its method; one that cannot be read, a getter that throws, counts as one that throws:
+  an `onError` so made ended the process at a timer's report, in both HTTP adapters. Counters that are the static
+  methods of a class are read by every runtime. A hook that takes itself away is called no more, and what it was told
+  goes to no other: a second response late at the same step waits for the next hook, and a timer of an HTTP adapter
+  gives `onError` only what no hook was told. A late response whose `onViolation` throws still counts as reported, since
+  the call was made; each other one late at that step is told at a later step.
+- **A clock that throws in a timer's callback ended the process of `serveHttp`.** Nothing caught it there, and a clock
+  that could not be read at the firing, or when a step armed the timer, lost the timer. The error now goes to `onError`,
+  and the timer is kept and tried again after `retryDelay`, until the clock can be read or the adapter closes. `peers`
+  that cannot be read (a getter that throws) ended the process at a message sent, and is now a try that failed. In the
+  durable runtime, a clock given by a getter that throws counts as one that throws: its timer was lost too. A clock that
+  read low when a timer was armed, or at its callback, held the timer for as long as that reading asked, up to 24.8
+  days, with nothing reported: both adapters now read it again, and the timer is late by one pause after the clock reads
+  right, or by as long as every reading was low (docs/spec.md). A clock that stepped back below the deadline between the
+  callback's reading and the firing's lost the timer; it is now tried again. An error of the clock that a hook lets
+  through from an entry on another instance does not have the firing made again.
+- **An HTTP adapter and the errors of its server.** `serveHttp` on a port already taken gave no answer, and its error
+  went uncaught: it now rejects, as `serveDurable` does. The first error of `serveDurable`'s server after it listened
+  was swallowed, and ended the run in silence: it is now the host's, on `server`, in both adapters.
+- **A tick at a clock that went back lowered the instance's instant.** The next step could then be taken before one
+  already taken, and `now(D)` go back. `Runtime.tick`, and the durable runtime's, now refuse such a reading inside the
+  ranges of the date clocks as a step does; `snapshot` of the durable runtime then gives the state as committed.
+- **An episode of `tz_rules_differ` was told twice, or never, when a new release calls its zone by another name, splits
+  the name or merges it with another.** An instance now keeps its episodes by clock, not by name (`InstanceData.tz`
+  holds places in `rules`); one that holds names is read, and a tick that finds nothing new on it commits nothing.
+  Statement and proof in docs/design/item4-proof.md, 5.8.
+- **The durable runtime: a unit refused whole on a new entity asked `instanceKey` a second time.** One that threw then
+  lost the breaches the unit had found, and another answer changed the key of the instance stored.
+- **A late response found by a run without `onViolation` was never reported (docs/design/po11-proof.md, section 9).**
+  The run entered it in the ledger of the responses reported late, though it had reported nothing, so a later run over
+  the same instance that has the hook took it as told. Such a run now enters none, and the later one reports the
+  response while it is owed. The entry of a run without the hook that a store already holds cannot be told from a
+  reported one: it hides that one response until it is answered.
 - **A run started at an instant with decimals of ms ran from another one, far into its range (item O7 of
   docs/design/item4-proof.md).** One day in, `…:59.9999` was run and shown as `…:59.999900000006`, in `viz run` and in
   the first step of a counterexample whose start has decimals. Every start of at most 9 decimals of ms is now the one
@@ -42,9 +90,19 @@ breaking changes.
   again, without a bound. It now asks once in a turn, uses that answer on the state it reads again, and leaves the
   queue alone when the entry has handed its unit. Nothing is handed any more when an entry taken from `copies`
   quarantined the instance. An error of the host with thousands of causes behind it is thrown as it is, where a stack
-  overflow took its place, and the HTTP adapter writes each error of such a chain. The new gate `edges` of
-  `test/durable-runtime.ts` holds these; the gate `nested` now fails on a quarantine or a stop the test did not cause,
-  on a store breach an entry does not give, and on an error only an entry already dealt with has met.
+  overflow took its place, and it is not given one of its own causes a second time. The HTTP adapter writes each error
+  that came with another, up to 100,000, and says when there are more. What an entry's errors hold is read once, at its
+  end, for the entry, the one it lets the error into and the adapter alike: an error with 100,000 others behind it, let
+  through a callback, kept the process for the square of their number, and a list of more than 100,000, or what came
+  with a `SeveralErrors`, was not written. An error of the host that cannot be read (a getter or a proxy that throws, a
+  `SeveralErrors` whose list throws or has no end) no longer takes the place of the errors of the entry, hides a store
+  breach or ends the process. An error let through by an entry of another runtime keeps what came with it, also when a
+  third has thrown the same object since. An attempt reported unknown after a later one of its queue no longer takes
+  back that one's wait. An `onBreach` that cannot be read no longer cuts a payment, a reply given from the notice of a
+  stale answer no longer has the next hand-off ended with the one before, a tick the clock cuts settles the answers that
+  waited for it, and a `RuntimeError` of an external whose message cannot be read is a violation. The new gate `edges`
+  of `test/durable-runtime.ts` holds these; the gate `nested` now fails on a quarantine or a stop the test did not
+  cause, on a store breach an entry does not give, and on an error only an entry already dealt with has met.
 - **The durable runtime: an episode that a refused unit found was reported twice, or the next one never
   (docs/design/po11-proof.md, section 9).** A unit refused whole kept nothing of what its attempt observed of the clock,
   of the host's tz data and of the counters. An episode of `outside_date_range` or of `tz_rules_differ`, or a timeline's

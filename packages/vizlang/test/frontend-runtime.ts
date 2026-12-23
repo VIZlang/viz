@@ -758,7 +758,9 @@ function reads(R: Rt) {
   rt.receive("g", "cli", "Ask", [3], { id: "1", ...A });
   must(other === 0, "an instance is not read during another's step");
   h.hook = undefined;
-  for (const bad of [() => rt.read("e", "cli", "Nope", [], A), () => rt.read("e", "nope", "Sum", [], A), () => rt.read("e", "cli", "Near", [], B), () => rt.read("e", "cli", "Near", [4], B), () => rt.read("e", "cli", "Near", ["1"], B)]) must(thrown(bad) instanceof R.BadMessage, "a malformed read is taken");
+  // (rule H: a value of the host whose own code throws, and throws no error, is refused as any other)
+  const odd = { toJSON() { throw undefined; } };
+  for (const bad of [() => rt.read("e", "cli", "Near", [odd], B), () => rt.receive("e", "cli", "Ask", [odd], { id: "odd", ...A }), () => rt.read("e", "cli", "Nope", [], A), () => rt.read("e", "nope", "Sum", [], A), () => rt.read("e", "cli", "Near", [], B), () => rt.read("e", "cli", "Near", [4], B), () => rt.read("e", "cli", "Near", ["1"], B)]) must(thrown(bad) instanceof R.BadMessage, "a malformed read is taken");
 }
 
 // ---------------------------------------------------------------- random clients
@@ -1046,6 +1048,7 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "senders", name: "a sender is taken on a port without senders", file: RT, from: "} else if (opts.sender !== undefined) this.noSenders(port);", to: "}" },
   { gate: "reads", name: "a read during a step", file: RT, from: "return this.exclusive(entity, \"read\", () => {", to: "return ((_e: string, _w: string, f: () => Value) => f())(entity, \"read\", () => {" },
   { gate: "reads", name: "a read makes the instance", file: RT, from: "const inst = this.instances.get(entity);\n      const s = inst ? inst.state : this.initial(entity);", to: "const inst = this.instance(entity, []);\n      const s = inst.state;" },
+  { gate: "reads", name: "what a value of the host throws is taken for an Error", file: RT, from: "throw new BadMessage(describeThrown(e)); }\n    });", to: "throw new BadMessage((e as Error).message); }\n    });" },
   { gate: "reads", name: "a read's arguments are not checked", file: RT, from: "this.wireValues(read, r.params, args).map(", to: "(args as Value[]).map(" },
   { gate: "walks", name: "a record is found by the id's conversation alone", file: RT, from: "if (x.reply) return { outcome: \"replayed\", reply: structuredClone(x.reply), ...none };", to: "if (x.reply) return { outcome: \"replayed\", reply: structuredClone([...inst.rr!.x.values()].filter((y) => y.reply).at(-1)!.reply!), ...none };" },
   { gate: "refusals", name: "the runtime takes a component that is the client", file: RT, from: "if (fp) throw new RuntimeErr(`port '${fp.name}' requires", to: "if (false) throw new RuntimeErr(`port '${fp!.name}' requires" },

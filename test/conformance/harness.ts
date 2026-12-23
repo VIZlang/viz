@@ -18,7 +18,9 @@
 // timed response, and fires each timer and timeout that is due; a message with an instant arrives at the start of
 // its window, or outside it. The harness gives the runtime a virtual clock, moves it on `advance`, fires timers and
 // timeouts through the runtime with the generation the runtime scheduled, and compares instants from the start of
-// each trace.
+// each trace. Where the clock of a named zone goes back, no unit begins and no timer at a date is due while it shows
+// again what it has shown, so the search stops a quarter into each such stretch too (in the middle
+// of an hour, a clock of half hours shows its present unit), and each kind of step there is a target of its own.
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -158,8 +160,21 @@ function windowEnds(sem: Semantics, s: State, a: Action): Action[] {
   return out;
 }
 
+/** the stretches of a run, in ms from its start, in which the clock of a named zone shows again what it has shown */
+function shownAgain(sem: Semantics): { zone: string; from: number; to: number }[] {
+  const cl = sem.clocks;
+  return (cl?.cs ?? []).flatMap((c) => {
+    if (!c.zone) return [];
+    const { u, o, p } = c.zone.table;
+    // stretch k + 1 begins at u[k] with the offset o[k + 1], and shows nothing new until it has reached the peak p[k]
+    return u.map((t, k) => ({ zone: c.zone!.name, from: t - cl!.from, to: Math.min(p[k] - o[k + 1], u[k + 1] ?? Infinity) - cl!.from }))
+      .filter((x) => x.to > x.from && x.from > 0 && x.from < cl!.span);
+  });
+}
+
 /** With time: the delays worth trying from `s`, in whole ms: to each deadline of a timer (of a map entry too, F3) or
- *  timeout, and 1 ms past each bound of an owed timed response. */
+ *  timeout, 1 ms past each bound of an owed timed response, and to a quarter into each stretch that a zone's clock
+ *  shows again. */
 function delays(sem: Semantics, s: State): Action[] {
   if (!sem.timed) return [];
   const ds = new Set<number>();
@@ -175,6 +190,7 @@ function delays(sem: Semantics, s: State): Action[] {
     s.dk.h.forEach((h) => { if (h !== null) ds.add(h - s.now!); });
     s.dk.ta.forEach((x) => { if (x !== null) ds.add(s.dk!.h[x.c]! + unitStart(x.d, sem.dclocks[x.c]) - unitStart(s.dk!.t[x.c] + 1, sem.dclocks[x.c]) - s.now!); });
   }
+  for (const x of shownAgain(sem)) ds.add(x.from + Math.floor((x.to - x.from) / 4) - s.now!);
   return [...ds].filter((d) => d > 0).sort((a, b) => a - b).map((ms) => ({ type: "advance", ms }));
 }
 
@@ -187,6 +203,13 @@ function queueOf(sem: Semantics, s: State, i: number, a: Action, which: "ci" | "
 
 /** The coverage targets of one step from `s`. */
 function targets(sem: Semantics, s: State, a: Action, ext: boolean[], r: StepResult): string[] {
+  const out = targetsOf(sem, s, a, ext, r);
+  // a step of the component while the clock of a zone shows a stretch again
+  if (out.length && r.k === "ok" && r.events.length && (a.type === "deliver" || a.type === "timer" || a.type === "timeout"))
+    for (const x of shownAgain(sem)) if (s.now! >= x.from && s.now! < x.to) out.push(`${a.type} ${a.type === "timer" ? a.timer : `${a.port} ${r.events[0].msg}`} in a stretch shown again in ${x.zone}`);
+  return out;
+}
+function targetsOf(sem: Semantics, s: State, a: Action, ext: boolean[], r: StepResult): string[] {
   if (r.k !== "ok" && r.k !== "violation") return [];
   if (a.type === "advance" || a.type === "timer" || a.type === "timeout") {
     const what = a.type === "advance" ? "time passes" : a.type === "timer" ? `timer ${a.timer} fires` : `timeout ${a.port} ${a.msg}`;
