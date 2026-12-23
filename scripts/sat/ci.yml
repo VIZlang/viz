@@ -1,0 +1,82 @@
+# The differential check of 0.3's solver (docs/design/0.3-m0-solver.md, 6.2). NOT ENABLED: GitHub runs only the files in
+# .github/workflows. To enable it, move it there; it then runs once a week and by hand.
+#
+# It fails on a finding, on a program that does not run, and on a published file that is not the pinned one. The programs
+# are built from their pinned commits, and run with no secret and a token that can only read. MiniSat is not here: it needs
+# headers that the runner may not have, and nothing is installed with more rights.
+name: Solver
+
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: solver-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  differential:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [generated, formulas-1, formulas-2, formulas-3, models]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm install --no-audit --no-fund
+      - name: Build the other programs from their pinned commits
+        run: |
+          get() { git init -q "$RUNNER_TEMP/$1"; git -C "$RUNNER_TEMP/$1" fetch -q --depth 1 "https://github.com/$2" "$3"; git -C "$RUNNER_TEMP/$1" checkout -q FETCH_HEAD; test "$(git -C "$RUNNER_TEMP/$1" rev-parse HEAD)" = "$3"; }
+          get cadical arminbiere/cadical c60730422e758ef1cebe7aeddf2dda31c996bf04
+          get aiger arminbiere/aiger 57594d2f95b286289da02ea37e2c3c934893dff5
+          (cd "$RUNNER_TEMP/cadical" && ./configure && make -j2) > /dev/null
+          (cd "$RUNNER_TEMP/aiger" && ./configure.sh && make aigtoaig aigsim) > /dev/null
+      - name: Keep the published files
+        if: matrix.run != 'generated'
+        uses: actions/cache@v4
+        with:
+          path: bench/sat/.cache
+          key: sat-${{ hashFiles('bench/sat/instances.txt') }}
+      - name: Fetch what is missing, and compare each file with its pin
+        if: matrix.run != 'generated'
+        run: npx tsx scripts/sat/instances.ts --download
+      - name: Run
+        env:
+          WHICH: ${{ matrix.run }}
+        run: |
+          cadical="$RUNNER_TEMP/cadical/build/cadical"
+          case "$WHICH" in
+            generated)
+              npx tsx scripts/sat/differential.ts --set gate --cadical "$cadical"
+              npx tsx scripts/sat/differential.ts --set smoke --cadical "$cadical" ;;
+            formulas-*)
+              npx tsx scripts/sat/differential.ts --files bench/sat/.cache --part "${WHICH#formulas-}/3" \
+                --conflicts 20000 --propagations 50000000 --seconds 60 --cadical "$cadical" ;;
+            models)
+              mkdir "$RUNNER_TEMP/models"
+              tar -xJf bench/sat/.cache/hwmcc20benchmarks.tar.xz -C "$RUNNER_TEMP/models" --wildcards '*.aig'
+              npx tsx scripts/sat/models.ts --models "$RUNNER_TEMP/models" --aigtoaig "$RUNNER_TEMP/aiger/aigtoaig" --aigsim "$RUNNER_TEMP/aiger/aigsim"
+              npx tsx scripts/sat/models.ts --models "$RUNNER_TEMP/models" --depth 10 --ands 3000 --conflicts 5000 \
+                --propagations 20000000 --seconds 60 --cadical "$cadical"
+              npx tsx scripts/sat/models.ts --models "$RUNNER_TEMP/models" --certify 60 --states 10000 ;;
+          esac
+      - name: Keep the findings
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: sat-findings-${{ matrix.run }}
+          path: sat-findings
+          if-no-files-found: ignore

@@ -835,6 +835,14 @@ breaking changes.
   state after the confirmation (S1 to S3 and L, now the roadmap's N8 gate); the document sketches its proof by
   Theorems 2 and 3 and lists what the language lacks to state it. Gates, milestones and risks follow, and the
   owner's twelve decisions, each accepted as recommended. Nothing is implemented and no verdict changes.
+- **The differential check of 0.3's solver (milestone M0.7; docs/design/0.3-m0-solver.md, 6.2 and 6.4; development
+  only).** `scripts/sat/` gives the solver generated problems with known answers, 57 published formulas and BMC of
+  published models, checks each answer by a model, or by a core and a proof, and compares it with CaDiCaL and MiniSat; a
+  finding is reduced to the smallest problem that still shows it. The published files are pinned by SHA-256 and not in the
+  repository. No disagreement was found. The AIGER reader and the evaluator agree with AIGER's own tools on the 324 models
+  of HWMCC 2020. Gate `sat-harness`: solvers and stand-ins for other programs with a defect each, all found. The speed
+  report is written and still to be taken on a machine with no other load; the CI job is written and not enabled; and no
+  verified checker gives a second opinion on ours, which the design records as open. No verdict changes.
 - **Incremental solving in 0.3's solver (milestone M0.5; docs/design/0.3-m0-solver.md, 3.9 and 5.3).** Assumptions, the
   core of an "unsat" under them, clauses and variables added between calls, groups of clauses with an activation literal,
   and `freeze`. A core is not trusted: the proof document states what is claimed (K1'), which is what the checker accepts
@@ -852,11 +860,12 @@ breaking changes.
   statistic with its definition, and mutations, at least one in each method, each found. The gates of the AIG and of
   the certificate checker run with this solver now, and in part still with the stub that they were built with. Nothing
   of it is exported or used by a command, and no verdict changes.
-- **The certificate checker of 0.3's solver (milestone M0.8, first part; docs/design/0.3-m0-proof.md, K2).**
+- **The certificate checker of 0.3's solver (milestone M0.8; docs/design/0.3-m0-proof.md, K2).**
   `src/trusted/certificate.ts`, as the proof document has it: given a sequential model, a candidate invariant and an
   untrusted solver, it builds the three queries of an inductive invariant itself and accepts only if the LRAT checker
   accepts a refutation of each. Gate `sat-certificate`: against an explicit search over the states of generated models,
-  with hostile certificates and provers, and 70 mutations, each found. The runs on published models come later. Nothing
+  with hostile certificates and provers, and 70 mutations, each found. On 12 published models with few states (HWMCC
+  2020) it accepts the reached states of the 8 safe ones and refuses the 4 unsafe ones and 38 changed sets. Nothing
   of it is exported or used by a command, and no verdict changes.
 - **The AIG of 0.3's solver (milestone M0.6; docs/design/0.3-m0-proof.md, K3 and K4).** The two encoders of an
   and-inverter graph, as the proof document has them: the reference one, trusted, and the fast one, with only the clauses

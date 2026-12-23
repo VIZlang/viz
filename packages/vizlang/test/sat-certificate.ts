@@ -8,8 +8,7 @@
 //   - no certificate and no provider of proofs, hostile ones too, makes an unsafe model accepted;
 //   - the inputs refused, one read of each cell in the order of the proof, and every mutation found.
 // The provider of the right proofs is the solver (src/sat/prove.ts). On a part of the models the stub of sat-lib.ts, which
-// shares nothing with it, has to give the same verdicts. The runs on the small HWMCC models are M0.8's too, and come when
-// M0.7 has the files.
+// shares nothing with it, has to give the same verdicts. The runs on the small HWMCC models are scripts/sat/models.ts.
 //   tsx test/sat-certificate.ts
 import path from "node:path";
 import { evaluate, valueOf } from "../src/aig/graph.js";

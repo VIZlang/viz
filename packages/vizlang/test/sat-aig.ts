@@ -208,10 +208,16 @@ const plain = (f: AigerFile): unknown => ({ ...Object.fromEntries(Object.entries
   // engine holds 2^24, and a text of so many variables has 145 MB)
   class SmallMap<K, V> extends Map<K, V> { override set(k: K, v: V): this { if (this.size >= 1000) throw new RangeError("Map maximum size exceeded"); return super.set(k, v); } }
   const code = source(`${SRC}/aig/aiger.ts`), imports = code.match(/^import .*$/gm)!.join("\n"), body = code.replace(/^import .*$/gm, "").replace(/^export /gm, "");
-  const tight = compile<{ within: (map: unknown) => { parseAiger: typeof parseAiger } }>(`${imports}\nexport const within = (Map: any) => {\n${body}\nreturn { parseAiger };\n};\n`, [], { "../sat/bytes.js": bytesModule, "./graph.js": graph });
+  const tight = compile<{ within: (map: unknown, cells?: unknown) => { parseAiger: typeof parseAiger } }>(`${imports}\nexport const within = (Map: any, Int32Array: any = globalThis.Int32Array) => {\n${body}\nreturn { parseAiger };\n};\n`, [], { "../sat/bytes.js": bytesModule, "./graph.js": graph });
   const small = tight.within(SmallMap).parseAiger, most = `aig ${2 ** 30 - 2} ${2 ** 30 - 2} 0 0 0\n`, inputs = upTo(3000).map((n) => 2 * n);
   line(most.length === 32 && message(() => small(enc(most))) === "accepted" && small(enc(most)).model.inputs === 2 ** 30 - 2, "2^30 - 2 inputs, in 32 bytes and with no large array");
   const many = `aag ${2 ** 30 - 2} 3000 0 1 1\n${inputs.join("\n")}\n${2 ** 31 - 4}\n${2 ** 31 - 4} 6000 5999\n`;
+  // The table of 3,000 variables is at least half free: a full one is searched for ever. That is bound by its size, before
+  // any search; every other array of this file is shorter than 16 cells.
+  class Table extends Int32Array { constructor(n: number) { if (typeof n === "number" && n >= 16 && n < 6000) throw new Error(`a table of ${n} cells`); super(n); } }
+  const table = message(() => tight.within(SmallMap, Table).parseAiger(enc(many)));
+  line(table === "accepted", `the table of the variables of a text has twice as many cells${table === "accepted" ? "" : `: ${table}`}`);
+  if (table !== "accepted") process.exit(1); // the files below would not end
   line(message(() => small(enc(many))) === "accepted" && same(plain(small(enc(many))), { inputs: 3000, next: [], init: [], ands: [6000, 5999], outputs: [6002], bad: [], constraints: [], text: "" }), `a text with more variables than a Map would hold, and the largest one there is${message(() => small(enc(many))) === "accepted" ? "" : `: ${message(() => small(enc(many)))}`}`);
   // differences of 1 to 5 bytes: the one input that the AND reads is the first
   const far = [2 ** 6, 2 ** 13, 2 ** 20, 2 ** 27, 2 ** 28].map((n) => {
@@ -413,16 +419,19 @@ const PLACES = [0, 0, 0, 11, 4, 6, 21, 14, 22, 13, 13, 32, 14, 14, 14, 14, 16, 1
   const live = ["aag 1 1 0 0 0 0 0 1 0\n2\n1\n2\n", "aag 1 1 0 0 0 0 0 0 1\n2\n2\n"].map((f) => { try { parseAiger(enc(f)); return false; } catch (e) { return e instanceof Unsupported && e.message === "line 1: unsupported: justice and fairness"; } });
   line(live.every(Boolean), "justice and fairness are refused as unsupported");
   const bare = (o: object, text = ""): AigerFile => ({ model: { inputs: 1, next: Int32Array.of(4), init: Int32Array.of(0), ands: Int32Array.of(4, 2), outputs: new Int32Array(0), bad: new Int32Array(0), constraints: new Int32Array(0), ...o }, text: enc(text) });
+  // refused from the numbers alone, before anything of such a size is read: the writer would go through 2^30 inputs
+  class Unread extends Int32Array { override [Symbol.iterator](): never { throw new Error("read on"); } }
   const malformed: [string, AigerFile, string][] = [
     ["an AND after its fanin", bare({ ands: Int32Array.of(8, 2, 2, 2) }), "the AND 6 does not come after its fanins"], ["an AND of itself", bare({ ands: Int32Array.of(6, 2) }), "the AND 6 does not come after its fanins"], ["the second fanin", bare({ ands: Int32Array.of(2, 7) }), "the AND 6 does not come after its fanins"],
     ["a fanin below 0", bare({ ands: Int32Array.of(2, -2) }), "the AND 6 does not come after its fanins"], ["half an AND", bare({ ands: Int32Array.of(2) }), "the last AND has one fanin"], ["fewer initial values", bare({ init: new Int32Array(0) }), "1 latches have 0 initial values"],
     ["an initial value 2", bare({ init: Int32Array.of(2) }), "an initial value is 0, 1 or -1, not 2"], ["an initial value -2", bare({ init: Int32Array.of(-2) }), "an initial value is 0, 1 or -1, not -2"], ["inputs -1", bare({ inputs: -1 }), "-1 is not a number of inputs"], ["half an input", bare({ inputs: 1.5 }), "1.5 is not a number of inputs"],
-    ["too many inputs", bare({ inputs: 2 ** 30 - 3 }), "an AIG has at most 1073741823 nodes"],
+    ["too many inputs", bare({ inputs: 2 ** 30 - 3, init: Unread.of(0) }), "an AIG has at most 1073741823 nodes"],
     ...(["next", "outputs", "bad", "constraints"] as const).flatMap((k): [string, AigerFile, string][] => [8, -1].map((l) => [`${k} ${l}`, bare({ [k]: Int32Array.of(l) }), `${l} is not a literal of the model`])),
     ["a symbol that is not there", bare({}, "i5 x\n"), "the text after the model: line 1: there is no 'i5'"], ["text that is no symbol", bare({}, "i0 x\nhello\n"), "the text after the model: line 2: a symbol or a comment is expected"], ["a symbol with no line end", bare({}, "i0 x"), "the text after the model: line 1: a new line is expected"], ["a comment with no line end", bare({}, "c\nx"), "the text after the model: line 2: a new line is expected"],
   ];
-  const written = malformed.flatMap(([name, file, want]) => (["binary", "text"] as const).map((how) => message(() => writeAiger(file, how))).filter((got) => got !== `RangeError: ${want}`).map((got) => `${name}: ${got}`));
-  line(message(() => writeAiger(bare({}, "i0 x\nl0 y\nc\nz\n"))) === "accepted" && written.length === 0, `${malformed.length} models that are malformed, or whose symbols are: the writer refuses each${written.length ? `: ${written.join("; ")}` : ""}`);
+  malformed.push(["as many nodes as there may be", bare({ inputs: 2 ** 30 - 4, init: Unread.of(0) }), "read on"]);
+  const written = malformed.flatMap(([name, file, want]) => (["binary", "text"] as const).map((how) => message(() => writeAiger(file, how))).filter((got) => got !== (want === "read on" ? "another error: Error: read on" : `RangeError: ${want}`)).map((got) => `${name}: ${got}`));
+  line(message(() => writeAiger(bare({}, "i0 x\nl0 y\nc\nz\n"))) === "accepted" && written.length === 0, `${malformed.length - 1} models that are malformed, or whose symbols are: the writer refuses each${written.length ? `: ${written.join("; ")}` : ""}`);
 }
 
 end();
