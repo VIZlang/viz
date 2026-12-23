@@ -82,8 +82,8 @@ breaking changes.
   and the reverse. It now cuts the action at that state only, in the order of the default engine, and both give the same
   result (docs/design/item5-proof.md, section 5; `test/d6.ts`, 300 random programs). A calendar table that only a run
   after the cut reads no longer ends the check with `limit.e4_calendar_calls`; the calls made for such tables have a
-  bound of their own, `--max-states` again. **Results of `--engine bdd` change for programs with such a run**, those
-  without dates or opaque values included.
+  bound of their own, `--max-states` again in each search, so a check makes at most 4 times `--max-states` calls.
+  **Results of `--engine bdd` change for programs with such a run**, those without dates or opaque values included.
 - **A run started at an instant with decimals of ms ran from another one, far into its range (item O7 of
   docs/design/item4-proof.md).** One day in, `…:59.9999` was run and shown as `…:59.999900000006`, in `viz run` and in
   the first step of a counterexample whose start has decimals. Every start of at most 9 decimals of ms is now the one
