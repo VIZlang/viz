@@ -601,8 +601,14 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
         const r = await fetch(`${s.url}/v0/e/cli/Ping`, { method: "POST", body: JSON.stringify({ n: 1 }), headers: { "message-id": "m" } });
         const b = await r.json() as { code?: unknown };
         if (generation === 2) expect("runtime.received_before", `a retry of a request from before the host gave authenticate (${r.status})`, { code: String(b.code) });
+        // (one that is taken: its id is the first on record by its caller)
+        if (generation === 2 && (await fetch(`${s.url}/v0/e/cli/Ping`, { method: "POST", body: JSON.stringify({ n: 1 }), headers: { "message-id": "m2" } })).status !== 200) throw new Error("a request under its caller is refused");
       } finally { await s.close({ stop: false } as never); }
     }
+    // the ids are now by caller: a start without `authenticate` is refused
+    let got: unknown;
+    try { await (await serveDurable(g, { store, generation: 4, peers: {}, onBreach: () => {}, onNotice: () => {} })).close(); } catch (e) { got = e; }
+    expect("runtime.callers_unnamed", "a start that does not name its callers", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
   }
   // and, under 'key fresh', an opening with a used key
   {

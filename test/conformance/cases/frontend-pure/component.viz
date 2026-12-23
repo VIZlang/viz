@@ -1,14 +1,22 @@
 component Door for Doors {
-  // 1: a card was let in; 2: and then one was not. Of two cards, only the first can then open the gate
-  var step: int[0..2] = 0
+  // 1: a card was let in; 2: and then one was not. Of two cards, only the first can then open the gate; the other is told late, once (3)
+  var step: int[0..3] = 0
+  timer slow
   on gate?Show(card) {
     if valid(card) {
       if step == 2 { send gate!Twice(step) }
-      else { step = 1  send gate!Open(step) }
+      else {
+        if step == 0 { step = 1 }
+        send gate!Open(step)
+      }
     }
     else {
-      if step == 1 { step = 2 }
-      send gate!Shut
+      if step == 2 { step = 3  start slow after 1ms }
+      else {
+        if step == 1 { step = 2 }
+        send gate!Shut
+      }
     }
   }
+  on slow { send gate!Slow }
 }

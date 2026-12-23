@@ -131,6 +131,16 @@
       "summary": "A calendar function (add_months, month_start, day_start, weekday) of an intermediate date beyond the dates the calendar covers."
     },
     {
+      "code": "runtime.callers_unnamed",
+      "area": "runtime",
+      "rule": "spec.md#requests-reads-and-senders-01",
+      "summary": "serveDurable was started without 'authenticate' on a store whose ids are on record by caller, so a retry of a request taken before would run again. Nothing is run; 'unnamedCallers: true' goes on all the same.",
+      "values": [
+        "entity",
+        "instances"
+      ]
+    },
+    {
       "code": "runtime.capacity_exceeded",
       "area": "runtime",
       "rule": "spec.md#maps-sets-and-loops-01",

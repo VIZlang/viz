@@ -328,3 +328,4 @@ runtime.contract_mismatch
 runtime.unauthenticated
 runtime.instance_key_taken
 runtime.received_before
+runtime.callers_unnamed

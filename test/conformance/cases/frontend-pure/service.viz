@@ -3,8 +3,8 @@
 type Card = opaque
 contract Gate {
   message Show(card: Card)
-  message Open(step: int[0..2])
-  message Twice(step: int[0..2])
+  message Open(step: int[0..3])
+  message Twice(step: int[0..3])
   message Shut
   message Slow
   protocol {

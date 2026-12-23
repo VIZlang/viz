@@ -295,6 +295,7 @@ In `"result": "violation"` with `"kind": "runtime_error"`, in viz check, viz run
 | `runtime.adapter_not_boolean` | An external predicate's implementation returned something other than a boolean. | `external` | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `runtime.beyond_exact` | An argument of a function beyond the exact integers. |  | [arithmetic-01](spec.md#arithmetic-01) |
 | `runtime.calendar_out_of_range` | A calendar function (add_months, month_start, day_start, weekday) of an intermediate date beyond the dates the calendar covers. |  | [dates-01](spec.md#dates-01) |
+| `runtime.callers_unnamed` | serveDurable was started without 'authenticate' on a store whose ids are on record by caller, so a retry of a request taken before would run again. Nothing is run; 'unnamedCallers: true' goes on all the same. | `entity`, `instances` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
 | `runtime.capacity_exceeded` | An insertion into a full map or set. | `collection`, `max` | [maps-sets-and-loops-01](spec.md#maps-sets-and-loops-01) |
 | `runtime.contract_mismatch` | A request whose Viz-Contract is not the hash of the port's contract: its client was made for another version; refused with 409, nothing read or recorded. |  | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
 | `runtime.date_none` | An operation on a date that is none. |  | [dates-01](spec.md#dates-01) |

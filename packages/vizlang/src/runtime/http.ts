@@ -637,7 +637,10 @@ export function scheduledName(t: Scheduled): string {
 //     in its form), never settled `lost` (11.5). Without `peerAuth` the fencing headers are refused (a breaking change of M4c); `peerAuth: "none"` keeps
 //     them taken from anyone, as built with M4b-1 (OI-13 open), and says so in a notice at the start.
 
-export interface DurableHttpOptions extends Omit<DurableOptions, "transport" | "output">, FrontendOptions {
+export interface DurableHttpOptions extends Omit<DurableOptions, "transport" | "output" | "unnamedCallers">, FrontendOptions {
+  /** a start without `authenticate` on a store whose ids are on record by caller is refused (`runtime.callers_unnamed`): `true` goes
+   *  on all the same, and a retry of a request taken before runs again. With `authenticate` it changes nothing */
+  unnamedCallers?: boolean;
   port?: number;
   host?: string;
   /** the base URL of the peer of each port */
@@ -1285,6 +1288,8 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     waits.set(q, { turn, end: () => { stop(); release(); } });
   };
 
+  const named = opts.authenticate !== undefined, goOn = opts.unnamedCallers ?? false;
+  if (typeof goOn !== "boolean") throw new TypeError("unnamedCallers is true or false");
   const runtime: DurableRuntime = new DurableRuntime(generated, optionsOver(opts, {
     // PO11: the host's onBreach, or the adapter's own (see Breaches above); and the host's timers, or the adapter's
     onBreach: (x: string, breach: string[], d?: Delivery, id?: string) => { (opts.onBreach ?? breachToStderr).call(opts, x, breach, d, id); },
@@ -1305,6 +1310,8 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     // 11.2: the binding of a port a learned peer binds, judged again at the settlement, and its notice
     binds,
     onNotice: notice,
+    // item 9 (item9-proof.md 3.13)
+    unnamedCallers: named ? undefined : goOn,
     // 11.5: a deferred unit is released, and its publisher woken, at the instant its receiver asked for
     onDeferred: (x: string, h: HandOff, release: () => void) => { wait(h, deferrals.get(h) ?? retryDelay, release); opts.onDeferred?.(x, h, release); },
   }), internalOf.get(opts) ?? {});

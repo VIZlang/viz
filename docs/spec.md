@@ -1171,6 +1171,10 @@ this section says; every other program as "Generating code and running it" does.
   caller. The client then does not know the outcome of its request: it finds out by a read, or asks its user, and does not send the
   request with a new id before that, which may do it twice. A unit of a VIZ peer whose store the record names is answered
   as a retry. Without `authenticate` a retry is answered as it was.
+- **When a host stops giving `authenticate`**, the start fails with `runtime.callers_unnamed`, before anything is run: the ids on record are by caller, and a
+  retry of a request taken before would run again. (On VIZ's engine the start fences the store first, so a run that served it is over.) `unnamedCallers: true` goes on all the same, with a notice at each such start. A store that an
+  earlier version wrote to meanwhile has lost the mark on the instances it wrote. That a caller keeps its name, across starts too, is the
+  host's to see to: under another name its retries are another caller's.
 - **Answers written before the body is read** (404, 405, 413, a preflight, `runtime.origin_refused`) have no fencing header with
   `peerAuth` keys. A run that a later one fenced answers nothing, and closes the connection.
 

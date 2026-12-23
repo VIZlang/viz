@@ -6,7 +6,7 @@ runtime's and the adapters' behavior, and a generated client, states each obliga
 every assumption on a side of the closed loop, and plans gates and milestones. **Status: draft for review
 (2026-12-19); the decisions of section 14 are taken, and milestones M1 (the language and the checker), M2 (the
 runtime in process) and the first two parts of M3 (reads and senders in `serveHttp`, 3.9, in the durable
-runtime, 3.10, and in `serveDurable`, 3.11) are built (section 12).** The durable runtime, and so `serveDurable`, still refuses a program
+runtime, 3.10, and in `serveDurable`, 3.11 and 3.13) are built (section 12).** The durable runtime, and so `serveDurable`, still refuses a program
 with a request clause (`runtime.frontend_forms`; 3.8). A proof that does not close stops its item; section 13 lists
 what is open, each with proposed solutions.
 
@@ -971,7 +971,7 @@ points are for the owner's veto; it changes an answer that exists, and the chang
 7. *`instanceKey` is asked once* for each request to a name without an instance: the key that check 6a compared is the one the instance is made with. It is asked for no name that has one, at the restart neither. When it throws, the
    entry fails as before, with that error, and nothing is claimed; a snapshot too asks once. The key that was asked for is kept for its own name, whatever other names the host enters meanwhile, until the instance is made or the turn ends.
 8. *The restart finds the owner of each key without asking.* The key is on record in the instance (`state.ik`), and the restart reads every instance already, for its check: it fills a map from key to names,
-   and each first commit adds to it. A snapshot looks in it too, and takes no key; one asked for before the start, which is allowed, reads the keys from the store. A request looks in the map, and reads no other instance. **The store has no new field for a key and no index, and every byte of it is as before** (but for the list of the units settled `lost` and not told, there only while there is one: 2; a version before it does not read it, and its next commit on the instance leaves it out). The cost is one key and one name
+   and each first commit adds to it. A snapshot looks in it too, and takes no key; one asked for before the start, which is allowed, reads the keys from the store. A request looks in the map, and reads no other instance. **The store has no new field for a key and no index, and every byte of it is as before** (but for the list of the units settled `lost` and not told, there only while there is one: 2; a version before it does not read it, and its next commit on the instance leaves it out: a loss not told by then is told to nobody, also by this version after it). The cost is one key and one name
    in memory for each instance stored. An instance quarantined at the restart has its key all the same, when its record can be read; when not, or when it is not there, a notice says that a second name of its key would not be refused.
 9. *Pairs stored already* go on, each under its own name, with their timers and hand-offs: to stop one would lose what it was given. The guarantee does not hold for their key, and the restart says so with one notice (`onNotice`) for each such key,
    which has the names. A third name of that key is refused. In process, where `importInstance` is the restart, the second of a pair is taken, and is told on standard error once, since that runtime has no notices.
@@ -981,6 +981,28 @@ points are for the owner's veto; it changes an answer that exists, and the chang
 change, in process, in the durable runtime and over both adapters; the refusal with the store's log and the instances compared before and after; a race from inside `instanceKey` and from
 inside a step or the clock; a commit that throws, applied or not, in the run that goes on and in the next; an entry that commits nothing, then the other name; what the host of a VIZ sender is told; an `instanceKey` that counts its calls, throws, or changes its answer;
 a store with a pair, its notice, and a third name; and the bytes of a store of a program with different keys, against those of the version before.
+
+### 3.13 A start that does not name its callers (OI-24 (c))
+
+The ids of a store served with `authenticate` are each on record under a caller. A run of `serveDurable` without it would take a retry of one, given bare, for a new
+request. So the store says that its ids are by caller, and such a start is refused. The points are for the owner's veto.
+
+1. *The member.* The payload of an instance has one more optional member, `callers`, always `true`. A commit writes it when it records an id under a sender (3.11, 6), and every later commit on the instance
+   keeps it. It is absent otherwise: a store whose host never gave `authenticate` has the bytes that it had. It is kept by instance since the store has no record of the whole, and one more would be a new assumption of every backend.
+   It is not read off the ids: before 3.11 a sender could give that text as the id of a message of its unit, and would then keep the service from starting.
+2. *The start.* `serveDurable` without `authenticate` looks for the member on every instance, before it fences the store, and again on what the restart reads after it. When one has it the start fails with
+   `runtime.callers_unnamed`, whose text and values name the first such instance and their number. By the first look the store is as it was, and the run that serves goes on; the second is for a commit between the two, and this
+   run then stops, having taken no input and handed nothing. A store that is read only once it is fenced, as VIZ's engine, has the second look alone: the start is refused all the same, but a run that served the store is then
+   fenced and over (OI-26); a first look that throws leaves it to the second too. A start with `authenticate` looks for nothing.
+3. *To go on all the same* a host gives the option `unnamedCallers: true`, at each such start. The ids on record under a caller are then nobody's: a retry of one runs again, and a notice (`onNotice`) says so, with the first such instance and
+   their number. The member stays. With `authenticate` the option changes nothing. (Rejected: that one such start removes the member. A start after it would run a retry again with nothing said.)
+4. *A version before* knows no such member: it ignores it, and drops it at its next commit on the instance. So a host may go back a version, as before; what is refused after it came again is said by Lemma N.
+   (Rejected: a format that the version before refuses, with which no host could go back.)
+5. *What it costs*: a start without `authenticate` reads each instance once more; no request costs more.
+6. *What it does not find*: a host that gives the same caller another name (OI-25).
+
+**Tests** (`test/frontend-durable.ts`, gate `unnamed`), each point with a mutation: the start refused with the store's bytes and the run that serves as they were; a commit between the two looks; the option, its
+notice and the second run it accepts; a client's id that is the text of a pair, and a host that never gives `authenticate`; a commit without an id after one with; a store on VIZ's engine; and a store that the version before wrote to.
 
 ## 4. The generated client
 
@@ -1762,6 +1784,30 @@ was stored before (3.12, 9), which the notice names.
 
 **What it costs** (Lemma W). One look in a map for each entry on a name without an instance. A refused entry adds nothing to it, so names made up by callers do not add up.
 
+### 6.15 Lemma N (a start that does not name its callers)
+
+Call an instance *marked* when its stored payload has `callers`. An id is recorded *under a sender* by a commit of an entry whose adapter gave the pair of 3.11, 6 (the entry's option `before`).
+
+**Lemma N.** In every history of a store, whatever versions of the runtime ran it:
+(1) if an instance is marked, some commit recorded an id under a sender on it;
+(2) if a commit recorded an id under a sender on an instance, and every commit on it from then on is of a version with the member, the instance is marked, and stays so;
+(3) a start without `authenticate` and without `unnamedCallers`, on a store with a marked instance at its fence, runs no step, answers nothing and hands nothing; and when the instance was marked at the first look, it writes nothing to the store either;
+(4) a start is refused with `runtime.callers_unnamed` only when an instance is marked and the host gives neither option.
+
+*Proof.* (1) The member is written by one expression, in the commit: it is there when the payload read has it, or when the entry has the option `before`. By induction on the instance's commits, the first payload with it is of a commit with that option, which records the ids of
+its input under their sender. A version before builds the payload from the members it knows and writes no other. No value of a request reaches the member: the option is there by the host's `authenticate`, not by the id's text.
+(2) That expression, by induction: a payload read with the member gives one with it, whatever the kind of the commit. The first commit is the one that records the id.
+(3) *At the first look* the start throws before its first write, the fence (a look that throws, as on a store that is read only once it is fenced, finds none). *Else* the instance is marked at the fence. The restart reads every instance after it (SA3), and no commit of an earlier run is applied from there on (SA2g), so what it reads is what was there at the
+fence, and it finds the member. It throws before its first notice of a pair, payment and publisher; the steps, the answers and the hand-offs all come after the start. (It has written the fence and its stop record.) What a callback of the host does meanwhile is refused: no entry is taken before the restart
+has checked every instance. (4) The start throws that error at the two looks alone, each on an instance that has the member. ∎
+
+**What it restores.** Let every start on a store be of a version with the member and without `unnamedCallers`. Then no run without `authenticate` serves a store on which an id is recorded under a sender, by (2) and (3). So an id
+recorded so is looked for only under what `authenticate` gave, and with the host's promise that this is the same value for the same caller, a retry of a request on record is found (3.11, 6 to 8), or is Q10's finding.
+
+**After a version before.** Let one run the store in between. By (2) an instance on which it committed nothing is still marked, and (3) holds of it. One on which it committed lost the mark, and by (1) nothing is refused for it: if no other
+is marked, a start without `authenticate` serves, and a retry of an id under a sender on that instance runs again, which is what every start did before 3.13. The next id recorded under a sender marks it again. So going back and coming again never has a start refused that (4)
+does not allow, and loses the guarantee for the instances written meanwhile, and no other.
+
 ## 7. The closed loop: the ledger rows of item 9
 
 | Item | Side | Monitor or reason |
@@ -2396,20 +2442,22 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
   has the key `##a` then, which changes the key of each instance that a host names by the opaque value itself, and leaves an `instanceKey`
   that is not one to one. (c) The second name is another name of the first instance: a host that decides by the entity's name in
   `authenticate` would let in by one name whom it keeps out by the other. **Decided by the owner (2026-12-23): (a), for 0.2.** **Built**: 3.12, 6.14, `test/instance-key.ts`.
-- **OI-24, a host that stops giving `authenticate` to `serveDurable`, or names its callers otherwise.** Requests are on record
-  by their sender and their id (3.11, 6). If a later start gives no `authenticate`, or one that gives another name to the same
-  caller, a retry of a request taken before is a new request and runs a second time, with nothing reported. The host promises the same value for
-  the same caller (3.9, 4), across starts too, and docs/spec.md says so. Solutions: (a) that promise, as built; (b) an id given bare is
-  looked for among the second members of the pairs on record, which finds the first case and not the second, and costs a look at every id kept
-  for the port; (c) the store keeps the fact that its host gives `authenticate`, and a start without it is refused, which finds the first
-  case at the start and costs one record. Recommended: (c), when the store's own records change next.
-  **What (c) needs (a proposal, not built).** *The field.* The store's interface has no record of the whole store, and a new one would be a new assumption of every backend. So the fact is kept by instance, as an
-  optional member of its payload: `callers: true`, written by the first commit that records an id under a sender, and by each one after. It is absent otherwise, so a host that never gives `authenticate` has the bytes of today. It cannot
-  be read off the ids: a client may send a `Message-Id` that is the text of a pair, and would then keep the service from starting. *The start.* The restart reads every instance already. One without `authenticate` that finds a `callers` is refused with a
-  code of its own (`runtime.callers_unnamed`), which names the first such instance and how many there are. The look is before the fence too, so that a start that will be refused does not stop the run that serves (the member never goes away, so what is seen
-  then holds after it). A host that means it says so with an option for that start, which takes the ids on record as nobody's: a retry of one runs again, as today, and a notice says it. *The version before* reads the store: it does not know the member, ignores it, and drops it
-  at its next commit on the instance. So a store that went back a version and came again has it only on the instances not committed meanwhile: on the others the host gets today's behavior, and never a start refused
-  wrongly. (To have the version before refuse the store instead, the format would have to change for it, and a host could not go back: rejected.) *What it does not find:* the second case, a host that names the same caller otherwise. That one stays with the promise of (a).
+- **OI-24, a host that stops giving `authenticate` to `serveDurable`.** Requests are on record by their sender and their id (3.11, 6). If a later
+  start gave no `authenticate`, a retry of a request taken before was a new request and ran a second time, with nothing reported. Solutions: (a) the
+  host's promise to give the same value for the same caller (3.9, 4), across starts too; (b) an id given bare is looked for among the second members of the
+  pairs on record, which costs a look at every id kept for the port; (c) the store keeps the fact that its host names its callers, and a start
+  that does not is refused. **Built: (c)** (3.13, Lemma N of 6.15).
+- **OI-25, a host that gives the same caller another name.** The ids on record are under the name that `authenticate` gave. When a later start, or a later
+  request, gives another for the same caller, a retry of a request taken before is a new request and runs a second time, with nothing reported: for the store
+  it is another caller. As built the host promises that it does not happen, and docs/spec.md says so. Solutions: (a) that promise; (b) an option that gives, for a sender, the names it had
+  before: the id is looked for under each of them too, and what is found is answered as the caller's own, since the host vouches for it. It costs a look for each name, changes nothing of the store, and finds
+  the renames that the host knows of; (c) an option that gives a caller's key apart from its sender, so that the name or the role may change and the ids on record do not; it does not help when the key
+  itself changes, and a store written before has the senders as keys; (d) an id on record under any other sender is not run, and is answered as one received before: it finds every rename, but two callers that both
+  chose the id `1` would refuse each other, and one would learn of the other's request, against Lemma S (rejected). Recommended: (b), when a host needs to rename its callers.
+- **OI-26, a refused start on VIZ's engine ends the run that serves.** The engine reads its log at its fence, so a start without `authenticate` on a store whose ids are by caller
+  is refused after it has fenced a run that served the store (3.13, 2); nothing is run or lost, and the service is down until a start that names its callers.
+  Solutions: (a) as built, the host stops the old run before it starts the new one, as in a deploy of one run at a time; (b) the engine reads its log, without a new segment, for a look before the fence: what it finds may be behind the run that serves, and the look after the
+  fence decides as now; it writes nothing, and costs one more recovery's read at such a start. Recommended: (b), with its own cases in the engine's tests.
 
 ## 14. Decisions for the owner
 

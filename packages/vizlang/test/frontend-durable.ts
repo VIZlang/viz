@@ -10,7 +10,8 @@ import os from "node:os";
 import path from "node:path";
 import * as http from "../src/runtime/http.js";
 import type * as HttpT from "../src/runtime/http.js";
-import { MemoryStore } from "../src/runtime/store/index.js";
+import { Engine, RealFS } from "../src/runtime/store/engine/index.js";
+import { MemoryStore, type Store } from "../src/runtime/store/index.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
 import { type Mutation, eachMutant } from "./mutant.js";
 
@@ -332,6 +333,72 @@ async function upgraded(h: H) {
   }, gone);
 }
 
+/** a start that does not name the callers of a store whose ids are by caller (3.13, Lemma N) */
+async function unnamed(h: H) {
+  const post = (s: Served, id: string | undefined, as: Record<string, string> = {}, e = "e") => s.ask("POST", `/v0/${e}/cli/Put`, { ...as, ...(id !== undefined ? { "message-id": id } : {}) }, put(1));
+  const has = (s: Counted, e: string) => ((MemoryStore.prototype.read.call(s, e) as ReturnType<MemoryStore["read"]>).state!.payload as { callers?: unknown }).callers;
+  /** the error of a start without authenticate, or null; what it ran, if anything, is closed */
+  const start = async (store: Counted, o: Options = {}, g = open, v = h): Promise<{ code?: string; coded?: { values: unknown }; message: string } | null> => { try { await (await served(v, g, o, store)).close(); return null; } catch (e) { return e as never; } };
+  const refused = async (store: Counted, entity: string, instances: number, what: string) => { const e = await start(store); must(e?.code === "runtime.callers_unnamed" && json(e.coded?.values) === json({ entity, instances }), `${what}: the start gives ${e ? `${e.message} ${json(e.coded?.values)}` : "no error"}`); };
+  const store = new Counted();
+  await withServer(h, open, { authenticate: who }, async (s) => {
+    must((await post(s, undefined, A)).status === 200 && has(store, "e") === undefined, "a request without an id marks its instance");
+    for (const [id, as, e] of [["c", A, "e"], [undefined, A, "e"], ["c", B, "f"]] as const) must((await post(s, id, as, e)).status === 200 && has(store, e) === true, `after ${id ?? "a request without an id"} on ${e}, its instance is not marked`);
+    const before = json([stored(s), stored(s, "f")]);
+    store.commits = 0;
+    await refused(store, "e", 2, "beside the run that serves");
+    must(json([stored(s), stored(s, "f")]) === before && store.commits === 0, "a start refused writes to the store");
+    must((await post(s, "d", A)).status === 200, "a start refused stops the run that serves");
+  }, store);
+  // a commit between the look and the fence
+  const race = new (class extends Counted {
+    fenced = false;
+    override fence(g: number) { this.fenced = true; return super.fence(g); }
+    override read(x: string) { const D = super.read(x); if (this.fenced || !D.state) return D; const { callers: _, ...payload } = D.state.payload as Record<string, never>; return { ...D, state: { ...D.state, payload } }; }
+  })();
+  race.fenced = true;
+  await withServer(h, open, { authenticate: who }, async (s) => { await post(s, "c", A); }, race);
+  race.fenced = false; race.commits = 0;
+  await refused(race, "e", 1, "with an instance marked before the fence alone");
+  must(race.fenced && race.commits === 0, "the start did not reach its fence, or wrote after it");
+  // (its stop record is written, so that a later run waits for nothing of it)
+  const last = race.stops();
+  must(last.stopped.includes(last.fenced.at(-1)!), `a start refused after its fence leaves no stop record: ${json(last)}`);
+  // the option goes on, says so at each start, and leaves the mark; it is nothing to a host that names its callers
+  for (const n of [1, 2]) await withServer(h, open, { unnamedCallers: true }, async (s) => {
+    const told = s.log.notices.filter((x) => x.includes("by caller"));
+    must(told.length === 1 && told[0].includes("2 instances") && told[0].includes("'e'"), `with unnamedCallers the host is told ${json(s.log.notices)}`);
+    const was = Number(await s.sum());
+    must((await post(s, "c")).status === 200 && (await s.sum()) === was + (n === 1 ? 1 : 0), "a retry with unnamedCallers is not a request of nobody's");
+  }, store);
+  await refused(store, "e", 2, "after a start with the option");
+  for (const o of [{ authenticate: who }, { authenticate: who, unnamedCallers: true }]) await withServer(h, open, o, async (s) => { must(replayed(await post(s, "d", A)) && !s.log.notices.some((x) => x.includes("by caller")), `a start that names its callers says ${json(s.log.notices)}`); }, store);
+  must((await start(new Counted(), { unnamedCallers: "yes" as never }))?.message.includes("unnamedCallers") === true, "an option that is no boolean is taken");
+  // a host that never names its callers, with a client's id that is the text of a pair
+  const plainly = new Counted();
+  await withServer(h, open, {}, async (s) => { must((await post(s, json(["A", "c"]))).status === 200 && has(plainly, "e") === undefined, "a client marks an instance by its id"); }, plainly);
+  must(await start(plainly) === null, "a store whose host never named its callers is refused");
+  // a store that is read only once it is fenced, as VIZ's engine: each start opens it, and the same start is refused after the fence
+  const dir = fs.mkdtempSync(path.join(tmp, "engine-"));
+  let engines = 0;
+  const opened = async (o: Options): Promise<string | undefined> => {
+    const e = new Engine(new RealFS(dir), { nonce: `e${++engines}` });
+    try { await withServer(h, open, o, async (s) => { must((await post(s, `c${engines}`, A)).status === 200, "a message is refused on the engine"); }, e as unknown as Counted); return undefined; } catch (x) { if (x instanceof Fails) throw x; return (x as { code?: string }).code ?? String(x); } finally { try { (e as Partial<Store> & { close?(): void }).close?.(); } catch { /* closed */ } }
+  };
+  const starts = [];
+  for (const o of [{}, { authenticate: who }, {}, { unnamedCallers: true }, { authenticate: who }]) starts.push(await opened(o));
+  must(json(starts) === json([null, null, "runtime.callers_unnamed", null, null]), `the starts on the engine give ${json(starts)}`);
+  // a version before writes to one instance, and then to the other (Lemma N)
+  const old = (await beforeOf()) ?? h;
+  if (old !== h) {
+    await withServer(old, open, {}, async (s) => { must((await post(s, "o")).status === 200, "the version before does not go on with the store"); }, store);
+    must(has(store, "e") === undefined && has(store, "f") === true, "the version before keeps the mark");
+    await refused(store, "f", 1, "after the version before");
+    await withServer(old, open, {}, async (s) => { await post(s, "o", {}, "f"); }, store);
+    must(await start(store) === null, "a store with no mark left is refused");
+  }
+}
+
 /** the faults of the host, and a run that is over */
 async function faults(h: H) {
   let down = true;
@@ -395,10 +462,11 @@ async function bounded(h: H) {
   });
 }
 
-type Gate = "order" | "peers" | "pages" | "callers" | "apart" | "upgraded" | "faults" | "versions" | "handOff" | "bounded";
+type Gate = "order" | "peers" | "pages" | "callers" | "apart" | "upgraded" | "faults" | "versions" | "handOff" | "bounded" | "unnamed";
 const SAYS: Record<Gate, string> = {
   order: "PO14: the first check that fails answers, and none before `allow` reads the store; a read writes nothing; the instance's key is the one on record",
   peers: "a VIZ peer is known by its signature: the string that it signs, and what authenticate is given",
+  unnamed: "a start that does not name the callers of a store whose ids are by caller is refused before it changes anything, unless the host says to go on",
   pages: "a fencing header with an Origin is refused as not taken yet, in every program and mode",
   callers: "each caller has its own ids, and an id used again for another request does not run",
   apart: "the text of another caller's pair, given as an id, is one more id: nothing of the other is told, and nobody is refused for it",
@@ -408,7 +476,7 @@ const SAYS: Record<Gate, string> = {
   handOff: "a VIZ peer's message is taken once by a program with senders",
   bounded: "Lemma W: a unit costs its size",
 };
-const GATES: Record<Gate, (h: H) => Promise<void>> = { order, peers, pages, callers, apart, upgraded, faults, versions, handOff, bounded };
+const GATES: Record<Gate, (h: H) => Promise<void>> = { order, peers, pages, callers, apart, upgraded, faults, versions, handOff, bounded, unnamed };
 
 // ---------------------------------------------------------------- the mutations
 
@@ -417,7 +485,8 @@ type Mutant = Mutation & { gate: Gate | "none" | "before" };
 const WRITES = '...(inp.content ? { content: inp.content } : {})';
 const MUTANTS: Mutant[] = [
   // the version before, for `versions`: it neither writes nor compares the field
-  { gate: "before", name: "the version before", file: DUR, from: `, ${WRITES} }`, to: " }", also: [["if (had && inp.content && (had.content || inp.before)) {", "if (false as boolean && had && inp.content) {"]] },
+  { gate: "before", name: "the version before", file: DUR, from: `, ${WRITES} }`, to: " }", also: [["if (had && inp.content && (had.content || inp.before)) {", "if (false as boolean && had && inp.content) {"],
+    [", ...(P.callers || o.callers ? { callers: true } : {})", ""], ["      if (marked(D)) byCaller.push(x);\n", ""], ["if (this.opts.unnamedCallers === false) {", "if (false as boolean) {"]] },
   { gate: "none", name: "none", file: F, from: "const AUTH_WAIT = 10_000;", to: "const AUTH_WAIT = 10_000; // the control" },
   { gate: "order", name: "the signature is looked at after the body", file: F, from: "      const peer = wire?.peer(raw);\n      if (wire && !peer) return;\n", to: "      if (wire) { try { JSON.parse(raw.toString() || \"{}\"); } catch { answer(400, {}); return; } }\n      const peer = wire?.peer(raw);\n      if (wire && !peer) return;\n" },
   { gate: "order", name: "two ids of one request are taken", file: F, from: "if (wire && id !== undefined && idem !== undefined && id !== idem) throw", to: "if (false) throw" },
@@ -462,6 +531,16 @@ const MUTANTS: Mutant[] = [
   { gate: "faults", name: "a run that is over keeps the connection", file: F, from: "else if (wire) req.socket.destroy(); };", to: "};" },
   { gate: "handOff", name: "a unit is lost when the host cannot say", file: F, from: "= fenced ? [503,", to: "= false ? [503," },
   { gate: "handOff", name: "the sender signs another string", file: HTTP, from: "const head = [\"viz-request-2\",", to: "const head = [\"viz-request-3\" + String(Math.random())," },
+  { gate: "unnamed", name: "a start is refused after its fence alone", file: DUR, from: "if (this.opts.unnamedCallers === false) {", to: "if (false as boolean) {" },
+  { gate: "unnamed", name: "a store that is read only once it is fenced starts no run", file: DUR, from: "} catch { /* the look after the fence */ }", to: "} finally { /* thrown */ }" },
+  { gate: "unnamed", name: "a start looks before its fence alone", file: DUR, from: "    try { this.unnamed(byCaller, false); } catch", to: "    try { /* no look */ } catch" },
+  { gate: "unnamed", name: "the mark leaves with the next commit", file: DUR, from: "...(P.callers || o.callers ? {", to: "...(o.callers ? {" },
+  { gate: "unnamed", name: "any id marks its instance", file: DUR, from: "callers: inp.before !== undefined }", to: "callers: inp.ids.length > 0 }" },
+  { gate: "unnamed", name: "any request marks its instance", file: DUR, from: "callers: inp.before !== undefined }", to: "callers: true }" },
+  { gate: "unnamed", name: "the host is not told that it goes on", file: DUR, from: "    this.unnamed(byCaller, true);\n", to: "" },
+  { gate: "unnamed", name: "the option is not heard", file: HTTP, from: "unnamedCallers: named ? undefined : goOn,", to: "unnamedCallers: named ? undefined : false," },
+  { gate: "unnamed", name: "a start with authenticate is refused", file: HTTP, from: "unnamedCallers: named ? undefined : goOn,", to: "unnamedCallers: goOn," },
+  { gate: "unnamed", name: "a start does not say that it does not name its callers", file: HTTP, from: "unnamedCallers: named ? undefined : goOn,", to: "unnamedCallers: undefined," },
   { gate: "bounded", name: "a unit reads the store before its form", file: F, from: "          if (u) msgs = messagesOf(", to: "          if (u) wire!.read(entity, port, \"Sum\", []);\n          if (u) msgs = messagesOf(" },
 ];
 

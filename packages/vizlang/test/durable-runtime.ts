@@ -9234,6 +9234,9 @@ async function gatePeerWaits(mod: Mod, f: Fails, b: Backend): Promise<void> {
       for (const e of ["E5", "E6"]) r1.runtime.receive(e, "cli", "Go", [], { id: "g1" });
       await r1.close();
       const st5 = be.forRun() as unknown as Record<string, (...a: unknown[]) => unknown>, real = st5.read!.bind(st5), reads = new Map<unknown, number>();
+      // (the reads from the fence on: a start without `authenticate` reads the store before it too, item9-proof.md 3.13)
+      const fence5 = st5.fence!.bind(st5);
+      st5.fence = (...a) => { reads.clear(); return fence5(...a); };
       st5.read = (x) => { reads.set(x, (reads.get(x) ?? 0) + 1); if (reads.get(x) === 2) throw new Error(`the read of ${String(x)} failed`); return real(x); };
       const s5 = await run(timed, be, { ...o, store: st5 as unknown as StoreT.Store });
       f.ok(told("the restart, on an instance recovered later", /read of E5 failed/) && told("the restart, on an instance recovered later", /read of E6 failed/), `[${b}] a restart that cannot read two instances says both on standard error (${linesOf("the restart")})`);
@@ -9397,7 +9400,7 @@ async function gatePeerWaits(mod: Mod, f: Fails, b: Backend): Promise<void> {
         const t0 = performance.now();
         let s: HttpT.DurableHttp | undefined;
         try {
-          s = await run(timed, be, { store: flaky(be.forRun(), (k) => k === "read" && ++reads === nth), peers: { cli: cli.url, log: fake.url, bank: fake.url }, clock: () => 1000 + Math.floor(performance.now() - t0) });
+          s = await run(timed, be, { store: flaky(be.forRun(), (k) => { if (k === "fence") reads = 0; return k === "read" && ++reads === nth; }), peers: { cli: cli.url, log: fake.url, bank: fake.url }, clock: () => 1000 + Math.floor(performance.now() - t0) });
         } catch (x) { wrong = x; }
         const done = () => es.every((e) => reqsOf(e).length >= 2 && open(be, e) === 0 && !(s!.runtime.payload(e)?.inst?.due ?? []).length);
         const ok = s ? await until(done, 1500) : false;
@@ -9423,6 +9426,7 @@ async function gatePeerWaits(mod: Mod, f: Fails, b: Backend): Promise<void> {
           if (typeof v !== "function") return v;
           return (...a: unknown[]) => {
             const r = (v as (...a: unknown[]) => unknown).apply(t, a);
+            if (q === "fence") reads = 0;
             if (q !== "read" || a[0] !== es[0] || ++reads !== 2) return r;
             if (how === "host and store") throw new Error("the store's read failed once");
             return how === "store gone back" ? { ...old, F: (r as { F: number }).F } : r;

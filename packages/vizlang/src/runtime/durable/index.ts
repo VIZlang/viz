@@ -160,6 +160,8 @@ export interface Payload {
   aged: Record<string, AgedState>;
   /** the units settled `lost` that no run had told its host of when this was committed (item9-proof.md 3.12) */
   lost: Lost[];
+  /** whether an id was recorded under its caller (item9-proof.md 3.13): then a run that does not name its callers is refused */
+  callers: boolean;
 }
 
 /** A unit settled `lost`: the commit that settled it, its messages, their port, and the transport's words. */
@@ -168,7 +170,7 @@ export interface Lost { id: CommitId; ids: string[]; port: string; why?: string 
 /** The store keeps every value in a canonical form, objects with their keys sorted (../store/canonical.ts), while a
  *  record value of VIZ has its fields in declaration order. So what the runtime must read back as it wrote it is kept
  *  as JSON text: the payload's instance, a commit record's response and trace, and an outbox entry's message. */
-interface StoredPayload { inst: string | null; index: Record<string, IndexEntry[]>; breaches: PendingBreach[]; evicted?: Record<string, number>; fence?: Record<string, number>; peers?: Record<string, string>; verified?: Record<string, boolean>; mon?: Monitors; known?: Record<string, string>; aged?: Record<string, AgedState>; lost?: Lost[] }
+interface StoredPayload { inst: string | null; index: Record<string, IndexEntry[]>; breaches: PendingBreach[]; evicted?: Record<string, number>; fence?: Record<string, number>; peers?: Record<string, string>; verified?: Record<string, boolean>; mon?: Monitors; known?: Record<string, string>; aged?: Record<string, AgedState>; lost?: Lost[]; callers?: true }
 /** the message of an outbox entry the durable runtime wrote */
 export const messageOf = (e: OutboxEntry): Outbound => JSON.parse(e.message as string) as Outbound;
 /** the response of a commit record the durable runtime wrote (a delivery's, or a unit's) */
@@ -182,6 +184,7 @@ export function payloadOf(S: StateRecord | null): Payload | null {
   return {
     inst: p.inst === null ? null : JSON.parse(p.inst) as InstanceData, index: json(p.index), breaches: json(p.breaches), evicted: json(p.evicted ?? {}),
     fence: json(p.fence ?? {}), peers: json(p.peers ?? {}), verified: json(p.verified ?? {}), mon: json(p.mon ?? emptyMon()), known: json(p.known ?? {}), aged: json(p.aged ?? {}), lost: json(p.lost ?? []),
+    callers: p.callers === true,
   };
 }
 
@@ -300,6 +303,9 @@ export interface DurableOptions extends Omit<RuntimeOptions, "output" | "onBreac
    *  `peers`, or the one store that answered every attempt of the unit where none is learned yet): a VIZ peer answers a
    *  copy from its record and acts on none; a receiver not heard from yet is counted */
   copies?: (q: Queue) => boolean;
+  /** item 9 (item9-proof.md 3.13), for a run whose adapter does not tell its callers apart: `false`, a store with ids on record by caller is
+   *  refused at the start (`CallersUnnamed`); `true`, it is served all the same, with a notice. Not given: the run does not look */
+  unnamedCallers?: boolean;
   /** hands a unit to the transport (PUBLISH line 4) */
   transport?: (h: HandOff) => void;
   /** R6: whether the receiver of a queue is a peer outside VIZ, which cannot be fenced (default: every one) */
@@ -353,6 +359,14 @@ export class StaleGeneration extends Error {
 /** Item 9 (item9-proof.md 3.11): an id on record came again with another content (`Asked.content`); it is not run, and nothing changed */
 export class IdReuse extends Error {
   constructor(readonly entity: string, readonly port: string, readonly id: string) { super(`the id '${id}' on '${port}' of '${entity}' is on record for another request: not run`); this.name = "IdReuse"; }
+}
+/** Item 9 (item9-proof.md 3.13): the start of a run that does not name its callers, on a store whose ids are by caller: the first such
+ *  instance, and how many there are. Nothing is run */
+export class CallersUnnamed extends RuntimeError {
+  constructor(readonly entity: string, readonly instances: number) {
+    super(`the store has the ids of its requests by caller (${instances} ${instances === 1 ? "instance" : "instances"}, the first '${entity}'), and this start gives no 'authenticate': a retry of a request taken before would run again. Give 'authenticate', or 'unnamedCallers: true' to go on all the same`,
+      undefined, { code: "runtime.callers_unnamed", values: { entity, instances } });
+  }
 }
 /** Item 9 (item9-proof.md 3.11): a request with this id was received before the adapter told its callers apart (`Asked.before`): it is
  *  not run, and nobody knows who sent the first one, so nothing of it is told */
@@ -542,10 +556,12 @@ interface Committed { c: CommitId; id: string; breach: string[]; occ?: string[];
  *  itself: an attempt that throws reports the very list its StepError holds) */
 interface Capture { out: Outbound[]; sched: { t: Scheduled; un: boolean }[]; breach: string[]; occ: (string | null)[]; at: Map<readonly string[], number> }
 
+/** item 9 (item9-proof.md 3.13): whether the stored instance has an id on record under its caller */
+const marked = (D: Snapshot): boolean => (D.state?.payload as StoredPayload | undefined)?.callers === true;
 /** The 0.1 runtime's queue of an outbound message: its port and, on a keyed port, its conversation. */
 const queueKey = (q: Queue) => canonical(q as unknown as Json);
 const emptyMon = (): Monitors => ({ seen: {}, last: {}, dup: [] });
-const emptyPayload = (): Payload => ({ inst: null, index: {}, breaches: [], evicted: {}, fence: {}, peers: {}, verified: {}, mon: emptyMon(), known: {}, aged: {}, lost: [] });
+const emptyPayload = (): Payload => ({ inst: null, index: {}, breaches: [], evicted: {}, fence: {}, peers: {}, verified: {}, mon: emptyMon(), known: {}, aged: {}, lost: [], callers: false });
 /** an option that is a whole number of at least `min`, when given; throws otherwise */
 function wholeOption(name: string, v: number | undefined, min: number): void {
   if (v !== undefined && (!Number.isSafeInteger(v) || v < min)) throw new RangeError(`${name} is a whole number of at least ${min}, not ${String(v)}`);
@@ -1167,6 +1183,14 @@ export class DurableRuntime {
     throw e;
   }
 
+  /** item 9 (item9-proof.md 3.13): `marked`, the instances with ids on record by caller, of a run that does not name its callers: the
+   *  start is refused, or the host is told */
+  private unnamed(marked: string[], tell: boolean): void {
+    if (!marked.length || this.opts.unnamedCallers === undefined) return;
+    if (!this.opts.unnamedCallers) throw new CallersUnnamed(marked[0], marked.length);
+    if (tell) giveNotice(this.opts, `${marked.length} ${marked.length === 1 ? "instance has" : "instances have"} ids on record by caller (the first is '${marked[0]}'), and this run does not name its callers: a retry of a request taken before runs again`);
+  }
+
   /** R2, R6: the run stops: its flag first, then its stop record with its notice (the effects of each instance since
    *  its last passing check, from memory) */
   private stopRun(reason: string): void {
@@ -1192,6 +1216,13 @@ export class DurableRuntime {
 
   private *startSteps(): Gen<void> {
     if (this.begun) throw new Error("the durable runtime is started once");
+    // item 9 (3.13): a start that is to be refused leaves the store, and the run that serves it, as they are. A store that is read only
+    // once it is fenced (VIZ's engine) is looked at after the fence, as every store is; so is one whose read throws here
+    if (this.opts.unnamedCallers === false) {
+      let named: string[] = [];
+      try { named = this.store.list().filter((x) => marked(this.store.read(x))); } catch { /* the look after the fence */ }
+      this.unnamed(named, false);
+    }
     if (this.store.fence(this.g) !== "ok") { this.stopRun("the store refused the fence: a later run holds it"); throw new RunStopped("fenced at the restart (R5)"); }
     this.sid = this.store.id();
     this.begun = true;
@@ -1204,9 +1235,10 @@ export class DurableRuntime {
     const healthy: string[] = [];
     let hwm = -Infinity;
     // item9-proof.md 3.12: the key of each instance, as it is on record (the host is not asked), and the keys of two or more
-    const pairs = new Map<string, string[]>();
+    const pairs = new Map<string, string[]>(), byCaller: string[] = [];
     for (const x of this.store.list()) {
       const D = this.store.read(x);
+      if (marked(D)) byCaller.push(x);
       const m = this.mem(x);
       m.listed = true;
       if (this.inner.sem.opts.per) try {
@@ -1231,6 +1263,8 @@ export class DurableRuntime {
         for (const k of this.headUnit(D, q)!.keys) m.unknown.add(k);
       }
     }
+    // (3.13: one marked since the look before the fence)
+    try { this.unnamed(byCaller, false); } catch (e) { this.stopRun("the run does not name its callers, and the store has ids on record by caller"); throw e; }
     yield "rho2";
     // Q7: model time resumes at the larger of the wall clock and the largest instant the store holds
     this.lastWall = Date.now();
@@ -1240,6 +1274,7 @@ export class DurableRuntime {
     // An error of the store before this leaves the run with none (Lemma U rests on the notes)
     this.started = true;
     for (const [k, names] of pairs) giveNotice(this.opts, pairText(k, names));
+    this.unnamed(byCaller, true);
     // a wall clock that went back since the store's last instant is a notice too (the runtime's own clock only: a host's is its own)
     if (!this.opts.clock && hwm > this.lastWall) giveNotice(this.opts, `the wall clock at the restart is ${hwm - this.lastWall} ms behind the largest instant the store holds; model time goes on from that instant with the monotonic clock`);
     // (a store that cannot read one instance here cuts no other's: its error is thrown at the end)
@@ -1746,7 +1781,7 @@ export class DurableRuntime {
       const sent = ds.flatMap((d) => d.sent);
       const c = yield* this.commitSteps(x, D, r6, P, inst, {
         step: inp ? (unit ? "unit" : "delivery") : "timer", breach, sent, mon, ...(occ.length ? { occ } : {}),
-        ...(inp ? { input: { ids: inp.ids, port: inp.port, ...(inp.from !== undefined ? { from: inp.from } : {}), ...(inp.content ? { content: inp.content } : {}) }, conv: inp.conv } : {}),
+        ...(inp ? { input: { ids: inp.ids, port: inp.port, ...(inp.from !== undefined ? { from: inp.from } : {}), ...(inp.content ? { content: inp.content } : {}) }, conv: inp.conv, callers: inp.before !== undefined } : {}),
         // R3: the step that takes the message (or discards or replays it as a copy) sets fence[S] in its commit; and a
         // request's echo of this store lifts the holds of its sender's records (R4)
         ...(took && inp && inp.from !== undefined && inp.generation !== undefined ? { took: { store: inp.from, generation: inp.generation } } : {}),
@@ -2048,7 +2083,7 @@ export class DurableRuntime {
    * Returns the new commit's id. A commit answered `fenced` stops the run (a crash at χ2); a conflict is a breach.
    */
   private *commitSteps(x: string, D: Snapshot, r6: { outside: (q: Queue) => boolean; fenced: readonly number[]; stopped: ReadonlySet<number> }, P: Payload, inst: InstanceData | null,
-    o: { step: string; breach: string[]; id?: string; occ?: string[]; mon?: Monitors; sent?: Outbound[]; input?: { ids: string[]; port: string; from?: string }; conv?: Json; response?: Json; trace?: Json; settles?: RecordKey[]; lost?: Omit<Lost, "id">; took?: Peer; echo?: { from: string; of: Peer }; answeredOn?: { port: string; by?: Peer } }): Gen<CommitId> {
+    o: { step: string; breach: string[]; id?: string; occ?: string[]; mon?: Monitors; callers?: boolean; sent?: Outbound[]; input?: { ids: string[]; port: string; from?: string }; conv?: Json; response?: Json; trace?: Json; settles?: RecordKey[]; lost?: Omit<Lost, "id">; took?: Peer; echo?: { from: string; of: Peer }; answeredOn?: { port: string; by?: Peer } }): Gen<CommitId> {
     const m = this.mem(x);
     const c = commitId(this.nonce, ++this.n);
     const v = D.state?.v ?? 0;
@@ -2136,7 +2171,7 @@ export class DurableRuntime {
     const kept = this.unabsorbed(known, inst);
     // (a unit settled lost stays here until a commit after its telling)
     const lost: Lost[] = [...P.lost.filter((t) => !m.lostTold.has(t.id)), ...(o.lost ? [{ id: c, ...o.lost }] : [])];
-    const payload: StoredPayload = { inst: inst === null ? null : JSON.stringify(inst), index, breaches, evicted, fence, peers, ...(Object.keys(verified).length ? { verified } : {}), mon, ...(Object.keys(kept).length ? { known: kept } : {}), ...(Object.keys(aged).length ? { aged } : {}), ...(lost.length ? { lost } : {}) };
+    const payload: StoredPayload = { inst: inst === null ? null : JSON.stringify(inst), index, breaches, evicted, fence, peers, ...(Object.keys(verified).length ? { verified } : {}), mon, ...(Object.keys(kept).length ? { known: kept } : {}), ...(Object.keys(aged).length ? { aged } : {}), ...(lost.length ? { lost } : {}), ...(P.callers || o.callers ? { callers: true } : {}) };
     // the outbox entries the step found taken (its lazy receipts), or a timeout dropped: settled in this commit. A held
     // unit settled so keeps its hold (R4), and so is kept (D2): a lazy receipt is not an answer of the receiver's store,
     // and R4's answered lifts (its own answered hand-off's settlement, an echo, which lifts commit records) do not reach
