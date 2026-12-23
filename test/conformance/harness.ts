@@ -708,7 +708,10 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
       }
       return v;
     };
-    if (want.timers) want.timers = Object.fromEntries(Object.entries(want.timers).map(([n, v]) => [n, unitAt(v)]));
+    // viz run lists the timers at dates after the others; the runtime lists every timer in the order of its declaration
+    // (then those of map entries), which is the order compared
+    const declared = pair.component.timers, rank = (n: string) => (declared.includes(n) ? declared.indexOf(n) : declared.length);
+    if (want.timers) want.timers = Object.fromEntries(Object.entries(want.timers).sort(([a], [b]) => rank(a) - rank(b)).map(([n, v]) => [n, unitAt(v)]));
     if (JSON.stringify(timers ?? {}) !== JSON.stringify(want.timers ?? {})) return `step ${k + 1}: timers ${JSON.stringify(timers ?? {})}, viz run ${JSON.stringify(want.timers ?? {})}`;
     if (sorted(snap.protocol as Record<string, unknown>) !== sorted(want.protocol)) return `step ${k + 1}: protocol ${JSON.stringify(snap.protocol)}, viz run ${JSON.stringify(want.protocol)}`;
     // in flight from the component: the runtime holds the messages that are not copies, in the harness's order

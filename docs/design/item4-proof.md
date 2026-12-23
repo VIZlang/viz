@@ -4,7 +4,8 @@ The proof document of item 4 of the 0.2 design (docs/design/0.2-design.md, "Name
 (D16)", obligation PO6). It defines what a date type with a named zone means, including the instants where the
 wall clock jumps forward (a gap) or back (an overlap), proves that the checker stays exact with it and that the
 runtime computes the same clock, and lists what the proof rests on. **Status: reviewed, and section 12
-decided (2026-12-19); M1, M2 and M3 are built (section 10; what was decided while building M2 and M3 is in 5.5).**
+decided (2026-12-19); M1 to M5 are built (section 10;
+what was decided while building them is in 5.5 and 5.6); O1, O3 and O5 to O8 of section 11 are open.**
 
 ## 1. Goal
 
@@ -331,8 +332,8 @@ and for a program whose date types all have fixed offsets, it is 0.1's search by
 - **Z5.** The runtime reads its clock once per step (0.1) and computes `now(D)`, a timer's first instant and the
   range check with the shared functions on the same table, so at every instant they equal the model's, which uses the
   same functions in the checker and in `viz run`.
-- **The cache.** The verdict cache of item 10 (PO16) keys on everything a verdict depends on; the release and the
-  tables' hashes join the key.
+- **The cache.** VIZ has no verdict cache yet. The one of item 10 (PO16) will key on everything a verdict depends on;
+  the release and the tables' hashes join the key (O8).
 
 ### 5.5 As built (M2 and M3)
 
@@ -490,8 +491,8 @@ The release is the input every proof above takes as given. What VIZ does with it
   choice per non-empty segment (empty units remove choices), and a program whose only date is `now(D)` has a fixed
   number of states per unit. The extrapolation constant grows from G to max ℓ_i (25 h instead of 24 h for days in a
   zone with a one-hour overlap), which can only refine zones where a constant of the program lies between the two.
-- **E4** (item 5) treats the clock of dates by its boundary list (docs/design/item5-proof.md, section 3.4), so named
-  zones need no further change there.
+- **E4** (item 5) has no dates yet and refuses them (`type.outside_e4`). Its proof treats the clock of dates by its
+  boundary list (docs/design/item5-proof.md, section 3.4), so named zones need no further change there.
 - **Acceleration of periodic timers** (item 7) does not touch the tickers in 0.2 (docs/design/item7-proof.md, open
   item O3).
 
@@ -500,7 +501,7 @@ The release is the input every proof above takes as given. What VIZ does with it
 | Id | Assumption | Side | How it is reported |
 |---|---|---|---|
 | A-TZ1a | The pinned table agrees with the host's tz data for the zone at every step's instant | monitored (Q7 (a), always on for a program with a named zone) | breach `tz_rules_differ` when the host's tz data, read only by the monitor, gives the zone another offset at the step's instant, or has no data for the zone (reported at the first observation of each instance, 5.6) (the verdict, the runtime's clock and every step still use the pinned table) |
-| A-TZ1b | The host's tz data states the rules the zone's authorities apply at the step's instant: a government may change its rules after a release, and a range in the future is exactly where this happens | assumed, named | not reported by the monitor: when the host's data carries the same outdated rule as the pinned release, the two agree and no breach is raised; keeping the host's tz data updated, and `viz tz-diff` (O2), narrow it |
+| A-TZ1b | The host's tz data states the rules the zone's authorities apply at the step's instant: a government may change its rules after a release, and a range in the future is exactly where this happens | assumed, named | not reported by the monitor: when the host's data carries the same outdated rule as the pinned release, the two agree and no breach is raised; keeping the host's tz data updated narrows it, and so would `viz tz-diff` (proposed in O2, not built) |
 | A-TZ2 | The vendored TZif files are the compilation of the pinned release by its own compiler | assumed, named; checked in CI, and by the release workflow on the commit it packs, by recompiling from the archives of pinned SHA-512 (`scripts/tz-check.sh`) | a CI failure, not a runtime breach |
 | A-TZ3 | The runtime's version and its tz release are the module's | monitored | the runtime refuses the module (`runtime.tz_mismatch`, PO17's A3) |
 | A-CLK | The host clock reads POSIX time (UTC without leap seconds) | assumed, named, unchanged from 0.1 | the timer lag and `outside_date_range` breaches of 0.1 see a clock that jumps |
@@ -510,8 +511,9 @@ A-TZ1, that the pinned release states the rules the zone's authorities apply for
 conjunction of A-TZ1a and A-TZ1b: the monitor watches its first part, the pinned table against the host's data, and
 the second, the host's data against the authorities, stays a named assumption.
 
-The verdict's ledger (item 10) names the release and the zones for every program with a named zone: a `proved` for
-such a program reads "under the rules of tz 2026f for Europe/Paris", which is exactly what was proved.
+A proof of a program with a named zone names the release and the zones, in the key `tz`, and in `range` ("under the
+rules of tz 2026f for Europe/Paris") when a clock of the program is in one (5.5). The verdict's ledger of item 10, once
+it is built, takes them from there.
 
 ## 9. Gates and mutations
 
@@ -535,8 +537,9 @@ such a program reads "under the rules of tz 2026f for Europe/Paris", which is ex
   with a fixed offset, every
   function equals 0.1's.
 - **G3. Conformance cases.** Europe/Paris in March and October 2027 with G = 1d, 1h and 30min; a zone with a 30-minute
-  shift (Australia/Lord_Howe); a zone whose clock went back across midnight (the later day starting at the first
-  midnight and lasting 25 hours); a zone with a historical offset in seconds; a timer at an empty label; a timer at a
+  shift (Australia/Lord_Howe); a zone whose clock went back after it had shown midnight (the later day starting at the
+  first midnight and lasting 25 hours: `zone-midnight-passed`), and one whose clock went back at midnight, not yet shown
+  (the earlier day lasting 25 hours: `zone-midnight`); a zone with a historical offset in seconds; a timer at an empty label; a timer at a
   date armed before a gap and before an overlap for a label after it (5.2 (5)); an hourly range ending at the empty
   02:00 of a spring transition (5.2 (1)), alone and as the later-declared of two clocks, the earlier one with a
   boundary at its end; a window `D[0..2]` across a gap; two clocks in different zones. Each is a
@@ -577,7 +580,7 @@ such a program reads "under the rules of tz 2026f for Europe/Paris", which is ex
 | M2 | The language | the syntax of `zone` and `tz` (Q8, Q3), the typechecker (with `type.date_range_empty`, 5.2 (1)), labels, `viz run` (`advance`, `start`), the trace and wire formats. **Built** (5.5): the parser and the typechecker (`syntax.zone_name_form`, `syntax.tz_form`, `type.zone_needs_tz`, `type.tz_release`, `type.unknown_zone`, `type.date_range_empty`), the package's zones by name (`lang/zones.ts`), labels in every format as in 0.1, `viz run`; tested by `test/zones.ts`. There is no `viz format` command to extend. The wire is the runtime's, so its cases are M4's |
 | M3 | The checker | the ticker lengths and its guard at the last non-empty unit (5.2 (1)), `Clocks`, `timeConstants`; G5; the regression gate G7. **Built** (5.5): the five sites of 5.2 (1), `Clocks`, `longestUnit`, `Clocks.pass`; G5 (`run-timed.ts --zones` and the written programs of `test/zones.ts`); G7 (`differential/dates-golden.json`, recorded with the checker of before M2); the mutations of M2 and M3, each failing a gate |
 | M4 | The code and the runtime | the module's data and the validator (PO17 part 2), the runtime's timer at a date (5.2 (5)), the runtime's check (`runtime.tz_mismatch`), the HTTP adapter; G3, G6; Q7's monitor, always on for a program with a named zone, and its gate (a host whose data differs from the pinned table at a step's instant, and one without the zone: each reported once). **Built** (5.6): the module's zones and their hash (`lang/zones.ts`, `zoneRef`), the validator, the load check, the timer at a date, the monitor (`runtime/host-zone.ts`), in the durable runtime too; G3 (`test/conformance/cases/zone-*`), G6 and the monitor's gate, with their mutations (`test/zones-runtime.ts`). `gen.named_zones` and `runtime.named_zones` are retired: they stay in the registry, and nothing gives them |
-| M5 | Documentation | docs/spec.md "Dates", docs/limitations.md (the entry "A named time zone is fixed in the program" checked against what is built), an example |
+| M5 | Documentation | docs/spec.md "Dates", docs/limitations.md (the entry "A named time zone is fixed in the program" checked against what is built), an example. **Built:** docs/spec.md, "Named zones"; `examples/daily-cutoff`, whose wrong component is proved with `zone +01:00` and has a counterexample in Paris (`test/examples/check-examples.ts` checks both), in the tour, the conformance tests and every test that walks the examples |
 
 M1 is independent of everything else in 0.2. M3 and M4 need M2.
 
@@ -619,7 +622,8 @@ M1 is independent of everything else in 0.2. M3 and M4 need M2.
   that date: the restored timer then fires at the instant of the old rules. The program was checked again under the new
   release (its `tz` clause and its module name it), but the stored state is one that the old rules made. Nothing
   reports it today, except the monitor when the host already has the new rules before the upgrade. The durable runtime is
-  not exported yet, so no released program can meet it. Solutions: (a) the store records the release and the hashes of
+  not exported yet, and `Runtime.exportInstance` and `importInstance`, which it uses, are not documented for a host, so no
+  documented use can meet it. Solutions: (a) the store records the release and the hashes of
   the zones with each instance, and the runtime refuses, or reports as a breach, an instance of other rules; (b) the
   date each timer waits for is stored too, and a restore arms it again at f(L_d) under the new rules, after a proof that
   the state so changed is one the new model reaches; (c) an upgrade across releases drains the timers at dates first.
@@ -639,6 +643,12 @@ M1 is independent of everything else in 0.2. M3 and M4 need M2.
   start. Solutions: (a) hold a start as whole ms and its decimals apart, and count the ticks from the two, so that
   every start of at most 9 decimals of ms is the one written; (b) refuse such a start with `trace.decimals`.
   Proposed: (a).
+
+- **O8. The release in the key of a verdict cache.** No cache exists, so no verdict can be reused under other rules.
+  When item 10 builds it, its key must hold the release and, for each date type of a named zone, the hash of its rules
+  (5.6). By Lemma 7 the hash alone keeps the verdict; the release is in the text of the proof. Solutions: (a) both in the
+  key; (b) the version of the package, which fixes the release, and so every table. Proposed: (b) if the key has the
+  version anyway, which a change of the checker needs, else (a).
 
 ## 12. Decisions for the owner
 

@@ -26,8 +26,24 @@ breaking changes.
 - **`runtime.tz_mismatch` of a zone the runtime's release does not have** gave the release as both `module` and
   `runtime`; it gives the hash the module has, and `none`.
 
+- **The durable runtime: a response owed past its bound was reported again by each retry of a refused unit
+  (OP-10 of docs/design/durable-proof.md).** `onViolation` got the same late response once per retry, in one run and in the
+  next. The commit of a refused unit now keeps, in the ledger of the responses reported late, those that the instance
+  before the unit owes, so each is reported once; one of a trigger inside the unit goes with the unit. The statement and
+  its proof are in docs/design/po11-proof.md, section 9.
+- **The ledger of the responses reported late grew with each of them, in the runtime and in the durable store (OP-11).** An
+  instance now keeps the entries of what it still owes, at most one for each `respond … within` property. What is
+  reported does not change.
+- **A generated module with `start T at` and date arithmetic, such as `start T at day_start(d) + 16`, did not pass
+  `tsc --strict`.** The runtime's type of the date was narrower than what the module gives it (`HandlerContext.startDate`).
+  The module's text and what it does are unchanged. Found by `examples/daily-cutoff`.
+
 ### Added
 
+- **An example with a named time zone, `examples/daily-cutoff` (item 4 of 0.2, milestone M5)**: a daily collection at 16:00
+  in Paris and a promise of 24 hours. Its wrong component is proved with a fixed offset, and has a counterexample on the
+  day of 25 hours. docs/spec.md, "Named zones", also says what a proof assumes of the rules, and what to do when a new
+  release of the tz database comes.
 - **Named time zones in the generated code and the runtime (item 4 of 0.2, milestone M4; docs/spec.md, "Named zones";
   docs/design/item4-proof.md, 5.6).** `viz gen` and the runtime take a program whose date types name a zone. A module
   records each zone's name, the release and a hash of the rules its dates read, and the validator compares them with the
@@ -36,7 +52,7 @@ breaking changes.
   runtime compares the host's tz data with the program's release at each step, and reports a difference, or a zone the
   host does not know, once per stretch as the breach `tz_rules_differ`; no step reads the host's data. The codes
   `gen.named_zones` and `runtime.named_zones` stay in the registry and are no longer given. Tested by
-  `test/zones-runtime.ts`, nine conformance cases (`test/conformance/cases/zone-*`) in process and over HTTP, and the
+  `test/zones-runtime.ts`, ten conformance cases (`test/conformance/cases/zone-*`) in process and over HTTP, and the
   gates `f3` and `owes` of the durable runtime. A module of a program without a named zone is the same, byte for byte.
 - **Named time zones in the language and the checker (item 4 of 0.2, milestones M2 and M3; docs/spec.md, "Named
   zones"; docs/design/item4-proof.md).** A date type may name a zone of the IANA database, `date 1h in A .. B zone

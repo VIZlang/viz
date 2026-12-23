@@ -609,11 +609,11 @@ const MUTATIONS: Mutation[] = [
   { name: "unit-zones-forgotten", what: "PO11 (i), A5: a refused unit's commit keeps the ledger of the host's tz data as before the unit", file: "runtime/index.ts",
     edits: [["...(a.tz ? { tz: a.tz } : {}), ...(a.obs", "...(b.tz ? { tz: b.tz } : {}), ...(a.obs"]] },
   { name: "unit-reading-forgotten", what: "PO11 (i), A2: a refused unit's commit keeps the counters as before the unit", file: "runtime/index.ts",
-    edits: [["...(a.state.tl ? { tl: a.state.tl } : {}) }, origin: a.origin,", "}, origin: a.origin,"]] },
+    edits: [["...(a.state.tl ? { tl: a.state.tl } : {}) }, late, origin: a.origin,", "}, late, origin: a.origin,"]] },
   { name: "unit-counts-forgotten", what: "PO11 (i): a refused unit's commit keeps the counts of the observations as before the unit (the next occurrence gets the number of one recorded)", file: "runtime/index.ts",
     edits: [["...(a.obs ? { obs: a.obs } : {}) };\n  }", "...(b.obs ? { obs: b.obs } : {}) };\n  }"]] },
   { name: "unit-found-uncounted", what: "PO11 (i): a refused unit that finds an occurrence and leaves the ledgers as they were commits no count (an episode begun and ended in it)", file: "runtime/index.ts",
-    edits: [["if (seen(a) === seen(b) && !found.some((o) => o !== null && /^A[235]\\|/.test(o))) return before;", "if (seen(a) === seen(b)) return before;"]] },
+    edits: [["late.join() === b.late.join() && !found.some((o) => o !== null && /^A[235]\\|/.test(o))) return before;", "late.join() === b.late.join()) return before;"]] },
   { name: "unit-end-uncommitted", what: "PO11 (i): a refused unit that finds no breach commits nothing (the end of an episode, or a counter's reading, is lost)", file: DUR,
     edits: [["const inst = refused && unit ? this.inner.observed(", "const inst = refused && unit ? !cap.breach.length ? P.inst : this.inner.observed("]] },
   { name: "unit-new-entity-forgotten", what: "PO11 (i): a unit refused whole on an entity with no stored instance leaves none (its episode is found again)", file: "runtime/index.ts",
@@ -627,15 +627,25 @@ const MUTATIONS: Mutation[] = [
   { name: "unit-key-default", what: "PO11 (i): the instance a refused unit leaves on a new entity has the runtime's key of the entity, not the host's (instanceKey)", file: "runtime/index.ts",
     edits: [["      const s = this.initialOf(entity);\n      if (s.k !== \"ok\") return before;", "      const s = this.sem.initial(this.sem.opts.per ? { key: Runtime.instanceKey(entity) } : {});\n      if (s.k !== \"ok\") return before;"]] },
   { name: "unit-moves-unspent", what: "PO11 (i), A2: a refused unit's commit keeps the counter's reading and not the moves back it spent", file: "runtime/index.ts",
-    edits: [["{ tl: a.state.tl } : {}) }, origin", "{ tl: { ...a.state.tl, r: b.state.tl!.r } } : {}) }, origin"]] },
+    edits: [["{ tl: a.state.tl } : {}) }, late", "{ tl: { ...a.state.tl, r: b.state.tl!.r } } : {}) }, late"]] },
   { name: "unit-generations-kept", what: "PO11 (i): a refused unit's commit keeps the generations it gave (the timer armed before it is stale)", file: "runtime/index.ts",
     edits: [["return { ...rest, state: { ...b.state, ...(a.state.tl", "return { ...rest, gen: a.gen, state: { ...b.state, ...(a.state.tl"]] },
   { name: "unit-deferral-forgotten", what: "PO11 (i): a unit refused because a member is deferred keeps nothing of what it observed", file: DUR,
     edits: [["const inst = refused && unit ? this.inner.observed(", "const inst = refused && unit ? last?.outcome === \"deferred\" ? P.inst : this.inner.observed("]] },
   { name: "unit-one-zone", what: "PO11 (i), A5: a refused unit's commit keeps the episode of one zone alone", file: "runtime/index.ts",
     edits: [["{ tz: a.tz } : {}), ...(a.obs", "{ tz: a.tz.slice(0, 1) } : {}), ...(a.obs"]] },
-  { name: "unit-responses-kept", what: "PO11 (i): a refused unit's commit keeps the ledger of the responses reported late, of a state it does not keep", file: "runtime/index.ts",
-    edits: [["return { ...rest, state: { ...b.state, ...(a.state.tl", "return { ...rest, late: a.late, state: { ...b.state, ...(a.state.tl"]] },
+  { name: "unit-responses-kept", what: "PO11 (i): a refused unit's commit keeps every response reported late, also of a trigger inside the unit", file: "runtime/index.ts",
+    edits: [["...(i.past?.dropped ?? []), ...a.late])].filter((e) => owed.has(e))", "...(i.past?.dropped ?? []), ...a.late])]"]] },
+  { name: "unit-responses-forgotten", what: "PO11 (i): a refused unit's commit forgets the responses it reported late (each retry reports them again)", file: "runtime/index.ts",
+    edits: [["[...new Set([...b.late, ...(i.past?.dropped ?? []), ...a.late])]", "[...new Set([...b.late])]"]] },
+  { name: "unit-responses-answered", what: "PO11 (i): a refused unit's commit forgets a response it reported late when a later member answered it", file: "runtime/index.ts",
+    edits: [["...(i.past?.dropped ?? []), ...a.late])]", "...a.late])]"]] },
+  { name: "unit-responses-uncommitted", what: "PO11 (i): a refused unit that reported a response late, and observed nothing else, commits nothing", file: "runtime/index.ts",
+    edits: [["seen(a) === seen(b) && late.join() === b.late.join() && ", "seen(a) === seen(b) && "]] },
+  { name: "responses-never-dropped", what: "PO11: the ledger of the responses reported late keeps those answered (it grows with the run)", file: "runtime/index.ts",
+    edits: [["if (!owed.has(e)) { inst.late.delete(e);", "if (false) { inst.late.delete(e);"]] },
+  { name: "responses-all-dropped", what: "PO11: a step forgets the responses reported late that are still owed (the next one reports them again)", file: "runtime/index.ts",
+    edits: [["if (!owed.has(e)) { inst.late.delete(e);", "if (true) { inst.late.delete(e);"]] },
   { name: "instance-field-unlisted", what: "PO11 (i): a new field of the persisted instance, of which nothing says whether a refused unit's commit keeps it", file: "runtime/index.ts",
     edits: [["    state: i.state, inflight: [...i.inflight],", "    state: i.state, entries: i.gen.size, inflight: [...i.inflight],"]] },
   { name: "a3-range-late", what: "PO11, A3: the ranges of the date clocks judged 20 ms late (an episode begins, and ends, after the clock did)", file: "runtime/index.ts",
@@ -3922,12 +3932,13 @@ component C for W {
 // PO11 (i): the instance the observation commit of a refused unit holds (`Runtime.observed`), field by field
 
 /** where each field of that instance comes from: the instance before the unit (or, on an entity with none, the initial
- *  one, as the unit's attempt created it), the attempt (what it observed of the world), or either (a field no entry
- *  changes). Every field of `InstanceData` and of `State` is here: a new one has to be added, or the check fails (and the
+ *  one, as the unit's attempt created it), the attempt (what it observed of the world), either (a field no entry
+ *  changes), or, for the responses reported late, both: of the entries before the unit and the attempt's, those of a
+ *  response that the instance before the unit owes. Every field of `InstanceData` and of `State` is here: a new one has to be added, or the check fails (and the
  *  types do not match) */
-type From = "before" | "attempt" | "fixed";
+type From = "before" | "attempt" | "fixed" | "owed";
 const KEPT_OF_REFUSED: Record<Exclude<keyof RtT.InstanceData, "state">, From> = {
-  inflight: "before", seen: "before", exch: "before", gen: "before", due: "before", late: "before", lagged: "before",
+  inflight: "before", seen: "before", exch: "before", gen: "before", due: "before", late: "owed", lagged: "before",
   peer: "before", replies: "before", dropped: "before",
   origin: "attempt", outside: "attempt", tz: "attempt", obs: "attempt",
 };
@@ -3967,6 +3978,7 @@ function watchRefusedUnits(mod: Mod): void {
       const { state, ...rest } = d, { tl, ...s } = state as Inst;
       return new Map<string, unknown>([...Object.entries(rest), ...Object.entries(s).map(([k, v]) => [`state.${k}`, v] as [string, unknown]), ...Object.entries((tl ?? {}) as Inst).map(([k, v]) => [`state.tl.${k}`, v] as [string, unknown])]);
     };
+    const props = (this as unknown as { sem: { service: { properties: { name: string }[] } } }).sem.service.properties;
     const [B, A, C] = [base, attempt, r ?? base].map(flat), text = (v: unknown) => JSON.stringify(v ?? null);
     if (r !== before) w.kept++;
     for (const k of new Set([...B.keys(), ...A.keys(), ...C.keys()])) {
@@ -3977,8 +3989,10 @@ function watchRefusedUnits(mod: Mod): void {
       if (from === "fixed" && moved) w.wrong.push(`the field '${k}', which no entry changes, was changed by a refused unit: ${text(B.get(k))} to ${text(A.get(k))}`);
       // (a unit that commits nothing found nothing: only the counts of its observations go)
       if (r === before && k === "obs") continue;
-      const want = from === "attempt" ? A.get(k) : B.get(k);
-      if (text(C.get(k)) !== text(want)) w.wrong.push(`a refused unit's commit holds '${k}' = ${text(C.get(k))}, not ${from === "attempt" ? "its attempt's " : before ? "the one before the unit, " : "the initial one, "}${text(want)}`);
+      // (the trigger's instant of each timed property that owes a response, read from the state itself)
+      const owed = ((base.state as Inst).tc as (number | null)[][] | undefined ?? []).map((t, j) => `${props[j].name}|${t?.[0]}`);
+      const want = from === "attempt" ? A.get(k) : from === "owed" ? [...new Set([B, A].flatMap((x) => x.get(k) as string[]))].filter((e) => owed.includes(e)) : B.get(k);
+      if (text(C.get(k)) !== text(want)) w.wrong.push(`a refused unit's commit holds '${k}' = ${text(C.get(k))}, not ${from === "owed" ? "the entries, of before the unit and of its attempt, of the responses owed there, " : from === "attempt" ? "its attempt's " : before ? "the one before the unit, " : "the initial one, "}${text(want)}`);
     }
     return r;
   };
@@ -4174,6 +4188,89 @@ async function refusedUnitsKeep(mod: Mod, f: Fails, b: Backend): Promise<void> {
       f.ok(u === "refused" && first === 2 && r.got.length === 2 && ["Rome", "Paris"].every((z) => r.got.some((x) => x.text.includes(`gives Europe/${z} `))),
         `[${b}] two zones that differ from the host in one refused unit: each reported once, not again by a step and a tick (${String(u)}; ${JSON.stringify(r.got)})`);
     } finally { Intl.DateTimeFormat.prototype.formatToParts = real; }
+  }
+  // a response owed past its bound is reported once over the retries of a refused unit, whatever else they observe; that
+  // of a trigger inside the unit goes with it (OP-10 of durable-proof.md)
+  {
+    const g = await generatedFor(mod, load("contract Front {\n  message Ask\n  message Ping\n  message Say\n  message Nope\n  message Ans\n  queue 4\n  protocol { initial I  I ? Ask -> W  W ? Ping -> W  W ? Say -> S  S ! Ans -> I  I ? Nope -> I  W ! Ans -> I }\n}\nservice S {\n  provides cli: Front\n  time { timer lag 10s }\n  property answered: after cli?Ask respond cli!Ans within 100ms\n}\n",
+      "component C for S {\n  on cli?Ask { }\n  on cli?Ping { }\n  on cli?Say { send cli!Ans }\n  on cli?Nope { }\n}\n"), "kept-late");
+    const start = (store = backendOf(mod, b).forRun(), generation = 1) => {
+      let reads = [1000];
+      const late: string[] = [], r = runOf(g, { store, generation, clock: () => (reads.length > 1 ? reads.shift()! : reads[0]), onViolation: (_x, v) => { if (/no response within/.test(v.message ?? "")) late.push(v.property!); } });
+      return { r, store, late, at: (...x: number[]) => { reads = x; }, ledger: () => r.d.payload("e")?.inst?.late.join() ?? "none" };
+    };
+    const one = start();
+    const asked = one.r.go("Ask");
+    one.at(1200);
+    const u = [1, 2, 3].map(() => one.r.bad("Ping")), kept = one.ledger();
+    f.ok(asked === "received" && u.join() === "refused,refused,refused" && one.late.length === 1 && kept === "answered|1000", `[${b}] a response owed past its bound, a unit refused three times: reported once, by a commit of the first (${String(asked)}; ${u.join()}; ${one.late.length}; ${kept})`);
+    // a later run, over the same store
+    const two = start(one.store, 2);
+    two.at(1300);
+    const v = [two.r.bad("Ping"), two.r.go("Ping")];
+    f.ok(v.join() === "refused,received" && !two.late.length, `[${b}] and not again by the next run, in a refused unit and in a step (${v.join()}; ${two.late.length})`);
+    // answered, asked again: another response
+    two.at(1400); two.r.go("Say"); two.r.go("Ask"); two.at(1600);
+    const w = [two.r.bad("Ping"), two.r.bad("Ping")];
+    f.ok(w.join() === "refused,refused" && two.late.length === 1 && two.ledger() === "answered|1400", `[${b}] the response to the next message is another one, reported once (${w.join()}; ${two.late.length}; ${two.ledger()})`);
+    // a trigger inside the unit, on a new entity: nothing of it is kept
+    const three = start();
+    three.at(1000, 1000, 1200);
+    const x = three.r.bad("Ask", "Ping"), none = three.ledger();
+    f.ok(x === "refused" && three.late.length === 1 && none === "none", `[${b}] a response of a trigger inside a refused unit is not in the ledger (${String(x)}; ${three.late.length}; ${none})`);
+    // and one inside a unit that answers the response owed before it: the ledger holds neither, and the one owed is reported
+    const four = start();
+    four.r.go("Ask"); four.at(1050, 1060, 1300);
+    const y = four.r.bad("Say", "Ask", "Ping"), inside = four.late.length, l4 = four.ledger();
+    four.at(1310); four.r.go("Ping");
+    f.ok(y === "refused" && inside === 1 && l4 === "" && four.late.length === 2 && four.ledger() === "answered|1000", `[${b}] a unit that answers the response owed, asks again and is refused: the one owed before it is reported by the next step (${String(y)}; ${inside}; '${l4}'; ${four.late.length}; ${four.ledger()})`);
+  }
+  // the ledger of the responses reported late holds what is owed (OP-11): each is reported once, however many there are
+  {
+    const g = await generatedFor(mod, load("contract Front {\n  message Ask\n  message Ping\n  message Say\n  message Nope\n  message Ans\n  queue 4\n  protocol { initial I  I ? Ask -> W  W ? Ping -> W  W ? Say -> S  S ! Ans -> I  I ? Nope -> I  W ! Ans -> I }\n}\nservice S {\n  provides cli: Front\n  time { timer lag 10s }\n  property answered: after cli?Ask respond cli!Ans within 100ms\n}\n",
+      "component C for S {\n  on cli?Ask { }\n  on cli?Ping { }\n  on cli?Say { send cli!Ans }\n  on cli?Nope { }\n}\n"), "kept-late-long");
+    let now = 1000;
+    const late: number[] = [], onViolation = (_x: string, v: { message?: string }) => { if (/no response within/.test(v.message ?? "")) late.push(now); };
+    // a unit that finds the response late, then answers it, and is refused: the report is kept, though the attempt dropped it
+    const r = runOf(g, { clock: () => now, onViolation }), size = () => r.d.payload("e")?.inst?.late.length ?? -1;
+    r.go("Ask"); now = 1200;
+    const u = [1, 2, 3].map(() => r.bad("Ping", "Say", "Ping"));
+    f.ok(u.join() === "refused,refused,refused" && late.length === 1 && size() === 1, `[${b}] a refused unit that reports a response late and then answers it, three times: reported once (${u.join()}; ${late.length}; ${size()})`);
+    r.go("Ping"); r.go("Say");
+    f.ok(late.length === 1 && size() === 0, `[${b}] and not by the step after it; answered, it leaves the ledger (${late.length}; ${size()})`);
+    // a long run, of the durable runtime and of the 0.1 one: one report for each late response, and the ledger bounded
+    const inProcess = new mod.R.Runtime(g, { clock: () => now, onViolation, output: () => {} });
+    for (const [what, go, len] of [["the durable runtime", r.go, size],
+      ["the 0.1 runtime", (m: string) => inProcess.receive("e", "cli", m, []).outcome, () => inProcess.exportInstance("e")!.late.length]] as [string, (m: string) => unknown, () => number][]) {
+      late.length = 0;
+      let most = 0, wrong = 0;
+      for (let k = 1; k <= 40; k++) {
+        // (the clock stands still between a trigger, its answer and the next trigger: two triggers of one instant)
+        for (const m of ["Ask", "Say", "Ask"]) if (go(m) !== "received") wrong++;
+        now += 101;
+        for (const m of ["Ping", "Ping"]) if (go(m) !== "received") wrong++;
+        if (go("Nope") !== "rejected") wrong++;
+        if (late.length !== k) wrong++;
+        most = Math.max(most, len());
+        if (go("Say") !== "received" || len() !== 0) wrong++;
+        now += 5;
+      }
+      f.ok(!wrong && late.length === 40 && most === 1, `[${b}] ${what}: 40 late responses, each reported once, and a ledger of at most one entry (${wrong} wrong; ${late.length}; ${most})`);
+    }
+    // an instance written before the rule, with entries of responses answered long ago: they hide nothing, and leave
+    late.length = 0;
+    inProcess.receive("e", "cli", "Ask", []);
+    const asked = now, old = { ...inProcess.exportInstance("e")!, late: ["answered|1", "answered|2"] };
+    now += 200;
+    inProcess.importInstance("e", old);
+    inProcess.receive("e", "cli", "Ping", []);
+    const stepped = inProcess.exportInstance("e")!.late.join();
+    inProcess.importInstance("e", { ...old, late: ["answered|1"] });
+    inProcess.receive("e", "cli", "Ping", []);
+    const kept = inProcess.observed("e", { ...old, late: ["answered|1"] }, [])?.late.join();
+    inProcess.importInstance("e", old); inProcess.tick("e");
+    const ticked = inProcess.exportInstance("e")!.late.length;
+    f.ok(late.length === 2 && stepped === `answered|${asked}` && kept === stepped && ticked === 0, `[${b}] an instance with entries of answered responses: the one owed is reported, and a step, a refused unit and a tick drop them (${late.length}; ${stepped}; ${kept}; ${ticked})`);
   }
   // the initial instance a refused unit leaves on a component with a key is the entity's
   {

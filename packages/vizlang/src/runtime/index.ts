@@ -48,7 +48,7 @@ import crypto from "node:crypto";
 import type { RType as LangType } from "../lang/typecheck.js";
 import { Value, typeName } from "../lang/typecheck.js";
 import { ordOf, shownValue } from "../lang/ordered.js";
-import { CollRun, ComponentImpl, RuntimeErr, TimeRef, TimerOp, Vars, armAt, checkValue, collFromRun, collToRun, dateTimer } from "../check/impl.js";
+import { CollRun, ComponentImpl, Int, RuntimeErr, TimeRef, TimerOp, Vars, armAt, checkValue, collFromRun, collToRun, dateTimer } from "../check/impl.js";
 import { type InModule, datesOf, offsetText, parseUnit } from "../lang/dates.js";
 import { namedZone, tzRelease, zoneRef } from "../lang/zones.js";
 import { hostOffset } from "./host-zone.js";
@@ -114,8 +114,8 @@ export interface HandlerContext {
   arm(at: TimeRef | null, what: string, where: string): number;
   /** with a date clock (F5b): now(D), the unit of the step's instant in date type `type` */
   today(type: string): number;
-  /** `start T at d`, d a date of type `spec` */
-  startDate(timer: string, d: Value, spec: DateSpec & { name: string }, where: string): void;
+  /** `start T at d`, d a date of type `spec`: its unit, or the result of date arithmetic */
+  startDate(timer: string, d: Value | Int, spec: DateSpec & { name: string }, where: string): void;
 }
 export type Handler = (v: Record<string, Value>, a: Value[], x: HandlerContext) => void;
 
@@ -504,8 +504,12 @@ interface Instance {
   gen: Map<string, number>;
   /** what was scheduled, by the same names */
   due: Map<string, Scheduled>;
-  /** the owed timed responses already reported late, by property */
+  /** the owed timed responses already reported late, as "property|instant of the trigger", while owed (at most one for
+   *  each property: po11-proof.md, section 9) */
   late: Set<string>;
+  /** not persisted: since `importInstance` made this instance (none: it did not), the entries dropped from `late` of what
+   *  the instance imported owed (`owed`), for a unit refused whole (`Runtime.observed`) */
+  past?: { owed: Set<string>; dropped: string[] };
   /** F6b, L0-F7: each timeline's first reading (in the order of `Semantics.lines`), once a step has read the
    *  counters: the instance's origin. The state holds each counter, and each timeline value, less its origin, as the
    *  model starts each counter at 0 (durable-l0.md, lemma R's η), so that the step function's exactness checks are
@@ -1049,6 +1053,17 @@ export class Runtime {
     const armed = new Set(this.sem.invariants(inst.state).filter((x) => x.what !== fired).map((x) => `${x.id ?? x.what}@${x.h}`));
     for (const id of inst.lagged) if (!armed.has(id)) inst.lagged.delete(id);
   }
+  /** The entries of `Instance.late` that the responses owed in `s` have: one for each property that owes one */
+  private owedLate(s: State): Set<string> {
+    return new Set(this.sem.alarms(s).map((x) => `${x.property}|${x.h}`));
+  }
+  /** After a step taken or a tick, the ledger of the responses reported late keeps only those still owed: a later
+   *  trigger has a later instant, so an entry dropped is never needed again (po11-proof.md, section 9) */
+  private forgetLate(inst: Instance) {
+    if (!inst.late.size) return;
+    const owed = this.owedLate(inst.state);
+    for (const e of inst.late) if (!owed.has(e)) { inst.late.delete(e); if (inst.past?.owed.has(e)) inst.past.dropped.push(e); }
+  }
 
 
   /** F6b: the reading of each timeline's counter, in the order of `Semantics.lines`; null without timelines. */
@@ -1181,6 +1196,7 @@ export class Runtime {
     const late = this.sem.alarms(s).filter((x) => now - x.h > x.b).map((x) => x.property);
     inst.state = s;
     this.forgetLag(inst, null);
+    this.forgetLate(inst);
     return { late };
   }
 
@@ -1385,6 +1401,7 @@ export class Runtime {
     inst.state = r.state;
     if (att) att.committed = true;
     this.forgetLag(inst, act);
+    this.forgetLate(inst);
     this.prune(inst, entity);
     this.peerRestarts(inst);
     this.reschedule(entity, inst, act);
@@ -1839,16 +1856,17 @@ export class Runtime {
   importInstance(entity: string, d: InstanceData | null): void {
     if (this.holds.has(entity)) throw new Error(`internal error: an instance replaced while an entry on '${entity}' is going on`);
     if (!d) { this.instances.delete(entity); return; }
-    this.instances.set(entity, instanceOf(d));
+    this.instances.set(entity, { ...instanceOf(d), past: { owed: this.owedLate(d.state), dropped: [] } });
   }
   /**
    * The durable runtime, PO11 (i): the instance `before` a unit refused whole (null: none), with what the unit's
    * attempt observed of the world, the instance of `entity` being the attempt's: the ledgers of A3 and A5, the counters'
-   * readings and moves back spent (A2), as the attempt's observations left them, and the counts of the observations.
+   * readings and moves back spent (A2), as the attempt's observations left them, and the counts of the observations;
+   * and, of the responses the attempt reported late, those that `before` owes (each reported once).
    * Nothing the unit did is in it: with no instance before the unit, the rest is the initial one, whose instant is the
    * clock's reading when the attempt made it, before any member of the unit; the time a member passed is no more kept there
    * than on an instance the unit found, whose instant stays the one before the unit. When the attempt found nothing these
-   * monitors report (`found`: its occurrences' identities) and left their ledgers as they were, it is `before` itself.
+   * monitors report (`found`: its occurrences' identities) and left these ledgers as they were, it is `before` itself.
    */
   observed(entity: string, before: InstanceData | null, found: (string | null)[]): InstanceData | null {
     const i = this.instances.get(entity);
@@ -1861,9 +1879,12 @@ export class Runtime {
       b = dataOf(this.instanceIn({ ...s.state, ...(i.made !== undefined ? { now: i.made } : {}) }));
     }
     const seen = (d: InstanceData) => JSON.stringify([d.outside, d.tz ?? [], d.origin, d.state.tl ?? null]);
-    if (seen(a) === seen(b) && !found.some((o) => o !== null && /^A[235]\|/.test(o))) return before;
+    // of a trigger inside the unit, no entry; one the attempt reported, also when a later member dropped it
+    const owed = this.owedLate(b.state);
+    const late = [...new Set([...b.late, ...(i.past?.dropped ?? []), ...a.late])].filter((e) => owed.has(e));
+    if (seen(a) === seen(b) && late.join() === b.late.join() && !found.some((o) => o !== null && /^A[235]\|/.test(o))) return before;
     const { tz: _tz, obs: _obs, ...rest } = b;
-    return { ...rest, state: { ...b.state, ...(a.state.tl ? { tl: a.state.tl } : {}) }, origin: a.origin, outside: a.outside, ...(a.tz ? { tz: a.tz } : {}), ...(a.obs ? { obs: a.obs } : {}) };
+    return { ...rest, state: { ...b.state, ...(a.state.tl ? { tl: a.state.tl } : {}) }, late, origin: a.origin, outside: a.outside, ...(a.tz ? { tz: a.tz } : {}), ...(a.obs ? { obs: a.obs } : {}) };
   }
   /** The durable runtime's retention by age (durable-proof.md 3.2), at a commit: the instance `d` (unchanged) with each
    *  group of `groups` on port `p` dropped as `prune` drops it (whole, unless the model keeps one of its records) */

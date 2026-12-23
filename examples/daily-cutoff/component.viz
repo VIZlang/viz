@@ -1,0 +1,15 @@
+// Waits for the van, and gives the order to a courier when the van is more than 24 hours away.
+component Desk for Dispatch {
+  timer van
+  timer limit
+  on cli?Order {
+    if now(Hour) >= @2027-11-01T16:00 { send cli!Closed }        // the last van of this calendar has left
+    else {
+      if now(Hour) < day_start(now(Hour)) + 16 { start van at day_start(now(Hour)) + 16 }
+      else { start van at day_start(now(Hour) + 24) + 16 }       // 24 labels of an hour: the same hour tomorrow
+      start limit after 24h                                      // 24 hours that pass
+    }
+  }
+  on van   { cancel limit  send cli!Shipped(Van) }
+  on limit { cancel van    send cli!Shipped(Courier) }
+}

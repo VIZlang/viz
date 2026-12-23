@@ -2,7 +2,7 @@
 
 [Getting started](getting-started.md) checks two components written with the forms of 0.x. This tour goes through
 what 0.1 adds, one feature at a time. Each section has an example in [examples/](../../examples) with two
-components: one that the checker proves, and one with a realistic bug that it catches. Run any of them with
+components: one that the checker proves, and one with a realistic bug that it catches. One section is of 0.2. Run any of them with
 
 ```
 viz check examples/<name>/service.viz examples/<name>/<component>.viz
@@ -75,6 +75,28 @@ the protocol does not allow.
 Timers (`timer T`, `start T after D`), instants in messages (`time[A..B]`), comparisons of two instants, and
 calendar dates (`type Day = date 1d in … zone …`, with `now(Day)` and `add_months`) are in the reference, under
 "Time" and "Dates".
+
+## Dates in a named time zone (0.2)
+
+[examples/daily-cutoff](../../examples/daily-cutoff) promises that an order leaves within 24 hours. A van collects
+every day at 16:00 in Paris, so the dates count hours of that zone, and the service names the release of its rules:
+
+```
+type Hour = date 1h in @2027-10-30T00:00 .. @2027-11-01T23:00 zone Europe/Paris
+
+service Dispatch {
+  tz 2026f
+  …
+  time { timer lag 1min }
+  property promise: after cli?Order respond cli!Shipped or cli!Closed within 1441min
+}
+```
+
+`component-next-van.viz` makes every order wait for the next van. With `zone +01:00` in the service the vans are 24 hours
+apart, and it proves. In Paris the clocks go back in the night to 31 October 2027, the vans are 25 hours apart, and
+`promise` fails for an order placed on the 30th just after the van has left. `component.viz` also starts a timer that counts
+elapsed time, `start limit after 24h`, and gives the order to a courier when it fires first; it proves. See "Named zones"
+in the reference.
 
 ## Arithmetic and amounts
 
