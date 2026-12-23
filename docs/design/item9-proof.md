@@ -1341,8 +1341,8 @@ violation that is another of its kind), and runs the reference under the rules, 
 the first 95 random ones, with each mutant that some program reaches. A mutant must be caught, by a rule or by a
 crash, or be in `sweep-accepted.ts` with a proof that it changes nothing for any program the rules read, or with what
 is not held (OI-16); the run fails otherwise, and when a mutant of that list is caught. As of this version it makes
-2,786 mutants, and 1,570 are in a place that a program reaches: 1,077 are caught by a rule, 297 by a crash, 86 have a
-proof and 110 are not held. The other 1,216 are in a place that no program of it reaches (`--unreached` lists them):
+2,805 mutants, and 1,570 are in a place that a program reaches: 1,076 are caught by a rule, 298 by a crash, 86 have a
+proof and 110 are not held. The other 1,235 are in a place that no program of it reaches (`--unreached` lists them):
 forms that the rules do not read or no program has (OI-16), tests of an action that no search asks for, what an
 earlier check stops first, and conditions that have one value in all of these programs. **So 11.1 claims the rules
 above for the mutants of those operators on those programs, and nothing of the places not reached.** It is not in `npm
