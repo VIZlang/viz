@@ -525,7 +525,7 @@ ${time}}
   ], (m, mutated) => { const why = wrong(mutated); line(!!why, `the mutation '${m.name}' fails: ${why || "nothing fails"}`); });
   // a second build that has wrong names (here one that notes nothing) is an internal error, never a counterexample
   const unnoted = { name: "the second build notes nothing", file: "check/keyed.ts" as const, from: "{ ...sem.opts, noteForgotten: true }", to: "{ ...sem.opts }" };
-  await eachMutant([unnoted, { ...unnoted, name: "and is given as it is", also: ["    return replayed();\n  };", "    return build(id, f, count);\n  };"] }], (m, mutated) => {
+  await eachMutant([unnoted, { ...unnoted, name: "and is given as it is", also: [["    return replayed();\n  };", "    return build(id, f, count);\n  };"]] }], (m, mutated) => {
     let said: string;
     try { const r = mutated(TOKEN[0], TOKEN[1]); said = r.result === "violation" ? `a counterexample, for which viz run gives ${runComponent(TOKEN[0], TOKEN[1], { trace: r.steps }).result}` : show(r); } catch (e) { said = (e as Error).message; }
     line(m.also ? said === "a counterexample, for which viz run gives stopped" : /^internal error: viz run does not reproduce the counterexample step for step/.test(said), `${m.name}: ${said.slice(0, 120)}`);

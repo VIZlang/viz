@@ -633,15 +633,19 @@ component C for S {
 - **Acceleration** (0.2). `viz check --accelerate` (`accelerate: true` in the library, off by default) skips whole
   periods of a timer that re-arms itself for the same duration and changes nothing else, while nothing else can happen
   (no message, fault, other timer or timeout, and no bound of a timed property): a 5 s poll inside a deadline has the
-  same number of states whatever the deadline. The result is the same whenever both searches conclude; `states` and
-  `transitions` differ. A violation found after a skip is reported by the search without acceleration, which then
-  runs: it is that search's, counterexample included, byte for byte. If that search reaches a limit first (the state
+  same number of states whatever the deadline. When something else can happen in the period (a client that may send at any
+  time) and the timer lag L is not 0, the periods P are explored one at a time up to the ⌈P / L⌉-th after the firing, and
+  all the later ones together, as one zone: a 1 s heartbeat with a lag of 50 ms has the same number of states inside a
+  minute or a month. The result is the same whenever both searches conclude; `states` and `transitions` differ. A
+  violation found after either is reported by the search without acceleration, which then runs: it is that search's,
+  counterexample included, byte for byte. If that search reaches a limit first (the state
   budget), the result is `inconclusive` with the code `limit.accelerated_trace`, and its reason names the violation
   found. When the search met such a timer, a result other than a counterexample has `acceleration`: `jumps`, the chains
-  of periods skipped; `stepped`, the firings explored one at a time because something else could happen in the period,
-  which are not accelerated yet (a client that may send at any time, for example); and a `note` that says so when there
-  are any. The option changes nothing on a program without time or without such a timer. The definitions and the proof
-  are in docs/design/item7-proof.md.
+  of periods skipped; `tails`, the firings whose later periods were taken as one zone (or are none, when another deadline
+  comes first); `stepped`, the firings with a lag of 0 explored one at a time because something else could happen in the
+  period, which are not accelerated yet; and a `note` that says so when there are any. The option changes nothing on a
+  program without time, without such a timer, or with a clock of dates (`now(D)`, a timer at a date, a window of a date
+  field). The definitions and the proof are in docs/design/item7-proof.md.
 - **Two stored instants compared** (D2). Every constant of such a comparison, positive and negative, is a constant
   of G*. Each successor zone is split, before the extrapolation, on the difference of each pair of instants held in
   variables: below each constant, equal to it, or between two; each piece is a successor, and after the
@@ -755,8 +759,7 @@ on cli?Cancel { if now(Day) < end { send cli!Refund(round_div(price * (end - now
 
 ### Named zones
 
-**In 0.2.** `--engine bdd` takes the values of these types and refuses a program that reads their clock, as with any
-date type (`type.outside_e4`).
+**In 0.2.** `--engine bdd` takes these types, their values and their clock, as any date type.
 
 ```
 type Hour = date 1h in @2027-03-01T00:00 .. @2027-03-31T23:00 zone Europe/Paris
@@ -1288,7 +1291,8 @@ diagrams (BDDs, built in, with no dependency), instead of listing them value by 
   and each check that an external's argument is an exact integer is tried both ways, each under its condition. The
   verdict is the default engine's. The differential test compares
   both on random programs (`test/differential/run-e4.ts`, with `--opaque` on programs with opaque values, with `--dates`
-  on programs with dates, and with `--edge` on ranges at 2^53 - 1 and -(2^53 - 1)).
+  on programs with dates, with `--clock` on programs that read their clock, and with `--edge` on ranges at 2^53 - 1 and
+  -(2^53 - 1)).
 - **Opaque values.** They are not in the sets: a skeleton (a state without its integers) keeps them, renamed as in the
   default search ("Values"), so two states that differ only by a renaming have one skeleton. A peer's message takes, in
   each opaque field, a value present in the state, a new one that an earlier field of the message took, or one more new
@@ -1299,8 +1303,15 @@ diagrams (BDDs, built in, with no dependency), instead of listing them value by 
   integers. A calendar function is a table, made with the calendar itself and checked at every date of the interval its
   argument can take (for `add_months`, for every number of months of its interval too); its errors are the default
   engine's, a date beyond the calendar included. The calls that a check's tables take are counted before they are made:
-  beyond `--max-states`, the search stops as `inconclusive` (`limit.e4_calendar_calls`). The dates of a named zone are
-  values like the others. The proof is in [design/item5-proof.md](design/item5-proof.md) (PO8).
+  beyond `--max-states`, the search stops as `inconclusive` (`limit.e4_calendar_calls`). Tables that only runs after a
+  cut read (rule 5.3), which the search does not list, are not in that count; their calls are bounded by as many again.
+  The dates of a named zone are values like the others. The proof is in [design/item5-proof.md](design/item5-proof.md)
+  (PO8).
+- **The clock of dates**, in a program without `time`. The boundaries of all the clocks are one list, and a state holds
+  the number of those passed: one more integer of the sets. A run starts at any instant ("The clock of dates"), and
+  `now(D)` and the windows are read from that number. The list is bounded as the default search bounds the starts of a
+  run (`limit.date_stretches`). A proof has the same `range`, and a counterexample the `start` that the default search
+  writes.
 - **Counterexamples.** A failure is found at the first breadth-first level where it is possible. Its witness picks
   values in the failing set and a predecessor at each level before. `viz run` replays it, so the counterexample has
   the usual format, with concrete values, such as `Set(n=500000001)`. At one level, E4 reports a check on a state
@@ -1308,8 +1319,8 @@ diagrams (BDDs, built in, with no dependency), instead of listing them value by 
 - **Output.** The result has `"engine": "bdd"`; `states` counts skeletons.
 - **Subset.** The forms of 0.x: integers, enums, bools and opaque values, `+` and `-`, plain ports, faults, externals
   that are not `pure`, dates and values of `duration` types, and properties that bind no integer and no date field (they
-  may bind opaque ones). A program that reads the clock of dates (`now(D)`, or a window `D[a..b]` of a received field)
-  is refused, and so is any other program, with an error that says why; it is checked without `--engine`.
+  may bind opaque ones). `now(D)` and the windows of received fields are taken in a program without `time`. Any other
+  program is refused, with an error that says why; it is checked without `--engine`.
 - **Cost.** Sets that relate many integers can grow large. The search stops as `inconclusive`, with `"engine":
   "bdd"`, beyond 4,000,000 BDD nodes (checked as each node is made), beyond 64 integer places in a state, or beyond
   `--max-states` skeletons (the same default as the other engines).

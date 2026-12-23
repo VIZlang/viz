@@ -39,8 +39,7 @@ suggests. The language reference is [spec.md](spec.md).
   the counters, which keep their reading, as after any refused step (it is what the world did).
 - **A named time zone is fixed in the program** (docs/spec.md, "Named zones"): each date type has one zone, and a zone
   chosen per instance is O1 of docs/design/item4-proof.md, section 11. `--engine bdd` takes
-  the dates of a named zone as values, and refuses a program that reads the clock of dates (milestone M3 of
-  docs/design/item5-proof.md, section 10).
+  the dates of a named zone and their clock, in a program without `time`.
 
 ## Checks that are narrower than they look
 
@@ -74,7 +73,7 @@ suggests. The language reference is [spec.md](spec.md).
   value of its range, and a wide range multiplies the states by its size. Integers that are only stored,
   forwarded and compared with `==` and `!=` cost no more than opaque values (see "Values" in
   [spec.md](spec.md)). When the budget runs out, the `inconclusive` reason names the fields sent in full.
-  Engine E4 (`--engine bdd`) keeps them as sets instead, for programs without 0.1 forms (see "Engine E4" in
+  Engine E4 (`--engine bdd`) keeps them as sets instead, in a program of its subset (see "Engine E4" in
   [spec.md](spec.md)).
 - **State budget.** The search stops when it has found more states than its budget (`--max-states`,
   10,000,000 by default) and returns `inconclusive`, with the budget in `max_states` and the variables
@@ -113,9 +112,10 @@ suggests. The language reference is [spec.md](spec.md).
     (reviewed; two cited results still to be checked against the papers before the release).
   - A timer re-armed periodically inside a long deadline costs about deadline / period zones (a 5 s poll inside
     24 h is about 17,000); a year of 1 s polls exhausts the default budget. `--accelerate` (0.2) skips the periods in
-    which nothing else can happen, and the poll's cost no longer depends on the deadline. Periods in which something
-    else can happen (clients that may send at any time) keep the cost, until milestone M2 of
-    docs/design/item7-proof.md.
+    which nothing else can happen, and with a timer lag it explores the others (clients that may send at any time)
+    together from the (period / lag)-th on: the cost no longer depends on the deadline. The others keep the cost when the
+    lag is 0, and so does every timer of a program with a clock of dates (`now(D)`, a timer at a date, a window of a
+    date field; docs/design/item7-proof.md, O4 and O3).
   - An instant cannot be sent, passed to an external or bound in a property.
   - The runtime checks the timed responses (`within`) when time passes (`tick`) and at each step, not between.
 - **Faults (0.1).**
@@ -195,8 +195,11 @@ suggests. The language reference is [spec.md](spec.md).
   - The generated code runs a `for` in the collection's order only. That order is one the checker explores, so every
     run of the code is a run of the model; but a trace of `viz run` that gives another `order` for a loop whose body
     does not commute cannot be reproduced by the runtime.
-- **Engine E4 (0.1).** `--engine bdd` takes the forms of 0.x, with properties that bind no integer field; a state
-  has at most 64 integer places, and the search stops as `inconclusive` beyond 4,000,000 BDD nodes.
+- **Engine E4 (0.1).** `--engine bdd` takes the forms of 0.x, dates (their clock too, without `time`) and values of
+  `duration` types, with properties that bind no integer and no date field; a state has at most 64 integer places, and
+  the search stops as `inconclusive` beyond 4,000,000 BDD nodes, when its tables of the
+  calendar functions would take more calls than `--max-states`, or when a run can start in more stretches of its date
+  types than that.
 - **Maps and sets (0.1).**
   - An entry's instant is stored as a time variable's is: `t + D` is not, and a timer starts at `now ± D` or at a
     stored instant without an offset.

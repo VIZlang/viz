@@ -629,7 +629,7 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "order", name: "check 5: null is let in", file: F, from: "if (sender === null) {", to: "if (false) {" },
   { gate: "order", name: "check 6: allow is not checked by the adapter", file: F, from: "try { runtime.authorize(entity, port, event, sender); }", to: "try { void 0; }" },
   { gate: "apart", name: "check 6: a message is asked of allow as a read", file: RT, from: "p, `${read ? \"@\" : \"?\"}${event}`, sender);", to: "p, `@${event}`, sender);" },
-  { gate: "cors", name: "an answer without the origin", file: F, from: "    if (listed) { res.setHeader(\"access-control-allow-origin\", origin); res", to: "    if (listed) { if (p0) res.setHeader(\"access-control-allow-origin\", origin); res", also: ["    if (listed) { if (p0)", "    const p0 = !(req.url ?? \"\").startsWith(\"/no\");\n    if (listed) { if (p0)"] },
+  { gate: "cors", name: "an answer without the origin", file: F, from: "    if (listed) { res.setHeader(\"access-control-allow-origin\", origin); res", to: "    if (listed) { if (p0) res.setHeader(\"access-control-allow-origin\", origin); res", also: [["    if (listed) { if (p0)", "    const p0 = !(req.url ?? \"\").startsWith(\"/no\");\n    if (listed) { if (p0)"]] },
   { gate: "cors", name: "the origin of any page is echoed", file: F, from: "listed = origin !== undefined && origins.has(origin);", to: "listed = origin !== undefined;" },
   { gate: "cors", name: "the headers of the answer are not exposed", file: F, from: "res.setHeader(\"access-control-expose-headers\", ANSWER_HEADERS); }", to: "}" },
   { gate: "cors", name: "a cache may keep an answer", file: F, from: "    res.setHeader(\"cache-control\", \"no-store\");\n", to: "" },
@@ -721,7 +721,7 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "contracts", name: "the hash has a zone's rules", file: F, from: "rest.zone ? { ...rest, zone: rest.zone.name } : rest", to: "rest" },
   { gate: "contracts", name: "the hash has the names of the types", file: F, from: "const { name: _name, ...rest } = t as", to: "const rest = t as" },
   { gate: "contracts", name: "the hash has the sender", file: F, from: "fields(wireFields(p, m))", to: "fields(m.fields)" },
-  { gate: "contracts", name: "the hash leaves out the reads", file: F, from: "...(reads ? { reads:", to: "...(false ? { reads:" , also: ["Object.fromEntries(reads.map(", "Object.fromEntries((reads ?? []).map("] },
+  { gate: "contracts", name: "the hash leaves out the reads", file: F, from: "...(reads ? { reads:", to: "...(false ? { reads:" , also: [["Object.fromEntries(reads.map(", "Object.fromEntries((reads ?? []).map("]] },
 ];
 console.log("[the mutations: each must fail its gate]");
 let run = 0;
@@ -739,7 +739,7 @@ const play = async (m: (typeof MUTANTS)[number], h: H) => {
 };
 // a mutant of the adapter's two files is these two, beside the others in one copy of the source (a copy for each takes
 // longer than its gate); one of another file is a copy of its own
-const edited = (text: string, m: Mutation) => [[m.from, m.to], ...(m.also ? [m.also] : [])].reduce((t, [a, b]) => { if (t.split(a).length !== 2) throw new Error(`mutation ${m.name}: the text to replace occurs ${t.split(a).length - 1} times`); return t.replace(a, () => b); }, text);
+const edited = (text: string, m: Mutation) => [[m.from, m.to] as [string, string], ...(m.also ?? [])].reduce((t, [a, b]) => { if (t.split(a).length !== 2) throw new Error(`mutation ${m.name}: the text to replace occurs ${t.split(a).length - 1} times`); return t.replace(a, () => b); }, text);
 const copy = path.join(tmp, "src");
 fs.cpSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "src"), copy, { recursive: true });
 const own = (m: Mutation) => m.file === F || m.file === HTTP;

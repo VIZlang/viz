@@ -3,11 +3,11 @@
 import type { check as Check } from "../../src/check/oracle.js";
 
 /** `verdict`: the result without acceleration, or null when that search ran out of `maxStates`; `why`: how the two
- *  differ, or null; `jumps`, `stepped`: what the accelerated search did. */
-export interface Compared { verdict: string | null; why: string | null; jumps: number; stepped: number }
+ *  differ, or null; `jumps`, `tails`, `stepped`: what the accelerated search did. */
+export interface Compared { verdict: string | null; why: string | null; jumps: number; tails: number; stepped: number }
 
 export function comparePeriodic(check: typeof Check, service: string, component: string, maxStates: number): Compared {
-  const stats = { jumps: 0, stepped: 0 };
+  const stats = { jumps: 0, tails: 0, stepped: 0 };
   const out = (verdict: string | null, why: string | null): Compared => ({ verdict, why, ...stats });
   const plainStates = new Set<string>(), fastStates = new Set<string>();
   // a counterexample of either search was replayed by `viz run` inside it: one it cannot replay is thrown
@@ -28,6 +28,6 @@ export function comparePeriodic(check: typeof Check, service: string, component:
   if (only.length || missing.length) return out(verdict, `the discrete states differ: ${only.length} only with acceleration, ${missing.length} only without it: ${only[0] ?? missing[0]}`);
   const rest = (r: object) => JSON.stringify({ ...r, states: 0, transitions: 0, acceleration: undefined });
   if (rest(plain) !== rest(fast)) return out(verdict, "the results differ beyond the counts");
-  if (!stats.jumps && (plain as { states: number }).states !== (fast as { states: number }).states) return out(verdict, "no period was skipped, and the counts differ");
+  if (!stats.jumps && !stats.tails && (plain as { states: number }).states !== (fast as { states: number }).states) return out(verdict, "no period was accelerated, and the counts differ");
   return out(verdict, null);
 }

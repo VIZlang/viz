@@ -181,7 +181,8 @@ infinite order. See "Ordered values" in the reference.
 The default engine lists every value of an integer that the component compares by order or computes with, so a range
 such as `int[0..1000000000]` is out of its reach. `viz check --engine bdd` keeps those integers as sets instead, in
 binary decision diagrams, and finds the same verdicts with concrete counterexamples. It takes the forms of 0.x,
-with properties that bind no integer field; see "Engine E4" in the reference.
+dates (`now(D)` and windows too, in a program without `time`) and values of `duration` types, with properties that bind
+no integer and no date field; see "Engine E4" in the reference.
 
 ## Running the code
 

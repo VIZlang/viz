@@ -34,12 +34,14 @@ Options:
   --engine bdd     check with engine E4: the integers as sets, in BDDs, for wide
                    ranges such as int[0..1000000000]. It gives the verdict of the
                    default engine and adds "engine": "bdd". It takes the forms of
-                   0.x and dates without their clock (no now(D), no window),
-                   except properties that bind an integer or a date field, and
-                   refuses other programs. Its --max-states counts states
-                   without their integers (same default), and the calls that its
-                   tables of the calendar functions take; beyond it, or beyond
-                   4,000,000 BDD nodes, it ends "inconclusive".
+                   0.x, dates (now(D) and windows too, without 'time') and
+                   values of duration types, except properties that bind an
+                   integer or a date field, and refuses other programs. Its
+                   --max-states counts states without their integers (same
+                   default), the calls that its tables of the calendar functions
+                   take, and the stretches of the dates that a run can start in;
+                   beyond it, or beyond 4,000,000 BDD nodes, it ends
+                   "inconclusive".
   --workers N      expand the states on N worker threads (a whole number from 1
                    to ${MAX_WORKERS}; 1, the default, is the serial search). The output is
                    the same, byte for byte, as without it: only the time and the
@@ -47,12 +49,13 @@ Options:
                    stack: docs/limitations.md). It applies to the search without time; other
                    checks (with time, the forms of 0.x, --engine bdd) are serial.
   --accelerate     skip whole periods of a timer that re-arms itself (a poll, a
-                   heartbeat) while nothing else can happen. The result is the same
-                   whenever both searches conclude; the counts differ. A period in
-                   which something else can happen (a message, another timer) is not
-                   accelerated yet: "acceleration" in the output counts both. A
-                   counterexample is the one found without the option, which runs
-                   the search again without it.
+                   heartbeat) while nothing else can happen, and explore the
+                   others together from the (period / lag)-th on. The result is the
+                   same whenever both searches conclude; the counts differ. With a
+                   timer lag of 0, a period in which something else can happen (a
+                   message, another timer) is not accelerated yet: "acceleration" in
+                   the output counts each kind. A counterexample is the one found
+                   without the option, which runs the search again without it.
   --brokers MODE   how the search treats brokers (ports with redeliver or
                    dead_letter): "reference" (the default) or "native". Given, the
                    output has "search": the mode and, for native, each broker port
