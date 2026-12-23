@@ -412,6 +412,14 @@ export class OtherRules extends RuntimeErr {
   constructor(message: string, readonly runtime: object, values: Record<string, unknown>) { super(message, undefined, { code: "runtime.tz_stored_mismatch", values }); }
 }
 
+/** what the host is told of the instances `names`, made with one key by a version that allowed it (item9-proof.md 3.12, 9) */
+export const pairText = (key: string, names: string[]): string => `the instances ${names.map((x) => `'${x}'`).join(" and ")} have one key, ${JSON.stringify(key)}: they go on, and what is proved for each key does not hold for this one`;
+/** The refusal of a name with no instance whose key is another instance's (item9-proof.md 3.12): nothing is run or made. It does not
+ *  name the other; `runtime`: whose instances they are; `entity`: the name refused */
+export class InstanceKeyTaken extends RuntimeErr {
+  constructor(readonly runtime: object, readonly entity: string, key: string) { super(`the instance key of '${entity}', ${JSON.stringify(key)}, is another instance's: two instances never have one key`, undefined, { code: "runtime.instance_key_taken", values: { entity, key } }); }
+}
+
 /** What the texts of the errors of one entry may still take together (rule H, docs/design/durable-proof.md 3.9): their
  *  characters, and the values and fields read to write an object out. The host's errors may hold one another in any way, so
  *  that each text is short and all of them have no end in practice */
@@ -814,12 +822,31 @@ export class Runtime {
     return i;
   }
 
+  /** Item 9 (item9-proof.md 3.12, Lemma I): the names of the instances there are, by their key: one, but for the pairs that a version
+   *  without this rule made. The durable runtime adds those of its store at the restart */
+  private readonly owners = new Map<string, string[]>();
+  /** the key that check 6a asked the host for, for the instance made in the same turn (3.12, 7) */
+  private asked: { entity: string; key: string } | null = null;
+  /** notes that `entity` has an instance with the key `key`: the other names of that key, when this one is new to it */
+  ownKey(entity: string, key: string): string[] {
+    const had = this.owners.get(key) ?? [];
+    if (had.includes(entity)) return [];
+    this.owners.set(key, [...had, entity]);
+    return had;
+  }
+  /** `entity` has no instance with the key `key` (none: a component without keys) */
+  private freeKey(entity: string, key: Value | undefined): void {
+    if (typeof key !== "string") return;
+    const left = (this.owners.get(key) ?? []).filter((x) => x !== entity);
+    if (left.length) this.owners.set(key, left); else this.owners.delete(key);
+  }
   private keyOf(entity: string): string { const of = this.opts.instanceKey; return of ? of.call(this.opts, entity) : Runtime.instanceKey(entity); }
   /** The instance key of an entity of a `per` component: the entity, as an opaque value. */
   static instanceKey(entity: string): string { return entity.startsWith("#") ? entity : `#${entity}`; }
 
   private initial(entity: string): State {
     const s = this.initialOf(entity);
+    if (s.k === "ok" && s.state.ik !== undefined && this.owners.get(s.state.ik as string)?.some((x) => x !== entity)) throw new InstanceKeyTaken(this, entity, s.state.ik as string);
     if (s.k !== "ok") throw new RuntimeErr(`error creating the initial state of '${entity}'`);
     return s.state;
   }
@@ -827,13 +854,19 @@ export class Runtime {
     let inst = this.instances.get(entity);
     if (!inst) {
       inst = this.instanceIn(this.initial(entity));
-      if (this.sem.timed) inst.state.now = inst.made = this.now(entity);
+      // (its key is its own from here, with no call of the host since the test: an entry made from the clock finds it)
+      if (inst.state.ik !== undefined) this.ownKey(entity, inst.state.ik as string);
+      try { if (this.sem.timed) inst.state.now = inst.made = this.now(entity); } catch (e) { this.freeKey(entity, inst.state.ik); throw e; }
       this.instances.set(entity, inst);
     }
     return inst;
   }
   /** The initial state of the instance of `entity`. */
-  private initialOf(entity: string) { return this.sem.initial(this.sem.opts.per ? { key: this.keyOf(entity) } : {}); }
+  private initialOf(entity: string) {
+    const a = this.asked;
+    this.asked = null;
+    return this.sem.initial(this.sem.opts.per ? { key: a?.entity === entity ? a.key : this.keyOf(entity) } : {});
+  }
   /** An instance in state `state`, nothing else recorded. */
   private instanceIn(state: State): Instance {
     return { state, inflight: new Map(), seen: this.sem.ports.map(() => new Map()), exch: this.sem.ports.map(() => null), gen: new Map(), due: new Map(), late: new Set(), lagged: new Set(), peer: new Map(), replies: new Map(), ...(this.rules.length ? { rules: this.rules } : {}) };
@@ -921,7 +954,15 @@ export class Runtime {
 
   /** Item 9: the key of the conversation of every message to `entity` on `port`, when it is the instance's own (a `provides`
    *  port of a `per` component): such a message needs no key. Null on any other port */
-  ownConversation(entity: string, port: string): Value { return this.sem.kind[this.port(port)] === "inst" ? this.instances.get(entity)?.state.ik ?? this.keyOf(entity) : null; }
+  ownConversation(entity: string, port: string): Value {
+    if (this.sem.kind[this.port(port)] !== "inst") return null;
+    const had = this.instances.get(entity)?.state.ik;
+    if (had !== undefined) return had;
+    const a = { entity, key: this.keyOf(entity) };
+    this.asked = a;
+    queueMicrotask(() => { if (this.asked === a) this.asked = null; });
+    return a.key;
+  }
   /** Item 9: whether a message on `port` needs its conversation's key (`receive`'s `key`) */
   needsKey(port: string): boolean { return this.sem.kind[this.port(port)] === "keyed"; }
 
@@ -2209,9 +2250,14 @@ export class Runtime {
    *  for what reads no rule (a settlement, a view of the state) */
   importInstance(entity: string, d: InstanceData | null, settling = false): void {
     if (this.holds.has(entity)) throw new Error(`internal error: an instance replaced while an entry on '${entity}' is going on`);
-    if (!d) { this.instances.delete(entity); return; }
+    const had = this.instances.get(entity)?.state.ik;
+    if (!d) { this.freeKey(entity, had); this.instances.delete(entity); return; }
     const other = this.otherRules(entity, d);
     if (other && !settling) throw other;
+    // (a pair that a version without 3.12 made goes on, and is told: once, as the first import of the second name)
+    if (had !== d.state.ik) this.freeKey(entity, had);
+    const pair = d.state.ik !== undefined ? this.ownKey(entity, d.state.ik as string) : [];
+    if (pair.length && !settling) console.error(`viz runtime: ${pairText(d.state.ik as string, [...pair, entity])}`);
     // (the same rules, under this module's release and names)
     this.instances.set(entity, { ...instanceOf(d), ...(other || !this.rules.length ? {} : { rules: this.rules }), past: { owed: this.owedLate(d.state), dropped: [] } });
   }

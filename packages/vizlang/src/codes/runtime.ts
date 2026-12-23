@@ -42,6 +42,8 @@ export const RUNTIME = {
   "runtime.contract_mismatch": { rule: "spec.md#requests-reads-and-senders-01", summary: "A request whose Viz-Contract is not the hash of the port's contract: its client was made for another version; refused with 409, nothing read or recorded." },
   "runtime.unauthenticated": { rule: "spec.md#requests-reads-and-senders-01", summary: "A request whose sender the host's authenticate refused; refused with 401, nothing read or recorded." },
   "runtime.sender_refused": { rule: "spec.md#requests-reads-and-senders-01", summary: "A message or a read from a sender that 'allow' does not list for it.", values: ["port", "event"] },
+  // not a step's error either: thrown before any step, by both runtimes, and an answer of both HTTP adapters
+  "runtime.instance_key_taken": { rule: "spec.md#generating-code-and-running-it", summary: "An entry on a name of an entity that has no instance, whose instance key is another instance's: two instances never have one key. Nothing is run, made or recorded; refused with 409 over HTTP.", values: ["entity", "key"] },
   "runtime.key_reuse": { rule: "spec.md#requests-reads-and-senders-01", summary: "A request that opens a conversation, under 'key fresh', with the key of a conversation that closed. It is not run (the 'code' of a rejected Delivery)." },
   "runtime.id_reuse": { rule: "spec.md#requests-reads-and-senders-01", summary: "A request whose id was another request's: another content, conversation or sender. It is not run (the 'code' of a rejected Delivery)." },
   // not a step's error: the durable HTTP adapter's answer (422) to a unit with more ids than the capacity of a port

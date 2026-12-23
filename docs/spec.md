@@ -1589,7 +1589,12 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   rejected (`late` or `window`).
 - **Keys.** On a keyed port, `receive(entity, port, msg, values, { key })` names the conversation, and each
   outbound message has `key`. A `per` component's instance key is the entity with `#` in front
-  (`instanceKey` changes it). The runtime keeps a conversation per key, counts them against `max` and
+  (`instanceKey` changes it). **Two instances never have one key**: an entry (a message, a read, a tick) for an entity
+  that has no instance, and whose key is another entity's instance's (`a` and `#a`, or two names for which `instanceKey`
+  gives one key), throws a `RuntimeError` of code `runtime.instance_key_taken`, over HTTP 409 with
+  `"outcome": "rejected"` and that code. Nothing is run, made or recorded, and the key stays with the name whose instance was
+  made first, across restarts, until the host removes it (`importInstance` of `null`, in process). `instanceKey` is asked once for each request to a name with no instance.
+  Two instances with one key that an older version stored go on, and the host is told of them at the restart (`onNotice`; in process, standard error); a third name is refused. The runtime keeps a conversation per key, counts them against `max` and
   refuses an opening beyond it (outcome `refused`). An opening that finds `max + 1` conversations on the port
   (open ones, and closed ones with a message of the component still in flight) is one the semantics' peer cannot
   send yet: it is not taken (outcome `deferred`, no event, nothing recorded, its id included), and the sender
@@ -1728,7 +1733,8 @@ that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Req
   sender's retry is delivered. (Requests never nest: a step runs synchronously, and the server takes the next
   request after it; the refusal comes from a host callback that calls the runtime itself.)
 - Outgoing: each message the component sends is POSTed to the peer of its port with `Message-Id` and
-  `Idempotency-Key` set to its id, and `Conversation-Key` on a keyed port. A 2xx or 4xx answer settles it; a network error, a timeout or a 5xx is
+  `Idempotency-Key` set to its id, and `Conversation-Key` on a keyed port. A 2xx or 4xx answer settles it; a network error, a timeout, a 5xx, or a 409
+  `runtime.instance_key_taken` (no instance of the receiver took the message) is
   retried (3 tries by default), and then the message is lost: settled as lost, and passed to `onLost`. One queue
   (an entity's port, and on a keyed or `key exchange` port one conversation) is sent one message at a time, in order: a message
   is POSTed once the one before it on its queue is settled, whatever its retries. `peers` that cannot be read (a getter
@@ -1771,7 +1777,7 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   taken whole in one step (200, `"outcome": "taken"`, with each message's delivery) or not at all (`"outcome":
   "refused"`, with the status of the first message not taken, and its `Retry-After` when that is a 503). A unit is taken only on a 2xx answer (a redirect is
   not followed, and takes nothing); it is tried up to 3 times, each try bounded by the timeout from its start, the
-  connection included; a unit whose tries all had an answer that does not take it is lost (but for the answers of a
+  connection included; a unit whose tries all had an answer that does not take it is lost, and `onNotice` says so, with the last answer (but for the answers of a
   VIZ receiver that keep it in flight, below, and but for a unit that an attempt with no known outcome, or an earlier
   run of the service, also one that stopped cleanly, may have handed: it stays in flight, and is handed again until it
   is taken), and at the first try

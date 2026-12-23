@@ -326,3 +326,4 @@ runtime.rr_needs_durable
 runtime.origin_refused
 runtime.contract_mismatch
 runtime.unauthenticated
+runtime.instance_key_taken

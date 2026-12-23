@@ -460,7 +460,8 @@ unsettled, its outcome unknown, and is handed again. A `lost` answer says only t
 line 7 settles `u` lost (rule 6) only when no other attempt may have reached the receiver: not after an attempt
 answered `unknown`, not for a unit an earlier run may have handed (the head unit of its queue at this run's restart),
 not for a held unit (R4, O3), and not before the run's first commit on `x` after a takeover (the state record read is
-of a lower generation). Otherwise `u` stays unsettled, its outcome unknown, and is handed again. An `unknown` answer
+of a lower generation). Once that settlement is committed, `onNotice` tells the host of the unit lost, and why (the last
+answer with its code, or that nothing was sent). Otherwise `u` stays unsettled, its outcome unknown, and is handed again. An `unknown` answer
 need not be committed: the next run takes the head unit of each queue at its restart as one whose outcome is unknown,
 in memory, before any callback of the host (`Mem.unknown`; Lemma U, below). R4's hold does not carry this: the stop
 records of the earlier runs lift it (O2 (b)), at the first commit after a clean stop. When the settlement commit does

@@ -927,6 +927,46 @@ the owner's standing approval; all are for the owner's veto.
    as for a message: it has nothing to say of the instance.
 10. *Check 6a* reads the instance's key from its record in the store, after `allow`; the host's `instanceKey` is asked for a name with no instance.
 
+### 3.12 One instance for each key (OI-23 (a))
+
+The model of a `per` component has one instance for each key. The runtime makes an instance for each *name* of an entity, and takes its key from
+the host's `instanceKey`, or from the name with `#` in front of one that does not begin with it. So two names with one key made two instances, and a property proved
+for that key was false of the two together. From here **an instance is made only when no other instance has its key** (Lemma I, 6.14). The
+points are for the owner's veto; it changes an answer that exists, and the changelog says so.
+
+1. *What is refused.* Every entry on a name that has no instance and whose key is another instance's: a message, a unit, a read, a snapshot, a tick, and a timer or a timeout. A name that
+   has an instance is never asked for its key again and never refused for it. The refusal is an error with the code `runtime.instance_key_taken` (`InstanceKeyTaken`), thrown as
+   `runtime.sender_refused` is, and not a rejected `Delivery`, which the durable runtime would put on record. It names the entity asked for and its key, and not the other entity, so a host that passes the text on tells nothing.
+2. *Over HTTP*, in both adapters and for every program: 409 `{"outcome": "rejected", "code": "runtime.instance_key_taken"}`, with a constant text. A client does not
+   try again: the other instance keeps its key. A VIZ sender settles the unit `lost` after its tries (rejected: a 503, with which the unit's queue would wait behind it for ever),
+   and **its host is told why, with the code in the text**. `serveHttp` takes any other 4xx for an answer that took the message; this one says that no instance did, so it is tried again and then
+   given to `onLost`, whose `why` is `HTTP 409 runtime.instance_key_taken` and what it means. `serveDurable` had no word for its host when it settled a unit `lost`: `onNotice` now has one for every
+   such unit, whatever the cause (the message or the last of the unit, its queue, and the last answer or that nothing was sent), so this one is told by the same path as the others.
+   Only the refusal of this runtime for this name is answered so: one that another runtime of the host gave, and that a hook passed on, is an error of the host.
+3. *Where it stands.* After the form, the contract, `authenticate`, `allow` and check 6a, and before the instance is made: a caller who may not send learns no more than today. One who may
+   learns that the key has another name, and nothing of the instance: not its name, its state or whether it goes on. The refused entry runs no handler, commits nothing, records no id, arms nothing and takes no key.
+4. *Which name has the key.* The one whose instance is made first. The test and the claim are one synchronous act, after `instanceKey` returned: an entry that the host makes from inside
+   `instanceKey` is before it, and one from inside the step is after it and refused. In the durable runtime an instance is made by its first commit. The entry that
+   makes it has the key from its claim on, and loses it at its end when no instance was committed (a unit refused whole, a tick, a clock that threw; but a step that the host's error cut has its instance on record, as an
+   observation, and so its key); after a commit that threw, once a read of the store says so.
+5. *After a crash* the one with a commit in the store has the key. With none, neither has, and the first to come has it. A commit whose answer was lost is in the store or is not,
+   and the restart reads which. A run that a later one fenced may hold a claim: its commit is refused, so the claim makes no instance.
+6. *An instance that ended* (its conversations closed, no handler left to run) is still the instance of its key: when its conversation opens again, the model has the same instance, with its variables, and so has the runtime. The durable runtime
+   removes none, so a key stays with its name for as long as the store does. In process, a host that removes an instance (`importInstance` of `null`) frees its key, and says by it that the story of the key is over.
+7. *`instanceKey` is asked once* for each request to a name without an instance: the key that check 6a compared is the one the instance is made with. It is asked for no name that has one, at the restart neither. When it throws, the
+   entry fails as before, and nothing is claimed.
+8. *The restart finds the owner of each key without asking.* The key is on record in the instance (`state.ik`), and the restart reads every instance already, for its check: it fills a map from key to names,
+   and each first commit adds to it. A request looks in the map, and reads no other instance. **The store has no new field and no index, and every byte of it is as before.** The cost is one key and one name
+   in memory for each instance stored. An instance quarantined at the restart has its key all the same, when its record can be read; when not, a notice says that a second name of its key would not be refused.
+9. *Pairs stored already* go on, each under its own name, with their timers and hand-offs: to stop one would lose what it was given. The guarantee does not hold for their key, and the restart says so with one notice (`onNotice`) for each such key,
+   which has the names. A third name of that key is refused. In process, where `importInstance` is the restart, the second of a pair is taken, and is told on standard error once, since that runtime has no notices.
+10. *What does not change*: a component without `per`, which has no key and no map; and one whose names have different keys, whose answers, records and calls of the host are the same, but for the second question that 7 leaves out.
+
+**Tests** (`test/instance-key.ts`), each point with a mutation: the program of two names `a` and `#a`, proved `at_most 1` for its `Ok`, which gives two `Ok` for `#a` before the
+change, in process, in the durable runtime and over both adapters; the refusal with the store's log and the instances compared before and after; a race from inside `instanceKey` and from
+inside a step or the clock; a commit that throws, applied or not, in the run that goes on and in the next; an entry that commits nothing, then the other name; what the host of a VIZ sender is told; an `instanceKey` that counts its calls, throws, or changes its answer;
+a store with a pair, its notice, and a third name; and the bytes of a store of a program with different keys, against those of the version before.
+
 ## 4. The generated client
 
 ### 4.1 Form
@@ -1677,6 +1717,29 @@ headers present; a header with an empty value has a line, and is not one that is
 So a `Viz-Contract` or an `Authorization` that is added to a signed request, changed, taken away, or given under the other's name on the way makes another string, and
 the signature fails (EU of durable-op6.md 11.3); and a signed answer to one of the two requests is no answer to the other, since `a(q, r)` holds `m(q)`. With `Viz-Try` in it, the answer is of one try, as in item 1.
 
+### 6.14 Lemma I (one instance for each key)
+
+**Lemma I.** Let `X` be a store (in process: a runtime) in which no two instances have one key, and let every instance be made as 3.12 says. Then at every instant no two instances of `X` have
+one key; and for each key `k`, the steps of the instances with key `k`, over every run of `X`, are the steps of one instance.
+
+*Proof.* By induction on the instants at which an instance is made; between them nothing changes, since the key of an instance is written when it is made and by no step after.
+*In process.* The map `M` has exactly the pairs (key, name) of the instances there are: each is added with its instance and leaves with it. An instance of a name `x` is made when `x` has none and
+`M` has no name for its key `k`. The test, the claim and the making are in one synchronous sequence with no call of the host in it, so no other entry comes between.
+*In the durable runtime.* Let `g` be the generation of the run that makes `x` by a commit answered `ok` or lost and applied. The run fenced the store at its start and then read every instance. An instance made before that fence was read. One made
+after it was made by a run with a generation of at least `g`: the store applies no commit of a lower one (SA2g), and lists every instance that has a record (SA3). If one of a higher generation had fenced the store before the commit of `x`, that commit would be refused, against
+the assumption. So every instance there is at the commit was read at the restart or committed by this run, and is in `M`: this run adds a name at its claim, before the commit, and takes it out only when the store says that nothing of `x` was committed: a commit whose
+outcome the run does not know (it threw) keeps the claim until a read of `x` tells. So no instance with key `k` is there at the commit of `x`.
+*The steps.* With one instance for `k` from its making on, every step with key `k` is that instance's. In process, a host that removes it ends the story of `k` by its own word (3.12, 6). ∎
+
+**What it restores.** A property proved of the component `for each` key speaks of a run of the model, which has one instance with key `k`. The runtime's instance refines such a run (PO1 of durable-proof.md for its commits), and by the lemma
+all that the runtime does with key `k` is that run: `at_most 1` for each key holds of the key, whatever the names that callers use. It does not hold for a key of a pair that
+was stored before (3.12, 9), which the notice names.
+
+**What a caller learns** (Lemma S). The refusal is a function of the map alone. It comes after `allow`, has one constant text, and tells that some other name has the key, which 3.9 did not list. A caller who may send to both names could learn it from
+`Conversation-Key` already; one whom `authenticate` lets in by one name alone learns that somebody used the other. (To hide it, the refusal would have to look like an answer of an instance, and be false.)
+
+**What it costs** (Lemma W). One look in a map for each entry on a name without an instance. A refused entry adds nothing to it, so names made up by callers do not add up.
+
 ## 7. The closed loop: the ledger rows of item 9
 
 | Item | Side | Monitor or reason |
@@ -2310,7 +2373,7 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
   stored already with one key go on, with a notice at the restart. (b) A default that is one to one (`#` before every name): `#a`
   has the key `##a` then, which changes the key of each instance that a host names by the opaque value itself, and leaves an `instanceKey`
   that is not one to one. (c) The second name is another name of the first instance: a host that decides by the entity's name in
-  `authenticate` would let in by one name whom it keeps out by the other. Recommendation: (a). To be decided by the owner: it touches the names of instances.
+  `authenticate` would let in by one name whom it keeps out by the other. **Decided by the owner (2026-12-23): (a), for 0.2.** **Built**: 3.12, 6.14, `test/instance-key.ts`.
 - **OI-24, a host that stops giving `authenticate` to `serveDurable`, or names its callers otherwise.** Requests are on record
   by their sender and their id (3.11, 6). If a later start gives no `authenticate`, or one that gives another name to the same
   caller, a retry of a request taken before is a new request and runs a second time, with nothing reported. The host promises the same value for
@@ -2318,6 +2381,13 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
   looked for among the second members of the pairs on record, which finds the first case and not the second, and costs a look at every id kept
   for the port; (c) the store keeps the fact that its host gives `authenticate`, and a start without it is refused, which finds the first
   case at the start and costs one record. Recommended: (c), when the store's own records change next.
+  **What (c) needs (a proposal, not built).** *The field.* The store's interface has no record of the whole store, and a new one would be a new assumption of every backend. So the fact is kept by instance, as an
+  optional member of its payload: `callers: true`, written by the first commit that records an id under a sender, and by each one after. It is absent otherwise, so a host that never gives `authenticate` has the bytes of today. It cannot
+  be read off the ids: a client may send a `Message-Id` that is the text of a pair, and would then keep the service from starting. *The start.* The restart reads every instance already. One without `authenticate` that finds a `callers` is refused with a
+  code of its own (`runtime.callers_unnamed`), which names the first such instance and how many there are. The look is before the fence too, so that a start that will be refused does not stop the run that serves (the member never goes away, so what is seen
+  then holds after it). A host that means it says so with an option for that start, which takes the ids on record as nobody's: a retry of one runs again, as today, and a notice says it. *The version before* reads the store: it does not know the member, ignores it, and drops it
+  at its next commit on the instance. So a store that went back a version and came again has it only on the instances not committed meanwhile: on the others the host gets today's behavior, and never a start refused
+  wrongly. (To have the version before refuse the store instead, the format would have to change for it, and a host could not go back: rejected.) *What it does not find:* the second case, a host that names the same caller otherwise. That one stays with the promise of (a).
 
 ## 14. Decisions for the owner
 

@@ -189,6 +189,16 @@
       ]
     },
     {
+      "code": "runtime.instance_key_taken",
+      "area": "runtime",
+      "rule": "spec.md#generating-code-and-running-it",
+      "summary": "An entry on a name of an entity that has no instance, whose instance key is another instance's: two instances never have one key. Nothing is run, made or recorded; refused with 409 over HTTP.",
+      "values": [
+        "entity",
+        "key"
+      ]
+    },
+    {
       "code": "runtime.instant_none",
       "area": "runtime",
       "rule": "spec.md#time-01",

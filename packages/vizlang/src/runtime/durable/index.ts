@@ -59,7 +59,7 @@
 // themselves, so that a test can pause a run at any point and resume it later (a pause is a delay, durable-op6.md
 // Lemma D). Everything is synchronous (decision Q13): the store's operations, the step, the checks.
 import { performance } from "node:perf_hooks";
-import { ClockWentBack, Runtime, RuntimeError, StepError, checkModuleVersion, clocksOff, describeThrown, recordDropped, recordElsewhere, roomFor, recordsTaken, type Delivery, type Generated, type InstanceData, type Outbound, type RuntimeOptions, type Scheduled, type Value } from "../index.js";
+import { ClockWentBack, InstanceKeyTaken, Runtime, RuntimeError, StepError, checkModuleVersion, clocksOff, describeThrown, pairText, recordDropped, recordElsewhere, roomFor, recordsTaken, type Delivery, type Generated, type InstanceData, type Outbound, type RuntimeOptions, type Scheduled, type Value } from "../index.js";
 import { ageOf, type AgeOf } from "../age.js";
 import { ErrorsRead, SeveralErrors, causeOf, giftsSoFar, holds } from "../errors.js";
 import { refuseClauses } from "../frontend.js";
@@ -221,7 +221,7 @@ export interface HandOff {
    *  does not (the HTTP adapter: the pause after an attempt with no known outcome) */
   hold(steps?: boolean): () => void;
   /** with a `fenced` answer, the receiver's words (they name the fence): the runtime puts them in its notice of what the
-   *  answer did, the run stopped or, of a stale run of the receiver, nothing (R3) */
+   *  answer did, the run stopped or, of a stale run of the receiver, nothing (R3); with a `lost` one, why: in its notice of the unit settled so */
   words?: string;
   /** the transport's answer: `taken` (the peer took the unit), `lost` (this attempt was never written: the unit is
    *  settled lost only when no other attempt may have reached the receiver, 3.5), `unknown` (the transport gave up
@@ -442,6 +442,8 @@ interface Mem {
   listed: boolean;
   waits: boolean;
   quarantined: boolean;
+  /** the store had no instance of it when this entry read it, and no commit has made one since */
+  none?: boolean;
   /** the ids of the breaches of the payload this run has reported, and the identities of the occurrences among them,
    *  each with the id it was reported under */
   reported: Set<string>;
@@ -905,6 +907,32 @@ export class DurableRuntime {
   // -----------------------------------------------------------------------------------------------------------------
   // The executor's memory, the window, the reads, the checks, the stop and the effects.
 
+  /** item9-proof.md 3.12: the names whose first commit threw: whether the store has an instance of each, and so whether its key is
+   *  taken, only a read says */
+  private readonly unsure = new Set<string>();
+  /** before an entry on a name with no instance: what the store says of those */
+  private sureKeys(x: string): void {
+    this.unsure.delete(x); // (x was read for this entry, and is imported as read)
+    for (const y of [...this.unsure]) {
+      if (this.held.has(y)) continue;
+      let D: Snapshot;
+      try { D = this.store.read(y); } catch { continue; } // (it keeps its key until a read says that it has none)
+      this.unsure.delete(y);
+      if (!this.payloadOf(D).inst) this.inner.importInstance(y, null);
+    }
+  }
+  /** Lemma W: a name refused for its key (the error `e`), of which the store had nothing, leaves nothing in this run's memory */
+  private unkept(x: string, had: boolean, e: unknown): unknown {
+    if (!had && isA(e, InstanceKeyTaken)) this.mems.delete(x);
+    return e;
+  }
+  /** the end of an entry on `x`: the key it took is free again when no instance was made */
+  private endKey(x: string): void {
+    const m = this.mems.get(x);
+    if (!m?.none) return;
+    m.none = false;
+    if (!this.unsure.has(x)) this.inner.importInstance(x, null);
+  }
   private mem(x: string): Mem {
     let m = this.mems.get(x);
     if (!m) this.mems.set(x, (m = { acked: new Set(), handed: new Set(), effects: [], committed: false, listed: false, waits: false, quarantined: false, reported: new Set(), occ: new Map(), again: new Set(), unknown: new Set(), owes: "nothing", marks: 0, pumps: 0, paying: false }));
@@ -930,6 +958,7 @@ export class DurableRuntime {
     return () => {
       this.held.delete(x);
       this.ageCtx.delete(x);
+      this.endKey(x);
       const failed = f.clock !== at;
       if (failed) this.owe(x);
       return failed;
@@ -1121,10 +1150,16 @@ export class DurableRuntime {
     const errs: HostErrors = { first: null };
     const healthy: string[] = [];
     let hwm = -Infinity;
+    // item9-proof.md 3.12: the key of each instance, as it is on record (the host is not asked), and the keys of two or more
+    const pairs = new Map<string, string[]>();
     for (const x of this.store.list()) {
       const D = this.store.read(x);
       const m = this.mem(x);
       m.listed = true;
+      if (this.inner.sem.opts.per) try {
+        const k = this.payloadOf(D).inst?.state.ik as string | undefined, others = k === undefined ? [] : this.inner.ownKey(x, k);
+        if (others.length) pairs.set(k!, [...others, x]);
+      } catch { giveNotice(this.opts, `the record of the instance '${x}' cannot be read, nor its key: a second name of that key would not be refused`); }
       try { this.checkX(x, D, false); } catch (e) {
         // a breach quarantines x; the others go on
         if (isA(e, StoreBreach)) { if (e.hookFailed) this.keep(errs, e.hookError); continue; }
@@ -1150,6 +1185,7 @@ export class DurableRuntime {
     // every instance is checked, and the head units noted: from here an entry is taken (a host's, from a callback below).
     // An error of the store before this leaves the run with none (Lemma U rests on the notes)
     this.started = true;
+    for (const [k, names] of pairs) giveNotice(this.opts, pairText(k, names));
     // a wall clock that went back since the store's last instant is a notice too (the runtime's own clock only: a host's is its own)
     if (!this.opts.clock && hwm > this.lastWall) giveNotice(this.opts, `the wall clock at the restart is ${hwm - this.lastWall} ms behind the largest instant the store holds; model time goes on from that instant with the monotonic clock`);
     // (a store that cannot read one instance here cuts no other's: its error is thrown at the end)
@@ -1258,7 +1294,9 @@ export class DurableRuntime {
       const D = this.store.read(x);
       this.checkX(x, D);
       none = D.state === null;
-      this.inner.importInstance(x, this.payloadOf(D).inst);
+      const inst = this.payloadOf(D).inst;
+      if (!inst) this.sureKeys(x);
+      this.inner.importInstance(x, inst);
       return { value: this.inner.read(x, port, read, args, sender === undefined ? {} : { sender }), version: D.state?.v ?? 0 };
     } finally {
       release();
@@ -1340,8 +1378,8 @@ export class DurableRuntime {
     /** the request refused by throwing before any step, though x was read and checked: a request of a stale run (R3), a
      *  unit over the capacity of a port with retention by age (3.7); thrown once the window is released */
     let refusal: { e: unknown } | null = null;
-    /** whether x was read and checked; whether the clock failed in the window */
-    let checked = false, failed = false;
+    /** whether x was read and checked; whether the clock failed in the window; whether the store had anything of x */
+    let checked = false, failed = false, known0 = true;
     /** a finding about the request before any step (PO11 (ii)): reported, and the request is not run */
     let found: { b: PendingBreach; report: boolean } | null = null;
     const errs: HostErrors = { first: null, x };
@@ -1353,6 +1391,7 @@ export class DurableRuntime {
       let { D, r6 } = this.readFor(x);
       this.checkX(x, D);
       checked = true;
+      known0 = D.state !== null;
       yield "chi0";
       let P = this.payloadOf(D);
       // R3: a message of a store at a generation below the one this instance has taken of it is refused before
@@ -1546,7 +1585,7 @@ export class DurableRuntime {
       }
       // rule H: a host error of its report (an onBreach that threw) or of the payment goes with it, as the 0.1 runtime
       // keeps it (`hookFailed`, `hookError`); the step's own error stays the one thrown
-      throw thrown;
+      throw this.unkept(x, known0, thrown);
     }
     // line 14: the publishers of every queue (none at a firing refused on an instance owed, as above)
     yield* this.guardSteps(errs, refused(answer) && this.later(x, inp) ? this.drainWaiting(x) : this.pumpAll(x, undefined, done !== null && taken(answer)));
@@ -1568,6 +1607,8 @@ export class DurableRuntime {
     let thrown: unknown = undefined;
     let known = false;
     // lines 3 and 4: the payload, and the 0.1 step on it
+    this.mem(x).none = !P.inst;
+    if (!P.inst) this.sureKeys(x);
     this.inner.importInstance(x, P.inst);
     let ds: Delivery[] = [];
     try { ds = run(); } catch (e) {
@@ -2009,6 +2050,7 @@ export class DurableRuntime {
     // O2 (b): the holds the stop records lift (`stopLifts`), counted on the operator's records below (OL)
     const holdLifts = stopLifts(spec);
     yield "chi1";
+    if (!P.inst && inst) this.unsure.add(x);
     const res = this.ofStore(x, () => this.store.commit(x, v, this.g, T));
     this.opts.observe?.({ t: "commit", x, result: res, T });
     if (res === "fenced") {
@@ -2016,6 +2058,8 @@ export class DurableRuntime {
       throw new RunStopped(`a commit on '${x}' answered fenced (a crash at its commit)`);
     }
     if (res === "ok") {
+      this.unsure.delete(x);
+      if (inst) m.none = false;
       m.expect = c;
       m.committed = true;
       m.acked = new Set();
@@ -2101,15 +2145,18 @@ export class DurableRuntime {
     let out: { late: string[]; breach: string[] } = { late: [], breach: [] };
     let c: CommitId | null = null;
     let occ: string[] = [];
-    let checked = false, failed = false;
+    let checked = false, failed = false, known0 = true;
     let refusal: { e: unknown } | null = null;
     const errs: HostErrors = { first: null, x };
     try {
       const { D, r6 } = this.readFor(x);
       this.checkX(x, D);
       checked = true;
+      known0 = D.state !== null;
       const P = this.payloadOf(D);
       if (this.agedPorts.size) this.agedSafe(x, P);
+      this.mem(x).none = !P.inst;
+      if (!P.inst) this.sureKeys(x);
       this.inner.importInstance(x, P.inst);
       try { out = this.inner.tick(x); } catch (e) { this.wentBack(x, e); throw e; }
       // PO11 (i): an occurrence recorded already (by a unit refused whole at the same clock, say) is not again
@@ -2138,7 +2185,7 @@ export class DurableRuntime {
       else this.opts.onBreach?.(x, out.breach);
     });
     yield* this.guardSteps(errs, this.restSteps(x, failed));
-    if (refusal) throw (refusal as { e: unknown }).e;
+    if (refusal) throw this.unkept(x, known0, (refusal as { e: unknown }).e);
     this.rethrow(errs, c ? { x, id: c, breach: out.breach } : undefined);
     return out;
   }
@@ -2506,6 +2553,7 @@ export class DurableRuntime {
     const m = this.mem(x);
     if (m.quarantined) return;
     this.hear(p, from, bare);
+    const ids = (p.h?.messages ?? []).map((o) => o.id), words = p.h?.words;
     // R3 first: a `fenced` or `deferred` answer of a run of the receiver at a generation below the one this instance
     // has taken of it is no answer (a stale run gave it): it stops and holds nothing, and the unit's outcome is unknown
     if ((how === "fenced" || how === "deferred") && from) {
@@ -2621,6 +2669,8 @@ export class DurableRuntime {
       if (h) this.opts.onUnknown?.(x, h);
       return;
     }
+    // (the messages of the unit are gone from its queue: the host is told, and why)
+    if (c && how === "lost") giveNotice(this.opts, `a hand-off of '${x}' on '${p.queue.port}': its unit (${ids.length === 1 ? "the message" : `${ids.length} messages, the last`} '${ids[ids.length - 1]}') is settled lost, no receiver having taken it${words !== undefined ? `: ${words}` : ""}`);
     // as STEP lines 12 and 13: the timers of the committed state, and the reports (the 0.1 settle runs no monitor and
     // starts no timer, so neither list is filled today and no host callback is called here; one that ever is must free
     // the publisher, as STEP does, before its error is thrown)

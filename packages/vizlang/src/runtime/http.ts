@@ -56,7 +56,7 @@ import { causeOf, errorsOf } from "./errors.js";
 import { refuseForms } from "./frontend.js";
 import { frontendOf, refusePairs, type FrontendOptions } from "./http-frontend.js";
 import { breachOf, heldBy, isA, optionsOver } from "./hooks.js";
-import { BadMessage, Delivery, Generated, OtherRules, Outbound, Runtime, Room, RuntimeOptions, Scheduled, StepError, Violation, checkModuleVersion, describeThrown, roomFor } from "./index.js";
+import { BadMessage, Delivery, Generated, InstanceKeyTaken, OtherRules, Outbound, Runtime, Room, RuntimeOptions, Scheduled, StepError, Violation, checkModuleVersion, describeThrown, roomFor } from "./index.js";
 export { contractHash, type AuthRequest, type FrontendOptions } from "./http-frontend.js";
 
 export interface HttpOptions extends FrontendOptions {
@@ -230,9 +230,11 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
           body,
           signal: AbortSignal.timeout(timeout),
         });
-        await res.arrayBuffer();
-        if (res.status < 500) { taken = true; break; }
-        why = `HTTP ${res.status}`;
+        const text = await res.text();
+        // (a name whose key is another instance's made no instance: nothing took the message, item9-proof.md 3.12)
+        const none = res.status === 409 && text.includes(KEY_TAKEN) && codeIn(text) === KEY_TAKEN;
+        if (res.status < 500 && !none) { taken = true; break; }
+        why = `HTTP ${res.status}${none ? ` ${KEY_TAKEN}: the receiver has an instance with the key of '${o.entity}' under another name` : ""}`;
       } catch (e) {
         why = (e as Error).message;
       }
@@ -365,7 +367,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     },
   }));
 
-  const front = frontendOf(runtime.service, opts, () => ({ runtime, closed: () => closed, maxBody, readBody, fieldsOf, statusOf, violation: peerViolation, told: (x) => told.has(x), refused: (v) => new RefusedStep(v) }));
+  const front = frontendOf(runtime.service, opts, () => ({ runtime, closed: () => closed, maxBody, readBody, fieldsOf, statusOf, keyTaken: (e, x) => (keyTaken(e, runtime, x) ? KEY_TAKEN_ANSWER : undefined), violation: peerViolation, told: (x) => told.has(x), refused: (v) => new RefusedStep(v) }));
   /** responses kept for Idempotency-Key, per entity, port and key, and, on a keyed port, conversation */
   const replies = new Map<string, { status: number; body: string }>();
 
@@ -409,6 +411,7 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
       } catch (e) {
         // PO11: a step that threw after it found breaches comes as a StepError; the response is its cause's, with
         // the same `breach` field as a delivery's
+        if (keyTaken(e, runtime, entity)) { reply(409, KEY_TAKEN_ANSWER); return; }
         const cause = causeOf(e);
         const breach = isA(e, StepError) ? { breach: breachOf(e) } : {};
         if (isA(cause, BadMessage)) { reply(400, { error: describeThrown(cause), ...breach }); return; }
@@ -441,6 +444,14 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     close: () => new Promise((resolve) => { closed = true; for (const h of timers.values()) clearTimeout(h); timers.clear(); server.closeAllConnections(); server.close(() => resolve()); }),
   };
 }
+
+/** the code of the 409 to a request on a name with no instance whose key is another instance's (item9-proof.md 3.12), and its body */
+const KEY_TAKEN = "runtime.instance_key_taken";
+export const KEY_TAKEN_ANSWER = { outcome: "rejected", code: KEY_TAKEN, error: "the instance key of this name is another instance's: nothing was run" };
+/** whether `e` refused this request, on `entity` of `runtime`, so: one that a step met on another name is the host's error */
+export const keyTaken = (e: unknown, runtime: object, entity: string): boolean => isA(e, InstanceKeyTaken) && heldBy(e, "runtime") === runtime && heldBy(e, "entity") === entity;
+/** the `code` of a body, when it is a JSON object with one */
+const codeIn = (text: string): unknown => { try { return (JSON.parse(text) as { code?: unknown } | null)?.code; } catch { return undefined; } };
 
 /** The peer URL of a port: an own entry of the host's map that is a string (a port may be named `constructor`). */
 function peerUrl(peers: Record<string, string>, port: string): string | undefined {
@@ -1063,6 +1074,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     turnOf.set(h, ++turns);
     const base = peerUrl(opts.peers, h.queue.port);
     // with no peer URL, the unit is never written: lost at once (D-FT-1 decides whether it may be settled so)
+    if (!base) h.words = "the port has no peer URL";
     if (!base) { lasting.set(h, { why: refusedWhy("the port has no peer URL") }); h.done("lost"); return; }
     // the transport answers each hand-off once, at the end of its tries: a try without an answer leaves the outcome
     // unknown, the answering run of every try is kept (R3 judges each), a request that cannot be built is never written
@@ -1078,7 +1090,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     const run = (async () => {
       const seen: Peer[] = [];
       // whether the last answer that refused the unit carried no verified fencing headers (none yet)
-      let lastBare = false, last = "its request cannot be built";
+      let lastBare = false, last = h.words = "its request cannot be built";
       for (let k = 0; k < attempts; k++) {
         if (k) await pause(retryDelay);
         if (closed) return; // the adapter closed during the pause: no answer is given (nothing settles)
@@ -1141,7 +1153,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         if (r.from) seen.push(r.from);
         lastBare = !r.from;
         const code = codeOf(r);
-        last = `the last answer ${r.status}${typeof code === "string" ? ` ${shown(code)}` : ""}`;
+        last = h.words = `the last answer ${r.status}${typeof code === "string" ? ` ${shown(code)}` : ""}`;
       }
       lasting.set(h, { why: refusedWhy(last) });
       // `lost` carries the last answering run (R3: its store's generation is taken) and every earlier one: an answer of
@@ -1386,7 +1398,8 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       try { text = raw.toString("utf8"); body = text.trim() ? JSON.parse(text) : {}; } catch (e) { reply(400, { error: `the body is not JSON: ${(e as Error).message}` }); return; }
       const fail = (e: unknown) => {
         const stored = isA(e, OtherRules) && heldBy(e, "runtime") === runtime.inner;
-        const known = stored || isA(e, RunStopped) || isA(e, StaleGeneration) || isA(e, OverCapacity) || isA(e, StepError) || isA(e, BadMessage);
+        const taken = keyTaken(e, runtime.inner, entity);
+        const known = stored || taken || isA(e, RunStopped) || isA(e, StaleGeneration) || isA(e, OverCapacity) || isA(e, StepError) || isA(e, BadMessage);
         const cause = causeOf(e);
         // what no answer tells the operator goes to standard error: an error of the store or of the clock (the client's
         // answer is a 500, or none), a store breach whose report to the host threw, any error past the take point (the
@@ -1403,6 +1416,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         // again. A durable VIZ sender takes it as a deferral (11.5) and never settles it lost; one of `serveHttp` makes its
         // `attempts`, `retryDelay` apart, then settles the message lost and says so (`onLost`), as with any 5xx
         if (stored) { reply(503, { outcome: "refused", code: (e as OtherRules).code, error: (e as OtherRules).message }, { "retry-after": STORED_RULES_WAIT }); return; }
+        if (taken) { reply(409, KEY_TAKEN_ANSWER); return; }
         const breach = isA(e, StepError) ? { breach: breachOf(e) } : {};
         if (isA(cause, BadMessage)) { reply(400, { error: describeThrown(cause), ...breach }); return; }
         // Q10: an entry refused by a finding (an id the instance has recorded, with no record to answer it from; not

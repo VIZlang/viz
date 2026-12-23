@@ -568,6 +568,10 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
     try { rt.receive("e", "cli", "Ping", [1], { id: "r", sender: "B" }); } catch (e) { got = e; }
     expect("runtime.sender_refused", "a request by a sender that allow does not list", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
     rt.receive("e", "cli", "Ping", [1], { id: "r", sender: "A" });
+    const one = await loadGenerated(load("type Id = opaque\ncontract K { key c: Id  message Hi  protocol { initial I  I ? Hi -> I } }\nservice S { provides cli: K }", "component X for S per id: Id { on cli?Hi { } }"), dir, `case${++k}`), two = new Runtime(one, {});
+    two.receive("a", "cli", "Hi", []);
+    try { got = two.receive("#a", "cli", "Hi", []); } catch (e) { got = e; }
+    expect("runtime.instance_key_taken", "a second name of an instance's key", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
     expect("runtime.id_reuse", "a request with the id of another", { code: String(rt.receive("e", "cli", "Ping", [2], { id: "r", sender: "A" }).code) });
   }
   // and serveHttp: a program with request clauses at the start, and its answers before the instance

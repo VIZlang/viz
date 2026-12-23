@@ -565,7 +565,7 @@ async function others(h: H) {
   // a port keyed by the instance: the key is the entity's, not the caller's to give, and one that is another's is refused
   await withServer(h, {}, async (s) => {
     const hi = (hs: Record<string, string> = {}, e = "a") => s.ask("POST", `/v0/${e}/chat/Hi`, { ...A, ...hs }, '{"n":1}');
-    const [a, b, c, d] = [await hi({ "idempotency-key": "k" }), await hi({ "idempotency-key": "k", "conversation-key": "#a" }), await hi({ "conversation-key": "#a" }), await hi({ "conversation-key": "#a" }, "%23a")];
+    const [a, b, c, d] = [await hi({ "idempotency-key": "k" }), await hi({ "idempotency-key": "k", "conversation-key": "#a" }), await hi({ "conversation-key": "#a" }), await hi({ "conversation-key": "#b" }, "%23b")];
     must(a.status === 200 && replayed(b) && c.status === 200 && d.status === 200 && s.rt.version("a") === 2, `a message to the instance's own conversation gets ${seen(a)}, its retry with the key ${seen(b)}, another with it ${seen(c)}, ${seen(d)}`);
     s.log.entries.length = 0;
     for (const e of ["a", "new"]) for (const k of ["#other", "a", "#"]) { const x = await hi({ "conversation-key": k, "idempotency-key": "k" }, e); must(x.status === 400 && !s.log.entries.length, `the key ${k} on the instance ${e} gets ${seen(x)}`); }
@@ -768,7 +768,7 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "apart", name: "an id is every sender's", file: F, from: "{ id: asks ? JSON.stringify([...by, id]) : id }", to: "{ id }" },
   { gate: "apart", name: "the answer has the step's events", file: F, from: "{ outcome: d.outcome, ...(d.reason", to: "{ outcome: d.outcome, events: d.events, ...(d.reason" },
   { gate: "apart", name: "the answer has the protocol's state", file: F, from: "{ outcome: d.outcome, ...(d.reason", to: "{ outcome: d.outcome, ...(d.state ? { state: d.state } : {}), ...(d.reason" },
-  { gate: "apart", name: "the violation's own text", file: HTTP, from: "statusOf, violation: peerViolation,", to: "statusOf, violation: (v) => v," },
+  { gate: "apart", name: "the violation's own text", file: HTTP, from: "violation: peerViolation, told:", to: "violation: (v) => v, told:" },
   { gate: "apart", name: "a step's error is told to the caller", file: F, from: "fault(e, \"the step failed\");", to: "fault(e, String((e as Error).cause ?? e));" },
   { gate: "apart", name: "a step that was refused is kept", file: F, from: "if (slot !== null && d.outcome !== \"violation\" && ", to: "if (slot !== null && " },
   { gate: "apart", name: "the host is not told of a breach", file: F, from: "if (breach && !told(breach)) report(new StepError(breach));", to: "" },
@@ -800,7 +800,7 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "others", name: "the responses are kept without the port", file: F, from: "JSON.stringify([entity, port, ...by])", to: "JSON.stringify([entity, ...by])" },
   { gate: "others", name: "the instance's key is asked before authenticate", file: F, from: "      // check 5: who sends; nothing", to: "      if (key !== undefined) { let o: Value; try { o = runtime.ownConversation(entity, port); } catch (e) { failed(e, \"no key\"); return; } if (o !== null && key !== o) { answer(400, {}); return; } }\n      // check 5: who sends; nothing" },
   { gate: "others", name: "the instance's key is asked before allow", file: F, from: "        const who = p.from ? { sender } : {};\n", to: "        const who = p.from ? { sender } : {};\n        if (key !== undefined) { let o: Value; try { o = runtime.ownConversation(entity, port); } catch (e) { failed(e, \"no key\"); return; } if (o !== null && key !== o) { answer(400, {}); return; } }\n" },
-  { gate: "others", name: "the key is compared with the host's of the moment", file: RT, from: "this.instances.get(entity)?.state.ik ?? this.keyOf(entity) : null; }", to: "this.keyOf(entity) : null; }" },
+  { gate: "others", name: "the key is compared with the host's of the moment", file: RT, from: "    if (had !== undefined) return had;\n    const a", to: "    const a" },
   { gate: "others", name: "the refusal says the instance's key", file: F, from: "Conversation-Key is its key, or is not given` }", to: "Conversation-Key is ${String(own)}, or is not given` }" },
   { gate: "others", name: "a wrong key is refused with an Idempotency-Key alone", file: F, from: "if (own !== null && key !== own) {", to: "if (own !== null && key !== own && (read || idem !== undefined)) {" },
   { gate: "others", name: "a read with another conversation's key is answered", file: F, from: "if (own !== null && key !== own) {", to: "if (!read && own !== null && key !== own) {" },

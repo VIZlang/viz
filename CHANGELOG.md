@@ -10,6 +10,13 @@ breaking changes.
 
 ### Fixed
 
+- **Two names of an entity with one instance key made two instances (an answer that changes).** In a `per` component `a` and `#a`, or
+  two names for which `instanceKey` gives one key, each had an instance, so a property proved for each key, such as `at_most 1`,
+  was false of the key. An instance is now made only when no other has its key: an entry on a second name throws
+  `runtime.instance_key_taken` (new; `InstanceKeyTaken`), and is answered 409 with that code by `serveHttp` and `serveDurable`; nothing is run or recorded.
+  A VIZ sender settles such a message lost and its host is told the code: `serveHttp` through `onLost`, `serveDurable` through `onNotice`, which now has a notice of every unit
+  settled lost. Two instances stored with one key go on, with a notice at the restart. The store's format is the same, and names with
+  different keys are answered as before; `instanceKey` is asked once for a request, not twice. docs/design/item9-proof.md, 3.12; tested by `test/instance-key.ts` and its mutations.
 - **`serveHttp` ran a retry again when its `Conversation-Key` differed, on a port that reads none.** On a port without a key, or
   keyed by the instance, the header was a part of what a retry is known by, so a request with one `Idempotency-Key`, sent once with it and
   once without, ran twice. It now gets the first response, as docs/spec.md says. A client that used one `Idempotency-Key` for two requests

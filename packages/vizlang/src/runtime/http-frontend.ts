@@ -46,6 +46,8 @@ export interface Adapter {
   readBody: (req: http.IncomingMessage, cap: number, tooLarge: () => void, body: (raw: Buffer) => void) => void;
   fieldsOf: (p: Shape, port: string, msg: string, body: unknown) => Value[];
   statusOf: (d: Delivery) => number;
+  /** the body of the 409 to an entry on the name `entity` that was refused for its key (3.12); undefined: another error */
+  keyTaken: (e: unknown, entity: string) => Record<string, unknown> | undefined;
   violation: (v: Violation) => unknown;
   /** whether the host's `onBreach` or `onViolation` was called with it */
   told: (x: object) => boolean;
@@ -138,7 +140,7 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
   const kept = new Map<string, Map<string, { h: string; status: number; body: string }>>();
 
   return (req, res) => {
-    const { runtime, closed, maxBody, readBody, fieldsOf, statusOf, violation, told, refused } = adapter();
+    const { runtime, closed, maxBody, readBody, fieldsOf, statusOf, keyTaken, violation, told, refused } = adapter();
     const answer = (status: number, body: Record<string, unknown> | string, headers: Record<string, string> = {}): string => {
       const text = typeof body === "string" ? body : JSON.stringify(body);
       if (!res.headersSent) res.writeHead(status, { "content-type": "application/json", ...headers }).end(text);
@@ -212,6 +214,8 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
       const contract = header("viz-contract");
       if (contract !== undefined && contract !== contracts.get(port)) { answer(409, { outcome: "rejected", code: "runtime.contract_mismatch", error: `the client was made for another version of the contract of '${port}'` }); return; }
 
+      /** a name with no instance whose key is another's (3.12): the answer, which tells nothing of the other */
+      const other = (e: unknown): boolean => { const a = keyTaken(e, entity); if (a) answer(409, a); return a !== undefined; };
       /** from here on one synchronous turn: check 6, and the instance */
       const run = (sender: Value | undefined) => {
         // check 6: `allow`, before any response kept, and before the instance
@@ -232,7 +236,7 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
         }
         if (read) {
           let value: Value, version: number;
-          try { value = runtime.read(entity, port, event, values, who); version = runtime.version(entity); } catch (e) { failed(e, "the read failed"); return; }
+          try { value = runtime.read(entity, port, event, values, who); version = runtime.version(entity); } catch (e) { if (!other(e)) failed(e, "the read failed"); return; }
           answer(200, { read: event, value, version }, { "viz-store": store, "viz-generation": "1" });
           return;
         }
@@ -250,7 +254,7 @@ export function frontendOf(service: RService, opts: FrontendOptions, adapter: ()
         try {
           d = runtime.receive(entity, port, event, values, { ...who, ...(id !== undefined ? { id: asks ? JSON.stringify([...by, id]) : id } : {}), ...(key !== undefined ? { key } : {}) });
         } catch (e) {
-          fault(e, "the step failed");
+          if (!other(e)) fault(e, "the step failed");
           return;
         }
         if (d.breach?.length && !told(d.breach)) report(new StepError(d.breach));
