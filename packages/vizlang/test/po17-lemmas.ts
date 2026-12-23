@@ -12,7 +12,7 @@
 //   O4 the variables and the arguments given are the same after the run.
 // Numbers are compared with Object.is (-0 is not 0, and NaN and the infinities are not none), a bigint is shown as
 // such, undefined is not absent. A check without a case fails.
-// The module-level checks (R63 to R68, V2, V3, the shared helpers) compare the module's data with the sources.
+// The module-level checks (R63 to R69, V2, V3, the shared helpers) compare the module's data with the sources.
 // Every rule of po17-proof.md 4.1 must be covered by at least one check; the script fails otherwise.
 //
 //   tsx test/po17-lemmas.ts            (exit 1 if a check fails)
@@ -404,13 +404,19 @@ await check(["R61", "R62", "R45"], "entry timers", svc({ types: MT, fields: "k: 
     `component C for S { ${MV}  var last: K  on cli?Go(k) { }  on m[h].ttl { last = h  remove m[h] } }`, cases);
 }
 
-// ---------------------------------------------------------------- the module (R63 to R68), V2, V3, the shared helpers
+// ---------------------------------------------------------------- the module (R63 to R69), V2, V3, the shared helpers
 const MODULES: [string, string][] = [
   [svc({ types: TYPES, fields: "n: int[0..3]", out: "o: Tok, i: int[0..3], d: Day, p: Ord", service: `${TIMED}  external f(a: int[0..3]): bool` }),
     `component C for S { var e: E = toString  var o: Tok  var d: Day  var p: Ord  var g: G = 5s  var t: time  timer T  on cli?Go(n) { if f(n) { send cli!Ok(o, n, d, p) } }  on T { } }`],
   [svc({ types: MT, key: "K", fields: "n: int[0..3]", service: TIMED }), `component C for S { ${MV}  on cli[id]?Go(n) { add id to s  send cli[id]!Ok }  on m[h].ttl { } }`],
   [svc({ types: "type H = timeline back 2 max 1", fields: "n: int[0..3]" }), `component C for S { var h: H  on cli?Go(n) { h = now(H) + n } }`],
   [svc({ types: DAY, fields: "n: int[0..3]", service: "time { timer lag 0ms }" }), `component C for S { var d: Day  timer T  on cli?Go(n) { d = now(Day)  start T at d }  on T { } }`],
+  // item 9: a `per` component with senders and reads of every kind of value, one of which fails on some variables
+  [`type K = opaque  type O = ordered  type E = enum { low, toString }  ${DAY}
+    contract F { key k: K  message Go(n: int[0..3])  message Ok  queue 1  protocol { initial I  I ? Go -> W  W ! Ok -> I }
+      read Sub(a: int[0..3], b: int[0..3]): int[-3..2]  read Mine(i: K): bool  read Ord(p: O): O  read Eno(e: E): bool  read When(d: Day): Day  read Tot(b: int[0..3]): int[0..9] }
+    service S { provides cli: F from E  allow { cli?Go by low  cli@Sub by any  cli@Mine by any  cli@Ord by any  cli@Eno by any  cli@When by any  cli@Tot by any } }`,
+    `component C for S per q: K { var m: map int[0..3] -> { n: int[0..3] } max 2  var e: E = low  var o: O  read Sub(a, b) = a - b  read Mine(i) = i == q  read Ord(p) = o  read Eno(x) = x == e  read When(d) = d  read Tot(b) = sum k in m: m[k].n + m[b].n  on cli?Go(n) from w { e = w  m[n] = { n: n }  send cli!Ok } }`],
 ];
 const strip = (s: RService) => show(toData({ ...s, portByName: undefined }));
 let mods: Loaded[] = [];
@@ -498,11 +504,32 @@ await moduleCheck(["R68", "V11"], "module.handlers", () => {
   }
   return bad;
 }, MODULES.length * 8);
+await moduleCheck(["R69"], "module.reads", () => {
+  const bad: string[] = [];
+  let compared = 0;
+  for (const L of mods) {
+    const reads = [...(L.component.reads ?? [])];
+    if (Object.keys(L.g.component.reads ?? {}).join() !== reads.map(([n]) => n).join() || ("reads" in L.g.component) !== reads.length > 0) bad.push("read keys");
+    const of = (t: impl.Vars[string]): unknown[] => { const x = t as { k: string; lo: number; hi: number; values: string[] };
+      return x.k === "int" ? range(x.lo, x.hi) : x.k === "enum" ? x.values : x.k === "ordered" ? ["~1", "~0.5"] : x.k === "date" ? [0, 1] : ["#1", "#2"]; };
+    for (const vars of [L.interp.init(), { m: [[1, { n: 3 }], [2, { n: 0 }]], e: "toString", o: "~0.5" }]) for (const [name, r] of reads) {
+      for (const a of grid(Object.fromEntries(r.params.map((p) => [p.name, of(p.type)])))) {
+        const args = r.params.map((p) => a[p.name]) as never[], was = show(vars);
+        const run = (c: unknown) => { try { return show((c as Pick<impl.ComponentImpl, "read">).read!(vars, name, args, "#1")); } catch (e) { const x = e as impl.RuntimeErr; return `error ${show([x.message, x.code, x.where])}`; } };
+        const g = run(L.gen), i = run(L.interp);
+        compared++;
+        if (g !== i) bad.push(`${name}(${show(args)}) on ${was}: ${g} / interpreter ${i}`);
+        if (show(vars) !== was) bad.push(`${name} changed the variables`);
+      }
+    }
+  }
+  return compared > 50 ? bad : [`${compared} reads compared`, ...bad];
+}, 60);
 await moduleCheck(["G3"], "shared helpers", () => {
-  const shared = ["checkField", "checkKey", "collHas", "collKeys", "collRemove", "collSize", "entryIf", "entryOf", "mapPut", "setAdd", "sumOf", "iabs", "iadd", "idiv", "imax", "imin", "imod", "imul", "ineg", "isub", "roundDiv", "calendar", "dateArg", "dateBin", "ordLess"];
+  const shared = ["checkField", "checkKey", "collHas", "collKeys", "collRemove", "collSize", "entryIf", "entryOf", "mapPut", "setAdd", "sumOf", "checkRead", "iabs", "iadd", "idiv", "imax", "imin", "imod", "imul", "ineg", "isub", "roundDiv", "calendar", "dateArg", "dateBin", "ordLess"];
   const r = rt as unknown as Record<string, unknown>, i = impl as unknown as Record<string, unknown>;
   return shared.filter((h) => typeof r[h] !== "function" || r[h] !== i[h]).map((h) => `${h} is not the interpreter's function`);
-}, 25);
+}, 26);
 // V2: a step reaches the component only through init, hasHandler, run (and declaration, which the generated one
 // lacks); every step of a small search gives the same result through either component
 await moduleCheck(["V2", "V11"], "V2.reduction", () => {
@@ -555,7 +582,7 @@ for (const r of results) {
   console.log(`${r.bad.length ? "FAIL" : "ok  "} ${r.name} (${r.cases} cases; ${r.rules.join(" ")})${r.bad.length ? `\n     ${r.bad.slice(0, 2).join("\n     ")}${r.bad.length > 2 ? `\n     … and ${r.bad.length - 2} more` : ""}` : ""}`);
 }
 // coverage: every rule of po17-proof.md 4.1, and V2, V3, V11
-const want = [...range(1, 68).map((i) => `R${i}`), "V2", "V3", "V11", "G3"];
+const want = [...range(1, 69).map((i) => `R${i}`), "V2", "V3", "V11", "G3"];
 const covered = new Set(results.flatMap((r) => r.rules));
 const missing = want.filter((r) => !covered.has(r));
 if (missing.length) { failed++; console.log(`FAIL coverage: no check for ${missing.join(", ")}`); }

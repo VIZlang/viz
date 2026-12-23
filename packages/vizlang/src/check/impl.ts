@@ -63,6 +63,14 @@ export interface ComponentImpl {
   read?(vars: Vars, name: string, args: Value[], inst?: Value): Value;
 }
 
+/** The value `v` of a read (item 9), checked against its type; shared with the generated code */
+export function checkRead(t: RType | InModule<RType>, v: unknown, what: string, where: string): Value {
+  try {
+    const x = checkValue(t, v, what, "returned");
+    return x === 0 ? 0 : x;
+  } catch (e) { if (e instanceof RuntimeErr) e.where ??= where; throw e; }
+}
+
 /** The kind checks below (a bool, an integer, an enum value, …) are guards without a code (item 10): the interpreter
  *  and the generated code only make values of the declared kind, and the runtime refuses a message with a bad value
  *  before it runs a handler (test/codes-coverage.ts, UNREACHABLE). The range, none and opaque checks have codes. `use`:
@@ -382,10 +390,7 @@ export class DslComponent implements ComponentImpl {
     this.ctx = {};
     this.paramType = new Map(r.params.map((p) => [p.name, p.type]));
     const v = this.eval(r.e, vars, env, () => { throw new Error(`internal error: the read '${name}' calls an external`); });
-    try {
-      const x = checkValue(r.type, v, `the read '${name}'`, "returned");
-      return x === 0 ? 0 : x;
-    } catch (e) { if (e instanceof RuntimeErr) e.where ??= `line ${r.line}`; throw e; }
+    return checkRead(r.type, v, `the read '${name}'`, `line ${r.line}`);
   }
 
   private get clock(): HandlerClock {

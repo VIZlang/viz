@@ -158,9 +158,9 @@ const err = (code: string, s: string, c: string = comp()) => { E.push([code, s, 
   err("type.sender_type", sd("from int[0..1]", "cli?Ping by any"));
   err("type.sender_unlisted", sd("from R", ""));
   err("type.sender_value", sd("from Id", "cli?Ping by A"));
-  // viz check takes the program and viz gen refuses it, until the runtime runs its rules
-  const g = generate(...rd("  read N: bool", "read N = true"));
-  expect("gen.frontend_forms", "viz gen of a program with a read", g.result === "error" ? g.errors[0] : { code: g.result });
+  // the component is the client of the contract: viz check takes it and viz gen refuses it, until the runtime runs it
+  const g = generate(svc("", "", echo({ extra: "  read N: bool" }), "  requires cli: Echo"), comp("on cli?Pong(n) { }"));
+  expect("gen.frontend_forms", "viz gen of a component that requires a contract with a read", g.result === "error" ? g.errors[0] : { code: g.result });
 }
 
 // ---- syntax
@@ -548,14 +548,25 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
     expect("runtime.module_version", "new Runtime of a module of another version", made({ ...g, version: "0.0.1" }));
     expect("runtime.module_version", "new Runtime of a module without a version", made({ service: g.service, component: g.component }));
   }
-  // item 9, until its runtime milestone: a program with request clauses, reads or senders is refused when the
-  // runtime is made (viz gen refuses it too, so its service is put in another module's place)
+  // item 9: a component that is the client of a contract with these forms is refused when the runtime is made, until M3
+  // (viz gen refuses it too, so its service is put in another module's place)
   {
     const g = await loadGenerated(load(svc(), comp()), dir, `case${++k}`);
-    const service = serviceToData(load(svc("", "", echo({ extra: "  read N: bool" })), comp("read N = true\n  on cli?Ping(n) { send cli!Pong(n) }")).service);
+    const service = serviceToData(load(svc("", "", echo({ extra: "  read N: bool" }), "  requires cli: Echo"), comp("on cli?Pong(n) { }")).service);
     let got: unknown;
     try { new Runtime({ ...g, service } as typeof g); } catch (e) { got = e; }
-    expect("runtime.frontend_forms", "new Runtime of a program with a read", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+    expect("runtime.frontend_forms", "new Runtime of a component that requires a contract with a read", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+  }
+  // item 9: a sender that allow does not list, and an id that is another request's
+  {
+    const clause = echo({ extra: "  message Busy\n  request Ping -> Pong within 1s else Busy", proto: "    I ? Ping -> W\n    W ! Pong -> I\n    W ! Busy -> I" });
+    const g = await loadGenerated(load(svc("  time { timer lag 0ms }\n  allow { cli?Ping by A }", "type R = enum { A, B }", clause, "  provides cli: Echo from R"), comp()), dir, `case${++k}`);
+    const rt = new Runtime(g, { onBreach: () => {} });
+    let got: unknown;
+    try { rt.receive("e", "cli", "Ping", [1], { id: "r", sender: "B" }); } catch (e) { got = e; }
+    expect("runtime.sender_refused", "a request by a sender that allow does not list", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+    rt.receive("e", "cli", "Ping", [1], { id: "r", sender: "A" });
+    expect("runtime.id_reuse", "a request with the id of another", { code: String(rt.receive("e", "cli", "Ping", [2], { id: "r", sender: "A" }).code) });
   }
   // item 4: a module generated under other rules of a zone is refused when the runtime is made
   {

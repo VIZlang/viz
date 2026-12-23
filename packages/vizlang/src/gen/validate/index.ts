@@ -1,6 +1,6 @@
 // PO17 (docs/design/po17-proof.md, method (a), 3.1; the lemmas in docs/design/po17-lemmas.md): the validator of the
 // module `viz gen` writes. The text is parsed back with the parser of the generated subset (parse.ts), and each
-// handler is checked to be an image of the source handler under the relation R, one rule per construct (R1 to R68 of
+// handler is checked to be an image of the source handler under the relation R, one rule per construct (R1 to R69 of
 // 4.1). A rule is a template with holes (`$name`, written in the subset and parsed with the same parser) and a side
 // condition; the holes are matched against the sub-terms of the source, recursively.
 //
@@ -12,13 +12,13 @@
 //
 // A module with no finding is, by V13, a module whose handlers compute the interpreter's observation (PO17-C), and
 // whose data are the source's (PO17-D).
-import type { Expr, Stmt } from "../../lang/ast.js";
-import type { RComponent, RService, RType } from "../../lang/typecheck.js";
+import type { Expr, Handler, Stmt } from "../../lang/ast.js";
+import type { RComponent, RReadDef, RService, RType } from "../../lang/typecheck.js";
 import { fromData, inModule } from "../model.js";
 import { VERSION } from "../../version.js";
 import { type Node, type Stmt as JStmt, type Top, SubsetError, parseExpr, parseModule, parseStmt } from "./parse.js";
 
-/** A rule the module breaks: `rule` (R1 to R68 of po17-proof.md 4.1, or `subset` for text outside the parser's
+/** A rule the module breaks: `rule` (R1 to R69 of po17-proof.md 4.1, or `subset` for text outside the parser's
  *  subset), the handler's key (null for the module's data), the line of the construct in the .viz component (null
  *  when there is none), and what is wrong. */
 export interface Finding { rule: string; handler: string | null; line: number | null; message: string }
@@ -42,7 +42,7 @@ type Iv = [bigint, bigint] | null;
 type Sub = Expr | ((n: Node) => boolean);
 
 /** The helpers the rules name (V4): the runtime's, each the interpreter's own function or the step's checks. */
-export const HELPERS: ReadonlySet<string> = new Set(["checkAssign", "checkSend", "checkField", "checkKey", "collHas", "collKeys", "collRemove", "collSize", "entryIf", "entryOf", "mapPut", "setAdd", "sumOf", "iabs", "iadd", "idiv", "imax", "imin", "imod", "imul", "ineg", "isub", "roundDiv", "calendar", "dateBin", "ordLess"]);
+export const HELPERS: ReadonlySet<string> = new Set(["checkAssign", "checkSend", "checkField", "checkKey", "collHas", "collKeys", "collRemove", "collSize", "entryIf", "entryOf", "mapPut", "setAdd", "sumOf", "iabs", "iadd", "idiv", "imax", "imin", "imod", "imul", "ineg", "isub", "roundDiv", "calendar", "dateBin", "ordLess", "checkRead"]);
 const MAXB = BigInt(Number.MAX_SAFE_INTEGER);
 const CMP = ["==", "!=", "<", "<=", ">", ">="];
 const js = (v: unknown) => JSON.stringify(v);
@@ -223,7 +223,7 @@ export function validateModule(service: RService, component: RComponent, code: s
   if (!comp || comp.t !== "obj") { fail("R66", null, null, "no component literal"); return { findings, rules, handlers: 0 }; }
   const props = new Map<string, Node>();
   for (const p of comp.props) {
-    if (p.short || props.has(p.k) || !["name", "variables", "init", "collections", "per", "timers", "clocks", "lines", "handlers"].includes(p.k)) fail("R66", null, null, `an unexpected property ${p.k} of the component`);
+    if (p.short || props.has(p.k) || !["name", "variables", "init", "collections", "per", "timers", "clocks", "lines", "handlers", "reads"].includes(p.k)) fail("R66", null, null, `an unexpected property ${p.k} of the component`);
     props.set(p.k, p.v);
   }
   const colls = component.vars.some((v) => v.type.k === "map" || v.type.k === "set");
@@ -255,18 +255,29 @@ export function validateModule(service: RService, component: RComponent, code: s
     genHandlers.set(p.k, p.v);
   }
   for (const k of component.handlers.keys()) if (!genHandlers.has(k)) fail("R68", k, null, "the source's handler is missing");
+  // R69, the reads (item 9): the source's, each once, and no `reads` when it has none
+  const reads = component.reads ?? new Map<string, RReadDef>(), rs = props.get("reads"), genReads = new Map<string, Node>();
+  if (rs && (rs.t !== "obj" || !reads.size)) fail("R69", null, null, "reads the source does not have");
+  for (const p of rs?.t === "obj" ? rs.props : []) {
+    if (p.short || genReads.has(p.k) || !reads.has(p.k)) fail("R69", `@${p.k}`, null, "a read the source does not have, or written twice");
+    genReads.set(p.k, p.v);
+  }
+  for (const k of reads.keys()) if (!genReads.has(k)) fail("R69", `@${k}`, null, "the source's read is missing");
 
-  // ---- R1 to R62: each handler
+  // ---- R1 to R62: each handler, and the expression of each read
   const varType = new Map(component.vars.map((v) => [v.name, v.type]));
   const coll = (n: string) => varType.get(n) as Coll;
   const fieldType = (map: string, f: string) => (coll(map) as MapT).fields.find((x) => x.name === f)?.type;
   let handlers = 0;
-  for (const [key, h] of component.handlers) {
-    const fn = genHandlers.get(key);
-    if (!fn || fn.t !== "arrow" || fn.params.join() !== "v,a,x" || !Array.isArray(fn.body)) { fail("R68", key, h.loc.line, "not a handler (v, a, x) => { … }"); continue; }
-    handlers++;
-    use("R68");
-    const fields = h.timer ? [] : service.portByName.get(h.port)!.contract.messages.get(h.msg)!.fields;
+  // a read is a function of its parameters with no port, no key and no statement
+  type Unit = Pick<Handler, "loc" | "timer" | "port" | "msg" | "params" | "key" | "field" | "body">;
+  const units: [string, Unit, RReadDef?][] = [...component.handlers, ...[...reads].map(([name, r]): [string, Unit, RReadDef] =>
+    [`@${name}`, { loc: { line: r.line, col: 1 }, port: "", msg: "", params: r.params.map((p) => p.name), body: [] }, r])];
+  for (const [key, h, read] of units) {
+    const fn = read ? genReads.get(read.name) : genHandlers.get(key);
+    if (!fn || fn.t !== "arrow" || fn.params.join() !== "v,a,x" || Array.isArray(fn.body) !== !read) { fail(read ? "R69" : "R68", key, h.loc.line, `not a ${read ? "read (v, a, x) => checkRead(…)" : "handler (v, a, x) => { … }"}`); continue; }
+    if (!read) { handlers++; use("R68"); }
+    const fields = read ? read.params : h.timer ? [] : service.portByName.get(h.port)!.contract.messages.get(h.msg)!.fields;
     const params = new Map(h.params.map((p, i) => [p, i]));
     const paramType = new Map(h.params.map((p, i) => [p, fields[i].type]));
     /** the names a `for` or an aggregate binds: the generated name, and the key type (V8) */
@@ -632,7 +643,9 @@ export function validateModule(service: RService, component: RComponent, code: s
       }
       return bad("R56", s, `a statement ${(s as Stmt).k} no rule has`);
     };
-    stmts(fn.body, h.body, h);
+    // R69: the value of the read's expression, checked against the read's type as the interpreter checks it (impl.ts, read)
+    if (read) holes(fn.body as Node, `checkRead($T, $e, ${js(`the read '${read.name}'`)}, ${W(h)})`, { $T: isType(read.type, "R69", h), $e: read.e }, "R69", h);
+    else stmts(fn.body as JStmt[], h.body, h);
     // V4: every helper and type data the handler names is imported or declared
     for (const n of idsOf(fn.body, new Set())) {
       if (HELPERS.has(n) && !imported.has(n)) fail("R63", key, null, `${n} is used but not imported`);

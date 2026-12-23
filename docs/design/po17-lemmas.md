@@ -1,7 +1,7 @@
 # PO17 M3: the lemmas (the proofs)
 
 Milestone M3 of PO17 (docs/design/po17-proof.md, section 7): the obligations V2 to V12 stated and proved, one lemma per
-rule R1 to R68 of po17-proof.md 4.1, the theorem V13 assembled from them, and a bounded check per lemma
+rule R1 to R69 of po17-proof.md 4.1, the theorem V13 assembled from them, and a bounded check per lemma
 (`packages/vizlang/test/po17-lemmas.ts`). **Status: draft for review.** Writing the proofs found one that did not close, finding F1 (section 9): a
 real divergence of the generated code from the interpreter in the plain forms of `+`, `-` and `*`. It is fixed in the
 generator (PR #54, by decision Q4), so every proof below closes on the generator with that fix; the validator of M4
@@ -663,7 +663,7 @@ test). `armAt` makes one `make` call, or one `test` and possibly one `make`, the
 const e = entryIf(v[q(m)] as any, k); if (e) e[q(t)] = null; }`. ∎ *Checks:* `entry timers` (an absent entry, a none
 key, a none instant), `entry timer handler` (`on m[h].t`: port `"m.t"`, message `""`, the key in `ctx.key`).
 
-## 5. The module lemmas: R63 to R68
+## 5. The module lemmas: R63 to R69
 
 **R63 (the imports).** V4. ∎ *Check:* `module.imports`.
 
@@ -688,6 +688,16 @@ the interpreter's. This is PO17-D's component part. ∎ *Check:* `module.compone
 same order (`p?m`, `T?`, `m.t?`), each the arrow function `(v, a, x) => { [[body]] }`. `hasHandler` and the
 dispatch of `run` are V11's. A timer's handler receives `[]` and the context's `key` (the entry's key for `on
 m[k].t`), as I binds `h.key` to `ctx.key` and has no parameters. ∎ *Checks:* `module.handlers`, `entry timer handler`.
+
+**R69 (the reads, item 9).** I (`DslComponent.read`): an environment with the parameters bound to the arguments and the
+instance's key, the value of `e` on the variables, then `checkRead(type, value, what, where)`, whose error carries the
+read's line. G: `(v, a, x) => checkRead(T, [[e]], what, w)`, the same function (SH), with `v` the variables, `a[i]` the
+i-th parameter and `x.inst` the instance's key. `[[e]]` is the image of `e` under R1 to R45, whose lemmas are about an
+expression in any environment of parameters; a read has no port, no key and no local but the names its aggregates bind. The
+typechecker refuses in `e` every form that calls `x` for more than `x.inst` (RD1: externals, the clock, counters, `new`),
+so the template has no effect, and no template of an expression assigns to `v`. The runtime gives the read the same form of
+a map or a set as it gives a handler. ∎ *Checks:* `module.reads`, and `run-timed.ts --frontend`, which runs the module's
+read beside the interpreter's at each read.
 
 ## 6. V12: the evaluation order, collected
 
@@ -750,7 +760,7 @@ The environment is a concrete clock (now = 1000), a counter for timeline `H` (no
 argument changes the log), with an external `stop` that throws an object, which must come out of both runs as itself.
 Everything is logged (O1) and the comparison is strict (section 0). Inputs: every value of a small domain, crossed
 with the edge values (0, ±1, the ends of the range, ±(2^53 − 1), operands whose product is beyond 2^53, none for
-each kind that has it). The module checks (R63 to R68, V2, V3, the shared helpers) compare the module's data with
+each kind that has it). The module checks (R63 to R69, V2, V3, the shared helpers) compare the module's data with
 the typechecker's.
 
 **Coverage.** Every rule has at least one check; the script fails if one has none, or if a check runs no case.
@@ -795,6 +805,7 @@ the typechecker's.
 | R66 | §5 | `module.component data` (4) |
 | R67 | §5, V11 | `module.init` (4) |
 | R68 | §5, V11 | `module.handlers`, `entry timer handler` (38) |
+| R69 | §5 | `module.reads` |
 | V2 | §2 V2 | `V2.reduction` (a three-level search, every step compared) |
 | G3 | SH | `shared helpers` (25 helpers, the same function objects) |
 

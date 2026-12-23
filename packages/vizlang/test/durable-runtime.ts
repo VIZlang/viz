@@ -208,7 +208,7 @@ import type { RecordKey, Txn } from "../src/runtime/store/index.js";
 import type { Value } from "../src/lang/typecheck.js";
 import { tzRelease } from "../src/lang/zones.js";
 import {
-  MODEL_OPTIONS, VirtualTime, compare, dateBase, load, notRunYet, observed, traces, watchSends,
+  MODEL_OPTIONS, VirtualTime, compare, dateBase, inProcessOnly, load, observed, traces, watchSends,
   type CopyPlan, type ExtCall, type Extended, type Pair, type Trace, type Transport,
 } from "../../../test/conformance/harness.js";
 
@@ -1424,7 +1424,7 @@ function allPairs(): Named[] {
     const dir = path.join(ex, d);
     if (!fs.existsSync(path.join(dir, "service.viz"))) continue;
     for (const f of fs.readdirSync(dir).sort()) {
-      if (!f.endsWith(".viz") || f === "service.viz" || notRunYet(`examples/${d}/${f}`, read(path.join(dir, "service.viz")), read(path.join(dir, f)))) continue;
+      if (!f.endsWith(".viz") || f === "service.viz") continue;
       out.push({ name: `examples/${d}/${f}`, pair: load(read(path.join(dir, "service.viz")), read(path.join(dir, f))) });
     }
   }
@@ -1434,7 +1434,7 @@ function allPairs(): Named[] {
   }
   // and one of this file, for F1: a `dedup` port whose handler answers on it
   out.push({ name: "dedup-reply", pair: load(DEDUP_SVC, DEDUP_COMP) });
-  return out;
+  return out.filter((x) => !inProcessOnly(x.name, x.pair.service));
 }
 let pairsCache: Named[] | null = null;
 const pairs = () => (pairsCache ??= allPairs());

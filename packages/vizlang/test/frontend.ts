@@ -277,12 +277,16 @@ cases.push(["a program without the new forms has none of the keys", (a) => {
   const r = a.check(service({ contract: contract({ clauses: "" }) }), ANSWER);
   return r.result === "proved" && !("requests" in r) && !("reads" in r) && !("senders" in r);
 }]);
-cases.push(["viz gen refuses a port that has senders and nothing else of item 9", (a) => {
+cases.push(["viz gen takes a port that has senders and nothing else of item 9", (a) => {
   const s = service({ decls: ROLE, contract: contract({ clauses: "" }), port: "provides cli: Shop from R", items: "  allow { cli?Ask by any }", time: "" });
   const r = a.generate(s, ANSWER);
-  return a.check(s, ANSWER).result === "proved" && r.result === "error" && r.errors[0].code === "gen.frontend_forms";
+  return a.check(s, ANSWER).result === "proved" && r.result === "generated";
 }]);
-cases.push(["viz gen refuses the program", (a) => { const r = a.generate(service(), ANSWER); return r.result === "error" && r.errors[0].code === "gen.frontend_forms"; }]);
+cases.push(["viz gen takes the program, and refuses the component that is the client of its contract", (a) => {
+  const client = `${contract()}\ncontract Go { message Hi  protocol { initial I  I ? Hi -> I } }\nservice S { provides go: Go  requires cli: Shop  time { timer lag 0ms } }`;
+  const r = a.generate(client, "component C for S { on go?Hi { } on cli?Yes { } on cli?No { } on cli?Busy { } }");
+  return a.generate(service(), ANSWER).result === "generated" && r.result === "error" && r.errors[0].code === "gen.frontend_forms";
+}]);
 
 // ---------------------------------------------------------------- reads in every state
 const RS = (decl: string, items = "", clauses = "") => service({ decls: KD, contract: contract({ reads: decl, clauses, messages: "" }), items, time: "" });
@@ -692,7 +696,7 @@ const MUTATIONS: { name: string; file: string; from: string; to: string }[] = [
   { name: "SN2: an unlisted event is allowed", file: "lang/typecheck.ts", from: "if (!allow.some((x) => x.ev === ev)) err(\"type.sender_unlisted\"", to: "if (false) err(\"type.sender_unlisted\"" },
   { name: "SN3: an event's sender is not compared", file: "run/step.ts", from: "(e.sender === undefined || values[values.length - 1] === e.sender)", to: "true" },
   { name: "read actions are not explored", file: "run/step.ts", from: "for (const read of this.readNames[i]) {", to: "for (const read of [] as string[]) {" },
-  { name: "viz gen takes a port that has senders alone", file: "lang/typecheck.ts", from: "p.contract.requests || p.contract.reads || p.from) ?? null", to: "p.contract.requests || p.contract.reads) ?? null" },
+  { name: "viz gen takes the client of a contract with request clauses", file: "lang/typecheck.ts", from: "p.contract.requests || p.contract.reads || p.from) ?? null", to: "p.contract.reads || p.from) ?? null" },
   { name: "RR-R: a request outside its date window leaves the peer ahead", file: "run/step.ts", from: "if (this.outOfWindow(n, i, m)) { refused(); return", to: "if (this.outOfWindow(n, i, m)) { return" },
   { name: "RR-R: a refused opening leaves the peer ahead and is not recorded", file: "run/step.ts", from: "      refused();\n      return { k: \"ok\", state: n, events, outcome: \"refused\" };", to: "      return { k: \"ok\", state: n, events, outcome: \"refused\" };" },
   { name: "RR-R: the refusal of a conversation is not recorded", file: "run/step.ts", from: "n.dd!.push({ p: i, k: conv ? conv.k : null, id: head.id!, r: [] });", to: "if (!conv) n.dd!.push({ p: i, k: null, id: head.id!, r: [] });" },

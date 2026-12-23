@@ -8,8 +8,8 @@
 //
 // The module imports only the runtime (`vizlang/runtime` unless told otherwise) and has no other dependency.
 import crypto from "node:crypto";
-import { Expr, Stmt } from "../lang/ast.js";
-import { RComponent, RService, RType, typeName } from "../lang/typecheck.js";
+import { Expr, Handler, Stmt } from "../lang/ast.js";
+import { RComponent, RReadDef, RService, RType, typeName } from "../lang/typecheck.js";
 import { inModule, serviceToData } from "./model.js";
 import { VERSION } from "../version.js";
 
@@ -67,11 +67,12 @@ export function generateTs(service: RService, component: RComponent, opts: GenOp
   w();
 
   // ---- message types
-  const contracts = new Map(service.ports.map((p) => [p.contract.name, p.contract]));
-  for (const c of contracts.values()) {
+  const contracts = new Map(service.ports.map((p) => [p.contract.name, p]));
+  for (const { contract: c, from } of contracts.values()) {
     w(`/** The messages of contract ${c.name}. */`);
+    // a port with senders has the sender as the last value of what it receives (item 9): it is no field of the contract
     const ms = [...c.messages.values()].map((m) =>
-      `{ msg: ${q(m.name)}${m.fields.map((f) => `; ${f.name}: ${tsType(f.type)}`).join("")} }`);
+      `{ msg: ${q(m.name)}${(from && c.msgDir.get(m.name) === "?" ? m.fields.slice(0, -1) : m.fields).map((f) => `; ${f.name}: ${tsType(f.type)}`).join("")} }`);
     w(`export type ${c.name}Message =${ms.length ? "\n  | " + ms.join("\n  | ") : " never"};`);
     w();
   }
@@ -99,10 +100,15 @@ export function generateTs(service: RService, component: RComponent, opts: GenOp
     return `T${i}`;
   };
 
-  const handlers: string[] = [];
-  for (const [key, h] of component.handlers) {
+  const handlers: string[] = [], reads: string[] = [];
+  // a read (item 9) is written as a handler's expressions are: its parameters are the values in `a`, and it has no
+  // port, no key and no statement
+  type Unit = Pick<Handler, "timer" | "port" | "msg" | "params" | "key" | "field" | "body">;
+  const units: [string, Unit, RReadDef?][] = [...component.handlers, ...[...(component.reads ?? [])].map(([name, r]): [string, Unit, RReadDef] =>
+    [name, { port: "", msg: "", params: r.params.map((p) => p.name), body: [] }, r])];
+  for (const [key, h, read] of units) {
     // a timer's handler has no port and no message (F5)
-    const fields = h.timer ? [] : service.portByName.get(h.port)!.contract.messages.get(h.msg)!.fields;
+    const fields = read ? read.params : h.timer ? [] : service.portByName.get(h.port)!.contract.messages.get(h.msg)!.fields;
     const msg = { fields };
     const params = new Map(h.params.map((p, i) => [p, i]));
     /** the names a `for` or an aggregate binds (F3), with their JavaScript names */
@@ -406,6 +412,13 @@ export function generateTs(service: RService, component: RComponent, opts: GenOp
         }
       }
     };
+    if (read) {
+      // R69: one expression of the variables and the parameters, checked as the interpreter checks a read's value
+      intHelpers.add("checkRead");
+      const sig = read.params.length ? `(${read.params.map((p) => `${p.name}: ${typeName(p.type)}`).join(", ")})` : "";
+      reads.push(`    // read ${key}${sig}\n    ${q(key)}: (v, a, x) => checkRead(${typeRef(read.type)}, ${expr(read.e)}, ${q(`the read '${key}'`)}, ${q(`line ${read.line}`)}),`);
+      continue;
+    }
     stmts(h.body, "      ");
     const target = h.timer ? (h.field !== undefined ? `${h.port}[${h.key}].${h.field}` : h.port) : h.key !== undefined ? `${h.port}[${h.key}]?${h.msg}` : key;
     const sig = h.params.length ? `${target}(${h.params.map((p, i) => `${p}: ${typeName(msg.fields[i].type)}`).join(", ")})` : target;
@@ -429,6 +442,12 @@ export function generateTs(service: RService, component: RComponent, opts: GenOp
   w("  handlers: {");
   for (const h of handlers) w(h);
   w("  },");
+  if (reads.length) {
+    w("  // the reads (item 9): each a function of the variables `v` and of its parameters in `a`, which writes nothing");
+    w("  reads: {");
+    for (const r of reads) w(r);
+    w("  },");
+  }
   w("};");
   w();
   w("/** The version of vizlang that generated this module: the runtime takes only a module of its own version. */");

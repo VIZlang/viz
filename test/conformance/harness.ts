@@ -28,7 +28,7 @@ import { RComponent, RService, RType, Value, buildModel, frontendPort } from "..
 import { DslComponent } from "../../packages/vizlang/src/check/impl.js";
 import { Action, Msg, Semantics, State, StepResult, entryTimersOf } from "../../packages/vizlang/src/run/step.js";
 import { RunResult, run } from "../../packages/vizlang/src/run/run.js";
-import { generate } from "../../packages/vizlang/src/check/oracle.js";
+import { refuseForms } from "../../packages/vizlang/src/runtime/frontend.js";
 import { generateTs } from "../../packages/vizlang/src/gen/ts.js";
 import { Delivery, Generated, Outbound, Runtime, Scheduled } from "../../packages/vizlang/src/runtime/index.js";
 import { REPO_ROOT } from "../lib/run.js";
@@ -46,14 +46,16 @@ export function load(serviceSrc: string, componentSrc: string): Pair {
   return { service: m.service, component: m.component!, serviceSrc, componentSrc };
 }
 
-/** Item 9: whether the program has request clauses, reads or senders, which the runtime does not run yet: a suite that
- *  runs the generated code leaves it out. It is checked that `viz gen` refuses it, so no program is left out that could
- *  run: once `viz gen` takes such a program this throws, so that whoever built that lets the suites take it. */
-export function notRunYet(name: string, serviceSrc: string, componentSrc: string): boolean {
-  if (!frontendPort(buildModel(parse(serviceSrc, "service"), null).service)) return false;
-  const r = generate(serviceSrc, componentSrc);
-  if (r.result !== "error" || r.errors[0].code !== "gen.frontend_forms") throw new Error(`${name}: viz gen should refuse a program with a request clause, a read or a sender, and gives ${r.result}`);
-  console.log(`  ${name}: left out, refused by viz gen (gen.frontend_forms)`);
+/** Item 9: whether the program has request clauses, reads or senders, which the runtime runs in process only: a suite
+ *  that runs an HTTP adapter or the durable runtime leaves it out. It is checked that both refuse it, by the function
+ *  they call (`refuseForms`; that they call it is tested in test/frontend-runtime.ts), so no program is left out that
+ *  could run: once they take such a program this throws, or does not compile. */
+export function inProcessOnly(name: string, service: RService): boolean {
+  if (!frontendPort(service)) return false;
+  let code: unknown;
+  try { refuseForms(service, "this suite"); } catch (e) { code = (e as { code?: unknown }).code; }
+  if (code !== "runtime.frontend_forms") throw new Error(`${name}: the adapters should refuse a program with a request clause, a read or a sender`);
+  console.log(`  ${name}: in process only, refused by the HTTP adapters and the durable runtime (runtime.frontend_forms)`);
   return true;
 }
 
@@ -309,12 +311,19 @@ export interface ErrorDetail { message?: string; where?: string; code?: string; 
 /** What one action did, as both sides report it. */
 export interface Observed { events: string[]; variables: unknown; protocol: unknown; in_flight: number[]; violation?: string }
 
+/** What a delivery, a firing or a timeout did. `replies` (item 9): what the step answered on the ports with request
+ *  clauses, as text, by the request's id; `answer`: what the request delivered was answered (its reply, its refusal, or
+ *  "pending"); `copy`: from its record */
+export interface Did { outcome: string; events: string[]; violation?: string; detail?: ErrorDetail; replies?: [string, string][]; answer?: string; copy?: boolean }
+
 /** A network the harness controls, between the runtime and its peers. */
 export interface Transport {
   /** delivers a message to the runtime, whose external predicates answer `externals` in order, and returns what
    *  the runtime reports. `key`: the conversation's key on a keyed port, the exchange id on a requires port with
    *  `key exchange`. */
-  deliver(port: string, msg: string, values: Value[], id: string, externals: boolean[], key?: Value): Promise<{ outcome: string; events: string[]; violation?: string; detail?: ErrorDetail }>;
+  deliver(port: string, msg: string, values: Value[], id: string, externals: boolean[], key?: Value, sender?: Value): Promise<Did>;
+  /** item 9: the value of a read, as the runtime gives it */
+  read?(port: string, read: string, args: unknown[], sender?: Value): Promise<Value>;
   /** the peer took the message, or the network lost it: either way the runtime settles it */
   settle(port: string, id: string, how: "taken" | "lost"): Promise<void>;
   /** the runtime's state for the comparison */
@@ -324,8 +333,8 @@ export interface Transport {
   /** with time: the runtime's clock moves on by `ms`; returns the timed responses owed beyond their bound */
   advance(ms: number): Promise<{ late: string[] }>;
   /** fires a timer, or a contract timeout, with the generation the runtime scheduled */
-  fire(timer: string, externals: boolean[], key?: Value): Promise<{ outcome: string; events: string[]; violation?: string; detail?: ErrorDetail }>;
-  timeout(port: string, msg: string, externals: boolean[], key?: Value): Promise<{ outcome: string; events: string[]; violation?: string; detail?: ErrorDetail }>;
+  fire(timer: string, externals: boolean[], key?: Value): Promise<Did>;
+  timeout(port: string, msg: string, externals: boolean[], key?: Value): Promise<Did>;
   /** the runtime's clock when the trace started */
   base(): number;
   /** with timelines (F6b): the counter of `line` moves by `delta`; the runtime reads it at its next step */
@@ -442,8 +451,13 @@ export const MODEL_OPTIONS = { fresh: { avoid: () => network.values }, instanceK
 /** An event as viz run names it. */
 export const eventName = (e: { port: string; dir: string; msg: string; key?: Value }) => `${e.port}${e.key !== undefined && e.key !== null ? `[${e.key}]` : ""}${e.dir}${e.msg}`;
 
+const exchanged = (d: Delivery): Partial<Did> => {
+  const copy = d.outcome === "pending" || d.replayed === true || d.outcome === "replayed";
+  return { ...(d.replies ? { replies: d.replies.map((r): [string, string] => [r.request, JSON.stringify(r)]) } : {}), ...(copy ? { copy } : {}),
+    answer: d.reply ? JSON.stringify(d.reply) : d.outcome === "pending" || d.outcome === "received" ? "pending" : JSON.stringify([d.outcome, d.reason, d.state]) };
+};
 /** What the harness compares of a delivery, a firing or a timeout. */
-export const observed = (d: Delivery) => ({ outcome: d.outcome, events: d.events.map(eventName), ...(d.violation ? { violation: `${d.violation.kind}${d.violation.property ? " " + d.violation.property : ""}`, detail: detailOf(d.violation) } : {}) });
+export const observed = (d: Delivery): Did => ({ outcome: d.outcome, ...exchanged(d), events: d.events.map(eventName), ...(d.violation ? { violation: `${d.violation.kind}${d.violation.property ? " " + d.violation.property : ""}`, detail: detailOf(d.violation) } : {}) });
 /** The runtime's report of a runtime_error, in this process: every key, present or not (G6). */
 export const detailOf = (v: NonNullable<Delivery["violation"]>): ErrorDetail | undefined =>
   (v.kind === "runtime_error" ? { message: v.message, where: v.where, code: v.code, values: v.values } : undefined);
@@ -467,9 +481,10 @@ export function inProcess(generated: Generated, service: RService, entity: strin
     async timeout(port, msg, externals, key) { return scripted(externals, () => rt.timeout(entity, port, msg, vt.timeoutGen(entity, port, msg, key), key)); },
     base: () => dateBase(generated.component.clocks),
     async move(line, delta) { vt.line.set(line, (vt.line.get(line) ?? 0) + delta); },
-    async deliver(port, msg, values, id, externals, key) {
+    async read(port, read, args, sender) { return rt.read(entity, port, read, args, sender === undefined ? {} : { sender }); },
+    async deliver(port, msg, values, id, externals, key, sender) {
       ext.answers.splice(0, ext.answers.length, ...externals);
-      const d = rt.receive(entity, port, msg, values, { id, ...(typeof key === "string" ? { key } : {}) });
+      const d = rt.receive(entity, port, msg, values, { id, ...(typeof key === "string" ? { key } : {}), ...(sender === undefined ? {} : { sender }) });
       if (ext.answers.length) throw new Error(`the runtime made fewer external calls than the trace`);
       return observed(d);
     },
@@ -563,6 +578,30 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
   };
   /** the exchange id of the open conversation of a requires port with `key exchange`, from the runtime's messages */
   const exch = ports.map((): Value | undefined => undefined);
+  // item 9: what each request was answered first, by its id, which a copy of it must be answered too; the request
+  // pending on each conversation; and that the reply the runtime gives is the one the model sends, to that request
+  const answers = new Map<string, string>(), pend = new Map<string, string>();
+  const domain = domains(pair);
+  const checkReplies = (got: Did, events: string[], i: number, sl: string, id: string | undefined): string | null => {
+    const rr = i >= 0 && ports[i].provided && !!ports[i].contract.requests;
+    if (rr && got.outcome === "received" && !got.copy) pend.set(sl, id!);
+    const want: string[] = [];
+    for (const e of events) {
+      const m = /^(\w+)(?:\[(.*)\])?!(\w+)$/.exec(e), j = m ? ports.findIndex((p) => p.name === m[1]) : -1;
+      if (!m || !ports[j].provided || !ports[j].contract.requests) continue;
+      const s = slot(j, m[2]), r = pend.get(s);
+      if (r === undefined) return `${e} answers no request`;
+      pend.delete(s);
+      want.push(`${r} ${m[1]} ${m[2] ?? ""} ${m[3]}`);
+    }
+    const have = (got.replies ?? []).map(([r, t]) => { const x = JSON.parse(t) as { port: string; key?: string; reply: { message: string } }; answers.set(r, JSON.stringify(x.reply)); return `${r} ${x.port} ${x.key ?? ""} ${x.reply.message}`; });
+    if (JSON.stringify(have) !== JSON.stringify(want)) return `the runtime replies ${JSON.stringify(have)}, viz run ${JSON.stringify(want)}`;
+    if (!rr) return null;
+    const was = answers.get(id!);
+    if (got.copy ? got.answer !== (was ?? "pending") : was !== undefined && was !== got.answer) return `the request ${id} is answered ${got.answer}, and was ${was ?? "pending"}`;
+    if (!got.copy && got.answer !== "pending") answers.set(id!, got.answer!);
+    return null;
+  };
   let ids = 0;
   const take = async () => {
     for (const o of await net.drain()) {
@@ -589,7 +628,8 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
     const i = act.port !== undefined ? ports.findIndex((p) => p.name === act.port) : -1;
     const sl = slot(i, act.key);
     const want = steps[k + 1];
-    let got: { outcome?: string; events: string[]; violation?: string; detail?: ErrorDetail } = { events: [] };
+    let got: Omit<Did, "outcome"> & { outcome?: string } = { events: [] };
+    let request: string | undefined;
     switch (act.type) {
       case "advance": {
         clock += act.ms;
@@ -631,7 +671,10 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
           t++;
           return clock + off;
         });
-        got = await net.deliver(act.port, f.m, datesOf(fields, values, "out") as Value[], f.id, trace.steps[k].externals, key);
+        // item 9: the sender is not one of the message's fields
+        const from = ports[i].from ? values.pop() as Value : undefined;
+        got = await net.deliver(act.port, f.m, datesOf(from === undefined ? fields : fields.slice(0, -1), values, "out") as Value[], f.id, trace.steps[k].externals, key, from);
+        request = f.id;
         await take();
         // the broker keeps a message for redelivery once the component took it (not a rejected one)
         if (got.outcome === "received") delivered.set(sl, f);
@@ -653,6 +696,12 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
       case "dup": {
         const qu = act.queue === "to_component" ? q(toComp, sl) : q(fromComp, sl);
         qu.push({ ...qu[act.index], d: 1 });
+        break;
+      }
+      case "read": {
+        const r = ports[i].contract.reads!.find((x) => x.name === act.read)!, from = ports[i].from ? act.values.at(-1) : undefined;
+        await net.read!(act.port, act.read, datesOf(r.params, act.values.slice(0, r.params.length), "out"), from);
+        got = { events: [`${act.port}@${act.read}`] };
         break;
       }
       case "resend": q(toComp, sl).push({ ...last.get(sl)!, d: 1 }); break;
@@ -684,11 +733,24 @@ export async function compare(pair: Pair, trace: Trace, net: Transport): Promise
       const a = want.action;
       const w = a.startsWith("runtime discards") ? "discarded" : a.startsWith("runtime rejects") ? "rejected"
         : a.startsWith("runtime refuses") ? "refused" : a.startsWith("runtime answers the copy") ? "replayed" : "received";
-      if (got.outcome !== w) return `step ${k + 1} (${JSON.stringify(act)}): the runtime says ${got.outcome}, viz run ${w} (${a})`;
+      const did = got.copy ? "replayed" : got.outcome;
+      if (did !== w) return `step ${k + 1} (${JSON.stringify(act)}): the runtime says ${got.outcome}, viz run ${w} (${a})`;
     }
     const wantEvents = want.events ?? [];
     if (JSON.stringify(got.events) !== JSON.stringify(wantEvents)) return `step ${k + 1} (${JSON.stringify(act)}): events ${JSON.stringify(got.events)}, viz run ${JSON.stringify(wantEvents)}`;
+    const badReply = got.outcome === undefined ? null : checkReplies(got as Did, wantEvents, act.type === "deliver" ? i : -1, sl, request);
+    if (badReply) return `step ${k + 1} (${JSON.stringify(act)}): ${badReply}`;
     const snap = await net.snapshot();
+    // item 9: every read with every choice of its parameters, against the interpreter's on the same variables
+    for (const p of ports) for (const r of p.provided ? p.contract.reads ?? [] : []) {
+      const ev = `@${r.name}`, allow = p.from?.allow.find((x) => x.ev === ev)?.by;
+      const by = !p.from ? undefined : allow !== "any" ? allow![0] : p.from.type.k === "enum" ? p.from.type.values[0] : "#1";
+      for (const args of r.params.reduce<Value[][]>((xs, x) => xs.flatMap((y) => domain(x.type).map((v) => [...y, v])), [[]])) {
+        const mine = await net.read!(p.name, r.name, datesOf(r.params, args, "out"), by);
+        const theirs = datesOf([{ name: "value", type: r.type }], [impl.read(snap.variables as Record<string, Value>, r.name, args, pair.component.per ? "#1" : undefined)], "out")[0];
+        if (!strictEqual(mine, theirs)) return `step ${k + 1}: the read ${p.name}@${r.name}(${strictText(args)}) gives ${strictText(mine)}, the interpreter ${strictText(theirs)}`;
+      }
+    }
     // a date (F5b), in a variable, a map or a set, as viz run shows it; then the instants
     const vars = Object.fromEntries(Object.entries(snap.variables as Record<string, Value>).map(([n, v0]) => [n, varTypes.has(n) ? shownValue(varTypes.get(n)!, v0) as Value : v0] as const).map(([n, v]) => [n, timeVars.has(n) && v !== null ? at(v as number)
       // the instants and timers of map entries (F3), as viz run shows them

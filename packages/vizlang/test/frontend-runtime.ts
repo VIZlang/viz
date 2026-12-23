@@ -1,0 +1,591 @@
+// Request clauses, reads and senders in the runtime, in process (item 9, milestone M2; docs/design/item9-proof.md 3.8):
+// the gates G9-3 (reads between and during steps), G9-4 (senders) and G9-8 (clients that leave their contract), check 8
+// and its records, RR-H, and the refusals that stay until M3. Each guard has a mutation that fails here. That the
+// runtime's steps are those of `viz run` is the conformance suite's (examples/cart, cases/frontend-*), and that the
+// module computes what the interpreter does is run-timed.ts --frontend's, whose comparison is tried here on changed modules.
+//   npx tsx test/frontend-runtime.ts
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { generate } from "../src/check/oracle.js";
+import type * as DurableT from "../src/runtime/durable/index.js";
+import * as durable from "../src/runtime/durable/index.js";
+import type * as HttpT from "../src/runtime/http.js";
+import * as http from "../src/runtime/http.js";
+import type * as RuntimeT from "../src/runtime/index.js";
+import * as runtime from "../src/runtime/index.js";
+import { load, loadGenerated } from "../../../test/conformance/harness.js";
+import { Beside } from "./differential/beside.js";
+import { rng } from "./differential/generate-timed.js";
+import { referenceTimed } from "./differential/regions.js";
+import { type Mutation, eachMutant } from "./mutant.js";
+
+let failures = 0, passes = 0;
+const line = (ok: boolean, msg: string) => { if (ok) passes++; else failures++; console.log(`${ok ? "  ok  " : "  FAIL"} ${msg}`); };
+const t0 = Date.now();
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-frontend-runtime-"));
+type Rt = typeof RuntimeT;
+type Value = RuntimeT.Value;
+type Delivery = RuntimeT.Delivery;
+const json = (x: unknown) => JSON.stringify(x);
+
+// ---------------------------------------------------------------- programs
+
+const DESK = `contract Desk {
+  KEY
+  message Ask(n: int[0..3])
+  message Stop
+  message Yes(n: int[0..3])
+  message No
+  message Late
+  message Bye
+  protocol { initial I  I ? Ask -> W  W ! Yes -> I  W ! No -> I  W ! Late -> I  I ? Stop -> S  S ! Bye -> E  S ! Late -> E }
+  request Ask -> Yes, No within 10ms else Late
+  request Stop -> Bye within 5ms else Late
+  read Sum: int[0..9]
+  read Near(n: int[0..3]): bool
+}
+contract Bank { message Put(n: int[0..3])  message Ok  queue 1  protocol { initial I  I ? Put -> W  W ! Ok -> I } }`;
+const ROLES = "type Role = enum { A, B }";
+const ALLOW = "allow { cli?Ask by A  cli?Stop by B  cli@Sum by A or B  cli@Near by B }";
+const SERVICE = `${ROLES}\n${DESK.replace("KEY", "")}\nservice S { provides cli: Desk from Role  requires bank: Bank  external ok(n: int[0..3]): bool  ${ALLOW}  time { timer lag 0ms } }`;
+// n = 0: refused at once; 1: answered at once; 2: answered by the bank, or by the timer; 3: as the external says
+const COMP = `component C for S {
+  var sum: int[0..9] = 0  var wait: bool = false  var busy: bool = false  timer T
+  read Sum = sum
+  read Near(n) = sum - n <= 1
+  on cli?Ask(n) from who {
+    if n == 0 or busy { send cli!No }
+    else { if n == 2 { busy = true  wait = true  start T after 8ms  send bank!Put(n) }
+    else { if n == 1 or ok(n) { sum = min(sum + n, 9)  send cli!Yes(n) } else { send cli!No } } }
+  }
+  on cli?Stop from who { send cli!Bye }
+  on bank?Ok { busy = false  if wait { wait = false  cancel T  sum = min(sum + 2, 9)  send cli!Yes(2) } }
+  on T { wait = false  send cli!Late }
+}`;
+const KEYED = `type Id = opaque\n${ROLES}\n${DESK.replace("KEY", "key id: Id")}\nservice K { provides cli: Desk from Role max 2  ${ALLOW}  time { timer lag 0ms } }`;
+const KCOMP = `component C for K {
+  var sum: int[0..9] = 0  var w: Id  timer T
+  read Sum = sum
+  read Near(n) = sum - n <= 1
+  on cli[c]?Ask(n) from who { if n == 2 and w == none { w = c  start T after 8ms } else { sum = min(sum + n, 9)  send cli[c]!Yes(n) } }
+  on cli[c]?Stop from who { send cli[c]!Bye }
+  on T { if w != none { send cli[w]!Late  w = none } }
+}`;
+// a range of two days; Slow is due within a day, Quick within an hour; the backend answers at any time
+const DATED = `type Day = date 1d in @2026-01-01 .. @2026-01-02 zone +00:00
+contract Desk { message Slow(d: Day)  message Quick  message Done(d: Day)  message Ok  message Late  queue 1
+  protocol { initial I  I ? Slow -> W  W ! Done -> I  W ! Late -> I  I ? Quick -> Q  Q ! Ok -> I  Q ! Late -> I }
+  request Slow -> Done within 24h else Late  request Quick -> Ok within 1h else Late }
+contract Tick { message Go  queue 1  protocol { initial I  I ? Go -> I } }
+service D { provides cli: Desk  provides tick: Tick  time { timer lag 0ms } }`;
+const DCOMP = "component C for D { var d: Day  on cli?Slow(x) { d = now(Day)  send cli!Done(x) }  on cli?Quick { send cli!Ok }  on tick?Go { d = now(Day) } }";
+// the component is the client of a port with request clauses, or of one with reads (8.6, until M3)
+const CLIENT = `contract Desk { message Go  message Ok  message Late  protocol { initial I  I ? Go -> W  W ! Ok -> I  W ! Late -> I }  request Go -> Ok within 1ms else Late }
+contract Cli { message Hi  protocol { initial I  I ? Hi -> I } }
+service S { provides cli: Cli  requires desk: Desk  time { timer lag 0ms } }`;
+const CLIENTCOMP = "component C for S { var b: bool = false  on cli?Hi { if not b { b = true  send desk!Go } }  on desk?Ok { b = false }  on desk?Late { b = false } }";
+const READER = "contract Desk { message Go  protocol { initial I  I ? Go -> I }  read N: bool }\nservice S { requires desk: Desk }";
+const READERCOMP = "component C for S { var b: bool = false }";
+// one form each, for the adapters' refusals
+const ONLY: [string, string, string][] = [
+  ["a read", "contract C { message Go  protocol { initial I  I ? Go -> I }  read N: bool }\nservice S { provides cli: C }", "component X for S { read N = true  on cli?Go { } }"],
+  ["a sender", `${ROLES}\ncontract C { message Go  protocol { initial I  I ? Go -> I } }\nservice S { provides cli: C from Role  allow { cli?Go by A } }`, "component X for S { on cli?Go { } }"],
+  ["a request clause", CLIENT.replace("provides cli: Cli  requires desk", "provides desk"), "component C for S { on desk?Go { send desk!Ok } }"],
+];
+
+let made = 0;
+const gen = (svc: string, comp: string) => loadGenerated(load(svc, comp), tmp, `m${++made}`);
+const plain = await gen(SERVICE, COMP), keyed = await gen(KEYED, KCOMP), dated = await gen(DATED, DCOMP);
+const only = await Promise.all(ONLY.map(async ([what, s, c]) => [what, await gen(s, c)] as const));
+const asClient = await Promise.all([[CLIENT, CLIENTCOMP], [READER, READERCOMP]].map(([s, c]) => gen(s, c)));
+
+interface Host { clock: number; ok: () => boolean; calls: string[]; breaches: string[]; ids: (string | null)[]; out: RuntimeT.Outbound[]; due: RuntimeT.Scheduled[]; hook?: (where: string) => void }
+/** a runtime of `g` whose host callbacks are recorded, and may call back (`hook`) */
+function hosted(R: Rt, g: RuntimeT.Generated, more: RuntimeT.RuntimeOptions = {}, clock = 0): { rt: RuntimeT.Runtime; h: Host } {
+  const h: Host = { clock, ok: () => true, calls: [], breaches: [], ids: [], out: [], due: [] };
+  const at = (what: string) => { h.calls.push(what); h.hook?.(what); };
+  const rt = new R.Runtime(g, {
+    clock: () => { at("clock"); return h.clock; }, externals: { ok: () => { at("external"); return h.ok(); } }, output: (o) => { h.out.push(o); at("output"); },
+    schedule: (t) => { h.due.push(t); at("schedule"); }, unschedule: () => { at("unschedule"); }, onOccurrences: (_e, ids) => { h.ids.push(...ids); },
+    onBreach: (_e, b) => { h.breaches.push(...b); at("onBreach"); }, onViolation: () => { at("onViolation"); }, ...more });
+  return { rt, h };
+}
+const thrown = (f: () => unknown): { code?: string; name?: string; message: string; cause?: unknown; breach?: string[] } | null => { try { f(); return null; } catch (e) { return e as Error; } };
+/** the ids seen on the ports with request clauses against the records: the obligation (a) of 3.8 */
+function records(rt: RuntimeT.Runtime, e: string): string | null {
+  const d = rt.exportInstance(e);
+  if (!d) return null;
+  const seen = rt.service.ports.flatMap((p, i) => (p.provided && p.contract.requests ? d.seen[i].map(([id]) => `${i}|${id}`) : [])).sort();
+  const have = (d.rr?.x ?? []).map(([k]) => k).sort(), pend = (d.rr?.pend ?? []).map(([q, id]) => `${q.slice(0, q.indexOf("|"))}|${id}`).sort();
+  const open = (d.rr?.x ?? []).filter(([, x]) => !x.reply && !x.ref).map(([k]) => k).sort();
+  return json(seen) !== json(have) ? `ids seen ${json(seen)}, on record ${json(have)}` : json(pend) !== json(open) ? `pending ${json(pend)}, without an answer ${json(open)}` : null;
+}
+const A = { sender: "A" }, B = { sender: "B" };
+class Fails extends Error {}
+const must = (ok: boolean, what: string) => { if (!ok) throw new Fails(what); };
+
+// ---------------------------------------------------------------- check 8 and the records
+
+function exchange(R: Rt) {
+  const { rt, h } = hosted(R, plain);
+  const ask = (n: number, id: string, rtx = rt) => rtx.receive("e", "cli", "Ask", [n], { id, ...A });
+  must(thrown(() => rt.receive("e", "cli", "Ask", [1], A)) instanceof R.BadMessage && !rt.exportInstance("e"), "a request without an id is taken");
+  // answered in its step: the reply is given, and is in no queue and handed to no transport
+  const d1 = ask(1, "r1");
+  must(d1.outcome === "received" && json(d1.reply?.fields) === '{"n":1}' && d1.reply?.message === "Yes" && d1.replies?.length === 1 && d1.replies[0].request === "r1", `an answered request gives ${json(d1)}`);
+  must(!d1.sent.length && !h.out.length && !rt.snapshot("e").in_flight.cli.length, "a reply is sent as a message");
+  // one that waits: pending, whatever the retries, and nothing runs or is read for them
+  const d2 = ask(2, "r2");
+  must(d2.outcome === "received" && !d2.reply && !d2.replies && d2.sent.length === 1 && h.out.length === 1, `a request that waits gives ${json(d2)}`);
+  h.calls.length = 0;
+  let was = json(rt.exportInstance("e"));
+  h.clock = 5;
+  must(ask(2, "r2").outcome === "pending" && json(ask(1, "r1").reply) === json(d1.reply) && ask(1, "r1").outcome === "replayed", "a retry is not answered from its record");
+  must(json(rt.exportInstance("e")) === was && !h.calls.length, `a retry changes the instance, or calls the host (${h.calls.join()})`);
+  // the timer's step answers it
+  h.clock = 8;
+  const t = h.due.find((x) => "timer" in x) as { generation: number };
+  const f = rt.fire("e", "T", t.generation);
+  must(f.replies?.length === 1 && f.replies[0].request === "r2" && f.replies[0].reply.message === "Late" && !f.reply, `a timer's reply gives ${json(f)}`);
+  must(json(ask(2, "r2").reply) === json(f.replies![0].reply), "the retry of a request a timer answered gets another reply");
+  must(ask(2, "r3").reply?.message === "No", "a request after a late one is not answered");
+  const back = rt.receive("e", "bank", "Ok", [], { id: "b1" });
+  must(back.outcome === "received" && !back.replies, "a backend's late answer gives a reply");
+  // a backend's answer that brings the reply
+  ask(2, "r4");
+  const b2 = rt.receive("e", "bank", "Ok", [], { id: "b2" });
+  must(b2.replies?.length === 1 && b2.replies[0].request === "r4" && json(ask(2, "r4").reply) === json(b2.replies[0].reply), "a reply a backend's answer brings is not on record");
+  // a step that does not commit leaves no record; one that throws after it does
+  h.ok = () => { throw new Error("adapter"); };
+  must(thrown(() => ask(3, "r5"))?.message === "adapter" && records(rt, "e") === null, "a step that throws leaves a record");
+  h.ok = () => true;
+  must(ask(3, "r5").outcome === "received", "the retry of a step that threw is taken for a copy");
+  h.hook = (w) => { if (w === "schedule") throw new Error("host"); };
+  must(thrown(() => ask(2, "r6"))?.message === "host", "the host's error is lost");
+  h.hook = undefined;
+  must(ask(2, "r6").outcome === "pending", "a step that threw after its commit is not on record");
+  rt.receive("e", "bank", "Ok", [], { id: "b3" });
+  // no count drops a record while its id is seen; a restored instance has them
+  for (let i = 0; i < 100; i++) ask(1, `m${i}`);
+  must(ask(1, "r1").outcome === "replayed" && json(ask(1, "r1").reply) === json(d1.reply), "the record of an old request is gone while its id is seen");
+  const other = hosted(R, plain, {}, 8);
+  other.rt.importInstance("e", rt.exportInstance("e"));
+  must(json(ask(1, "r1", other.rt).reply) === json(d1.reply) && json(ask(2, "r2", other.rt).reply) === json(f.replies![0].reply), "a restored instance has lost its records");
+  must(records(rt, "e") === null, records(rt, "e") ?? "");
+  // with retention, a record leaves with its id, and a pending one stays
+  const { rt: r3 } = hosted(R, plain, { retention: { ids: 3, records: 1 } });
+  ask(2, "p", r3);
+  for (let i = 0; i < 9; i++) must(thrown(() => r3.receive("e", "cli", "Ask", [1], { id: `q${i}`, ...A })) === null && records(r3, "e") === null, `with retention: ${records(r3, "e")}`);
+  must(r3.exportInstance("e")!.rr!.x.length <= 4 && ask(2, "p", r3).outcome === "pending", "with retention, the records grow, or a pending request is dropped");
+  must(json(r3.receive("e", "bank", "Ok", [], { id: "b" }).replies?.map((x) => x.request)) === '["p"]', "with retention, a pending request loses its reply");
+  // ... also when its conversation's last message is another one, and requests of other conversations fill the count
+  const { rt: r4, h: h4 } = hosted(R, keyed, { retention: { ids: 3, records: 1 } });
+  const at4 = (key: string, n: number, id: string) => r4.receive("e", "cli", "Ask", [n], { id, key, ...A });
+  at4("#a", 2, "p");
+  must(at4("#a", 1, "p2").reason === "protocol", "a second request is taken while one waits");
+  for (let i = 0; i < 9; i++) must(at4("#b", 1, `q${i}`).outcome === "received" && records(r4, "e") === null, `with retention, keyed: ${records(r4, "e")}`);
+  must(at4("#a", 2, "p").outcome === "pending" && r4.exportInstance("e")!.rr!.x.length <= 4, "with retention, a pending request's record is dropped");
+  h4.clock = 8;
+  must(r4.fire("e", "T", 1).replies?.[0].request === "p", "with retention, a pending request loses its reply to requests of other conversations");
+  // each conversation has its own request pending, and its reply
+  const { rt: k, h: kh } = hosted(R, keyed);
+  const on = (key: string, n: number, id: string) => k.receive("e", "cli", "Ask", [n], { id, key, ...A });
+  on("#a", 2, "a1");
+  must(on("#b", 1, "b1").reply?.message === "Yes" && on("#a", 2, "a1").outcome === "pending", "a reply on one conversation answers another's request");
+  kh.clock = 8;
+  const kf = k.fire("e", "T", 1);
+  must(kf.replies?.length === 1 && kf.replies[0].key === "#a" && kf.replies[0].request === "a1", `the reply of a conversation gives ${json(kf.replies)}`);
+  must(k.receive("e", "cli", "Stop", [], { id: "a2", key: "#a", ...B }).reply?.message === "Bye", "a second request of a conversation is not answered");
+  // a key used again after its conversation closed: another request, and its own reply (OI-17: no breach)
+  must(on("#a", 3, "a3").reply?.fields.n === 3 && on("#a", 2, "a1").reply?.message === "Late" && !kh.breaches.length, "a key used again gets another conversation's reply");
+  // refused by max: on record too
+  on("#c", 1, "c1"); on("#d", 1, "d1");
+  const full = on("#x", 1, "x1");
+  must(["refused", "deferred"].includes(full.outcome), `an opening beyond max gives ${full.outcome}`);
+  if (full.outcome === "refused") must(on("#x", 1, "x1").replayed === true, "a request refused by max is not on record");
+  must(records(k, "e") === null, records(k, "e") ?? "");
+}
+
+// ---------------------------------------------------------------- G9-8: clients that leave their contract
+
+function deviations(R: Rt) {
+  const { rt, h } = hosted(R, plain);
+  let live = rt;
+  const send = (msg: string, values: unknown[], id: string, sender: string) => live.receive("e", "cli", msg, values, { id, sender });
+  const same = (f: () => Delivery): Delivery => { const x = json({ ...live.exportInstance("e"), rr: 0 }); const d = f(); must(json({ ...live.exportInstance("e"), rr: 0 }) === x, "a request answered from its record changes the instance"); return d; };
+  send("Ask", [2], "r1", "A");
+  // a request in the pending state: refused by the protocol, reported once whatever the retries and the restarts
+  const before = rt.exportInstance("e");
+  const p = send("Ask", [1], "r2", "A");
+  must(p.outcome === "rejected" && p.reason === "protocol" && p.state === "W" && !p.replayed && p.breach?.length === 1 && p.breach[0].startsWith("client_deviation: "), `a request in a pending state gives ${json(p)}`);
+  must(h.ids[0] === `A6|${json(["cli", null, "r2", "protocol"])}` && !live.absorbed(before, h.ids[0]!) && live.absorbed(live.exportInstance("e"), h.ids[0]!), `its occurrence is ${h.ids[0]}, or is not absorbed by its record`);
+  must(live.snapshot("e").protocol.cli === "W" && same(() => send("Ask", [2], "r1", "A")).outcome === "pending", "a refused request moves the conversation");
+  const again = same(() => send("Ask", [1], "r2", "A"));
+  must(again.outcome === "rejected" && again.reason === "protocol" && again.state === "W" && again.replayed === true && !again.breach, `the retry of a refused request gives ${json(again)}`);
+  // the refusal is kept once the state would take it
+  live.receive("e", "bank", "Ok", [], { id: "b1" });
+  must(same(() => send("Ask", [1], "r2", "A")).outcome === "rejected", "the retry of a refused request is run once the conversation moved");
+  // an id used again: another content, another sender, on a request answered, refused or pending
+  for (const [msg, values, id, sender] of [["Ask", [1], "r1", "A"], ["Stop", [], "r1", "B"], ["Ask", [3], "r2", "A"]] as [string, unknown[], string, string][]) {
+    const d = same(() => send(msg, values, id, sender));
+    must(d.outcome === "rejected" && d.code === "runtime.id_reuse" && !d.reply && !d.replayed, `an id used again gives ${json(d)}`);
+  }
+  must(h.breaches.length === 3, `an id reused is reported ${h.breaches.length - 1} times for two ids`);
+  must(h.ids[1] === `A6|${json(["cli", null, "r1", "id_reuse"])}` && live.absorbed(live.exportInstance("e"), h.ids[1]!) && !live.absorbed(before, h.ids[1]!), `the occurrence of a reused id is ${h.ids[1]}, or is not absorbed by its record`);
+  const next = hosted(R, plain, { onBreach: (_e, b) => { h.breaches.push(...b); } });
+  next.rt.importInstance("e", rt.exportInstance("e"));
+  live = next.rt;
+  must(send("Ask", [1], "r1", "A").code === "runtime.id_reuse" && send("Ask", [1], "r2", "A").replayed === true && h.breaches.length === 3, "a deviation is reported again after a restart");
+  must(send("Ask", [2], "r1", "A").reply?.message === "Yes", "the right retry of a reused id does not get its reply");
+  // the client's state is the component's after a refusal (RR-R): its next request is taken
+  must(send("Ask", [1], "r9", "A").reply?.message === "Yes", "no request is taken after a refusal");
+  // a content that is not the same text is the same request when its values are (-0 is 0)
+  send("Ask", [0], "z", "A");
+  must(send("Ask", [-0], "z", "A").outcome === "replayed", "a retry with -0 for 0 is taken for another request");
+  // the same sender type does not make two senders one: a role that may send both
+  const { rt: k, h: kh } = hosted(R, keyed);
+  k.receive("e", "cli", "Ask", [1], { id: "a", key: "#a", ...A });
+  must(k.receive("e", "cli", "Ask", [1], { id: "a", key: "#b", ...A }).code === "runtime.id_reuse" && k.exportInstance("e")!.state.cv![0].length === 1, "an id used again in another conversation gets a reply, or opens it");
+  must(json(kh.ids) === json([`A6|${json(["cli", "#a", "a", "id_reuse"])}`]), `its occurrence is ${json(kh.ids)}`);
+}
+/** a sender allowed as another one was: the content is the same but for the sender */
+async function twoSenders(R: Rt) {
+  const { rt, h } = hosted(R, both);
+  const ask = (sender: string) => rt.receive("e", "cli", "Ask", [1], { id: "r", sender });
+  must(ask("A").outcome === "received" && ask("A").outcome === "replayed", "a request is not taken");
+  const d = ask("B");
+  must(d.code === "runtime.id_reuse" && !d.reply && h.breaches.length === 1, `a retry by another sender gives ${json(d)}`);
+}
+const both = await gen(SERVICE.replace("cli?Ask by A", "cli?Ask by any"), COMP);
+
+// ---------------------------------------------------------------- RR-H
+
+function rangeEnd(R: Rt) {
+  const end = Date.parse("2026-01-03T00:00Z"), HOUR = 3_600_000, DAY = 24 * HOUR;
+  const { rt, h } = hosted(R, dated, {}, end - 2 * DAY);
+  const slow = (id: string) => rt.receive("e", "cli", "Slow", ["2026-01-02"], { id }), quick = (id: string) => rt.receive("e", "cli", "Quick", [], { id });
+  h.clock = end - DAY - 1;
+  const last = slow("s1");
+  must(last.outcome === "received" && json(last.reply?.fields) === '{"d":"2026-01-02"}', `a request due 1 ms before the end gives ${json(last)}`);
+  const before = rt.exportInstance("e");
+  h.clock = end - DAY;
+  const d = slow("s2");
+  must(d.outcome === "violation" && d.violation?.kind === "outside_date_range" && !d.reply && d.breach?.length === 1 && h.calls.includes("onViolation"), `a request due at the end gives ${json(d)}`);
+  must(h.ids.length === 1 && /^A9\|cli\?Slow\|\d+$/.test(h.ids[0]!) && !rt.absorbed(before, h.ids[0]!) && rt.absorbed(rt.exportInstance("e"), h.ids[0]!), `its occurrence is ${json(h.ids)}`);
+  must(records(rt, "e") === null && rt.exportInstance("e")!.rr!.x.length === 1, "a request refused at the end of the range is on record");
+  // other steps, inside the range, do not end the stretch, and nor does a restart
+  must(quick("q1").outcome === "received" && rt.receive("e", "tick", "Go", []).outcome === "received", "a request with a shorter bound, or another message, is refused");
+  must(slow("s2").outcome === "violation" && slow("s3").outcome === "violation" && h.breaches.length === 1, `one stretch is reported ${h.breaches.length} times`);
+  const r2 = hosted(R, dated, {}, end - DAY);
+  r2.rt.importInstance("e", rt.exportInstance("e"));
+  must(r2.rt.receive("e", "cli", "Slow", ["2026-01-02"], { id: "s4" }).outcome === "violation" && !r2.h.breaches.length, "a restart starts the stretch again");
+  // each request its own
+  h.clock = end - HOUR;
+  must(quick("q2").outcome === "violation" && h.breaches.length === 2 && rt.receive("e", "tick", "Go", []).outcome === "received", "the end is the same for every request");
+  // a retry is answered from its record at any instant, also after the range, where every step is refused
+  h.clock = end + DAY;
+  must(slow("s1").outcome === "replayed" && quick("q1").outcome === "replayed" && h.breaches.length === 2, "a retry is refused at the end of the range");
+  must(rt.receive("e", "tick", "Go", []).outcome === "violation" && h.breaches.length === 3, "a step after the range is taken");
+  // the stretch ends with a request of the kind that is in time: the clock of an instance whose steps were all refused may go back
+  const b = hosted(R, dated, {}, end - DAY);
+  b.rt.importInstance("e", before);
+  const slowb = (id: string) => b.rt.receive("e", "cli", "Slow", ["2026-01-02"], { id }).outcome;
+  must(slowb("t1") === "violation", "a request due at the end is taken");
+  b.h.clock = end - DAY - 1;
+  must(slowb("t2") === "received", "a request in time is refused");
+  b.h.clock = end - DAY;
+  must(slowb("t3") === "violation" && b.h.breaches.length === 2 && b.h.ids[0] !== b.h.ids[1], `two stretches are reported ${b.h.breaches.length} times, as ${json(b.h.ids)}`);
+}
+
+// ---------------------------------------------------------------- G9-4: the senders
+
+/** counts what looks at the instances of a runtime */
+function spied(rt: RuntimeT.Runtime): () => number {
+  const x = rt as unknown as { instances: Map<string, unknown> };
+  let n = 0;
+  x.instances = new Proxy(x.instances, { get: (t, k) => { n++; const v = Reflect.get(t, k, t) as unknown; return typeof v === "function" ? v.bind(t) : v; } });
+  return () => n;
+}
+function senders(R: Rt) {
+  const { rt, h } = hosted(R, plain), looks = spied(rt);
+  const events: [string, unknown[], string[]][] = [["?Ask", [1], ["A"]], ["?Stop", [], ["B"]], ["@Sum", [], ["A", "B"]], ["@Near", [1], ["B"]]];
+  const go = (e: string, ev: string, values: unknown[], sender: unknown, id = "x1") => {
+    const o = sender === undefined ? {} : { sender: sender as Value };
+    return ev[0] === "?" ? rt.receive(e, "cli", ev.slice(1), values, { id, ...o }) : rt.read(e, "cli", ev.slice(1), values, o);
+  };
+  // twice: on an entity with no instance, and on one that has taken a request, whose id each attempt repeats
+  for (const e of ["none", "e"]) {
+    if (e === "e") must((go("e", "?Ask", [1], "A") as Delivery).outcome === "received", "an allowed request is not taken");
+    for (const [ev, values, by] of events) for (const sender of ["A", "B"].filter((x) => !by.includes(x))) {
+      const was = looks();
+      h.calls.length = 0;
+      const x = thrown(() => go(e, ev, values, sender));
+      must(x?.code === "runtime.sender_refused" && !h.breaches.length, `${ev} by ${sender} gives ${x?.message ?? "no error"}`);
+      must(looks() === was && !h.calls.length, `${ev} by ${sender}, refused, looks at the instance, or calls the host (${h.calls.join()})`);
+    }
+    // no value of the sender's type: a report each, and nothing of the instance
+    for (const [ev, values] of events) for (const sender of ["C", 1, null, undefined, {}]) {
+      const was = looks(), n = h.breaches.length;
+      h.calls.length = 0;
+      const x = thrown(() => go(e, ev, values, sender));
+      must(x?.name === "StepError" && x.breach?.length === 1 && h.breaches.length === n + 1 && h.breaches[n].startsWith("sender_form: ") && h.ids.at(-1) === null, `${ev} by ${json(sender)} gives ${x?.message ?? "no error"}, ${h.breaches.length - n} reports`);
+      must(looks() === was && h.calls.join() === "onBreach", `${ev} by ${json(sender)} looks at the instance, or calls the host (${h.calls.join()})`);
+    }
+    h.breaches.length = 0;
+  }
+  must(!rt.exportInstance("none"), "a refused request makes the instance");
+  // and the ones allowed are taken, with the sender the handler reads, and no more than the message's own fields
+  must((go("e", "?Ask", [1], "A") as Delivery).outcome === "replayed" && go("e", "@Sum", [], "B") === 1 && go("e", "@Near", [1], "B") === true, "an allowed retry or read is refused");
+  must(json((go("f", "?Ask", [1], "A") as Delivery).events[0].values) === '[1,"A"]', "the message's event has no sender");
+  must(thrown(() => rt.receive("g", "cli", "Ask", [1, "A"], { id: "y", ...A })) instanceof R.BadMessage, "a sender is taken as a field");
+  must(thrown(() => rt.receive("g", "bank", "Ok", [], { id: "y", ...A })) instanceof R.BadMessage, "a port without senders takes one");
+}
+
+// ---------------------------------------------------------------- G9-3: the reads
+
+function reads(R: Rt) {
+  const { rt, h } = hosted(R, plain);
+  const sum = (e = "e") => rt.read(e, "cli", "Sum", [], A);
+  must(sum("none") === 0 && !rt.exportInstance("none") && !h.calls.length, "a read makes the instance, or calls the host");
+  // during a step, from every callback: refused, and the step is as it would be; once the entry is done: taken
+  const seen = new Map<string, Set<string>>();
+  h.hook = (w) => {
+    const x = thrown(() => sum());
+    if (!seen.has(w)) seen.set(w, new Set());
+    seen.get(w)!.add(x === null ? "read" : x.code ?? x.message);
+  };
+  const quiet = hosted(R, plain);
+  const step = (f: (r: RuntimeT.Runtime) => unknown) => { f(rt); f(quiet.rt); };
+  let n = 0;
+  const same = () => {
+    const strip = (r: RuntimeT.Runtime) => json(r.exportInstance("e")).replace(/e:[0-9a-f-]{12}:/g, "e:");
+    const was = strip(rt), calls = h.calls.length;
+    const v = [sum(), ...[0, 1, 2, 3].map((x) => rt.read("e", "cli", "Near", [x], B))];
+    n += v.length;
+    must(strip(rt) === was && h.calls.length === calls, "a read changes the instance, or calls the host");
+    must(was === strip(quiet.rt), "the instance differs from one never read");
+    must(json(v) === json([rt.snapshot("e").variables.sum, ...[0, 1, 2, 3].map((x) => (rt.snapshot("e").variables.sum as number) - x <= 1)]), `the reads give ${json(v)}`);
+  };
+  for (const [msg, v, id, who] of [["Ask", [1], "1", A], ["Ask", [3], "2", A], ["Ask", [2], "3", A], ["Ask", [1], "4", A], ["Ask", [1], "3", A]] as const) { step((r) => r.receive("e", "cli", msg, [...v], { id, ...who })); same(); }
+  step((r) => r.receive("e", "bank", "Ok", [], { id: "b1" })); same();
+  step((r) => r.receive("e", "cli", "Ask", [2], { id: "5", ...A })); same();
+  h.clock = quiet.h.clock = 8;
+  step((r) => r.fire("e", "T", r.exportInstance("e")!.gen.find(([t]) => t === "T")![1])); same();
+  step((r) => r.receive("e", "cli", "Stop", [], { id: "6", ...B })); same();
+  must(sum() === 6 && n > 40, `the sum read at the end is ${sum()}`);
+  for (const w of ["clock", "external", "output", "schedule", "unschedule"]) must(json([...seen.get(w) ?? []]) === '["runtime.reentrant_delivery"]', `a read from '${w}' during a step gives ${json([...seen.get(w) ?? []])}`);
+  must(json([...seen.get("onBreach") ?? []]) === '["read"]', `a read from onBreach gives ${json([...seen.get("onBreach") ?? []])}`);
+  // another instance may be read during a step
+  let other: unknown;
+  h.hook = (w) => { if (w === "external") other = sum("f"); };
+  rt.receive("g", "cli", "Ask", [3], { id: "1", ...A });
+  must(other === 0, "an instance is not read during another's step");
+  h.hook = undefined;
+  for (const bad of [() => rt.read("e", "cli", "Nope", [], A), () => rt.read("e", "nope", "Sum", [], A), () => rt.read("e", "cli", "Near", [], B), () => rt.read("e", "cli", "Near", [4], B), () => rt.read("e", "cli", "Near", ["1"], B)]) must(thrown(bad) instanceof R.BadMessage, "a malformed read is taken");
+}
+
+// ---------------------------------------------------------------- random clients
+
+/** Clients that follow the contract or not, over a plain and a keyed port, against a book of what was answered: every id
+ *  keeps its first answer, or gets the one reply its conversation was sent next; a breach comes once for each id refused by the
+ *  protocol and each id reused; and the records are the ids seen. */
+function walks(R: Rt, seeds: number): Record<string, number> {
+  const did: Record<string, number> = {};
+  const note = (w: string) => { did[w] = (did[w] ?? 0) + 1; };
+  for (let seed = 1; seed <= seeds; seed++) {
+    const r = rng(seed), below = (n: number) => Math.floor(r() * n), byKey = seed % 2 === 0, g = byKey ? keyed : plain;
+    const said: string[] = [];
+    const host = () => hosted(R, g, { onBreach: (_e, b) => { said.push(...b); } }, clock);
+    let clock = 0, { rt, h } = host();
+    const book = new Map<string, { q: string; answer: string }>(), open = new Map<string, string>();
+    const want = new Set<string>();
+    const settle = (d: Delivery) => {
+      for (const x of d.replies ?? []) {
+        const k = String(x.key ?? ""), id = open.get(k);
+        must(id === x.request, `seed ${seed}: the reply on '${k}' is for ${x.request}, and ${id} waits`);
+        open.delete(k);
+        book.get(id!)!.answer = json(x.reply);
+        note("a reply");
+      }
+    };
+    for (let n = 0; n < 40; n++) {
+      const key = byKey ? `#${1 + below(3)}` : "", what = below(10);
+      if (what < 7) {
+        const ids = [...book.keys()], old = ids.length > 0 && r() < 0.45, id = old ? ids[below(ids.length)] : `r${seed}.${n}`;
+        const stop = below(byKey ? 4 : 14) === 0;
+        let q = { msg: stop ? "Stop" : "Ask", values: stop ? [] : [below(4)], key, ...(stop ? B : A) };
+        if (old && r() < 0.7) q = JSON.parse(book.get(id)!.q) as typeof q;
+        const b = book.get(id), d = rt.receive("e", "cli", q.msg, q.values, { id, sender: q.sender, ...(byKey ? { key: q.key } : {}) });
+        if (b && b.q !== json(q)) {
+          must(d.code === "runtime.id_reuse" && !d.reply, `seed ${seed}: ${id} used again gives ${json(d)}`);
+          want.add(`${id} id_reuse`); note("an id reused");
+        } else if (b) {
+          const got = d.reply ? json(d.reply) : d.outcome === "pending" ? "pending" : json([d.outcome, d.reason, d.state]);
+          must(got === b.answer && !d.breach && !d.events.length && (d.outcome === "replayed" || d.outcome === "pending" || !!d.replayed), `seed ${seed}: the retry of ${id} gives ${got}, and was answered ${b.answer}`);
+          note("a retry");
+        } else if (d.outcome === "deferred") note("deferred");
+        else {
+          book.set(id, { q: json(q), answer: d.outcome === "received" ? "pending" : json([d.outcome, d.reason, d.state]) });
+          if (d.outcome === "received") { must(!open.has(q.key), `seed ${seed}: two requests wait on '${q.key}'`); open.set(q.key, id); note("taken"); }
+          else { must(d.outcome === "refused" || d.reason === "protocol", `seed ${seed}: ${json(d)}`); if (d.reason === "protocol") { want.add(`${id} protocol`); note("out of the protocol"); } else note("beyond max"); }
+          settle(d);
+        }
+      } else if (what === 7 && !byKey && rt.snapshot("e").protocol.bank === "W") settle(rt.receive("e", "bank", "Ok", [], { id: `b${n}` }));
+      else if (what === 8) {
+        const due = rt.exportInstance("e")?.due.find(([t]) => t === "T")?.[1];
+        if (due) { clock = h.clock = Math.max(clock, due.at); settle(rt.fire("e", "T", due.generation)); }
+      } else if (what === 9) { const d = rt.exportInstance("e"); ({ rt, h } = host()); if (d) rt.importInstance("e", JSON.parse(json(d)) as never); note("a restart"); }
+      const bad = records(rt, "e");
+      must(bad === null, `seed ${seed}: ${bad}`);
+      must(said.length === want.size, `seed ${seed}, action ${n}: ${said.length} breaches for ${[...want].join(", ")}`);
+    }
+  }
+  return did;
+}
+
+// ---------------------------------------------------------------- what still refuses, until M3
+
+async function refusals(R: Rt, H: typeof HttpT, D: typeof DurableT) {
+  const forms = "runtime.frontend_forms";
+  for (const [what, g] of only) {
+    must(thrown(() => new R.Runtime(g)) === null, `the runtime refuses ${what}`);
+    let code: unknown = "none";
+    try { await (await H.serveHttp(g, {}, { port: 0, peers: {} })).close(); } catch (e) { code = (e as { code?: string }).code; }
+    must(code === forms, `serveHttp of a program with ${what} gives ${String(code)}`);
+    const x = thrown(() => new D.DurableRuntime(g, { store: {} as never, generation: 1 } as never));
+    must(x?.code === forms, `the durable runtime of a program with ${what} gives ${x?.message ?? "no error"}`);
+  }
+  for (const g of asClient) must(thrown(() => new R.Runtime(g))?.code === forms, "the runtime takes a component that requires a contract with these forms");
+}
+
+// ---------------------------------------------------------------- run
+
+type Gate = "exchange" | "deviations" | "twoSenders" | "rangeEnd" | "senders" | "reads" | "walks" | "refusals";
+const SAYS: Record<Gate, string> = {
+  exchange: "check 8: a request is answered once, and every retry from its record, which lives as long as its id",
+  deviations: "G9-8: a request in a pending state and an id used again are refused, change nothing, and are reported once, across retries and a restart",
+  twoSenders: "G9-8: a retry by another sender gets no reply, and is reported",
+  rangeEnd: "RR-H: a request is taken only when its bound ends before the range of dates, refused with one report a stretch, and a retry is answered at any instant",
+  senders: "G9-4: a sender not allowed, or outside its type, is refused at every message and read with nothing of the instance read",
+  reads: "G9-3: a read gives the state between steps, changes nothing, and is refused during one",
+  walks: "random clients: every id has one answer",
+  refusals: "serveHttp, the durable runtime and a component that is the client refuse the forms (runtime.frontend_forms)",
+};
+const gates = (R: Rt, H: typeof HttpT, D: typeof DurableT, seeds: number): Record<Gate, () => unknown> => ({
+  exchange: () => exchange(R), deviations: () => deviations(R), twoSenders: () => twoSenders(R), rangeEnd: () => rangeEnd(R), senders: () => senders(R), reads: () => reads(R), walks: () => walks(R, seeds), refusals: () => refusals(R, H, D),
+});
+console.log("[the gates]");
+for (const [name, f] of Object.entries(gates(runtime, http, durable, 400)) as [Gate, () => unknown][]) {
+  try {
+    const did = await f() as Record<string, number> | undefined;
+    line(true, SAYS[name]);
+    if (did) { console.log(`        ${Object.entries(did).map(([k, n]) => `${k}: ${n}`).join("; ")}`); line(["a reply", "a retry", "taken", "an id reused", "out of the protocol", "beyond max", "a restart"].every((k) => did[k] > 20), "the random clients do each of these more than 20 times"); }
+  } catch (e) { line(false, `${name}: ${(e as Error).stack?.split("\n").slice(0, e instanceof Fails ? 1 : 4).join(" ")}`); }
+}
+{
+  const r = generate(CLIENT, CLIENTCOMP), n = generate(READER, READERCOMP), p = generate(SERVICE, COMP);
+  const code = (x: typeof r) => (x.result === "error" ? x.errors[0].code : x.result);
+  line(code(r) === "gen.frontend_forms" && code(n) === "gen.frontend_forms" && code(p) === "generated", `viz gen refuses a component that is the client of such a port, and takes the others (${code(r)}, ${code(n)}, ${code(p)})`);
+}
+
+// ---------------------------------------------------------------- the module beside the interpreter
+
+// run-timed.ts --frontend compares them on its random programs; here, on COMP, a changed module must differ
+console.log("[the module beside the interpreter]");
+{
+  const search = (edit?: (code: string) => string): Beside => {
+    let b: Beside | undefined;
+    try { referenceTimed(SERVICE, COMP, { maxStates: 400, target: { kind: "none" }, module: (s, c) => (b = new Beside(s, c, edit)) }); } catch (e) { if (!b?.differs) throw e; }
+    return b!;
+  };
+  const right = search();
+  line(!right.differs && right.runs > 200, right.differs || `they agree on ${right.runs} runs and reads`);
+  for (const [what, from, to] of [
+    ["a reply of another kind", 'x.send("cli", "No", []);\n      } else', 'x.send("cli", "Late", []);\n      } else'],
+    ["a variable not written", 'v["busy"] = checkAssign(T0, false,', 'checkAssign(T0, false,'],
+    ["a timer 1 ms later", "off: (8) as number", "off: (9) as number"],
+    ["a timer not cancelled", 'x.cancel("T");', ""],
+    ["an external called twice", 'x.call("ok", [a[0]])', '(x.call("ok", [a[0]]) && x.call("ok", [a[0]]))'],
+    ["an external called with another argument", 'x.call("ok", [a[0]])', 'x.call("ok", [0])'],
+    ["a read of another value", "<= ((1) as number)", "<= ((2) as number)"],
+    ["a read that fails", '(T2, v["sum"], "the read \'Sum\'"', '(T1, v["sum"], "the read \'Sum\'"'],
+  ]) {
+    let there = 0;
+    const b = search((c) => { there = c.split(from).length - 1; return c.replace(from, () => to); });
+    line(there === 1 && b.differs !== "", `a module with ${what} ${there !== 1 ? `is not made: its text occurs ${there} times` : b.differs ? `differs: ${b.differs.slice(0, 160)}` : "passes"}`);
+  }
+}
+
+// ---------------------------------------------------------------- the mutations
+
+const RT = "runtime/index.ts" as const;
+const MUTANTS: (Mutation & { gate: Gate | null })[] = [
+  { gate: null, name: "none", file: RT, from: "const keep = this.opts.retention;", to: "const keep = this.opts.retention;" },
+  { gate: "exchange", name: "no record is looked up", file: RT, from: "const again = was && this.recorded(was, i, opts.id!, rk, h, fresh);", to: "const again = null as Delivery | null;" },
+  { gate: "exchange", name: "a request that waits is not said to", file: RT, from: "{ outcome: \"pending\", ...none };", to: "{ outcome: \"replayed\", ...none };" },
+  { gate: "exchange", name: "a reply is sent as a message too", file: RT, from: "answered.push(this.answer(entity, inst, j, e)); else emit(j, e.key);", to: "answered.push(this.answer(entity, inst, j, e)); emit(j, e.key);" },
+  { gate: "exchange", name: "the reply is not written on the record", file: RT, from: "    x.reply = { message:", to: "    ({ ...x }).reply = { message:" },
+  { gate: "exchange", name: "the request stays pending after its reply", file: RT, from: "    inst.rr!.pend.delete(qk);\n", to: "" },
+  { gate: "exchange", name: "the records are not exported", file: RT, from: "    ...(i.rr ? { rr: exchangesData(i.rr) } : {}),\n", to: "" },
+  { gate: "exchange", name: "the records are not restored", file: RT, from: "    ...(x.rr ? { rr: exchangesOf(x.rr) } : {}),\n", to: "" },
+  { gate: "exchange", name: "a request out of the protocol is its client's last message, so the pending one's record may be dropped", file: RT, from: "    if (to === undefined) return;\n    const last", to: "    if (to === undefined) { if (conv) conv.last = { m: m.m, a: [...m.a], id: m.id! }; return; }\n    const last" },
+  { gate: "exchange", name: "a record outlives its id", file: RT, from: ".has(k.slice(k.indexOf(\"|\") + 1))) inst.rr.x.delete(k);", to: ".has(k.slice(k.indexOf(\"|\") + 1))) void 0;" },
+  { gate: "exchange", name: "a request without an id is taken", file: RT, from: "if (rr && opts.id === undefined) throw", to: "if (false) throw" },
+  { gate: "deviations", name: "the content is not compared", file: RT, from: "if (x.h !== h) {", to: "if (false) {" },
+  { gate: "deviations", name: "the conversation is not part of the content", file: RT, from: "(v === 0 ? 0 : v)), rk]) : \"\";", to: "(v === 0 ? 0 : v))]) : \"\";" },
+  { gate: "deviations", name: "-0 and 0 are two contents", file: RT, from: "JSON.stringify([msg, vals.map((v) => (v === 0 ? 0 : v)), rk])", to: "JSON.stringify([msg, vals.map((v) => (Object.is(v, -0) ? \"-0\" : v)), rk])" },
+  { gate: "deviations", name: "an id used again is reported each time", file: RT, from: "        x.reused = true;\n", to: "" },
+  { gate: "deviations", name: "an id used again is not reported", file: RT, from: "this.deviation(fresh, i, x.k, id, \"id_reuse\",", to: "(() => {})(); void ((..._a: unknown[]) => {})(fresh, i, x.k, id, \"id_reuse\"," },
+  { gate: "deviations", name: "a request out of the protocol is not reported", file: RT, from: "if (ref.reason === \"protocol\") this.deviation(", to: "if (false) this.deviation(" },
+  { gate: "deviations", name: "a refusal is not on record", file: RT, from: "(inst.rr ??= noExchanges()).x.set(exchangeKey(i, id), { k, h, ref });", to: "inst.rr ??= noExchanges();" },
+  { gate: "deviations", name: "the client's state does not follow its requests", file: RT, from: "    if (conv) { conv.ev = to; conv.last = last; } else { s.ev[i] = to; s.last[i] = last; }\n", to: "    void last;\n" },
+  { gate: "deviations", name: "the occurrence of a reused id is absorbed by any record", file: RT, from: "kind === \"id_reuse\" ? !!x.reused :", to: "kind === \"id_reuse\" ? true :" },
+  { gate: "deviations", name: "the occurrence of a refusal is absorbed by any record", file: RT, from: ": x.ref?.reason === \"protocol\");", to: ": !x.ref);" },
+  { gate: "twoSenders", name: "the sender is not part of the content", file: RT, from: "const h = rr ? JSON.stringify([msg, vals.map(", to: "const h = rr ? JSON.stringify([msg, vals.slice(0, p.from ? -1 : undefined).map(" },
+  { gate: "rangeEnd", name: "RR-H is not checked", file: RT, from: "if (!out && rr) out = this.pastEnd(", to: "if (false) out = this.pastEnd(" },
+  { gate: "rangeEnd", name: "a request due at the end is taken", file: RT, from: "if (now + within < end) {", to: "if (now + within <= end) {" },
+  { gate: "rangeEnd", name: "a request due 1 ms before the end is refused", file: RT, from: "if (now + within < end) {", to: "if (now + within < end - 1) {" },
+  { gate: "rangeEnd", name: "the bound of another request", file: RT, from: "p.contract.requests!.find((r) => r.msg === msg)!", to: "p.contract.requests!.at(-1)!" },
+  { gate: "rangeEnd", name: "each refusal is reported", file: RT, from: "if (!rr.end.includes(name)) {", to: "if (true) {" },
+  { gate: "rangeEnd", name: "a stretch that never ends", file: RT, from: "{ if (inst.rr) inst.rr.end = inst.rr.end.filter((x) => x !== name); return null; }", to: "return null;" },
+  { gate: "rangeEnd", name: "A9 is not absorbed by its count", file: RT, from: "/^A[2359]\\|/", to: "/^A[235]\\|/" },
+  { gate: "senders", name: "the sender is not asked of a message", file: RT, from: "this.sender(entity, \"receive\", p, `?${msg}`, opts.sender);", to: "void 0;" },
+  { gate: "senders", name: "the sender is not asked of a read", file: RT, from: "if (p.from) this.sender(entity, \"read\", p, `@${read}`, opts.sender);", to: "if (p.from) void 0;" },
+  { gate: "senders", name: "allow is not checked", file: RT, from: "if (!this.sem.allowed(p, ev, [sender!])) throw", to: "if (false) throw" },
+  { gate: "senders", name: "allow is checked for another event of the port", file: RT, from: "this.sem.allowed(p, ev, [sender!])", to: "this.sem.allowed(p, ev[0] === \"@\" ? \"@Sum\" : ev, [sender!])" },
+  { gate: "senders", name: "a value outside the sender's type is not reported", file: RT, from: "this.found(fresh, text, null); throw new Error(text);", to: "throw new Error(text);" },
+  { gate: "senders", name: "the instance is looked up before the sender", file: RT, from: "    if (p?.from) {\n      this.message(", to: "    this.instances.get(entity);\n    if (p?.from) {\n      this.message(" },
+  { gate: "senders", name: "a sender is taken on a port without senders", file: RT, from: "} else if (opts.sender !== undefined) this.noSenders(port);", to: "}" },
+  { gate: "reads", name: "a read during a step", file: RT, from: "return this.exclusive(entity, \"read\", () => {", to: "return ((_e: string, _w: string, f: () => Value) => f())(entity, \"read\", () => {" },
+  { gate: "reads", name: "a read makes the instance", file: RT, from: "const inst = this.instances.get(entity);\n      const s = inst ? inst.state : this.initial(entity);", to: "const inst = this.instance(entity, []);\n      const s = inst.state;" },
+  { gate: "reads", name: "a read's arguments are not checked", file: RT, from: "this.wireValues(read, r.params, args).map(", to: "(args as Value[]).map(" },
+  { gate: "walks", name: "a record is found by the id's conversation alone", file: RT, from: "if (x.reply) return { outcome: \"replayed\", reply: structuredClone(x.reply), ...none };", to: "if (x.reply) return { outcome: \"replayed\", reply: structuredClone([...inst.rr!.x.values()].filter((y) => y.reply).at(-1)!.reply!), ...none };" },
+  { gate: "refusals", name: "the runtime takes a component that is the client", file: RT, from: "if (fp) throw new RuntimeErr(`port '${fp.name}' requires", to: "if (false) throw new RuntimeErr(`port '${fp!.name}' requires" },
+  { gate: "refusals", name: "the adapters take a port that has senders alone", file: "lang/typecheck.ts", from: "p.contract.requests || p.contract.reads || p.from) ?? null", to: "p.contract.requests || p.contract.reads) ?? null" },
+  { gate: "refusals", name: "serveHttp takes the forms", file: "runtime/http.ts", from: "  refuseForms(generated.service, \"serveHttp\");\n", to: "" },
+  { gate: "refusals", name: "the durable runtime takes the forms", file: "runtime/durable/index.ts", from: "    refuseForms(generated.service, \"the durable runtime\");\n", to: "" },
+];
+console.log("[the mutations: each must fail its gate]");
+let run = 0;
+await eachMutant(MUTANTS, async (x, _check, loadFile) => {
+  const m = x as (typeof MUTANTS)[number];
+  // the adapters' files are loaded for their gate alone
+  const adapters = m.gate === null || m.gate === "refusals";
+  const all = gates((await loadFile(RT)) as Rt, (adapters ? await loadFile("runtime/http.ts") : http) as typeof HttpT, (adapters ? await loadFile("runtime/durable/index.ts") : durable) as typeof DurableT, 60);
+  const bad = async (g: Gate): Promise<string | null> => { try { await all[g](); return null; } catch (e) { return (e as Error).message; } };
+  run++;
+  if (m.gate === null) {
+    const fails: string[] = [];
+    for (const g of Object.keys(all) as Gate[]) { const b = await bad(g); if (b !== null) fails.push(`${g}: ${b}`); }
+    line(!fails.length, `the control, a copy with no mutation, ${fails.length ? `fails ${fails.join("; ").slice(0, 400)}` : "passes every gate"}`);
+    return;
+  }
+  const b = await bad(m.gate);
+  line(b !== null, `the mutation '${m.name}' ${b !== null ? "fails" : "passes"} the gate ${m.gate}${b ? `: ${b.slice(0, 150)}` : ""}`);
+}, true, false);
+line(run === MUTANTS.length, `${run} copies played`);
+
+fs.rmSync(tmp, { recursive: true, force: true });
+console.log(`${failures ? `${failures} FAILED, ${passes} ok` : `all ${passes} ok`} in ~${((Date.now() - t0) / 1000).toFixed(1)} s`);
+process.exitCode = failures ? 1 : 0;

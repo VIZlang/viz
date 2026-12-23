@@ -91,8 +91,9 @@ export const isRR = (p: RPort): boolean => !!p.contract.requests;
 export function readFields(p: RPort, r: RRead): { name: string; type: RType }[] {
   return [...r.params, { name: "value", type: r.type }, ...(p.from ? [{ name: SENDER, type: p.from.type }] : [])];
 }
-/** The first port with a form of item 9 (request clauses, reads, senders), or null. Until the runtime enforces their
- *  rules, `viz gen` and the runtime refuse such a program rather than run it without them. */
+/** The first port with a form of item 9 (request clauses, reads, senders), or null. The runtime runs
+ *  their rules on the ports a component provides; until item 9's M3, `viz gen` and the runtime refuse a component that is
+ *  the client of one, and the HTTP adapters and the durable runtime refuse them all, rather than run without the rules. */
 export const frontendPort = (s: { ports: RPort[] }): RPort | null => s.ports.find((p) => p.contract.requests || p.contract.reads || p.from) ?? null;
 export interface RService {
   name: string;

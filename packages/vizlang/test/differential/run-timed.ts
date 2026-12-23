@@ -36,6 +36,7 @@ import { comparePeriodic } from "./periodic.js";
 import { handlesOf, renameHandles } from "../../src/check/timed.js";
 import type { State } from "../../src/run/step.js";
 import type { Value } from "../../src/lang/typecheck.js";
+import { Beside } from "./beside.js";
 import { type Inspect, referenceTimed } from "./regions.js";
 import { canon } from "./reference.js";
 import { BACKEND_CELLS, BACKEND_RANDOM, CELLS, comparable, rulesOf } from "./frontend-rules.js";
@@ -75,6 +76,18 @@ const reached: Set<string>[] = [];
 const t0 = Date.now();
 // a search throws once for each choice of a step, and only the messages of its errors are read: no stacks
 if (frontend) Error.stackTraceLimit = 0;
+/** The reference; with --frontend, the module that `viz gen` writes runs beside the interpreter on every run of a handler
+ *  and every read of the search (beside.ts), and a difference is a disagreement */
+let besides = 0;
+const reference = (service: string, component: string, opts: NonNullable<Parameters<typeof referenceTimed>[2]>) => {
+  if (!frontend) return referenceTimed(service, component, opts);
+  let module: Beside | undefined;
+  const r = referenceTimed(service, component, { ...opts, module: (s, c) => (module = new Beside(s, c)) });
+  if (module?.differs) throw new Error(module.differs);
+  besides += module?.runs ?? 0;
+  return r;
+};
+const BESIDE = "the module agrees with the interpreter on every run";
 const HAND = "agree: written by hand", ALONE = "written by hand: the verdict of the checker alone";
 const byHand = new Set<string>();
 if (frontend && sh.first) for (const p of PROGRAMS) {
@@ -84,12 +97,12 @@ if (frontend && sh.first) for (const p of PROGRAMS) {
   const said = (r: { result: string; kind?: string; property?: string }) => (r.result === "violation" ? `${r.kind}${r.property ? `/${r.property}` : ""}` : r.result);
   let why = "";
   try {
-    const main = check(p.service, p.component, { maxStates: BUDGET }), ref = referenceTimed(p.service, p.component, { maxStates: p.states ?? 1_000, inspect });
-    if (ref.result !== "proved") referenceTimed(p.service, p.component, { maxStates: 1_000, inspect, narrow: { width: 12, depth: 8 }, target: { kind: "none" } });
+    const main = check(p.service, p.component, { maxStates: BUDGET }), ref = reference(p.service, p.component, { maxStates: p.states ?? 1_000, inspect });
+    if (ref.result !== "proved") reference(p.service, p.component, { maxStates: 1_000, inspect, narrow: { width: 12, depth: 8 }, target: { kind: "none" } });
     let theirs = ref.result === "violation" ? said({ result: "violation", ...ref.failures![0] }) : ref.result;
     // the reference may meet another violation first, as below: it looks for that of the checker alone
     if (ref.result === "violation" && theirs !== p.verdict && main.result === "violation") {
-      const alone = referenceTimed(p.service, p.component, { maxStates: p.states ?? 1_000, inspect, target: { kind: main.kind!, ...(main.property !== undefined ? { property: main.property } : {}) } });
+      const alone = reference(p.service, p.component, { maxStates: p.states ?? 1_000, inspect, target: { kind: main.kind!, ...(main.property !== undefined ? { property: main.property } : {}) } });
       if (alone.result === "violation") theirs = said(main);
     }
     if (said(main) !== p.verdict || theirs !== (p.alone ? "inconclusive" : p.verdict)) why = `the checker says ${said(main)}, the reference ${theirs}, and it is ${p.verdict}${p.alone ? ", which the reference does not reach" : ""}`;
@@ -126,16 +139,18 @@ for (const seed of sh.seeds) {
   if (main.result === "error") { fail(`does not typecheck: ${JSON.stringify(main.errors)}`); continue; }
   const theirs = new Set<string>(), over = main.result === "inconclusive";
   let ref: ReturnType<typeof referenceTimed>;
+  const before = besides;
   const cells = new Set<string>();
   reached.push(cells);
   const inspect: Inspect = (service, first, domain, component, impl) => rulesOf(g.service, service, first, domain, component, impl, cells);
   try {
-    ref = over ? { result: "inconclusive", states: 0 } : referenceTimed(g.service, g.component, { maxStates: BUDGET, discrete: theirs, ...(frontend ? { inspect } : {}) });
+    ref = over ? { result: "inconclusive", states: 0 } : reference(g.service, g.component, { maxStates: BUDGET, discrete: theirs, ...(frontend ? { inspect } : {}) });
     // a program too large to search, or whose first violation comes at once, is held to the rules alone past that point,
     // on part of each level
     const large = ref.result === "inconclusive", soon = ref.result === "violation" && ref.states < 50;
-    if (frontend && (large || soon)) referenceTimed(g.service, g.component, { maxStates: 10 * BUDGET, inspect, narrow: large ? { width: 40, depth: 14 } : { width: 12, depth: 8 }, target: { kind: "none" } });
+    if (frontend && (large || soon)) reference(g.service, g.component, { maxStates: 10 * BUDGET, inspect, narrow: large ? { width: 40, depth: 14 } : { width: 12, depth: 8 }, target: { kind: "none" } });
   } catch (e) { fail((e as Error).message); continue; }
+  if (besides > before) bump(BESIDE);
   if (main.result === "inconclusive") { bump("skipped: checker budget exhausted"); continue; }
   if (ref.result === "inconclusive") { bump("skipped: reference budget exhausted"); continue; }
   if (ref.result === "error") { fail(`the reference fails: ${ref.message}`); continue; }
@@ -169,7 +184,7 @@ for (const seed of sh.seeds) {
       // (and what it visits past the first search's violations is held to the rules too)
       let r2: ReturnType<typeof referenceTimed>;
       try {
-        r2 = referenceTimed(g.service, g.component, { maxStates: BUDGET, target: { kind: main.kind, ...(main.property !== undefined ? { property: main.property } : {}) }, ...(frontend ? { inspect } : {}) });
+        r2 = reference(g.service, g.component, { maxStates: BUDGET, target: { kind: main.kind, ...(main.property !== undefined ? { property: main.property } : {}) }, ...(frontend ? { inspect } : {}) });
       } catch (e) { fail((e as Error).message); continue; }
       ok = r2.result === "violation";
       if (ok) bump("agree: the checker's violation, looked for alone");
@@ -196,6 +211,7 @@ if (frontend) {
   const missed = BACKEND_CELLS.filter((c) => !tally.get(`by hand: ${c}`));
   if (missed.length) { console.log(`timed differential test FAILED: no program has these faults on a backend's port: ${missed.join("; ")}`); process.exit(1); }
   console.log(`  the programs written by hand reach the ${BACKEND_CELLS.length} cells of the faults on a backend's port`);
+  if ((tally.get(BESIDE) ?? 0) !== count) { console.log(`timed differential test FAILED: the module ran beside the interpreter in ${tally.get(BESIDE) ?? 0} of ${count} programs`); process.exit(1); }
   // each rule on each kind of port, and each form of property that reads a sender (the table of G9-1): a rule no program
   // needs is not held. The table takes 150 programs: a run of fewer does not hold it, and says so
   const least = Math.floor(count / 150), unmet = BACKEND_RANDOM.filter((c) => !tally.get(`rule ${c}`));

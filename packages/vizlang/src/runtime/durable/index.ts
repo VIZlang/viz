@@ -59,8 +59,9 @@
 // themselves, so that a test can pause a run at any point and resume it later (a pause is a delay, durable-op6.md
 // Lemma D). Everything is synchronous (decision Q13): the store's operations, the step, the checks.
 import { performance } from "node:perf_hooks";
-import { ClockWentBack, Runtime, RuntimeError, StepError, describeThrown, recordDropped, recordElsewhere, recordsTaken, type Delivery, type Generated, type InstanceData, type Outbound, type RuntimeOptions, type Scheduled, type Value } from "../index.js";
+import { ClockWentBack, Runtime, RuntimeError, StepError, checkModuleVersion, describeThrown, recordDropped, recordElsewhere, recordsTaken, type Delivery, type Generated, type InstanceData, type Outbound, type RuntimeOptions, type Scheduled, type Value } from "../index.js";
 import { ageOf, type AgeOf } from "../age.js";
+import { refuseForms } from "../frontend.js";
 import {
   canonical, check, commitId, commitKey, holdsWait, newNonce, outboxKey, prepare, sha256, stopLifts, type StepSpec,
   type CheckResult, type CommitId, type CommitRecord, type CommitResult, type Json, type OutboxEntry, type Queue, type RecordKey, type Snapshot, type StateRecord, type Store, type Txn,
@@ -614,6 +615,9 @@ export class DurableRuntime {
   private readonly ageCtx = new Map<string, { P: Payload; at: Map<string, number> }>();
 
   constructor(readonly generated: Generated, readonly opts: DurableOptions, internal: InternalOptions = {}) {
+    // item 9: this runtime does not run request clauses, reads and senders until M3
+    checkModuleVersion(generated);
+    refuseForms(generated.service, "the durable runtime");
     this.store = opts.store;
     this.g = opts.generation;
     this.R = opts.horizon ?? 64;
