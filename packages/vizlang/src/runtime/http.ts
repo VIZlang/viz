@@ -1032,6 +1032,8 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
   const recall = (h: HandOff) => { const r = forgotten.get(h); if (r && !rounds.has(queueOf(h))) rounds.set(queueOf(h), r); };
   const unitOf = (h: HandOff) => String(h.keys[h.keys.length - 1]);
   const queueOf = (h: HandOff) => JSON.stringify([h.entity, h.queue.port, h.queue.conv ?? null]);
+  /** what the operator needs to end the wait of a unit that no answer settles (OU, 11.5) */
+  const settledWith = (h: HandOff) => `the unit's messages: ${h.messages.map((m) => m.id).join(", ")}; the operator settles it with settleUnit, once it is known whether the receiver took it`;
   /** the wait before the unit of `h`, in flight after such a round, is handed again; its second round in a row is
    *  reported, once per unit in a run */
   const backoff = (h: HandOff, why: string): number => {
@@ -1039,7 +1041,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     let r = rounds.get(q);
     if (r?.unit !== unit) rounds.set(q, (r = { unit, n: 0 }));
     const first = Math.max(1, retryDelay), wait = first * 2 ** Math.min(r.n, DOUBLINGS);
-    if (++r.n === 2) notice(`a hand-off of '${h.entity}' on '${h.queue.port}': its unit stays in flight, and its queue waits behind it: ${why}. It is handed again after longer and longer waits, up to ${first * 2 ** DOUBLINGS} ms (reported once for this unit in this run)`);
+    if (++r.n === 2) notice(`a hand-off of '${h.entity}' on '${h.queue.port}': its unit stays in flight, and its queue waits behind it: ${why}. It is handed again after longer and longer waits, up to ${first * 2 ** DOUBLINGS} ms (reported once for this unit in this run); ${settledWith(h)}`);
     return wait;
   };
 
@@ -1105,7 +1107,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         if (r.from && r.status === 500 && codeOf(r) === RECORDED_NOT_RUN) {
           // such a record never comes back, so no later answer can differ: the unit is held, not handed again in this
           // run (a hand-off of it would only be counted, or run again once its ids leave the ids kept, OP-4)
-          notice(`${where}: the receiver (store '${r.from.store}') has recorded ids of the unit, and has no record to answer it from (500 ${RECORDED_NOT_RUN}): the unit's outcome is unknown, and stays so; it is not handed again in this run, and its queue waits behind it (never settled lost)`);
+          notice(`${where}: the receiver (store '${r.from.store}') has recorded ids of the unit, and has no record to answer it from (500 ${RECORDED_NOT_RUN}): the unit's outcome is unknown, and stays so; it is not handed again in this run, and its queue waits behind it (never settled lost); ${settledWith(h)}`);
           h.hold();
           lasting.set(h, "held");
           done("unknown", r.from, undefined, false);

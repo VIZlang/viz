@@ -1422,8 +1422,43 @@ waits grow); the second such round in a row is reported
 nothing (one of a stale run of the receiver) included, does not begin them again: they are forgotten when the unit is
 settled. The hold is a delay, no answer: the runtime gives it to the transport (`HandOff.hold`), it changes no outcome,
 and it ends when its release is called, at a later hold of the unit or with the run. Each hand-off is still counted
-under 4.7's rule, and one beyond the port's `dup` budget still reports its breach: the waits bound their rate, not
-their number (PA-3).
+under 4.7's rule, and those beyond the port's `dup` budget are one finding ("One finding per unit", below): the waits
+bound the rate of the hand-offs, and the finding the number of the reports.
+
+**The operator's settlement (OU).** `DurableRuntime.settleUnit(x, { port, ids, as, reason, log })` settles the unit at
+the head of one queue of `x` as `taken` or as `lost`, on the operator's word: that the unit's receiver took it, or that
+no receiver took it and none will. The runtime cannot check it: it is the assumption **OU** of the ledger
+(durable-proof.md), as OL is for a stop record. A false `taken` is a loss that no budget covers, and a false `lost` a
+unit that acted at the peer and that this side goes on as if it had not. What the runtime can check it does, and refuses
+the command, with nothing changed, when it fails:
+- the ids are those of every message left of the unit at the head of a queue of the port: a command for a unit settled
+  meanwhile, or for one behind the head, settles nothing;
+- for `lost`, every earlier run that may still hand the unit has its stop record (its own, or the operator's, OL): a
+  unit another process may still hand is not lost, whoever says so (O3, which this keeps). `taken` needs none: a later
+  hand-off of a unit that was taken is a copy, as it is of a unit whose answer settled it;
+- a reason, which the log line holds. The line is written first (`log`), so a settlement the store has is never missing
+  from the log; one that throws stops the command.
+
+The settlement is one commit, with the step `settlement`, and its trace holds the assertion (`operator`: how, the port,
+the ids, the reason, the instant). It is computed as an answer's is (rule 2 or 6 of the model), and it is **no answer of
+a receiver**: it raises no fence, learns and forgets no peer, and leaves R4's hold of the unit in place, as a lazy
+receipt does (the hold is lifted by the stop records, O2 (b)). An attempt of this run under way is ended by it: the
+transport writes no further try of it (`HandOff.live` is false), and its answer, if one comes, is one of an earlier
+attempt and changes nothing. The log line says that one was under way, since its bytes may still arrive, and the
+assertion covers them. Then the next unit of the queue is handed. `monitors().operatorUnits` counts these settlements of
+the run. The adapter's notices of a unit that waits so (one refused round after round, one recorded and not answered)
+name its ids and the command. Nothing of it crosses the network: a peer, of any version, sees the hand-offs stop, and
+the next unit come. Nor does the store change its form: a run of an earlier version reads such a settlement as one a
+lazy receipt made, and a pending finding as any other.
+
+**One finding per unit.** The copies of one unit handed again beyond the port's `dup` budget are one finding, with an id
+computed from the instance, the port, the conversation and the ids of the unit (`f-…`, as Q10's findings have it: PO11
+(ii) of po11-proof.md), so with the same id at every count and in every run. It is recorded by the count that first goes
+beyond the budget, and reported once in a run, at least once across a crash. Each later count is committed as before (a
+copy is never handed uncounted), its trace names the finding (`beyond`), so that the counts under one id say how many
+copies there were, and it reports nothing. What is left of a unit that a lazy receipt settled in part keeps the finding
+of the whole unit within a run; a later run, which finds only the rest, names it by the ids left. The verdict is
+unchanged: a copy beyond the budget is a breach, reported.
 
 **A unit whose outcome is unknown for any other reason** (no answer to a try, an answer that is none, a settlement the
 store or the clock cut) has a pause of `retryDelay` after that attempt. The adapter holds the unit from every hand-off
@@ -1583,6 +1618,21 @@ notice does not leave the request without an answer; an instance named `.` or `.
 with a notice; a 412 reported with the receiver's words, which name the fence, as what it did (the run stopped or, of a
 stale run of the receiver, nothing); a leap second in `Retry-After`, to its instant, and an RFC 850 date over 50 years
 ahead. A mutation for each.
+
+**Gate `operator`** (same file and stores), the units that no answer settles. The operator's settlement: a unit an
+earlier run handed, refused, settled `taken` at once, and `lost` only once that run has its stop record, before this
+run's first commit too; the next unit handed; one log line, written before the commit; no peer learned or forgotten, no
+fence raised, R4's hold in place; the assertion in the commit's trace, and counted; the next run, and every check of the
+store, finding nothing wrong. Refused with nothing logged or changed: no reason, another word than the two, a unit
+behind the head, a part of a unit, more than it, another port, a log that throws or that stops the run, a command within
+an entry on the instance, a command given twice. An attempt under way: no further try, its late answer of each kind
+changing nothing; an answer that comes while a command that is then refused runs, settling the unit; a check after the
+commit that cannot read; a unit the transport holds; a command given from the report of the finding, or from the
+hand-off itself. One finding per unit: six copies, five beyond the budget, each counted by a commit and one reported;
+the same id in the next run; pending once with no `onBreach`; what a lazy receipt leaves of the unit; another unit,
+another finding. And over HTTP, a unit refused for ever and one recorded and never answered: the ids and the command in
+the notice, no request of the unit after it, the next one taken. The gate `owes` plays the command with the store
+throwing at each operation. A mutation for each.
 
 **Mutations**, each of which must fail the gate: the verification skipped (every signature taken); the body left out of
 the signed string (or its length prefix left out); the request's string left out of the answer's; the generation left
@@ -1759,15 +1809,21 @@ verified answer. Not taken: a learned peer that binds only while its store is in
 choice where the recommendation was silent: a peer of a store written before the mark binds (waiting over losing, as
 Lemma U).
 
+**Sixth list (2026-12-23)**, reported in the same way: (32) PA-3 (a), the operator's settlement of one unit
+(`DurableRuntime.settleUnit`, 11.5), on the new assumption OU of the ledger. Choices where the recommendation was
+silent: `lost` is refused while an earlier run without a stop record may still hand the unit (O3 as decided: the
+operator writes that record first, OL), and `taken` is not; an attempt under way is ended by the command, and said in
+its log line, since a receiver that never answers has nearly always one under way; the command settles only the unit at
+the head, named by all of its ids. (33) PA-3 (b), one finding per unit for its copies beyond the budget (11.5). Not
+taken: a finding whose text is written again with the new count at each later one (a report made twice under one id
+would say two things).
+
 ### 11.10 Open items
 
 - **PA-3, a unit refused for ever, or recorded and never answered, holds its queue until the operator acts.** Lemma U
-  chooses waiting over losing, and the operator is told once per unit in a run (11.5), but has no command to end the
-  wait; and each hand-off of a refused unit beyond the port's `dup` budget commits a count and reports a breach with a
-  new id, at the rate the waits bound. Solutions: (a) an operator's command, logged with its reason as OL's is, that
-  settles one unit as `taken` or as `lost`: a settlement the operator asserts, a new row of the ledger; (b) one
-  finding per unit for the copies beyond the budget, with an id computed from the port and the unit's ids, as Q10's
-  findings have, so that later counts add to it and report nothing new; (c) a receiver's answer that proves whether
-  the unit was taken by any run of its store (an entry kept beyond the horizon, a hash per unit), which ends the wait
-  with no operator where every receiver is VIZ's. Recommended: (a) and (b), and (c) with retention by age, which keeps
-  the ids long enough.
+  chooses waiting over losing, and the operator is told once per unit in a run (11.5). (a) and (b) are built (11.5, "The
+  operator's settlement" and "One finding per unit"): the operator can end the wait of one unit by an assertion, and the
+  copies of one unit beyond the budget are one finding in a run. What stays open is the wait where no operator acts.
+  Solution: (c) a receiver's answer that proves whether the unit was taken by any run of its store (an entry kept beyond
+  the horizon, a hash per unit), which ends the wait with no operator where every receiver is VIZ's. Recommended: (c)
+  with retention by age, which keeps the ids long enough.

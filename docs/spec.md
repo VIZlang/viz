@@ -1673,9 +1673,15 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   after it took the unit, and counts as no answer, as does that 500 (reported through `onNotice`; its unit is not handed
   again in that run, and its queue waits). A unit that an earlier attempt may have handed is never settled lost: while
   its receiver goes on refusing it, it is handed again after `retryDelay`, then after waits that double up to 1,024
-  times that, reported once per unit in a run. A durable receiver never refuses an input past its take point (the commit
-  of the input begun, or the input found in its response index): there only the step's own answer is written, and any
-  other failure (a check after the commit, say) closes the connection, so that its sender sees no answer.
+  times that, reported once per unit in a run. The operator ends such a wait, when what the receiver did is known, with
+  `settleUnit(entity, { port, ids, as, reason, log })` of the durable runtime (`server.runtime`): it settles the unit at
+  the head of the queue, named by the ids of its messages (the adapter's notice gives them), as `"taken"` or as
+  `"lost"`. The runtime cannot check that word (a false one loses a message, or repeats it): it logs it with its reason,
+  counts it (`monitors().operatorUnits`), and refuses `"lost"` while an earlier run with no stop record may still hand
+  the unit (`operatorStop`, once that process has ended). A durable receiver never refuses an input past its take point
+  (the commit of the input begun, or the input found in its response index): there only the step's own answer is
+  written, and any other failure (a check after the commit, say) closes the connection, so that its sender sees no
+  answer.
 - Authenticated peers (docs/design/durable-op6.md section 11). The fencing headers are taken only from a VIZ peer
   that signs its request. The option `peerAuth: { key, peers, ports? }` gives this store's Ed25519 private key, each
   peer store's public key by its store id (`Viz-Store`), and optionally, per port, the store its peer URL reaches (the
@@ -1739,7 +1745,8 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   too). Only a message taken for the first time becomes the last of its queue; a copy does not, so a message is the last
   of one queue at most, and the queues kept are at most the ids kept. A unit handed again (after a restart, or after an
   attempt whose outcome is not known) to a receiver that may act on copies is counted, one `dup` of its port per
-  message, by a commit before it is handed; a copy beyond the budget is a breach. Which receivers may act on copies
+  message, by a commit before it is handed; a copy beyond the budget is a breach, and the copies of one unit beyond it
+  are one, with one id (`f-…`), reported once in a run. Which receivers may act on copies
   is the option `copies`; by default (decision Q16) every receiver but a VIZ peer, one that has answered a hand-off on
   the port with its fencing headers: a VIZ peer answers a copy of a unit it took from its response index and acts on
   none. A receiver not heard from yet is counted, and one that takes a unit without fencing headers is no longer

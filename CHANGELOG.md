@@ -124,6 +124,10 @@ breaking changes.
   one outside VIZ, no answer of it settled a unit, and the queue waited. The durable store now says how each peer was
   learned (`Payload.verified`), and one learned under `"none"` binds nothing (`HandOff.bound`). One of a store written
   before binds, as it did, until an answer says more.
+- **Each copy of one unit beyond its port's `dup` budget was a breach with a new id.** A unit whose receiver refuses it
+  for ever was reported at every hand-off. The copies of one unit beyond the budget are now one finding (`f-…`), with
+  the same id in every run, reported once in a run; each copy is still counted by a commit before its hand-off
+  (docs/design/durable-op6.md 11.5).
 - **The ledger of the responses reported late grew with each of them, in the runtime and in the durable store (OP-11).** An
   instance now keeps the entries of what it still owes, at most one for each `respond … within` property. What is
   reported does not change.
@@ -133,6 +137,11 @@ breaking changes.
 
 ### Added
 
+- **The operator's settlement of a unit no answer settles (docs/design/durable-op6.md 11.5, the assumption OU).** A unit
+  that its receiver refuses for ever, or has recorded and cannot answer, held its queue with no way to end the wait.
+  `DurableRuntime.settleUnit` settles it `taken` or `lost` on the operator's word, with a reason that is logged first;
+  the adapter's notices name the unit's messages. It is refused for a unit not at the head of its queue, and as `lost`
+  while an earlier run with no stop record may hand the unit. Nothing on the wire changes, nor the form of the store.
 - **Requests, reads and senders in the generated code and the runtime, in process (item 9 of 0.2, milestone M2;
   docs/spec.md, "In the runtime"; docs/design/item9-proof.md, 3.8).** `viz gen` and `Runtime` take programs with request
   clauses, reads and senders. A request is answered once: `Delivery` has its `reply` (and `replies`, those of the step,

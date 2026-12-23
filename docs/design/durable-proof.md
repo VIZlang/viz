@@ -134,6 +134,7 @@ The rows item 1 adds to the assumption ledger (the design's "The closed loop"):
 | PD, on a port not bound to a VIZ peer (none configured in `peerAuth.ports`, none learned with keys, or the port declared `"outside"`), an answer at the port's peer URL is the receiver's that the operator chose there | assumed, named | durable-op6.md 11.3: the URL is the operator's, and `https:` keeps a party on the path from answering in its place; not needed on a bound port, where an answer that does not verify, one without fencing headers included, settles nothing (Lemma AP (c)) |
 | W-ext, an HTTP response to a client outside VIZ sent by a fenced run after its last check (and W-peer, a hand-off to a peer outside VIZ without EF) | proven with R6 (decision O5); named, not covered by P4, without it | durable-op6.md 6: a tombstone outlives the record, a breach names it (Lemma T), and only the stop records of the runs that may still act on it lift it |
 | OL, an operator writes a run's stop record only after its process has ended | assumed, named | durable-op6.md 6.4 (O5 (b)), the same assertion as O2 (b) for holds; the command is logged, counted, and listed in every breach report (`operatorStop`, built with M4b-1); O2 (b)'s lift of holds by it, and by a run's own stop record, built with M4b-2 |
+| OU, an operator settles a unit `taken` only when its receiver took it, and `lost` only when no receiver took it and none will | assumed, named | durable-op6.md 11.5, the assertion of `DurableRuntime.settleUnit` for one unit that no answer settles (Lemma U); the command needs a reason, is logged before its commit, held in the trace of that commit, and counted (`monitors().operatorUnits`); it is refused for a unit not at the head of its queue, and as `lost` while an earlier run without a stop record may hand the unit (O3); gate `operator` |
 | FS1, FS2, the local file system's operations are linearizable and an unlinked open file has no links; FS3, `fsync` of a file and of its directory make its content and entry durable (the fence's, as SA3 for commits) | assumed, named | with EO (durable-op6.md 4.6); FS2 observed on Windows in M5, where a name deleted while open stays listed until it is closed (section 6.7) |
 | SA3, the store returns the records it accepted (also across a crash) | assumed, named | for VIZ's engine: `fsync` honored and the disk returns what it wrote; the engine's crash refinement gated in 0.2 (section 6.7), proved in 0.4 (N4) |
 | SA4, a read of one instance is a snapshot | assumed, named | proved for VIZ's engine by its single writer (section 6.4); a repeatable-read transaction for PostgreSQL |
@@ -510,8 +511,20 @@ a refusal that never ends too (the 422 of 3.7, or the 500 `runtime.recorded_not_
 have handed): waiting is chosen over losing, since the refusal proves nothing of the earlier attempt's receiver. The
 adapter bounds what the wait costs and tells the operator once per unit (durable-op6.md 11.5): a unit answered
 `runtime.recorded_not_run` is not handed again in the run; one refused is handed again after waits that double up to
-1,024 times `retryDelay`, each hand-off counted where 4.7 counts it. That the queue then moves only by an act of the
-operator is an open item (durable-op6.md, PA-3). Gate `settle`, with a mutation for each case, and gate `peer-waits`
+1,024 times `retryDelay`, each hand-off counted where 4.7 counts it. The queue then moves by an act of the operator
+(durable-op6.md 11.5, `settleUnit`; what would move it with none is an open item, PA-3).
+
+*The operator's settlement.* It settles the unit `taken` or `lost` in the place of line 7, on OU instead of on an
+answer. The lemma holds of it by OU: "no receiver took it and none will" is its conclusion, for every attempt, of this
+run or an earlier one, answered or not, the one under way included; and what the runtime can check of that it does
+check, that no earlier run without a stop record may still hand the unit. Everything else that the proofs ask of a
+settlement holds of it as of an answer's: it is one commit after a read and a check, of the head unit whole (Q9: nothing
+of its queue was handed after it, so the order of the queue is kept), and it takes the model's rule 2 or 6 for its
+messages; it raises no fence and learns no peer (R3 and Q16 rest on answers), and a hold stays with its record until
+R4's or O2 (b)'s lift, as with a lazy receipt (D2 keeps the record). The attempt it ends changes nothing after it: its
+token is no longer the publisher's, as that of an attempt whose unit a step settled.
+
+Gate `settle`, with a mutation for each case, and gate `peer-waits`
 over HTTP.
 
 ### 3.6 Restart
@@ -1441,7 +1454,9 @@ model action:
   earlier run, which this run never heard) may have reached a receiver outside VIZ that took the unit and has replaced
   the peer, its answer never seen, so the peer stays learned and each later hand-off of the unit is counted. An explicit
   `copies` option overrides the default. A copy beyond the budget is a breach of the monitored fault budgets (the
-  design's ledger). N7 in 0.4 (copy insensitivity) is the way to remove the budget.
+  design's ledger); the copies of one unit handed again beyond it are one finding, with one id, reported once in a run
+  (durable-op6.md 11.5): the breach is that the unit was handed beyond the budget, each later count adds to it, and is
+  committed before its hand-off like the first. N7 in 0.4 (copy insensitivity) is the way to remove the budget.
 - **Why a VIZ peer needs no count.** Only the durable mode answers with fencing headers, and it takes a hand-off
   of a VIZ sender as a unit that may be a retry (3.7): a copy of a unit it took is answered from its response index,
   with no step and no commit (gate `unit`); a copy whose commit left the response horizon is a finding, not run
@@ -2199,6 +2214,7 @@ amplification. Reported, not promised (the design's step 9).
 | `peer-auth` | authenticated peers, durable-op6.md 11.7 | OI-13 (a), Lemmas AP, AR and AT |
 | `peer-handoffs` | the hand-offs of authenticated peers at the edges of what HTTP and a host carry, durable-op6.md 11.7 | 11.2, 11.5, D-FT-1 |
 | `peer-waits` | the units that wait, over HTTP, durable-op6.md 11.7 | Lemma U, 11.2, 11.5 |
+| `operator` | the units no answer settles, on the runtime and over HTTP, durable-op6.md 11.7: the operator's settlement of one, and the copies of one beyond the `dup` budget as one finding | OU, Lemma U, 4.7, PO11 (ii) |
 
 | | Milestone | Size |
 |---|---|---|

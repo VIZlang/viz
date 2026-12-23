@@ -445,15 +445,17 @@ rule S's (`http-close-leaves-tries`, `http-answer-after-close`, `http-no-peer-af
   committed instance has absorbed (`Runtime.absorbed`), so it is bounded as `known` is.
 - *What the runtime itself finds about a request, before any step*: a retry whose commit left the response horizon
   (Q10), a unit some of whose messages were taken before, or a copy whose `dedup` record left the retention while its
-  id is kept (Q10); within a unit, a member whose record an earlier member of the same unit dropped (an id repeated
-  in the unit) is found before it runs, and the unit stops there and is refused whole (what its earlier members'
-  monitors found is committed as for any unit refused whole, with its id from its occurrences, then the finding, and
-  both are reported in that order; the `StepError` carries the finding). These are not occurrences of a step's monitors, and the request is not run. Solution (ii): the
-  finding is committed in an observation commit that changes no state, with a deterministic id (`f-…`, from the
-  instance, the port, the conversation, the sorted message ids and the kind of finding, no generation), unless it is
-  pending in the payload already or this run has reported it; it is reported with that id, and the request is
-  refused with a `StepError` that carries it. So it is reported once within a run, at least once across a crash, and
-  never twice under different ids, whichever run or request finds it.
+  id is kept (Q10); and, about a unit the runtime hands, not a request, its copies beyond the port's `dup` budget
+  (durable-op6.md 11.5), whose count is committed all the same; within a unit, a member whose record an earlier member
+  of the same unit dropped (an id repeated in the unit) is found before it runs, and the unit stops there and is refused
+  whole (what its earlier members' monitors found is committed as for any unit refused whole, with its id from its
+  occurrences, then the finding, and both are reported in that order; the `StepError` carries the finding). These are
+  not occurrences of a step's monitors, and the request is not run. Solution (ii): the finding is committed in an
+  observation commit that changes no state, with a deterministic id (`f-…`, from the instance, the port, the
+  conversation, the sorted message ids and the kind of finding, no generation), unless it is pending in the payload
+  already or this run has reported it; it is reported with that id, and the request is refused with a `StepError` that
+  carries it. So it is reported once within a run, at least once across a crash, and never twice under different ids,
+  whichever run or request finds it.
 
 Their gates are `f3` (a unit refused whole, retried within a run and after a crash before its report, and followed
 by a tick, a refused step and a taken step at the same clock; for A2, A3 and A5, an episode or a move back that begins,
