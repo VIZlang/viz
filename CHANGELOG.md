@@ -10,6 +10,15 @@ breaking changes.
 
 ### Fixed
 
+- **A run started at an instant with decimals of ms ran from another one, far into its range (item O7 of
+  docs/design/item4-proof.md).** One day in, `…:59.9999` was run and shown as `…:59.999900000006`, in `viz run` and in
+  the first step of a counterexample whose start has decimals. Every start of at most 9 decimals of ms is now the one
+  written, or the one the checker solved. A start in the last unit of a range that ends after the year 9999 is read back
+  too: `viz run` refused the start it had shown. Such a counterexample shows another start; no result, property, count or
+  step changes.
+- **`viz run` listed steps that no trace may take at the end of a trace (item O6 of docs/design/item4-proof.md).** With a
+  clock of dates, `enabled` held the checker's `tick`, and at the end of the range the steps that are refused there. It
+  now lists what the stop of a seeded run lists. No verdict and no step of a run changes.
 - **The durable runtime: an episode that a refused unit found was reported twice, or the next one never
   (docs/design/po11-proof.md, section 9).** A unit refused whole kept nothing of what its attempt observed of the clock,
   of the host's tz data and of the counters. An episode of `outside_date_range` or of `tz_rules_differ`, or a timeline's

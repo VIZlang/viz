@@ -5,7 +5,7 @@ The proof document of item 4 of the 0.2 design (docs/design/0.2-design.md, "Name
 wall clock jumps forward (a gap) or back (an overlap), proves that the checker stays exact with it and that the
 runtime computes the same clock, and lists what the proof rests on. **Status: reviewed, and section 12
 decided (2026-12-19); M1 to M5 are built (section 10;
-what was decided while building them is in 5.5 and 5.6); O1, O3 and O5 to O8 of section 11 are open.**
+what was decided while building them is in 5.5 to 5.7); O1, O3, O5 and O8 of section 11 are open.**
 
 ## 1. Goal
 
@@ -461,6 +461,45 @@ What the design left open for the generated code and the runtime, each with its 
   (`zone-end-in-gap-later`), a message at its last millisecond and one at its end, refused with its violation and its
   breach.
 
+### 5.7 The start of a run is the one written (O7)
+
+A start x is s + d: s the whole ms from `Clocks.from` to it, and 0 ≤ d < 1 its decimals of ms, at most 9. As one binary
+number it loses decimals when s is large (one day in, 0.9999 is held as 0.999900000006), so the two are held apart
+(`RunStart` of `lang/dates.ts`): s as a number, d as the digits written. With k digits in d and 10^K ticks per ms, K ≥ k
+(`viz run` counts the start's decimals in its scale), D = d·10^K is a whole number of ticks.
+
+**Lemma 8.** (i) `parseStart` and `startText` are inverse on the starts of at most 9 decimals, up to the zeros at the
+end and the offset the start is written in. (ii) x is in the unit of s, for every clock. (iii) The end e of a unit,
+counted from the start in ticks as (e − s)·10^K − D in binary floating point, is exact when it is at most 2^53, and
+otherwise the value computed is at least 2^53. (iv) The checker's start, the end e of its segment less a whole number q
+of ticks, is held exactly.
+
+*Proof.* (i) Both move s by whole ms alone (the range's first instant and an offset are whole ms) and copy the digits.
+The last unit of a range may end after the year 9999, the last one a literal writes: a start there is written with its
+year, of 5 digits or 6 (Date's last is 275760), and read so (`parseLocal`); no literal of the language is. (ii) A
+boundary f(L) is a whole ms (Lemma 2), so f(L) ≤ s + d iff f(L) ≤ s; the unit of an instant is the last with f(L_i) at
+or before it (Lemma 1). (iii) P = (e − s)·10^K is a multiple of 2^K, so it is a double, computed without rounding, when
+P ≤ 2^(53+K). If P − D ≤ 2^53, then P < 2^53 + 10^K ≤ 2^(53+K) for K from 1 to 9, and with K = 0 D is 0 and P ≤ 2^53: P
+is exact, and the difference is a whole number of at most 2^53, so exact too. If P − D > 2^53, rounding keeps the order:
+with P exact, the difference is rounded to 2^53 or more; with P > 2^(53+K), its rounded value is at least 2^(53+K), and
+less D it is above 2^53. (iv) q < 2^53 is whole, so its remainder r by 10^K is exact, and so is (q − r)/10^K, a whole
+number of at most q; the start is s = e − (q − r)/10^K, D = 0 when r = 0, and s = e − (q − r)/10^K − 1, D = 10^K − r
+otherwise. ∎
+
+**Theorem 2.** The run from a start of at most 9 decimals of ms is the run from the instant written.
+
+*Proof.* The state after the start holds the units, right by (ii), the ends of the units, and the run's instants, which
+are counted from the start and do not name it. An end is compared with instants below 2^53 (`advance` refuses to pass
+it), so by (iii) each comparison is the one of the exact ends. An end made later adds a whole number of ms to an end the
+run has reached, below 2^53, so it is exact or at least 2^53 by the same argument. The start is shown and read back by
+(i), and the checker's by (iv). ∎
+
+*What changes for a program.* Where one number held the start exactly, or to the 9 decimals shown, s, D and the text are
+what they were. Elsewhere the start shown was not the one written, or not the one the checker solved: a counterexample
+whose start has decimals, one day into the range, was shown at `…:59.999900000006` for `…:59.9999`. Its verdict, steps
+and count do not change, and its start is now the one solved. A given scale that is not a power of 10 keeps its own rule
+(the start is on a tick up to the error of its product).
+
 ## 6. The tz data and its provenance
 
 The release is the input every proof above takes as given. What VIZ does with it (Q2, decided (b)):
@@ -556,6 +595,9 @@ it is built, takes them from there.
 - **G6. The runtime refuses another release.** A module generated with one release and a runtime built with another
   (a test build with a changed release tag), and a module whose table hash was edited: both refused before any step.
 - **G7. Regression.** The whole corpus at 0 differences, every field of every verdict (PO18).
+- **G8. The start as written** (5.7): starts of 1 to 9 decimals of ms, far into three ranges and in a unit that ends
+  after the year 9999, shown, run to the end of their unit tick by tick and read back; the checker's, solved and
+  replayed (`test/zones.ts`).
 - **Mutations**, each of which must fail at least one gate: a transition moved by 1 ms (G1); the footer rule dropped
   (G1, for years after the explicit list); the sign of an offset flipped (G1); offsets in seconds rounded to minutes
   (G1, G3); M replaced by W, the wall-clock semantics (G2's monotony, G3's 30-minute and midnight cases); the first
@@ -629,20 +671,26 @@ M1 is independent of everything else in 0.2. M3 and M4 need M2.
   the state so changed is one the new model reaches; (c) an upgrade across releases drains the timers at dates first.
   Proposed: (a) before the durable runtime is exported, then (b).
 
-- **O6. Steps listed that no trace may have.** At the end of a trace, `enabled` of `viz run` lists the checker's boundary
-  step (`tick`) of each clock of dates, which a trace may not name, and at the end of a range the steps that are refused
-  there; so it did before named zones. No verdict reads the list. At the stop of a seeded run neither is listed.
+- **O6. Steps listed that no trace may have.** Closed by solution (a), **accepted by the owner (2026-12-23)**. At the end
+  of a trace, `enabled` of `viz run` listed the checker's boundary step (`tick`) of each clock of dates, which a trace may
+  not name, and at the end of a range the steps that are refused there; so it did before named zones. No verdict reads
+  the list. At the stop of a seeded run neither was listed.
   Solutions: (a) the same rule at the end of a trace. Compared over the 305 programs of G7's record, 299 change, in that
   list alone: a `tick` less, or, at the end of the range, no step; the check, the module and the steps of each run are
   equal. Those digests are then written again, which asks for the owner's review; (b) the list stays, and docs/spec.md
-  says what it holds. Proposed: (a).
+  says what it holds. As built: one rule for every stop (`listEnabled`), which also leaves out the move of a timeline that
+  would take its counter past the exact integers, refused too. The 299 outputs were compared field by field with those of
+  before: 440 runs list a `tick` less, 433 end at the end of the range and list no step (the peer's send or a delivery
+  before), and nothing else differs. Those 299 digests, all of runs, were written again, and no other.
 
-- **O7. A start finer than its number.** The start of a run is held as a number of ms since the start of the range. Far
-  into the range its last decimals do not fit: a start 21 h 35 min in, written `…:00.000000000008`, runs as
-  `…:00.000000000015`, which is the start the trace shows and replays. No verdict reads it: `viz check` covers every
+- **O7. A start finer than its number.** The start of a run was held as a number of ms since the start of the range. Far
+  into the range its last decimals did not fit: a start 21 h 35 min in, written `…:00.000000000008`, ran as
+  `…:00.000000000015`, which was the start the trace showed and replayed. No verdict reads it: `viz check` covers every
   start. Solutions: (a) hold a start as whole ms and its decimals apart, and count the ticks from the two, so that
   every start of at most 9 decimals of ms is the one written; (b) refuse such a start with `trace.decimals`.
-  Proposed: (a).
+  **Closed by (a), accepted by the owner (2026-12-23):** 5.7. AGENTS.md counts the counterexample as part of the verdict,
+  hence the review: a counterexample whose start has decimals of ms shows the exact start. None of the 305 programs of
+  G7's record has one, so no digest changes for it; the cases of G8 hold it.
 
 - **O8. The release in the key of a verdict cache.** No cache exists, so no verdict can be reused under other rules.
   When item 10 builds it, its key must hold the release and, for each date type of a named zone, the hash of its rules
