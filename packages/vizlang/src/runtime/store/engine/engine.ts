@@ -104,7 +104,7 @@ export class Engine implements Store {
    *  every segment that has no seal), and take the index from the valid log. `fenced` when a segment of a generation
    *  not below `h` exists. Throws an EngineError when recovery must stop. */
   fence(h: number): FenceResult {
-    if (this.broken) this.usable();
+    if (this.broken || this.closed) this.usable();
     if (!Number.isSafeInteger(h) || h < 1) throw new Error(`fence: a generation must be a positive integer, not ${h}`);
     if (h <= this.F) return "fenced";
     return this.guard(() => this.fenceAt(h));
