@@ -21,6 +21,15 @@ breaking changes.
 - **A list of values with a hole is malformed (item 9).** `receive` and `read` took `new Array(1)` for a list of one
   value, and the handler ran with `undefined`; it is a `BadMessage`, as `[undefined]` is.
 - **`viz run` with a `scale` below 1** wrote ticks where it says ms: 10 ms read "time passes: 1 ms".
+- **A run started at an instant with decimals of ms ran from another one, far into its range (item O7 of
+  docs/design/item4-proof.md).** One day in, `…:59.9999` was run and shown as `…:59.999900000006`, in `viz run` and in
+  the first step of a counterexample whose start has decimals. Every start of at most 9 decimals of ms is now the one
+  written, or the one the checker solved. A start in the last unit of a range that ends after the year 9999 is read back
+  too: `viz run` refused the start it had shown. Such a counterexample shows another start; no result, property, count or
+  step changes.
+- **`viz run` listed steps that no trace may take at the end of a trace (item O6 of docs/design/item4-proof.md).** With a
+  clock of dates, `enabled` held the checker's `tick`, and at the end of the range the steps that are refused there. It
+  now lists what the stop of a seeded run lists. No verdict and no step of a run changes.
 - **The durable runtime: a `copies` that commits an entry at every call kept a step from ending
   (docs/design/durable-proof.md, 3.9 (4)).** After such an entry a publisher read its instance again and asked `copies`
   again, without a bound. It now asks once in a turn, uses that answer on the state it reads again, and leaves the

@@ -49,7 +49,9 @@ else if (args[0] === "--child-tables") {
   for (const [zone, from, to] of [["Europe/Paris", "2027-03-28T00:00", "2027-03-28T05:00"], ["America/St_Johns", "2027-11-07T00:00", "2027-11-07T03:00"], ["Pacific/Kiritimati", "1994-12-30T22:00", "1995-01-01T02:00"]]) {
     const s = `type D = date 1h in @${from} .. @${to} zone ${zone}\ncontract C { message Go  message Ok  queue 1  protocol { initial I  I ? Go -> W  W ! Ok -> I } }\nservice S {\n  tz ${tzRelease()}\n  provides cli: C\n  time { timer lag 0ms }\n  property p: after cli?Go respond cli!Ok within 59min\n}\n`;
     const c = `component X for S {\n  timer T\n  var d: D\n  on cli?Go { d = now(D)  start T after 1h }\n  on T { send cli!Ok }\n}\n`;
-    console.log(JSON.stringify(runComponent(s, c, { trace: [{ act: { type: "advance", ms: 5_400_000 } }] as never })), JSON.stringify(check(s, c)));
+    // (a start written wrong is one that the checker's own replay may refuse: said here, so that the comparison sees it)
+    const checked = () => { try { return JSON.stringify(check(s, c)); } catch (e) { return `refused: ${(e as Error).message}`; } };
+    console.log(JSON.stringify(runComponent(s, c, { trace: [{ act: { type: "advance", ms: 5_400_000 } }] as never })), checked());
   }
 } else if (args[0] === "--child-corpus") {
   const { check } = await import("../src/check/oracle.js"), { generateTs } = await import("../src/gen/ts.js"), { corpusPrograms } = await import("./po17-programs.js");
@@ -186,7 +188,7 @@ async function main(): Promise<void> {
       const text = fs.readFileSync(file, "utf8");
       if (text.split(from).length !== 2) throw new Error(`the mutation '${name}': its text is not once in dates.ts`);
       fs.writeFileSync(file, text.replace(from, () => `\${this.zoned ? ${to} : ""}`));
-      const rs = await three([self, "--child-zones", dir]), ran = rs.every((r) => r.code === 0 && r.out.includes("property")), bad = compare(rs, false).bad;
+      const rs = await three([self, "--child-zones", dir]), ran = rs.every((r) => r.code === 0) && rs[0].out.includes("property") && !rs[0].out.includes("refused: "), bad = compare(rs, false).bad;
       line(ran && !!bad === (name !== "none"), `the mutation '${name}' ${!ran ? `does not run: ${rs[0].out.slice(-300)}` : bad ? "fails the gate" : "passes the gate"}`);
     }
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }

@@ -14,7 +14,7 @@ import { codedOf, errorCode, type RuntimeCode } from "../codes/index.js";
 import { Dir, EvDir, EventRef, EventSet, Property, Term, amountsOf, eventText, propEvents } from "../lang/ast.js";
 import { MapValue, RFault, RPort, RReadDef, RService, RType, Value, isFinal, isRR, isTimed, readFields, typeName } from "../lang/typecheck.js";
 import { ComponentImpl, HandlerClock, Int, NeedChoice, RuntimeErr, Send, TimeRef, TimerOp, Vars, iadd, imul, isub, isOwnComponent } from "../check/impl.js";
-import { Clocks, format, unitStart } from "../lang/dates.js";
+import { Clocks, type RunStart, format, unitStart } from "../lang/dates.js";
 import { compare, gaps, orderedIn } from "../lang/ordered.js";
 
 /** A message in flight. `d` marks a copy made by a fault (rules 7 and 8). `id` identifies a message from the client
@@ -234,9 +234,9 @@ export interface SemanticsOptions {
   /** with date clocks, on the runtime's clock (F5b): the state's `now` is ms since 1970-01-01 UTC, now(D) follows it
    *  (`syncDates` before each step), and a timer at a date is armed at the first instant of its unit */
   epoch?: boolean;
-  /** with date clocks, on the concrete clock: the run's first instant, in ms after the first instant where the
-   *  clocks' ranges overlap (`Clocks.from`). Without it the run starts with the checker's `begin` */
-  dateStart?: number;
+  /** with date clocks, on the concrete clock: the run's first instant, after the first instant where the clocks'
+   *  ranges overlap (`Clocks.from`), on a tick of the scale. Without it the run starts with the checker's `begin` */
+  dateStart?: RunStart;
   /** F6b: the moves of a timeline that `enabled` lists: forward by each of `forward` (default 1), and back by each of
    *  `back` (default 1 and R) while the budget lasts */
   moves?: { forward?: number[]; back?: number[] };
@@ -809,14 +809,14 @@ export class Semantics {
     if (cl) {
       state.dk = { t: this.dclocks.map(() => -1), h: this.dclocks.map(() => null), ta: this.timers.map(() => null) };
       if (this.opts.dateStart !== undefined) {
-        const scale = this.opts.scale ?? 1, at = this.opts.dateStart;
-        if (!(at >= 0 && at < cl.span)) throw new Error(`the run's first instant is outside ${cl.text().replace(/^runs inside /, "")}`);
-        const { t, end } = cl.at(at);
+        const scale = this.opts.scale ?? 1, { ms, dec } = this.opts.dateStart;
+        if (!(ms >= 0 && ms < cl.span)) throw new Error(`the run's first instant is outside ${cl.text().replace(/^runs inside /, "")}`);
+        const { t, end } = cl.at(ms);
         state.dk.t = t;
-        // (an end is whole ms: the ticks from the start's whole ms to it, less the start's decimals, are exact below 2^53.
-        // The ticks of either from the start of the range may be past it, and the difference in ms may be rounded)
-        const whole = Math.floor(at), part = Math.round((at - whole) * scale);
-        state.dk.h = end.map((e) => (e - whole) * scale - part);
+        // (an end is whole ms: the ticks from the start's whole ms to it, less the start's decimals, are exact below 2^53,
+        // item4-proof.md 5.7. The ticks of either from the start of the range may be past it)
+        const part = Math.round(Number(`0.${dec}`) * scale);
+        state.dk.h = end.map((e) => (e - ms) * scale - part);
       }
     }
     return { k: "ok", state };
