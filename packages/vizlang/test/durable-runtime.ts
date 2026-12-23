@@ -10023,5 +10023,7 @@ if (process.env[WORKER] && process.send) await workerMain();
 else {
   let code = 1;
   try { code = await main(); } finally { if (tmpRoot) fs.rmSync(tmpRoot, { recursive: true, force: true }); }
+  // the results come in a burst at the end: an exit with some of it still unwritten would cut the lines that name a failure
+  await Promise.all([process.stdout, process.stderr].map((s) => new Promise<void>((done) => { s.write("", () => done()); })));
   process.exit(code);
 }
