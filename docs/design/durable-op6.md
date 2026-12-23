@@ -1366,13 +1366,13 @@ their number (PA-3).
 **A unit whose outcome is unknown for any other reason** (no answer to a try, an answer that is none, a settlement the
 store or the clock cut) has a pause of `retryDelay` after that attempt. The adapter holds the unit from every hand-off
 but those of a step taken (`HandOff.hold(true)`), and arms one wake, which ends the hold. So the wake that rule O asks
-for, the one of another queue of the instance, one of the host's, a retry answered from the index or a step refused
-hands it no sooner. A step taken hands it all the same, as it hands every queue, and ends the hold. **A queue has one
-wake to come, whatever its unit waits for** (this pause, the wait after a refusal, a deferral's instant): the last
-attempt moves it to its own wait after itself, and what an earlier attempt had asked for is taken back. Under a steady
-flow of steps the steps hand the unit, and the wake comes when they stop. Nothing is lost by it: the hold and the wake
-are made together at the attempt's end, and end together, and a wake that an error cuts leaves the instance owed (rule O
-of durable-proof.md 3.9).
+for, the one of another queue of the instance, one of the host's, a retry answered from the index, a step refused or a
+request the protocol rejects hands it no sooner. A step taken (durable-proof.md 3.9 says which) hands it all the same,
+as it hands every queue, and ends the hold. **A queue has one wake to come, whatever its unit waits for** (this pause,
+the wait after a refusal, a deferral's instant): the last attempt moves it to its own wait after itself, and what an
+earlier attempt had asked for is taken back. Under a steady flow of steps the steps hand the unit, and the wake comes
+when they stop. Nothing is lost by it: the hold and the wake are made together at the attempt's end, and end together,
+and a wake that an error cuts leaves the instance owed (rule O of durable-proof.md 3.9).
 
 A **500** answer of a VIZ receiver with the code `runtime.recorded_not_run` is `unknown`. The receiver gives it to a
 request it did not run because it has recorded an id of it and has no record that answers it (Q10's findings, and a unit
