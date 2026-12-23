@@ -16,7 +16,7 @@
 // common divisor.
 import { parse } from "../../src/lang/parser.js";
 import { RComponent, RService, RType, Value, buildModel } from "../../src/lang/typecheck.js";
-import { DslComponent, TimeRef } from "../../src/check/impl.js";
+import { Chooser, DslComponent, RunContext, Send, TimeRef, TimerOp, Vars } from "../../src/check/impl.js";
 import { Action, NeedTest, Semantics, State, StepClock, StepResult, entryTimersOf } from "../../src/run/step.js";
 import { handlesOf, renameHandles, timeConstants, timeSlots } from "../../src/check/timed.js";
 import { RefResult, RefUnit, canon, gcd, gridOf, keyedPool, refUnits, timeLiterals } from "./reference.js";
@@ -194,11 +194,40 @@ class RegionClock implements StepClock {
   require(a: TimeRef, op: string, b: TimeRef) { return this.decide(a, op, b); }
 }
 
-/** Rules of a test's own (frontend-rules.ts), given the values the client chooses from, and then the actions the step
- *  function lists in each state, the answers it says are overdue there, and each action the search tries from it, also one
- *  that the step function calls not possible (`Within`: whether at most so many ms passed since an instant of the state,
- *  or fewer, with `strict`): what they return, unless it is "", ends the search with an error */
-export type Inspect = (service: RService, first: State, domain: (t: RType) => Value[], component: RComponent) => {
+/** One run of the component's interpreter in a step: of a handler (its port or timer, and its message) or of a read, with
+ *  what it was given, and what it returned (nothing: an error of the program, or a choice not made yet). `fresh`: it made a
+ *  new value */
+export interface Ran { what: "run" | "read"; name: string; msg: string; vars: Vars; args: Value[]; key?: Value; inst?: Value; out?: { vars: Vars; sends: Send[]; timers?: TimerOp[] }; value?: Value; failed: boolean; fresh?: true }
+/** The interpreter, which keeps its runs in `ran` */
+export const recorded = (Own: typeof DslComponent) => class extends Own {
+  ran: Ran[] = [];
+  override run(vars: Vars, port: string, msg: string, args: Value[], choose: Chooser, ctx: RunContext = {}) {
+    const x: Ran = { what: "run", name: port, msg, vars, args: [...args], key: ctx.key, inst: ctx.inst, failed: true };
+    this.ran.push(x);
+    x.out = super.run(vars, port, msg, args, choose, ctx.fresh ? { ...ctx, fresh: (t) => { x.fresh = true; return ctx.fresh!(t); } } : ctx);
+    x.failed = false;
+    return x.out;
+  }
+  override read(vars: Vars, name: string, args: Value[], inst?: Value): Value {
+    const x: Ran = { what: "read", name, msg: "", vars, args: [...args], inst, failed: true };
+    this.ran.push(x);
+    x.value = super.read(vars, name, args, inst);
+    x.failed = false;
+    return x.value;
+  }
+};
+const Recorded = recorded(DslComponent);
+
+/** Rules of a test's own (frontend-rules.ts), given the values the client chooses from and the interpreter, and then the
+ *  actions the step function lists in each state, what it says of the state (its checks, the bounds of time, the answers
+ *  overdue), and each action the search tries from it, also one that the step function calls not possible (`Within`:
+ *  whether at most so many ms passed since an instant of the state, or fewer, with `strict`): what they return, unless it
+ *  is "", ends the search with an error */
+export type Inspect = (service: RService, first: State, domain: (t: RType) => Value[], component: RComponent, impl: DslComponent) => {
+  /** `types`: those of the values that the properties keep, by which the reference takes enough opaque values */
+  named: (types: RType[]) => string;
+  checked: (s: State, said: ReturnType<Semantics["checkState"]>) => string;
+  bounds: (s: State, invariants: ReturnType<Semantics["invariants"]>, alarms: ReturnType<Semantics["alarms"]>) => string;
   listed: (s: State, actions: Action[]) => string;
   stepped: (s: State, a: Action, r: StepResult, taken: Taken) => string;
   /** `said`: the properties whose answer the step function says is owed beyond its bound */
@@ -206,23 +235,23 @@ export type Inspect = (service: RService, first: State, domain: (t: RType) => Va
 };
 type Within = (handle: number, ms: number, strict?: boolean) => boolean;
 /** What a step was given beside its action: the clock of the state before (`within`), whether an instant of the state
- *  after is the step's own (`fresh`), the keys that the `for each`
+ *  after is so many ms after the step's own (`fresh`), the runs of the interpreter, the keys that the `for each`
  *  properties were asked to watch, each with the choice made, and the windows its instants were chosen in */
-export interface Taken { within: Within; fresh: (handle: number) => boolean; watch?: { property: string; value: Value; on: boolean }[]; windows?: { lo: number; hi: number; h: number }[] }
+export interface Taken { within: Within; fresh: (handle: number, after?: number) => boolean; ran: Ran[]; watch?: { property: string; value: Value; on: boolean }[]; windows?: { lo: number; hi: number; h: number }[] }
 
 /** With `target`, only that violation counts: a state or step with another one is a dead end, and the search goes on
  *  until it finds the target or ends. With `narrow`, the search is no reference: it keeps at most `width` states of each
  *  level, down to `depth`, and gives `inspect` the steps of a graph too large to search. */
 export function referenceTimed(serviceSrc: string, componentSrc: string, opts: { maxStates?: number; target?: { kind: string; property?: string }; discrete?: Set<string>; inspect?: Inspect; narrow?: { width: number; depth: number } } = {}): RefResult {
   const maxStates = opts.maxStates ?? 200_000;
-  let service: RService, component: RComponent, sem: Semantics, vars: { name: string; type: RType }[], K: { shift: number; M: number; K: number[] };
+  let service: RService, component: RComponent, impl: InstanceType<typeof Recorded>, sem: Semantics, vars: { name: string; type: RType }[], K: { shift: number; M: number; K: number[] };
   // the clocks of dates: the units that have instants, of each clock, and its name; q ms are one unit of the clocks
   let units: RefUnit[][] = [], dates: string[] = [], q = 1;
   try {
     const model = buildModel(parse(serviceSrc, "service"), parse(componentSrc, "component"));
     service = model.service;
     const c = component = model.component!;
-    sem = new Semantics(service, new DslComponent(c, service), { ...(c.per ? { per: c.per.type } : {}), timers: c.timers, entryTimers: entryTimersOf(c.vars) });
+    sem = new Semantics(service, (impl = new Recorded(c, service)), { ...(c.per ? { per: c.per.type } : {}), timers: c.timers, entryTimers: entryTimersOf(c.vars) });
     vars = c.vars;
     K = timeConstants(service, c);
     if (c.clocks?.length) {
@@ -270,9 +299,11 @@ export function referenceTimed(serviceSrc: string, componentSrc: string, opts: {
     return { s: n, reg: r, key: `${JSON.stringify(n)}|${r.encode(live.map((h) => map.get(h)!), K.K)}` };
   };
   const st = sem.initial();
+  if (opts.inspect && st.k !== "ok") { impl!.init(); throw new Error("a rule of the design is broken: the program has a first state, and the step function gives none"); }
   if (st.k !== "ok") return { result: "violation", kind: "runtime_error", failures: [{ kind: "runtime_error" }], level: 0, states: 0 };
-  const rules = opts.inspect?.(service, st.state, domain, component);
+  const rules = opts.inspect?.(service, st.state, domain, component, impl);
   const obeyed = (why: string | undefined) => { if (why) throw new Error(`a rule of the design is broken: ${why}`); };
+  obeyed(rules?.named(sem.bindTypes()));
   const first = norm(st.state, new Region());
   const seen = new Set<string>([first.key]);
   opts.discrete?.add(canon(first.s));
@@ -318,12 +349,13 @@ export function referenceTimed(serviceSrc: string, componentSrc: string, opts: {
     return [{ s: n, reg: r }];
   };
   const { width, depth: deepest } = opts.narrow ?? { width: Infinity, depth: Infinity };
+  let left = 0;
   for (let depth = 0; level.length; depth++) {
     if (depth === deepest) return { result: "inconclusive", states: seen.size };
     // the states kept, spread over the level by a fixed step that is prime to most lengths
     if (level.length > width) level = Array.from({ length: width }, (_, j) => level[(j * 7919) % level.length]);
     const next: typeof level = [];
-    for (const { s, reg } of level) {
+    for (const { s, reg, key } of level) {
       if (seen.size > maxStates) return { result: "inconclusive", states: seen.size };
       service.goals.forEach((g, i) => { if (s.goal[i] >= g.seq.length) goalReached[i] = true; });
       let dead = false;
@@ -334,16 +366,19 @@ export function referenceTimed(serviceSrc: string, componentSrc: string, opts: {
       };
       const before = failures.length;
       const sc = sem.checkState(s);
+      obeyed(rules?.checked(s, sc));
       if (sc) { fail(sc.kind, sc.kind === "obligation" ? sc.property : undefined); continue; }
       // a timed response owed beyond its bound
-      const late = sem.alarms(s).filter((x) => holds(reg, x.h, ">", x.b)).map((x) => x.property);
+      const alarms = sem.alarms(s), invariants = sem.invariants(s);
+      obeyed(rules?.bounds(s, invariants, alarms));
+      const late = alarms.filter((x) => holds(reg, x.h, ">", x.b)).map((x) => x.property);
       obeyed(rules?.overdue(s, (h, ms) => holds(reg, h, "<=", ms), late));
       for (const x of late) fail("property", x);
       if (failures.length > before || dead) continue;
       const succ: { s: State; reg: Region }[] = [];
       // time passes by one region, within the invariants
       const d = reg.delay(K.M, K.K);
-      if (d && sem.invariants(s).every((x) => holds(d, x.h, "<=", x.b))) succ.push({ s, reg: d });
+      if (d && invariants.every((x) => holds(d, x.h, "<=", x.b))) succ.push({ s, reg: d });
       let top = Math.max(0, ...reg.cl.keys());
       const ids = () => ++top;
       if (s.dk) succ.push(...(s.dk.t[0] < 0 ? starts(s, reg) : boundaries(s, reg)));
@@ -355,19 +390,24 @@ export function referenceTimed(serviceSrc: string, componentSrc: string, opts: {
         while (stack.length) {
           const { ext, watch, tests, order } = stack.pop()!;
           let clk: RegionClock | null = null;
+          impl.ran = [];
           const r = sem.step(s, { ...a, watch: watch.map((x) => x.on), order }, ext, { fork: true, everyOrder: true, clock: () => (clk = new RegionClock(reg.copy(), tests, ids, K.shift, K.M, K.K, q)) });
+          // the programs the rules read have no external and no collection
+          if (rules && (r.k === "need_external" || r.k === "cut" || r.k === "need_order")) obeyed(`${a.type} gives ${r.k}`);
           if (r.k === "need_external") { stack.push({ ext: [...ext, true], watch, tests, order }, { ext: [...ext, false], watch, tests, order }); continue; }
           if (r.k === "cut") throw new Error("internal error: a run with more than 12 external results, which this reference explorer does not model (D6)");
           if (r.k === "need_watch") { const w = { property: r.property, value: r.value }; stack.push({ ext, watch: [...watch, { ...w, on: true }], tests, order }, { ext, watch: [...watch, { ...w, on: false }], tests, order }); continue; }
           if (r.k === "need_test") { stack.push({ ext, watch, tests: [...tests, true], order }, { ext, watch, tests: [...tests, false], order }); continue; }
           if (r.k === "need_order") { for (let i = r.n - 1; i >= 0; i--) stack.push({ ext, watch, tests, order: [...order, i] }); continue; }
           const then = clk as RegionClock | null;
-          obeyed(rules?.stepped(s, a, r, { within: (h, ms, strict) => holds(reg, h, strict ? "<" : "<=", ms), fresh: (h) => holds(then?.reg ?? reg, h, "==", 0), watch, windows: then?.windows ?? [] }));
+          obeyed(rules?.stepped(s, a, r, { within: (h, ms, strict) => holds(reg, h, strict ? "<" : "<=", ms), fresh: (h, after = 0) => holds(then?.reg ?? reg, h, "==", -after), ran: impl.ran, watch, windows: then?.windows ?? [] }));
           if (r.k === "disabled") continue;
           if (r.k === "violation") { fail(r.kind, r.property); if (opts.target) continue; break outer; }
           succ.push({ s: r.state, reg: then?.reg ?? reg });
         }
       }
+      // a step shares with its state what it does not change, and changes nothing of it (looked at in one state of four)
+      if (rules && ++left % 4 === 0 && !key.startsWith(`${JSON.stringify(s)}|`)) obeyed("a step changes the state it is taken from");
       if (failures.length > before) continue;
       for (const x of succ) {
         const nx = norm(x.s, x.reg);

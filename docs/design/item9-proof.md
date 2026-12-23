@@ -1303,12 +1303,16 @@ state before and the action, the second writing computes what the step must be, 
   each of them can be taken, but for a timer before its deadline;
 - **the events**: a read gives the event of the read asked for, with its arguments and its sender; a delivery gives the
   event of the message taken, with its values, its sender and its key, or `~Refused`, or none; every other event of the
-  port is a reply;
+  port is a reply; and a read's value is the one that the component's read gave, evaluated once, on that state;
+- **the handler**: the one of the message or of the timer runs, once, with the values of the message, the key and the
+  variables of the state, and the step is what it returned: its sends in their order, its variables and its timers. A
+  message with no handler, and a handler that fails, is the violation it is. The reference records its interpreter's
+  runs for this (`recorded`, `regions.ts`);
 - **whether a request is refused**: a copy with a record is answered from it, a request outside its window is rejected, and
   an opening with `max` conversations open is refused, each when it is due and never otherwise; and an instant is chosen
   in the whole window of its field;
 - **the sends**: one that the contract has in the component's state is taken, and one that it does not have, or that finds
-  the queue of a backend full, is the violation; a message that has a handler runs it;
+  the queue of a backend full, is the violation, and the step ends there;
 - **the conversations**, of the request port and of the backend's: each side is where the contract's transitions take it,
   each message is in flight as it was sent, and a request has an identity of its own and, once taken or refused, a record
   while a copy of it may arrive;
@@ -1321,19 +1325,45 @@ state before and the action, the second writing computes what the step must be, 
   request sent and a fault change neither the component's variables nor its timers. A field that is not listed is an
   error, so a new one cannot be missed.
 
-And in each state it computes which answers are owed beyond the bound of a `respond … within` or of a clause: the step
-function must say the same ones, and each is a violation. The first state, before any event, is taken as right; then
-every monitor, conversation, record and fault left is right in every state the search reaches, by induction, whatever the
-verdict is. What a handler does with its variables, its timers and its replies, and the value of a read, are the
-interpreter's, and are not held here (OI-16).
+And in each state it computes, from the state and the contract: whether a read has no value, whether an answer is owed for
+ever (obligation) and whether nothing but a fault can happen while a reply is owed (deadlock); how long time may pass
+before each armed timer must fire (F5); and which answers are owed beyond the bound of a `respond … within` or of a
+clause. The step function must say the same. The first state is computed too, so every monitor, conversation, record,
+timer and fault left is right in every state the search reaches, by induction, whatever the verdict is. What a handler
+computes from what it is given, and a read, are the interpreter's, and are not held here (OI-16). A program with a form
+that the second writing does not have (an external, a date, a timeline, a collection, `new`, a timer at a stored instant)
+is refused, not read in part.
+
+**What the claim rests on: the sweep.** `test/differential/sweep-rules.ts` makes every mutant of `src/run/step.ts`
+that a fixed set of operators gives (a statement left out; a condition, or a part of one, always or never so; a
+comparison that takes or loses its equal case; + for -; a number one more or one less; a result, an outcome or a
+violation that is another of its kind), and runs the reference under the rules, on the programs written by hand and
+the first 95 random ones, with each mutant that some program reaches. A mutant must be caught, by a rule or by a
+crash, or be in `sweep-accepted.ts` with a proof that it changes nothing for any program the rules read, or with what
+is not held (OI-16); the run fails otherwise, and when a mutant of that list is caught. As of this version it makes
+2,805 mutants, and 1,570 are in a place that a program reaches: 1,076 are caught by a rule, 298 by a crash, 86 have a
+proof and 110 are not held. The other 1,235 are in a place that no program of it reaches (`--unreached` lists them):
+forms that the rules do not read or no program has (OI-16), tests of an action that no search asks for, what an
+earlier check stops first, and conditions that have one value in all of these programs. **So 11.1 claims the rules
+above for the mutants of those operators on those programs, and nothing of the places not reached.** It is not in `npm
+test`; run it when `step.ts` or the rules change, in two processes, about ten minutes:
+
+```
+npx tsx packages/vizlang/test/differential/sweep-rules.ts --part 1/2
+npx tsx packages/vizlang/test/differential/sweep-rules.ts --part 2/2
+```
+
+A check that the sweep cannot need, because the states before were held to the others, is the next one.
 
 **A request that arrives is never one the component's state does not take**, so the table has no row for that rejection:
 *on a request port, with a client that follows the contract, a delivered request without a record is in the transitions
 of the component's state.* Take the first request `r` of a conversation for which this fails, sent from the peer's state
 `x`. A state with a request in it owes no reply (RR2), and a request leads to a state that owes one (RR3), from which the
 client sends nothing. So since its last request the peer went back to a state with requests, which only a reply (RR-S)
-or a refusal (RR-R) does, and each leaves both sides in one state; or there was none, and both are in the initial state.
-So at the send the component is in `x` too, which takes `r`. Until `r` is taken or refused, the component's side does not
+or a refusal (RR-R) does, and each leaves both sides in one state; or there was none, and both are in the initial state;
+or the last one opened the conversation of a key, or of a `per` component, and was lost before the component entered it:
+once nothing of it is in flight the conversation is forgotten, no copy of it can arrive, and both
+sides are in the initial state again. So at the send the component is in `x` too, which takes `r`. Until `r` is taken or refused, the component's side does not
 move: a reply needs a state that owes one, and no other request arrives, for the peer sends none, and a copy of an
 earlier one has a record, which answers it. A copy of `r` that arrives first, when `r` was lost, finds `x` as well; one
 that arrives after `r` was taken or refused has a record, kept while a copy may arrive. A conversation that ends leaves
@@ -1372,6 +1402,11 @@ of 14 steps: the reference keeps every opaque name it ever gave, and two convers
 senders pass the budget before they compare their senders. The same is done, to a depth of 8, after a violation that
 comes at once, where both searches stop. A property that the second writing cannot read, or that does not begin its
 line, is an error, never skipped.
+
+Before the random programs come those written by hand (`PROGRAMS` in `generate-frontend.ts`), for the rules that no
+random program needs: a full queue, a message with no handler, an answer owed for ever, a deadlock, a handler that
+fails, a backend that answers twice or opens the exchange, copies of copies, and the forms of property that bind values.
+Each has its verdict beside it, which the checker must give, and the reference too within its budget.
 `test/frontend.ts` breaks each rule and each form in a copy of the step function, and the rules must see it.
 
 What the table does not have, each with what would close it, is OI-16.
@@ -1581,16 +1616,25 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
   counterexample has the budget of its search. Not taken: evaluating only the reads the
   trace names, which would make a run accept a state the checker refuses.
 
-- **OI-16, forms the second writing of the rules does not have (11.1).** The forms `per …: never`, `after … until …:
-  at_most`, `after … for …: at_most`, `always` over a sum, a first or a difference, and an event written as a set with
-  `or`, read a sender by the same comparison as the forms of the table, and no program of `run-timed.ts --frontend` has
-  them. Nor does the second writing hold what is not a rule of requests, reads or senders: what the interpreter says
-  of a read's value and of a handler (its variables, its timers, its replies, its runtime errors), and how long time
-  may pass before a timer must fire (F5). Proposed: (a) each form added to `frontend-rules.ts`, to the generator and
-  to `CELLS`, one row each; (b) the second writing generated from the grammar of properties; (c) for the rest, the
-  bound on time written in `regions.ts` as the clocks of dates are, and a second evaluator of a handler's expressions.
-  Recommendation: (a), a form at a time, when a change touches it; (b) if the forms grow; (c) the bound on time first,
-  since every timed program has it.
+- **OI-16, what the second writing of the rules does not hold (11.1).** (1) *Forms of property.* `per …: never`,
+  `always` over two amounts or with a comparison other than `<=` and `==`, and an event written as a set with `or`
+  (but for the replies of a clause) have no program of `run-timed.ts --frontend`; `after … until …: at_most`, `after …
+  for …: at_most`, and `always` over a sum or a first have one written by hand, and no cell for their sender. (2)
+  *Forms of a program that the rules refuse or no program has*, so what `step.ts` does for them is not held here:
+  dates, timelines, externals and brokers, collections and the order of a loop, `new`, a timer at a stored instant, a
+  contract's timeouts, `reorder` and `order none`, a fault on a `requires` port, `idempotent`, an instant in a
+  backend's message, and a `provides` port without request clauses. (3) *What the interpreter computes*: the value of
+  a read, and what a handler returns from what it is given. (4) *Around the verdict*: the text of a message (the
+  amount beyond its bound, the arguments of a read that fails, the place of an error), the resource limit on the
+  arguments of the reads, a step that runs inside another one, -0 and an instant given by a host, and how the
+  variables are copied (`test/share.ts` and `test/clone.ts` hold that). The mutants that show each point of (2) and
+  (4) in a place the programs reach are the `open` ones of `sweep-accepted.ts`. Other tests run most of these forms
+  (`run-faults.ts`, `run-timed.ts --zones`, `test/brokers.ts`, `test/externals.ts`), several of them against a
+  reference that shares the step function. Proposed: (a) each form added to `frontend-rules.ts` and to the programs,
+  with the sweep to say when it is held; (b) the second writing generated from the grammar of properties; (c) a second
+  evaluator of a handler's expressions; (d) the texts compared with ones recorded. Recommendation: (a), a form at a
+  time, a fault on a `requires` port first, since every backend may have one; (b) if the forms grow; (c) after (a);
+  (d) with the next change of a message.
 
 ## 14. Decisions for the owner
 
