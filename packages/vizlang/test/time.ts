@@ -5,6 +5,7 @@
 import { check, runComponent as runAny } from "../src/check/oracle.js";
 import type { Step } from "../src/check/explore.js";
 import { Semantics, ticksOf } from "../src/run/step.js";
+import { type Mutation, eachMutant } from "./mutant.js";
 
 type R = ReturnType<typeof check>;
 let failures = 0, passes = 0;
@@ -571,20 +572,48 @@ console.log("[viz run --seed near 2^53: a step that would pass it is drawn again
   }
   line(!short, short || "a run to the end of a range takes the exact number of ticks");
   // the end of a day past 2^53 ticks away, whose number of ms is rounded to one beyond it: the time to it passes in parts,
-  // the first at once. A run may end with every step left past 2^53, when more than half of that has passed
+  // the first at once. A run may end with every step left past 2^53, when more than half of that has passed, and not
+  // when the whole day is within it, as at the 1e7 ticks per ms of a start with fewer decimals
   let thrown = "";
   const ended = new Set<string>();
   for (let k = 1; k < 400; k += 7) for (let seed = 1; seed <= 3; seed++) {
     const start = `@2027-01-01T00:00:00.${String(k * 1234568).padStart(12, "0")}`;
+    // the ticks per ms of this run: the start's decimals, without the zeros at their end
+    const scale = 10 ** start.slice(-9).replace(/0+$/, "").length;
     try {
-      const r = runAny(svc(day), dated, { seed, steps: 12, trace: [{ action: "initial state", start }] as never }) as R, passed = ((r.steps ?? []) as { act?: { type: string; ms: number } }[]).flatMap((x) => (x.act?.type === "advance" ? [ticksOf(x.act.ms, 1e9) ?? 0] : []));
+      const r = runAny(svc(day), dated, { seed, steps: 12, trace: [{ action: "initial state", start }] as never }) as R, passed = ((r.steps ?? []) as { act?: { type: string; ms: number } }[]).flatMap((x) => (x.act?.type === "advance" ? [ticksOf(x.act.ms, scale) ?? 0] : []));
       ended.add(r.code!);
       if (!passed.length || passed.some((n) => !(n > 0))) thrown ||= `from ${start}, seed ${seed}: no time passes, or not whole ticks: ${JSON.stringify(r.steps)}`;
-      else if (r.code === "trace.decimals" ? !(passed.reduce((x, y) => x + y) > 2 ** 52) : r.code !== "stop.no_action" && r.code !== "stop.step_limit") thrown ||= `from ${start}, seed ${seed}: ${r.code} after ${passed.join(" + ")} ticks: ${r.message}`;
+      else if (r.code === "trace.decimals" ? scale * 86_400_000 < 2 ** 53 || !(passed.reduce((x, y) => x + y) > 2 ** 52) : r.code !== "stop.no_action" && r.code !== "stop.step_limit") thrown ||= `from ${start}, seed ${seed}: ${r.code} after ${passed.join(" + ")} ticks: ${r.message}`;
     } catch (e) { thrown ||= `from ${start}, seed ${seed}: ${(e as Error).message}`; }
   }
   if (!ended.has("stop.no_action") || !ended.has("trace.decimals")) thrown ||= `the runs end only with ${[...ended].join(", ")}`;
   line(!thrown, thrown || "the time to a deadline past 2^53 ticks away is offered in parts, and never past it");
+  // a timer whose lag ends past 2^53 ticks: when time is all that is left, it passes up to the last exact instant, where
+  // the timer comes
+  const armed = svc("").replace("lag 0ms", "lag 20ms"), after = "component X for S {\n  timer t\n  on cli?Go { start t after 1s }\n  on t { send cli!Ok }\n}\n";
+  const stuck = (runs: typeof runAny): string => {
+    for (const left of [1000, 1010, 1020]) for (let seed = 1; seed <= 3; seed++) {
+      const upTo = [{ act: { type: "advance", ms: Number.MAX_SAFE_INTEGER - left } }, { act: { type: "env_send", port: "cli", msg: "Go", values: [] } }, { act: { type: "deliver", port: "cli" } }];
+      const r = runs(armed, after, { seed, steps: 1, trace: upTo as never }) as R, got = ((r.steps ?? []) as { act?: unknown }[]).slice(4).map((x) => JSON.stringify(x.act)).join(" ");
+      if (got !== JSON.stringify({ type: "advance", ms: left })) return `${left} ms left, seed ${seed}: ${r.code} after ${got || "no step"}${r.message ? `: ${r.message}` : ""}`;
+      const whole = runs(armed, after, { seed, steps: 2, trace: upTo as never }) as R, then = JSON.stringify((whole.steps?.at(-1) as { act?: unknown } | undefined)?.act);
+      if (!then?.includes('"timer"')) return `${left} ms left, seed ${seed}: ${whole.code}, last ${then}`;
+    }
+    return "";
+  };
+  const held = stuck(runAny);
+  line(!held, held || "with a lag that ends past 2^53 ticks and nothing else to do, time passes up to the last exact instant");
+  const upToEnd = "passes(Math.min(next, Number.MAX_SAFE_INTEGER - (s.now ?? 0)));";
+  const mutations: Mutation[] = [
+    { name: "a seeded run with only time left past 2^53 ends", file: "run/run.ts", from: upToEnd, to: "" },
+    { name: "a seeded run offers the whole time to the deadline again", file: "run/run.ts", from: upToEnd, to: "passes(next);" },
+    { name: "a seeded run stops a tick before the last exact instant", file: "run/run.ts", from: upToEnd, to: "passes(Math.min(next, Number.MAX_SAFE_INTEGER - 1 - (s.now ?? 0)));" },
+  ];
+  await eachMutant(mutations, async (m, _check, load) => {
+    const why = stuck(((await load("check/oracle.ts")) as { runComponent: typeof runAny }).runComponent);
+    line(!!why, `the mutation '${m.name}' fails: ${why || "nothing fails"}`);
+  });
   // the text of a step and its instant say the ticks as they are, near 2^53 too
   const texts: string[] = [];
   for (const [ms, want] of [[43199999.99999999, "43199999.99999999"], [0.07, "0.07"], [1500, "1500"], [8639999.999999993, "8639999.999999993"], [1e-8, "1e-8"], [2.5e-7, "2.5e-7"]] as const) {
@@ -615,7 +644,7 @@ console.log("[viz run --seed near 2^53: a step that would pass it is drawn again
 console.log("[a number of ms in ticks]");
 {
   const bad: string[] = [];
-  for (const [ms, scale, want] of [[0.07, 100, 7], [0.07, 10, null], [43199999.99999999, 1e8, 4319999999999999], [33202.2715604, 1e7, 332022715604], [1e-7, 1e7, 1], [1.5e-7, 1e7, null], [0, 1, 0], [-0.5, 10, -5], [86400000, 1, 86400000], [0.5, 1, null], [0.5, 2, 1], [0.25, 2, null]] as const) {
+  for (const [ms, scale, want] of [[0.07, 100, 7], [0.07, 10, null], [43199999.99999999, 1e8, 4319999999999999], [33202.2715604, 1e7, 332022715604], [1e-7, 1e7, 1], [1.5e-7, 1e7, null], [0.1 + 0.2, 10, 3], [1.0000001, 1, null], [10_000_001, 1e-7, null], [300_000, 1e-5, 3], [120, 0.1, 12], [125, 0.1, null], [0, 1, 0], [-0.5, 10, -5], [86400000, 1, 86400000], [0.5, 1, null], [0.5, 2, 1], [0.25, 2, null]] as const) {
     const got = ticksOf(ms, scale);
     if (got !== want) bad.push(`${ms} ms at ${scale}: ${got}, ${want} expected`);
   }
@@ -626,6 +655,147 @@ console.log("[a number of ms in ticks]");
     if (ticksOf((k * 7 + 1) / scale, scale) !== k * 7 + 1) bad.push(`${k * 7 + 1} ticks at ${scale}`);
   }
   line(!bad.length, bad.length ? bad.slice(0, 3).join("; ") : "the decimals of ms are read as they are written, at any size");
+}
+
+console.log("[a clock whose tick is more than 1 ms]");
+{
+  // 'scale' is a power of ten, also one below 1: the text of a step and its instant are the ms, not the ticks
+  const service = "contract C { message Go  message Ok  queue 1  protocol { initial I  I ? Go -> W  W ! Ok -> F } }\nservice S {\n  provides cli: C\n  time { timer lag 0ms }\n}\n";
+  const said: string[] = [];
+  for (const [ms, scale] of [[10, 0.1], [100, 0.1], [300, 0.01], [1230, 0.1], [0, 0.1], [7, 1], [0.7, 10]] as const) {
+    const at = (runAny(service, "component X for S { on cli?Go { send cli!Ok } }", { scale, trace: [{ act: { type: "advance", ms } }] as never }) as { steps?: { action: string; now?: string }[] }).steps?.at(-1);
+    if (at?.action !== `time passes: ${ms} ms` || at.now !== `@${ms}ms`) said.push(`${ms} ms at ${scale} ticks per ms reads '${at?.action}', now ${at?.now}`);
+  }
+  line(!said.length, said.join("; ") || "an advance and its instant read in ms at a scale below 1");
+  // any other scale is refused, and the start of a run with dates is a tick at a scale below 1 too
+  const others = (runs: typeof runAny): string => {
+    for (const scale of [0.2, 0.25, 0.5, 2, 0, -1, NaN]) {
+      const r = runs(service, "component X for S { on cli?Go { send cli!Ok } }", { scale, trace: [{ act: { type: "advance", ms: 100 } }] as never }) as { result: string; code?: string; message?: string };
+      if (r.result !== "error" || r.code !== "trace.invalid" || !r.message?.includes("not a power of 10")) return `a scale of ${scale} gives ${r.result} ${r.message ?? ""}`;
+    }
+    const days = `type D = date 1d in @2027-01-01 .. @2027-01-03 zone +00:00\n${service}`;
+    for (const [start, scale, want] of [[0, 0.1, "stopped"], [70, 0.1, "stopped"], [75, 0.1, "error"], [70, 0.01, "error"], [300, 0.01, "stopped"]] as const) {
+      const r = runs(days, "component X for S { var d: D  on cli?Go { d = now(D)  send cli!Ok } }", { scale, start, trace: [] }) as { result: string; code?: string };
+      if (r.result !== want || (want === "error" && r.code !== "trace.start")) return `a start of ${start} ms at ${scale} ticks per ms gives ${r.result} ${r.code ?? ""}`;
+    }
+    return "";
+  };
+  const refused = others(runAny);
+  line(!refused, refused || "a scale that is not a power of 10 is refused, and a start is a tick at one below 1");
+  await eachMutant([
+    { name: "any scale is taken", file: "run/run.ts", from: "if (opts.scale !== undefined && Number(", to: "if (opts.scale === undefined && Number(" },
+    { name: "any whole ms is a tick at a scale below 1", file: "run/run.ts", from: " && (k >= 0 || at.ms % Number(`1e${-k}`) === 0)", to: "" },
+  ], async (m, _check, load) => {
+    const why = others(((await load("check/oracle.ts")) as { runComponent: typeof runAny }).runComponent);
+    line(!!why, `the mutation '${m.name}' fails: ${why || "nothing fails"}`);
+  });
+}
+
+console.log("[a scale at which a duration of the program is no whole number of ticks]");
+{
+  // slow comes 3 ms after fast: proved. On ticks of 10 ms both fell on one instant, in either order
+  const program = (o: { fast?: string; slow?: string; decls?: string; msg?: string; fields?: string; arg?: string; items?: string; vars?: string; handlers?: string; time?: string } = {}): [string, string] => [`${o.decls ?? ""}contract C {
+  message Go${o.fields ?? ""}
+  message Ok
+  message Bad
+  protocol { initial I  I ? Go -> W  W ! Ok -> I  W ! Bad -> I }
+}
+service S {
+  provides cli: C
+  property p: never cli!Bad
+${o.items ?? ""}${o.time ?? "  time { timer lag 0ms }\n"}}
+`, `component X for S {
+  var early: bool = false
+${o.vars ?? ""}  timer fast
+  timer slow
+  on cli?Go${o.arg ?? ""} { early = false  start fast after ${o.fast ?? "10ms"}  start slow after ${o.slow ?? "40ms"} }
+  on fast { early = true }
+  on slow { if early { send cli!Ok } else { send cli!Bad } }
+${o.handlers ?? ""}}
+`];
+  const day = "type D = date 1d in @2027-01-01 .. @2027-01-03 zone +00:00\n", today = "  var d: D\n";
+  const dated = (o: Parameters<typeof program>[0]): [string, string] => { const [s, c] = program({ decls: day, vars: today, ...o }); return [s, c.replace("early = false  start", "early = false  d = now(D)  start")]; };
+  // dates alone, without `time { … }`
+  const DAYS = "contract C {\n  message Go\n  message Ok\n  protocol { initial I  I ? Go -> W  W ! Ok -> I }\n}\nservice S { provides cli: C }\n";
+  const late = (ms: number) => `contract U {
+  key exchange
+  message Call
+  message Late
+  protocol { initial I  I ? Call -> W  W after ${ms}ms ! Late -> E }
+}
+`;
+  // what is no whole number of ticks of 10 ms (0.1), or of the tick named, and the program
+  const between: [what: string, program: [string, string], scale: number, said: string][] = [
+    ["a timer", program({ fast: "1ms", slow: "4ms" }), 0.1, "1 ms (a duration of a handler)"],
+    ["a timer, with dates", dated({ fast: "1ms", slow: "4ms" }), 0.1, "1 ms (a duration of a handler)"],
+    ["the lag", program({ time: "  time { timer lag 1ms }\n" }), 0.1, "1 ms (the lag of its timers)"],
+    ["the start of a window", program({ fields: "(t: time[1ms..20ms])", arg: "(t)" }), 0.1, "1 ms (the window of cli.Go.t)"],
+    ["the end of a window", program({ fields: "(t: time[0ms..4ms])", arg: "(t)" }), 0.1, "4 ms (the window of cli.Go.t)"],
+    ["a value of a duration type", program({ decls: "type W = duration { 10ms, 14ms }\n", fields: "(w: W)", arg: "(w)" }), 0.1, "14 ms (a value of W)"],
+    ["a duration in a map", program({ decls: "type W = duration { 14ms }\ntype K = opaque\n", vars: "  var m: map K -> { w: W } max 1\n" }), 0.1, "14 ms (a value of W)"],
+    ["a timeout", program({ decls: late(14), items: "  requires up: U\n", handlers: "  on up?Late { }\n" }), 0.1, "14 ms (a timeout of up)"],
+    ["the bound of a response", program({ items: "  property q: after cli?Go respond cli!Ok within 104ms\n" }), 0.1, "104 ms (the bound of q)"],
+    ["the bound of a scope", program({ items: "  property q: after cli!Ok for 14ms: never cli!Bad\n" }), 0.1, "14 ms (the bound of q)"],
+    ["the unit of a date", [day + DAYS, `component X for S {\n${today}  on cli?Go { d = now(D)  send cli!Ok }\n}\n`], 1e-6, "86400000 ms (the end of a unit of D, from @2027-01-01T00:00:00.000)"],
+    ["the first unit of a second clock", [`${day}type E = date 1d in @2027-01-01 .. @2027-01-03 zone +00:01\n${DAYS}`, `component X for S {\n${today}  var e: E\n  on cli?Go { d = now(D)  e = now(E)  send cli!Ok }\n}\n`], 1e-5, "86340000 ms (the end of a unit of E, from @2027-01-01T00:00:00.000)"],
+  ];
+  type Out = { result: string; code?: string; message?: string; property?: string; errors?: { message: string }[]; steps?: { act?: { type: string; ms?: number }; action: string; now?: string; variables?: Record<string, unknown> }[] };
+  const refusals = (runs: typeof runAny): string => {
+    for (const [what, [s, c], scale, said] of between) {
+      const r = runs(s, c, { scale, trace: [] }) as Out;
+      if (r.errors) return `${what}: ${r.errors[0].message}`;
+      if (r.result !== "error" || r.code !== "trace.invalid" || r.steps || !r.message?.endsWith(` ticks per ms, has no whole number of ticks for ${said}`)) return `${what}: ${r.result} ${r.message ?? ""}`;
+      const one = runs(s, c, { scale: 1, trace: [] }) as Out;
+      if (one.result !== "stopped") return `${what}, at 1 tick per ms: ${one.result} ${one.message ?? ""}`;
+    }
+    // a program without time has no clock, whatever durations it writes
+    const still = runs("type W = duration { 14ms }\ncontract C { message Go(w: W)  message Ok  protocol { initial I  I ? Go -> W  W ! Ok -> I } }\nservice S { provides cli: C }\n", "component X for S { on cli?Go(w) { send cli!Ok } }", { scale: 0.1, trace: [] }) as Out;
+    return still.result === "stopped" ? "" : `a program without time: ${still.result} ${still.message ?? still.errors?.[0].message ?? ""}`;
+  };
+  // where each is whole, the runs are the ones of the program: no violation, and the instants to the ms
+  const whole = (runs: typeof runAny): string => {
+    for (const [what, [s, c], scale] of [["timers", program(), 0.1], ["timers, with dates", dated({}), 0.1], ["timers of 300 s", program({ fast: "300s", slow: "700s" }), 1e-5]] as [string, [string, string], number][]) {
+      for (let seed = 1; seed <= 30; seed++) {
+        const r = runs(s, c, { scale, seed, steps: 12 }) as Out;
+        if (r.result !== "stopped") return `${what}, seed ${seed}: ${r.result} ${r.property ?? r.message ?? ""}`;
+        const odd = r.steps!.find((x) => x.act?.type === "advance" && (x.act.ms! % Math.round(1 / scale) !== 0 || x.action !== `time passes: ${x.act.ms} ms`));
+        if (odd) return `${what}, seed ${seed}: ${JSON.stringify(odd.act)}, "${odd.action}"`;
+      }
+    }
+    const go = [{ act: { type: "env_send", port: "cli", msg: "Go", values: [] } }, { act: { type: "deliver", port: "cli" } }], pass = (ms: number) => ({ act: { type: "advance", ms } });
+    // an instant compared at its very end: 3 ticks after another, where 300,000 * 0.00001 is 3.0000000000000004
+    const s = "contract C {\n  message Go\n  message Ok\n  protocol { initial I  I ? Go -> W  W ! Ok -> I }\n}\nservice S {\n  provides cli: C\n  time { timer lag 0ms }\n}\n";
+    const at = runs(s, "component X for S {\n  var t: time\n  var late: bool = false\n  on cli?Go { if t == none { t = now } else { if now >= t + 300s { late = true } }  send cli!Ok }\n}\n", { scale: 1e-5, trace: [...go, { act: { type: "env_receive", port: "cli" } }, pass(300_000), ...go] as never }) as Out;
+    if (at.steps?.at(-1)?.variables?.late !== true) return `300 s after an instant, at 0.00001 ticks per ms: ${at.message ?? at.errors?.[0].message ?? JSON.stringify(at.steps?.at(-1)?.variables)}`;
+    // the text of a timeout of 3 ticks
+    const out = runs(`${late(30)}${s.replace("provides cli: C", "provides cli: C\n  requires up: U")}`, "component X for S {\n  on cli?Go { send up!Call  send cli!Ok }\n  on up?Late { }\n}\n", { scale: 0.1, trace: [...go, pass(30), { act: { type: "timeout", port: "up", msg: "Late" } }] as never }) as Out;
+    const text = out.steps?.at(-1)?.action ?? "";
+    return text.includes("the timeout of 30 ms in state") ? "" : `the text of a timeout of 30 ms: ${out.message ?? out.errors?.[0].message ?? text}`;
+  };
+  const said = refusals(runAny), ran = whole(runAny);
+  line(!said, said || `${between.length} programs, each with one duration between two ticks, are refused at that scale and run at 1 tick per ms`);
+  line(!ran, ran || "a scale below 1 at which each duration is whole gives the runs of the program");
+  await eachMutant([
+    { name: "a scale is not held against a program without dates", file: "run/run.ts", from: "if (scale < 1 && (service.time || clocks))", to: "if (scale < 1 && clocks)" },
+    { name: "a scale is not held against a program with dates", file: "run/run.ts", from: "if (scale < 1 && (service.time || clocks))", to: "if (scale < 1 && service.time && !clocks)" },
+    { name: "a scale is not held against a program with dates and no lag", file: "run/run.ts", from: "if (scale < 1 && (service.time || clocks))", to: "if (scale < 1 && service.time)" },
+    { name: "a program without time is refused", file: "run/run.ts", from: "if (scale < 1 && (service.time || clocks))", to: "if (scale < 1)" },
+    { name: "the units of dates are not looked at", file: "run/run.ts", from: "bad ? null : clocks?.between(tick)", to: "null as ReturnType<Clocks['between']>" },
+    { name: "the durations of handlers are not looked at", file: "check/timed.ts", from: 'see(o.v, "a duration of a handler")', to: "void o" },
+    { name: "the lag is not looked at", file: "check/timed.ts", from: 'if (service.time) see(', to: "if (!service) see(" },
+    { name: "the start of a window is not looked at", file: "check/timed.ts", from: "see(t.lo!, `the window of ${of}`); ", to: "" },
+    { name: "the end of a window is not looked at", file: "check/timed.ts", from: "see(t.hi, `the window of ${of}`); ", to: "" },
+    { name: "the values of a duration type are not looked at", file: "check/timed.ts", from: "see(v, `a value of ${t.name}`)", to: "void v" },
+    { name: "the fields of a map are not looked at", file: "check/timed.ts", from: 'if (t.k === "map") t.fields.forEach((f) => type(', to: 'if (t.k === "map") t.fields.slice(0, 0).forEach((f) => type(' },
+    { name: "the timeouts are not looked at", file: "check/timed.ts", from: "list.forEach((x) => see(x.d, ", to: "list.slice(0, 0).forEach((x) => see(x.d, " },
+    { name: "the bounds of properties are not looked at", file: "check/timed.ts", from: "p.within !== undefined) see(p.within, ", to: "p.within === -1) see(p.within, " },
+    { name: "the bounds of scopes are not looked at", file: "check/timed.ts", from: 'p.scope?.k === "for") see(p.scope.d, ', to: 'p.scope?.k === "for" && !name) see(p.scope.d, ' },
+    { name: "a duration in ticks keeps the error of the product", file: "run/step.ts", from: "=> Math.round(ms * scale);", to: "=> ms * scale;" },
+    { name: "a seeded run writes the ms of 3 ticks as 3 / 0.1", file: "run/step.ts", from: "(scale < 1 ? Number(", to: "(scale < 0 ? Number(" },
+  ], async (m, _check, load) => {
+    const runs = ((await load("check/oracle.ts")) as { runComponent: typeof runAny }).runComponent, why = refusals(runs) || whole(runs);
+    line(!!why, `the mutation '${m.name}' fails: ${why || "nothing fails"}`);
+  });
 }
 
 console.log("[a crash of the checker in a trace's step]");

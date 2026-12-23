@@ -67,8 +67,14 @@ export function compare(a: string, b: string): number {
 
 /** `w` distinct values in each gap of the sorted values `present`, in order: below all, between each two neighbours,
  *  above all. With nothing present, `w` values. Together with `present` they give every order pattern that `w` new
- *  values can take against the present ones. */
-export function gaps(present: string[], w: number): string[][] {
+ *  values can take against the present ones. None is in `avoid` (without the `~`), if there is a name to avoid: a gap
+ *  has values without end, and the pattern is the same. */
+export function gaps(present: string[], w: number, avoid: readonly string[] = []): string[][] {
+  if (avoid.length) {
+    const taken = new Set(avoid.map((v) => `~${v}`)), plain = gaps(present, w);
+    if (!plain.flat().some((v) => taken.has(v))) return plain;
+    return gaps(present, w + avoid.length).map((g) => g.filter((v) => !taken.has(v)).slice(0, w));
+  }
   if (!present.length) return [Array.from({ length: w }, (_x, j) => `~${j}`)];
   const out: string[][] = [];
   const ds = present.map(parse);

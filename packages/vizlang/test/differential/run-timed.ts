@@ -39,7 +39,7 @@ import type { Value } from "../../src/lang/typecheck.js";
 import { Beside } from "./beside.js";
 import { type Inspect, referenceTimed } from "./regions.js";
 import { canon } from "./reference.js";
-import { BACKEND_CELLS, BACKEND_RANDOM, CELLS, comparable, rulesOf } from "./frontend-rules.js";
+import { BACKEND_CELLS, BACKEND_RANDOM, CELLS, COPY_CELLS, comparable, rulesOf } from "./frontend-rules.js";
 import { parse } from "../../src/lang/parser.js";
 import { buildModel } from "../../src/lang/typecheck.js";
 import { endOfSeeds, shardOf } from "./shard.js";
@@ -199,7 +199,7 @@ for (const seed of sh.seeds) {
   bump(`agree: ${main.result === "proved" ? "proved" : `violation/${main.kind}`}`);
 }
 for (const cells of reached) for (const c of cells) bump(`rule ${c}`);
-for (const c of byHand) if (BACKEND_CELLS.includes(c)) bump(`by hand: ${c}`);
+for (const c of byHand) if (BACKEND_CELLS.includes(c) || COPY_CELLS.includes(c)) bump(`by hand: ${c}`);
 ({ disagreements } = endOfSeeds(sh, { disagreements, tally }));
 console.log(`timed differential test: ${count} random programs (seeds ${from}..${from + count - 1}) in ~${((Date.now() - t0) / 1000).toFixed(1)} s`);
 for (const [k, v] of [...tally].sort()) if (verbose || !/^(rule|by hand:) /.test(k)) console.log(`  ${k}: ${v}`);
@@ -215,6 +215,8 @@ if (frontend) {
   const missed = BACKEND_CELLS.filter((c) => !tally.get(`by hand: ${c}`));
   if (missed.length) { console.log(`timed differential test FAILED: no program has these faults on a backend's port: ${missed.join("; ")}`); process.exit(1); }
   console.log(`  the programs written by hand reach the ${BACKEND_CELLS.length} cells of the faults on a backend's port`);
+  const uncopied = COPY_CELLS.filter((c) => !tally.get(`by hand: ${c}`));
+  if (uncopied.length) { console.log(`timed differential test FAILED: no program written by hand reaches: ${uncopied.join("; ")}`); process.exit(1); }
   if ((tally.get(BESIDE) ?? 0) !== count) { console.log(`timed differential test FAILED: the module ran beside the interpreter in ${tally.get(BESIDE) ?? 0} of ${count} programs`); process.exit(1); }
   // each rule on each kind of port, and each form of property that reads a sender (the table of G9-1): a rule no program
   // needs is not held. The table takes 150 programs: a run of fewer does not hold it, and says so

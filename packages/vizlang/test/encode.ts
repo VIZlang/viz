@@ -161,7 +161,7 @@ const perturb = (s: State, colls: ReadonlySet<string>): State => {
   const names = Object.keys(vs);
   for (let i = 1 + Math.floor(rnd() * 3); i > 0; i--) {
     const k = names.length ? pick(names) : "x";
-    switch (Math.floor(rnd() * 9)) {
+    switch (Math.floor(rnd() * 10)) {
       case 0: if (!colls.has(k)) vs[k] = pick([-0, NaN, Infinity, 2 ** 31, 2 ** 53, 0.5, 32, 31, undefined, "日本", "x".repeat(200), "#99", "#1"]); break;
       // the entries of a collection in another order, or a record with odd keys
       case 1: if (colls.has(k) && Array.isArray(vs[k])) (vs[k] as unknown[]).reverse(); break;
@@ -181,6 +181,8 @@ const perturb = (s: State, colls: ReadonlySet<string>): State => {
       case 6: if (c.cv) for (const cs of c.cv) for (const cv of cs) { if (rnd() < 0.5) cv.te = undefined; else cv.nk = pick([0, 3, -0]); } break;
       case 7: c.fb = c.fb.map((x) => (rnd() < 0.5 ? -0 : x)); break;
       case 8: if (c.last.length) c.last[0] = c.last[0] ? { ...c.last[0], id: pick([1, 7, 2 ** 31]), d: 1 } : null; break;
+      // the used keys of 'key fresh' (item 9), in any order: every program with them has time, so no state found here does
+      case 9: c.uk = c.mv.map(() => [...canonical(s, colls).values].filter(() => rnd() < 0.5).sort(() => rnd() - 0.5)); break;
     }
   }
   return c;
