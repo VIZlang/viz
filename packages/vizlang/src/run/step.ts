@@ -435,8 +435,8 @@ const conv = (c: Conv): Conv => {
  *  place is new: the state object, `mv`, `ev`, `fb`, `goal`, `mon` (and its arrays), the queues (`ci`, `co`, each
  *  conversation's), `last`, `cv` and its conversations, `dd`, and the parts of time (`tm`, `tc`, `dk`, `tl`, `px`,
  *  copied whole). Shared with `s`, never written in place by any code (the invariant this rests on): the messages
- *  (Msg objects and their `a`), the records of `dd`, and with `ownVars` the variables object `v` and all it holds
- *  (the interpreter works on its own copy: `{ ...vars }` and collToRun; the step only replaces `v`). The keys keep the
+ *  (Msg objects and their `a`), the records of `dd`, a long memo `px` or list `fg`, and with `ownVars` the variables
+ *  object `v` and all it holds (the interpreter works on its own copy: `{ ...vars }` and collToRun; the step only replaces `v`). The keys keep the
  *  order of `s`, an undefined one left out, as copyJson does. */
 const share = (s: State, ownVars: boolean): State => {
   if (shareHooks.freeze) freezeLeaves(s, ownVars);
@@ -456,6 +456,7 @@ const share = (s: State, ownVars: boolean): State => {
       case "last": if (s.last !== undefined) o.last = queue(s.last as Msg[]); break;
       case "cv": if (s.cv !== undefined) o.cv = s.cv.map((cs) => cs.map(conv)); break;
       case "dd": if (s.dd !== undefined) o.dd = queue(s.dd as unknown as Msg[]); break;
+      case "px": case "fg": if (s[k] !== undefined) o[k] = s[k]!.length < Past.LONG ? copyJson(s[k]) : s[k]; break; // (a step makes another list)
       default: { const y = (s as unknown as Record<string, unknown>)[k]; if (y !== undefined) o[k] = copyJson(y); }
     }
   }
@@ -489,6 +490,7 @@ const freezeLeaves = (s: State, ownVars: boolean): void => {
   s.ci.forEach(msgs); s.co.forEach(msgs); msgs(s.last);
   s.cv?.forEach((cs) => cs.forEach((c) => { msgs(c.ci); msgs(c.co); deepFreeze(c.last); deepFreeze(c.rd); }));
   s.dd?.forEach(deepFreeze);
+  for (const x of [s.px, s.fg]) if (x && x.length >= Past.LONG) deepFreeze(x);
 };
 const used = (q: Msg[]) => q.filter((m) => !m.d).length;
 // item 9: an event written `from Customer` matches only that sender, the event's last value
@@ -1005,13 +1007,14 @@ export class Semantics {
 
   /** Applies `a` to `s`, which is not changed. `externals` are the results of the handler's external calls, in call
    *  order (only a `deliver` that runs a handler reads them). With `fork`, a `for each` choice beyond `a.watch` gives
-   *  need_watch (a search tries both); without, it is false. Throws if `a` is not enabled in `s`. */
-  step(s: State, a: Action, externals: Answers = [], opts: { fork?: boolean; clock?: (n: State) => StepClock; everyOrder?: boolean; lines?: (n: State) => Record<string, LineSym> } = {}): StepResult {
+   *  need_watch (a search tries both); without, it is false. `follow` chooses
+   *  the orders in the place of `a.order`. Throws if `a` is not enabled in `s`. */
+  step(s: State, a: Action, externals: Answers = [], opts: { fork?: boolean; clock?: (n: State) => StepClock; everyOrder?: boolean; lines?: (n: State) => Record<string, LineSym>; follow?: Follow } = {}): StepResult {
     // the context of an enclosing step, restored at the end: an answering function (PO9) may run another step on this
     // instance, as a runtime adapter that delivers to another entity does
     const outer = { ck: this.ck, lsym: this.lsym, ord: this.ord, seenC: this.seenC };
     const watch = new Watch(a.watch ?? [], !!opts.fork);
-    this.ord = new Order(a.order ?? [], !!opts.fork, !!opts.everyOrder);
+    this.ord = new Order(a.order ?? [], !!opts.fork, !!opts.everyOrder, opts.follow);
     // F7: `only if` looks back within the step only
     if (this.onlyIf) this.seenC = this.service.properties.map(() => []);
     const n = share(s, this.ownVars);
@@ -1613,24 +1616,27 @@ export class Semantics {
     const calls: Call[] = [];
     // F7: where each call falls among the sends (the number of sends before it)
     const callAt: number[] = [];
-    // F7: the memo of the pure externals, with the results this handler adds
-    const memo: Memo[] = n.px ? [...n.px] : [];
-    // PO9, Q2: an index of the memo by external and arguments, made at the first pure call; the list keeps its order
+    // F7: the memo of the pure externals, and the results this handler adds
+    const memo: readonly Memo[] = n.px ?? [], added: Memo[] = [];
+    // PO9, Q2: an index of the memo by external and arguments, made at the first pure call; the list keeps its order. A run
+    // that keeps the whole memo has the index of a long one from step to step
+    const past = this.pastOf(n);
     let index: Map<string, boolean> | null = null;
-    const memoKey = (name: string, args: readonly Value[]) => `${name}\u0000${JSON.stringify(args)}`;
     const remember = (name: string, args: Value[], r: boolean) => {
-      memo.push({ n: name, a: [...args], r });
+      added.push({ n: name, a: [...args], r });
       index!.set(memoKey(name, args), r);
     };
     let need = null as { name: string; args: Value[] } | null;
     let cut = false;
     let out: { vars: Vars; sends: Send[]; timers?: TimerOp[] };
+    const ord = this.ord;
     // the values `new` made, and the `for each` monitors that start watching one of them
     const made = new Set<string>();
     const watched: { i: number; v: Value }[] = [];
     const fresh = (type: string): Value => {
       const v = this.opts.fresh ? this.opts.fresh(type, made.size) : this.freshValue(n, made);
       made.add(String(v));
+      ord?.follow?.made(v);
       this.service.properties.forEach((pr, j) => {
         if (!pr.forEach || pr.forEach.type.k !== "opaque" || pr.forEach.type.name !== type) return;
         if ((n.mon[j] as Value[])[0] === 1 || watched.some((w) => w.i === j)) return;
@@ -1639,15 +1645,14 @@ export class Semantics {
       return v;
     };
     try {
-      const ord = this.ord;
-      const ctx = { ...(what.key !== undefined ? { key: what.key } : {}), ...(n.ik !== undefined ? { inst: n.ik } : {}), fresh, ...(this.ck ? { clock: this.ck } : {}), ...(ord && ord.chooses ? { pick: (k: number) => ord.next(k), everyOrder: ord.every } : {}), ...(n.dk ? { today: Object.fromEntries(this.dclocks.map((c, i) => [c.name, n.dk!.t[i]])) } : {}), ...(n.tl ? { lines: this.lineClocks(n) } : {}) };
+      const ctx = { ...(what.key !== undefined ? { key: what.key } : {}), ...(n.ik !== undefined ? { inst: n.ik } : {}), fresh, ...(this.ck ? { clock: this.ck } : {}), ...(ord && ord.chooses ? { pick: (k: number, left: readonly Value[]) => ord.next(k, left), everyOrder: ord.every } : {}), ...(n.dk ? { today: Object.fromEntries(this.dclocks.map((c, i) => [c.name, n.dk!.t[i]])) } : {}), ...(n.tl ? { lines: this.lineClocks(n) } : {}) };
       out = this.impl.run(n.v, timer ? what.timer : what.port, timer ? "" : what.msg, timer ? [] : what.args, (name, args, at) => {
         const pure = this.pure.has(name);
         if (pure && !index) {
           index = new Map();
-          for (const m of memo) { const k = memoKey(m.n, m.a); if (!index.has(k)) index.set(k, m.r); }
+          if (!past) for (const m of memo) { const k = memoKey(m.n, m.a); if (!index.has(k)) index.set(k, m.r); }
         }
-        const hit = pure ? index!.get(memoKey(name, args)) : undefined;
+        const called = pure ? memoKey(name, args) : "", hit = pure ? index!.get(called) ?? past?.index.get(called) : undefined;
         if (hit !== undefined) { calls.push({ name, args: [...args], result: hit, memo: true }); callAt.push(at ?? 0); return hit; }
         if (typeof externals === "function") {
           // `viz run` and the runtime: the call is answered where it is made, with no bound (PO9, Q2)
@@ -1681,7 +1686,7 @@ export class Semantics {
     // returns the result of `handle` as it is)
     const done = n;
     done.v = out.vars;
-    if (done.px) done.px = memo;
+    if (done.px && added.length) done.px = this.opts.keepMemo ? Past.extend(memo, added) : memo.concat(added);
     for (const w of watched) { const mon = done.mon[w.i] as Value[]; mon[0] = 1; mon[1] = w.v; }
     // the timer statements, in order: a deadline already past fires at once, within the lag
     for (const op of out.timers ?? []) {
@@ -1853,10 +1858,13 @@ export class Semantics {
     }
   }
 
+  /** What a long memo holds, in a run that keeps it whole; null when the memo is to be read */
+  private pastOf(s: State): Past | null { return this.opts.keepMemo && s.px && s.px.length >= Past.LONG ? Past.at(s.px) : null; }
   /** Notes in `s` the opaque and ordered values among `vs` as forgotten (`noteForgotten`). */
   private note(s: State, vs: Value[]): void {
     const own = [...opaqueIn(vs), ...orderedIn(vs).map((v) => v.slice(1))];
-    if (own.length) s.fg = [...new Set([...(s.fg ?? []), ...own])];
+    const long = s.fg && s.fg.length >= Past.LONG ? Past.at(s.fg).names : null;
+    if (own.length) s.fg = long ? Past.extend(s.fg!, [...new Set(own)].filter((v) => !long.has(v))) : [...new Set([...(s.fg ?? []), ...own])];
   }
 
   /** The smallest message id not used in `s`. */
@@ -1875,8 +1883,9 @@ export class Semantics {
 
   /** The smallest `#n` that is not in `s` and not in `made`. */
   freshValue(s: State, made: Set<string> = new Set()): Value {
-    const taken = opaqueIn(s);
-    for (let k = 1; ; k++) if (!taken.has(`#${k}`) && !made.has(`#${k}`)) return `#${k}`;
+    const past = this.pastOf(s), noted = s.fg && s.fg.length >= Past.LONG ? Past.at(s.fg) : null;
+    const taken = opaqueIn(past || noted ? { ...s, ...(past ? { px: null } : {}), ...(noted ? { fg: null } : {}) } : s);
+    for (let k = Math.max(past?.low ?? 1, noted?.low ?? 1); ; k++) if (!taken.has(`#${k}`) && !made.has(`#${k}`) && !past?.names.has(`#${k}`) && !noted?.names.has(`#${k}`)) return `#${k}`;
   }
 
   /** The `for each` choices of a peer's message: each value of a watched key's type that the message brings into the
@@ -2161,6 +2170,46 @@ function judge(p: Property, mon: number | Value[], hitF: (set: EventSet) => Even
   return { mon: m, bad };
 }
 
+/** What a long list of a run holds: the memo that keeps every answer (`keepMemo`), or the values noted (`noteForgotten`).
+ *  Both only grow, one step after the other. `index`: the answer of each call; `names`: the values noted, or the opaque
+ *  ones of the arguments, with every `#k` for k below `low` among them. It passes from a list to the one that extends it, so a step does
+ *  not read again what all the steps before added; a list that has none is read whole. (The lists themselves are data, as all
+ *  of a state) */
+class Past {
+  readonly index = new Map<string, boolean>();
+  readonly names = new Set<string>();
+  low = 1;
+  private static readonly of = new WeakMap<readonly (Memo | string)[], Past>();
+  /** a list shorter than this is read whole */
+  static readonly LONG = 64;
+  static at(list: readonly (Memo | string)[]): Past {
+    let p = Past.of.get(list);
+    if (!p) Past.of.set(list, (p = new Past().add(list)));
+    return p;
+  }
+  /** `list` with `more` after it */
+  static extend<T extends Memo | string>(list: readonly T[], more: readonly T[]): T[] {
+    const next = list.concat(more);
+    if (list.length >= Past.LONG) {
+      const p = Past.at(list);
+      Past.of.delete(list);
+      Past.of.set(next, p.add(more));
+    }
+    return next;
+  }
+  private add(list: readonly (Memo | string)[]): this {
+    for (const x of list) {
+      if (typeof x === "string") { this.names.add(x); continue; }
+      const k = memoKey(x.n, x.a);
+      if (!this.index.has(k)) this.index.set(k, x.r);
+      opaqueIn(x.a, this.names);
+    }
+    while (this.names.has(`#${this.low}`)) this.low++;
+    return this;
+  }
+}
+const memoKey = (name: string, args: readonly Value[]) => `${name}\u0000${JSON.stringify(args)}`;
+
 /** The `for each` choices of one step: read in order from the action's list; past its end, false, or with `fork`
  *  a NeedWatch for the caller to try both. */
 class Watch {
@@ -2174,16 +2223,21 @@ class Watch {
   }
 }
 
+/** What a step asks and tells while it runs again as another state's step did (item 7, item7-proof.md, section 8): the
+ *  index of the next entry of a `for` among the keys of those left, and each value that `new` made. */
+export interface Follow { order(left: readonly Value[]): number; made(v: Value): void }
+
 /** The `for` order choices of one step (F3): read in order from the action's list; past its end, 0 (the collection's
  *  order), or with `fork` a NeedOrder for the caller to try each. */
 class Order {
   private k = 0;
-  /** `every`: every order, also of a body that commutes (the reference explorer) */
-  constructor(private list: readonly number[], private fork: boolean, readonly every = false) {}
+  /** `every`: every order, also of a body that commutes (the reference explorer); `follow`: it chooses, and not the list */
+  constructor(private list: readonly number[], private fork: boolean, readonly every = false, readonly follow?: Follow) {}
   /** PO9, Q2: whether there is an order to follow (a list) or to choose (a search); without, every loop takes the
    *  collection's order, which the run walks forward */
-  get chooses(): boolean { return this.list.length > 0 || this.fork; }
-  next(n: number): number {
+  get chooses(): boolean { return this.list.length > 0 || this.fork || !!this.follow; }
+  next(n: number, left: readonly Value[]): number {
+    if (this.follow) return this.follow.order(left);
     if (this.k < this.list.length) {
       const i = this.list[this.k++];
       // an action of the input (viz run): it is not enabled, as any other action that cannot happen

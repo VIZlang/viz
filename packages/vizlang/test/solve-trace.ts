@@ -141,6 +141,21 @@ console.log("[the cost of a long trace]");
   // (the direct one takes about 10 s for 400 steps and 80 s for 800)
   line(!!r && r.at.length === 20_002 && r.at[20_001] === 100_003 && took < 20_000, `20,000 periods: solved (~${(took / 1000).toFixed(1)} s), the last instant at ${r?.at[20_001]} ms`);
   line(show(solveTrace(beat(12), null)) === show(direct(beat(12), null)), "12 periods: the instants of the direct one");
+  // the last instant needs the whole lag of each period: every value rises from the end of the trace to its start, one bound
+  // after the other, so passes in one direction alone would take as many as there are periods
+  const late = (n: number): TraceStep[] => [{ inv: [], ops: [{ k: "make", h: 1, lo: 5, hi: 5 }, { k: "make", h: 2, lo: 6 * n, hi: 6 * n }] },
+    ...Array.from({ length: n }, (_, i): TraceStep => ({ inv: [{ h: i ? i + 2 : 1, b: 1 }], ops: [{ k: "bound", a: 0, b: i ? i + 2 : 1, bound: le(0) }, { k: "make", h: i + 3, lo: 5, hi: 5 }] })),
+    { inv: [], ops: [{ k: "bound", a: 0, b: 2, bound: le(0) }, { k: "bound", a: n + 2, b: 0, bound: le(-5) }] }];
+  const t1 = Date.now(), l = solveTrace(late(20_000), null), last = Date.now() - t1;
+  line(!!l && l.at[20_001] === 120_000 && last < 20_000, `20,000 periods, each as late as it can be: solved (~${(last / 1000).toFixed(1)} s), the last instant at ${l?.at[20_001]} ms`);
+  line(show(solveTrace(late(12), null)) === show(direct(late(12), null)), "12 of them: the instants of the direct one");
+  // `n` strict steps inside 1 ms: 12 need hundredths, 105 thousandths
+  const strict = (n: number): TraceStep[] => [{ inv: [], ops: [{ k: "make", h: 1, lo: 0, hi: 0 }] }, ...Array.from({ length: n }, (_, i): TraceStep => (
+    { inv: [], ops: [{ k: "bound", a: 0, b: i + 1, bound: lt(0) }, { k: "make", h: i + 2, lo: 0, hi: 0 }, ...(i === n - 1 ? [{ k: "bound", a: 1, b: 0, bound: lt(1) } as const] : [])] }))];
+  for (const [n, digits] of [[5, 1], [12, 2], [105, 3]]) {
+    const r = solveTrace(strict(n), null);
+    line(r?.digits === digits && r.at[n] === n && (n > 12 || show(r) === show(direct(strict(n), null))), `${n} strict steps inside 1 ms: instants with ${r?.digits} decimals`);
+  }
 }
 console.log(failures ? `\n${failures} FAILED` : "\nall checks passed");
 process.exit(failures ? 1 : 0);

@@ -283,13 +283,54 @@ everything before and after the skip keeps its instants. The bounds of each peri
 s at each firing) hold by Lemma 1's proof, and T's last arming is P after the last firing, as in the compact step. The
 solution of the expanded trace is the earliest one (below), at or before this one at every step.
 
-*The names.* C1 compares canonical forms, so a cycle may make a value with `new` in each period and forget the one
-before: its names change from one firing to the next, and the state after j firings has the discrete part of the stored
-state only up to a bijection of the values. The expansion therefore steps the handler j times and does not copy the
-first firing. Each state has the canonical form of s (C1, and a step commutes with a bijection), so ρ is a run from it,
-and the build checks the canonical form after the last. This is the same construction as that of the trace of a program
-that forgets values (docs/design/item9-proof.md, 6.12), and for such a program it runs under the same notes `N`: each
-firing is one of its steps, so its argument covers it unchanged.
+*The same firing.* C1 compares canonical forms, so the periods of a cycle are the same only up to the names of the
+values and the order of the entries: a cycle may make a value with `new` and forget the one before, put an entry back at
+the end of its map, or renew the key of the entry whose timer it is. The first firing, written with the names and the
+order of its own state, is then no action of the next state, or is another one. What each period repeats is the first
+firing *carried* to the state it starts from.
+
+Write x for the state that the first firing starts from, x₁ for the one it leads to, and y for a state with the stored
+form of x. A state's stored form renames its opaque values by the order in which the form meets them, and its ordered
+ones by their rank. Let β take the k-th name of the form in x to the k-th in y, an ordered value to the one of its rank,
+and every other value to itself. It is a bijection, since both forms have as many names, it keeps the order of the
+ordered values, and β(x) is y but for the order of the entries of maps and sets.
+
+The firing is (T, κ, V, W, E): the timer; the key κ of its entry, when it is an entry's; the keys V of the entries that
+the `for` loops visit, in the order visited; the answers W to whether a `for each` starts to watch each value made; and
+the results E of the externals, in the order of the calls. The firing carried by β is (T, β(κ), β⁺(V), W, E), where β⁺
+is β with the k-th value that `new` makes in the first firing sent to the k-th made in y. A trace writes a choice of
+`for` as an index among the entries not visited yet, in the state's own order; so each index is computed in y, from the
+key.
+
+**Lemma 3.** The carried firing is a run of the component from y, with the same calls, sends and clock operations up to
+β⁺, and it leads to β⁺(x₁) but for the order of the entries.
+
+*Proof.* By induction on the steps of the handler. An expression reads an opaque value only by equality with others, and
+an ordered one by its order, and β⁺ keeps both; a value made by `new` is different from every one in its state, on both
+sides, so β⁺ stays a bijection. The order of the entries is read by nothing but a loop: an aggregate reads every entry,
+and a lookup, an insertion, a removal and the test of the capacity read keys and their number. A loop whose body
+commutes makes no call and no value and gives the same result in every order, so nothing is recorded for it; any other
+loop asks for each next entry, and the carried firing visits the images in the same order. An external gives E at the
+k-th call by definition; a pure one gives the answer in the memo, and the memos are images. Whether to watch a value is
+asked in the order in which the values are made. The timers of entries are found by the key, and the monitors compare
+values by equality. So each step of the handler does on y the image of what it did on x. ∎
+
+By C1, x₁ has the stored form of x. So β⁺(x₁), with its entries in the order that x₁ has them, is an exact renaming of
+x₁, and has that form too: it is a state y for the next period, and by induction every period is the first firing
+carried. The run's own state may keep the entries in another order, which only the index of a `for` sees. The order
+matters to the form itself in one case: two entries with the same text but for names met first in them keep their place,
+so the same state in another order can have another form. That is why the build reads the names, and at the end the
+clocks, from β⁺(x₁) in the order of x₁, and not from the run's state.
+
+The build does this: it runs the first firing again to read V and the values made, takes the names of the stored form in
+each state, and checks the form after each period. For a program that forgets values each period runs under the same
+notes `N` as the rest of the trace (docs/design/item9-proof.md, 6.12): each is one of its steps, so that argument covers
+it unchanged.
+
+*The firing before a skip.* The state stored after a skip is not the one that the firing leads to: its zone is moved to
+the landing. So a successor is the one sought when it is a firing of a timer that re-arms itself with the cycle's P and
+leaves the handles of every other clock, its discrete part is the stored one, and its zone, moved as the search moved
+it, is the stored one. The landing is computed for no other successor: one that cancels T has no clock to move.
 
 *The alarms.* An alarm is not an invariant: time may pass its bound. The search stops at the first stored state whose
 elapsed zone passes one, but in a tail the solved run may pass it in an earlier period than the last, and with two
@@ -317,11 +358,24 @@ value, by induction. That order fails where an instant is raised only by the cho
 finds this case (no path to the instant starts at T₀ or at a choice made before it) and tries the next number of
 decimals, as before. `test/solve-trace.ts` compares the two on random traces. 20,000 periods take 0.1 s.
 
-**The bound.** A trace of the accelerated search has at most 100,000 firings in its skips, in all. The cost is about
-even per firing: 1,000 take 0.3 s, 20,000 take 1.6 s and 7.5 MB of output, 99,000 take 7.6 s and 37 MB, most of it the
-steps as `viz run` prints them; ten times as many would come near the longest text the platform holds. Past it the check
-answers `inconclusive` with the code `limit.accelerated_trace`, and says that a violation was found: a violation is
-never given without a run that `viz run` reproduces.
+**The bound.** A trace of the accelerated search has at most 100,000 firings in its skips, in all, and their steps, as
+they are given, at most 100,000,000 characters. The second bound is needed because each step shows the whole state: with
+a map of 100 entries, 28,000 periods take 550 million. It is known before the periods are built: by C1 every period's
+two steps, the time that passes and the firing, show the state of the first with other names and instants, so their size
+is that of the first's but for the digits of a number, and the build multiplies. (On that program the estimate is
+550,908,324 characters and the output has 550,774,430.) Past either bound the check answers `inconclusive` with the code
+`limit.accelerated_trace`, and says that a violation was found and which bound it met: a violation is never given
+without a run that `viz run` reproduces.
+
+The cost is even per firing: 1,000 take 0.3 s, 20,000 take 1.6 s and 7.5 MB of output, 99,000 take 7.6 s and 37 MB, most
+of it the steps as `viz run` prints them. With a pure external asked about a new value in each period, `viz run`
+remembers every answer, and the notes `N` every value: neither is read again at each step, but looked up in an index
+that passes from one state of the run to the next. One part of the cost is left that grows faster: the two lists are
+copied, as blocks, at each step (O7).
+
+A counterexample of the plain search has no such bound, and one of 550 million characters is longer than the longest
+string of the platform. `viz check` therefore writes its result entry by entry, never as one string, with the same
+bytes.
 
 **Q2 (b), decided**, keeps counterexamples byte for byte: on a violation, the search is re-run without acceleration
 and its result reported, so the rows "violation" and "counterexample" above differ from 0.1 only when that search
@@ -472,6 +526,20 @@ Acceleration adds no assumption: T-LAG is the lag every timed verdict of 0.1 alr
   refused; and the first number of periods of a tail kept. A j below n₀ alone cannot show: j is the least with d ≤ j(P +
   L), and d ≥ n₀P > (n₀ − 1)(P + L) for a tail, so it is at least n₀ already.
 
+- **After M3's review.** The expansion repeated the action of the first firing as it was written, where the periods are
+  the same only up to names and the order of the entries: the statement is now "The same firing" (section 8, Lemma 3).
+  The generator has, with `beside`, the forms that show it: a map, a set, a `for` whose order matters, the timer of an
+  entry, with the same key or a new one each period, a value of `new`, a pure external asked about it, and a `for each`
+  that may watch it. `run-timed.ts --periodic` checks one seed in four with one to three of them, beside the program
+  without, and asks for enough counterexamples expanded with each: a map 25, a set 15, an order of `for` 15, the timer
+  of an entry 31, a new key of it 19, a value of `new` 33, a pure external 9, a `for each` 9, over 3,000 seeds. The
+  checker before the correction fails 42 of 1,000 of these programs. Directed programs hold each part of the firing,
+  with a mutation for each: the landing computed for a successor that cancels the timer, the key of the first firing,
+  the first firing's places in a `for`, no answer to whether to watch, other external results. Also: the delay of a tail
+  in tenths of a ms; the bound on the periods of two skips together; the bound on the size of the steps; 8,000 periods
+  that ask about a new value each; a trace of 20,000 periods each as late as it can be, which takes the solver a minute
+  when it goes through the bounds in one direction only; and instants of two and three decimals.
+
 - **Built in M4.** G4 over the corpus of this repository (69 programs of the examples, the conformance cases and the
   exactness cases, 26 of them with time), with the default budget and with 300 states: every output is the same with the
   option and without it, byte for byte. No program of the corpus has a periodic cycle, so the corpus shows that the
@@ -563,3 +631,9 @@ with clients that may send at any time.
     itself after about (M + σ) / P periods, fewer than n₀, so a tail saves nothing. Proposed: leave it out, one
     condition in the rule of section 7, exact by the same argument. Measured in a copy: the directed program goes from
     166 states to the 154 of the plain search, and nothing changes in 1,500 random programs. Worth building with (b).
+- **O7. The lists of a long run are copied at each step.** A run that keeps every answer of a pure external (`viz run`,
+  and the replay of a counterexample), or notes every value forgotten, looks them up in an index, but each state has its
+  own list, copied whole when a step adds to it: with a new value asked about in each of n periods, n²/2 pointers. It is
+  small beside the rest up to some 30,000 periods. Proposed: one list shared by the states of a run, with the length
+  that each has. A state is plain data that the runtime, the timelines and the tests copy and read as such, so the form
+  of these two parts would change there too.

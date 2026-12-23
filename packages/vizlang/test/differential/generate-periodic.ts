@@ -9,9 +9,82 @@
 // period is a value of a duration type, taken from the message, in a variable or in the entry of a map; or the client's
 // contract has a request clause. And half the programs have longer waits. The other choices of a seed are the same with and
 // without it.
+//
+// With `beside`, two programs in three have one to three of the forms of BESIDE: each period changes a collection, visits
+// its entries, makes a value, asks a pure external, or its timer is an entry's. The next period is then the same one only up
+// to the names and the order of the entries ("The same firing", section 8). They are added to the program that the seed
+// gives without it.
 import { rng } from "./generate-timed.js";
 
-export function generatePeriodic(seed: number, forms = false): { service: string; component: string } {
+/** What a period does beside its timer, with `beside`; the names are those of the tally of run-timed.ts */
+export const BESIDE = ["a map", "a set", "an order of `for`", "the timer of an entry", "a new key of its entry", "a value of `new`", "a pure external", "a watch of `for each`"] as const;
+export type Beside = (typeof BESIDE)[number];
+
+/** `g` with some of BESIDE in the handler of its periodic timer. */
+function withBeside(g: { service: string; component: string }, seed: number): Generated {
+  const rnd = rng(seed * 19 + 11), p = (x: number) => rnd() < x;
+  if (p(1 / 3)) return { ...g, beside: [] };
+  const on = new Set<Beside>();
+  for (const n = 1 + Math.floor(rnd() * 3); on.size < n; ) on.add(BESIDE[Math.floor(rnd() * BESIDE.length)]);
+  // (each needs what it is made of)
+  if (on.has("a new key of its entry")) on.add("the timer of an entry");
+  if (on.has("an order of `for`")) on.add("a map");
+  if (["a set", "a pure external", "a watch of `for each`"].some((x) => on.has(x as Beside))) on.add("a value of `new`");
+  const has = (x: Beside) => on.has(x), tok = has("a value of `new`"), rekey = has("a new key of its entry"), entry = has("the timer of an entry");
+  let { service, component } = g;
+  const vars: string[] = [], atReq: string[] = [], atHb: string[] = [];
+  if (tok || rekey) service = `type Tok = opaque\n${service}`;
+  if (has("a set")) {
+    vars.push("var zs: set Tok max 2");
+    atReq.push("zt = new  add zt to zs");
+    atHb.push("remove zt from zs");
+  }
+  if (tok) { vars.push("var zt: Tok"); atHb.push("zt = new"); }
+  if (has("a set")) atHb.push("add zt to zs");
+  if (has("a pure external")) {
+    service = service.replace("service S {\n", "service S {\n  external pure pk(t: Tok): bool\n");
+    vars.push("var zb: bool");
+    atHb.push(p(0.5) ? "zb = pk(zt)" : "if pk(zt) { zb = true } else { zb = false }");
+  }
+  if (has("a map")) {
+    vars.push("var zq: map int[0..1] -> { n: int[0..1] } max 2");
+    atReq.push("zq[1] = { n: 0 }  zq[0] = { n: 1 }");
+    // an entry leaves and comes back, so the entries have another order after it
+    atHb.push(p(0.5) ? "remove zq[1]  zq[1] = { n: 0 }" : "remove zq[0]  zq[0] = { n: 1 }");
+    if (has("an order of `for`")) {
+      vars.push("var zl: int[0..1]");
+      atHb.push("for zx in zq { zl = zx }");
+      if (p(0.5)) atHb.push("if zl == 0 { remove zq[0]  zq[0] = { n: 1 } }");
+      component = component.replace("  on tm { ", `  on tm { if live and zl == ${p(0.5) ? 0 : 1} { live = false  cancel hb  cancel zz  send cli!${p(0.7) ? "Late" : "Resp"} }  `);
+    }
+  }
+  if (has("a watch of `for each`")) {
+    service = service.replace("service S {\n", "contract G {\n  key k: Tok\n  message Go\n  message Ok\n  queue 1\n  protocol { initial I  I ? Go -> W  W ! Ok -> end }\n}\nservice S {\n  provides zg: G max 1\n")
+      .replace(/\n}\n$/, "\n  property watched: for each k: first zg[k]?Go precedes each zg[k]!Ok\n}\n");
+    component = component.replace("  on tm { ", "  on zg[k]?Go { send zg[k]!Ok }\n  on tm { ");
+  }
+  if (entry) {
+    const key = rekey ? "zk" : "0";
+    vars.push(`var zh: map ${rekey ? "Tok" : "int[0..1]"} -> { q: int[0..1], t: timer } max ${rekey ? 1 : 2}`, ...(rekey ? ["var zk: Tok"] : []));
+    atReq.push(rekey ? "zk = new  zh[zk] = { q: 0 }" : "zh[1] = { q: 0 }  zh[0] = { q: 1 }");
+    component = component.replace("  timer hb\n", "").replace("  on hb { ", "  on zh[ze].t { ")
+      .replace(/start hb after/g, `start zh[${key}].t after`).replace(/cancel hb/g, `cancel zh[${key}].t`);
+    if (rekey) component = component.replace("if live { start zh[zk].t after", "if live { remove zh[ze]  zk = new  zh[zk] = { q: 0 }  start zh[zk].t after");
+  }
+  component = component.replace("  var live: bool\n", ["  var live: bool", ...vars.map((v) => `  ${v}`), ""].join("\n"))
+    .replace("{ live = true", `{ ${[...atReq, "live = true"].join("  ")}`)
+    .replace(entry ? "  on zh[ze].t { " : "  on hb { ", (m) => m + atHb.map((x) => `${x}  `).join(""));
+  return { service, component, beside: BESIDE.filter(has) };
+}
+
+export interface Generated { service: string; component: string; beside: Beside[] }
+
+export function generatePeriodic(seed: number, forms = false, beside = false): Generated {
+  const g = generate(seed, forms);
+  return beside ? withBeside(g, seed) : { ...g, beside: [] };
+}
+
+function generate(seed: number, forms: boolean): { service: string; component: string } {
   const rnd = rng(seed * 11 + 5);
   // (its own choices, so that the others stay those of the seed)
   const rndForm = rng(seed * 13 + 7);

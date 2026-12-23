@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { jsonLines, pieces, renderText, textLines } from "../src/text.js";
 
 const pkgDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const pkg = JSON.parse(fs.readFileSync(path.join(pkgDir, "package.json"), "utf8")) as { version: string };
@@ -195,6 +196,21 @@ for (const [name, run] of runners) {
   for (const bad of [["--out"], ["--runtime"], ["--frob"]]) {
     const r = run(["gen", service, good, ...bad]);
     line(r.status === 2 && r.stderr.includes("Usage: viz check"), `gen '${bad.join(" ")}': usage error, exit 2`);
+  }
+  // the output is written entry by entry, with the bytes of JSON.stringify: a counterexample can be longer than any string
+  {
+    const all = (xs: Iterable<string>) => [...xs].join("\n");
+    const odd = { result: "violation", kind: "property", none: undefined, steps: [{ step: 0, "a\nb": "x\n    y", list: [[], {}, [1, null]], u: undefined }, "steps", null, 3, []], after: { steps: [1] }, version: "1" };
+    const same = [odd, { ...odd, steps: [] }, { ...odd, steps: undefined }, { result: "proved", states: 3 }, { steps: [{}] }].filter((r) => all(jsonLines(r)) !== JSON.stringify(r, null, 2) || all(pieces(jsonLines(r))) !== JSON.stringify(r, null, 2));
+    line(!same.length, `the pieces of a result are those of JSON.stringify${same.length ? `: ${JSON.stringify(same)}` : ""}`);
+    const long = { result: "violation", kind: "property", steps: Array.from({ length: 600 }, (_, i) => ({ step: i, action: "x".repeat(1_000_000) })), version: "1" };
+    for (const [what, lines] of [["JSON", () => jsonLines(long)], ["text", () => textLines(long)]] as const) {
+      let size = 0, most = 0;
+      for (const p of pieces(lines())) { size += p.length + 1; most = Math.max(most, p.length); }
+      let whole = "";
+      try { whole = what === "JSON" ? JSON.stringify(long, null, 2) : renderText(long); } catch (e) { whole = (e as Error).message; }
+      line(size > 600_000_000 && most < 3_000_000 && whole === "Invalid string length", `600 million characters as ${what}: ${size}, at most ${most} in a piece; as one string: ${whole.slice(0, 40)}`);
+    }
   }
   // item 10: the version on every output, --text, viz gen --json and --text, an unwritable file
   const proved = JSON.parse(run(["check", service, good]).stdout) as { result: string; version?: string };

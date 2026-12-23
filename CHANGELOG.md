@@ -194,13 +194,18 @@ breaking changes.
   There the cost still grows with the deadline (O6). The result is the same whenever both searches conclude, the counts
   differ, and a violation found after either is reported by the search without acceleration, counterexample included;
   when that search reaches a limit first, the counterexample is the accelerated search's own, with every period as its
-  own steps, replayed by `viz run` and marked in the result, or past 100,000 skipped periods the result is
-  `inconclusive` with the new code `limit.accelerated_trace`. The new key `acceleration` (`jumps`, `tails`, `stepped`,
-  `note`), only with the option and only when the search met such a timer, says what was skipped, what was taken as one
-  zone, and what is not accelerated yet: periods in which something else can happen, with a lag of 0 or with another
-  deadline too soon. A program with a clock of dates (`now(D)`, a timer at a date, a window of a date field) is searched
-  as before (section 5.1 of the document goes through the forms of 0.2). `test/accelerate.ts`, with 31 mutations, and
-  `test/differential/run-timed.ts --periodic`.
+  own steps, replayed by `viz run` and marked in the result, or past 100,000 skipped periods, or 100,000,000 characters
+  of steps in them, the result is `inconclusive` with the new code `limit.accelerated_trace`. The new key `acceleration`
+  (`jumps`, `tails`, `stepped`, `note`), only with the option and only when the search met such a timer, says what was
+  skipped, what was taken as one zone, and what is not accelerated yet: periods in which something else can happen, with
+  a lag of 0 or with another deadline too soon. A program with a clock of dates (`now(D)`, a timer at a date, a window
+  of a date field) is searched as before (section 5.1 of the document goes through the forms of 0.2).
+  `test/accelerate.ts`, with 39 mutations, and `test/differential/run-timed.ts --periodic`.
+- **A counterexample of any length is printed.** `viz check` ended with `Invalid string length` and exit code 4 when its
+  result was longer than the longest string of the platform, some 540 million characters (28,000 periods of a timer with a
+  map of 100 entries in the state). The result is now written step by step, as JSON and with `--text`, with the same bytes.
+- **`viz run` looks up the answers of pure externals that it keeps.** It read all of them again at each step, so a
+  counterexample of 4,000 periods that each ask about a new value took 24 s, and takes 2 s now.
 - **Long counterexamples with time are solved in time that grows with their steps, and not with their cube.** The solver
   of the instants (`solveTrace`) finds longest paths over the bounds of the trace and no longer closes a matrix of all
   pairs of instants: 400 steps took 9.7 s, and 20,000 now take about 0.1 s. The instants are the same:

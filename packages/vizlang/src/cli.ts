@@ -9,7 +9,7 @@ import { DEFAULT_MAX_STATES } from "./check/explore.js";
 import { MAX_WORKERS } from "./check/par.js";
 import type { BrokersMode } from "./check/brokers.js";
 import { check, generate, runComponent } from "./check/oracle.js";
-import { renderText, safe } from "./text.js";
+import { jsonLines, pieces, safe, textLines } from "./text.js";
 import { VERSION } from "./version.js";
 
 const USAGE = `Usage: viz check [--max-states N] [--timing] [--engine bdd] [--workers N] [--accelerate] [--brokers MODE] [--text]
@@ -115,7 +115,7 @@ let textMode = false;
 /** Prints one result: the object with `version` after its keys (item 10), as JSON or, with --text, as text. */
 function emit(r: object): void {
   const o = { ...r, version: version() } as Record<string, unknown>;
-  console.log(textMode ? renderText(o) : JSON.stringify(o, null, 2));
+  for (const piece of pieces(textMode ? textLines(o) : jsonLines(o))) console.log(piece);
 }
 
 function read(p: string): string {

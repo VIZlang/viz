@@ -123,8 +123,9 @@ suggests. The language reference is [spec.md](spec.md).
     docs/design/item7-proof.md, O4, O6 and O3.
   - With `--accelerate`, a counterexample marked `counterexample: "accelerated"` is a real run of the program, replayed
     by `viz run`, but it may not be the shortest: the search that finds the shortest stopped at the state budget first.
-    A larger `--max-states` may give the shorter one. One that skips more than 100,000 periods is not given: the result
-    is `inconclusive` (`limit.accelerated_trace`), and its reason names the violation found.
+    A larger `--max-states` may give the shorter one. One that skips more than 100,000 periods, or whose steps in them
+    take more than 100,000,000 characters, is not given: the result is `inconclusive` (`limit.accelerated_trace`), and
+    its reason names the violation found.
   - An instant cannot be sent, passed to an external or bound in a property.
   - The runtime checks the timed responses (`within`) when time passes (`tick`) and at each step, not between.
 - **Faults (0.1).**

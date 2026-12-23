@@ -28,7 +28,7 @@
 import { check } from "../../src/check/oracle.js";
 import { generateTimed } from "./generate-timed.js";
 import { generateEntryTime } from "./generate-entry-time.js";
-import { generatePeriodic } from "./generate-periodic.js";
+import { BESIDE as BESIDES, generatePeriodic } from "./generate-periodic.js";
 import { PROGRAMS, generateFrontend } from "./generate-frontend.js";
 import { generateZones } from "./generate-zones.js";
 import { compareZones } from "./zones.js";
@@ -121,6 +121,22 @@ for (const seed of sh.seeds) {
     if (verbose) console.log(`--- service\n${g.service}--- component\n${g.component}`);
   };
   if (periodic) {
+    // and one seed in four with what a period can do beside its timer: the next one is then the same only up to names and
+    // the order of the entries, and the expansion of a counterexample has to write it anew (section 8)
+    if (seed % 4 === 0) {
+      const b = generatePeriodic(seed, true, true);
+      if (b.beside.length) {
+        const r = comparePeriodic(check, b.service, b.component, 2_000);
+        if (r.why) {
+          fail(`with ${b.beside.join(", ")}: ${r.why}`);
+          if (verbose) console.log(`--- service\n${b.service}--- component\n${b.component}`);
+        } else if (r.verdict === null) bump("beside the timer: skipped, checker budget exhausted");
+        else for (const what of b.beside) {
+          bump(`beside the timer, ${what}: compared`);
+          if (r.periods) bump(`beside the timer, ${what}: its own counterexample has periods skipped`);
+        }
+      }
+    }
     const r = comparePeriodic(check, g.service, g.component, BUDGET);
     if (r.why) { fail(r.why); continue; }
     if (r.verdict === null) { bump("skipped: checker budget exhausted"); continue; }
@@ -250,6 +266,10 @@ if (periodic) {
   for (const [what] of FORMS) {
     const n = tally.get(`accelerated, with ${what}`) ?? 0;
     if (n < count / 50) { console.log(`timed differential test FAILED: too few accelerated programs with ${what} (${n})`); process.exit(1); }
+  }
+  for (const what of BESIDES) {
+    const n = tally.get(`beside the timer, ${what}: its own counterexample has periods skipped`) ?? 0;
+    if (n < count / 1000) { console.log(`timed differential test FAILED: too few counterexamples with periods skipped and ${what} beside the timer (${n})`); process.exit(1); }
   }
   console.log("timed differential test PASSED: the checker with and without acceleration agree on every program");
   process.exit(0);

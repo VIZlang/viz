@@ -49,7 +49,7 @@ export function canonical(s: State, colls: ReadonlySet<string> = new Set(), ow =
   const imap = new Map<number, number>();
   // F6: ordered values renamed by their rank in the state, equal values sharing one, ow + 1 apart so that the
   // environment's new values fit in each gap as integers
-  const omap = new Map(orderedIn(s).map((v, r) => [v, `~${r * (ow + 1)}`]));
+  const omap = new Map(orderedIn(s.fg ? { ...s, fg: null } : s).map((v, r) => [v, `~${r * (ow + 1)}`]));
   const rv = (x: unknown): unknown => {
     if (typeof x === "string" && x.startsWith("~")) return omap.get(x) ?? x;
     if (typeof x !== "string" || !x.startsWith("#")) return x;
@@ -384,8 +384,9 @@ class ReplayBudget extends ReplayMiss {}
 class OtherRun extends Error {}
 /** Item 7: the expansion of the accelerated search's counterexample is past its bound. */
 class TooManyPeriods extends Error {}
-/** The most firings that the skips of one counterexample expand to (item7-proof.md, section 8, "The bound"). */
-const MAX_PERIODS = 100_000;
+/** The most firings that the skips of one counterexample expand to, and the most characters of their steps (item7-proof.md,
+ *  section 8, "The bound"). */
+const MAX_PERIODS = 100_000, MAX_TEXT = 100_000_000;
 
 export function dur(ms: number): string {
   for (const [u, k] of [["d", 86_400_000], ["h", 3_600_000], ["min", 60_000], ["s", 1000]] as const) if (ms !== 0 && ms % k === 0) return `${ms / k}${u}`;
@@ -849,7 +850,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       : exploreKeyed(service, impl, { ...opts, accelerate: false, discrete: undefined, stats: undefined });
     if (r.result === "violation" && r.kind !== "unreachable_goal") return opts.timing ? { ...r, ...ms() } : r;
     if (r.result !== "inconclusive") throw new Error(`internal error: the accelerated search finds a violation (${f.kind}${f.property !== undefined ? ` of ${f.property}` : ""}) that the search without acceleration does not`);
-    let why = `its own has more than ${MAX_PERIODS} periods of its timers`;
+    let why = "";
     try {
       const own = violation(id, f, count);
       if (own.result === "violation") {
@@ -860,6 +861,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       if (own.result === "inconclusive") why = own.reason;
     } catch (e) {
       if (!(e instanceof TooManyPeriods)) throw e;
+      why = e.message;
     }
     return {
       result: "inconclusive",
@@ -880,7 +882,22 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   };
 
   /** The numbered names of a state that a later value may not take: its values, and those it forgot (6.12) */
-  const namesIn = (s: State): string[] => [...canonical(s, colls, owidth).values, ...(s.fg ?? []).filter((x) => x[0] === "#")];
+  const namesIn = (s: State): string[] => [...canonical(s, colls, owidth).values, ...forgottenIn(s)];
+  /** Those it forgot, from the `k`-th on: the list only grows, so a build reads each once */
+  const forgottenIn = (s: State, k = 0): string[] => (s.fg ?? []).slice(k).filter((x) => x[0] === "#");
+  /** Whether `x`, a successor of `from`, leads to state `id`: has its stored form or, where periods were skipped (item 7),
+   *  is the firing before them. Any other successor may not have the timer that `landing` moves. */
+  const reaches = (x: Succ, id: number, from: State): boolean => {
+    if (!timed) return sameAs(x.n, id);
+    const own = keyOf(x.n, x.zone, x.atoms), k = skips.get(id);
+    if (!k) return own.key === states[id];
+    const arm = x.ops!.length === 2 ? x.ops![1] : null, was = handlesOf(from, slots);
+    if (x.a.type !== "timer" || arm?.k !== "make" || arm.lo !== k.c.P || arm.hi !== k.c.P || !states[id].startsWith(`${own.discrete}|`)) return false;
+    if (!handlesOf(x.n, slots).every((h, i) => h === (i + 1 === k.c.h ? arm.h : was[i]))) return false;
+    return landing(own, k, x, parentOf(id)).key === states[id];
+  };
+  /** The maps, whose entries are pairs of a key and a record; an entry of a set is its key */
+  const maps = new Set(impl.variables().filter((v) => v.type.k === "map").map((v) => v.name));
   /** The trace to state `id`, with real values: from the initial state, the successor that led to each state of the
    *  chain. A value the environment brings in is one the trace never used before. */
   const replay = (id: number): { state: State; steps: Step[]; top: number } => {
@@ -951,7 +968,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       const r = build(id, f, count);
       if (timed || lined || r.result !== "violation") return r;
       const ran = runTrace(service, impl, { trace: r.steps, maxStates });
-      if (ran.result === "violation" && ran.kind === r.kind && ran.property === r.property && JSON.stringify(ran.steps) === JSON.stringify(r.steps)) return r;
+      if (ran.result === "violation" && ran.kind === r.kind && ran.property === r.property && ran.steps.length === r.steps.length && ran.steps.every((x, i) => JSON.stringify(x) === JSON.stringify(r.steps[i]))) return r;
       throw new NotReproduced(`internal error: viz run does not reproduce the counterexample step for step (${ran.result === "violation" ? `${ran.kind} ${ran.property ?? ""}` : ran.result === "error" ? ran.message : ran.reason}) ${JSON.stringify(r.steps.map((x) => x.act))}`);
     };
     if (!ports.some((p) => p.contract.key?.fresh)) {
@@ -1046,6 +1063,73 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     return keyOf(own.state, z, (x.atoms ?? []).flatMap(([a, b, bd]): Atom[] => (pos.has(a) && pos.has(b) ? [[pos.get(a)!, pos.get(b)!, bd]] : [])));
   };
 
+  /** Item 7 (item7-proof.md, section 8, "The same firing"): the firing `got` of a cycle, from the state `x0` with zone `z0`,
+   *  carried to the states after it, each with the stored form `form` that `x0` has. The renaming takes the k-th name of the
+   *  stored form in `x0` to the k-th in the other state (an ordered value by its rank), and the k-th value that the firing
+   *  makes to the k-th made there. The key of the timer and the entries that each `for` visits are carried by it; the
+   *  external results and the watches are in the order of the calls, which is the same. `pair`: x0 and the state that `got`
+   *  leads to, with their entries in the order that gives the stored form. */
+  const carry = (x0: State, z0: Zone, got: Succ, pair: { from: State; to: State }, form: string) => {
+    /** the names of a state in the order of its stored form, and that form */
+    const formOf = (s: State, z: Zone) => {
+      const c = canonical(normalize(s, z, slots, K, true).state, colls, owidth);
+      return { form: c.key, values: c.values, ordered: orderedIn({ ...s, fg: null }) };
+    };
+    /** a step with the choices of `got`: `order` gives the index of the entry that a `for` visits next, among the keys `left`;
+     *  `made`, the values that `new` made before */
+    const run = (s: State, z: Zone, a: Action, handles: () => number, order: (left: readonly Value[], made: readonly Value[]) => number) => {
+      let clk: ZoneClock | null = null;
+      const made: Value[] = [];
+      const r = stepper.step(s, a, got.ext, { ...plainStep, fork: false, clock: () => (clk = new ZoneClock(elapse(sem, s, z), [], handles)), follow: { order: (left) => order(left, made), made: (v) => { made.push(v); } } });
+      if (r.k !== "ok") throw new Error(`internal error: a period of the counterexample cannot be replayed (${r.k})`);
+      const { log, zone } = clk as unknown as ZoneClock;
+      return { r, made, ops: log, zone };
+    };
+    // the firing itself, run again for the keys of the entries it visits and the values it makes (nothing reads its clocks)
+    let aside = Number.MAX_SAFE_INTEGER;
+    const { order: own = [], ...bare } = got.a, visited: Value[] = [];
+    const { made: made0 } = run(x0, z0, got.a, () => aside--, (left) => { const i = own[visited.length] ?? 0; visited.push(left[i]); return i; });
+    const base = formOf(pair.from, z0), at = new Map(base.values.map((v, i) => [v, i])), rank = new Map(base.ordered.map((v, i) => [v, i])), new0 = new Map(made0.map((v, i) => [v as string, i]));
+    if (base.form !== form) throw new Error("internal error: a skip of the counterexample starts from another state");
+    /** the entries of `s`, which is the image of pair.to, in the order of that image: the state then has the stored form, which
+     *  two entries of the same text in another order need not have */
+    const inOrder = (s: State, to: (v: Value) => Value): State => {
+      const v = { ...s.v } as Record<string, unknown>;
+      for (const c of colls) {
+        const key = (e: unknown) => (maps.has(c) ? (e as Value[])[0] : (e as Value)), of = new Map((v[c] as unknown[]).map((e) => [key(e), e]));
+        v[c] = (pair.to.v[c] as unknown[]).map((e) => of.get(to(key(e))));
+      }
+      return { ...s, v: v as State["v"] };
+    };
+    let mate: State | null = null, now = formOf(pair.to, got.zone!);
+    return {
+      /** the last state, with the entries as in the stored form */
+      mate: (s: State): State => mate ?? s,
+      next: (s: State, z: Zone, handles: () => number) => {
+        const { values, ordered } = now;
+        const to = (v: Value, made: readonly Value[]): Value => {
+          if (typeof v !== "string" || (v[0] !== "#" && v[0] !== "~")) return v;
+          const i = v[0] === "#" ? at.get(v) : rank.get(v);
+          return i === undefined ? made[new0.get(v)!] : v[0] === "#" ? values[i] : ordered[i];
+        };
+        const a = { ...bare, ...(bare.key !== undefined ? { key: to(bare.key, []) } : {}) } as Action;
+        const order: number[] = [];
+        const x = run(s, z, a, handles, (left, made) => {
+          const i = left.indexOf(to(visited[order.length], made));
+          if (i < 0) throw new Error("internal error: a period of the counterexample visits another entry");
+          order.push(i);
+          return i;
+        });
+        while (order.length && order[order.length - 1] === 0) order.pop();
+        const after = normalize(x.r.state, x.zone, slots, K, false);
+        mate = colls.size ? inOrder(after.state, (v) => to(v, x.made)) : null;
+        now = formOf(mate ?? after.state, after.zone);
+        if (now.form !== form) throw new Error("internal error: the periods of the counterexample lead to another state");
+        return { a: (order.length ? { ...a, order } : a) as Action, r: x.r, ops: x.ops, state: after.state, zone: after.zone, values: now.values };
+      },
+    };
+  };
+
   /** With time: the symbolic trace to state `id` and its violation, solved for concrete instants (timed.ts), then
    *  replayed by `viz run`, whose steps are the counterexample. */
   const violationTimed = (id: number, f: Failure, count: number): CheckResult => {
@@ -1054,7 +1138,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     // built again until they are those it was built with (at once, but for a delay past the first periods of the tail)
     let periods = chain.flatMap((x) => { const k = skips.get(x); return k ? [periodsOf(k, sem.lag, 0, 1)] : []; });
     for (let round = 0; round < 10; round++) {
-      if (periods.reduce((a, b) => a + b, 0) > MAX_PERIODS) throw new TooManyPeriods();
+      if (periods.reduce((a, b) => a + b, 0) > MAX_PERIODS) throw new TooManyPeriods(`its own has more than ${MAX_PERIODS} periods of its timers`);
       const r = buildTimed(chain, periods, f, count);
       if (!Array.isArray(r)) {
         if (opts.stats) opts.stats.periods = periods.reduce((a, b) => a + b, 0);
@@ -1062,7 +1146,7 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       }
       periods = r;
     }
-    throw new TooManyPeriods();
+    throw new TooManyPeriods("its periods are not found in 10 rounds");
   };
   /** The counterexample along `chain`, with `periods` firings in the skips; or the periods that its skips need. */
   const buildTimed = (chain: number[], periods: number[], f: Failure, count: number): CheckResult | number[] => {
@@ -1071,12 +1155,19 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
     const ids = () => ++next;
     let cur = init, zone = new Zone();
     let top = 0;
-    const saw = (s: State) => { for (const v of namesIn(s)) { const n = Number(v.slice(1)); if (Number.isInteger(n)) top = Math.max(top, n); } };
+    // (`fg` only grows: the names in it before were seen)
+    let past = 0;
+    const saw = (s: State, values: readonly string[] = canonical(s, colls, owidth).values) => {
+      for (const v of [...values, ...forgottenIn(s, past)]) { const n = Number(v.slice(1)); if (Number.isInteger(n)) top = Math.max(top, n); }
+      past = s.fg?.length ?? 0;
+    };
     saw(cur);
     const trace: { act: Action; ext: boolean[]; windows: number[]; names: string }[] = [];
     const tsteps: TraceStep[] = [];
     // item 7: the same steps with one for all the periods of a skip, which has their delay (section 8), and where they are
     const compact: TraceStep[] = [], at: { step: number; k: Skip }[] = [];
+    /** the characters that the steps of the skipped periods take */
+    let text = 0;
     const windowsOf = (ops: ClockOp[]) => ops.filter((o): o is Extract<ClockOp, { k: "make" }> => o.k === "make" && !!o.w).map((o) => o.h);
     for (let j = 1; j < chain.length; j++) {
       const want = howOf(chain[j]);
@@ -1084,17 +1175,15 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       let pick: Succ | null = null;
       const inv = sem.invariants(cur).map((x) => ({ h: x.h, b: x.b }));
       const skip = skips.get(chain[j]);
-      const stored = (x: Succ): Stored => (skip ? landing(keyOf(x.n, x.zone, x.atoms), skip, x, chain[j - 1]) : keyOf(x.n, x.zone, x.atoms));
+      const from = cur, fromZone = zone;
       const fl = expand(cur, zone, valuesOf(cur, fresh(top)), (x) => {
         const mine = k++ === want;
         if (pick) return;
-        if ((mine || colls.size) && stored(x).key === states[chain[j]]) pick = x;
+        if ((mine || colls.size) && reaches(x, chain[j], from)) pick = x;
       }, ids, undefined, others());
       const got = pick as Succ | null;
       if (!got) throw new ReplayMiss(`internal error: the counterexample cannot be replayed at step ${j}${fl ? ` (${fl.kind})` : ""}`);
       const c = normalize(got.n, got.zone!, slots, K, false, got.atoms);
-      const kk = stored(got);
-      if (kk.key !== states[chain[j]]) throw new ReplayMiss(`internal error: the replayed state at step ${j} differs from the state found by the search`);
       tsteps.push({ inv, ops: got.ops! });
       compact.push({ inv, ops: got.ops! });
       trace.push({ act: got.a, ext: got.ext, windows: windowsOf(got.ops!), names: namedIn(got.n, got.r) });
@@ -1102,24 +1191,23 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
       zone = c.zone;
       saw(cur);
       if (!skip) continue;
-      // the periods: each firing a step of the handler from the state before it, since a value it makes with `new` has
-      // another name each time; then the zone of the stored state, on the clocks of the last one
-      const due = handlesOf(cur, slots)[skip.c.h - 1], others2 = sem.invariants(cur).filter((x) => x.h !== due).map((x) => ({ h: x.h, b: x.b }));
+      // the periods: each the firing `got` carried to the state it starts from (section 8, "The same firing"), then the zone
+      // of the stored state, on the clocks of the last one
+      const pair = { from, to: got.n }, carried = carry(from, fromZone, got, pair, keyOf(pair.to, got.zone, got.atoms).discrete!);
+      // (C1: each period's two steps, the time passing and the firing, are as long as these, but for the digits of a number)
+      text += 2 * periods[at.length] * JSON.stringify({ steps: [view.step(cur, tsteps.length, view.actionText(from, got.a, got.r), got.a, view.eventNames(got.r), got.r.calls)] }, null, 2).length;
+      if (text > MAX_TEXT) throw new TooManyPeriods(`the steps of its own take about ${text} characters, and the most is ${MAX_TEXT}`);
+      const due = handlesOf(pair.to, slots)[skip.c.h - 1], others2 = sem.invariants(cur).filter((x) => x.h !== due).map((x) => ({ h: x.h, b: x.b }));
       for (let n = periods[at.length]; n > 0; n--) {
         const bounds = sem.invariants(cur).map((x) => ({ h: x.h, b: x.b }));
-        let clk: ZoneClock | null = null;
-        const r = stepper.step(cur, got.a, got.ext, { ...plainStep, clock: () => (clk = new ZoneClock(elapse(sem, cur, zone), [], ids)) });
-        if (r.k !== "ok") throw new Error(`internal error: a period of the counterexample cannot be replayed (${r.k})`);
-        const { log, zone: z } = clk as unknown as ZoneClock;
-        tsteps.push({ inv: bounds, ops: log });
-        trace.push({ act: got.a, ext: got.ext, windows: [], names: namedIn(r.state, r) });
-        const after = normalize(r.state, z, slots, K, false);
-        cur = after.state;
-        zone = after.zone;
-        saw(cur);
+        const x = carried.next(cur, zone, ids);
+        tsteps.push({ inv: bounds, ops: x.ops });
+        trace.push({ act: x.a, ext: got.ext, windows: [], names: namedIn(x.r.state, x.r) });
+        cur = x.state;
+        zone = x.zone;
+        saw(cur, x.values);
       }
-      if (!states[chain[j]].startsWith(`${keyOf(cur, zone).discrete}|`)) throw new Error("internal error: the periods of the counterexample lead to another state");
-      const live = handlesOf(cur, slots), { lo, hi } = delayOf(skip, sem.lag), P = skip.c.P;
+      const live = handlesOf(carried.mate(cur), slots), { lo, hi } = delayOf(skip, sem.lag), P = skip.c.P;
       zone = zones[chain[j]]!.copy();
       zone.ids = [0, ...live];
       at.push({ step: compact.length, k: skip });
