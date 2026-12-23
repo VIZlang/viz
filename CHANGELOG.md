@@ -35,7 +35,12 @@ breaking changes.
   that could not be read at the firing, or when a step armed the timer, lost the timer. The error now goes to `onError`,
   and the timer is kept and tried again after `retryDelay`, until the clock can be read or the adapter closes. `peers`
   that cannot be read (a getter that throws) ended the process at a message sent, and is now a try that failed. In the
-  durable runtime, a clock given by a getter that throws counts as one that throws: its timer was lost too.
+  durable runtime, a clock given by a getter that throws counts as one that throws: its timer was lost too. A clock that
+  read low when a timer was armed, or at its callback, held the timer for as long as that reading asked, up to 24.8
+  days, with nothing reported: both adapters now read it again, and the timer is late by one pause after the clock reads
+  right, or by as long as every reading was low (docs/spec.md). A clock that stepped back below the deadline between the
+  callback's reading and the firing's lost the timer; it is now tried again. An error of the clock that a hook lets
+  through from an entry on another instance does not have the firing made again.
 - **An HTTP adapter and the errors of its server.** `serveHttp` on a port already taken gave no answer, and its error
   went uncaught: it now rejects, as `serveDurable` does. The first error of `serveDurable`'s server after it listened
   was swallowed, and ended the run in silence: it is now the host's, on `server`, in both adapters.
@@ -59,13 +64,18 @@ breaking changes.
   queue alone when the entry has handed its unit. Nothing is handed any more when an entry taken from `copies`
   quarantined the instance. An error of the host with thousands of causes behind it is thrown as it is, where a stack
   overflow took its place, and it is not given one of its own causes a second time. The HTTP adapter writes each error
-  that came with another, up to 100,000, and says when there are more. An error of the host that cannot be read (a
-  getter or a proxy that throws, a `SeveralErrors` whose list throws or has no end) no longer takes the place of the
-  errors of the entry, hides a store breach or ends the process. An error let through by an entry of another runtime
-  keeps what came with it, also when a third has thrown the same object since. An attempt reported unknown after a later
-  one of its queue no longer takes back that one's wait. The new gate `edges` of
-  `test/durable-runtime.ts` holds these; the gate `nested` now fails on a quarantine or a stop the test did not cause,
-  on a store breach an entry does not give, and on an error only an entry already dealt with has met.
+  that came with another, up to 100,000, and says when there are more. What an entry's errors hold is read once, at its
+  end, for the entry, the one it lets the error into and the adapter alike: an error with 100,000 others behind it, let
+  through a callback, kept the process for the square of their number, and a list of more than 100,000, or what came
+  with a `SeveralErrors`, was not written. An error of the host that cannot be read (a getter or a proxy that throws, a
+  `SeveralErrors` whose list throws or has no end) no longer takes the place of the errors of the entry, hides a store
+  breach or ends the process. An error let through by an entry of another runtime keeps what came with it, also when a
+  third has thrown the same object since. An attempt reported unknown after a later one of its queue no longer takes
+  back that one's wait. An `onBreach` that cannot be read no longer cuts a payment, a reply given from the notice of a
+  stale answer no longer has the next hand-off ended with the one before, a tick the clock cuts settles the answers that
+  waited for it, and a `RuntimeError` of an external whose message cannot be read is a violation. The new gate `edges`
+  of `test/durable-runtime.ts` holds these; the gate `nested` now fails on a quarantine or a stop the test did not
+  cause, on a store breach an entry does not give, and on an error only an entry already dealt with has met.
 - **The durable runtime: an episode that a refused unit found was reported twice, or the next one never
   (docs/design/po11-proof.md, section 9).** A unit refused whole kept nothing of what its attempt observed of the clock,
   of the host's tz data and of the counters. An episode of `outside_date_range` or of `tz_rules_differ`, or a timeline's

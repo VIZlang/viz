@@ -1,14 +1,5 @@
 /** whether `e` is of the class `of`: `instanceof`, for a value the host threw, which may be a proxy that cannot be asked */
 export function isA<T>(e: unknown, of: abstract new (...a: never[]) => T): e is T { try { return e instanceof of; } catch { return false; } }
-/** the members of `errors`, a list that an error of the host holds: none when it cannot be read whole, or goes on past the
- *  `CHAIN` a walk visits */
-export function membersOf(e: unknown): unknown[] | undefined {
-  try {
-    const out: unknown[] = [];
-    for (const k of (e as { errors: Iterable<unknown> }).errors) if (out.push(k) > CHAIN) return undefined;
-    return out;
-  } catch { return undefined; }
-}
 /** the breaches of `e`, a StepError; one of the host's own may hold no list of them, or one that cannot be read */
 export function breachOf(e: unknown): string[] | undefined {
   try { const b = heldBy(e, "breach"); return Array.isArray(b) && b.every((s) => typeof s === "string") ? b as string[] : undefined; } catch { return undefined; }
@@ -18,8 +9,6 @@ export function heldBy(e: unknown, key: string): unknown {
   if (typeof e !== "object" || e === null) return undefined;
   try { return (e as Record<string, unknown>)[key]; } catch { return undefined; }
 }
-/** the most errors that a walk over what an error holds visits: a getter of the host may make another at each reading */
-export const CHAIN = 100_000;
 
 /** The options of a runtime made over a host's (an adapter's, the durable runtime's): `over`, with its own values, and for
  *  every other option the host's own object `host`, read when the option is, whatever its shape: a field, a method of a

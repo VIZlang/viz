@@ -25,8 +25,8 @@ Five defects follow, each found by reading the paths:
   fires, and reported each time; a refused step does not keep what it found, so the next one finds it again.
 - **D3. Lost on an exception.** `observeLines` keeps the new counter readings in the instance at once (a refused
   step must not forget them). If the step then ends with an exception (the clock went back, the host fired a timer
-  before it was due, an internal error), the moves back it found are never reported, and never found again, since
-  the readings are kept.
+  before it was due: a clock read again, lower; an internal error), the moves back it found are never reported, and
+  never found again, since the readings are kept.
 - **D4. One assumption, two kinds.** Leaving the date ranges is a breach in `tick` and a refusal in a step; a
   purity failure is a refusal only. The 0.2 design lists both as monitored assumptions.
 - **D5. Two texts.** `tick` reports a deadline by its name only; a step adds how far past it is.
@@ -227,23 +227,23 @@ error is thrown unchanged. A step that threw its own `StepError` keeps it as the
 error of its report (an `onBreach` that threw) goes with it as its `hookError` (`hookFailed`), as in 0.1, or, when the
 entry met several, all of them as one `SeveralErrors`, so the HTTP adapter reports each for a timer. An entry that ends with another error (a message its
 port does not have, a request of a stale run, the store's, the first of several of the host) keeps it too, and every other error the entry met
-is its `hostError`: one place, the entry's end, puts them together, so none is lost (a notice when the error thrown
-cannot hold them; an `onOwed` or an `onNotice` that throws is ignored by design; durable-proof.md 3.9). Only the run's own
-lifecycle errors cut the work: its stop (its flag set), and a store breach it found on the instance of the work (at the restart, the work on that instance only); a store breach of another
-instance, or a peer's stop or store breach, thrown through a callback or a transport, is a host error. A transport that throws before it
-answered leaves the unit `unknown` (in flight, handed again at the next wake). (A step the 0.1 runtime
-refused by throwing hands nothing of its own, its state being the one before: its error is its answer; the publishers
-run at the next entry, or at its own end when the instance was owed something, rule O of durable-proof.md 3.9; a
-`StepError` it threw whose breaches its observation commit recorded carries that commit's
-`id`, also when some of them were recorded before (a retry of a unit refused whole that finds an occurrence an
-earlier attempt recorded and a new one: the id of the report this attempt makes); one whose breaches were all
-recorded before carries the id its first one was recorded under, and one some breach of which was not committed has
-none. Its `ids` (the owner's decision) is the exact record: the id each breach was recorded under, index for index
-with `breach`, each matched to its record by its occurrence's identity (the one `sift` judges), never by its text,
-which two occurrences may share, every one defined (a refused step commits its new breaches before it throws, and the others were
-recorded before it; undefined is the 0.1 runtime's), which every gate checks of every `StepError` a durable runtime
-throws; `id` stays for compatibility.) The runtime keeps each piece of
-work's errors in one place (`HostErrors`, with `guard`, `guardSteps` and `rethrow` in
+is its `hostError`: one place, the entry's end, reads them once and puts them together, so none is lost (a notice when
+the error thrown cannot hold them; an `onOwed` or an `onNotice` that throws is ignored by design; durable-proof.md 3.9).
+Only the run's own lifecycle errors cut the work: its stop (its flag set), and a store breach it found on the instance
+of the work (at the restart, the work on that instance only); a store breach of another instance, or a peer's stop or
+store breach, thrown through a callback or a transport, is a host error. A transport that throws before it answered
+leaves the unit `unknown` (in flight, handed again at the next wake). (A step the 0.1 runtime refused by throwing hands
+nothing of its own, its state being the one before: its error is its answer; the publishers run at the next entry, or at
+its own end when the instance was owed something, rule O of durable-proof.md 3.9; a `StepError` it threw whose breaches
+its observation commit recorded carries that commit's `id`, also when some of them were recorded before (a retry of a
+unit refused whole that finds an occurrence an earlier attempt recorded and a new one: the id of the report this attempt
+makes); one whose breaches were all recorded before carries the id its first one was recorded under, and one some breach
+of which was not committed has none. Its `ids` (the owner's decision) is the exact record: the id each breach was
+recorded under, index for index with `breach`, each matched to its record by its occurrence's identity (the one `sift`
+judges), never by its text, which two occurrences may share, every one defined (a refused step commits its new breaches
+before it throws, and the others were recorded before it; undefined is the 0.1 runtime's), which every gate checks of
+every `StepError` a durable runtime throws; `id` stays for compatibility.) The runtime keeps each piece of work's errors
+in one place (`HostErrors`, with `guard`, `guardSteps` and `rethrow` in
 `packages/vizlang/src/runtime/durable/index.ts`).
 
 *The rule of one report (the HTTP adapter's durable mode, option (a)).* Every breach goes to the runtime's

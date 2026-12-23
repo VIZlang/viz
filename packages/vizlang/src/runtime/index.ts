@@ -377,17 +377,12 @@ export interface RuntimeOptions {
 /** A message the runtime cannot take: unknown port or message, a value outside its type, or no key on a keyed
  *  port. */
 export class BadMessage extends Error {}
-/** A step refused because the clock reads less than the instance's last instant; `isOf`: whether it is the clock of
- *  `runtime` (the durable runtime tells its own apart from one that an external passes on). The runtime is no property
- *  of the error, which a host may print or serialize. */
-export class ClockWentBack extends Error {
-  readonly #runtime: object;
-  constructor(message: string, runtime: object) { super(message); this.#runtime = runtime; }
-  isOf(runtime: object): boolean { return this.#runtime === runtime; }
-}
+/** A step refused because the clock reads less than the instance's last instant, or than the deadline of the timer or timeout
+ *  that is fired (the host read it as due). Whose clock it is, `Runtime.cutByClock` says */
+export class ClockWentBack extends Error {}
 
 /** The refusal of an instance stored under other rules of a named zone than the module's (`Runtime.otherRules`);
- *  `runtime`: whose module (as `ClockWentBack`). */
+ *  `runtime`: whose module it is. */
 export class OtherRules extends RuntimeErr {
   constructor(message: string, readonly runtime: object, values: Record<string, unknown>) { super(message, undefined, { code: "runtime.tz_stored_mismatch", values }); }
 }
@@ -745,7 +740,7 @@ export class Runtime {
       const s = this.initialOf(entity);
       if (s.k !== "ok") throw new RuntimeErr(`error creating the initial state of '${entity}'`);
       inst = this.instanceIn(s.state);
-      if (this.sem.timed) inst.state.now = inst.made = this.now();
+      if (this.sem.timed) inst.state.now = inst.made = this.now(entity);
       this.instances.set(entity, inst);
     }
     return inst;
@@ -834,6 +829,7 @@ export class Runtime {
           undefined, { code: "runtime.reentrant_delivery", values: { entity, entry } });
       }
     }
+    this.cuts.delete(entity);
     const hold: Hold = was ? { p: "step", outer: was } : { p: "step" };
     this.holds.set(entity, hold);
     try {
@@ -861,7 +857,7 @@ export class Runtime {
     }
     // with time: the instants of the message, checked against their windows after arrival (now)
     const fields = p.contract.messages.get(msg)!.fields;
-    const now = this.sem.timed ? this.now() : 0;
+    const now = this.sem.timed ? this.now(entity) : 0;
     // F5b: a message outside the ranges of the date clocks is refused before anything is recorded (its id too: a
     // retry inside the ranges is not a copy)
     const out = this.sem.timed ? this.outsideDates(inst.state, now) : null;
@@ -1182,17 +1178,24 @@ export class Runtime {
     }
   }
 
-  /** The clock, in whole ms. */
-  private now(): number {
-    const clock = this.opts.clock, t = clock ? clock.call(this.opts) : Date.now();
-    if (!Number.isInteger(t)) throw new Error(`the runtime's clock gave ${t}, not whole ms`);
+  /** The clock, in whole ms, read for an entry on `entity`. */
+  private now(entity: string): number {
+    let t: number;
+    try { const clock = this.opts.clock; t = clock ? clock.call(this.opts) : Date.now(); } catch (e) { throw this.cut(entity, e); }
+    if (!Number.isInteger(t)) throw this.cut(entity, new Error(`the runtime's clock gave ${t}, not whole ms`));
     return t;
   }
+  /** the error of the clock that the last entry on an entity met, if it met one */
+  private readonly cuts = new Map<string, { e: unknown }>();
+  private cut(entity: string, e: unknown): unknown { this.cuts.set(entity, { e }); return e; }
+  /** whether `e`, which ended the last entry on `entity`, is the clock's, as that entry read it: the reading threw, was no whole
+   *  ms, or went back. One of an entry on another entity, let through by a callback of the host, is the host's */
+  cutByClock(entity: string, e: unknown): boolean { const c = this.cuts.get(entity); return c !== undefined && Object.is(c.e, e); }
 
   /** Before a step at `now`: time passes in the instance's state; a deadline passed beyond its lag is a breach. */
   private passTime(inst: Instance, s: State, now: number, fresh: string[]) {
     if (!this.sem.timed) return;
-    this.notBack(s, now);
+    this.notBack(this.entityOf(inst), s, now);
     s.now = now;
     this.sem.syncDates(s);
     this.observeLag(inst, s, now, fresh);
@@ -1211,8 +1214,8 @@ export class Runtime {
     }
   }
   /** a reading below the state's instant is refused, by a step and a tick alike: time passes forwards alone */
-  private notBack(s: State, now: number) {
-    if (now < s.now!) throw new ClockWentBack(`the runtime's clock went back, from ${s.now} to ${now}`, this);
+  private notBack(entity: string, s: State, now: number) {
+    if (now < s.now!) throw this.cut(entity, new ClockWentBack(`the runtime's clock went back, from ${s.now} to ${now}`));
   }
   private entityOf(inst: Instance): string {
     for (const [e, x] of this.instances) if (x === inst) return e;
@@ -1229,12 +1232,12 @@ export class Runtime {
   private tickIn(entity: string, fresh: string[]): { late: string[]; breach?: string[] } {
     const inst = this.instance(entity);
     const s: State = JSON.parse(JSON.stringify(inst.state));
-    const now = this.now();
+    const now = this.now(entity);
     if (!this.sem.timed) return { late: [] };
     // F5b: outside the ranges of the date clocks, time does not pass in the state (a step there is refused too)
     const out = this.outsideDates(inst.state, now);
     // (before anything is observed, so that a tick refused leaves all as it was)
-    if (!out) this.notBack(s, now);
+    if (!out) this.notBack(entity, s, now);
     this.observeClock(inst, now, out, fresh);
     if (out) return { late: [] };
     s.now = now;
@@ -1261,7 +1264,7 @@ export class Runtime {
     // F6b: a stale firing is no step: the counters are read only for a current one
     this.observeLines(inst, this.readLines(), fresh);
     const s: State = JSON.parse(JSON.stringify(inst.state));
-    return this.apply(entity, inst, s, { type: "timer", timer, ...(entry ? { key } : {}) }, this.now(), null, undefined, fresh, hold);
+    return this.apply(entity, inst, s, { type: "timer", timer, ...(entry ? { key } : {}) }, this.now(entity), null, undefined, fresh, hold);
   }
 
   /** the generation of timer `timer` (of conversation `key`, for an entry timer) the instance holds */
@@ -1286,7 +1289,7 @@ export class Runtime {
     if (this.timeoutGen(inst, port, msg, key) !== generation) return { outcome: "discarded", events: [], sent: [] };
     this.observeLines(inst, this.readLines(), fresh);
     const s: State = JSON.parse(JSON.stringify(inst.state));
-    return this.apply(entity, inst, s, { type: "timeout", port, msg, ...(this.sem.kind[i] === "keyed" ? { key } : {}) }, this.now(), null, undefined, fresh, hold);
+    return this.apply(entity, inst, s, { type: "timeout", port, msg, ...(this.sem.kind[i] === "keyed" ? { key } : {}) }, this.now(entity), null, undefined, fresh, hold);
   }
 
   /** Runs one step on the instance: the message `m` (for its violation report) or a timer or timeout. */
@@ -1373,7 +1376,7 @@ export class Runtime {
       // only what an answer threw is handled here; anything else the step throws leaves as before
       if (!isA(e, AnswerStop)) throw e;
       if (!isA(e.cause, RuntimeErr)) throw e.cause;
-      const v: Violation = { kind: "runtime_error", message: e.cause.message, ...errorCode(codedOf(e.cause)) };
+      const v: Violation = { kind: "runtime_error", message: describeThrown(e.cause), ...errorCode(codedOf(e.cause)) };
       const d: Delivery = withBreach({ outcome: "violation", events: m ? [{ port: m.port, dir: "?", msg: m.msg, values: m.values, ...(m.key !== undefined ? { key: m.key } : {}) }] : [], sent: [], violation: v });
       att?.refused();
       hold.p = null;
@@ -1384,7 +1387,12 @@ export class Runtime {
     if (r.k === "need_external" || r.k === "cut") throw new Error("internal error: an external call not answered in the runtime");
     // a delivery the model cannot take (L0-F7: a timeline value beyond the exact integers once relative to the
     // instance's origin) is refused, thrown, with nothing committed (T9 of durable-l0.md)
-    if (r.k === "disabled") throw new Error(act.type === "deliver" ? `the message is not one the model can take here (${r.why})` : `the host fired ${act.type === "timer" ? `timer '${act.timer}'` : "a timeout"} before it was due (${r.why})`);
+    if (r.k === "disabled") {
+      const what = act.type === "deliver" ? "the message" : act.type === "timer" ? `timer '${act.timer}'` : "a timeout";
+      // (a firing at its deadline or past it is refused for what the step makes, as a delivery is: no later one would be taken)
+      if (act.type === "deliver" || !(now < (inst.due.get(this.firedName(act)!)?.at ?? now))) throw new Error(`${what} is not one the model can take here (${r.why})`);
+      throw this.cut(entity, new ClockWentBack(`the host fired ${what} before it was due (${r.why})`));
+    }
     if (r.k === "violation") {
       const v: Violation = { kind: r.kind, ...(r.property !== undefined ? { property: r.property } : {}), ...(r.message !== undefined ? { message: r.message } : {}), ...(r.where !== undefined ? { where: r.where } : {}), ...errorCode(r) };
       const d: Delivery = withBreach({ outcome: "violation", events: this.absEvents(inst, r.events), sent: [], violation: v });
@@ -1467,6 +1475,11 @@ export class Runtime {
   }
 
   /** After a step: each timer or timeout armed anew gets a new generation, and the host is asked to fire it. */
+  /** the name in `due` of the timer or timeout that `act` fires */
+  private firedName(act: Action): string | null {
+    return act.type === "timer" ? (act.key !== undefined ? `${act.timer}|${JSON.stringify(act.key)}` : act.timer)
+      : act.type === "timeout" ? `${this.port(act.port)}|${JSON.stringify(this.sem.kind[this.port(act.port)] === "keyed" ? act.key : null)}|${act.msg}` : null;
+  }
   private reschedule(entity: string, inst: Instance, act: Action) {
     if (!this.sem.timed) return;
     const s = inst.state;
@@ -1490,8 +1503,7 @@ export class Runtime {
     // a timer that fired, or whose deadline changed, is armed anew; one no longer armed is forgotten
     // a timer or timeout that fired: armed again with the same deadline (an `after 0ms` reopened), it needs a new
     // generation all the same
-    const fired = act.type === "timer" ? (act.key !== undefined ? `${act.timer}|${JSON.stringify(act.key)}` : act.timer)
-      : act.type === "timeout" ? `${this.port(act.port)}|${JSON.stringify(this.sem.kind[this.port(act.port)] === "keyed" ? act.key : null)}|${act.msg}` : null;
+    const fired = this.firedName(act);
     for (const [name, w] of want) {
       if (inst.due.get(name)?.at === w.at && name !== fired) continue; // still scheduled, as it was
       const g = (inst.gen.get(name) ?? 0) + 1;

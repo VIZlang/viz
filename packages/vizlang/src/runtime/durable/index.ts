@@ -61,7 +61,8 @@
 import { performance } from "node:perf_hooks";
 import { ClockWentBack, Runtime, RuntimeError, StepError, clocksOff, describeThrown, recordDropped, recordElsewhere, recordsTaken, type Delivery, type Generated, type InstanceData, type Outbound, type RuntimeOptions, type Scheduled, type Value } from "../index.js";
 import { ageOf, type AgeOf } from "../age.js";
-import { CHAIN, breachOf, heldBy, isA, membersOf, optionsOver } from "../hooks.js";
+import { ErrorsRead, SeveralErrors, causeOf, giftsSoFar, holds } from "../errors.js";
+import { breachOf, heldBy, isA, optionsOver } from "../hooks.js";
 import {
   canonical, check, commitId, commitKey, holdsWait, newNonce, outboxKey, prepare, sha256, stopLifts, type StepSpec,
   type CheckResult, type CommitId, type CommitRecord, type CommitResult, type Json, type OutboxEntry, type Queue, type RecordKey, type Snapshot, type StateRecord, type Store, type Txn,
@@ -402,68 +403,18 @@ export class StoreBreach extends Error {
  * error thrown every other it met, whoever threw them and in whatever order.
  */
 interface HostErrors { first: { e: unknown } | null; x?: string }
-/** the errors kept in an entry, and those thrown by the entries the host took from its callbacks, each with those it held
- *  then (which stay, and are given with it, with what they held); `clock`: how many errors of the clock the entry itself
- *  has met (rule O: one met by an entry the host took from a callback of this one, on another instance, is that one's); `own`: the errors of the
- *  store and of the clock the entry itself has met, the only ones that cut it (one of another entry, let through by a
- *  callback, is the host's); `since`: the count of the errors given to carry (`carried`) when the entry began */
-interface Frame { kept: unknown[]; through: Map<unknown, Set<unknown>>; clock: number; own: Set<unknown>; since: number }
-/** what each error thrown was given to carry (`whole`), and when (`gifts`, their count). Of every runtime of the
- *  process: a host may throw the same object to this one, to the run after it, and to another in a callback of this one */
-const carried = new WeakMap<object, { at: number; hook?: unknown; host?: unknown }>();
-let gifts = 0;
+/** the errors kept in an entry; `came`: what each error thrown by an entry the host took from its callbacks came with (given
+ *  with it, also when another entry has thrown the same object since, and taken it off); `clock`: how many errors of the
+ *  clock the entry itself has met (rule O: one met by an entry the host took from a callback of this one, on another
+ *  instance, is that one's), and `timed`, which; `own`: the errors of the store and of the clock the entry itself has met
+ *  (one of another entry, let through by a callback, is the host's); `since`: the count of the errors given to carry when
+ *  the entry began */
+interface Frame { kept: unknown[]; came: Map<unknown, Set<unknown>>; clock: number; timed: Set<unknown>; own: Set<unknown>; since: number }
 /** the entry going on, of whatever runtime of the process: a callback of one may take an entry of another */
 let going: Frame | undefined;
-/** adds to `all` the error `e` and every one it carries: its cause, the hook's and the host's errors with it, and theirs (of
- *  a `SeveralErrors`, its members). A walk, not a recursion: a client that wraps its last error at each retry makes a chain
- *  of any length. It ends in a circle too; and after `CHAIN` errors, since a getter of the host may make a new cause at
- *  each reading: what lies further stays where the host has it, in the error itself */
-function carriedBy(e: unknown, all = new Set<unknown>()): Set<unknown> {
-  const next = apart([e]);
-  for (let left = CHAIN; next.length && left > 0;) {
-    const k = next.pop();
-    if (all.has(k)) continue;
-    all.add(k);
-    left--;
-    for (const c of heldIn(k).reverse()) next.push(c);
-  }
-  return all;
-}
-const HOLDS = ["cause", "hookError", "hostError"];
-/** the errors `e` holds itself: its cause, and the hook's and the host's with it */
-const heldIn = (e: unknown): unknown[] => apart(HOLDS.map((n) => heldBy(e, n)).filter((k) => k !== undefined));
-/** those it keeps: what a getter makes anew at each reading is no error the host or the runtime put there, and is not lost */
-const keptIn = (e: unknown): unknown[] => apart(HOLDS.map((n) => { const k = heldBy(e, n); return Object.is(k, heldBy(e, n)) ? k : undefined; }).filter((k) => k !== undefined));
-/** `es`, with the members of each `SeveralErrors` in its place (of the first `CHAIN`: a getter may make another in itself) */
-function apart(es: unknown[]): unknown[] {
-  if (!es.some((k) => isA(k, SeveralErrors))) return es;
-  const out: unknown[] = [], next = [...es].reverse(), seen = new Set<unknown>();
-  while (next.length && seen.size + out.length < CHAIN) {
-    const k = next.pop();
-    if (seen.has(k)) continue;
-    // (one of the host's whose members cannot be read is an error as any other)
-    const of = isA(k, SeveralErrors) ? membersOf(k) : undefined;
-    if (!of) { out.push(k); continue; }
-    seen.add(k);
-    for (const c of of.reverse()) next.push(c);
-  }
-  return next.length ? [...out, ...next.reverse()] : out;
-}
-/** gives `e` the value `v` as `key` (`undefined`: takes `key` off), and says whether it holds it: an error of the host may
- *  be frozen, or have a setter that throws or does nothing, and that is no error to throw in its place */
-function holds(e: unknown, key: string, v: unknown): boolean {
-  if (typeof e !== "object" || e === null) return false;
-  try { return (v === undefined ? Reflect.deleteProperty(e, key) : Reflect.set(e, key, v)) && (e as Record<string, unknown>)[key] === v; } catch { return false; }
-}
 /** the messages of `es`, each once, for a notice */
 const saysOf = (es: unknown[]): string => [...new Set(es.map(describeThrown))].join("; ");
-/** several errors that go with the one an entry throws (rule H): its `hostError`, or a StepError's `hookError` */
-export class SeveralErrors extends AggregateError {
-  constructor(errors: unknown[]) {
-    super(errors, errors.map(describeThrown).join("; "));
-    this.name = "SeveralErrors";
-  }
-}
+export { SeveralErrors };
 
 /** What the executor remembers of an instance, all lost at a crash. */
 interface Mem {
@@ -723,7 +674,7 @@ export class DurableRuntime {
       const f = Reflect.get(given, k) as unknown;
       return typeof f !== "function" ? f : (...a: unknown[]): unknown => {
         try { return (f as (...a: unknown[]) => unknown).apply(given, a); } catch (e) {
-          const came = isA(e, RuntimeError) ? [...carriedBy(e)].slice(1) : [];
+          const came = isA(e, RuntimeError) ? new ErrorsRead([e]).list([e], true).slice(1) : [];
           if (came.length) giveNotice(this.opts, `the errors that came with one of the external '${String(k)}': ${saysOf(came)}`);
           throw e;
         }
@@ -823,12 +774,13 @@ export class DurableRuntime {
     return t;
   }
   /** an error of the clock (rule O): the step it cuts leaves its instance owing (`enter`) */
-  private clockError(e: unknown): unknown { if (this.frame) this.frame.clock++; this.owedError(e); return e; }
-  /** rule O: a reading below the instance's last instant is one the 0.1 runtime refuses: the clock's error; one of another
-   *  runtime's clock, which an external passes on, is an error of the external */
-  private wentBack(e: unknown): void {
-    const c = isA(e, StepError) ? heldBy(e, "cause") : e;
-    if (isA(c, ClockWentBack) && c.isOf(this.inner)) this.clockError(c);
+  private clockError(e: unknown): unknown { this.owedError(e); if (this.frame) { this.frame.clock++; this.frame.timed.add(e); } return e; }
+  /** rule O: a reading below the instance's last instant, or the deadline of the timer fired, is one the 0.1 runtime refuses:
+   *  the clock's error, of the entry on `x`; one of an entry on another instance, or of another runtime, which a callback
+   *  passes on, is an error of the host */
+  private wentBack(x: string, e: unknown): void {
+    const c = causeOf(e);
+    if (isA(c, ClockWentBack) && this.inner.cutByClock(x, c)) this.clockError(c);
   }
   private owedError(e: unknown): void { this.frame?.own.add(e); if (typeof e === "object" && e !== null) this.owedErrors.add(e); else this.owedValue = { e }; }
   /** rule O (3.9): whether an error of the store or of the clock left `entity` with something its committed state owes the
@@ -884,52 +836,35 @@ export class DurableRuntime {
 
   /** rule H: an entry, `steps`, whose errors are kept in one place while it runs, and thrown whole at its one end */
   private *entry<T>(x: string, steps: Gen<T>): Gen<T> {
-    const frame: Frame = { kept: [], through: new Map(), clock: 0, own: new Set(), since: gifts };
+    const frame: Frame = { kept: [], came: new Map(), clock: 0, timed: new Set(), own: new Set(), since: giftsSoFar() };
     for (;;) {
       const mine = this.frame, outer = going;
       this.frame = going = frame;
       let r: IteratorResult<Point, T>;
       try { r = steps.next(); } catch (e) {
-        const all = this.whole(x, e, frame);
-        // (each with what it holds itself now, and so with all it carries: a callback may let its cause alone through)
-        if (outer) for (const k of carriedBy(all)) outer.through.set(k, new Set([...outer.through.get(k) ?? [], ...keptIn(k)]));
-        throw all;
+        this.whole(x, e, frame, outer);
+        throw e;
       } finally { this.frame = mine; going = outer; }
       if (r.done) return r.value;
       yield r.value;
     }
   }
-  /** rule H: `e`, the error an entry on `x` throws, with every other one the entry met: as a StepError's `hookError`, or as
-   *  the `hostError` of another (several of them as a `SeveralErrors`), or a notice when `e` cannot hold them */
-  private whole(x: string, e: unknown, { kept, through, since }: Frame): unknown {
-    // (an error object the host throws again carries what an earlier entry gave it: taken off, unless it was given it in this one;
-    // also the cause of a StepError, in which the 0.1 runtime wraps the error of a step that also found a breach)
-    for (const o of [e, ...kept].flatMap((k) => (isA(k, StepError) ? [k, heldBy(k, "cause")] : [k]))) if (typeof o === "object" && o !== null && (carried.get(o)?.at ?? Infinity) <= since) {
-      const had = carried.get(o)!;
-      if ("host" in had && heldBy(o, "hostError") === had.host) holds(o, "hostError", undefined);
-      if ("hook" in had && isA(o, StepError) && heldBy(o, "hookError") === had.hook && holds(o, "hookFailed", false)) holds(o, "hookError", undefined);
-      carried.delete(o);
+  /** rule H: gives `e`, the error an entry on `x` throws, every other one the entry met (`ErrorsRead.give`), or a notice
+   *  when `e` cannot hold them; and `outer`, the entry it is thrown into by a callback, what came with it. The errors are
+   *  read here, once; what is done with them after goes over what was read */
+  private whole(x: string, e: unknown, { kept, came, since }: Frame, outer: Frame | undefined): void {
+    const met = new ErrorsRead([e, ...kept], since), its = met.held.get(e)!;
+    const others = [...new Set(kept)].filter((k) => k !== e && !(its.step && k === its.cause));
+    for (const k of met.held.keys()) for (const c of came.get(k) ?? []) if (!met.held.has(c)) { others.push(c); met.add(c); }
+    const given = others.length > 0 && met.give(e, others);
+    if (others.length && !given) giveNotice(this.opts, `an error in an entry on '${x}' that threw another: ${saysOf(met.list(others, true))}`);
+    if (outer) {
+      const on = (k: unknown, cs: Iterable<unknown>) => { const all = outer.came.get(k) ?? new Set(); for (const c of cs) all.add(c); outer.came.set(k, all); };
+      // (of each error it holds, too: a callback may let its cause alone through)
+      for (const [k, cs] of came) if (met.held.has(k)) on(k, cs);
+      if (given) on(e, others);
     }
-    const others = [...new Set(kept)].filter((k) => k !== e && !(isA(e, StepError) && k === heldBy(e, "cause")));
-    // (what came with an error the host let through is given with it, also when an entry since has thrown the same object,
-    // and taken it off; what the error holds still is not apart from it, also where the walk did not reach it)
-    const given = new Set<unknown>();
-    for (const k of [e, ...others]) carriedBy(k, given);
-    for (const k of given) for (const c of through.get(k) ?? []) if (!given.has(c) && !heldIn(k).includes(c)) { others.push(c); carriedBy(c, given); }
-    if (!others.length) return e;
-    if (isA(e, StepError) && !heldBy(e, "hookFailed")) {
-      const hook = others.length > 1 ? new SeveralErrors(others) : others[0];
-      if (holds(e, "hookFailed", true)) {
-        if (hook === undefined || holds(e, "hookError", hook)) { carried.set(e, { ...carried.get(e), hook, at: ++gifts }); return e; }
-        holds(e, "hookFailed", false);
-      }
-    }
-    const held = heldBy(e, "hostError");
-    // (a thrown `undefined` alone goes in a SeveralErrors: as the `hostError` itself it would read as none)
-    const all = held === undefined ? others : [held, ...others], h = all.length > 1 || all[0] === undefined ? new SeveralErrors(all) : all[0];
-    if (!holds(e, "hostError", h)) giveNotice(this.opts, `an error in an entry on '${x}' that threw another: ${saysOf([...carriedBy(h)])}`);
-    else carried.set(e as object, { ...carried.get(e as object), host: h, at: ++gifts });
-    return e;
+    met.keepFor(e);
   }
 
   private drive<T>(entity: string, steps: Gen<T>): T {
@@ -1107,9 +1042,9 @@ export class DurableRuntime {
   /** this run's own lifecycle error, for work on `x`: its stop, or a store breach it found there; one of another instance,
    *  let through by a callback, is the host's */
   private cuts(e: unknown, x: string | undefined): boolean { return (this.stopped && isA(e, RunStopped)) || (isA(e, StoreBreach) && this.ownBreaches.has(e) && e.entity === x); }
-  /** an error that cuts the entry going on, on `x`: of the store or of the clock, met by the entry itself (x is marked, rule
-   *  O), or this run's own lifecycle error there */
-  private cutsEntry(e: unknown, x: string): boolean { return this.frame!.own.has(e) || this.cuts(e, x); }
+  /** an error that cuts the entry going on, on `x`, whole: of the store, met by the entry itself (x is marked, rule O), or this
+   *  run's own lifecycle error there. One of the clock ends its work, and the settlements that waited are made */
+  private cutsEntry(e: unknown, x: string): boolean { return (this.frame!.own.has(e) && !this.frame!.timed.has(e)) || this.cuts(e, x); }
   /** rule H, at the end of the work: the first host error, if any, thrown; as a StepError with the breaches and the id
    *  of the commit on `x` that recorded them when that commit recorded any and no onBreach was told them, else unchanged */
   private rethrow(errs: HostErrors, done?: { x: string; id: string; breach: string[] }): void {
@@ -1237,7 +1172,7 @@ export class DurableRuntime {
     const other = this.inner.otherRules(x, P.inst);
     if (other && !m.told) { m.told = true; giveNotice(this.opts, `${other.code}: ${other.message}`); }
     this.arm(x, m, (other ? [] : P.inst?.due ?? []).map(([, t]) => ({ t, un: false })), kept);
-    if (this.opts.onBreach) for (const b of P.breaches) {
+    for (const b of P.breaches) {
       if (this.stopped || m.quarantined) return;
       try { this.reportCommitted(x, b); } catch (e) { kept(e); }
     }
@@ -1465,7 +1400,7 @@ export class DurableRuntime {
         found = yield* this.findingSteps(x, r.D, r.r6, this.payloadOf(r.D), inp!, "record", `a copy of '${thrown.id}' on '${inp!.port}', whose dedup record left the retention (${this.opts.recordHorizon ?? 64} records) within its unit (an earlier member dropped it): not run (Q10)`);
       }
     } catch (e) {
-      // (an error of the store or of the clock, and this run's own stop or store breach, cut the entry: x is marked, or
+      // (an error of the store, and this run's own stop or store breach, cut the entry: x is marked, or
       // nothing more is done on it; one of another instance, let through by a callback of the host, is the host's)
       if (!checked || this.cutsEntry(e, x)) throw e;
       this.frame?.kept.push(e);
@@ -1569,7 +1504,7 @@ export class DurableRuntime {
     let ds: Delivery[] = [];
     try { ds = run(); } catch (e) {
       thrown = e;
-      this.wentBack(e);
+      this.wentBack(x, e);
       // (rule H: noted, for the entry to give it with an error that cuts it from here; `RecordGone` is internal)
       if (!isA(e, RecordGone)) this.frame?.kept.push(e);
     }
@@ -2099,7 +2034,7 @@ export class DurableRuntime {
       const P = this.payloadOf(D);
       if (this.agedPorts.size) this.agedSafe(x, P);
       this.inner.importInstance(x, P.inst);
-      try { out = this.inner.tick(x); } catch (e) { this.wentBack(e); throw e; }
+      try { out = this.inner.tick(x); } catch (e) { this.wentBack(x, e); throw e; }
       // PO11 (i): an occurrence recorded already (by a unit refused whole at the same clock, say) is not again
       const sifted = this.sift(x, P, cap.breach, cap.occ);
       occ = sifted.occ.filter((o) => !o.startsWith("A4|"));
@@ -2488,6 +2423,8 @@ export class DurableRuntime {
       const had = own(this.payloadOf(this.readOf(x)).fence, from.store);
       if (had !== undefined && from.generation < had) {
         if (how === "fenced") giveNotice(this.opts, `a hand-off of '${x}' on '${p.queue.port}' was refused as fenced by a stale run of its receiver (generation ${from.generation} of store '${from.store}', of which ${had} was taken)${p.h?.words ? `: ${p.h.words}` : ""}; it is no answer (R3): this run goes on, and the unit is handed again`);
+        // (the host may have taken a step from the notice that settled the unit, and handed the next)
+        if (this.stopped || m.quarantined || p.token !== token || !p.busy) return;
         how = "unknown";
       }
     }

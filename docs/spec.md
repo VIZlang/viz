@@ -1462,11 +1462,25 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   scheduled entry is no longer armed. A message rejected for an instant outside its window has `reason: "late"` (else
   `"protocol"`, with `state`). The HTTP adapter fires timers with `setTimeout` (in steps, past the 24.8-day limit of
   `setTimeout`) unless `schedule` is given, keeps one handle per timer, reports a timer's error to `onError`, and puts
-  `breach` in its responses. A clock that cannot be read for a timer (it throws, gives no whole ms, or went back when
-  the timer fires) is such an error: the timer is kept, not fired, and tried again after `retryDelay` (200 ms by
-  default, at least 1 ms), until the clock can be read or the adapter closes, so it is fired once, and reported at most
-  once in each pause. One that cannot be read when a step arms a timer cuts nothing of the step: it is reported in the
-  same way, after the step.
+  `breach` in its responses. A clock that cannot be read for a timer (it throws, gives no whole ms, or, as the
+  timer fires, went back below the instance's last instant or below the timer's deadline) is such an error: the timer is
+  kept, not fired, and tried again after a pause of `retryDelay` (200 ms by default, at least 1 ms), until the clock can
+  be read or the adapter closes, so it is fired once, and reported at most once in each pause. One that cannot be read
+  when a step arms a timer cuts nothing of the step: it is reported after the step, once for each step that meets it,
+  whatever happens to the timer meanwhile. Whether an error is the clock's, the entry that read it says: one that a hook
+  of the host lets through from an entry on another instance is the hook's, and the step it ends is not made again.
+
+  A timer's callback that finds the deadline still to come is no error, and nothing is reported. It may be right (a
+  `setTimeout` that ends a ms early, a part of a wait beyond its limit) or the clock may be low, once or for a while,
+  and the reading does not say which. So no reading alone decides a long wait. The next one comes after what is left by
+  this reading, or sooner: when the deadline comes by any reading made since the timer was armed, or when the timer has
+  been held twice as long as now, whichever is first, but no sooner than one pause. From the instant at which the clock
+  reads right and goes on so, a timer is then fired no later than one pause after that instant or its deadline,
+  whichever is later, if one reading since it was armed was right; if all were low, no later than after a time as long
+  as it had been held by then, if that is more than the pause (and as late as `setTimeout` itself is). One or two low
+  readings, or a clock low for an hour, so cost no more than a pause or that hour. A timer far ahead has its clock read
+  a number of times that grows as the logarithm of its wait, not as the wait. The adapter of the durable runtime does
+  the same.
 - **Breaches** (0.2, PO11; the proof is docs/design/po11-proof.md). A breach is a monitored assumption found false:
   a deadline passed beyond the lag, a timeline moved back beyond its budget, the clock outside the ranges of the
   date clocks, a host whose tz data differs from the program's release ("Named zones"), or a pure external answering two
