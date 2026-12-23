@@ -43,7 +43,7 @@
 //
 // The durable mode (`serveDurable`, below) serves the same wire with the durable runtime; its differences are listed
 // where it is defined.
-import { KeyObject, createPrivateKey, createPublicKey, sign as edSign, verify as edVerify } from "node:crypto";
+import { KeyObject, createPrivateKey, createPublicKey, randomBytes, sign as edSign, verify as edVerify } from "node:crypto";
 import http from "node:http";
 import https from "node:https";
 import { Value } from "../lang/typecheck.js";
@@ -577,15 +577,16 @@ export function scheduledName(t: Scheduled): string {
 //   - Timers are armed on the runtime's clock (Q7) and re-armed by the restart from the payload.
 //   - Authenticated peers (durable-op6.md section 11, OI-13 (a)). The fencing headers are taken only from a VIZ peer
 //     that signs its request: `peerAuth` gives this store's Ed25519 private key and binds each peer store's id to that
-//     store's public key. A request that carries a fencing header passes only if its `Viz-Signature` verifies over the
-//     request's string m(q) (`requestString`) with the key bound to its Viz-Store; otherwise it is answered 403
+//     store's public key. A request that carries a fencing header passes only if its `Viz-Signature` verifies, with the
+//     key bound to its Viz-Store, over the request's string m(q) (`requestString`), which holds `Viz-Try`, 128 random
+//     bits drawn for each try, so that an answer is of one try only; otherwise it is answered 403
 //     {"outcome": "refused", "code": "runtime.peer_unauthenticated"}, checked after the fencing headers are found well
 //     formed and before anything else of the request is used (its JSON, its fields, the runtime: no instance or store is
 //     read, nothing recorded). With keys, every answer written once the body is read is signed over the answer's string
 //     a(q, r) (`answerString`); the answers written before (404, 405, 413) carry no fencing header and no signature. The
 //     sender signs each hand-off and verifies each answer that carries fencing headers; on a port bound to a VIZ peer
-//     (named in `peerAuth.ports`, or learned from a verified answer, unless the port is declared "outside") every
-//     answer must verify. An answer that does not (or, without keys, any with fencing headers) is no answer: the try's
+//     (named in `peerAuth.ports`, or learned from a verified answer, not under "none", unless the port is declared
+//     "outside") every answer must verify. An answer that does not (or, without keys, any with fencing headers) is no answer: the try's
 //     outcome is unknown, reported through `onNotice`. A 503 or a 403 `runtime.peer_unauthenticated` of a VIZ receiver
 //     (its headers verified; under "none", present) keeps the unit in flight, outside `attempts`: it is handed again at
 //     the answer's `retry_in` or `Retry-After` (a 503) or after `retryDelay` (a 403, reported, or a 503 with neither
@@ -721,17 +722,17 @@ const headerOf = (h: http.IncomingHttpHeaders | http.OutgoingHttpHeaders): Heade
 const opt = (v: string | undefined) => (v === undefined ? "-" : `+${v}`);
 
 /**
- * The request's string m(q) (durable-op6.md 11.2), a byte string: the lines `viz-request-1`, the method, the path as
- * sent on the wire (with its query), `Viz-Store`, `Viz-Generation`, then `Viz-Fence`, `Viz-Fence-Store`, `Message-Id`,
- * `Idempotency-Key` and `Conversation-Key` each `-` or `+value`, and the body's length in bytes, each followed by a
- * line feed; then the body's bytes. Header values and the path are taken as the bytes that travel (latin1, as Node
+ * The request's string m(q) (durable-op6.md 11.2), a byte string: the lines `viz-request-2`, the method, the path as
+ * sent on the wire (with its query), `Viz-Store`, `Viz-Generation`, then `Viz-Fence`, `Viz-Fence-Store`, `Viz-Try`,
+ * `Message-Id`, `Idempotency-Key` and `Conversation-Key` each `-` or `+value`, and the body's length in bytes, each
+ * followed by a line feed; then the body's bytes. Header values and the path are taken as the bytes that travel (latin1, as Node
  * writes and reads them). A choice where the design is silent: an absent `Viz-Store` or `Viz-Generation` (a request
  * without fencing headers, whose answer is signed all the same) is written as an empty line; a VIZ sender always sends
  * both, non-empty, so no string of its requests is one of these.
  */
 export function requestString(method: string, path: string, h: HeaderOf, body: Buffer): Buffer {
-  const head = ["viz-request-1", method, path, h("viz-store") ?? "", h("viz-generation") ?? "", opt(h("viz-fence")), opt(h("viz-fence-store")),
-    opt(h("message-id")), opt(h("idempotency-key")), opt(h("conversation-key")), String(body.length)].join("\n");
+  const head = ["viz-request-2", method, path, h("viz-store") ?? "", h("viz-generation") ?? "", opt(h("viz-fence")), opt(h("viz-fence-store")),
+    opt(h("viz-try")), opt(h("message-id")), opt(h("idempotency-key")), opt(h("conversation-key")), String(body.length)].join("\n");
   return Buffer.concat([Buffer.from(`${head}\n`, "latin1"), body]);
 }
 
@@ -745,6 +746,11 @@ export function answerString(status: number, h: HeaderOf, mq: Buffer, body: Buff
   const head = ["viz-answer-1", String(status), h("viz-store") ?? "", h("viz-generation") ?? "", opt(h("retry-after")), opt(h("idempotent-replayed")), String(mq.length)].join("\n");
   return Buffer.concat([Buffer.from(`${head}\n`, "latin1"), mq, Buffer.from(`\n${body.length}\n`, "latin1"), body]);
 }
+
+/** a try's `Viz-Try` (durable-op6.md 11.2): 128 bits of the operating system's generator, so that no two tries have the
+ *  same m(q) and an answer verifies for its own try only (Lemma AT; NT of 11.3) */
+const newTry = () => randomBytes(16).toString("hex");
+const TRY = /^[0-9a-f]{32}$/;
 
 /** an Ed25519 signature of `data`, as `Viz-Signature` carries it: 64 bytes in base64 */
 const signed = (data: Buffer, key: KeyObject) => edSign(null, data, key).toString("base64");
@@ -866,9 +872,9 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     if (!heldBy(opts, "onNotice")) { console.error(`viz runtime: ${text}`); return; }
     giveNotice(opts, text);
   };
-  /** 11.2: whether a VIZ peer learned on `port` binds it: not under "none", and not on a port `ports` declares
-   *  "outside" (one `ports` binds to a store is bound whatever is learned); the transport judges it when a hand-off
-   *  starts, the runtime again when its answer is settled */
+  /** 11.2: whether a VIZ peer learned with keys on `port` binds it: not under "none", and not on a port `ports` declares
+   *  "outside" (one `ports` binds to a store is bound whatever is learned); the runtime judges it when a hand-off
+   *  starts (`HandOff.bound`), and again when its answer is settled */
   const binds = (port: string): boolean => auth.mode !== "none" && auth.ports.get(port) !== "outside";
 
   /**
@@ -911,7 +917,8 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     }
     let req: http.ClientRequest;
     // 11.2: the request's string m(q), over the path as it goes on the wire and the body's bytes; signed with keys (the
-    // fencing headers are sent in every mode: without keys a VIZ receiver refuses them, and both sides report it)
+    // fencing headers are sent in every mode: without keys a VIZ receiver refuses them, and both sides report it), with a
+    // value of this try alone, drawn here
     let mq: Buffer, wire = "";
     // the body goes to the socket as bytes: with a string, Node writes the header block in the string's encoding (UTF-8)
     // together with it, and a header with a character of U+0080 to U+00FF would not travel as the latin1 bytes signed
@@ -919,6 +926,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     try {
       const url = new URL(`${base.replace(/\/$/, "")}${where}`);
       wire = `${url.pathname}${url.search}`;
+      if (auth.key) headers["viz-try"] = newTry();
       mq = requestString("POST", wire, headerOf(headers), bytes);
       if (auth.key) headers["viz-signature"] = signed(mq, auth.key);
       req = (url.protocol === "https:" ? https : http).request(url, { method: "POST", headers });
@@ -944,7 +952,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
       res.on("end", () => {
         const status = res.statusCode ?? 0, body = size <= answerCap ? Buffer.concat(chunks) : null;
         const s = senderHeaders(res.headers);
-        const from = typeof s === "object" && s.from !== undefined && s.generation !== undefined ? { store: s.from, generation: s.generation } : undefined;
+        const from = typeof s === "object" && s.from !== undefined && s.generation !== undefined ? { store: s.from, generation: s.generation, verified: auth.mode === "keys" } : undefined;
         const ra = res.headers["retry-after"], retryAfter = typeof ra === "string" ? { retryAfter: ra } : {};
         const bare = !FENCING.some((n) => res.headers[n] !== undefined);
         // under "none", as built with M4b-1: the fencing headers taken as they come
@@ -958,7 +966,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         if (!body) { bad(`its body is larger than ${answerCap} bytes, so its signature cannot be verified`); return; }
         const sig = res.headers["viz-signature"];
         if (!verifies(answerString(status, headerOf(res.headers), mq, body), key, typeof sig === "string" ? sig : undefined)) {
-          bad(sig === undefined ? "it is not signed" : `its signature does not verify with the key of store '${from.store}'`);
+          bad(sig === undefined ? "it is not signed" : `its signature does not verify with the key of store '${from.store}': it is not signed with that key, or not for this try, or its service runs a version that signs another string`);
           return;
         }
         end({ status, body, bare, from, ...retryAfter });
@@ -1042,11 +1050,11 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
     // with `bare`, whether the answer that decides carried no verified fencing headers (the runtime judges the
     // binding again with it at the settlement, 11.2)
     const done = (how: Answer, from?: Peer, seen?: Peer[], bare?: boolean) => { h.done(how, from, seen, bare); };
-    // 11.2: the port is bound to a VIZ peer when `peerAuth.ports` names its store, or, where a learned peer binds it
-    // (`binds`: not under "none", not a port declared "outside"), when the instance has learned its VIZ peer
-    // (`HandOff.peer`, from a verified answer); under "none" no port is bound (as built)
+    // 11.2: the port is bound to a VIZ peer when `peerAuth.ports` names its store, or when the peer the instance has
+    // learned binds it (`HandOff.bound`: by `binds`, and unless that peer was learned under "none"); under "none" no
+    // port is bound (as built)
     const decl = auth.ports.get(h.queue.port), named = decl !== undefined && decl !== "outside" ? decl : undefined;
-    const bound = (auth.mode !== "none" && named !== undefined) || (h.peer !== undefined && binds(h.queue.port));
+    const bound = (auth.mode !== "none" && named !== undefined) || h.bound === true;
     const where = `a hand-off of '${h.entity}' on '${h.queue.port}'`;
     const run = (async () => {
       const seen: Peer[] = [];
@@ -1346,6 +1354,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         const why = auth.mode === "default" ? no("no keys", "this service takes the fencing headers only from an authenticated VIZ peer, and has no peerAuth keys")
           : sig === undefined ? no("unsigned", "the request carries fencing headers and no Viz-Signature")
           : !key ? no("not a peer", "its store is not in peerAuth.peers")
+          : !TRY.test(headerOf(req.headers)("viz-try") ?? "") ? no("no try", "the request is signed and carries no Viz-Try of 32 hex digits, which the string signed holds: its service signs an earlier form of that string; both sides must run versions that sign the same one")
           : !verifies(mq, key, typeof sig === "string" ? sig : undefined) ? no("signature", "its signature does not verify with the key peerAuth.peers binds to its store") : undefined;
         // (answered first: a host that delivers from the notice takes an input, after which `reply` refuses nothing)
         if (why !== undefined) { reply(403, { outcome: "refused", code: PEER_UNAUTHENTICATED, error: why.text }); reportRefused(sender.from, why.cause, why.text); return; }

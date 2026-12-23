@@ -551,7 +551,7 @@ const MUTATIONS: Mutation[] = [
   { name: "copies-restart-vouched", what: "Q16: a unit an earlier run handed, its attempts unheard by this run, handed again uncounted to the learned peer", file: DUR,
     edits: [["p.heard = { unit: u.keys.join(), ok: !again };","p.heard = { unit: u.keys.join(), ok: true };"]] },
   { name: "copies-peer-kept-outside", what: "Q16: a receiver outside VIZ that takes a unit leaves the port's learned VIZ peer (its hand-offs then uncounted)", file: DUR,
-    edits: [["    else if (o.answeredOn && Object.hasOwn(peers, o.answeredOn.port)) delete peers[o.answeredOn.port];\n",""]] },
+    edits: [["      delete peers[o.answeredOn.port];\n", ""]] },
   { name: "id-horizon-zero", what: "Q10: an idHorizon of 0 taken (`slice(-0)` keeps every id: the ids unbounded)", file: DUR,
     edits: [["    wholeOption(\"idHorizon\", opts.idHorizon, 1);\n",""]] },
   { name: "occurrences-skip-report", what: "PO11, rule H: an onOccurrences that throws after a step skips its breach report", file: "runtime/index.ts",
@@ -1005,12 +1005,12 @@ const MUTATIONS: Mutation[] = [
   { name: "deferral-wait-truncated", what: "11.5: a deferral's wait cut at the longest timer (2^31 - 1 ms): the unit handed again early", file: HTTP,
     edits: [["        if (left - step > 0) { part(left - step); return; }\n", ""]] },
   { name: "peer-bound-at-start", what: "11.2: the port's binding judged only when the hand-off starts (a bare 200 after a concurrent hand-off learned the peer settles the unit taken and forgets the peer)", file: DUR,
-    edits: [["const unbound = bare && p.h?.peer === undefined && learnt !== undefined && this.opts.binds?.(p.queue.port) === true;", "const unbound = false;"]] },
+    edits: [["const unbound = bare && p.h?.bound !== true && learnt !== undefined;", "const unbound = false;"]] },
   // review of M4c's code (PR #87, round 2): each fails the gate peer-auth
   { name: "peer-bound-binds-ignored", what: "11.2: the binding judged at settlement whatever the adapter's binding rule (under \"none\" or on a port declared \"outside\", a bare 2xx after the peer was learned handed again)", file: DUR,
-    edits: [["learnt !== undefined && this.opts.binds?.(p.queue.port) === true;", "learnt !== undefined;"]] },
+    edits: [["const learnt = this.binding(P, p.queue.port);", "const learnt = own(P.verified, p.queue.port) !== false ? own(P.peers, p.queue.port) : undefined;"]] },
   { name: "peer-bound-judged-by-from", what: "11.2: the binding at settlement judged by `from`, an earlier try's verified answer (a 404 without fencing headers after a signed 409 settles the unit lost)", file: DUR,
-    edits: [["const unbound = bare && p.h?.peer === undefined", "const unbound = !from && p.h?.peer === undefined"]] },
+    edits: [["const unbound = bare && p.h?.bound !== true", "const unbound = !from && p.h?.bound !== true"]] },
   { name: "peer-bound-last-unsaid", what: "11.2: the transport does not say whether a lost hand-off's last answer was verified (a 404 without fencing headers after a signed 409 settles the unit lost)", file: HTTP,
     edits: [["      done(\"lost\", seen[seen.length - 1], seen.slice(0, -1), lastBare);", "      done(\"lost\", seen[seen.length - 1], seen.slice(0, -1));"]] },
   { name: "peer-bound-late-silent", what: "11.2: an answer the binding at settlement made no answer not reported (no notice)", file: DUR,
@@ -1022,6 +1022,37 @@ const MUTATIONS: Mutation[] = [
     edits: [["        if (unbound) late = lateOf();\n", ""]] },
   { name: "peer-bound-unknown-retry", what: "11.2: the attempt reported unknown read after the notice (a host's wake from it hands the unit again, taken at once: the retry reported unknown)", file: DUR,
     edits: [["      if (h) this.opts.onUnknown?.(x, h);", "      if (p.h) this.opts.onUnknown?.(x, p.h);"]] },
+  // an answer is of one try, and how a peer was learned (11.2, Lemma AT): each fails the gate peer-auth
+  { name: "peer-try-unsigned", what: "11.2: Viz-Try left out of m(q) (a refusal of an earlier try verifies for a later one)", file: HTTP,
+    edits: [["    opt(h(\"viz-try\")), opt(h(\"message-id\"))", "    opt(h(\"message-id\"))"]] },
+  { name: "peer-try-per-handoff", what: "Lemma AT: one Viz-Try for every try of a hand-off", file: HTTP,
+    edits: [["headers[\"viz-try\"] = newTry();", "headers[\"viz-try\"] = ((h as { tried?: string }).tried ??= newTry());"]] },
+  { name: "peer-try-count", what: "NT: a count of the run's tries in the place of the random value", file: HTTP,
+    edits: [["headers[\"viz-try\"] = newTry();", "{ const c = auth as { tries?: number }; headers[\"viz-try\"] = (c.tries = (c.tries ?? 0) + 1).toString(16).padStart(32, \"0\"); }"]] },
+  { name: "peer-no-try-taken", what: "11.2: a signed request without Viz-Try taken", file: HTTP,
+    edits: [["!TRY.test(headerOf(req.headers)(\"viz-try\") ?? \"\")", "!TRY.test(headerOf(req.headers)(\"viz-try\") ?? \"0\".repeat(32))"]] },
+  { name: "peer-try-any-form", what: "11.2: a signed request with a Viz-Try in another form taken", file: HTTP,
+    edits: [["const TRY = /^[0-9a-f]{32}$/;", "const TRY = /^.*[0-9A-Fa-f]{16}$/;"]] },
+  { name: "peer-none-binds", what: "11.2: a peer learned under \"none\" binds the port at the hand-off", file: DUR,
+    edits: [["...(this.binding(P, u.queue.port) ? {", "...(to !== undefined && this.opts.binds?.(u.queue.port) === true ? {"]] },
+  { name: "peer-none-binds-late", what: "11.2: a peer learned under \"none\" binds the port at the settlement", file: DUR,
+    edits: [["const learnt = this.binding(P, p.queue.port);", "const learnt = this.opts.binds?.(p.queue.port) === true ? own(P.peers, p.queue.port) : undefined;"]] },
+  { name: "peer-bound-by-peer", what: "11.2: at the settlement, a hand-off made when the port had a learned peer judged as made when it was bound", file: DUR,
+    edits: [["const unbound = bare && p.h?.bound !== true", "const unbound = bare && p.h?.peer === undefined"]] },
+  { name: "peer-unmarked-free", what: "11.2: a learned peer with no mark (a store written before it) binds nothing", file: DUR,
+    edits: [["own(P.verified, port) !== false && this.opts", "own(P.verified, port) === true && this.opts"]] },
+  { name: "peer-none-unmarked", what: "11.2: a peer learned under \"none\" not marked", file: DUR,
+    edits: [["if (sure === false) setEntries(verified, port, false); else if", "if"]] },
+  { name: "peer-keys-unmarked", what: "11.2: a verified answer does not mark the peer", file: DUR,
+    edits: [["if (sure === true) setEntries(verified, port, true);", "if (sure === true) { /* no mark */ }"]] },
+  { name: "peer-none-marks-known", what: "11.2: an answer under \"none\" marks a store the port had learned (the peer keys proved binds no more)", file: DUR,
+    edits: [["else if (own(peers, port) !== store) { if (sure", "else { if (sure"]] },
+  { name: "peer-mark-inherited", what: "11.2: another store learned in a peer's place keeps its mark", file: DUR,
+    edits: [["else if (own(peers, port) !== store) { if (sure", "else if (own(peers, port) === undefined) { if (sure"]] },
+  { name: "peer-mark-unsaid-kept", what: "11.2: another store learned from a transport that does not say keeps the mark before it", file: DUR,
+    edits: [[" else if (Object.hasOwn(verified, port)) delete verified[port]; }", " }"]] },
+  { name: "peer-mark-outlives", what: "11.2: a forgotten peer leaves its mark", file: DUR,
+    edits: [["      if (Object.hasOwn(verified, o.answeredOn.port)) delete verified[o.answeredOn.port];\n", ""]] },
   // the hand-offs of authenticated peers at the edges of what HTTP and a host carry: each fails the gate peer-handoffs
   { name: "handoff-body-string", what: "11.2: the hand-off's body written as a string (Node then writes the header block in UTF-8: a signed value with a character of U+0080 to U+00FF verifies nowhere)", file: HTTP,
     edits: [["      req.end(bytes);\n", "      req.end(body);\n"]] },
@@ -3556,6 +3587,10 @@ component KKeep for KSink {
 let kImplPair: Pair | null = null, kSinkPair: Pair | null = null;
 const kImplGen = (mod: Mod) => generatedFor(mod, (kImplPair ??= load(KSVC, KCOMP)), "kimpl");
 const kSinkGen = (mod: Mod) => generatedFor(mod, (kSinkPair ??= load(KSINK_SVC, KSINK_COMP)), "ksink");
+/** the same two, with room for a third conversation */
+let k3ImplPair: Pair | null = null, k3SinkPair: Pair | null = null;
+const k3ImplGen = (mod: Mod) => generatedFor(mod, (k3ImplPair ??= load(KSVC.replace("max 2", "max 3"), KCOMP)), "k3impl");
+const k3SinkGen = (mod: Mod) => generatedFor(mod, (k3SinkPair ??= load(KSINK_SVC.replace("max 2", "max 3"), KSINK_COMP)), "k3sink");
 
 /** R3 (durable-op6.md 2.3) and the hand-off's fencing fields (2.2), on the runtime, on the store `b` */
 async function gateR3(mod: Mod, f: Fails, b: Backend): Promise<void> {
@@ -7315,6 +7350,12 @@ type Hd = Record<string, string | undefined>;
 const tOpt = (v: string | undefined) => (v === undefined ? "-" : `+${v}`);
 /** m(q), from 11.2 */
 function tReq(method: string, p: string, h: Hd, body: Buffer): Buffer {
+  const lines = ["viz-request-2", method, p, h["viz-store"] ?? "", h["viz-generation"] ?? "", tOpt(h["viz-fence"]), tOpt(h["viz-fence-store"]),
+    tOpt(h["viz-try"]), tOpt(h["message-id"]), tOpt(h["idempotency-key"]), tOpt(h["conversation-key"]), String(body.length)];
+  return Buffer.concat([Buffer.from(lines.map((l) => `${l}\n`).join(""), "latin1"), body]);
+}
+/** m(q) in the earlier form (11.2), which has no `Viz-Try` */
+function tReq1(method: string, p: string, h: Hd, body: Buffer): Buffer {
   const lines = ["viz-request-1", method, p, h["viz-store"] ?? "", h["viz-generation"] ?? "", tOpt(h["viz-fence"]), tOpt(h["viz-fence-store"]),
     tOpt(h["message-id"]), tOpt(h["idempotency-key"]), tOpt(h["conversation-key"]), String(body.length)];
   return Buffer.concat([Buffer.from(lines.map((l) => `${l}\n`).join(""), "latin1"), body]);
@@ -7339,22 +7380,24 @@ function rawSend(base: string, p: string, headers: Record<string, string>, body:
     r.end(body);
   });
 }
+/** the `Viz-Try` of a scripted sender's request */
+const aTry = () => crypto.randomBytes(16).toString("hex");
 /** a request of a scripted VIZ sender: its path, headers (signed with `key`) and body */
 interface SReq { p: string; h: Record<string, string>; body: Buffer }
-function sreq(p: string, o: { store: string; gen: number; key: crypto.KeyObject; id: string; body?: unknown; raw?: Buffer; echo?: [string, number] }): SReq {
+function sreq(p: string, o: { store: string; gen: number; key: crypto.KeyObject; id: string; body?: unknown; raw?: Buffer; echo?: [string, number]; try?: string | null; over?: typeof tReq }): SReq {
   const body = o.raw ?? Buffer.from(JSON.stringify(o.body ?? {}));
   const h: Record<string, string> = { "content-type": "application/json", "viz-store": o.store, "viz-generation": String(o.gen), "message-id": o.id, "idempotency-key": o.id,
-    ...(o.echo ? { "viz-fence": String(o.echo[1]), "viz-fence-store": o.echo[0] } : {}) };
-  h["viz-signature"] = crypto.sign(null, tReq("POST", p, h, body), o.key).toString("base64");
+    ...(o.echo ? { "viz-fence": String(o.echo[1]), "viz-fence-store": o.echo[0] } : {}), ...(o.try === null ? {} : { "viz-try": o.try ?? aTry() }) };
+  h["viz-signature"] = crypto.sign(null, (o.over ?? tReq)("POST", p, h, body), o.key).toString("base64");
   return { p, h, body };
 }
 const unsigned = (q: SReq): SReq => { const h = { ...q.h }; delete h["viz-signature"]; return { ...q, h }; };
 const sendS = (base: string, q: SReq) => rawSend(base, q.p, q.h, q.body);
 /** whether an answer to `q` is signed over a(q, r) with `pub` */
-function answerVerifies(r: Raw, q: { method: string; p: string; h: Hd; body: Buffer }, pub: crypto.KeyObject): boolean {
+function answerVerifies(r: Raw, q: { method: string; p: string; h: Hd; body: Buffer }, pub: crypto.KeyObject, over = tReq): boolean {
   const sig = r.headers["viz-signature"];
   if (!sig) return false;
-  try { return crypto.verify(null, tAns(r.status, r.headers, tReq(q.method, q.p, q.h, q.body), r.body), pub, Buffer.from(sig, "base64")); } catch { return false; }
+  try { return crypto.verify(null, tAns(r.status, r.headers, over(q.method, q.p, q.h, q.body), r.body), pub, Buffer.from(sig, "base64")); } catch { return false; }
 }
 const codeOfRaw = (r: Raw): unknown => { try { return (JSON.parse(r.body.toString("utf8")) as { code?: unknown }).code; } catch { return undefined; } };
 
@@ -7374,9 +7417,9 @@ async function forwardTo(to: string, q: FakeReq, res: http.ServerResponse, body:
 }
 const bare = (res: http.ServerResponse, status: number, headers: Record<string, string> = {}) => { res.writeHead(status, { "content-type": "application/json", ...headers }); res.end("{}"); };
 /** an answer signed with `key` over a(q, r), as a VIZ receiver's */
-function answerAs(res: http.ServerResponse, q: FakeReq, key: crypto.KeyObject, status: number, hs: Record<string, string>, body: unknown): void {
+function answerAs(res: http.ServerResponse, q: FakeReq, key: crypto.KeyObject, status: number, hs: Record<string, string>, body: unknown, over = tReq): void {
   const b = Buffer.from(JSON.stringify(body));
-  const sig = crypto.sign(null, tAns(status, hs, tReq(q.method, q.path, q.headers, q.body), b), key).toString("base64");
+  const sig = crypto.sign(null, tAns(status, hs, over(q.method, q.path, q.headers, q.body), b), key).toString("base64");
   res.writeHead(status, { "content-type": "application/json", ...hs, "viz-signature": sig });
   res.end(b);
 }
@@ -7736,12 +7779,26 @@ async function gatePeerAuth(mod: Mod, f: Fails, b: Backend): Promise<void> {
       ["its echo's store", (q) => { q.h["viz-fence-store"] = "SZ"; }],
       ["an empty Conversation-Key added", (q) => { q.h["conversation-key"] = ""; }],
       ["a Conversation-Key added", (q) => { q.h["conversation-key"] = "k"; }],
+      ["its Viz-Try", (q) => { q.h["viz-try"] = aTry(); }],
     ];
     for (const [what, change] of changes) {
       const q = tq();
       change(q);
       const r = await sendS(B.url, q);
       f.ok(r.status === 403 && codeOfRaw(r) === PEER, `[${b}] a signed request with ${what} changed: 403 (${r.status} ${r.body.toString()})`);
+    }
+    // a request signed with SA's key and no Viz-Try in its form, over the earlier string or this one: 403 with a reason
+    // that names the header, which a sender of the earlier form cannot verify (so its unit is unknown, never lost)
+    const noTry: [string, string | null, typeof tReq][] = [
+      ["over the earlier string, as a peer of the earlier form", null, tReq1], ["with no Viz-Try", null, tReq],
+      ["with a Viz-Try of 31 digits", aTry().slice(1), tReq], ["with a Viz-Try in upper case", "AB".repeat(16), tReq], ["with an empty Viz-Try", "", tReq],
+    ];
+    for (const [what, t, over] of noTry) {
+      const q = sreq("/v0/x/log/Put", { store: "SA", gen: 1, key: kS.privateKey, id: `t${++tn}`, body: { n: 2 }, try: t, over });
+      reads.length = 0;
+      const r = await sendS(B.url, q);
+      f.ok(r.status === 403 && codeOfRaw(r) === PEER && /Viz-Try/.test(r.body.toString()) && !reads.includes("x") && !answerVerifies(r, { method: "POST", ...q }, kB.publicKey, tReq1),
+        `[${b}] a request signed ${what}: 403 that names Viz-Try, nothing read, and not an answer the earlier form verifies (${r.status} ${r.body.toString()})`);
     }
     // R4's holds: lifted by a signed echo, not by a forged one (the earlier run crashed: no stop record lifts them, O2 (b))
     await B.close({ stop: false });
@@ -7799,6 +7856,10 @@ async function gatePeerAuth(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const notesN: string[] = [];
     const N0 = await run(sink, backendOf(mod, b), { peerAuth: "none", onNotice: (n) => { notesN.push(n); } });
     const rn = await sendS(N0.url, unsigned(sreq("/v0/x/log/Put", { store: "SA", gen: 1, key: kS.privateKey, id: "n1", body: { n: 1 } })));
+    // (a peer of the version before sends no Viz-Try: to a service that verifies nothing, no part of a request)
+    const rn1 = await sendS(N0.url, unsigned(sreq("/v0/x/log/Put", { store: "SA", gen: 1, key: kS.privateKey, id: "n2", body: { n: 1 }, try: null })));
+    const rn2 = await sendS(N0.url, sreq("/v0/x/log/Put", { store: "SA", gen: 1, key: kS.privateKey, id: "n3", body: { n: 1 }, try: null, over: tReq1 }));
+    f.ok(rn1.status === 200 && rn2.status === 200, `[${b}] peerAuth "none": a request without Viz-Try, unsigned or signed over the earlier string, taken (${rn1.status}, ${rn2.status})`);
     f.ok(rn.status === 200 && notesN.some((n) => n.includes("\"none\"") && n.includes("OI-13")), `[${b}] peerAuth "none": the fencing headers taken from anyone, with a notice at the start (${rn.status}; ${JSON.stringify(notesN)})`);
 
     // ---- the sender
@@ -8163,6 +8224,118 @@ async function gatePeerAuth(mod: Mod, f: Fails, b: Backend): Promise<void> {
       first?.done("taken", undefined, undefined, true);
       f.ok(w.retried() && w.open() === 0 && w.unknownOf.length === 1 && w.unknownOf[0] === first,
         `[${b}] a host's wake from the notice hands the unit again, taken at once: settled in the store, and the unit reported unknown is the first attempt's (${w.retried()}; open ${w.open()}; ${w.unknownOf.length} unknown; ${w.unknownOf.map((h) => h === first ? "the first attempt" : "the retry").join(", ")})`);
+    }
+    // 11.4, Lemma AR: a party on the path keeps the peer's signed refusal of the first try, passes the second to the
+    // peer, which takes it, drops its 200 and gives the refusal in its place: it is of another try, so no answer, and the
+    // unit is never settled lost
+    fake.by.set("Rp", (q, res) => {
+      const refusal = (to: FakeReq) => answerAs(res, to, kB.privateKey, 500, { "viz-store": sidB, "viz-generation": String(B.runtime.g) }, { outcome: "error" });
+      if (q.n === 1) { refusal(q); return; }
+      if (q.n === 2) { void rawSend(fake.target, q.path, q.headers, q.body).then(() => refusal(reqsOf("Rp")[0])); return; }
+      void forwardTo(fake.target, q, res);
+    });
+    await go(A, "Rp");
+    const okRp = await until(() => logOpen(beA, "Rp") === 0);
+    f.ok(okRp && reqsOf("Rp").length === 3 && noted("Rp", /does not verify/) && B.runtime.payload("Rp")?.index.log?.length === 1,
+      `[${b}] the peer's signed refusal of the first try given in the place of its 200 to the second: no answer (never lost), reported, handed again and answered (${okRp}; ${reqsOf("Rp").length} requests, 3 expected; ${B.runtime.payload("Rp")?.index.log?.length} units recorded by the peer)`);
+    // a receiver of the earlier form signs its answer over a string without Viz-Try: no answer (never taken or lost),
+    // reported with that cause; the unit is taken once the receiver signs this form
+    let openV1 = -1;
+    fake.by.set("V1", (q, res) => {
+      if (q.n === 1) { answerAs(res, q, kB.privateKey, 200, { "viz-store": sidB, "viz-generation": String(B.runtime.g) }, { outcome: "taken" }, tReq1); return; }
+      if (q.n === 2) { answerAs(res, q, kB.privateKey, 403, { "viz-store": sidB, "viz-generation": String(B.runtime.g) }, { outcome: "refused", code: PEER }, tReq1); return; }
+      if (q.n === 3) openV1 = logOpen(beA, "V1");
+      void forwardTo(fake.target, q, res);
+    });
+    await go(A, "V1");
+    const okV1 = await until(() => reqsOf("V1").length >= 3 && logOpen(beA, "V1") === 0);
+    f.ok(okV1 && openV1 === 2 && reqsOf("V1").length === 3 && noted("V1", /signs another string/) && learned(A, "V1") === sidB,
+      `[${b}] a 200, then a 403, of a receiver that signs over the earlier string: no answer, in flight, reported with that cause (${okV1}; open ${openV1}; ${reqsOf("V1").length} requests)`);
+    // 11.2: which learned peers bind a port, across the modes an operator restarts the service in. Each run hands one
+    // unit, its first request answered as said and any later one with the peer's signed 200: one request when the first
+    // answer settled the unit, two when it was no answer
+    {
+      const keys = authA(), signed200 = (store: string) => (q: FakeReq, res: http.ServerResponse) => answerAs(res, q, kB.privateKey, 200, { "viz-store": store, "viz-generation": "1" }, { outcome: "taken" });
+      const headers = (store: string) => (_q: FakeReq, res: http.ServerResponse) => bare(res, 200, { "viz-store": store, "viz-generation": "1" });
+      const none = (_q: FakeReq, res: http.ServerResponse) => bare(res, 200);
+      type Phase = [auth: HttpT.PeerAuth | undefined, answer: (q: FakeReq, res: http.ServerResponse) => void, requests: number, peer: string | undefined, old?: boolean];
+      // a store written before the payload said how a peer was learned
+      const older = (st: StoreT.Store): StoreT.Store => new Proxy(st, { get(t, k) {
+        const v = Reflect.get(t, k, t) as unknown;
+        if (k === "commit") return (x: string, n: number, g: number, T: StoreT.Txn) => { const { verified: _, ...payload } = T.state.payload as Record<string, unknown>; return t.commit(x, n, g, { ...T, state: { ...T.state, payload: payload as typeof T.state.payload } }); };
+        return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(t) : v;
+      } });
+      const rows: [string, string, Phase[]][] = [
+        ["Sa", "a peer learned under \"none\" does not bind the port of a run with keys", [["none", headers(sidB), 1, sidB], [keys, none, 1, undefined]]],
+        ["Sb", "nor of a run without peerAuth", [["none", headers(sidB), 1, sidB], [undefined, none, 1, undefined]]],
+        ["Sc", "one a verified answer names again binds it, also after a restart", [["none", headers(sidB), 1, sidB], [keys, signed200(sidB), 1, sidB], [keys, none, 2, sidB]]],
+        ["Sd", "one learned with keys binds it still after an answer under \"none\"", [[keys, signed200(sidB), 1, sidB], ["none", headers(sidB), 1, sidB], [keys, none, 2, sidB]]],
+        ["Se", "another store learned under \"none\" in its place does not", [[keys, signed200(sidB), 1, sidB], ["none", headers("SX"), 1, "SX"], [keys, none, 1, undefined]]],
+        ["Sf", "one of a store written before the mark binds it, and an answer under \"none\" does not change that", [["none", headers(sidB), 1, sidB, true], ["none", headers(sidB), 1, sidB], [keys, none, 2, sidB]]],
+      ];
+      for (const [e, what, phases] of rows) {
+        const beS = backendOf(mod, b), got: string[] = [];
+        for (const [auth, answer, , , old] of phases) {
+          const from = reqsOf(e).length;
+          fake.by.set(e, (q, res) => { (q.n === from + 1 ? answer : signed200(sidB))(q, res); });
+          const S = await run(impl, beS, optsA({ peerAuth: auth, ...(old ? { wrap: older } : {}) }));
+          await go(S, e);
+          await until(() => logOpen(beS, e) === 0 && reqsOf(e).length > from, 1500);
+          got.push(`${reqsOf(e).length - from} ${learned(S, e)}${logOpen(beS, e) ? " open" : ""}`);
+          await S.close();
+        }
+        const want = phases.map(([, , n, peer]) => `${n} ${peer}`);
+        f.ok(got.join() === want.join(), `[${b}] ${what} (requests and learned peer of each run: ${got.join(", ")}; expected ${want.join(", ")})`);
+      }
+    }
+    // and judged at the settlement by the mark as it is then: on a keyed port whose peer was learned under "none", a run
+    // with keys has one hand-off open when another conversation's verified answer marks the peer
+    {
+      const three = await k3ImplGen(mod), beM = backendOf(mod, b), sidM = await idOf(three, beM), held: { res?: http.ServerResponse } = {};
+      const RM = await run(await k3SinkGen(mod), backendOf(mod, b), { peerAuth: { key: kB.privateKey, peers: { [sidM]: kA.publicKey } } });
+      const sidR = RM.runtime.storeId, open = () => { const D = beM.now().read("Km"); return (D.state?.man.live ?? []).filter((r) => r.kind === "outbox" && r.status === "unsettled").length; };
+      const optsM = (peerAuth: HttpT.PeerAuth): Opts => ({ peers: { log: fake.url }, retryDelay: 40, attempts: 2, timeout: 2000, onNotice: (n) => { notesA.push(n); }, onBreach, fresh: () => `#k${++kn}`, peerAuth });
+      fake.by.set("Km", (q, res) => {
+        if (q.n === 1) bare(res, 200, { "viz-store": sidR, "viz-generation": "1" });
+        else if (q.n === 2) { held.res = res; fake.hung.push(res); } else void forwardTo(RM.url, q, res);
+      });
+      let M = await run(three, beM, optsM("none"));
+      await go(M, "Km");
+      await until(() => M.runtime.payload("Km")?.peers.log === sidR);
+      const before = M.runtime.payload("Km")?.verified?.log;
+      await M.close();
+      M = await run(three, beM, optsM({ key: kA.privateKey, peers: { [sidR]: kB.publicKey } }));
+      await go(M, "Km");
+      await until(() => held.res !== undefined);
+      await go(M, "Km");
+      const marked = await until(() => M.runtime.payload("Km")?.verified?.log === true);
+      if (held.res) bare(held.res, 200);
+      const okM = await until(() => reqsOf("Km").length >= 4 && open() === 0);
+      f.ok(before === false && marked && okM && M.runtime.payload("Km")?.peers.log === sidR && noted("Km", /first verified since/),
+        `[${b}] a bare 200 to a hand-off made before the port's peer, learned under "none", was verified, answered after: no answer, the peer kept, reported, handed again and taken (${before} ${marked} ${okM}; ${reqsOf("Km").length} requests; open ${open()}; peer ${M.runtime.payload("Km")?.peers.log}; notices ${JSON.stringify(notesA.filter((n) => n.includes("'Km'")))})`);
+    }
+    // the mark in the runtime, with a scripted transport that says how it knows the answering run, or not
+    {
+      const handed: DurT.HandOff[] = [], got: string[] = [];
+      const dr = new mod.D.DurableRuntime(impl, { store: backendOf(mod, b).forRun(), generation: 1, clock: () => 1000, onBreach: () => {}, binds: () => true,
+        transport: (h) => { if (h.queue.port === "log") handed.push(h); else h.done("taken"); } });
+      dr.start();
+      for (const by of [{ store: "SB", generation: 1, verified: false }, { store: "SC", generation: 1 }, { store: "SB", generation: 1, verified: false }, undefined, { store: "SC", generation: 1, verified: true }]) {
+        dr.receive("Mk", "cli", "Go", [1], { id: `m${got.length}` });
+        const h = handed.at(-1);
+        h?.done("taken", by, undefined, by === undefined);
+        const P = dr.payload("Mk");
+        got.push(`${h?.bound === true} ${P?.peers.log}/${P?.verified?.log}`);
+      }
+      const want = ["false SB/false", "false SC/undefined", "true SB/false", "false undefined/undefined", "false SC/true"];
+      f.ok(got.join() === want.join(), `[${b}] whether the port was bound at each hand-off, and its peer and mark after it: a transport that does not say leaves no mark, and a forgotten peer none (${got.join(", ")}; expected ${want.join(", ")})`);
+    }
+    // 11.2, NT: every request a run with keys signed here has its Viz-Try, in its form, and no two the same; no other has one
+    {
+      const keyed = fake.reqs.filter((q) => q.headers["viz-signature"] !== undefined), tries = keyed.map((q) => q.headers["viz-try"] ?? "");
+      const other = fake.reqs.filter((q) => q.headers["viz-signature"] === undefined && q.headers["viz-try"] !== undefined).length;
+      f.ok(keyed.length > 50 && tries.every((t) => /^[0-9a-f]{32}$/.test(t)) && new Set(tries).size === tries.length && other === 0,
+        `[${b}] the Viz-Try of the ${keyed.length} signed requests: 32 hex digits, no two the same, and none on a request not signed (${new Set(tries).size} values; ${tries.filter((t) => !/^[0-9a-f]{32}$/.test(t)).length} not in the form; ${other} without a signature)`);
     }
   } finally {
     for (const s of servers) await s.close({ stop: false });
@@ -12169,7 +12342,7 @@ async function gateRetention(mod: Mod, f: Fails, b: Backend): Promise<void> {
       const sunit = (x: string, ids: string[]): SReq => {
         const p = `/v0/${x}/log`;
         const body = Buffer.from(JSON.stringify({ messages: ids.map((id) => ({ message: "Put", id, fields: { n: 1 } })) }));
-        const h: Record<string, string> = { "content-type": "application/json", "viz-store": sidA, "viz-generation": "1" };
+        const h: Record<string, string> = { "content-type": "application/json", "viz-store": sidA, "viz-generation": "1", "viz-try": aTry() };
         h["viz-signature"] = crypto.sign(null, tReq("POST", p, h, body), kA.privateKey).toString("base64");
         return { p, h, body };
       };
@@ -12408,7 +12581,12 @@ const OWN_GATE: Record<string, string[]> = {
     "timer-clock-firing-lost", "timer-clock-back-lost", "timer-clock-cuts-step", "timer-clock-part-ms",
     "peers-uncaught", "peers-lost-at-once", "clock-getter-unmarked",
   ],
-  "peer-auth": ["overtaken-wake-cleared", "overtaken-attempt-waits"],
+  "peer-auth": [
+    "overtaken-wake-cleared", "overtaken-attempt-waits",
+    "peer-try-unsigned", "peer-try-per-handoff", "peer-try-count", "peer-no-try-taken", "peer-try-any-form", "peer-none-binds",
+    "peer-none-binds-late", "peer-bound-by-peer", "peer-unmarked-free", "peer-none-unmarked", "peer-keys-unmarked",
+    "peer-none-marks-known", "peer-mark-inherited", "peer-mark-unsaid-kept", "peer-mark-outlives",
+  ],
   "peer-handoffs": [
     "handoff-body-string", "untravelled-cause-unnamed", "retry-after-any-date", "retry-after-asctime-unread",
     "retry-after-impossible-date", "retry-after-century", "timeout-over-longest-timer", "peer-key-private-encoded", "pause-over-longest-timer",

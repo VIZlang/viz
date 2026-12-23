@@ -106,6 +106,17 @@ breaking changes.
   next. The commit of a refused unit now keeps, in the ledger of the responses reported late, those that the instance
   before the unit owes, so each is reported once; one of a trigger inside the unit goes with the unit. The statement and
   its proof are in docs/design/po11-proof.md, section 9.
+- **A signed refusal of one try could be given to a later one (docs/design/durable-op6.md 11.2, Lemma AT).** With
+  `peerAuth` keys and no `https:`, a party on the path could record the refusal of a hand-off's first try and give it in
+  the place of the answer to the next, which the receiver had taken: the unit was settled `lost`. Each try is now signed
+  with a value of its own, the new header `Viz-Try` (128 random bits), so an answer verifies for its own try only. **The
+  signed string changes** (`viz-request-2`): two services with keys are upgraded together, and until then each hand-off
+  between them stays in flight, reported on both sides. Without keys nothing on the wire changes. `https:` between the
+  peers is still needed against a party that sends a refused request again itself (the assumption NR).
+- **A peer learned under `peerAuth: "none"` bound its port after the switch to keys.** If the receiver there was by then
+  one outside VIZ, no answer of it settled a unit, and the queue waited. The durable store now says how each peer was
+  learned (`Payload.verified`), and one learned under `"none"` binds nothing (`HandOff.bound`). One of a store written
+  before binds, as it did, until an answer says more.
 - **The ledger of the responses reported late grew with each of them, in the runtime and in the durable store (OP-11).** An
   instance now keeps the entries of what it still owes, at most one for each `respond … within` property. What is
   reported does not change.

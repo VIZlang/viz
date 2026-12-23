@@ -1731,13 +1731,15 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
   fencing rules R3 and R4 take effect only for an authenticated store) added to durable-op6.md, closes the attack for
   every client. (c) is not recommended: it adds configuration and proves nothing. **(a) as designed (decided by the
   owner, 2026-12-21; durable-op6.md section 11, built with item 1's M4c):** an Ed25519 signature (`node:crypto`) in
-  `Viz-Signature` over a canonical string of the method, the path, the four fencing headers, `Message-Id`,
-  `Idempotency-Key`, `Conversation-Key` and the body itself (length-prefixed), checked with the key `peerAuth.peers`
+  `Viz-Signature` over a canonical string of the method, the path, the four fencing headers, a value drawn for each try
+  (`Viz-Try`, added on 2026-12-23), `Message-Id`, `Idempotency-Key`, `Conversation-Key` and the body itself
+  (length-prefixed), checked with the key `peerAuth.peers`
   binds to the `Viz-Store` named, after the body is read and before anything of the instance is read (check 7 (a) of
   3.4), refused with 403 `runtime.peer_unauthenticated`; fencing headers refused when no keys are configured,
   `peerAuth: "none"` keeping the old behavior with a notice (a breaking change); answers signed too, over a string
   that carries the request's string itself, and verified by the sender before it raises a fence, learns a peer or
-  stops on a 412; a replayed signed request a network copy, with no nonce or timestamp (Lemma AR); PK and EU named.
+  stops on a 412; a replayed signed request a network copy, with no nonce or timestamp the receiver checks (Lemma AR),
+  and an answer of one try only (Lemma AT); PK, EU, NT and NR named.
   The proof that R3 and R4 take effect only for an authenticated store is its Lemma AP.
 - **OI-14, a retry with other credentials.** The sender of an attempt is what `authenticate` derives from the
   credentials `auth` gives at that attempt, and the library does not check that they authenticate as `r`'s first
