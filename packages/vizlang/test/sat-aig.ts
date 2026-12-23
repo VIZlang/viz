@@ -120,7 +120,7 @@ function simulate(m: Sequential, state: readonly number[], inputs: readonly (rea
 console.log("[models: the cone of influence and the unrolling]");
 {
   const rnd = rng(8), wrong: string[] = [];
-  let reached = 0, unreached = 0, dropped = 0, several = 0, stubs = 0, deep = 0, most = 0;
+  let reached = 0, unreached = 0, dropped = 0, several = 0, stubs = 0, deep = 0, empty = 0, most = 0;
   const few = { reached: 0, unreached: 0 }; // on the small models
   for (let i = 0; i < 280; i++) {
     const large = i >= 250, DEPTH = large ? 10 : 3; // the large ones are the BMC family of 6.1: up to 64 states
@@ -167,18 +167,21 @@ console.log("[models: the cone of influence and the unrolling]");
         const names = upTo(query.aig.leaves).flatMap((n) => [2 * n, 2 * n + 1]).flatMap((l) => { try { return [Math.abs(e.of(l) as number)]; } catch { return []; } });
         const stub = !large && i % 5 === 0; // the stub of sat-lib.ts shares nothing with the solver
         for (const solve of [solveWithProof, ...(stub ? [solveOn([...new Set(names)])] : [])]) {
-          const r = stub && cnf.some((c) => c.length === 0) ? { result: "unsat" as const, proof: new Int32Array(0) } : solve(cnf);
+          const r = solve(cnf);
           if (r.result === "unsat" ? can || !checkLrat(cnf, r.proof).accepted : r.result !== "sat" || !can || !cnf.every((c) => c.some((l) => r.model[Math.abs(l) - 1] === Math.sign(l)))) wrong.push(`bad literal ${j} at step ${k}: ${r.result}, and it is ${can ? "" : "not "}reached`);
         }
-        if (stub) stubs++;
-        if (large) deep++;
+        // a query with an empty clause is answered by that clause, and tells nothing about a solver
+        if (cnf.some((c) => c.length === 0)) empty++; else {
+          if (stub) stubs++;
+          if (large) deep++;
+        }
         most = Math.max(most, query.aig.ands.length / 2);
         if (can) reached++; else unreached++;
         if (!large) few[can ? "reached" : "unreached"]++;
       }
     }
   }
-  line(wrong.length === 0 && dropped > 50 && several > 30 && few.reached > 50 && few.unreached > 50 && reached > 100 && unreached > 100 && stubs > 20 && deep > 100 && most > 150, `280 random models, to depth 3, or to 10 with up to 64 states: the unrolling and the cone of influence (smaller in ${dropped}) have the values of 3,360 runs, and the cone has what the definition reads (${several} of the small models have more than one constraint); on 130 of them, the solver on the unrolling reaches the ${reached} bad literals that a search by states reaches, and refutes the ${unreached} others (${few.reached} and ${few.unreached} on the small ones; up to ${most} ANDs; the stub agrees on ${stubs})${wrong.length ? `: ${wrong[0]}` : ""}`);
+  line(wrong.length === 0 && dropped > 50 && several > 30 && few.reached > 50 && few.unreached > 50 && reached > 100 && unreached > 100 && stubs > 20 && deep > 100 && most > 150, `280 random models, to depth 3, or to 10 with up to 64 states: the unrolling and the cone of influence (smaller in ${dropped}) have the values of 3,360 runs, and the cone has what the definition reads (${several} of the small models have more than one constraint); on 130 of them, the solver on the unrolling reaches the ${reached} bad literals that a search by states reaches, and refutes the ${unreached} others (${few.reached} and ${few.unreached} on the small ones; up to ${most} ANDs; ${empty} of all these queries have an empty clause, which leaves a solver nothing to do; of the others, ${deep} are on the large models, and the stub agrees on ${stubs})${wrong.length ? `: ${wrong[0]}` : ""}`);
 }
 
 {

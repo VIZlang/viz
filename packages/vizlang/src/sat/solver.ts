@@ -12,9 +12,10 @@
 // for one formula without assumptions (decision Q5): with the option on, assumptions and clauses after a call are refused.
 //
 // Inside, a variable is an index from 0 and a literal is 2v + s (s = 1: negative), so l ^ 1 is the complement.
-// A clause is a run of cells of the arena: its size, its flags, its id, then its literals. Its reference is the offset
-// of the first cell. The clauses given have the ids 1, 2, ... in their order; a learned or shortened clause takes the next
-// one. A clause of two literals or more is watched by its cells 0 and 1.
+// A clause is a run of cells of the arena: its size, its flags, its id, the literal where the last search for a new watch
+// ended (2 at first), then its literals. Its reference is the offset of the first cell. The clauses given have the ids 1,
+// 2, ... in their order; a learned or shortened clause takes the next one. A clause of two literals or more is watched by
+// its literals 0 and 1.
 //
 // The members marked "internal" are not part of the interface. They are visible for the tests, which check the
 // invariants between two steps of the search, and for the proof's emission.
@@ -22,9 +23,10 @@ import { VarOrder } from "./order.js";
 import { Limit, ProofLog } from "./proof.js";
 import type { Answer, Budget, Solver, SolverStats } from "./types.js";
 
-export const HEADER = 3;
+export const HEADER = 4;
 const FLAGS = 1;
 const ID = 2;
+const FROM = 3;
 /** a cell left over by a clause that was shortened in place; the walk over the arena steps over it */
 const PAD = -1;
 
@@ -299,7 +301,8 @@ export class CdclSolver implements Solver {
     return { ...this.counts };
   }
 
-  /** The proof written so far, in the checker's stream: a refutation after "unsat". It is given once. */
+  /** The part of the proof written since the last call of takeProof, in the checker's stream. All the parts, joined in
+   *  their order, are the proof, a refutation after "unsat"; and all of them count for maxProof. */
   takeProof(): Int32Array {
     if (this.proof === null) throw new Error("the solver was made without the option proof");
     return this.proof.take();
@@ -522,11 +525,20 @@ export class CdclSolver implements Solver {
           const base = ref + HEADER;
           implied = arena[base]! ^ arena[base + 1]! ^ gone; // the other watched literal
           if (values[implied]! <= 0) {
-            const stop = base + arena[ref]!;
-            let at = base + 2;
+            // from where the last search ended, and round: while literals only become false, all the searches of a clause
+            // together go over it once or twice (Gent, "Optimal Implementation of Watched Literals and More General
+            // Techniques", JAIR 2013)
+            const stop = base + arena[ref]!, last = base + arena[ref + FROM]!;
+            let at = last;
             while (at < stop && values[arena[at]!]! < 0) at++;
+            if (at === stop) {
+              at = base + 2;
+              while (at < last && values[arena[at]!]! < 0) at++;
+              if (at === last) at = stop;
+            }
             if (at < stop) {
               const next = arena[at]!;
+              arena[ref + FROM] = at - base;
               arena[base] = implied;
               arena[base + 1] = next;
               arena[at] = gone;
@@ -801,6 +813,7 @@ export class CdclSolver implements Solver {
     arena[ref] = size;
     arena[ref + FLAGS] = flags;
     arena[ref + ID] = id;
+    arena[ref + FROM] = 2;
     for (let i = 0; i < size; i++) arena[ref + HEADER + i] = lits[i]!;
     this.arenaUsed = need;
     if (flags & LEARNED) this.counts.learned++;
@@ -934,6 +947,7 @@ export class CdclSolver implements Solver {
     const size = to - ref - HEADER, flags = arena[ref + FLAGS]!;
     arena[ref] = size;
     arena[ref + ID] = id;
+    arena[ref + FROM] = 2;
     if (flags >> LBD_SHIFT > size) arena[ref + FLAGS] = (flags & (LEARNED | USED)) | (size << LBD_SHIFT);
     this.counts.strengthened++;
   }

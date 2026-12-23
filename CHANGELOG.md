@@ -848,7 +848,12 @@ breaking changes.
   and `freeze`. A core is not trusted: the proof document states what is claimed (K1'), which is what the checker accepts
   of the clauses given and the core as units, solved again with a proof. The gate, in `sat-cdcl`: 600 random sequences
   and three larger ones, each answer compared with a fresh solver and, on the small ones, with enumeration, and each core
-  certified. Nothing of it is exported or used by a command, and no verdict changes.
+  certified. Its review found no wrong answer, and these, corrected: a proof taken in parts could pass `maxProof`, for the
+  parts already taken did not count; the search for a new watch took quadratic time in a long clause (80,000 literals:
+  10 s, now 0.03 s); and the proof document said that a core that names an activation literal shows that its group was
+  used, which is wrong when the assumptions hold its complement too (the claims of K1' are untouched). The gates now
+  also have limits and budgets under assumptions, and each incremental sequence twice. Nothing of it is exported or used
+  by a command, and no verdict changes.
 - **The CDCL solver of 0.3, and the proofs it writes (milestones M0.3 and M0.4; docs/design/0.3-m0-solver.md, 3).**
   `src/sat/solver.ts`, not trusted: two watched literals, first unique implication points with recursive minimization,
   EVSIDS, phase saving, Luby restarts, three tiers of learned clauses, simplification at level 0, and budgets that count
