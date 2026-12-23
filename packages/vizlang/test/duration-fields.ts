@@ -1,7 +1,7 @@
 // A message field of a `duration` type in a service without `time`: the environment sends each of its values, in the
 // default search, as an enum's (a program of the forms of 0.1 also with workers). The verdicts are compared with the reference explorer
-// (test/differential/reference.ts), which lists every value, and with the same program checked with a clock. Engine
-// E4 refuses the program with a reason (docs/spec.md, "Engine E4": subset).
+// (test/differential/reference.ts), which lists every value, with the same program checked with a clock, and with engine
+// E4, which keeps these values in the skeleton of a state (docs/design/item5-proof.md).
 //   tsx test/duration-fields.ts
 import { check, disposeWorkers, runComponent } from "../src/check/oracle.js";
 import { parStats, parallelHooks } from "../src/check/par.js";
@@ -43,7 +43,12 @@ for (const [name, p, want, sees] of cases) {
     line(sees.every((ms) => steps.includes(String(ms)) || steps.includes("7d")), `  its counterexample shows the value: ${steps.slice(0, 160)}`);
   }
   const e4 = attempt(() => check(svc, p.comp, { engine: "bdd" }));
-  line(/^error: .*outside engine E4.*values of a duration type/.test(show(e4)), `  engine E4 refuses it: ${show(e4)}`);
+  line(show(e4) === want, `  engine E4: ${show(e4)}`);
+  if (want !== "proved") {
+    const steps = typeof e4 !== "string" && e4.result === "violation" ? e4.steps : [], replay = runComponent(svc, p.comp, { trace: steps });
+    line(replay.result === "violation" && JSON.stringify(replay.steps) === JSON.stringify(steps), `  viz run replays the counterexample of E4 (${replay.result})`);
+    line(typeof serial !== "string" && serial.result === "violation" && steps.length === serial.steps.length, `  it is as long as the default search's (${steps.length} steps)`);
+  }
 }
 { // the search of the forms of 0.1, serial and with workers that do expand states
   const svc = `${G}type K = opaque\ncontract F { key k: K  message Put(g: G)  message Ok  message Week  queue 1  protocol { initial I  I ? Put -> W  W ! Ok -> I  W ! Week -> I } }\nservice S { provides cli: F max 2  property p: never cli!Week }`;
@@ -56,14 +61,14 @@ for (const [name, p, want, sees] of cases) {
     line(show(serial) === want && text(serial) === text(workers) && parStats.statesSent > sent, `with a key, ${name}: ${show(serial)}, the same with 2 workers, which expanded ${parStats.statesSent - sent} states`);
   }
 }
-// a duration only in a variable, and only in a parameter of an external: E4 refuses both
+// a duration only in a variable, and only in a parameter of an external
 const N = "contract F { message Put(n: int[0..1])  message Ok  queue 1  protocol { initial I  I ? Put -> W  W ! Ok -> I } }\n";
 for (const [name, svc, comp] of [
   ["a variable", `${G}${N}service S { provides cli: F }`, "component C for S { var g: G = 3d  on cli?Put(n) { send cli!Ok } }"],
   ["an external's parameter", `${G}type T = opaque\n${N.replace("n: int[0..1]", "n: T")}service S { provides cli: F  external e(g: G): bool }`, "component C for S { on cli?Put(n) { send cli!Ok } }"],
 ] as const) {
   const e2 = attempt(() => check(svc, comp)), e4 = attempt(() => check(svc, comp, { engine: "bdd" }));
-  line(show(e2) === "proved" && /outside engine E4.*values of a duration type/.test(show(e4)), `a duration in ${name} only: ${show(e2)}; engine E4: ${show(e4)}`);
+  line(show(e2) === "proved" && show(e4) === "proved", `a duration in ${name} only: ${show(e2)}; engine E4: ${show(e4)}`);
 }
 await disposeWorkers();
 console.log(failures ? `${failures} FAILED, ${passes} passed` : `all ${passes} checks passed`);
