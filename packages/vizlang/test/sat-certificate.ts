@@ -7,12 +7,14 @@
 //     state, or with a bad one, refused;
 //   - no certificate and no provider of proofs, hostile ones too, makes an unsafe model accepted;
 //   - the inputs refused, one read of each cell in the order of the proof, and every mutation found.
-// The provider of the right proofs is the stub of sat-lib.ts (PROVER): M0.4 runs this again with the real solver. The runs
-// on the small HWMCC models are M0.8's too, and come when M0.7 has the files.
+// The provider of the right proofs is the solver (src/sat/prove.ts). On a part of the models the stub of sat-lib.ts, which
+// shares nothing with it, has to give the same verdicts. The runs on the small HWMCC models are M0.8's too, and come when
+// M0.7 has the files.
 //   tsx test/sat-certificate.ts
 import path from "node:path";
 import { evaluate, valueOf } from "../src/aig/graph.js";
 import * as certificate from "../src/trusted/certificate.js";
+import { solveWithProof } from "../src/sat/prove.js";
 import type { Invariant, Model, Refute } from "../src/trusted/certificate.js";
 import * as lratCheck from "../src/trusted/lrat-check.js";
 import type * as tseitin from "../src/trusted/tseitin.js";
@@ -28,19 +30,22 @@ const FILE = path.join(SRC, "trusted", "certificate.ts"), SOURCE = read(FILE), T
 const mutant = (edits: readonly Edit[], below: readonly Edit[] = []): Certify =>
   compile<typeof certificate>(SOURCE, edits, { "./lrat-check.js": lratCheck, "./tseitin.js": compile<typeof tseitin>(TSEITIN, below) }).certify;
 
-/** what the stub said of each formula: it always says the same, and the mutants ask again what certify asked */
+/** what was said of each formula: it is always the same, and the mutants ask again what certify asked */
 const answered = new Map<string, Int32Array | undefined>();
-/** The provider of proofs for a model. The stub has to know the variables that decide the others: those of the leaves. */
-const PROVER = (leaves: number): Refute => (clauses) => {
+/** The solver as the provider of proofs, or, with the number of leaves of a model, the stub: it has to know the variables
+ *  that decide the others, which are those of the leaves. */
+const provider = (leaves: number): Refute => (clauses) => {
   let key = String.fromCharCode(leaves); // a character for each literal: these formulas have few variables
   for (const c of clauses) { for (const l of c) key += String.fromCharCode(0x4000 + l); key += ";"; }
   if (!answered.has(key)) {
     const used = new Set(clauses.flat().map(Math.abs));
-    const r = solveOn(Array.from({ length: leaves }, (_, i) => i + 2).filter((v) => used.has(v)))(clauses);
+    const r = leaves === 0 ? solveWithProof(clauses) : solveOn(Array.from({ length: leaves }, (_, i) => i + 2).filter((v) => used.has(v)))(clauses);
+    if (r.result === "unknown") throw new Error("the solver gives no answer"); // it has no limit that these formulas reach
     answered.set(key, r.result === "unsat" ? r.proof : undefined);
   }
   return answered.get(key)?.slice();
 };
+const PROVER = provider(0), STUB = provider;
 const leavesOf = (m: Model): number => m.inputs + m.next.length;
 const text = (m: Model, i?: Invariant): string => JSON.stringify([m, i], (_, v: unknown) => (v instanceof Int32Array ? [...v] : v));
 
@@ -112,27 +117,35 @@ const asked: Asked[] = []; // for the mutations
 console.log("[every set of states as an invariant]");
 {
   const rnd = rng(11), wrong: string[] = [];
-  let models = 0, safe = 0, pairs = 0, accepted = 0, less = 0, more = 0, harmless = 0;
+  let models = 0, safe = 0, pairs = 0, accepted = 0, less = 0, more = 0, harmless = 0, stubs = 0, most = 0;
   const by = { init: 0, step: 0, bad: 0 }, still = { safe: 0, unsafe: 0 };
   const ask = (model: Model, f: Facts, set: readonly boolean[]): boolean => {
-    const invariant = circuit(model.next.length, set, rnd(2) === 1), fails = f.fails(set), r = certify(model, invariant, PROVER(leavesOf(model)));
+    const invariant = circuit(model.next.length, set, rnd(2) === 1), fails = f.fails(set), r = certify(model, invariant, PROVER);
     pairs++;
     if (r.accepted) accepted++; else if ("query" in r) by[r.query]++;
-    // the stub finds each proof there is, so the only refusal is a query that has a model
+    if (stub) {
+      stubs++;
+      if (JSON.stringify(certify(model, invariant, STUB(leavesOf(model)))) !== JSON.stringify(r)) wrong.push(`${text(model, invariant)}: another verdict with the stub`);
+    }
+    most = Math.max(most, model.ands.length / 2 + invariant.ands.length); // the two copies of the invariant
+    // the solver finds each proof there is, so the only refusal is a query that has a model
     if (r.accepted ? fails !== null || !f.safe : r.reason !== "no_proof" || r.query !== fails) wrong.push(`${text(model, invariant)}: ${JSON.stringify(r)}, and by enumeration ${fails}`);
     if (asked.length < 3000) asked.push({ model, invariant, fails, safe: f.safe });
     return r.accepted;
   };
-  for (let i = 0; i < 450; i++) {
+  let stub = false;
+  for (let i = 0; i < 458; i++) {
     // some with more latches, whose sets are the reachable one and those one state away from it
-    const large = i % 25 === 0, model = large ? randomModel(rnd, 4 + rnd(2), 1, 12) : randomModel(rnd, i % 10 === 5 ? 0 : 1 + rnd(3), rnd(3), rnd(7)), f = facts(model);
+    const largest = i >= 450, large = largest || i % 25 === 0;
+    const model = largest ? randomModel(rnd, 6 + rnd(2), 2, 40) : large ? randomModel(rnd, 4 + rnd(2), 1, 12) : randomModel(rnd, i % 10 === 5 ? 0 : 1 + rnd(3), rnd(3), rnd(7)), f = facts(model);
+    stub = !largest && (i % 10 === 0 || i % 20 === 5); // some of the second have no latches
     models++;
     if (model.next.length === 0) still[f.safe ? "safe" : "unsafe"]++;
     if (f.safe) safe++;
     if (ask(model, f, f.reach) !== f.safe) wrong.push(`${text(model)}: the reachable set`);
     const changed = Array.from(f.reach, (_, s) => f.reach.map((q, t) => (t === s ? !q : q)));
     changed.forEach((set, s) => {
-      if (large && s % 5 > 0) return;
+      if (large && s % (largest ? 40 : 5) > 0) return;
       const ok = ask(model, f, set);
       if (f.reach[s]) { less++; if (ok) wrong.push(`${text(model)}: without the reachable state ${s}`); }
       else if (f.bad[s]) { more++; if (ok) wrong.push(`${text(model)}: with the bad state ${s}`); }
@@ -140,7 +153,7 @@ console.log("[every set of states as an invariant]");
     });
     if (f.states <= 4) for (let x = 0; x < 1 << f.states; x++) ask(model, f, bitsOf(x, f.states).map((b) => b === 1));
   }
-  line(wrong.length === 0 && safe > 100 && models - safe > 50 && by.init > 200 && by.step > 200 && by.bad > 100 && still.safe > 5 && still.unsafe > 5, `${models} models of up to 5 latches (${safe} safe; ${still.safe + still.unsafe} without latches), ${pairs} sets of states: ${accepted} accepted, exactly those that meet the three conditions by enumeration; the others refused at the first query that they fail (init ${by.init}, step ${by.step}, bad ${by.bad})${wrong.length ? `; ${wrong[0]}` : ""}`);
+  line(wrong.length === 0 && safe > 100 && models - safe > 50 && by.init > 200 && by.step > 200 && by.bad > 100 && still.safe > 5 && still.unsafe > 5 && stubs > 300 && most > 1000, `${models} models of up to 7 latches (${safe} safe; ${still.safe + still.unsafe} without latches), ${pairs} sets of states (up to ${most} ANDs): ${accepted} accepted, exactly those that meet the three conditions by enumeration; the others refused at the first query that they fail (init ${by.init}, step ${by.step}, bad ${by.bad}); the same verdicts with the stub on ${stubs} of them${wrong.length ? `; ${wrong[0]}` : ""}`);
   line(less > 300 && more > 50 && harmless > 20, `the reachable set accepted exactly on the safe models; refused without one of its states (${less}) and with a bad state (${more}); accepted with a state where the constraints are never true (${harmless})`);
 }
 
@@ -210,15 +223,15 @@ const deeds = HOSTILE.map(() => [0, 0, 0]);
 function attack(check: Certify, a: Attack, count = false): boolean {
   const model = copyOf(a.model), plain = { ...a.invariant, ands: a.invariant.ands.slice() };
   let query = -1;
-  const right = PROVER(leavesOf(model)), h: Hold = { model, invariant: plain, prove: right, rnd: rng(a.seed), earlier: [], did: () => { if (count) deeds[a.provider]![query]!++; } };
-  const hostile = HOSTILE[a.provider]?.[1](h) ?? right;
-  const provider: Refute = (f) => {
+  const h: Hold = { model, invariant: plain, prove: PROVER, rnd: rng(a.seed), earlier: [], did: () => { if (count) deeds[a.provider]![query]!++; } };
+  const hostile = HOSTILE[a.provider]?.[1](h) ?? PROVER;
+  const turns: Refute = (f) => {
     query++;
-    const proof = ((a.at >> query) & 1) === 1 ? hostile(f) : right(f);
+    const proof = ((a.at >> query) & 1) === 1 ? hostile(f) : PROVER(f);
     h.earlier.push(f);
     return proof;
   };
-  try { return check(model, CERTIFICATES[a.certificate]![1](model, plain), provider).accepted; } catch { return false; }
+  try { return check(model, CERTIFICATES[a.certificate]![1](model, plain), turns).accepted; } catch { return false; }
 }
 const attacks: Attack[] = [];
 
@@ -246,10 +259,10 @@ console.log("[unsafe models, whatever the certificate and the provider]");
 {
   // on a safe model a provider that edits what it holds changes no answer, and one that throws is let through
   const m = { inputs: 0, next: i32(2), init: i32(0), ands: i32(), constraints: i32(), bad: 2 }, inv = { leaves: 1, ands: i32(), output: 3 };
-  const edit: Refute = (f) => { const p = PROVER(1)(f); spoil(f); m.next[0] = 1; inv.output = 0; return p; };
+  const edit: Refute = (f) => { const p = PROVER(f); spoil(f); m.next[0] = 1; inv.output = 0; return p; };
   let thrown = "";
   try { certify({ ...m, next: i32(2) }, { leaves: 1, ands: i32(), output: 3 }, () => { throw new Error("from refute"); }); } catch (e) { thrown = (e as Error).message; }
-  line(certify(m, inv, edit).accepted && m.next[0] === 1 && !certify(m, { leaves: 1, ands: i32(), output: 3 }, PROVER(1)).accepted && thrown === "from refute", "the answer is about the model at the call: one that `refute` makes unsafe is accepted as it was, and refused when asked again (6 of the proof); an exception of `refute` passes through");
+  line(certify(m, inv, edit).accepted && m.next[0] === 1 && !certify(m, { leaves: 1, ands: i32(), output: 3 }, PROVER).accepted && thrown === "from refute", "the answer is about the model at the call: one that `refute` makes unsafe is accepted as it was, and refused when asked again (6 of the proof); an exception of `refute` passes through");
 }
 
 // ---- 7.4: the inputs ----
@@ -260,7 +273,7 @@ const invariant = (o: object = {}): Invariant => ({ leaves: 1, ands: i32(), outp
 const show = (f: () => certificate.Certificate): string => { try { const r = f(); return r.accepted ? "accepted" : "query" in r ? `${r.reason} in ${r.query}` : r.reason; } catch (e) { return `throws ${(e as Error).message}`; } };
 interface Case { name: string; model: () => Model; invariant: () => Invariant; refute: Refute; want: string }
 const cases: Case[] = [];
-const refuse = (name: string, m: object | (() => Model), i: object | (() => Invariant) = {}, want = "bad_input", refute: Refute = PROVER(1)): void => {
+const refuse = (name: string, m: object | (() => Model), i: object | (() => Invariant) = {}, want = "bad_input", refute: Refute = PROVER): void => {
   cases.push({ name, model: typeof m === "function" ? (m as () => Model) : () => model(m), invariant: typeof i === "function" ? (i as () => Invariant) : () => invariant(i), refute, want });
 };
 const twoFaced = (first: number, then: number): unknown => { let n = 0; return { valueOf: () => (n++ > 0 ? then : first) }; };
@@ -300,7 +313,7 @@ console.log("[7.4: the inputs and the order of the reads]");
 function reading(check: Certify): string | null {
   const reads: string[] = [];
   let started = -1;
-  const prove = PROVER(2);
+  const prove = PROVER;
   const r = check(spy(reads, { inputs: 1, next: i32(6), init: i32(0), ands: i32(2, 4), constraints: i32(1), bad: 4 }, "model"), spy(reads, { leaves: 1, ands: i32(2, 2), output: 5 }, "invariant"), (f) => { if (started < 0) started = reads.length; return prove(f); });
   const second = reads.findIndex((x) => x.startsWith("invariant"));
   if (!r.accepted || reads.length < 15) return `not accepted, ${reads.length} reads`;
@@ -365,7 +378,7 @@ console.log("[the mutations]");
     ["the gates of Inv missing in bad", [["  gates(I, here, root, q3);\n", ""]]],
     ["the gates of Inv missing in init", [["  gates(I, here, root, q1);\n", ""]]],
   ];
-  const prove = (a: Asked): Refute => PROVER(leavesOf(a.model)), ask = (check: Certify, a: Asked): boolean => { try { return check(a.model, a.invariant, prove(a)).accepted; } catch { return false; } };
+  const ask = (check: Certify, a: Asked): boolean => { try { return check(a.model, a.invariant, PROVER).accepted; } catch { return false; } };
   const missed: string[] = [];
   for (const [name, edits, below] of unsafe) {
     const check = mutant(edits, below);

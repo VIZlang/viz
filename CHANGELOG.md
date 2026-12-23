@@ -835,12 +835,23 @@ breaking changes.
   state after the confirmation (S1 to S3 and L, now the roadmap's N8 gate); the document sketches its proof by
   Theorems 2 and 3 and lists what the language lacks to state it. Gates, milestones and risks follow, and the
   owner's twelve decisions, each accepted as recommended. Nothing is implemented and no verdict changes.
+- **The CDCL solver of 0.3, and the proofs it writes (milestones M0.3 and M0.4; docs/design/0.3-m0-solver.md, 3).**
+  `src/sat/solver.ts`, not trusted: two watched literals, first unique implication points with recursive minimization,
+  EVSIDS, phase saving, Luby restarts, three tiers of learned clauses, simplification at level 0, and budgets that count
+  work and never time. `solveWithProof` gives, for each "unsat", an LRAT proof that the checker of M0.2 accepts. Its
+  review found that M0.3 alone could say "unsat" of a satisfiable formula, with the default options too, or never end: a
+  call after one that a budget had cut took the learned clauses for given ones and moved literals that were watched.
+  That was corrected with M0.4, before anything used the solver, and the formula of 12 variables that showed it is a
+  test. Gate `sat-cdcl`: answers against enumeration, every proof checked, an observer that compares each step and each
+  statistic with its definition, and 116 mutations, at least one in each method, each found. The gates of the AIG and of
+  the certificate checker run with this solver now, and in part still with the stub that they were built with. Nothing
+  of it is exported or used by a command, and no verdict changes.
 - **The certificate checker of 0.3's solver (milestone M0.8, first part; docs/design/0.3-m0-proof.md, K2).**
   `src/trusted/certificate.ts`, as the proof document has it: given a sequential model, a candidate invariant and an
   untrusted solver, it builds the three queries of an inductive invariant itself and accepts only if the LRAT checker
   accepts a refutation of each. Gate `sat-certificate`: against an explicit search over the states of generated models,
-  with hostile certificates and provers, and 70 mutations, each found. The runs with the real solver and on published
-  models come later. Nothing of it is exported or used by a command, and no verdict changes.
+  with hostile certificates and provers, and 70 mutations, each found. The runs on published models come later. Nothing
+  of it is exported or used by a command, and no verdict changes.
 - **The AIG of 0.3's solver (milestone M0.6; docs/design/0.3-m0-proof.md, K3 and K4).** The two encoders of an
   and-inverter graph, as the proof document has them: the reference one, trusted, and the fast one, with only the clauses
   of the polarities used. And, not trusted: graphs with structural hashing and their evaluator, the cone of influence and
