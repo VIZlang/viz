@@ -454,9 +454,9 @@ export function scheduledName(t: Scheduled): string {
 //     committed or recorded (a VIZ sender takes it as a refusal: handed again within its tries, then lost).
 //   - Units (Q1, EA5). The publisher hands each commit's messages of a queue as one unit. A unit of one message is POSTed
 //     on the message's path (so that a peer outside VIZ takes it); a receiver in durable mode takes a request there
-//     that carries the fencing headers and an id as a unit of one, whole or not at all (a message its step does not
-//     take commits nothing, and is answered with that step's status). A unit of several is one POST to
-//     {base}/v0/{entity}/{port}, whose body is
+//     that carries the fencing headers and an id as a unit of one, whole or not at all (of a message its step does not
+//     take, at most what the attempt observed of the world is committed, PO11; it is answered with that step's status).
+//     A unit of several is one POST to {base}/v0/{entity}/{port}, whose body is
 //       {"messages": [{"message": Msg, "id": id, "fields": {...}}, ...]}
 //     in order (each with its id), taken by the receiver in one commit, whole (200 {"outcome": "taken",
 //     "deliveries"}) or not at all ({"outcome": "refused", "deliveries"}, with the status of the first delivery that did
@@ -1299,8 +1299,8 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
         if (typeof mid === "string" && typeof ikey === "string" && mid !== ikey) { reply(400, { error: "Message-Id and Idempotency-Key differ: in durable mode the key is the message id (Q8)" }); return; }
         const id = typeof mid === "string" ? mid : typeof ikey === "string" ? ikey : undefined;
         // a hand-off of a VIZ sender (its fencing headers, and an id) is a unit of one message: taken whole or refused
-        // whole (a message the step does not take commits nothing, and the sender hands it again), as on the unit path;
-        // its answer has the shape of a single message's
+        // whole (of a message the step does not take, at most what the attempt observed is committed, and the sender hands
+        // it again), as on the unit path; its answer has the shape of a single message's
         if (sender.from !== undefined && id) {
           try {
             runtime.receiveUnit(entity, port, [{ msg, values, id }], {

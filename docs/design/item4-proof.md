@@ -456,7 +456,9 @@ What the design left open for the generated code and the runtime, each with its 
 - **The end of the range (O4).** The rule is O4's (a): at the end of the first range that ends, every clock shows the
   unit that ends. The module and the runtime never show another one: a clock's `now(D)` is computed by a step or a tick
   inside the ranges alone, and at that instant a step is refused and a tick keeps the state. No trace of the G3 cases
-  reaches that instant.
+  reaches that instant, so `test/zones-runtime.ts` plays it: the range that ends first declared second
+  (`zone-end-in-gap-later`), a message at its last millisecond and one at its end, refused with its violation and its
+  breach.
 
 ## 6. The tz data and its provenance
 
@@ -575,7 +577,7 @@ such a program reads "under the rules of tz 2026f for Europe/Paris", which is ex
 | M2 | The language | the syntax of `zone` and `tz` (Q8, Q3), the typechecker (with `type.date_range_empty`, 5.2 (1)), labels, `viz run` (`advance`, `start`), the trace and wire formats. **Built** (5.5): the parser and the typechecker (`syntax.zone_name_form`, `syntax.tz_form`, `type.zone_needs_tz`, `type.tz_release`, `type.unknown_zone`, `type.date_range_empty`), the package's zones by name (`lang/zones.ts`), labels in every format as in 0.1, `viz run`; tested by `test/zones.ts`. There is no `viz format` command to extend. The wire is the runtime's, so its cases are M4's |
 | M3 | The checker | the ticker lengths and its guard at the last non-empty unit (5.2 (1)), `Clocks`, `timeConstants`; G5; the regression gate G7. **Built** (5.5): the five sites of 5.2 (1), `Clocks`, `longestUnit`, `Clocks.pass`; G5 (`run-timed.ts --zones` and the written programs of `test/zones.ts`); G7 (`differential/dates-golden.json`, recorded with the checker of before M2); the mutations of M2 and M3, each failing a gate |
 | M4 | The code and the runtime | the module's data and the validator (PO17 part 2), the runtime's timer at a date (5.2 (5)), the runtime's check (`runtime.tz_mismatch`), the HTTP adapter; G3, G6; Q7's monitor, always on for a program with a named zone, and its gate (a host whose data differs from the pinned table at a step's instant, and one without the zone: each reported once). **Built** (5.6): the module's zones and their hash (`lang/zones.ts`, `zoneRef`), the validator, the load check, the timer at a date, the monitor (`runtime/host-zone.ts`), in the durable runtime too; G3 (`test/conformance/cases/zone-*`), G6 and the monitor's gate, with their mutations (`test/zones-runtime.ts`). `gen.named_zones` and `runtime.named_zones` are retired: they stay in the registry, and nothing gives them |
-| M5 | Documentation | docs/spec.md "Dates", docs/limitations.md (the entry "Dates take a fixed offset" removed), an example |
+| M5 | Documentation | docs/spec.md "Dates", docs/limitations.md (the entry "A named time zone is fixed in the program" checked against what is built), an example |
 
 M1 is independent of everything else in 0.2. M3 and M4 need M2.
 
