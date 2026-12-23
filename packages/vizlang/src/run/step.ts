@@ -1481,7 +1481,8 @@ export class Semantics {
 
   /** F7: drops each memo entry with an opaque or ordered argument that is nowhere else in the state. Such a value
    *  never comes back (the environment sends values of the state or new ones), so the entry would never be read. An
-   *  entry with only enum, bool and int arguments stays. */
+   *  entry with only enum, bool and int arguments stays, and `none` drops none: a variable that is not set gives it
+   *  again. */
   private forget(s: State): void {
     const px = s.px!;
     delete s.px;
@@ -1492,7 +1493,7 @@ export class Semantics {
       else if (x && typeof x === "object") Object.values(x).forEach(walk);
     };
     walk(s);
-    s.px = px.filter((m) => this.pure.get(m.n)!.every((k) => present.has(m.a[k] as string)));
+    s.px = px.filter((m) => this.pure.get(m.n)!.every((k) => m.a[k] === null || present.has(m.a[k] as string)));
   }
 
   /** `B only if C` (F7) on one event: a B fails unless a C of the same step came before it with the same values for
