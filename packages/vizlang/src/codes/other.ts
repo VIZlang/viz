@@ -32,7 +32,7 @@ export const STOP = {
 
 /** A trace `viz run` cannot follow. */
 export const TRACE = {
-  "trace.invalid": { rule: "spec.md#running-a-component", summary: "A step of the trace cannot happen (an action not enabled, a value outside its type, more results than calls)." },
+  "trace.invalid": { rule: "spec.md#running-a-component", summary: "A step of the trace cannot happen (an action not enabled, a value outside its type, more results than calls), or the scale given for the run is not a power of 10." },
   "trace.start": { rule: "spec.md#the-clock-of-dates", summary: "The start of the run is not an instant the clock can take." },
   "trace.decimals": { rule: "spec.md#time-01", summary: "An instant of the trace has more decimals of ms than are exact, or each step that a seeded run could draw, with the values drawn for it, would pass the exact integers." },
 } as const satisfies Record<string, CodeInfo>;

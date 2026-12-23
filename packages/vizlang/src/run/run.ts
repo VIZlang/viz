@@ -20,7 +20,7 @@ export interface RunOptions {
   seed?: number;
   /** with a seed, the most steps to add after the trace (default 100) */
   steps?: number;
-  /** with time (F5): ticks of the virtual clock per ms, a power of 10. Default: enough for every decimal of the
+  /** with time (F5): ticks of the virtual clock per ms, a power of 10 (another is an error). Default: enough for every decimal of the
    *  trace's `advance` and `times` */
   scale?: number;
   /** with date clocks (F5b): the run's first instant, as "@2027-01-05T13:20:00.000" in the first clock's offset
@@ -116,6 +116,9 @@ function traceDigits(trace: unknown[]): number {
 export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {}): RunResult {
   const decl = impl.declaration();
   const per = decl.per;
+  if (opts.scale !== undefined && Number(`1e${Math.round(Math.log10(opts.scale))}`) !== opts.scale) {
+    return { result: "error", message: `the scale of the run, ${opts.scale} ticks per ms, is not a power of 10`, code: "trace.invalid" };
+  }
   // F5b: where a run with date clocks starts; its decimals of ms count with the trace's
   const clocks = decl.clocks?.length ? new Clocks(decl.clocks) : null;
   let dateStart: number | undefined;
@@ -136,13 +139,11 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
   }
   const scale = opts.scale ?? 10 ** digits;
   // F5b: with a scale given, the start is one of its ticks (an inferred scale counts the start's decimals). With 10^k
-  // ticks per ms, a tick has at most k decimals of ms, which needs no product of floating-point numbers; with another
-  // scale, the product is compared relative to its size
+  // ticks per ms, a tick has at most k decimals of ms, or for k below 0 is a multiple of 10^-k ms, which needs no
+  // product of floating-point numbers
   const onTick = (at: number): boolean => {
-    const k = Math.log10(scale);
-    if (Number.isInteger(k)) return decimals(at) <= k;
-    const x = at * scale;
-    return Math.abs(x - Math.round(x)) <= 1e-9 * Math.max(1, Math.abs(x));
+    const k = Math.round(Math.log10(scale));
+    return k < 0 ? at % Number(`1e${-k}`) === 0 : decimals(at) <= k;
   };
   if (opts.scale !== undefined && dateStart !== undefined && !onTick(dateStart)) {
     return { result: "error", message: `the run starts ${dateStart} ms after ${clocks!.startText(0)}, between two ticks of the clock (${scale} per ms)`, code: "trace.start" };
@@ -486,13 +487,14 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
       const choices = [...sem.enabled(s, () => [null]).filter((a) => a.type !== "tick" && due(s, a) && fits(s, a)), ...openings(s)];
       // with time: time may pass to the next deadline (the end of a unit of dates is one), and not when something is at
       // its own, which comes first
-      if (sem.timed) {
-        const next = Math.min(...sem.invariants(s).map((x) => x.h + x.b * scale - s.now!));
+      const next = sem.timed ? Math.min(...sem.invariants(s).map((x) => x.h + x.b * scale - s.now!)) : 0;
+      const passes = (ticks: number) => {
         // (near 2^53 ticks and past it, two instants a tick apart may be one number of ms: a part that is exact passes, then the rest)
-        let part = next;
+        let part = ticks;
         while (Number.isFinite(part) && part > 0 && (!Number.isSafeInteger(part) || ticksOf(part / scale, scale) !== part)) part = Math.floor(part / 2);
         if (part > 0 && Number.isFinite(part)) choices.push({ type: "advance", ms: part / scale });
-      }
+      };
+      passes(next);
       // a read no property names is still possible and is listed; it is not drawn, since it changes nothing
       if (!choices.length) return { result: "stopped", reason: "no action enabled", steps, enabled: listEnabled(s, true), code: "stop.no_action" };
       // the part of a field's window that the timeline's counter reaches in exact integers (none: the window, refused)
@@ -502,8 +504,13 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
         return lo <= hi ? { lo, hi } : w;
       };
       // a step that would leave the exact integers is refused; another one is drawn, and when none is left the run ends
-      let end: RunResult | null, far = "";
+      let end: RunResult | null, far = "", bounded = false;
       for (;;) {
+        // before that, the time to a deadline past the exact integers passes as far as they go
+        if (!choices.length && !bounded && Number.isFinite(next)) {
+          bounded = true;
+          passes(Math.min(next, Number.MAX_SAFE_INTEGER - (s.now ?? 0)));
+        }
         if (!choices.length) return { result: "error", message: `${far}: no other step is left to draw`, steps, code: "trace.decimals" };
         const drawn = below(choices.length);
         let a = choices[drawn];

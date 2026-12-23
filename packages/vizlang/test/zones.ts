@@ -472,7 +472,7 @@ const ALIVE = "readonly last: readonly number[];";
 const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "seeds", name: "a seeded run draws the checker's boundary step", file: "run/run.ts", from: 'const choices = [...sem.enabled(s, () => [null]).filter((a) => a.type !== "tick" && due(s, a) &&', to: "const choices = [...sem.enabled(s, () => [null]).filter((a) => due(s, a) &&" },
   { gate: "seeds", name: "a seeded run goes on at the end of the range", file: "run/run.ts", from: "if (sem.ended(s) >= 0) return", to: "if (sem.ended(s) >= 9) return" },
-  { gate: "seeds", name: "a seeded run passes the deadline of a timer that is due", file: "run/run.ts", from: "x.b * scale - s.now!));", to: "x.b * scale - s.now!).filter((d) => d > 0));" },
+  { gate: "seeds", name: "a seeded run passes the deadline of a timer that is due", file: "run/run.ts", from: "x.b * scale - s.now!)) : 0;", to: "x.b * scale - s.now!).filter((d) => d > 0)) : 0;" },
   { gate: "seeds", name: "the boundary step is listed as a step of a trace", file: "run/run.ts", from: '(a.type !== "tick" && sem.ended(s) < 0)', to: "sem.ended(s) < 0" },
   { gate: "seeds", name: "steps refused at the end of the range are listed", file: "run/run.ts", from: '(a.type !== "tick" && sem.ended(s) < 0)', to: 'a.type !== "tick"' },
   { gate: "seeds", name: "the reason of a refusal is of the clock declared first", file: "run/step.ts", from: "const over = opts.clock ? -1 : this.ended(n)", to: "const over = -1" },

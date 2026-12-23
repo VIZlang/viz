@@ -318,6 +318,7 @@ function forgets(a: Api, s: string, c: string, depth: number): { why: string; ba
         const x = cut(st), id = keepUsed ? `${x.key}${st.uk!.map((ks) => ks.length)}` : canonical(st).key;
         if (seen.has(id)) continue;
         seen.add(id);
+        if (!keepUsed && id !== x.key) throw new Error(`a used key that the state holds no more is kept: ${id}`);
         states.set(x.key, x);
         const said = sem.checkState(st);
         if (said) found.add(JSON.stringify(said));
@@ -358,6 +359,7 @@ function forgets(a: Api, s: string, c: string, depth: number): { why: string; ba
 for (const [what, o, c, depth, back, said = ""] of [
   ["in a variable", {}, "  var was: K\n  on cli[k]?Ask { if was != k { was = k }  send cli[k]!Yes }", 8, false],
   ["in a monitor", { items: "  property p: for each j: at_most 1 cli[j]?Ask" }, "  on cli[k]?Ask { send cli[k]!Yes }", 8, false],
+  ["of two ports", { port: " max 1\n  provides web: Shop max 1" }, "  on cli[k]?Ask { send cli[k]!Yes }\n  on web[k]?Ask { send web[k]!Yes }", 6, false],
   ["in a request", { messages: "  message Ask(o: K)", items: "  faults { dup 1 on cli }" }, "  on cli[k]?Ask(o) { send cli[k]!Yes }", 5, true],
   ["in a variable that a request gives, with an answer that tells", { messages: "  message Ask(o: K)", items: "  property p: at_most 1 cli!Busy" }, "  var was: K\n  on cli[k]?Ask(o) { if was == k { send cli[k]!Busy } else { was = o  send cli[k]!Yes } }", 5, true],
   // the two that a used key breaks, once it was forgotten and came back by the other field: a property, and a read
@@ -371,28 +373,38 @@ for (const [what, o, c, depth, back, said = ""] of [
   }]);
 }
 /** The counterexamples: random programs whose violation needs a new value once another was forgotten (generateForgotten).
- *  Each must be found and replayed by viz run, step for step, and each kind of program met. The seeds are the first of
- *  their kinds, the small programs first; `--forgotten N` takes the seeds 1 to N, whose larger programs may pass the
- *  budget, and says how many did */
+ *  Each must be found and replayed by viz run, step for step, and must need what is written beside its seed: without the
+ *  notes of those values the same counterexample has a name that viz run does not give. The small programs come first;
+ *  `--forgotten N` takes the seeds 1 to N, whose larger programs may pass the budget, and says how many did */
 const RANDOM_K = "Lemma K, random programs that break a property once a value was forgotten: viz run replays each counterexample";
 const seedsTo = Number(process.argv[process.argv.indexOf("--forgotten") + 1] || 0);
-const FORGOTTEN = process.argv.includes("--forgotten") ? Array.from({ length: seedsTo }, (_, k) => k + 1) : [9, 27, 22, 3, 11, 24, 13, 10, 8, 6, 4, 16, 2, 14];
+const ALL = "a value", CLI = "a key of the first port", WEB = "a key of the second port", ANSWER_OF = "an answer";
+const FORGOTTEN: [seed: number, needs: string, what: string][] = process.argv.includes("--forgotten") ? Array.from({ length: seedsTo }, (_, k) => [k + 1, ALL, ""]) : [
+  [3, ANSWER_OF, "per, a timer, a key, dropped"], [11, ANSWER_OF, "per, a timer, a lease, dropped"], [22, ANSWER_OF, "per, a handler, a key, asked"],
+  [13, ANSWER_OF, "one port, a handler, a key, asked"], [10, CLI, "one port, a handler, a lease, no external"], [4, CLI, "one port, a timer, a lease, no external"],
+  [6, CLI, "one port, a handler, its key, no external"], [16, CLI, "one port, a timer, its key, no external"], [8, CLI, "one port, a handler, a key, no external"],
+  [50, WEB, "two ports, a timer, a lease, no external"],
+];
 cases.push([RANDOM_K, (a) => {
-  const kinds = new Set<string>();
-  let past = 0, after = 0;
-  for (const seed of FORGOTTEN) {
-    const g = generateForgotten(seed), r = a.check(g.service, g.component, { maxStates: 30_000 });
-    if (r.result === "inconclusive" && process.argv.includes("--forgotten")) { past++; continue; }
+  let past = 0;
+  for (const [seed, needs, what] of FORGOTTEN) {
+    const g = generateForgotten(seed), found = () => a.check(g.service, g.component, { maxStates: 30_000 }), r = found();
+    if (what && g.what !== what) throw new Error(`seed ${seed} is ${g.what}, not ${what}`);
+    if (r.result === "inconclusive" && !what) { past++; continue; }
     if (r.result !== "violation" || r.property !== "p") throw new Error(`seed ${seed} (${g.what}): ${JSON.stringify(r).slice(0, 200)}`);
     const v = a.run(g.service, g.component, { trace: r.steps });
     if (v.result !== "violation" || JSON.stringify(v.steps) !== JSON.stringify(r.steps)) throw new Error(`seed ${seed} (${g.what}): viz run gives ${v.result}`);
-    g.what.split(", ").forEach((k) => kinds.add(k));
-    // a key that was used, and that the client's later opening finds nowhere in the state
-    const acts = r.steps.map((x) => x.act as { type?: string; key?: string } | undefined), last = acts.map((x) => x?.type).lastIndexOf("env_send");
-    if (acts.slice(0, last).some((x) => x?.type === "env_send" && x.key && !JSON.stringify([r.steps[last - 1].variables, r.steps[last - 1].in_flight ?? null]).includes(`"${x.key}"`))) after++;
+    if (a !== real) continue;
+    // the same without the notes of what it needs
+    const proto = a.Sem.prototype as unknown as { note(s: State, vs: Value[]): void }, note = proto.note;
+    const left = (s: State, x: Value): boolean => { const used = [0, 1].map((p) => !!s.uk?.[p]?.includes(x)); return needs === CLI ? !used[0] : needs === WEB ? !used[1] : needs === ANSWER_OF ? used[0] || used[1] : false; };
+    let without = "";
+    proto.note = function (s, vs) { note.call(this, s, vs.filter((x) => left(s, x))); };
+    try { without = found().result; } catch (e) { if (!/viz run does not reproduce/.test((e as Error).message)) throw e; } finally { proto.note = note; }
+    if (without) throw new Error(`seed ${seed} (${g.what}) does not need the name of ${needs} that was forgotten: ${without} without its note`);
   }
-  if (process.argv.includes("--verbose") || past) console.log(`    ${FORGOTTEN.length} programs, ${after} with an opening after a forgotten key, ${past} past the budget`);
-  return after >= 5 && ["one port", "two ports", "per", "a handler", "a timer", "its key", "a key", "a lease", "no external", "dropped", "asked"].every((k) => kinds.has(k));
+  if (process.argv.includes("--verbose") || past) console.log(`    ${FORGOTTEN.length} programs, ${past} past the budget`);
+  return FORGOTTEN.length > past;
 }]);
 
 // ---------------------------------------------------------------- the generated property
@@ -888,6 +900,9 @@ const MUTATIONS: { name: string; by?: string; file: string; from: string; to: st
   { name: "RR-K: a seeded run opens no conversation of a port with fresh keys", by: "a seeded run opens with keys that no conversation used", file: "run/run.ts", from: "fits(s, a)), ...openings(s)];", to: "fits(s, a)), ...openings(s).filter((a) => !ports[portOf((a as { port: string }).port)[1]].contract.key!.fresh)];" },
   { name: "Lemma K: a counterexample names a new key as one of the state's would be", file: "check/keyed.ts", from: "const fl = expand(cur, zone, valuesOf(cur, fresh(top)), (x) => {", to: "const fl = expand(cur, zone, valuesOf(cur, fresh(canonical(cur, colls, owidth).values.length)), (x) => {" },
   { name: "Lemma K: 'new' takes the name of a used key that was forgotten", by: RANDOM_K, file: "run/step.ts", from: "if (this.opts.noteForgotten) this.note(s, s.uk.flat()", to: "if (false as boolean) this.note(s, s.uk.flat()" },
+  { name: "Lemma K: 'new' takes the name of a used key of the second port that was forgotten", by: RANDOM_K, file: "run/step.ts", from: "this.note(s, s.uk.flat().filter(", to: "this.note(s, s.uk[0].filter(" },
+  { name: "Lemma K: 'new' takes the name of a forgotten value in a program without timers", by: RANDOM_K, file: "run/step.ts", from: "    if (own.length) s.fg =", to: "    if (own.length && this.opts.timers?.length) s.fg =" },
+  { name: "Lemma K: a key used on two ports is never forgotten", by: "Lemma K, a used key of two ports: the search that forgets it meets what the one that keeps it does", file: "run/step.ts", from: "      if (this.opts.noteForgotten) this.note(s, s.uk.flat()", to: "      s.uk.forEach((ks, i) => ks.forEach((k) => { if (s.uk!.some((o, j) => j !== i && o.includes(k))) present.add(k as string); }));\n      if (this.opts.noteForgotten) this.note(s, s.uk.flat()" },
   { name: "Lemma K: 'new' takes the name of a value whose answer viz run keeps", by: RANDOM_K, file: "run/step.ts", from: "if (this.opts.noteForgotten) this.note(s, px.filter(", to: "if (false as boolean) this.note(s, px.filter(" },
   { name: "Lemma K: the environment brings a value whose answer viz run keeps", by: RANDOM_K, file: "check/keyed.ts", from: "...canonical(s, colls, owidth).values, ...(s.fg ?? []).filter((x) => x[0] === \"#\")]", to: "...canonical(s, colls, owidth).values]" },
   { name: "Lemma K: a new ordered value takes the name of one whose answer viz run keeps", by: "a second ordered value with another answer, once the first was forgotten: property p", file: "check/keyed.ts", from: "owidth, s.fg?.filter((v) => v[0] !== \"#\"));", to: "owidth);" },

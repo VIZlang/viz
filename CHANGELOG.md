@@ -106,7 +106,9 @@ breaking changes.
   crash of the checker inside a trace's step is no longer reported as an invalid trace. A start with many decimals of a
   ms no longer ends a seeded run with a plain error: a number of ms is read as the decimal it is written as, in an
   `advance` and in the `times` of a delivery alike, a step that would pass the exact integers is not taken (another is
-  drawn), and a run with no other step left gives `trace.decimals`, with its steps.
+  drawn), when only time is left it passes up to the last exact instant, and a run with no other step left gives
+  `trace.decimals`, with its steps. The API's `scale` of a run must be a power of 10, as it says: another is refused
+  (`trace.invalid`), and one below 1 now runs a program with dates.
 - **The last instant of a run with several clocks of dates (docs/design/item4-proof.md, O4).** When `viz run` advances
   to the exact end of a date range, every other clock now shows the unit that ends there, as in the checker; before, a
   clock with a boundary at that instant showed its next unit unless a timer waited for it. The same holds

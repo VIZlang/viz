@@ -361,6 +361,14 @@ function freshKeys(R: Rt) {
   for (let i = 0; i < 80; i++) at("#b", "Ask", [1], `b${i}`);
   must(json(long.exportInstance("e")!.state.uk) === '[["#d"]]', `the state holds ${json(long.exportInstance("e")!.state.uk)}`);
   for (const key of ["#a", "#c"]) must(reused(at(key, "Ask", [1], `${key}2`)), `the used key ${key}, on record, opens`);
+  // ... also when the id of the one record left came again as another request
+  const { rt: one, h: oh } = hosted(R, fresh, { retention: { ids: 5, records: 1 } });
+  live = one;
+  at("#a", "Stop", [], "o1");
+  must(at("#a", "Ask", [1], "o1").code === "runtime.id_reuse", "an id used again is taken");
+  at("#b", "Stop", [], "o2"); at("#c", "Stop", [], "o3");
+  must(!json(one.exportInstance("e")!.state.uk).includes("#a"), `the state holds ${json(one.exportInstance("e")!.state.uk)}`);
+  must(reused(at("#a", "Ask", [1], "o4")) && oh.breaches.length === 2, "a used key whose one record had its id used again opens");
   // without 'fresh' the key opens again
   const any = hosted(R, keyed);
   any.rt.receive("e", "cli", "Stop", [], { id: "1", key: "#a", ...B });
@@ -415,6 +423,12 @@ function freshPlaces(R: Rt) {
   // a retry of a taken request, past the retention, is a new request: refused for its key, and it runs nothing
   const v = json(kept.state.v), late = at("Ask", [5], "1");
   must(reused(late) && !late.replayed && json(l.exportInstance("e")!.state.v) === v, `a retry past the retention gives ${json(late)}`);
+  // what a refused opening observes of the counters stays (row 9): a move back past the budget is reported
+  let H = 10;
+  const { rt: b, h: bh } = hosted(R, freshLine, { counters: { H: () => H } }), to = (msg: string, v: number[], id: string) => b.receive("e", "cli", msg, v, { id, key: "#a" });
+  must(to("Ask", [10], "1").reply?.message === "Yes" && to("More", [], "2").reply?.message === "Bye" && !bh.breaches.length, "a conversation of two requests is not taken");
+  H = 1;
+  must(reused(to("Ask", [1], "3")) && bh.breaches.length === 2 && bh.ids.some((x) => String(x).startsWith("A2|")) && b.exportInstance("e")!.state.tl!.h[0] === -9, `a used key sent when the counter moved back by 9 gives ${json(bh.breaches)}`);
   // the range of dates and RR-H come before, and leave no record
   const end = Date.parse("2026-01-03T00:00Z"), HOUR = 3_600_000, { rt: d, h } = hosted(R, freshDates, {}, end - 5 * HOUR);
   const ask = (id: string) => d.receive("e", "cli", "Ask", [], { id, key: "#a" });
@@ -424,6 +438,12 @@ function freshPlaces(R: Rt) {
     const x = ask("3");
     must(x.outcome === "violation" && x.violation?.kind === "outside_date_range" && d.exportInstance("e")!.rr!.x.length === 2 && records(d, "e") === null, `a used key ${what} gives ${json(x)}`);
   }
+  // a refused opening observes the clock too: one inside the range ends the stretch of those outside it
+  const outside = () => h.breaches.filter((x) => x.startsWith("outside_date_range")).length, had = outside();
+  h.clock = end - 5 * HOUR;
+  must(reused(ask("4")) && outside() === had, "a used key opens, back in the range of dates");
+  h.clock = end;
+  must(ask("5").outcome === "violation" && outside() === had + 1, `after a used key inside the range, one outside it is reported ${outside() - had} times`);
 }
 
 // ---------------------------------------------------------------- replies, refusals before the step, two ports
@@ -870,11 +890,32 @@ for (const [name, f] of Object.entries(gates(runtime, http, durable, 400)) as [G
 // the conformance runs try each read on both sides of a boundary that only the read names
 {
   const svc = "contract C { message Go  protocol { initial I  I ? Go -> I }  read Big(n: int[-100..100]): bool }\nservice S { provides cli: C }", comp = (e: string) => `component X for S { read Big(n) = ${e}  on cli?Go { } }`;
-  for (const [good, wrong] of [["n > 50", "n > 51"], ["max(n, 50) == n", "max(n, 51) == n"], ["n > -50", "n > -49"], ["abs(n - 50) <= 5", "abs(n - 50) <= 6"], ["min(n + 20, 50) == 50", "min(n + 20, 51) == 51"]] as const) {
+  for (const [good, wrong] of [["n > 50", "n > 51"], ["max(n, 50) == n", "max(n, 51) == n"], ["n > -50", "n > -49"], ["abs(n - 50) <= 5", "abs(n - 50) <= 6"], ["min(n + 20, 50) == 50", "min(n + 20, 51) == 51"],
+    ["max(max(min(n, 90), 1), 2) + 3 - 50 <= 5", "max(max(min(n, 90), 1), 2) + 3 - 50 <= 6"], ["n + 3 + 4 + 5 > 40", "n + 3 + 4 + 5 > 41"]] as const) {
     const pair = load(svc, comp(good)), module = await gen(svc, comp(wrong));
     let differs: string | null = null;
     for (const [k, t] of traces(pair).traces.entries()) differs ??= await compare(pair, t, inProcess(module, pair.service, `t${k}`));
-    line(differs !== null, `the arguments of a read have both sides of ${good} (${domains(pair)({ k: "int", lo: -100, hi: 100 }).join(", ")})`);
+    line(differs !== null, `the arguments of a read have both sides of ${good} (${domains(pair)({ k: "int", lo: -100, hi: 100 }).join(", ").slice(0, 200)})`);
+  }
+  // literals that give more sums than are tried
+  const many = load(svc, comp(`n + ${Array.from({ length: 12 }, (_, i) => 3 ** i).join(" + ")} > 0`));
+  let said = "";
+  try { domains(many); } catch (e) { said = (e as Error).message; }
+  line(/too many literals/.test(said), `a comparison whose sums are not all tried is an error: ${said || "none"}`);
+}
+// their traces are ones that viz run takes: they open with no used key, and an answer of a pure external given once is
+// asked no second time, also where the value left the state between the two
+{
+  const L = "message Yes  message Late  protocol { initial I  I ? Ask -> W  W ! Yes -> E  W ! Late -> E }  request Ask -> Yes within 5ms else Late }";
+  const n = "  var n: int[0..3] = 0\n", up = "if n < 3 { n = n + 1 }";
+  for (const [what, svc, comp, seen] of [
+    ["a key", `type Id = opaque\ncontract C { key fresh k: Id  message Ask  ${L}\nservice S { provides cli: C max 1  time { timer lag 0ms } }`, `component X for S {\n${n}  on cli[k]?Ask { ${up}  send cli[k]!Yes }\n}`, /"n":3/],
+    ["an answer", "type V = opaque\ncontract C { message Ask(v: V)  message Yes  message No  protocol { initial I  I ? Ask -> W  W ! Yes -> I  W ! No -> I } }\nservice S { provides cli: C  external pure ok(v: V): bool }", `component X for S {\n${n}  on cli?Ask(v) { ${up}  if ok(v) { send cli!Yes } else { send cli!No } }\n}`, /"n":3/],
+  ] as const) {
+    const pair = load(svc, comp), module = await gen(svc, comp), t = traces(pair);
+    let differs: string | null = null;
+    for (const [k, x] of t.traces.entries()) differs ??= await compare(pair, x, inProcess(module, pair.service, `k${k}`));
+    line(differs === null && t.complete && t.traces.some((x) => seen.test(x.target)), `${what} that the state holds no more: ${t.traces.length} traces, ${differs ?? "which viz run and the runtime take alike"}`);
   }
 }
 console.log("[the module beside the interpreter]");
@@ -982,6 +1023,9 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "freshPlaces", name: "the refusals of a used key are not bounded by the retention", file: RT, from: "    this.refuse(inst, i, id, k, h, ref, fresh);\n    this.prune(inst, entity);\n", to: "    this.refuse(inst, i, id, k, h, ref, fresh);\n" },
   { gate: "freshPlaces", name: "a used key is asked after the windows", file: RT, from: USED, to: "", also: ["      lines = { lines: offs };\n    }\n", `      lines = { lines: offs };\n    }\n${USED}`] },
   { gate: "freshPlaces", name: "a used key is asked before the dates", file: RT, from: USED, to: "", also: ["    // F5b: a message outside the ranges of the date clocks is refused before anything is recorded", `${USED}    // F5b: a message outside the ranges of the date clocks is refused before anything is recorded`] },
+  { gate: "freshKeys", name: "a record whose id came again as another request remembers no key", file: "runtime/frontend.ts", from: "(x.ref ? []", to: "(x.ref || x.reused ? []" },
+  { gate: "freshPlaces", name: "an opening with a used key observes no counters", file: RT, from: "    this.observeLines(inst, reading, fresh);\n    const key:", to: "    if (!rr || !this.opensUsed(inst, i, msg, kind === \"keyed\" ? opts.key : inst.state.ik, rk)) this.observeLines(inst, reading, fresh);\n    const key:" },
+  { gate: "freshPlaces", name: "an opening with a used key observes no clock", file: RT, from: "    if (this.sem.timed) this.observeClock(inst, now, out, fresh);\n    if (!out && rr)", to: "    if (this.sem.timed && (out || !rr || !this.opensUsed(inst, i, msg, key, rk))) this.observeClock(inst, now, out, fresh);\n    if (!out && rr)" },
   { gate: "freshKeys", name: "a key taken after the first question is not remembered", file: RT, from: "      rr.taken?.add(`${i}|${k}`);\n", to: "" },
   { gate: "freshKeys", name: "a key is remembered after its records left", file: RT, from: "{ inst.rr.x.delete(k); delete inst.rr.taken; }", to: "inst.rr.x.delete(k);" },
   { gate: "walks", name: "a refused opening uses its key", file: "runtime/frontend.ts", from: "(x.ref ? [] : [", to: "(false ? [] : [" },

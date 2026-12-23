@@ -334,10 +334,38 @@ export const PROGRAMS: Program[] = [
 export function generateForgotten(seed: number): Program {
   const rnd = rng(seed * 7919 + 13), of = <T>(xs: readonly T[]): T => xs[Math.floor(rnd() * xs.length)];
   const form = of(["one port", "two ports", "per"]), per = form === "per", lease = of(["K", "L"]);
-  const pure = of(["", "dropped", "asked"]), late = pure === "dropped" || of([false, true]);
+  // (a `per` component holds its key for ever, so only a value that was asked about is forgotten there)
+  const drawn = of(["", "dropped", "asked"]), pure = per ? drawn || "dropped" : drawn, late = pure === "dropped" || of([false, true]);
   const asKey = lease === "K" && !per && pure !== "asked" && of([false, true]);
   const back = "cli", other = form === "one port" ? "cli" : "web";
   const property = of(["never cli!Busy", "at_most 0 cli!Busy", ...(per ? [] : ["for each j: never cli[j]!Busy"])]);
+  // a value that is asked about and dropped before the reply, so that the client, which sends after it, brings one that
+  // is not it: the one value that the state holds then, the key, breaks nothing
+  if (pure === "asked") return {
+    what: [per ? "per" : "one port", "a handler", "a key", pure].join(", "), verdict: "property p", service: `type K = opaque
+contract C {
+  key fresh k: K
+  message Open
+  message Use(l: K)
+  message Yes
+  message Busy
+  protocol { initial I  I ? Open -> W  W ! Yes -> J  W ! Busy -> E  J ? Use -> U  U ! Yes -> E  U ! Busy -> E }
+  request Open -> Yes within 1ms else Busy
+  request Use -> Yes within 1ms else Busy
+}
+service S {
+  provides cli: C${per ? "" : " max 1"}
+  external pure ok(l: K): bool
+  property p: ${property}
+  time { timer lag 0ms }
+}
+`, component: `component X for S${per ? " per id: K" : ""} {
+  var seen: bool = false
+  var tok: K
+  on ${per ? "cli" : "cli[c]"}?Open { tok = new  if ok(tok) { seen = true }  tok = none  send ${per ? "cli" : "cli[c]"}!Yes }
+  on ${per ? "cli" : "cli[c]"}?Use(l) { if not seen or l == ${per ? "id" : "c"} or ok(l) { send ${per ? "cli" : "cli[c]"}!Yes } else { send ${per ? "cli" : "cli[c]"}!Busy } }
+}
+` };
   const contract = (name: string, open: boolean, use: boolean) => `contract ${name} {
   key fresh k: K
 ${open ? "  message Open\n" : ""}${use ? `  message Use(l: ${lease})\n` : ""}  message Yes
@@ -354,16 +382,17 @@ ${form === "one port" ? "" : `  provides web: D${per ? "" : " max 1"}\n`}${pure 
 }
 `;
   const at = (p: string) => (per ? p : `${p}[c]`), ask = "tok = new  if ok(tok) { seen = true }  tok = none";
-  // the first opening makes the value, or starts the timer that does; one that a pure external was asked about is dropped
-  const make = pure === "asked" ? ask : "tok = new", first = `${pure === "dropped" ? `${ask}  ` : ""}${late ? "start t after 1ms" : make}`;
-  const told = pure === "asked" ? "not seen or ok(l)" : `${asKey ? "c" : "l"} != tok`;
+  // the value is made once another was forgotten: by a timer that the first opening starts, or by the second opening; in
+  // a `per` component, which has one, by the first. One that a pure external was asked about at the first is dropped
+  const make = late ? "start t after 1ms" : "tok = new", once = late || per, told = `${asKey ? "c" : "l"} != tok`;
+  const first = [pure === "dropped" ? ask : "", once ? make : ""].filter(Boolean).join("  ");
   const component = `component X for S${per ? " per id: K" : ""} {
   var n: bool = false
   var seen: bool = false
   var tok: ${lease}
-${late ? "  timer t\n" : ""}  on ${at(other)}?Open { if not n { n = true  ${first} }  send ${at(other)}!Yes }
+${once ? "" : "  var made: bool = false\n"}${late ? "  timer t\n" : ""}  on ${at(other)}?Open { if not n { n = true  ${first} }${once ? "" : ` else { if not made { made = true  ${make} } }`}  send ${at(other)}!Yes }
   on ${at(back)}?Use(l) { if ${told} { send ${at(back)}!Yes } else { send ${at(back)}!Busy } }
-${late ? `  on t { ${make} }\n` : ""}}
+${late ? `  on t { tok = new }\n` : ""}}
 `;
   return { what: [form, late ? "a timer" : "a handler", lease === "K" ? asKey ? "its key" : "a key" : "a lease", pure || "no external"].join(", "), verdict: "property p", service, component };
 }

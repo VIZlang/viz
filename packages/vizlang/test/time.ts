@@ -5,6 +5,7 @@
 import { check, runComponent as runAny } from "../src/check/oracle.js";
 import type { Step } from "../src/check/explore.js";
 import { Semantics, ticksOf } from "../src/run/step.js";
+import { type Mutation, eachMutant } from "./mutant.js";
 
 type R = ReturnType<typeof check>;
 let failures = 0, passes = 0;
@@ -588,6 +589,31 @@ console.log("[viz run --seed near 2^53: a step that would pass it is drawn again
   }
   if (!ended.has("stop.no_action") || !ended.has("trace.decimals")) thrown ||= `the runs end only with ${[...ended].join(", ")}`;
   line(!thrown, thrown || "the time to a deadline past 2^53 ticks away is offered in parts, and never past it");
+  // a timer whose lag ends past 2^53 ticks: when time is all that is left, it passes up to the last exact instant, where
+  // the timer comes
+  const armed = svc("").replace("lag 0ms", "lag 20ms"), after = "component X for S {\n  timer t\n  on cli?Go { start t after 1s }\n  on t { send cli!Ok }\n}\n";
+  const stuck = (runs: typeof runAny): string => {
+    for (const left of [1000, 1010, 1020]) for (let seed = 1; seed <= 3; seed++) {
+      const upTo = [{ act: { type: "advance", ms: Number.MAX_SAFE_INTEGER - left } }, { act: { type: "env_send", port: "cli", msg: "Go", values: [] } }, { act: { type: "deliver", port: "cli" } }];
+      const r = runs(armed, after, { seed, steps: 1, trace: upTo as never }) as R, got = ((r.steps ?? []) as { act?: unknown }[]).slice(4).map((x) => JSON.stringify(x.act)).join(" ");
+      if (got !== JSON.stringify({ type: "advance", ms: left })) return `${left} ms left, seed ${seed}: ${r.code} after ${got || "no step"}${r.message ? `: ${r.message}` : ""}`;
+      const whole = runs(armed, after, { seed, steps: 2, trace: upTo as never }) as R, then = JSON.stringify((whole.steps?.at(-1) as { act?: unknown } | undefined)?.act);
+      if (!then?.includes('"timer"')) return `${left} ms left, seed ${seed}: ${whole.code}, last ${then}`;
+    }
+    return "";
+  };
+  const held = stuck(runAny);
+  line(!held, held || "with a lag that ends past 2^53 ticks and nothing else to do, time passes up to the last exact instant");
+  const upToEnd = "passes(Math.min(next, Number.MAX_SAFE_INTEGER - (s.now ?? 0)));";
+  const mutations: Mutation[] = [
+    { name: "a seeded run with only time left past 2^53 ends", file: "run/run.ts", from: upToEnd, to: "" },
+    { name: "a seeded run offers the whole time to the deadline again", file: "run/run.ts", from: upToEnd, to: "passes(next);" },
+    { name: "a seeded run stops a tick before the last exact instant", file: "run/run.ts", from: upToEnd, to: "passes(Math.min(next, Number.MAX_SAFE_INTEGER - 1 - (s.now ?? 0)));" },
+  ];
+  await eachMutant(mutations, async (m, _check, load) => {
+    const why = stuck(((await load("check/oracle.ts")) as { runComponent: typeof runAny }).runComponent);
+    line(!!why, `the mutation '${m.name}' fails: ${why || "nothing fails"}`);
+  });
   // the text of a step and its instant say the ticks as they are, near 2^53 too
   const texts: string[] = [];
   for (const [ms, want] of [[43199999.99999999, "43199999.99999999"], [0.07, "0.07"], [1500, "1500"], [8639999.999999993, "8639999.999999993"], [1e-8, "1e-8"], [2.5e-7, "2.5e-7"]] as const) {
@@ -641,6 +667,28 @@ console.log("[a clock whose tick is more than 1 ms]");
     if (at?.action !== `time passes: ${ms} ms` || at.now !== `@${ms}ms`) said.push(`${ms} ms at ${scale} ticks per ms reads '${at?.action}', now ${at?.now}`);
   }
   line(!said.length, said.join("; ") || "an advance and its instant read in ms at a scale below 1");
+  // any other scale is refused, and the start of a run with dates is a tick at a scale below 1 too
+  const others = (runs: typeof runAny): string => {
+    for (const scale of [0.2, 0.25, 0.5, 2, 0, -1, NaN]) {
+      const r = runs(service, "component X for S { on cli?Go { send cli!Ok } }", { scale, trace: [{ act: { type: "advance", ms: 100 } }] as never }) as { result: string; code?: string; message?: string };
+      if (r.result !== "error" || r.code !== "trace.invalid" || !r.message?.includes("not a power of 10")) return `a scale of ${scale} gives ${r.result} ${r.message ?? ""}`;
+    }
+    const days = `type D = date 1d in @2027-01-01 .. @2027-01-03 zone +00:00\n${service}`;
+    for (const [start, scale, want] of [[0, 0.1, "stopped"], [70, 0.1, "stopped"], [75, 0.1, "error"], [70, 0.01, "error"], [300, 0.01, "stopped"]] as const) {
+      const r = runs(days, "component X for S { var d: D  on cli?Go { d = now(D)  send cli!Ok } }", { scale, start, trace: [] }) as { result: string; code?: string };
+      if (r.result !== want || (want === "error" && r.code !== "trace.start")) return `a start of ${start} ms at ${scale} ticks per ms gives ${r.result} ${r.code ?? ""}`;
+    }
+    return "";
+  };
+  const refused = others(runAny);
+  line(!refused, refused || "a scale that is not a power of 10 is refused, and a start is a tick at one below 1");
+  await eachMutant([
+    { name: "any scale is taken", file: "run/run.ts", from: "if (opts.scale !== undefined && Number(", to: "if (opts.scale === undefined && Number(" },
+    { name: "no start is a tick at a scale below 1", file: "run/run.ts", from: "return k < 0 ? at % Number(`1e${-k}`) === 0 : decimals(at) <= k;", to: "return decimals(at) <= k;" },
+  ], async (m, _check, load) => {
+    const why = others(((await load("check/oracle.ts")) as { runComponent: typeof runAny }).runComponent);
+    line(!!why, `the mutation '${m.name}' fails: ${why || "nothing fails"}`);
+  });
 }
 
 console.log("[a crash of the checker in a trace's step]");

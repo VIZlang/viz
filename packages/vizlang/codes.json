@@ -750,7 +750,7 @@
       "code": "trace.invalid",
       "area": "trace",
       "rule": "spec.md#running-a-component",
-      "summary": "A step of the trace cannot happen (an action not enabled, a value outside its type, more results than calls)."
+      "summary": "A step of the trace cannot happen (an action not enabled, a value outside its type, more results than calls), or the scale given for the run is not a power of 10."
     },
     {
       "code": "trace.start",

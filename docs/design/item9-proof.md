@@ -519,7 +519,7 @@ it, not at the answer.
 | 202 `parked` | set aside (refusal policy) | definite | the request is not answered; state as before it | `~Parked`, RR-R |
 | 409 `rejected`, `reason` `protocol` | not taken | definite | `client.desync` (never for a conformant client: Lemma D) | rule 4, RR-R; breach A6 |
 | 409 `rejected`, `reason` `late`, `early`, `window` | not taken | definite | state as before; the reason to the application | rule 4, RR-R |
-| 409 `rejected`, `code` `runtime.key_reuse` (`key fresh`) | not taken | definite | `client.desync` (never for a conformant client: Lemma D) | none: RR-K has no such opening; breach A6 |
+| 409 `rejected`, `code` `runtime.key_reuse` (`key fresh`) | this attempt not taken; the request was, when it is a retry of a taken opening whose id left the records (3.8, OI-11) | definite, within the retention | `client.desync` (within the retention, never for a conformant client: Lemma D) | none: RR-K has no such opening; breach A6 |
 | 409 `id_reuse`, `contract_mismatch` | this attempt not taken | definite on a first attempt, a client fault; on a retry, unknown (below) | first attempt: error to the application; retry: as unknown, the code to the application | first attempt: none; retry: as unknown |
 | 429 `refused` | an opening beyond `max`, not taken | definite | the conversation is not open | `~Refused`, RR-R |
 | 503 `deferred` | not taken yet (also a new id on an rr port whose retention is full, reason `retention`: OI-12 (b), durable-proof.md 3.7) | transient | asks again with the same id, at `Retry-After`; when that instant is past `t0 + E` (a full port may ask for up to `E + σ`), the retry is refused as expired (OI-11's check, M3): an unknown outcome, no longer a delay | none (a delay, or a request that stays in flight) |
@@ -1341,10 +1341,14 @@ each step:
 - *The names in `viz run`'s state are those in `A`'s and in `N`.* The two states differ in the used keys and the memo
   only. Both add to these the same entries, by the same step, and `A` moves to `N` each value that it takes out of them.
   So `new` makes the same name in both, also within a step, where `A` has taken nothing out yet.
-- *A value in `N` never comes back*: `new` avoids it, and the environment brings a value of the state, where a value of
-  `N` is not when it enters `N`, or a name never used. So `V = U ∩ |s|` as above, and likewise the memo of `A` is the
-  part of `viz run`'s whose values the state still holds: `viz run` takes each opening of the trace, and answers a pure
-  call as the trace says, for a call with a value of `N` is never made again.
+- *A value that left the state never comes back.* What `A` takes out, a used key or an entry of the memo, has such a
+  value: the key, or at least one argument of the entry. The value is in `N` from then on, so `new` avoids it, and the
+  environment brings a value of the state, where it is not, or a name never used. `N` may also hold values that the state
+  still has, the other arguments of an entry that was taken out; those may come again, and nothing here says that they do
+  not. So `V = U ∩ |s|` as above, and likewise the memo of `A` is the part of `viz run`'s whose values the state still
+  holds: `viz run` takes each opening of the trace, and answers a pure call as the trace says, for the call of an entry
+  that was taken out has a value that left the state, and is never made again. (An argument that is `none` is no value of
+  the state's, and this says nothing of it: OI-21.)
 - *It is the run that the search found, renamed.* Each state has the canonical form of the search's state at that step,
   which the replay compares, so a bijection of the values takes the one to the other: the trace has the same number of
   steps, and its last one breaks the same property. `viz run` replays the whole trace before it is given, and another
@@ -1377,13 +1381,14 @@ a used key, the environment of `F` may send that very value to the component aga
 has a run that `A` calls an opening with a new key. This is OI-18.
 
 *The gate.* `test/frontend.ts` runs the two searches side by side to a depth, on programs that keep the key of a closed
-conversation in a variable, in a message and in a monitor, and compares each level, the used keys cut to what the state
-holds; and the violations and the checks on a state that each search met, on programs in which a key that came
+conversation in a variable, in a message and in a monitor, or have two ports with fresh keys, and compares each level,
+the used keys cut to what the state holds, which must be all that the search that forgets keeps; and the violations and the checks on a state that each search met, on programs in which a key that came
 back breaks a property or leaves a read without a value. The counterexamples have a gate of their own: random programs
 (`generateForgotten`) with `key fresh` on one port, on two or in a `per` component, whose violation needs a new value
 after a key, or a value that a pure external was asked about, was forgotten: one that the client opens with, or one that
-`new` makes, of the key's type or of another, in a handler or in a timer. Each counterexample is replayed by `viz run`,
-and each kind of value must be met.
+`new` makes, of the key's type or of another, in a handler or in a timer. Each counterexample is replayed by `viz run`.
+Each program is listed with what it needs, a key of the first port, one of the second or an answer: without the notes of
+those values in `N`, its counterexample must be one that `viz run` does not give.
 
 ## 7. The closed loop: the ledger rows of item 9
 
@@ -1973,9 +1978,23 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
   was. The violation is one of the program; its trace has a wrong name, and with time, where `viz run` replays it before
   it is given, the check ends in an internal error. The rebuilding of 6.12 is used
   only where there is `key fresh`, so that no other counterexample changes. Proposed: (a) the same rebuilding for every
-  program with a pure external: the only counterexamples that change are those that `viz run` does not give name by
-  name; (b) only when `viz run` does not reproduce the trace, which costs a run of each. Recommendation: (a), with the
-  owner's review of the counterexamples that change.
+  program with a pure external. It changes also counterexamples that `viz run` gives name by name: where a value made and
+  dropped in one step has its name again for one that the environment brings, which no pure external is asked about; (b)
+  the same rebuilding only when `viz run` does not give the trace name by name, which costs a run of each and changes no
+  other. Recommendation: (b), with the owner's review of the counterexamples that change.
+- **OI-21, a pure external asked about `none`.** The search forgets an answer of a pure external with the first of its
+  opaque or ordered arguments that the state no longer holds, since such a value never comes back. `none`, the value of a
+  variable that is not set, is in no state's values, so the answer about it is forgotten at once, and it does come back:
+  asked again, the external may answer otherwise. A program that relies on the two answers being equal, which `viz run`
+  makes so, has a violation that is not one of the program, or, with time, where `viz run` replays the counterexample
+  before it is given, an internal error. A property that the search proves does hold, since the runs in which the answers
+  are equal are among those searched; but a goal may be reported as reached that only two different answers reach, and
+  the program is then proved wrongly. Proposed: (a) an entry stays when each of its opaque or ordered arguments is `none` or held by the state. The
+  states stay finite: an entry has a name, a result, and for each argument `none` or one of the values that the state
+  holds, which are finitely many; (b) refuse a pure external's argument that may be `none`, which would refuse programs
+  that are right. Recommendation: (a). It changes verdicts: from a false violation or an internal error to a proof or
+  to a violation of the program, and from a false proof to the goal that no trace reaches; and the number of states of
+  others.
 
 ## 14. Decisions for the owner
 
@@ -2098,9 +2117,10 @@ only then can the same key open again, and what the component never took part in
 opening that was lost, or refused by `max` or by a window, uses nothing, and a request of an open conversation is no
 reuse; a used key is remembered by the state, which holds it while the program can compare it, and by the records of the
 requests taken with it, so for the horizon of `retention` and, without `retention`, for ever; after that an opening with
-it is taken as one of a new key with nothing said, since nothing kept tells the two apart, and refusing every key not
-known to be new would refuse the new ones: that a client does not do it is the assumption FK of the proof (3.8, 7), and
-OI-19 has what would shorten it; the refusal is a kind of its own, `runtime.key_reuse`, and comes after the record of
+it is taken as one of a new key with nothing said, since refusing every key not known to be new would refuse the new
+ones; the record of an opening refused for its key does tell, while it lasts, and is not asked, so that how long a key is
+remembered depends on the requests taken with it and not on the attempts refused: that a client does not do it is the
+assumption FK of the proof (3.8, 7), and OI-19 has what would shorten it; the refusal is a kind of its own, `runtime.key_reuse`, and comes after the record of
 the id, the dates and RR-H, and before the room for a new conversation, so it does not depend on `max`.
 
 ## 15. For the reviewer
