@@ -37,7 +37,7 @@ export function outcomeOf(name: string, spec: DateSpec, x: number, n: bigint): O
 export const callsOf = (lo: bigint, hi: bigint, nlo: bigint, nhi: bigint): bigint => (hi - lo + 1n) * (nhi - nlo + 1n);
 
 /** the maximal pieces of the outcomes at lo, lo + 1, … */
-export function piecesOf(out: readonly Outcome[], lo: number): Piece[] {
+export function piecesOf(out: ArrayLike<Outcome>, lo: number): Piece[] {
   const pieces: Piece[] = [];
   for (let k = 0; k < out.length;) {
     const first = out[k];
@@ -74,7 +74,10 @@ export function checkTable(t: CalendarTable, nhi: bigint, f: (x: number, n: bigi
   });
 }
 
-/** the table of a function on [lo, hi], inside the calendar's domain, and [nlo, nhi]: one call per point */
+const samePieces = (a: Piece[], b: Piece[]): boolean => a.length === b.length && a.every((p, i) => p.hi === b[i].hi && p.add === b[i].add && p.c === b[i].c && p.code === b[i].code);
+/** The table of a function on [lo, hi], inside the calendar's domain, and [nlo, nhi]: one call per point. A row equal to
+ *  the one before it is that row, not a copy: the numbers of months whose dates are beyond the years are millions in a
+ *  table that the budget allows, and those with a date in the years 0001 to 9999 at most 119,988 for each operand. */
 export function buildTable(name: string, spec: DateSpec, lo: number, hi: number, nlo: bigint, nhi: bigint): CalendarTable {
   const rows: Piece[][] = [];
   for (let n = nlo; n <= nhi; n++) {
@@ -82,7 +85,8 @@ export function buildTable(name: string, spec: DateSpec, lo: number, hi: number,
     for (let x = lo; x <= hi; x++) out.push(outcomeOf(name, spec, x, n));
     const row = piecesOf(out, lo);
     checkTable({ lo, hi, nlo: n, rows: [row] }, n, (x) => out[x - lo]);
-    rows.push(row);
+    const before = rows[rows.length - 1];
+    rows.push(before && samePieces(before, row) ? before : row);
   }
   return { lo, hi, nlo, rows };
 }

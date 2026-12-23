@@ -22,7 +22,7 @@
 import { errorCode } from "../codes/index.js";
 import { EventSet, eventText } from "../lang/ast.js";
 import { RService, RType, Value, typeName } from "../lang/typecheck.js";
-import { datesOf, format, startBefore } from "../lang/dates.js";
+import { Clocks, datesOf, format, startBefore } from "../lang/dates.js";
 import { gaps, ordOut, orderedIn } from "../lang/ordered.js";
 import { Renderer } from "../run/render.js";
 import { Action, Conv, Ded, MAX_EXTERNAL_CALLS, Msg, Semantics, State, StepResult, entryTimersOf, readLimitText, termText } from "../run/step.js";
@@ -418,6 +418,19 @@ interface Failure {
  *  G*) and clock operations. */
 interface Succ { n: State; a: Action; ext: boolean[]; r: Extract<StepResult, { k: "ok" }>; zone?: Zone; whole?: Zone; ops?: ClockOp[]; atoms?: Atom[]; lp?: PathStep }
 
+/** The limit on the stretches a run with date clocks may start in, told before they are listed, or null. Engine E4 has it
+ *  too (check/e4.ts). */
+export function stretchesLimit(clocks: Clocks, maxStates: number) {
+  const n = clocks.maxSegments();
+  return n <= maxStates ? null : {
+    result: "inconclusive" as const,
+    reason: `a run starts in any of up to ${n} stretches of ${clocks.cs.map((c) => typeName(c as unknown as RType)).join(" and ")}, more than the state budget of ${maxStates} states; ` +
+      `this is a resource limit, not a verdict: narrow the range or coarsen the unit, or raise it with --max-states <N> (command line) or the maxStates option (API)`,
+    states: 0,
+    max_states: maxStates, code: "limit.date_stretches" as const,
+  };
+}
+
 /** The search. `worker`: internal, for a worker of the parallel search (par-worker.ts): the search is not run, and
  *  `worker` receives the store and the expansion of one state instead. */
 export function exploreKeyed(service: RService, impl: ComponentImpl, opts: CheckOptions = {}, worker?: (api: ParWorkerApi) => void): CheckResult {
@@ -441,16 +454,8 @@ export function exploreKeyed(service: RService, impl: ComponentImpl, opts: Check
   const colls = new Set(impl.variables().filter((v) => v.type.k === "map" || v.type.k === "set").map((v) => v.name));
   const K = timed ? timeConstants(service, decl) : { shift: 0, M: 0, K: [] as number[] };
   // a run with date clocks starts in any stretch between their boundaries (F5b): more than the budget cannot be listed
-  if (sem.clocks && sem.clocks.maxSegments() > maxStates) {
-    return {
-      result: "inconclusive",
-      reason: `a run starts in any of up to ${sem.clocks.maxSegments()} stretches of ${sem.dclocks.map((c) => typeName(c)).join(" and ")}, more than the state budget of ${maxStates} states; ` +
-        `this is a resource limit, not a verdict: narrow the range or coarsen the unit, or raise it with --max-states <N> (command line) or the maxStates option (API)`,
-      states: 0,
-      max_states: maxStates, code: "limit.date_stretches" as const,
-      ...ms(),
-    };
-  }
+  const long = sem.clocks && stretchesLimit(sem.clocks, maxStates);
+  if (long) return { ...long, ...ms() };
   // a date field of a message the peer sends takes every unit of its range (F5b), in every combination with the
   // message's other date fields: more combinations than the state budget cannot be searched
   for (const p of ports) {
