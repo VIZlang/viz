@@ -108,7 +108,7 @@ for (const [name, run] of runners) {
   // --accelerate (item 7): a poll of 5 s inside 200 s, proved with fewer states; a program without time, the same bytes
   const pollSvc = file("poll-service.viz", "contract C {\n  message Open\n  message Done\n  queue 1\n  protocol { initial I  I ? Open -> W  W ! Done -> F }\n}\nservice S {\n  provides cli: C\n  time { timer lag 0ms }\n  property soon: after cli?Open respond cli!Done within 200s\n}\n");
   const pollComp = file("poll.viz", "component K for S {\n  timer poll\n  timer end\n  on cli?Open { start poll after 5s  start end after 200s }\n  on poll { start poll after 5s }\n  on end { cancel poll  send cli!Done }\n}\n");
-  type Fast = { result?: string; states: number; acceleration?: { jumps: number; stepped: number; note?: string } };
+  type Fast = { result?: string; states: number; acceleration?: { jumps: number; tails: number; stepped: number; note?: string } };
   const slowPoll = run(["check", pollSvc, pollComp]), fastPoll = run(["check", "--accelerate", pollSvc, pollComp]);
   const slowJ = JSON.parse(slowPoll.stdout) as Fast, fastJ = JSON.parse(fastPoll.stdout) as Fast;
   line(slowPoll.status === 0 && fastPoll.status === 0 && slowJ.acceleration === undefined && fastJ.acceleration?.jumps === 1 && fastJ.states < slowJ.states,

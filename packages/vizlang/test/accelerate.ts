@@ -1,7 +1,9 @@
-// Item 7 of 0.2, milestone M1: acceleration of periodic timers where nothing else can happen (Theorem B of
-// docs/design/item7-proof.md). The closed form of the iterates against the periods one at a time (Lemma 1), G3's poll,
-// programs that each break one condition, what the output says, and the mutations of section 12 that M1's code
-// carries: each must fail G1 (differential/periodic.ts, on the seeds of generate-periodic.ts and on the programs here).
+// Item 7 of 0.2, milestones M1 and M2: acceleration of periodic timers (docs/design/item7-proof.md): the periods where
+// nothing else can happen (Theorem B), and all the periods from one on as one zone (Theorem A). The closed form of the
+// iterates against the periods one at a time (Lemma 1), the tail against the iterates, G3's poll and heartbeat, G2's gap,
+// programs that each aim at one condition, what the output says, and the mutations of section 12 that the code carries:
+// each must fail G1 (differential/periodic.ts, on the seeds of generate-periodic.ts and on the programs here), or, for
+// those that change no verdict, the cost of G3.
 //
 //   tsx packages/vizlang/test/accelerate.ts [--seeds N]
 import fs from "node:fs";
@@ -9,7 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { check } from "../src/check/oracle.js";
-import { iterate } from "../src/check/accelerate.js";
+import { iterate, tail } from "../src/check/accelerate.js";
 import { Zone, le } from "../src/check/dbm.js";
 import { renderText } from "../src/text.js";
 import { comparePeriodic } from "./differential/periodic.js";
@@ -57,6 +59,47 @@ console.log("[Lemma 1: the closed form is the periods one at a time]");
   line(differ === 0 && same > 500 && empty > 100, `${same} iterates equal, ${empty} empty in both, ${differ} different`);
 }
 
+console.log("[Theorem A: the tail is the periods from the n0-th on]");
+{
+  // on random zones, every point of a grid of halves (the bounds are whole numbers) is in the tail exactly when it is in
+  // one of the iterates from the n0-th on; and a tail beyond M has one extrapolated zone, whatever its lower bound
+  const rnd = rng(11), int = (a: number, b: number) => a + Math.floor(rnd() * (b - a + 1));
+  const holds = (z: Zone | null, x: number, y: number, t: number) => {
+    if (!z) return false;
+    const v = [0, x, t, y];
+    for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) { const b = z.at(i, j), d = v[i] - v[j]; if (b !== Infinity && (b % 2 !== 0 ? d > (b - 1) / 2 : d >= b / 2)) return false; }
+    return true;
+  };
+  let inside = 0, outside = 0, wrong = 0, empty = 0, beyond = 0, differ = 0;
+  for (let k = 0; k < 150; k++) {
+    const P = int(1, 4), L = int(1, 3), n0 = Math.ceil(P / L), c = { h: 2, P };
+    const z = new Zone();
+    for (const h of [1, 3]) { const lo = int(-4, 4); z.addClock(h, lo, lo + int(0, 3)); }
+    if (rnd() < 0.5) z.constrain(1, 2, le(int(-2, 3)));
+    if (z.empty()) continue;
+    const R = z.addClock(2, -P, -P).restrict([1, 2, 3]);
+    const inv = [1, 3].filter(() => rnd() < 0.4).map((h) => ({ h, b: int(4, 20) }));
+    const T = tail(R, c, L, { shift: 1e6, M: 1e6 }, inv);
+    if (!T) empty++;
+    // up to 24 the periods after the 30th begin later than every point
+    const its = Array.from({ length: 31 - n0 }, (_, i) => iterate(R, c, L, 1e6, inv, n0 + i));
+    for (let x = -4; x <= 24; x += 0.5) for (let y = Math.max(-4, x - 9); y <= Math.min(24, x + 9); y += 0.5) {
+      const a = holds(T, x, y, -P), b = its.some((i) => holds(i, x, y, -P));
+      if (a !== b) wrong++; else if (a) inside++; else outside++;
+    }
+    // the same zone, extrapolated, for the bound the code takes beyond M and for greater ones
+    const shift = 4, M = 3 * shift + 20, far = (lo: number) => {
+      const y = R.copy().up(); y.constrain(0, y.pos(2), le(P - lo));
+      for (const i of inv) y.constrain(y.pos(i.h), 0, le(i.b));
+      return y.empty() ? "empty" : y.restrict([1, 3]).addClock(2, -P, -P).restrict([1, 2, 3]).extrapolate(M, shift).encode();
+    };
+    const cut = tail(R, { h: 2, P }, 1e-6, { shift, M }, inv)?.extrapolate(M, shift).encode() ?? "empty";
+    for (const more of [M + shift + 1, M + shift + 2, M + 1000, 1e9]) if (far(more) !== cut) differ++; else beyond++;
+  }
+  line(wrong === 0 && inside > 5_000 && outside > 50_000 && empty > 5, `${inside} points in the tail and in a period, ${outside} in neither, ${wrong} in one alone; ${empty} tails empty`);
+  line(differ === 0 && beyond > 400, `beyond M: ${beyond} zones the same as the one of M + shift + 1, ${differ} different`);
+}
+
 /** a poll every 5 s inside a deadline of n periods (test/time.ts) */
 const poll = (n: number, o: { within?: number; lag?: string; extra?: string; onDeadline?: string } = {}) => [`
 type Code = opaque
@@ -95,6 +138,51 @@ console.log("[G3: the cost of a poll]");
   line(h.result === "proved", `1 ms inside 6000 d with a lag of 30 d: ${h.result}, ${states(h)} states`);
 }
 
+/** G3's heartbeat: every `P` ms with a lag of `L` ms inside `D` ms, and a client that may send at any time */
+const heartbeat = (P: number, L: number, D: number, tick = "Live ? Tick -> Live") => [`
+contract C {
+  message Open
+  message Tick
+  message Expired
+  queue 1
+  protocol { initial Idle  Idle ? Open -> Live  ${tick}  Live ! Expired -> Done }
+}
+service S {
+  provides cli: C
+  time { timer lag ${L}ms }
+  property expires: after cli?Open respond cli!Expired within ${D + L}ms
+}
+`, `
+component W for S {
+  timer hb
+  timer deadline
+  on cli?Open { start hb after ${P}ms  start deadline after ${D}ms }
+  on cli?Tick { }
+  on hb { start hb after ${P}ms }
+  on deadline { cancel hb  send cli!Expired }
+}
+`] as const;
+const DAY = 86_400_000;
+
+console.log("[G3: the cost of a heartbeat, with a client that may send at any time]");
+{
+  const short = check(...heartbeat(1000, 50, 60_000)), fast = [60_000, DAY, 30 * DAY].map((D) => check(...heartbeat(1000, 50, D), { accelerate: true }));
+  line(short.result === "proved" && states(short) > 60 && fast.every((r) => r.result === "proved" && states(r) === states(fast[0])),
+    `1 s with a lag of 50 ms inside 1 min: ${states(short)} states without; with: ${fast.map(states).join(", ")} inside 1 min, 24 h and 30 d`);
+  // the zones at the cycle's state: a set that counts the successors offered there. The client's one message leaves that
+  // state for good, so its zones come from one arming, and each gives two: its own successor and a tail
+  let offered = 0;
+  class Counting extends Set<string> { add(k: string) { const s = JSON.parse(k) as { mv: string[]; ci: unknown[]; tm: (number | null)[] }; if (s.tm[0] !== null && !JSON.stringify(s.ci).includes("Tick")) offered++; return super.add(k); } }
+  for (const [P, L] of [[1000, 50], [1000, 300], [70, 20]]) {
+    offered = 0;
+    const r = check(...heartbeat(P, L, DAY, "Live ? Tick -> Done").map((x) => x.replace("on cli?Tick { }", "on cli?Tick { cancel hb  cancel deadline }").replace(/\n  property expires.*/, "")) as [string, string], { accelerate: true, discrete: new Counting() });
+    const zones = (offered - 1) / 2, n0 = Math.ceil(P / L);
+    line(r.result === "proved" && zones === n0 + 2, `${P} ms with a lag of ${L} ms inside 24 h: ${zones} zones at the cycle's state: the first, and ceil(P / L) + 1 = ${n0 + 1} after it`);
+  }
+  const far = check(...heartbeat(30 * DAY, 100_000, 8000 * DAY), { accelerate: true });
+  line(far.result === "proved", `30 d with a lag of 100 s inside 8,000 d: ${far.result}, ${states(far)} states`);
+}
+
 console.log("[what the output says]");
 {
   const off = check(...poll(20)), given = check(...poll(20), { accelerate: false });
@@ -102,11 +190,18 @@ console.log("[what the output says]");
   const on = check(...poll(20), { accelerate: true }), a = accel(on);
   line(a?.jumps === 1 && a.stepped === 1 && /not accelerated yet/.test(a.note ?? ""), `with it: ${a?.jumps} chain skipped, ${a?.stepped} firing one at a time, and a note that says why`);
   line(/acceleration: 1 chains of periods skipped/.test(renderText(on as unknown as Record<string, unknown>)), "the same in the text output");
-  // a client that may send at any time: nothing is skipped until M2, and the output says so
+  // a client that may send at any time, with no lag: no period is accelerated, and the output says so
   const busy = poll(20, { extra: "  Live ? Tick -> Live" });
   const b = check(...busy), c = check(...busy, { accelerate: true });
   line(b.result === "proved" && c.result === "proved" && states(b) === states(c) && accel(c)?.jumps === 0 && (accel(c)?.stepped ?? 0) >= 20 && !!accel(c)?.note,
     `a client that may send at any time: ${states(b)} and ${states(c)} states, ${accel(c)?.stepped} firings one at a time, said in the note`);
+  // with a lag, the later periods are one zone, and there is no note
+  const lagged = check(...heartbeat(1000, 300, 60_000), { accelerate: true }), l = accel(lagged);
+  line(l?.jumps === 0 && l.tails > 0 && l.stepped === 0 && l.note === undefined && / firings with their later periods as one zone, 0 firings explored one at a time$/m.test(renderText(lagged as unknown as Record<string, unknown>)),
+    `the same with a lag: ${l?.tails} firings with a tail, ${l?.stepped} one at a time, no note`);
+  const lateBeat = heartbeat(1000, 300, 20_000).map((x) => x.replace("within 20300ms", "within 20299ms")) as [string, string];
+  const lv = check(...lateBeat), lw = check(...lateBeat, { accelerate: true });
+  line(lv.result === "violation" && JSON.stringify(lv) === JSON.stringify(lw), `a violation in a tail: the same bytes (${lv.result === "violation" ? lv.steps.length : 0} steps)`);
   // a violation after a skip is the one of the search without acceleration, byte for byte
   const late = poll(40, { within: 199 });
   const v = check(...late), w = check(...late, { accelerate: true });
@@ -245,33 +340,166 @@ directed["an external result whose effect depends on the instant"] = answers("W 
   "on hb { if p(1) { if now == y + 8ms { send cli!Late } else { start hb after 2ms } } else { start hb after 2ms } }\n  on cli?Ping { send cli!Pong }")
   .map((x) => x.replace("W ? Ping -> P  P ! Pong -> W  ", "").replace("  message Ping\n  message Pong\n", "").replace("\n  on cli?Ping { send cli!Pong }", "")) as unknown as readonly [string, string];
 
+// ---- for Theorem A
+
+/** G2, the gap example of section 5, with a period of `p` ms, a lag of `l` ms, Y due after `y` ms and Z `z` ms after it: T's
+ *  third firing always precedes Y, and Z always comes before T's next one, so `Late` is never sent; with a tail from the
+ *  first period on, T could fire in the gap between its second and third firings, and `Late` would be sent. A client that
+ *  may send at any time keeps the state from being pass-through: alone, Y ends the wait by Theorem B, with no tail */
+const PING = `contract B {
+  message Ping
+  queue 1
+  protocol { initial X  X ? Ping -> X }
+}
+`;
+const gap = (p: number, l: number, y: number, z: number, ping = true) => [`
+contract C {
+  message Req
+  message Late
+  message Resp
+  queue 1
+  protocol { initial I  I ? Req -> W  W ! Late -> D  W ! Resp -> D }
+}
+${ping ? PING : ""}service S {
+  provides cli: C${ping ? "\n  provides b: B" : ""}
+  time { timer lag ${l}ms }
+  property ok: never cli!Late
+}
+`, `
+component W for S {
+  var phase: int[0..2]
+  timer hb
+  timer y
+  timer z
+  on cli?Req { start hb after ${p}ms  start y after ${y}ms }
+${ping ? "  on b?Ping { }\n" : ""}  on y { phase = 1  start z after ${z}ms }
+  on z { phase = 2 }
+  on hb { if phase == 0 { start hb after ${p}ms } else { if phase == 1 { send cli!Late } else { send cli!Resp } } }
+}
+`] as const;
+directed["G2: the gap of section 5"] = gap(10, 1, 34, 3);
+directed["G2: the gap of section 5, in its own numbers"] = gap(10_000, 50, 30_160, 7_000);
+// P / L = 3 / 2: the first and the second period leave a gap, [3, 5] and [6, 10]; from the second on they meet
+directed["the same with nothing else possible: a jump"] = gap(10, 1, 34, 3, false);
+/** programs that observe, at the first firing after an event, when that event came and when the firings around it did */
+const observed = (l: number, vars: string, req: string, rest: string) => [`
+contract C {
+  message Req
+  message Late
+  message Resp
+  queue 1
+  protocol { initial I  I ? Req -> W  W ! Late -> D  W ! Resp -> D }
+}
+${PING}service S {
+  provides cli: C
+  provides b: B
+  time { timer lag ${l}ms }
+  property ok: never cli!Late
+}
+`, `
+component W for S {
+  var phase: int[0..2]
+  var r: time
+  var y: time
+  timer hb
+${vars}  on cli?Req { ${req} }
+  ${rest}
+}
+`] as const;
+// P / L = 3 / 2. `x` fires before `hb` only at 5 ms, and then `hb` too fires at 5: from there its firings are in [8, 10], then
+// from 11 on. `w` in (10, 11) with the next firing after 15 needs one in (10, 11)
+directed["a gap after a firing at one instant"] = observed(2, "  timer x\n  timer w\n", "r = now  start hb after 3ms  start x after 5ms  start w after 9ms", `on b?Ping { }
+  on x { if phase == 0 { phase = 1 } }
+  on w { if phase == 1 { phase = 2  y = now } }
+  on hb { if phase == 1 { start hb after 3ms } else { cancel x  cancel w  if phase == 2 and now > r + 15ms and y < r + 11ms { send cli!Late } else { send cli!Resp } } }`);
+// the second firing, before n0 = 10: a message within 15 ms, and the next firing after them
+directed["a period before the tail's first"] = observed(1, "", "r = now  start hb after 10ms", `on b?Ping { if phase == 0 { phase = 1  y = now } }
+  on hb { if phase == 0 { start hb after 10ms } else { if now > r + 15ms and y < r + 15ms { send cli!Late } else { send cli!Resp } } }`);
+// n0 P = 100 ms, and the largest offset is 10 (r is 10 ms ahead): `hb` fires in [20, 22] and [30, 33], so a message in
+// (24, 30) comes less than 10 ms before the next firing
+directed["a gap above the largest offset"] = observed(1, "", "r = now + 10ms  start hb after 10ms", `on b?Ping { if phase == 0 { phase = 1  y = now } }
+  on hb { if phase == 0 { start hb after 10ms } else { if y - 7ms > r + 7ms and y - 10ms < r + 10ms and now >= y + 10ms { send cli!Late } else { send cli!Resp } } }`);
+
+/** a heartbeat with a client that may send at any time, and what happens long after its first period */
+const beat = (o: { lag?: number; contract?: string; service?: string; vars?: string; req?: string; p?: string; hb?: string; rest: string; types?: string; msg?: string }) => [`
+${o.types ?? ""}contract C {
+  message Req${o.msg ?? ""}
+  message Resp
+  message Late
+  queue 1
+${o.contract ?? "  protocol { initial I  I ? Req -> W  W ! Resp -> D  W ! Late -> D }"}
+}
+${PING}service S {
+  provides cli: C
+  provides b: B
+  time { timer lag ${o.lag ?? 1}ms }
+${o.service ?? ""}}
+`, `
+component W for S {
+${o.vars ?? ""}  timer hb
+  timer tm
+  on cli?Req${o.msg ? "(p)" : ""} { ${o.req ?? ""} start hb after ${o.p ?? "2ms"}  start tm after 19ms }
+  on b?Ping { }
+  on hb { ${o.hb ?? `start hb after ${o.p ?? "2ms"}`} }
+  ${o.rest}
+}
+`] as const;
+const reply = "on tm { cancel hb  send cli!Resp }";
+directed["another timer that ends the wait, observed"] = beat({ service: "  property ok: never cli!Late\n", vars: "  var since: time\n", req: "since = now",
+  rest: "on tm { cancel hb  if now > since + 20ms { send cli!Late } else { send cli!Resp } }" });
+directed["a deadline only a late period can pass"] = beat({ service: "  property ok: after cli?Req respond cli!Resp within 40ms\n", rest: "on tm { }" });
+directed["a request clause kept"] = beat({ contract: "  request Req -> Resp within 20ms else Late\n  protocol { initial I  I ? Req -> W  W ! Resp -> I  W ! Late -> I }", rest: reply });
+directed["a request clause missed by 1 ms"] = beat({ contract: "  request Req -> Resp within 19ms else Late\n  protocol { initial I  I ? Req -> W  W ! Resp -> I  W ! Late -> I }", rest: reply });
+directed["a period in the entry of a map"] = beat({ types: "type Period = duration { 2ms, 3ms }\n", msg: "(p: Period)", vars: "  var m: map int[0..0] -> { per: Period } max 1\n", req: "m[0] = { per: p }", p: "m[0].per",
+  service: "  property ok: after cli?Req respond cli!Resp within 20ms\n", rest: reply });
+directed["dates as values, with no clock of dates"] = beat({ types: "type Day = date 1d in @2027-01-01 .. @2027-01-02 zone +00:00\n", msg: "(p: Day)", vars: "  var d: Day\n", req: "d = p", rest: reply });
+/** a program with a clock of dates, which reads now(D) if nothing else is given: its hours are long, so are the periods */
+const dated = (zone: string, o: { service?: string; msg?: string; vars?: string; req?: string; rest?: string } = {}) =>
+  beat({ types: `type Hour = date 1h in @2027-03-28T00:00 .. @2027-03-28T04:00 zone ${zone}\n`, vars: "  var h: Hour\n", req: "h = now(Hour)", rest: reply, ...o })
+  .map((x) => x.replace("lag 1ms", "lag 10min").replaceAll("after 2ms", "after 20min").replace("after 19ms", "after 50min")) as unknown as readonly [string, string];
+const DATED: Record<string, readonly [string, string]> = { "the clock of dates": dated("+00:00"), "a clock of dates in a named zone": dated("Europe/Paris", { service: "  tz 2026f\n" }),
+  "a timer at a date, now(D) not read": dated("+00:00", { msg: "(p: Hour)", vars: "  timer al\n", req: "start al at p", rest: `${reply}\n  on al { }` }),
+  "a window of a date field, now(D) not read": dated("+00:00", { msg: "(p: Hour[0..1])", req: "h = p" }) };
+
 /** G1 on the directed programs, then on the seeds, up to the first failure. */
-const gate = (chk: typeof check, n: number): { why: string | null; where: string; jumps: number; ran: number } => {
-  let jumps = 0;
+const gate = (chk: typeof check, n: number): { why: string | null; where: string; jumps: number; tails: number; ran: number } => {
+  let jumps = 0, tails = 0;
   for (const [name, [s, c]] of Object.entries(directed)) {
     const r = comparePeriodic(chk, s, c, 20_000);
-    if (r.why) return { why: r.why, where: name, jumps, ran: 0 };
+    if (r.why) return { why: r.why, where: name, jumps, tails, ran: 0 };
     if (r.jumps) jumps++;
+    if (r.tails) tails++;
   }
   for (let seed = 1; seed <= n; seed++) {
-    const g = generatePeriodic(seed);
+    const g = generatePeriodic(seed, true);
     const r = comparePeriodic(chk, g.service, g.component, 20_000);
-    if (r.why) return { why: r.why, where: `seed ${seed}`, jumps, ran: seed };
+    if (r.why) return { why: r.why, where: `seed ${seed}`, jumps, tails, ran: seed };
     if (r.jumps) jumps++;
+    if (r.tails) tails++;
   }
-  return { why: null, where: "", jumps, ran: n };
+  return { why: null, where: "", jumps, tails, ran: n };
+};
+/** G3's heartbeat: how its cost grows with the deadline, or null */
+const cost = (chk: typeof check): string | null => {
+  const [a, b] = [40, 80].map((n) => states(chk(...heartbeat(1000, 300, n * 1000), { accelerate: true })));
+  return a === b ? null : `${a} states inside 40 periods, ${b} inside 80`;
 };
 
 console.log("[G1 on the directed programs]");
 for (const [name, [s, c]] of Object.entries(directed)) {
   const r = comparePeriodic(check, s, c, 20_000);
-  line(!r.why && r.verdict !== "error", `${name}: ${r.verdict}, ${r.jumps} skipped, ${r.stepped} one at a time${r.why ? `: ${r.why}` : ""}`);
+  line(!r.why && r.verdict !== "error" && r.verdict !== null, `${name}: ${r.verdict}, ${r.jumps} skipped, ${r.tails} with a tail, ${r.stepped} one at a time${r.why ? `: ${r.why}` : ""}`);
+}
+// section 5.1: a program with a clock of dates has no cycle, by C2 (the guard on the end of the unit is in the log)
+for (const [name, [s, c]] of Object.entries(DATED)) {
+  const plain = check(s, c), fast = check(s, c, { accelerate: true });
+  line(plain.result === "proved" && JSON.stringify(plain) === JSON.stringify(fast), `${name}: left out, the same bytes (${plain.result}, ${states(plain)} states${plain.result === "error" ? `, ${JSON.stringify(plain.errors)}` : ""})`);
 }
 
 // ---------------------------------------------------------------- the mutations
 
-/** A mutation: what it breaks, and the texts it replaces (each occurs once in its file of src/check). */
-interface Mutation { name: string; what: string; edits: [file: string, from: string, to: string][] }
+/** A mutation: what it breaks (`cost`: no verdict, only the cost that G3 pins), and the texts it replaces (each occurs once in its file of src/check). */
+interface Mutation { name: string; what: string; cost?: true; edits: [file: string, from: string, to: string][] }
 const A = "accelerate.ts", K = "keyed.ts";
 const HANDLES = "if (!handlesOf(r.n, slots).every((x, i) => x === (i + 1 === h ? arm.h : i + 1))) return null;";
 const MUTATIONS: Mutation[] = [
@@ -279,7 +507,7 @@ const MUTATIONS: Mutation[] = [
     [A, "r.ops.length !== 2) return null;\n  const [due, arm] = r.ops;", "r.ops.length < 2) return null;\n  const due = r.ops[0], arm = r.ops[r.ops.length - 1];"],
     [A, HANDLES, HANDLES.replace("x === (i", "r.ops.some((o) => o.k === \"make\" && o.h === x) || x === (i")]] },
   { name: "clocks-move", what: "the other clocks are not compared, only the log is read", edits: [[A, HANDLES, "if (handlesOf(r.n, slots)[h - 1] !== arm.h) return null;"]] },
-  { name: "discrete-changes", what: "a run that changes the discrete state is a cycle", edits: [[K, "if (!c || states[id] !== `${k.discrete}|${zones[id]!.encode()}`) return k;", "if (!c) return k;"]] },
+  { name: "discrete-changes", what: "a run that changes the discrete state is a cycle", edits: [[K, "if (!c || states[id] !== `${k.discrete}|${zones[id]!.encode()}`) return [k];", "if (!c) return [k];"]] },
   // (a send alone would not show: it commutes with the cycle, and the state after it has the delivery enabled)
   { name: "environment", what: "a message of the environment enabled at the state, sent or delivered, is ignored", edits: [[K, "if (!sameRun(y.a, y.ext, x.a, x.ext))", "if (y.a.type !== \"env_send\" && y.a.type !== \"deliver\" && !sameRun(y.a, y.ext, x.a, x.ext))"]] },
   { name: "externals", what: "the same firing with other external results is taken as the cycle", edits: [[A, " && ea.length === eb.length && ea.every((x, i) => x === eb[i]);", ";"]] },
@@ -290,13 +518,29 @@ const MUTATIONS: Mutation[] = [
   { name: "invariants", what: "the invariants of the other clocks are not applied to an iterate", edits: [[A, "for (const x of inv) z.constrain(z.pos(x.h), 0, le(x.b));", ""]] },
   { name: "lag-once", what: "the lag is counted once, not once per period", edits: [[A, "hi = j * (c.P + L);", "hi = j * c.P + L;"]] },
   { name: "one-too-far", what: "the jump lands one period after m", edits: [[A, "return { m, zone: at(m)! };", "return { m, zone: at(m + 1) ?? at(m)! };"]] },
+  // Theorem A
+  { name: "tail-floor", what: "n0 is P / L rounded down", edits: [[A, "Math.ceil(c.P / L)", "Math.floor(c.P / L)"]] },
+  { name: "tail-from-1", what: "the tail starts at the first period", edits: [[A, "const n0 = Math.ceil(c.P / L);", "const n0 = 1;"]] },
+  { name: "tail-early", what: "the tail is counted from the firing before R1", edits: [[A, "Math.min(n0 * c.P,", "Math.min((n0 - 1) * c.P,"]] },
+  { name: "tail-lag-0", what: "a tail is taken with a lag of 0, as if it were 1 ms", edits: [[K, "if (!(sem.lag > 0)) { stepped++; return [k]; }", ""], [A, "Math.ceil(c.P / L)", "Math.ceil(c.P / Math.max(L, 1))"]] },
+  { name: "tail-invariants", what: "the invariants of the other clocks are not applied to the tail", edits: [[K, "tail(k.zone!, c, sem.lag, K, inv)", "tail(k.zone!, c, sem.lag, K, [])"]] },
+  { name: "tail-alarms", what: "the alarms of timed properties are not checked on a tail", edits: [
+    [K, "const t = tail(k.zone!, c, sem.lag, K, inv);", "const t = tail(k.zone!, c, sem.lag, K, inv);\n      if (t) noAlarm.add(as(t).zone!.encode());"],
+    [K, "let jumps = 0, tails = 0, stepped = 0;", "let jumps = 0, tails = 0, stepped = 0;\n  const noAlarm = new Set<string>();"],
+    [K, "for (const x of sem.alarms(s)) {\n        if (alarmAllowed", "for (const x of sem.alarms(s)) {\n        if (!noAlarm.has(z!.encode()) && alarmAllowed"]] },
+  { name: "tail-alone", what: "the tail replaces R1, and the periods before n0 are lost", edits: [[K, "return t ? [k, as(t)] : [k];", "return t ? [as(t)] : [k];"]] },
+  { name: "not-re-armed", what: "the timer's clock is not at its reset in the tail or the iterate", edits: [[A, ".addClock(c.h, -c.P, -c.P)", ".addClock(c.h, -c.P, 0)"]] },
+  { name: "beyond-m", what: "the bound that stands for a delay beyond M is only the largest offset", edits: [[A, "k.M + k.shift + 1)", "k.shift + 1)"]] },
+  { name: "tail-trace", what: "a violation found after a tail is reported by the accelerated search", edits: [[K, "if (f) return jumps || tails ? plain", "if (f) return jumps ? plain"]] },
+  { name: "tail-ends", what: "the tail has only its first period", cost: true, edits: [[A, "k.M + k.shift + 1), null);", "k.M + k.shift + 1), n0 * (c.P + L));"]] },
+  { name: "no-tail", what: "no tail is stored", cost: true, edits: [[K, "return t ? [k, as(t)] : [k];", "return [k];"]] },
 ];
 
 console.log(`[the mutations; each must fail G1 on the directed programs or on ${seeds} seeds]`);
 {
   const t0 = Date.now();
   const base = gate(check, seeds);
-  line(!base.why && base.jumps > seeds / 20, `the code as it is: ${base.why ? `${base.where}: ${base.why}` : `every program agrees, periods skipped in ${base.jumps}`} (~${((Date.now() - t0) / 1000).toFixed(1)} s)`);
+  line(!base.why && base.jumps > seeds / 20 && base.tails > seeds / 20 && cost(check) === null, `the code as it is: ${base.why ? `${base.where}: ${base.why}` : `every program agrees, periods skipped in ${base.jumps}, a tail in ${base.tails}`} (~${((Date.now() - t0) / 1000).toFixed(1)} s)`);
   const src = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "src");
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "viz-accelerate-"));
   try {
@@ -311,6 +555,11 @@ console.log(`[the mutations; each must fail G1 on the directed programs or on ${
         fs.writeFileSync(f, text.replace(from, () => to));
       }
       const mod = await import(pathToFileURL(path.join(root, "check", "oracle.ts")).href) as { check: typeof check };
+      if (mu.cost) {
+        const r = cost(mod.check);
+        line(r !== null, `${mu.name}: ${mu.what}: ${r ?? "SURVIVES"}`);
+        continue;
+      }
       const r = gate(mod.check, seeds);
       line(!!r.why, `${mu.name}: ${mu.what}: ${r.why ? `fails at ${r.where} (${r.why.slice(0, 130)})` : "SURVIVES"}`);
     }

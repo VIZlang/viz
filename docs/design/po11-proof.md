@@ -25,8 +25,8 @@ Five defects follow, each found by reading the paths:
   fires, and reported each time; a refused step does not keep what it found, so the next one finds it again.
 - **D3. Lost on an exception.** `observeLines` keeps the new counter readings in the instance at once (a refused
   step must not forget them). If the step then ends with an exception (the clock went back, the host fired a timer
-  before it was due, an internal error), the moves back it found are never reported, and never found again, since
-  the readings are kept.
+  before it was due: a clock read again, lower; an internal error), the moves back it found are never reported, and
+  never found again, since the readings are kept.
 - **D4. One assumption, two kinds.** Leaving the date ranges is a breach in `tick` and a refusal in a step; a
   purity failure is a refusal only. The 0.2 design lists both as monitored assumptions.
 - **D5. Two texts.** `tick` reports a deadline by its name only; a step adds how far past it is.
@@ -42,7 +42,7 @@ instance of an assumption being false, with an identity:
 | A1, lag: a deadline fires within the lag | (the deadline's name, its arming). An arming starts when the runtime gives the deadline a new generation (it is armed anew, or fired and re-armed) and ends when the deadline fires or is forgotten. |
 | A2, timeline budget | (the timeline, the reading that moved it back). Every reading is a new event. |
 | A3, date ranges | (the date clocks, the episode). An episode starts with the first observation outside the ranges and ends with the next observation inside them. |
-| A5, tz rules (item 4, A-TZ1a of docs/design/item4-proof.md) | (the zone, the episode). An episode starts with the first observation, inside the ranges, where the host's tz data gives the zone another offset than the pinned table, or has no data for it, and ends with the next observation that agrees. |
+| A5, tz rules (item 4, A-TZ1a of docs/design/item4-proof.md) | (the clock in a named zone, the episode; the clock and not its zone's name, so an episode goes on under a release that calls the zone by another name, splits the name or merges it with another: docs/design/item4-proof.md 5.8). The clocks of one name read the same host's data, so the episodes that start at one observation are one report, which names the zone. An episode starts with the first observation, inside the ranges, where the host's tz data gives the zone another offset than the pinned table, or has no data for it, and ends with the next observation that agrees. |
 | A6, a client that leaves its contract (item 9, docs/design/item9-proof.md 6.5) | (the port, the conversation, the request id, `protocol`, `id_reuse` or, under `key fresh`, `key_reuse`). A retry of the request is the same occurrence. |
 | A7, a sender outside the port's type (item 9) | the attempt: the host's answer for one request is one event. |
 | A9, a request whose bound passes the end of the date ranges (item 9, rule RR-H) | (the port, the request, the episode). An episode starts with the first refusal of the port's request and ends with the next one whose bound ends inside the ranges. (A8, the service time, is item 9's M3.) |
@@ -98,8 +98,9 @@ The ledger forgets an identity only when its occurrence can no longer be observe
 - A2: never needed: the reading that moved the counter back is not read again, so its identity cannot recur. The
   ledger does not store A2 identities at all.
 - A3: when an observation inside the ranges ends the episode.
-- A5: when an observation where the host agrees ends the zone's episode (`Instance.tz` holds the zones whose episode
-  is going on). An attempt outside the ranges observes nothing for A5, so it neither starts nor ends one.
+- A5: when an observation where the host agrees ends the clock's episode (`Instance.tz` holds the clocks whose episode
+  is going on, by their places in the instance's record of rules). An attempt outside the ranges observes nothing for
+  A5, so it neither starts nor ends one.
 - A4: never needed, as for A2: each mismatch is one event, not read again. The ledger does not store A4 identities.
 - A6: when the record of the request id leaves the instance, with the id itself (`Instance.rr`, whose records are the
   ledger): a request answered from its record observes nothing, and an id that is no longer seen is a new request.
@@ -122,8 +123,9 @@ By cases on the assumption, an identity leaves the ledger only when its occurren
   identity recurs.
 - A3: while the episode lasts, every observation outside the ranges belongs to it; one inside ends it, and a later
   one outside starts a new episode, a new identity.
-- A5: the same, for each zone: while the zone is in the ledger, an observation that differs belongs to the episode,
-  whatever offset the host gives; one that agrees takes the zone out, and a later one that differs is a new identity.
+- A5: the same, for each clock in a named zone: while the clock is in the ledger, an observation that differs belongs to
+  the episode, whatever offset the host gives; one that agrees takes the clock out, and a later one that differs is a
+  new identity.
 - A4: each mismatch is observed once, in the attempt that made the two calls, so no identity recurs.
 - A6: a `protocol` rejection commits the id's record, which answers every later arrival of the id before the protocol is
   looked at; a reuse marks the record, and a marked one reports no other.
@@ -236,23 +238,23 @@ error is thrown unchanged. A step that threw its own `StepError` keeps it as the
 error of its report (an `onBreach` that threw) goes with it as its `hookError` (`hookFailed`), as in 0.1, or, when the
 entry met several, all of them as one `SeveralErrors`, so the HTTP adapter reports each for a timer. An entry that ends with another error (a message its
 port does not have, a request of a stale run, the store's, the first of several of the host) keeps it too, and every other error the entry met
-is its `hostError`: one place, the entry's end, puts them together, so none is lost (a notice when the error thrown
-cannot hold them; an `onOwed` or an `onNotice` that throws is ignored by design; durable-proof.md 3.9). Only the run's own
-lifecycle errors cut the work: its stop (its flag set), and a store breach it found on the instance of the work (at the restart, the work on that instance only); a store breach of another
-instance, or a peer's stop or store breach, thrown through a callback or a transport, is a host error. A transport that throws before it
-answered leaves the unit `unknown` (in flight, handed again at the next wake). (A step the 0.1 runtime
-refused by throwing hands nothing of its own, its state being the one before: its error is its answer; the publishers
-run at the next entry, or at its own end when the instance was owed something, rule O of durable-proof.md 3.9; a
-`StepError` it threw whose breaches its observation commit recorded carries that commit's
-`id`, also when some of them were recorded before (a retry of a unit refused whole that finds an occurrence an
-earlier attempt recorded and a new one: the id of the report this attempt makes); one whose breaches were all
-recorded before carries the id its first one was recorded under, and one some breach of which was not committed has
-none. Its `ids` (the owner's decision) is the exact record: the id each breach was recorded under, index for index
-with `breach`, each matched to its record by its occurrence's identity (the one `sift` judges), never by its text,
-which two occurrences may share, every one defined (a refused step commits its new breaches before it throws, and the others were
-recorded before it; undefined is the 0.1 runtime's), which every gate checks of every `StepError` a durable runtime
-throws; `id` stays for compatibility.) The runtime keeps each piece of
-work's errors in one place (`HostErrors`, with `guard`, `guardSteps` and `rethrow` in
+is its `hostError`: one place, the entry's end, reads them once and puts them together, so none is lost (a notice when
+the error thrown cannot hold them; an `onOwed` or an `onNotice` that throws is ignored by design; durable-proof.md 3.9).
+Only the run's own lifecycle errors cut the work: its stop (its flag set), and a store breach it found on the instance
+of the work (at the restart, the work on that instance only); a store breach of another instance, or a peer's stop or
+store breach, thrown through a callback or a transport, is a host error. A transport that throws before it answered
+leaves the unit `unknown` (in flight, handed again at the next wake). (A step the 0.1 runtime refused by throwing hands
+nothing of its own, its state being the one before: its error is its answer; the publishers run at the next entry, or at
+its own end when the instance was owed something, rule O of durable-proof.md 3.9; a `StepError` it threw whose breaches
+its observation commit recorded carries that commit's `id`, also when some of them were recorded before (a retry of a
+unit refused whole that finds an occurrence an earlier attempt recorded and a new one: the id of the report this attempt
+makes); one whose breaches were all recorded before carries the id its first one was recorded under, and one some breach
+of which was not committed has none. Its `ids` (the owner's decision) is the exact record: the id each breach was
+recorded under, index for index with `breach`, each matched to its record by its occurrence's identity (the one `sift`
+judges), never by its text, which two occurrences may share, every one defined (a refused step commits its new breaches
+before it throws, and the others were recorded before it; undefined is the 0.1 runtime's), which every gate checks of
+every `StepError` a durable runtime throws; `id` stays for compatibility.) The runtime keeps each piece of work's errors
+in one place (`HostErrors`, with `guard`, `guardSteps` and `rethrow` in
 `packages/vizlang/src/runtime/durable/index.ts`).
 
 *The rule of one report (the HTTP adapter's durable mode, option (a)).* Every breach goes to the runtime's
@@ -298,7 +300,7 @@ rule S's (`http-close-leaves-tries`, `http-answer-after-close`, `http-no-peer-af
   observed the world: the clock, the host's tz data, the counters. Solution (i), one rule of what is kept, of occurrence
   identity and of absorption:
   - *What is kept.* The observation commit of a refused unit holds the instance before the unit with what the attempt
-    observed (`Runtime.observed`): the ledgers of A3 and A5 (whether an episode is going on, and for which zones), the
+    observed (`Runtime.observed`): the ledgers of A3 and A5 (whether an episode is going on, and for which clocks), the
     counters' readings with the moves back they spent and the origin (A2), and the counts of the observations (below).
     So every attempt leaves these ledgers as the sequence of its observations does, whether its step is taken, refused
     alone or refused in a unit, and Lemma 1's cases A2, A3 and A5 hold in the durable runtime as they stand. A refused
@@ -355,15 +357,30 @@ rule S's (`http-close-leaves-tries`, `http-answer-after-close`, `http-no-peer-af
     violation, not a breach: it goes to `onViolation`, once, by a ledger of its own, `late`, whose entry is the property
     and the instant h of the trigger. An instance owes at most one response of each property at a time (the oldest
     trigger without one, `Semantics.alarms`). The rule of the ledger, in the 0.1 runtime and in the durable one:
-    - an attempt reports a response owed beyond its bound exactly when the entry is not in the ledger, and adds it;
+    - an entry means that `onViolation` was called with the response. When time passes in a step, each response owed
+      beyond its bound whose entry is not in the ledger is taken in turn: the hook is read then, and, when it is there,
+      the entry is added and the hook called. It is read at each response, not once a step: a host may take it away from
+      the call for the one before (a hook that serves once), and what is no longer there is not called. Then, as in a
+      run without the hook, no entry is added, since nothing was reported, and the next step or run that has it reports
+      the response while it is owed. A hook that throws was called, so its response is reported, as a call of `onBreach`
+      counts whatever the hook then does (section 2): the entry stays, the step ends with the hook's error and is not
+      taken, and the next one finds the entry;
     - a step taken, and a tick, drop the entries of what the instance then no longer owes;
+    - a tick returns the responses owed beyond their bound to its caller, each time; it does not call `onViolation`, and
+      adds no entry. Inside the ranges of the date clocks, one at a clock that went back is refused before any monitor
+      looks, so it finds and changes nothing (durable-proof.md 3.7);
+    - outside the ranges of the date clocks no time passes in the instance, so the reading is not compared with its
+      instant, also when it is before the ranges and below that instant: the clock is observed (A3), a step is refused
+      there as `outside_date_range`, and neither it nor a tick reports a response, adds an entry or drops one. The next
+      step inside the ranges, if there is one, finds the response;
     - the commit of a refused unit holds the entries of what the instance before the unit owes, of those that were in its
       ledger and those that the attempt reported, also the ones that a later member of the unit dropped (the unit
       answered, say). It commits when that differs from the ledger before, whatever else the attempt observed.
 
     **Lemma (late responses).** While the clock does not go back (durable-proof.md 1.3): (a) once a commit has followed
     the report of the late response (p, h) that the instance before the attempt owes, no later attempt reports it, in
-    this run or in a later one; (b) no entry of the ledger hides a response that was not reported; (c) the ledger that a
+    this run or in a later one; (b) no entry that this rule wrote hides a response that was not reported, also when some
+    of the runs over the store have no `onViolation`; (c) the ledger that a
     commit leaves has at most one entry for each `respond … within` property of the service.
 
     *Proof.* First, an entry (p, h) is added at an instant t with t − h > the bound of p, which is at least 0, so h < t.
@@ -372,7 +389,9 @@ rule S's (`http-close-leaves-tries`, `http-answer-after-close`, `http-no-peer-af
     keeps the entry: a step refused alone changes neither the state nor an entry, a step taken and a tick keep the
     entries of what is owed, and a refused unit's commit keeps it by its rule. Every attempt starts from the committed
     instance, in a later run too, so it finds the entry. When a commit no longer owes (p, h), nothing after it does, by
-    the first remark. (b) An entry the ledger holds was reported. If the response it would hide is of the same trigger, that
+    the first remark. (b) An entry is added only
+    with the call of `onViolation` that reports it, so an entry the ledger holds was reported (a call that throws is
+    made: rule H). If the response it would hide is of the same trigger, that
     one was reported. If it is of another trigger with the same property and the same instant h, the clock stood still between
     the two, and the first was answered at h; the entry was added at t > h, by the first remark after both, for the one owed
     then. In an attempt of a unit the one owed then may be the second trigger, made inside the unit, while the
@@ -380,6 +399,14 @@ rule S's (`http-close-leaves-tries`, `http-answer-after-close`, `http-no-peer-af
     its bound at t too, and the report, which names nothing else, says so. (c) What a step taken, a tick and a refused unit
     leave is owed, and `alarms` gives one response for each such property; a step refused alone adds only what its instance
     owes, and a settlement changes neither. ∎
+
+    *A host without `onViolation`* gets no report of a late response from a step: `tick` returns it to who asks, and
+    nothing else says it. The other rule, an entry with no report, would let a run started without the hook silence the
+    next one that has it, for good. This one costs a run without the hook nothing (it reads no response). A later run
+    that has the hook reports the response if it is still owed; one answered before is reported by no run, as the host
+    chose. A payload written before this rule by a run without the hook may hold the entry of a response that is still
+    owed and was never reported: nothing in it tells that entry from a reported one, so it hides that one response,
+    until it is answered.
 
     So the ledger is bounded by the program, not by the length of the run. The clock standing still needs nothing more:
     two triggers of one property at one instant are one entry, and at most one of them is still owed when the time
@@ -455,7 +482,11 @@ occurrence the committed history has absorbed. Their mutations (`occurrence-id-b
 `unit-reading-forgotten`, `unit-counts-forgotten`, `unit-found-uncounted`, `unit-end-uncommitted`,
 `unit-new-entity-forgotten`, `unit-time-kept`, `unit-made-at-zero`, `unit-key-forgotten`, `unit-key-default`,
 `unit-moves-unspent`, `unit-generations-kept`, `unit-deferral-forgotten`, `unit-one-zone`, `unit-responses-kept`, `unit-responses-forgotten`, `unit-responses-uncommitted`,
-`unit-responses-answered`, `responses-never-dropped`, `responses-all-dropped`,
+`unit-responses-answered`, `responses-never-dropped`, `responses-all-dropped`, `responses-untold-entered`, `responses-tick-forgets`,
+`responses-timer-forgets`, `responses-one-property`, `responses-refused-alone`, `responses-deferred-forgotten`,
+`responses-tick-uncommitted`, `responses-timeout-forgets`, `responses-tick-outside-forgets`,
+`responses-tick-outside-told`, `responses-entered-after-hook`, `hook-late-detached`, `tick-clock-back`,
+`tick-clock-back-observed`, `unit-key-asked-again`, `steperror-ids-equal-exchanged`,
 `instance-field-unlisted`, `a3-range-late`, `tick-observes-nothing`, `a5-host-instant`, `a5-never-absorbed`, `a2-identity-by-readings`, `known-unit-error-no-id`, `tick-occurrences-unsifted`,
 `known-not-kept`, `known-never-dropped`, `known-all-dropped`, `a2-shared-counter`, `a1-by-count`, `a1-absorbed-unobserved`, `a1-rearmed-kept`,
 `step-occurrences-unsifted`, `occurrences-skip-report`, `occurrences-second-error-wins`,

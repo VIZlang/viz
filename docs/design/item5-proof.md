@@ -3,7 +3,7 @@
 The proof document of item 5 of the 0.2 design (docs/design/0.2-design.md, "Engine E4 for opaque values and dates",
 obligations PO7 and PO8). It extends engine E4, the BDD engine of 0.1 (`viz check --engine bdd`), to opaque values
 and to dates, and proves that its verdicts are those of the default search. **Status: reviewed and decided
-(section 12); milestones M1, opaque values, and M2, date values without the clock of dates, are built (section 10).**
+(section 12); milestones M1, opaque values, M2, date values, and M3, the clock of dates, are built (section 10).**
 "Today" below is E4 before M1.
 
 ## 1. Goal
@@ -151,12 +151,34 @@ zone as they are, with no table of E4 for it, and only the clock (3.4) needs ite
 
   **The table budget.** The calls of F are counted before any is made: a table costs the size of [lo, hi] ∩ D, times
   the size of n's interval for `add_months` (one for a constant). A table is built once per function, date type (its G
-  and first unit) and pair of intervals and kept, and the calls of all the tables of a check are charged to one budget,
+  and first unit) and pair of intervals and kept, and the calls of all the tables of a search are charged to one budget,
   the state budget (`--max-states`, 10,000,000 by default), as the state budget bounds the stretches of a start
   (`limit.date_stretches`) and the units of a message's dates (`limit.date_units`) before they are listed. A table that
   would take the total beyond the budget is not built: E4 stops with `inconclusive` and the code
   `limit.e4_calendar_calls`, whatever the order in which the BDD's node limit would meet the guards. (`add_months(d, n)`
   with n in [0, 10^9] needs 10^9 + 1 calls for a single date, hours of work; the budget stops it before the first call.)
+  Rows of consecutive n that are equal are kept once. Only 119,988 numbers of months take one operand to a date in the
+  years 0001 to 9999, so the rows kept are at most those, the months of the interval and one for each side, whatever n's
+  interval is, and the budget bounds the memory of a table too.
+  **The work of a dropped listing.** At a skeleton with a cut run, E4 takes runs that no state lists (section 5, "The
+  cut of a run"). A table that only such a run reads must not be charged, since it would decide the result; but when it
+  was built, its calls were made. So they are counted apart. Let C be the calls charged, those of the tables that listed
+  runs read, and I those of the tables that dropped listings built. Every table is charged when a run reads it, and
+  refused where C would pass the budget B. The first listing of an action, the only one that can be dropped, may also
+  build a table only where I and the calls of the tables it built itself, with this one, stay within B: otherwise it is
+  *given up*, which says nothing of the program, and the action is listed again, false before true, where only listed
+  runs are taken. When that listing meets no cut, every run of the action is listed and its tables are built and
+  charged, so the first listing is taken again, to its end, and gives the runs in the order they always have. So
+  reaching the bound I ≤ B has no answer of its own: the check answers what it answers without the bound. (Only where
+  two tables of that action pass the budget can the reason name the other one, the first in the order false before
+  true.)
+  *The bound.* When a listing is dropped, the calls it charged are taken off C and those of the tables it built are
+  added to I, which was the test at each of them: I ≤ B always. A table built and not in I was built by a listing that
+  was not dropped, or by one that cannot be, and is charged. So a search makes at most C + I ≤ 2B calls, and a check,
+  which has at most two searches (3.4), at most 4B, however many actions are cut. (Before this rule C alone was kept,
+  and set back at each drop: a message with 200 values of a duration made 4,000,000 calls with a budget of 25,000.) A
+  program where no run is cut drops no listing before it ends, so I = 0 there, and no first listing is given up: the
+  calls it built are among those charged, within B. ∎
 - A window `D[a..b]` on a message field is a comparison with `now(D) + a` and `now(D) + b`, tried both ways, the
   outside branch being the rejection of 0.1 (`Delivery.reason` `"window"`).
 
@@ -168,21 +190,63 @@ them in **separate steps**, in the clocks' declaration order (`tick` in `run/ste
 the clocks before it that end at the same instant"), and the state between them is a state of the search, at the
 same instant, where only the next of those boundary steps is enabled (every other step needs `now < end` of the
 clock still due). `Clocks` (`lang/dates.ts`) keeps such an instant once in its segments, so E4 does not index
-segments: it indexes **boundary events**. Let the event list be the pairs (instant, clock) of every boundary of every
-clock in the run's range, sorted by instant and, at one instant, by the clocks' declaration order, E events in all.
-E4 keeps one integer place `pos` in the BDD, the number of events taken (0 ≤ pos ≤ E), and a flag in the skeleton
-saying whether the run has started. A position is a **segment start** when it is 0 or its last taken event lies at
-an earlier instant than its next one (or no next one exists): the positions where E2's start can stand and time can
-pass. The start (`begin`) sets `pos` to any segment start: one skeleton and the set of all segment starts, where E2
-has one state per segment. A boundary step is `pos := pos + 1`, under `pos < E` and the range guards of 0.1; every
-other action is taken under the condition that `pos` is a segment start (no boundary due at the current instant), a
-table of 3.3's kind over `pos`. `now(D_c)` for clock c is the unit of clock c at position `pos` (the destination unit of
-its last event among the first `pos`, or its unit at the run's first instant if it has none), a piecewise-affine
-function of `pos` encoded as in 3.3. With the named zones of item 4 the event list is built from that item's f(L_i),
-with one event per tick of a clock, as item 4's boundary step makes it (item4-proof.md 5.2 (1)): a clock's boundaries
-at one instant (the empty units between them, Lemma 3 of item 4) make one event, whose destination unit is the next
-non-empty unit, so the event list has one event where E2 takes one boundary step; events of different clocks at one
-instant stay separate, as above. Nothing else changes.
+segments: it indexes **boundary events**.
+
+**The event list.** Let 0 be the first instant where the ranges of all the clocks overlap and `span` the first instant
+after it at which one of them ends. The event list holds the pairs (instant, clock) of the boundary steps that E2 can
+take, sorted by instant and, at one instant, by the clocks' declaration order, E events in all, each with the unit its
+clock enters:
+
+- **Only the boundaries strictly inside (0, span).** At `span` a range ends, and there E2 takes no boundary step of any
+  clock: the clock whose range ends is in its last unit that is not empty, which no `tick` leaves, and `tick` of another
+  clock needs `now < end` of every clock before it and of every clock in its last unit. So a boundary that another clock
+  has at `span` is not an event (rule O4 (a) of item4-proof.md, the same in `viz run`), nor is one after it.
+- **One event per tick.** With a named zone, a clock's boundaries at one instant (the empty units between them, Lemma 3
+  of item 4) make one event, whose unit is the next one that is not empty (`Clocks.next`; item4-proof.md 5.2 (1)). Empty
+  units at the start of a range are passed before the run starts, and those at its end are never entered. Events of
+  different clocks at one instant stay separate.
+- **Units of unequal length** change the instants of the events, which only the counterexample reads.
+
+E4 keeps one integer place `pos` in the BDD, the number of events taken (0 ≤ pos ≤ E). Before the run starts the place
+is absent from the skeleton, so the skeleton says whether it has. A position is a **segment start** when it is 0 or E,
+or its last taken event lies at an earlier instant than its next one: the positions where E2's start can stand and time
+can pass (an event is never at `span`, so E is one).
+
+- **The start** (`begin`) sets `pos` to any segment start: one skeleton and the set of all segment starts, where E2 has
+  one state per segment.
+- **A boundary step** is `pos := pos + 1`, under `pos < E`. The guards of E2's `tick` need no other test: they say which
+  clock is next and that none is after the last event, and the list has both.
+- **Every other action** is taken under the condition that `pos` is a segment start (no boundary due at the current
+  instant).
+- **`now(D_c)`** for clock c is the unit of clock c at position `pos` (the unit its last event among the first `pos`
+  enters, or its unit at the run's first instant if it has none), a table of 3.3's kind over `pos`: maximal pieces on
+  which it is `pos` plus a constant or a constant. Its interval is that of the units the clock shows inside the span,
+  not the type's range.
+- **A window** `D[a..b]` is the test of 3.3, against `now(D)` at the position of the delivery, at the same point of the
+  step as in E2 (after the protocol allows the message, before the monitors see it).
+
+**The list is checked** before it is used, as a calendar table is: the events are made by the steps E2 takes
+(`Clocks.next`), and at every segment start the unit of each clock is compared with the one that `Clocks.at` gives for
+the instant, the function that `viz run` and the runtime read; the pieces of each `now(D_c)` are compared with the list
+at every position. A difference is an internal error, never a verdict.
+
+**Two searches.** A clock's units pass one per level, so a state that holds an old date (a stored `now(D)`, or the last
+message a client sent, whose date was in its window) is new again at each later position: the levels of a program with a
+year of minutes are half a million, though its skeletons are a few. So E4 first searches with a boundary step that takes
+any number of events at once (`pos` becomes any later position, up to E). It reaches exactly the states of the search by
+levels (Lemma 10), in a few rounds. If it ends with no failure and no limit, E4 has its result: `proved` or
+`unreachable_goal` or, when a run was cut, `inconclusive` with that cut. In every other case, and when it met cuts that
+are told in two ways (the result names the first of them, and which that is depends on the levels), it says nothing: E4
+searches by levels as above, and the result, its reason included, is that search's. The tables that the first search
+made are kept for it (each is built once in a check), and charged again to its own budget, so that its result is the one
+it has alone. (`states` is the same number in both; `transitions` counts the symbolic steps of the search that gave the
+result.)
+
+**The cost of the list** is one entry per event, so it is bounded before it is made, by E2's own test: when the
+stretches a run can start in may be more than the state budget (`Clocks.maxSegments`, which counts each clock's
+boundaries, so it bounds E too), E4 ends with E2's `inconclusive`, `limit.date_stretches`. The sets of positions and the
+pieces are made on the bits of the place from the top, a block of 2^k positions inside one piece at a time, so that a
+list of millions of events with few pieces makes few nodes.
 
 A program with `time` or a timer at a date stays outside E4 (open item O3).
 
@@ -193,8 +257,8 @@ plain ports, faults, externals that are not `pure`, properties that bind no inte
 fields and the arguments of externals that are not `pure`, and properties that bind opaque fields; date types in
 variables and fields, values of `duration` types in variables and fields (explicit in the skeleton, 3.3), the
 operations of 3.3 (the right operand of `d ± ·` an integer, a duration literal or a value of a `duration` type), and
-`now(D)` and windows under the conditions of 3.4 (milestone M3: until then a program that reads a clock of dates is
-refused, with that reason). `e4Refusal` keeps refusing everything else, with the reason. In particular:
+`now(D)` and windows under the conditions of 3.4. `e4Refusal` keeps refusing everything else, with the reason. In
+particular:
 
 - a property that binds a date field, like one that binds an integer field (open item O8): the monitors of the step
   function compare what they bind with `===`, and two placeholders are not two values;
@@ -207,7 +271,10 @@ refused, with that reason). `e4Refusal` keeps refusing everything else, with the
 | Change of 0.1 or 0.2 | Effect on the encoding and the theorems |
 |---|---|
 | `runtime.calendar_out_of_range` (O6) | D's complement is an error piece selected by two comparisons, not a stop: 3.3, Lemma 8, G6; the code `limit.e4_calendar_domain` is dropped |
-| Named zones (item 4) | none for values (3.2). For the clock, 3.4 already takes item 4's boundaries, one event per tick; units of unequal length and empty units are there only |
+| Named zones (item 4) | none for values (3.2). For the clock, 3.4 takes item 4's boundaries, one event per tick; units of unequal length and empty units are there only |
+| The end of the first range (item 4, O4 (a)) | 3.4: the event list ends before that instant. "Every boundary of the run's range", as this document said, would let E4 end the units of another clock at the instant where a range ends, a state that E2 does not have |
+| The start of a counterexample (item 4, M4) | Theorem 2: the default search writes the last whole ms of the start's segment, not its first instant; E4 writes the same |
+| Late responses of the runtime (item 4, M5) | none: the runtime's monitor, not the checker's |
 | `start T at d` and its date arithmetic | none: a timer (O3). Its deadline is an instant of the clock, not a value |
 | Requests, reads and senders (item 9) | none: refused (3.5) |
 | The order of evaluation (PO17): both operands before a `none` in either, every argument of a calendar function before its `none`, the domain before n | `SymComponent` keeps it, so that the first error of a path is the interpreter's (Lemma 7, Lemma 8) |
@@ -384,12 +451,13 @@ F itself is the function of `lang/dates.ts`, the one implementation shared with 
 and the generated code. ∎
 
 **Lemma 9 (the clock as an event position).** In a program without `time`, consider a stored state of the 0.1
-search whose date clocks have taken the first p boundary events. Let Z_p be: at a segment start p, the values the
-clocks of dates take at the instants from b_p, the first instant of the segment that begins there, up to and
-including b', the instant of the next event (time can stand at b' until that boundary step is taken); at a position p
-inside a group of events at one instant b, the single instant b. Then the stored zone z lies between the first instant
-and Z_p ({b_p} ⊆ z ⊆ Z_p; inside a group, z = {b}), and the zone after time passes, elapse(z) (`elapse` in
-`check/timed.ts`: the zone let grow under the invariants of the state), is Z_p. The stored zones of one discrete state
+search whose date clocks have taken the first p boundary events. Let b_p be the instant of the p-th event, or 0 for
+p = 0, and b' the instant of the next one, or `span` for p = E. Let Z_p be: at a segment start p, the values the
+clocks of dates take at the instants from b_p up to and including b' (time can stand at b' until that boundary step is
+taken, and at `span`, where nothing more happens); at a position p inside a group of events at one instant b, the single
+instant b. Then the stored zone z lies between the first instant and Z_p ({b_p} ⊆ z ⊆ Z_p; inside a group, z = {b}), and
+the zone after time passes, elapse(z) (`elapse` in `check/timed.ts`: the zone let grow under the invariants of the
+state), is Z_p. The stored zones of one discrete state
 can differ, but the expansion of a stored state reads only its discrete part and elapse(z), so the search over
 (discrete state, event position) has the same reachable discrete states, at the same first levels, and the same first
 failing level, with its kinds and properties, as the zone search.
@@ -409,7 +477,16 @@ at b', taken at b' (`now >= end`), stores the single instant b' at position p + 
 Z_{p+1}, and every clock still due has `end = b' = now`, so time cannot pass and elapse leaves it; otherwise p + 1 is
 a segment start with b_{p+1} = b', and the stored zone is its first instant. Inside a group at b no non-boundary step
 is enabled, and the only step is the next event of the group, in declaration order (the guard of `tick` on the clocks
-before it), with the same result. So elapse(z) is a function of p, and E4's condition "`pos` is a segment start" on
+before it), with the same result. At `span`, which only p = E reaches, no step is enabled at all: the clock whose range
+ends has `end = now`, which stops every step but its own `tick`, and it is in its last unit, which has none (a clock's
+end is at `span` only in that unit, since an event is strictly before `span`). E4's position E enables the other steps
+at the instants before `span`, as E2 does, and no boundary step.
+
+The segment starts are the segments of `begin`: `Clocks.bounds` lists 0, `span` and every instant strictly between them
+at which some clock reaches a label, and a clock reaches a label there exactly when a unit of it that is not empty ends
+there (Lemma 3 of item 4), that is, when it has an event there; so the segments begin at 0 and at the distinct instants
+of the events, one segment start each, and `begin` gives each clock the unit of that instant (`Clocks.at`), the one that
+its events up to it have entered. So elapse(z) is a function of p, and E4's condition "`pos` is a segment start" on
 the other actions is exactly E2's guard `now < end` of every clock, evaluated on elapse(z).
 
 Several stored zones of one discrete state at a segment start can arrive: a `begin` into the segment stores Z_p, a
@@ -422,6 +499,70 @@ give at an earlier or the same level. So, whichever copies the store keeps, each
 the same level, and the first level at which a failure is found, with its kinds and properties, is the same. Both
 searches take the same actions (`begin`, boundary steps one event at a time, the other actions) in the same
 breadth-first order, so these first levels are those of the search over (discrete state, event position). ∎
+
+**Lemma 10 (any number of boundary steps at once).** Let S be the search of 3.4 and S* the same search with the boundary
+step replaced by `pos := q` for every q with `pos` < q ≤ E. If S* runs to its end with no failure and no limit, then S,
+when no limit stops it, reaches the same pairs of a skeleton and a valuation with no failure, meets the same cuts (the
+same action at the same state, by the same call), and reaches the same goals. So the result of S is that of S*, and when
+S* met no cut, or cuts that are all told by one text, it is the same to the letter, the cut it names and the count of
+its skeletons included.
+
+*Proof.* A boundary step of S is one of S* (q = `pos` + 1). A step of S* from `pos` to q is q − `pos` boundary steps of
+S, which are enabled whatever the rest of the state is, change nothing but `pos` and give no failure. Every other step
+is a run of an action from one state. S and S* list the runs of an action from a set of states at once, and what they
+list for one state does not depend on the others of its set: the ways in which the listing of a run can end are the
+following.
+
+- *A choice* on the integers (`need_test`) splits the set of the run in two, and both parts are listed; *a result* of an
+  external (`need_external`) is listed with both values for every state of the run. An action that is not enabled ends
+  with nothing, for the whole skeleton. A run whose set is empty is dropped, and stands for no state.
+- *A successor or a failure* holds for exactly the states of its set (Lemma 5).
+- *A cut* drops runs of the action, for the states that are cut and no other (below). Which runs it drops at a state s
+  depends on s alone: they are those after the first cut run of the action at s, in the order of its results, whatever
+  set s is listed in.
+- *A limit* (the skeletons over the budget, the BDD nodes, the places of a state, the calls of the calendar tables, the
+  depth of the stack) ends the search, whole, wherever a listed run meets it. S* met none.
+
+So for every state s and action a, S and S* list the same runs R(s, a), and cut a at s in both or in neither. By
+induction on the steps, S reaches no state that S* does not reach (its first state is the same, its boundary steps are
+steps of S*, its other steps are in R(s, a) from the same state s), and S* reaches none that S does not, by the first
+paragraph. A failure, a cut and a goal are read on a state or on one of those runs, or on the listing of R(s, a), so S
+meets those that S* met: no failure, and the same cuts and goals. A search with no failure that ends is `inconclusive`
+with `limit.external_calls` when it met a cut, and otherwise `proved` or `unreachable_goal` by the goals. The text of a
+cut is made of the action and the call, and no value: when all the cuts have one text, the first one of S has it, in
+whatever order S meets them. ∎
+
+Each condition is needed. A failure of S* is met at a round that is not a level, and a limit can stop S* before a
+violation that S finds at a small level. Two cuts of different texts, one unit later and two units later, are met by S*
+in one round, and it can take the later one first (`test/e4-clock.ts` has such a program): only then does a cut leave
+the result to S. Without a failure or a limit, a cut hides nothing that S would find, because it is of one state
+(below); when E4 cut whole skeletons, what a cut hid depended on the set, and this lemma did not hold.
+
+Levels are not kept, so S* gives no violation, only the results that no level enters. That includes a cut: a day of
+minutes with a cut ends in a few rounds, where the search by levels takes more than a thousand.
+
+**The cut of a run (D6).** The default search lists the runs of an action at a state in the order of the results of its
+externals, false before true, up to the first run that needs a 13th result, and none after it (docs/design/po9-proof.md,
+section 2). E4 lists the runs of an action from a set, so it takes the states of a cut run off the runs listed after it,
+and off no other: at a skeleton where one action has a cut run, it lists the runs in the same order, false before true
+for each result, and keeps the set K of the states cut so far; a run with the set G stands for G less K. For one state s
+of the set, the runs whose set holds s come in the order in which the default search lists them at s: at each result the
+whole subtree of false comes before that of true, and a choice on the integers only separates s from other states. So s
+is in G less K exactly when the run comes before the first cut run at s, which is when the default search lists it. A
+run is taken from its set less K, the states cut before it, and not at all when none is left. Whether a skeleton has a
+cut run is found by a first listing, in the order true before false, which can take runs that stand for no state. When
+one is cut, that listing is dropped with the tables it charged, and a limit it met is none of the search, since it may
+be of a run that the second listing does not take: the budget of the calendar's calls is that of the runs that are
+listed (the calls that the dropped listing made have a bound of their own, 3.3), and only its BDD nodes stay counted
+(open item O11). A limit of a run that is listed is met again by the second listing, which takes that run too. The
+second listing goes on past a run stopped by the calendar's budget, without its successors, only to see whether another
+run is cut. If one is, the result is the limit it met first, which is that of a listed run: every cut before it was
+seen. If none is, it is the limit of the first listing, as for a program with no cut. (A cut that comes later in the
+very run that was stopped is not seen; the limit named can then be that of a run after it. The result is `inconclusive`
+with the same code either way: open item O11.) A skeleton is thus never cut as a whole: the states with other integers,
+or at other positions of the clock, go on. Where no run is cut the order changes nothing, and E4 keeps the one it had
+(gate G4). Both engines then end `inconclusive`, with `limit.external_calls`, on the same programs: those with a cut and
+no failure in what is listed.
 
 **Theorem 2 (PO8).** For every program P in the subset, E4(P) ≡ E2(P).
 
@@ -440,19 +581,38 @@ hypothesis of Lemma 5 for the new operations; Theorem 1's induction then applies
 The witness of a program with a clock of dates holds the checker's actions `begin` and boundary steps (`tick`), which
 `viz run` refuses (`run/run.ts`: "action 'begin' is the checker's: a trace gives the start of the run as 'start',
 and the units of a date end as time passes"). Before the replay, E4 converts them as E2 does (`check/keyed.ts`, the
-counterexample's `start` and `advance`), with the instants of the event list in place of E2's solved zones: `begin`
-at the segment start p becomes the run's `start`, the first instant b_p of that segment (any instant of the segment
-gives the same discrete state, Lemma 9); a boundary step whose event lies at an instant b' later than the current one
-becomes `advance` by b' minus the current instant, and the further events at b' add nothing, since `viz run`'s
-`advance` takes every boundary at b' at its instant, in the clocks' declaration order, as the event list does; every
-other action is kept, at the current instant. The level, and so the length ≡ compares, counts the search's actions,
-`begin` and each boundary step included, as E2's level does. The replay of the converted trace is checked as today
-(the kind and property of the failure); a mismatch is an internal error, never a verdict. ∎
+counterexample's `start` and `advance`), with the instants of the event list in place of E2's solved zones:
+
+- A failure of the state before the start (a component that owes a response in its first state) has no `begin`: the
+  trace is a start at the first instant and no action, as E2 writes it. No other failure comes before the start: that
+  state has no message and no event, so no property, no obligation and no goal is decided there, and an error while the
+  initial values are made has no trace in either engine.
+- `begin` at the segment start p becomes the run's `start`. Any instant of the segment gives the same discrete states
+  (Lemma 9); E2 writes one ms before the segment's end, and E4 writes the same: b' − 1 ms, with b' the instant of the
+  next event, or `span`. (E2 solves for the earliest instants, and the first unknown it fixes is the time left in the
+  segment, as small as the steps allow. The step after `begin` is not a boundary step: a counterexample is a shortest
+  trace, and the position a boundary step leads to from the start is also one of `begin`, a level earlier, or lies
+  inside a group whose last step leads to one. So it needs `now` before the segment's end, and the least time left is
+  one tick, 1 ms, which every segment has, its ends being whole ms.)
+- A boundary step whose event lies at an instant b' later than the current one becomes `advance` by b' minus the current
+  instant, and the further events at b' add nothing, since `viz run`'s `advance` takes every boundary at b' at its
+  instant, in the clocks' declaration order, as the event list does (and none at `span`, which no event has).
+- Every other action is kept, at the current instant, as E2's earliest instants are.
+
+So for one segment and one list of actions E4 writes E2's counterexample, `start` included. That start is a whole number
+of ms, so open item O7 of item 4 (a start whose decimals do not fit its number) does not touch it. The level, and so the
+length ≡ compares, counts the search's actions, `begin` and each boundary step included, as E2's level does. The replay
+of the converted trace is checked as today (the kind and property of the failure); a mismatch is an internal error,
+never a verdict. ∎
 
 ## 6. Effect on the search and the counts
 
-- **Programs E4 accepted before** (no opaque value, no date; not a value of a `duration` type, which E4 now refuses): the renaming is the identity and the new code paths are
-  not entered, so E4's output is unchanged, byte for byte (gate G4).
+- **Programs E4 accepted before** (no opaque value, no date; not a value of a `duration` type, which E4 now refuses):
+  the renaming is the identity and the new code paths are not entered, so E4's output is unchanged, byte for byte (gate
+  G4), but for a program with a cut run. There the output is the default search's where it was not (section 5, "The cut
+  of a run"; section 12): a violation where E4 said `inconclusive`, at the values of an integer that are not cut, or,
+  with no integer in the program, on the false side of a result whose true side is cut; or `inconclusive` where E4 found
+  a violation that only a run after the cut meets.
 - **The default engines** are not changed: E4 stays opt-in (`--engine bdd`), so PO18 holds for them trivially.
 - **E4's `states`** counts skeletons, as today. On a search that runs to the end (`proved`, `unreachable_goal`), every
   skeleton E4 stores is the projection (integers forgotten, the event position dropped) of some state E2 stores, so
@@ -460,7 +620,8 @@ other action is kept, at the current instant. The level, and so the length ≡ c
   does not have (open item O7). Opaque values multiply skeletons by their equality patterns (as they multiply
   E2's states), and a value of a `duration` type by at most its type's size (as in E2); dates cost bits, not units: a
   range of ten years of minutes (about 5.3 million units) is 23 bits a place.
-- **The clock of dates**: one skeleton for every start, where E2 has one state per segment (3.4).
+- **The clock of dates**: one skeleton for every start, where E2 has one state per segment (3.4). The skeleton of the
+  state before the start stands for E2's one state there, so the count bound holds.
 - **The limits** are E4's: 4,000,000 BDD nodes, 64 integer places, `--max-states` skeletons; dates and `pos` count as
   places. A calendar table is built in time linear in the operand's interval (the exhaustive check), which a program
   with a wide interval and many calendar calls pays once per function, type and interval; `add_months(d, n)` with an n
@@ -494,15 +655,29 @@ E4 adds no assumption about the world. What its verdicts rest on, beyond E2's ow
 - **G1. Differential, opaque values.** A new generator of random programs with opaque types (fields, variables, `==`
   and `!=`, value-bound properties, faults, messages with two or more fields of one opaque type), 3,000 seeds: E4 ≡ E2
   on each, in the sense of section 2, and every counterexample replayed.
-- **G2. Differential, dates.** A new generator with dates (arithmetic with integers, duration literals and values
-  of `duration` types, which it assigns from literals, variables and message fields and adds to dates; comparisons,
-  every calendar function, windows, one or two clocks (with boundaries that coincide, a day and an hour clock), fixed
-  offsets and, once item 4 lands, named zones), 3,000 seeds: E4 ≡ E2. Ranges kept small enough for E2 to finish.
-  Its part without the clock is `run-e4.ts --dates` (M2, `generate-dates.ts`). The reference explorer (`reference.ts`,
-  every value listed) checks each program without an opaque value too: what it finds at the first failing level is among
-  E4's failures. A run of 1,000 programs or more counts the cells they reach (each operation in a proof and in a failure
-  that depends on it, each runtime error of a date, a named zone in a proof and in a violation) and fails if one is
-  empty.
+- **G2. Differential, dates.** A new generator with dates (arithmetic with integers, duration literals and values of
+  `duration` types, which it assigns from literals, variables and message fields and adds to dates; comparisons, every
+  calendar function, windows, one or two clocks (with boundaries that coincide, a day and an hour clock), fixed offsets
+  and, once item 4 lands, named zones), 3,000 seeds: E4 ≡ E2. Ranges kept small enough for E2 to finish. Its part
+  without the clock is `run-e4.ts --dates` (M2, `generate-dates.ts`); its part with it is `run-e4.ts --clock` (M3,
+  `generate-clock.ts`), and there the reference explorer takes the clocks from its own walk of every instant
+  (`refEvents`), not from `Clocks`. The event list alone is compared with that walk on 700 sets of clocks, in fixed
+  offsets and around the transitions of random zones (`test/e4-clock.ts`). The programs also have a second windowed
+  field, a window on a requires port, `now(D)` as the argument of an external, negative integers, copies, and branches
+  that answer nothing (a deadlock or an obligation). Where the counterexamples of the two engines pass the same units,
+  their starts and the times between must be equal. The reference explorer (`reference.ts`, every value listed) checks
+  each program without an opaque value too: what it finds at the first failing level is among E4's failures. A run of
+  1,000 programs or more counts the cells they reach (each operation in a proof and in a failure that depends on it: the
+  condition of `never cli!Err` reads it or, for a store, a send, an argument and what is read of the clock, a proof
+  fails, or a failure is gone and all else proved, in a program with another operation. That program must load, or the
+  run fails. For the clock it holds a date in place of `now(D)`, or its condition reads `now(D)` a unit early or late; a
+  window is left out for a proof, and for a failure one unit shorter, since a window left out only adds runs; on a
+  requires port, where a date out of its window is a deadlock, it is the reverse: the failure goes with the window, and
+  a proof fails with a shorter one. The result of an external is free, so its argument is in a verdict only by its size:
+  the greatest one is 2^53 - 1 or one more. A stored date is read back, and replaced by the first and by the last unit
+  too, each a cell; a date that is sent is in no verdict but by its range, since no property binds one (O8), so its cell
+  is the error of the range, and not that of a `none` sent; each runtime error of a date, a named zone in a proof and in
+  a violation) and fails if one is empty.
 - **G3. The count bound.** On every program of G1, G2 and the corpus that E4 accepts and both engines prove, E4's
   `states` is at most E2's. (On a violation the bound is not claimed: E4 finishes the failing level, E2 may stop
   inside it.) Nor where copies on a requires port give messages ids that split skeletons (open item O7); the counts of
@@ -510,10 +685,14 @@ E4 adds no assumption about the world. What its verdicts rest on, beyond E2's ow
 - **The edges of the exact integers** (Lemma 5's two integer checks). `run-e4.ts --edge`: the programs of
   `generate-ints.ts` with their ranges at 2^53 - 1 or at -(2^53 - 1), and externals that take sums, differences and
   negations; 1,000 seeds, compared as in G1. `test/e4.ts` has each place of a check at both ends and the mutations.
-- **G4. Regression.** Every program E4 accepted before item 5 (the E4 seeds of `run-e4.ts` and `test/e4.ts`) gives
-  the same output, byte for byte.
+- **G4. Regression.** Every program E4 accepted before item 5 (the E4 seeds of `run-e4.ts` and `test/e4.ts`, none of
+  which has a run of more than 12 results) gives the same output, byte for byte. The programs with such runs are those
+  of `generate-cuts.ts`, compared with E2.
 - **G5. Wide ranges.** A date type of ten years of minutes with arithmetic and a calendar function, and an opaque
-  program with an integer of range 10^9: E4 decides them within the default budget, where E2 is `inconclusive`.
+  program with an integer of range 10^9: E4 decides them within the default budget, where E2 is `inconclusive`. With the
+  clock (the default engine is run with 20,000 states, and must be `inconclusive`): ten years of minutes with a window,
+  a stored `now(D)` and the start of a month, proved; the same range in
+  Paris, violated in its last minute; a year of hours and days (`test/e4-clock.ts`).
 - **G6. Calendar tables** (`test/e4-dates.ts`). For each function and 1,000 random intervals and granularities
   (intervals that reach the ends of the years 0001 to 9999 included, where `add_months` raises its error), and for
   `add_months` with an integer place, 1,000 random pairs of an operand interval and an interval of n (n's intervals that
@@ -522,26 +701,44 @@ E4 adds no assumption about the world. What its verdicts rest on, beyond E2's ow
   one unit, an error piece taken as a value piece, or one n's row selected for another n, fails it. The multiplexer on
   the bits is compared with F at every (x, n) of small tables. An operand one unit beyond D on either side raises
   `runtime.calendar_out_of_range`, with E2's text and line, and costs no call; and a table whose count of calls exceeds
-  what is left of the budget stops with `limit.e4_calendar_calls` before any call of F.
-- **Mutations**, each of which must fail a gate: the canonical renaming skipped (G3 by the count bound, and G1 on a
-  program whose verdict depends on two equal values arriving apart); the fresh value taken among the present ones
-  (G1); one fresh value per message instead of one per field (G1, on a handler that fails only when two fields of a
-  message differ); `!=` on opaque values decided as `==` (G1); a monitor's bound value dropped from the traversal
-  (G1), or its second bound value only (a directed program); a new value of a counterexample named among those of
-  another type (a directed program); the code or the detail of a failure wrong (G1); a calendar piece off by one at a
-  month's end (G6, G2); an error piece encoded as a value piece, or dropped
-  (G2, on `add_months` near 9999-12; G6); `weekday` with the wrong origin (G2); the `none` flag of a date ignored by
-  `== none` (G2); `d1 == d2` with both dates `none` decided as false, or with one `none` raising an error (G2); the
-  range check of a stored date skipped (G2); the start restricted to the first segment (G2, on a program violated
-  only when it starts late); a boundary step allowed after the last event (G2); a duration literal, or a value of a
-  `duration` type, added in ms instead of in units (G2); the environment's choices of a `duration` field restricted
-  to one value of its type (G2, on a handler that fails only for another value); the choice on the calendar's domain
-  skipped, or its ends moved by one, or the budget skipped (G6); the witness's `begin` or a boundary step left in the
-  trace given to `viz run` (G2, on any violation
-  of a program with a clock); two boundary events
-  at one instant taken in one step, or another action allowed between them (G2, with two clocks whose boundaries
-  coincide and a property that sees the state between them); a clock's boundaries at one instant (an empty unit of a
-  named zone) taken as two events (G2, on an hourly Europe/Paris clock across 2027-03-28).
+  what is left of the budget stops with `limit.e4_calendar_calls` before any call of F. The units outside D are not
+  charged. Numbers of months whose dates are all beyond the years keep one row, not one each.
+- **Mutations**, each of which must fail a gate (on the programs written beside it, which find it; the engine itself is
+  run on all of them): the canonical renaming skipped (G3 by the count bound, and G1 on a program whose verdict depends
+  on two equal values arriving apart); the fresh value taken among the present ones (G1); one fresh value per message
+  instead of one per field (G1, on a handler that fails only when two fields of a message differ); `!=` on opaque values
+  decided as `==` (G1); a monitor's bound value dropped from the traversal (G1), or its second bound value only (a
+  directed program); a new value of a counterexample named among those of another type (a directed program); the code or
+  the detail of a failure wrong (G1); a calendar piece off by one at a month's end (G6, G2); an error piece encoded as a
+  value piece, or dropped (G2, on `add_months` near 9999-12; G6); `weekday` with the wrong origin (G2); the `none` flag
+  of a date ignored by `== none` (G2); `d1 == d2` with both dates `none` decided as false, or with one `none` raising an
+  error (G2); the range check of a stored date skipped (G2); the start restricted to the first segment (G2, on a program
+  violated only when it starts late); a boundary step after the last event (as an event at the end of the first range,
+  G2; the guard `pos < E` alone changes nothing, since no step is enabled beyond E); the first search of 3.4 without its
+  boundary steps, or trusted for a violation (G2), where it meets two different cuts (a directed program), or not
+  trusted at a cut (a day of minutes, by the BDD nodes), or trusted for a limit of its own (programs whose first search
+  alone passes the budget of skeletons, or the nodes; an overflow of the stack, put in); a cut taken for the whole set
+  of a skeleton, or for no state, or the results listed true first, an unreachable goal claimed past a cut, or another
+  port or external named in it (random programs with runs of more than 12 results, `generate-cuts.ts`, here and in
+  `test/d6.ts`); a run after a cut taken, its limit the result, or its calendar table charged, or not charged when a
+  listed run reads it later; the calls of dropped listings without their bound, or not kept, counted at each point of a
+  table; a listing given up told as a limit, or its runs left in the other order; the reason taken from a run after a
+  cut (directed programs); the cut named by the first listing, or as one of the service's first port, and another count
+  of skeletons at a cut (random programs, against every cut that E2 lists at its first level with one, and against E4's
+  search by levels alone); an error of JavaScript's for a full stack, map, array or memory not taken for a limit, in the
+  first search or in a handler, or any other `RangeError` taken for one (put in); the argument of an external taken as
+  0, and no proof with a window on a requires port (G2, directed programs); a deadlock of the state before the start
+  written as one after it, a boundary's time one ms longer, the results of the externals left out of the trace, only the
+  first window of a message or only those of the provides ports looked at, a position read from 0 where the integers are
+  negative (G2, directed programs); each search with tables of its own, or a table of the first not charged to the
+  second; the list made before its budget; a duration literal, or a value of a `duration` type, added in ms instead of
+  in units (G2); the environment's choices of a `duration` field restricted to one value of its type (G2, on a handler
+  that fails only for another value); the choice on the calendar's domain skipped, or its ends moved by one, or the
+  budget skipped (G6); the witness's `begin` or a boundary step left in the trace given to `viz run` (G2, on any
+  violation of a program with a clock); two boundary events at one instant taken in one step, or another action allowed
+  between them (G2, with two clocks whose boundaries coincide and a property that sees the state between them); a
+  clock's boundaries at one instant (an empty unit of a named zone) taken as two events (G2, on an hourly Europe/Paris
+  clock across 2027-03-28).
 
 ## 10. Milestones
 
@@ -551,10 +748,11 @@ E4 adds no assumption about the world. What its verdicts rest on, beyond E2's ow
 | M1 | Opaque values (built 2026-12-21) | canonical skeletons, the opaque domain of the environment, the replay with fresh names; G1, G3, G4. In `check/e4.ts` (`Places`, `choices`, `nameValues`); G1 and G3 in `test/differential/run-e4.ts --opaque` (3,000 seeds, in `npm test`), G3 and the mutations on opaque values also in `test/e4-opaque.ts` with the corpus, G4 in `run-e4.ts`, `test/e4.ts` and `test/e4-opaque.ts` against `test/differential/e4-golden.json`, recorded with E4 as it was |
 | O6 | The calendar's domain in 0.1 (built) | `runtime.calendar_out_of_range` for an operand of a calendar function outside D, in every engine, before M2 (section 12) |
 | M2 | Date values (built 2026-12-23) | `none` in the skeleton, the range check, the linear operations (duration literals and values of `duration` types in units); the calendar tables, their check, the calendar's domain as an error piece and the table budget (`limit.e4_calendar_calls`); named zones, for values; G2 (without the clock), G6. In `check/e4.ts` and `check/calendar-table.ts`; G2 in `test/differential/run-e4.ts --dates` (`generate-dates.ts`), G6, the directed programs and the mutations in `test/e4-dates.ts`. The clock of dates is refused, with its reason |
-| M3 | The clock of dates | the event list and `pos`, `begin`, the boundary step, `now(D)` as a table, windows, the witness's `start` and `advance`; G2 complete, G5 |
+| M3 | The clock of dates (built 2026-12-23) | the event list and `pos`, `begin`, the boundary step, `now(D)` as a table, windows, the witness's `start` and `advance`, the first search of Lemma 10; G2 complete, G5. In `check/clock-list.ts` and `check/e4.ts`; G2 in `test/differential/run-e4.ts --clock` (`generate-clock.ts`), the list, the directed programs, G5 and the mutations in `test/e4-clock.ts` |
 | M4 | Documentation | docs/spec.md "Engine E4" (the subset), the refusal messages |
 
-M1 and M2 are independent. M3 needs M2; with item 4, the boundary list is item 4's.
+M1 and M2 are independent. M3 needs M2; with item 4, the boundary list is item 4's. No clock of a named zone is refused:
+Lemma 9 holds for item 4's boundaries as they are.
 
 ## 11. Open items
 
@@ -614,10 +812,37 @@ M1 and M2 are independent. M3 needs M2; with item 4, the boundary list is item 4
 - **O9. A table on the values of the path.** The interval of a table comes from the types, not from the guards:
   `if n <= 12 { x = add_months(d, n) }` with n in [0, 10^9] stops at the table budget, although only 13 rows can be
   used. Solutions: (a) the least and the greatest value of the operand in the path's set, read from the BDD (exact, and
-  linear in its size), as the interval: Lemma 8 asks only that the interval hold the operand on the path; (b) every n
-  beyond the 9,999 years on either side in one error row. Impact: (a) builds more tables, one per interval met, each
-  charged to the budget; (b) bounds the rows by 240,000 whatever n's type. **Recommended: (a)**, when a program needs
+  linear in its size), as the interval: Lemma 8 asks only that the interval hold the operand on the path; (b) no call
+  for the numbers of months that take every operand of the interval beyond the years 0001 to 9999: they are those
+  outside [12 − M_hi, 119,999 − M_lo], with M_lo and M_hi the months, counted from the year 0, of the interval's first
+  and last operands. That is not "beyond 9,999 years": an operand is an intermediate date anywhere in D, which reaches
+  the year 275,760, and from there 3,200,000 months back lead to a valid date. Impact: (a) builds more tables, one per
+  interval met, each charged to the budget; (b) charges at most 119,988 rows more than the months of the interval, and
+  needs a proof that the months decide the error. **Recommended: (a)**, when a program needs
   it: no verdict depends on it, only which programs end `inconclusive`.
+- **O10. Long ranges with the clock: a late failure, and two clocks of very different units.** Two programs end
+  `inconclusive` at the node limit where a proof with one clock takes seconds. The first fails only long after it starts
+  (`now(Min) - a == 500000`): the search by levels goes through one level per unit, and its counterexample would have as
+  many steps. The second relates a clock of minutes to one of days over ten years: the minute at position p is p less
+  the days passed, a sum that changes at each day, and a set that ties it to a stored date has a part per day. Solutions
+  for the first: (a) search the levels in halves with the relation "2^k boundary steps", as a BDD of its own per k, and
+  write the time that passes as one step; the level of a failure is then found by its number, and needs a proof that the
+  first is found; (b) as now. For the second: (a) one place per clock instead of the position, tied by the relation of
+  the units that overlap; (b) as now. Impact: no verdict depends on either, only which programs end `inconclusive`.
+  **Recommended:** (a) for both, when a program needs it, in its own change.
+
+
+- **O11. The BDD nodes of runs that no state lists.** At a skeleton with a cut run, the first listing (section 5, "The
+  cut of a run") can take runs that come after the cut at every state, and the nodes their sets make stay in the node
+  table, so a check near the 4,000,000 nodes can end with `limit.e4_resources` for a run that the default search does
+  not list. The time of the tables that only such a run reads is spent too, within the bound of 3.3. And a cut that
+  comes later in a run that the calendar's budget stopped is not seen, so the reason can name the table of a run after
+  it. No verdict depends on any of these. Solutions: (a) list once, false before true, which takes no such run, and put
+  the runs back in the order true before false where none is cut; (b) a mark of the node table, and its return to the
+  mark when the listing is dropped, with the memo tables cleared of what came after. Impact: (a) is one listing in place
+  of two; where no run is cut and two limits are in reach it can name the other one, which changes the reason of an
+  `inconclusive` for programs with no cut (a review by a human); (b) changes no other output and costs a scan of the
+  memo tables at each cut. **Recommended: (a)**, in its own change.
 
 ## 12. Decisions for the owner
 
@@ -674,5 +899,25 @@ or exactness case that existed before changes its verdict: none reaches a date o
   run the handler once per month of the interval, for the same skeleton each time.
 - **Dates of named zones are taken** in a program that reads no clock (3.2): their values need nothing of the zone.
 - **The refusal of a program with other forms of 0.1 keeps its text**, dates in its list included, so that gate G4 holds
-  for refusals too, byte for byte; a program refused only for its clock of dates, or for a date a property binds, says
-  that.
+  for refusals too, byte for byte; a program refused only for a date a property binds says that. One text went: a
+  program with a named zone was refused with "it names a time zone (…), and E4 has no dates yet", which is false since
+  M2; with other forms of 0.1 it now has the text of those (`test/e4-opaque.ts` counts them in the corpus).
+
+**Decided while building M3 (2026-12-23), each for the owner's veto:**
+
+- **The event list ends before the end of the first range that ends.** The document listed every boundary of the run's
+  range; item 4's rule O4 (a) takes none at that instant, and the default search neither.
+- **The start of a counterexample is the default search's**, 1 ms before the end of the start's segment, where the
+  document wrote the segment's first instant: AGENTS.md counts the counterexample as part of the verdict.
+- **The stretches of a start are bounded as in the default search**, by `limit.date_stretches` with the same text, and
+  not charged to the budget of the calendar tables: the list is no table of a function, and one budget for both would
+  stop a range of ten years of minutes that calls one calendar function.
+- **A cut is of one action at one state, in E4 as in the default search. Decided by the owner (2026-12-23), for the
+  programs with a run that is cut** (section 5, "The cut of a run"). E4 cut the whole skeleton, and listed the results
+  true first, so it could end `inconclusive` where the default search gives a violation, and the reverse. This is older
+  than the clock (a program with an integer field shows it), and no recorded output of E4 changes with it. A run that
+  comes after the cut at every state decides neither the result nor the calls charged to the calendar's budget; its BDD
+  nodes are still counted, and can end a check with `limit.e4_resources` (open item O11).
+- **A first search that passes the time at once** (3.4, Lemma 10). Without it a window over ten years of minutes ends
+  `inconclusive`, and gate G5 does not hold for a program with a clock. It decides at a cut too, but where it met cuts
+  of two texts: there the search by levels says which one is named, as in a program without a clock.
