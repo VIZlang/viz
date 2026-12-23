@@ -1682,7 +1682,8 @@ given for a peer as encoded PEM refused.
   the ids long enough.
 - **PA-4, the wakes of a unit whose receiver does not answer add up.** Found on the merged code (2026-12-23). Each
   hand-off with no known outcome asks for a wake after `retryDelay`, and a step taken meanwhile hands the unit again, so
-  asks for another: each goes on by itself while the receiver is away. With `retryDelay` 200 ms, ten messages taken in
+  asks for another: each goes on by itself while the receiver is away. So do two queues of one instance, with no step
+  taken: the wake one asked for hands the other's unit too. With `retryDelay` 200 ms, ten messages taken in
   an outage make about 26 hand-offs a second of one unit in place of 5, each counted against the port's `dup` budget; a
   wake that finds the unit in flight ends its round, so there are at most as many as the tries of one hand-off fit in a
   `retryDelay`. Nothing is lost. Solutions: (a) one such wake per instance at a time, as rule O's (durable-proof.md

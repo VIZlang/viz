@@ -1544,7 +1544,7 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   while the store goes on failing: its timers are then armed, its breaches reported and its units handed. The same
   wake follows a `copies` of the host that throws before a hand-off, and a timer whose step is refused meanwhile is
   armed again by that wake, not at once. (A host with
-  its own transport is told by `onOwed`, and calls `wake`.) The adapter never tries a unit again after a try with no
+  its own transport is told by `onOwed`, and calls `wake` once, later, each time.) The adapter never tries a unit again after a try with no
   answer itself, since the receiver may have taken it: a unit handed again is a copy, which the runtime counts first
   (below). An answer counts as one that does not take the unit only when it proves it: a 3xx or 4xx, or any answer of a
   durable receiver (with its fencing headers) but the 500 `runtime.recorded_not_run`; a 5xx of a receiver outside VIZ

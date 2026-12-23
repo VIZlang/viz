@@ -683,7 +683,7 @@ for `x` that throws (a read, a commit, a listing of the stop records), a clock t
 runtime refuses (not whole ms, or before the instance's last instant), in a step on `x` or, in the HTTP adapter, at a
 timer, and an error of whatever origin that cuts a publisher of `x` before its hand-off (a `copies` of the host that
 throws) mark `x` as owed, whatever entry it cut, and the host is told (`onOwed`). The next entry that reads `x`, passes
-its check and is not cut so itself pays: after its own commit's timers and reports it runs PAY, then hands the units, as
+its check and is not cut so itself pays, but for the exceptions below (a firing whose step is refused, say): after its own commit's timers and reports it runs PAY, then hands the units, as
 steps 3 and 4 of RESTART do. The mark is dropped once the publisher of every queue has run, not before.*
 
 ```
@@ -717,7 +717,8 @@ does one that was itself cut by the store or by the clock, and a firing whose st
 *How often.* Under errors that persist, an instance is tried again at most once per `retryDelay` for each cause of a
 retry, whatever callback, operation of the store or clock goes on failing. A mark is one cause: the adapter keeps one
 wake for it per instance, `retryDelay` after the mark. A unit whose outcome is unknown is the other: each hand-off that
-ends so asks for one wake (`onUnknown`), at the wait of durable-op6.md 11.5. What a wake arms goes off at most once for
+ends so asks for one wake (`onUnknown`), at the wait of durable-op6.md 11.5, and those of one instance add up (PA-4,
+durable-op6.md 11.10). What a wake arms goes off at most once for
 it, since no timer's own entry arms it again while the error lasts: not one cut by the store or the clock, nor one whose
 step is refused, as said above. (Its end would arm the timer, due already; it would go off at once, be refused again,
 and find the mark an error had made again, a `copies` that throws at every hand-off, say: without end, and without a
@@ -737,8 +738,9 @@ is an error of the host here. The HTTP adapter writes to standard error, or give
 answer carries to the operator: one of the store or of the clock at any entry, any error past the take point (the client
 sees a cut connection), a store breach whose report to the host threw, and every error that came with another.
 
-The host has one duty: with no other entry to come, it wakes the instance, later, once told. The HTTP adapter does so
-after `retryDelay`, again while the store (or what cut the publisher) goes on throwing, one such wake per instance at a
+The host has one duty: each time it is told, it wakes the instance once, later, whatever other entry it expects, since
+that one may not pay (a firing whose step is refused, as said above). A wake that such an error cuts tells it again. The
+HTTP adapter does so after `retryDelay`, again while the store (or what cut the publisher) goes on throwing, one such wake per instance at a
 time: so, while the run acts on `x`, a unit in the store has an attempt in flight, a wake to come, or a hold the host
 was told of. At the restart an error of the store or of the clock on one instance, once every instance has passed its
 check, is such an error too: that one stays owed, the others are paid, and the adapter serves.

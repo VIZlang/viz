@@ -40,8 +40,8 @@
 //     read from the committed state, never kept for later in memory only. An operation of the store that throws for an
 //     instance, or a clock that throws (or gives a reading that is refused) in its step, marks the instance as owed
 //     (`owing`), whatever entry it cut, as does an error that cuts a publisher before its hand-off (a `copies` of the
-//     host), and tells the host (`onOwed`); the next entry that reads the instance and passes
-//     its check arms, reports and hands them, as the restart does, and only then the mark is dropped.
+//     host), and tells the host (`onOwed`), who wakes it later; the next entry that reads the instance and passes
+//     its check (but a firing whose step is refused) arms, reports and hands them, as the restart does, and only then the mark is dropped.
 //   - Fencing: every commit carries the run's generation; a check whose store generation is higher (K6), a commit
 //     answered `fenced`, or a fence refused at the start stops the run as a crash: it sets its stop flag, then writes
 //     its stop record `STOP-g` with its notice (R6). Every effect (an acknowledgement, a hand-off) tests the flag in
@@ -293,8 +293,8 @@ export interface DurableOptions extends Omit<RuntimeOptions, "output" | "onBreac
   /** rule O (durable-proof.md 3.9): an operation of the store on `entity`, the clock of a step on it (which threw, or
    *  gave a reading that is refused), or a `copies` before a hand-off threw, so what the
    *  committed state owes the host there (a timer to arm, a breach to report, a unit to hand) may not have been given.
-   *  The next entry on it that reads the store gives it; a host with no entry to come calls `wake(entity)`, later (the
-   *  HTTP adapter: after `retryDelay`). Called inside the entry that failed, whose error is thrown all the same; one
+   *  The next entry on it that reads the store gives it, but not every one (a firing whose step is refused does not): so
+   *  the host calls `wake(entity)` once, later, each time it is told (the HTTP adapter: after `retryDelay`). Called inside the entry that failed, whose error is thrown all the same; one
    *  that throws is ignored */
   onOwed?: (entity: string) => void;
   /** a unit its receiver deferred (the transport's answer `deferred`, durable-op6.md 11.5): it stays in flight, and its
