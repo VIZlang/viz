@@ -350,9 +350,12 @@ class Parser {
         this.p++;
         if (this.is("exchange") && !(this.ahead(1).kind === "sym" && this.ahead(1).v === ":")) { this.p++; key = { exchange: true, loc: l }; }
         else {
+          // contextual: `fresh` is a word only before the key's name (`key fresh: K` is a key named fresh)
+          const fresh = this.is("fresh") && this.ahead(1).kind === "id";
+          if (fresh) this.p++;
           const kn = this.ident("the key name").v;
           this.expect(":");
-          key = { name: kn, type: this.typeRef(), loc: l };
+          key = { name: kn, type: this.typeRef(), loc: l, ...(fresh ? { fresh: true } : {}) };
         }
       } else if (this.is("order") && (this.ahead(1).v === "fifo" || this.ahead(1).v === "none") && this.ahead(1).kind === "id") {
         // contextual: `order fifo` or `order none`

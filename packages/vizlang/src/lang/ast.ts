@@ -49,8 +49,9 @@ export interface ContractDecl {
   transitions: Transition[];
   /** messages the provider promises to process once per message: network copies are discarded */
   idempotent: { name: string; loc: Loc }[];
-  /** `key k: K` (a conversation per key value) or `key exchange` (a hidden key, one conversation at a time) */
-  key?: { name: string; type: TypeRef; loc: Loc } | { exchange: true; loc: Loc };
+  /** `key k: K` (a conversation per key value), `key fresh k: K` (and no closed conversation's key opens another) or `key
+   *  exchange` (a hidden key, one conversation at a time) */
+  key?: { name: string; type: TypeRef; loc: Loc; fresh?: true } | { exchange: true; loc: Loc };
   /** `order none`: any message in flight may arrive next (default `order fifo`) */
   order?: { none: boolean; loc: Loc };
   /** item 9: `request Req -> R1, R2 within D else T`: each `Req` is answered by exactly one of the replies, at most

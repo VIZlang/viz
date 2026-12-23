@@ -54,10 +54,11 @@ import { namedZone, tzRelease, zoneRef } from "../lang/zones.js";
 import { hostOffset } from "./host-zone.js";
 import { Action, AnswerStop, Conv, Ded, Event, Msg, Semantics, State, StepResult, entryTimersOf, opaqueIn } from "../run/step.js";
 import { SENDER, frontendPort, isFinal, type RPort } from "../lang/typecheck.js";
-import { type Exchanges, type ExchangesData, type Refusal, type Reply, type SentReply, pairsReplies, exchangeKey, exchangesData, exchangesOf, noExchanges } from "./frontend.js";
+import { type Exchanges, type ExchangesData, type Refusal, type Reply, type SentReply, pairsReplies, exchangeKey, exchangesData, exchangesOf, noExchanges, wasTaken } from "./frontend.js";
 import { Renderer } from "../run/render.js";
 import { mapZones, serviceFromData } from "../gen/model.js";
 import { ageOf, type AgeOf } from "./age.js";
+import { isA } from "./hooks.js";
 import { VERSION } from "../version.js";
 
 /** A type as a generated module writes it: a date of a named zone has the hash of its rules, not their table */
@@ -160,7 +161,7 @@ export function checkAssign(t: RType, v: unknown, what: string, where: string): 
 /** The bound check of a value sent in a message. */
 export function checkSend(t: RType, v: unknown, what: string, where: string): Value {
   try { return checkValue(t, v, what); } catch (e) {
-    if (e instanceof RuntimeErr) e.where = where;
+    if (isA(e, RuntimeErr)) e.where = where;
     throw e;
   }
 }
@@ -319,7 +320,8 @@ export interface Delivery {
   replies?: SentReply[];
   /** item 9: this refusal is the one on record for the request's id; nothing ran */
   replayed?: true;
-  /** item 9, for rejected: `runtime.id_reuse`, the request's id is another request's (breach `client_deviation`) */
+  /** item 9, for rejected (each with the breach `client_deviation`): `runtime.id_reuse`, the request's id is another
+   *  request's; `runtime.key_reuse`, under `key fresh`, it opens a conversation with the key of one that closed */
   code?: RuntimeCode;
   /** the events of the step: the message received, then each message sent */
   events: Event[];
@@ -359,7 +361,8 @@ export interface RuntimeOptions {
   /** hands a sent message to the transport, which calls `settle` once the peer took it, or `settle(…, "lost")` once
    *  it was lost */
   output?: (m: Outbound) => void;
-  /** called for every refused step, besides the returned Delivery */
+  /** called for every refused step, besides the returned Delivery, and once for a timed response owed beyond its bound,
+   *  when a step finds it (a run without it records no report: a later one that has it makes it) */
   onViolation?: (entity: string, v: Violation, d: Delivery) => void;
   /** the values of `new`: a function of the opaque type's name, whose values must never repeat (default: "#" and a
    *  random UUID); or "model", the rule of the step function (the smallest "#n" not in the instance's state), for
@@ -399,21 +402,24 @@ export interface RuntimeOptions {
 /** A message the runtime cannot take: unknown port or message, a value outside its type, or no key on a keyed
  *  port. */
 export class BadMessage extends Error {}
-/** A step refused because the clock reads less than the instance's last instant; `isOf`: whether it is the clock of
- *  `runtime` (the durable runtime tells its own apart from one that an external passes on). The runtime is no property
- *  of the error, which a host may print or serialize. */
-export class ClockWentBack extends Error {
-  readonly #runtime: object;
-  constructor(message: string, runtime: object) { super(message); this.#runtime = runtime; }
-  isOf(runtime: object): boolean { return this.#runtime === runtime; }
+/** A step refused because the clock reads less than the instance's last instant, or than the deadline of the timer or timeout
+ *  that is fired (the host read it as due). Whose clock it is, `Runtime.cutByClock` says */
+export class ClockWentBack extends Error {}
+
+/** The refusal of an instance stored under other rules of a named zone than the module's (`Runtime.otherRules`);
+ *  `runtime`: whose module it is. */
+export class OtherRules extends RuntimeErr {
+  constructor(message: string, readonly runtime: object, values: Record<string, unknown>) { super(message, undefined, { code: "runtime.tz_stored_mismatch", values }); }
 }
 
-/** A thrown value as text, never throwing itself (a bigint, a circular object, an object whose toString throws). */
+/** A thrown value as text, never throwing itself (a bigint, a circular object, an error whose `message` getter throws, an
+ *  object whose toString throws). */
 export function describeThrown(v: unknown): string {
-  if (v instanceof Error) return v.message;
+  if (isA(v, Error)) { try { return String(v.message); } catch { return "an error whose message cannot be read"; } }
   if (typeof v === "string") return v;
   try { const j = JSON.stringify(v); if (j !== undefined) return j; } catch { /* not JSON: a bigint or a cycle */ }
-  try { return String(v); } catch { return Object.prototype.toString.call(v); }
+  try { return String(v); } catch { /* no text of its own */ }
+  try { return Object.prototype.toString.call(v); } catch { return "a value whose description throws"; }
 }
 
 /** PO11: a step that ended with an exception after it found breaches. The runtime creates it, so it always carries
@@ -435,7 +441,7 @@ export class StepError extends Error {
   ids: (string | undefined)[];
   constructor(readonly breach: string[], readonly cause?: unknown) {
     super(cause === undefined ? `assumption broken: ${breach.join("; ")}`
-      : cause instanceof Error ? cause.message : `the step threw ${describeThrown(cause)}`);
+      : isA(cause, Error) ? describeThrown(cause) : `the step threw ${describeThrown(cause)}`);
     this.name = "StepError";
     this.ids = breach.map(() => undefined);
   }
@@ -513,7 +519,7 @@ type Entry = "receive" | "fire" | "timeout" | "tick" | "settle" | "read";
  *  null once the entry is done with the instance (it reports a refusal to `onViolation`, or its breaches to
  *  `onBreach`). `outer`: the entry this one is nested in (a `tick` or `settle` taken from `output`), whose
  *  restriction still holds while this one runs and after it is done (`exclusive`). */
-interface Hold { p: "step" | "out" | null; outer?: Hold }
+interface Hold { p: "step" | "out" | null; outer?: Hold; cut?: { e: unknown } }
 
 interface Instance {
   state: State;
@@ -531,7 +537,7 @@ interface Instance {
   gen: Map<string, number>;
   /** what was scheduled, by the same names */
   due: Map<string, Scheduled>;
-  /** the owed timed responses already reported late, as "property|instant of the trigger", while owed (at most one for
+  /** the owed timed responses already reported late (to `onViolation`; a run without it adds none), as "property|instant of the trigger", while owed (at most one for
    *  each property: po11-proof.md, section 9) */
   late: Set<string>;
   /** not persisted: since `importInstance` made this instance (none: it did not), the entries dropped from `late` of what
@@ -547,9 +553,9 @@ interface Instance {
   lagged: Set<string>;
   /** PO11, the ledger of A3: an episode outside the ranges of the date clocks, already reported, is going on */
   outside?: true;
-  /** PO11, the ledger of A5: the zones for which an episode of disagreement with the host's tz data, already reported,
-   *  is going on */
-  tz?: string[];
+  /** PO11, the ledger of A5: the clocks in a named zone for which an episode of disagreement with the host's tz data,
+   *  already reported, is going on, by their places in `rules` */
+  tz?: number[];
   /** L0-F1: the peer's side of each queue from the component, by `qkey`, while its conversation lives (none: the
    *  contract's initial state) */
   peer: Map<string, PeerSide>;
@@ -570,6 +576,9 @@ interface Instance {
    *  or forgotten, and is kept only when the step is: the retry of a refused unit places a deadline past its lag as the
    *  first attempt did, whatever step finds it. (None: no observation yet, each count 0.) */
   obs?: Counts;
+  /** item4-proof.md 5.8: the rules of each clock in a named zone, of the module that made this state (none: the module has
+   *  no such clock) */
+  rules?: StoredRule[];
   /** item 9: the exchanges of the ports with request clauses, and the ledgers of A6 and A9 (./frontend.ts); none: no
    *  request yet */
   rr?: Exchanges;
@@ -594,35 +603,46 @@ export interface InstanceData {
   origin: number[] | null;
   lagged: string[];
   outside: boolean;
-  /** PO11: A5's ledger (none: no episode is going on) */
-  tz?: string[];
+  /** PO11: A5's ledger (none: no episode is going on); an instance written before names the zones, as its `rules` do */
+  tz?: (number | string)[];
   peer: [string, PeerSide][];
   replies: [string, string[]][];
   /** Q10: the `dedup` records dropped beyond the retention (an instance written before has none) */
   dropped?: string[];
   /** PO11: the count of each monitor's observations (`Instance.obs`; an instance written before has none) */
   obs?: Counts;
+  /** the rules the instance was made under (`Instance.rules`; none: a program with no clock in a named zone, or an
+   *  instance written before the record) */
+  rules?: StoredRule[];
   /** item 9: `Instance.rr` */
   rr?: ExchangesData;
 }
+
+/** The rules of a named zone that a clock of the module reads, as an instance carries them (item4-proof.md 5.8): the
+ *  hash is what is compared; the clock's type, the zone and the release say which rules they are */
+export interface StoredRule { type: string; zone: string; release: string; sha256: string }
 
 /** an instance as JSON (`InstanceData`), a copy */
 function dataOf(i: Instance): InstanceData {
   return JSON.parse(JSON.stringify({
     state: i.state, inflight: [...i.inflight], seen: i.seen.map((m) => [...m]), exch: i.exch, gen: [...i.gen], due: [...i.due],
     late: [...i.late], origin: i.origin ?? null, lagged: [...i.lagged], outside: !!i.outside, ...(i.tz?.length ? { tz: i.tz } : {}), peer: [...i.peer], replies: [...i.replies],
-    ...(i.dropped?.size ? { dropped: [...i.dropped] } : {}), ...(i.obs ? { obs: i.obs } : {}),
+    ...(i.dropped?.size ? { dropped: [...i.dropped] } : {}), ...(i.obs ? { obs: i.obs } : {}), ...(i.rules ? { rules: i.rules } : {}),
     ...(i.rr ? { rr: exchangesData(i.rr) } : {}),
   })) as InstanceData;
 }
+/** A5's ledger of `d`: the places of its clocks (one written before names a zone: every clock of that zone in `d`'s record) */
+export function clocksOff(d: InstanceData): number[] {
+  return (d.tz ?? []).flatMap((z) => (typeof z === "number" ? [z] : (d.rules ?? []).flatMap((r, k) => (r.zone === z ? [k] : []))));
+}
 /** an instance from its JSON (`InstanceData`), a copy */
 function instanceOf(d: InstanceData): Instance {
-  const x = JSON.parse(JSON.stringify(d)) as InstanceData;
+  const x = JSON.parse(JSON.stringify(d)) as InstanceData, tz = clocksOff(x);
   return {
     state: x.state, inflight: new Map(x.inflight), seen: x.seen.map((e) => new Map(e)), exch: x.exch, gen: new Map(x.gen), due: new Map(x.due),
     late: new Set(x.late), lagged: new Set(x.lagged), peer: new Map(x.peer),
-    ...(x.origin ? { origin: x.origin } : {}), ...(x.outside ? { outside: true as const } : {}), ...(x.tz?.length ? { tz: x.tz } : {}), replies: new Map(x.replies),
-    ...(x.dropped?.length ? { dropped: new Set(x.dropped) } : {}), ...(x.obs ? { obs: x.obs } : {}),
+    ...(x.origin ? { origin: x.origin } : {}), ...(x.outside ? { outside: true as const } : {}), ...(tz.length ? { tz } : {}), replies: new Map(x.replies),
+    ...(x.dropped?.length ? { dropped: new Set(x.dropped) } : {}), ...(x.obs ? { obs: x.obs } : {}), ...(x.rules ? { rules: x.rules } : {}),
     ...(x.rr ? { rr: exchangesOf(x.rr) } : {}),
   };
 }
@@ -675,6 +695,8 @@ export function recordTaken(d: InstanceData | null, i: number, id: string): bool
 export class Runtime {
   readonly sem: Semantics;
   readonly variables: { name: string; type: LangType }[];
+  /** item4-proof.md 5.8: the rules of each clock in a named zone, in the clocks' order, which each instance carries */
+  private readonly rules: StoredRule[];
   private view: Renderer;
   private instances = new Map<string, Instance>();
   private seq = 0;
@@ -703,7 +725,7 @@ export class Runtime {
         for (const v of f.avoid()) taken.add(String(v));
         for (let k = 1; ; k++) if (!taken.has(`#${k}`)) return `#${k}`;
       }
-      : typeof f === "function" ? (type) => f(type) : () => `#${crypto.randomUUID()}`;
+      : typeof f === "function" ? (type) => f.call(opts, type) : () => `#${crypto.randomUUID()}`;
     checkModuleVersion(generated);
     // item 4: every named zone of the module's types, under the rules the module was generated with (before any step)
     const service = serviceFromData(withTables(generated.service)), tz = service.tz;
@@ -727,6 +749,7 @@ export class Runtime {
       } } : {}),
       keepRecords: true,
     });
+    this.rules = (clocks ?? []).flatMap((c) => { if (!c.zone) return []; const { name: zone, ...r } = zoneRef({ ...c, zone: c.zone }); return [{ type: c.name, zone, ...r }]; });
     this.variables = variables;
     this.view = new Renderer(this.sem, this.variables);
   }
@@ -739,6 +762,7 @@ export class Runtime {
     return i;
   }
 
+  private keyOf(entity: string): string { const of = this.opts.instanceKey; return of ? of.call(this.opts, entity) : Runtime.instanceKey(entity); }
   /** The instance key of an entity of a `per` component: the entity, as an opaque value. */
   static instanceKey(entity: string): string { return entity.startsWith("#") ? entity : `#${entity}`; }
 
@@ -751,16 +775,16 @@ export class Runtime {
     let inst = this.instances.get(entity);
     if (!inst) {
       inst = this.instanceIn(this.initial(entity));
-      if (this.sem.timed) inst.state.now = inst.made = this.now();
+      if (this.sem.timed) inst.state.now = inst.made = this.now(entity);
       this.instances.set(entity, inst);
     }
     return inst;
   }
   /** The initial state of the instance of `entity`. */
-  private initialOf(entity: string) { return this.sem.initial(this.sem.opts.per ? { key: (this.opts.instanceKey ?? Runtime.instanceKey)(entity) } : {}); }
+  private initialOf(entity: string) { return this.sem.initial(this.sem.opts.per ? { key: this.keyOf(entity) } : {}); }
   /** An instance in state `state`, nothing else recorded. */
   private instanceIn(state: State): Instance {
-    return { state, inflight: new Map(), seen: this.sem.ports.map(() => new Map()), exch: this.sem.ports.map(() => null), gen: new Map(), due: new Map(), late: new Set(), lagged: new Set(), peer: new Map(), replies: new Map() };
+    return { state, inflight: new Map(), seen: this.sem.ports.map(() => new Map()), exch: this.sem.ports.map(() => null), gen: new Map(), due: new Map(), late: new Set(), lagged: new Set(), peer: new Map(), replies: new Map(), ...(this.rules.length ? { rules: this.rules } : {}) };
   }
 
   /** Where the messages in flight of port `i` and conversation key `k` are kept (one queue per conversation). */
@@ -787,7 +811,8 @@ export class Runtime {
   private wireValues(what: string, fields: { name: string; type: LangType }[], values: unknown[]): Value[] {
     if (!Array.isArray(values)) throw new BadMessage(`the values of ${what} must be a list, one per field`);
     if (values.length !== fields.length) throw new BadMessage(`${what} has ${fields.length} field(s), got ${values.length}`);
-    return values.map((v, k) => {
+    // (a place that the list does not have is a value that is undefined: `map` would pass it by)
+    return Array.from(values, (v, k) => {
       const t = fields[k].type;
       if (t.k === "opaque" && typeof v !== "string") throw new BadMessage(`field '${fields[k].name}' must be a string`);
       if (t.k === "time" && !Number.isInteger(v)) throw new BadMessage(`field '${fields[k].name}' is an instant: whole ms of the runtime's clock`);
@@ -808,7 +833,7 @@ export class Runtime {
         if (typeof u === "string") throw new BadMessage(u);
         return u;
       }
-      try { return checkValue(t, v, `field '${fields[k].name}'`); } catch (e) { throw new BadMessage((e as Error).message); }
+      try { return checkValue(t, v, `field '${fields[k].name}'`); } catch (e) { throw new BadMessage(describeThrown(e)); }
     });
   }
 
@@ -895,6 +920,8 @@ export class Runtime {
       return run(hold);
     } finally {
       if (was) this.holds.set(entity, was); else this.holds.delete(entity);
+      // (the entry that ended last: one within this one, taken from `onBreach`, has written its own before)
+      if (hold.cut) this.cuts.set(entity, hold.cut); else this.cuts.delete(entity);
     }
   }
 
@@ -915,7 +942,7 @@ export class Runtime {
     return x.ref ? { ...x.ref, replayed: true, ...none } : { outcome: "pending", ...none };
   }
   /** PO11, A6: a client left its contract; its ledger is the request's record, which the caller writes */
-  private deviation(fresh: string[], i: number, k: Value | null, id: string, kind: "protocol" | "id_reuse", what: string) {
+  private deviation(fresh: string[], i: number, k: Value | null, id: string, kind: "protocol" | "id_reuse" | "key_reuse", what: string) {
     const port = this.sem.ports[i].name;
     this.found(fresh, `client_deviation: ${what} (port '${port}'${k === null ? "" : `, conversation ${shownValue(k)}`}, id ${JSON.stringify(id)})`, `A6|${JSON.stringify([port, k, id, kind])}`);
   }
@@ -923,6 +950,20 @@ export class Runtime {
   private refuse(inst: Instance, i: number, id: string, k: Value | null, h: string, ref: Refusal, fresh: string[]) {
     (inst.rr ??= noExchanges()).x.set(exchangeKey(i, id), { k, h, ref });
     if (ref.reason === "protocol") this.deviation(fresh, i, k, id, "protocol", `a request came outside the protocol, in state '${ref.state}'`);
+    if (ref.code) this.deviation(fresh, i, k, id, "key_reuse", "a request opens a conversation with a key whose conversation closed");
+  }
+  /** Item 9: the same before any step: the id is seen, as the step has it seen on the gate's refusals. */
+  private refuseEarly(entity: string, inst: Instance, i: number, id: string, k: Value | null, h: string, ref: Refusal, fresh: string[]) {
+    inst.seen[i].set(id, this.opts.retention ? highest(inst.seen[i]) + 1 : inst.seen[i].size + 1);
+    this.refuse(inst, i, id, k, h, ref, fresh);
+    this.prune(inst, entity);
+  }
+  /** Item 9, RR-K (3.8): under `key fresh`, whether `msg` would open a conversation of port `i` with a used key: the state
+   *  holds it as used, or a request taken in a conversation of it is on record. */
+  private opensUsed(inst: Instance, i: number, msg: string, key: Value | undefined, rk: Value | null): boolean {
+    const c = this.sem.ports[i].contract;
+    if (!c.key?.fresh || !c.trans.get(c.initial)!.has(`?${msg}`) || inst.state.cv![i].some((x) => x.k === key && x.o === 1)) return false;
+    return this.sem.usedKey(inst.state, i, key) || (!!inst.rr && wasTaken(inst.rr, i, rk));
   }
   /** Item 9, RR-H (3.2): the refusal of a request at `now` whose reply may be due only at or after the end of the range
    *  of dates; reported once per stretch, by port and message (A9). */
@@ -971,7 +1012,7 @@ export class Runtime {
     }
     // with time: the instants of the message, checked against their windows after arrival (now)
     const fields = p.contract.messages.get(msg)!.fields;
-    const now = this.sem.timed ? this.now() : 0;
+    const now = this.sem.timed ? this.now(entity) : 0;
     // F5b: a message outside the ranges of the date clocks is refused before anything is recorded (its id too: a
     // retry inside the ranges is not a copy)
     let out = this.sem.timed ? this.outsideDates(inst.state, now) : null;
@@ -982,6 +1023,12 @@ export class Runtime {
       hold.p = null;
       this.opts.onViolation?.(entity, out, d);
       return d;
+    }
+    // item 9, RR-K: an opening with a used key, which no peer of the model sends
+    if (rr && this.opensUsed(inst, i, msg, key, rk)) {
+      const ref: Refusal = { outcome: "rejected", code: "runtime.key_reuse" };
+      this.refuseEarly(entity, inst, i, opts.id!, rk, h, ref, fresh);
+      return { ...ref, events: [], sent: [] };
     }
     // L0-F3: the model's peers open a conversation only while the port has fewer than max + 1 entries (`cap`); an
     // entry of a closed conversation stays while a message the component sent on it is in flight (a copy of a replay
@@ -1010,11 +1057,7 @@ export class Runtime {
         // L0-F6: no event, as every rejection (the message is not taken: in the model its peer could not send it)
         if (!t.win || o < BigInt(t.win.lo) || o > BigInt(t.win.hi)) {
           // item 9: a refusal like the gate's: the id is seen, and its record answers a retry
-          if (rr) {
-            inst.seen[i].set(opts.id!, this.opts.retention ? highest(inst.seen[i]) + 1 : inst.seen[i].size + 1);
-            this.refuse(inst, i, opts.id!, rk, h, { outcome: "rejected", reason: "window" }, fresh);
-            this.prune(inst, entity);
-          }
+          if (rr) this.refuseEarly(entity, inst, i, opts.id!, rk, h, { outcome: "rejected", reason: "window" }, fresh);
           return { outcome: "rejected", reason: "window", events: [], sent: [] };
         }
         offs.push(Number(o));
@@ -1137,7 +1180,9 @@ export class Runtime {
   }
   /** PO11, A5 (A-TZ1a of docs/design/item4-proof.md): an observation of the host's tz data at the instant of a step,
    *  for each named zone of the date clocks. The first one that differs from the pinned rules, or finds no data for the
-   *  zone, starts an episode, reported once; one that agrees ends it. No step reads the host's data. */
+   *  zone, starts an episode of each clock of the zone; one that agrees ends it. A report names the zone, once for the
+   *  episodes that start together. The ledger holds the clocks and not the zone's name, which another release may change,
+   *  split or merge (item4-proof.md 5.8). No step reads the host's data. */
   private observeZones(inst: Instance, now: number, fresh: string[]) {
     const cl = this.sem.clocks;
     if (!cl?.cs.some((c) => c.zone)) return;
@@ -1145,10 +1190,12 @@ export class Runtime {
     cl.cs.forEach((c, i) => {
       if (!c.zone || seen.has(c.zone.name)) return;
       const { name, release } = c.zone, host = hostOffset(name, now), pinned = cl.offsetAt(i, now)!;
+      const clocks = this.rules.flatMap((r, k) => (r.zone === name ? [k] : []));
       seen.add(name);
-      if (host === pinned) { if (inst.tz) inst.tz = inst.tz.filter((z) => z !== name); return; }
-      if (inst.tz?.includes(name)) return;
-      (inst.tz ??= []).push(name);
+      if (host === pinned) { if (inst.tz) inst.tz = inst.tz.filter((k) => !clocks.includes(k)); return; }
+      const starts = clocks.filter((k) => !inst.tz?.includes(k));
+      if (!starts.length) return;
+      (inst.tz ??= []).push(...starts);
       this.found(fresh, `tz_rules_differ: ${host === null ? `the host has no tz data for ${name}, to compare with tz ${release}`
         : `at ${new Date(now).toISOString()} the host's tz data gives ${name} the offset ${offsetText(host)}, and tz ${release}, which this runtime follows, ${offsetText(pinned)}`}`, `A5|${name}|${n}`);
     });
@@ -1191,7 +1238,7 @@ export class Runtime {
     if (occ.startsWith("A6|")) {
       const [port, , id, kind] = JSON.parse(occ.slice(3)) as [string, Value, string, string];
       const x = d?.rr?.x.find(([k]) => k === exchangeKey(this.port(port), id))?.[1];
-      return !!x && (kind === "id_reuse" ? !!x.reused : x.ref?.reason === "protocol");
+      return !!x && (kind === "id_reuse" ? !!x.reused : kind === "key_reuse" ? !!x.ref?.code : x.ref?.reason === "protocol");
     }
     if (!occ.startsWith("A1|")) return true;
     const [name, g, id] = JSON.parse(occ.slice(3)) as [string, number, string];
@@ -1225,9 +1272,9 @@ export class Runtime {
   private readLines(): number[] | null {
     if (!this.sem.lines.length) return null;
     return this.sem.lines.map((l) => {
-      const read = this.opts.counters?.[l.name];
+      const counters = this.opts.counters, read = counters?.[l.name];
       if (!read) throw new Error(`the runtime has no counter for timeline ${l.name} (RuntimeOptions.counters)`);
-      const v = read();
+      const v = read.call(counters);
       if (!Number.isSafeInteger(v)) throw new Error(`the counter of timeline ${l.name} gave ${v}, not a whole number below 2^53`);
       return v;
     });
@@ -1302,36 +1349,53 @@ export class Runtime {
     }
   }
 
-  /** The clock, in whole ms. */
-  private now(): number {
-    const t = (this.opts.clock ?? Date.now)();
-    if (!Number.isInteger(t)) throw new Error(`the runtime's clock gave ${t}, not whole ms`);
+  /** The clock, in whole ms, read for an entry on `entity`. */
+  private now(entity: string): number {
+    let t: number;
+    try { const clock = this.opts.clock; t = clock ? clock.call(this.opts) : Date.now(); } catch (e) { throw this.cut(entity, e); }
+    if (!Number.isInteger(t)) throw this.cut(entity, new Error(`the runtime's clock gave ${t}, not whole ms`));
     return t;
   }
+  /** the error of the clock that the last entry on an entity met, if it met one */
+  private readonly cuts = new Map<string, { e: unknown }>();
+  private cut(entity: string, e: unknown): unknown { const h = this.holds.get(entity); if (h) h.cut = { e }; return e; }
+  /** whether `e`, which ended the last entry on `entity`, is the clock's, as that entry read it: the reading threw, was no whole
+   *  ms, or went back. One of an entry on another entity, let through by a callback of the host, is the host's */
+  cutByClock(entity: string, e: unknown): boolean { const c = this.cuts.get(entity); return c !== undefined && Object.is(c.e, e); }
 
   /** Before a step at `now`: time passes in the instance's state; a deadline passed beyond its lag is a breach. */
   private passTime(inst: Instance, s: State, now: number, fresh: string[]) {
     if (!this.sem.timed) return;
-    if (now < s.now!) throw new ClockWentBack(`the runtime's clock went back, from ${s.now} to ${now}`, this);
+    this.notBack(this.entityOf(inst), s, now);
     s.now = now;
     this.sem.syncDates(s);
     this.observeLag(inst, s, now, fresh);
+    // an entry of the ledger means that the hook was called with the response, so the hook is read at each one: without it
+    // (a host may take it away from the call before) there is no entry, and a later step or run that has it reports the
+    // response while it is owed (po11-proof.md, section 9). A hook that throws was called, so its entry stays (rule H):
+    // the step ends with its error, and no later one reports the response again
     for (const x of this.sem.alarms(s)) {
       if (now - x.h > x.b && !inst.late.has(`${x.property}|${x.h}`)) {
+        const tell = this.opts.onViolation;
+        if (!tell) break;
         inst.late.add(`${x.property}|${x.h}`);
         const v: Violation = { kind: "property", property: x.property, message: `no response within ${x.b} ms` };
-        this.opts.onViolation?.(this.entityOf(inst), v, { outcome: "violation", events: [], sent: [], violation: v });
+        tell.call(this.opts, this.entityOf(inst), v, { outcome: "violation", events: [], sent: [], violation: v });
       }
     }
+  }
+  /** a reading below the state's instant is refused, by a step and a tick alike: time passes forwards alone */
+  private notBack(entity: string, s: State, now: number) {
+    if (now < s.now!) throw this.cut(entity, new ClockWentBack(`the runtime's clock went back, from ${s.now} to ${now}`));
   }
   private entityOf(inst: Instance): string {
     for (const [e, x] of this.instances) if (x === inst) return e;
     return "";
   }
 
-  /** Time passes for `entity` up to the clock's now: returns the timed responses it owes beyond their bound (a
-   *  violation of the property) and the deadlines passed beyond their lag. Outside the ranges of its date clocks
-   *  (F5b) the state is kept: `breach` says outside_date_range, and no response is reported late. */
+  /** Time passes for `entity` up to the clock's now (a clock that went back is refused, as by a step): returns the timed
+   *  responses it owes beyond their bound (a violation of the property) and the deadlines passed beyond their lag. Outside
+   *  the ranges of its date clocks (F5b) the state is kept: `breach` says outside_date_range, and no response is reported late. */
   tick(entity: string): { late: string[]; breach: string[] } {
     const r = this.exclusive(entity, "tick", (hold) => this.attempt<{ late: string[]; breach?: string[] }>(entity, hold, (fresh) => this.tickIn(entity, fresh)));
     return { late: r.late, breach: r.breach ?? [] };
@@ -1339,10 +1403,12 @@ export class Runtime {
   private tickIn(entity: string, fresh: string[]): { late: string[]; breach?: string[] } {
     const inst = this.instance(entity);
     const s: State = JSON.parse(JSON.stringify(inst.state));
-    const now = this.now();
+    const now = this.now(entity);
     if (!this.sem.timed) return { late: [] };
     // F5b: outside the ranges of the date clocks, time does not pass in the state (a step there is refused too)
     const out = this.outsideDates(inst.state, now);
+    // (before anything is observed, so that a tick refused leaves all as it was)
+    if (!out) this.notBack(entity, s, now);
     this.observeClock(inst, now, out, fresh);
     if (out) return { late: [] };
     s.now = now;
@@ -1369,7 +1435,7 @@ export class Runtime {
     // F6b: a stale firing is no step: the counters are read only for a current one
     this.observeLines(inst, this.readLines(), fresh);
     const s: State = JSON.parse(JSON.stringify(inst.state));
-    return this.apply(entity, inst, s, { type: "timer", timer, ...(entry ? { key } : {}) }, this.now(), null, undefined, fresh, hold);
+    return this.apply(entity, inst, s, { type: "timer", timer, ...(entry ? { key } : {}) }, this.now(entity), null, undefined, fresh, hold);
   }
 
   /** the generation of timer `timer` (of conversation `key`, for an entry timer) the instance holds */
@@ -1394,7 +1460,7 @@ export class Runtime {
     if (this.timeoutGen(inst, port, msg, key) !== generation) return { outcome: "discarded", events: [], sent: [] };
     this.observeLines(inst, this.readLines(), fresh);
     const s: State = JSON.parse(JSON.stringify(inst.state));
-    return this.apply(entity, inst, s, { type: "timeout", port, msg, ...(this.sem.kind[i] === "keyed" ? { key } : {}) }, this.now(), null, undefined, fresh, hold);
+    return this.apply(entity, inst, s, { type: "timeout", port, msg, ...(this.sem.kind[i] === "keyed" ? { key } : {}) }, this.now(entity), null, undefined, fresh, hold);
   }
 
   /** Runs one step on the instance: the message `m` (for its violation report) or a timer or timeout. */
@@ -1460,12 +1526,12 @@ export class Runtime {
     // it untouched (AnswerStop), and it is handled here
     const answers = (name: string, args: Value[]): boolean => {
       try {
-        const f = this.opts.externals?.[name];
+        const externals = this.opts.externals, f = externals?.[name];
         if (!f) throw new RuntimeErr(`no implementation of the external predicate '${name}'`, undefined, { code: "runtime.no_adapter", values: { external: name } });
-        const got = f(...args);
+        const got = f.apply(externals, args);
         if (typeof got !== "boolean") throw new RuntimeErr(`the external predicate '${name}' returned ${describeThrown(got)}, not a boolean`, undefined, { code: "runtime.adapter_not_boolean", values: { external: name } });
         if (this.opts.checkPure && this.sem.pure.has(name)) {
-          const again = f(...args);
+          const again = f.apply(externals, args);
           if (again !== got) this.found(fresh, `purity: the external predicate '${name}' is declared pure, and answered ${got} then ${describeThrown(again)} for the same arguments`, null);
           if (again !== got) throw new RuntimeErr(`the external predicate '${name}' is declared pure, and answered ${got} then ${describeThrown(again)} for the same arguments`, undefined, { code: "runtime.impure_answer", values: { external: name } });
         }
@@ -1482,9 +1548,9 @@ export class Runtime {
       r = this.sem.step(s, act, answers);
     } catch (e) {
       // only what an answer threw is handled here; anything else the step throws leaves as before
-      if (!(e instanceof AnswerStop)) throw e;
-      if (!(e.cause instanceof RuntimeErr)) throw e.cause;
-      const v: Violation = { kind: "runtime_error", message: e.cause.message, ...errorCode(codedOf(e.cause)) };
+      if (!isA(e, AnswerStop)) throw e;
+      if (!isA(e.cause, RuntimeErr)) throw e.cause;
+      const v: Violation = { kind: "runtime_error", message: describeThrown(e.cause), ...errorCode(codedOf(e.cause)) };
       const d: Delivery = withBreach({ outcome: "violation", events: m ? [{ port: m.port, dir: "?", msg: m.msg, values: m.values, ...(m.key !== undefined ? { key: m.key } : {}) }] : [], sent: [], violation: v });
       att?.refused();
       hold.p = null;
@@ -1495,7 +1561,12 @@ export class Runtime {
     if (r.k === "need_external" || r.k === "cut") throw new Error("internal error: an external call not answered in the runtime");
     // a delivery the model cannot take (L0-F7: a timeline value beyond the exact integers once relative to the
     // instance's origin) is refused, thrown, with nothing committed (T9 of durable-l0.md)
-    if (r.k === "disabled") throw new Error(act.type === "deliver" ? `the message is not one the model can take here (${r.why})` : `the host fired ${act.type === "timer" ? `timer '${act.timer}'` : "a timeout"} before it was due (${r.why})`);
+    if (r.k === "disabled") {
+      const what = act.type === "deliver" ? "the message" : act.type === "timer" ? `timer '${act.timer}'` : "a timeout";
+      // (a firing at its deadline or past it is refused for what the step makes, as a delivery is: no later one would be taken)
+      if (act.type === "deliver" || !(now < (inst.due.get(this.firedName(act)!)?.at ?? now))) throw new Error(`${what} is not one the model can take here (${r.why})`);
+      throw this.cut(entity, new ClockWentBack(`the host fired ${what} before it was due (${r.why})`));
+    }
     if (r.k === "violation") {
       const v: Violation = { kind: r.kind, ...(r.property !== undefined ? { property: r.property } : {}), ...(r.message !== undefined ? { message: r.message } : {}), ...(r.where !== undefined ? { where: r.where } : {}), ...errorCode(r) };
       const d: Delivery = withBreach({ outcome: "violation", events: this.absEvents(inst, r.events), sent: [], violation: v });
@@ -1546,6 +1617,7 @@ export class Runtime {
     if (att?.request && r.outcome === "received") {
       const { id, h, k } = att.request, rr = (inst.rr ??= noExchanges());
       rr.x.set(exchangeKey(i, id), { k, h });
+      rr.taken?.add(`${i}|${k}`);
       rr.pend.set(this.qkey(i, key), id);
     }
     if (r.outcome === "replayed") {
@@ -1616,6 +1688,11 @@ export class Runtime {
   }
 
   /** After a step: each timer or timeout armed anew gets a new generation, and the host is asked to fire it. */
+  /** the name in `due` of the timer or timeout that `act` fires */
+  private firedName(act: Action): string | null {
+    return act.type === "timer" ? (act.key !== undefined ? `${act.timer}|${JSON.stringify(act.key)}` : act.timer)
+      : act.type === "timeout" ? `${this.port(act.port)}|${JSON.stringify(this.sem.kind[this.port(act.port)] === "keyed" ? act.key : null)}|${act.msg}` : null;
+  }
   private reschedule(entity: string, inst: Instance, act: Action) {
     if (!this.sem.timed) return;
     const s = inst.state;
@@ -1639,8 +1716,7 @@ export class Runtime {
     // a timer that fired, or whose deadline changed, is armed anew; one no longer armed is forgotten
     // a timer or timeout that fired: armed again with the same deadline (an `after 0ms` reopened), it needs a new
     // generation all the same
-    const fired = act.type === "timer" ? (act.key !== undefined ? `${act.timer}|${JSON.stringify(act.key)}` : act.timer)
-      : act.type === "timeout" ? `${this.port(act.port)}|${JSON.stringify(this.sem.kind[this.port(act.port)] === "keyed" ? act.key : null)}|${act.msg}` : null;
+    const fired = this.firedName(act);
     for (const [name, w] of want) {
       if (inst.due.get(name)?.at === w.at && name !== fired) continue; // still scheduled, as it was
       const g = (inst.gen.get(name) ?? 0) + 1;
@@ -1926,7 +2002,7 @@ export class Runtime {
         if (!nums.has(n)) inst.dropped.delete(k);
       }
       // item 9: the record of an exchange leaves with its request's id
-      if (inst.rr) for (const k of inst.rr.x.keys()) if (!inst.seen[Number(k.slice(0, k.indexOf("|")))].has(k.slice(k.indexOf("|") + 1))) inst.rr.x.delete(k);
+      if (inst.rr) for (const k of inst.rr.x.keys()) if (!inst.seen[Number(k.slice(0, k.indexOf("|")))].has(k.slice(k.indexOf("|") + 1))) { inst.rr.x.delete(k); delete inst.rr.taken; }
     }
   }
   /** the `dedup` records beyond those the model keeps: the last `retention.records` per port (64 without it) */
@@ -2052,11 +2128,29 @@ export class Runtime {
     return dataOf(i);
   }
   /** The durable runtime: replaces the instance of `entity` with `d` (none: forgets it, and the next entry starts
-   *  from the initial instance). Not while an entry on `entity` is going on. */
-  importInstance(entity: string, d: InstanceData | null): void {
+   *  from the initial instance). Not while an entry on `entity` is going on. One made under other rules of a named zone
+   *  is refused (`otherRules`), so no step is taken on it; `settling`: it is taken all the same, with the rules it has,
+   *  for what reads no rule (a settlement, a view of the state) */
+  importInstance(entity: string, d: InstanceData | null, settling = false): void {
     if (this.holds.has(entity)) throw new Error(`internal error: an instance replaced while an entry on '${entity}' is going on`);
     if (!d) { this.instances.delete(entity); return; }
-    this.instances.set(entity, { ...instanceOf(d), past: { owed: this.owedLate(d.state), dropped: [] } });
+    const other = this.otherRules(entity, d);
+    if (other && !settling) throw other;
+    // (the same rules, under this module's release and names)
+    this.instances.set(entity, { ...instanceOf(d), ...(other || !this.rules.length ? {} : { rules: this.rules }), past: { owed: this.owedLate(d.state), dropped: [] } });
+  }
+  /** item4-proof.md 5.8: the refusal of the instance `d` of `entity` when it was made under other rules than this module's,
+   *  else null. The rules are the same when the hashes are, clock by clock (Lemma 7: a hash fixes all that a clock
+   *  reads), whatever the release and the names; an instance with no record has none */
+  otherRules(entity: string, d: InstanceData | null): OtherRules | null {
+    if (!d) return null;
+    const had = d.rules ?? [], n = Math.max(had.length, this.rules.length);
+    let k = 0;
+    while (k < n && had[k]?.sha256 === this.rules[k]?.sha256) k++;
+    if (k === n) return null;
+    const was = had[k], is = this.rules[k], says = (r: StoredRule | undefined) => (r ? `the rules of ${r.zone} in tz ${r.release} (sha256 ${r.sha256})` : "no rules of a named zone");
+    return new OtherRules(`the instance '${entity}' was stored under other rules than this module's: for ${(is ?? was)!.type}, it records ${says(was)}, and the module has ${says(is)}. No step is taken on it, since its dates and timers were made under the rules it was stored under: go on with it in the version that stored it (docs/spec.md, "Named zones")`,
+      this, { entity, zone: (is ?? was)!.zone, stored: was?.sha256 ?? "none", module: is?.sha256 ?? "none" });
   }
   /**
    * The durable runtime, PO11 (i): the instance `before` a unit refused whole (null: none), with what the unit's
@@ -2074,11 +2168,12 @@ export class Runtime {
     const a = dataOf(i);
     let b = before;
     if (!b) {
-      const s = this.initialOf(entity);
+      // (with the key its attempt was given: the host's `instanceKey` is not asked again, and may answer another)
+      const s = this.sem.initial(i.state.ik !== undefined ? { key: i.state.ik } : {});
       if (s.k !== "ok") return before;
       b = dataOf(this.instanceIn({ ...s.state, ...(i.made !== undefined ? { now: i.made } : {}) }));
     }
-    const seen = (d: InstanceData) => JSON.stringify([d.outside, d.tz ?? [], d.origin, d.state.tl ?? null]);
+    const seen = (d: InstanceData) => JSON.stringify([d.outside, clocksOff(d), d.origin, d.state.tl ?? null]);
     // of a trigger inside the unit, no entry; one the attempt reported, also when a later member dropped it
     const owed = this.owedLate(b.state);
     const late = [...new Set([...b.late, ...(i.past?.dropped ?? []), ...a.late])].filter((e) => owed.has(e));

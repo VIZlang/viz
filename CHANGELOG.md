@@ -10,6 +10,72 @@ breaking changes.
 
 ### Fixed
 
+- **`viz run` with a `scale` below 1 reported violations that are not of the program.** Only the API has that option. A
+  duration that is no whole number of ticks was rounded: at 0.1 ticks per ms a timer of 4 ms fired with one of 1 ms, and a
+  property that `viz check` proves was broken. Such a scale is now refused (`trace.invalid`), for programs with and without
+  dates: those with a timer, lag, window, timeout, bound, duration type or unit of dates that is no whole number of ticks.
+  Where each is whole, the comparison of two instants no longer misses by the error of a product (300 s at 0.00001), the
+  `ms` of a seeded step is exact, and an `advance` that is between two ticks by less than a millionth of one is refused.
+- **A counterexample with a pure external had names that `viz run` does not give.** The checker forgets an answer with
+  its value and `viz run` keeps it, so a value made later had another name there: the trace did not break the property in
+  `viz run`, or, with time, the check ended in an internal error. When `viz run` does not give a counterexample name by
+  name, it is now built again with its names, and replayed before it is given; every other one is as before. With time or a
+  timeline the text of the violation names each key as the steps do.
+- **A pure external asked about `none` was asked again.** The checker forgot the answer about a variable that is not set
+  after each step, so a second answer could differ from the first: `viz check` reported a violation that is not one of
+  the program, ended in an internal error with time, or proved a goal that only two different answers reach. The answer
+  now stays, as in `viz run`, and the runtime asks the host once.
+- **A list of values with a hole is malformed (item 9).** `receive` and `read` took `new Array(1)` for a list of one
+  value, and the handler ran with `undefined`; it is a `BadMessage`, as `[undefined]` is.
+- **`viz run` with a `scale` below 1** wrote ticks where it says ms: 10 ms read "time passes: 1 ms".
+- **An instance stored under one release of the tz database went on under another as if its rules had not changed (item
+  O5 of docs/design/item4-proof.md).** A timer at a date fired at the instant of the old rules, and `now(D)` could go
+  back. An instance of a program with a named zone now carries the hashes of the rules its clocks read, in the durable
+  store and in `Runtime.exportInstance`. One of the same hashes goes on, whatever the release; one of others, or with
+  none, is refused before any step with the new code `runtime.tz_stored_mismatch` (503 and `Retry-After` in the durable
+  HTTP adapter: a durable sender keeps the message, one of `serveHttp` makes its tries and then calls `onLost`), its
+  timers not armed, its sent messages still handed on, and the refusal changes nothing stored, so the version that
+  stored it can go on with it. What a program with no named zone stores is the same, byte for byte. Statement and proof
+  in 5.8 there; tested, with mutations, by `test/zones-runtime.ts`.
+- **A hook written as a method lost its `this`.** Both runtimes called some of the host's functions apart from the
+  object that holds them: `onViolation` for a late response, `clock`, `fresh`, `instanceKey`, `schedule` and
+  `unschedule`, `copies`, `outside`, each counter and each external; and the durable runtime and the two HTTP adapters
+  called others on a copy of the options, which left out what the object inherits, the methods of a class included. An
+  `onViolation` that reads `this` threw, the step was not taken, and the response counted as reported. Every function
+  among the options is now read on the object the host gave, whatever its shape, each time it is used (`fresh`, when the
+  runtime is made), and called as its method; one that cannot be read, a getter that throws, counts as one that throws:
+  an `onError` so made ended the process at a timer's report, in both HTTP adapters. Counters that are the static
+  methods of a class are read by every runtime. A hook that takes itself away is called no more, and what it was told
+  goes to no other: a second response late at the same step waits for the next hook, and a timer of an HTTP adapter
+  gives `onError` only what no hook was told. A late response whose `onViolation` throws still counts as reported, since
+  the call was made; each other one late at that step is told at a later step.
+- **A clock that throws in a timer's callback ended the process of `serveHttp`.** Nothing caught it there, and a clock
+  that could not be read at the firing, or when a step armed the timer, lost the timer. The error now goes to `onError`,
+  and the timer is kept and tried again after `retryDelay`, until the clock can be read or the adapter closes. `peers`
+  that cannot be read (a getter that throws) ended the process at a message sent, and is now a try that failed. In the
+  durable runtime, a clock given by a getter that throws counts as one that throws: its timer was lost too. A clock that
+  read low when a timer was armed, or at its callback, held the timer for as long as that reading asked, up to 24.8
+  days, with nothing reported: both adapters now read it again, and the timer is late by one pause after the clock reads
+  right, or by as long as every reading was low (docs/spec.md). A clock that stepped back below the deadline between the
+  callback's reading and the firing's lost the timer; it is now tried again. An error of the clock that a hook lets
+  through from an entry on another instance does not have the firing made again.
+- **An HTTP adapter and the errors of its server.** `serveHttp` on a port already taken gave no answer, and its error
+  went uncaught: it now rejects, as `serveDurable` does. The first error of `serveDurable`'s server after it listened
+  was swallowed, and ended the run in silence: it is now the host's, on `server`, in both adapters.
+- **A tick at a clock that went back lowered the instance's instant.** The next step could then be taken before one
+  already taken, and `now(D)` go back. `Runtime.tick`, and the durable runtime's, now refuse such a reading inside the
+  ranges of the date clocks as a step does; `snapshot` of the durable runtime then gives the state as committed.
+- **An episode of `tz_rules_differ` was told twice, or never, when a new release calls its zone by another name, splits
+  the name or merges it with another.** An instance now keeps its episodes by clock, not by name (`InstanceData.tz`
+  holds places in `rules`); one that holds names is read, and a tick that finds nothing new on it commits nothing.
+  Statement and proof in docs/design/item4-proof.md, 5.8.
+- **The durable runtime: a unit refused whole on a new entity asked `instanceKey` a second time.** One that threw then
+  lost the breaches the unit had found, and another answer changed the key of the instance stored.
+- **A late response found by a run without `onViolation` was never reported (docs/design/po11-proof.md, section 9).**
+  The run entered it in the ledger of the responses reported late, though it had reported nothing, so a later run over
+  the same instance that has the hook took it as told. Such a run now enters none, and the later one reports the
+  response while it is owed. The entry of a run without the hook that a store already holds cannot be told from a
+  reported one: it hides that one response until it is answered.
 - **Engine E4 cut an action for every state of a skeleton when one of them needed more than 12 external results.** `viz
   check --engine bdd` could answer `inconclusive` (`limit.external_calls`) where the default engine finds a violation at
   another value of an integer or, since it listed the results true before false, for the other result of an external,
@@ -32,9 +98,19 @@ breaking changes.
   again, without a bound. It now asks once in a turn, uses that answer on the state it reads again, and leaves the
   queue alone when the entry has handed its unit. Nothing is handed any more when an entry taken from `copies`
   quarantined the instance. An error of the host with thousands of causes behind it is thrown as it is, where a stack
-  overflow took its place, and the HTTP adapter writes each error of such a chain. The new gate `edges` of
-  `test/durable-runtime.ts` holds these; the gate `nested` now fails on a quarantine or a stop the test did not cause,
-  on a store breach an entry does not give, and on an error only an entry already dealt with has met.
+  overflow took its place, and it is not given one of its own causes a second time. The HTTP adapter writes each error
+  that came with another, up to 100,000, and says when there are more. What an entry's errors hold is read once, at its
+  end, for the entry, the one it lets the error into and the adapter alike: an error with 100,000 others behind it, let
+  through a callback, kept the process for the square of their number, and a list of more than 100,000, or what came
+  with a `SeveralErrors`, was not written. An error of the host that cannot be read (a getter or a proxy that throws, a
+  `SeveralErrors` whose list throws or has no end) no longer takes the place of the errors of the entry, hides a store
+  breach or ends the process. An error let through by an entry of another runtime keeps what came with it, also when a
+  third has thrown the same object since. An attempt reported unknown after a later one of its queue no longer takes
+  back that one's wait. An `onBreach` that cannot be read no longer cuts a payment, a reply given from the notice of a
+  stale answer no longer has the next hand-off ended with the one before, a tick the clock cuts settles the answers that
+  waited for it, and a `RuntimeError` of an external whose message cannot be read is a violation. The new gate `edges`
+  of `test/durable-runtime.ts` holds these; the gate `nested` now fails on a quarantine or a stop the test did not
+  cause, on a store breach an entry does not give, and on an error only an entry already dealt with has met.
 - **The durable runtime: an episode that a refused unit found was reported twice, or the next one never
   (docs/design/po11-proof.md, section 9).** A unit refused whole kept nothing of what its attempt observed of the clock,
   of the host's tz data and of the counters. An episode of `outside_date_range` or of `tz_rules_differ`, or a timeline's
@@ -65,6 +141,13 @@ breaking changes.
 
 ### Added
 
+- **`key fresh` in a contract with request clauses (item 9 of 0.2, decision Q17 (a); docs/spec.md, "Fresh keys";
+  docs/design/item9-proof.md, 6.12).** `key fresh k: K` says that a key is used by one conversation only. The checker's client
+  never opens a conversation with a used key, and its state keeps a used key only while the program can compare it (Lemma
+  K, checked against the search that keeps them all). The runtime refuses such an opening while it remembers the key
+  (`runtime.key_reuse`, reported as `client_deviation`). A counterexample gives each new value, one that `new` makes
+  included, the name that `viz run` gives it, which keeps every used key. New codes `type.key_fresh` and
+  `runtime.key_reuse`. A program without `key fresh` has the same verdict, the same states and the same module.
 - **Requests, reads and senders in the generated code and the runtime, in process (item 9 of 0.2, milestone M2;
   docs/spec.md, "In the runtime"; docs/design/item9-proof.md, 3.8).** `viz gen` and `Runtime` take programs with request
   clauses, reads and senders. A request is answered once: `Delivery` has its `reply` (and `replies`, those of the step,
@@ -113,7 +196,9 @@ breaking changes.
   crash of the checker inside a trace's step is no longer reported as an invalid trace. A start with many decimals of a
   ms no longer ends a seeded run with a plain error: a number of ms is read as the decimal it is written as, in an
   `advance` and in the `times` of a delivery alike, a step that would pass the exact integers is not taken (another is
-  drawn), and a run with no other step left gives `trace.decimals`, with its steps.
+  drawn), when only time is left it passes up to the last exact instant, and a run with no other step left gives
+  `trace.decimals`, with its steps. The API's `scale` of a run must be a power of 10, as it says: another is refused
+  (`trace.invalid`), and one below 1 now runs a program with dates.
 - **The last instant of a run with several clocks of dates (docs/design/item4-proof.md, O4).** When `viz run` advances
   to the exact end of a date range, every other clock now shows the unit that ends there, as in the checker; before, a
   clock with a boundary at that instant showed its next unit unless a timer waited for it. The same holds

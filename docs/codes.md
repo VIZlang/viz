@@ -185,6 +185,7 @@ In `"result": "error"`, an error with `"phase": "type"`.
 | `type.instant_form` | An instant stored that is not 'now', 'now ± D' or a copy. |  | [time-01](spec.md#time-01) |
 | `type.instant_offset` | '+' or '-' after an instant without a duration. | `op` | [time-01](spec.md#time-01) |
 | `type.instant_one_offset` | Two durations added to one instant. |  | [time-01](spec.md#time-01) |
+| `type.key_fresh` | 'key fresh' in a contract without request clauses (RR6). | `contract` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
 | `type.key_hidden` | A key written on a port whose contract hides it ('key exchange'). | `port`, `contract` | [keys-conversations-and-instances-01](spec.md#keys-conversations-and-instances-01) |
 | `type.key_named_as_message` | A contract key with the name of a message of the contract. | `name` | [keys-conversations-and-instances-01](spec.md#keys-conversations-and-instances-01) |
 | `type.key_needs_for_each` | An event written port[k] in a property without 'for each k:'. | `port`, `key` | [keys-conversations-and-instances-01](spec.md#keys-conversations-and-instances-01) |
@@ -232,7 +233,7 @@ In `"result": "error"`, an error with `"phase": "type"`.
 | `type.reserved_type_name` | A type named 'ordered' or 'timeline', which are types of their own. | `type` | [types-only-three-forms-of-data](spec.md#types-only-three-forms-of-data) |
 | `type.round_div_mode` | 'round_div' whose third argument is not a rounding mode. |  | [arithmetic-01](spec.md#arithmetic-01) |
 | `type.rr_alternation` | In a contract with request clauses, a request that does not lead to a state owing its reply, a reply that does not lead back to a state waiting for a request, or a pending state whose sends are not the replies of its one request (RR3). | `state`, `message` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
-| `type.rr_port_side` | A clause or a broker's freedom that the port cannot take: 'serve within' only on a 'provides' port with request clauses, 'redeliver' and 'dead_letter' only on a port without them (RR5). | `port`, `contract` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
+| `type.rr_port_side` | A clause or a broker's freedom that the port cannot take: 'serve within' only on a 'provides' port with request clauses, 'redeliver' and 'dead_letter' only on a port without them (RR5), and 'key fresh' only on a 'provides' port (RR6). | `port`, `contract` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
 | `type.rr_request_clause` | A request clause that does not pair a request with its replies: every message received is the request of one clause, every message sent is a reply of a clause, and the reply after 'else' is not among the others (RR1). | `message`, `rule` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
 | `type.rr_state_mixed` | In a contract with request clauses, a state that both receives and sends, or an initial state that sends (RR2). | `state` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
 | `type.rr_timeout_or_idempotent` | A contract with request clauses that has a timeout ('after') or 'idempotent' (RR4). | `contract` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
@@ -303,6 +304,7 @@ In `"result": "violation"` with `"kind": "runtime_error"`, in viz check, viz run
 | `runtime.impure_answer` | A pure external answered two ways for the same arguments (checkPure). | `external` | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `runtime.instant_none` | An instant that is none, where an instant is needed. |  | [time-01](spec.md#time-01) |
 | `runtime.key_none` | The key of a map or the element of a set is none. | `collection` | [maps-sets-and-loops-01](spec.md#maps-sets-and-loops-01) |
+| `runtime.key_reuse` | A request that opens a conversation, under 'key fresh', with the key of a conversation that closed. It is not run (the 'code' of a rejected Delivery). |  | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
 | `runtime.missing_entry` | A field of a map entry read or changed for a key the map has no entry for. | `collection`, `key` | [maps-sets-and-loops-01](spec.md#maps-sets-and-loops-01) |
 | `runtime.module_version` | The runtime was given a module that another version of vizlang generated (or one without its version). | `module`, `runtime` | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `runtime.months_out_of_range` | add_months gives a date beyond the years 0001 to 9999. |  | [dates-01](spec.md#dates-01) |
@@ -318,6 +320,7 @@ In `"result": "violation"` with `"kind": "runtime_error"`, in viz check, viz run
 | `runtime.sender_refused` | A message or a read from a sender that 'allow' does not list for it. | `port`, `event` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
 | `runtime.timeline_none` | A timeline value that is none, compared. |  | [timelines-01](spec.md#timelines-01) |
 | `runtime.tz_mismatch` | The runtime was given a module generated under other rules of a time zone than the ones it has: another release of the tz database, or another hash of the zone's rules. | `zone`, `module`, `runtime` | [named-zones](spec.md#named-zones) |
+| `runtime.tz_stored_mismatch` | An instance was stored under other rules of a time zone than the module's: no step is taken on it, and what is stored is kept as it is. The version that stored it can go on with it. | `entity`, `zone`, `stored`, `module` | [named-zones](spec.md#named-zones) |
 | `runtime.unit_over_capacity` | A unit of messages to the durable HTTP adapter, none of whose ids the instance has recorded, with more ids than the capacity of a port with retention by age: it can never be taken, so it is refused with 422, nothing committed or recorded. |  | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 
 ## Limits
@@ -366,7 +369,7 @@ In `"result": "error"` of viz run: a trace it cannot follow.
 | code | meaning | values | rule |
 |---|---|---|---|
 | `trace.decimals` | An instant of the trace has more decimals of ms than are exact, or each step that a seeded run could draw, with the values drawn for it, would pass the exact integers. |  | [time-01](spec.md#time-01) |
-| `trace.invalid` | A step of the trace cannot happen (an action not enabled, a value outside its type, more results than calls). |  | [running-a-component](spec.md#running-a-component) |
+| `trace.invalid` | A step of the trace cannot happen (an action not enabled, a value outside its type, more results than calls), or the scale given for the run is not a power of 10, or has no whole number of ticks for a duration of the program. |  | [running-a-component](spec.md#running-a-component) |
 | `trace.start` | The start of the run is not an instant the clock can take. |  | [the-clock-of-dates](spec.md#the-clock-of-dates) |
 
 ## Usage errors

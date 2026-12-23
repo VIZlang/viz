@@ -1,0 +1,14 @@
+component Clerk for Tills {
+  var last: Basket
+  var asking: Basket
+  timer slow
+  read Last(b) = b == last
+  on till[b]?Pay(n) {
+    if b == last { send till[b]!Again }
+    else {
+      if n == 0 { last = b  send till[b]!Paid }
+      else { asking = b  start slow after 1ms }
+    }
+  }
+  on slow { if asking != none { last = asking  send till[asking]!Late  asking = none } }
+}
