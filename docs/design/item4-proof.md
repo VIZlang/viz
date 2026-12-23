@@ -505,7 +505,19 @@ what they were. Elsewhere the start shown was not the one written, or not the on
 whose start has decimals, one day into the range, was shown at `…:59.999900000006` for `…:59.9999`. Its verdict, steps
 and count do not change, and its start is now the one solved. A given scale is a power of 10. One below 1 has ticks of
 10, 100, … ms, and is refused when the end of a unit of a clock is on none of them (`Clocks.between`), so that D is a whole
-number of ticks there too.
+number of ticks there too. The ends after the first range has ended are not asked for: one between two ticks counts as the
+later one, which is after the end of the span, itself a tick, so the range named as ended is the one that ended.
+
+**Lemma 9 (two instants plus durations).** `viz run` compares a + d with b + e as the program does, where a and b are
+instants of the run in ticks and d and e the durations added to each, in ms.
+
+*Proof.* a and b are integers of at most 2^53 − 1 in size (`exact`, `advance`). The sums may both pass 2^53 and round to one
+number: at 9 decimals of ms one day is 8.64·10^16 ticks. So X = a − b is compared with Y = (e − d)·10^k instead, which gives
+the same answer in the integers. Each is computed with one rounding to the nearest double (for k < 0, Y is the whole number
+nearest to a product that misses it by less than a half), which gives an integer below 2^53 exactly, gives any other as 2^53
+or more in size, with its sign, and never inverts an order. If X or Y is computed below 2^53, it is exact, and the other is
+exact or beyond 2^53 on its true side: the comparison is right. If both are at or above it, two different numbers may have
+rounded to one, and X − Y is computed on big integers; there k ≥ 0, since below that Y is at most a tenth of e − d. ∎
 
 ### 5.8 A stored instance across a new release (O5)
 

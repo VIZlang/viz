@@ -37,10 +37,17 @@ breaking changes.
   property that `viz check` proves was broken. Such a scale is now refused (`trace.invalid`), for programs with and without
   dates: those with a timer, lag, window, timeout, bound, duration type or unit of dates that is no whole number of ticks.
   Where each is whole, the comparison of two instants no longer misses by the error of a product (300 s at 0.00001), the
-  `ms` of a seeded step is exact, and an `advance` that is between two ticks by less than a millionth of one is refused.
+  `ms` of a seeded step is exact, and an `advance` between two ticks is refused, but for the error of a product: 2^-50 of its
+  size, and a millionth of a tick at most.
 - **An ordered value with many digits took quadratic time.** A message whose decimal had 80,000 zeros at its end held the
   runtime for seconds, so one request could stop a server. A decimal is now read and compared by its digits, in linear time;
   the values and their order are the same.
+- **`viz run` broke a property that `viz check` proves, for two instants plus durations.** At 9 decimals of ms, two instants
+  1e-9 ms apart, each plus one day, were compared as equal: the sums pass 2^53 ticks, and both rounded to one number. They
+  are now compared exactly (docs/design/item4-proof.md, Lemma 9).
+- **A counterexample with a map or a set of opaque values ended the check in an internal error.** Where only a message told
+  two entries apart, the replay kept them in another order than the search, and found no way to the violation. It now
+  follows the search entry by entry (docs/design/item3-proof.md, 9.1). Every counterexample given before is the same.
 - **A counterexample with a pure external had names that `viz run` does not give.** The checker forgets an answer with
   its value and `viz run` keeps it, so a value made later had another name there: the trace did not break the property in
   `viz run`, or, with time, the check ended in an internal error. When `viz run` does not give a counterexample name by
@@ -109,8 +116,8 @@ breaking changes.
   and the reverse. It now cuts the action at that state only, in the order of the default engine, and both give the same
   result (docs/design/item5-proof.md, section 5; `test/d6.ts`, 300 random programs). A calendar table that only a run
   after the cut reads no longer ends the check with `limit.e4_calendar_calls`; the calls made for such tables have a
-  bound of their own, `--max-states` again. **Results of `--engine bdd` change for programs with such a run**, those
-  without dates or opaque values included.
+  bound of their own, `--max-states` again in each search, so a check makes at most 4 times `--max-states` calls.
+  **Results of `--engine bdd` change for programs with such a run**, those without dates or opaque values included.
 - **A run started at an instant with decimals of ms ran from another one, far into its range (item O7 of
   docs/design/item4-proof.md).** One day in, `…:59.9999` was run and shown as `…:59.999900000006`, in `viz run` and in
   the first step of a counterexample whose start has decimals. Every start of at most 9 decimals of ms is now the one
