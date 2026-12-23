@@ -975,11 +975,17 @@ breaking changes.
   (`hostError`, or a StepError's `hookError`), and the adapter writes each to standard error, also one of the store the
   client got as a 500. A `copies` that throws before a hand-off, and a clock of the host that went back at a timer's
   step, leave the instance owed too: the unit is handed, and the timer armed, at a later wake. While an error lasts, an
-  instance is tried again at most once per `retryDelay` for each cause. The notice of a 412 is
-  given once the answer is judged (one of a stale run of the receiver said the run stopped), also when the stop record
-  cannot be written; the longer waits of a refused unit go on through a 2xx that settles nothing, and grow from 1 ms
-  with `retryDelay` 0; `peerAuth` refuses a private key as encoded PEM too; a wall clock that stepped back by less than
-  the time since its last reading is reported (beyond 50 ms and an eighth of that time, more than a clock slewed at the
+  instance is tried again at most once per `retryDelay` for each cause. **A unit whose outcome is unknown is handed
+  again `retryDelay` after its last attempt**, by one wake per queue: such wakes added up with each step taken in an
+  outage and with each queue, and every copy was counted and reported. For a host: `wake` on the runtime of
+  `serveDurable` no longer hands such a unit before its pause ends (a step taken does), and a host with its own
+  transport can ask for the same pause (`HandOff.hold(true)`). A timer whose step a throwing `outside` cuts is no longer
+  fired again without a pause, the error a Q10 finding refuses a request with goes with a store breach found after it,
+  and the error of a clock gone back holds no runtime that a log would write out. The notice of a 412 is given once the
+  answer is judged (one of a stale run of the receiver said the run stopped), also when the stop record cannot be
+  written; the longer waits of a refused unit go on through a 2xx that settles nothing, and grow from 1 ms with
+  `retryDelay` 0; `peerAuth` refuses a private key as encoded PEM too; a wall clock that stepped back by less than the
+  time since its last reading is reported (beyond 50 ms and an eighth of that time, more than a clock slewed at the
   usual rates loses); a storage engine that was closed refuses a fence. New gates `owes`, `owes-rate`, `peer-waits`,
   `refused` (`test/durable-runtime.ts`) and `edges` (`test/durable-engine.ts`), and mutations in the three suites; the
   check of L0 compares the peer's side too, also one the runtime does not keep, and fails on a pair with no run; the

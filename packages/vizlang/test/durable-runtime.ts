@@ -76,11 +76,14 @@
 //             of a 412 whose stop record cannot be written; an entry that meets several errors, which gives each; a
 //             publisher a `copies` of the host cuts, whose unit stays owed; a firing refused meanwhile, which arms its
 //             timer at the next wake and not at once;
-//   owes-rate rule O, how often (both stores; durable-proof.md 3.9), over HTTP: each callback of the host, the clock (it
-//             throws, or goes back) and each operation of the store failing for ever, crossed with the entries (a request, a
-//             firing whose step is taken, one whose step is refused, a wake, a settlement, the restart): over several
-//             retryDelays the firings, the wakes and the calls stay within a few for each, a cell in which what fails is
-//             never called says why, and once the failure ends all that is owed is given; another runtime's clock gone back;
+//   owes-rate rule O, how often (both stores; durable-proof.md 3.9), over HTTP: each callback of the host a retry calls,
+//             the clock (it throws, or goes back) and each operation of the store failing for ever, crossed with the entries
+//             (a request, ten of them, a firing whose step is taken, one whose step is refused, a wake, a settlement, the
+//             restart), each seen to be made, on an instance with two queues whose peers take nothing: over several
+//             retryDelays each wake has a cause of its own a retryDelay before it, no unit is handed again sooner but by a
+//             step taken, a timer goes off once for each payment, the calls are bounded, a cell in which what fails is never
+//             called says why, and once the failure ends all that is owed is given, by the committed state; another
+//             runtime's clock gone back;
 //   identity  PO11 (i), the one rule of occurrence identity, explored (reference store): seeded random sequences (1,500
 //             with --quick, 5,000 without) of entries on a service with date clocks, a timeline and a lag (units refused
 //             whole and their retries, refused and taken steps, ticks inside and outside the ranges, restarts with fresh
@@ -436,7 +439,7 @@ const MUTATIONS: Mutation[] = [
   { name: "http-rearm-throw-silent", what: "a clock that throws at a timer's re-arm is not reported", file: HTTP,
     edits: [["{ try { arm(t); } catch (e) { report(e, t); } return; }", "{ try { arm(t); } catch { /* lost */ } return; }"]] },
   { name: "publisher-error-loses-breach", what: "PO11: without onBreach, a transport's error thrown at a step drops the step's breach", file: DUR,
-    edits: [["    yield* this.guardSteps(errs, refused(answer) && this.later(x, inp) ? this.drainWaiting(x) : this.pumpAll(x));\n    this.rethrow(errs, done ?? undefined);", "    yield* refused(answer) && this.later(x, inp) ? this.drainWaiting(x) : this.pumpAll(x);\n    this.rethrow(errs, done ?? undefined);"]] },
+    edits: [["    yield* this.guardSteps(errs, refused(answer) && this.later(x, inp) ? this.drainWaiting(x) : this.pumpAll(x, undefined, done !== null && !refused(answer)));\n    this.rethrow(errs, done ?? undefined);", "    yield* refused(answer) && this.later(x, inp) ? this.drainWaiting(x) : this.pumpAll(x, undefined, done !== null && !refused(answer));\n    this.rethrow(errs, done ?? undefined);"]] },
   { name: "transport-throw-wedges", what: "a transport that throws, not having answered, leaves the publisher busy (the unit never handed again)", file: DUR,
     edits: [["const how = p.answer ?? (threw ? \"unknown\" : undefined), from = p.from","const how = p.answer, from = p.from"]] },
   { name: "restart-transport-cuts", what: "a transport that throws at the restart cuts the other instances' publishers", file: DUR,
@@ -452,7 +455,7 @@ const MUTATIONS: Mutation[] = [
   { name: "http-listen-throw-leaves-timers", what: "a server whose listen throws at once leaves its run's timers armed", file: HTTP,
     edits: [["} catch (e) { quiesce(); reject(e); }\n  });", "} catch (e) { reject(e); }\n  });"]] },
   { name: "pump-queue-cuts", what: "rule H: a transport that throws on one queue cuts the other queues of the instance", file: DUR,
-    edits: [["    for (const qk of qs) try { yield* this.publishSteps(x, qk); } catch (e) { keep(e); }", "    for (const qk of qs) yield* this.publishSteps(x, qk);"]] },
+    edits: [["    for (const qk of qs) try { yield* this.publishSteps(x, qk, step); } catch (e) { keep(e); }", "    for (const qk of qs) yield* this.publishSteps(x, qk, step);"]] },
   { name: "steperror-no-id", what: "PO11: the StepError of a step whose breach reached no onBreach lacks its commit's id", file: DUR,
     edits: [["      se.id = done.id;\n",""]] },
   { name: "peer-stop-lifecycle", what: "rule H: a peer's RunStopped thrown through a transport taken for this run's stop (the publisher left busy)", file: DUR,
@@ -697,9 +700,9 @@ const MUTATIONS: Mutation[] = [
   { name: "report-echo-stale", what: "R3: the hand-off after a count's report echoes the fence read before it", file: DUR,
     edits: [["{ D = this.readFor(x).D; this.checkX(x, D); left = this.headUnit(D, qk); }", "{ const D2 = this.readFor(x).D; this.checkX(x, D2); left = this.headUnit(D2, qk); }"]] },
   { name: "hold-whole-unit", what: "11.5: a unit held and partly settled by a lazy receipt: what is left handed before the release", file: DUR,
-    edits: [["if (u.keys.some((k) => p.hold!.keys.includes(k))) return;", "if (u.keys.join() === p.hold.keys.join()) return;"]] },
+    edits: [["if (!u.keys.some((k) => p.hold!.keys.includes(k))) p.hold = undefined;", "if (u.keys.join() !== p.hold.keys.join()) p.hold = undefined;"]] },
   { name: "hold-stale-attempt", what: "11.5: the hold of an earlier hand-off taken as one of the unit's last", file: DUR,
-    edits: [["(p.token === token ? this.holdUnit(p, h.keys) : () => {})", "this.holdUnit(p, h.keys)"]] },
+    edits: [["(p.token === token ? this.holdUnit(p, h.keys, steps) : () => {})", "this.holdUnit(p, h.keys, steps)"]] },
   { name: "settled-reported-unknown", what: "a settlement committed whose check cannot read reported as an unknown outcome", file: DUR,
     edits: [["const committed = s.at !== undefined && m.expect !== s.at;", "const committed = false;"]] },
   { name: "cut-settlement-host-error", what: "rule H: the error of onUnknown thrown in place of the store's at a settlement cut by it", file: DUR,
@@ -805,7 +808,7 @@ const MUTATIONS: Mutation[] = [
   { name: "deferral-at-retry-delay", what: "11.5: a deferred unit handed again after retryDelay, not at the deferral's instant", file: HTTP,
     edits: [["deferrals.set(h, r.status === 503 ? deferralDelay(r) : retryDelay);", "deferrals.set(h, retryDelay);"]] },
   { name: "deferral-hold-ignored", what: "11.5: a deferred unit handed again at the next wake (a step's), before the deferral's instant", file: DUR,
-    edits: [["        if (u.keys.some((k) => p.hold!.keys.includes(k))) return;\n", ""]] },
+    edits: [["        else if (!step || !p.hold.steps) return;\n", ""]] },
   { name: "deferral-resets-heard", what: "11.5, Q16: a verified deferral resets the publisher's heard (the hand-off after an unknown attempt and a deferral left uncounted)", file: DUR,
     edits: [["      p.busy = false;\n      if (p.h && this.opts.onDeferred) {", "      p.busy = false;\n      p.heard = { unit: p.unit.join(), ok: true, ...(from ? { store: from.store } : {}) };\n      if (p.h && this.opts.onDeferred) {"]] },
   // review of M4c's code (PR #87, round 1): each fails the gate peer-auth
@@ -910,7 +913,7 @@ const MUTATIONS: Mutation[] = [
   { name: "refused-at-retry-delay", what: "11.5: a unit its receiver goes on refusing handed again at retryDelay for ever", file: HTTP,
     edits: [["wait = first * 2 ** Math.min(r.n, DOUBLINGS);", "wait = first;"]] },
   { name: "refused-unheld", what: "11.5: a unit its receiver goes on refusing handed at every wake of a step, whatever its wait", file: HTTP,
-    edits: [["{ const release = h.hold(); wake(x, backoff(h, l.why), release); }", "wake(x, backoff(h, l.why));"]] },
+    edits: [["{ const release = h.hold(); wait(h, backoff(h, l.why), release); }", "wait(h, backoff(h, l.why), () => {});"]] },
   { name: "refused-silent", what: "11.5: a unit its receiver goes on refusing, which no refusal settles, not reported to the operator", file: HTTP,
     edits: [["    if (++r.n === 2) notice(", "    if (++r.n < 0) notice("]] },
   { name: "refused-each-round", what: "11.5: a unit its receiver goes on refusing reported at each round", file: HTTP,
@@ -922,7 +925,7 @@ const MUTATIONS: Mutation[] = [
   { name: "recorded-not-run-none", what: "a 500 runtime.recorded_not_run read only with keys (under peerAuth \"none\" the unit settled lost)", file: HTTP,
     edits: [["if (r.from && r.status === 500 && codeOf(r) === RECORDED_NOT_RUN) {", "if (auth.mode === \"keys\" && r.from && r.status === 500 && codeOf(r) === RECORDED_NOT_RUN) {"]] },
   { name: "wake-rearmed-once", what: "a wake that fails twice is armed again once", file: HTTP,
-    edits: [["    wake(entity, retryDelay, () => { again.delete(entity); });\n", "    wake(entity, retryDelay);\n"]] },
+    edits: [["    wake(entity, retryDelay, () => { again.delete(entity); });\n", "    wake(entity, retryDelay, () => {});\n"]] },
   { name: "wakes-pile-up", what: "each failed wake of an instance armed again on its own (one for each queue, without a bound)", file: HTTP,
     edits: [["runtime.quarantined(entity) || again.has(entity)) return;", "runtime.quarantined(entity)) return;"]] },
   { name: "wake-quarantined", what: "Q12: the failed wake of a quarantined instance armed again", file: HTTP,
@@ -1041,7 +1044,7 @@ const MUTATIONS: Mutation[] = [
   { name: "aged-unstamped-left", what: "3.2: what a run without the option left not stamped before the admission (a new id it defers, retried alone, deferred for ever)", file: DUR,
     edits: [["        if (this.unstamped(P, inp.port)) {\n", "        if (inp.ids.length < 0 && this.unstamped(P, inp.port)) {\n"]] },
   { name: "aged-over-no-drain", what: "3.7, rule H: a unit over the capacity thrown with the settlements that waited for its window left waiting", file: DUR,
-    edits: [["      yield* this.guardSteps(errs, this.restSteps(x, failed));\n      throw (refusal as", "      throw (refusal as"]] },
+    edits: [["      yield* this.guardSteps(errs, this.restSteps(x, failed || this.later(x, inp)));\n      throw (refusal as", "      throw (refusal as"]] },
   { name: "aged-entry-without-id", what: "3.2: an input with no id on an aged port given an entry of the response index (kept to its ξ, outside the capacity)", file: DUR,
     edits: [["{ if (o.input.ids.length) setEntries(index, o.input.port, es); }", "setEntries(index, o.input.port, es);"]] },
   { name: "aged-xi-unchecked", what: "3.2: an expiry instant that is not a safe integer not refused before the step (the commit throws after the handler ran)", file: DUR,
@@ -1073,7 +1076,7 @@ const MUTATIONS: Mutation[] = [
   { name: "owes-reported-twice", what: "F3: a breach the payment reported, in an entry the host took from a callback of its step, reported again by the step", file: DUR,
     edits: [["if (!this.opts.onBreach || m.reported.has(b.id)) return;", "if (!this.opts.onBreach) return;"]] },
   { name: "owes-refused-unpaid", what: "rule O: a step refused by throwing leaves what the instance owes", file: DUR,
-    edits: [["      yield* this.guardSteps(errs, this.restSteps(x, failed || this.later(x, inp)));\n", ""]] },
+    edits: [["      yield* this.guardSteps(errs, this.restSteps(x, failed || this.later(x, inp)));\n      // PO11: a StepError", "      // PO11: a StepError"]] },
   { name: "http-clock-timer-lost", what: "rule O: a timer whose callback meets a clock that throws is lost", file: HTTP,
     edits: [["report(e, t); runtime.owe(t.entity); return; }", "report(e, t); return; }"]] },
   { name: "http-arm-clock-lost", what: "rule O: a timer whose arming meets a clock that throws is lost", file: HTTP,
@@ -1087,7 +1090,7 @@ const MUTATIONS: Mutation[] = [
   { name: "rounds-forgotten-on-answer", what: "11.5: a 2xx that settles nothing forgets the rounds of its unit (its waits begin again, and it is told again)", file: HTTP,
     edits: [["      recall(h);\n", ""]] },
   { name: "rounds-forgotten-on-unknown", what: "11.5: a connection cut forgets the rounds of its unit", file: HTTP,
-    edits: [["      if (l === undefined) wake(x);\n", "      if (l === undefined) { rounds.delete(queueOf(h)); wake(x); }\n"]] },
+    edits: [["      if (l === undefined) wait(h,", "      if (l === undefined) rounds.delete(queueOf(h));\n      if (l === undefined) wait(h,"]] },
   { name: "rounds-unbounded", what: "11.5: the waits of a unit refused for ever grow without a bound", file: HTTP,
     edits: [["first * 2 ** Math.min(r.n, DOUBLINGS);", "first * 2 ** r.n;"]] },
   { name: "rounds-bound-low", what: "11.5: the waits of a unit refused for ever stop growing at 8 times the first", file: HTTP,
@@ -1191,7 +1194,7 @@ const MUTATIONS: Mutation[] = [
   { name: "http-owed-hook-dropped", what: "rule O: the onOwed a host gives serveDurable is not called", file: HTTP,
     edits: [["onOwed: (x) => { rewake(x); opts.onOwed?.(x); },", "onOwed: (x) => { rewake(x); },"]] },
   { name: "no-peer-constant-delay", what: "11.5: a unit kept in flight on a port with no peer URL handed again every retryDelay, for ever", file: HTTP,
-    edits: [["wake(x, backoff(h, l.why), release); }", "const w = backoff(h, l.why); wake(x, /no peer URL/.test(l.why) ? retryDelay : w, release); }"]] },
+    edits: [["wait(h, backoff(h, l.why), release); }", "const w = backoff(h, l.why); wait(h, /no peer URL/.test(l.why) ? retryDelay : w, release); }"]] },
   { name: "dot-segment-keys-silent", what: "an instance named \".\" or \"..\" not reported when the hand-offs are signed", file: HTTP,
     edits: [["if (dotSegment(o.entity)) {", "if (dotSegment(o.entity) && auth.mode === \"keys\") { resolve(\"unwritten\"); return; } else if (dotSegment(o.entity)) {"]] },
   { name: "payment-arms-stale", what: "3.6, rule O: a payment arms a timer at the generation it read, after a step the host took from its schedule started it again", file: DUR,
@@ -1201,7 +1204,7 @@ const MUTATIONS: Mutation[] = [
   { name: "publisher-handed-owed", what: "rule O: a unit whose transport threw owed, as well as left to the wake of onUnknown", file: DUR,
     edits: [["      s.handed = true;\n      this.guard(errs, () => this.effect(", "      this.guard(errs, () => this.effect("]] },
   { name: "clock-back-unmarked", what: "rule O, Q7: a clock that went back leaves the instance owing nothing (the timer is lost)", file: DUR,
-    edits: [["if (c instanceof ClockWentBack && c.runtime === this.inner) this.clockError(c);", "void c;"]] },
+    edits: [["if (c instanceof ClockWentBack && c.isOf(this.inner)) this.clockError(c);", "void c;"]] },
   { name: "entry-first-error-only", what: "rule H: of several errors kept in an entry, those after the first lost", file: DUR,
     edits: [["    errs.first ??= { e };\n    this.frame?.kept.push(e);\n", "    errs.first ??= { e };\n    if (!this.frame?.kept.length) this.frame?.kept.push(e);\n"]] },
   { name: "entry-errors-lost", what: "rule H: the errors an entry met before the one that cut it lost", file: DUR,
@@ -1241,23 +1244,21 @@ const MUTATIONS: Mutation[] = [
   { name: "owes-refused-at-once", what: "rule O: a firing whose step is refused pays, its timer armed at once: no pause while an error goes on marking the instance", file: DUR,
     edits: [["return !inp && this.mem(x).owes === \"all\"; }", "return !x && !inp; }"]] },
   { name: "owes-violation-at-once", what: "rule O: the same, for a firing refused by an answer only", file: DUR,
-    edits: [["refused(answer) && this.later(x, inp) ? this.drainWaiting(x) : this.pumpAll(x));", "this.pumpAll(x));"]] },
+    edits: [["refused(answer) && this.later(x, inp) ? this.drainWaiting(x) : this.pumpAll(x, undefined, done !== null && !refused(answer)));", "this.pumpAll(x, undefined, done !== null && !refused(answer)));"]] },
   { name: "owes-throw-at-once", what: "rule O: the same, for a firing refused by throwing only", file: DUR,
-    edits: [["this.restSteps(x, failed || this.later(x, inp))", "this.restSteps(x, failed)"]] },
-  { name: "owes-clock-at-once", what: "rule O: an entry the clock cut pays at once, its timer armed again without a pause", file: DUR,
-    edits: [["yield* this.owing(x) && !failed ? this.pumpAll(x)", "void failed; yield* this.owing(x) ? this.pumpAll(x)"]] },
+    edits: [["      yield* this.guardSteps(errs, this.restSteps(x, failed || this.later(x, inp)));\n      // PO11: a StepError", "      yield* this.guardSteps(errs, this.restSteps(x, failed));\n      // PO11: a StepError"]] },
   { name: "owes-refused-dropped", what: "rule O: a firing whose step is refused drops the mark of what it leaves to the wake", file: DUR,
     edits: [["return !inp && this.mem(x).owes === \"all\"; }", "const m = this.mem(x), l = !inp && m.owes === \"all\"; if (l) m.owes = \"nothing\"; return l; }"]] },
   { name: "owed-wake-at-once", what: "rule O: the wake of an owed instance comes at once, not after retryDelay", file: HTTP,
     edits: [["wake(entity, retryDelay, () => { again.delete(entity); });", "wake(entity, 0, () => { again.delete(entity); });"]] },
   { name: "clock-back-others", what: "rule O: the clock of another runtime gone back, passed on by an external, taken for this one's", file: DUR,
-    edits: [["c instanceof ClockWentBack && c.runtime === this.inner", "c instanceof ClockWentBack"]] },
+    edits: [["c instanceof ClockWentBack && c.isOf(this.inner)", "c instanceof ClockWentBack"]] },
   { name: "clock-back-timer-only", what: "rule O: a clock gone back marks the instance at a firing only, not at a message or a unit", file: DUR,
     edits: [["if (c instanceof ClockWentBack &&", "if (!inp && c instanceof ClockWentBack &&"]] },
   { name: "entry-hook-stale", what: "rule H: a StepError thrown again carries the hookError an earlier entry gave it", file: DUR,
     edits: [["{ o.hookFailed = false; o.hookError = undefined; }", "void 0;"]] },
   { name: "entry-hook-own-taken", what: "rule H: a StepError thrown again loses the hookError it came with", file: DUR,
-    edits: [["had.hook !== undefined && o instanceof StepError && o.hookError === had.hook)", "o instanceof StepError)"]] },
+    edits: [["\"hook\" in had && o instanceof StepError && o.hookError === had.hook)", "o instanceof StepError)"]] },
   { name: "entry-own-error-lost", what: "rule H: the error of a refused step lost when the store or a store breach cuts the entry after it", file: DUR,
     edits: [["      if (!(e instanceof RecordGone)) this.frame?.kept.push(e);\n", ""]] },
   { name: "entry-refusal-lost", what: "rule H: the error of a request refused before its step lost when the store or a store breach cuts the entry after it", file: DUR,
@@ -1288,6 +1289,42 @@ const MUTATIONS: Mutation[] = [
     edits: [["(cause instanceof StoreBreach && cause.hookFailed));", "cause instanceof StoreBreach);"]] },
   { name: "http-stop-told", what: "a wake that stops the run written as an error", file: HTTP,
     edits: [["if ((k || own) && !(x instanceof RunStopped)) console", "if (k || own) console"]] },
+  { name: "owes-cut-at-once", what: "rule O: the same, for a firing whose commit a callback of the host cuts (`outside`)", file: DUR,
+    edits: [["      yield* this.guardSteps(errs, this.restSteps(x, failed || this.later(x, inp)));\n      throw (refusal as", "      yield* this.guardSteps(errs, this.restSteps(x, failed));\n      throw (refusal as"]] },
+  { name: "owed-wake-halved", what: "rule O: the wake of an owed instance comes after half the pause", file: HTTP,
+    edits: [["wake(entity, retryDelay, () => { again.delete(entity); });", "wake(entity, retryDelay / 2, () => { again.delete(entity); });"]] },
+  { name: "unknown-wake-halved", what: "11.5: a unit whose outcome is unknown handed again after half the pause", file: HTTP,
+    edits: [["wait(h, retryDelay, h.hold(true));", "wait(h, retryDelay / 2, h.hold(true));"]] },
+  { name: "unknown-unheld", what: "11.5: a unit whose outcome is unknown handed again by any wake of its instance, before its pause ends", file: HTTP,
+    edits: [["wait(h, retryDelay, h.hold(true));", "wait(h, retryDelay, () => {});"]] },
+  { name: "unknown-wakes-add-up", what: "11.5: each attempt with no known outcome asks for a wake of its own, the earlier ones not taken back", file: HTTP,
+    edits: [["    waits.get(q)?.();\n", ""]] },
+  { name: "unknown-held-from-steps", what: "11.5: a step taken does not hand a unit in its pause", file: HTTP,
+    edits: [["wait(h, retryDelay, h.hold(true));", "wait(h, retryDelay, h.hold());"]] },
+  { name: "pause-ignored-by-wakes", what: "11.5: a wake hands a unit in its pause", file: DUR,
+    edits: [["else if (!step || !p.hold.steps) return;", "else if (!p.hold.steps) return;"]] },
+  { name: "pause-holds-steps", what: "11.5: the runtime keeps a unit in its pause from a step taken", file: DUR,
+    edits: [["else if (!step || !p.hold.steps) return;", "else return;"]] },
+  { name: "pause-outlives-hand-off", what: "11.5: the hold of a unit that a step handed goes on", file: DUR,
+    edits: [["      p.h = h;\n      p.hold = undefined;\n", "      p.h = h;\n"]] },
+  { name: "pause-refused-step", what: "11.5: a step refused hands a unit in its pause", file: DUR,
+    edits: [["this.pumpAll(x, undefined, done !== null && !refused(answer)));", "this.pumpAll(x, undefined, true));"]] },
+  { name: "entry-finding-lost", what: "rule H: the error of a finding (Q10) lost when a store breach cuts the entry after it", file: DUR,
+    edits: [["      this.frame?.kept.push(se);\n", ""]] },
+  { name: "clock-back-shows-runtime", what: "the error of a clock gone back holds the runtime as a field that a host writes out with it", file: "runtime/index.ts",
+    edits: [["this.#runtime = runtime; }", "this.#runtime = runtime; Object.assign(this, { runtime }); }"]] },
+  { name: "entry-cause-stale", what: "rule H: the cause of a StepError carries the error an earlier entry gave it", file: DUR,
+    edits: [[".flatMap((k) => (k instanceof StepError ? [k, k.cause] : [k]))", ""]] },
+  { name: "entry-hook-undefined-stale", what: "rule H: a StepError thrown again keeps the `undefined` an earlier entry gave it", file: DUR,
+    edits: [["if (\"hook\" in had && o instanceof", "if (had.hook !== undefined && o instanceof"]] },
+  { name: "entry-both-stale", what: "rule H: a StepError thrown through two entries, then again, keeps the hookError of the first", file: DUR,
+    edits: [["{ ...this.carried.get(e), host: h }", "{ host: h }"]] },
+  { name: "refused-firing-no-drain", what: "rule O: a firing refused on an owed instance leaves the settlements that waited for its window", file: DUR,
+    edits: [["refused(answer) && this.later(x, inp) ? this.drainWaiting(x) : this", "refused(answer) && this.later(x, inp) ? (function* () {})() : this"]] },
+  { name: "thrown-firing-no-drain", what: "rule O: the same, for a firing refused by throwing", file: DUR,
+    edits: [["yield* this.owing(x) && !failed ? this.pumpAll(x) : this.drainWaiting(x);", "if (this.owing(x) && !failed) yield* this.pumpAll(x); else if (!failed) yield* this.drainWaiting(x);"]] },
+  { name: "record-gone-told", what: "Q10: the internal error of a unit whose member finds no record given to the host with the finding", file: DUR,
+    edits: [["if (!(e instanceof RecordGone)) this.frame", "this.frame"]] },
 ];
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -4353,8 +4390,8 @@ async function gateCopies(mod: Mod, f: Fails, b: Backend): Promise<void> {
       let ua: DurT.UnitAnswer | undefined;
       const ue1 = tryIt(() => { ua = du.receiveUnit("u", "cli", msgs, { ack: () => {} }); }) as RtT.StepError | undefined;
       const ue2 = tryIt(() => du.receiveUnit("u", "cli", msgs, { ack: () => {} })) as RtT.StepError | undefined;
-      f.ok(ue1 instanceof mod.R.StepError && /record left the retention/.test(ue1.message) && (du.payload("u")?.inst ?? null) === null,
-        `[${b}] a unit member whose dedup record an earlier member of the unit dropped is reported (Q10), and the unit is not run (${String(ue1)}; ${JSON.stringify(ua)})`);
+      f.ok(ue1 instanceof mod.R.StepError && /record left the retention/.test(ue1.message) && !ue1.hookFailed && (du.payload("u")?.inst ?? null) === null,
+        `[${b}] a unit member whose dedup record an earlier member of the unit dropped is reported (Q10), and the unit is not run (${String(ue1)}; with it ${String(ue1?.hookError)}; ${JSON.stringify(ua)})`);
       f.ok(uCalls.filter((c) => c.breach.some((t) => /record left the retention/.test(t))).length === 1 && ue1?.id !== undefined && ue2?.id === ue1?.id && uCalls.some((c) => c.id === ue1?.id),
         `[${b}] the finding within a unit is reported once, and every attempt throws it with its id (${JSON.stringify(uCalls)}; ${ue1?.id}; ${ue2?.id})`);
       f.ok(idsJson(ue1) === JSON.stringify([ue1?.id]) && idsJson(ue2) === idsJson(ue1), `[${b}] the finding within a unit has its id in ids (${idsJson(ue1)}; ${idsJson(ue2)})`);
@@ -7910,6 +7947,14 @@ async function owesEdges(mod: Mod, f: Fails, b: Backend, gen: Generated): Promis
         once(r, "read", (real, a) => { once(r, "read", () => old); return real(...a); });
         return tryIt(() => r.dr.receive("x", "cli", msg, [], { id: "x1", ...(msg === "Beat" ? { from: "SV", generation: 1 } : {}) }));
       }]),
+      ["a retry refused by a finding, whose payment finds a store breach", ["left the response horizon", "store breach on 'x'"], (o) => {
+        const r = o({ horizon: 1 });
+        send(r, "Go", "g1");
+        const old = r.st.read("x");
+        owed(r);
+        once(r, "commit", (real, a) => { const v = real(...a); once(r, "read", (check, c) => { once(r, "read", () => old); return check(...c); }); return v; });
+        return tryIt(() => r.dr.receive("x", "cli", "Go", [], { id: "g1", retry: true }));
+      }],
       ["a restart that cannot read two instances", ["EIO of a", "EIO of b"], () => {
         const be = backendOf(mod, b), r1 = make(be, 1);
         for (const x of ["a", "b"]) send(r1, "Go", "g1", x);
@@ -7951,6 +7996,29 @@ async function owesEdges(mod: Mod, f: Fails, b: Backend, gen: Generated): Promis
       const again = all(tryIt(() => send(r, "Go", "g1", "y")));
       f.ok(first === (own ? 4 : 3) && again.length === first - 1 && !again.some((m) => /transport/.test(m)) && SE.hookFailed === own, `[${b}] a StepError${own ? " with a hookError of its own" : ""} thrown by two entries carries the other error of its own entry only (${first} errors; then ${again.join(" | ")})`);
     }
+    // (also when what came with it was `undefined`, thrown by a callback)
+    {
+      const SE = new mod.R.StepError([], new Error("its cause"));
+      let broken = true;
+      const r = make(backendOf(mod, b), 1, { schedule: () => { throw SE; }, transport: () => { if (broken) throw undefined; } });
+      tryIt(() => send(r, "Go", "g1"));
+      const first = SE.hookFailed;
+      broken = false;
+      tryIt(() => send(r, "Go", "g1", "y"));
+      f.ok(first && !SE.hookFailed, `[${b}] a StepError thrown by two entries, an \`undefined\` with it at the first only (hookFailed ${first}, then ${SE.hookFailed})`);
+    }
+    // (and one given both: the hookError of its own entry, the hostError of the entry it was thrown through)
+    {
+      const SE = new mod.R.StepError([], new Error("its cause")) as RtT.StepError & { hostError?: unknown };
+      let which = "y", broken = true;
+      const r = make(backendOf(mod, b), 1, { schedule: (s) => { if (s.entity === which) throw SE; }, transport: (h) => { if (broken) down(`transport of ${h.entity}`); } });
+      tryIt(() => r.dr.receive("x", "cli", "Go", [], { id: "g1", ack: () => { send(r, "Go", "g1", "y"); } }));
+      const first = `${says(SE.hookError)}, ${says(SE.hostError)}`;
+      which = "z";
+      broken = false;
+      const e = tryIt(() => send(r, "Go", "g1", "z"));
+      f.ok(first === "transport of y is down, transport of x is down" && e === SE && !SE.hookFailed && !("hostError" in SE), `[${b}] a StepError given a hookError and a hostError, thrown again by an entry with no other error, carries neither (${first}; then ${all(e).join(" | ")})`);
+    }
     // an error object the host throws again and again carries only what came with it this time
     const DOWN = new Error("the host's onViolation is down");
     let bad = false;
@@ -7959,6 +8027,63 @@ async function owesEdges(mod: Mod, f: Fails, b: Backend, gen: Generated): Promis
     bad = true;
     const first = all(tryIt(() => send(r, "Worse", "w1"))), second = all(tryIt(() => send(r, "Worse", "w2")));
     f.ok(first.some((m) => m === "schedule is down") && second[0] === DOWN.message && second.length === 1, `[${b}] an error object thrown by two entries carries the other error of its own entry only (${first.join(" | ")}; then ${second.join(" | ")})`);
+    // (also inside the StepError of a step that found a breach too)
+    {
+      const r: R = make(backendOf(mod, b), 1, { onViolation: () => { throw DOWN; }, schedule: () => { if (bad) { bad = false; down("schedule"); } } });
+      send(r, "Go", "g1", "y");
+      owed(r);
+      bad = true;
+      const first = all(tryIt(() => send(r, "Bad", "w1")));
+      r.at.t = 1300;
+      const e = tryIt(() => send(r, "Bad", "w1", "y")), second = all(e);
+      f.ok(first.includes("schedule is down") && e instanceof mod.R.StepError && e.cause === DOWN && !second.includes("schedule is down"), `[${b}] an error object thrown by two entries, the second time by a step that found a breach (${first.join(" | ")}; then ${second.join(" | ")})`);
+    }
+  }
+  // the error of a clock gone back says nothing of the runtime it is of (a host may write it out)
+  {
+    const r = make(backendOf(mod, b), 1);
+    send(r, "Go", "g1");
+    r.at.t = 900;
+    const e = tryIt(() => send(r, "Beat", "b1"));
+    f.ok(/clock went back/.test(says(e)) && JSON.stringify(e) === "{}", `[${b}] the error of a clock gone back holds no runtime a host would write out (${says(e)}; ${JSON.stringify(e)?.slice(0, 80)})`);
+  }
+  // a firing refused on an owed instance, its timer left to the wake, runs the settlements that waited for its window
+  for (const loud of [false, true]) {
+    let answer = false;
+    const be = backendOf(mod, b), r: R = make(be, 1, { onViolation: () => { if (answer) r.handed[0]!.done("taken"); if (loud) throw new Error("the host's onViolation is down"); } }, undefined, refusing);
+    send(r, "Go", "g1");
+    r.at.t = 1100;
+    r.dr.owe("x");
+    answer = true;
+    tryIt(() => r.dr.fire("x", "T", r.dr.payload("x")!.inst!.due[0]![1].generation));
+    f.ok(openOf(be.now(), "x") === 0, `[${b}] a unit answered while a firing is refused${loud ? " by throwing" : ""} on an owed instance is settled at its end (${openOf(be.now(), "x")} open)`);
+  }
+  // 11.5: a unit held but from steps (the pause after an attempt with no known outcome) is handed by no wake, no payment, no
+  // retry answered from the index and no refused step, and by a step taken, which ends the hold; one held from steps too, by none
+  {
+    const r = make(backendOf(mod, b), 1);
+    const n: number[] = [], seen = (fn: () => unknown) => { tryIt(fn); n.push(r.handed.length); };
+    send(r, "Go", "g1");
+    const release = r.handed[0]!.hold(true);
+    r.handed[0]!.done("unknown");
+    seen(() => r.dr.wake("x"));
+    seen(() => { r.dr.owe("x"); r.dr.wake("x"); });
+    const owing = r.dr.owing("x");
+    seen(() => { r.dr.owe("x"); return r.dr.receive("x", "cli", "Go", [], { id: "g1", retry: true }); });
+    seen(() => send(r, "Bad", "x1"));
+    seen(() => send(r, "Beat", "b1"));
+    r.handed[1]?.done("unknown");
+    seen(() => r.dr.wake("x"));
+    r.handed[2]?.hold(true);
+    r.handed[2]?.done("unknown");
+    release();
+    seen(() => r.dr.wake("x"));
+    const last = r.handed.at(-1)!.hold();
+    r.handed.at(-1)!.done("unknown");
+    seen(() => send(r, "Beat", "b2"));
+    last();
+    seen(() => r.dr.wake("x"));
+    f.ok(n.join() === "1,1,1,1,2,3,3,3,4" && !owing, `[${b}] a unit in its pause is handed again by a step taken alone, or once the pause ends (hand-offs ${n.join()}; owing ${owing})`);
   }
   // a publisher that a callback of the host (`copies`) cuts before its hand-off leaves its unit owed, whatever
   // entry ran it: the host is told, and the next wake hands it. One whose transport threw has handed it: `onUnknown` says so
@@ -8094,9 +8219,11 @@ async function owesEdges(mod: Mod, f: Fails, b: Backend, gen: Generated): Promis
 const firstDiff = (a: string, b: string): string => { let i = 0; while (i < a.length && a[i] === b[i]) i++; return i === a.length && i === b.length ? "the same" : `${a.slice(Math.max(0, i - 60), i + 160)} <> ${b.slice(Math.max(0, i - 60), i + 160)}`; };
 
 // ---------------------------------------------------------------------------------------------------------------
-// The gate owes-rate (durable-proof.md 3.9, how often): what fails, fails for ever. Every callback of the host, the clock
-// and every operation of the store, crossed with every kind of entry, over HTTP: in a window of several `retryDelay`s the
-// firings, the wakes and the calls stay within a few for each `retryDelay`, and once the failure ends all that is owed is given.
+// The gate owes-rate (durable-proof.md 3.9, how often): what fails, fails for ever. Every callback of the host a retry
+// calls (not `unschedule`, nor `onDeferred`, whose waits the gate peer-handoffs plays, nor `onError`), the clock and every
+// operation of the store, crossed with every kind of entry, over HTTP, on an instance with two queues whose peers take
+// nothing meanwhile: each wake has a cause of its own, a `retryDelay` before it, no unit is handed again sooner than that
+// but by a step taken, a timer goes off once for each payment, and once the failure ends all that is owed is given.
 
 const RATE_SVC = `
 contract Front {
@@ -8115,9 +8242,10 @@ service S {
   external ok(): bool
   provides cli: Front
   requires log: Log
+  requires aud: Log
   time { timer lag 10ms }
   property quiet: after cli?Go until cli?End: never cli!Out
-  faults { dup 9 on cli, dup 9 on log }
+  faults { dup 9 on cli, dup 9 on log, dup 9 on aud }
 }
 `;
 /** T's step is refused while `ok` is true (it breaks `quiet`), and taken once it is false */
@@ -8125,19 +8253,20 @@ const RATE_COMP = `
 component C for S {
   timer T
   timer U
-  on cli?Go { start T after 100ms send log!Put }
+  on cli?Go { start T after 100ms send log!Put send aud!Put }
   on cli?Nop { start U after 100s if ok() { send log!Put } }
   on cli?End { }
   on T { if ok() { send cli!Out } else { start U after 100s } }
   on U { }
 }
 `;
-const RATE_ENTRIES = ["a request", "a firing whose step is taken", "a firing whose step is refused", "a wake", "a settlement", "the restart"] as const;
+const RATE_ENTRIES = ["a request", "ten requests", "a firing whose step is taken", "a firing whose step is refused", "a wake", "a settlement", "the restart"] as const;
 type RateEntry = typeof RATE_ENTRIES[number];
 /** what fails, by the names `call` counts (with a second name: what must fail too for the first to be called at all) */
 const RATE_FAULTS: { name: string; fails: string[] }[] = [
   ...["copies", "onBreach", "onViolation", "onUnknown", "onNotice", "external"].map((n) => ({ name: n, fails: [n] })),
   { name: "transport", fails: ["transport"] },
+  { name: "outside, with a run before", fails: ["outside"] },
   { name: "schedule, and copies", fails: ["schedule", "copies"] },
   { name: "onOwed, and copies", fails: ["onOwed", "copies"] },
   { name: "onStoreBreach, and a store gone back", fails: ["onStoreBreach", "gone back"] },
@@ -8154,10 +8283,16 @@ const RATE_NEVER: [RegExp, RegExp, string][] = [
   [/^the store's outbox$/, /./, "the runtime reads the outbox in the instance's snapshot"],
   [/^the store's stop$/, /./, "it is made at a clean stop, which ends the run"],
 ];
-/** the most calls in each `retryDelay`, by what is called (three more, or eight for the reads and the clock, are the entry's
- *  own). A mark (`onOwed`) wakes the instance once, and each hand-off whose outcome is unknown (`onUnknown`; a unit handed
- *  by two entries has two), so three of what a wake or a firing makes once; more of what one entry calls more than once */
-const RATE_MOST: Record<string, number> = { onOwed: 4, commit: 4, clock: 10, back: 10, read: 18 };
+/** the cells where T's step is refused (by the runtime while `ok` is true, or by the external that throws) and nothing marks
+ *  the instance: its answer, or its error, is given, and T is not armed again by this run */
+const RATE_REFUSED: [RegExp, RegExp][] = [
+  [/^(onBreach|onViolation|onUnknown|onNotice|external|transport|the store's (stops|stopRecord|list|outbox|fence|id|stop))$/, /^(?!a firing whose step is taken)/],
+  [/^external$/, /^a firing whose step is taken/],
+  [/^outside/, /^a settlement/], // (refused by `outside`, as by an external)
+];
+/** the most calls in each `retryDelay`, by what is called, where none is made without a pause (three more, or eight for the
+ *  reads and the clock, are each request's own): three wakes, the mark's and each queue's, and what one of them calls */
+const RATE_MOST: Record<string, number> = { onOwed: 6, commit: 6, onNotice: 6, outside: 8, clock: 14, back: 14, read: 26 };
 
 async function gateOwesRate(mod: Mod, f: Fails, b: Backend): Promise<void> {
   const R = 120, SPAN = 5;
@@ -8188,6 +8323,11 @@ async function gateOwesRate(mod: Mod, f: Fails, b: Backend): Promise<void> {
   console.error = () => {}; // (the entries' errors: the gate peer-waits reads them)
   const cell = async (e: string, fault: typeof RATE_FAULTS[number], entry: RateEntry): Promise<void> => {
     const be = backendOf(mod, b), calls = new Map<string, number>(), ids = new Set<string>();
+    // what the pause is judged by: the causes of a wake not yet given one (the mark, and each queue's last attempt with
+    // no known outcome), when each unit's last attempt ended, whether a step taken is running, and the payments
+    let causes = new Map<string, number>(), pays = 1, fired = 0, bySteps = 0, stepped = false, byTest = false, begun = false;
+    const ended = new Map<string, number>(), soon: string[] = [], got: string[] = [];
+    const since = (t: number | undefined) => t !== undefined && performance.now() - t >= 0.7 * R; // (a timer counts from the start of its turn)
     let on = false, now = 1000, reads = 0, old: unknown, held: http.ServerResponse | null = null, g = 0;
     const down = (n: string) => on && fault.fails.includes(n);
     const count = (n: string) => { if (on) calls.set(n, (calls.get(n) ?? 0) + 1); };
@@ -8197,6 +8337,7 @@ async function gateOwesRate(mod: Mod, f: Fails, b: Backend): Promise<void> {
       if (typeof v !== "function") return v;
       return (...a: unknown[]) => {
         call(String(k));
+        if (k === "commit" && before && g === 2 && !begun) throw new Error("the store takes no commit yet");
         const r = (v as (...a: unknown[]) => unknown).apply(t, a);
         if (k !== "read" || !down("gone back") || ++reads < 2) return r;
         count("gone back");
@@ -8204,57 +8345,104 @@ async function gateOwesRate(mod: Mod, f: Fails, b: Backend): Promise<void> {
       };
     } });
     // (the peer takes nothing while something fails: a cut connection, an outcome unknown; one unit's answer is held)
-    fake.by.set(e, (_q, res) => { if (entry === "a settlement" && !on && !held) held = res; else if (on || now === 1000) { count("transport"); res.destroy(); } else { res.writeHead(200, { "viz-store": "SV", "viz-generation": "1" }); res.end("{}"); } });
+    // (`outside` is asked at a run's first commit on an instance with units of an earlier run: one before, and no commit
+    // of this one until the failure begins; a settlement has a unit handed all the same, its copy not counted)
+    const before = fault.fails.includes("outside");
+    fake.by.set(e, (_q, res) => { if (before && g < 2) res.destroy(); else if (entry === "a settlement" && !on && !held) held = res; else if (on || now === 1000) { count("transport"); res.destroy(); } else { res.writeHead(200, { "viz-store": "SV", "viz-generation": "1" }); res.end("{}"); } });
     const serve = async () => {
       const own = new Set<NodeJS.Timeout>();
-      const s: HttpT.DurableHttp = await mod.H.serveDurable(gen, { store: store(), generation: ++g, port: 0, peerAuth: "none", peers: { cli: "http://127.0.0.1:1", log: fake.url }, retryDelay: R, attempts: 1,
+      causes = new Map();
+      ended.clear();
+      pays++;
+      const s: HttpT.DurableHttp = await mod.H.serveDurable(gen, { store: store(), generation: ++g, port: 0, peerAuth: "none", peers: { cli: "http://127.0.0.1:1", log: fake.url, aud: fake.url }, retryDelay: R, attempts: 1,
         externals: { ok: () => { call("external"); return on && entry !== "a firing whose step is taken"; } },
         clock: () => { call("clock"); if (down("back")) { count("back"); return 1200; } return now; },
-        copies: () => { call("copies"); return true; },
+        copies: () => { call("copies"); return !before || entry !== "a settlement"; }, outside: () => { call("outside"); return true; },
+        observe: (o) => {
+          if (o.t === "commit" && o.result === "ok") { pays++; if (["delivery", "unit", "timer"].includes(o.T.commit.step)) { stepped = true; queueMicrotask(() => { stepped = false; }); } }
+          if (o.t !== "effect" || o.kind !== "handoff") return;
+          const last = ended.get(o.keys.join());
+          if (last === undefined || since(last)) return;
+          if (stepped) bySteps++;
+          else soon.push(`a unit handed again after ${(performance.now() - last).toFixed(0)} ms`);
+        },
         onBreach: (_x, _b, _d, id) => { if (id !== undefined) ids.add(id); call("onBreach"); }, onStoreBreach: () => { call("onStoreBreach"); }, onViolation: () => { call("onViolation"); },
-        onUnknown: () => { call("onUnknown"); }, onOwed: () => { call("onOwed"); }, onNotice: () => { call("onNotice"); }, onError: () => {},
+        onUnknown: (_x, h) => { pays++; ended.set(h.keys.join(), performance.now()); causes.set(h.queue.port, performance.now()); call("onUnknown"); },
+        onOwed: () => { if (!causes.has("mark")) causes.set("mark", performance.now()); call("onOwed"); }, onNotice: () => { call("onNotice"); }, onError: () => {},
         ...(fault.fails.includes("schedule") ? { schedule: (q: RtT.Scheduled) => { call("schedule"); if (!("timer" in q) || q.timer !== "T") return; const h = setTimeout(() => { own.delete(h); try { s.runtime.fire(q.entity, q.timer, q.generation); } catch { /* the host's */ } }, 0); own.add(h); } } : {}),
       });
       // (each firing, and each wake, that the adapter makes)
       const rt = s.runtime as unknown as Record<string, (...a: unknown[]) => unknown>;
-      for (const n of ["fire", "wake"]) { const real = rt[n]!.bind(rt); rt[n] = (...a) => { count(n); return real(...a); }; }
+      for (const n of ["fire", "wake", "receive", "answered", "owe"]) {
+        const real = rt[n]!.bind(rt);
+        rt[n] = (...a) => {
+          count(n);
+          got.push(n === "receive" ? `${n} ${(a[4] as { id: string }).id}` : n === "answered" ? `${n} ${String(a[3])}` : n);
+          if (n === "wake" || n === "receive") pays++;
+          if (n === "wake") {
+            const [k] = [...causes].filter(([, t]) => since(t)).sort((x, y) => x[1] - y[1])[0] ?? [];
+            if (k !== undefined) causes.delete(k);
+            else if (!byTest) soon.push(`a wake with no cause ${R} ms before it (${[...causes].map(([q, t]) => `${q} ${(performance.now() - t).toFixed(0)} ms`).join(", ") || "none"})`);
+          }
+          if (n === "fire" && ++fired > pays) { soon.push(`${fired} firings for ${pays} payments`); fired = -1e9; }
+          return real(...a);
+        };
+      }
       return s;
     };
     let s: HttpT.DurableHttp | null = await serve();
     s.runtime.receive(e, "cli", "Go", [], { id: "g1" });
-    if (entry === "a settlement") { s.runtime.receive(e, "cli", "Go", [], { id: "g2" }); await until(() => held !== null); }
+    if (before) { await until(() => ended.size === 2); await s.close(); s = await serve(); }
+    if (entry === "a settlement") { if (!before) s.runtime.receive(e, "cli", "Go", [], { id: "g2" }); await until(() => held !== null); }
     old = be.now().read(e);
     if (fault.fails.includes("back") || fault.fails.includes("gone back")) { now = 1300; s.runtime.receive(e, "cli", "Nop", [], { id: "n0" }); }
     // ---- the failure begins, and the entry is taken
     if (entry === "the restart") { await s.close(); s = null; }
-    on = true;
+    on = begun = true;
     now = 1300; // (T is late: any step commits a breach)
-    let made = true;
+    got.length = 0;
+    let made = true, want = [fault.fails.includes("clock") ? "owe" : "fire"]; // (T's callback: a clock that throws stops it before its firing)
     const t0 = performance.now();
-    if (entry === "a request") await post(s!.url, `/v0/${e}/cli/Nop`, {}, { "message-id": "n1" }).catch(() => {});
-    else if (entry === "a wake") { try { s!.runtime.wake(e); } catch { /* the failure's */ } }
-    else if (entry === "a settlement") { held!.writeHead(200, { "viz-store": "SV", "viz-generation": "1" }); held!.end("{}"); }
-    else if (entry === "the restart") { try { s = await serve(); } catch { made = false; } }
+    if (entry === "a request" || entry === "ten requests") {
+      want = Array.from({ length: entry === "a request" ? 1 : 10 }, (_v, k) => `receive n${k + 1}`);
+      for (const w of want) {
+        await post(s!.url, `/v0/${e}/cli/Nop`, {}, { "message-id": w.slice(8) }).catch(() => {}); // (a commit that throws gives no answer)
+        if (want.length > 1) await wait(R / 10);
+      }
+    } else if (entry === "a wake") {
+      byTest = true;
+      try { s!.runtime.wake(e); } catch { /* the failure's */ }
+      byTest = false;
+      want = got.includes("wake") ? [] : ["the wake"];
+    } else if (entry === "a settlement") { want = ["answered taken"]; held!.writeHead(200, { "viz-store": "SV", "viz-generation": "1" }); held!.end("{}"); }
+    else if (entry === "the restart") { want = []; try { s = await serve(); } catch { made = false; } if (g !== (before ? 3 : 2)) want = ["a restart"]; }
     await wait(Math.max(0, SPAN * R - (performance.now() - t0)));
     const gaps = (performance.now() - t0) / R;
     // ---- the failure ends: what the instance owes is given, by this run while it acts on the instance, else by a later one
-    const seen = new Map(calls), acts = made && !s!.runtime.isStopped && !s!.runtime.quarantined(e), owing = acts && s!.runtime.owing(e);
+    const lack = want.filter((w) => !got.includes(w));
+    f.ok(!lack.length, `[${b}] ${fault.name} for ever, at ${entry}: the entry is made (not made: ${lack.join(", ") || "none"}; made: ${got.join(", ")})`);
+    const seen = new Map(calls), acts = made && !s!.runtime.isStopped && !s!.runtime.quarantined(e);
     on = false;
     now = 1400;
     if (!acts) { await s?.close(); s = await serve(); }
-    const many = [...seen].filter(([k, n]) => n > (RATE_MOST[k] ?? 3) * gaps + (["read", "clock", "back"].includes(k) ? 8 : 3));
-    f.ok(!many.length, `[${b}] ${fault.name} for ever, at ${entry}: the instance is tried again at most once per retryDelay for each cause (in ${gaps.toFixed(1)} of them ${many.map(([k, n]) => `${k} ${n} times`).join(", ")})`);
+    const many = [...seen].filter(([k, n]) => n > (RATE_MOST[k] ?? 4) * gaps + (["read", "clock", "back"].includes(k) ? 8 : 3) * (entry === "ten requests" ? 10 : 1));
+    f.ok(!many.length, `[${b}] ${fault.name} for ever, at ${entry}: nothing is called without a pause (in ${gaps.toFixed(1)} retryDelays ${many.map(([k, n]) => `${k} ${n} times`).join(", ")})`);
+    const early = soon.splice(0);
+    f.ok(!early.length, `[${b}] ${fault.name} for ever, at ${entry}: the instance is tried again at most once per retryDelay for each cause (${early.slice(0, 3).join("; ")}; ${early.length} in all)`);
     const never = RATE_NEVER.find(([x, y]) => x.test(fault.name) && y.test(entry));
     f.ok(never ? fault.fails.every((k) => !seen.has(k)) : fault.fails.every((k) => seen.has(k) || (k !== fault.fails[0] && fault.fails.length > 2)), `[${b}] ${fault.name} at ${entry} ${never ? `is never called (${never[2]})` : "is called, and fails"} (${[...seen].map(([k, n]) => `${k} ${n}`).join(", ")})`);
+    f.ok(entry !== "ten requests" || !/^(transport|onNotice|onUnknown)$/.test(fault.name) || bySteps > 0, `[${b}] ${fault.name} for ever, at ${entry}: a step taken hands a unit in its pause (${bySteps} times)`);
+    const refused = acts && RATE_REFUSED.some(([x, y]) => x.test(fault.name) && y.test(entry));
     const due = () => (s!.runtime.payload(e)?.inst?.due ?? []).filter(([, q]) => q.at <= now).length;
     const left = () => [
       ...(s!.runtime.owing(e) ? ["still owing"] : []), ...(openOf(be.now(), e) ? [`${openOf(be.now(), e)} units`] : []),
-      // (T goes off again if its instance was owed; one refused, its step the runtime's or an external's to refuse, is not)
-      ...(due() && (owing || !acts) && !fault.fails.includes("schedule") ? [`${due()} timers`] : []),
+      // (by the state committed, not by what the runtime says it owes)
+      ...(due() && !refused ? [`${due()} timers`] : []),
       ...(s!.runtime.payload(e)?.breaches ?? []).filter((x) => !ids.has(x.id)).map(() => "a breach"),
     ];
     const ok = await until(() => !left().length, 20 * R);
     f.ok(ok, `[${b}] ${fault.name} for ever, then no more, at ${entry}: all that is owed is given (left: ${left().join(", ")})`);
+    f.ok(!soon.length, `[${b}] ${fault.name} for ever, then no more, at ${entry}: each cause has its pause (${soon.slice(0, 3).join("; ")})`);
     await s!.close();
   };
   const cells = RATE_FAULTS.flatMap((x) => RATE_ENTRIES.map((n) => [x, n] as const));
@@ -9025,6 +9213,9 @@ type MutantResult = { n: string; fails: string[] } | null;
 /** the gate written for a mutation, where the gates before it take long: it runs first, then the others in their order (a
  *  mutation it does not fail meets every gate all the same) */
 const OWN_GATE: Record<string, string[]> = {
+  "copies": [
+    "record-gone-told",
+  ],
   "settle": [
     "count-handed-owed",
     "restart-started-early",
@@ -9035,10 +9226,15 @@ const OWN_GATE: Record<string, string[]> = {
     "notice-small-step-silent", "notice-slewed-clock", "notice-coarse-clock", "notice-step-back-once",
   ],
   "owes-rate": [
-    "owes-refused-at-once", "owes-violation-at-once", "owes-throw-at-once", "owes-clock-at-once",
+    "owes-cut-at-once", "owed-wake-halved", "unknown-wake-halved", "unknown-unheld", "unknown-wakes-add-up",
+    "unknown-held-from-steps",
+    "owes-refused-at-once", "owes-violation-at-once", "owes-throw-at-once",
     "owes-refused-dropped", "owed-wake-at-once", "clock-back-others",
   ],
   "owes": [
+    "pause-ignored-by-wakes", "pause-holds-steps", "pause-outlives-hand-off", "pause-refused-step",
+    "entry-finding-lost", "clock-back-shows-runtime", "entry-cause-stale", "entry-hook-undefined-stale",
+    "entry-both-stale", "refused-firing-no-drain", "thrown-firing-no-drain",
     "clock-back-timer-only", "entry-hook-stale", "entry-hook-own-taken", "entry-own-error-lost",
     "entry-refusal-lost", "steperror-first-hook-only", "steperror-hook-full",
     "notice-first-only", "entry-cause-again", "entry-error-itself", "restart-cut-unowed",
@@ -9076,6 +9272,8 @@ const OWN_GATE: Record<string, string[]> = {
 };
 {
   const lost = Object.entries(OWN_GATE).flatMap(([g, xs]) => (GATES.some(([m]) => m === g) ? xs.filter((x) => !MUTATIONS.some((m) => m.name === x)) : [g]));
+  const twice = MUTATIONS.filter((m, k) => MUTATIONS.findIndex((n) => n.name === m.name) !== k).map((m) => m.name);
+  if (twice.length) throw new Error(`two mutations have one name (a name selects one, and is its source's directory): ${twice.join(", ")}`);
   if (lost.length) throw new Error(`OWN_GATE names what does not exist: ${lost.join(", ")}`);
 }
 /** a mutation stops at the first gate it fails, its own first, then in the order of the gates */

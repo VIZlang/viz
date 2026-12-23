@@ -205,8 +205,10 @@ export interface HandOff {
   /** keeps the unit from being handed again in this run, whatever wakes its publisher, until the function returned is
    *  called: for a unit that stays in flight and that another hand-off now would not settle (the HTTP adapter: a receiver
    *  that has recorded it and cannot answer it, or that goes on refusing it, durable-op6.md 11.5). A delay, no answer:
-   *  `done` is still to be called. A later hold, or the unit settled, ends it; the hold of an earlier hand-off is none */
-  hold(): () => void;
+   *  `done` is still to be called. A later hold, or the unit settled, ends it; the hold of an earlier hand-off is none.
+   *  With `steps`, a step taken on the instance hands the unit all the same, and ends the hold; a wake, or any other entry,
+   *  does not (the HTTP adapter: the pause after an attempt with no known outcome) */
+  hold(steps?: boolean): () => void;
   /** with a `fenced` answer, the receiver's words (they name the fence): the runtime puts them in its notice of what the
    *  answer did, the run stopped or, of a stale run of the receiver, nothing (R3) */
   words?: string;
@@ -294,8 +296,8 @@ export interface DurableOptions extends Omit<RuntimeOptions, "output" | "onBreac
    *  gave a reading that is refused), or a `copies` before a hand-off threw, so what the
    *  committed state owes the host there (a timer to arm, a breach to report, a unit to hand) may not have been given.
    *  The next entry on it that reads the store gives it, but not every one (a firing whose step is refused does not): so
-   *  the host calls `wake(entity)` once, later, each time it is told (the HTTP adapter: after `retryDelay`). Called inside the entry that failed, whose error is thrown all the same; one
-   *  that throws is ignored */
+   *  the host calls `wake(entity)` once, later, each time it is told (the HTTP adapter: after `retryDelay`). Called
+   *  inside the entry that failed, whose error is thrown all the same; one that throws is ignored */
   onOwed?: (entity: string) => void;
   /** a unit its receiver deferred (the transport's answer `deferred`, durable-op6.md 11.5): it stays in flight, and its
    *  publisher does not hand it again until `release` is called (the host calls it at the instant the receiver asked
@@ -474,8 +476,9 @@ interface Pub {
   heard?: { unit: string; ok: boolean; store?: string };
   /** durable-op6.md 11.5: the unit (its keys) its receiver deferred, or the transport holds (`HandOff.hold`), not handed
    *  again, nor what is left of it once a step settled a part, until it is released; each hold its own object, which
-   *  only its own release ends (a late release of an earlier hold of the unit ends nothing) */
-  hold?: { keys: RecordKey[] };
+   *  only its own release ends (a late release of an earlier hold of the unit ends nothing); with `steps`, the hand-off a
+   *  step taken makes ends it too */
+  hold?: { keys: RecordKey[]; steps: boolean };
   /** the unit (its keys) whose copies a commit counted for a hand-off not made since (the store threw after that commit):
    *  its next hand-off is the one counted (its breach is owed as any committed one is: rule O) */
   counted?: { keys: RecordKey[] };
@@ -816,11 +819,12 @@ export class DurableRuntime {
   /** rule H: `e`, the error an entry on `x` throws, with every other one the entry met: as a StepError's `hookError`, or as
    *  the `hostError` of another (several of them as a `SeveralErrors`), or a notice when `e` cannot hold them */
   private whole(x: string, e: unknown, { kept, through }: Frame): unknown {
-    // (an error object the host throws again carries what an earlier entry gave it: taken off, unless it came to this one)
-    for (const o of [e, ...kept]) if (typeof o === "object" && o !== null && !through.has(o) && this.carried.has(o)) {
+    // (an error object the host throws again carries what an earlier entry gave it: taken off, unless it came to this one;
+    // also the cause of a StepError, in which the 0.1 runtime wraps the error of a step that also found a breach)
+    for (const o of [e, ...kept].flatMap((k) => (k instanceof StepError ? [k, k.cause] : [k]))) if (typeof o === "object" && o !== null && !through.has(o) && this.carried.has(o)) {
       const had = this.carried.get(o)!;
-      if (had.host !== undefined && (o as { hostError?: unknown }).hostError === had.host) Reflect.deleteProperty(o, "hostError");
-      if (had.hook !== undefined && o instanceof StepError && o.hookError === had.hook) { o.hookFailed = false; o.hookError = undefined; }
+      if ("host" in had && (o as { hostError?: unknown }).hostError === had.host) Reflect.deleteProperty(o, "hostError");
+      if ("hook" in had && o instanceof StepError && o.hookError === had.hook) { o.hookFailed = false; o.hookError = undefined; }
       this.carried.delete(o);
     }
     const others = [...new Set(kept)].filter((k) => k !== e && !(e instanceof StepError && k === e.cause));
@@ -1362,7 +1366,7 @@ export class DurableRuntime {
     if (refusal) {
       // no step, nothing committed: what x owes, or the settlements that waited for the window (one a notice answered,
       // say), now (rule H: a host error of theirs goes with the refusal), then the refusal
-      yield* this.guardSteps(errs, this.restSteps(x, failed));
+      yield* this.guardSteps(errs, this.restSteps(x, failed || this.later(x, inp)));
       throw (refusal as { e: unknown }).e;
     }
     if (found) {
@@ -1370,14 +1374,16 @@ export class DurableRuntime {
       // refusal: a StepError with the finding and its id (rule H: an onBreach that threw
       // goes with it, as its hookError)
       const f = found;
+      const se = new StepError(f.b.breach, new Error(f.b.breach[0]));
+      se.id = f.b.id;
+      se.ids = f.b.breach.map(() => f.b.id);
+      // (rule H: noted, for the entry to give it with an error that cuts it from here)
+      this.frame?.kept.push(se);
       yield* this.guardSteps(errs, this.restSteps(x));
       // (a unit stopped by a finding within it: what its earlier members' monitors found, committed before the finding)
       const done = committed as Committed | null;
       if (done?.breach.length) this.guard(errs, () => this.reportCommitted(x, { id: done.id, breach: done.breach, ...(done.occ ? { occ: done.occ } : {}) }, done.d));
       if (f.report) this.guard(errs, () => this.reportCommitted(x, f.b));
-      const se = new StepError(f.b.breach, new Error(f.b.breach[0]));
-      se.id = f.b.id;
-      se.ids = f.b.breach.map(() => f.b.id);
       throw se;
     }
     if (fromIndex || deferred) {
@@ -1427,7 +1433,7 @@ export class DurableRuntime {
       throw thrown;
     }
     // line 14: the publishers of every queue (none at a firing refused on an instance owed, as above)
-    yield* this.guardSteps(errs, refused(answer) && this.later(x, inp) ? this.drainWaiting(x) : this.pumpAll(x));
+    yield* this.guardSteps(errs, refused(answer) && this.later(x, inp) ? this.drainWaiting(x) : this.pumpAll(x, undefined, done !== null && !refused(answer)));
     this.rethrow(errs, done ?? undefined);
     // the answer's commit, for `commitOf` (in-process only: no answer written to the wire carries it)
     if (done && typeof shaped === "object" && shaped !== null) this.commitIds.set(shaped, done.id);
@@ -1453,7 +1459,7 @@ export class DurableRuntime {
       // (rule O: a reading below the instance's last instant is one the 0.1 runtime refuses: the clock's error; one of
       // another runtime's clock, which an external passes on, is an error of the external)
       const c = e instanceof StepError ? e.cause : e;
-      if (c instanceof ClockWentBack && c.runtime === this.inner) this.clockError(c);
+      if (c instanceof ClockWentBack && c.isOf(this.inner)) this.clockError(c);
       // (rule H: noted, for the entry to give it with an error that cuts it from here; `RecordGone` is internal)
       if (!(e instanceof RecordGone)) this.frame?.kept.push(e);
     }
@@ -2050,8 +2056,8 @@ export class DurableRuntime {
 
   /** line 14 of STEP: what `x` owes (rule O), then the publisher of every queue of `x` with an unsettled entry, then the
    *  settlements that waited for the window. A host error of each goes to `kept`; without it, the first is thrown at the
-   *  end */
-  private *pumpAll(x: string, kept?: (e: unknown) => void): Gen<void> {
+   *  end. `step`: at the end of a step taken, whose hand-offs do not wait for the pause of a unit (11.5) */
+  private *pumpAll(x: string, kept?: (e: unknown) => void, step = false): Gen<void> {
     const m = this.mem(x);
     if (this.stopped || m.quarantined) return;
     // rule H: a host error on one queue (its transport, a report of its settlement) cuts no other queue
@@ -2062,7 +2068,7 @@ export class DurableRuntime {
     this.pay(x, keep);
     if (this.stopped || m.quarantined) { this.rethrow(errs); return; }
     const qs = this.queuesOf(this.readOf(x));
-    for (const qk of qs) try { yield* this.publishSteps(x, qk); } catch (e) { keep(e); }
+    for (const qk of qs) try { yield* this.publishSteps(x, qk, step); } catch (e) { keep(e); }
     // rule O: every publisher has run, so nothing is owed, unless an error marked x again since; a wake nested in a step's
     // window counts no copy, and so may have left a unit: the step's own end drops the mark
     if (m.owes === "units" && !m.paying && !this.held.has(x)) m.owes = "nothing";
@@ -2086,15 +2092,15 @@ export class DurableRuntime {
 
   /** PUBLISH, whole or cut: a publisher that an error cuts before its hand-off, whoever threw it (a `copies` of the host),
    *  leaves its unit with no attempt in flight and no `onUnknown` that says so: x is owed (rule O) */
-  private *publishSteps(x: string, qk: string): Gen<void> {
+  private *publishSteps(x: string, qk: string, step = false): Gen<void> {
     const s = { handed: false };
-    try { yield* this.publishUnit(s, x, qk); } catch (e) {
+    try { yield* this.publishUnit(s, x, qk, step); } catch (e) {
       if (!s.handed && !this.cuts(e) && this.mem(x).owes !== "all") this.owe(x);
       throw e;
     }
   }
   /** PUBLISH lines 1 to 5 (and 8: continue): hands the first unit of the queue, unless one is in flight */
-  private *publishUnit(s: { handed: boolean }, x: string, qk: string): Gen<void> {
+  private *publishUnit(s: { handed: boolean }, x: string, qk: string, step: boolean): Gen<void> {
     const p = this.pub(x, qk);
     const m = this.mem(x);
     for (;;) {
@@ -2114,11 +2120,12 @@ export class DurableRuntime {
       const head = this.headUnit(D, qk);
       if (!head) return;
       let u = head;
-      // 11.5: a unit its receiver deferred waits for the host's release (the instant the receiver asked for); a hold of
-      // a unit no longer at the head (settled since) holds nothing
+      // 11.5: a unit its receiver deferred waits for the host's release (the instant the receiver asked for), as one whose
+      // outcome is unknown does for its pause, which a step's own hand-off need not; a hold of a unit no longer at the
+      // head (settled since) holds nothing
       if (p.hold !== undefined) {
-        if (u.keys.some((k) => p.hold!.keys.includes(k))) return;
-        p.hold = undefined;
+        if (!u.keys.some((k) => p.hold!.keys.includes(k))) p.hold = undefined;
+        else if (!step || !p.hold.steps) return;
       }
       // the unit handed last, or what is left of it: a step may have settled a part of it since (a lazy receipt). Each
       // earlier attempt of these entries was one of that unit, so what was heard of its attempts (`heard`) is theirs
@@ -2181,7 +2188,7 @@ export class DurableRuntime {
             p.counted = undefined;
             this.free(p, token);
             s.handed = true; // (the publisher that goes on says for itself)
-            yield* this.guardSteps(errs, this.publishSteps(x, qk));
+            yield* this.guardSteps(errs, this.publishSteps(x, qk, step));
             this.rethrow(errs);
             return;
           }
@@ -2199,10 +2206,11 @@ export class DurableRuntime {
         ...(to !== undefined && echo !== undefined ? { echo: { store: to, generation: echo } } : {}),
         ...(to !== undefined ? { peer: to } : {}),
         live: () => !this.stopped,
-        hold: () => (p.token === token ? this.holdUnit(p, h.keys) : () => {}),
+        hold: (steps = false) => (p.token === token ? this.holdUnit(p, h.keys, steps) : () => {}),
         done: (how, from, seen, bare) => this.answered(x, qk, token, how, from, seen, bare),
       };
       p.h = h;
+      p.hold = undefined;
       p.counted = undefined;
       // a transport that throws may have sent the unit or not: unless it answered first, the outcome is unknown (the
       // unit stays in flight, the publisher is freed, and the unit is handed again at the next wake); its error is
@@ -2253,9 +2261,10 @@ export class DurableRuntime {
     else p.heard.store = from.store;
   }
 
-  /** 11.5: holds the unit `keys` of the publisher `p` until the function returned is called */
-  private holdUnit(p: Pub, keys: RecordKey[]): () => void {
-    const hold = { keys: [...keys] };
+  /** 11.5: holds the unit `keys` of the publisher `p` until the function returned is called (with `steps`, or until a step
+   *  taken hands it) */
+  private holdUnit(p: Pub, keys: RecordKey[], steps = false): () => void {
+    const hold = { keys: [...keys], steps };
     p.hold = hold;
     return () => { if (p.hold === hold) p.hold = undefined; };
   }

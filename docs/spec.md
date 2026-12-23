@@ -1538,23 +1538,25 @@ docs/design/durable-op6.md 2.2 to 2.4) serves the same wire with the durable run
   run of the service, also one that stopped cleanly, may have handed: it stays in flight, and is handed again until it
   is taken), and at the first try
   with no such answer its outcome is not known: it stays in flight, and the runtime hands it again after
-  `retryDelay`. An error of the store or of the clock at any entry (a request, a timer, a settlement, a wake, or the
-  restart once every instance has passed its check) is reported (to `onError` for a timer, else on standard error, also
-  when the client got a 500 or no answer), and the instance is woken after `retryDelay`, again
-  while the store goes on failing: its timers are then armed, its breaches reported and its units handed. The same
-  wake follows a `copies` of the host that throws before a hand-off, and a timer whose step is refused meanwhile is
-  armed again by that wake, not at once. (A host with
-  its own transport is told by `onOwed`, and calls `wake` once, later, each time.) The adapter never tries a unit again after a try with no
-  answer itself, since the receiver may have taken it: a unit handed again is a copy, which the runtime counts first
-  (below). An answer counts as one that does not take the unit only when it proves it: a 3xx or 4xx, or any answer of a
-  durable receiver (with its fencing headers) but the 500 `runtime.recorded_not_run`; a 5xx of a receiver outside VIZ
-  may come after it took the unit, and counts as no answer, as does that 500 (reported through `onNotice`; its unit is
-  not handed again in that run, and its queue waits). A unit that an earlier attempt may have handed is never settled
-  lost: while its receiver goes on refusing it, it is handed again after `retryDelay`, then after waits that double up
-  to 1,024 times that, reported once per unit in a run. A durable receiver never refuses an input past its take point
-  (the commit of the input begun, or the input found in its response index): there only the step's own answer is
-  written, and any other failure (a check after the commit, say) closes the connection, so that its sender sees no
-  answer.
+  `retryDelay`, counted from that attempt. No wake hands it sooner, one the host asks for (`wake`) included; a step
+  taken meanwhile does, and the wait then starts again. An error of the store or of the clock at any entry (a request, a
+  timer, a settlement, a wake, or the restart once every instance has passed its check) is reported (to `onError` for a
+  timer, else on standard error, also when the client got a 500 or no answer), and the instance is woken after
+  `retryDelay`, again while the store goes on failing: its timers are then armed, its breaches reported and its units
+  handed. The same wake follows a `copies` of the host that throws before a hand-off, and a timer whose step is refused
+  meanwhile is armed again by that wake, not at once. (A host with its own transport is told by `onOwed`, and calls
+  `wake` once, later, each time. For the pause after an unknown outcome it calls the hand-off's `hold(true)` in
+  `onUnknown`, which keeps the unit from every hand-off but a step's until the function it returns is called, and then
+  `wake`: without it, every wake hands the unit again.) The adapter never tries a unit again after a try with no answer
+  itself, since the receiver may have taken it: a unit handed again is a copy, which the runtime counts first (below).
+  An answer counts as one that does not take the unit only when it proves it: a 3xx or 4xx, or any answer of a durable
+  receiver (with its fencing headers) but the 500 `runtime.recorded_not_run`; a 5xx of a receiver outside VIZ may come
+  after it took the unit, and counts as no answer, as does that 500 (reported through `onNotice`; its unit is not handed
+  again in that run, and its queue waits). A unit that an earlier attempt may have handed is never settled lost: while
+  its receiver goes on refusing it, it is handed again after `retryDelay`, then after waits that double up to 1,024
+  times that, reported once per unit in a run. A durable receiver never refuses an input past its take point (the commit
+  of the input begun, or the input found in its response index): there only the step's own answer is written, and any
+  other failure (a check after the commit, say) closes the connection, so that its sender sees no answer.
 - Authenticated peers (docs/design/durable-op6.md section 11). The fencing headers are taken only from a VIZ peer
   that signs its request. The option `peerAuth: { key, peers, ports? }` gives this store's Ed25519 private key, each
   peer store's public key by its store id (`Viz-Store`), and optionally, per port, the store its peer URL reaches (the
