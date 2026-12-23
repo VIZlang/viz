@@ -10999,7 +10999,7 @@ async function main(): Promise<number> {
   const gates = GATES.filter(([n]) => !only || n === only);
   const mutants = noMutants ? [] : MUTATIONS.filter((m) => !onlyMutant || m.name === onlyMutant);
   // every text to replace is in its file, said before anything runs: one that is not would end the suite at its turn
-  for (const mu of mutants) mutated(mu, fs.readFileSync(mu.file === HARNESS ? harnessFile : path.join(SRC, mu.file), "utf8"));
+  for (const mu of mutants) mutated(mu, fs.readFileSync(mu.file === HARNESS ? harnessFile : path.join(srcDir, mu.file), "utf8"));
   if (jobs > 1) return mainParallel(jobs, onlyMutant ? [] : gates.map(([n]) => n), gates.map(([n]) => n), mutants, only);
   let failed = 0;
   const t0 = performance.now();
