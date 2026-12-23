@@ -1,8 +1,9 @@
 // Engine E4 on date values (item 5 of 0.2, milestone M2; docs/design/item5-proof.md, PO8; the clock of dates has test/e4-clock.ts):
 // the calendar tables (gate G6), directed programs, the refusals and the mutations of section 9 on dates, each of which
-// must fail a gate. The random programs of gate G2 are run by test/differential/run-e4.ts --dates; here a few of them
-// are what the mutations are tried on.
-//   tsx test/e4-dates.ts
+// must fail a gate. The random programs of gate G2 are run by test/differential/run-e4.ts --dates; here the ones that
+// find a mutation, which is tried on these and no other. With --find, those programs are found again and printed, for a
+// change of a generator.
+//   tsx test/e4-dates.ts [--find]
 import { type CalendarTable, buildTable, calendarDomain, checkTable, outcomeOf } from "../src/check/calendar-table.js";
 import { check, runComponent } from "../src/check/oracle.js";
 import { type DateSpec, format, indexOf } from "../src/lang/dates.js";
@@ -10,7 +11,7 @@ import { tzRelease } from "../src/lang/zones.js";
 import { type E4Result, compareE4, showResult } from "./differential/compare-e4.js";
 import { FOCI, generateDates } from "./differential/generate-dates.js";
 import { rng } from "./differential/generate-timed.js";
-import { type Mutation, eachMutant } from "./mutant.js";
+import { type FoundBy, type Mutation, type MutantGate, eachMutant, foundBy } from "./mutant.js";
 
 let failures = 0, passes = 0;
 const line = (ok: boolean, what: string) => { if (ok) passes++; else failures++; console.log(`  ${ok ? "ok  " : "FAIL"} ${what}`); };
@@ -138,23 +139,17 @@ const directedBad = (d: Directed, e4: E4Result): string | null => {
   return null;
 };
 const e2s = DIRECTED.map((d) => (d.wide ? null : check(d.svc, d.comp)));
-/** what a checker's E4 says wrong of the directed programs, or of the first one with `first` */
-const wrongOf = (checker: typeof check, first = false): string[] => {
-  const bad: string[] = [];
-  for (const [i, d] of DIRECTED.entries()) { if (first && bad.length) break; bad.push(...wrongIn(checker, d, i)); }
-  return bad;
-};
-function wrongIn(checker: typeof check, d: Directed, i: number): string[] {
+/** what a checker's E4 says wrong of a directed program */
+function rowBad(checker: typeof check, i: number): string | null {
+  const d = DIRECTED[i], e2 = e2s[i];
   try {
-    const e2 = e2s[i], c = e2 ? compareE4(d.svc, d.comp, e2, checker).bad : null;
-    const why = c?.why ?? directedBad(d, checker(d.svc, d.comp, { engine: "bdd", ...d.opts }));
-    return why ? [`${d.name}: ${why}`] : [];
-  } catch (e) { return [`${d.name}: ${(e as Error).message}`]; }
+    const c = e2 && compareE4(d.svc, d.comp, e2, checker);
+    return c?.bad?.why ?? directedBad(d, (!d.opts && c?.e4) || checker(d.svc, d.comp, { engine: "bdd", ...d.opts }));
+  } catch (e) { return (e as Error).message; }
 }
 console.log("[directed programs]");
 {
-  const bad = wrongOf(check);
-  for (const d of DIRECTED) { const why = bad.find((x) => x.startsWith(`${d.name}: `)); line(!why, why ?? `${d.name}: ${d.want}${d.wide ? "" : ", as E2"}`); }
+  for (const [i, d] of DIRECTED.entries()) { const why = rowBad(check, i); line(!why, `${d.name}: ${why ?? `${d.want}${d.wide ? "" : ", as E2"}`}`); }
   const last = DIRECTED[DIRECTED.length - 1], r = check(last.svc, last.comp, { engine: "bdd" });
   line(r.result === "violation" && r.steps.some((s) => /d="@2032-02-29"/.test(s.action)), `the leap day found: ${r.result === "violation" ? r.steps[1].action : r.result}`);
   const zone = DIRECTED.find((d) => d.name.startsWith("values of a named zone"))!, a = check(zone.svc, zone.comp) as { tz?: unknown }, b = check(zone.svc, zone.comp, { engine: "bdd" }) as { tz?: unknown };
@@ -236,66 +231,71 @@ console.log("[the mutations of section 9 on dates]");
 {
   type Gate = "G2" | "directed" | "bits" | "budget" | "check" | "rows";
   const E = "check/e4.ts" as const, NONE = "if ((l === null || r === null) && e.op !== \"==\" && e.op !== \"!=\") throw", UNIT = "if (e.unit) r = (r as number) / e.unit;";
-  const MUTATIONS: (Mutation & { gates: Gate[] })[] = [
-    { name: "a piece of a table one unit longer", file: E, from: "this.cst(BigInt(rows[i].row[k].hi))", to: "this.cst(BigInt(rows[i].row[k].hi + 1))", gates: ["G2", "bits"] },
-    { name: "one n's row selected for another", file: E, from: "this.cst(t.nlo + BigInt(rows[i].hi))", to: "this.cst(t.nlo + BigInt(rows[i].hi) - 1n)", gates: ["G2", "bits", "directed"] },
-    { name: "an error piece taken as a value piece", file: E, from: "for (const [code, at] of r.errors) if (this.branch(at)) throw", to: "for (const [code, at] of r.errors) if (at === 1) throw", gates: ["G2", "bits", "directed"] },
-    { name: "the date added on a constant piece too", file: E, from: "map((y) => b.and(y, at[0]))", to: "map((y) => y)", gates: ["G2", "bits"] },
-    { name: "a week that starts on Sunday", file: E, from: "    return r.x;\n", to: "    return name === \"weekday\" ? this.add(r.x, this.cst(1n), false) : r.x;\n", gates: ["G2", "bits"] },
-    { name: "a table's result kept for another integer", file: E, from: "const key = `${x.v.join(\" \")}/${n.v.join(\" \")}`;", to: "const key = x.v.join(\" \");", gates: ["directed"] },
-    { name: "a table kept for a date type of another unit", file: E, from: "[name, spec.g, spec.a, lo,", to: "[name, spec.a, lo,", gates: ["directed"] },
-    { name: "a value for an operand beyond 2^53", file: E, from: "const x = this.int(d), D = calendarDomain(spec);", to: "const x = this.int(d), D = calendarDomain(spec);\n    if (x.lo > EXACT || x.hi < -EXACT) return this.cst(0n);", gates: ["directed"] },
-    { name: "a stored date taken as before its last unit", file: E, from: "hi: x.hi < hi ? x.hi : hi });", to: "hi: x.hi < hi ? x.hi : t.k === \"date\" ? hi - 1n : hi });", gates: ["directed"] },
-    { name: "a stored integer taken as below its last value", file: E, from: "hi: x.hi < hi ? x.hi : hi });", to: "hi: x.hi < hi ? x.hi : t.k === \"int\" ? hi - 1n : hi });", gates: ["directed"] },
-    { name: "the units outside the domain charged", file: E, from: "if (x.lo < D.lo || x.hi > D.hi) {", to: "if (x.lo < D.lo || x.hi > D.hi) {\n      (this.tables as unknown as { calls: bigint }).calls += (x.lo < D.lo ? D.lo - x.lo : 0n) + (x.hi > D.hi ? x.hi - D.hi : 0n);", gates: ["directed"] },
-    { name: "a duration that a property binds refused", file: E, from: "b !== null && fs[i]?.type.k === \"date\"))", to: "b !== null && (fs[i]?.type.k === \"date\" || fs[i]?.type.k === \"duration\")))", gates: ["directed"] },
-    { name: "a none argument of an external refused", file: E, from: "          if (!isSym(v)) return v;\n", to: "          if (v === null) throw new RuntimeErr(\"none\", undefined, { code: \"runtime.date_none\" });\n          if (!isSym(v)) return v;\n", gates: ["directed"] },
-    { name: "each row of a table kept", file: "check/calendar-table.ts", from: "before && samePieces(before, row) ? before : row", to: "before ? row : row", gates: ["rows"] },
-    { name: "a table kept for another date type", file: E, from: "[name, spec.g, spec.a, lo,", to: "[name, lo,", gates: ["directed"] },
-    { name: "the choice on the calendar's domain skipped", file: E, from: "if (!this.branch(inside)) throw", to: "if (inside === 0) throw", gates: ["G2", "directed"] },
-    { name: "the domain one unit shorter above", file: "check/calendar-table.ts", from: "hi: BigInt(hi) };", to: "hi: BigInt(hi) - 1n };", gates: ["directed"] },
-    { name: "the domain one unit longer above", file: "check/calendar-table.ts", from: "hi: BigInt(hi) };", to: "hi: BigInt(hi) + 1n };", gates: ["directed"] },
-    { name: "the domain one unit shorter below", file: "check/calendar-table.ts", from: "return { lo: BigInt(lo),", to: "return { lo: BigInt(lo) + 1n,", gates: ["directed"] },
-    { name: "the domain one unit longer below", file: "check/calendar-table.ts", from: "return { lo: BigInt(lo),", to: "return { lo: BigInt(lo) - 1n,", gates: ["directed"] },
+  const STORED = "null : this.checked(t, v, `'${s.name}'`, where);", SENT = "this.checked(msg.fields[i].type, this.eval(a, st, env, sends, choose), `field";
+  const MUTATIONS: (Mutation & { by: FoundBy<Gate> })[] = [
+    { name: "a piece of a table one unit longer", file: E, from: "this.cst(BigInt(rows[i].row[k].hi))", to: "this.cst(BigInt(rows[i].row[k].hi + 1))", by: { G2: [152], bits: [] } },
+    { name: "one n's row selected for another", file: E, from: "this.cst(t.nlo + BigInt(rows[i].hi))", to: "this.cst(t.nlo + BigInt(rows[i].hi) - 1n)", by: { G2: [102], bits: [], directed: ["one n's months beyond the years, not the others"] } },
+    { name: "an error piece taken as a value piece", file: E, from: "for (const [code, at] of r.errors) if (this.branch(at)) throw", to: "for (const [code, at] of r.errors) if (at === 1) throw", by: { G2: [84], bits: [], directed: ["one n's months beyond the years, not the others"] } },
+    { name: "the date added on a constant piece too", file: E, from: "map((y) => b.and(y, at[0]))", to: "map((y) => y)", by: { G2: [155], bits: [] } },
+    { name: "a week that starts on Sunday", file: E, from: "    return r.x;\n", to: "    return name === \"weekday\" ? this.add(r.x, this.cst(1n), false) : r.x;\n", by: { G2: [85], bits: [] } },
+    { name: "a table's result kept for another integer", file: E, from: "const key = `${x.v.join(\" \")}/${n.v.join(\" \")}`;", to: "const key = x.v.join(\" \");", by: { directed: ["one table read by two integers"] } },
+    { name: "a table kept for a date type of another unit", file: E, from: "[name, spec.g, spec.a, lo,", to: "[name, spec.a, lo,", by: { directed: ["two date types of one first instant and two lengths"] } },
+    { name: "a value for an operand beyond 2^53", file: E, from: "const x = this.int(d), D = calendarDomain(spec);", to: "const x = this.int(d), D = calendarDomain(spec);\n    if (x.lo > EXACT || x.hi < -EXACT) return this.cst(0n);", by: { directed: ["a calendar function beyond 2^53 units"] } },
+    { name: "a stored date taken as before its last unit", file: E, from: "hi: x.hi < hi ? x.hi : hi });", to: "hi: x.hi < hi ? x.hi : t.k === \"date\" ? hi - 1n : hi });", by: { directed: ["a calendar function of a date that the handler stored"] } },
+    { name: "a stored integer taken as below its last value", file: E, from: "hi: x.hi < hi ? x.hi : hi });", to: "hi: x.hi < hi ? x.hi : t.k === \"int\" ? hi - 1n : hi });", by: { directed: ["a number of months that the handler stored"] } },
+    { name: "the units outside the domain charged", file: E, from: "if (x.lo < D.lo || x.hi > D.hi) {", to: "if (x.lo < D.lo || x.hi > D.hi) {\n      (this.tables as unknown as { calls: bigint }).calls += (x.lo < D.lo ? D.lo - x.lo : 0n) + (x.hi > D.hi ? x.hi - D.hi : 0n);", by: { directed: ["units outside the domain cost no call"] } },
+    { name: "a duration that a property binds refused", file: E, from: "b !== null && fs[i]?.type.k === \"date\"))", to: "b !== null && (fs[i]?.type.k === \"date\" || fs[i]?.type.k === \"duration\")))", by: { directed: ["a property that binds a duration"] } },
+    { name: "a none argument of an external refused", file: E, from: "          if (!isSym(v)) return v;\n", to: "          if (v === null) throw new RuntimeErr(\"none\", undefined, { code: \"runtime.date_none\" });\n          if (!isSym(v)) return v;\n", by: { directed: ["a none given to an external"] } },
+    { name: "each row of a table kept", file: "check/calendar-table.ts", from: "before && samePieces(before, row) ? before : row", to: "before ? row : row", by: { rows: [] } },
+    { name: "a table kept for another date type", file: E, from: "[name, spec.g, spec.a, lo,", to: "[name, lo,", by: { directed: ["two date types of one first instant and two lengths"] } },
+    { name: "the choice on the calendar's domain skipped", file: E, from: "if (!this.branch(inside)) throw", to: "if (inside === 0) throw", by: { G2: [211], directed: ["the last unit before the calendar's domain"] } },
+    { name: "the domain one unit shorter above", file: "check/calendar-table.ts", from: "hi: BigInt(hi) };", to: "hi: BigInt(hi) - 1n };", by: { directed: ["units outside the domain cost no call"] } },
+    { name: "the domain one unit longer above", file: "check/calendar-table.ts", from: "hi: BigInt(hi) };", to: "hi: BigInt(hi) + 1n };", by: { directed: ["the last unit of the calendar's domain"] } },
+    { name: "the domain one unit shorter below", file: "check/calendar-table.ts", from: "return { lo: BigInt(lo),", to: "return { lo: BigInt(lo) + 1n,", by: { directed: ["the first unit of the calendar's domain"] } },
+    { name: "the domain one unit longer below", file: "check/calendar-table.ts", from: "return { lo: BigInt(lo),", to: "return { lo: BigInt(lo) - 1n,", by: { directed: ["the first unit of the calendar's domain"] } },
     // a table built wrong is never used: its check stops the search
-    { name: "a piece built one unit longer", file: "check/calendar-table.ts", from: "pieces.push({ hi: lo + end - 1, add,", to: "pieces.push({ hi: lo + end - (end < out.length ? 0 : 1), add,", gates: ["check"] },
-    { name: "a value piece built with the wrong constant", file: "check/calendar-table.ts", from: "c: add ? first - (lo + k) : first", to: "c: add ? first - (lo + k) : first + 1", gates: ["check"] },
-    { name: "the table budget skipped", file: E, from: "if (calls > BigInt(this.budget)) throw", to: "if (calls < 0n) throw", gates: ["budget"] },
-    { name: "each table charged alone", file: E, from: "const calls = this.calls + callsOf(", to: "const calls = callsOf(", gates: ["budget"] },
-    { name: "a table charged at each use", file: E, from: "if (!this.own.has(key)) {", to: "if (this.own.has(key)) this.calls += callsOf(lo, hi, nlo, nhi);\n    if (!this.own.has(key)) {", gates: ["budget"] },
-    { name: "the interval of every place that of the program", file: E, from: "return { ...this.slotSym(Number(x.slice(1))), ...this.ranges.get(x) };", to: "return this.slotSym(Number(x.slice(1)));", gates: ["directed"] },
-    { name: "'== none' that ignores the none", file: E, from: UNIT, to: `${UNIT} if (r === null && l !== null) r = this.cst(0n);`, gates: ["G2", "directed"] },
-    { name: "two nones that are not equal", file: E, from: UNIT, to: `${UNIT} if (l === null && r === null) return e.op === "!=";`, gates: ["G2", "directed"] },
-    { name: "'==' with a none raises an error", file: E, from: NONE, to: "if (l === null || r === null) throw", gates: ["G2", "directed"] },
-    { name: "a none on the right raises none", file: E, from: NONE, to: "if (r === null && e.op !== \"==\" && e.op !== \"!=\") r = 0; if (l === null && e.op !== \"==\" && e.op !== \"!=\") throw", gates: ["G2", "directed"] },
-    { name: "a none sent", file: E, from: "    try { return checkValue(t, v, what); }", to: "    if (t.k === \"date\") return null as unknown as Value;\n    try { return checkValue(t, v, what); }", gates: ["G2", "directed"] },
-    { name: "a none stored raises the error of sending it", file: E, from: "(t.k === \"opaque\" || t.k === \"date\") && (v === null", to: "t.k === \"opaque\" && (v === null", gates: ["G2", "directed"] },
-    { name: "the range of a stored or sent date not checked", file: E, from: "if (!this.branch(ok)) throw new RuntimeErr(`${what} is outside", to: "if (t.k === \"int\" && !this.branch(ok)) throw new RuntimeErr(`${what} is outside", gates: ["G2", "directed"] },
-    { name: "a duration literal added in ms", file: E, from: UNIT, to: "if (e.unit && e.r.k !== \"dur\") r = (r as number) / e.unit;", gates: ["G2", "directed"] },
-    { name: "a value of a duration type added in ms", file: E, from: UNIT, to: "if (e.unit && e.r.k === \"dur\") r = (r as number) / e.unit;", gates: ["G2", "directed"] },
-    { name: "a duration field always of its first value", file: E, from: "case \"duration\": return t.values;", to: "case \"duration\": return t.values.slice(0, 1);", gates: ["G2", "directed"] },
-    { name: "the last unit of a range never sent", file: E, from: "hi: BigInt(t.n - 1) });", to: "hi: BigInt(Math.max(0, t.n - 2)) });", gates: ["G2", "directed"] },
-    { name: "a counterexample with its dates as indices", file: E, from: "s.act.values, \"out\") as Value[]", to: "s.act.values, \"out\").map((_x, i) => (s.act as { values: Value[] }).values[i])", gates: ["G2", "directed"] },
-    { name: "the dates left out of the check of a renamed counterexample", file: E, from: " || (t.k === \"date\" && v !== null) ? `$=${v}`", to: " ? `$=${v}`", gates: ["G2"] },
+    { name: "a piece built one unit longer", file: "check/calendar-table.ts", from: "pieces.push({ hi: lo + end - 1, add,", to: "pieces.push({ hi: lo + end - (end < out.length ? 0 : 1), add,", by: { check: [] } },
+    { name: "a value piece built with the wrong constant", file: "check/calendar-table.ts", from: "c: add ? first - (lo + k) : first", to: "c: add ? first - (lo + k) : first + 1", by: { check: [] } },
+    { name: "the table budget skipped", file: E, from: "if (calls > BigInt(this.budget)) throw", to: "if (calls < 0n) throw", by: { budget: [] } },
+    { name: "each table charged alone", file: E, from: "const calls = this.calls + callsOf(", to: "const calls = callsOf(", by: { budget: [] } },
+    { name: "a table charged at each use", file: E, from: "if (!this.own.has(key)) {", to: "if (this.own.has(key)) this.calls += callsOf(lo, hi, nlo, nhi);\n    if (!this.own.has(key)) {", by: { budget: [] } },
+    { name: "the interval of every place that of the program", file: E, from: "return { ...this.slotSym(Number(x.slice(1))), ...this.ranges.get(x) };", to: "return this.slotSym(Number(x.slice(1)));", by: { directed: ["a table of the date's range, beside an integer of range 10^9"] } },
+    { name: "'== none' that ignores the none", file: E, from: UNIT, to: `${UNIT} if (r === null && l !== null) r = this.cst(0n);`, by: { G2: [673], directed: ["a none is not a date, on either side"] } },
+    { name: "two nones that are not equal", file: E, from: UNIT, to: `${UNIT} if (l === null && r === null) return e.op === "!=";`, by: { G2: [55], directed: ["two dates that are both none are equal"] } },
+    { name: "'==' with a none raises an error", file: E, from: NONE, to: "if (l === null || r === null) throw", by: { G2: [43], directed: ["two dates that are both none are equal"] } },
+    { name: "a none on the right raises none", file: E, from: NONE, to: "if (r === null && e.op !== \"==\" && e.op !== \"!=\") r = 0; if (l === null && e.op !== \"==\" && e.op !== \"!=\") throw", by: { G2: [419], directed: ["a none on the right of '-'"] } },
+    { name: "a none sent", file: E, from: "    try { return checkValue(t, v, what); }", to: "    if (t.k === \"date\") return null as unknown as Value;\n    try { return checkValue(t, v, what); }", by: { G2: [205], directed: ["a none sent"] } },
+    { name: "a none stored raises the error of sending it", file: E, from: "(t.k === \"opaque\" || t.k === \"date\") && (v === null", to: "t.k === \"opaque\" && (v === null", by: { G2: [43], directed: ["a variable set to none again"] } },
+    { name: "the range of a stored or sent date not checked", file: E, from: "if (!this.branch(ok)) throw new RuntimeErr(`${what} is outside", to: "if (t.k === \"int\" && !this.branch(ok)) throw new RuntimeErr(`${what} is outside", by: { G2: [45], directed: ["a field one unit before the range"] } },
+    { name: "a duration literal added in ms", file: E, from: UNIT, to: "if (e.unit && e.r.k !== \"dur\") r = (r as number) / e.unit;", by: { G2: [70], directed: ["units and durations count the same"] } },
+    { name: "a value of a duration type added in ms", file: E, from: UNIT, to: "if (e.unit && e.r.k === \"dur\") r = (r as number) / e.unit;", by: { G2: [197], directed: ["the last value of a duration field"] } },
+    { name: "a duration field always of its first value", file: E, from: "case \"duration\": return t.values;", to: "case \"duration\": return t.values.slice(0, 1);", by: { G2: [233], directed: ["the last value of a duration field"] } },
+    { name: "the last unit of a range never sent", file: E, from: "hi: BigInt(t.n - 1) });", to: "hi: BigInt(Math.max(0, t.n - 2)) });", by: { G2: [35], directed: ["a store one unit after the range"] } },
+    { name: "a counterexample with its dates as indices", file: E, from: "s.act.values, \"out\") as Value[]", to: "s.act.values, \"out\").map((_x, i) => (s.act as { values: Value[] }).values[i])", by: { G2: [5], directed: ["a none on the left of '<'"] } },
+    { name: "the dates left out of the check of a renamed counterexample", file: E, from: " || (t.k === \"date\" && v !== null) ? `$=${v}`", to: " ? `$=${v}`", by: { G2: [9] } },
+    // an engine that ignores the date: the cells of run-e4.ts --dates name what replaces it
+    { name: "the first unit stored for any date", file: E, from: STORED, to: "null : this.checked(t, t.k === \"date\" ? this.cst(0n) : v, `'${s.name}'`, where);", by: { G2: [105], directed: ["a store one unit after the range"] } },
+    { name: "the last unit stored for any date", file: E, from: STORED, to: "null : this.checked(t, t.k === \"date\" ? this.cst(BigInt(t.n - 1)) : v, `'${s.name}'`, where);", by: { G2: [105], directed: ["a store beyond 2^53 units"] } },
+    { name: "the first unit sent for any date", file: E, from: SENT, to: "this.checked(msg.fields[i].type, msg.fields[i].type.k === \"date\" && this.eval(a, st, env, sends, choose) !== null ? this.cst(0n) : this.eval(a, st, env, sends, choose), `field", by: { G2: [70], directed: ["a field one unit before the range"] } },
   ];
-  const SEEDS = FOCI.length * 20;
-  const programs = Array.from({ length: SEEDS }, (_, i) => generateDates(i + 1)).map((g) => ({ g, e2: check(g.service, g.component) }));
+  /** the random programs a mutation is found on */
+  const seeds = Array.from({ length: FOCI.length * 60 }, (_, i) => i + 1), programs = new Map<number, { g: ReturnType<typeof generateDates>; e2: E4Result }>();
+  const program = (seed: number) => { if (!programs.has(seed)) { const g = generateDates(seed); programs.set(seed, { g, e2: check(g.service, g.component) }); } return programs.get(seed)!; };
   await eachMutant(MUTATIONS, async (m, mutated, load) => {
     const build = m.file === "check/calendar-table.ts" ? ((await load(m.file)) as { buildTable: typeof buildTable }).buildTable : buildTable;
-    /** what fails first in each gate, or null */
-    const fails: Record<Gate, () => string | null> = {
-      G2: () => { const p = programs.find(({ g, e2 }) => compareE4(g.service, g.component, e2, mutated, !g.copies).bad); return p ? `random program ${p.g.seed}` : null; },
-      directed: () => wrongOf(mutated, true)[0]?.replace(/: .*/, "") ?? null,
-      bits: () => { try { return bitsBad(mutated, true)[0]?.replace(/: .*/, "") ?? null; } catch { return "an internal error"; } },
-      check: () => {
+    const gates: Record<Gate, MutantGate> = {
+      G2: { programs: () => seeds, bad: (x) => { const { g, e2 } = program(x as number); return e2.result === "inconclusive" ? null : compareE4(g.service, g.component, e2, mutated, !g.copies).bad?.why ?? null; } },
+      directed: { programs: () => DIRECTED.map((d) => d.name), bad: (x) => rowBad(mutated, DIRECTED.findIndex((d) => d.name === x)) },
+      bits: { bad: () => { try { return bitsBad(mutated, true)[0]?.replace(/: .*/, "") ?? null; } catch { return "an internal error"; } } },
+      check: { bad: () => {
         const d = DIRECTED.find((x) => x.name === "two date types of one length")!;
         try { mutated(d.svc, d.comp, { engine: "bdd" }); return null; } catch (e) { return /^internal error: E4: a calendar table gives/.test((e as Error).message) ? (e as Error).message : null; }
-      },
-      rows: () => rowsBad(build),
-      budget: () => { try { return budgetBad(mutated)[0] ?? null; } catch { return "an internal error"; } },
+      } },
+      rows: { bad: () => rowsBad(build) },
+      budget: { bad: () => { try { return budgetBad(mutated)[0] ?? null; } catch { return "an internal error"; } } },
     };
-    const got = (m as (typeof MUTATIONS)[number]).gates.map((x) => [x, fails[x]()] as const);
-    line(got.every(([, w]) => w !== null), `mutation "${m.name}" fails ${got.map(([x, w]) => `${x} (${w ?? "NOT FOUND"})`).join(", ")}`);
+    const { ok, text } = foundBy(m.name, (m as (typeof MUTATIONS)[number]).by, gates, process.argv.includes("--find"));
+    line(ok, text);
   }, true);
 }
 

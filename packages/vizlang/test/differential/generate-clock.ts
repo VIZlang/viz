@@ -25,8 +25,8 @@ export interface GeneratedClock { seed: number; service: string; component: stri
    *  `loose`, or a failure is gone, with everything else proved, in one of `tight`. They are the program with a variable
    *  that holds the first unit in place of now(…), and those whose condition reads now(…) a unit early or late. For a window, `loose` leaves it out; a window left out only adds runs,
    *  so no failure goes away with it, and `tight` has it one unit shorter at each end (or moved, when it is one unit). An
-   *  answer that is out of its window is not delivered, a deadlock: so on a requires port the failure is that one, and it
-   *  goes away without the window, `tight` too */
+   *  answer that is out of its window is not delivered, a deadlock: so on a requires port it is the other way round, a
+   *  failure goes away without the window (`tight`), and a proof fails with a shorter one (`loose`) */
   loose: Source[]; tight: Source[] }
 export interface Source { service: string; component: string }
 
@@ -70,8 +70,10 @@ export function generateClock(seed: number): GeneratedClock {
   const queue = copies ? int(1, 2) : 1;
   if (copies) D.n = Math.min(D.n, 3);
   const window = () => { const l = int(-2, 1); return [l, l + int(0, 2)]; };
-  // `w` is on the field d of Req, `w2` on what the focus reads: its second field, or the field of the answer
-  const w = window(), w2 = twice || asks ? window() : w;
+  // `w` is on the field d of Req, `w2` on what the focus reads: its second field, or the field of the answer. An answer
+  // waits for ever when a unit of the clock admits none of its dates or not all of them, so a proof needs a window that
+  // admits every date at every unit (`all`)
+  const w = window(), all = asks && chance(0.3), w2 = all ? [1 - D.n, D.n - 1] : twice || asks ? window() : w;
   const cmp = () => pick(["==", "!=", "<", "<=", ">", ">="]), eq = () => pick(["==", ">=", "<="]);
   const litD = () => at(D, int(0, D.n - 1)), litE = () => at(E, int(0, E.n - 1)), k = () => int(0, 2);
   const last = at(D, D.n - 1);
@@ -88,7 +90,13 @@ export function generateClock(seed: number): GeneratedClock {
       case "now in a window": return pick([`d - now(D) == ${int(w[0], w[1])}`, `d ${cmp()} now(D) and ${late}`, `a != none and d ${cmp()} a and a != now(D)`]);
       case "a second window": return pick([...ends("e", w2), ...ends("e", w2), `e - now(D) == ${int(w2[0], w2[1])} and ${late}`, `d ${cmp()} e`]);
       case "a window on a requires port": return pick([...ends("r", w2), ...ends("r", w2), `r - now(D) == ${int(w2[0], w2[1])} and ${late}`, `a != none and r ${cmp()} a and a != now(D)`]);
-      case "an external": return `chk(now(D)${pick(["", " + n", " - 1"])}) and ${pick([`now(D) > ${last}`, `now(D) ${cmp()} ${litD()}`, `a != none and now(D) - a ${cmp()} ${k()}`])}`;
+      case "an external": {
+        // the result is free, so the argument is in the verdict only by its size: the greatest one, at the last unit, is
+        // 2^53 - 1 or one more, or the least one, at the first unit, its negative or one less (in two steps: a program
+        // cannot write 2^53)
+        const over = int(0, 1), [least, most] = negative ? [-hi, 0] : [0, hi], n = chance(0.5), by = Number.MAX_SAFE_INTEGER;
+        return `chk(now(D) ${chance(0.5) ? `+ ${by - (D.n - 1) - (n ? most : 0) + over}` : `- ${by - 9} - ${9 + (n ? least : 0) + over}`}${n ? " + n" : ""}) and n != n`;
+      }
       case "calendar of now": return pick([`weekday(now(D)) == ${(new Date(D.a).getUTCDay() + 5) % 7}`, `day_start(now(D)) > ${last}`, `weekday(now(D)) ${eq()} ${int(0, 6)}`, `month_start(now(D)) ${cmp()} ${litD()}`, `now(D) - day_start(now(D)) ${eq()} ${k()}`, `add_months(now(D), n) ${cmp()} d`, `day_start(now(D)) == now(D) and a != none and a != now(D)`]);
       case "two clocks": return pick([`now(D) ${eq()} ${litD()} and now(E) ${eq()} ${litE()}`, `now(E) ${cmp()} ${litE()} or now(D) ${eq()} ${litD()}`, `now(E) - ${at(E, 0)} == ${k()} and now(D) - ${at(D, 0)} == ${k()}`]);
       case "two clocks stored": return pick([`h != none and now(E) - h ${eq()} ${k()} and now(D) ${cmp()} a`, `a != none and now(D) != a and now(E) == h`, `h != none and now(E) != h and now(D) == a`]);
@@ -126,7 +134,8 @@ export function generateClock(seed: number): GeneratedClock {
   const on = windowed ? w : [], second = twice || asks ? w2 : [], service = serviceOf(on, second), component = componentOf(cond);
   if (focus === "window" || focus === "now in a window" || twice || asks) {
     const [l, h] = w2, windowOf = (x: number[] | []): Source => ({ service: twice || asks ? serviceOf(on, x) : serviceOf(x, []), component });
-    return { seed, service, component, focus, named, two, opaque, trap, copies, negative, silent: silent || asks, split: copies && asks, loose: [windowOf([])], tight: asks ? [windowOf([])] : (h > l ? [[l + 1, h], [l, h - 1]] : [[l + 1, h + 1], [l - 1, h - 1]]).map(windowOf) };
+    const shorter = (h > l ? [[l + 1, h], [l, h - 1]] : [[l + 1, h + 1], [l - 1, h - 1]]).map(windowOf);
+    return { seed, service, component, focus, named, two, opaque, trap, copies, negative, silent: silent || asks, split: copies && asks, loose: asks ? shorter : [windowOf([])], tight: asks ? [windowOf([])] : shorter };
   }
   // now(…) as a variable that keeps the first unit (a literal has no type of its own, which weekday(…) needs), or read a
   // unit early or late by the condition

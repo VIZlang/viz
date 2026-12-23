@@ -51,6 +51,9 @@ let disagreements = 0;
 const digests: string[] = [];
 /** the programs a cell counts by a second verdict, after which it tries no more */
 const ENOUGH = 2;
+/** the cells of --dates that name what replaces the date (`others` of generate-dates.ts) */
+const OTHERS: Record<string, string[]> = { store: ["the date received", "the first unit", "the last unit"], send: ["another date"], argument: ["an integer one unit away"] };
+for (const f of Object.keys(OTHERS)) OTHERS[f] = OTHERS[f].map((x) => `, not with ${x}`);
 const loadError = (p: { service: string; component: string }): string | null => { try { buildModel(parse(p.service, "service"), parse(p.component, "component")); return null; } catch (e) { return (e as Error).message; } };
 const t0 = Date.now();
 
@@ -88,14 +91,18 @@ for (const seed of sh.seeds) {
     // the generator gives programs that differ in the focus only, a proof fails in one of them, or a failure is gone and
     // everything else proved (a type error or an inconclusive result says nothing of the focus). Tried until the cell
     // has `ENOUGH`
-    const proof = e2.result === "proved", kind = e2.result === "violation" ? e2.kind : "", changed = "other" in dated ? dated.other : undefined;
-    const others = ticking ? (proof ? ticking.loose : ticking.tight) : changed !== undefined ? [{ service: g.service, component: changed }] : null;
-    const broken = [...(ticking ? [...ticking.loose, ...ticking.tight] : others ?? [])].map(loadError).find((x) => x !== null);
+    const proof = e2.result === "proved", kind = e2.result === "violation" ? e2.kind : "", changed = "others" in dated ? dated.others?.map((o) => ({ ...o, service: g.service })) : undefined;
+    const broken = (ticking ? [...ticking.loose, ...ticking.tight] : changed ?? []).map(loadError).find((x) => x !== null);
     if (broken) { fail(`a program that differs in the focus does not load: ${broken}`); continue; }
     const cell = `cell: ${dated.focus}, ${proof ? "proved" : "trapped"}`, quiet = kind === "deadlock" || kind === "obligation";
-    const own = proof ? !ticking || ticking.trap || ticking.silent : quiet ? ticking?.silent : e2.result === "violation" && ((e2.property === "p0" && ticking?.trap !== false) || (kind === "runtime_error" && changed !== undefined));
+    const own = proof ? !ticking || ticking.trap || ticking.silent : quiet ? ticking?.silent : e2.result === "violation" && ((e2.property === "p0" && ticking?.trap !== false) || (kind === "runtime_error" && ["send", "argument", "an external"].includes(dated.focus)));
     const cells = [cell, ...(ticking && quiet ? [`cell: ${kind}`] : []), ...(ticking?.negative ? [`cell: negative integers, ${proof ? "proved" : "trapped"}`] : [])];
-    if (own && (others ? cells.some((x) => (tally.get(x) ?? 0) < ENOUGH) && others.some((o) => { const r = check(o.service, o.component); return proof ? r.result === "violation" && r.kind !== "unreachable_goal" : r.result === "proved"; }) : dated.trap)) cells.forEach(bump);
+    const depends = (o: { service: string; component: string }) => { const r = check(o.service, o.component); return proof ? r.result === "violation" && r.kind !== "unreachable_goal" : r.result === "proved"; };
+    const wanted = (xs: string[]) => xs.some((x) => (tally.get(x) ?? 0) < ENOUGH);
+    if (own && ticking) { if (wanted(cells) && (proof ? ticking.loose : ticking.tight).some(depends)) cells.forEach(bump); }
+    // (one cell for each date that another engine could store or send in place of the right one)
+    else if (own && changed) for (const o of changed) { const x = `${cell}, not with ${o.name}`; if (wanted([x]) && depends(o)) bump(x); }
+    else if (own && dated.trap) bump(cell);
     if (ticking?.copies) bump(`cell: a copied message, ${e2.result}`);
     if (e2.result === "violation" && e2.code !== undefined) bump(`cell: ${e2.code}`);
     if (dated.named) bump(`cell: a named zone, ${e2.result}`);
@@ -134,11 +141,10 @@ if (edge && count >= 100) {
 }
 // and those of --dates every cell: each operation in a proof and in a failure that depends on it, each error of a date
 if ((dates && count >= 1000) || (clock && count >= 400)) {
-  // (without its window a proof stays a proof on a requires port, where a date out of it is a deadlock)
-  const cells = clock ? [...CLOCK_FOCI.flatMap((f) => [...(f === "a window on a requires port" ? [] : [`${f}, proved`]), `${f}, trapped`]), ...["a named zone", "two clocks"].flatMap((x) => [`${x}, proved`, `${x}, violation`]),
+  const cells = clock ? [...CLOCK_FOCI.flatMap((f) => [`${f}, proved`, `${f}, trapped`]), ...["a named zone", "two clocks"].flatMap((x) => [`${x}, proved`, `${x}, violation`]),
     "a counterexample where time passes", "a counterexample where time passes twice", "the counterexample of the default engine, step by step", "the times of the default engine, where time passes",
     "deadlock", "obligation", "negative integers, proved", "negative integers, trapped", "a copied message, proved", "a copied message, violation", "runtime.date_out_of_range"]
-    : [...FOCI.flatMap((f) => [`${f}, proved`, `${f}, trapped`]), "a named zone, proved", "a named zone, violation",
+    : [...FOCI.flatMap((f) => (OTHERS[f] ?? [""]).flatMap((x) => [`${f}, proved${x}`, `${f}, trapped${x}`])), "a named zone, proved", "a named zone, violation",
     ...["date_none", "none_sent", "date_out_of_range", "calendar_out_of_range", "months_out_of_range", "beyond_exact", "out_of_range"].map((c) => `runtime.${c}`)];
   const empty = cells.filter((k) => !of(`cell: ${k}`));
   if (empty.length) { console.log(`E4 differential test FAILED: no program reached ${empty.join("; ")}`); process.exit(1); }

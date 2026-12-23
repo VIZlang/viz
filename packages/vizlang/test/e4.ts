@@ -10,8 +10,7 @@ import { fileURLToPath } from "node:url";
 import { check as checkAny, runComponent } from "../src/check/oracle.js";
 import { compareE4 } from "./differential/compare-e4.js";
 import { digestOf, golden, record } from "./differential/e4-golden.js";
-import { generateInts } from "./differential/generate-ints.js";
-import { type Mutation, eachMutant } from "./mutant.js";
+import { type FoundBy, type Mutation, eachMutant, foundBy } from "./mutant.js";
 
 let failures = 0, passes = 0;
 const line = (ok: boolean, what: string) => {
@@ -127,7 +126,9 @@ service S { provides p: C  external e(v: ${N}${two ? `, w: ${N}` : ""}): bool }`
     ["intermediate values beyond the edge, stored back inside", "x = a up up - a + a up - a + a - (0 up up up) send p!Ok(x)", false, null],
     ["comparisons of values beyond the edge", "if a up == a or a + a + a != a + a + a { x = a up }  send p!Ok(a)", false, null],
   ];
-  const wrong = (engine: typeof checkAny): string[] => cases.flatMap(([what, body, two, code]) => [true, false].flatMap((top) => {
+  /** what is wrong with an engine's E4 on the programs, or on the one named */
+  const wrong = (engine: typeof checkAny, only?: string): string[] => cases.flatMap(([what, body, two, code]) => [true, false].flatMap((top) => {
+    if (only !== undefined && only !== `${what}, at the ${top ? "top" : "bottom"}`) return [];
     const { svc: s, comp: c } = program(top, body, two);
     const e2 = checkAny(s, c);
     const got = e2.result === "violation" && e2.kind === "runtime_error" ? e2.code : e2.result === "proved" ? null : show(e2);
@@ -148,22 +149,21 @@ service S { provides p: C  external e(v: int[-${M}..${M}]): bool }`;
     line(r.result === "violation" && r.code === "runtime.beyond_exact" && (at === null ? Math.abs(a) > M / 2 : a === at) && replays(whole, c, r), `e(${arg}) over -(2^53 - 1)..2^53 - 1: ${show(r)}, a = ${a}`);
   }
 
-  // each mutation must fail a program above, or a random one at the edges (test/differential/run-e4.ts --edge)
+  // each mutation must fail a program above: the one written beside it (test/mutant.ts; `tsx test/e4.ts --find` prints them)
   const CHECK = "this.bdd.and(this.cmp(x, \">=\", this.cst(-EXACT)), this.cmp(x, \"<=\", this.cst(EXACT)))";
-  const MUTATIONS: Mutation[] = [
-    { name: "an external's argument not checked", file: "check/e4.ts", from: "return this.exact(v, e.name);", to: "return this.place(v);" },
-    { name: "checked above only", file: "check/e4.ts", from: CHECK, to: "this.cmp(x, \"<=\", this.cst(EXACT))" },
-    { name: "checked below only", file: "check/e4.ts", from: CHECK, to: "this.cmp(x, \">=\", this.cst(-EXACT))" },
-    { name: "2^53 taken as exact", file: "check/e4.ts", from: "const EXACT = BigInt(Number.MAX_SAFE_INTEGER);", to: "const EXACT = BigInt(Number.MAX_SAFE_INTEGER) + 1n;" },
-    { name: "2^53 - 1 taken as beyond", file: "check/e4.ts", from: "const EXACT = BigInt(Number.MAX_SAFE_INTEGER);", to: "const EXACT = BigInt(Number.MAX_SAFE_INTEGER) - 1n;" },
-    { name: "every computed argument refused", file: "check/e4.ts", from: CHECK, to: "0" },
-    { name: "a stored value's range not checked", file: "check/e4.ts", from: "if (!this.branch(ok)) throw new RuntimeErr(`${what} is outside", to: "if (false) throw new RuntimeErr(`${what} is outside" },
+  const MUTATIONS: (Mutation & { by: FoundBy<"edge"> })[] = [
+    { name: "an external's argument not checked", file: "check/e4.ts", from: "return this.exact(v, e.name);", to: "return this.place(v);", by: { edge: ["the second argument of two, at the top"] } },
+    { name: "checked above only", file: "check/e4.ts", from: CHECK, to: "this.cmp(x, \"<=\", this.cst(EXACT))", by: { edge: ["the argument of a call after another, at the bottom"] } },
+    { name: "checked below only", file: "check/e4.ts", from: CHECK, to: "this.cmp(x, \">=\", this.cst(-EXACT))", by: { edge: ["the same, negated, at the bottom"] } },
+    { name: "2^53 taken as exact", file: "check/e4.ts", from: "const EXACT = BigInt(Number.MAX_SAFE_INTEGER);", to: "const EXACT = BigInt(Number.MAX_SAFE_INTEGER) + 1n;", by: { edge: ["the argument of a call after another, at the bottom"] } },
+    { name: "2^53 - 1 taken as beyond", file: "check/e4.ts", from: "const EXACT = BigInt(Number.MAX_SAFE_INTEGER);", to: "const EXACT = BigInt(Number.MAX_SAFE_INTEGER) - 1n;", by: { edge: ["the same, negated, at the top"] } },
+    { name: "every computed argument refused", file: "check/e4.ts", from: CHECK, to: "0", by: { edge: ["an external's argument that leaves the exact integers and comes back, at the top"] } },
+    { name: "a stored value's range not checked", file: "check/e4.ts", from: "if (!this.branch(ok)) throw new RuntimeErr(`${what} is outside", to: "if (false) throw new RuntimeErr(`${what} is outside", by: { edge: ["a field sent, at the bottom"] } },
   ];
-  const SEEDS = 60;
-  const programs = Array.from({ length: SEEDS }, (_, i) => generateInts(i + 1, true)).map((g) => ({ g, e2: checkAny(g.service, g.component) }));
+  const names = cases.flatMap(([what]) => ["top", "bottom"].map((end) => `${what}, at the ${end}`));
   await eachMutant(MUTATIONS, (m, mutated) => {
-    const directed = wrong(mutated).length, random = programs.filter(({ g, e2 }) => compareE4(g.service, g.component, e2, mutated).bad).length;
-    line(directed > 0, `mutation "${m.name}": fails ${directed} of the ${2 * cases.length} programs above and ${random} of ${SEEDS} random ones`);
+    const { ok, text } = foundBy(m.name, (m as (typeof MUTATIONS)[number]).by, { edge: { programs: () => names, bad: (x) => wrong(mutated, x as string)[0] ?? null } }, process.argv.includes("--find"));
+    line(ok, text);
   });
 }
 

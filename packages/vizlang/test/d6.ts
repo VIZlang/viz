@@ -9,7 +9,7 @@ import { check, runComponent } from "../src/check/oracle.js";
 import { Runtime } from "../src/runtime/index.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
 import { compareE4 } from "./differential/compare-e4.js";
-import { cutBad, generateCuts } from "./differential/generate-cuts.js";
+import { cutBad, cutText, generateCuts } from "./differential/generate-cuts.js";
 
 let failures = 0, passes = 0;
 const line = (ok: boolean, what: string) => {
@@ -56,7 +56,12 @@ console.log("[E2: the cut]");
 console.log("[E4: the cut]");
 {
   const r = check(svc(""), comp(calls(13)), { engine: "bdd" });
-  line(r.result === "inconclusive" && !!r.cut && !r.cut.includes("$") && (r as { engine?: string }).engine === "bdd", `13 calls: inconclusive, naming the cut (${show(r)})`);
+  line(r.result === "inconclusive" && r.cut === cutText("p") && (r as { engine?: string }).engine === "bdd", `13 calls: inconclusive, naming the cut (${show(r)})`);
+  // a goal that only the cut run could reach is not said to be unreachable
+  for (const engine of [undefined, "bdd"] as const) {
+    const g = check(svc("  goal answered: reach cli!Reply\n", undefined, "reply"), comp("", `${calls(13)} send cli!Reply`), { engine });
+    line(g.result === "inconclusive" && !!g.cut, `13 calls before the message that a goal reaches${engine ? "" : ", in E2"}: the cut, not an unreachable goal (${show(g)})`);
+  }
   const r12 = check(svc(""), comp(calls(12)), { engine: "bdd" });
   line(r12.result === "proved", `exactly 12 calls: proved, as in 0.1 (${show(r12)})`);
   const rp = check(svc("  property no_bad: never cli?Bad\n"), comp(calls(13)), { engine: "bdd" });
@@ -81,15 +86,16 @@ console.log("[E4: a cut is of one action at one state, as in E2]");
     line(show(r2).startsWith(want) && show(r4).startsWith(want), `${name}: ${want} in both (E2 ${show(r2)}; E4 ${show(r4)})`);
   }
   const n = new Map<string, number>();
-  let bad: string | null = null;
+  let bad: string | null = null, goals = 0;
   for (let seed = 1; seed <= 300 && !bad; seed++) {
     const g = generateCuts(seed, false), e2 = check(g.service, g.component);
-    const why = cutBad(compareE4(g.service, g.component, e2), e2);
+    const why = cutBad(compareE4(g.service, g.component, e2), e2, g.component);
     if (why) bad = `random program ${seed}: ${why}`;
     n.set(e2.result, (n.get(e2.result) ?? 0) + 1);
+    if (e2.result === "inconclusive" && g.service.includes("goal ")) goals++;
   }
   const of = (k: string) => n.get(k) ?? 0;
-  line(!bad && of("violation") > 50 && of("inconclusive") > 50 && of("proved") > 10, bad ?? `300 random programs with runs of more than 12 results: ${of("violation")} violations, ${of("inconclusive")} cuts and ${of("proved")} proofs, the same in E2 and E4`);
+  line(!bad && of("violation") > 50 && of("inconclusive") > 50 && of("proved") > 10 && goals > 20, bad ?? `300 random programs with runs of more than 12 results: ${of("violation")} violations, ${of("inconclusive")} cuts (${goals} with a goal) and ${of("proved")} proofs, the same in E2 and E4`);
 }
 
 console.log("[the keyed checker: the cut, and the memo of a pure external]");
