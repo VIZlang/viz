@@ -135,8 +135,12 @@ export function generateFrontend(seed: number): { service: string; component: st
   // a timer has no conversation: on a keyed port the component keeps the key it owes
   const busyKey = keyed ? "if owes != none { send cli[owes]!Busy  owes = none }" : "if owes { owes = false  send cli!Busy }";
   const owe = keyed ? "owes = c" : "owes = true";
-  const how = form === "only if" || chain || refusals ? "now" : form?.startsWith("respond") ? "timer" : made ? choose(["now", "now", "now", "timer", "timer", ...(backend ? ["backend", "backend"] : []), ...(form !== "goal" && some(0.3) ? ["bug"] : [])])
+  // one program of three with a backend has a fault on the way to it, chosen by the seed, so that the choices above are
+  // the same with it and without; and unless its form needs another way to reply, it replies when the backend answers
+  const fault = backend && seed % 3 === 0 ? ["loss 1 on be", "dup 1 on be", "loss 1 on be  dup 1 on be"][Math.floor(seed / 3) % 3] : null;
+  const drawnHow = form === "only if" || chain || refusals ? "now" : form?.startsWith("respond") ? "timer" : made ? choose(["now", "now", "now", "timer", "timer", ...(backend ? ["backend", "backend"] : []), ...(form !== "goal" && some(0.3) ? ["bug"] : [])])
     : choose(["now", "now", "timer", "timer", "timer", ...(backend ? ["backend", "backend", "backend", "backend"] : []), "bug"]);
+  const how = fault && !(form === "only if" || chain || refusals || form?.startsWith("respond")) ? "backend" : drawnHow;
   const onAsk: string[] = made && keyed ? [] : [count]; // a count triples the states
   if (how === "now") onReply(onAsk);
   if (how === "timer") {
@@ -170,10 +174,7 @@ export function generateFrontend(seed: number): { service: string; component: st
     "}",
     "",
   ].join("\n");
-  // one program of three with a backend has a fault on the way to it, chosen by the seed, so that the choices above are
-  // the same with it and without
-  const fault = `${seed % 2 ? "loss" : "dup"} 1 on be`;
-  return { service: !backend || seed % 3 ? service : service.includes("  faults { ") ? service.replace("  faults { ", `  faults { ${fault}  `) : service.replace(/\}\n$/, `  faults { ${fault} }\n}\n`), component };
+  return { service: !fault ? service : service.includes("  faults { ") ? service.replace("  faults { ", `  faults { ${fault}  `) : service.replace(/\}\n$/, `  faults { ${fault} }\n}\n`), component };
 }
 
 /** A program written by hand, with its verdict, and what the reference, which keeps every opaque name, needs to give it:

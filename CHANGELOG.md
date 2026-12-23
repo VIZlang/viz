@@ -65,9 +65,9 @@ breaking changes.
   until the runtime runs their rules. New codes `type.rr_*`, `type.read_*`, `type.sender_*`, `limit.read_arguments`,
   `syntax.request_clause_form` and `syntax.allow_form`; the example `examples/cart`; the gate `test/frontend.ts` with its
   mutations, and `run-timed.ts --frontend`, random programs against the reference explorer and against the rules written
-  a second time (which steps are possible; of each step the events, the refusals, the handler that runs and the whole state after, that of a violation too;
-  the faults on the requests and on the way to a backend;
-  and the checks on a state and the bounds of time; but not what a handler computes), with a sweep of the mutants of the step
+  a second time (which steps are possible; of each step the events, the refusals, the handler that runs and the
+  whole state after, that of a violation too, with every field of the result; the faults on the requests and on the way
+  to a backend; and the checks on a state and the bounds of time; but not what a handler computes), with a sweep of the mutants of the step
   function that says what those rules hold (`test/differential/sweep-rules.ts`, run by hand), which fails when a rule, or a form of property that reads a sender, has no program on some kind of port
   (docs/design/item9-proof.md, 11.1). `run-timed.ts` refuses a `--count` below 1, and says that a run of fewer than 150
   programs does not hold that table. No other program changes.

@@ -38,7 +38,7 @@ import type { State } from "../../src/run/step.js";
 import type { Value } from "../../src/lang/typecheck.js";
 import { type Inspect, referenceTimed } from "./regions.js";
 import { canon } from "./reference.js";
-import { BACKEND_CELLS, CELLS, comparable, rulesOf } from "./frontend-rules.js";
+import { BACKEND_CELLS, BACKEND_RANDOM, CELLS, comparable, rulesOf } from "./frontend-rules.js";
 import { parse } from "../../src/lang/parser.js";
 import { buildModel } from "../../src/lang/typecheck.js";
 import { endOfSeeds, shardOf } from "./shard.js";
@@ -180,10 +180,10 @@ for (const seed of sh.seeds) {
   bump(`agree: ${main.result === "proved" ? "proved" : `violation/${main.kind}`}`);
 }
 for (const cells of reached) for (const c of cells) bump(`rule ${c}`);
-for (const c of byHand) if (BACKEND_CELLS.includes(c)) bump(`rule ${c}`);
+for (const c of byHand) if (BACKEND_CELLS.includes(c)) bump(`by hand: ${c}`);
 ({ disagreements } = endOfSeeds(sh, { disagreements, tally }));
 console.log(`timed differential test: ${count} random programs (seeds ${from}..${from + count - 1}) in ~${((Date.now() - t0) / 1000).toFixed(1)} s`);
-for (const [k, v] of [...tally].sort()) if (verbose || !k.startsWith("rule ")) console.log(`  ${k}: ${v}`);
+for (const [k, v] of [...tally].sort()) if (verbose || !/^(rule|by hand:) /.test(k)) console.log(`  ${k}: ${v}`);
 const skipped = [...tally].filter(([k]) => k.startsWith("skipped")).reduce((a, [, v]) => a + v, 0);
 const proved = tally.get("agree: proved") ?? 0;
 const violated = [...tally].filter(([k]) => k.startsWith("agree: violation")).reduce((a, [, v]) => a + v, 0);
@@ -193,12 +193,15 @@ if (proved < count / 10 || violated < count / 10) { console.log(`timed different
 if (frontend) {
   const both = tally.get(HAND) ?? 0, alone = tally.get(ALONE) ?? 0;
   if (both + alone !== PROGRAMS.length || alone > 3) { console.log(`timed differential test FAILED: of the ${PROGRAMS.length} programs written by hand, ${both} were compared, and ${alone} have the checker's verdict alone (at most 3 may)`); process.exit(1); }
-  const missed = BACKEND_CELLS.filter((c) => !tally.get(`rule ${c}`));
+  const missed = BACKEND_CELLS.filter((c) => !tally.get(`by hand: ${c}`));
   if (missed.length) { console.log(`timed differential test FAILED: no program has these faults on a backend's port: ${missed.join("; ")}`); process.exit(1); }
   console.log(`  the programs written by hand reach the ${BACKEND_CELLS.length} cells of the faults on a backend's port`);
   // each rule on each kind of port, and each form of property that reads a sender (the table of G9-1): a rule no program
   // needs is not held. The table takes 150 programs: a run of fewer does not hold it, and says so
-  const least = Math.floor(count / 150), empty = CELLS.filter((c) => (tally.get(`rule ${c}`) ?? 0) < Math.max(least, 1));
+  const least = Math.floor(count / 150), unmet = BACKEND_RANDOM.filter((c) => !tally.get(`rule ${c}`));
+  if (least && unmet.length) { console.log(`timed differential test FAILED: no random program has these faults on a backend's port: ${unmet.join("; ")}`); process.exit(1); }
+  if (least) console.log(`  the random programs reach the ${BACKEND_RANDOM.length} of them that are of an exchange with no idempotent message`);
+  const empty = CELLS.filter((c) => (tally.get(`rule ${c}`) ?? 0) < Math.max(least, 1));
   if (least && empty.length) { console.log(`timed differential test FAILED: no program reaches ${empty.length} of ${CELLS.length} cells of the table of rules: ${empty.join("; ")}`); process.exit(1); }
   if (!least) console.log(`  the ${CELLS.length} cells of the table of rules are NOT held by a run of fewer than 150 programs: this one reaches ${CELLS.length - empty.length} of them`);
   else console.log(`  the ${CELLS.length} cells of the table of rules are reached, the least by ${Math.min(...CELLS.map((c) => tally.get(`rule ${c}`) ?? 0))} program(s)`);

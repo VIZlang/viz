@@ -9,7 +9,8 @@
 //
 // The operators: a statement is left out (`gone`); a condition, or a part of one, is always or never so (`true`,
 // `false`); a comparison takes or loses its equal case; + and - are exchanged; a number is one more or one less; a result,
-// an outcome, a kind of violation or a direction is another one of its kind; an action that is not possible is a step. A
+// an outcome, a kind of violation or a direction is another one of its kind; a result has a field less, or one of another
+// kind of result; an action that is not possible is a step. A
 // place no program reaches is counted, and its mutants are not run ("not reached": also a condition that has one value in
 // every program, so that its mutant is the source); nor are those of COPIES, the functions that copy a
 // state or freeze it, which test/share.ts and test/clone.ts compare with a plain copy (the rules hold only that no step
@@ -123,6 +124,13 @@ function schemata(text: string): string {
         return `(${mutant(node.parent, `${node.text} is ${n + 1}`)} ? ${n + 1} : ${n >= 1 ? `${mutant(node.parent, `${node.text} is ${n - 1}`)} ? ${n - 1} : ` : ""}${node.text})`;
       }
       if (node.kind === K.TrueKeyword || node.kind === K.FalseKeyword) { const to = node.kind === K.TrueKeyword ? "false" : "true"; return `(${mutant(node.parent, `${node.getText(file)} is ${to}`)} ? ${to} : ${node.getText(file)})`; }
+      if (ts.isObjectLiteralExpression(node)) {
+        // the fields of a result: one that it has is left out, and one of another kind of result is there
+        const has = (f: string) => node.properties.find((x) => x.name?.getText(file) === f), word = (f: string) => { const x = has(f); return x && ts.isPropertyAssignment(x) && ts.isStringLiteral(x.initializer) ? x.initializer.text : ""; };
+        const bad = word("k") === "violation" || (where.startsWith("check") && !!has("kind")), good = word("k") === "ok" && !!has("events");
+        const changes = (bad || good ? Object.entries(bad ? { property: '"p"', attempted: '{ port: "", dir: "!", msg: "", values: [] }', message: "", calls: "" } : { outcome: '"received"', calls: "" }) : []).flatMap(([f, value]) => (has(f) ? [`if (${mutant(node, `no ${f}`)}) delete o.${f};`] : value ? [`if (${mutant(node, `with ${f}`)}) o.${f} = ${value};`] : []));
+        if (changes.length) return `((o) => { ${changes.join(" ")} return o; })(${inner(node)})`;
+      }
       return inner(node);
     } finally { where = was; }
   };
@@ -149,25 +157,32 @@ try {
     vizSwap: (i: number, x: unknown, y: unknown) => { asked(); if (x !== y) { run.hit[i] = 1; if (run.on === i) return y; } return x; },
   });
   const at = (f: string) => import(pathToFileURL(path.join(tmp, "test", "differential", f)).href);
-  const { referenceTimed } = await at("regions.ts") as { referenceTimed: typeof Reference }, { rulesOf } = await at("frontend-rules.ts") as { rulesOf: typeof Rules };
+  const { referenceTimed } = await at("regions.ts") as { referenceTimed: typeof Reference }, { rulesOf, BACKEND_RANDOM } = await at("frontend-rules.ts") as { rulesOf: typeof Rules; BACKEND_RANDOM: string[] };
   const { PROGRAMS, generateFrontend } = await at("generate-frontend.ts") as { PROGRAMS: typeof Programs; generateFrontend: typeof Generate };
   Error.stackTraceLimit = 0;
   const programs = [...PROGRAMS.map((p) => ({ ...p })), ...Array.from({ length: count }, (_, k) => ({ what: `seed ${k + 1}`, ...generateFrontend(k + 1) }))];
-  /** one search with the rules: why it stopped, or "", and with `print` a print of all that the step function said */
-  const search = (p: { service: string; component: string }, print: boolean): { why: string; print: string } => {
+  /** one search with the rules: why it stopped, or "", and with `print` a print of all that the step function said; with
+   *  "names", each thing said is printed beside the state it is of, and the identities and opaque values of the two are
+   *  numbered as they come, so that two prints are equal when only these names differ */
+  const search = (p: { service: string; component: string }, print: boolean | "names", cells?: Set<string>): { why: string; print: string } => {
     const h = crypto.createHash("sha1");
-    const say = (...x: unknown[]) => { if (print) h.update(JSON.stringify(x)); };
+    const say = (...x: unknown[]) => {
+      if (!print) return;
+      const names = new Map<string, number>(), text = JSON.stringify(x);
+      h.update(print === true ? text : text.replace(/"id":\d+|#\d+/g, (n) => { if (!names.has(n)) names.set(n, names.size); return `${n[0]}${names.get(n)}`; }));
+    };
+    const of = (s: unknown) => (print === "names" ? [s] : []);
     const inspect: Inspect = (service, first, domain, component, impl) => {
-      const rules = rulesOf(p.service, service, first, domain, component, impl);
+      const rules = rulesOf(p.service, service, first, domain, component, impl, cells);
       say(first);
       return {
         named: (types) => { say(types); return rules.named(types); },
-        checked: (s, said) => { say(said); return rules.checked(s, said); },
-        bounds: (s, i, a) => { say(i.map((x) => [x.h, x.b]), a); return rules.bounds(s, i, a); },
-        listed: (s, as) => { say(as); return rules.listed(s, as); },
-        overdue: (s, w, said) => { say(said); return rules.overdue(s, w, said); },
+        checked: (s, said) => { say(...of(s), said); return rules.checked(s, said); },
+        bounds: (s, i, a) => { say(...of(s), i.map((x) => [x.h, x.b]), a); return rules.bounds(s, i, a); },
+        listed: (s, as) => { say(...of(s), as); return rules.listed(s, as); },
+        overdue: (s, w, said) => { say(...of(s), said); return rules.overdue(s, w, said); },
         stepped: (s, a, r, t) => {
-          if (r.k === "ok") say(r.k, r.outcome, r.events, r.state); else if (r.k === "violation") say(r.k, r.kind, r.property, r.events, r.attempted, r.state); else say(r.k);
+          say(...of(s), ...of(a), r);
           return rules.stepped(s, a, r, t);
         },
       };
@@ -181,10 +196,13 @@ try {
     } catch (e) { return { why: (e as Error).message || String(e), print: "" }; }
     return { why: "", print: h.digest("hex") };
   };
-  const reach = programs.map((p) => {
+  /** the print of a program up to its names, without a mutant: made when a mutant that only renames asks for it */
+  const named = new Map<number, string>();
+  const cells = new Set<string>();
+  const reach = programs.map((p, k) => {
     run.hit.fill(0);
     run.most = Infinity;
-    const { why, print } = search(p, true);
+    const { why, print } = search(p, true, k < PROGRAMS.length ? undefined : cells);
     if (why) throw new Error(`${p.what}: ${why}`);
     return { print, hit: run.hit.slice(), n: run.n };
   });
@@ -201,20 +219,25 @@ try {
     const says = `As of this version it makes ${mutants.length} mutants, and ${reached.length} are in a place that a program reaches: all are caught but ${listed("proof")} that have a proof and ${listed("open")} that are not held.`;
     if (!fs.readFileSync(path.join(pkgDir, "..", "..", "docs", "design", "item9-proof.md"), "utf8").replace(/\s+/g, " ").includes(says)) { bad++; console.log(`  11.1 of docs/design/item9-proof.md does not say: ${says}`); }
   }
+  // (the random programs alone, with these budgets, have the faults on the way to a backend)
+  const missed = count >= 95 ? BACKEND_RANDOM.filter((c) => !cells.has(c)) : [];
+  if (missed.length) { bad++; console.log(`  no random program has these faults on a backend's port: ${missed.join("; ")}`); }
   const tally = { rule: 0, crash: 0, gap: 0, none: 0, proof: 0, open: 0 };
   const reasons = new Map(ACCEPTED.flatMap((x) => x.names.map((n) => [n, "proof" in x ? { kind: "proof" as const, why: x.proof, renames: x.renames } : { kind: "open" as const, why: x.open }] as const)));
   // a name of the list that is no mutant, or whose place no program reaches, has no reason to be there
   if (part === 1) for (const n of reasons.keys()) if (!reached.some((i) => mutants[i].name === n)) { bad++; console.log(`  IN THE LIST, and not run: ${n}`); }
   if (!mine.length) { bad++; console.log("  no mutant is run: nothing here says that one is caught"); }
   for (const i of mine) {
-    const { name, line } = mutants[i], seeds = order.filter((k) => reach[k].hit[i]);
+    const { name, line } = mutants[i], known = reasons.get(name), renames = known?.kind === "proof" && known.renames, seeds = order.filter((k) => reach[k].hit[i]);
     run.on = i;
     let why = "", by = "", differs = "";
     for (const k of seeds) {
       run.most = 10 * reach[k].n + 100_000;
-      const r = search(programs[k], !differs);
+      const r = search(programs[k], !differs && (renames ? "names" : true));
       if (r.why) { why = r.why; by = programs[k].what; break; }
-      if (!differs && r.print !== reach[k].print) differs = programs[k].what;
+      if (differs) continue;
+      if (renames && !named.has(k)) { run.on = -1; named.set(k, search(programs[k], "names").print); run.on = i; }
+      if (r.print !== (renames ? named.get(k) : reach[k].print)) differs = programs[k].what;
     }
     run.on = -1;
     if (why) {
@@ -223,9 +246,8 @@ try {
       if (reasons.has(name)) { bad++; console.log(`  CAUGHT NOW, and still in the list: ${name}`); }
       continue;
     }
-    const known = reasons.get(name);
-    // a proof says that the search is the same one: it is false when a program's is another, but for the names in it
-    if (known?.kind === "proof" && differs && !known.renames) { bad++; console.log(`  THE PROOF IS FALSE: ${name}: another search on ${differs}, and the list says: ${known.why}`); }
+    // a proof says that the search is the same one (`renames`: up to the names in it): it is false when a program's is another
+    if (known?.kind === "proof" && differs) { bad++; console.log(`  THE PROOF IS FALSE: ${name}: another search on ${differs}, and the list says: ${known.why}`); }
     tally[known ? known.kind : differs ? "gap" : "none"]++;
     if (known) { if (verbose) console.log(`  known ${line} ${name} | ${known.kind}: ${known.why}`); continue; }
     bad++;
