@@ -191,7 +191,8 @@ export interface HandOff {
   entity: string;
   queue: Queue;
   messages: Outbound[];
-  /** the keys of the unit's outbox entries, in order */
+  /** the keys of the unit's outbox entries, in order. The last names the unit (`unitName`), in `settleUnit` too: no other
+   *  unit of the store ever has it, where the message ids are those of a reply and of each replay of it */
   keys: RecordKey[];
   /** the generation of the run that hands it (not of the run that committed it: durable-op6.md 2.2), and this store's
    *  id: the transport sends them as `Viz-Generation` and `Viz-Store` */
@@ -210,8 +211,9 @@ export interface HandOff {
    *  receiver may have taken it already. To a receiver that acts on copies (`DurableOptions.copies`) it is handed only
    *  once a commit has counted its copies against the `dup` budgets (4.7) */
   again: boolean;
-  /** false once the run has stopped, or the operator has settled the unit (OU, 11.5): a transport that tries again on its
-   *  own tests it in the same synchronous turn as each try (R6) */
+  /** false once the run has stopped, or the attempt is over: the operator has settled the unit (OU, 11.5), or a later
+   *  hand-off of its queue was made. It is never true again. A transport that tries again on its own tests it in the same
+   *  synchronous turn as each try (R6) */
   live(): boolean;
   /** keeps the unit from being handed again in this run, whatever wakes its publisher, until the function returned is
    *  called: for a unit that stays in flight and that another hand-off now would not settle (the HTTP adapter: a receiver
@@ -385,9 +387,9 @@ export function operatorStop(store: Store, generations: readonly number[], o: { 
   return { written, already };
 }
 
-/** OU, the operator's settlement of one unit (`DurableRuntime.settleUnit`, durable-op6.md 11.5): the port of its queue, the
- *  ids of its messages (every one left of it), what the operator asserts of it, why, and where the command is logged */
-export interface UnitSettlement { port: string; ids: readonly string[]; as: "taken" | "lost"; reason: string; log: (line: string) => void; at?: string }
+/** OU, the operator's settlement of one unit (`DurableRuntime.settleUnit`, durable-op6.md 11.5): the unit's name (the last of
+ *  `HandOff.keys`), what the operator asserts of it, why, and where the command is logged */
+export interface UnitSettlement { unit: RecordKey; as: "taken" | "lost"; reason: string; log: (line: string) => void; at?: string }
 
 /** The run has stopped (fenced, or stopped by `stop`): it takes no further action. */
 export class RunStopped extends Error { constructor(why: string) { super(`the run has stopped: ${why}`); this.name = "RunStopped"; } }
@@ -449,12 +451,11 @@ interface Mem {
    *  each with the id it was reported under */
   reported: Set<string>;
   occ: Map<string, string>;
-  /** the queues whose head unit may have been handed by an earlier run (3.6 step 4) */
-  again: Set<string>;
   /** D-FT-1: the unsettled outbox entries an attempt of which may have reached the receiver, its outcome unknown to
    *  this run: those of a unit a hand-off of this run answered `unknown`, or whose answer was not settled because the
    *  store or the clock threw (but a `lost` judged to be one), and those of the head unit of each queue at this run's restart (an earlier
-   *  run may have handed it). A later `lost` settles none of them (Lemma U, durable-proof.md 3.5). Memory is enough:
+   *  run may have handed it, 3.6 step 4: handed again, it is a copy). Each goes once its entry is settled, whoever settled
+   *  it. A later `lost` settles none of them (Lemma U, durable-proof.md 3.5). Memory is enough:
    *  what this run handed and did not settle is a head unit at the next run's restart */
   unknown: Set<RecordKey>;
   /** rule O (3.9), the mark: `all` once an operation of the store on x, the clock of a step on it, or a publisher before
@@ -491,7 +492,7 @@ interface Pub {
   from?: Peer;
   seen?: Peer[];
   bare?: boolean;
-  /** the hand-off of the unit in flight */
+  /** the hand-off of the unit in flight (none while its copies are counted, before it) */
   h?: HandOff;
   /** Q16: what this run heard of the attempts of the unit `unit` (its keys): `ok` while every attempt of it was handed
    *  by this run and answered with the fencing headers of one store, `store` (the first answer names it) */
@@ -501,10 +502,6 @@ interface Pub {
    *  only its own release ends (a late release of an earlier hold of the unit ends nothing); with `steps`, the hand-off a
    *  step taken makes ends it too */
   hold?: { keys: RecordKey[]; steps: boolean };
-  /** 11.5: the finding of the copies of the unit `keys` beyond its port's budget: what is left of the unit keeps its id */
-  beyond?: { keys: RecordKey[]; id: string };
-  /** OU: the attempt (its token) whose unit the operator settled: it writes no further try */
-  over?: number;
   /** the unit (its keys) whose copies a commit counted for a hand-off not made since (the store threw after that commit):
    *  its next hand-off is the one counted (its breach is owed as any committed one is: rule O) */
   counted?: { keys: RecordKey[] };
@@ -523,6 +520,9 @@ interface Committed { c: CommitId; id: string; breach: string[]; occ?: string[];
  *  itself: an attempt that throws reports the very list its StepError holds) */
 interface Capture { out: Outbound[]; sched: { t: Scheduled; un: boolean }[]; breach: string[]; occ: (string | null)[]; at: Map<readonly string[], number> }
 
+/** The name of a unit, given the keys of its entries, or of what a lazy receipt left of them (it settles the first ones):
+ *  its last entry's key, which no other unit of the store ever has */
+const unitName = (keys: readonly RecordKey[]): RecordKey => keys[keys.length - 1]!;
 /** The 0.1 runtime's queue of an outbound message: its port and, on a keyed port, its conversation. */
 const queueKey = (q: Queue) => canonical(q as unknown as Json);
 const emptyMon = (): Monitors => ({ seen: {}, last: {}, dup: [] });
@@ -535,8 +535,8 @@ function wholeOption(name: string, v: number | undefined, min: number): void {
 /** PO11 (ii): the id of a finding about a request before any step (a retry beyond the response horizon, a unit partly
  *  taken before, a copy whose record left the retention), or about a unit handed again beyond its port's `dup` budget
  *  (durable-op6.md 11.5): derived from the instance, the port, the conversation, the
- *  sorted message ids and the kind of finding, with no generation, so that every request that makes it, in any run,
- *  reports it with the same id */
+ *  sorted message ids (of a unit handed, its name in their place, which a replay's copy does not have) and the kind of
+ *  finding, with no generation, so that every request that makes it, in any run, reports it with the same id */
 const findingId = (x: string, port: string, conv: Json, ids: string[], kind: string): string =>
   `f-${sha256([x, port, conv, [...ids].sort(), kind] as Json).slice(0, 32)}`;
 /** PO11 (i): the id of the breaches a refused unit's observation commit records, from their occurrences' identities */
@@ -920,7 +920,7 @@ export class DurableRuntime {
 
   private mem(x: string): Mem {
     let m = this.mems.get(x);
-    if (!m) this.mems.set(x, (m = { acked: new Set(), handed: new Set(), effects: [], committed: false, listed: false, waits: false, quarantined: false, reported: new Set(), occ: new Map(), again: new Set(), unknown: new Set(), owes: "nothing", marks: 0, pumps: 0, paying: false }));
+    if (!m) this.mems.set(x, (m = { acked: new Set(), handed: new Set(), effects: [], committed: false, listed: false, waits: false, quarantined: false, reported: new Set(), occ: new Map(), unknown: new Set(), owes: "nothing", marks: 0, pumps: 0, paying: false }));
     return m;
   }
 
@@ -1150,10 +1150,7 @@ export class DurableRuntime {
       // to this run (D-FT-1), whatever ended the earlier run and whatever lifts R4's hold since (the stop records,
       // O2 (b), say that it acts no more, not that it did not act). Noted before any host callback of the restart, which
       // may take a step that hands a unit
-      for (const q of this.queuesOf(D)) {
-        m.again.add(q);
-        for (const k of this.headUnit(D, q)!.keys) m.unknown.add(k);
-      }
+      for (const q of this.queuesOf(D)) for (const k of this.headUnit(D, q)!.keys) m.unknown.add(k);
     }
     yield "rho2";
     // Q7: model time resumes at the larger of the wall clock and the largest instant the store holds
@@ -2234,7 +2231,8 @@ export class DurableRuntime {
       // earlier attempt of these entries was one of that unit, so what was heard of its attempts (`heard`) is theirs
       const rest = p.unit.some((k) => u.keys.includes(k));
       if (rest && p.heard?.unit === p.unit.join()) p.heard.unit = u.keys.join();
-      const again = m.again.has(qk) || rest;
+      // (one an earlier run may have handed is noted by its entries, at the restart: the next of the queue is none)
+      const again = rest || u.keys.some((k) => m.unknown.has(k));
       // PUBLISH line 3 (4.7, Q16): a unit that may have been handed before is, to a receiver that acts on copies, a copy
       // of each of its messages; they are counted against the port's `dup` budgets by a commit before the hand-off, so
       // that no copy is handed uncounted, even across a crash. That commit needs the window: a wake nested in a step
@@ -2261,12 +2259,12 @@ export class DurableRuntime {
       if (this.stopped || m.quarantined || p.token !== turn) return;
       if (m.expect !== at) continue;
       if (count && this.held.has(x)) return;
-      m.again.delete(qk);
       // the attempt is reserved before the count and π1: a wake nested there finds the publisher busy, and hands nothing
       p.busy = true;
       p.unit = u.keys;
       p.token = ++this.tokens;
       p.handing = true;
+      p.h = undefined;
       p.answer = undefined;
       p.from = undefined;
       p.seen = undefined;
@@ -2281,7 +2279,7 @@ export class DurableRuntime {
           // have been handed before: counted again at the next wake, unless the count was committed (`n.done`: what
           // threw came after it), which then stands for the next hand-off, its breach owed as any committed one (rule O)
           p.counted = n.done === undefined ? undefined : { keys: [...u.keys] };
-          this.free(p, token);
+          this.free(p);
           throw e;
         }
         const done = n.done!;
@@ -2294,10 +2292,10 @@ export class DurableRuntime {
           let left: typeof head | null = null;
           try {
             if (!this.stopped && !m.quarantined) { D = this.readFor(x).D; this.checkX(x, D); left = this.headUnit(D, qk); }
-          } catch (e) { this.free(p, token); this.keep(errs, e); this.rethrow(errs); return; }
+          } catch (e) { this.free(p); this.keep(errs, e); this.rethrow(errs); return; }
           if (!left || !left.keys.some((k) => was.includes(k))) {
             p.counted = undefined;
-            this.free(p, token);
+            this.free(p);
             s.handed = true; // (the publisher that goes on says for itself)
             yield* this.guardSteps(errs, this.publishSteps(x, qk, step));
             this.rethrow(errs);
@@ -2317,7 +2315,7 @@ export class DurableRuntime {
         ...(to !== undefined && echo !== undefined ? { echo: { store: to, generation: echo } } : {}),
         ...(to !== undefined ? { peer: to } : {}),
         ...(this.binding(P, u.queue.port, binds) ? { bound: true as const } : {}),
-        live: () => !this.stopped && p.over !== token,
+        live: () => !this.stopped && p.token === token,
         hold: (steps = false) => (p.token === token ? this.holdUnit(p, h.keys, steps) : () => {}),
         done: (how, from, seen, bare) => this.answered(x, qk, token, how, from, seen, bare),
       };
@@ -2334,17 +2332,19 @@ export class DurableRuntime {
       this.guard(errs, () => this.effect(x, "handoff", keys, () => { try { this.opts.transport?.(h); } catch (e) { threw = true; throw e; } }));
       for (const k of keys) { m.handed.add(k); m.effects.push(k); }
       yield "pi2";
-      // line 5: the check after every send
+      // line 5: the check after every send. (OU: once a command given from the hand-off itself has settled the unit, the
+      // attempt is over: what the transport answered, or threw, says nothing of a unit in flight)
+      const open = () => p.token === token;
       try { this.checkX(x, this.readOf(x)); } catch (e) {
         // the store threw at the read: the unit was handed. An answer still to come settles it; one that came already is
         // not settled, so the outcome is unknown, and the publisher is free: the attempt is heard as any other (Q16), and
         // reported `unknown` (its error after the store's, rule H)
         p.handing = false;
-        const over = p.answer !== undefined || threw;
+        const over = open() && (p.answer !== undefined || threw);
         if (over) {
           for (const k of keys) m.unknown.add(k);
           this.hear(p, p.from, p.bare ?? p.from === undefined);
-          this.free(p, token);
+          this.free(p);
         }
         this.keep(errs, e);
         if (over) this.guard(errs, () => this.opts.onUnknown?.(x, h));
@@ -2352,10 +2352,13 @@ export class DurableRuntime {
         return;
       }
       p.handing = false;
+      if (!open()) { // (the publisher finds its unit settled, and goes on with the queue)
+        yield* this.guardSteps(errs, this.publishSteps(x, qk, step));
+        this.rethrow(errs);
+        return;
+      }
       const how = p.answer ?? (threw ? "unknown" : undefined), from = p.from, seen = p.seen, bare = p.bare;
       if (how === undefined) { // line 6: wait for the transport
-        // (OU: a command given from the hand-off itself settled the unit, and no answer is to come)
-        if (p.over === token) { this.free(p, token); yield* this.guardSteps(errs, this.publishSteps(x, qk, step)); }
         this.rethrow(errs);
         return;
       }
@@ -2386,11 +2389,16 @@ export class DurableRuntime {
     return () => { if (p.hold === hold) p.hold = undefined; };
   }
 
-  /** frees the publisher `p` of the attempt `token`, when that attempt still holds it */
-  private free(p: Pub, token: number): void {
-    if (p.token !== token) return;
+  /** frees the publisher `p`, for the attempt that holds it: while one is counted or handed (`handing`), no other takes it */
+  private free(p: Pub): void {
     p.busy = false;
     p.handing = false;
+  }
+  /** OU: ends the attempt that holds `p`, its unit settled: no answer to it is one any more, and it is live no more. While it is
+   *  counted or handed, its publisher goes on from there, and frees `p` */
+  private over(p: Pub): void {
+    p.token = ++this.tokens;
+    if (!p.handing) this.free(p);
   }
 
   /**
@@ -2401,16 +2409,16 @@ export class DurableRuntime {
    * released (null: none, within the budget, or one this run reported), also when the check after the commit throws.
    */
   private *countSteps(s: { done?: PendingBreach | null }, x: string, D: Snapshot, r6: { outside: (q: Queue) => boolean; fenced: readonly number[]; stopped: ReadonlySet<number> }, p: Pub, u: { keys: RecordKey[]; entries: OutboxEntry[]; queue: Queue }): Gen<void> {
-    const m = this.mem(x), at = m.expect, port = u.queue.port, ids = u.entries.map((e) => messageOf(e).id);
+    const m = this.mem(x), at = m.expect, port = u.queue.port, ids = u.entries.map((e) => messageOf(e).id), unit = unitName(u.keys);
     const release = this.enter(x);
     let found: PendingBreach | null = null;
     try {
       const P = this.payloadOf(D);
       const mon = json(P.mon);
       const missed = this.spend(mon, port, ids.length);
-      const breach = missed ? [`the unit ${ids.join(", ")} handed again on '${port}': ${missed} of its ${ids.length} cop${ids.length === 1 ? "y" : "ies"} beyond the port's dup budget (Theorem 1': the runtime counts as copies every unit it hands again to a receiver that may act on copies)`] : [];
-      if (!missed || !u.keys.every((k) => p.beyond?.keys.includes(k))) p.beyond = missed ? { keys: [...u.keys], id: findingId(x, port, u.queue.conv ?? null, ids, "copies beyond the budget") } : undefined;
-      const id = p.beyond?.id, had = P.breaches.find((e) => e.id === id);
+      // (one id, one text: neither says how many copies there were, or what is left of the unit, which each count's trace does)
+      const breach = missed ? [`the unit ${unit} (its last message: ${ids[ids.length - 1]}) handed again on '${port}', beyond the port's dup budget (Theorem 1': the runtime counts as copies every unit it hands again to a receiver that may act on copies)`] : [];
+      const id = missed ? findingId(x, port, u.queue.conv ?? null, [unit], "copies beyond the budget") : undefined, had = P.breaches.find((e) => e.id === id);
       if (id !== undefined && !m.reported.has(id)) found = had ?? { id, breach };
       // the commit record's trace entry names the copies it counted (the audit of Q16's count), and the finding of those
       // beyond the budget
@@ -2429,37 +2437,38 @@ export class DurableRuntime {
    * settles them, `settledBy`). Before the log line and the commit, nothing is changed.
    */
   private *operatorSteps(x: string, o: UnitSettlement): Gen<void> {
-    const { port, as, reason, log } = o, ids = [...o.ids], at = o.at ?? new Date().toISOString();
+    const { unit, as, reason, log } = o, at = o.at ?? new Date().toISOString();
     if (as !== "taken" && as !== "lost") throw new Error(`settleUnit: a unit is settled as 'taken' or 'lost', not ${String(as)}`);
     if (typeof reason !== "string" || !reason.trim()) throw new Error("settleUnit: a reason is required (it is logged and kept in the settlement's trace)");
     this.alive(x);
     const release = this.enter(x), cap = this.capture(x), errs: HostErrors = { first: null, x };
     const m = this.mem(x);
-    let c: CommitId | null = null, qk = "", checked = false, failed = false, refusal: { e: unknown } | null = null, before: Mem["expect"] = null, of: { p: Pub; under: boolean } | undefined;
+    let c: CommitId | null = null, qk = "", checked = false, failed = false, refusal: { e: unknown } | null = null, before: Mem["expect"] = null, of: { p: Pub; mine: boolean } | undefined;
     try {
       // (a stop record the operator wrote just before, listed whatever the store was asked before)
       if (as === "lost") m.listed = false;
       const { D, r6 } = this.readFor(x);
       this.checkX(x, D);
       checked = true;
-      const named = [...ids].sort().join("\u0000");
-      const at0 = this.queuesOf(D).flatMap((q) => { const u = this.headUnit(D, q); return u && u.queue.port === port ? [{ q, u }] : []; })
-        .filter(({ u }) => u.entries.map((e) => messageOf(e).id).sort().join("\u0000") === named);
-      if (at0.length !== 1) throw new Error(`settleUnit: ${ids.join(", ") || "no message"} is not the unit at the head of a queue of '${x}' on '${port}', whole (a unit is named by the ids of every message left of it); nothing is changed`);
-      const { q, u } = at0[0]!;
+      const heads = this.queuesOf(D).map((q) => ({ q, u: this.headUnit(D, q)! })), idsOf = (u: { entries: OutboxEntry[] }) => u.entries.map((e) => messageOf(e).id);
+      const head = heads.find(({ u }) => unitName(u.keys) === unit);
+      if (!head) throw new Error(`settleUnit: ${unit} is not the unit at the head of a queue of '${x}' (a unit is named by the key of its last entry, the last of \`HandOff.keys\`); ${heads.map(({ u }) => `${unitName(u.keys)} (${idsOf(u).join(", ")}) is, on '${u.queue.port}'`).join("; ") || "no queue of it holds one"}; nothing is changed`);
+      const { q, u } = head, port = u.queue.port, ids = idsOf(u), named = `the unit ${unit} (${ids.join(", ")}) of '${x}' on '${port}'`;
       const runs = as === "lost" ? [...new Set(u.keys.flatMap((k) => mayAct({ read: D, r6 }, k, this.g)))].sort((a, b) => a - b) : [];
-      if (runs.length) throw new Error(`settleUnit: the unit ${ids.join(", ")} on '${port}' is not settled lost while run ${runs.join(", run ")}, which has no stop record, may still hand it (O3): once its process has ended, operatorStop writes the record; nothing is changed`);
-      const P = this.payloadOf(D), p = this.pub(x, q), under = p.busy && p.unit.some((k) => u.keys.includes(k));
+      if (runs.length) throw new Error(`settleUnit: ${named} is not settled lost while run ${runs.join(", run ")}, which has no stop record, may still hand it, as far as the store still shows (O3; of a unit whose commit record was released, every earlier run may): once its process has ended, operatorStop writes the record; nothing is changed`);
+      const P = this.payloadOf(D), p = this.pub(x, q), turn = p.token, mine = p.busy && p.unit.some((k) => u.keys.includes(k)), under = mine && p.h !== undefined;
       if (this.agedPorts.size) this.agedSafe(x, P);
       this.inner.importInstance(x, P.inst, true);
       for (const e of u.entries) { const s = messageOf(e); this.inner.settle(x, s.port, s.ref ?? s.id, as); }
       // logged first: a settlement the store has is never missing from the log
-      log(`OU: the operator asserts that the unit ${ids.join(", ")} of '${x}' on '${port}' ${as === "taken" ? "was taken by its receiver" : "was taken by no receiver, and will be by none"}, and settles it ${as}${under ? ", a hand-off of it under way" : ""} (${reason}; ${at})`);
+      log(`OU: the operator asserts that ${named} ${as === "taken" ? "was taken by its receiver" : "was taken by no receiver, and will be by none"}, and settles it ${as}${under ? ", a hand-off of it under way" : ""} (${reason}; ${at})`);
       if (this.stopped) throw new RunStopped("no settlement is made after the stop");
+      // (the host's log took an entry that handed it: the operator's word is of before that hand-off, and the line has none of it)
+      if (p.token !== turn) throw new Error(`settleUnit: ${named} was handed while its line was written; nothing is changed: the command is given again once what its receiver did is known`);
       qk = q;
       before = m.expect;
-      of = { p, under };
-      c = yield* this.commitSteps(x, D, r6, P, this.inner.exportInstance(x), { step: "settlement", breach: [...cap.breach], trace: { operator: { as, port, ids, reason, at } } });
+      of = { p, mine };
+      c = yield* this.commitSteps(x, D, r6, P, this.inner.exportInstance(x), { step: "settlement", breach: [...cap.breach], trace: { operator: { as, unit, port, ids, reason, at } } });
     } catch (e) {
       if (!checked || this.cutsEntry(e, x)) throw e; // (as in a tick)
       this.frame?.kept.push(e);
@@ -2468,9 +2477,8 @@ export class DurableRuntime {
       // (the expectation moved: the settlement is committed, whatever threw after it)
       if (of && m.expect !== before) {
         this.operatorUnits[as]++;
-        // the attempt under way writes no further try (its publisher finds its unit settled, below or at the next wake,
-        // and its answer is then one of an earlier attempt)
-        if (of.under) of.p.over = of.p.token;
+        // the attempt under way writes no further try, and its answer is one of an earlier attempt
+        if (of.mine) this.over(of.p);
       }
       this.cap.delete(x);
       failed = release();
@@ -2533,7 +2541,7 @@ export class DurableRuntime {
       const committed = s.at !== undefined && m.expect !== s.at;
       if (mine) {
         if (!committed && !(how === "lost" && s.judged)) for (const k of p.unit) m.unknown.add(k);
-        this.free(p, token);
+        this.free(p);
       }
       this.keep(errs, e);
       if (mine && !committed && h) this.guard(errs, () => this.opts.onUnknown?.(x, h));

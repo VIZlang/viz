@@ -1432,39 +1432,49 @@ and it ends when its release is called, at a later hold of the unit or with the 
 under 4.7's rule, and those beyond the port's `dup` budget are one finding ("One finding per unit", below): the waits
 bound the rate of the hand-offs, and the finding the number of the reports.
 
-**The operator's settlement (OU).** `DurableRuntime.settleUnit(x, { port, ids, as, reason, log })` settles the unit at
-the head of one queue of `x` as `taken` or as `lost`, on the operator's word: that the unit's receiver took it, or that
+**The operator's settlement (OU).** `DurableRuntime.settleUnit(x, { unit, as, reason, log })` settles the unit at the
+head of one queue of `x` as `taken` or as `lost`, on the operator's word: that the unit's receiver took it, or that
 no receiver took it and none will. The runtime cannot check it: it is the assumption **OU** of the ledger
 (durable-proof.md), as OL is for a stop record. A false `taken` is a loss that no budget covers, and a false `lost` a
 unit that acted at the peer and that this side goes on as if it had not. What the runtime can check it does, and refuses
 the command, with nothing changed, when it fails:
-- the ids are those of every message left of the unit at the head of a queue of the port: a command for a unit settled
-  meanwhile, or for one behind the head, settles nothing;
+- `unit` is the name of the unit at the head of a queue of `x`: a command for a unit settled meanwhile, or for one behind
+  the head, settles nothing, and is told the name and the messages of each head. A unit's name is the key of its last
+  outbox entry (the last of `HandOff.keys`), and no other unit of the store ever has it: the key holds the commit that
+  sent it. The ids of its messages are what the operator reads, not the name: a replay on a `dedup` port repeats a reply
+  under its id, as another unit (F1). A lazy receipt settles the first messages of a unit, never the last alone, so the
+  name stays that of what is left;
 - for `lost`, every earlier run that may still hand the unit has its stop record (its own, or the operator's, OL): a
   unit another process may still hand is not lost, whoever says so (O3, which this keeps). `taken` needs none: a later
-  hand-off of a unit that was taken is a copy, as it is of a unit whose answer settled it;
+  hand-off of a unit that was taken is a copy, as it is of a unit whose answer settled it. The runs named are those the
+  store does not exclude: once the commit record of a unit is released, every earlier run is (`mayAct`), and the refusal
+  says so;
 - a reason, which the log line holds. The line is written first (`log`), so a settlement the store has is never missing
-  from the log; one that throws stops the command.
+  from the log; one that throws stops the command, and so does one from which the host had the unit handed: the
+  operator's word is of before that hand-off.
 
-The settlement is one commit, with the step `settlement`, and its trace holds the assertion (`operator`: how, the port,
-the ids, the reason, the instant). It is computed as an answer's is (rule 2 or 6 of the model), and it is **no answer of
+The settlement is one commit, with the step `settlement`, and its trace holds the assertion (`operator`: how, the
+unit, the port, the ids, the reason, the instant). It is computed as an answer's is (rule 2 or 6 of the model), and it is **no answer of
 a receiver**: it raises no fence, learns and forgets no peer, and leaves R4's hold of the unit in place, as a lazy
 receipt does (the hold is lifted by the stop records, O2 (b)). An attempt of this run under way is ended by it: the
-transport writes no further try of it (`HandOff.live` is false), and its answer, if one comes, is one of an earlier
-attempt and changes nothing. The log line says that one was under way, since its bytes may still arrive, and the
+transport writes no further try of it (`HandOff.live` is false, for ever, whatever is settled after it), and its answer,
+if one comes, in the hand-off itself too, is one of an earlier attempt and changes nothing. What the run keeps of a unit
+is kept by the keys of its entries, and what it keeps of an attempt by the attempt's own number, so nothing of a settled
+unit is taken for the next one's: in particular the next unit is no copy because this one may have been handed before. The log line says that one was under way, since its bytes may still arrive, and the
 assertion covers them. Then the next unit of the queue is handed. `monitors().operatorUnits` counts these settlements of
 the run. The adapter's notices of a unit that waits so (one refused round after round, one recorded and not answered)
-name its ids and the command. Nothing of it crosses the network: a peer, of any version, sees the hand-offs stop, and
+give its name, its messages and the command. Nothing of it crosses the network: a peer, of any version, sees the hand-offs stop, and
 the next unit come. Nor does the store change its form: a run of an earlier version reads such a settlement as one a
 lazy receipt made, and a pending finding as any other.
 
 **One finding per unit.** The copies of one unit handed again beyond the port's `dup` budget are one finding, with an id
-computed from the instance, the port, the conversation and the ids of the unit (`f-…`, as Q10's findings have it: PO11
-(ii) of po11-proof.md), so with the same id at every count and in every run. It is recorded by the count that first goes
+computed from the instance, the port, the conversation and the unit's name (`f-…`, as Q10's findings have it from the
+ids of a request: PO11 (ii) of po11-proof.md), so with the same id and the same text at every count and in every run, and
+another for a replay's copy, which is another unit. It is recorded by the count that first goes
 beyond the budget, and reported once in a run, at least once across a crash. Each later count is committed as before (a
 copy is never handed uncounted), its trace names the finding (`beyond`), so that the counts under one id say how many
-copies there were, and it reports nothing. What is left of a unit that a lazy receipt settled in part keeps the finding
-of the whole unit within a run; a later run, which finds only the rest, names it by the ids left. The verdict is
+copies there were, and it reports nothing. What is left of a unit that a lazy receipt settled in part keeps its name, and so
+the finding of the whole unit, in this run and in a later one. The verdict is
 unchanged: a copy beyond the budget is a breach, reported.
 
 **A unit whose outcome is unknown for any other reason** (no answer to a try, an answer that is none, a settlement the
@@ -1821,7 +1831,7 @@ Lemma U).
 silent: `lost` is refused while an earlier run without a stop record may still hand the unit (O3 as decided: the
 operator writes that record first, OL), and `taken` is not; an attempt under way is ended by the command, and said in
 its log line, since a receiver that never answers has nearly always one under way; the command settles only the unit at
-the head, named by all of its ids. (33) PA-3 (b), one finding per unit for its copies beyond the budget (11.5). Not
+the head, by its name, the key of its last entry (not by its message ids, which a replay's copy has too). (33) PA-3 (b), one finding per unit for its copies beyond the budget (11.5). Not
 taken: a finding whose text is written again with the new count at each later one (a report made twice under one id
 would say two things).
 

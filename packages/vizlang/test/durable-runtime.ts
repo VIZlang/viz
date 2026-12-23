@@ -254,7 +254,7 @@ const HARNESS = "harness";
 const HTTP = "runtime/http.ts";
 const ERRORS = "runtime/errors.ts";
 /** the restart does not note the head units an earlier run may have handed (`Mem.unknown`, Lemma U) */
-const RESTART_UNNOTED: [string, string] = ["        for (const k of this.headUnit(D, q)!.keys) m.unknown.add(k);\n", ""];
+const RESTART_UNNOTED: [string, string] = ["      for (const q of this.queuesOf(D)) for (const k of this.headUnit(D, q)!.keys) m.unknown.add(k);\n", ""];
 const MUTATIONS: Mutation[] = [
   { name: "no-post-ack-check", what: "no check after the acknowledgement (STEP line 11)", file: DUR,
     edits: [["yield \"chi5\";\n        this.checkX(x, this.readOf(x));", "yield \"chi5\";"]] },
@@ -819,15 +819,15 @@ const MUTATIONS: Mutation[] = [
   { name: "lost-after-clean-stop", what: "Lemma U: a unit an earlier run may have handed is settled lost once its stop record lifted the hold", file: DUR,
     edits: [RESTART_UNNOTED] },
   { name: "again-marked-late", what: "Lemma U: the restart notes the units an earlier run may have handed only after its reports (a step taken from one hands such a unit as a first hand-off)", file: DUR,
-    edits: [["      for (const q of this.queuesOf(D)) {\n        m.again.add(q);\n        for (const k of this.headUnit(D, q)!.keys) m.unknown.add(k);\n      }\n", ""], ["    // (a transport that throws cuts no other instance's publishers either)\n", "    for (const x of healthy) for (const q of this.queuesOf(this.store.read(x))) { this.mem(x).again.add(q); for (const k of this.headUnit(this.store.read(x), q)!.keys) this.mem(x).unknown.add(k); }\n    // (a transport that throws cuts no other instance's publishers either)\n"]] },
+    edits: [RESTART_UNNOTED, ["    // (a transport that throws cuts no other instance's publishers either)\n", "    for (const x of healthy) for (const q of this.queuesOf(this.store.read(x))) for (const k of this.headUnit(this.store.read(x), q)!.keys) this.mem(x).unknown.add(k);\n    // (a transport that throws cuts no other instance's publishers either)\n"]] },
   { name: "again-whole-unit", what: "PUBLISH line 3: what a lazy receipt left of a unit is handed as a first hand-off, its copies uncounted", file: DUR,
     edits: [["const rest = p.unit.some((k) => u.keys.includes(k));", "const rest = p.unit.length > 0 && p.unit.join() === u.keys.join();"]] },
   { name: "heard-dropped-in-part", what: "Q16: what was heard of a unit's attempts forgotten once a part of it settled (its rest counted to the VIZ peer)", file: DUR,
     edits: [["      if (rest && p.heard?.unit === p.unit.join()) p.heard.unit = u.keys.join();\n", ""]] },
   { name: "count-error-wedges", what: "a store that throws at the count commit leaves the publisher busy for the rest of the run", file: DUR,
-    edits: [["          this.free(p, token);\n          throw e;", "          throw e;"]] },
+    edits: [["          this.free(p);\n          throw e;", "          throw e;"]] },
   { name: "settlement-error-wedges", what: "a store or a clock that throws at a settlement leaves the publisher busy for the rest of the run", file: DUR,
-    edits: [["        this.free(p, token);\n      }\n      this.keep(errs, e);", "      }\n      this.keep(errs, e);"]] },
+    edits: [["        this.free(p);\n      }\n      this.keep(errs, e);", "      }\n      this.keep(errs, e);"]] },
   { name: "settlement-error-forgotten", what: "D-FT-1: an answer taken whose settlement did not commit is forgotten: a later attempt answered lost settles the unit", file: DUR,
     edits: [["        if (!committed && !(how === \"lost\" && s.judged)) for (const k of p.unit) m.unknown.add(k);\n", ""]] },
   { name: "settlement-error-unjudged", what: "D-FT-1, R3: an answer lost or deferred whose settlement threw before it was judged is taken for a true one (a stale run's: a later loss settles the unit)", file: DUR,
@@ -839,7 +839,7 @@ const MUTATIONS: Mutation[] = [
   { name: "copy-origin-by-index", what: "Theorem 1': the original's conversation read from the oldest index entry with the id, a copy's or a rejected message's included", file: DUR,
     edits: [["this.firstTake(D, P, inp.port, id) === canonical(inp.conv)", "canonical(entriesOf(P.index, inp.port).find((e) => e.ids.includes(id))?.conv ?? null) === canonical(inp.conv)"]] },
   { name: "check-error-wedges", what: "a store that throws at the check after a hand-off leaves the publisher waiting for an answer that came", file: DUR,
-    edits: [["        const over = p.answer !== undefined || threw;\n", "        const over = false;\n"]] },
+    edits: [["        const over = open() && (p.answer !== undefined || threw);\n", "        const over = false;\n"]] },
   { name: "handed-after-report", what: "PUBLISH line 4: the unit read before the count is handed whatever the host did from the count's report", file: DUR,
     edits: [["        if (done) {\n          // the report ran", "        if (false) {\n          // the report ran"]] },
   { name: "copy-order-ignored", what: "Theorem 1': a copy the contract's order allows (`order none`, a `reorder` budget) reported out of place", file: DUR,
@@ -881,7 +881,7 @@ const MUTATIONS: Mutation[] = [
   { name: "count-uncommitted-kept", what: "Q16: a count the store refused taken as made (a copy uncounted)", file: DUR,
     edits: [["p.counted = n.done === undefined ? undefined : { keys: [...u.keys] };", "p.counted = { keys: [...u.keys] };"]] },
   { name: "count-reread-wedges", what: "a store that throws at the read after a count's report leaves the publisher busy for the rest of the run", file: DUR,
-    edits: [["} catch (e) { this.free(p, token); this.keep(errs, e); this.rethrow(errs); return; }", "} catch (e) { this.keep(errs, e); this.rethrow(errs); return; }"]] },
+    edits: [["} catch (e) { this.free(p); this.keep(errs, e); this.rethrow(errs); return; }", "} catch (e) { this.keep(errs, e); this.rethrow(errs); return; }"]] },
   { name: "report-echo-stale", what: "R3: the hand-off after a count's report echoes the fence read before it", file: DUR,
     edits: [["{ D = this.readFor(x).D; this.checkX(x, D); left = this.headUnit(D, qk); }", "{ const D2 = this.readFor(x).D; this.checkX(x, D2); left = this.headUnit(D2, qk); }"]] },
   { name: "hold-whole-unit", what: "11.5: a unit held and partly settled by a lazy receipt: what is left handed before the release", file: DUR,
@@ -1123,9 +1123,9 @@ const MUTATIONS: Mutation[] = [
     edits: [["\"it has a control character\" : \"it has a space or tab at an end\"", "\"it has a space or tab at an end\" : \"it has a control character\""]] },
   // the units no answer settles (durable-op6.md 11.5): each fails the gate `operator`
   { name: "copies-finding-each-count", what: "11.5: each count beyond the budget a finding with a new id", file: DUR,
-    edits: [["id: findingId(x, port, u.queue.conv ?? null, ids, \"copies beyond the budget\")", "id: `${findingId(x, port, u.queue.conv ?? null, ids, \"copies beyond the budget\")}.${this.n}`"], ["if (!missed || !u.keys.every((k) => p.beyond?.keys.includes(k)))", "if (true)"]] },
+    edits: [["[unit], \"copies beyond the budget\")", "[unit, String(this.n)], \"copies beyond the budget\")"]] },
   { name: "copies-finding-each-run", what: "11.5: the id of the copies beyond the budget computed with the run's generation (another id in each run)", file: DUR,
-    edits: [["id: findingId(x, port, u.queue.conv ?? null, ids, \"copies beyond the budget\")", "id: findingId(x, port, u.queue.conv ?? null, [...ids, String(this.g)], \"copies beyond the budget\")"]] },
+    edits: [["[unit], \"copies beyond the budget\")", "[unit, String(this.g)], \"copies beyond the budget\")"]] },
   { name: "copies-finding-pending-again", what: "11.5: a finding pending already recorded again at each count", file: DUR,
     edits: [["breach: found && !had ? breach : []", "breach: found ? breach : []"]] },
   { name: "copies-finding-unrecorded", what: "11.5: the breach of the copies beyond the budget reported, and recorded by no commit (a crash before its report loses it)", file: DUR,
@@ -1133,15 +1133,25 @@ const MUTATIONS: Mutation[] = [
   { name: "copies-finding-told-pending", what: "11.5: a finding this run reported recorded again (pending again, and reported by the next restart)", file: DUR,
     edits: [["if (id !== undefined && !m.reported.has(id)) found = had", "if (id !== undefined) found = had"]] },
   { name: "copies-finding-part-new", what: "11.5: what a lazy receipt leaves of a unit beyond the budget another finding", file: DUR,
-    edits: [["if (!missed || !u.keys.every((k) => p.beyond?.keys.includes(k)))", "if (true)"]] },
+    edits: [["[unit], \"copies beyond the budget\")", "[...u.keys], \"copies beyond the budget\")"]] },
   { name: "copies-finding-any-unit", what: "11.5: every unit of the queue beyond the budget the finding of the first", file: DUR,
-    edits: [["if (!missed || !u.keys.every((k) => p.beyond?.keys.includes(k)))", "if (!missed || !p.beyond)"]] },
+    edits: [["[unit], \"copies beyond the budget\")", "[], \"copies beyond the budget\")"]] },
+  { name: "copies-finding-of-replays", what: "11.5: the finding of a unit beyond the budget named by its message ids, which a replay's copy has too (its own never reported)", file: DUR,
+    edits: [["[unit], \"copies beyond the budget\")", "ids, \"copies beyond the budget\")"]] },
+  { name: "copies-finding-two-texts", what: "PO11 (ii): one finding with the text of its count, another at another count", file: DUR,
+    edits: [["handed again on '${port}', beyond", "handed again on '${port}', ${missed} copies beyond"]] },
   { name: "copies-finding-unnamed", what: "11.5: a count beyond the budget whose trace does not name the finding", file: DUR,
     edits: [["...(id !== undefined ? { beyond: { id, copies: missed } } : {}) } });", "...(id !== undefined ? {} : {}) } });"]] },
   { name: "operator-any-unit", what: "OU: the operator's command settles the unit at the head, whatever unit it names", file: DUR,
-    edits: [[".sort().join(\"\\u0000\") === named);", ".sort().join(\"\\u0000\") !== \"\");"]] },
-  { name: "operator-part-of-unit", what: "OU: a unit settled on the word of a part of it", file: DUR,
-    edits: [[".filter(({ u }) => u.entries.map((e) => messageOf(e).id).sort().join(\"\\u0000\") === named);", ".filter(({ u }) => ids.length > 0 && ids.every((i) => u.entries.some((e) => messageOf(e).id === i)));"]] },
+    edits: [["heads.find(({ u }) => unitName(u.keys) === unit);", "heads[0];"]] },
+  { name: "operator-part-of-unit", what: "OU: a unit settled by the key of another of its entries", file: DUR,
+    edits: [["heads.find(({ u }) => unitName(u.keys) === unit);", "heads.find(({ u }) => u.keys.includes(unit));"]] },
+  { name: "operator-named-by-messages", what: "OU: a unit named by its message ids, which a replay's copy has too: the command for one settles the other", file: DUR,
+    edits: [["const unitName = (keys: readonly RecordKey[]): RecordKey => keys[keys.length - 1]!;", "const said = new Map<RecordKey, string>();\nconst unitName = (keys: readonly RecordKey[]): RecordKey => keys[keys.length - 1]!;"], ["heads.find(({ u }) => unitName(u.keys) === unit);", "heads.find(({ u }) => { for (const e of u.entries) said.set(outboxKey(e.v, e.c, e.j), messageOf(e).id); return messageOf(u.entries[u.entries.length - 1]!).id === said.get(unit); });"], ["      p.h = h;\n", "      p.h = h;\n      for (const e of u.entries) said.set(outboxKey(e.v, e.c, e.j), messageOf(e).id);\n"]] },
+  { name: "operator-named-by-the-first", what: "OU: a unit named by its first entry, which a lazy receipt settles (the name the notice gave is then none)", file: DUR,
+    edits: [["RecordKey => keys[keys.length - 1]!;", "RecordKey => keys[0]!;"]] },
+  { name: "operator-first-queue", what: "OU: only the first queue of a port looked at (the unit of another conversation is not settled while the first waits)", file: DUR,
+    edits: [["const head = heads.find(", "const head = heads.filter(({ u }, k) => k === heads.findIndex((o) => o.u.queue.port === u.queue.port)).find("]] },
   { name: "operator-no-reason", what: "OU: a unit settled on the operator's word with no reason", file: DUR,
     edits: [["    if (typeof reason !== \"string\" || !reason.trim()) throw new Error(\"settleUnit:", "    if (false) throw new Error(\"settleUnit:"]] },
   { name: "operator-any-word", what: "OU: a command that asserts neither `taken` nor `lost` taken", file: DUR,
@@ -1153,19 +1163,51 @@ const MUTATIONS: Mutation[] = [
   { name: "operator-taken-waits", what: "OU: `taken` refused too while an earlier run may hand the unit", file: DUR,
     edits: [["const runs = as === \"lost\" ? ", "const runs = true ? "]] },
   { name: "operator-log-after", what: "OU: the command logged after its commit (a crash between leaves a settlement no log has)", file: DUR,
-    edits: [["      log(`OU: the operator", "      const line = (`OU: the operator"], ["step: \"settlement\", breach: [...cap.breach], trace: { operator: { as, port, ids, reason, at } } });", "step: \"settlement\", breach: [...cap.breach], trace: { operator: { as, port, ids, reason, at } } });\n      log(line);"]] },
+    edits: [["      log(`OU: the operator", "      const line = (`OU: the operator"], ["step: \"settlement\", breach: [...cap.breach], trace: { operator: { as, unit, port, ids, reason, at } } });", "step: \"settlement\", breach: [...cap.breach], trace: { operator: { as, unit, port, ids, reason, at } } });\n      log(line);"]] },
   { name: "operator-commit-after-stop", what: "OU: a settlement committed after the stop record (the log stopped the run)", file: DUR,
     edits: [["      if (this.stopped) throw new RunStopped(\"no settlement is made after the stop\");\n", ""]] },
   { name: "operator-lifts-hold", what: "OU, R4: the operator's settlement lifts the hold as an answer of the receiver does", file: DUR,
-    edits: [["step: \"settlement\", breach: [...cap.breach], trace: { operator: { as, port, ids, reason, at } } });", "step: \"settlement\", breach: [...cap.breach], settles: u.keys, trace: { operator: { as, port, ids, reason, at } } });"]] },
+    edits: [["step: \"settlement\", breach: [...cap.breach], trace: { operator: { as, unit, port, ids, reason, at } } });", "step: \"settlement\", breach: [...cap.breach], settles: u.keys, trace: { operator: { as, unit, port, ids, reason, at } } });"]] },
   { name: "operator-forgets-peer", what: "OU: the operator's `taken` read as an answer of a receiver outside VIZ (the port's VIZ peer forgotten)", file: DUR,
-    edits: [["step: \"settlement\", breach: [...cap.breach], trace: { operator: { as, port, ids, reason, at } } });", "step: \"settlement\", breach: [...cap.breach], ...(as === \"taken\" ? { answeredOn: { port } } : {}), trace: { operator: { as, port, ids, reason, at } } });"]] },
+    edits: [["step: \"settlement\", breach: [...cap.breach], trace: { operator: { as, unit, port, ids, reason, at } } });", "step: \"settlement\", breach: [...cap.breach], ...(as === \"taken\" ? { answeredOn: { port } } : {}), trace: { operator: { as, unit, port, ids, reason, at } } });"]] },
   { name: "operator-trace-empty", what: "OU: the settlement's record does not hold the assertion", file: DUR,
-    edits: [["step: \"settlement\", breach: [...cap.breach], trace: { operator: { as, port, ids, reason, at } } });", "step: \"settlement\", breach: [...cap.breach] });"]] },
+    edits: [["step: \"settlement\", breach: [...cap.breach], trace: { operator: { as, unit, port, ids, reason, at } } });", "step: \"settlement\", breach: [...cap.breach] });"]] },
   { name: "operator-not-counted", what: "OU: the operator's settlements not counted", file: DUR,
     edits: [["        this.operatorUnits[as]++;\n", ""]] },
   { name: "operator-attempt-goes-on", what: "OU: the attempt under way goes on trying after the operator settled its unit", file: DUR,
-    edits: [["live: () => !this.stopped && p.over !== token,", "live: () => !this.stopped,"]] },
+    edits: [["live: () => !this.stopped && p.token === token,", "live: () => !this.stopped,"]] },
+  { name: "operator-attempt-lives-again", what: "OU: the attempt the operator ended live again once a later one of its queue is ended (its tries go on after its settlement)", file: DUR,
+    edits: [["live: () => !this.stopped && p.token === token,", "live: () => !this.stopped && (p as { over?: number }).over !== token,"], ["if (of.mine) this.over(of.p);", "if (of.mine) { (of.p as { over?: number }).over = of.p.token; this.over(of.p); }"]] },
+  { name: "operator-next-a-copy", what: "4.7: the unit after one an earlier run may have handed, settled before this run hands it, counted as a copy", file: DUR,
+    edits: [["      const again = rest || u.keys.some((k) => m.unknown.has(k));\n", "      const again = rest || m.unknown.size > 0 || (this.g > 1 && p.token === 0);\n"]] },
+  { name: "operator-log-hands", what: "OU: a unit handed from the log of the command settled all the same, that attempt live", file: DUR,
+    edits: [["      if (p.token !== turn) throw new Error(`settleUnit:", "      if (false) throw new Error(`settleUnit:"]] },
+  { name: "operator-as-taken", what: "OU: a unit settled lost is settled taken in the instance", file: DUR,
+    edits: [["this.inner.settle(x, s.port, s.ref ?? s.id, as);", "this.inner.settle(x, s.port, s.ref ?? s.id, \"taken\");"]] },
+  { name: "operator-as-lost", what: "OU: a unit settled taken is settled lost in the instance", file: DUR,
+    edits: [["this.inner.settle(x, s.port, s.ref ?? s.id, as);", "this.inner.settle(x, s.port, s.ref ?? s.id, \"lost\");"]] },
+  { name: "operator-replay-by-id", what: "OU, F1: the unit of a replay settled by the id of its message (logged, committed and counted, and still in flight)", file: DUR,
+    edits: [["this.inner.settle(x, s.port, s.ref ?? s.id, as);", "this.inner.settle(x, s.port, s.id, as);"]] },
+  { name: "operator-refused-counted", what: "OU: a settlement whose commit the store refused ends the attempt, and is counted", file: DUR,
+    edits: [["      if (of && m.expect !== before) {", "      if (of) {"]] },
+  { name: "operator-any-stop", what: "OU, O3: one stop record is enough for `lost`, whatever other earlier run has none", file: DUR,
+    edits: [["      if (runs.length) throw new Error(`settleUnit:", "      if (runs.length && !r6.stopped.size) throw new Error(`settleUnit:"]] },
+  { name: "operator-taken-undrained", what: "OU: an answer on another queue that came during a command that settles is left waiting", file: DUR,
+    edits: [["    yield* this.guardSteps(errs, this.restSteps(x, failed));\n    const cut =", "    if (!c) yield* this.guardSteps(errs, this.restSteps(x, failed));\n    const cut ="]] },
+  { name: "operator-not-alive", what: "OU: a command given after the stop, or before the restart, is logged", file: DUR,
+    edits: [["    this.alive(x);\n    const release = this.enter(x), cap = this.capture(x), errs: HostErrors = { first: null, x };\n    const m = this.mem(x);\n    let c:", "    const release = this.enter(x), cap = this.capture(x), errs: HostErrors = { first: null, x };\n    const m = this.mem(x);\n    let c:"]] },
+  { name: "operator-no-instant", what: "OU: a command that gives no instant logged and recorded with none", file: DUR,
+    edits: [["reason, log } = o, at = o.at ?? new Date().toISOString();", "reason, log } = o, at = o.at;"]] },
+  { name: "operator-count-under-way", what: "OU: the log line says that a hand-off is under way when only its copies are counted", file: DUR,
+    edits: [["      p.handing = true;\n      p.h = undefined;\n", "      p.handing = true;\n"]] },
+  { name: "operator-answer-after", what: "OU: an answer given in the hand-off after the command is taken for the settled unit's (a run fenced, or the queue left waiting)", file: DUR,
+    edits: [["    p.token = ++this.tokens;\n    if (!p.handing) this.free(p);", "    if (!p.handing) { p.token = ++this.tokens; this.free(p); }"]] },
+  { name: "operator-cut-told-unknown", what: "OU: a unit settled from its hand-off, whose check cannot read, is reported unknown", file: DUR,
+    edits: [["const over = open() && (p.answer", "const over = (p.answer"]] },
+  { name: "operator-bound-as-fact", what: "OU: `lost` refused for a run the store no longer tells apart, said as a fact", file: DUR,
+    edits: [["may still hand it, as far as the store still shows (O3; of a unit whose commit record was released, every earlier run may):", "may still hand it (O3):"]] },
+  { name: "operator-http-tries-go-on", what: "OU: the adapter goes on trying a unit the operator settled between two tries", file: HTTP,
+    edits: [["if (closed || !h.live()) { end(\"stopped\");", "if (closed || runtime.isStopped) { end(\"stopped\");"]] },
   { name: "operator-attempt-unsaid", what: "OU: the log line does not say that a hand-off is under way", file: DUR,
     edits: [["${under ? \", a hand-off of it under way\" : \"\"}", ""]] },
   { name: "operator-cut-goes-on", what: "OU: a settlement committed whose check cannot read leaves the attempt under way trying, uncounted", file: DUR,
@@ -1173,7 +1215,7 @@ const MUTATIONS: Mutation[] = [
   { name: "operator-next-unhanded", what: "OU: the next unit not handed after the operator's settlement", file: DUR,
     edits: [["    if (c && !this.owing(x)) yield* this.guardSteps(errs, this.publishSteps(x, qk));\n", ""]] },
   { name: "operator-handoff-wedges", what: "OU: a command given from the hand-off itself leaves its queue waiting for an answer that does not come", file: DUR,
-    edits: [["        if (p.over === token) { this.free(p, token);", "        if (false) { this.free(p, token);"]] },
+    edits: [["      if (!open()) { // (the", "      if (false) { // (the"]] },
   { name: "operator-refusal-unpaid", what: "OU, rule O: a command refused leaves what the instance owes, and the settlements that waited", file: DUR,
     edits: [["    yield* this.guardSteps(errs, this.restSteps(x, failed));\n    const cut =", "    const cut ="]] },
   { name: "operator-unit-unnamed", what: "11.5: the notice of a unit refused for ever does not name its messages, nor the command", file: HTTP,
@@ -1932,7 +1974,7 @@ const MUTATIONS: Mutation[] = [
   { name: "binds-cuts-reserved", what: "rule O: a binds that throws at a hand-off leaves the publisher reserved for the run", file: DUR,
     edits: [["...(this.binding(P, u.queue.port, binds) ? {", "...(this.binding(P, u.queue.port) ? {"], ["      binds ??= this.opts.binds?.(u.queue.port) === true;\n", ""]] },
   { name: "binds-hand-off-unseen", what: "a unit that an entry taken from binds handed is handed again", file: DUR,
-    edits: [["      binds ??= this.opts.binds?.(u.queue.port) === true;\n", ""], ["      m.again.delete(qk);\n", "      binds ??= this.opts.binds?.(u.queue.port) === true;\n      m.again.delete(qk);\n"]] },
+    edits: [["      binds ??= this.opts.binds?.(u.queue.port) === true;\n", ""], ["      p.handing = true;\n      p.h = undefined;\n", "      p.handing = true;\n      binds ??= this.opts.binds?.(u.queue.port) === true;\n      p.h = undefined;\n"]] },
   { name: "timer-firing-after-close", what: "serveHttp: the clock's error at a firing whose reading closed the adapter is reported", file: HTTP,
     edits: [["(runtime.cutByClock(t.entity, e) ? later : report)(e);", "(runtime.cutByClock(t.entity, e) && !closed ? later : report)(e);"]] },
   { name: "timer-firing-after-close-durable", what: "serveDurable: the clock's error at a firing whose reading closed the adapter is reported", file: HTTP,
@@ -9762,7 +9804,7 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
     return { step: r.step, trace: r.trace === null ? null : JSON.parse(String(r.trace)) as Record<string, unknown> };
   };
   type Cmd = Parameters<DurT.DurableRuntime["settleUnit"]>[1];
-  const cmd = (h: DurT.HandOff | undefined, as: "taken" | "lost", o: Partial<Cmd> = {}): Cmd => ({ port: "log", ids: idsOf(h), as, reason: "the peer's operator says so", log: () => {}, at: "2026-12-23T00:00:00.000Z", ...o });
+  const cmd = (h: DurT.HandOff | undefined, as: "taken" | "lost", o: Partial<Cmd> = {}): Cmd => ({ unit: h?.keys.at(-1) ?? "", as, reason: "the peer's operator says so", log: () => {}, at: "2026-12-23T00:00:00.000Z", ...o });
   const beyond = /handed again on 'log'.*beyond the port's dup budget/;
 
   // ---- one finding per unit: six copies of one unit, five beyond `dup 1`
@@ -9853,14 +9895,14 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
     const live = be.now().read("x").state?.man.live ?? [], P = r2.dr.payload("x")!, was = JSON.parse(before) as typeof P;
     const held = live.filter((q) => q.kind === "outbox" && q.held !== undefined && r2.handed[0]!.keys.includes(q.key));
     f.ok(e === undefined && openOf(be.now(), "x") === 1 && r2.handed.length === 2 && idsOf(r2.handed[1]).join() !== idsOf(r2.handed[0]).join(), `[${b}] ${as}: the operator settles it, and the next unit is handed (${String(e)}; ${openOf(be.now(), "x")} unsettled; ${r2.handed.length} hand-offs)`);
-    f.ok(lines.length === 1 && /@0$/.test(lines[0]!) && ["OU", as, ...idsOf(r2.handed[0]), "the peer's operator says so", "2026-12-23T00:00:00.000Z"].every((w) => lines[0]!.includes(w)) && !/under way/.test(lines[0]!), `[${b}] ${as}: one line, written before the commit, says what was asserted (${JSON.stringify(lines)})`);
+    f.ok(lines.length === 1 && /@0$/.test(lines[0]!) && ["OU", as, r2.handed[0]!.keys.at(-1)!, ...idsOf(r2.handed[0]), "the peer's operator says so", "2026-12-23T00:00:00.000Z"].every((w) => lines[0]!.includes(w)) && !/under way/.test(lines[0]!), `[${b}] ${as}: one line, written before the commit, says what was asserted (${JSON.stringify(lines)})`);
     f.ok(JSON.stringify(P.peers) === JSON.stringify(was.peers) && P.peers.log === "SV" && JSON.stringify(P.fence) === JSON.stringify(was.fence) && JSON.stringify(P.verified) === JSON.stringify(was.verified),
       `[${b}] ${as}: it is no answer of the receiver: no peer learned or forgotten, no fence raised (${JSON.stringify([P.peers, P.fence, P.verified])})`);
     // (the hold of R4 is lifted by run 1's stop record, or stays while it may act)
     f.ok(held.length === (as === "taken" ? 1 : 0), `[${b}] ${as}: R4's hold ${as === "taken" ? "stays with the settled unit while run 1 has no stop record" : "is lifted by run 1's stop record"} (${JSON.stringify(held)})`);
     f.ok(JSON.stringify(r2.dr.monitors().operatorUnits) === JSON.stringify({ taken: as === "taken" ? 1 : 0, lost: as === "lost" ? 1 : 0 }), `[${b}] ${as}: counted (${JSON.stringify(r2.dr.monitors())})`);
     const again = tryIt(() => r2.dr.settleUnit("x", c));
-    f.ok(/not the unit at the head/.test(String(again)) && lines.length === 1 && openOf(be.now(), "x") === 1, `[${b}] ${as}: the command given again settles nothing (${String(again)})`);
+    f.ok(/not the unit at the head/.test(String(again)) && String(again).includes(`${r2.handed[1]?.keys.at(-1)} (${idsOf(r2.handed[1]).join(", ")}) is, on 'log'`) && lines.length === 1 && openOf(be.now(), "x") === 1, `[${b}] ${as}: the command given again settles nothing (${String(again)})`);
     r2.handed[1]?.done("taken");
     r2.dr.stop();
     const r3 = runOf(roomy, be, 3);
@@ -9910,7 +9952,7 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
     r.handed[0]!.done("unknown");
     r.dr.settleUnit("x", cmd(r.handed[0], "taken"));
     const t = traceOf(be);
-    f.ok(t.step === "settlement" && JSON.stringify(t.trace) === JSON.stringify({ operator: { as: "taken", port: "log", ids: idsOf(r.handed[0]), reason: "the peer's operator says so", at: "2026-12-23T00:00:00.000Z" } }), `[${b}] the commit's trace holds the assertion (${JSON.stringify(t)})`);
+    f.ok(t.step === "settlement" && JSON.stringify(t.trace) === JSON.stringify({ operator: { as: "taken", unit: r.handed[0]!.keys.at(-1), port: "log", ids: idsOf(r.handed[0]), reason: "the peer's operator says so", at: "2026-12-23T00:00:00.000Z" } }), `[${b}] the commit's trace holds the assertion (${JSON.stringify(t)})`);
   }
   // refused, with nothing logged or changed: a command that does not name the head unit whole, or has no reason, or whose
   // log throws, or stops the run, or that comes within an entry on the instance
@@ -9921,35 +9963,35 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
     r.dr.start();
     go(r.dr, "a1");
     r.handed[0]!.done("unknown");
-    const a2 = r.dr.receive("x", "cli", "Go", [2], { id: "a2", ack: () => { const g = inner; inner = undefined; try { g?.(); } catch (e) { nested = e; } } }).sent.map((o) => o.id), a1 = idsOf(r.handed[0]);
+    go(r.dr, "a2", [2]);
+    const a1 = r.handed[0]!.keys.at(-1)!, a2 = (be.now().read("x").state?.man.live ?? []).find((q) => q.kind === "outbox" && q.status === "unsettled" && q.key !== a1)!.key;
     r.handed.at(-1)!.done("unknown");
     const lines: string[] = [], log = (l: string) => { lines.push(l); }, v0 = verOf(be), n0 = r.handed.length;
     const bad: [string, Cmd, RegExp][] = [
       ["no reason", cmd(r.handed[0], "taken", { reason: " ", log }), /a reason is required/],
       ["neither taken nor lost", cmd(r.handed[0], "taken", { as: "dropped" as "lost", log }), /'taken' or 'lost'/],
-      ["the unit behind the head", cmd(undefined, "taken", { ids: a2, log }), /not the unit at the head/],
-      ["the head unit and another", cmd(undefined, "taken", { ids: [...a1, ...a2], log }), /not the unit at the head/],
-      ["no id", cmd(undefined, "taken", { ids: [], log }), /not the unit at the head/],
-      ["another port", cmd(r.handed[0], "taken", { port: "be", log }), /not the unit at the head/],
+      ["the unit behind the head", cmd(undefined, "taken", { unit: a2, log }), /not the unit at the head/],
+      ["the id of its message", cmd(undefined, "taken", { unit: idsOf(r.handed[0])[0]!, log }), /not the unit at the head/],
+      ["no name", cmd(undefined, "taken", { log }), /not the unit at the head/],
       ["a log that throws", cmd(r.handed[0], "taken", { log: () => { throw new Error("the log is down"); } }), /the log is down/],
     ];
     for (const [what, c, re] of bad) {
       const e = tryIt(() => r.dr.settleUnit("x", c));
       f.ok(re.test(String(e)) && !lines.length && verOf(be) === v0 && openOf(be.now(), "x") === 2 && r.handed.length === n0, `[${b}] ${what}: refused, with nothing logged or changed (${String(e)}; ${lines.length} lines; ${verOf(be) - v0} commits)`);
     }
-    // (a unit of two is named by both)
+    // (a unit of two is named by its last entry, not by another)
     const two = runOf(await generatedFor(mod, load(PART_SVC, PART_COMP), "partly"), backendOf(mod, b), 1);
     two.dr.start();
     go(two.dr, "g", []);
     two.handed[0]!.done("unknown");
-    const [A, B] = idsOf(two.handed[0]), part = tryIt(() => two.dr.settleUnit("x", { ...cmd(undefined, "taken", { ids: [A!] }), port: "be" })), all = tryIt(() => two.dr.settleUnit("x", { ...cmd(undefined, "taken", { ids: [B!, A!] }), port: "be" }));
-    f.ok(/not the unit at the head/.test(String(part)) && all === undefined && JSON.stringify(two.dr.snapshot("x").in_flight.be) === "[]", `[${b}] a unit of two is settled whole, named by both ids in any order, and not by one (${String(part)}; ${String(all)})`);
+    const part = tryIt(() => two.dr.settleUnit("x", cmd(undefined, "taken", { unit: two.handed[0]!.keys[0]! }))), all = tryIt(() => two.dr.settleUnit("x", cmd(two.handed[0], "taken")));
+    f.ok(/not the unit at the head/.test(String(part)) && all === undefined && JSON.stringify(two.dr.snapshot("x").in_flight.be) === "[]", `[${b}] a unit of two is settled whole, named by its last entry, and not by its first (${String(part)}; ${String(all)})`);
     // within the window of an entry
-    inner = () => { r.dr.settleUnit("x", cmd(undefined, "taken", { ids: a1, log })); };
+    inner = () => { r.dr.settleUnit("x", cmd(undefined, "taken", { unit: a1, log })); };
     r.dr.receive("x", "cli", "Go", [2], { id: "a3", ack: () => { const g = inner; inner = undefined; try { g?.(); } catch (e) { nested = e; } } });
     f.ok(nested !== undefined && !lines.length && openOf(be.now(), "x") === 3, `[${b}] a command within an entry on the instance is refused (${String(nested)}; ${lines.length} lines; ${openOf(be.now(), "x")} unsettled)`);
     // a log that stops the run: no commit after the stop record
-    const v1 = verOf(be), e = tryIt(() => r.dr.settleUnit("x", cmd(undefined, "taken", { ids: a1, log: () => { r.dr.stop(); } })));
+    const v1 = verOf(be), e = tryIt(() => r.dr.settleUnit("x", cmd(undefined, "taken", { unit: a1, log: () => { r.dr.stop(); } })));
     f.ok(e instanceof mod.D.RunStopped && verOf(be) === v1, `[${b}] a log that stops the run: nothing is committed after its stop record (${String(e)}; ${verOf(be) - v1} commits)`);
   }
   // an attempt under way is ended: no further try of it, and its answer, whatever it says, changes nothing
@@ -9996,6 +10038,208 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
       `[${b}] a command given from ${from} settles the unit, and the queue goes on (${String(e)}; ${n} hand-offs; ${openOf(be.now(), "x")} unsettled; ${r.unknown.length} reported unknown)`);
   }
 
+  // ---- a unit's name is its own, and every mark of a unit or of an attempt goes with it
+  // the command for one unit, then for the next, within the pause of the first one's tries: neither attempt lives again
+  {
+    const be = backendOf(mod, b), r = runOf(roomy, be, 1);
+    r.dr.start();
+    for (const id of ["a1", "a2", "a3"]) go(r.dr, id);
+    for (const k of [0, 1]) r.dr.settleUnit("x", cmd(r.handed[k], "lost"));
+    f.ok(r.handed.map((h) => h.live()).join() === "false,false,true", `[${b}] two units settled one after the other: no attempt of theirs lives again (${r.handed.map((h) => h.live()).join()})`);
+  }
+  // so does an attempt whose unit a step settled (a lazy receipt), once the next unit is handed
+  {
+    const r = runOf(await generatedFor(mod, load(PART_SVC, PART_COMP), "partly"), backendOf(mod, b), 1);
+    r.dr.start();
+    go(r.dr, "g", []);
+    r.handed[0]!.done("unknown");
+    r.dr.wake("x");
+    r.dr.receive("x", "be", "Rep", [], { id: "rep", ack: () => {} }); // (it settles A)
+    r.handed.at(-1)!.done("taken");
+    f.ok(r.handed.length === 2 && !r.handed[0]!.live(), `[${b}] an earlier attempt of a unit is over once a later one is made (${r.handed.map((h) => h.live()).join()})`);
+  }
+  // a replay's copy has the message id of the reply it repeats, and is another unit: a command for the first settles nothing
+  // of it, its copies beyond the budget are another finding, and its own command settles it
+  {
+    const be = backendOf(mod, b), r = runOf(await generatedFor(mod, load(REPLAY_SVC, REPLAY_COMP), "replayed"), be, 1), lines: string[] = [], log = (l: string) => { lines.push(l); };
+    r.dr.start();
+    const copies = () => r.told.filter((t) => t.breach.some((q) => /handed again on/.test(q)));
+    const ask = () => r.dr.receive("x", "cli", "Ask", [], { id: "q1", ack: () => {} }).outcome, again = () => { r.handed.at(-1)!.done("unknown"); r.dr.wake("x"); };
+    ask();
+    again(); again();
+    const first = r.handed[0]!, told1 = copies().length;
+    r.handed.at(-1)!.done("taken");
+    const out = ask(), second = r.handed.at(-1)!, e = tryIt(() => r.dr.settleUnit("x", cmd(first, "lost", { log })));
+    f.ok(out === "replayed" && idsOf(first).join() === idsOf(second).join() && /not the unit at the head/.test(String(e)) && !lines.length && openOf(be.now(), "x") === 1 && second.live(), `[${b}] a command for a unit settled meanwhile settles nothing of a replay's copy with its message ids (${out}; ${idsOf(first).join()} and ${idsOf(second).join()}; ${String(e)}; ${openOf(be.now(), "x")} unsettled)`);
+    again(); again();
+    f.ok(told1 === 1 && copies().length === 2 && copies()[0]!.id !== copies()[1]!.id, `[${b}] the copies beyond the budget of a reply, and of its replay, are two findings (${told1}, then ${JSON.stringify(copies())})`);
+    const e2 = tryIt(() => r.dr.settleUnit("x", cmd(r.handed.at(-1), "taken", { log })));
+    f.ok(e2 === undefined && lines.length === 1 && openOf(be.now(), "x") === 0 && JSON.stringify(r.dr.snapshot("x").in_flight.cli) === "[]" && r.dr.monitors().operatorUnits.taken === 1, `[${b}] a replay's copy is settled by the operator, in the instance too (${String(e2)}; ${openOf(be.now(), "x")} unsettled; ${JSON.stringify(r.dr.snapshot("x").in_flight)})`);
+  }
+  // the unit an earlier run handed, settled before this one hands it: the next, which no run handed, is no copy
+  for (const how of ["the command given from the report of the restart", "the command given after a restart whose hand-off was cut", "a lazy receipt"] as const) {
+    const lazy = how === "a lazy receipt", be = backendOf(mod, b), g = lazy ? await generatedFor(mod, load(COPY_SVC, LAZY_COMP), "lazy") : gen;
+    const r1 = runOf(g, be, 1, { onBreach: undefined });
+    r1.dr.start();
+    go(r1.dr, "a1");
+    if (!lazy) go(r1.dr, "a2");
+    if (how === "the command given from the report of the restart") for (let k = 0; k < 2; k++) { r1.handed.at(-1)!.done("unknown"); r1.dr.wake("x"); }
+    r1.dr.stop();
+    let cut = how !== "the command given from the report of the restart", e: unknown = "not given";
+    const give = () => { if (e === "not given") e = tryIt(() => r2.dr.settleUnit("x", cmd(r1.handed[0], "taken"))); };
+    const r2: ReturnType<typeof runOf> = runOf(g, be, 2, { copies: () => { if (cut) { cut = false; throw new Error("copies is down"); } return true; }, onBreach: (_x, br, _d, id) => { r2.told.push({ breach: [...br], ...(id !== undefined ? { id } : {}) }); if (how === "the command given from the report of the restart") give(); } });
+    tryIt(() => r2.dr.start());
+    if (lazy) { e = tryIt(() => r2.dr.receive("x", "be", "Rep", [], { id: "rep", ack: () => {} })); go(r2.dr, "a2"); } else give();
+    const told = r2.told.length, dup = JSON.stringify(r2.dr.payload("x")?.mon.dup);
+    f.ok(e === undefined && r2.handed.length === 1 && !r2.handed[0]!.again && told === (how === "the command given from the report of the restart" ? 1 : 0) && openOf(be.now(), "x") === 1, `[${b}] ${how} settles the unit an earlier run handed: the next, handed by none, is no copy (${String(e)}; ${r2.handed.map((h) => `${idsOf(h).join()} ${h.again}`).join()}; ${openOf(be.now(), "x")} unsettled; ${dup} spent; ${JSON.stringify(r2.told)})`);
+  }
+  // a host that has the unit handed from the log of the command: what the operator asserted is of before that hand-off
+  {
+    const be = backendOf(mod, b), r = runOf(roomy, be, 1, { copies: () => false });
+    r.dr.start();
+    go(r.dr, "a1");
+    r.handed[0]!.done("unknown");
+    const v = verOf(be), e = tryIt(() => r.dr.settleUnit("x", cmd(r.handed[0], "lost", { log: () => { r.dr.wake("x"); } })));
+    const n = r.handed.length, live = r.handed.at(-1)!.live(), v1 = verOf(be), e2 = tryIt(() => r.dr.settleUnit("x", cmd(r.handed[0], "lost")));
+    f.ok(/handed while its line was written/.test(String(e)) && n === 2 && live && v1 === v && e2 === undefined && !r.handed[1]!.live() && openOf(be.now(), "x") === 0, `[${b}] a unit handed from the log of its command: refused, nothing changed, and given again it ends that attempt too (${String(e)}; ${n} hand-offs; live ${live}, then ${r.handed[1]?.live()}; ${v1 - v} commits; ${String(e2)})`);
+  }
+  // an answer given in the same hand-off after the command is one of an attempt already ended, whatever it says
+  for (const a of ["taken", "lost", "unknown", "deferred", "fenced", "a throw"] as const) {
+    const be = backendOf(mod, b), late: string[] = [];
+    const r: ReturnType<typeof runOf> = runOf(roomy, be, 1, { onDeferred: () => { late.push("deferred"); }, transport: (h) => {
+      r.handed.push(h);
+      if (r.handed.length !== 2) return;
+      r.dr.settleUnit("x", cmd(h, "taken"));
+      if (a === "a throw") throw new Error("the transport is down");
+      h.done(a, { store: "SV", generation: 4 });
+    } });
+    r.dr.start();
+    for (const id of ["a1", "a2", "a3"]) go(r.dr, id);
+    r.handed[0]!.done("unknown");
+    const e = tryIt(() => r.dr.wake("x"));
+    f.ok((a === "a throw" ? /transport is down/.test(String(e)) : e === undefined) && !r.dr.isStopped && r.handed.length === 3 && r.unknown.length === 1 && !late.length && openOf(be.now(), "x") === 2 && r.handed[2]!.live(), `[${b}] a command, then ${a}, in one hand-off: the answer changes nothing, and the next unit is handed (${String(e)}; stopped ${r.dr.isStopped}; ${r.handed.length} hand-offs; ${r.unknown.length} unknown; ${late.length} deferred; ${openOf(be.now(), "x")} unsettled)`);
+  }
+  // the same, when the store cannot read after the hand-off: the settled unit is reported to no one, and the next wake goes on
+  {
+    const be = backendOf(mod, b);
+    const r: ReturnType<typeof runOf> = runOf(roomy, be, 1, { transport: (h) => {
+      r.handed.push(h);
+      if (r.handed.length !== 2) return;
+      h.done("unknown");
+      r.dr.settleUnit("x", cmd(h, "taken"));
+      const st = r.st as unknown as { read: (...a: unknown[]) => unknown }, read = st.read.bind(r.st);
+      st.read = () => { st.read = read; throw new Error("EIO once"); };
+    } });
+    r.dr.start();
+    go(r.dr, "a1"); go(r.dr, "a2");
+    r.handed[0]!.done("unknown");
+    const e = tryIt(() => r.dr.wake("x")), n = r.unknown.length;
+    r.dr.wake("x");
+    f.ok(/EIO once/.test(String(e)) && n === 1 && r.handed.length === 3 && openOf(be.now(), "x") === 1, `[${b}] a command within a hand-off whose check cannot read: the unit is not reported unknown, and the next is handed at the wake (${String(e)}; ${n} unknown; ${r.handed.length} hand-offs)`);
+  }
+  // a name stays the unit's when a lazy receipt has settled its first messages, for the command and for the finding, in this
+  // run and the next; the finding has one text
+  {
+    const be = backendOf(mod, b), g = await generatedFor(mod, load(PART_SVC, PART_COMP), "partly"), r1 = runOf(g, be, 1);
+    r1.dr.start();
+    go(r1.dr, "g", []);
+    r1.handed[0]!.done("unknown");
+    r1.dr.wake("x"); // (two copies beyond)
+    r1.dr.receive("x", "be", "Rep", [], { id: "rep", ack: () => {} });
+    r1.dr.stop();
+    const r2 = runOf(g, be, 2);
+    r2.dr.start(); // (one)
+    const h = r2.handed[0]!;
+    f.ok(r1.told.length === 1 && r2.told.length === 1 && h.messages.length === 1 && JSON.stringify(r1.told) === JSON.stringify(r2.told), `[${b}] what is left of a unit is the same finding in the next run, with the same text (${JSON.stringify([r1.told, r2.told])}; ${idsOf(h).join()})`);
+    const e = tryIt(() => r2.dr.settleUnit("x", cmd(r1.handed[0], "taken")));
+    f.ok(e === undefined && openOf(be.now(), "x") === 0, `[${b}] the name given before a lazy receipt settled a part names what is left (${String(e)}; ${openOf(be.now(), "x")} unsettled)`);
+  }
+  // the instance after the command is the one after an answer of the receiver
+  {
+    const after = (how: "taken" | "lost", by: "answer" | "operator") => {
+      const r = runOf(roomy, backendOf(mod, b), 1);
+      r.dr.start();
+      go(r.dr, "a1");
+      if (by === "answer") r.handed[0]!.done(how); else r.dr.settleUnit("x", cmd(r.handed[0], how));
+      return JSON.stringify(r.dr.payload("x")!.inst).replace(/x:[0-9a-f]{8}-[0-9a-f]{3}:/g, "x:");
+    };
+    const [T, L] = [after("taken", "answer"), after("lost", "answer")];
+    for (const [how, want] of [["taken", T], ["lost", L]] as const) f.ok(T !== L && after(how, "operator") === want, `[${b}] ${how}: the instance is as after an answer ${how} (${after(how, "operator")} and ${want})`);
+  }
+  // a settlement the store refused settles nothing: the attempt goes on, and is not counted
+  {
+    const be = backendOf(mod, b), r = runOf(roomy, be, 1);
+    r.dr.start();
+    go(r.dr, "a1");
+    const st = r.st as unknown as { commit: (...a: unknown[]) => unknown }, commit = st.commit.bind(r.st);
+    st.commit = () => { st.commit = commit; throw new Error("EIO once"); };
+    const e = tryIt(() => r.dr.settleUnit("x", cmd(r.handed[0], "lost"))), live = r.handed[0]!.live(), n = JSON.stringify(r.dr.monitors().operatorUnits);
+    r.handed[0]!.done("taken");
+    f.ok(/EIO once/.test(String(e)) && live && n === JSON.stringify({ taken: 0, lost: 0 }) && openOf(be.now(), "x") === 0, `[${b}] a settlement the store refused: the attempt goes on, nothing is counted, and its answer settles the unit (${String(e)}; live ${live}; ${n}; ${openOf(be.now(), "x")} unsettled)`);
+  }
+  // `lost` waits for the stop record of every earlier run; and says that the store's word is a bound once the commit is gone
+  {
+    const be = backendOf(mod, b), lines: string[] = [], r1 = runOf(roomy, be, 1);
+    r1.dr.start();
+    go(r1.dr, "a1");
+    runOf(roomy, be, 2).dr.start();
+    mod.D.operatorStop(be.now(), [2], { reason: "run 2's process was killed", log: () => {} });
+    const r3 = runOf(roomy, be, 3);
+    r3.dr.start();
+    const e = tryIt(() => r3.dr.settleUnit("x", cmd(r3.handed[0], "lost", { log: (l) => { lines.push(l); } })));
+    f.ok(/while run 1, which has no stop record,/.test(String(e)) && !lines.length && openOf(be.now(), "x") === 1, `[${b}] lost, with the stop record of one earlier run of two: refused, naming the other (${String(e)})`);
+  }
+  {
+    const be = backendOf(mod, b);
+    runOf(roomy, be, 1).dr.start();
+    const r2 = runOf(roomy, be, 2, { horizon: 1 });
+    r2.dr.start();
+    go(r2.dr, "a1");
+    for (let k = 0; k < 4; k++) r2.dr.receive("x", "cli", "Beat", [], { id: `b${k}`, ack: () => {} });
+    const e = tryIt(() => r2.dr.settleUnit("x", cmd(r2.handed[0], "lost")));
+    f.ok(/run 1\b/.test(String(e)) && /as far as the store still shows/.test(String(e)), `[${b}] lost, of a unit whose commit record was released: refused by what the store still shows, and said so (${String(e)})`);
+  }
+  // an answer on another queue that comes while the command runs, and the command is taken: it settles its unit too
+  {
+    const be = backendOf(mod, b), r = runOf(await generatedFor(mod, load(NEST_SVC, NEST_COMP), "nested"), be, 1, { externals: { ok: () => true }, onViolation: () => {}, schedule: () => {}, unschedule: () => {} });
+    r.dr.start();
+    for (const id of ["a1", "a2"]) go(r.dr, id, []);
+    const [log, aud] = ["log", "aud"].map((p) => r.handed.find((h) => h.queue.port === p)!), n = r.handed.length;
+    const e = tryIt(() => r.dr.settleUnit("x", cmd(log, "taken", { log: () => { aud!.done("taken"); } })));
+    f.ok(e === undefined && n === 2 && r.handed.length === 4 && openOf(be.now(), "x") === 2, `[${b}] an answer on another queue that comes during a command settles its unit, and both queues go on (${String(e)}; ${r.handed.length} hand-offs, 4 expected; ${openOf(be.now(), "x")} unsettled, 2 expected)`);
+  }
+  // two conversations of a keyed port are two queues: the head of each is settled, the second one's first
+  {
+    const be = backendOf(mod, b), r = runOf(await generatedFor(mod, load(ROOMS_SVC, ROOMS_COMP), "rooms"), be, 1);
+    r.dr.start();
+    for (const key of ["#1", "#2"]) r.dr.receive("x", "room", "Req", [], { id: `r${key}`, key, ack: () => {} });
+    for (const h of [...r.handed]) h.done("unknown");
+    const es = [r.handed[1], r.handed[0]].map((h) => { const e = tryIt(() => r.dr.settleUnit("x", cmd(h, "taken"))); return `${String(e)} ${openOf(be.now(), "x")}`; });
+    f.ok(r.handed.length === 2 && es.join() === "undefined 1,undefined 0", `[${b}] two queues of one port: the unit named is settled, whichever queue it heads (${es.join()})`);
+  }
+  // a command before the restart, or after the stop: refused, nothing logged, the instance not quarantined
+  {
+    const be = backendOf(mod, b), lines: string[] = [], log = (l: string) => { lines.push(l); }, r1 = runOf(roomy, be, 1);
+    r1.dr.start();
+    go(r1.dr, "a1");
+    r1.dr.stop();
+    const e1 = tryIt(() => r1.dr.settleUnit("x", cmd(r1.handed[0], "taken", { log }))), r2 = runOf(roomy, be, 2), e2 = tryIt(() => r2.dr.settleUnit("x", cmd(r1.handed[0], "taken", { log })));
+    r2.dr.start();
+    f.ok(e1 instanceof mod.D.RunStopped && e2 !== undefined && !lines.length && !r2.dr.quarantined("x") && !r2.breaches.length && openOf(be.now(), "x") === 1, `[${b}] a command after the stop, or before the restart: refused, with nothing logged (${String(e1)}; ${String(e2)}; ${lines.length} lines)`);
+  }
+  // the instant, when the caller gives none; and what the line says of a hand-off, in the report of the count before one
+  {
+    const be = backendOf(mod, b), lines: string[] = [], log = (l: string) => { lines.push(l); };
+    const r: ReturnType<typeof runOf> = runOf(tight, be, 1, { onBreach: () => { if (!lines.length) r.dr.settleUnit("x", { ...cmd(r.handed[0], "taken", { log }), at: undefined }); } });
+    r.dr.start();
+    go(r.dr, "a1");
+    r.handed[0]!.done("unknown");
+    r.dr.wake("x");
+    const at = (traceOf(be).trace as { operator?: { at?: string } } | null)?.operator?.at;
+    f.ok(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(String(at)) && lines[0]!.includes(`; ${at})`), `[${b}] a command that gives no instant is logged and recorded with one (${lines.join()}; ${String(at)})`);
+    f.ok(r.handed.length === 1 && !/under way/.test(lines.join()), `[${b}] a command from the report of the count, before the hand-off: the line says of none under way (${lines.join()})`);
+  }
+
   // ---- over HTTP: a unit refused for ever, and one recorded and never answered. The notice names its ids and the command;
   // the command given, no further request of it is written, and the queue goes on. The peer sees nothing of it
   const impl = await implGen(mod), fake = await fakeServer(), cli = await recorder(), servers: HttpT.DurableHttp[] = [];
@@ -10017,17 +10261,44 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
       const send = (n: number) => post(s.url, `/v0/${x}/cli/Go`, { n: 1 }, { "message-id": `o-${n}` });
       await send(1);
       await send(2);
-      const named = () => notes.map((n) => /the unit's messages: (.*?); the operator settles it with settleUnit/.exec(n)?.[1]).find((q) => q !== undefined);
+      const named = () => notes.map((n) => /the unit is (.*?); the operator settles it by that name with settleUnit/.exec(n)?.[1]).find((q) => q !== undefined);
       await until(() => named() !== undefined);
       const D = be.now().read(x), head = (D.state?.man.live ?? []).flatMap((q) => { const o = D.records.get(q.key) as StoreT.OutboxEntry | undefined; return q.kind === "outbox" && q.status === "unsettled" && o?.queue.port === "log" ? [o] : []; }).sort((p, q) => p.v - q.v || p.j - q.j);
-      const ids = head.filter((o) => o.v === head[0]!.v).map((o) => (JSON.parse(String(o.message)) as { id: string }).id);
-      f.ok(named() === ids.join(", ") && ids.length > 0, `[${b}] a unit ${what}: the operator is told its ids, and the command (${named()}; ${ids.join(", ")}; ${JSON.stringify(notes)})`);
-      const e = tryIt(() => s.runtime.settleUnit(x, { port: "log", ids, as: "lost", reason: "the peer never took it", log: () => {} }));
+      const own1 = head.filter((o) => o.v === head[0]!.v), ids = own1.map((o) => (JSON.parse(String(o.message)) as { id: string }).id), last = own1.at(-1)!, unit = mod.S.outboxKey(last.v, last.c, last.j);
+      f.ok(named() === `${unit} (its messages: ${ids.join(", ")})`, `[${b}] a unit ${what}: the operator is told its name, its messages, and the command (${named()}; ${unit}; ${ids.join(", ")}; ${JSON.stringify(notes)})`);
+      const e = tryIt(() => s.runtime.settleUnit(x, { unit, as: "lost", reason: "the peer never took it", log: () => {} }));
       const n = fake.reqs.filter((q) => q.e === x).length;
       const done = await until(() => fake.reqs.filter((q) => q.e === x).length > n && (s.runtime.payload(x) ? !(s.runtime.snapshot(x).in_flight.log as unknown[]).length : false));
       await new Promise((ok) => setTimeout(ok, 60));
       const after = fake.reqs.filter((q) => q.e === x).slice(n);
       f.ok(e === undefined && done && after.length === 1 && after[0]!.body.toString("utf8") + String(after[0]!.headers["message-id"] ?? "") !== first, `[${b}] a unit ${what}, settled by the operator: the next one is taken, and no request of it follows (${String(e)}; done ${done}; ${after.length} requests after)`);
+    }
+    // two units, each refused once and settled in the pause before its second try: no request of either follows
+    {
+      const x = "Paused", be = backendOf(mod, b);
+      const idOf = (q: FakeReq) => q.body.toString("utf8") + String(q.headers["message-id"] ?? "");
+      const order: string[] = [];
+      fake.by.set(x, (q, res) => {
+        const id = idOf(q);
+        if (!order.includes(id)) order.push(id);
+        res.writeHead(order.indexOf(id) < 2 ? 404 : 200, { "content-type": "application/json" });
+        res.end("{}");
+      });
+      const s = await mod.H.serveDurable(impl, { store: be.forRun(), generation: 1, peers: { cli: cli.url, log: fake.url }, clock: () => 1000, retryDelay: 700, attempts: 3, timeout: 10_000, peerAuth: "none", onBreach: () => {}, onNotice: () => {} });
+      servers.push(s);
+      for (const n of [1, 2, 3]) await post(s.url, `/v0/${x}/cli/Go`, { n: 1 }, { "message-id": `o-${n}` });
+      const reqs = () => fake.reqs.filter((q) => q.e === x), es: string[] = [], late: number[] = [];
+      for (const k of [0, 1]) {
+        await until(() => order.length > k, 20_000);
+        await new Promise((ok) => setTimeout(ok, 50)); // (its answer has come: the pause goes on)
+        const D = be.now().read(x), head = (D.state?.man.live ?? []).filter((q) => q.kind === "outbox" && q.status === "unsettled").map((q) => D.records.get(q.key) as StoreT.OutboxEntry).filter((o) => o.queue.port === "log").sort((p, q) => p.v - q.v || p.j - q.j).filter((o, _k, all) => o.v === all[0]!.v).at(-1)!;
+        es.push(String(tryIt(() => s.runtime.settleUnit(x, { unit: mod.S.outboxKey(head.v, head.c, head.j), as: "lost", reason: "the peer never took it", log: () => {} }))));
+        late.push(reqs().length);
+      }
+      await until(() => order.length > 2, 20_000);
+      await new Promise((ok) => setTimeout(ok, 1600)); // (the two pauses the first unit's tries had left)
+      const after = [0, 1].map((k) => reqs().slice(late[k]).filter((q) => idOf(q) === order[k]).length);
+      f.ok(es.join() === "undefined,undefined" && order.length === 3 && after.join() === "0,0", `[${b}] two units settled one after the other, each in the pause between two tries: no request of either follows (${es.join()}; ${order.length} units; ${after.join()} requests after)`);
     }
   } finally {
     for (const s of servers) await s.close();
@@ -10035,6 +10306,36 @@ async function gateOperator(mod: Mod, f: Fails, b: Backend): Promise<void> {
     await cli.close();
   }
 }
+/** a `dedup` port whose handler answers on it: a copy replays the reply, with its message id, as another unit */
+const REPLAY_SVC = `
+contract X {
+  message Ask
+  message Yes
+  protocol { initial I  I ? Ask -> W  W ! Yes -> I }
+}
+service S {
+  provides cli: X dedup
+  faults { dup 1 on cli }
+}
+`;
+const REPLAY_COMP = `
+component C for S { on cli?Ask { send cli!Yes } }
+`;
+/** a keyed port that answers in each conversation: each one a queue */
+const ROOMS_SVC = `
+contract Room {
+  key k: opaque
+  message Req
+  message Ok
+  protocol { initial I  I ? Req -> B  B ! Ok -> I }
+}
+service S {
+  provides room: Room max 2
+}
+`;
+const ROOMS_COMP = `
+component C for S { on room[c]?Req { send room[c]!Ok } }
+`;
 const canonicalOf = (mod: Mod, v: unknown): string => mod.S.canonical(JSON.parse(JSON.stringify(v ?? null)));
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -10105,8 +10406,8 @@ interface OwesHost {
   out?: string;
   /** sends a message as a client does: again, under its id, when it got no answer */
   send: (msg: string, id: string, o?: { retry?: boolean }) => void;
-  /** the ids of the unit the operator's command names */
-  unit?: string[];
+  /** the name of the unit the operator's command settles */
+  unit?: string;
   /** its onViolation throws: the step refused then throws */
   loud?: boolean;
   /** its onBreach throws once, the breach reported */
@@ -10149,9 +10450,9 @@ const owesEntries: OwesEntry[] = [
   // (an answer `unknown` or `deferred` as it comes reads nothing, but for the answering run's generation: this loss settles
   // nothing, for an earlier attempt's outcome is unknown)
   // (the operator gives the command again when the store threw: one whose commit was made is refused then)
-  { name: "the operator's settlement", via: "settleUnit", at: 1300, before: (h) => { h.send("Go", "a1"); h.unit = h.handed[0]!.messages.map((m) => m.id); h.handed.shift()!.done("unknown"); h.send("Go", "a2"); h.handed.shift()?.done("unknown"); },
+  { name: "the operator's settlement", via: "settleUnit", at: 1300, before: (h) => { h.send("Go", "a1"); h.unit = h.handed[0]!.keys.at(-1)!; h.handed.shift()!.done("unknown"); h.send("Go", "a2"); h.handed.shift()?.done("unknown"); },
     run: (h) => {
-      const give = () => { h.dr.settleUnit("x", { port: "log", ids: h.unit!, as: "taken", reason: "the peer has it", log: () => {} }); };
+      const give = () => { h.dr.settleUnit("x", { unit: h.unit!, as: "taken", reason: "the peer has it", log: () => {} }); };
       try { give(); } catch (e) { try { give(); } catch (e2) { if (!/not the unit at the head/.test(String(e2))) throw e2; } throw e; }
     } },
   { name: "a settlement left unknown", via: "answered", at: 1000, before: (h) => { h.send("Go", "a1"); h.handed.shift()!.done("unknown"); h.dr.wake("x"); h.send("Go", "a2"); }, run: answered1("lost") },
@@ -10251,7 +10552,7 @@ async function gateOwes(mod: Mod, f: Fails, b: Backend): Promise<void> {
       const dr = new mod.D.DurableRuntime(gens[e.svc ?? "roomy"], { store: st, generation: g, clock: () => { if (at === "clock") op("clock"); return t; }, transport,
         schedule: (s) => { timers.set(nameOf(s), s); }, unschedule: (s) => { if (timers.get(nameOf(s))?.generation === s.generation) timers.delete(nameOf(s)); },
         ...(silent ? {} : { onBreach: (_x: string, br: string[], _d: unknown, id?: string) => {
-          reports.push(...br.map((s) => `${id === undefined ? "no id " : ""}${s.replace(/x:[0-9a-f]+-[0-9a-f]+:/g, "x:N:")}`));
+          reports.push(...br.map((s) => `${id === undefined ? "no id " : ""}${s.replace(/x:[0-9a-f]+-[0-9a-f]+:/g, "x:N:").replace(/\bO:(\d+):[^:]+:/g, "O:$1:N:")}`));
           if (id !== undefined) ids.add(id);
           if (h.sore) { h.sore = false; throw new Error("the host's onBreach is down"); }
         } }),
@@ -13361,6 +13662,10 @@ const OWN_GATE: Record<string, string[]> = {
     "copies-finding-part-new",
     "copies-finding-any-unit",
     "copies-finding-unnamed",
+    "copies-finding-of-replays", "copies-finding-two-texts", "operator-named-by-messages", "operator-named-by-the-first", "operator-first-queue",
+    "operator-attempt-lives-again", "operator-next-a-copy", "operator-log-hands", "operator-as-taken", "operator-as-lost", "operator-replay-by-id",
+    "operator-refused-counted", "operator-any-stop", "operator-taken-undrained", "operator-not-alive", "operator-no-instant",
+    "operator-count-under-way", "operator-answer-after", "operator-cut-told-unknown", "operator-bound-as-fact", "operator-http-tries-go-on",
     "operator-any-unit",
     "operator-part-of-unit",
     "operator-no-reason",

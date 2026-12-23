@@ -1033,7 +1033,7 @@ export async function serveDurable(generated: Generated, opts: DurableHttpOption
   const unitOf = (h: HandOff) => String(h.keys[h.keys.length - 1]);
   const queueOf = (h: HandOff) => JSON.stringify([h.entity, h.queue.port, h.queue.conv ?? null]);
   /** what the operator needs to end the wait of a unit that no answer settles (OU, 11.5) */
-  const settledWith = (h: HandOff) => `the unit's messages: ${h.messages.map((m) => m.id).join(", ")}; the operator settles it with settleUnit, once it is known whether the receiver took it`;
+  const settledWith = (h: HandOff) => `the unit is ${unitOf(h)} (its messages: ${h.messages.map((m) => m.id).join(", ")}); the operator settles it by that name with settleUnit, once it is known whether the receiver took it`;
   /** the wait before the unit of `h`, in flight after such a round, is handed again; its second round in a row is
    *  reported, once per unit in a run */
   const backoff = (h: HandOff, why: string): number => {

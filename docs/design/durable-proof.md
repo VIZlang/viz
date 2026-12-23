@@ -522,7 +522,9 @@ settlement holds of it as of an answer's: it is one commit after a read and a ch
 of its queue was handed after it, so the order of the queue is kept), and it takes the model's rule 2 or 6 for its
 messages; it raises no fence and learns no peer (R3 and Q16 rest on answers), and a hold stays with its record until
 R4's or O2 (b)'s lift, as with a lazy receipt (D2 keeps the record). The attempt it ends changes nothing after it: its
-token is no longer the publisher's, as that of an attempt whose unit a step settled.
+token is no longer the publisher's, as that of an attempt whose unit a step settled, and no later attempt has it. The
+mark of line 4 of RESTART is of the entries of the unit, not of its queue, and goes when they are settled, whoever
+settled them: the next unit, which no earlier run handed (Q9), is neither unknown nor a copy.
 
 Gate `settle`, with a mutation for each case, and gate `peer-waits`
 over HTTP.
