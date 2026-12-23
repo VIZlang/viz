@@ -8,7 +8,7 @@ breaking changes.
 
 ## [Unreleased]
 
-## [0.1.1] - Unreleased
+## [0.1.1] - 2026-12-23
 
 **Three false proofs of 0.1.0 are fixed: check again, with this version, what 0.1.0 proved** of a program that uses
 `--engine bdd` with computed arguments of externals, that asks a pure external about a value that may be `none`, or that

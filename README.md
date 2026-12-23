@@ -41,7 +41,7 @@
 | What is it for? | Components that talk to each other through messages, where the bugs hide in order, loss and retries |
 | Who writes it? | AI agents first: a small syntax, one way to write each thing, and output agents read as JSON |
 | What does it check? | Every state the component can reach. No value is sampled |
-| Can I use it today? | As a preview, 0.1.0: `npm install -g vizlang`, or the Docker image `vizlang/viz` (see [Install](#install)) |
+| Can I use it today? | As a preview, 0.1.1: `npm install -g vizlang`, or the Docker image `vizlang/viz` (see [Install](#install)) |
 | License | Apache-2.0 |
 
 ## The problem
@@ -237,7 +237,7 @@ proof that the generated code computes the checked model.
 
 ## Status
 
-**Preview, 0.x.** 0.1.0 is released. The language and the JSON output may still change in 0.x, and every change is
+**Preview, 0.x.** 0.1.1 is released. The language and the JSON output may still change in 0.x, and every change is
 listed in the [changelog](CHANGELOG.md).
 
 ## Contributing and security
