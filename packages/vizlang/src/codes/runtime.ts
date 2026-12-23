@@ -35,7 +35,12 @@ export const RUNTIME = {
   // not a step's error: the runtime takes no step on such an instance (docs/design/item4-proof.md 5.8); the durable HTTP
   // adapter answers it with 503
   "runtime.tz_stored_mismatch": { rule: "spec.md#named-zones", summary: "An instance was stored under other rules of a time zone than the module's: no step is taken on it, and what is stored is kept as it is. The version that stored it can go on with it.", values: ["entity", "zone", "stored", "module"] },
-  "runtime.frontend_forms": { rule: "spec.md#requests-reads-and-senders-01", summary: "The runtime was given a component that requires a contract with request clauses or reads, or an HTTP adapter or the durable runtime a program with request clauses, reads or senders, whose rules it does not run yet.", values: ["port"] },
+  "runtime.frontend_forms": { rule: "spec.md#requests-reads-and-senders-01", summary: "The runtime was given a component that requires a contract with request clauses or reads, or the durable runtime a program with request clauses, reads or senders, whose rules it does not run yet.", values: ["port"] },
+  "runtime.rr_needs_durable": { rule: "spec.md#requests-reads-and-senders-01", summary: "serveHttp was given a program with request clauses: it keeps its records in memory, and a reply's must outlive the process.", values: ["port"] },
+  // not a step's error, like the two after it: an answer of serveHttp to a request, before anything of the instance is read
+  "runtime.origin_refused": { rule: "spec.md#requests-reads-and-senders-01", summary: "A request from a page whose origin is not one of the option cors.origins; refused with 403, nothing read or recorded." },
+  "runtime.contract_mismatch": { rule: "spec.md#requests-reads-and-senders-01", summary: "A request whose Viz-Contract is not the hash of the port's contract: its client was made for another version; refused with 409, nothing read or recorded." },
+  "runtime.unauthenticated": { rule: "spec.md#requests-reads-and-senders-01", summary: "A request whose sender the host's authenticate refused; refused with 401, nothing read or recorded." },
   "runtime.sender_refused": { rule: "spec.md#requests-reads-and-senders-01", summary: "A message or a read from a sender that 'allow' does not list for it.", values: ["port", "event"] },
   "runtime.key_reuse": { rule: "spec.md#requests-reads-and-senders-01", summary: "A request that opens a conversation, under 'key fresh', with the key of a conversation that closed. It is not run (the 'code' of a rejected Delivery)." },
   "runtime.id_reuse": { rule: "spec.md#requests-reads-and-senders-01", summary: "A request whose id was another request's: another content, conversation or sender. It is not run (the 'code' of a rejected Delivery)." },

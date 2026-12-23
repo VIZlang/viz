@@ -526,6 +526,8 @@ interface Instance {
   /** with time: the clock's reading when this runtime made the instance, before any step of it (none: an instance taken
    *  from the durable payload). Not a part of what is persisted: `observed` alone reads it */
   made?: number;
+  /** not persisted: the steps this runtime committed (`Runtime.version`) */
+  steps?: number;
   /** the ids of the messages in flight from the component, per port and conversation (see `qkey`), in queue order */
   inflight: Map<string, string[]>;
   /** per port, the ids received (requires ports, to tell copies; `dedup` ports, to tell copies and number them), each
@@ -865,6 +867,22 @@ export class Runtime {
     if (!this.sem.allowed(p, ev, [sender!])) throw new RuntimeErr(`'allow' does not list the sender ${shownValue(sender!)} for ${p.name}${ev}`, undefined, { code: "runtime.sender_refused", values: { port: p.name, event: ev } });
   }
   private noSenders(port: string): never { throw new BadMessage(`port '${port}' has no senders ('from'): give none`); }
+
+  /** Item 9: `allow`, for an adapter that has an answer of its own to give before the instance is entered (a response it
+   *  kept): throws what `receive` or `read` would for this sender of the message or read `event`. */
+  authorize(entity: string, port: string, event: string, sender: Value | undefined): void {
+    const p = this.sem.ports[this.port(port)], read = p.contract.reads?.some((x) => x.name === event);
+    if (p.from) this.sender(entity, read ? "read" : "receive", p, `${read ? "@" : "?"}${event}`, sender);
+    else if (sender !== undefined) this.noSenders(port);
+  }
+  /** Checks the arguments of the read `read`, as `message` does a message's values */
+  readArguments(port: string, read: string, args: unknown[]): Value[] {
+    const r = this.sem.ports[this.port(port)].contract.reads?.find((x) => x.name === read);
+    if (!r) throw new BadMessage(`port '${port}' has no read '${read}'`);
+    return this.wireValues(read, r.params, args);
+  }
+  /** The steps that the instance of `entity` committed in this runtime (0: none): two reads with one version saw one state */
+  version(entity: string): number { return this.instances.get(entity)?.steps ?? 0; }
 
   /** Item 9 (PO13): the value of the read `read` of `port`, a function of the instance's committed state and of `args`,
    *  both in the wire form of a message's fields. It runs no step and no monitor of the instance, reads no clock and no
@@ -1640,6 +1658,7 @@ export class Runtime {
       }
     }
     inst.state = r.state;
+    inst.steps = (inst.steps ?? 0) + 1;
     if (att?.request && (r.outcome === "rejected" || r.outcome === "refused")) {
       const { id, h, k } = att.request;
       const reason = r.outcome === "refused" ? undefined : act.type === "deliver" && act.late ? "late" as const : win ? "window" as const : "protocol" as const;

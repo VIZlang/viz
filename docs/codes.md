@@ -296,10 +296,11 @@ In `"result": "violation"` with `"kind": "runtime_error"`, in viz check, viz run
 | `runtime.beyond_exact` | An argument of a function beyond the exact integers. |  | [arithmetic-01](spec.md#arithmetic-01) |
 | `runtime.calendar_out_of_range` | A calendar function (add_months, month_start, day_start, weekday) of an intermediate date beyond the dates the calendar covers. |  | [dates-01](spec.md#dates-01) |
 | `runtime.capacity_exceeded` | An insertion into a full map or set. | `collection`, `max` | [maps-sets-and-loops-01](spec.md#maps-sets-and-loops-01) |
+| `runtime.contract_mismatch` | A request whose Viz-Contract is not the hash of the port's contract: its client was made for another version; refused with 409, nothing read or recorded. |  | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
 | `runtime.date_none` | An operation on a date that is none. |  | [dates-01](spec.md#dates-01) |
 | `runtime.date_out_of_range` | A date outside the range of its type. |  | [dates-01](spec.md#dates-01) |
 | `runtime.division_by_zero` | A division or a remainder by zero. |  | [arithmetic-01](spec.md#arithmetic-01) |
-| `runtime.frontend_forms` | The runtime was given a component that requires a contract with request clauses or reads, or an HTTP adapter or the durable runtime a program with request clauses, reads or senders, whose rules it does not run yet. | `port` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
+| `runtime.frontend_forms` | The runtime was given a component that requires a contract with request clauses or reads, or the durable runtime a program with request clauses, reads or senders, whose rules it does not run yet. | `port` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
 | `runtime.id_reuse` | A request whose id was another request's: another content, conversation or sender. It is not run (the 'code' of a rejected Delivery). |  | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
 | `runtime.impure_answer` | A pure external answered two ways for the same arguments (checkPure). | `external` | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `runtime.instant_none` | An instant that is none, where an instant is needed. |  | [time-01](spec.md#time-01) |
@@ -313,14 +314,17 @@ In `"result": "violation"` with `"kind": "runtime_error"`, in viz check, viz run
 | `runtime.none_sent` | A value that is none (an opaque, ordered or date value without a value) sent in a message, or returned by a read. |  | [values](spec.md#values) |
 | `runtime.not_opaque` | A value that should be an opaque value received in a message is not. |  | [values](spec.md#values) |
 | `runtime.ordered_none` | An operation on an ordered value that is none. |  | [ordered-values-01](spec.md#ordered-values-01) |
+| `runtime.origin_refused` | A request from a page whose origin is not one of the option cors.origins; refused with 403, nothing read or recorded. |  | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
 | `runtime.out_of_range` | An integer assigned, stored or sent outside the range of its type. |  | [values](spec.md#values) |
 | `runtime.peer_unauthenticated` | A request to the durable HTTP adapter that carries fencing headers (Viz-Store, Viz-Generation, Viz-Fence) without a signature that verifies with the key peerAuth binds to its store, or to an adapter with neither peerAuth keys nor peerAuth "none"; refused with 403, nothing read or recorded. |  | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `runtime.recorded_not_run` | A request to the durable HTTP adapter with an id the instance has recorded and no record to answer it from (its commit left the response horizon, its dedup record was dropped or is in another conversation, or only a part of its unit was taken before); reported as a breach, not run, and answered with 500, which does not say that the request was not taken. |  | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 | `runtime.reentrant_delivery` | A delivery (or another entry that runs a step or changes the state) to an instance while a step of that instance is going on, from a host callback; refused, nothing changes. | `entity`, `entry` | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
+| `runtime.rr_needs_durable` | serveHttp was given a program with request clauses: it keeps its records in memory, and a reply's must outlive the process. | `port` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
 | `runtime.sender_refused` | A message or a read from a sender that 'allow' does not list for it. | `port`, `event` | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
 | `runtime.timeline_none` | A timeline value that is none, compared. |  | [timelines-01](spec.md#timelines-01) |
 | `runtime.tz_mismatch` | The runtime was given a module generated under other rules of a time zone than the ones it has: another release of the tz database, or another hash of the zone's rules. | `zone`, `module`, `runtime` | [named-zones](spec.md#named-zones) |
 | `runtime.tz_stored_mismatch` | An instance was stored under other rules of a time zone than the module's: no step is taken on it, and what is stored is kept as it is. The version that stored it can go on with it. | `entity`, `zone`, `stored`, `module` | [named-zones](spec.md#named-zones) |
+| `runtime.unauthenticated` | A request whose sender the host's authenticate refused; refused with 401, nothing read or recorded. |  | [requests-reads-and-senders-01](spec.md#requests-reads-and-senders-01) |
 | `runtime.unit_over_capacity` | A unit of messages to the durable HTTP adapter, none of whose ids the instance has recorded, with more ids than the capacity of a port with retention by age: it can never be taken, so it is refused with 422, nothing committed or recorded. |  | [generating-code-and-running-it](spec.md#generating-code-and-running-it) |
 
 ## Limits

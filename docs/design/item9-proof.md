@@ -4,9 +4,9 @@ The proof gate of item 9 of the 0.2 design (docs/design/0.2-design.md, "9. The f
 to PO15, decisions O2 and O3). It defines what a frontend contract is in VIZ, states the language changes, the
 runtime's and the adapters' behavior, and a generated client, states each obligation precisely, proves it, places
 every assumption on a side of the closed loop, and plans gates and milestones. **Status: draft for review
-(2026-12-19); the decisions of section 14 are taken, and milestones M1 (the language and the checker) and M2 (the
-runtime in process) are built (section 12).** The adapters' part (M3) is not: until then `serveHttp` and the durable
-runtime refuse a program with a request clause, a read or a sender (`runtime.frontend_forms`; 3.8). A proof that does not close stops its item; section 13 lists
+(2026-12-19); the decisions of section 14 are taken, and milestones M1 (the language and the checker), M2 (the
+runtime in process) and the first part of M3 (reads and senders in `serveHttp`, 3.9) are built (section 12).** The durable
+runtime still refuses a program with a request clause, a read or a sender (`runtime.frontend_forms`; 3.8). A proof that does not close stops its item; section 13 lists
 what is open, each with proposed solutions.
 
 The code cited is `packages/vizlang/src/run/step.ts` (`Semantics`), `packages/vizlang/src/runtime/index.ts`
@@ -322,6 +322,13 @@ and differs (409, `runtime.contract_mismatch`), before any instance access (deci
 header is taken as today. So a frontend bundle cached from an older contract cannot act on a server of another,
 while a change of the component alone (same contract) keeps clients working.
 
+*As built (M3-1).* The hash is `contractHash` of `runtime/http-frontend.ts`, over the contract as the generated module has it:
+the messages with their directions and fields, the protocol and its timeouts, `queue`, `idempotent`, `order none`, the key,
+the request clauses and the reads. It leaves out what a client cannot see on the wire: the names of the contract and
+of its types, the sender that a service adds with `from`, and the release and rules of a named zone. The order of the
+messages and of the reads does not count; that of the fields, and of an enum's values, does. The adapter computes it from
+the module, so the module does not carry it; `vizlang/runtime/http` exports it for M5's generator.
+
 ### 2.6 What `viz check --json` adds
 
 A `proved` result gains, per rr port, `requests`: `[{"port", "request", "replies", "else", "within_ms",
@@ -350,7 +357,7 @@ New codes, in the registry's areas (`src/codes/`), never renamed once released:
 | `type.read_key` | a read event written with a conversation's key (`port`, `read`) (M1) |
 | `syntax.request_clause_form`, `syntax.allow_form` | a clause without `within` or `else`; an entry of `allow` without `by` (`found`) (M1) |
 | `limit.read_arguments` | a read with more combinations of arguments than the state budget, in a state the search or `viz run` reaches, or the reads the properties and goals name with more choices together (M1) |
-| `gen.frontend_forms`, `runtime.frontend_forms` | `viz gen` and the runtime's constructor, given a `requires` port whose contract has request clauses or reads (8.6); `runtime.frontend_forms` also from `serveHttp` and the durable runtime, given any of these forms; until M3 (`port`) (M1, M2) |
+| `gen.frontend_forms`, `runtime.frontend_forms` | `viz gen` and the runtime's constructor, given a `requires` port whose contract has request clauses or reads (8.6); `runtime.frontend_forms` also from `serveHttp` and the durable runtime, given any of these forms, until M3 is done (3.9); from `serveHttp` until M3-1 (`port`) (M1, M2) |
 | `runtime.sender_refused` | 403, PO14 |
 | `runtime.unauthenticated` | 401: the host's `authenticate` refused the request |
 | `runtime.id_reuse` | 409: a request id seen with another content (section 3.2) |
@@ -468,7 +475,8 @@ message fields (3.8).
 
 ### 3.4 Senders, and the order of the checks
 
-The adapter takes a host function `authenticate(request) → sender | refusal`. The checks of a request run in this
+The adapter takes a host function `authenticate(request) → sender | refusal` (on a port without `from` its value is no
+sender, and only a refusal counts: 3.9, 4). The checks of a request run in this
 order; each refusal is answered before anything after it runs:
 
 | # | check | answer when it fails | reads the instance |
@@ -618,8 +626,9 @@ library reads it.
 `Runtime` runs the rules itself, so that both adapters (M3) and a host that has no HTTP get the same ones. What it does,
 and what the text above left open or said otherwise:
 
-- **What still refuses the forms, until M3.** `serveHttp` and the durable runtime (so `serveDurable`) refuse every program
-  with a request clause, a read or a sender, with `runtime.frontend_forms`, before they make a runtime. `viz gen`
+- **What still refuses the forms, until M3 is done.** The durable runtime (so `serveDurable`) refuses every program
+  with a request clause, a read or a sender, with `runtime.frontend_forms`, before it makes a runtime; `serveHttp` refuses
+  the request clauses alone, with `runtime.rr_needs_durable`, and for good (Q5). `viz gen`
   (`gen.frontend_forms`) and `Runtime` (`runtime.frontend_forms`) refuse one form only: a contract with request clauses or
   reads on a `requires` port, where the component is the client (8.6).
 - **The records.** One field of the instance, `rr`, holds them: a record per request id of an rr port, `{ conversation, h,
@@ -735,6 +744,81 @@ scripted clients; (d) by the validator, and by running the module beside the int
 `run-timed.ts --frontend` (`test/differential/beside.ts`), with the same questions to the clock and `new` in the same
 order, the same variables, sends and timers or the same error: so the rules and the cells of 11.1 hold for the module as
 they do for the interpreter.
+
+### 3.9 The HTTP adapters (M3): the design pass
+
+What was built since sections 3.2 to 3.7 were written, what it changes in them, what they left open, and the pull requests
+that M3 is split into.
+
+**What changed under the design.**
+
+- *A stored instance across a new release* (item4-proof.md, O5 (a)). A first request on an instance stored under other rules
+  of a named zone is answered 503 with `Retry-After: 60` and the code `runtime.tz_stored_mismatch`, and a retry of a request
+  on record is answered. It is an answer of checks 8 and 9, so it stands after `allow`: who may not send does not learn it.
+  In 3.6 it is a row of the class of 503 `deferred`: not taken yet, asked again with the same id, and the same rule past
+  `t0 + E`. **A read of such an instance is refused the same way**: a read is code of the new module on a state of the old
+  one, whose dates it would read under other rules. It concerns the durable mode (`serveHttp` keeps nothing across a run).
+- *Host errors are read once* (durable-proof.md 3.9, rule H; `runtime/errors.ts`). `authenticate` is one more host function:
+  what it throws goes through that reading, to the host alone. A caller is told that its sender could not be established,
+  never why.
+- *The clock round.* The adapters read the host's options where they use them, a clock that steps back is held, and a server
+  that cannot listen is an error of the start. A read calls no clock, so nothing of 3.3 changes; the expiry check of OI-11
+  (b) must take its instant from the same held clock (`runtime.now()`), never from `Date.now`.
+- *Signed fencing* (durable-op6.md 11) and *deferral by a VIZ receiver* (11.5) are built, as 3.4 and 3.6 already say.
+
+**What the text left open, decided here** (each by AGENTS.md and the principles; for the owner's veto).
+
+1. *Which requests get the new order.* Every request of a program with a read or a sender, and of any program whose host
+   gives `authenticate` or `cors`. No such program ran on `serveHttp` before, so no answer that exists changes; every other
+   program keeps the handler of 0.1, answer by answer. (Rejected: the new order for all, which changes 400 into 404 for
+   an unknown port, and the bodies, of programs that run today.)
+2. *What a name that the component does not receive is.* 404, like a port or a message that is not there: the path names
+   nothing that can be asked. So a reply's name is refused at check 1, not by the protocol.
+3. *What an answer says.* On these programs, `outcome`, and `reason`, `code`, `retry_in` or the violation's kind, property
+   and code when there are, and nothing else: no events, no ids sent, no state of the protocol, no breach, no text of a
+   host's error. Q12 says it for the reply of an rr port; the same reason holds on any port, since the instance may be of
+   other callers. What is withheld from the caller goes to the host: `onViolation` and `onBreach`, or the new
+   `onRequestError`, or else standard error: a breach or a refused step that no hook was called with, and each error that came
+   with the one the entry threw (rule H of docs/design/durable-proof.md 3.9), a hook's own included.
+4. *Who may post on a port without `from`.* A `requires` port has no sender, and its messages arrive at the same server: on
+   a public one, any client could answer in the backend's place. `authenticate`, when the host gives it, is asked for every
+   request, with the port's name: on a port without `from` its value is not a sender, and only its refusal (`null`) counts.
+   It is asked with the entity too, so a host can keep one identity's instance from another. A service with a port that has
+   `from` does not start without it.
+5. *An answer of `authenticate` that is not one.* `null` refuses: 401. `undefined`, or a value outside `T`, is A7: 500, and
+   reported. A throw, a rejection, or no answer in 10 s is 500, and reported: the request is not run (fail closed). Whether the
+   host is asked is decided at the start: an `authenticate` taken away later is a throw, not an open port.
+6. *A retry on `serveHttp`.* The responses kept for `Idempotency-Key` are kept by sender: the same key from another sender
+   is another request, never answered with the first one's response. The key names one request: with another message or
+   content it is 409 `runtime.id_reuse` (it would else be told that a request was taken which never ran). They are the last
+   1,024 of each sender on each instance's port, so no caller can push out another's. `Message-Id` is the runtime's id
+   within a sender, for the same reason.
+7. *`version` in process.* The number of steps that the instance committed in this run (0: none). A read never sees
+   anything else change, so two answers with one version are one state, and of two versions the higher is the later. The count begins again
+   with the process, so the answer names the run: `Viz-Store`, drawn at the start, and `Viz-Generation: 1`, which are what
+   the client of 4.2 compares versions within. They are on the answers of reads only: a VIZ sender reads those headers in
+   the answer to a message as a signed fence.
+8. *No origin is allowed by default*, the server's own included: a browser sends `Origin` with a `POST` to its own server
+   too. `"*"`, `"null"` and a text that is not an origin as a browser writes it are errors of the start. The layer never
+   allows credentials (OI-8).
+9. *What a cache may keep*: nothing. Every answer has `Cache-Control: no-store` and `Vary: Origin`.
+10. *Check 3 until M4.* The body's size, UTF-8, JSON, one key for each field, and the form of each value; a read's
+    parameters, each once, strictly decoded, and no body. Two equal keys in one object, which I-JSON refuses, are still taken as
+    `JSON.parse` does, the last one: M4's table replaces this check (PO15).
+
+**The pull requests**, each useful and proven alone, in this order:
+
+| | Subject | Proof and gate |
+|---|---|---|
+| M3-1 | `serveHttp`: reads, `authenticate`, checks 1 to 6, CORS, `Viz-Contract`, the refusal of rr ports (Q5). **Built** | PO14 and Lemma X for this adapter, Lemma S, Lemma W (6.13); `test/frontend-http.ts`: G9-3, G9-4 and G9-7 for it |
+| M3-2 | `serveDurable`: the same checks, durable reads (RF); no fencing header with an `Origin` (OI-13 (b)); `Viz-Contract` and the credential inside the signed string; reads refused on an instance of other rules | PO13 (b) in the durable mode; G9-3, G9-4 and G9-7 with the store's log |
+| M3-3 | rr ports in `serveDurable`: records in the payload, `hold` and 202, RR-H, `runtime.sender_changed` (OI-14 (b)); A9 in `observed`, `rr` as `before`, and the lines of `rr` and `rules` in `KEPT_OF_REFUSED` | PO12 (b) under SA1; G9-2, G9-8 with a restart |
+| M3-4 | The service budget: `service_time` (A8) | PO12 (c); its part of G9-2 |
+| M3-5 | Retention by age on every rr port, with the expiry check (OI-11 (b)); the used keys (OI-19 (b)) | L9a and 3.7; the horizon's edges |
+| M3-6 | A VIZ component as the client of an rr port (8.6), with `new` as the only opening key (OI-18 (c)) | Lemma C from the other side; a pair of components over HTTP |
+
+M3-3 turns `runtime.frontend_forms` off for the durable runtime, but a host that needs ids forgotten waits for M3-5: until
+then an rr port keeps every id, which is safe and grows. M3-2 does not need M3-3, and neither changes `serveHttp`.
 
 ## 4. The generated client
 
@@ -1397,6 +1481,41 @@ those values in `N`, its counterexample must be one that `viz run` does not give
 generator makes with one port or with `per` is listed, and one with two ports, whose search is longer; `--forgotten N` takes
 the others. `test/keyed.ts` has the programs without `key fresh`: each form of the rebuilding, and the text.
 
+### 6.13 Lemmas S and W (what a caller learns, and what a request costs)
+
+They are about `serveHttp` with the order of 3.4 (3.9, 1).
+
+*Lemma S (a caller learns nothing of another's request). The answer to a request is a function of the request, the
+configuration, the answer of `authenticate` to it, and: for a request refused by checks 1 to 6, nothing else; for a read
+taken, the instance's variables and its version; for a message taken, the outcome of its own step, or the response kept for
+the same sender's own request.* *Proof.* Checks 1 to 4 read the request and the configuration alone. `authenticate` is
+asked once, after them, with that request. Check 6 compares its answer with `allow`; both ways out of it say the port and the event,
+which the request names. Nothing before that point reads an instance, a kept response, or whether an instance exists: an
+entity that has received nothing gives the same refusal, and the same answer of a read as one in the initial state but for
+the version. After it, a read is PO13 (a), on what `allow` lets this sender read. A kept response is found by the entity, the port, the *sender*,
+the conversation and the id, so it is of a request of this sender; the id that the runtime sees holds the sender too, so
+`dedup` finds no other's record. The body is made from `outcome`, `reason`, `code` and the violation's kind, property and
+code (3.9, 3): the program's constants, with no value of the state. The two in-memory waits are not shared: the only
+suspension is that of `authenticate`, and what follows it, up to the answer, is one synchronous turn. ∎
+
+It does not say that a program keeps its callers apart: an outcome depends on the state that others made, and a read may
+show it. That is the program's own, written in `allow`, its handlers and its reads, and the host's, which is asked with the
+entity's name.
+
+*Lemma W (a request's work and what it leaves are bounded by its size). Let `b` be the request's bytes, at most `maxBody` and
+Node's limit on the headers. Checks 1 to 6 take time `O(b)` with the module's data fixed, and leave nothing. A read leaves
+nothing. A message taken runs one step, and leaves at most that step's instance, one id and one kept response.* *Proof.*
+The body is kept up to the cap and no further. JSON is parsed once; each field is looked at once: an opaque value or an enum's by
+its text, a number, a date by a pattern without repetition, an ordered value by its digits, once from each end
+(`lang/ordered.ts`: it was turned into an integer and divided by ten for each zero at its end, which is quadratic). An
+error's text is cut before it is sent. Of a request refused before its body is read, the body is
+dropped, and the connection closed when the body may be larger than the cap. No check of 1 to 6 writes, but to `onBreach`
+or `onRequestError`, once for each breach or error. `authenticate` is the host's, given up after 10 s. A read makes no instance (3.8). The kept
+responses are at most 1,024 for each sender on each instance's port, without the request's content (its hash). ∎
+
+So work without a bound needs requests without a bound: how many a caller may make, and on how many instances, is the
+host's to limit (OI-7), and `authenticate` sees each one first.
+
 ## 7. The closed loop: the ledger rows of item 9
 
 | Item | Side | Monitor or reason |
@@ -1524,11 +1643,11 @@ providers (the `authenticate` side of A-ID) and databases. They use the publishe
 |---|---|---|
 | G9-1 | the type rules RR1 to RR5, RD1 to RD3, SN1 to SN3 (each code raised by a program); the generated property on every rr example, with components that do not answer, answer twice, answer late, answer from a timer past `D`; the checks on a state for reads (a read that fails only on distinct opaque arguments included); read events in properties; senders in rule 1; on random programs, the verdicts and the reachable discrete states of the checker and of the reference explorer; both take their steps from one step function, so every action the reference is offered and every step it takes is held against rule 1, RR-S, RR-R, SN2 and SN3 written a second time (`frontend-rules.ts`; the table of what it holds is 11.1) | PO12 (a), PO13 checks, PO14 model |
 | G9-2 | conformance over HTTP on every rr example with `serveDurable` (and `serveHttp`'s refusal of each, Q5): lost requests, lost responses, requests delivered twice, retries before and after the reply, responses held past `hold`, a step or an answer delayed past `S` (the breach `service_time` reported once, A8), crashes at every crash point between the request and the answer; a dated rr example whose reply waits on a timer and comes at `D`, with requests whose bound `t + D` is 1 ms before the range's end `t_end`, at `t_end` and after it (RR-H: the first taken and answered with its reply before `t_end`; the others 500 `outside_date_range`, nothing recorded, the breach reported once, a retry of the first answered from its record after `t_end`); a request with a date window rejected at its first attempt because its window has not opened yet (409 `rejected` `window`), then a retry with the same id after the window has opened, and another at `t_end` or after it: each answered 409 `rejected` `window` from `ref` with `Idempotent-Replayed: true`, nothing run and the instance's state unchanged (a new id with the same content, after the window has opened, is taken); on an aged rr port, OI-11 (b)'s expiry check with a host clock that goes back: a mark of 50, `E` = 10, an unseen request with `t0` = 50 refused at a reading of 100, then the host clock set back to 50: the same request refused again in the run, and again after a crash and a restart (the refusal's reading stored by its observation commit before the answer); after a restart that raises `E` to 60, the same request taken at the reading 100 as a first delivery (it was never taken or recorded: a delay in the model), its reply the model's; every answer compared with the model's reply for that request | PO12 (a) with dates (RR-H), PO12 (b), Theorem F |
-| G9-3 | reads interleaved with steps, with host callbacks reading during a step (refused), durable reads with a fenced run (refused) and a pause before the answer; the instance's state, payload and store bytes compared before and after each read | PO13 |
-| G9-4 | every forbidden sender at every message and read; a retry of an allowed request by a forbidden sender; a sender outside `T` (A7); the store read log empty for every refused request | PO14 |
+| G9-3 | reads interleaved with steps, with host callbacks reading during a step (refused), durable reads with a fenced run (refused) and a pause before the answer; the instance's state, payload and store bytes compared before and after each read (`serveHttp`: `test/frontend-http.ts`, M3-1) | PO13 |
+| G9-4 | every forbidden sender at every message and read; a retry of an allowed request by a forbidden sender; a sender outside `T` (A7); the store read log empty for every refused request (`serveHttp`: the same) | PO14 |
 | G9-5 | the adapter's checks and an independent JSON Schema 2020-12 evaluator (written in the test, for the subset `viz openapi` prints) on every message and read of the examples, at every boundary value, with each field and header mutated (a wrong `Viz-Contract` included: refused by check 4 and by the `const`), with I-JSON violations and oversized bodies; the date patterns exhaustively (Lemma O3); an `ordered` field in both forms (Lemma O2): the numbers `12.5`, `0`, `-0`, `1e-400`, `0.10000000000000001`, `±(L - 1)` written as integers, `±L` and `±1e400` (refused by both sides), an integer beyond 2^53 written as a number (refused by the I-JSON rule on both sides), the strings `"12.5"`, `"-0.0"`, `"18446744073709551617"`, and the strings δ refuses (`"01"`, `"1."`, `".5"`, `"+1"`, `"1e3"`, `" 1"`, `"1\n"`, `"-"`), each against `Runtime.message`'s `ordOf` and the printed fragment; `time` and timeline fields at negative values (a counter reading `-10` with `-9` in `H[1..1]`, taken; `-10` and `-8`, accepted by checks 1, 3 and 4 and by the schema, then 409 at the window; a negative instant, 409 at its window) and at `±(2^53 - 1)` (accepted) and `±2^53` (refused by both sides); raw number tokens sent as request text, the evaluator given `JSON.parse`'s value of the same text (rule N, Lemma O2): for `int[0..1]` the tokens `1.00000000000000001`, `0.99999999999999999`, `1e-400`, `-1e-400` (taken by both sides as 1, 1, 0, `-0`) and `-0.00000000000000001`, `1.0000000000000002` (refused by both), for a `time` or timeline field `9007199254740991.4` (taken) and `9007199254740991.5` (2^53: refused), for an `ordered` field `9007199254740991.5` (refused by the I-JSON rule on both sides); the printed description carries `x-viz-numbers` | PO15 |
 | G9-6 | the client library against a scripted server that answers every class of 3.6 at every attempt, and fails, at a bound (every sequence of at most `n` answers per conversation, `n = 6`, two conversations), with crashes of the client at every point (between an outcome's write and the application's acknowledgement included: the outcome given again after the restart), the application's calls at every point (a `request` on a conversation whose stored outcome is not yet given included: refused, `client.outcome_pending`), both storage adapters (the memory adapter on keyed ports, 4.3), the sequences in which a 202 precedes the reply (held, or a 200 `replayed`), and refusals before the record (401, 403, 409 `contract_mismatch`) on a first attempt and on a retry after a lost answer of a taken request, and a retry after a lost answer whose `auth` authenticates as another sender (409 `id_reuse` or 403: kept unknown, never "not taken"), a 500 `outside_date_range` (RR-H) on a first attempt and on a retry after a lost answer of an attempt RR-H refused, each followed by a request with a shorter bound on the same conversation, and a retry after a lost answer of a taken request answered 200 `replayed` from its record (check 8, before RR-H), every attempt of a request lost before the server and the application giving up (its send in flight in the image, `x = unknown`), and a first attempt lost before the server followed by a retry refused by RR-H, with that answer taken (no action in the image, case NS2 of 6.9, and the next request on the conversation a transition of the peer) and with that answer lost and the application giving up (its send in flight in the image), every attempt of a request lost before the server and the application giving up, then a retry sent by a resume after a restart (4.3) and, separately, by `resolve()` (4.2), refused by RR-H with that answer taken (no action in the image of the whole execution, case NS2 of 6.9, while the image of every prefix that ends during the give-up has its send in flight; the next request on the conversation a transition of the peer) and answered 200 `received` with its reply taken (its send, delivery and reply in the image, J2a throughout), a request taken and answered with its reply committed (200 `received`), that answer and the answer of every retry (200 `replayed`) lost, then the application giving up (its send, delivery and reply in the image of every prefix from the reply's step on, the peer past the reply by RR-S, while the client holds `x = unknown` with the `s` before the send and sends nothing more on the conversation; case (c) of PO19 (v)), the same after a 202 whose later answers are lost (case (b), then (c) once the reply is sent), and a request refused by the gate (409 `rejected` `late`) with that answer and every retry's answer lost, then the application giving up (case (d)), each also followed by `resolve()` whose answer is taken (the reply, or the refusal, given then, and the next request a transition of the peer); its wire trace mapped by `ι` and replayed against the model's free peer through `viz run`'s step function, for the whole execution and for every prefix of it (each image built with hindsight over its own prefix), and, in the image of every prefix, every request whose outcome the client holds as unknown at the prefix's end checked to have its send in the image, in flight, delivered with its reply not yet sent, delivered and replied, or refused by the gate, with the client's `s` the state before the send and no new request on the conversation (PO19 (v), cases (a) to (d)); then end to end, the library against `serveDurable` with G9-2's faults | PO19 |
-| G9-7 | every preflight and every refused `Origin` leaves the runtime's entry log and the store unchanged; every status of 3.6 carries the CORS headers for an allowed `Origin` | Lemma X |
+| G9-7 | every preflight and every refused `Origin` leaves the runtime's entry log and the store unchanged; every status of 3.6 carries the CORS headers for an allowed `Origin` (`serveHttp`: the same) | Lemma X |
 | G9-8 | every input a peer may write, crossed (3.8: names, a reply's, a read's and unknown ones; values, senders, ids and keys, right, wrong and missing; with and without senders, a key and dates; at first contact, answered, waiting, the id again, and the end of the range), against the answer and the traces that the order of the checks gives; scripted deviating clients (a request in a pending state, an id reused with another content, a retry of an id with another sender): each breach reported once, also across retries and (M3) a restart; under `key fresh`, a key reused after its conversation closed, on a keyed port and in a `per` component, with and without `retention`, and once it is forgotten | A6 |
 | regression | the corpus at 0 differences: no program of the corpus uses the new forms, and the new rules apply to rr ports only | O5 |
 
@@ -1735,7 +1854,7 @@ What the table does not have, each with what would close it, is OI-16.
 | M0 | This document reviewed; decisions Q1 to Q21 taken | — | — |
 | M1 | The language and the checker: request clauses, reads, `from` and `allow`, the codes, the JSON form; RR-S, RR-R, senders in rule 1, read actions and read events, the checks on a state for reads; `for each` with timed `respond` if absent (OI-9); `serve within S` on rr ports (Q20); `viz check --json`'s additions; G9-1. **Built**, but for two parts that have no place yet: the ledger rows of 2.6 (item 10's ledger is not built) and the clauses in O4's JSON form of a program (not built either). As built: a sender is the last value of its message or read; `redeliver` and `dead_letter` on an rr port are refused; an rr contract on a `requires` port keeps the ordinary rules until M3's 8.6; RD1 refuses the comparisons of two instants or timeline values, and RD2 the types with a window (2.3); Lemma ET's relation is checked over the states of a bounded number of actions, and on every step of the random programs; G9-1 is `test/frontend.ts` and `run-timed.ts --frontend` | M0 | about 900 lines and tests |
 | M2 | The runtime in process: `pend` and `rep`, check 8, RR-H, reads (R69 in the validator), the sender check, A6 and A7 through `onBreach`; G9-3, G9-4, G9-8 in process. **Built** (3.8); the gates are `test/frontend-runtime.ts` and the conformance runs in process | M1 | about 500 lines and tests |
-| M3 | Both HTTP adapters: GET reads, `authenticate`, the order of 3.4, CORS, `Viz-Contract`; the durable mode with the rr exchange (hold, 200, 202; records in the payload, the response index for rr, RF), and `serveHttp`'s refusal of rr ports (Q5); the service-time monitor (Q20); 8.6, a VIZ component as an rr client; retention by age turned on for every rr port (`aged`, OI-12 (b)), together with the expiry check of OI-11 (b): `aged` is internal to the durable runtime until then (no host can set it), and M3 sets it only with the check, so a late copy on an aged port is refused, never run; G9-2, G9-7 | M2; item 1's M4b-2 and M4c for the durable part | about 700 lines and tests |
+| M3 | In six pull requests (3.9). Both HTTP adapters: GET reads, `authenticate`, the order of 3.4, CORS, `Viz-Contract`; the durable mode with the rr exchange (hold, 200, 202; records in the payload, the response index for rr, RF), and `serveHttp`'s refusal of rr ports (Q5); the service-time monitor (Q20); 8.6, a VIZ component as an rr client; retention by age turned on for every rr port (`aged`, OI-12 (b)), together with the expiry check of OI-11 (b): `aged` is internal to the durable runtime until then (no host can set it), and M3 sets it only with the check, so a late copy on an aged port is refused, never run; G9-2, G9-7 | M2; item 1's M4b-2 and M4c for the durable part | about 700 lines and tests |
 | M4 | `viz openapi`: the shape table, the adapter's checks 1, 3 and 4 rewritten to interpret it, the printer, the date patterns, `x-viz-rules`, `x-viz-numbers` and `x-viz-answers`; G9-5 | M3 | about 600 lines and tests |
 | M5 | `packages/vizlang-client` and `viz gen --target client`; G9-6; the spec, the guide and docs/limitations.md updated (the key-reuse entry gains the rr route) | M3, M4 | about 600 lines and tests |
 

@@ -41,6 +41,9 @@
 // the next one starts once the previous one settled (taken, refused, or given up), so retries never reorder a queue
 // (L0-F2).
 //
+// A program with reads or senders, or a host that gives `authenticate` or `cors`, has its requests checked and answered by
+// ./http-frontend.ts instead: GET for a read, and answers that say only what the caller may know.
+//
 // The durable mode (`serveDurable`, below) serves the same wire with the durable runtime; its differences are listed
 // where it is defined.
 import { KeyObject, createPrivateKey, createPublicKey, sign as edSign, verify as edVerify } from "node:crypto";
@@ -50,10 +53,12 @@ import { Value } from "../lang/typecheck.js";
 import { DurableRuntime, OverCapacity, RunStopped, StaleGeneration, StoreBreach, giveNotice, internalOf, type DurableOptions, type Answer, type HandOff, type Peer, type UnitAnswer } from "./durable/index.js";
 import { causeOf, errorsOf } from "./errors.js";
 import { refuseForms } from "./frontend.js";
+import { frontendOf, refusePairs, type FrontendOptions } from "./http-frontend.js";
 import { breachOf, heldBy, isA, optionsOver } from "./hooks.js";
 import { BadMessage, Delivery, Generated, OtherRules, Outbound, Runtime, RuntimeOptions, Scheduled, StepError, Violation, checkModuleVersion, describeThrown } from "./index.js";
+export { contractHash, type AuthRequest, type FrontendOptions } from "./http-frontend.js";
 
-export interface HttpOptions {
+export interface HttpOptions extends FrontendOptions {
   /** where to listen (default: port 0, any free port, on 127.0.0.1) */
   port?: number;
   host?: string;
@@ -178,7 +183,7 @@ function partOf(a: Armed, left: number, pause: number): number {
 
 export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "output">, opts: HttpOptions): Promise<HttpRuntime> {
   checkModuleVersion(generated);
-  refuseForms(generated.service, "serveHttp");
+  refusePairs(generated.service);
   const attempts = opts.attempts ?? 3, retryDelay = opts.retryDelay ?? 200, timeout = opts.timeout ?? 10_000, maxBody = bodyCap(opts.maxBody);
   /** the sends not yet settled, by message id: several when a `dedup` replay sent copies with the id (F1) */
   const pending = new Map<string, Promise<void>[]>();
@@ -352,10 +357,12 @@ export async function serveHttp(generated: Generated, rt: Omit<RuntimeOptions, "
     },
   }));
 
+  const front = frontendOf(runtime.service, opts, () => ({ runtime, closed: () => closed, maxBody, readBody, fieldsOf, statusOf, violation: peerViolation, told: (x) => told.has(x), refused: (v) => new RefusedStep(v) }));
   /** responses kept for Idempotency-Key, per entity, port and key */
   const replies = new Map<string, { status: number; body: string }>();
 
   const server = http.createServer((req, res) => {
+    if (front) { front(req, res); return; }
     const reply = (status: number, body: unknown, headers: Record<string, string> = {}) => {
       const text = typeof body === "string" ? body : JSON.stringify(body);
       res.writeHead(status, { "content-type": "application/json", ...headers });

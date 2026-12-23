@@ -141,6 +141,12 @@
       ]
     },
     {
+      "code": "runtime.contract_mismatch",
+      "area": "runtime",
+      "rule": "spec.md#requests-reads-and-senders-01",
+      "summary": "A request whose Viz-Contract is not the hash of the port's contract: its client was made for another version; refused with 409, nothing read or recorded."
+    },
+    {
       "code": "runtime.date_none",
       "area": "runtime",
       "rule": "spec.md#dates-01",
@@ -162,7 +168,7 @@
       "code": "runtime.frontend_forms",
       "area": "runtime",
       "rule": "spec.md#requests-reads-and-senders-01",
-      "summary": "The runtime was given a component that requires a contract with request clauses or reads, or an HTTP adapter or the durable runtime a program with request clauses, reads or senders, whose rules it does not run yet.",
+      "summary": "The runtime was given a component that requires a contract with request clauses or reads, or the durable runtime a program with request clauses, reads or senders, whose rules it does not run yet.",
       "values": [
         "port"
       ]
@@ -266,6 +272,12 @@
       "summary": "An operation on an ordered value that is none."
     },
     {
+      "code": "runtime.origin_refused",
+      "area": "runtime",
+      "rule": "spec.md#requests-reads-and-senders-01",
+      "summary": "A request from a page whose origin is not one of the option cors.origins; refused with 403, nothing read or recorded."
+    },
+    {
       "code": "runtime.out_of_range",
       "area": "runtime",
       "rule": "spec.md#values",
@@ -291,6 +303,15 @@
       "values": [
         "entity",
         "entry"
+      ]
+    },
+    {
+      "code": "runtime.rr_needs_durable",
+      "area": "runtime",
+      "rule": "spec.md#requests-reads-and-senders-01",
+      "summary": "serveHttp was given a program with request clauses: it keeps its records in memory, and a reply's must outlive the process.",
+      "values": [
+        "port"
       ]
     },
     {
@@ -331,6 +352,12 @@
         "stored",
         "module"
       ]
+    },
+    {
+      "code": "runtime.unauthenticated",
+      "area": "runtime",
+      "rule": "spec.md#requests-reads-and-senders-01",
+      "summary": "A request whose sender the host's authenticate refused; refused with 401, nothing read or recorded."
     },
     {
       "code": "runtime.unit_over_capacity",

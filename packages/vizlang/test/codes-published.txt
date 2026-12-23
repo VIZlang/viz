@@ -322,3 +322,7 @@ runtime.sender_refused
 runtime.id_reuse
 type.key_fresh
 runtime.key_reuse
+runtime.rr_needs_durable
+runtime.origin_refused
+runtime.contract_mismatch
+runtime.unauthenticated

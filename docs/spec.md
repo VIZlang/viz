@@ -908,9 +908,10 @@ The forms a frontend's port needs: a contract says which reply answers which req
 client may read of the component's state, and a service says who may send and read. The design and its proofs are in
 docs/design/item9-proof.md. `examples/cart` uses all of them.
 
-`viz check`, `viz run`, `viz gen` and `new Runtime`, in process, take these programs (see "In the runtime" below).
-`serveHttp` and the durable runtime do not run their rules yet and refuse a program with a request clause, a read or a
-sender (`runtime.frontend_forms`); a component that is the client of a contract with request clauses or reads (a
+`viz check`, `viz run`, `viz gen` and `new Runtime`, in process, take these programs (see "In the runtime" below), and
+`serveHttp` those without request clauses ("Over HTTP"): a reply's record must outlive the process, and it keeps nothing
+on disk (`runtime.rr_needs_durable`). The durable runtime does not run their rules yet and refuses a program with a request
+clause, a read or a sender (`runtime.frontend_forms`); a component that is the client of a contract with request clauses or reads (a
 `requires` port) is refused by `viz gen` (`gen.frontend_forms`) and `new Runtime` too. None runs without the rules.
 
 ### Request clauses
@@ -1072,6 +1073,53 @@ rt.read("cart-7", "cli", "Line", ["#milk"], { sender: "Customer" });
   received nothing, and `onOccurrences` and `onBreach`, for a sender that is no value of its type. One made by a host
   callback during a step of the same entity is refused (`runtime.reentrant_delivery`); `onViolation` of a refused step
   and `onBreach` may read.
+
+### Over HTTP
+
+```ts
+const shop = await serveHttp(generated, { externals }, {
+  peers: { bank: "http://bank.internal" },
+  authenticate: async (r) => (r.port === "bank" ? secretOf(r) : roleOf(r.headers.authorization, r.entity)),   // a sender, or null
+  cors: { origins: ["https://shop.example"] },
+});
+```
+
+`serveHttp` answers a program that has a read or a sender, and any program whose host gives `authenticate` or `cors`, as
+this section says; every other program as "Generating code and running it" does.
+
+- **A read** is `GET {base}/v0/{entity}/{port}/{Read}`, each parameter once in the query, in the wire form of a message's
+  field (`?item=%23milk`), and no body. The answer is 200 `{"read", "value", "version"}`: `version` is the number of steps
+  that the instance committed in this run of the adapter, which the header `Viz-Store` names, so two answers with one
+  version saw one state.
+- **The order of the checks.** A request gets the answer of the first check it fails: the path and the method (404, also for
+  a message that the component sends; 405); a page's `Origin` (403, `runtime.origin_refused`); its size and its shape (413,
+  400); `Viz-Contract` (409, `runtime.contract_mismatch`); `authenticate` (401, `runtime.unauthenticated`); `allow` (403,
+  `runtime.sender_refused`). Only then is anything of the instance, or of an earlier request, read. None of these
+  leaves anything.
+- **`authenticate(request)`** gives the request's sender (`"Customer"`, or an opaque value, `"#ana"`), or a promise of it, and
+  `null` to refuse it. It is given the method, the
+  path, the headers, the body's bytes, and the entity, port and message or read: the place to say who may use which
+  instance. It is asked for every request, also on a port without `from` (a backend's, say), where only `null` counts:
+  without it, any client that reaches the server may answer in a backend's place. A value outside the port's sender type, or
+  none, is the breach `sender_form`; that, a throw, and no answer in 10 s are a 500, and the request is not run. A service
+  with `from` does not start without it.
+- **`cors`**: the pages that may call, each origin as a browser writes it; none without the option, a page of the server's own
+  origin included (a browser sends `Origin` with its `POST` too). A preflight is answered with no other check. Every answer to
+  such a page has the CORS headers, whatever its status, and never allows credentials: a cookie is not sent. No answer may be kept
+  by a cache.
+- **`Viz-Contract`**, when a client sends it, is the hash of the contract it was made for (`contractHash(port)`, of
+  `vizlang/runtime/http`), over what a client relies on: not the names of types, nor the senders.
+- **An answer to a message** has `outcome`, and `reason`, `code` or the violation's kind, property and code when there are, and
+  nothing else: not the step's events, its messages' ids, the protocol's state, a breach or a host's error, which may be of
+  other callers. The statuses are those of the adapter's section. What the caller is not told goes to
+  `onRequestError(e, request)`, by default standard error: an error of `authenticate`, of a step or of a hook the step called,
+  and a breach or a refused step that no `onBreach` or `onViolation` was told of.
+- **A retry** with the same `Idempotency-Key` gets the first response, as in the adapter's section, but on a port with `from` only
+  for the same sender: another's request with that key is a request of its own, and so is a `Message-Id`. The key of another
+  request, of another message or content, is 409 `runtime.id_reuse`. The adapter keeps the last 1,024 responses of each
+  sender on each instance's port.
+
+How many requests a caller may make is the host's to limit. Each costs its own size, and a message that is taken one step.
 
 ## Semantics (what the checker explores)
 
@@ -1611,7 +1659,8 @@ const d = rt.receive("order-17", "cli", "Authorize", [120]);   // d.outcome, d.e
   not check them. `viz check` does.
 
 The HTTP adapter (`vizlang/runtime/http`, `serveHttp`) carries every message, in both directions, as one
-`POST {base}/v0/{entity}/{port}/{Msg}` whose body has one key per field:
+`POST {base}/v0/{entity}/{port}/{Msg}` whose body has one key per field (what a program with reads or senders, or a host
+that gives `authenticate` or `cors`, has otherwise is in "Over HTTP", under "Requests, reads and senders"):
 - Incoming, on a `provides` port, `Idempotency-Key`: a second request with the same key for the same entity
   and port is not delivered again; the first response is replayed, with `Idempotent-Replayed: true`. On a
   `requires` port, `Message-Id`: a message with an id already received is a copy, and is discarded. The id of a

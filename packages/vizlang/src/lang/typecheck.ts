@@ -94,7 +94,8 @@ export function readFields(p: RPort, r: RRead): { name: string; type: RType }[] 
 }
 /** The first port with a form of item 9 (request clauses, reads, senders), or null. The runtime runs
  *  their rules on the ports a component provides; until item 9's M3, `viz gen` and the runtime refuse a component that is
- *  the client of one, and the HTTP adapters and the durable runtime refuse them all, rather than run without the rules. */
+ *  the client of one, and the durable runtime refuses them all, rather than run without the rules (`serveHttp` refuses
+ *  request clauses alone: runtime/http-frontend.ts). */
 export const frontendPort = (s: { ports: RPort[] }): RPort | null => s.ports.find((p) => p.contract.requests || p.contract.reads || p.from) ?? null;
 export interface RService {
   name: string;

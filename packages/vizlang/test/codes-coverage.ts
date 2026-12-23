@@ -12,6 +12,7 @@ import { check, generate, runComponent } from "../src/check/oracle.js";
 import type { CheckOptions } from "../src/check/explore.js";
 import type { RunOptions } from "../src/run/run.js";
 import { Runtime, RuntimeError, type RuntimeOptions } from "../src/runtime/index.js";
+import { serveHttp } from "../src/runtime/http.js";
 import { serviceToData } from "../src/gen/model.js";
 import { tzRelease } from "../src/lang/zones.js";
 import { load, loadGenerated } from "../../../test/conformance/harness.js";
@@ -568,6 +569,22 @@ console.log("[runtime errors in the runtime: the code viz gen writes, with the h
     expect("runtime.sender_refused", "a request by a sender that allow does not list", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
     rt.receive("e", "cli", "Ping", [1], { id: "r", sender: "A" });
     expect("runtime.id_reuse", "a request with the id of another", { code: String(rt.receive("e", "cli", "Ping", [2], { id: "r", sender: "A" }).code) });
+  }
+  // and serveHttp: a program with request clauses at the start, and its answers before the instance
+  {
+    const clause = echo({ extra: "  message Busy\n  request Ping -> Pong within 1s else Busy", proto: "    I ? Ping -> W\n    W ! Pong -> I\n    W ! Busy -> I" });
+    const rr = await loadGenerated(load(svc("  time { timer lag 0ms }", "", clause), comp()), dir, `case${++k}`);
+    let got: unknown;
+    try { await (await serveHttp(rr, {}, { peers: {} })).close(); } catch (e) { got = e; }
+    expect("runtime.rr_needs_durable", "serveHttp of a program with request clauses", got instanceof RuntimeError ? { code: got.code, values: got.coded?.values } : { code: String(got) });
+    const g = await loadGenerated(load(svc("  allow { cli?Ping by A }", "type R = enum { A, B }", echo(), "  provides cli: Echo from R"), comp()), dir, `case${++k}`);
+    const s = await serveHttp(g, {}, { peers: {}, authenticate: () => null });
+    try {
+      for (const [code, headers] of [["runtime.origin_refused", { origin: "https://a.example" }], ["runtime.contract_mismatch", { "viz-contract": "0" }], ["runtime.unauthenticated", {}]] as const) {
+        const res = await fetch(`${s.url}/v0/e/cli/Ping`, { method: "POST", headers, body: JSON.stringify({ n: 1 }) });
+        expect(code, `an answer ${res.status} of serveHttp`, { code: String((await res.json() as { code?: string }).code) });
+      }
+    } finally { await s.close(); }
   }
   // and, under 'key fresh', an opening with a used key
   {

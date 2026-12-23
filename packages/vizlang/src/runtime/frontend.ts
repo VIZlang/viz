@@ -1,5 +1,5 @@
 // Item 9 in the runtime (docs/design/item9-proof.md 3.1 and 3.8): what an instance keeps of the exchanges of its
-// request/response ports, in one field (`Instance.rr`), and the refusal of the adapters that do not run these forms yet.
+// request/response ports, in one field (`Instance.rr`), and the refusal of the durable runtime, which does not run these forms yet.
 import { RuntimeErr } from "../check/impl.js";
 import { frontendPort, type RPort, type Value } from "../lang/typecheck.js";
 
@@ -34,7 +34,7 @@ export const exchangesOf = (d: ExchangesData): Exchanges => ({ x: new Map(d.x), 
 /** Whether a reply of the port is owed to the component's client: a `provides` port with request clauses. */
 export const pairsReplies = (p: RPort): boolean => p.provided && !!p.contract.requests;
 
-/** Until item 9's M3, an adapter runs no program with request clauses, reads or senders: `who` refuses it. */
+/** Until item 9's M3 is done, the durable runtime runs no program with request clauses, reads or senders: `who` refuses it. */
 export function refuseForms(service: unknown, who: string): void {
   const p = frontendPort(service as { ports: RPort[] });
   if (p) throw new RuntimeErr(`port '${p.name}' has request clauses, reads or senders, and ${who} does not run their rules yet; Runtime does, in process`, undefined, { code: "runtime.frontend_forms", values: { port: p.name } });

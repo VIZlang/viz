@@ -1,6 +1,6 @@
 // Request clauses, reads and senders in the runtime, in process (item 9, milestone M2; docs/design/item9-proof.md 3.8):
 // the gates G9-3 (reads between and during steps), G9-4 (senders) and G9-8 (clients that leave their contract), check 8
-// and its records, RR-H, and the refusals that stay until M3. Each guard has a mutation that fails here. That the
+// and its records, RR-H, and the refusals that stay until M3 is done (serveHttp's requests: frontend-http.ts). Each guard has a mutation that fails here. That the
 // runtime's steps are those of `viz run` is the conformance suite's (examples/cart, cases/frontend-*), and that the
 // module computes what the interpreter does is run-timed.ts --frontend's, whose comparison is tried here on changed modules.
 //   npx tsx test/frontend-runtime.ts
@@ -844,7 +844,8 @@ async function refusals(R: Rt, H: typeof HttpT, D: typeof DurableT) {
     must(thrown(() => new R.Runtime(g)) === null, `the runtime refuses ${what}`);
     let code: unknown = "none";
     try { await (await H.serveHttp(g, {}, { port: 0, peers: {} })).close(); } catch (e) { code = (e as { code?: string }).code; }
-    must(code === forms, `serveHttp of a program with ${what} gives ${String(code)}`);
+    // (one with a sender does not start without `authenticate`, one with a read alone does)
+    must(code === (what === "a request clause" ? "runtime.rr_needs_durable" : what === "a sender" ? undefined : "none"), `serveHttp of a program with ${what} gives ${String(code)}`);
     const x = thrown(() => new D.DurableRuntime(g, { store: {} as never, generation: 1 } as never));
     must(x?.code === forms, `the durable runtime of a program with ${what} gives ${x?.message ?? "no error"}`);
   }
@@ -867,7 +868,7 @@ const SAYS: Record<Gate, string> = {
   senders: "G9-4: a sender not allowed, or outside its type, is refused at every message and read with nothing of the instance read",
   reads: "G9-3: a read gives the state between steps, changes nothing, and is refused during one",
   walks: "random clients: every id has one answer",
-  refusals: "serveHttp, the durable runtime and a component that is the client refuse the forms (runtime.frontend_forms)",
+  refusals: "the durable runtime and a component that is the client refuse the forms (runtime.frontend_forms), and serveHttp the request clauses",
 };
 const gates = (R: Rt, H: typeof HttpT, D: typeof DurableT, seeds: number): Record<Gate, () => unknown> => ({
   exchange: () => exchange(R), edges: () => edges(R), conforms: () => conforms(R), deviations: () => deviations(R), freshKeys: () => freshKeys(R), freshPlaces: () => freshPlaces(R), twoSenders: () => twoSenders(R), inputs: () => inputs(R), rangeEnd: () => rangeEnd(R), senders: () => senders(R), reads: () => reads(R), walks: () => walks(R, seeds), refusals: () => refusals(R, H, D),
@@ -1053,7 +1054,7 @@ const MUTANTS: (Mutation & { gate: Gate | null })[] = [
   { gate: "walks", name: "a record is found by the id's conversation alone", file: RT, from: "if (x.reply) return { outcome: \"replayed\", reply: structuredClone(x.reply), ...none };", to: "if (x.reply) return { outcome: \"replayed\", reply: structuredClone([...inst.rr!.x.values()].filter((y) => y.reply).at(-1)!.reply!), ...none };" },
   { gate: "refusals", name: "the runtime takes a component that is the client", file: RT, from: "if (fp) throw new RuntimeErr(`port '${fp.name}' requires", to: "if (false) throw new RuntimeErr(`port '${fp!.name}' requires" },
   { gate: "refusals", name: "the adapters take a port that has senders alone", file: "lang/typecheck.ts", from: "p.contract.requests || p.contract.reads || p.from) ?? null", to: "p.contract.requests || p.contract.reads) ?? null" },
-  { gate: "refusals", name: "serveHttp takes the forms", file: "runtime/http.ts", from: "  refuseForms(generated.service, \"serveHttp\");\n", to: "" },
+  { gate: "refusals", name: "serveHttp takes the request clauses", file: "runtime/http.ts", from: "  refusePairs(generated.service);\n", to: "" },
   { gate: "refusals", name: "the durable runtime takes the forms", file: "runtime/durable/index.ts", from: "    refuseForms(generated.service, \"the durable runtime\");\n", to: "" },
 ];
 console.log("[the mutations: each must fail its gate]");

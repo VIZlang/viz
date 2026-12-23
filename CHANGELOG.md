@@ -16,6 +16,9 @@ breaking changes.
   dates: those with a timer, lag, window, timeout, bound, duration type or unit of dates that is no whole number of ticks.
   Where each is whole, the comparison of two instants no longer misses by the error of a product (300 s at 0.00001), the
   `ms` of a seeded step is exact, and an `advance` that is between two ticks by less than a millionth of one is refused.
+- **An ordered value with many digits took quadratic time.** A message whose decimal had 80,000 zeros at its end held the
+  runtime for seconds, so one request could stop a server. A decimal is now read and compared by its digits, in linear time;
+  the values and their order are the same.
 - **A counterexample with a pure external had names that `viz run` does not give.** The checker forgets an answer with
   its value and `viz run` keeps it, so a value made later had another name there: the trace did not break the property in
   `viz run`, or, with time, the check ended in an internal error. When `viz run` does not give a counterexample name by
@@ -133,6 +136,15 @@ breaking changes.
 
 ### Added
 
+- **Reads and senders over HTTP: `serveHttp` (item 9 of 0.2, milestone M3, the first of its parts; docs/spec.md, "Over HTTP";
+  docs/design/item9-proof.md, 3.9 and 6.13).** `GET {base}/v0/{entity}/{port}/{Read}` gives a read's value and version. New
+  options: `authenticate`, which says who sends each request (a service with `from` does not start without it), `cors`, the
+  pages that may call, and `onRequestError`. A request is refused by the first check it fails, before anything of the instance
+  is read; its answer says nothing of other callers' requests or of the host's errors. `Viz-Contract` refuses a client
+  made for another version of the contract (`contractHash`). New codes `runtime.unauthenticated`, `runtime.origin_refused`,
+  `runtime.contract_mismatch` and `runtime.rr_needs_durable`: `serveHttp` refuses request clauses, whose records must outlive the
+  process. New in `Runtime`: `version`, `authorize` and `readArguments`. A program without these forms, whose host gives none of
+  these options, is answered as before. Tested by `test/frontend-http.ts` and its mutations.
 - **`key fresh` in a contract with request clauses (item 9 of 0.2, decision Q17 (a); docs/spec.md, "Fresh keys";
   docs/design/item9-proof.md, 6.12).** `key fresh k: K` says that a key is used by one conversation only. The checker's client
   never opens a conversation with a used key, and its state keeps a used key only while the program can compare it (Lemma
@@ -148,8 +160,8 @@ breaking changes.
   of the protocol are each reported once, as the breach `client_deviation`. `Runtime.read` gives a read's value between
   steps. `receive` and `read` take the `sender`, refused with nothing left behind when `allow` does not list it
   (`runtime.sender_refused`), and reported when it is no value of its type (`sender_form`). A request whose bound may
-  pass the end of the range of dates is refused. `serveHttp` and the durable runtime still refuse these programs
-  (`runtime.frontend_forms`), and so do they, `viz gen` and `Runtime` a component that is the client of such a contract.
+  pass the end of the range of dates is refused. The durable runtime still refuses these programs
+  (`runtime.frontend_forms`), and it, `viz gen` and `Runtime` refuse a component that is the client of such a contract.
   The validator has the rule R69, for reads. Tested by `test/frontend-runtime.ts` with its mutations, two conformance
   cases and `examples/cart` in process, and `run-timed.ts --frontend`, which now runs the generated module beside the
   interpreter. A module of a program without these forms is the same, byte for byte.
