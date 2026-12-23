@@ -488,9 +488,9 @@ export function run(service: RService, impl: ComponentImpl, opts: RunOptions = {
       // its own, which comes first
       if (sem.timed) {
         const next = Math.min(...sem.invariants(s).map((x) => x.h + x.b * scale - s.now!));
-        // (near 2^53 ticks, two instants a tick apart may be one number of ms: a part that is exact passes, then the rest)
+        // (near 2^53 ticks and past it, two instants a tick apart may be one number of ms: a part that is exact passes, then the rest)
         let part = next;
-        while (Number.isSafeInteger(part) && part > 0 && ticksOf(part / scale, scale) !== part) part = Math.floor(part / 2);
+        while (Number.isFinite(part) && part > 0 && (!Number.isSafeInteger(part) || ticksOf(part / scale, scale) !== part)) part = Math.floor(part / 2);
         if (part > 0 && Number.isFinite(part)) choices.push({ type: "advance", ms: part / scale });
       }
       // a read no property names is still possible and is listed; it is not drawn, since it changes nothing

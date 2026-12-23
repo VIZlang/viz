@@ -1,9 +1,10 @@
 // The mutants of src/run/step.ts that no rule of frontend-rules.ts catches (sweep-rules.ts), each with its reason. `proof`:
-// it is the same step function for every program the rules read, and why. `open`: the programs of the sweep do not tell,
+// it is the same step function for every program the rules read, and why (`renames`: but for the names it gives). `open`: the programs of the sweep do not tell,
 // or what it changes is not held here (docs/design/item9-proof.md, OI-16).
-export const ACCEPTED: ({ proof: string; names: string[] } | { open: string; names: string[] })[] = [
+export const ACCEPTED: ({ proof: string; renames?: true; names: string[] } | { open: string; names: string[] })[] = [
   {
     proof: "the numbers of new names and identities start elsewhere: the loop still skips each one in use, so only a name is another",
+    renames: true,
     names: [
       "checkReads: m = 1 -> 1 is 0",
       "checkReads: m = 1 -> 1 is 2",
@@ -12,20 +13,9 @@ export const ACCEPTED: ({ proof: string; names: string[] } | { open: string; nam
     ],
   },
   {
-    proof: "a place where an identity is looked for: a request is in the client's last message, and once taken or refused in its record, which stays while the last message or a copy has the identity (11.1). A conversation sends again only after that, so one of these places alone may be left out; and records and copies are matched within one conversation of one port",
+    proof: "an identity in a record is found elsewhere too: a record is kept only while the client's last message or a copy in flight has its identity (tidy)",
     names: [
-      "freshId: s.ci.forEach((q) => q.forEach(add)); -> gone",
-      "freshId: s.last.forEach(add); -> gone",
-      "freshId: c.ci.forEach(add); -> gone",
-      "freshId: add(c.last); -> gone",
       "freshId: s.dd?.forEach((r) => ids.add(r.id)); -> gone",
-    ],
-  },
-  {
-    proof: "no reply of a request port is ever in a queue (RR-S), and a message to a backend has no identity",
-    names: [
-      "freshId: s.co.forEach((q) => q.forEach(add)); -> gone",
-      "freshId: c.co.forEach(add); -> gone",
     ],
   },
   {
@@ -33,9 +23,9 @@ export const ACCEPTED: ({ proof: string; names: string[] } | { open: string; nam
     names: [
       "deliver: p.dedup && head.id !== undefined -> true",
       "deliver: p.dedup -> true",
+      "deliver: r.p === i -> true",
       "deliver: r.p === i && r.k === (conv ? conv.k : null) -> true",
       "deliver: r.k === (conv ? conv.k : null) -> true",
-      "deliver: p.dedup -> true (2)",
     ],
   },
   {
@@ -146,9 +136,8 @@ export const ACCEPTED: ({ proof: string; names: string[] } | { open: string; nam
     ],
   },
   {
-    proof: "a name that is not bound is looked for by nobody; an amount without a value is a count, which does not read it; and no number is beyond a bound that is not there, nor is no value beyond one",
+    proof: "an amount without a value is a count, which does not read it; and no number is beyond a bound that is not there, nor is no value beyond one",
     names: [
-      "judge: b !== null -> true",
       "judge: a.x === undefined -> false",
       "judge: a.bound !== undefined -> true",
       "judge: a.bound !== undefined && x !== null -> true",
@@ -199,8 +188,24 @@ export const ACCEPTED: ({ proof: string; names: string[] } | { open: string; nam
     ],
   },
   {
+    proof: "only a client's side keeps its last message (step 'env_send'), so a port of a backend has none to send again",
+    names: [
+      "enabled: p.provided -> true",
+      "enabledConv: p.provided -> true",
+    ],
+  },
+  {
+    proof: "a message is given an identity when it is copied, so no copy is without one, and none is found for a message that has none",
+    names: [
+      "orphan: m.id === undefined -> false",
+      "orphan: return; -> gone (2)",
+    ],
+  },
+  {
     open: "no program has dates, a timeline or an instant given by a caller",
     names: [
+      "outOfWindow: k < fields.length -> false",
+      "outOfWindow: k = 0 -> 0 is 1",
       "constructor: note(v.type); -> gone",
       "constructor: note(f.type); -> gone",
       "constructor: this.clocks = this.dclocks.length ? new Clocks(this.dclocks) : null; -> gone",
@@ -244,6 +249,7 @@ export const ACCEPTED: ({ proof: string; names: string[] } | { open: string; nam
   {
     open: "no program has a collection, or a loop whose order is chosen",
     names: [
+      "Order: this.list.length > 0 || this.fork -> false",
       "entryTimersOf: v.type.k === \"map\" -> true",
       "step: this.ord = new Order(a.order ?? [], !!opts.fork, !!opts.everyOrder); -> gone",
       "step: !opts.fork -> true (2)",
@@ -269,31 +275,22 @@ export const ACCEPTED: ({ proof: string; names: string[] } | { open: string; nam
       "enabled: this.unordered(s, i, s.ci[i], s.co[i], {}, out); -> gone",
       "enabledConv: this.unordered(s, i, c.ci, c.co, this.keyProp(i, c.k), out); -> gone",
       "original: m.id === undefined -> true",
-      "original: !x.d -> true",
     ],
   },
   {
-    open: "no program has a fault on a 'requires' port, an instant in a backend's message, or 'idempotent'",
+    open: "no program has an instant in a backend's message",
     names: [
-      "enabled: s.co[i].forEach((_m, index) => out.push({ type: \"lose\", port, queue: \"from_component\", ... -> gone",
-      "enabled: s.co[i].forEach((m, index) => { if (!m.d) out.push({ type: \"dup\", port, queue: \"from_co... -> gone",
+      "delivers: this.timed && !(m.d && !this.ports[i].provided) -> true",
+      "delivers: (m.d && !this.ports[i].provided) -> false",
+      "delivers: !(m.d && !this.ports[i].provided) -> true",
       "delivers: m.d -> true",
-      "enabledConv: c.co.forEach((_m, index) => out.push({ type: \"lose\", port, ...this.keyProp(i, c.k), que... -> gone",
-      "enabledConv: c.co.forEach((m, index) => { if (!m.d) out.push({ type: \"dup\", port, ...this.keyProp(i,... -> gone",
-      "stepPlain: m.d && !p.provided -> true",
-      "stepPlain: m.d -> true",
-      "stepPlain: qu.splice(a.index, 1)[0] -> 0 is 1",
-      "stepPlain: !p.provided -> true (2)",
-      "stepConv: m.d -> true",
-      "stepConv: m.d && !p.provided -> true",
-      "stepConv: qu.splice(a.index, 1)[0] -> 0 is 1",
-      "stepConv: !p.provided -> true (2)",
-      "checkState: p.provided -> true",
     ],
   },
   {
     open: "no program has a 'provides' port without request clauses",
     names: [
+      "stepConv: !p.provided -> true (2)",
+      "stepPlain: !p.provided -> true (2)",
       "deliver: isRR(p) -> false",
       "deliver: !isRR(p) -> false",
       "handle: j === i -> true",
@@ -321,6 +318,8 @@ export const ACCEPTED: ({ proof: string; names: string[] } | { open: string; nam
   {
     open: "the text of a message, not a verdict",
     names: [
+      "violationNote: j < as.length -> false",
+      "violationNote: j = 0 -> 0 is 1",
       "violationNote: x.name === name -> false",
       "violationNote: x.name === name -> true",
       "violationNote: !pr || pr.p.k !== \"always\" -> true",
@@ -353,6 +352,9 @@ export const ACCEPTED: ({ proof: string; names: string[] } | { open: string; nam
   {
     open: "the resource limit on the arguments of the reads, which no program reaches",
     names: [
+      "constructor: t.k === \"opaque\" || t.k === \"ordered\" -> true (3)",
+      "constructor: t.k === \"opaque\" || t.k === \"ordered\" -> false (2)",
+      "constructor: t.k === \"opaque\" || t.k === \"ordered\" -> true (2)",
       "constructor: this.growing = [...this.reads.values()].map((r) => ({ read: r.name, kinds: r.params.fla... -> gone",
       "constructor: t.k === \"opaque\" -> false (2)",
       "constructor: r.params.reduce((x, { type: t }) => (t.k === \"opaque\" || t.k === \"ordered\" ? x : x * do... -> 1 is 0",

@@ -1307,7 +1307,7 @@ state before and the action, the second writing computes what the step must be, 
 - **the handler**: the one of the message or of the timer runs, once, with the values of the message, the key and the
   variables of the state, and the step is what it returned: its sends in their order, its variables and its timers. A
   message with no handler, and a handler that fails, is the violation it is. The reference records its interpreter's
-  runs for this (`recorded`, `regions.ts`);
+  runs for this, a copy of what each was given and gave (`recorded`, `regions.ts`);
 - **whether a request is refused**: a copy with a record is answered from it, a request outside its window is rejected, and
   an opening with `max` conversations open is refused, each when it is due and never otherwise; and an instant is chosen
   in the whole window of its field;
@@ -1334,24 +1334,54 @@ computes from what it is given, and a read, are the interpreter's, and are not h
 that the second writing does not have (an external, a date, a timeline, a collection, `new`, a timer at a stored instant)
 is refused, not read in part.
 
+**The state after a step that is a violation is held too**, since a counterexample shows it: every monitor, goal, side,
+message, record, variable and timer of it is what the design gives at the event where the step ends. When a property is
+broken, every other one is judged at that event too, and no later send is made. A send that finds its queue full has
+moved the component's side (docs/spec.md, rule 5.4), and its message is in no queue. What comes after the last event has
+not happened: the peer of a request refused is not back in its state, no record is left, and no conversation is
+forgotten.
+
+**A fault on the way to a backend** (`loss` and `dup` on a `requires` port, and `idempotent`) is read too: each message
+of both queues may be lost, and copied unless it is a copy; the first copy gives the message an identity; the first copy
+of a message that is lost is the message now; the runtime discards a copy of an answer (rule 3); and the provider
+discards a copy of an `idempotent` message, and takes or ignores any other (rule 2).
+
 **What the claim rests on: the sweep.** `test/differential/sweep-rules.ts` makes every mutant of `src/run/step.ts`
 that a fixed set of operators gives (a statement left out; a condition, or a part of one, always or never so; a
-comparison that takes or loses its equal case; + for -; a number one more or one less; a result, an outcome or a
-violation that is another of its kind), and runs the reference under the rules, on the programs written by hand and
-the first 95 random ones, with each mutant that some program reaches. A mutant must be caught, by a rule or by a
-crash, or be in `sweep-accepted.ts` with a proof that it changes nothing for any program the rules read, or with what
-is not held (OI-16); the run fails otherwise, and when a mutant of that list is caught. As of this version it makes
-2,805 mutants, and 1,570 are in a place that a program reaches: 1,076 are caught by a rule, 298 by a crash, 86 have a
-proof and 110 are not held. The other 1,235 are in a place that no program of it reaches (`--unreached` lists them):
-forms that the rules do not read or no program has (OI-16), tests of an action that no search asks for, what an
+comparison that takes or loses its equal case; + for -; a number one more or one less, that of a loop's header too; a
+result, an outcome or a violation that is another of its kind), and runs the reference under the rules, on the
+programs written by hand and the first 95 random ones, with each mutant that some program reaches. A mutant must be
+caught, by a rule or by a crash, or be in `sweep-accepted.ts` with a proof that it changes nothing for any program the rules read, or with what
+is not held (OI-16). The run fails otherwise; when a mutant of that list is caught, or no program reaches it; when one
+with a proof has another search on some program (but for the names in it, where that is the proof); when no mutant is
+run; and when the numbers of the next sentence are not its own. As of this version it makes
+2977 mutants, and 1659 are in a place that a program reaches: all are caught but 83 that have a proof and 109 that are not
+held. The others are in a place that no program of it reaches (`--unreached` lists them): forms that the rules do not
+read or no program has (OI-16), tests of an action that no search asks for, what an
 earlier check stops first, and conditions that have one value in all of these programs. **So 11.1 claims the rules
 above for the mutants of those operators on those programs, and nothing of the places not reached.** It is not in `npm
-test`; run it when `step.ts` or the rules change, in two processes, about ten minutes:
+test`; run it when `step.ts` or the rules change, in two processes, about fifteen minutes:
 
 ```
 npx tsx packages/vizlang/test/differential/sweep-rules.ts --part 1/2
 npx tsx packages/vizlang/test/differential/sweep-rules.ts --part 2/2
 ```
+
+The sweep makes no mutant of these functions of `step.ts`, which copy a state or freeze it, and decide nothing of a step.
+`test/clone.ts` and `test/share.ts` compare them with a plain copy of the whole state, and the rules hold that no step
+changes the state it is given:
+
+| Function | Why it has no mutant |
+|---|---|
+| `copyJson` | the copy of any part of a state; `test/clone.ts` holds that it is what JSON gives |
+| `queue`, `queues`, `conv`, `prims`, `monitors` | the copy of one field of a state: a new array, with its messages shared |
+| `share` | the copy of a state, field by field with those above |
+| `zeroed` | the copy of a message's values, with 0 for -0, which no program of the sweep makes (OI-16) |
+| `shareHooks`, `deepFreeze`, `freezeLeaves` | the check of the copies itself: they freeze what is shared, only in a test |
+
+`newTexts`, with the comparisons of values it uses, is not one of them: it picks the messages that may be taken out of
+order, so its mutants are made. No program of the sweep has such a port, so they are counted as not reached (OI-16);
+`test/share.ts` compares its list with the plain one, on random queues.
 
 A check that the sweep cannot need, because the states before were held to the others, is the next one.
 
@@ -1393,6 +1423,12 @@ with the sender bound in both events, `first … precedes each` with a value and
 `respond`, `respond … within`, `per …: at_most`, `after … until …: never`, `after … for …: never`, `always`,
 `only if`, and `reach`. That is 210 cells.
 
+The faults on a backend's port have a table of their own, each row by **a plain backend** and **an exchange**, 16 cells
+that the programs written by hand reach: a call lost; an answer lost; a call copied; an answer copied; a copy of a lost
+message that is the message; a copy that the runtime discards (rule 3); a copy that the provider takes, or ignores
+(rule 2); a copy of an `idempotent` call that it discards (rule 2). Every run has these programs, and fails when one is
+empty.
+
 **The run fails on an empty cell.** `generate-frontend.ts` makes four programs of five for one form on one kind of
 port, each in turn, and one of ten for the refusals; `run-timed.ts --frontend` counts the programs that reach each
 cell and fails when a cell has fewer than one program for each 150 (`npm test` runs 150; a run of fewer holds no
@@ -1406,7 +1442,9 @@ line, is an error, never skipped.
 Before the random programs come those written by hand (`PROGRAMS` in `generate-frontend.ts`), for the rules that no
 random program needs: a full queue, a message with no handler, an answer owed for ever, a deadlock, a handler that
 fails, a backend that answers twice or opens the exchange, copies of copies, and the forms of property that bind values.
-Each has its verdict beside it, which the checker must give, and the reference too within its budget.
+Each has its verdict beside it, which the checker must give, and the reference too. Three, with values of an opaque key,
+pass every budget the reference may have here: they say so (`alone`), the run prints their number and fails on a fourth,
+and the rules are held on them as on the others.
 `test/frontend.ts` breaks each rule and each form in a copy of the step function, and the rules must see it.
 
 What the table does not have, each with what would close it, is OI-16.
@@ -1622,9 +1660,9 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
   for …: at_most`, and `always` over a sum or a first have one written by hand, and no cell for their sender. (2)
   *Forms of a program that the rules refuse or no program has*, so what `step.ts` does for them is not held here:
   dates, timelines, externals and brokers, collections and the order of a loop, `new`, a timer at a stored instant, a
-  contract's timeouts, `reorder` and `order none`, a fault on a `requires` port, `idempotent`, an instant in a
-  backend's message, and a `provides` port without request clauses. (3) *What the interpreter computes*: the value of
-  a read, and what a handler returns from what it is given. (4) *Around the verdict*: the text of a message (the
+  contract's timeouts, `reorder` and `order none` (so `newTexts` too), an instant in a
+  backend's message, and a `provides` port without request clauses. (3) *What the interpreter computes*: the value of a
+  read, and what a handler returns from what it is given. (4) *Around the verdict*: the text of a message (the
   amount beyond its bound, the arguments of a read that fails, the place of an error), the resource limit on the
   arguments of the reads, a step that runs inside another one, -0 and an instant given by a host, and how the
   variables are copied (`test/share.ts` and `test/clone.ts` hold that). The mutants that show each point of (2) and
@@ -1633,7 +1671,7 @@ Each is a gap between what a frontend may want and what item 9 proves; none is a
   reference that shares the step function. Proposed: (a) each form added to `frontend-rules.ts` and to the programs,
   with the sweep to say when it is held; (b) the second writing generated from the grammar of properties; (c) a second
   evaluator of a handler's expressions; (d) the texts compared with ones recorded. Recommendation: (a), a form at a
-  time, a fault on a `requires` port first, since every backend may have one; (b) if the forms grow; (c) after (a);
+  time, `reorder` and `order none` first, which change what every queue offers; (b) if the forms grow; (c) after (a);
   (d) with the next change of a message.
 
 ## 14. Decisions for the owner
